@@ -10,8 +10,8 @@ today's behavior falls short, and whether "author" is the only thing a window sh
 
 ## Assumptions
 
-Two assumptions hold for everything on this page. The design builds on them, and a case where one
-fails is handled by reporting it, not by designing around it.
+Two assumptions hold for everything on this page. The design builds on them; a case where one
+fails is bounded by the timers and reported, never made exact by more machinery.
 
 ### A1. GitOps Reverser does not restart
 
@@ -35,14 +35,23 @@ often that it is worth building on. Two things keep it that likely:
 - **Waiting keeps order.** An entry that waits for its audit fact must not be overtaken by an entry
   that arrived after it.
 
-When the order fails anyway (one watch lags, a list of a type after a gap, an audit fact that never
-comes and holds an entry until its grace ends), the outcome is still explainable from the queue
-(statement 1), and the save reports what its commit holds. It is not what the person meant, and
-that is the accepted cost.
+**The API server never fully guarantees it.** Order is promised within one watch only. Two types
+are two streams; a watch can lag, end and list its type again; an audit event can arrive late or
+not at all; aggregated APIs and kcp shards add streams of their own. Nothing GitOps Reverser does
+can turn that into a guarantee, so A2 is an assumption about what happens almost always, never a
+promise the design may lean on for correctness.
 
-The assumption needs the save and its writes on **one** API server. A `CommitRequest` on the
-control cluster for writes to a remote source cluster has no common order with them; see
-[open questions](#open-questions).
+That is why **timers stay**. Every window keeps its idle and maximum timers, and every save its
+attach and collection timers, with sensible defaults. A2 makes the common case exact; the timers
+bound every case, including the ones A2 gets wrong. When the order fails (one watch lags, a list of
+a type after a gap, an audit fact that never comes and holds an entry until its grace ends), the
+outcome is still explainable from the queue (statement 1), the save reports what its commit holds,
+and its timers close it. It is not what the person meant, and that is the accepted cost.
+
+A2 needs the save and its writes on **one** API server. A `CommitRequest` on the control cluster
+for writes to a remote source cluster has no common order with them. **That path stays** (decided
+2026-11-30): it works as today, on its timers, and the timers' defaults are chosen so it gives a
+sensible result without A2.
 
 ## Design statements
 
@@ -276,7 +285,8 @@ directions, and they are not equally open:
 | Session or credential | Finer | Two terminals of one person stay apart | Weak: people do not think in credentials; an explicit change set covers the need better |
 | Namespace | Finer | A commit per namespace | Little value on its own; a person who changed two namespaces at once meant one change |
 | Kind | Finer | A commit per kind | No persona asks for it; it splits a Deployment from its ConfigMap, which belong together |
-| Time only | Coarser, drops author | Fewer commits | Ruled out: loses attribution |
+| Time, per author | (today) | A burst of one person's edits is one commit | Keep: it serves most situations, and stays the fallback under every other key ([time-based windows](#time-based-windows-already-serve-most-situations)) |
+| Time only, across authors | Coarser, drops author | Fewer commits | Ruled out: loses attribution |
 
 ### An explicit change set
 
@@ -324,6 +334,20 @@ Order alone covers the common case, one person who writes and then saves: the sa
 their window. The change key is for what order cannot separate: two changes of one author open at
 once (two tabs, two tasks), and a reason given on the write itself.
 
+### Time-based windows already serve most situations
+
+Today's windows group by author and time, and in most practical situations that is all a person
+needs. One person makes a change, stops, and the idle timer closes it into one commit; a save adds
+the message. Several people editing at once mostly edit different objects, which concurrent windows
+already keep apart. Several authors editing **the same objects** at the same moment is uncommon,
+and it is the case where every design here has to split anyway, because a commit holds whole
+objects.
+
+So the refinements on this page sharpen edges rather than replace the base: the save as the end of
+a change (A2) removes the guess at the end of the common case, and the change key separates the
+less common case of one person with two changes open. Timers remain the default and the fallback
+for everything else.
+
 ### The model
 
 - **A change key.** A write may carry a change key, an opaque string the client chooses. A write
@@ -340,7 +364,8 @@ once (two tabs, two tasks), and a reason given on the write itself.
   author from its own audit fact, in order with the writes (A2). It names a key, or none for the
   author's keyless window, and gives the message.
 - **A save after its writes ends the change.** It attaches to the window of its author and key and
-  closes it at that point in the queue. A save filed before its writes (`attach: Next`) attaches to
+  closes it at that point in the queue. Its timers still bound the wait for a window, for when A2
+  does not hold. A save filed before its writes (`attach: Next`) attaches to
   the next window of its author and key, which then closes on the save's timers.
 - **The message comes with the change.** From the save, or from the writes themselves (a reason on
   the write). Without either, the commit gets the generated message.
@@ -449,9 +474,9 @@ Four implications reach the API, and each is a decision for later:
    its change whenever it arrives, and the order stops mattering.
 2. **A save can name its branch.** Statement 3 keys windows by branch; a save's command then names a
    branch, or several targets, instead of one `spec.gitTargetRef` (G3).
-3. **The control-cluster path loses its order.** A `CommitRequest` on the control cluster, for
+3. **The control-cluster path keeps its timers.** A `CommitRequest` on the control cluster, for
    writes to a remote source cluster, is on another API server than its writes, so A2 does not hold
-   for it.
+   for it. It stays, and works on its timers as today (decided 2026-11-30).
 4. **Status can name the decision.** A `status` field with the window ID, unique for the life of
    the worker, lets a person match their save to the log lines and the commit, which is statement 1
    made visible to the user. The `Commit-Request` trailer does the same from the commit's side.
@@ -560,17 +585,14 @@ worth its latency.
 1. Is the trade in [the trade concurrency makes](#the-trade-concurrency-makes) the right default for
    every `GitTarget`, or does a repository that bisects need a way to ask for one timeline (a single
    window per branch)?
-2. Does the control-cluster `CommitRequest` stay for remote source clusters, without A2's order
-   (it would close on timers, as today), or does a save always live on the cluster its writes go
-   to?
-3. For the change key: when two writes of one key carry different messages, which wins, or does
+2. For the change key: when two writes of one key carry different messages, which wins, or does
    the change split? Does a keyless save keep `attach: Next` for clients
    that file the save before writing, or do those clients need a key? What syntax does a key take inside `Audit-ID`?
-4. Which of the inputs outside the queue moves in first? Saves as watched entries are the one A2
+3. Which of the inputs outside the queue moves in first? Saves as watched entries are the one A2
    needs. Deadlines are the cheapest and remove the most reads of the clock; configuration changes
    need an effective point the event model has not fixed yet.
-5. For G1, is document order inside a shared file allowed to follow close order, or must a create
+4. For G1, is document order inside a shared file allowed to follow close order, or must a create
    keep arrival order?
-6. When the grouping question moves up to branches (review-first flows), does the same key (author,
+5. When the grouping question moves up to branches (review-first flows), does the same key (author,
    or change set) decide the branch, or something the cluster declares, such as the namespace of a
    test environment?
