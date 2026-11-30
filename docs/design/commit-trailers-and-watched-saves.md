@@ -3,8 +3,9 @@
 Status: **built** (#498). Steps 0 and 1 of
 [commit-window-use-cases.md](../future/commit-window-use-cases.md), which holds the assumptions (A1
 no restarts, A2 input order), the three design statements, and the saving direction this page
-makes concrete. Step 0 as built is [commit-account.md](commit-account.md), which replaced the
-first version described below; step 1 is built as described here, best effort as that page says.
+makes concrete. Step 0 is built as [commit-account.md](commit-account.md) specifies; step 1 is built
+as described here, and is best effort. One part is not built: covering a deletion made just before
+the save ([proposal](#proposal-a-deletion-just-before-the-save)).
 [What was proven first](#what-was-proven-first) lists the tests written against the code before
 either step, and each step lists the tests that came with it.
 
@@ -12,7 +13,7 @@ either step, and each step lists the tests that came with it.
 
 The saving design rests on two things the worker does not have yet:
 
-- **An account.** Nothing in a commit says which writes it holds. Without that, no one can check
+- **An account.** Nothing in a commit said which writes it holds. Without that, no one can check
   whether a save held what its client sent, so no later step can be judged. Step 0 adds it, as
   commit trailers, and is the instrument for everything after it.
 - **Order.** A save that reaches the branch queue after its writes ends its change exactly (A2).
@@ -31,7 +32,7 @@ or a failure they address.
 | Test | What it proves |
 | --- | --- |
 | `TestAuthorFactFromEvent_KeepsAClientChosenAuditIDVerbatim` (`internal/queue`) | A client-chosen audit ID (`chg-7f3a.2`, `tenant-acme/save-7f3a:3`) reaches the attribution fact byte for byte, and survives the stream's JSON encoding |
-| `TestAuthorResolver_TheMatchedFactCarriesTheClientsAuditID` (`internal/watch`) | The join matches the fact of the write at the event's own version, and that fact holds the client's audit ID. Before step 0 `ResolveAuthor` handed on only the author, so the ID stopped there |
+| `TestAuthorResolver_TheMatchedFactCarriesTheClientsAuditID` (`internal/watch`) | The join matches the fact of the write at the event's own version, and that fact holds the client's audit ID. Before step 0 `ResolveAuthor` handed on only the author, so the ID stopped there; it now hands on the whole match |
 | `TestAuthorResolver_AWaitHoldsOnlyItsOwnQuery` (`internal/watch`) | A write still waiting for its audit fact does not hold back a `CommitRequest` whose fact is already there: the save is attributed first. Still true; step 1's barrier is what keeps the save from attaching first |
 | `TestSaveOrder_ASaveAfterItsWritesEndsTheChange` (`internal/git`) | Write, write, save (`maxDuration: "0s"`), write: the save's commit holds the two writes before it, and the write after it opens a window of its own |
 | `TestSaveOrder_AWriteQueuedAfterItsSaveMissesIt` (`internal/git`) | The same save with one write queued after it, though written before: the save's commit misses it, and it commits alone with the generated message. Only the order differs |
@@ -41,128 +42,140 @@ Together: the client's audit ID was already in hand at the join (step 0 only had
 once a save is in order with its writes, the worker already gives it the right membership (step 1
 only had to deliver the order).
 
-## Step 0: the audit ID on every event, and commit trailers
+## Step 0: every commit carries its account
 
-> A design review of this step found that it overstates the evidence: weak attribution matches read
-> like exact ones, a save's message can carry invented trailers, and an absent ID was called proof.
-> [commit-account.md](commit-account.md) replaced it, with one record per observed request, before
-> #498 shipped. This section is kept as the first version's record; the keys and fields it names
-> are not the built ones.
+Built as [commit-account.md](commit-account.md), which holds the contract, the record and its
+fields, and the review findings it answers. A first version, with one bare audit ID per write and a
+cap of 100 trailer lines, was replaced before #498 shipped: it wrote weak matches like exact ones,
+let a save's message carry invented trailers, and called an absent ID evidence. This section says
+what the build does and where; [commit-messages.md](../commit-messages.md#commit-trailers) is the
+reference for users.
 
 Decided in [commit-window-use-cases.md](../future/commit-window-use-cases.md#commit-trailers): on
-by default. They are template data, not a switch of their own: the default templates end with them,
-and a `GitTarget` that writes its own template decides whether and how to include them.
+by default. The account is template data, not a switch of its own: the default templates end with
+it, and a `GitTarget` that writes its own template decides whether and how to include it.
 
-### Carry the audit ID onto the event
+### A record on every event
 
 `attachAuthor` ([target_watch.go](../../internal/watch/target_watch.go)) asks the resolver for the
-author and stamps `event.UserInfo`. The resolver has the matched fact, with its `AuditID`, and
-returns only a `git.UserInfo` built from it.
+author. `ResolveAuthor` hands on the match with it (`queue.AuthorResolution`: the tier and the
+matched fact), and `attachAuthor` stamps one record on the event (`Event.Requests`,
+[observed_request.go](../../internal/git/observed_request.go)): the audit ID, the tier, the verb and
+stage timestamp from the fact, and the version's UID, `resourceVersion` and source `KubeProvider`.
+Nothing matched gives an `absent` record; attribution off gives a `not_attempted` one. Like
+`ResourceVersion`, it is provenance and never reaches a manifest.
 
-- `ResolveAuthor` also returns the matched fact's audit ID, and `attachAuthor` stamps it on a new
-  `Event.AuditID`, next to `ResourceVersion`: provenance, captured at the seam, never content.
-- Only a resolved outcome carries one. An unresolved or not-attempted event has none.
-- Every tier carries the ID of the fact that named the author: the write at that version (exact),
-  the delete that removed the object (a removal's tiers), the `deletecollection` request (the
-  collection tiers). Each is the request that caused the event.
+A record links a request to a version; it does not claim the request made it. A no-op `PATCH` that
+returned an existing version links to it as precisely as the write that made it.
 
-### Keep every collected write's audit ID in its window
+### Records in the window
 
-A window keeps the latest event per object (`openWindow.pathToEvent`); an earlier write of the same
-object is replaced. Its content is in the later version, so the client that sent it should find it
-in the commit's account. The window keeps, next to each path, the audit IDs of every write it
-collected for that path, in arrival order and without repeats. A pending write carries them into
-the commit. This is the one place this step departs from gitops-api's ask #46, which lists only the
-write whose version the commit holds: listing every collected write answers "did my write land
-here?" for each write the client sent.
+A window keeps the latest event per object (`openWindow.pathToEvent`). When a later event replaces
+an earlier one, it takes over the earlier records, no longer retained, before its own. A record is
+identified by UID, version and audit ID, so a repeated observation is one record. Both requests
+were linked to an object the commit writes, so the client that sent either finds it in the account.
+
+Records are charged to the window's retained-byte budget as they are kept, a client-supplied ID at
+its full length, and released with their event. That budget is what bounds the trailer block: it
+has no cap of its own.
+
+When the commit is made, records of an object it does not write are dropped, with a debug log
+naming the audit ID. A save keeps every object it captured, so the records of an object its window
+left unchanged stay, none retained; the empty commit of `whenNothingToCommit: CommitEmpty` carries
+its window's records that way.
 
 ### The trailers are template data
 
-A commit's message is already the `GitTarget`'s to shape, through `liveTemplate` and
-`requestTemplate`. The trailers are part of that message, so they come to the templates as data,
-and the templates decide where they go. There is no separate field to turn them on or off.
-
-The template context (`LiveCommitMessageData`, shared by both templates) gains:
+The template context (`LiveCommitMessageData`, shared by `liveTemplate` and `requestTemplate`)
+has:
 
 | Field | What it holds |
 | --- | --- |
-| `.Trailers` | The ready-made block in the form `git interpret-trailers` reads: the `Audit-ID` lines, the `Commit-Request` line, and the cap. Empty when there is nothing to say |
+| `.Trailers` | The ready-made block, empty when there is nothing to say |
+| `.Requests` | Every record of the commit, each with its `.Resource` |
+| `.Resources[].Requests` | Per resource, its records in arrival order |
+| `.Account` | Record counts (`.Observed`, `.Precise`, `.Weak`, `.Unattributed`) and `.AllObservedMatched` |
 | `.CommitRequest` | The namespace, name and UID of the save that gave the message; empty fields when none did |
-| `.Resources[].AuditIDs` | Per resource, the audit IDs of the writes the window collected for it, in arrival order |
 
-The block is what most templates want: it keeps the format right (the last paragraph of the
-message, one key per line, the cap applied), so a template only says where it goes. The fields are
-for a template that wants its own form, such as an audit ID next to each resource in the body.
+`.Requests`, `.Account` and `.Trailers` are computed from the records each time, so a template's own
+rendering and the block cannot disagree.
 
 ```text
 fix(shop): cart limit
 
 Audit-ID: chg-7f3a.1
 Audit-ID: chg-7f3a.2
+Audit-ID-Weak-Match: chg-7f3a.3 (name)
+Audit-ID-Weak: 1
+Audit-Matched: partial
 Commit-Request: team-a/save-7f3a 3c9e2d1a-...
 ```
 
-- **`Audit-ID`**: one line per collected write with an audit ID, in the order the window collected
-  them. A write whose audit fact never matched has no line, and its absence is the evidence. An
-  HTTP header cannot hold a line break, so a client-chosen ID cannot forge a line of its own.
-- **`Commit-Request`**: the request's namespace, name and UID, when a save gave the message. A name
-  can be reused; the UID cannot.
-- **A cap** of 100 `Audit-ID` lines, then `Audit-ID-Omitted: <count>`, so an apply of a thousand
-  objects does not write a thousand-line message. The cap applies to `.Trailers`; the per-resource
-  fields are complete.
+- **`Audit-ID`**: once for each distinct ID of a precise record (an exact version, or the deletion
+  of the UID).
+- **`Audit-ID-Weak-Match: <id> (<tier>)`**: once for each distinct ID and tier of a weak record,
+  under a key of its own, so a reader of `Audit-ID` gets the precise links alone.
+- **`Audit-ID-Weak`** and **`Audit-ID-Unattributed`**: record counts, when not zero.
+- **`Audit-Matched`**: `all` when every record is precise, `partial` otherwise. It is the one line
+  that makes a claim, and only about the requests the reverser observed; an absent ID proves
+  nothing.
+- **`Commit-Request`**: the request's namespace, name and UID, when a save gave the message.
 
-### The defaults include them
+With attribution off, or no record at all, there is no `Audit-*` line. A resync commit has no block.
 
-| Template | Default today | Default with this step |
-| --- | --- | --- |
-| `liveTemplate` | `chore: sync N resources`, then the resource list | The same, then `{{with .Trailers}}` and the block after a blank line |
-| `requestTemplate` | Empty: the save's message, verbatim | `{{.RequestMessage}}{{with .Trailers}}`, then the block after a blank line. The message still reaches the commit byte for byte; only the trailers follow it |
-| `reconcileTemplate` | Unchanged | Unchanged: a resync has no audit facts |
+### Where the block appears
 
-What follows from making them template data:
+| Template | Built default |
+| --- | --- |
+| `liveTemplate` | `chore: sync N resources`, the resource list, then `{{with .Trailers}}` and the block after a blank line |
+| `requestTemplate` | Still empty: the save's message, byte for byte, then the block after a blank line |
+| `reconcileTemplate` | Unchanged: a resync has no block |
 
 - **A custom template has no trailers until it asks for them.** The
   [commit-window example](../demo/commit-window.md) and
-  [framing a save message](../commit-messages.md#framing-a-save-message) add `{{.Trailers}}` to the
-  templates they show, so a copied template keeps them.
-- **A template that fails to render** falls back as today, to the save's message, and appends the
-  default block: the fallback exists so a broken template never costs a save, and it should not cost
-  the account either.
-- **An empty commit made for a save** (`whenNothingToCommit: CommitEmpty`) renders `requestTemplate`
-  with no resources, so its block holds the `Commit-Request` line alone.
-- **The reverser relies on none of it.** Nothing it decides reads a trailer back (restart recovery,
-  which could, is out of scope under A1). A consumer that relies on them, such as gitops-api,
-  relies on the templates of the `GitTargets` it owns.
+  [framing a save message](../commit-messages.md#framing-a-save-message) render `{{.Trailers}}`, so
+  a copied template keeps them.
+- **A `requestTemplate` that fails to render** falls back to the save's message, followed by the
+  block: the fallback exists so a broken template never costs a save, and it does not cost the
+  account either.
+- **The reverser relies on none of it.** Nothing it decides reads a trailer back. A consumer that
+  relies on them relies on the templates of the `GitTargets` it owns.
 - **Validation checks the new fields.** The `GitTarget`'s templates are rendered against sample
-  windows when it is validated (`Validated=False` with `InvalidConfig` on a failure); the samples
-  gain `.Trailers`, `.CommitRequest` and `.Resources[].AuditIDs`, so a template that uses them is
-  accepted and a misspelled field is refused.
-- **A save's message no longer replaces the template by default.** Today an empty `requestTemplate`
-  commits the message verbatim, a row of its own in the precedence table of
-  [commit-messages.md](../commit-messages.md). With a default `requestTemplate`, every save is
-  framed, and that row and the "replaces the template" paragraph change with it. The rule that a
-  `requestTemplate` must render `.RequestMessage` stays, and the default passes it.
+  windows when it is validated. The samples hold a precise record that replaced a weak one, an
+  unattributed write and a deletion, so a template reading the records is accepted and a
+  misspelled field is refused.
 
-The lines are evidence only in a signed commit; the [commit signing](../commit-signing.md) page gets
-one sentence saying so.
+### A save's message cannot carry the keys
+
+The block is always the message's last paragraph, after the save's words. A line of the save's own
+that git reads as one of these keys would pass for the account, so `spec.message` refuses a line
+starting with `Audit-ID`, any `Audit-ID-` key, `Audit-Matched` or `Commit-Request` followed by a
+colon, in any case and with spaces before the colon. A CEL rule on the `CommitRequest` refuses it at
+creation, and `ValidateLiteralCommitMessage` refuses it again before the commit; one test keeps the
+two patterns equal. Readers that ignore a `---` in the body are named in
+[commit-messages.md](../commit-messages.md#reading-the-trailers).
 
 ### Tests that came with it
 
-- `ResolveAuthor` hands on the matched fact's audit ID, and none for an unresolved outcome
-  (`internal/watch/author_resolver_audit_id_test.go`); a routed event carries it
-  (`TestDesiredStateChangeFilter_AReplayedStatusUpdateStaysOutOfAnotherAuthorsWindow`).
-- `internal/git/commit_trailers_test.go`: the block's order and its one line per ID, the cap and
-  the omitted count, an ID with a line break left out, the message kept byte for byte, a coalesced
-  write keeping the IDs it replaced, a save's commit naming its writes and itself, the default
-  `liveTemplate`, a custom template with and without `.Trailers`, the unframed save, and the
-  fallback.
-- Every empty commit for a save carries the `Commit-Request` line alone
-  (`requirePushedEmptyCommit`).
-- The reference model gives each write an audit ID and checks every commit's trailers against the
-  writes its window collected, coalescing included.
-- e2e (`commit_request_e2e_test.go`): git itself parses the save commit's trailers, the
-  `Commit-Request` line names the request by namespace, name and UID, and the attributed write has
-  an `Audit-ID` line.
+- `internal/watch/author_resolver_audit_id_test.go`: the resolver hands on the tier and the matched
+  fact; `attachAuthor` builds an exact, a weak, an absent and a `not_attempted` record; a no-op
+  `PATCH` after a create links precisely and names the `patch`.
+- `internal/git/commit_trailers_test.go`: the linkage of each tier; the identity table (a
+  collection delete of several objects, a repeated observation, several unattributed writes, a
+  reused audit ID, a no-op write); the block's lines and counts for precise, weak, unattributed and
+  attribution-off commits, uncapped; a weak ID kept per tier and read back whole; `.Retained` across
+  an overwrite; the charge of a long ID; the records of unchanged objects; the `CommitEmpty`
+  commit's records; a save's commit, the default `liveTemplate`, custom templates, the unframed save
+  and the fallback.
+- `internal/git/literal_message_test.go`: every refused spelling of the keys and the look-alikes
+  that are kept; the CEL rule equals the Go pattern; with a `---` line, both documented readers
+  return the block, and plain `git interpret-trailers --parse` does not.
+- `internal/controller/commitrequest_message_apiserver_test.go`: the API server refuses the forged
+  messages.
+- The reference model draws a tier for every write, checks every commit's block against the records
+  its window kept, and checks the charge, records included, after every step.
+- e2e: the save specs read `Audit-Matched: all` with git's own parser, and a `CommitRequest` with an
+  `Audit-ID:` line in its message is refused by the API server.
 
 ## Step 1: a save waits for the writes before it
 
