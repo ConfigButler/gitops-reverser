@@ -10,7 +10,7 @@ today's behavior falls short, and whether "author" is the only thing a window sh
 
 ## Assumptions
 
-Two assumptions hold for everything on this page. The design builds on them; a case where one
+Two assumptions and one limit of scope hold for everything on this page. The design builds on them; a case where one
 fails is bounded by the timers and reported, never made exact by more machinery.
 
 ### A1. GitOps Reverser does not restart
@@ -52,6 +52,16 @@ A2 needs the save and its writes on **one** API server. A `CommitRequest` on the
 for writes to a remote source cluster has no common order with them. **That path stays** (decided
 2026-11-30): it works as today, on its timers, and the timers' defaults are chosen so it gives a
 sensible result without A2.
+
+### Not aimed for now: precision below one object
+
+The unit of a change is a whole object (decided 2026-11-30). Two people editing different fields of
+one object get split, as today, and no design on this page tries to give them a commit each. It is
+technically possible (field ownership, in
+[window-field-ownership-and-apply-hold.md](../design/window-field-ownership-and-apply-hold.md)),
+but it reopens a decided spec, needs a repair commit and a second view of every object, and serves
+the uncommon case of [time-based windows](#time-based-windows-already-serve-most-situations). It
+stays out until a measured need brings it back.
 
 ## Design statements
 
@@ -559,6 +569,7 @@ target. It could ship first.
 
 ### G4: one object, different fields
 
+Not aimed for now ([precision below one object](#not-aimed-for-now-precision-below-one-object)).
 Two people editing one object get split, and the first save reports that it closed early. Field
 ownership would avoid the split, but it reopens the decided
 [field-ownership spec](../spec/manifestedit-field-ownership-spike.md) and carries the gate in
