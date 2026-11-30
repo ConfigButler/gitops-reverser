@@ -41,6 +41,11 @@ only had to deliver the order).
 
 ## Step 0: the audit ID on every event, and commit trailers
 
+> A design review of this step found that it overstates the evidence: weak attribution matches read
+> like exact ones, a save's message can carry invented trailers, and an absent ID was called proof.
+> [commit-account.md](commit-account.md) proposes the replacement, with one record per observed
+> request; this section describes what #498 built first.
+
 Decided in [commit-window-use-cases.md](../future/commit-window-use-cases.md#commit-trailers): on
 by default. They are template data, not a switch of their own: the default templates end with them,
 and a `GitTarget` that writes its own template decides whether and how to include them.
