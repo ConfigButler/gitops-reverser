@@ -141,6 +141,23 @@ func (c *commitRequestCore) serve(
 	return c.serveOpen(ctx, p, cr)
 }
 
+// serveDelivered is serve for a request a list or watch event delivered, which may be older than the
+// stored one. A finished request is served from it: it never reopens, and each write or delete of one
+// is conditional on its resourceVersion, so a relist reads no finished request again. Any other is
+// read fresh first, because its step may attach it to a worker before any conditional write.
+//
+// A finished request is not forgotten from the in-flight requests here: an old object may carry the
+// name of a newer request. The step that wrote its outcome forgot it already, and Settle reads any
+// request still remembered fresh.
+func (c *commitRequestCore) serveDelivered(
+	ctx context.Context, p commitRequestPath, delivered *configbutleraiv1alpha3.CommitRequest,
+) (time.Duration, error) {
+	if !commitRequestIsTerminal(delivered) || !delivered.DeletionTimestamp.IsZero() {
+		return c.serve(ctx, p, client.ObjectKeyFromObject(delivered))
+	}
+	return c.serveFinished(ctx, p, delivered)
+}
+
 // serveOpen is the step of a request whose save has not ended: it waits for its GitTarget, leaves it
 // to the path that owns it, or claims and drives it as its owner.
 func (c *commitRequestCore) serveOpen(
