@@ -3,8 +3,10 @@
 Status: **built** (#498). Steps 0 and 1 of
 [commit-window-use-cases.md](../future/commit-window-use-cases.md), which holds the assumptions (A1
 no restarts, A2 input order), the three design statements, and the saving direction this page
-makes concrete. [What was proven first](#what-was-proven-first) lists the tests written against
-the code before either step, and each step lists the tests that came with it.
+makes concrete. Step 0 as built is [commit-account.md](commit-account.md), which replaced the
+first version described below; step 1 is built as described here, best effort as that page says.
+[What was proven first](#what-was-proven-first) lists the tests written against the code before
+either step, and each step lists the tests that came with it.
 
 ## Why these two first
 
@@ -43,8 +45,9 @@ only had to deliver the order).
 
 > A design review of this step found that it overstates the evidence: weak attribution matches read
 > like exact ones, a save's message can carry invented trailers, and an absent ID was called proof.
-> [commit-account.md](commit-account.md) proposes the replacement, with one record per observed
-> request; this section describes what #498 built first.
+> [commit-account.md](commit-account.md) replaced it, with one record per observed request, before
+> #498 shipped. This section is kept as the first version's record; the keys and fields it names
+> are not the built ones.
 
 Decided in [commit-window-use-cases.md](../future/commit-window-use-cases.md#commit-trailers): on
 by default. They are template data, not a switch of their own: the default templates end with them,
@@ -190,14 +193,17 @@ so once it answers, every write it handled is on the worker's queue ahead of any
   more to deliver and answers at once, instead of holding the save until a bookmark.
 - **The audit wait is inside it.** A stream blocked waiting for an event's audit fact has not handled
   that event, so it holds the save. That is the overtaking the test above shows, closed.
-- **Bounded.** A stream that stopped never answers. Past `saveBarrierLimit` (10 seconds) the request
-  attaches as it did before, and logs it. A source whose `resourceVersion`s are not numbers fails
-  the barrier, and the request attaches without it.
+- **Bounded.** A stream that stopped never answers. The barrier's list calls and its wait run under
+  one `saveBarrierLimit` (10 seconds); past it the request attaches as it did before, and its
+  `Ready` message says it timed out. A source whose `resourceVersion`s are not numbers fails the
+  barrier, and the request attaches without it, saying so on `Ready`.
 - **One API server.** The barrier compares a request's `resourceVersion` with its writes'. That is
   sound only on one API server, and every request that is served is on its writes' one: the
   control-cluster path owns a request only for an in-cluster `KubeProvider`, and a source-cluster
   path only for its own (`commitRequestCore.owns`). A control-cluster request for a remote source
-  cluster is refused today, with "create the CommitRequest there".
+  cluster is refused only when that `KubeProvider` serves no `CommitRequest`s, with "create the
+  CommitRequest there"; otherwise the control path leaves it to that provider's own path, which
+  serves the requests on its own cluster.
 
 ### What it does not cover
 
@@ -219,13 +225,14 @@ machinery that is already proven for applies.
   write after it; a quiet collection does not hold the save; a non-numeric `resourceVersion` fails.
 - `internal/controller/commitrequest_barrier_test.go`: the claim and the attach wait for every
   stream, for the request's own `GitTarget` and `resourceVersion`; a failed barrier holds nothing;
-  an unanswered one is passed at its limit.
-- The `TestSaveOrder_` tests pin what the order then gives: the save holds exactly the writes queued
-  before it.
+  an unanswered one is passed at its limit; a slow list is bounded by the same limit; a barrier that
+  timed out or could not be established says so on `Ready`, through to a committed request.
+- The `TestSaveOrder_` tests pin what the order then gives: the save holds the writes queued before
+  it.
 
 ## Open questions
 
 1. Should the default `liveTemplate` keep the resource list in the body now that the trailers list
    the writes, or is one of the two enough?
-2. Should a save that passed its barrier only at the limit say so on its `Ready` message, as a
-   save cut short by another write does?
+2. ~~Should a save that passed its barrier only at the limit say so on its `Ready` message?~~ Yes:
+   decided in [commit-account.md](commit-account.md#ordering-the-barrier-is-best-effort), and built.

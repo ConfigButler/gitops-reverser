@@ -3101,14 +3101,23 @@ separates work the worker already collected from work that reaches it afterward.
 write was made after the request: a write still held for its audit fact arrives later and lands in
 the next window.
 
-**A save made after its writes attaches after them.** Before a request is claimed and attached, it
-waits until every watch stream of its `GitTarget` has handled every write the API server accepted
-before the request: then those writes are in the worker's queue ahead of it, even when the
-request's own audit fact arrived first. With `maxDuration: "0s"`, such a save ends its window at
-once, holding exactly the writes made before it. The wait compares `resourceVersion`s as numbers,
-which Kubernetes does not promise; on a source where they are not, or when a stream does not answer
-within 10 seconds, the request attaches without it, as before, and its timers bound the rest. A
-deletion made just before the save is not waited for: no list shows it.
+**A save waits, up to 10 seconds, for the writes made before it.** Before a request is claimed and
+attached, it waits until every watch stream of its `GitTarget` has handled every write the API
+server accepted before the request: then those writes are in the worker's queue ahead of it, even
+when the request's own audit fact arrived first. With `maxDuration: "0s"`, such a save ends its
+window at once. The wait improves the order; it does not guarantee it, in either direction:
+
+- A save can miss an earlier write: when the wait reaches its 10 seconds, its list calls included;
+  when it cannot be established, because it compares `resourceVersion`s as numbers, which Kubernetes
+  does not promise, or a list fails; and for a deletion made just before the save, which no list
+  shows. The request then attaches without it, and its timers bound the rest.
+- A save can hold a later write: one accepted after the save that reaches the worker before the
+  save attaches joins its window.
+
+A request that did not wait says so on its `Ready` message, through to its final status: "attached
+before every watch stream had caught up (timed out after 10s)", or "attached without waiting for
+earlier writes: the barrier could not be established", followed by the reason. A request that then
+commits stays `Ready=True`: the message is the account of how it attached, never a failure.
 
 Competing requests from one author are not queued. A window carries one message, so while an
 earlier request of the same author on the same `GitTarget` waits for a window or collects one, a

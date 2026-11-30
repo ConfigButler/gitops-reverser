@@ -1,8 +1,8 @@
 # Design: the commit account
 
-Status: **proposal, not built.** It replaces the trailer part of
-[commit-trailers-and-watched-saves.md](commit-trailers-and-watched-saves.md) (step 0), which is on
-the branch of #498 and has not shipped. It answers two rounds of design review of that step, and the
+Status: **built** (#498). It replaces the trailer part of
+[commit-trailers-and-watched-saves.md](commit-trailers-and-watched-saves.md) (step 0), whose first
+version never shipped. It answers two rounds of design review of that step, and the
 review findings on #498. Step 1 of that page, the save barrier, stays; this page corrects how it is
 described and adds what a save reports about it.
 
@@ -263,6 +263,23 @@ up to 10 seconds, for the writes made before it", with the two directions above.
 - The validation samples for templates gain a weak match, a deletion, an unattributed write and a
   replaced write, so a template that reads the new fields is checked when the `GitTarget` is
   validated.
+
+### As built
+
+The code follows the list above, with these shapes:
+
+- `.Requests`, `.Account` and `.Trailers` are methods of the template data, and `.Linkage` and
+  `.Precise` methods of a record, so nothing derived is ever stored beside the records. A template
+  reads them as fields.
+- A window's records of a repeated observation are one: the held record takes the later one's
+  `.Retained`, so the version the commit writes stays retained.
+- A commit with no records at all (a save whose window no watched write reached) has no `Audit-*`
+  lines, as with attribution off: nothing was observed.
+- A save keeps an object its window left unchanged (it decides every object it captured), and the
+  records of that object are kept with `.Retained` false: the commit writes no version of it. The
+  `CommitEmpty` commit is the case where that holds for every object.
+- The barrier's note is kept in the controller's memory, by request, until the request finishes:
+  under the no-restarts assumption a restarted controller has lost the attach too.
 
 ## How to test it
 

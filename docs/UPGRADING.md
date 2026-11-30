@@ -9,16 +9,24 @@ We are pre-1.0, so breaking changes bump the **minor** version (release-please i
 
 ## Commit messages end with trailers
 
-A commit's message now ends with its [trailers](commit-messages.md#commit-trailers) after a blank
-line: an `Audit-ID` line per API request it carries, and a `Commit-Request` line when a save gave the
-message. The built-in `liveTemplate` renders them, and a save without a `requestTemplate` is its
-message followed by them. A `liveTemplate` or `requestTemplate` of your own has them only where it
-renders `{{.Trailers}}`; leave it out to keep messages as they were. A tool that compares a save's
-commit message with the request's `spec.message` should compare the part before the trailers.
+A commit's message ends with its [trailers](commit-messages.md#commit-trailers) after a blank line:
+an `Audit-ID` line for each API request linked precisely to an object the commit writes,
+`Audit-ID-Weak` and `Audit-ID-Unattributed` counts of the other requests, `Audit-Matched: all` or
+`partial`, and a `Commit-Request` line when a save gave the message. The built-in `liveTemplate`
+renders them, and a save without a `requestTemplate` is its message followed by them. A
+`liveTemplate` or `requestTemplate` of your own has them only where it renders `{{.Trailers}}`;
+leave it out to keep messages as they were. Templates also receive `.Requests`, `.Account`, and
+`.Requests` on each resource. A tool that compares a save's commit message with the request's
+`spec.message` should compare the part before the trailers.
 
-A `CommitRequest` now waits, before it attaches, until the watch has queued every write made before
-it, up to 10 seconds. A save created right after its writes therefore holds them even when its own
-audit fact is the faster one.
+A `CommitRequest`'s `spec.message` may not contain a line starting with `Audit-ID`, `Audit-Matched`
+or `Commit-Request` followed by a colon, in any case: the API server refuses it, and a stored request
+that has one fails.
+
+A `CommitRequest` waits, before it attaches, until the watch has queued every write made before it,
+up to 10 seconds. It is best effort: a save can still miss an earlier write, or hold a later one (see
+[the save request](configuration.md#commitrequest)). A request that did not wait says so on its
+`Ready` message.
 
 ## `close_reason="identity_change"` is three reasons
 

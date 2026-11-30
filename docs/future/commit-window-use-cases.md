@@ -425,7 +425,7 @@ queue:
 
 | Case | What happens | How it shows |
 | --- | --- | --- |
-| The write's audit event was dropped, or came after the grace window | It arrives with no author and no key, and lands in the unattributed window | Its `Audit-ID` is in no commit's trailers |
+| The write's audit event was dropped, or came after the grace window | It arrives with no author and no key, and lands in the unattributed window | Its `Audit-ID` is in no commit's trailers; the commit counts it in `Audit-ID-Unattributed` |
 | A list of the type skipped the version | The later version arrives, under the later writer | The trailers name the later write |
 | The client sent no key (a `kubectl delete`, a forgotten header) | It joins the author's keyless window, or the change, when it touches an object the change holds | Trailers |
 
@@ -435,10 +435,12 @@ A no-op write needs nothing: it changes no file, so there is nothing to group.
 
 Decided (2026-11-30): **on by default, through the commit templates.** The trailers are template
 data (`.Trailers`), and the default templates end with them; a `GitTarget` with its own template
-decides whether and how to include them. The block holds one `Audit-ID` line per write its window
-collected, a `Change` line with the key when it has one, and a `Commit-Request` line with the
-request's UID when a save gave the message, with a cap and a count of the lines left out. They
-make the account above readable by anyone with the repository, long after the facts expire.
+decides whether and how to include them. As built ([commit-account.md](../design/commit-account.md)),
+the block holds an `Audit-ID` line per request linked precisely to an object the commit writes,
+counts of the weak and unattributed ones, `Audit-Matched: all` or `partial`, and a `Commit-Request`
+line with the request's UID when a save gave the message, with no cap. A `Change` line with the key
+is still to come. They make the account above readable by anyone with the repository, long after the
+facts expire.
 
 ### The asks, checked against the design
 
