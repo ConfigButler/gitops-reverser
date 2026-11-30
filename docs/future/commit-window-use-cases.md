@@ -1,13 +1,48 @@
 # Commit windows: who they serve, and what each situation should give
 
-Status: **exploration.** The design statements are decided (2026-11-30); everything after them is
-open. For now the plan assumes GitOps Reverser does not restart: restart recovery, the journal and
-HA are out of scope, and rows about a crash are kept only to mark them so.
+Status: **exploration.** The assumptions and the design statements are decided (2026-11-30);
+everything after them is open.
 
 This page steps back from how commit windows work
 ([concurrent-author-windows.md](../design/concurrent-author-windows.md) has that) and asks what they
 are for: which people depend on them, which outcome each person expects in which situation, where
 today's behavior falls short, and whether "author" is the only thing a window should group by.
+
+## Assumptions
+
+Two assumptions hold for everything on this page. The design builds on them, and a case where one
+fails is handled by reporting it, not by designing around it.
+
+### A1. GitOps Reverser does not restart
+
+Restart recovery, the journal and HA are out of scope for now. A clean shutdown still closes and
+pushes every open window; rows about a crash are kept only to mark them out of scope.
+
+### A2. The branch queue sees inputs in the order the API server accepted them
+
+A `CommitRequest` is watched like any other object: it reaches the branch queue through a watch of
+the API server its writes go to, joined with its own audit fact on the same path as every write,
+and it waits for that audit proof whenever author attribution is on. A person who writes and then
+saves therefore puts the save **after** the writes in the queue, and the design relies on that.
+
+Kubernetes promises order within one watch, not across the watches of two types: a `ConfigMap` and
+a `CommitRequest` arrive on different streams. On one API server both streams deliver within
+moments of the write, and the audit wait applies to both in the same way, so the order holds so
+often that it is worth building on. Two things keep it that likely:
+
+- **One path for every input.** Writes and saves take the same watch, the same attribution join and
+  the same grace, so neither has a slower lane.
+- **Waiting keeps order.** An entry that waits for its audit fact must not be overtaken by an entry
+  that arrived after it.
+
+When the order fails anyway (one watch lags, a list of a type after a gap, an audit fact that never
+comes and holds an entry until its grace ends), the outcome is still explainable from the queue
+(statement 1), and the save reports what its commit holds. It is not what the person meant, and
+that is the accepted cost.
+
+The assumption needs the save and its writes on **one** API server. A `CommitRequest` on the
+control cluster for writes to a remote source cluster has no common order with them; see
+[open questions](#open-questions).
 
 ## Design statements
 
@@ -39,8 +74,9 @@ state:
   recorded decisions, so a lost status update is retried from the history and never decides again.
 
 Until the journal is built, everything stays in memory as today; a clean shutdown still closes and
-pushes every window. The journal itself is out of scope for now: the plan assumes no restarts, and
-statement 1 applies to how decisions are made. The statement sets the direction of each step; what ships now is unchanged.
+pushes every window. The journal itself is out of scope for now ([A1](#a1-gitops-reverser-does-not-restart)),
+and statement 1 applies to how decisions are made. The statement sets the direction of each step;
+what ships now is unchanged.
 
 Today a window decision also reads inputs that are not queue entries:
 
@@ -52,17 +88,17 @@ Today a window decision also reads inputs that are not queue entries:
 | Remote Git | push results, fetches, replays onto a foreign commit | the observation or result, recorded as the entry that caused the next decision |
 | Write gates | render fidelity read from a shared gate | the gate state the decision used |
 | Shutdown | a separate signal | an entry like any other, so a shutdown close is ordered against the writes before it |
+| Saves | a controller path of its own: the `CommitRequest` reconciler or source-cluster server looks up the author, claims the request and sends `Attach` | a watch event of the `CommitRequest`, on the writes' path ([A2](#a2-the-branch-queue-sees-inputs-in-the-order-the-api-server-accepted-them)) |
 
 The reference model ([window_model_test.go](../../internal/git/window_model_test.go)) is already
 this shape: a pure implementation of the window rules, fed one input at a time, with time stepped
 by a controllable clock. Making the worker match it means moving the inputs in the left column into
 the queue.
 
-What the statement does **not** give: arrival order in the queue is not the order a person acted
-in. A save can reach the queue before the write it meant to cover, because the watch and the
-`CommitRequest` controller are independent streams. "Explainable from the queue" makes that
-outcome reproducible; making it right takes an
-[explicit change set](#an-explicit-change-set).
+Statement 1 makes an outcome reproducible; it does not make the queue's order the order a person
+acted in. [A2](#a2-the-branch-queue-sees-inputs-in-the-order-the-api-server-accepted-them) supplies
+that: today a save takes its own controller path and can reach the queue before the writes it meant
+to cover; as a watched object on the writes' path, it arrives after them.
 
 ### 2. The API is the source of truth
 
@@ -272,13 +308,21 @@ from that rule and the three design statements, and then checks it against every
 
 A commit holds whole objects ([statement 2](#2-the-api-is-the-source-of-truth)), so the version of
 an object a save commits holds every edit made to it before that version, and an edit made to it
-afterwards cannot be held back. No design makes a save exactly its edits. Grouping can give:
+afterwards cannot be held back. No design makes a save exactly its edits. Order and grouping can
+give:
 
-1. **A boundary:** writes that belong to another change, or to none, stay out of the commit, unless
+1. **An end:** a save filed after its writes closes its change at its place in the queue. Every
+   write of the change before it is in, nothing after it is, and no idle timer guesses when the
+   person is done ([A2](#a2-the-branch-queue-sees-inputs-in-the-order-the-api-server-accepted-them)).
+2. **A boundary:** writes that belong to another change, or to none, stay out of the commit, unless
    they changed an object the change holds.
-2. **A message that belongs to the change**, not to whatever window happened to be open.
-3. **An account:** every commit says which writes it holds (the trailers below), so a write that
+3. **A message that belongs to the change**, not to whatever window happened to be open.
+4. **An account:** every commit says which writes it holds (the trailers below), so a write that
    missed its change is visible instead of silent.
+
+Order alone covers the common case, one person who writes and then saves: the save is the end of
+their window. The change key is for what order cannot separate: two changes of one author open at
+once (two tabs, two tasks), and a reason given on the write itself.
 
 ### The model
 
@@ -292,14 +336,17 @@ afterwards cannot be held back. No design makes a save exactly its edits. Groupi
   join, stall or take another person's change by sending its key.
 - **Only writes open a window**, as today. The first write with a new key opens its window;
   nothing else does.
-- **The message comes with the change.** Either every write carries it (a reason on the write), or
-  a `CommitRequest` names the key and gives the message and the timers. A save that names a key
-  attaches to that change's window, whenever it arrives: before the first write (it waits for the
-  window, as `attach: Next` does today) or after the last. Without either, the commit gets the
-  generated message.
-- **A change closes on its own timers.** Only writes with its key restart its idle timer, so a long
-  idle timeout costs that change's own latency and nobody else's. The flush, `path_conflict` and
-  the other close reasons keep their meaning.
+- **The save is a watched entry.** A `CommitRequest` reaches the queue as a watch event with its
+  author from its own audit fact, in order with the writes (A2). It names a key, or none for the
+  author's keyless window, and gives the message.
+- **A save after its writes ends the change.** It attaches to the window of its author and key and
+  closes it at that point in the queue. A save filed before its writes (`attach: Next`) attaches to
+  the next window of its author and key, which then closes on the save's timers.
+- **The message comes with the change.** From the save, or from the writes themselves (a reason on
+  the write). Without either, the commit gets the generated message.
+- **A change without a save closes on its own timers.** Only writes with its key restart its idle
+  timer, so a long idle timeout costs that change's own latency and nobody else's. The flush,
+  `path_conflict` and the other close reasons keep their meaning.
 - **A change can span targets.** With windows per branch, one key across two folders of one branch
   is one commit ([G3](#g3-one-save-across-gittargets)).
 
@@ -328,7 +375,7 @@ uses the annotation, and both name a change.
 | The change's author writes an object the change holds, without the key | The write joins the change (decided 2026-11-30) | Its content is in the object's version anyway; the trailers list it |
 | The author writes, under another key, an object this change holds | The earlier change closes first (`path_conflict`), and the save reports the split | Two changes of one author on one object are two people for ordering purposes |
 | Another author writes an object the change holds | As today: `path_conflict`, reported on the save | Unchanged |
-| A write with the key arrives after its change closed | It opens a new window with the same key; the save reports a second commit | Only writes open windows; the key is not a lock |
+| A write with the key arrives after its change closed | It opens a new window with the same key, and commits without the save's message | It came after the save in the queue (A2), so it is not part of it; the key is not a lock |
 | Two writes with one key carry different messages | Open question | The sentence-as-key carrier avoids it by construction |
 
 ### How a keyed write can still miss its change
@@ -359,9 +406,9 @@ long after the facts expire.
 | #45, a save lists its writes by audit ID | Replaced: the writes carry the key in their `Audit-ID`, and the save names the key |
 | #46, trailers | Built as part of it, on by default |
 | #48, a reason on the write | One carrier of the key, and the message source for clients that cannot create a save |
-| Their editor waits about 1 s for the save to register before writing | Not needed: the writes open the change's window, and the save attaches by key whenever it arrives |
+| Their editor waits about 1 s for the save to register before writing | Not needed: the editor writes, then saves, and the save arrives after the writes (A2) |
 | `attach: Next`, to keep stray writes out | Not needed for keyed writes: a write without the key stays out unless it touches an object the change holds |
-| A 500 ms `idleTimeout` | Can be as long as the client likes: only the change's own writes keep it open |
+| A 500 ms `idleTimeout` | Not needed: a save after the writes ends the change at once |
 | One save at a time per author (`SaveInProgress`) | Two keys are two windows: two saves of one author run side by side on different objects |
 | The durable worker queue (their vote) | Out of scope: the plan assumes no restarts |
 
@@ -386,7 +433,7 @@ Much of that shape exists already; the table says what stays and what moves.
 | Part of a save | Today | Under statement 1 |
 | --- | --- | --- |
 | The spec | Immutable after creation (CEL) | Stays: the spec is the command's payload, and the history depends on it never changing |
-| Entering the queue | `Attach` on the branch FIFO, sent by the controller | Stays; the entry records the request's UID, author and timing policy, as `CommitRequested` in the event model |
+| Entering the queue | The `CommitRequest` reconciler or source-cluster server finds the author from the request's audit fact, claims the request with a status write, and sends `Attach` on the branch FIFO | A watch event of the `CommitRequest` on the writes' path, joined with its audit fact and waiting for it like any write, in order with the writes (A2); the controller writes status and decides nothing |
 | Attach, refusal, no window | Decided by the worker (`SaveInProgress`, `NoOpenWindow`, `WindowMismatch`) | Stays, recorded as a decision with the window ID it is about |
 | Timers (`attachTimeout`, `idleTimeout`, `maxDuration`) | In-memory timers on the worker's clock | Absolute deadlines recorded at registration; a firing is an entry, ordered against the writes around it |
 | Withdrawal past the controller's safety window | A `Withdraw` command; the worker decides whether it is still possible | Stays: it is already a command the worker answers |
@@ -394,7 +441,7 @@ Much of that shape exists already; the table says what stays and what moves.
 | `Committed`, with branch and commit | Polled by the controller from an outcome the worker keeps 15 minutes (`commitRequestOutcomeTTL`) | A recorded decision, made once the push result is an entry; status is projected from it and retried from it, never decided again |
 | A redelivered request (relist, restart, #490 and #495) | The controller serves a finished request from the delivered object, so it does not ask the worker again | The command's UID finds its recorded decision; the same answer comes back however often it is delivered |
 
-Three implications reach the API, and each is a decision for later:
+Four implications reach the API, and each is a decision for later:
 
 1. **A save names a change key.** Statement 1 makes the arrival-order problem reproducible, not
    solved, while saves attach by time. With a key on every write
@@ -402,7 +449,10 @@ Three implications reach the API, and each is a decision for later:
    its change whenever it arrives, and the order stops mattering.
 2. **A save can name its branch.** Statement 3 keys windows by branch; a save's command then names a
    branch, or several targets, instead of one `spec.gitTargetRef` (G3).
-3. **Status can name the decision.** A `status` field with the window ID, unique for the life of
+3. **The control-cluster path loses its order.** A `CommitRequest` on the control cluster, for
+   writes to a remote source cluster, is on another API server than its writes, so A2 does not hold
+   for it.
+4. **Status can name the decision.** A `status` field with the window ID, unique for the life of
    the worker, lets a person match their save to the log lines and the commit, which is statement 1
    made visible to the user. The `Commit-Request` trailer does the same from the commit's side.
 
@@ -510,14 +560,17 @@ worth its latency.
 1. Is the trade in [the trade concurrency makes](#the-trade-concurrency-makes) the right default for
    every `GitTarget`, or does a repository that bisects need a way to ask for one timeline (a single
    window per branch)?
-2. For the change key: when two writes of one key carry different messages, which wins, or does
-   the change split? Does the keyless, time-based attach stay for clients that cannot send a key,
-   or is it retired once keys exist? What syntax does a key take inside `Audit-ID`?
-3. Which of the inputs outside the queue moves in first? Deadlines are the cheapest and remove the
-   most reads of the clock; configuration changes need an effective point the event model has not
-   fixed yet.
-4. For G1, is document order inside a shared file allowed to follow close order, or must a create
+2. Does the control-cluster `CommitRequest` stay for remote source clusters, without A2's order
+   (it would close on timers, as today), or does a save always live on the cluster its writes go
+   to?
+3. For the change key: when two writes of one key carry different messages, which wins, or does
+   the change split? Does a keyless save keep `attach: Next` for clients
+   that file the save before writing, or do those clients need a key? What syntax does a key take inside `Audit-ID`?
+4. Which of the inputs outside the queue moves in first? Saves as watched entries are the one A2
+   needs. Deadlines are the cheapest and remove the most reads of the clock; configuration changes
+   need an effective point the event model has not fixed yet.
+5. For G1, is document order inside a shared file allowed to follow close order, or must a create
    keep arrival order?
-5. When the grouping question moves up to branches (review-first flows), does the same key (author,
+6. When the grouping question moves up to branches (review-first flows), does the same key (author,
    or change set) decide the branch, or something the cluster declares, such as the namespace of a
    test environment?
