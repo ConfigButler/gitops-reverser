@@ -21,8 +21,9 @@ leave it out to keep messages as they were. Templates also receive `.Requests`, 
 `spec.message` should compare the part before the trailers.
 
 A `CommitRequest`'s `spec.message` may not contain a line starting with any `Audit-` key or
-`Commit-Request` followed by a colon, in any case: the API server refuses it, and a stored request
-that has one fails.
+`Commit-Request` followed by a colon, in any case, nor git's scissors line
+(`------------------------ >8 ------------------------`), which hides the trailers after it: the API
+server refuses it, and a stored request that has one fails.
 
 A `CommitRequest` waits, before it attaches, until the watch has queued every write made before it,
 up to 10 seconds. It is best effort: a save can still miss an earlier write, or hold a later one (see

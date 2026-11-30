@@ -156,7 +156,8 @@ that git reads as one of these keys would pass for the account, so `spec.message
 starting with any `Audit-` key or `Commit-Request` followed by a colon, in any case and with spaces
 before the colon. A CEL rule on the `CommitRequest` refuses it at
 creation, and `ValidateLiteralCommitMessage` refuses it again before the commit; one test keeps the
-two patterns equal. Readers that ignore a `---` in the body are named in
+two patterns equal. Both refuse git's scissors line too: git reads no trailer past one, whatever
+`--no-divider` says, so the block after it would not be read at all. Readers that ignore a `---` in the body are named in
 [commit-messages.md](../commit-messages.md#reading-the-trailers).
 
 ### Tests that came with it

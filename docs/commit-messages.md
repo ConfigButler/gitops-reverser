@@ -203,7 +203,9 @@ message that has one returns nothing of the block.
 A save's `spec.message` cannot carry these keys itself: a line starting with any key that begins
 with `Audit-`, a prefix the account reserves, or with `Commit-Request`, followed by a colon is
 refused, in any case and with spaces before the colon, as git reads them. The API server refuses it when the `CommitRequest`
-is created, and the worker refuses it again before it commits. A `---` line is allowed. A custom
+is created, and the worker refuses it again before it commits. So is git's scissors line,
+`# ------------------------ >8 ------------------------` after any comment string: git reads no
+trailer past it, `--no-divider` included. A `---` line is allowed. A custom
 template that renders trailer-shaped text after the block, or weak matches as `Audit-ID-Strong`
 lines, brings the problem back; that is its owner's choice.
 

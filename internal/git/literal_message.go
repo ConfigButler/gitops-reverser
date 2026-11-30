@@ -19,8 +19,15 @@ const generatedTrailerKeyPattern = `(?im)^(audit-[a-z0-9-]+|commit-request) *:`
 
 var generatedTrailerKey = regexp.MustCompile(generatedTrailerKeyPattern)
 
+// scissorsMark is the cut line git ends a message at when it reads trailers, whatever comment string
+// precedes it (wt_status_locate_end): the generated block after one is invisible to every trailer
+// reader, --no-divider included. The CEL rule on CommitRequest.spec.message refuses it too;
+// TestScissorsMark_IsTheCRDRule keeps the two equal.
+const scissorsMark = "------------------------ >8 ------------------------"
+
 // ValidateLiteralCommitMessage checks a literal override without altering its bytes. It refuses a
-// line with a generated trailer key (generatedTrailerKeyPattern).
+// line with a generated trailer key (generatedTrailerKeyPattern), and git's scissors line
+// (scissorsMark).
 // Empty means omission internally; the API schema rejects an explicitly empty field.
 func ValidateLiteralCommitMessage(message string) error {
 	if message == "" {
@@ -42,6 +49,10 @@ func ValidateLiteralCommitMessage(message string) error {
 	if generatedTrailerKey.MatchString(message) {
 		return errors.New("commit message must not contain a line starting with an Audit- key or " +
 			"Commit-Request followed by a colon: GitOps Reverser writes those trailers itself")
+	}
+	if strings.Contains(message, scissorsMark) {
+		return errors.New("commit message must not contain git's scissors line, " + scissorsMark +
+			": git reads no trailer after it, so it would hide the trailers GitOps Reverser writes")
 	}
 	return nil
 }

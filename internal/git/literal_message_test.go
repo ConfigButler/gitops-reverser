@@ -110,6 +110,45 @@ func TestGeneratedTrailerKeyPattern_IsTheCRDRule(t *testing.T) {
 	assert.Contains(t, rules, "!self.matches(r'"+generatedTrailerKeyPattern+"')")
 }
 
+// A scissors line hides every trailer after it from git, whatever the comment string before it, so a
+// save's message may not hold one. A "---" rule is no scissors line.
+func TestValidateLiteralCommitMessage_RefusesTheScissorsLine(t *testing.T) {
+	for _, message := range []string{
+		"fix: a\n\n# ------------------------ >8 ------------------------\nbody",
+		"fix: a\n\n; ------------------------ >8 ------------------------",
+	} {
+		require.ErrorContains(t, ValidateLiteralCommitMessage(message), "scissors line", "%q", message)
+	}
+	require.NoError(t, ValidateLiteralCommitMessage("fix: a\n\n# -------- >8 --------\nbody"))
+}
+
+// The CEL rule on CommitRequest.spec.message refuses the same scissors mark.
+func TestScissorsMark_IsTheCRDRule(t *testing.T) {
+	raw, err := os.ReadFile("../../config/crd/bases/configbutler.ai_commitrequests.yaml")
+	require.NoError(t, err)
+	var crd apiextensionsv1.CustomResourceDefinition
+	require.NoError(t, yaml.Unmarshal(raw, &crd))
+	message := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"].Properties["message"]
+	var rules []string
+	for _, rule := range message.XValidations {
+		rules = append(rules, rule.Rule)
+	}
+	assert.Contains(t, rules, "!self.contains('"+scissorsMark+"')")
+}
+
+// The reason the scissors line is refused: git's own trailer reader returns nothing past one, even
+// with --no-divider.
+func TestGeneratedBlock_AScissorsLineHidesIt(t *testing.T) {
+	message := withTrailers("fix: a\n\n# "+scissorsMark+"\nbody", LiveCommitMessageData{
+		CommitRequest: CommitRequestRef{Namespace: "team-a", Name: "save", UID: "uid-save"},
+	}.Trailers())
+	parse := exec.Command("git", "interpret-trailers", "--parse", "--no-divider")
+	parse.Stdin = strings.NewReader(message)
+	out, err := parse.Output()
+	require.NoError(t, err)
+	assert.Empty(t, strings.TrimSpace(string(out)))
+}
+
 // A message with a "---" line keeps the generated block readable: the two readers commit-messages.md
 // names ignore the divider and return the block, which plain interpret-trailers --parse does not.
 func TestGeneratedBlock_TheDocumentedReadersReturnItPastADivider(t *testing.T) {

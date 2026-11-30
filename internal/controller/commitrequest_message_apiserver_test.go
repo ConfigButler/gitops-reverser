@@ -42,6 +42,10 @@ var _ = Describe("CommitRequest spec.message on a real API server", func() {
 			Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%q: %v", message, err)
 			Expect(err.Error()).To(ContainSubstring("GitOps Reverser writes those trailers itself"))
 		}
+		// git reads no trailer past a scissors line, so one would hide the block.
+		err := create("scissors", "fix: a\n\n# ------------------------ >8 ------------------------\nbody")
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%v", err)
+		Expect(err.Error()).To(ContainSubstring("scissors line"))
 
 		const lookalike = "fix: a\n\n---\nAudit-IDs are listed below.\n  Audit-ID: indented\nX-Audit-ID: other"
 		Expect(create("lookalike-trailer", lookalike)).To(Succeed())

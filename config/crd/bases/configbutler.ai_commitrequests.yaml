@@ -134,7 +134,8 @@ spec:
 
                   A line may not start with a key that begins with Audit-, or with
                   Commit-Request, followed by a colon, in any case: the commit ends with
-                  those trailers, and GitOps Reverser writes them itself.
+                  those trailers, and GitOps Reverser writes them itself. Nor may it
+                  hold git's scissors line, which hides every trailer after it.
                 maxLength: 1024
                 minLength: 1
                 pattern: ^[^\x00-\x09\x0B-\x1F\x7F]*$
@@ -147,6 +148,9 @@ spec:
                     those trailers itself'
                   rule: '!self.matches(r''(?im)^(audit-[a-z0-9-]+|commit-request)
                     *:'')'
+                - message: 'message must not contain git''s scissors line: git reads
+                    no trailer after it'
+                  rule: '!self.contains(''------------------------ >8 ------------------------'')'
               whenNothingToCommit:
                 default: Resolve
                 description: |-
