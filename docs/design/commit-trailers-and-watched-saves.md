@@ -232,11 +232,15 @@ so once it answers, every write it handled is on the worker's queue ahead of any
   apply barrier has the same limit. A client team hits this: their editor stages deletes, so with
   write-then-save a staged delete can reach the worker after the save and commit alone under the
   generated message. Until the proposal below is built, a save that includes a delete files first
-  (`attach: Next`). A change key does not help: a keyed write that arrives after its change closed
-  opens a window of its own.
+  (`attach: Next`), and the client makes the delete once the request's `Ready` reason is
+  `WaitingForWindow`. Creating the request does not register it: the claim waits for the request's
+  own audit fact and the barrier first, and a delete that reaches the worker before the request
+  registers is in the window `attach: Next` closes. A change key does not help: a keyed write that
+  arrives after its change closed opens a window of its own.
 - **An object written before the save and again after it.** The list shows only its later version,
   so no mark covers the earlier write, and it can reach the worker after the save attached. It joins
-  the save's window when one is open, and the commit writes the object's later state either way.
+  the save's window when one is open. The commit writes the later state only if that write reaches
+  the worker before the window closes; otherwise the later state goes into a later commit.
 - **The assumption itself.** Kubernetes leaves `resourceVersion`s opaque; comparing them as numbers
   is what every etcd-backed API server allows in practice, not a promise. That is A2's own status:
   likely enough to build on, with timers as the bound.

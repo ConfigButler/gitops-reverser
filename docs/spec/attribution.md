@@ -177,10 +177,13 @@ first, and a uid-keyed fact always answers there. A second copy of that same fac
 would never be the one read. Storing it anyway costs the entry on every replica following the type,
 for the whole TTL, and again on every restart replay, and buys nothing.
 
-The one branch that files more than once is the uid case: `exact` (when the fact also has a
-resourceVersion) serves creates and updates, `latest` serves removals, and the two answer different
-questions about the same object. A fact whose own verb is a **removal** takes a third structure, the
-sticky removal pointer, which answers a question no later fact can: who asked for the deletion.
+The one branch that files more than once is the uid case. The uid and resourceVersion slot (when
+the fact also has a resourceVersion) answers creates and updates, as `uid_version`; the uid-latest
+slot answers removals, as `delete_uid_fallback`; the two answer different questions about the same
+object. A creating fact also fills a creation slot that no later write replaces, which answers who
+created the object, as `create_uid`: a `CommitRequest` asks it of itself. A fact whose own verb is a
+**removal** takes one more structure, the sticky removal pointer, which answers a question no later
+fact can, who asked for the deletion, as `delete_uid`.
 
 So the rule is: keep every field, file under exactly the keys a query could reach you by.
 

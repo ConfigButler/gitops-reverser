@@ -293,10 +293,12 @@ guarantee it, in either direction:
   editor that stages deletes and saves right after them loses the delete to a commit of its own.
   Until the barrier covers it
   ([proposal](commit-trailers-and-watched-saves.md#proposal-a-deletion-just-before-the-save)), such
-  a save files before its writes, with `attach: Next`.
+  a save files before its writes, with `attach: Next`, and makes them once the request's `Ready`
+  reason is `WaitingForWindow`: a write that reaches the worker before the request registers is in
+  the window `attach: Next` closes.
   An object written before the save and again after it shows only its later version to the
-  barrier's list, so its earlier write can arrive after the attach too; the commit writes the
-  later state either way.
+  barrier's list, so its earlier write can arrive after the attach too; the commit holds the later
+  state only if that write reaches the worker before the window closes.
 - **A save can hold a later write**: a write accepted after the save, that reaches the worker before
   the save attaches, joins the save's window. The barrier never waits for one: it marks each stream
   at the newest write not past the save.

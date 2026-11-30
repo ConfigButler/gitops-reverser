@@ -30,8 +30,8 @@ import (
 // and that an object written again after the save was not also written before it, whose earlier
 // version the list no longer shows. Where the first fails the barrier fails, and the save attaches
 // without it. The other two can let an earlier write reach the worker after the attach, where it
-// joins the save's window if one is open; an object written again after the save commits its later
-// state either way. The save's own timers bound every case.
+// joins the save's window if one is open; the save's commit holds an object's later state only if
+// that write too reaches the worker before the window closes. The save's own timers bound every case.
 
 // SaveBarrier marks every running stream of gitDest at the write a save, whose resourceVersion is
 // saveResourceVersion, must not overtake, has each call deliver once it has handled that write, and

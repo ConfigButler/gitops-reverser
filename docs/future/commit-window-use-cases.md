@@ -619,7 +619,9 @@ worth its latency.
    - **A keyless save keeps `attach: Next`**, at least for a save that includes a delete: until
      the barrier covers a deletion just before the save
      ([commit-trailers-and-watched-saves.md](../design/commit-trailers-and-watched-saves.md#proposal-a-deletion-just-before-the-save)),
-     filing the save first is the only order that holds it.
+     filing the save first is the only order that holds it. The delete then waits until the
+     request's `Ready` reason is `WaitingForWindow`: a delete that reaches the worker before the
+     request registers is in the window `attach: Next` closes.
 3. Which of the inputs outside the queue moves in first? Saves as watched entries are the one A2
    needs. Deadlines are the cheapest and remove the most reads of the clock; configuration changes
    need an effective point the event model has not fixed yet.

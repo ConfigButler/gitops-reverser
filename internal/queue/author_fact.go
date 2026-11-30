@@ -118,9 +118,10 @@ const (
 	// specific tier missed. It is also the tier that resolves what the deleted expander gave up on:
 	// a collection delete the API server sent no response body for.
 	AttributionCollectionScope AttributionResult = "collection_scope"
-	// AttributionCreateUID is the request that created this UID, found through the uid-latest slot:
-	// the answer to a creation query (FactQuery.Creation), which names no version. A CommitRequest's
-	// claim asks it to name the request's creator.
+	// AttributionCreateUID is the request that created this UID, read from its own creation slot,
+	// which only a creating fact fills and no later write replaces: the answer to a creation query
+	// (FactQuery.Creation), which names no version. A CommitRequest's claim asks it to name the
+	// request's creator.
 	AttributionCreateUID AttributionResult = "create_uid"
 	// AttributionAbsent means no usable author fact matched before the grace elapsed.
 	AttributionAbsent AttributionResult = "absent"
