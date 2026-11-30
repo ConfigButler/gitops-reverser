@@ -133,10 +133,11 @@ func eventCharge(request *WriteRequest) int64 {
 	return charge
 }
 
-// eventRetainedCharge is what keeping one event costs: its payload, and the overhead of one kept
-// item, which a delete with no object still carries.
+// eventRetainedCharge is what keeping one event costs: its payload, its request records, and the
+// overhead of one kept item, which a delete with no object still carries. The records are charged as
+// they stand, not cached with the payload: a window merges more into an event it keeps.
 func eventRetainedCharge(e *Event) int64 {
-	return eventPayloadSize(e) + pendingWriteOverheadBytes
+	return eventPayloadSize(e) + observedRequestsCharge(e.Requests) + pendingWriteOverheadBytes
 }
 
 // attachCharge is what a save is charged from enqueue until its message is in a decided write: its

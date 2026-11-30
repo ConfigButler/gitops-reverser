@@ -21,6 +21,7 @@ import (
 var commitRequestSchemaHashes = map[int]string{
 	1: "395df39c86bc4c0350eb2c476dd0ae02db2a7513f03962103416123b0cbb5476",
 	2: "41060fecb5109059cb04f03124c60d3166a1b3e8b55ee225382a556087a2f5fc",
+	3: "9bda989cfc8931b8690a52870ff14f61de1ec6921978449455159f11510a7fe7",
 }
 
 // commitRequestRevisionLine is the last line of the kind's description.

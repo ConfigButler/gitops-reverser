@@ -133,6 +133,7 @@ func (c *commitRequestCore) writeOutcome(
 			return current, false, nil
 		}
 		o.apply(current)
+		c.notes.appendTo(current)
 		err := p.store.updateStatus(ctx, current)
 		if err == nil {
 			return current, true, nil

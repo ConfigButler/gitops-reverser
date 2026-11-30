@@ -116,7 +116,9 @@ func latestCommitMessageForPath(g Gomega, checkoutDir, relPath string) string {
 }
 
 // commitTrailerKeys are the trailers GitOps Reverser ends a commit's message with.
-var commitTrailerKeys = []string{"Audit-ID", "Audit-ID-Omitted", "Commit-Request"}
+var commitTrailerKeys = []string{
+	"Audit-ID", "Audit-ID-Weak", "Audit-ID-Unattributed", "Audit-Matched", "Commit-Request",
+}
 
 // messageBeforeTrailers is a commit message without its trailer block: what the template, or a
 // save's message, put before it. A save's words must reach the commit verbatim, and they do, as

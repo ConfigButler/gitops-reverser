@@ -5,12 +5,15 @@ package controller
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 	itypes "github.com/ConfigButler/gitops-reverser/internal/types"
@@ -18,7 +21,8 @@ import (
 
 // These tests pin step 1 of docs/design/commit-trailers-and-watched-saves.md: a request is held until
 // the watch has queued every write accepted before it, and only then claimed and attached, so a save
-// filed after its writes reaches the branch worker after them.
+// filed after its writes reaches the branch worker after them. It is best effort
+// (docs/design/commit-account.md): a request that did not wait says so on Ready.
 
 // fakeBarrier answers a save barrier for streams streams, through answer.
 type fakeBarrier struct {
@@ -95,4 +99,77 @@ func TestCommitRequestBarrier_AnUnansweredBarrierIsPassedAtItsLimit(t *testing.T
 	f, _ := serveHeld(t, &fakeBarrier{streams: 1}, limit)
 	require.Len(t, f.calls, 1, "the request attaches at the limit")
 	assert.GreaterOrEqual(t, time.Since(start), limit)
+}
+
+// barrierCore is a core over one request "save", with barrier, its limit, and finalizer f.
+func barrierCore(
+	t *testing.T, barrier SaveBarrierFunc, limit time.Duration, f *fakeFinalizer,
+) (*commitRequestCore, commitRequestPath, client.Client) {
+	t.Helper()
+	c := newCommitRequestClient(t, nil, newCommitRequest("save"))
+	core := &commitRequestCore{reader: c, finalizer: f, barrier: barrier, barrierLimit: limit}
+	return core, controlPath(c), c
+}
+
+// A barrier that did not wait is said on Ready, from the claim through to the request's final status,
+// and a committed save stays Ready=True.
+func TestCommitRequestBarrier_ASaveThatDidNotWaitSaysSoThroughToItsFinalStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		barrier *fakeBarrier
+		note    string
+	}{
+		{"timed out", &fakeBarrier{streams: 1},
+			"; attached before every watch stream had caught up (timed out after 30ms)"},
+		{"not established", &fakeBarrier{err: errors.New(`the save's resourceVersion "x" is not a number`)},
+			`; attached without waiting for earlier writes: the barrier could not be established: ` +
+				`the save's resourceVersion "x" is not a number`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			core, path, c := barrierCore(t, tc.barrier.barrier, 30*time.Millisecond, &fakeFinalizer{})
+
+			serveStep(t, core, path, "save")
+			ready := commitRequestReady(t, c, "save")
+			require.NotNil(t, ready)
+			assert.Equal(t, metav1.ConditionUnknown, ready.Status)
+			assert.True(t, strings.HasSuffix(ready.Message, tc.note), "while it runs: %q", ready.Message)
+
+			core.finalizer = committed()
+			serveStep(t, core, path, "save")
+			ready = commitRequestReady(t, c, "save")
+			assert.Equal(t, metav1.ConditionTrue, ready.Status, "the save committed, and is not failed")
+			assert.Equal(t, crReasonCommitted, ready.Reason)
+			assert.True(t, strings.HasSuffix(ready.Message, tc.note), "in its final status: %q", ready.Message)
+			assert.Equal(t, 1, strings.Count(ready.Message, tc.note), "said once")
+		})
+	}
+}
+
+// A barrier every stream answered says nothing more.
+func TestCommitRequestBarrier_AWaitedBarrierAddsNothing(t *testing.T) {
+	barrier := &fakeBarrier{streams: 1, answer: func(deliver func()) { deliver() }}
+	core, path, c := barrierCore(t, barrier.barrier, 0, committed())
+	serveStep(t, core, path, "save")
+	ready := commitRequestReady(t, c, "save")
+	require.NotNil(t, ready)
+	assert.Equal(t, "the open commit window was closed, committed, and pushed", ready.Message)
+}
+
+// The barrier's list calls are under its deadline too: a list that does not return holds the save
+// for the limit, and the claim after it still runs on the step's own context.
+func TestCommitRequestBarrier_ASlowListIsBoundedByTheSameDeadline(t *testing.T) {
+	const limit = 30 * time.Millisecond
+	slowList := func(ctx context.Context, _ itypes.ResourceReference, _ string, _ func()) (int, error) {
+		<-ctx.Done() // a list that returns only once its context ends
+		return 0, ctx.Err()
+	}
+	core, path, c := barrierCore(t, slowList, limit, committed())
+	start := time.Now()
+	serveStep(t, core, path, "save")
+
+	assert.Less(t, time.Since(start), 5*time.Second, "the list did not hold the save past its limit")
+	ready := commitRequestReady(t, c, "save")
+	require.NotNil(t, ready)
+	assert.Equal(t, metav1.ConditionTrue, ready.Status, "the request attached and committed after the barrier")
+	assert.Contains(t, ready.Message, "timed out after 30ms")
 }

@@ -294,7 +294,7 @@ func (p PendingWrite) commitMetadata() (string, *gogit.CommitOptions, messageRes
 	case messageResolutionRequest:
 		// No requestTemplate: the message as written, then the trailers, as the default framing.
 		if err = ValidateLiteralCommitMessage(p.CommitMessage); err == nil {
-			message = withTrailers(p.CommitMessage, p.liveMessageData().Trailers)
+			message = withTrailers(p.CommitMessage, p.liveMessageData().Trailers())
 		}
 	case messageResolutionRequestTemplate:
 		// Validated on THIS arm too, not just the verbatim one. The literal reaches Git either
@@ -344,7 +344,7 @@ func (p PendingWrite) framedRequestMessage() (string, messageResolution) {
 	if err != nil {
 		log.Log.Error(err, "requestTemplate failed to render; committing the CommitRequest message verbatim",
 			"gitTarget", p.Target().Namespace+"/"+p.Target().Name)
-		return withTrailers(p.CommitMessage, p.liveMessageData().Trailers), messageResolutionRequestFallback
+		return withTrailers(p.CommitMessage, p.liveMessageData().Trailers()), messageResolutionRequestFallback
 	}
 	return framed, messageResolutionRequestTemplate
 }
@@ -407,7 +407,10 @@ func (w *BranchWorker) executeEventWrite(
 	first := !pendingWrite.actionsDecided
 	if first {
 		pendingWrite.actionsDecided = true
-		if !pendingWrite.keepsEveryObject() {
+		if pendingWrite.keepsEveryObject() {
+			pendingWrite.Events = unchangedNotRetained(pendingWrite.Events, changedBy)
+		} else {
+			logDroppedRequests(ctx, pendingWrite.Events, changedBy)
 			pendingWrite.Events = eventsThatChanged(pendingWrite.Events, changedBy)
 		}
 	}
@@ -461,6 +464,43 @@ func eventsThatChanged(events []Event, changedBy []bool) []Event {
 		}
 	}
 	return kept
+}
+
+// unchangedNotRetained is events with the records of each event whose plan changed nothing marked
+// not retained: a save keeps such an object in its commit, which writes no version of it. The
+// CommitEmpty commit of a window that changed nothing therefore carries its records, none retained.
+func unchangedNotRetained(events []Event, changedBy []bool) []Event {
+	if !slices.Contains(changedBy, false) {
+		return events
+	}
+	out := slices.Clone(events)
+	for i := range out {
+		if !changedBy[i] {
+			out[i].Requests = notRetained(out[i].Requests)
+		}
+	}
+	return out
+}
+
+// logDroppedRequests logs, at debug level, the records of each event whose plan changed nothing: the
+// object is not in the commit, so its records are not either. The log is where such a request can
+// still be traced.
+func logDroppedRequests(ctx context.Context, events []Event, changedBy []bool) {
+	logger := log.FromContext(ctx).V(1)
+	if !logger.Enabled() {
+		return
+	}
+	for i := range events {
+		if changedBy[i] {
+			continue
+		}
+		for _, record := range events[i].Requests {
+			logger.Info("Request record dropped: its object is not in the commit",
+				"auditID", record.AuditID, "match", string(record.Match),
+				"resource", events[i].Identifier.String(), "resourceVersion", record.ResourceVersion,
+				"reason", "the object's state already matches Git")
+		}
+	}
 }
 
 // planPendingWriteEvents plans a write's events onto the worktree, one GitTarget base at a time, and

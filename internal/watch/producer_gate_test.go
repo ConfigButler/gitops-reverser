@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/watch"
 
 	"github.com/ConfigButler/gitops-reverser/internal/git"
+	"github.com/ConfigButler/gitops-reverser/internal/queue"
 	"github.com/ConfigButler/gitops-reverser/internal/reconcile"
 	"github.com/ConfigButler/gitops-reverser/internal/types"
 )
@@ -82,10 +83,10 @@ type blockingAuthorResolver struct {
 
 func (b *blockingAuthorResolver) ResolveAuthor(
 	context.Context, AuthorQuery,
-) (git.UserInfo, git.AttributionOutcome, string) {
+) (git.UserInfo, git.AttributionOutcome, queue.AuthorResolution) {
 	close(b.entered)
 	<-b.release
-	return git.UserInfo{}, git.AttributionUnresolved, ""
+	return git.UserInfo{}, git.AttributionUnresolved, queue.AuthorResolution{Result: queue.AttributionAbsent}
 }
 
 // The replacement race the gate exists for: a retired producer paused mid-event must never enqueue

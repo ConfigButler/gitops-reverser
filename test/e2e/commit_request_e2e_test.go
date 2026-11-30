@@ -133,6 +133,8 @@ var _ = Describe("Save Request", Label("commit-request", "audit-consumer"), Orde
 				To(Equal([]string{fmt.Sprintf("%s/%s %s", testNs, commitRequestName, uid)}))
 			Expect(commitTrailerValues(Default, repo.CheckoutDir, reportedSHA, "Audit-ID")).
 				NotTo(BeEmpty(), "the attributed write is named by its audit ID")
+			Expect(commitTrailerValues(Default, repo.CheckoutDir, reportedSHA, "Audit-Matched")).
+				To(Equal([]string{"all"}), "every write the save observed was linked precisely")
 		}
 
 		// The wiring check for the metric instruments, made here because this is where the evidence
@@ -185,6 +187,26 @@ var _ = Describe("Save Request", Label("commit-request", "audit-consumer"), Orde
 		By("cleaning up the test Deployment and CommitRequest")
 		_, _ = kubectlRunInNamespace(testNs, "delete", "deployment", deployName, "--ignore-not-found=true")
 		_, _ = kubectlRunInNamespace(testNs, "delete", "commitrequest", commitRequestName, "--ignore-not-found=true")
+	})
+
+	// A save's message comes before the trailer block GitOps Reverser writes, so the API server refuses
+	// one carrying a line git would read as a generated trailer: no reader can take it for the account.
+	It("refuses a CommitRequest whose message carries an Audit-ID trailer of its own", func() {
+		manifest := fmt.Sprintf(`apiVersion: configbutler.ai/v1alpha3
+kind: CommitRequest
+metadata:
+  name: forged-trailer
+  namespace: %s
+spec:
+  gitTargetRef:
+    name: %s
+  message: %q
+`, testNs, gitTargetName, "fix: port\n\nAudit-ID: 0b7c9a2e-5c0f-4c8e-9a51-6d1f3e2b7a10")
+		out, err := kubectlRunWithStdin(testNs, manifest, "create", "-f", "-")
+		Expect(err).To(HaveOccurred(), "the API server must refuse the message: %s", out)
+		Expect(err.Error() + out).To(ContainSubstring("GitOps Reverser writes those trailers itself"))
+		_, getErr := kubectlRunInNamespace(testNs, "get", "commitrequest", "forged-trailer")
+		Expect(getErr).To(HaveOccurred(), "nothing was stored")
 	})
 
 	// The companion path: once a branch HAS been established (the previous spec's finalize created

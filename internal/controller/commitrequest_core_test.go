@@ -37,12 +37,12 @@ type fakeAuthors struct {
 
 func (f *fakeAuthors) ResolveAuthor(
 	_ context.Context, q watch.AuthorQuery,
-) (git.UserInfo, git.AttributionOutcome, string) {
+) (git.UserInfo, git.AttributionOutcome, queue.AuthorResolution) {
 	f.mu.Lock()
 	f.queries = append(f.queries, q)
 	f.mu.Unlock()
 	time.Sleep(f.delay)
-	return f.user, f.outcome, ""
+	return f.user, f.outcome, queue.AuthorResolution{Result: queue.AttributionAbsent}
 }
 
 func (f *fakeAuthors) lookups() int {
@@ -494,7 +494,7 @@ type factsArriveDuringTheWait struct {
 }
 
 func (f factsArriveDuringTheWait) ResolveAuthor(ctx context.Context, _ watch.AuthorQuery) (
-	git.UserInfo, git.AttributionOutcome, string,
+	git.UserInfo, git.AttributionOutcome, queue.AuthorResolution,
 ) {
 	var provider configv1alpha3.KubeProvider
 	if err := f.c.Get(ctx, f.provider, &provider); err == nil {
@@ -503,7 +503,7 @@ func (f factsArriveDuringTheWait) ResolveAuthor(ctx context.Context, _ watch.Aut
 		})
 		_ = f.c.Update(ctx, &provider)
 	}
-	return git.UserInfo{}, git.AttributionUnresolved, ""
+	return git.UserInfo{}, git.AttributionUnresolved, queue.AuthorResolution{Result: queue.AttributionAbsent}
 }
 
 // A provider whose first audit facts arrive while a request waits for its own is one that sends them:

@@ -390,7 +390,7 @@ func TestCommitEmpty_ARecordThatFailedToPushLandsInOrderAfterTheRemoteMoved(t *t
 	competingCommit, err := serverRepo.CommitObject(competing.Hash())
 	require.NoError(t, err)
 	assert.Equal(t, competingCommit.TreeHash, record.TreeHash, "and it is still empty after the replay")
-	assert.NotEqual(t, message, later.Message, "the later commit is on top of it")
+	assert.NotEqual(t, message, withoutTrailers(later.Message), "the later commit is on top of it")
 	assert.NotEqual(t, record.TreeHash, later.TreeHash, "and carries its own change")
 
 	res, ok := outcome(t, worker)

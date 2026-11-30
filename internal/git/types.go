@@ -727,13 +727,12 @@ type Event struct {
 	// has none": a ConfigMap or a Secret never carries one, only types with a spec do.
 	Generation int64
 
-	// AuditIDs are the audit IDs of the API requests whose effect this event's state carries: the
-	// one that produced it, as the attribution join matched it, and, once a commit window coalesced
-	// earlier events of the same object into this one, theirs before it, in arrival order and without
-	// repeats. PROVENANCE like ResourceVersion: they never reach a manifest, only the commit's
-	// trailers. Empty when attribution did not name the write, and for producers with no audit fact
-	// (reconcile, bootstrap, a resync).
-	AuditIDs []string
+	// Requests are the records of the API requests attribution linked to this event's state
+	// (ObservedRequest): the one the live watch observed, and, once a commit window coalesced
+	// earlier events of the same object into this one, theirs before it, no longer retained.
+	// PROVENANCE like ResourceVersion: they never reach a manifest, only the commit's account. Empty
+	// for producers that observed no write (reconcile, bootstrap, a resync).
+	Requests []ObservedRequest
 
 	// Operation is the admission operation (CREATE, UPDATE, DELETE).
 	Operation string
@@ -951,10 +950,10 @@ type ResourceRef struct {
 	//
 	// Guard it with {{with .Generation}}, which renders nothing for 0.
 	Generation int64
-	// AuditIDs are the audit IDs of the requests the commit carries for this resource, in the order
-	// the window collected them (Event.AuditIDs). Empty when attribution named no write. Unlike the
-	// Trailers block, it is never capped.
-	AuditIDs []string
+	// Requests are the records of the requests linked to this resource, in arrival order
+	// (Event.Requests): the retained one for the version the commit writes, and those of the
+	// observations it replaced.
+	Requests []ObservedRequest
 }
 
 // Label is the value of one label on this resource, and "" when it does not carry the label.
@@ -1015,11 +1014,17 @@ type LiveCommitMessageData struct {
 	// CommitRequest names the save that gave the commit its message; every field is empty when no
 	// save did.
 	CommitRequest CommitRequestRef
-	// Trailers is the commit's trailer block, ready to end a message: an Audit-ID line per request
-	// the commit carries (capped, with an Audit-ID-Omitted count), and a Commit-Request line when a
-	// save gave the message. Empty when there is nothing to say. The default templates end with it
-	// after a blank line ({{with .Trailers}}); a custom template includes it, or not, where it likes.
-	Trailers string
+	// The commit's account is derived from Resources, never stored beside it: see Requests, Account
+	// and Trailers (commit_trailers.go).
+}
+
+// RequestRef is one record of a commit's account with the resource it is about: an element of
+// LiveCommitMessageData.Requests.
+type RequestRef struct {
+	ObservedRequest
+
+	// Resource is the resource the record is about.
+	Resource ResourceRef
 }
 
 // CommitRequestRef names a CommitRequest in a commit message's template context.

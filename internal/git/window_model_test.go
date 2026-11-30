@@ -239,14 +239,41 @@ func (f *modelFootprint) union(other modelFootprint) modelFootprint {
 // modelEdit is one accepted write: seq is the order the worker accepted it in, and value is the
 // document's key, empty for a delete.
 type modelEdit struct {
-	seq    int
-	obj    string
-	value  string
-	op     string
-	charge int64
-	// auditIDs are the audit IDs the edit's state carries: its own write's, after those of the edits of
-	// the same object it replaced in its window.
-	auditIDs []string
+	seq   int
+	obj   string
+	value string
+	op    string
+	// bare is what keeping the edit's event costs without its request records.
+	bare int64
+	// requests are the records the edit's state carries: those of the edits of the same object it
+	// replaced in its window, no longer retained, then its own, without repeating an association.
+	requests []ObservedRequest
+}
+
+// charge is what keeping the edit costs: its event, and every record it carries.
+func (e modelEdit) charge() int64 { return e.bare + observedRequestsCharge(e.requests) }
+
+// modelKeepRequests is the records an edit carries once it replaces an edit holding held: held, none
+// retained, then each of own that is not already there by UID, version and audit ID, which instead
+// passes its retained on.
+func modelKeepRequests(held, own []ObservedRequest) []ObservedRequest {
+	var out []ObservedRequest
+	for _, r := range held {
+		r.Retained = false
+		out = append(out, r)
+	}
+	for _, r := range own {
+		found := false
+		for i := range out {
+			if out[i].UID == r.UID && out[i].ResourceVersion == r.ResourceVersion && out[i].AuditID == r.AuditID {
+				out[i].Retained, found = r.Retained, true
+			}
+		}
+		if !found {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 type modelSave struct {
@@ -591,13 +618,13 @@ func (m *windowModel) write(author string, edit modelEdit, pressure bool) {
 	}
 	w.footprint = footprint
 	if old, ok := w.latest[edit.obj]; ok {
-		w.charge -= old.charge
-		edit.auditIDs = mergeAuditIDs(old.auditIDs, edit.auditIDs)
+		w.charge -= old.charge()
+		edit.requests = modelKeepRequests(old.requests, edit.requests)
 	} else {
 		w.objs = append(w.objs, edit.obj)
 	}
 	w.latest[edit.obj] = edit
-	w.charge += edit.charge
+	w.charge += edit.charge()
 	w.lastWriteAt = m.now
 	if opened {
 		m.noteForeign()
@@ -777,20 +804,61 @@ func (m *windowModel) pendingCharge() int64 {
 	return charge
 }
 
-// modelTrailers is the trailer block the model expects on a commit of changes: an Audit-ID line per
-// write, in the order of the changes and, within one, of its writes, then the save's Commit-Request
-// line. Written out here rather than through commitTrailers, so the model checks the worker's.
+// modelTrailers is the trailer block the model expects on a commit of changes: an Audit-ID line for
+// each new audit ID of an exact or deletion match, in the order of the changes and, within one, of its
+// records; the weak and the unattributed records counted; Audit-Matched; then the save's
+// Commit-Request line. Written out here rather than through LiveCommitMessageData.Trailers, so the
+// model checks the worker's.
 func modelTrailers(changes []modelEdit, save *modelSave) string {
+	ids, records, weak, unattributed := modelAccount(changes)
 	var lines []string
-	for _, edit := range changes {
-		for _, id := range edit.auditIDs {
-			lines = append(lines, "Audit-ID: "+id)
+	for _, id := range ids {
+		lines = append(lines, "Audit-ID: "+id)
+	}
+	if records > 0 {
+		if weak > 0 {
+			lines = append(lines, fmt.Sprintf("Audit-ID-Weak: %d", weak))
+		}
+		if unattributed > 0 {
+			lines = append(lines, fmt.Sprintf("Audit-ID-Unattributed: %d", unattributed))
+		}
+		if weak+unattributed == 0 {
+			lines = append(lines, "Audit-Matched: all")
+		} else {
+			lines = append(lines, "Audit-Matched: partial")
 		}
 	}
 	if save != nil {
 		lines = append(lines, "Commit-Request: default/"+save.name+" uid-"+save.name)
 	}
 	return strings.Join(lines, "\n")
+}
+
+// modelAccount is the account of a commit of changes: the distinct audit IDs of its exact and
+// deletion matches in order, and how many records, weak ones and unattributed ones it has.
+func modelAccount(changes []modelEdit) ([]string, int, int, int) {
+	var ids []string
+	records, weak, unattributed := 0, 0, 0
+	listed := map[string]bool{}
+	for _, edit := range changes {
+		for _, r := range edit.requests {
+			records++
+			switch r.Match {
+			case MatchExact, MatchDeleteSticky, MatchDeleteCollectionBodyUID:
+				if r.AuditID != "" && !listed[r.AuditID] {
+					listed[r.AuditID] = true
+					ids = append(ids, r.AuditID)
+				}
+			case MatchAbsent:
+				unattributed++
+			case MatchLatest, MatchResourceVersion, MatchName, MatchDeleteCollectionScope:
+				weak++
+			case MatchNotAttempted:
+				// Never drawn: the model runs with attribution on (modelTiers).
+			}
+		}
+	}
+	return ids, records, weak, unattributed
 }
 
 func generatedMessage(changes []modelEdit) string {
@@ -1123,8 +1191,12 @@ func (m *windowModel) shutdown() {
 
 // windowModelRun drives one worker and one model with the same random inputs.
 type windowModelRun struct {
-	// audits numbers the run's writes, for their audit IDs.
-	audits    int
+	// audits numbers the run's writes, for their audit IDs and resourceVersions.
+	audits int
+	// observed is the last record each object's write carried, which a no-op write may deliver again.
+	observed map[string]ObservedRequest
+	// tiers draws the records, apart from rng, so drawing them leaves the run's steps as they were.
+	tiers     *rand.Rand
 	t         *testing.T
 	seed      int64
 	f         *echoFixture
@@ -1465,15 +1537,45 @@ func (r *windowModelRun) write(pressure bool) {
 	r.writeAs(author, obj, value, kind, pressure)
 }
 
+// modelTiers are the attribution tiers a write's record is drawn from.
+var modelTiers = []RequestMatch{
+	MatchExact, MatchExact, MatchExact, MatchDeleteSticky, MatchDeleteCollectionBodyUID, MatchLatest,
+	MatchResourceVersion, MatchName, MatchDeleteCollectionScope, MatchAbsent,
+}
+
+// record is the request record of the run's next write of obj: a tier drawn at random, an audit ID
+// unless no fact matched, and a version of its own. A no-op write sometimes delivers the object's last
+// record again, as a list after a gap repeats a version: the same association.
+func (r *windowModelRun) record(obj, kind string) ObservedRequest {
+	if r.tiers == nil {
+		r.tiers = rand.New(rand.NewSource(r.seed))
+	}
+	if last, ok := r.observed[obj]; ok && kind == "no-op" && r.tiers.Intn(2) == 0 {
+		return last
+	}
+	r.audits++
+	tier := modelTiers[r.tiers.Intn(len(modelTiers))]
+	record := ObservedRequest{Match: tier, Retained: true, UID: "uid-" + obj,
+		ResourceVersion: strconv.Itoa(r.audits), Source: "default/local"}
+	if tier != MatchAbsent {
+		record.AuditID, record.Verb = "audit-"+strconv.Itoa(r.audits), "update"
+	}
+	if r.observed == nil {
+		r.observed = map[string]ObservedRequest{}
+	}
+	r.observed[obj] = record
+	return record
+}
+
 // writeAs is the live write of obj to value by author.
 func (r *windowModelRun) writeAs(author, obj, value, kind string, pressure bool) {
 	event := r.event(author, obj, value)
-	r.audits++
-	auditID := "audit-" + strconv.Itoa(r.audits)
-	event.AuditIDs = []string{auditID}
-	r.notef("%s %s %s=%q pressure=%v audit=%s", author, kind, obj, value, pressure, auditID)
-	edit := modelEdit{obj: obj, value: value, op: event.Operation, charge: eventRetainedCharge(&event),
-		auditIDs: []string{auditID}}
+	bare := eventRetainedCharge(&event)
+	record := r.record(obj, kind)
+	event.Requests = []ObservedRequest{record}
+	r.notef("%s %s %s=%q pressure=%v audit=%q tier=%s rv=%s", author, kind, obj, value, pressure, record.AuditID,
+		record.Match, record.ResourceVersion)
+	edit := modelEdit{obj: obj, value: value, op: event.Operation, bare: bare, requests: event.Requests}
 	item := WorkItem{Request: &WriteRequest{Events: []Event{event}}}
 	if pressure {
 		limit := r.f.worker.branchBufferMaxBytes

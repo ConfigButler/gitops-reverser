@@ -334,21 +334,34 @@ spec:
                           - LabelValues "key": the distinct values of one label across Resources.
                           - LabelValue "key": the value of one label that every resource shares,
                             or empty when they differ.
-                          - Trailers: the commit's trailer block, or empty: an Audit-ID line per
-                            API request the commit carries, and a Commit-Request line when a
-                            CommitRequest gave the message.
+                          - Trailers: the commit's trailer block, or empty. It has an Audit-ID
+                            line for each request linked precisely to an object the commit
+                            writes, each ID once; Audit-ID-Weak and Audit-ID-Unattributed, the
+                            counts of the other requests; Audit-Matched, "all" or "partial"; and
+                            a Commit-Request line when a CommitRequest gave the message. With
+                            author attribution off it has no Audit lines.
+                          - Requests: every request record of the commit, each with its Resource.
+                          - Account: the Observed, Precise, Weak and Unattributed record counts,
+                            and AllObservedMatched, true when every record is precise.
                           - CommitRequest: the Namespace, Name and UID of that CommitRequest.
 
                           The built-in template ends with the trailer block after a blank line. A
                           custom template has trailers only where it renders .Trailers.
 
                           Each resource has Operation, Group, Version, Resource, Kind, Namespace,
-                          Name, APIVersion, ResourceVersion, Generation, Labels and AuditIDs, the
-                          audit IDs of its requests. Namespace is "_cluster" for a cluster-scoped
-                          resource. Read one label with {{.Label "key"}}; {{.Labels.key}} fails
-                          the commit for a resource without that label. Kind and Labels are empty
-                          for a deletion, ResourceVersion can be empty, and Generation is 0 for a
-                          kind without a spec, so guard them with {{with}}.
+                          Name, APIVersion, ResourceVersion, Generation, Labels and Requests, its
+                          request records. Namespace is "_cluster" for a cluster-scoped resource.
+                          Read one label with {{.Label "key"}}; {{.Labels.key}} fails the commit
+                          for a resource without that label. Kind and Labels are empty for a
+                          deletion, ResourceVersion can be empty, and Generation is 0 for a kind
+                          without a spec, so guard them with {{with}}.
+
+                          A request record has AuditID, empty when no request was found; Match,
+                          the attribution tier; Linkage, one of "version", "deletion", "weak",
+                          "none" or "not_attempted"; Precise; Retained, false for a version a
+                          later one replaced; Verb, ResourceVersion, StageTimestamp, UID and
+                          Source. A record links a request to an object; it does not prove the
+                          request made the change.
 
                           A CommitRequest's message replaces this template without changing the
                           author; spec.commit.message.requestTemplate can wrap that message.

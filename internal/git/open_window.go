@@ -114,21 +114,20 @@ func (w *openWindow) canAppend(e Event) bool {
 		e.GitTargetNamespace == w.GitTargetNamespace
 }
 
-// add records an event in the window. If the path was already present the
-// event replaces the previous one (last-write-wins inside a single window), which
-// it returns; otherwise pathOrder is extended.
-func (w *openWindow) add(e Event) (Event, bool) {
+// add records an event in the window. If the path was already present the event replaces the
+// previous one (last-write-wins inside a single window), which it returns; otherwise pathOrder is
+// extended. stored is the event as the window keeps it: a replacing event keeps the records of the one
+// it replaced, no longer retained, before its own (mergeObservedRequests).
+func (w *openWindow) add(e Event) (Event, Event, bool) {
 	key := windowPathKey(e, w.writer)
 	replaced, exists := w.pathToEvent[key]
 	if !exists {
 		w.pathOrder = append(w.pathOrder, key)
 	} else {
-		// The replaced write's effect is in this event's state, so the commit carries its request
-		// too: its audit IDs come first, then this event's.
-		e.AuditIDs = mergeAuditIDs(replaced.AuditIDs, e.AuditIDs)
+		e.Requests = mergeObservedRequests(replaced.Requests, e.Requests)
 	}
 	w.pathToEvent[key] = e
-	return replaced, exists
+	return e, replaced, exists
 }
 
 // orderedEvents returns one event per distinct path, in the order paths were
@@ -192,7 +191,7 @@ func buildLiveCommitMessageData(
 			// empty for it.
 			ResourceVersion: e.ResourceVersion,
 			Generation:      e.Generation,
-			AuditIDs:        e.AuditIDs,
+			Requests:        e.Requests,
 		})
 	}
 	return LiveCommitMessageData{
@@ -202,6 +201,5 @@ func buildLiveCommitMessageData(
 		Operations:     operations,
 		Resources:      resources,
 		RequestMessage: requestMessage,
-		Trailers:       commitTrailers(resources, CommitRequestRef{}),
 	}
 }

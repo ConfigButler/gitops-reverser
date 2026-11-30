@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/watch"
 
 	"github.com/ConfigButler/gitops-reverser/internal/git"
+	"github.com/ConfigButler/gitops-reverser/internal/queue"
 	"github.com/ConfigButler/gitops-reverser/internal/reconcile"
 	"github.com/ConfigButler/gitops-reverser/internal/telemetry"
 	"github.com/ConfigButler/gitops-reverser/internal/types"
@@ -213,11 +214,13 @@ type recordingAuthors struct{}
 
 func (recordingAuthors) ResolveAuthor(
 	_ context.Context, query AuthorQuery,
-) (git.UserInfo, git.AttributionOutcome, string) {
+) (git.UserInfo, git.AttributionOutcome, queue.AuthorResolution) {
 	if query.Name == "a" {
-		return git.UserInfo{Username: "alice"}, git.AttributionResolved, "audit-" + query.Name
+		return git.UserInfo{Username: "alice"}, git.AttributionResolved, queue.AuthorResolution{
+			Result: queue.AttributionExact, Fact: queue.AuthorFact{Author: "alice", AuditID: "audit-" + query.Name},
+		}
 	}
-	return git.UserInfo{}, git.AttributionUnresolved, ""
+	return git.UserInfo{}, git.AttributionUnresolved, queue.AuthorResolution{Result: queue.AttributionAbsent}
 }
 
 // replayMode is how a session gathers its snapshot.
@@ -424,8 +427,13 @@ func TestDesiredStateChangeFilter_AReplayedStatusUpdateStaysOutOfAnotherAuthorsW
 		for _, event := range accepted {
 			assert.Equal(t, "a", event.Identifier.Name)
 			assert.Equal(t, "alice", event.UserInfo.Username)
-			assert.Equal(t, []string{"audit-a"}, event.AuditIDs,
-				"the matched fact's audit ID rides on the event, for the commit's trailers")
+			require.Len(t, event.Requests, 1, "the event carries the record of its request")
+			record := event.Requests[0]
+			assert.Equal(t, "audit-a", record.AuditID,
+				"the matched fact's audit ID rides on the event, for the commit's account")
+			assert.Equal(t, git.MatchExact, record.Match)
+			assert.True(t, record.Retained)
+			assert.Equal(t, event.ResourceVersion, record.ResourceVersion)
 		}
 		assert.Equal(t, int64(1), unchangedEvents(t, reader, h.gitDest))
 	})

@@ -1436,12 +1436,14 @@ func (l *branchWorkerEventLoop) appendLiveEvent(event Event) {
 				"decision", decisionWriteJoinedWindow)
 		}
 		window.footprint = proven
-		// The window keeps one event per path, so a replaced one stops being charged.
-		if replaced, ok := window.add(event); ok {
+		// The window keeps one event per path, so a replaced one stops being charged, and the one it
+		// keeps is charged with the records it took over.
+		stored, replaced, ok := window.add(event)
+		if ok {
 			l.windows.charge(window, -eventRetainedCharge(&replaced))
 		}
 		window.lastWriteAt = l.w.now()
-		l.windows.charge(window, eventRetainedCharge(&event))
+		l.windows.charge(window, eventRetainedCharge(&stored))
 
 		if opened {
 			// A waiting CommitRequest gets the new window BEFORE anything can close it: before the
@@ -2653,7 +2655,7 @@ func (w *BranchWorker) tightenPendingPruneModes(ctx context.Context, pendingWrit
 func (w *BranchWorker) estimateEventsSize(events []Event) int64 {
 	var total int64
 	for i := range events {
-		total += eventPayloadSize(&events[i])
+		total += eventPayloadSize(&events[i]) + observedRequestsCharge(events[i].Requests)
 	}
 	return total
 }

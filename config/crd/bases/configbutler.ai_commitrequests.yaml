@@ -60,7 +60,7 @@ spec:
           spec is immutable, and status.commit reports the commit once it is on the
           remote.
 
-          Schema revision 2, compatible from revision 2.
+          Schema revision 3, compatible from revision 2.
         properties:
           apiVersion:
             description: |-
@@ -131,6 +131,10 @@ spec:
                   It is 1–1024 characters and must contain a non-whitespace character.
                   Newlines are allowed, for a subject and body; tabs and other control
                   characters are rejected.
+
+                  A line may not start with Audit-ID, Audit-Matched or Commit-Request
+                  followed by a colon, in any case: the commit ends with those trailers,
+                  and GitOps Reverser writes them itself.
                 maxLength: 1024
                 minLength: 1
                 pattern: ^[^\x00-\x09\x0B-\x1F\x7F]*$
@@ -138,6 +142,11 @@ spec:
                 x-kubernetes-validations:
                 - message: message must contain a non-whitespace character
                   rule: self.matches(r'[^\s\x{0085}\x{00A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}]')
+                - message: 'message must not contain a line starting with Audit-ID,
+                    Audit-Matched or Commit-Request followed by a colon: GitOps Reverser
+                    writes those trailers itself'
+                  rule: '!self.matches(r''(?im)^(audit-id(-[a-z0-9-]*)?|audit-matched|commit-request)
+                    *:'')'
               whenNothingToCommit:
                 default: Resolve
                 description: |-

@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package controller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	configbutleraiv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
+	itypes "github.com/ConfigButler/gitops-reverser/internal/types"
+)
+
+// A save's barrier (docs/design/commit-trailers-and-watched-saves.md, step 1, and
+// docs/design/commit-account.md): before a request is claimed, it waits until every running watch
+// stream of its GitTarget has handled the writes accepted before it. It is best effort in both
+// directions: a save can still miss an earlier write (past the limit, when the barrier cannot be
+// established, or for a deletion no list shows), and can hold a later one. When it did not wait, the
+// request's Ready message says so, through to its final status, without failing the save.
+
+// SaveBarrierFunc marks every running watch stream of gitDest at the write a save, at
+// saveResourceVersion, must not overtake, has each call deliver once it is past it, and returns how
+// many will. *watch.Manager's SaveBarrier satisfies it.
+type SaveBarrierFunc func(
+	ctx context.Context, gitDest itypes.ResourceReference, saveResourceVersion string, deliver func(),
+) (int, error)
+
+// saveBarrierLimit bounds the whole barrier: its list calls and its wait. A stream that stopped never
+// answers, and an audit wait ends within its grace, so the limit is a backstop: past it the request
+// attaches as it would have without the barrier, and its own timers bound the rest.
+const saveBarrierLimit = 10 * time.Second
+
+// barrierEnd is how a request's barrier ended.
+type barrierEnd int
+
+const (
+	// barrierSkipped is no barrier: none is configured, or the request's step was canceled.
+	barrierSkipped barrierEnd = iota
+	// barrierWaited is a barrier every stream answered.
+	barrierWaited
+	// barrierTimedOut is a barrier its limit ended, in its lists or its wait.
+	barrierTimedOut
+	// barrierNotEstablished is a barrier that could not be placed.
+	barrierNotEstablished
+)
+
+// barrierResult is how a request's barrier ended, and why when it could not be established.
+type barrierResult struct {
+	end    barrierEnd
+	limit  time.Duration
+	reason string
+}
+
+// note is what the request's Ready message adds for a barrier that did not wait, or "".
+func (r barrierResult) note() string {
+	switch r.end {
+	case barrierTimedOut:
+		return fmt.Sprintf("; attached before every watch stream had caught up (timed out after %s)", r.limit)
+	case barrierNotEstablished:
+		return "; attached without waiting for earlier writes: the barrier could not be established: " + r.reason
+	case barrierSkipped, barrierWaited:
+		return ""
+	default:
+		return ""
+	}
+}
+
+// awaitEarlierWrites holds the request until every running watch stream of its GitTarget has queued
+// the writes accepted before it, so a save filed after its writes reaches the branch worker after
+// them, even when its own audit fact arrived first. It runs before the claim, so the first attach is
+// the one it orders. The request and its writes are on one API server: the control-cluster path owns a
+// request only for an in-cluster KubeProvider, and a source-cluster path only for its own.
+//
+// The barrier's list calls and its wait run under one deadline, saveBarrierLimit; the claim after it
+// keeps the step's own context, so an expired barrier still attaches.
+func (c *commitRequestCore) awaitEarlierWrites(
+	ctx context.Context, p commitRequestPath, cr *configbutleraiv1alpha3.CommitRequest,
+	target *configbutleraiv1alpha3.GitTarget,
+) barrierResult {
+	if c.barrier == nil {
+		return barrierResult{end: barrierSkipped}
+	}
+	limit := c.barrierLimit
+	if limit == 0 {
+		limit = saveBarrierLimit
+	}
+	bounded, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	start := time.Now()
+	name := client.ObjectKeyFromObject(cr)
+	var answered atomic.Int64
+	answer := make(chan struct{}, 1)
+	deliver := func() {
+		answered.Add(1)
+		select {
+		case answer <- struct{}{}:
+		default:
+		}
+	}
+	gitDest := itypes.NewResourceReference(target.Name, target.Namespace)
+	streams, err := c.barrier(bounded, gitDest, cr.ResourceVersion, deliver)
+	if err != nil {
+		if ctx.Err() != nil {
+			return barrierResult{end: barrierSkipped}
+		}
+		if errors.Is(bounded.Err(), context.DeadlineExceeded) {
+			p.log.Info("CommitRequest attaches before every watch stream reached it", "name", name,
+				"reason", err.Error(), "waited", limit.String())
+			return barrierResult{end: barrierTimedOut, limit: limit}
+		}
+		p.log.Info("CommitRequest attaches without waiting for the writes before it", "name", name,
+			"reason", err.Error())
+		return barrierResult{end: barrierNotEstablished, reason: err.Error()}
+	}
+	for answered.Load() < int64(streams) {
+		select {
+		case <-answer:
+		case <-bounded.Done():
+			if ctx.Err() != nil {
+				return barrierResult{end: barrierSkipped}
+			}
+			p.log.Info("CommitRequest attaches before every watch stream reached it", "name", name,
+				"streams", streams, "answered", answered.Load(), "waited", limit.String())
+			return barrierResult{end: barrierTimedOut, limit: limit}
+		}
+	}
+	p.log.V(1).Info("CommitRequest waited for the writes before it", "name", name,
+		"streams", streams, "waited", time.Since(start).String())
+	return barrierResult{end: barrierWaited}
+}
+
+// barrierNotes holds the barrier note of each request a core claimed, by name and UID, until the
+// request is finished or gone. It is in memory: a restart loses the request's attach anyway.
+type barrierNotes struct {
+	notes sync.Map // types.NamespacedName -> barrierNote
+}
+
+type barrierNote struct {
+	uid  types.UID
+	note string
+}
+
+// remember records cr's barrier note; an empty one records nothing.
+func (n *barrierNotes) remember(cr *configbutleraiv1alpha3.CommitRequest, note string) {
+	if note == "" {
+		return
+	}
+	n.notes.Store(client.ObjectKeyFromObject(cr), barrierNote{uid: cr.UID, note: note})
+}
+
+// appendTo adds cr's barrier note, if any, to its Ready message. It follows every write of that
+// message, which always writes it afresh.
+func (n *barrierNotes) appendTo(cr *configbutleraiv1alpha3.CommitRequest) {
+	value, ok := n.notes.Load(client.ObjectKeyFromObject(cr))
+	if !ok {
+		return
+	}
+	note, _ := value.(barrierNote)
+	if note.uid != cr.UID {
+		return
+	}
+	if ready := apimeta.FindStatusCondition(cr.Status.Conditions, ConditionTypeReady); ready != nil {
+		ready.Message += note.note
+	}
+}
+
+// forget drops the note of the request at key.
+func (n *barrierNotes) forget(key types.NamespacedName) {
+	n.notes.Delete(key)
+}
