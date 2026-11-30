@@ -122,6 +122,10 @@ func (w *openWindow) add(e Event) (Event, bool) {
 	replaced, exists := w.pathToEvent[key]
 	if !exists {
 		w.pathOrder = append(w.pathOrder, key)
+	} else {
+		// The replaced write's effect is in this event's state, so the commit carries its request
+		// too: its audit IDs come first, then this event's.
+		e.AuditIDs = mergeAuditIDs(replaced.AuditIDs, e.AuditIDs)
 	}
 	w.pathToEvent[key] = e
 	return replaced, exists
@@ -188,6 +192,7 @@ func buildLiveCommitMessageData(
 			// empty for it.
 			ResourceVersion: e.ResourceVersion,
 			Generation:      e.Generation,
+			AuditIDs:        e.AuditIDs,
 		})
 	}
 	return LiveCommitMessageData{
@@ -197,5 +202,6 @@ func buildLiveCommitMessageData(
 		Operations:     operations,
 		Resources:      resources,
 		RequestMessage: requestMessage,
+		Trailers:       commitTrailers(resources, CommitRequestRef{}),
 	}
 }

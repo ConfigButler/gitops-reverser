@@ -47,7 +47,7 @@ func TestShutdown_TheLastWindowIsPushedOnceTheManagerCancels(t *testing.T) {
 	assert.Contains(t, configMapFileNames(t, f.repoDir), "saved-at-shutdown.yaml")
 	tip := remoteTip(t, f.repoDir)
 	assert.Equal(t, tip.Hash.String(), res.Commit, "the save reports the commit on the remote")
-	assert.Equal(t, message, tip.Message)
+	assert.Equal(t, message, withoutTrailers(tip.Message))
 }
 
 // The shutdown's work is bounded: a remote that stalls the last push is cut off at
@@ -95,7 +95,7 @@ func TestShutdown_AWorkerStoppedWhileTheProcessRunsPushesItsLastWindow(t *testin
 	assert.Equal(t, FinalizeCommitted, res.Outcome)
 	tip := remoteTip(t, f.repoDir)
 	assert.Equal(t, tip.Hash.String(), res.Commit, "the save reports the commit on the remote")
-	assert.Equal(t, message, tip.Message)
+	assert.Equal(t, message, withoutTrailers(tip.Message))
 }
 
 // The work context ends once the loop has exited, not workerShutdownBudget later, whatever made it

@@ -334,14 +334,21 @@ spec:
                           - LabelValues "key": the distinct values of one label across Resources.
                           - LabelValue "key": the value of one label that every resource shares,
                             or empty when they differ.
+                          - Trailers: the commit's trailer block, or empty: an Audit-ID line per
+                            API request the commit carries, and a Commit-Request line when a
+                            CommitRequest gave the message.
+                          - CommitRequest: the Namespace, Name and UID of that CommitRequest.
+
+                          The built-in template ends with the trailer block after a blank line. A
+                          custom template has trailers only where it renders .Trailers.
 
                           Each resource has Operation, Group, Version, Resource, Kind, Namespace,
-                          Name, APIVersion, ResourceVersion, Generation and Labels. Namespace is
-                          "_cluster" for a cluster-scoped resource. Read one label with
-                          {{.Label "key"}}; {{.Labels.key}} fails the commit for a resource without
-                          that label. Kind and Labels are empty for a deletion, ResourceVersion
-                          can be empty, and Generation is 0 for a kind without a spec, so guard
-                          them with {{with}}.
+                          Name, APIVersion, ResourceVersion, Generation, Labels and AuditIDs, the
+                          audit IDs of its requests. Namespace is "_cluster" for a cluster-scoped
+                          resource. Read one label with {{.Label "key"}}; {{.Labels.key}} fails
+                          the commit for a resource without that label. Kind and Labels are empty
+                          for a deletion, ResourceVersion can be empty, and Generation is 0 for a
+                          kind without a spec, so guard them with {{with}}.
 
                           A CommitRequest's message replaces this template without changing the
                           author; spec.commit.message.requestTemplate can wrap that message.
@@ -361,8 +368,9 @@ spec:
                           is used only for a commit whose CommitRequest supplied a message, and gets
                           liveTemplate's fields plus RequestMessage, the message as written; template
                           syntax inside the message stays literal. Omitted, the message is committed
-                          as written. A template that never renders RequestMessage is rejected, and
-                          one that fails at commit time commits the message as written.
+                          as written, then the trailer block after a blank line. A template that
+                          never renders RequestMessage is rejected, and one that fails at commit
+                          time commits the message as written, then the trailer block.
                         type: string
                     type: object
                   window:

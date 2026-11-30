@@ -79,14 +79,14 @@ func TestAuthorResolver_CollectionDeleteResolvesByUIDMembership(t *testing.T) {
 	resolver, index := newIndexResolver(t, 0)
 	applyFact(index, collectionFact("", []string{"uid-1", "uid-2"}))
 
-	ui, outcome := resolver.ResolveAuthor(context.Background(), removalQuery("uid-1", nil))
+	ui, outcome, _ := resolver.ResolveAuthor(context.Background(), removalQuery("uid-1", nil))
 
 	require.Equal(t, git.AttributionResolved, outcome)
 	assert.Equal(t, "alice", ui.Username)
 
 	// An object the collection did not cover falls through to the scope tier, which a no-selector
 	// collection also accepts — the point of the uid tier is precision, not exclusion.
-	_, outcome = resolver.ResolveAuthor(context.Background(), removalQuery("uid-elsewhere", nil))
+	_, outcome, _ = resolver.ResolveAuthor(context.Background(), removalQuery("uid-elsewhere", nil))
 	assert.Equal(t, git.AttributionResolved, outcome)
 }
 
@@ -103,7 +103,7 @@ func TestAuthorResolver_BodylessCollectionDeleteResolvesByScope(t *testing.T) {
 	resolver, index := newIndexResolver(t, 0)
 	applyFact(index, collectionFact("app=web", nil))
 
-	ui, outcome := resolver.ResolveAuthor(context.Background(),
+	ui, outcome, _ := resolver.ResolveAuthor(context.Background(),
 		removalQuery("uid-1", map[string]string{"app": "web"}))
 
 	require.Equal(t, git.AttributionResolved, outcome,
@@ -119,7 +119,7 @@ func TestAuthorResolver_CollectionScopeDoesNotClaimUnselectedObjects(t *testing.
 	resolver, index := newIndexResolver(t, 0)
 	applyFact(index, collectionFact("app=web", nil))
 
-	_, outcome := resolver.ResolveAuthor(context.Background(),
+	_, outcome, _ := resolver.ResolveAuthor(context.Background(),
 		removalQuery("uid-1", map[string]string{"app": "db"}))
 
 	assert.Equal(t, git.AttributionUnresolved, outcome)
@@ -133,7 +133,7 @@ func TestAuthorResolver_CollectionScopeIsNamespaceBound(t *testing.T) {
 
 	query := removalQuery("uid-1", nil)
 	query.Namespace = "team-b"
-	_, outcome := resolver.ResolveAuthor(context.Background(), query)
+	_, outcome, _ := resolver.ResolveAuthor(context.Background(), query)
 
 	assert.Equal(t, git.AttributionUnresolved, outcome)
 }
@@ -154,12 +154,12 @@ func TestAuthorResolver_RouteIsolatesOtherwiseIdenticalFacts(t *testing.T) {
 		AuditRoute: indexTestRoute, GVR: configmapsResolverGVR,
 		UID: "uid-1", ResourceVersion: "101", Namespace: "team-a", ExactCapable: true,
 	}
-	_, outcome := resolver.ResolveAuthor(context.Background(), query)
+	_, outcome, _ := resolver.ResolveAuthor(context.Background(), query)
 	assert.Equal(t, git.AttributionUnresolved, outcome,
 		"a fact from another cluster's audit route must not name this object's author")
 
 	query.AuditRoute = "prod-us-1"
-	ui, outcome := resolver.ResolveAuthor(context.Background(), query)
+	ui, outcome, _ := resolver.ResolveAuthor(context.Background(), query)
 	require.Equal(t, git.AttributionResolved, outcome)
 	assert.Equal(t, "carol", ui.Username)
 }
@@ -179,7 +179,7 @@ func TestAuthorResolver_WaitsForAFactDeliveredDuringTheGrace(t *testing.T) {
 	}()
 
 	start := time.Now()
-	ui, outcome := resolver.ResolveAuthor(context.Background(), AuthorQuery{
+	ui, outcome, _ := resolver.ResolveAuthor(context.Background(), AuthorQuery{
 		AuditRoute: indexTestRoute, GVR: configmapsResolverGVR,
 		UID: "uid-1", ResourceVersion: "101", Namespace: "team-a", ExactCapable: true,
 	})
@@ -198,7 +198,7 @@ func TestAuthorResolver_CancelledContextEndsTheWait(t *testing.T) {
 	cancel()
 
 	start := time.Now()
-	_, outcome := resolver.ResolveAuthor(ctx, AuthorQuery{
+	_, outcome, _ := resolver.ResolveAuthor(ctx, AuthorQuery{
 		AuditRoute: indexTestRoute, GVR: configmapsResolverGVR,
 		UID: "uid-1", ResourceVersion: "101", Namespace: "team-a", ExactCapable: true,
 	})

@@ -76,7 +76,7 @@ func TestAuthorResolver_HumanHit(t *testing.T) {
 	}
 	r := NewAuthorResolver(lookup, DefaultAttributionGraceWindow, logr.Discard(), nil)
 
-	ui, outcome := r.ResolveAuthor(context.Background(), resolverQuery("prod-eu-1", "uid-1", "101", true))
+	ui, outcome, _ := r.ResolveAuthor(context.Background(), resolverQuery("prod-eu-1", "uid-1", "101", true))
 	require.Equal(t, git.AttributionResolved, outcome)
 	assert.Equal(t, "alice", ui.Username)
 	assert.Equal(t, "a@x.io", ui.Email)
@@ -101,7 +101,7 @@ func TestAuthorResolver_ServiceAccountIsNamed(t *testing.T) {
 	}
 	r := NewAuthorResolver(lookup, DefaultAttributionGraceWindow, logr.Discard(), nil)
 
-	ui, outcome := r.ResolveAuthor(context.Background(), resolverQuery("prod-eu-1", "uid-1", "101", true))
+	ui, outcome, _ := r.ResolveAuthor(context.Background(), resolverQuery("prod-eu-1", "uid-1", "101", true))
 	require.Equal(t, git.AttributionResolved, outcome,
 		"a matched service account is named, not collapsed to the committer")
 	assert.Equal(t, sa, ui.Username)
@@ -140,7 +140,7 @@ func TestAuthorResolver_UserAndServiceAccountShareOneTier(t *testing.T) {
 			},
 		}
 		r := NewAuthorResolver(lookup, DefaultAttributionGraceWindow, logr.Discard(), nil)
-		_, outcome := r.ResolveAuthor(context.Background(), resolverQuery("prod-eu-1", "uid-1", "101", true))
+		_, outcome, _ := r.ResolveAuthor(context.Background(), resolverQuery("prod-eu-1", "uid-1", "101", true))
 		require.Equal(t, git.AttributionResolved, outcome)
 	}
 
@@ -173,7 +173,7 @@ func TestAuthorResolver_RemovalWaitIsItsOwnSeries(t *testing.T) {
 	lookup := &fakeLookup{resolution: queue.AuthorResolution{Result: queue.AttributionAbsent}}
 	r := NewAuthorResolver(lookup, 0, logr.Discard(), nil)
 
-	_, outcome := r.ResolveAuthor(context.Background(), resolverQuery("prod-eu-1", "uid-1", "999", false))
+	_, outcome, _ := r.ResolveAuthor(context.Background(), resolverQuery("prod-eu-1", "uid-1", "999", false))
 	require.Equal(t, git.AttributionUnresolved, outcome)
 
 	removals, ok := telemetry.CollectHistogramCount(reader, "gitopsreverser_attribution_resolution_wait_seconds",
@@ -208,7 +208,7 @@ func TestAuthorResolver_MissExpiresToUnresolved(t *testing.T) {
 	// A zero grace does a single lookup and, on a miss, reports UNRESOLVED — attribution ran
 	// and did not name anyone. It is deliberately not NotAttempted, which would claim
 	// attribution was never switched on. There is no miss-marker write-back.
-	ui, outcome := r.ResolveAuthor(context.Background(), resolverQuery("prod-eu-1", "uid-1", "101", true))
+	ui, outcome, _ := r.ResolveAuthor(context.Background(), resolverQuery("prod-eu-1", "uid-1", "101", true))
 	assert.Equal(t, git.AttributionUnresolved, outcome)
 	assert.Empty(t, ui.Username, "an unresolved attribution names nobody")
 	assert.Equal(t, 1, lookup.calls)
@@ -223,7 +223,7 @@ func TestAuthorResolver_DeleteEventIsNotExactCapable(t *testing.T) {
 	}
 	r := NewAuthorResolver(lookup, DefaultAttributionGraceWindow, logr.Discard(), nil)
 
-	_, outcome := r.ResolveAuthor(context.Background(), resolverQuery("prod-eu-1", "uid-1", "999", false))
+	_, outcome, _ := r.ResolveAuthor(context.Background(), resolverQuery("prod-eu-1", "uid-1", "999", false))
 	require.Equal(t, git.AttributionResolved, outcome)
 	assert.False(t, lookup.lastQuery.ExactCapable, "a removal event may consult the weaker tiers")
 }
@@ -238,7 +238,7 @@ func TestAuthorResolver_WaitsThroughGraceWindowForLateFact(t *testing.T) {
 	}
 	r := NewAuthorResolver(lookup, 2*time.Second, logr.Discard(), nil)
 
-	ui, outcome := r.ResolveAuthor(context.Background(), resolverQuery("prod-eu-1", "uid-1", "101", true))
+	ui, outcome, _ := r.ResolveAuthor(context.Background(), resolverQuery("prod-eu-1", "uid-1", "101", true))
 	require.Equal(t, git.AttributionResolved, outcome)
 	assert.Equal(t, "bob", ui.Username)
 	assert.Equal(t, 1, lookup.calls, "the resolver asks once and the index does the waiting")
@@ -250,7 +250,7 @@ func TestAuthorResolver_WaitsThroughGraceWindowForLateFact(t *testing.T) {
 func TestAuthorResolver_NilLookupIsNotAttempted(t *testing.T) {
 	r := NewAuthorResolver(nil, DefaultAttributionGraceWindow, logr.Discard(), nil)
 
-	ui, outcome := r.ResolveAuthor(context.Background(), resolverQuery("prod-eu-1", "uid-1", "101", true))
+	ui, outcome, _ := r.ResolveAuthor(context.Background(), resolverQuery("prod-eu-1", "uid-1", "101", true))
 
 	assert.Equal(t, git.AttributionNotAttempted, outcome,
 		"attribution that was never enabled has not failed — the committer legitimately authors")
@@ -277,7 +277,7 @@ func TestAuthorResolver_AuthorlessFactIsUnresolved(t *testing.T) {
 	}
 	r := NewAuthorResolver(lookup, DefaultAttributionGraceWindow, logr.Discard(), nil)
 
-	_, outcome := r.ResolveAuthor(context.Background(), resolverQuery("prod-eu-1", "uid-1", "101", true))
+	_, outcome, _ := r.ResolveAuthor(context.Background(), resolverQuery("prod-eu-1", "uid-1", "101", true))
 
 	assert.Equal(t, git.AttributionUnresolved, outcome)
 
@@ -308,7 +308,7 @@ func TestAuthorResolver_WarnsOnceForARouteThatNeverResolves(t *testing.T) {
 
 	const route = "srcns-delegating"
 	for range attribution.UnresolvedWarnThreshold {
-		_, outcome := resolver.ResolveAuthor(context.Background(), resolverQuery(route, "uid-1", "101", true))
+		_, outcome, _ := resolver.ResolveAuthor(context.Background(), resolverQuery(route, "uid-1", "101", true))
 		require.Equal(t, git.AttributionUnresolved, outcome)
 	}
 
@@ -324,7 +324,7 @@ func TestAuthorResolver_WarnsOnceForARouteThatNeverResolves(t *testing.T) {
 		},
 	}
 	healthy := NewAuthorResolver(other, 0, logr.Discard(), &attribution.RouteHealth{})
-	_, outcome := healthy.ResolveAuthor(context.Background(), resolverQuery("default", "uid-2", "1", true))
+	_, outcome, _ := healthy.ResolveAuthor(context.Background(), resolverQuery("default", "uid-2", "1", true))
 	assert.Equal(t, git.AttributionResolved, outcome)
 }
 
@@ -348,7 +348,7 @@ func TestAuthorResolver_AuthorlessMatchProvesTheRouteIsAlive(t *testing.T) {
 	resolver := NewAuthorResolver(authorless, 0, logr.Discard(), health)
 
 	for range attribution.UnresolvedWarnThreshold {
-		_, outcome := resolver.ResolveAuthor(context.Background(), resolverQuery(route, "uid-1", "101", true))
+		_, outcome, _ := resolver.ResolveAuthor(context.Background(), resolverQuery(route, "uid-1", "101", true))
 		require.Equal(t, git.AttributionUnresolved, outcome, "an authorless fact still names nobody")
 	}
 
@@ -368,7 +368,7 @@ func TestAuthorResolver_WaitHistogramCarriesNoType(t *testing.T) {
 
 	lookup := &fakeLookup{resolution: queue.AuthorResolution{Result: queue.AttributionAbsent}}
 	r := NewAuthorResolver(lookup, 0, logr.Discard(), nil)
-	_, _ = r.ResolveAuthor(context.Background(), resolverQuery("prod-eu-1", "uid-1", "999", false))
+	_, _, _ = r.ResolveAuthor(context.Background(), resolverQuery("prod-eu-1", "uid-1", "999", false))
 
 	_, typed := telemetry.CollectHistogramCount(reader, "gitopsreverser_attribution_resolution_wait_seconds",
 		map[string]string{"resource": resolverGVR.Resource})

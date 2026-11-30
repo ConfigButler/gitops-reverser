@@ -16,14 +16,13 @@ import (
 // These tests pin what step 1 of docs/design/commit-trailers-and-watched-saves.md builds on: once a
 // save reaches the branch queue in order with its writes, the queue's order alone decides what the
 // save holds. A save that ends its window at once (maxDuration "0s") takes exactly its author's
-// writes queued before it, and none queued after it. Nothing here is new behavior; what step 1
-// changes is that a save filed after its writes also ARRIVES after them, which today's separate
-// CommitRequest path does not promise.
+// writes queued before it, and none queued after it. Step 1's save barrier is what makes a save
+// filed after its writes also arrive after them (internal/controller/commitrequest_barrier_test.go).
 
-// saveNow is a save that attaches to its author's open window and ends it at once: the shape a
-// client uses when it saves after writing.
-func saveNow(author, message string) *AttachCommitRequest {
-	req := attachReq(author, 0)
+// saveNow is Alice's save that attaches to her open window and ends it at once: the shape a client
+// uses when it saves after writing.
+func saveNow(message string) *AttachCommitRequest {
+	req := attachReq("alice", 0)
 	req.Message = message
 	return req
 }
@@ -90,7 +89,7 @@ func TestSaveOrder_ASaveAfterItsWritesEndsTheChange(t *testing.T) {
 
 	queueWrite(loop, "first", "alice")
 	queueWrite(loop, "second", "alice")
-	serviceAttach(loop, saveNow("alice", "save: the first two"))
+	serviceAttach(loop, saveNow("save: the first two"))
 	queueWrite(loop, "after", "alice")
 
 	res, ok := outcome(t, worker)
@@ -118,7 +117,7 @@ func TestSaveOrder_AWriteQueuedAfterItsSaveMissesIt(t *testing.T) {
 
 	const message = "save: early and late"
 	queueWrite(loop, "early", "alice")
-	serviceAttach(loop, saveNow("alice", message))
+	serviceAttach(loop, saveNow(message))
 	queueWrite(loop, "late", "alice") // written before the save, queued after it
 
 	res, ok := outcome(t, worker)
@@ -150,7 +149,7 @@ func TestSaveOrder_AnotherAuthorsWriteBeforeTheSaveStaysOut(t *testing.T) {
 	queueWrite(loop, "alices", "alice")
 	queueWrite(loop, "bobs", "bob")
 	require.Len(t, loop.windows.all(), 2, "proven-independent files: one window per author")
-	serviceAttach(loop, saveNow("alice", "save: alice's change"))
+	serviceAttach(loop, saveNow("save: alice's change"))
 
 	res, ok := outcome(t, worker)
 	require.True(t, ok)

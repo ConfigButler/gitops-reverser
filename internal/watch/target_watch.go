@@ -1308,7 +1308,7 @@ func (m *Manager) attachAuthor(
 	// deletecollection the API server sent no response body for is joined by SCOPE — same type and
 	// namespace, the request's selector accepting these labels, within the collection window — which
 	// is the case the deleted expander gave up on entirely.
-	userInfo, outcome := m.AuthorResolver.ResolveAuthor(ctx, AuthorQuery{
+	userInfo, outcome, auditID := m.AuthorResolver.ResolveAuthor(ctx, AuthorQuery{
 		AuditRoute:      m.auditRouteForCluster(event.SourceCluster),
 		GVR:             gvr,
 		UID:             u.GetUID(),
@@ -1326,6 +1326,9 @@ func (m *Manager) attachAuthor(
 	event.Attribution = outcome
 	if outcome == git.AttributionResolved {
 		event.UserInfo = userInfo
+		if auditID != "" {
+			event.AuditIDs = []string{auditID}
+		}
 	}
 }
 

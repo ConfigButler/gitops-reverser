@@ -5,6 +5,7 @@ package e2e
 import (
 	"fmt"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -112,6 +113,37 @@ func latestCommitMessageForPath(g Gomega, checkoutDir, relPath string) string {
 	out, err := gitRun(checkoutDir, "log", "-1", "--format=%B", "--", relPath)
 	g.Expect(err).NotTo(HaveOccurred(), "git log failed for %q: %s", relPath, out)
 	return strings.TrimSpace(out)
+}
+
+// commitTrailerKeys are the trailers GitOps Reverser ends a commit's message with.
+var commitTrailerKeys = []string{"Audit-ID", "Audit-ID-Omitted", "Commit-Request"}
+
+// messageBeforeTrailers is a commit message without its trailer block: what the template, or a
+// save's message, put before it. A save's words must reach the commit verbatim, and they do, as
+// the commit's first part.
+func messageBeforeTrailers(message string) string {
+	message = strings.TrimRight(message, "\n")
+	cut := strings.LastIndex(message, "\n\n")
+	if cut < 0 {
+		return message
+	}
+	for line := range strings.SplitSeq(message[cut+2:], "\n") {
+		key, _, ok := strings.Cut(line, ": ")
+		if !ok || !slices.Contains(commitTrailerKeys, key) {
+			return message
+		}
+	}
+	return message[:cut]
+}
+
+// commitTrailerValues is every value of the trailer key on rev, as git itself parses the trailers:
+// a trailer block git cannot read yields nothing.
+func commitTrailerValues(g Gomega, checkoutDir, rev, key string) []string {
+	GinkgoHelper()
+
+	out, err := gitRun(checkoutDir, "log", "-1", "--format=%(trailers:key="+key+",valueonly)", rev)
+	g.Expect(err).NotTo(HaveOccurred(), "git log failed for the trailers of %s: %s", rev, out)
+	return nonEmptyTrimmedLines(out)
 }
 
 // commitSubjectsForPath returns up to limit commit subjects (newest first) that touched relPath.

@@ -18,8 +18,8 @@ import (
 // TestAuthorResolver_TheMatchedFactCarriesTheClientsAuditID pins the seam step 0 of
 // docs/design/commit-trailers-and-watched-saves.md works at. The join that names a watch event's
 // author matches it to the fact of the very write that produced its version, and that fact holds
-// the audit ID the client sent. Today ResolveAuthor hands on only the author (git.UserInfo), so the
-// ID stops here; step 0 carries it onto the event, and from there into the commit's trailers.
+// the audit ID the client sent. ResolveAuthor hands it on with the author, attachAuthor stamps it
+// on the event, and the commit's trailers name it.
 func TestAuthorResolver_TheMatchedFactCarriesTheClientsAuditID(t *testing.T) {
 	resolver, index := newIndexResolver(t, 0)
 	const clientAuditID = "chg-7f3a.1"
@@ -40,17 +40,30 @@ func TestAuthorResolver_TheMatchedFactCarriesTheClientsAuditID(t *testing.T) {
 	assert.Equal(t, clientAuditID, resolution.Fact.AuditID,
 		"the fact the join matched is the write at the event's version, with the client's audit ID")
 
-	ui, outcome := resolver.ResolveAuthor(context.Background(), query)
+	ui, outcome, auditID := resolver.ResolveAuthor(context.Background(), query)
 	require.Equal(t, git.AttributionResolved, outcome)
 	assert.Equal(t, "alice", ui.Username)
+	assert.Equal(t, clientAuditID, auditID, "the resolver hands the audit ID on with the author")
+}
+
+// An unresolved outcome names no write, so it carries no audit ID either.
+func TestAuthorResolver_AnUnresolvedOutcomeCarriesNoAuditID(t *testing.T) {
+	resolver, _ := newIndexResolver(t, 0)
+	_, outcome, auditID := resolver.ResolveAuthor(context.Background(), AuthorQuery{
+		AuditRoute: indexTestRoute, GVR: configmapsResolverGVR,
+		UID: "uid-missing", ResourceVersion: "1", Namespace: "team-a", ExactCapable: true,
+	})
+	require.Equal(t, git.AttributionUnresolved, outcome)
+	assert.Empty(t, auditID)
 }
 
 // TestAuthorResolver_AWaitHoldsOnlyItsOwnQuery pins the ordering risk step 1 of
-// docs/design/commit-trailers-and-watched-saves.md names. Each watched type runs its own stream
+// docs/design/commit-trailers-and-watched-saves.md closes. Each watched type runs its own stream
 // (runTargetWatch), and the audit wait blocks only the query that waits. So a write still waiting for
-// its fact does not hold back a CommitRequest whose fact is already there: the save is attributed,
-// and can be queued, first. Within one type a wait does keep order, because the stream handles its
-// events one at a time.
+// its fact does not hold back a CommitRequest whose fact is already there: the save is attributed
+// first. Within one type a wait does keep order, because the stream handles its events one at a
+// time; across types, the save barrier (SaveBarrier) holds the save until the stream has handled
+// the write.
 func TestAuthorResolver_AWaitHoldsOnlyItsOwnQuery(t *testing.T) {
 	resolver, index := newIndexResolver(t, 2*time.Second)
 	commitRequests := schema.GroupVersionResource{
@@ -64,7 +77,7 @@ func TestAuthorResolver_AWaitHoldsOnlyItsOwnQuery(t *testing.T) {
 
 	done := make(chan string, 2)
 	go func() { // the write, made first; its audit fact is late
-		_, _ = resolver.ResolveAuthor(context.Background(), AuthorQuery{
+		_, _, _ = resolver.ResolveAuthor(context.Background(), AuthorQuery{
 			AuditRoute: indexTestRoute, GVR: configmapsResolverGVR,
 			UID: "uid-1", ResourceVersion: "101", Namespace: "team-a", ExactCapable: true,
 		})
@@ -72,7 +85,7 @@ func TestAuthorResolver_AWaitHoldsOnlyItsOwnQuery(t *testing.T) {
 	}()
 	time.Sleep(20 * time.Millisecond) // the write's wait has begun
 
-	_, outcome := resolver.ResolveAuthor(context.Background(), AuthorQuery{
+	_, outcome, _ := resolver.ResolveAuthor(context.Background(), AuthorQuery{
 		AuditRoute: indexTestRoute, GVR: commitRequests,
 		UID: "uid-save", ResourceVersion: "201", Namespace: "team-a", ExactCapable: true,
 	})

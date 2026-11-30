@@ -80,10 +80,12 @@ type blockingAuthorResolver struct {
 	release chan struct{}
 }
 
-func (b *blockingAuthorResolver) ResolveAuthor(context.Context, AuthorQuery) (git.UserInfo, git.AttributionOutcome) {
+func (b *blockingAuthorResolver) ResolveAuthor(
+	context.Context, AuthorQuery,
+) (git.UserInfo, git.AttributionOutcome, string) {
 	close(b.entered)
 	<-b.release
-	return git.UserInfo{}, git.AttributionUnresolved
+	return git.UserInfo{}, git.AttributionUnresolved, ""
 }
 
 // The replacement race the gate exists for: a retired producer paused mid-event must never enqueue

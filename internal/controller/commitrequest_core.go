@@ -407,7 +407,7 @@ func (c *commitRequestCore) creator(
 		return git.UserInfo{}, false, nil
 	}
 	c.streams.ensure(provider.AuditRoute())
-	user, outcome := c.authors.ResolveAuthor(ctx, watch.AuthorQuery{
+	user, outcome, _ := c.authors.ResolveAuthor(ctx, watch.AuthorQuery{
 		AuditRoute:   provider.AuditRoute(),
 		GVR:          commitRequestGVR(),
 		UID:          cr.UID,

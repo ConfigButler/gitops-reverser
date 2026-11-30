@@ -244,6 +244,9 @@ type modelEdit struct {
 	value  string
 	op     string
 	charge int64
+	// auditIDs are the audit IDs the edit's state carries: its own write's, after those of the edits of
+	// the same object it replaced in its window.
+	auditIDs []string
 }
 
 type modelSave struct {
@@ -589,6 +592,7 @@ func (m *windowModel) write(author string, edit modelEdit, pressure bool) {
 	w.footprint = footprint
 	if old, ok := w.latest[edit.obj]; ok {
 		w.charge -= old.charge
+		edit.auditIDs = mergeAuditIDs(old.auditIDs, edit.auditIDs)
 	} else {
 		w.objs = append(w.objs, edit.obj)
 	}
@@ -750,10 +754,10 @@ func (m *windowModel) close(w *modelWindow, reason windowFinalizeReason) {
 	p := modelPending{save: w.save, author: w.author, changes: changes, footprint: footprint, charge: w.charge,
 		changesTree: changesTree}
 	if w.save != nil {
-		p.message = w.save.message
+		p.message = withTrailers(w.save.message, modelTrailers(changes, w.save))
 		p.charge -= pendingWriteOverheadBytes
 	} else {
-		p.message = generatedMessage(changes)
+		p.message = withTrailers(generatedMessage(changes), modelTrailers(changes, nil))
 	}
 	m.decide(p)
 }
@@ -771,6 +775,22 @@ func (m *windowModel) pendingCharge() int64 {
 		charge += p.charge
 	}
 	return charge
+}
+
+// modelTrailers is the trailer block the model expects on a commit of changes: an Audit-ID line per
+// write, in the order of the changes and, within one, of its writes, then the save's Commit-Request
+// line. Written out here rather than through commitTrailers, so the model checks the worker's.
+func modelTrailers(changes []modelEdit, save *modelSave) string {
+	var lines []string
+	for _, edit := range changes {
+		for _, id := range edit.auditIDs {
+			lines = append(lines, "Audit-ID: "+id)
+		}
+	}
+	if save != nil {
+		lines = append(lines, "Commit-Request: default/"+save.name+" uid-"+save.name)
+	}
+	return strings.Join(lines, "\n")
 }
 
 func generatedMessage(changes []modelEdit) string {
@@ -1103,6 +1123,8 @@ func (m *windowModel) shutdown() {
 
 // windowModelRun drives one worker and one model with the same random inputs.
 type windowModelRun struct {
+	// audits numbers the run's writes, for their audit IDs.
+	audits    int
 	t         *testing.T
 	seed      int64
 	f         *echoFixture
@@ -1446,8 +1468,12 @@ func (r *windowModelRun) write(pressure bool) {
 // writeAs is the live write of obj to value by author.
 func (r *windowModelRun) writeAs(author, obj, value, kind string, pressure bool) {
 	event := r.event(author, obj, value)
-	r.notef("%s %s %s=%q pressure=%v", author, kind, obj, value, pressure)
-	edit := modelEdit{obj: obj, value: value, op: event.Operation, charge: eventRetainedCharge(&event)}
+	r.audits++
+	auditID := "audit-" + strconv.Itoa(r.audits)
+	event.AuditIDs = []string{auditID}
+	r.notef("%s %s %s=%q pressure=%v audit=%s", author, kind, obj, value, pressure, auditID)
+	edit := modelEdit{obj: obj, value: value, op: event.Operation, charge: eventRetainedCharge(&event),
+		auditIDs: []string{auditID}}
 	item := WorkItem{Request: &WriteRequest{Events: []Event{event}}}
 	if pressure {
 		limit := r.f.worker.branchBufferMaxBytes

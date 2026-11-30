@@ -292,8 +292,10 @@ func (p PendingWrite) commitMetadata() (string, *gogit.CommitOptions, messageRes
 	case messageResolutionPreRendered:
 		message = p.CommitMessage
 	case messageResolutionRequest:
-		message = p.CommitMessage
-		err = ValidateLiteralCommitMessage(message)
+		// No requestTemplate: the message as written, then the trailers, as the default framing.
+		if err = ValidateLiteralCommitMessage(p.CommitMessage); err == nil {
+			message = withTrailers(p.CommitMessage, p.liveMessageData().Trailers)
+		}
 	case messageResolutionRequestTemplate:
 		// Validated on THIS arm too, not just the verbatim one. The literal reaches Git either
 		// way — framed on success, and by itself on the fallback below — so framing must not
@@ -342,7 +344,7 @@ func (p PendingWrite) framedRequestMessage() (string, messageResolution) {
 	if err != nil {
 		log.Log.Error(err, "requestTemplate failed to render; committing the CommitRequest message verbatim",
 			"gitTarget", p.Target().Namespace+"/"+p.Target().Name)
-		return p.CommitMessage, messageResolutionRequestFallback
+		return withTrailers(p.CommitMessage, p.liveMessageData().Trailers), messageResolutionRequestFallback
 	}
 	return framed, messageResolutionRequestTemplate
 }

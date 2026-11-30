@@ -115,7 +115,8 @@ const (
 	DefaultLiveCommitMessageTemplate = "chore: sync {{.Count}} resource{{if ne .Count 1}}s{{end}}\n\n" +
 		"{{range .Resources -}}" +
 		"- [{{.Operation}}] {{.APIVersion}}/{{.Resource}}/{{.Namespace}}/{{.Name}}\n" +
-		"{{end -}}"
+		"{{end -}}" +
+		"{{with .Trailers}}\n{{.}}{{end}}"
 
 	resourceRefStringPartCap = 5
 )
@@ -726,6 +727,14 @@ type Event struct {
 	// has none": a ConfigMap or a Secret never carries one, only types with a spec do.
 	Generation int64
 
+	// AuditIDs are the audit IDs of the API requests whose effect this event's state carries: the
+	// one that produced it, as the attribution join matched it, and, once a commit window coalesced
+	// earlier events of the same object into this one, theirs before it, in arrival order and without
+	// repeats. PROVENANCE like ResourceVersion: they never reach a manifest, only the commit's
+	// trailers. Empty when attribution did not name the write, and for producers with no audit fact
+	// (reconcile, bootstrap, a resync).
+	AuditIDs []string
+
 	// Operation is the admission operation (CREATE, UPDATE, DELETE).
 	Operation string
 
@@ -942,6 +951,10 @@ type ResourceRef struct {
 	//
 	// Guard it with {{with .Generation}}, which renders nothing for 0.
 	Generation int64
+	// AuditIDs are the audit IDs of the requests the commit carries for this resource, in the order
+	// the window collected them (Event.AuditIDs). Empty when attribution named no write. Unlike the
+	// Trailers block, it is never capped.
+	AuditIDs []string
 }
 
 // Label is the value of one label on this resource, and "" when it does not carry the label.
@@ -999,6 +1012,21 @@ type LiveCommitMessageData struct {
 	// ResourceRef's own comment gives about the placement vocabulary: a reader should not have to
 	// learn two vocabularies to describe one commit. One sample builder then serves both renders.
 	RequestMessage string
+	// CommitRequest names the save that gave the commit its message; every field is empty when no
+	// save did.
+	CommitRequest CommitRequestRef
+	// Trailers is the commit's trailer block, ready to end a message: an Audit-ID line per request
+	// the commit carries (capped, with an Audit-ID-Omitted count), and a Commit-Request line when a
+	// save gave the message. Empty when there is nothing to say. The default templates end with it
+	// after a blank line ({{with .Trailers}}); a custom template includes it, or not, where it likes.
+	Trailers string
+}
+
+// CommitRequestRef names a CommitRequest in a commit message's template context.
+type CommitRequestRef struct {
+	Namespace string
+	Name      string
+	UID       string
 }
 
 // LabelValues is the sorted, distinct set of values this commit's resources carry for one

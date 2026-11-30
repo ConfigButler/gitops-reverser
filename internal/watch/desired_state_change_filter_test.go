@@ -211,11 +211,13 @@ func (a *admittingResyncs) setRefuse(refuse bool) {
 // recordingAuthors names alice as the author of every write to the object "a", and no one else.
 type recordingAuthors struct{}
 
-func (recordingAuthors) ResolveAuthor(_ context.Context, query AuthorQuery) (git.UserInfo, git.AttributionOutcome) {
+func (recordingAuthors) ResolveAuthor(
+	_ context.Context, query AuthorQuery,
+) (git.UserInfo, git.AttributionOutcome, string) {
 	if query.Name == "a" {
-		return git.UserInfo{Username: "alice"}, git.AttributionResolved
+		return git.UserInfo{Username: "alice"}, git.AttributionResolved, "audit-" + query.Name
 	}
-	return git.UserInfo{}, git.AttributionUnresolved
+	return git.UserInfo{}, git.AttributionUnresolved, ""
 }
 
 // replayMode is how a session gathers its snapshot.
@@ -422,6 +424,8 @@ func TestDesiredStateChangeFilter_AReplayedStatusUpdateStaysOutOfAnotherAuthorsW
 		for _, event := range accepted {
 			assert.Equal(t, "a", event.Identifier.Name)
 			assert.Equal(t, "alice", event.UserInfo.Username)
+			assert.Equal(t, []string{"audit-a"}, event.AuditIDs,
+				"the matched fact's audit ID rides on the event, for the commit's trailers")
 		}
 		assert.Equal(t, int64(1), unchangedEvents(t, reader, h.gitDest))
 	})

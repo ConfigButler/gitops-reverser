@@ -53,6 +53,8 @@ spec:
         {{range .Resources -}}
         {{.Kind}}/{{.Name}}
         {{end -}}
+        {{with .Trailers}}
+        {{.}}{{end}}
   placement:
     byType:
       v1/configmaps: "configmap-{name}.yaml"
@@ -84,7 +86,9 @@ Two fields exist for the sake of a legible demo rather than because the window n
 - **`requestTemplate`** keeps the changed resources in the commit body underneath the requested
   message. A request message otherwise **replaces** the generated message entirely, so the commit
   would say why but no longer say what. See
-  [framing a save message](../commit-messages.md#framing-a-save-message).
+  [framing a save message](../commit-messages.md#framing-a-save-message). It ends with `.Trailers`,
+  the [commit's account](../commit-messages.md#commit-trailers): a custom template has trailers
+  only where it renders them.
   `{{.Kind}}` is read off the object, and a `DELETE` event carries none, so a deletion in the window
   renders as `/hello`. Use `{{.Resource}}` where a window can contain one; the built-in live template
   does.

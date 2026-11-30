@@ -101,7 +101,7 @@ var _ = Describe("Save Request across a controller restart", Label("commit-reque
 					"the save is one commit\n%s", recentCommitDiagnostics(repo.CheckoutDir, basePath))
 				subject, logErr := gitRun(repo.CheckoutDir, "log", "-1", "--pretty=%B")
 				g.Expect(logErr).NotTo(HaveOccurred())
-				g.Expect(strings.TrimSpace(subject)).To(Equal(message))
+				g.Expect(messageBeforeTrailers(subject)).To(Equal(message))
 				headSHA, shaErr := gitRun(repo.CheckoutDir, "rev-parse", "HEAD")
 				g.Expect(shaErr).NotTo(HaveOccurred())
 				g.Expect(strings.TrimSpace(headSHA)).To(Equal(reportedSHA))

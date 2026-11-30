@@ -16,7 +16,7 @@ message only on some branch passes validation and falls back at commit time.
 | Input, in precedence order | Message source |
 |---|---|
 | [Save request](configuration.md#commitrequest) message, on its window or its empty commit, **and** `requestTemplate` set | `requestTemplate`, with the request's message as `.RequestMessage`; an empty commit lists no resources |
-| Non-empty literal override, including an attached [save request](configuration.md#commitrequest) | Exact supplied text |
+| Non-empty literal override, including an attached [save request](configuration.md#commitrequest) | Exact supplied text, then the [trailers](#commit-trailers) after a blank line |
 | Live window of any size | `liveTemplate` |
 | Atomic snapshot or resync | `reconcileTemplate` |
 
@@ -79,7 +79,7 @@ spec:
 
 It renders only for a commit a save request gave its message: the window the request attached to,
 or the empty commit of a request no window reached in time. Every other window is unaffected. Omit
-it and request messages are committed verbatim, exactly as before.
+it and a request's message is committed verbatim, followed by the [trailers](#commit-trailers).
 
 The request is **never** parsed as a template. Its message arrives as `.RequestMessage` and is
 committed unaltered, so a save-button user supplies the content while the operator owns the
@@ -95,9 +95,59 @@ than scanning the template's text.
 `requestTemplate` is validated against the same window shapes as `liveTemplate`, so a template
 reading a label some resources do not carry is caught when the target reconciles rather than at
 commit time. If one
-does fail to render in production, the request's message is committed verbatim instead of the
-window being lost, and the commit is counted under `message_source="commit_request_fallback"`.
+does fail to render in production, the request's message is committed verbatim, followed by the
+trailers, instead of the window being lost, and the commit is counted under `message_source="commit_request_fallback"`.
 Alert on that rate: the commit itself succeeds and no condition moves, so it is the only signal.
+
+## Commit trailers
+
+Every commit can end with its account: the API requests it carries, and the save that gave it its
+message, as [Git trailers](https://git-scm.com/docs/git-interpret-trailers):
+
+```text
+fix(shop): cart limit
+
+Audit-ID: 0b7c9a2e-5c0f-4c8e-9a51-6d1f3e2b7a10
+Audit-ID: 5e21d0c4-8a3b-4f6e-b0d2-1c9e7f4a3b85
+Commit-Request: team-a/save-7f3a 3c9e2d1a-6f0b-4e8c-a5d7-2b1f9e8c4a60
+```
+
+- **`Audit-ID`** is the audit ID of one API request whose effect the commit carries, from the
+  [attribution](attribution-setup-guide.md) fact that named its author. A write of an object that a
+  later write in the same commit replaced is listed too, before the later one. A write attribution
+  did not name has no line, and its absence is the evidence. A client that sends its own `Audit-ID`
+  header finds that value here, and can tell which commit holds each of its writes.
+- **`Commit-Request`** names the save that gave the message: its namespace, name and UID. A name
+  can be reused; a UID cannot.
+- **`Audit-ID-Omitted: <count>`** follows the first 100 `Audit-ID` lines, so a large apply does
+  not write a message of a thousand lines.
+
+The trailers are template data, so the `GitTarget` decides whether and where they appear:
+
+| Field | What it holds |
+| --- | --- |
+| `.Trailers` | The ready-made block above, empty when there is nothing to say |
+| `.CommitRequest` | `.Namespace`, `.Name` and `.UID` of the save that gave the message; empty fields when none did |
+| `.AuditIDs` on each of `.Resources` | That resource's audit IDs, in order, never capped |
+
+The built-in `liveTemplate` ends with `{{with .Trailers}}` after a blank line, and a save without a
+`requestTemplate` is its message followed by the block. A custom template has them only where it
+renders `.Trailers`, so add it to keep them:
+
+```yaml
+requestTemplate: |-
+  {{.RequestMessage}}
+
+  {{range .Resources -}}
+  - {{.Kind}}/{{.Name}}
+  {{end -}}
+  {{with .Trailers}}
+  {{.}}{{end}}
+```
+
+`git log --format='%(trailers:key=Audit-ID,valueonly)'` lists them. A resync commit has none: no
+audit fact names its changes. The lines are evidence of who changed what only in a
+[signed commit](commit-signing.md).
 
 ## Kind, scope, and labels
 
