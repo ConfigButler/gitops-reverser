@@ -208,7 +208,11 @@ so once it answers, every write it handled is on the worker's queue ahead of any
 ### What it does not cover
 
 - **Deletions.** A deletion made just before the save is in no list, so no mark waits for it. The
-  apply barrier has the same limit.
+  apply barrier has the same limit. A client team hits this: their editor stages deletes, so with
+  write-then-save a staged delete can reach the worker after the save and commit alone under the
+  generated message. Until the proposal below is built, a save that includes a delete files first
+  (`attach: Next`). A change key does not help: a keyed write that arrives after its change closed
+  opens a window of its own.
 - **The assumption itself.** Kubernetes leaves `resourceVersion`s opaque; comparing them as numbers
   is what every etcd-backed API server allows in practice, not a promise. That is A2's own status:
   likely enough to build on, with timers as the bound.
@@ -218,6 +222,74 @@ writes' watch handling and attaching before the claim. That plan would have shor
 path, which is the direction that makes overtaking more likely, and it still left two streams
 unordered. The barrier orders them, keeps the existing claim and ownership rules, and reuses
 machinery that is already proven for applies.
+
+### Proposal: a deletion just before the save
+
+Not built; a follow-up to #498.
+
+**What is recorded.** The mutation lab corpus (`test/mutationlab/corpus`, k3s v1.36 and v1.37.1)
+measured what a delete leaves behind:
+
+| Observation | Recorded in |
+| --- | --- |
+| A delete gets its own resourceVersion, newer than the object's last one: the watch `DELETED` event carries it | `configmap/deletion-intent-actor/watch.deleted.yaml`, `pod/graceful-delete`, `configmap/finalizer-delete` (`<rv-3>` after `<rv-2>`) |
+| A `deletecollection` of three objects gives three `DELETED` events, each with a new resourceVersion (`<rv-4>` to `<rv-6>`), after the items' `<rv-1>` to `<rv-3>` | `configmap/deletecollection/watch.deleted.cm-*.yaml` |
+| A delete held by a finalizer first stamps a new resourceVersion on the object, which a list still shows, then gets a newer one when it goes | `deletion_intent_actor_test.go`, `docs/spec/attribution.md` |
+| The audit event of a plain delete carries no resourceVersion: a `Status` with the UID | `configmap/owner-ref-cascade/audit.delete.cm-parent.yaml` |
+| A `deletecollection` response's list resourceVersion varies between runs on 1.37.1 | `test/mutationlab/corpus/CLUSTER.md` |
+
+So a delete does move the type forward, and the stream handles it as an event of its own. What the
+barrier lacks is a way to know there is one to wait for. Not recorded, and not needed below: whether
+a list's own `metadata.resourceVersion` moves on a delete, and how often a quiet watch gets a
+bookmark.
+
+**The idea: the list shows what exists; the stream knows what it holds.** A stream already keeps,
+per object UID, what the worker accepted (`desiredStateChangeFilter`), and drops a UID once the
+worker accepted its removal. The barrier's list is taken after the save was created. So a UID the
+stream holds that the list does not show was deleted, before the save or just after it, and its
+removal has not reached the worker yet. The barrier waits for exactly those:
+
+1. `collectionMark` returns the UIDs the list shows, beside the newest resourceVersion.
+2. When the barrier registers on a stream, the stream compares them with the UIDs it holds. The
+   pending removals are the held UIDs the list lacks.
+3. The stream answers once its progress reached the mark, as today, **and** it has accepted the
+   removal of every pending UID, or adopted a snapshot that no longer holds it (a relist after a
+   gap).
+
+**Why the measured shapes make it sound.**
+
+- A plain delete and every object of a `deletecollection` get their own `DELETED` event. The stream
+  handles each, and the UID leaves its set. No audit fact is needed, so it works with attribution
+  off, where the facts of a plain delete would not help anyway: they carry no resourceVersion.
+- A delete held by a finalizer is already covered: its deletion stamp is a new version the list
+  shows, so the mark waits for it, and the reverser treats it as the removal.
+- A recreate under the same name has a new UID. The list shows the new one and the stream holds the
+  old one, so the barrier waits for the old one's removal, which comes first.
+
+**What it changes.**
+
+- The stream keeps its held UIDs where the barrier can read them: the filter's map is the stream
+  goroutine's alone, and an object whose content cannot be hashed has no entry in it. A held-UID
+  set beside the filter, under the progress lock, written where the filter accepts and adopts,
+  covers both.
+- The list call already returns every item; keeping their UIDs costs one set per stream for the
+  barrier's life.
+
+**Its limits, and what keeps them bounded.**
+
+- A deletion made just after the save, but before the list, is waited for too. That is the
+  direction the barrier already allows (a save can hold a later write): the deletion then reaches
+  the worker before the save, and joins its window when it is the save author's.
+- A removal still waiting for its audit fact holds the barrier, as a write does today. The 10-second
+  limit bounds it, and a timeout says so on `Ready`.
+- An object the stream holds but its list no longer selects (a label change took it out of the
+  `WatchRule`) is a removal the stream handles too, so it is waited for, correctly.
+
+**Tests.** A fake stream that holds a UID the list lacks answers only once that removal is accepted,
+and at once when the list holds every UID; a relist that drops the UID answers it; a recreate under
+the same name waits for the old UID. In the e2e: delete an object, save at once with `attach:
+CurrentOrNext` and `maxDuration: "0s"`, and expect the deletion in the save's commit, which today
+fails some of the time.
 
 ### Tests that came with it
 

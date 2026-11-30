@@ -3110,7 +3110,8 @@ window at once. The wait improves the order; it does not guarantee it, in either
 - A save can miss an earlier write: when the wait reaches its 10 seconds, its list calls included;
   when it cannot be established, because it compares `resourceVersion`s as numbers, which Kubernetes
   does not promise, or a list fails; and for a deletion made just before the save, which no list
-  shows. The request then attaches without it, and its timers bound the rest.
+  shows. The request then attaches without it, and its timers bound the rest. A save that must
+  hold a deletion is created before it, with `attach: Next`.
 - A save can hold a later write: one accepted after the save that reaches the worker before the
   save attaches joins its window.
 

@@ -436,8 +436,9 @@ A no-op write needs nothing: it changes no file, so there is nothing to group.
 Decided (2026-11-30): **on by default, through the commit templates.** The trailers are template
 data (`.Trailers`), and the default templates end with them; a `GitTarget` with its own template
 decides whether and how to include them. As built ([commit-account.md](../design/commit-account.md)),
-the block holds an `Audit-ID` line per request linked precisely to an object the commit writes,
-counts of the weak and unattributed ones, `Audit-Matched: all` or `partial`, and a `Commit-Request`
+the block holds an `Audit-ID` line per request linked precisely to an object the commit writes, an
+`Audit-ID-Weak-Match` line with its reason per request linked weakly, counts of the weak and
+unattributed ones, `Audit-Matched: all` or `partial`, and a `Commit-Request`
 line with the request's UID when a save gave the message, with no cap. A `Change` line with the key
 is still to come. They make the account above readable by anyone with the repository, long after the
 facts expire.
@@ -605,7 +606,20 @@ worth its latency.
    window per branch)?
 2. For the change key: when two writes of one key carry different messages, which wins, or does
    the change split? Does a keyless save keep `attach: Next` for clients
-   that file the save before writing, or do those clients need a key? What syntax does a key take inside `Audit-ID`?
+   that file the save before writing, or do those clients need a key? What syntax does a key take
+   inside `Audit-ID`?
+
+   A client team that runs an editor answered all three (2026-11-30):
+   - **Syntax: a fixed prefix and a separator**, such as `chg-<key>.<n>`, the shape the tests
+     already use. The prefix is what matters: a client that already sends structured audit IDs, as
+     their probe does, would otherwise get a key by accident.
+   - **Different messages: the simplest rule will do.** Their messages come from the save, and with
+     a reason on the write (#48) the sentence is the key, so two messages under one key do not
+     arise for them.
+   - **A keyless save keeps `attach: Next`**, at least for a save that includes a delete: until
+     the barrier covers a deletion just before the save
+     ([commit-trailers-and-watched-saves.md](../design/commit-trailers-and-watched-saves.md#proposal-a-deletion-just-before-the-save)),
+     filing the save first is the only order that holds it.
 3. Which of the inputs outside the queue moves in first? Saves as watched entries are the one A2
    needs. Deadlines are the cheapest and remove the most reads of the clock; configuration changes
    need an effective point the event model has not fixed yet.
