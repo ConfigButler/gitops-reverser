@@ -1071,8 +1071,15 @@ func (m *Manager) enqueueReplayResync(
 	// The stream.key (GVR + namespace) is threaded to the drain for diagnostics. A refused
 	// Git path acceptance is target-level state, so the drain records GitPathAccepted=False rather
 	// than mutating this stream's watch readiness.
-	go m.EventRouter.drainScopedResync(
-		gitDest, stream.key.Collection(), "reconcile", stream.revision, snapshots, resultCh)
+	// An enqueued snapshot is the worker's next word on this collection, so the stream holds what it
+	// holds from here. The objects it leaves out stay held until the worker settles it: it can still
+	// discard the snapshot, and then their removals have not reached the worker.
+	var settled func()
+	if enqueued {
+		settled = stream.progress.adopt(snapshot.held)
+	}
+	go m.EventRouter.drainScopedResyncThen(
+		gitDest, stream.key.Collection(), "reconcile", stream.revision, snapshots, resultCh, settled)
 	if !enqueued {
 		return fmt.Errorf("target replay resync for %s on %s dropped: %w",
 			stream.key.GVR.String(), gitDest.String(), git.ErrFinalizeQueueFull)
@@ -1081,7 +1088,6 @@ func (m *Manager) enqueueReplayResync(
 	// its content is the baseline for those events. A refused or never-completed snapshot never
 	// gets here, and the stream keeps the baselines of what the worker did accept.
 	stream.changes.adopt(snapshot.baselines)
-	stream.progress.adopt(snapshot.held)
 	if snapshot.generated > 0 {
 		log.Info("target snapshot left out cluster-generated objects on purpose; Git never holds them",
 			"gitDest", gitDest.String(), "gvr", stream.key.GVR.String(), "namespace", stream.key.Namespace,

@@ -50,9 +50,14 @@ type streamProgress struct {
 	seen uint64
 	// held is every object the worker took from this stream and has not taken the removal of, by
 	// UID, with the resourceVersion it was taken at (zero when that is not a number). The stream
-	// writes it where its change filter does, once the worker took the event or the snapshot.
-	held    map[k8stypes.UID]uint64
-	waiting []progressWaiter
+	// writes it where its change filter does: a routed event, or an enqueued snapshot.
+	held map[k8stypes.UID]uint64
+	// leaving is every held object a snapshot left out, by that snapshot's number. The snapshot is the
+	// object's removal, and the worker can still discard it, so the object stays held until the
+	// worker has settled that snapshot (adopt).
+	leaving   map[k8stypes.UID]uint64
+	snapshots uint64
+	waiting   []progressWaiter
 }
 
 // progressWaiter is one barrier waiting for a stream to reach mark, and to have handed the worker
@@ -81,6 +86,7 @@ func (p *streamProgress) took(uid k8stypes.UID, rv string, removed bool) {
 	p.update(func() {
 		if removed {
 			delete(p.held, uid)
+			delete(p.leaving, uid)
 			return
 		}
 		if p.held == nil {
@@ -90,12 +96,50 @@ func (p *streamProgress) took(uid k8stypes.UID, rv string, removed bool) {
 	})
 }
 
-// adopt replaces the held objects with an accepted snapshot's.
-func (p *streamProgress) adopt(held map[k8stypes.UID]uint64) {
+// adopt replaces the held objects with an enqueued snapshot's, and returns what releases the objects
+// the snapshot left out, once the worker has settled it. An object the snapshot leaves out was
+// deleted, or left the selection, and the snapshot is its removal. A snapshot the worker discards
+// or supersedes is never settled: the one that replaces it marks the object again, and its own
+// settling releases it.
+func (p *streamProgress) adopt(snapshot map[k8stypes.UID]uint64) func() {
 	if p == nil {
-		return
+		return func() {}
 	}
-	p.update(func() { p.held = held })
+	held := make(map[k8stypes.UID]uint64, len(snapshot))
+	for uid, at := range snapshot {
+		held[uid] = at
+	}
+	var number uint64
+	p.update(func() {
+		p.snapshots++
+		number = p.snapshots
+		p.markLeavingLocked(held, number)
+	})
+	return func() { p.update(func() { p.releaseLocked(number) }) }
+}
+
+// markLeavingLocked makes held, the objects of snapshot number, the stream's: every object held now
+// that the snapshot leaves out stays held, marked as leaving by that snapshot, and an earlier
+// snapshot's mark gives way to it.
+func (p *streamProgress) markLeavingLocked(held map[k8stypes.UID]uint64, number uint64) {
+	leaving := map[k8stypes.UID]uint64{}
+	for uid, at := range p.held {
+		if _, kept := held[uid]; !kept {
+			held[uid] = at
+			leaving[uid] = number
+		}
+	}
+	p.held, p.leaving = held, leaving
+}
+
+// releaseLocked lets go of the objects snapshot number left out, unless a later snapshot marked them.
+func (p *streamProgress) releaseLocked(number uint64) {
+	for uid, by := range p.leaving {
+		if by == number {
+			delete(p.leaving, uid)
+			delete(p.held, uid)
+		}
+	}
 }
 
 // update applies change under the lock, then answers every barrier it let through.

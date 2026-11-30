@@ -153,18 +153,37 @@ func TestSaveBarrier_AnObjectTakenAfterTheListIsNoRemoval(t *testing.T) {
 	assert.Equal(t, int32(1), delivered.Load())
 }
 
-// A snapshot the worker accepted after a gap replaces what the stream holds: one without the deleted
-// object answers the save.
-func TestSaveBarrier_ASnapshotWithoutTheObjectAnswersIt(t *testing.T) {
+// A snapshot that leaves the deleted object out is its removal, but the worker can still discard it:
+// the object stays held until the worker has settled that snapshot.
+func TestSaveBarrier_ASnapshotWithoutTheObjectAnswersOnceSettled(t *testing.T) {
 	manager, progress, gitDest := deletionBarrierStream(t,
 		barrierListAt("31"), listedObject{uid: "deleted", rv: "15"})
 
 	var delivered atomic.Int32
 	_, err := manager.SaveBarrier(context.Background(), gitDest, "30", func() { delivered.Add(1) })
 	require.NoError(t, err)
-	assert.Zero(t, delivered.Load())
+	settled := progress.adopt(map[k8stypes.UID]uint64{})
+	assert.Zero(t, delivered.Load(), "the worker has not settled the snapshot that removes the object")
 
-	progress.adopt(map[k8stypes.UID]uint64{})
+	settled()
+	assert.Equal(t, int32(1), delivered.Load())
+}
+
+// A snapshot the worker discards is never settled. The fresh one that replaces it marks the object
+// again, and only its settling releases it: a late answer for the first does not.
+func TestSaveBarrier_ADiscardedSnapshotReleasesNothing(t *testing.T) {
+	manager, progress, gitDest := deletionBarrierStream(t,
+		barrierListAt("31"), listedObject{uid: "deleted", rv: "15"})
+
+	var delivered atomic.Int32
+	_, err := manager.SaveBarrier(context.Background(), gitDest, "30", func() { delivered.Add(1) })
+	require.NoError(t, err)
+	discarded := progress.adopt(map[k8stypes.UID]uint64{})
+	fresh := progress.adopt(map[k8stypes.UID]uint64{})
+
+	discarded()
+	assert.Zero(t, delivered.Load(), "the discarded snapshot removed nothing")
+	fresh()
 	assert.Equal(t, int32(1), delivered.Load())
 }
 
@@ -228,7 +247,11 @@ func TestSaveBarrier_TheStreamReleasesAnObjectWhenItRoutesItsDeletion(t *testing
 	route(watch.Added, created)
 
 	var delivered atomic.Int32
-	_, err := manager.SaveBarrier(context.Background(), gitDest, "30", func() { delivered.Add(1) })
+	_, err := manager.SaveBarrier(context.Background(), gitDest, "30", func() {
+		// Checked as the barrier answers: the DELETE is on the worker's queue before the save is let go.
+		assert.Len(t, enqueuer.events, 2, "the deletion is queued before the save is answered")
+		delivered.Add(1)
+	})
 	require.NoError(t, err)
 	assert.Zero(t, delivered.Load(), "the stream holds demo, which the list made after its deletion lacks")
 
@@ -236,6 +259,5 @@ func TestSaveBarrier_TheStreamReleasesAnObjectWhenItRoutesItsDeletion(t *testing
 	deleted.SetUID("demo-uid")
 	route(watch.Deleted, deleted)
 	assert.Equal(t, int32(1), delivered.Load())
-	require.Len(t, enqueuer.events, 2)
-	assert.Equal(t, "DELETE", enqueuer.events[1].Operation, "the deletion is queued before the save is answered")
+	assert.Equal(t, "DELETE", enqueuer.events[1].Operation)
 }
