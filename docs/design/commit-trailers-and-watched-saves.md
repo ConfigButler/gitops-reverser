@@ -66,7 +66,7 @@ Nothing matched gives an `absent` record; attribution off gives a `not_attempted
 `ResourceVersion`, it is provenance and never reaches a manifest.
 
 A record links a request to a version; it does not claim the request made it. A no-op `PATCH` that
-returned an existing version links to it as precisely as the write that made it.
+returned an existing version links to it as strongly as the write that made it.
 
 ### Records in the window
 
@@ -94,7 +94,7 @@ has:
 | `.Trailers` | The ready-made block, empty when there is nothing to say |
 | `.Requests` | Every record of the commit, each with its `.Resource` |
 | `.Resources[].Requests` | Per resource, its records in arrival order |
-| `.Account` | Record counts (`.Observed`, `.Precise`, `.Weak`, `.Unattributed`) and `.AllObservedMatched` |
+| `.Account` | Record counts (`.Observed`, `.Strong`, `.Weak`, `.Unattributed`) and `.AllObservedMatched` |
 | `.CommitRequest` | The namespace, name and UID of the save that gave the message; empty fields when none did |
 
 `.Requests`, `.Account` and `.Trailers` are computed from the records each time, so a template's own
@@ -103,20 +103,26 @@ rendering and the block cannot disagree.
 ```text
 fix(shop): cart limit
 
-Audit-ID: chg-7f3a.1
-Audit-ID: chg-7f3a.2
-Audit-ID-Weak-Match: chg-7f3a.3 (name)
-Audit-ID-Weak: 1
+Audit-ID-Strong: chg-7f3a.1
+Audit-ID-Strong: chg-7f3a.2
+Audit-ID-Weak: chg-7f3a.3 (name)
+Audit-Strong-Count: 2
+Audit-Weak-Count: 1
+Audit-Unattributed-Count: 0
 Audit-Matched: partial
 Commit-Request: team-a/save-7f3a 3c9e2d1a-...
 ```
 
-- **`Audit-ID`**: once for each distinct ID of a precise record (an exact version, or the deletion
-  of the UID).
-- **`Audit-ID-Weak-Match: <id> (<tier>)`**: once for each distinct ID and tier of a weak record,
-  under a key of its own, so a reader of `Audit-ID` gets the precise links alone.
-- **`Audit-ID-Weak`** and **`Audit-ID-Unattributed`**: record counts, when not zero.
-- **`Audit-Matched`**: `all` when every record is precise, `partial` otherwise. It is the one line
+Each match has a level: strong (an exact version, or the deletion of the UID), weak, or
+unattributed; the table of matches is in
+[commit-messages.md](../commit-messages.md#match-types-and-levels). The keys follow the levels:
+
+- **`Audit-ID-Strong`**: once for each distinct ID of a strong record.
+- **`Audit-ID-Weak: <id> (<match>)`**: once for each distinct ID and match of a weak record, so a
+  reader of `Audit-ID-Strong` gets the strong links alone.
+- **`Audit-Strong-Count`**, **`Audit-Weak-Count`** and **`Audit-Unattributed-Count`**: record
+  counts, always written, zero included.
+- **`Audit-Matched`**: `all` when every record is strong, `partial` otherwise. It is the one line
   that makes a claim, and only about the requests the reverser observed; an absent ID proves
   nothing.
 - **`Commit-Request`**: the request's namespace, name and UID, when a save gave the message.
@@ -141,7 +147,7 @@ With attribution off, or no record at all, there is no `Audit-*` line. A resync 
 - **The reverser relies on none of it.** Nothing it decides reads a trailer back. A consumer that
   relies on them relies on the templates of the `GitTargets` it owns.
 - **Validation checks the new fields.** The `GitTarget`'s templates are rendered against sample
-  windows when it is validated. The samples hold a precise record that replaced a weak one, an
+  windows when it is validated. The samples hold a strong record that replaced a weak one, an
   unattributed write and a deletion, so a template reading the records is accepted and a
   misspelled field is refused.
 
@@ -149,8 +155,8 @@ With attribution off, or no record at all, there is no `Audit-*` line. A resync 
 
 The block is always the message's last paragraph, after the save's words. A line of the save's own
 that git reads as one of these keys would pass for the account, so `spec.message` refuses a line
-starting with `Audit-ID`, any `Audit-ID-` key, `Audit-Matched` or `Commit-Request` followed by a
-colon, in any case and with spaces before the colon. A CEL rule on the `CommitRequest` refuses it at
+starting with any `Audit-` key or `Commit-Request` followed by a colon, in any case and with spaces
+before the colon. A CEL rule on the `CommitRequest` refuses it at
 creation, and `ValidateLiteralCommitMessage` refuses it again before the commit; one test keeps the
 two patterns equal. Readers that ignore a `---` in the body are named in
 [commit-messages.md](../commit-messages.md#reading-the-trailers).
@@ -159,10 +165,10 @@ two patterns equal. Readers that ignore a `---` in the body are named in
 
 - `internal/watch/author_resolver_audit_id_test.go`: the resolver hands on the tier and the matched
   fact; `attachAuthor` builds an exact, a weak, an absent and a `not_attempted` record; a no-op
-  `PATCH` after a create links precisely and names the `patch`.
-- `internal/git/commit_trailers_test.go`: the linkage of each tier; the identity table (a
+  `PATCH` after a create links strongly and names the `patch`.
+- `internal/git/commit_trailers_test.go`: the level of each match; the identity table (a
   collection delete of several objects, a repeated observation, several unattributed writes, a
-  reused audit ID, a no-op write); the block's lines and counts for precise, weak, unattributed and
+  reused audit ID, a no-op write); the block's lines and counts for strong, weak, unattributed and
   attribution-off commits, uncapped; a weak ID kept per tier and read back whole; `.Retained` across
   an overwrite; the charge of a long ID; the records of unchanged objects; the `CommitEmpty`
   commit's records; a save's commit, the default `liveTemplate`, custom templates, the unframed save
@@ -172,10 +178,10 @@ two patterns equal. Readers that ignore a `---` in the body are named in
   return the block, and plain `git interpret-trailers --parse` does not.
 - `internal/controller/commitrequest_message_apiserver_test.go`: the API server refuses the forged
   messages.
-- The reference model draws a tier for every write, checks every commit's block against the records
+- The reference model draws a match for every write, checks every commit's block against the records
   its window kept, and checks the charge, records included, after every step.
 - e2e: the save specs read `Audit-Matched: all` with git's own parser, and a `CommitRequest` with an
-  `Audit-ID:` line in its message is refused by the API server.
+  `Audit-ID-Strong:` line in its message is refused by the API server.
 
 ## Step 1: a save waits for the writes before it
 

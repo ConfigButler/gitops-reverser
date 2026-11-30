@@ -215,16 +215,17 @@ type CommitMessageSpec struct {
 	// - LabelValues "key": the distinct values of one label across Resources.
 	// - LabelValue "key": the value of one label that every resource shares,
 	//   or empty when they differ.
-	// - Trailers: the commit's trailer block, or empty. It has an Audit-ID
-	//   line for each request linked precisely to an object the commit
-	//   writes, each ID once; an Audit-ID-Weak-Match line, "<id> (<match>)",
-	//   for each request linked by a weaker match; Audit-ID-Weak and
-	//   Audit-ID-Unattributed, record counts; Audit-Matched, "all" or
-	//   "partial"; and a Commit-Request line when a CommitRequest gave the
-	//   message. With author attribution off it has no Audit lines.
+	// - Trailers: the commit's trailer block, or empty. It has an
+	//   Audit-ID-Strong line for each request a strong match links to an
+	//   object the commit writes, and an Audit-ID-Weak line, "<id> (<match>)",
+	//   for each one a weak match links, each once; the Audit-Strong-Count,
+	//   Audit-Weak-Count and Audit-Unattributed-Count record counts;
+	//   Audit-Matched, "all" or "partial"; and a Commit-Request line when a
+	//   CommitRequest gave the message. With author attribution off it has
+	//   no Audit lines.
 	// - Requests: every request record of the commit, each with its Resource.
-	// - Account: the Observed, Precise, Weak and Unattributed record counts,
-	//   and AllObservedMatched, true when every record is precise.
+	// - Account: the Observed, Strong, Weak and Unattributed record counts,
+	//   and AllObservedMatched, true when every record is strong.
 	// - CommitRequest: the Namespace, Name and UID of that CommitRequest.
 	//
 	// The built-in template ends with the trailer block after a blank line. A
@@ -239,8 +240,8 @@ type CommitMessageSpec struct {
 	// without a spec, so guard them with {{with}}.
 	//
 	// A request record has AuditID, empty when no request was found; Match,
-	// the attribution tier; Linkage, one of "version", "deletion", "weak",
-	// "none" or "not_attempted"; Precise; Retained, false for a version a
+	// the attribution match; Level, its level: "strong", "weak",
+	// "unattributed" or "not_attempted"; Retained, false for a version a
 	// later one replaced; Verb, ResourceVersion, StageTimestamp, UID and
 	// Source. A record links a request to an object; it does not prove the
 	// request made the change.

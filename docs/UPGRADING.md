@@ -10,9 +10,9 @@ We are pre-1.0, so breaking changes bump the **minor** version (release-please i
 ## Commit messages end with trailers
 
 A commit's message ends with its [trailers](commit-messages.md#commit-trailers) after a blank line:
-an `Audit-ID` line for each API request linked precisely to an object the commit writes, an
-`Audit-ID-Weak-Match: <id> (<match>)` line for each one linked by a weaker match,
-`Audit-ID-Weak` and `Audit-ID-Unattributed` record counts, `Audit-Matched: all` or
+an `Audit-ID-Strong` line for each API request a strong match links to an object the commit writes,
+an `Audit-ID-Weak: <id> (<match>)` line for each one a weak match links, the `Audit-Strong-Count`,
+`Audit-Weak-Count` and `Audit-Unattributed-Count` record counts, `Audit-Matched: all` or
 `partial`, and a `Commit-Request` line when a save gave the message. The built-in `liveTemplate`
 renders them, and a save without a `requestTemplate` is its message followed by them. A
 `liveTemplate` or `requestTemplate` of your own has them only where it renders `{{.Trailers}}`;
@@ -20,8 +20,8 @@ leave it out to keep messages as they were. Templates also receive `.Requests`, 
 `.Requests` on each resource. A tool that compares a save's commit message with the request's
 `spec.message` should compare the part before the trailers.
 
-A `CommitRequest`'s `spec.message` may not contain a line starting with `Audit-ID`, `Audit-Matched`
-or `Commit-Request` followed by a colon, in any case: the API server refuses it, and a stored request
+A `CommitRequest`'s `spec.message` may not contain a line starting with any `Audit-` key or
+`Commit-Request` followed by a colon, in any case: the API server refuses it, and a stored request
 that has one fails.
 
 A `CommitRequest` waits, before it attaches, until the watch has queued every write made before it,

@@ -112,9 +112,9 @@ var _ = Describe("Concurrent Authors", Label("concurrent-authors", "commit-reque
 
 				// The account: every write a save holds is named, the label alice coalesced into her
 				// first create included, every one linked precisely, and each save names itself.
-				g.Expect(commitTrailerValues(g, p.repo.CheckoutDir, aliceSHA, "Audit-ID")).To(HaveLen(3),
+				g.Expect(commitTrailerValues(g, p.repo.CheckoutDir, aliceSHA, "Audit-ID-Strong")).To(HaveLen(3),
 					"alice's two creates and her label")
-				g.Expect(commitTrailerValues(g, p.repo.CheckoutDir, bobSHA, "Audit-ID")).To(HaveLen(2),
+				g.Expect(commitTrailerValues(g, p.repo.CheckoutDir, bobSHA, "Audit-ID-Strong")).To(HaveLen(2),
 					"bob's two creates")
 				g.Expect(commitTrailerValues(g, p.repo.CheckoutDir, aliceSHA, "Commit-Request")).
 					To(ConsistOf(HavePrefix(p.ns + "/save-storefront ")))

@@ -117,8 +117,8 @@ func latestCommitMessageForPath(g Gomega, checkoutDir, relPath string) string {
 
 // commitTrailerKeys are the trailers GitOps Reverser ends a commit's message with.
 var commitTrailerKeys = []string{
-	"Audit-ID", "Audit-ID-Weak-Match", "Audit-ID-Weak", "Audit-ID-Unattributed", "Audit-Matched",
-	"Commit-Request",
+	"Audit-ID-Strong", "Audit-ID-Weak", "Audit-Strong-Count", "Audit-Weak-Count", "Audit-Unattributed-Count",
+	"Audit-Matched", "Commit-Request",
 }
 
 // messageBeforeTrailers is a commit message without its trailer block: what the template, or a

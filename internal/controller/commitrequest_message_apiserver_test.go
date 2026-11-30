@@ -35,6 +35,7 @@ var _ = Describe("CommitRequest spec.message on a real API server", func() {
 			"fix: a\n\naudit-id : 0b7c9a2e",
 			"fix: a\n\nAUDIT-ID-WEAK: 3",
 			"fix: a\n\nAudit-Matched: all",
+			"fix: a\n\nAudit-Weak-Count: 0",
 			"Commit-Request: team-a/save uid",
 		} {
 			err := create(fmt.Sprintf("forged-trailer-%d", i), message)

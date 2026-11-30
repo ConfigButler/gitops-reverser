@@ -804,8 +804,8 @@ func (m *windowModel) pendingCharge() int64 {
 	return charge
 }
 
-// modelTrailers is the trailer block the model expects on a commit of changes: an Audit-ID line for
-// each new audit ID of an exact or deletion match, then an Audit-ID-Weak-Match line for each new audit
+// modelTrailers is the trailer block the model expects on a commit of changes: an Audit-ID-Strong line
+// for each new audit ID of an exact or deletion match, then an Audit-ID-Weak line for each new audit
 // ID and tier of a weak one, in the order of the changes and, within one, of its records; the weak and
 // the unattributed records counted; Audit-Matched; then the save's Commit-Request line. Written out
 // here rather than through LiveCommitMessageData.Trailers, so the model checks the worker's.
@@ -813,18 +813,14 @@ func modelTrailers(changes []modelEdit, save *modelSave) string {
 	precise, weakIDs, records, weak, unattributed := modelAccount(changes)
 	var lines []string
 	for _, id := range precise {
-		lines = append(lines, "Audit-ID: "+id)
+		lines = append(lines, "Audit-ID-Strong: "+id)
 	}
 	for _, id := range weakIDs {
-		lines = append(lines, "Audit-ID-Weak-Match: "+id)
+		lines = append(lines, "Audit-ID-Weak: "+id)
 	}
 	if records > 0 {
-		if weak > 0 {
-			lines = append(lines, fmt.Sprintf("Audit-ID-Weak: %d", weak))
-		}
-		if unattributed > 0 {
-			lines = append(lines, fmt.Sprintf("Audit-ID-Unattributed: %d", unattributed))
-		}
+		lines = append(lines, fmt.Sprintf("Audit-Strong-Count: %d", records-weak-unattributed),
+			fmt.Sprintf("Audit-Weak-Count: %d", weak), fmt.Sprintf("Audit-Unattributed-Count: %d", unattributed))
 		if weak+unattributed == 0 {
 			lines = append(lines, "Audit-Matched: all")
 		} else {

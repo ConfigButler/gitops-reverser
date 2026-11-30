@@ -436,9 +436,9 @@ A no-op write needs nothing: it changes no file, so there is nothing to group.
 Decided (2026-11-30): **on by default, through the commit templates.** The trailers are template
 data (`.Trailers`), and the default templates end with them; a `GitTarget` with its own template
 decides whether and how to include them. As built ([commit-account.md](../design/commit-account.md)),
-the block holds an `Audit-ID` line per request linked precisely to an object the commit writes, an
-`Audit-ID-Weak-Match` line with its reason per request linked weakly, counts of the weak and
-unattributed ones, `Audit-Matched: all` or `partial`, and a `Commit-Request`
+the block holds an `Audit-ID-Strong` line per request a strong match links to an object the commit
+writes, an `Audit-ID-Weak` line with its match per request a weak match links, a record count per
+level, `Audit-Matched: all` or `partial`, and a `Commit-Request`
 line with the request's UID when a save gave the message, with no cap. A `Change` line with the key
 is still to come. They make the account above readable by anyone with the repository, long after the
 facts expire.

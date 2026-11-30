@@ -36,20 +36,21 @@ const (
 	MatchNotAttempted RequestMatch = "not_attempted"
 )
 
-// RequestLinkage is what a match identifies.
-type RequestLinkage string
+// RequestLevel is how strongly a match links a request to an observed version: the level the
+// commit's trailers group the request under.
+type RequestLevel string
 
 const (
-	// LinkageVersion is a request whose fact named this resource's UID at this exact version.
-	LinkageVersion RequestLinkage = "version"
-	// LinkageDeletion is the request that deleted this resource's UID.
-	LinkageDeletion RequestLinkage = "deletion"
-	// LinkageWeak is a request linked by evidence short of the resource's UID and version.
-	LinkageWeak RequestLinkage = "weak"
-	// LinkageNone is attribution that found no request.
-	LinkageNone RequestLinkage = "none"
-	// LinkageNotAttempted is attribution that is off.
-	LinkageNotAttempted RequestLinkage = "not_attempted"
+	// LevelStrong is a request whose fact named this resource's UID at this exact version, or that
+	// deleted this UID: the exact, delete_sticky and deletecollection_body_uid matches.
+	LevelStrong RequestLevel = "strong"
+	// LevelWeak is a request linked by evidence short of that: the latest, resource_version, name and
+	// deletecollection_scope matches.
+	LevelWeak RequestLevel = "weak"
+	// LevelUnattributed is attribution that found no request: the absent match.
+	LevelUnattributed RequestLevel = "unattributed"
+	// LevelNotAttempted is attribution that is off.
+	LevelNotAttempted RequestLevel = "not_attempted"
 )
 
 // ObservedRequest is one association between an API request and a resource version the window
@@ -76,30 +77,21 @@ type ObservedRequest struct {
 	Source string
 }
 
-// Linkage is what the record's match identifies. A tier this build does not know is weak, so it is
-// never written as a precise link.
-func (r ObservedRequest) Linkage() RequestLinkage {
+// Level is the level of the record's match. A tier this build does not know is weak, so it is never
+// written as a strong link.
+func (r ObservedRequest) Level() RequestLevel {
 	switch r.Match {
-	case MatchExact:
-		return LinkageVersion
-	case MatchDeleteSticky, MatchDeleteCollectionBodyUID:
-		return LinkageDeletion
+	case MatchExact, MatchDeleteSticky, MatchDeleteCollectionBodyUID:
+		return LevelStrong
 	case MatchAbsent:
-		return LinkageNone
+		return LevelUnattributed
 	case MatchNotAttempted:
-		return LinkageNotAttempted
+		return LevelNotAttempted
 	case MatchLatest, MatchResourceVersion, MatchName, MatchDeleteCollectionScope:
-		return LinkageWeak
+		return LevelWeak
 	default:
-		return LinkageWeak
+		return LevelWeak
 	}
-}
-
-// Precise reports whether the record links the request to this resource's version or deletion. It
-// does not claim the request made the version.
-func (r ObservedRequest) Precise() bool {
-	linkage := r.Linkage()
-	return linkage == LinkageVersion || linkage == LinkageDeletion
 }
 
 // sameAssociation reports whether r and other are one observation of one request on one version.

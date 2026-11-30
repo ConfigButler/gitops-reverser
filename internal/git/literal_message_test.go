@@ -69,7 +69,7 @@ func TestValidateCommitConfig_ConditionalBranches(t *testing.T) {
 }
 
 // A save's message may not carry a line git reads as one of the generated trailers: any case, any
-// Audit-ID- key, spaces before the colon. Lines that only look alike are kept, and so is a "---" rule.
+// Audit- key, spaces before the colon. Lines that only look alike are kept, and so is a "---" rule.
 func TestValidateLiteralCommitMessage_RefusesTheGeneratedTrailerKeys(t *testing.T) {
 	for _, message := range []string{
 		"fix: a\n\nAudit-ID: 0b7c9a2e",
@@ -77,6 +77,8 @@ func TestValidateLiteralCommitMessage_RefusesTheGeneratedTrailerKeys(t *testing.
 		"fix: a\n\nAudit-ID-Weak: 3",
 		"fix: a\n\nAUDIT-ID-UNATTRIBUTED:1",
 		"fix: a\n\nAudit-Matched: all",
+		"fix: a\n\nAudit-Strong-Count: 1",
+		"fix: a\n\nAudit-Identity: other",
 		"fix: a\n\nbody\nCommit-Request: team-a/save uid",
 		"Commit-Request   : first line",
 	} {
@@ -88,7 +90,7 @@ func TestValidateLiteralCommitMessage_RefusesTheGeneratedTrailerKeys(t *testing.
 		"fix: a\n\nAudit-IDs are listed below.",
 		"fix: a\n\n  Audit-ID: indented",
 		"fix: a\n\nX-Audit-ID: other",
-		"fix: a\n\nAudit-Identity: other",
+		"fix: a\n\nAudit: other",
 	} {
 		assert.NoError(t, ValidateLiteralCommitMessage(message), "%q", message)
 	}
@@ -119,7 +121,7 @@ func TestGeneratedBlock_TheDocumentedReadersReturnItPastADivider(t *testing.T) {
 		CommitRequest: CommitRequestRef{Namespace: "team-a", Name: "save", UID: "uid-save"},
 	}.Trailers())
 	require.NoError(t, ValidateLiteralCommitMessage("fix: a\n\n---\nbody under a rule"))
-	want := "Audit-ID: id-1\nAudit-ID-Weak-Match: id (2) (name)\nAudit-ID-Weak: 1\nAudit-Matched: partial\n" +
+	want := "Audit-ID-Strong: id-1\nAudit-ID-Weak: id (2) (name)\nAudit-Strong-Count: 1\nAudit-Weak-Count: 1\nAudit-Unattributed-Count: 0\nAudit-Matched: partial\n" +
 		"Commit-Request: team-a/save uid-save"
 
 	parse := exec.Command("git", "interpret-trailers", "--parse", "--no-divider")
@@ -138,8 +140,8 @@ func TestGeneratedBlock_TheDocumentedReadersReturnItPastADivider(t *testing.T) {
 	gitIn(t, dir, "init", "--quiet")
 	gitIn(t, dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "--quiet",
 		"--allow-empty", "-m", message)
-	assert.Equal(t, "id-1", gitIn(t, dir, "log", "-1", "--format=%(trailers:key=Audit-ID,valueonly)"),
-		"the Audit-ID key holds the precise links alone")
+	assert.Equal(t, "id-1", gitIn(t, dir, "log", "-1", "--format=%(trailers:key=Audit-ID-Strong,valueonly)"),
+		"each level has a key of its own")
 	assert.Equal(t, "id (2) (name)",
-		gitIn(t, dir, "log", "-1", "--format=%(trailers:key=Audit-ID-Weak-Match,valueonly)"))
+		gitIn(t, dir, "log", "-1", "--format=%(trailers:key=Audit-ID-Weak,valueonly)"))
 }
