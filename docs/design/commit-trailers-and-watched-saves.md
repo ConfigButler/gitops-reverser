@@ -41,7 +41,8 @@ once a save is in order with its writes, today's worker already gives it the rig
 ## Step 0: the audit ID on every event, and commit trailers
 
 Decided in [commit-window-use-cases.md](../future/commit-window-use-cases.md#commit-trailers): on
-by default, and a `GitTarget` can turn them off.
+by default. They are template data, not a switch of their own: the default templates end with them,
+and a `GitTarget` that writes its own template decides whether and how to include them.
 
 ### Carry the audit ID onto the event
 
@@ -66,10 +67,23 @@ the commit. This is the one place this step departs from gitops-api's ask #46, w
 write whose version the commit holds: listing every collected write answers "did my write land
 here?" for each write the client sent.
 
-### The trailers
+### The trailers are template data
 
-Appended after the rendered message, whatever template rendered it, separated by a blank line, in
-the form `git interpret-trailers` reads:
+A commit's message is already the `GitTarget`'s to shape, through `liveTemplate` and
+`requestTemplate`. The trailers are part of that message, so they come to the templates as data,
+and the templates decide where they go. There is no separate field to turn them on or off.
+
+The template context (`LiveCommitMessageData`, shared by both templates) gains:
+
+| Field | What it holds |
+| --- | --- |
+| `.Trailers` | The ready-made block in the form `git interpret-trailers` reads: the `Audit-ID` lines, the `Commit-Request` line, and the cap. Empty when there is nothing to say |
+| `.CommitRequest` | The namespace, name and UID of the save that gave the message; empty fields when none did |
+| `.Resources[].AuditIDs` | Per resource, the audit IDs of the writes the window collected for it, in arrival order |
+
+The block is what most templates want: it keeps the format right (the last paragraph of the
+message, one key per line, the cap applied), so a template only says where it goes. The fields are
+for a template that wants its own form, such as an audit ID next to each resource in the body.
 
 ```text
 fix(shop): cart limit
@@ -80,30 +94,59 @@ Commit-Request: team-a/save-7f3a 3c9e2d1a-...
 ```
 
 - **`Audit-ID`**: one line per collected write with an audit ID, in the order the window collected
-  them. A write whose audit fact never matched has no line, and its absence is the evidence.
+  them. A write whose audit fact never matched has no line, and its absence is the evidence. An
+  HTTP header cannot hold a line break, so a client-chosen ID cannot forge a line of its own.
 - **`Commit-Request`**: the request's namespace, name and UID, when a save gave the message. A name
-  can be reused; the UID cannot. An empty commit made for a save (`whenNothingToCommit:
-  CommitEmpty`) carries this line alone.
+  can be reused; the UID cannot.
 - **A cap** of 100 `Audit-ID` lines, then `Audit-ID-Omitted: <count>`, so an apply of a thousand
-  objects does not write a thousand-line message.
-- **No trailers on a resync commit.** A resync has no audit facts; it says what it is in its own
-  message.
+  objects does not write a thousand-line message. The cap applies to `.Trailers`; the per-resource
+  fields are complete.
+
+### The defaults include them
+
+| Template | Default today | Default with this step |
+| --- | --- | --- |
+| `liveTemplate` | `chore: sync N resources`, then the resource list | The same, then `{{with .Trailers}}` and the block after a blank line |
+| `requestTemplate` | Empty: the save's message, verbatim | `{{.RequestMessage}}{{with .Trailers}}`, then the block after a blank line. The message still reaches the commit byte for byte; only the trailers follow it |
+| `reconcileTemplate` | Unchanged | Unchanged: a resync has no audit facts |
+
+What follows from making them template data:
+
+- **A custom template has no trailers until it asks for them.** The
+  [commit-window example](../demo/commit-window.md) and
+  [framing a save message](../commit-messages.md#framing-a-save-message) add `{{.Trailers}}` to the
+  templates they show, so a copied template keeps them.
+- **A template that fails to render** falls back as today, to the save's message, and appends the
+  default block: the fallback exists so a broken template never costs a save, and it should not cost
+  the account either.
+- **An empty commit made for a save** (`whenNothingToCommit: CommitEmpty`) renders `requestTemplate`
+  with no resources, so its block holds the `Commit-Request` line alone.
+- **The reverser relies on none of it.** Nothing it decides reads a trailer back (restart recovery,
+  which could, is out of scope under A1). A consumer that relies on them, such as gitops-api,
+  relies on the templates of the `GitTargets` it owns.
+- **Validation checks the new fields.** The `GitTarget`'s templates are rendered against sample
+  windows when it is validated (`Validated=False` with `InvalidConfig` on a failure); the samples
+  gain `.Trailers`, `.CommitRequest` and `.Resources[].AuditIDs`, so a template that uses them is
+  accepted and a misspelled field is refused.
+- **A save's message no longer replaces the template by default.** Today an empty `requestTemplate`
+  commits the message verbatim, a row of its own in the precedence table of
+  [commit-messages.md](../commit-messages.md). With a default `requestTemplate`, every save is
+  framed, and that row and the "replaces the template" paragraph change with it. The rule that a
+  `requestTemplate` must render `.RequestMessage` stays, and the default passes it.
 
 The lines are evidence only in a signed commit; the [commit signing](../commit-signing.md) page gets
 one sentence saying so.
-
-### API
-
-`GitTarget.spec.commit.message.trailers`, an enum: `"Include"` (the default) and `"Omit"`. A
-proposal: the field name and its place are open until the CRD review.
 
 ### Tests with the build
 
 - `attachAuthor` stamps the audit ID for each tier, and none for unresolved and not-attempted.
 - A window collects the IDs of coalesced writes of one object, in order and without repeats.
-- Rendering: the trailer block after a template's message, the cap and the omitted count, a
-  request commit, an empty commit, no line for a write without an ID, nothing for a resync, and
-  `"Omit"`.
+- Rendering: the default templates end with the block; a custom template without `.Trailers`
+  has none; `.Resources[].AuditIDs` and `.CommitRequest` in a custom template; the cap and the
+  omitted count apply to the block only; an empty commit; no line for a write without an ID;
+  nothing for a resync; a failing `requestTemplate` falls back with the default block.
+- Validation: a template that uses the new fields is valid, and a misspelled field gives
+  `Validated=False`.
 - The reference model checks every commit's `Audit-ID` lines against the writes its window
   collected.
 - e2e, in the attribution suite: a write sent with an `Audit-ID` header (a client-go transport that
@@ -174,7 +217,8 @@ is built only if it matters.
 
 ## Open questions
 
-1. The trailer field's name and place (`spec.commit.message.trailers`), at the CRD review.
+1. Should the default `liveTemplate` keep the resource list in the body now that the trailers list
+   the writes, or is one of the two enough?
 2. Whether the in-cluster case needs its own watch of `CommitRequest`s, or the watch the
    `CommitRequestServer` keeps for source clusters serves it too.
 3. Whether the claim's status write moves after the attach for every path, or only for the watched

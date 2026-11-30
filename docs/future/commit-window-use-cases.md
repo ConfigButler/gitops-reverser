@@ -428,10 +428,11 @@ A no-op write needs nothing: it changes no file, so there is nothing to group.
 
 ### Commit trailers
 
-Decided (2026-11-30): **on by default**, and a `GitTarget` field can turn them off. Each commit ends
-with one `Audit-ID` line per write whose version it holds, a `Change` line with the key when it has
-one, and a `Commit-Request` line with the request's UID when a save gave the message, with a cap and
-a count of the lines left out. They make the account above readable by anyone with the repository,
+Decided (2026-11-30): **on by default, through the commit templates.** The trailers are template
+data (`.Trailers`), and the default templates end with them; a `GitTarget` with its own template
+decides whether and how to include them. The block holds one `Audit-ID` line per write its window
+collected, a `Change` line with the key when it has one, and a `Commit-Request` line with the
+request's UID when a save gave the message, with a cap and a count of the lines left out. They make the account above readable by anyone with the repository,
 long after the facts expire.
 
 ### The asks, checked against the design
