@@ -179,7 +179,7 @@ concurrent windows stage 3 (0.58.0). Rows marked with a gap link to [the gaps](#
 | Two saves in a row on one target | Two commits, two messages | The second save fails with `SaveInProgress` while the first collects; the client creates it again once the first resolves |
 | One save covering objects in two `GitTarget`s on one branch | One commit | Two commits: a save names one target, and a write of another target closes the window (`other_target`). [G3](#g3-one-save-across-gittargets) |
 | A slow apply of 500 objects | One commit | Splits at `maxDuration` (default `1m`) or the buffer limit |
-| The operator is redeployed while a save collects | The save lands whole | A clean shutdown closes the window early (`shutdown`) and pushes it with the save's message; edits after that are not in the save |
+| The operator is redeployed while a save collects | The save lands whole | A clean shutdown closes the window early (`shutdown`) and pushes it with the save's message, when it finishes within its 10s grace period; edits after that are not in the save |
 | The operator crashes while a save collects | The save still lands | Out of scope for now. The window and the save's message are lost. [G5](#g5-a-crash-loses-the-open-window) |
 
 ### Several people, one branch
@@ -209,8 +209,11 @@ concurrent windows stage 3 (0.58.0). Rows marked with a gap link to [the gaps](#
 
 Concurrent windows give up one property to get another. Before them, history was one timeline:
 every commit's tree was a state the cluster had run, and `git bisect` walked through real states.
-With a window per author, every commit is one person's whole change, and `git revert` undoes exactly
-that change, but a tree between two concurrent commits can be a mix the cluster never held.
+With a window per author, every commit is one person's change and nobody else's, so `git revert`
+of it touches no one else's work, but a tree between two concurrent commits can be a mix the cluster
+never held. One commit per intent stays a goal: a window still holds every write of its author until
+it closes, so two unrelated tasks one person did inside it revert together. Only an
+[explicit change set](#an-explicit-change-set) separates those.
 
 For the personas above, the second property is the one they ask for: readers revert and audit far
 more often than they bisect, and nobody can read a person's intent out of a timeline that slices it
@@ -465,8 +468,9 @@ how often `path_conflict` fires on one object before reopening it.
 
 ### G5: a crash loses the open window
 
-Out of scope for now: the plan assumes no restarts. A clean shutdown closes and pushes every open
-window, saves included; a crash drops them. The fix is the journal statement 1 points to, which the
+Out of scope for now: the plan assumes no restarts. A clean shutdown that finishes within its
+grace period (10s) closes and pushes every open window, saves included; a crash, or a shutdown that
+runs past it, drops them. The fix is the journal statement 1 points to, which the
 [HA plan](ha-gittarget-distribution-plan.md#durable-write-journal) owns.
 
 ### G6: incoming commits split windows
