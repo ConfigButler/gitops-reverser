@@ -410,6 +410,10 @@ type PendingWrite struct {
 	// and a resync carries resyncActions instead of its snapshot. A replay applies those actions to
 	// the newer tip, and plans nothing else again. Loop-goroutine only.
 	actionsDecided bool
+	// changedBy says, by event, whether the latest execution's plan changed the tree: the records of an
+	// event it left unchanged are not retained in that commit's message (unchangedNotRetained). Nil
+	// when every event changed it, or before the first execution. Loop-goroutine only.
+	changedBy []bool
 	// resyncActions is what a resync decided on its tree: the upserts that changed it and the
 	// documents its sweep removed. Nil until decided. See actionsDecided.
 	resyncActions *resyncActions

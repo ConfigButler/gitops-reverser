@@ -65,7 +65,8 @@ func renderRequestCommitMessage(pendingWrite PendingWrite, config CommitConfig) 
 // liveMessageData is the template context both live renders share. One builder, because a framed
 // request commit is a live window that happens to carry a message — not a different kind of commit.
 func (p PendingWrite) liveMessageData() LiveCommitMessageData {
-	data := buildLiveCommitMessageData(p.Author(), p.Target().Name, p.CommitMessage, p.Events)
+	data := buildLiveCommitMessageData(p.Author(), p.Target().Name, p.CommitMessage,
+		unchangedNotRetained(p.Events, p.changedBy))
 	if p.CommitRequest != nil {
 		data.CommitRequest = CommitRequestRef{
 			Namespace: p.CommitRequest.Namespace, Name: p.CommitRequest.Name, UID: p.CommitRequest.UID,

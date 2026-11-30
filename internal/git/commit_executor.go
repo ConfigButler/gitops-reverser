@@ -407,13 +407,15 @@ func (w *BranchWorker) executeEventWrite(
 	first := !pendingWrite.actionsDecided
 	if first {
 		pendingWrite.actionsDecided = true
-		if pendingWrite.keepsEveryObject() {
-			pendingWrite.Events = unchangedNotRetained(pendingWrite.Events, changedBy)
-		} else {
+		if !pendingWrite.keepsEveryObject() {
 			logDroppedRequests(ctx, pendingWrite.Events, changedBy)
 			pendingWrite.Events = eventsThatChanged(pendingWrite.Events, changedBy)
+			changedBy = nil // every event kept changed this tree
 		}
 	}
+	// Which objects this commit writes is decided afresh on every execution: a replay onto a newer
+	// tip can write an object the first plan left unchanged, or leave one unchanged that it wrote.
+	pendingWrite.changedBy = changedBy
 	recordEmpty := !anyChanges && pendingWrite.AllowEmpty && !target.Suspend
 	if !anyChanges && !recordEmpty {
 		return 0, plumbing.ZeroHash, messageResolutionUnsupported, nil
@@ -467,10 +469,12 @@ func eventsThatChanged(events []Event, changedBy []bool) []Event {
 }
 
 // unchangedNotRetained is events with the records of each event whose plan changed nothing marked
-// not retained: a save keeps such an object in its commit, which writes no version of it. The
-// CommitEmpty commit of a window that changed nothing therefore carries its records, none retained.
+// not retained: a save keeps such an object in its commit, and a replay can find an object unchanged
+// on a newer tip, and the commit writes no version of it. The CommitEmpty commit of a window that
+// changed nothing therefore carries its records, none retained. changedBy is by event, as planned;
+// nil when every event changed the tree.
 func unchangedNotRetained(events []Event, changedBy []bool) []Event {
-	if !slices.Contains(changedBy, false) {
+	if len(changedBy) != len(events) || !slices.Contains(changedBy, false) {
 		return events
 	}
 	out := slices.Clone(events)
