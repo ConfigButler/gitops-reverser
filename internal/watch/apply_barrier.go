@@ -5,6 +5,7 @@ package watch
 import (
 	"context"
 	"fmt"
+	"math"
 	"strconv"
 	"sync"
 
@@ -162,6 +163,14 @@ func (m *Manager) runningStreams(gitDest types.ResourceReference) []*streamProgr
 // collectionMark is the newest resourceVersion among the objects of a stream's collection: the
 // position of the latest write to any of them. An empty collection is zero.
 func (m *Manager) collectionMark(ctx context.Context, clusterID string, key targetWatchKey) (uint64, error) {
+	return m.collectionMarkUpTo(ctx, clusterID, key, math.MaxUint64)
+}
+
+// collectionMarkUpTo is the newest resourceVersion among the collection's objects that is not past
+// ceiling, from a list made now, or zero when there is none.
+func (m *Manager) collectionMarkUpTo(
+	ctx context.Context, clusterID string, key targetWatchKey, ceiling uint64,
+) (uint64, error) {
 	var mark uint64
 	opts := metav1.ListOptions{Limit: barrierListPage}
 	for {
@@ -175,7 +184,9 @@ func (m *Manager) collectionMark(ctx context.Context, clusterID string, key targ
 			if err != nil {
 				return 0, fmt.Errorf("resourceVersion %q of %s is not a number", rv, list.Items[i].GetName())
 			}
-			mark = max(mark, n)
+			if n <= ceiling {
+				mark = max(mark, n)
+			}
 		}
 		if list.GetContinue() == "" {
 			return mark, nil

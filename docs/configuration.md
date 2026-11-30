@@ -1434,7 +1434,7 @@ spec:
       idleTimeout: "5s"
       maxDuration: "1m"
     message:
-      liveTemplate: "chore: sync {{.Count}} resource{{if ne .Count 1}}s{{end}}"
+      liveTemplate: "chore: sync {{.Count}} resource{{if ne .Count 1}}s{{end}}{{with .Trailers}}\n\n{{.}}{{end}}"
 ```
 
 Configure [automatic messages](commit-messages.md), submit a [save message](#commitrequest),
@@ -1497,7 +1497,7 @@ messages.
 spec:
   commit:
     message:
-      liveTemplate: "chore: sync {{.Count}} resource{{if ne .Count 1}}s{{end}}"
+      liveTemplate: "chore: sync {{.Count}} resource{{if ne .Count 1}}s{{end}}{{with .Trailers}}\n\n{{.}}{{end}}"
 ```
 
 See [commit messages](commit-messages.md) for the full reference: the precedence rules, every field
@@ -3111,9 +3111,11 @@ window at once. The wait improves the order; it does not guarantee it, in either
   when it cannot be established, because it compares `resourceVersion`s as numbers, which Kubernetes
   does not promise, or a list fails; and for a deletion made just before the save, which no list
   shows. The request then attaches without it, and its timers bound the rest. A save that must
-  hold a deletion is created before it, with `attach: Next`.
+  hold a deletion is created before it, with `attach: Next`. An object written before the save and
+  again after it can also arrive after the attach; its later state is what the commit writes.
 - A save can hold a later write: one accepted after the save that reaches the worker before the
-  save attaches joins its window.
+  save attaches joins its window. The wait itself never holds the save for a later write, so the
+  edits made after filing a save are still there for it to collect.
 
 A request that did not wait says so on its `Ready` message, through to its final status: "attached
 before every watch stream had caught up (timed out after 10s)", or "attached without waiting for

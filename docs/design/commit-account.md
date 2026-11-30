@@ -294,8 +294,12 @@ guarantee it, in either direction:
   Until the barrier covers it
   ([proposal](commit-trailers-and-watched-saves.md#proposal-a-deletion-just-before-the-save)), such
   a save files before its writes, with `attach: Next`.
+  An object written before the save and again after it shows only its later version to the
+  barrier's list, so its earlier write can arrive after the attach too; the commit writes the
+  later state either way.
 - **A save can hold a later write**: a write accepted after the save, that reaches the worker before
-  the save attaches, joins the save's window.
+  the save attaches, joins the save's window. The barrier never waits for one: it marks each stream
+  at the newest write not past the save.
 
 **The save says when it did not wait.** When the barrier timed out, or could not be established,
 the request's `Ready` message says so, and keeps saying it through its final status: "attached before

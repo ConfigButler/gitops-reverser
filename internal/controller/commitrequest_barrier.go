@@ -136,8 +136,9 @@ func (c *commitRequestCore) awaitEarlierWrites(
 	return barrierResult{end: barrierWaited}
 }
 
-// barrierNotes holds the barrier note of each request a core claimed, by name and UID, until the
-// request is finished or gone. It is in memory: a restart loses the request's attach anyway.
+// barrierNotes holds the barrier note of each request claimed, by name and UID, until the request is
+// finished or gone. The reconciler, or the source-cluster server, holds one for every core it builds.
+// It is in memory: a restart loses the request's attach anyway. A nil one holds nothing.
 type barrierNotes struct {
 	notes sync.Map // types.NamespacedName -> barrierNote
 }
@@ -149,7 +150,7 @@ type barrierNote struct {
 
 // remember records cr's barrier note; an empty one records nothing.
 func (n *barrierNotes) remember(cr *configbutleraiv1alpha3.CommitRequest, note string) {
-	if note == "" {
+	if n == nil || note == "" {
 		return
 	}
 	n.notes.Store(client.ObjectKeyFromObject(cr), barrierNote{uid: cr.UID, note: note})
@@ -158,6 +159,9 @@ func (n *barrierNotes) remember(cr *configbutleraiv1alpha3.CommitRequest, note s
 // appendTo adds cr's barrier note, if any, to its Ready message. It follows every write of that
 // message, which always writes it afresh.
 func (n *barrierNotes) appendTo(cr *configbutleraiv1alpha3.CommitRequest) {
+	if n == nil {
+		return
+	}
 	value, ok := n.notes.Load(client.ObjectKeyFromObject(cr))
 	if !ok {
 		return
@@ -173,5 +177,8 @@ func (n *barrierNotes) appendTo(cr *configbutleraiv1alpha3.CommitRequest) {
 
 // forget drops the note of the request at key.
 func (n *barrierNotes) forget(key types.NamespacedName) {
+	if n == nil {
+		return
+	}
 	n.notes.Delete(key)
 }

@@ -17,15 +17,21 @@ import (
 // waits for every running stream of its GitTarget to have handled every write accepted before the
 // save: then each of those writes is on the worker's queue, ahead of the save's attach.
 //
-// The mark of a stream is the save's own resourceVersion, or the newest write its collection holds
-// when that is older: a quiet collection whose last write came before the save has nothing more to
-// deliver, and must not hold the save until a bookmark. A stream blocked in an audit wait has not
-// handled its event yet, so it holds the save, which is the point.
+// The mark of a stream is the newest write its collection holds that is not past the save: a list
+// shows each object at its newest version, and an object written before the save shows that write
+// unless it was written again since. A stream blocked in an audit wait has not handled its event
+// yet, so it holds the save, which is the point. A write after the save never holds it: the person
+// who files a save and then makes the edits it is for must not have those edits committed before
+// the save attaches, which a mark at the save itself did whenever the collection was quiet until
+// then, because only the later edit could carry the stream past it.
 //
-// The barrier rests on two things Kubernetes does not promise: that resourceVersions of one API
-// server are comparable as numbers across types, and that a deletion, which no list shows, came
-// after the save. Where the first fails the barrier fails, and the save attaches without it; the
-// second is the apply barrier's limit too. Either way the save's own timers bound it.
+// The barrier rests on things Kubernetes does not promise: that resourceVersions of one API server
+// are comparable as numbers across types, that a deletion, which no list shows, came after the save,
+// and that an object written again after the save was not also written before it, whose earlier
+// version the list no longer shows. Where the first fails the barrier fails, and the save attaches
+// without it. The other two can let an earlier write reach the worker after the attach, where it
+// joins the save's window if one is open; an object written again after the save commits its later
+// state either way. The save's own timers bound every case.
 
 // SaveBarrier marks every running stream of gitDest at the write a save, whose resourceVersion is
 // saveResourceVersion, must not overtake, has each call deliver once it has handled that write, and
@@ -40,11 +46,11 @@ func (m *Manager) SaveBarrier(
 	streams := m.runningStreams(gitDest)
 	clusterID := m.clusterIDForGitTarget(gitDest)
 	for _, progress := range streams {
-		newest, err := m.collectionMark(ctx, clusterID, progress.key)
+		mark, err := m.collectionMarkUpTo(ctx, clusterID, progress.key, save)
 		if err != nil {
 			return 0, fmt.Errorf("mark %s for %s: %w", progress.key.Collection().String(), gitDest.String(), err)
 		}
-		progress.await(min(newest, save), deliver)
+		progress.await(mark, deliver)
 	}
 	return len(streams), nil
 }

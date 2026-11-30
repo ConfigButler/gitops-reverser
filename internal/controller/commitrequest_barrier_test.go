@@ -13,6 +13,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
@@ -107,7 +109,8 @@ func barrierCore(
 ) (*commitRequestCore, commitRequestPath, client.Client) {
 	t.Helper()
 	c := newCommitRequestClient(t, nil, newCommitRequest("save"))
-	core := &commitRequestCore{reader: c, finalizer: f, barrier: barrier, barrierLimit: limit}
+	core := &commitRequestCore{reader: c, finalizer: f, barrier: barrier, barrierLimit: limit,
+		notes: &barrierNotes{}}
 	return core, controlPath(c), c
 }
 
@@ -134,8 +137,10 @@ func TestCommitRequestBarrier_ASaveThatDidNotWaitSaysSoThroughToItsFinalStatus(t
 			assert.Equal(t, metav1.ConditionUnknown, ready.Status)
 			assert.True(t, strings.HasSuffix(ready.Message, tc.note), "while it runs: %q", ready.Message)
 
-			core.finalizer = committed()
-			serveStep(t, core, path, "save")
+			// A later step is served by another core, as every reconcile builds one: the note is
+			// carried by the notes they share, not by the core that claimed.
+			next := &commitRequestCore{reader: c, finalizer: committed(), notes: core.notes}
+			serveStep(t, next, path, "save")
 			ready = commitRequestReady(t, c, "save")
 			assert.Equal(t, metav1.ConditionTrue, ready.Status, "the save committed, and is not failed")
 			assert.Equal(t, crReasonCommitted, ready.Reason)
@@ -172,4 +177,25 @@ func TestCommitRequestBarrier_ASlowListIsBoundedByTheSameDeadline(t *testing.T) 
 	require.NotNil(t, ready)
 	assert.Equal(t, metav1.ConditionTrue, ready.Status, "the request attached and committed after the barrier")
 	assert.Contains(t, ready.Message, "timed out after 30ms")
+}
+
+// The reconciler builds a core for every reconcile, so the note written at the claim must reach the
+// outcome written by a later Reconcile call.
+func TestCommitRequestBarrier_TheNoteOutlivesTheReconcileThatClaimed(t *testing.T) {
+	c := newCommitRequestClient(t, nil, newCommitRequest("save"))
+	barrier := &fakeBarrier{err: errors.New(`the save's resourceVersion "x" is not a number`)}
+	r := &CommitRequestReconciler{Client: c, Finalizer: &fakeFinalizer{}, Barrier: barrier.barrier}
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "default", Name: "save"}}
+
+	_, err := r.Reconcile(context.Background(), req)
+	require.NoError(t, err)
+	r.Finalizer = committed()
+	_, err = r.Reconcile(context.Background(), req)
+	require.NoError(t, err)
+
+	ready := commitRequestReady(t, c, "save")
+	require.NotNil(t, ready)
+	assert.Equal(t, crReasonCommitted, ready.Reason)
+	assert.True(t, strings.HasSuffix(ready.Message, "the barrier could not be established: "+
+		`the save's resourceVersion "x" is not a number`), "in its final status: %q", ready.Message)
 }

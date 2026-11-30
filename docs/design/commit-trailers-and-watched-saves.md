@@ -205,9 +205,12 @@ every write the API server accepted before the request (`commitRequestCore.await
 (`internal/watch/apply_barrier.go`): a stream records how far it has got after it routed an event,
 so once it answers, every write it handled is on the worker's queue ahead of anything sent after.
 
-- **The mark.** Per stream, the request's own `resourceVersion`, or the newest write its collection
-  holds when that is older. A quiet collection whose last write came before the save has nothing
-  more to deliver and answers at once, instead of holding the save until a bookmark.
+- **The mark.** Per stream, the newest write its collection holds that is not past the request's
+  own `resourceVersion`. A stream that has handled it has every earlier write on the queue, and a
+  write after the save never holds it. The first version marked at the save itself, which a stream
+  quiet since before the save could pass only by handling a later write: a person who filed a save
+  and then made the edit it was for had that edit queued, and with a short window committed alone,
+  before the save attached. The source-cluster e2e caught it on every run.
 - **The audit wait is inside it.** A stream blocked waiting for an event's audit fact has not handled
   that event, so it holds the save. That is the overtaking the test above shows, closed.
 - **Bounded.** A stream that stopped never answers. The barrier's list calls and its wait run under
@@ -230,6 +233,9 @@ so once it answers, every write it handled is on the worker's queue ahead of any
   generated message. Until the proposal below is built, a save that includes a delete files first
   (`attach: Next`). A change key does not help: a keyed write that arrives after its change closed
   opens a window of its own.
+- **An object written before the save and again after it.** The list shows only its later version,
+  so no mark covers the earlier write, and it can reach the worker after the save attached. It joins
+  the save's window when one is open, and the commit writes the object's later state either way.
 - **The assumption itself.** Kubernetes leaves `resourceVersion`s opaque; comparing them as numbers
   is what every etcd-backed API server allows in practice, not a promise. That is A2's own status:
   likely enough to build on, with timers as the bound.
@@ -294,9 +300,9 @@ removal has not reached the worker yet. The barrier waits for exactly those:
 
 **Its limits, and what keeps them bounded.**
 
-- A deletion made just after the save, but before the list, is waited for too. That is the
-  direction the barrier already allows (a save can hold a later write): the deletion then reaches
-  the worker before the save, and joins its window when it is the save author's.
+- A deletion made just after the save, but before the list, is waited for too, though a later
+  write no longer is: a removal has no version to compare with the save's. The deletion then
+  reaches the worker before the save, and joins the save's window only when one is still open.
 - A removal still waiting for its audit fact holds the barrier, as a write does today. The 10-second
   limit bounds it, and a timeout says so on `Ready`.
 - An object the stream holds but its list no longer selects (a label change took it out of the
@@ -310,12 +316,14 @@ fails some of the time.
 
 ### Tests that came with it
 
-- `internal/watch/save_barrier_test.go`: a stream answers once it passed the save, and not for a
-  write after it; a quiet collection does not hold the save; a non-numeric `resourceVersion` fails.
+- `internal/watch/save_barrier_test.go`: a stream answers once it handled the newest write before
+  the save, and a write after the save does not hold it; a quiet collection does not hold the save;
+  a non-numeric `resourceVersion` fails.
 - `internal/controller/commitrequest_barrier_test.go`: the claim and the attach wait for every
   stream, for the request's own `GitTarget` and `resourceVersion`; a failed barrier holds nothing;
   an unanswered one is passed at its limit; a slow list is bounded by the same limit; a barrier that
-  timed out or could not be established says so on `Ready`, through to a committed request.
+  timed out or could not be established says so on `Ready`, through to a committed request, across
+  separate reconciles.
 - The `TestSaveOrder_` tests pin what the order then gives: the save holds the writes queued before
   it.
 

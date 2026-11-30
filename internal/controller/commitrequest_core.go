@@ -117,9 +117,10 @@ type commitRequestCore struct {
 	barrier SaveBarrierFunc
 	// barrierLimit bounds that wait; zero is saveBarrierLimit.
 	barrierLimit time.Duration
-	// notes holds, per request this core claimed, how its barrier ended when it did not wait, for its
-	// Ready message to say through to its final status.
-	notes barrierNotes
+	// notes holds, per request claimed, how its barrier ended when it did not wait, for its Ready
+	// message to say through to its final status. It outlives the core: a reconciler builds a core
+	// per step, and the step that writes the outcome is rarely the one that claimed. Nil holds none.
+	notes *barrierNotes
 }
 
 // serve takes one step for the request key on path p, and says how soon to take the next. Zero means
