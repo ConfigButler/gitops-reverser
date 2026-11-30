@@ -148,7 +148,7 @@ func TestRemoval_CapturedExitsNameTheRelabelingWrite(t *testing.T) {
 
 	for _, exit := range exits {
 		resolution := h.resolve(corpusRemovalQuery(route, exit))
-		require.Equal(t, AttributionExact, resolution.Result)
+		require.Equal(t, AttributionUIDVersion, resolution.Result)
 		require.Equal(t, "bob@example.com", resolution.Fact.Author)
 	}
 }

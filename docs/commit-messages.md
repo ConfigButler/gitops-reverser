@@ -108,9 +108,9 @@ as [Git trailers](https://git-scm.com/docs/git-interpret-trailers):
 ```text
 fix(shop): cart limit
 
-Audit-ID-Strong: 0b7c9a2e-5c0f-4c8e-9a51-6d1f3e2b7a10 (exact)
-Audit-ID-Strong: 5e21d0c4-8a3b-4f6e-b0d2-1c9e7f4a3b85 (delete_sticky)
-Audit-ID-Weak: 9d4f2b17-3e6a-4c1d-8f0b-7a2e5c9d1b34 (name)
+Audit-ID-Strong: 0b7c9a2e-5c0f-4c8e-9a51-6d1f3e2b7a10 (uid_version)
+Audit-ID-Strong: 5e21d0c4-8a3b-4f6e-b0d2-1c9e7f4a3b85 (delete_uid)
+Audit-ID-Weak: 9d4f2b17-3e6a-4c1d-8f0b-7a2e5c9d1b34 (name_only)
 Audit-Strong-Count: 2
 Audit-Weak-Count: 1
 Audit-Unattributed-Count: 0
@@ -125,13 +125,13 @@ says what evidence it rests on:
 
 | Match | Strength | What it found |
 | --- | --- | --- |
-| `exact` | Strong | A request whose audit event named this object's UID at this exact resourceVersion |
-| `delete_sticky` | Strong | The request that deleted this object's UID |
-| `deletecollection_body_uid` | Strong | A collection delete whose response listed this object's UID |
-| `latest` | Strong | The delete of this object's UID, found through the object's last request; used for a removal only, and only when that request is a delete |
-| `resource_version` | Weak | A request at this resourceVersion whose UID the match does not check |
-| `name` | Weak | A request that named this object by namespace and name alone, as an aggregated API's audit event does; a name can be reused |
-| `deletecollection_scope` | Weak | A collection delete whose namespace and selector covered this object; it can name the wrong request |
+| `uid_version` | Strong | A request whose audit event named this object's UID at this exact resourceVersion |
+| `delete_uid` | Strong | The request that deleted this object's UID |
+| `collection_uid` | Strong | A collection delete whose response listed this object's UID |
+| `delete_uid_fallback` | Strong | The delete of this object's UID, found through the object's last request; used for a removal only, and only when that request is a delete |
+| `version_only` | Weak | A request at this resourceVersion whose UID the match does not check |
+| `name_only` | Weak | A request that named this object by namespace and name alone, as an aggregated API's audit event does; a name can be reused |
+| `collection_scope` | Weak | A collection delete whose namespace and selector covered this object; it can name the wrong request |
 | `absent` | None: unattributed | No request: no audit event matched within the grace |
 | `not_attempted` | None | Author attribution is off; nothing was looked for |
 

@@ -29,6 +29,25 @@ up to 10 seconds. It is best effort: a save can still miss an earlier write, or 
 [the save request](configuration.md#commitrequest)). A request that did not wait says so on its
 `Ready` message.
 
+## Attribution tiers are named for their evidence
+
+`gitopsreverser_attribution_resolutions_total{tier}` takes new values, the same words a commit's
+[trailers](commit-messages.md#matches-and-their-strength) use for the match:
+
+| Old `tier` | New `tier` |
+| --- | --- |
+| `exact` | `uid_version` |
+| `delete_sticky` | `delete_uid` |
+| `deletecollection_body_uid` | `collection_uid` |
+| `latest` | `delete_uid_fallback` |
+| `resource_version` | `version_only` |
+| `name` | `name_only` |
+| `deletecollection_scope` | `collection_scope` |
+| `absent` | `absent` |
+
+A query, alert or dashboard that filters on an old value matches nothing; replace it with the new
+one. A query on `tier!="absent"`, the coverage rate, is unchanged.
+
 ## `close_reason="identity_change"` is three reasons
 
 `gitopsreverser_git_commit_windows_total` no longer has `close_reason="identity_change"`. What it

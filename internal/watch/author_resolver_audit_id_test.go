@@ -39,7 +39,7 @@ func TestAuthorResolver_TheMatchedFactCarriesTheClientsAuditID(t *testing.T) {
 	ui, outcome, match := resolver.ResolveAuthor(context.Background(), query)
 	require.Equal(t, git.AttributionResolved, outcome)
 	assert.Equal(t, "alice", ui.Username)
-	assert.Equal(t, queue.AttributionExact, match.Result, "the resolver hands the tier on")
+	assert.Equal(t, queue.AttributionUIDVersion, match.Result, "the resolver hands the tier on")
 	assert.Equal(t, clientAuditID, match.Fact.AuditID, "and the matched fact, with the client's audit ID")
 	assert.Equal(t, "update", match.Fact.Verb)
 	assert.Equal(t, "2026-11-30T10:00:00Z", match.Fact.StageTimestamp)
@@ -89,10 +89,10 @@ func TestAttachAuthor_RecordsTheRequestItLinked(t *testing.T) {
 		resolver AuthorResolver
 		want     git.ObservedRequest
 	}{
-		{"exact", fixedAuthors{git.AttributionResolved, queue.AuthorResolution{Fact: fact, Result: queue.AttributionExact}},
-			git.ObservedRequest{AuditID: "chg-1", Match: git.MatchExact, Verb: "patch", StageTimestamp: "t1"}},
-		{"weak", fixedAuthors{git.AttributionResolved, queue.AuthorResolution{Fact: fact, Result: queue.AttributionName}},
-			git.ObservedRequest{AuditID: "chg-1", Match: git.MatchName, Verb: "patch", StageTimestamp: "t1"}},
+		{"uid_version", fixedAuthors{git.AttributionResolved, queue.AuthorResolution{Fact: fact, Result: queue.AttributionUIDVersion}},
+			git.ObservedRequest{AuditID: "chg-1", Match: git.MatchUIDVersion, Verb: "patch", StageTimestamp: "t1"}},
+		{"weak", fixedAuthors{git.AttributionResolved, queue.AuthorResolution{Fact: fact, Result: queue.AttributionNameOnly}},
+			git.ObservedRequest{AuditID: "chg-1", Match: git.MatchNameOnly, Verb: "patch", StageTimestamp: "t1"}},
 		{"absent", fixedAuthors{git.AttributionUnresolved, queue.AuthorResolution{Result: queue.AttributionAbsent}},
 			git.ObservedRequest{Match: git.MatchAbsent}},
 		{"attribution off", nil, git.ObservedRequest{Match: git.MatchNotAttempted}},
@@ -173,7 +173,7 @@ func TestAttachAuthor_ANoOpPatchLinksPreciselyWithoutMakingTheVersion(t *testing
 
 	require.Len(t, event.Requests, 1)
 	record := event.Requests[0]
-	assert.Equal(t, git.MatchExact, record.Match)
+	assert.Equal(t, git.MatchUIDVersion, record.Match)
 	assert.Equal(t, git.StrengthStrong, record.Strength(), "linked to the version strongly")
 	assert.Equal(t, "bot-noop", record.AuditID, "the request observed with the version")
 	assert.Equal(t, "patch", record.Verb, "which the record names as a patch, not as the create")

@@ -103,9 +103,9 @@ rendering and the block cannot disagree.
 ```text
 fix(shop): cart limit
 
-Audit-ID-Strong: chg-7f3a.1 (exact)
-Audit-ID-Strong: chg-7f3a.2 (delete_sticky)
-Audit-ID-Weak: chg-7f3a.3 (name)
+Audit-ID-Strong: chg-7f3a.1 (uid_version)
+Audit-ID-Strong: chg-7f3a.2 (delete_uid)
+Audit-ID-Weak: chg-7f3a.3 (name_only)
 Audit-Strong-Count: 2
 Audit-Weak-Count: 1
 Audit-Unattributed-Count: 0

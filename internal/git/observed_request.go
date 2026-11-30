@@ -16,21 +16,21 @@ import "slices"
 type RequestMatch string
 
 const (
-	// MatchExact is a fact naming the resource's UID at the observed version.
-	MatchExact RequestMatch = "exact"
-	// MatchDeleteSticky is the request that deleted the resource's UID.
-	MatchDeleteSticky RequestMatch = "delete_sticky"
-	// MatchDeleteCollectionBodyUID is a collection delete whose response named the resource's UID.
-	MatchDeleteCollectionBodyUID RequestMatch = "deletecollection_body_uid"
-	// MatchLatest is the resource's last fact by UID, accepted only for a removal and only when it is a
+	// MatchUIDVersion is a fact naming the resource's UID at the observed version.
+	MatchUIDVersion RequestMatch = "uid_version"
+	// MatchDeleteUID is the request that deleted the resource's UID.
+	MatchDeleteUID RequestMatch = "delete_uid"
+	// MatchCollectionUID is a collection delete whose response named the resource's UID.
+	MatchCollectionUID RequestMatch = "collection_uid"
+	// MatchDeleteUIDFallback is the resource's last fact by UID, accepted only for a removal and only when it is a
 	// delete: the deletion of this UID, found when the sticky pointer was evicted.
-	MatchLatest RequestMatch = "latest"
-	// MatchResourceVersion is a fact at the observed version whose UID the lookup does not verify.
-	MatchResourceVersion RequestMatch = "resource_version"
-	// MatchName is a fact naming the resource by namespace and name only.
-	MatchName RequestMatch = "name"
-	// MatchDeleteCollectionScope is a collection delete whose scope covers the resource.
-	MatchDeleteCollectionScope RequestMatch = "deletecollection_scope"
+	MatchDeleteUIDFallback RequestMatch = "delete_uid_fallback"
+	// MatchVersionOnly is a fact at the observed version whose UID the lookup does not verify.
+	MatchVersionOnly RequestMatch = "version_only"
+	// MatchNameOnly is a fact naming the resource by namespace and name only.
+	MatchNameOnly RequestMatch = "name_only"
+	// MatchCollectionScope is a collection delete whose scope covers the resource.
+	MatchCollectionScope RequestMatch = "collection_scope"
 	// MatchAbsent is attribution that ran and found no fact.
 	MatchAbsent RequestMatch = "absent"
 	// MatchNotAttempted is attribution that is off: no fact was looked for.
@@ -44,12 +44,12 @@ type RequestStrength string
 
 const (
 	// StrengthStrong is a request whose fact named this resource's UID at this exact version, or that
-	// deleted this UID: the exact, delete_sticky, deletecollection_body_uid and latest matches. latest
-	// answers only a removal, and only with a delete fact keyed by this UID: the deletion found when
-	// the sticky pointer was evicted.
+	// deleted this UID: the uid_version, delete_uid, collection_uid and delete_uid_fallback matches.
+	// delete_uid_fallback answers only a removal, and only with a delete fact keyed by this UID: the
+	// deletion found when the sticky pointer was evicted.
 	StrengthStrong RequestStrength = "strong"
-	// StrengthWeak is a request linked by evidence short of that: the resource_version, name and
-	// deletecollection_scope matches.
+	// StrengthWeak is a request linked by evidence short of that: the version_only, name_only and
+	// collection_scope matches.
 	StrengthWeak RequestStrength = "weak"
 	// StrengthNone is no request linked: attribution found none (absent), or was off (not_attempted).
 	// Match tells the two apart.
@@ -84,11 +84,11 @@ type ObservedRequest struct {
 // never written as a strong link.
 func (r ObservedRequest) Strength() RequestStrength {
 	switch r.Match {
-	case MatchExact, MatchDeleteSticky, MatchDeleteCollectionBodyUID, MatchLatest:
+	case MatchUIDVersion, MatchDeleteUID, MatchCollectionUID, MatchDeleteUIDFallback:
 		return StrengthStrong
 	case MatchAbsent, MatchNotAttempted:
 		return StrengthNone
-	case MatchResourceVersion, MatchName, MatchDeleteCollectionScope:
+	case MatchVersionOnly, MatchNameOnly, MatchCollectionScope:
 		return StrengthWeak
 	default:
 		return StrengthWeak

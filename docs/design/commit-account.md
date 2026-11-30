@@ -27,7 +27,7 @@ write was missing. Neither holds.
 | 2 | A save's message can carry invented `Audit-ID` lines that a parser takes for the real ones | Yes. Measured on git 2.39: with invented lines followed by `---`, `git interpret-trailers --parse` returns the invented lines and ignores the generated block. Signing does not help: the signature covers the invented lines too |
 | 3 | "Collected" does not mean the write's content survived: set a limit to 10, then 20, and the commit holds 20 | Yes. The first version said an earlier write's content is in the later version, which is false for an overwrite |
 | 4 | A missing ID cannot prove a missing write: no-op writes, unresolved attribution and custom templates all leave writes out | Yes |
-| 5 | Even an exact match does not prove which request produced a version: a no-op `PATCH` returns the existing UID and version, and its fact replaces the original write's in the index | Yes, reproduced by the reviewer: Alice creates version `101`, a bot reapplies it unchanged, and the lookup returns `exact` with the bot's audit ID |
+| 5 | Even an exact match does not prove which request produced a version: a no-op `PATCH` returns the existing UID and version, and its fact replaces the original write's in the index | Yes, reproduced by the reviewer: Alice creates version `101`, a bot reapplies it unchanged, and the lookup returns `uid_version` with the bot's audit ID |
 | 6 | Record identity and counting are undefined: one collection delete of ten objects is ten associations and one audit ID | Yes |
 | 7 | The upstream audit log is not complete either: policy can exclude requests, backends drop events, retention removes them | Yes ([Kubernetes auditing](https://kubernetes.io/docs/tasks/debug/debug-cluster/audit/)) |
 | Order | The save barrier improves ordering; it does not guarantee it | Yes, and the product docs on #498 overclaim it in both directions |
@@ -65,7 +65,7 @@ same records across the whole commit, each with its `.Resource`.
 | Field | What it holds |
 | --- | --- |
 | `.AuditID` | The linked request's audit ID. Empty when attribution found no fact. Client-supplied when the client sent an `Audit-ID` header, so not unique |
-| `.Match` | The match that linked it: `exact`, `delete_sticky`, `deletecollection_body_uid`, `latest`, `resource_version`, `name`, `deletecollection_scope`, `absent` (no fact), or `not_attempted` (attribution is off) |
+| `.Match` | The match that linked it: `uid_version`, `delete_uid`, `collection_uid`, `delete_uid_fallback`, `version_only`, `name_only`, `collection_scope`, `absent` (no fact), or `not_attempted` (attribution is off) |
 | `.Strength` | The match's strength: `strong`, `weak`, or `none` when no request was linked (see [strength](#match-strength)) |
 | `.Retained` | True for the record of the version the commit writes; false for one a later observation of the same resource replaced |
 | `.Verb` | The linked request's verb, from its fact |
@@ -85,13 +85,13 @@ association; the match says what evidence it rests on.
 
 | Match | Strength | What it found |
 | --- | --- | --- |
-| `exact` | Strong | A fact naming this object's UID at this exact version |
-| `delete_sticky` | Strong | The request that deleted this object's UID |
-| `deletecollection_body_uid` | Strong | A collection delete whose response listed this UID |
-| `latest` | Strong | The delete of this object's UID, through the object's last fact |
-| `resource_version` | Weak | A fact at this version whose UID the lookup does not verify |
-| `name` | Weak | A fact naming the object by namespace and name alone; a name can be reused |
-| `deletecollection_scope` | Weak | A collection delete whose scope covered the object |
+| `uid_version` | Strong | A fact naming this object's UID at this exact version |
+| `delete_uid` | Strong | The request that deleted this object's UID |
+| `collection_uid` | Strong | A collection delete whose response listed this UID |
+| `delete_uid_fallback` | Strong | The delete of this object's UID, through the object's last fact |
+| `version_only` | Weak | A fact at this version whose UID the lookup does not verify |
+| `name_only` | Weak | A fact naming the object by namespace and name alone; a name can be reused |
+| `collection_scope` | Weak | A collection delete whose scope covered the object |
 | `absent` | None | No fact: the record is unattributed |
 | `not_attempted` | None | Attribution is off |
 
@@ -101,12 +101,11 @@ request that returned an existing version links to it just as strongly as the wr
 (finding 5). Proving causation would need evidence the audit log does not carry, so the account does
 not claim it, and no word for it (verified, certain, proven) appears in the account.
 
-**`latest` is strong.** Its name suggests the object's last fact of any kind, but the join answers
-with it only for a removal, and only when that last fact, keyed by this UID, is a delete
-(`FactIndex.lookupRemoval`, `isRemovalVerb`). That is the deletion of this UID, the evidence
-`delete_sticky` rests on, found when the sticky pointer was evicted. It was first classed weak from
-its name; reading the guard moved it (2026-11-30). `resource_version` stays weak because the lookup
-does not verify the UID.
+**`delete_uid_fallback` is strong.** The join answers with it only for a removal, and only when the
+object's last fact, keyed by this UID, is a delete (`FactIndex.lookupRemoval`, `isRemovalVerb`).
+That is the deletion of this UID, the evidence `delete_uid` rests on, found when the sticky pointer
+was evicted. It was first classed weak from its old name, `latest`; reading the guard moved it
+(2026-11-30). `version_only` stays weak because the lookup does not verify the UID.
 
 `absent` and `not_attempted` are outcomes, not strengths: both have strength none, and `.Match`
 tells them apart. Only `absent` is counted, as unattributed: with attribution off nothing was
@@ -115,6 +114,13 @@ attempted.
 The strengths were first called linkages (`version`, `deletion`, `weak`, `none`) with a `.Precise`
 flag, then levels; they were renamed before #498 shipped (2026-11-30), so the trailer keys, the
 counts and the template fields use one word per strength.
+
+**One name per match, everywhere.** The matches were named for the index structure that answered
+them (`exact`, `delete_sticky`, `deletecollection_body_uid`, `latest`, `resource_version`, `name`,
+`deletecollection_scope`). Before #498 shipped (2026-11-30) they were renamed for the evidence they
+rest on, in Go, in the `tier` label of `attribution_resolutions_total` and in the trailers at once:
+a second vocabulary for the trailers alone was considered and rejected, because it would have put
+two names on every match.
 
 ### `.Account`, derived from the records
 
@@ -138,9 +144,9 @@ One policy renders the records into the block the default templates end with:
 ```text
 fix(shop): cart limit
 
-Audit-ID-Strong: 0b7c9a2e-5c0f-4c8e-9a51-6d1f3e2b7a10 (exact)
-Audit-ID-Strong: 5e21d0c4-8a3b-4f6e-b0d2-1c9e7f4a3b85 (delete_sticky)
-Audit-ID-Weak: 9d4f2b17-3e6a-4c1d-8f0b-7a2e5c9d1b34 (name)
+Audit-ID-Strong: 0b7c9a2e-5c0f-4c8e-9a51-6d1f3e2b7a10 (uid_version)
+Audit-ID-Strong: 5e21d0c4-8a3b-4f6e-b0d2-1c9e7f4a3b85 (delete_uid)
+Audit-ID-Weak: 9d4f2b17-3e6a-4c1d-8f0b-7a2e5c9d1b34 (name_only)
 Audit-Strong-Count: 2
 Audit-Weak-Count: 1
 Audit-Unattributed-Count: 0
@@ -187,22 +193,20 @@ that linked it: `Audit-ID-Weak: <id> (<match>)`.
 
 - **The reason is readable without quoting the ID.** The match is the line's last parenthesized
   word, from a fixed set without spaces, so the ID is everything before the space and parenthesis
-  that open it, whatever a client put in it: `tenant (a) save:3 (name)` reads back as the ID
+  that open it, whatever a client put in it: `tenant (a) save:3 (name_only)` reads back as the ID
   `tenant (a) save:3`. An ID that holds a line break is left out, as on `Audit-ID-Strong`.
 - **Each reason is kept.** Lines are distinct by ID and match: one ID linked to two objects by
-  `name` and by `deletecollection_scope` has two lines. An ID that is strong for one object and weak
+  `name_only` and by `collection_scope` has two lines. An ID that is strong for one object and weak
   for another is on both keys.
 - **`Audit-Weak-Count` counts the records**, which also covers a weak match whose fact carried no
   audit ID.
 
 **Strong lines carry their match too** (revised 2026-11-30). A bare strong ID dropped the difference
-between a version link (`exact`) and a deletion link (`delete_sticky`, `deletecollection_body_uid`,
-`latest`), and two formats meant two parsing rules. One format throughout: a consumer reads the
-final parenthesized word off every ID line, and both keys are distinct by ID and match.
-
-The display uses the match names themselves, the same words as `.Match` and the
-`attribution_resolutions_total{tier}` metric, rather than a second vocabulary for the explanations:
-one name per match, explained in a table, keeps the trailers, the templates and the metrics aligned.
+between a version link (`uid_version`) and a deletion link (`delete_uid`, `collection_uid`,
+`delete_uid_fallback`), and two formats meant two parsing rules. One format throughout: a consumer
+reads the final parenthesized word off every ID line, and both keys are distinct by ID and match.
+The words are the match names themselves, the same as `.Match` and the
+`attribution_resolutions_total{tier}` label.
 
 ## A save's message cannot carry a trailer of its own
 
@@ -388,8 +392,11 @@ for step 0. The `UPGRADING.md` entry describes the final keys and fields, as a n
   `.Match` and the metrics use. Both keys are distinct by ID and match.
 - **No `Audit-Matched` line** (2026-11-30): the counts say it without folding a weak match into the
   same `partial` as a missing one. `.AllObservedStrong` keeps the summary for templates.
-- **`latest` is strong, `resource_version` weak** (2026-11-30): `latest` answers only a removal, with
-  a delete fact keyed by this UID.
+- **Matches are named for their evidence, one name everywhere** (2026-11-30): `uid_version`,
+  `delete_uid`, `collection_uid`, `delete_uid_fallback`, `version_only`, `name_only`,
+  `collection_scope`, in Go, the `tier` metric label, `.Match` and the trailers.
+- **`delete_uid_fallback` is strong, `version_only` weak** (2026-11-30): `delete_uid_fallback`
+  answers only a removal, with a delete fact keyed by this UID.
 - **A barrier that timed out or could not be established is reported on `Ready`**, through to the
   final status, without making a committed save fail.
 

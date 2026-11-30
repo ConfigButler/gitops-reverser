@@ -212,13 +212,13 @@ func sampleRequests(operation string) []ObservedRequest {
 	case "CREATE":
 		replaced, kept := record, record
 		replaced.AuditID, replaced.Match, replaced.ResourceVersion, replaced.Retained =
-			"sample-audit-id-1", MatchName, "20000", false
+			"sample-audit-id-1", MatchNameOnly, "20000", false
 		kept.AuditID, kept.Match, kept.ResourceVersion, kept.Verb =
-			"sample-audit-id-2", MatchExact, sampleResourceVersion(operation), "create"
+			"sample-audit-id-2", MatchUIDVersion, sampleResourceVersion(operation), "create"
 		return []ObservedRequest{replaced, kept}
 	case "DELETE":
 		record.AuditID, record.Match, record.ResourceVersion, record.Verb =
-			"sample-audit-id-3", MatchDeleteSticky, sampleResourceVersion(operation), "delete"
+			"sample-audit-id-3", MatchDeleteUID, sampleResourceVersion(operation), "delete"
 		return []ObservedRequest{record}
 	default:
 		record.Match, record.Verb, record.StageTimestamp = MatchAbsent, "", ""

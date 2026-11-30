@@ -843,12 +843,12 @@ func modelAccount(changes []modelEdit) modelCommitAccount {
 		for _, r := range edit.requests {
 			named := r.AuditID + " (" + string(r.Match) + ")"
 			switch r.Match {
-			case MatchExact, MatchDeleteSticky, MatchDeleteCollectionBodyUID, MatchLatest:
+			case MatchUIDVersion, MatchDeleteUID, MatchCollectionUID, MatchDeleteUIDFallback:
 				a.strong++
 				if r.AuditID != "" && !slices.Contains(a.strongIDs, named) {
 					a.strongIDs = append(a.strongIDs, named)
 				}
-			case MatchResourceVersion, MatchName, MatchDeleteCollectionScope:
+			case MatchVersionOnly, MatchNameOnly, MatchCollectionScope:
 				a.weak++
 				if r.AuditID != "" && !slices.Contains(a.weakIDs, named) {
 					a.weakIDs = append(a.weakIDs, named)
@@ -1541,8 +1541,8 @@ func (r *windowModelRun) write(pressure bool) {
 
 // modelTiers are the attribution tiers a write's record is drawn from.
 var modelTiers = []RequestMatch{
-	MatchExact, MatchExact, MatchExact, MatchDeleteSticky, MatchDeleteCollectionBodyUID, MatchLatest,
-	MatchResourceVersion, MatchName, MatchDeleteCollectionScope, MatchAbsent,
+	MatchUIDVersion, MatchUIDVersion, MatchUIDVersion, MatchDeleteUID, MatchCollectionUID, MatchDeleteUIDFallback,
+	MatchVersionOnly, MatchNameOnly, MatchCollectionScope, MatchAbsent,
 }
 
 // record is the request record of the run's next write of obj: a tier drawn at random, an audit ID

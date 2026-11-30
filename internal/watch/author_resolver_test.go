@@ -71,7 +71,7 @@ func TestAuthorResolver_HumanHit(t *testing.T) {
 	lookup := &fakeLookup{
 		resolution: queue.AuthorResolution{
 			Fact:   queue.AuthorFact{Author: "alice", Email: "a@x.io"},
-			Result: queue.AttributionExact,
+			Result: queue.AttributionUIDVersion,
 		},
 	}
 	r := NewAuthorResolver(lookup, DefaultAttributionGraceWindow, logr.Discard(), nil)
@@ -96,7 +96,7 @@ func TestAuthorResolver_ServiceAccountIsNamed(t *testing.T) {
 	lookup := &fakeLookup{
 		resolution: queue.AuthorResolution{
 			Fact:   queue.AuthorFact{Author: sa},
-			Result: queue.AttributionExact,
+			Result: queue.AttributionUIDVersion,
 		},
 	}
 	r := NewAuthorResolver(lookup, DefaultAttributionGraceWindow, logr.Discard(), nil)
@@ -108,7 +108,7 @@ func TestAuthorResolver_ServiceAccountIsNamed(t *testing.T) {
 
 	count, ok := telemetry.CollectInt64Sum(reader, "gitopsreverser_attribution_resolutions_total",
 		map[string]string{
-			"tier":       string(queue.AttributionExact),
+			"tier":       string(queue.AttributionUIDVersion),
 			"actor_kind": string(queue.ActorKindServiceAccount),
 			"resource":   "deployments",
 		})
@@ -119,7 +119,7 @@ func TestAuthorResolver_ServiceAccountIsNamed(t *testing.T) {
 	// MODIFIED event is a write, and a write does not hold a fallback and keep waiting.
 	waitCount, ok := telemetry.CollectHistogramCount(reader, "gitopsreverser_attribution_resolution_wait_seconds",
 		map[string]string{
-			"tier":       string(queue.AttributionExact),
+			"tier":       string(queue.AttributionUIDVersion),
 			"event_kind": attributionEventKindWrite,
 		})
 	require.True(t, ok)
@@ -136,7 +136,7 @@ func TestAuthorResolver_UserAndServiceAccountShareOneTier(t *testing.T) {
 		lookup := &fakeLookup{
 			resolution: queue.AuthorResolution{
 				Fact:   queue.AuthorFact{Author: author},
-				Result: queue.AttributionExact,
+				Result: queue.AttributionUIDVersion,
 			},
 		}
 		r := NewAuthorResolver(lookup, DefaultAttributionGraceWindow, logr.Discard(), nil)
@@ -145,7 +145,7 @@ func TestAuthorResolver_UserAndServiceAccountShareOneTier(t *testing.T) {
 	}
 
 	tierTotal, ok := telemetry.CollectInt64Sum(reader, "gitopsreverser_attribution_resolutions_total",
-		map[string]string{"tier": string(queue.AttributionExact)})
+		map[string]string{"tier": string(queue.AttributionUIDVersion)})
 	require.True(t, ok)
 	assert.Equal(t, int64(2), tierTotal, "counting one tier is one selector, not a sum of two series")
 
@@ -157,7 +157,7 @@ func TestAuthorResolver_UserAndServiceAccountShareOneTier(t *testing.T) {
 		queue.ActorKindNone: 0,
 	} {
 		got, found := telemetry.CollectInt64Sum(reader, "gitopsreverser_attribution_resolutions_total",
-			map[string]string{"tier": string(queue.AttributionExact), "actor_kind": string(kind)})
+			map[string]string{"tier": string(queue.AttributionUIDVersion), "actor_kind": string(kind)})
 		require.Equal(t, want > 0, found, "actor kind %q", kind)
 		assert.Equal(t, want, got, "actor kind %q", kind)
 	}
@@ -218,7 +218,7 @@ func TestAuthorResolver_DeleteEventIsNotExactCapable(t *testing.T) {
 	lookup := &fakeLookup{
 		resolution: queue.AuthorResolution{
 			Fact:   queue.AuthorFact{Author: "alice"},
-			Result: queue.AttributionLatest,
+			Result: queue.AttributionDeleteUIDFallback,
 		},
 	}
 	r := NewAuthorResolver(lookup, DefaultAttributionGraceWindow, logr.Discard(), nil)
@@ -232,7 +232,7 @@ func TestAuthorResolver_WaitsThroughGraceWindowForLateFact(t *testing.T) {
 	lookup := &fakeLookup{
 		resolution: queue.AuthorResolution{
 			Fact:   queue.AuthorFact{Author: "bob"},
-			Result: queue.AttributionExact,
+			Result: queue.AttributionUIDVersion,
 		},
 		availableAfter: 50 * time.Millisecond,
 	}
@@ -272,7 +272,7 @@ func TestAuthorResolver_AuthorlessFactIsUnresolved(t *testing.T) {
 	lookup := &fakeLookup{
 		resolution: queue.AuthorResolution{
 			Fact:   queue.AuthorFact{Author: ""},
-			Result: queue.AttributionExact,
+			Result: queue.AttributionUIDVersion,
 		},
 	}
 	r := NewAuthorResolver(lookup, DefaultAttributionGraceWindow, logr.Discard(), nil)
@@ -285,7 +285,7 @@ func TestAuthorResolver_AuthorlessFactIsUnresolved(t *testing.T) {
 	// from a resolution that named somebody, which reading coverage off the tier alone cannot.
 	named, ok := telemetry.CollectInt64Sum(reader, "gitopsreverser_attribution_resolutions_total",
 		map[string]string{
-			"tier":       string(queue.AttributionExact),
+			"tier":       string(queue.AttributionUIDVersion),
 			"actor_kind": string(queue.ActorKindNone),
 		})
 	require.True(t, ok, "an authorless match must not be recorded as a named actor")
@@ -320,7 +320,7 @@ func TestAuthorResolver_WarnsOnceForARouteThatNeverResolves(t *testing.T) {
 	other := &fakeLookup{
 		resolution: queue.AuthorResolution{
 			Fact:   queue.AuthorFact{Author: "alice"},
-			Result: queue.AttributionExact,
+			Result: queue.AttributionUIDVersion,
 		},
 	}
 	healthy := NewAuthorResolver(other, 0, logr.Discard(), &attribution.RouteHealth{})
@@ -343,7 +343,7 @@ func TestAuthorResolver_AuthorlessMatchProvesTheRouteIsAlive(t *testing.T) {
 
 	authorless := &fakeLookup{resolution: queue.AuthorResolution{
 		Fact:   queue.AuthorFact{Author: ""},
-		Result: queue.AttributionExact,
+		Result: queue.AttributionUIDVersion,
 	}}
 	resolver := NewAuthorResolver(authorless, 0, logr.Discard(), health)
 

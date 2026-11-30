@@ -268,7 +268,7 @@ func TestRouteLiveTargetWatchEvent_AttributesAuthorFromResolver(t *testing.T) {
 			&fakeLookup{
 				resolution: queue.AuthorResolution{
 					Fact:   queue.AuthorFact{Author: "alice", Email: "alice@example.com"},
-					Result: queue.AttributionExact,
+					Result: queue.AttributionUIDVersion,
 				},
 			},
 			time.Second, logr.Discard(), nil,

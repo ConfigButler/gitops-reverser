@@ -115,13 +115,13 @@ func TestGeneratedTrailerKeyPattern_IsTheCRDRule(t *testing.T) {
 func TestGeneratedBlock_TheDocumentedReadersReturnItPastADivider(t *testing.T) {
 	message := withTrailers("fix: a\n\n---\nbody under a rule", LiveCommitMessageData{
 		Resources: []ResourceRef{{Requests: []ObservedRequest{
-			{AuditID: "id-1", Match: MatchExact, UID: "u", ResourceVersion: "1"},
-			{AuditID: "id (2)", Match: MatchName, Retained: true, UID: "u", ResourceVersion: "2"},
+			{AuditID: "id-1", Match: MatchUIDVersion, UID: "u", ResourceVersion: "1"},
+			{AuditID: "id (2)", Match: MatchNameOnly, Retained: true, UID: "u", ResourceVersion: "2"},
 		}}},
 		CommitRequest: CommitRequestRef{Namespace: "team-a", Name: "save", UID: "uid-save"},
 	}.Trailers())
 	require.NoError(t, ValidateLiteralCommitMessage("fix: a\n\n---\nbody under a rule"))
-	want := "Audit-ID-Strong: id-1 (exact)\nAudit-ID-Weak: id (2) (name)\nAudit-Strong-Count: 1\nAudit-Weak-Count: 1\nAudit-Unattributed-Count: 0\n" +
+	want := "Audit-ID-Strong: id-1 (uid_version)\nAudit-ID-Weak: id (2) (name_only)\nAudit-Strong-Count: 1\nAudit-Weak-Count: 1\nAudit-Unattributed-Count: 0\n" +
 		"Commit-Request: team-a/save uid-save"
 
 	parse := exec.Command("git", "interpret-trailers", "--parse", "--no-divider")
@@ -140,8 +140,12 @@ func TestGeneratedBlock_TheDocumentedReadersReturnItPastADivider(t *testing.T) {
 	gitIn(t, dir, "init", "--quiet")
 	gitIn(t, dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "--quiet",
 		"--allow-empty", "-m", message)
-	assert.Equal(t, "id-1 (exact)", gitIn(t, dir, "log", "-1", "--format=%(trailers:key=Audit-ID-Strong,valueonly)"),
-		"each level has a key of its own")
-	assert.Equal(t, "id (2) (name)",
+	assert.Equal(
+		t,
+		"id-1 (uid_version)",
+		gitIn(t, dir, "log", "-1", "--format=%(trailers:key=Audit-ID-Strong,valueonly)"),
+		"each level has a key of its own",
+	)
+	assert.Equal(t, "id (2) (name_only)",
 		gitIn(t, dir, "log", "-1", "--format=%(trailers:key=Audit-ID-Weak,valueonly)"))
 }

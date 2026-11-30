@@ -217,7 +217,8 @@ func (recordingAuthors) ResolveAuthor(
 ) (git.UserInfo, git.AttributionOutcome, queue.AuthorResolution) {
 	if query.Name == "a" {
 		return git.UserInfo{Username: "alice"}, git.AttributionResolved, queue.AuthorResolution{
-			Result: queue.AttributionExact, Fact: queue.AuthorFact{Author: "alice", AuditID: "audit-" + query.Name},
+			Result: queue.AttributionUIDVersion,
+			Fact:   queue.AuthorFact{Author: "alice", AuditID: "audit-" + query.Name},
 		}
 	}
 	return git.UserInfo{}, git.AttributionUnresolved, queue.AuthorResolution{Result: queue.AttributionAbsent}
@@ -431,7 +432,7 @@ func TestDesiredStateChangeFilter_AReplayedStatusUpdateStaysOutOfAnotherAuthorsW
 			record := event.Requests[0]
 			assert.Equal(t, "audit-a", record.AuditID,
 				"the matched fact's audit ID rides on the event, for the commit's account")
-			assert.Equal(t, git.MatchExact, record.Match)
+			assert.Equal(t, git.MatchUIDVersion, record.Match)
 			assert.True(t, record.Retained)
 			assert.Equal(t, event.ResourceVersion, record.ResourceVersion)
 		}
