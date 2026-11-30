@@ -20,20 +20,24 @@ pushes every open window; rows about a crash are kept only to mark them out of s
 
 ### A2. The branch queue sees inputs in the order the API server accepted them
 
-A `CommitRequest` is watched like any other object: it reaches the branch queue through a watch of
-the API server its writes go to, joined with its own audit fact on the same path as every write,
-and it waits for that audit proof whenever author attribution is on. A person who writes and then
-saves therefore puts the save **after** the writes in the queue, and the design relies on that.
+A `CommitRequest` is watched like any other object, on the API server its writes go to, and it
+waits for its own audit proof whenever author attribution is on, as a write does. Before it
+attaches, it also waits until the watch has queued every write the API server accepted before it
+(the save barrier,
+[commit-trailers-and-watched-saves.md](../design/commit-trailers-and-watched-saves.md#step-1-a-save-waits-for-the-writes-before-it)).
+A person who writes and then saves therefore puts the save **after** the writes in the queue, and
+the design relies on that.
 
 Kubernetes promises order within one watch, not across the watches of two types: a `ConfigMap` and
 a `CommitRequest` arrive on different streams. On one API server both streams deliver within
 moments of the write, and the audit wait applies to both in the same way, so the order holds so
 often that it is worth building on. Two things keep it that likely:
 
-- **One path for every input.** Writes and saves take the same watch, the same attribution join and
-  the same grace, so neither has a slower lane.
+- **The same audit wait for every input.** Writes and saves wait for their facts in the same way,
+  within the same grace, so neither has a faster lane by design.
 - **Waiting keeps order.** An entry that waits for its audit fact must not be overtaken by an entry
-  that arrived after it.
+  that arrived after it. Within one watched type the stream keeps it; across types the save barrier
+  does: a stream still waiting for a write's fact holds the save.
 
 **The API server never fully guarantees it.** Order is promised within one watch only. Two types
 are two streams; a watch can lag, end and list its type again; an audit event can arrive late or
@@ -48,10 +52,11 @@ a type after a gap, an audit fact that never comes and holds an entry until its 
 outcome is still explainable from the queue (statement 1), the save reports what its commit holds,
 and its timers close it. It is not what the person meant, and that is the accepted cost.
 
-A2 needs the save and its writes on **one** API server. A `CommitRequest` on the control cluster
-for writes to a remote source cluster has no common order with them. **That path stays** (decided
-2026-11-30): it works as today, on its timers, and the timers' defaults are chosen so it gives a
-sensible result without A2.
+A2 needs the save and its writes on **one** API server, and every save that is served is on its
+writes' one: the control-cluster path serves a `CommitRequest` only for an in-cluster
+`KubeProvider`, and a source-cluster path only for its own cluster. A `CommitRequest` on the control
+cluster for writes to a remote source cluster is refused, with a message to create it on that
+cluster.
 
 ### Not aimed for now: precision below one object
 
@@ -107,7 +112,7 @@ Today a window decision also reads inputs that are not queue entries:
 | Remote Git | push results, fetches, replays onto a foreign commit | the observation or result, recorded as the entry that caused the next decision |
 | Write gates | render fidelity read from a shared gate | the gate state the decision used |
 | Shutdown | a separate signal | an entry like any other, so a shutdown close is ordered against the writes before it |
-| Saves | a controller path of its own: the `CommitRequest` reconciler or source-cluster server looks up the author, claims the request and sends `Attach` | a watch event of the `CommitRequest`, on the writes' path ([A2](#a2-the-branch-queue-sees-inputs-in-the-order-the-api-server-accepted-them)) |
+| Saves | a controller path of its own: the `CommitRequest` reconciler or source-cluster server looks up the author, claims the request and sends `Attach` | built: the save barrier orders the `Attach` after the writes before it ([A2](#a2-the-branch-queue-sees-inputs-in-the-order-the-api-server-accepted-them)) |
 
 The reference model ([window_model_test.go](../../internal/git/window_model_test.go)) is already
 this shape: a pure implementation of the window rules, fed one input at a time, with time stepped
@@ -116,8 +121,8 @@ the queue.
 
 Statement 1 makes an outcome reproducible; it does not make the queue's order the order a person
 acted in. [A2](#a2-the-branch-queue-sees-inputs-in-the-order-the-api-server-accepted-them) supplies
-that: today a save takes its own controller path and can reach the queue before the writes it meant
-to cover; as a watched object on the writes' path, it arrives after them.
+that: a save took its own controller path and could reach the queue before the writes it meant to
+cover; with the save barrier, it attaches after them.
 
 ### 2. The API is the source of truth
 
@@ -469,7 +474,7 @@ Much of that shape exists already; the table says what stays and what moves.
 | Part of a save | Today | Under statement 1 |
 | --- | --- | --- |
 | The spec | Immutable after creation (CEL) | Stays: the spec is the command's payload, and the history depends on it never changing |
-| Entering the queue | The `CommitRequest` reconciler or source-cluster server finds the author from the request's audit fact, claims the request with a status write, and sends `Attach` on the branch FIFO | A watch event of the `CommitRequest` on the writes' path, joined with its audit fact and waiting for it like any write, in order with the writes (A2); the controller writes status and decides nothing |
+| Entering the queue | The `CommitRequest` reconciler or source-cluster server finds the author from the request's audit fact, claims the request with a status write, and sends `Attach` on the branch FIFO | Built: before the claim, the save barrier waits until the writes before the request are queued, so the `Attach` follows them (A2) |
 | Attach, refusal, no window | Decided by the worker (`SaveInProgress`, `NoOpenWindow`, `WindowMismatch`) | Stays, recorded as a decision with the window ID it is about |
 | Timers (`attachTimeout`, `idleTimeout`, `maxDuration`) | In-memory timers on the worker's clock | Absolute deadlines recorded at registration; a firing is an entry, ordered against the writes around it |
 | Withdrawal past the controller's safety window | A `Withdraw` command; the worker decides whether it is still possible | Stays: it is already a command the worker answers |
@@ -485,9 +490,8 @@ Four implications reach the API, and each is a decision for later:
    its change whenever it arrives, and the order stops mattering.
 2. **A save can name its branch.** Statement 3 keys windows by branch; a save's command then names a
    branch, or several targets, instead of one `spec.gitTargetRef` (G3).
-3. **The control-cluster path keeps its timers.** A `CommitRequest` on the control cluster, for
-   writes to a remote source cluster, is on another API server than its writes, so A2 does not hold
-   for it. It stays, and works on its timers as today (decided 2026-11-30).
+3. **Every served save shares its writes' API server.** The control-cluster path serves only
+   in-cluster `KubeProvider`s; a request for a remote source cluster is created on that cluster.
 4. **Status can name the decision.** A `status` field with the window ID, unique for the life of
    the worker, lets a person match their save to the log lines and the commit, which is statement 1
    made visible to the user. The `Commit-Request` trailer does the same from the commit's side.

@@ -3101,6 +3101,15 @@ separates work the worker already collected from work that reaches it afterward.
 write was made after the request: a write still held for its audit fact arrives later and lands in
 the next window.
 
+**A save made after its writes attaches after them.** Before a request is claimed and attached, it
+waits until every watch stream of its `GitTarget` has handled every write the API server accepted
+before the request: then those writes are in the worker's queue ahead of it, even when the
+request's own audit fact arrived first. With `maxDuration: "0s"`, such a save ends its window at
+once, holding exactly the writes made before it. The wait compares `resourceVersion`s as numbers,
+which Kubernetes does not promise; on a source where they are not, or when a stream does not answer
+within 10 seconds, the request attaches without it, as before, and its timers bound the rest. A
+deletion made just before the save is not waited for: no list shows it.
+
 Competing requests from one author are not queued. A window carries one message, so while an
 earlier request of the same author on the same `GitTarget` waits for a window or collects one, a
 later request is refused at once with [`SaveInProgress`](#its-status). A `Next` request is not

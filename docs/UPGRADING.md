@@ -7,6 +7,19 @@ guidance that the changelog's breaking-change entries link to.
 We are pre-1.0, so breaking changes bump the **minor** version (release-please is configured with
 `bump-minor-pre-major`) rather than the major. Read the relevant entry before upgrading across it.
 
+## Commit messages end with trailers
+
+A commit's message now ends with its [trailers](commit-messages.md#commit-trailers) after a blank
+line: an `Audit-ID` line per API request it carries, and a `Commit-Request` line when a save gave the
+message. The built-in `liveTemplate` renders them, and a save without a `requestTemplate` is its
+message followed by them. A `liveTemplate` or `requestTemplate` of your own has them only where it
+renders `{{.Trailers}}`; leave it out to keep messages as they were. A tool that compares a save's
+commit message with the request's `spec.message` should compare the part before the trailers.
+
+A `CommitRequest` now waits, before it attaches, until the watch has queued every write made before
+it, up to 10 seconds. A save created right after its writes therefore holds them even when its own
+audit fact is the faster one.
+
 ## `close_reason="identity_change"` is three reasons
 
 `gitopsreverser_git_commit_windows_total` no longer has `close_reason="identity_change"`. What it

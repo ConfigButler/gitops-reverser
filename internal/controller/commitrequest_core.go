@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -20,6 +21,7 @@ import (
 	"github.com/ConfigButler/gitops-reverser/internal/authz"
 	"github.com/ConfigButler/gitops-reverser/internal/git"
 	"github.com/ConfigButler/gitops-reverser/internal/queue"
+	itypes "github.com/ConfigButler/gitops-reverser/internal/types"
 	"github.com/ConfigButler/gitops-reverser/internal/watch"
 )
 
@@ -112,7 +114,24 @@ type commitRequestCore struct {
 	ttl time.Duration
 	// inFlight remembers the requests this core attached, for the shutdown to settle; nil remembers none.
 	inFlight *CommitRequestsInFlight
+	// barrier holds a request back until the watch has queued every write accepted before it; nil
+	// attaches without waiting.
+	barrier SaveBarrierFunc
+	// barrierLimit bounds that wait; zero is saveBarrierLimit.
+	barrierLimit time.Duration
 }
+
+// SaveBarrierFunc marks every running watch stream of gitDest at the write a save, at
+// saveResourceVersion, must not overtake, has each call deliver once it is past it, and returns how
+// many will. *watch.Manager's SaveBarrier satisfies it.
+type SaveBarrierFunc func(
+	ctx context.Context, gitDest itypes.ResourceReference, saveResourceVersion string, deliver func(),
+) (int, error)
+
+// saveBarrierLimit bounds how long a request waits for the writes before it. A stream that stopped
+// never answers, and an audit wait ends within its grace, so the limit is a backstop: past it the
+// request attaches as it would have without the barrier, and its own timers bound the rest.
+const saveBarrierLimit = 10 * time.Second
 
 // serve takes one step for the request key on path p, and says how soon to take the next. Zero means
 // nothing is due until the request changes.
@@ -378,6 +397,7 @@ func (c *commitRequestCore) claim(
 	if refused {
 		return c.decide(ctx, p, cr, commitRequestOutcome{authorUnresolved: true}, false)
 	}
+	c.awaitEarlierWrites(ctx, p, cr, target)
 
 	claimed, err := c.writeClaim(ctx, p, cr, author, string(target.UID))
 	if err != nil || !claimed {
@@ -386,6 +406,60 @@ func (c *commitRequestCore) claim(
 	p.log.Info("CommitRequest claimed", "name", client.ObjectKeyFromObject(cr),
 		"gitTarget", client.ObjectKeyFromObject(target), "author", author.Username)
 	return c.drive(ctx, p, cr, target, provider)
+}
+
+// awaitEarlierWrites holds the request until every running watch stream of its GitTarget has queued
+// the writes accepted before it, so a save filed after its writes reaches the branch worker after
+// them, even when its own audit fact arrived first (docs/design/commit-trailers-and-watched-saves.md,
+// step 1). It runs before the claim, so the first attach is the one it orders. The request and its
+// writes are on one API server: the control-cluster path owns a request only for an in-cluster
+// KubeProvider, and a source-cluster path only for its own. A barrier that cannot be placed, or that
+// is not answered within saveBarrierLimit, is logged and passed: the request then attaches as it
+// would have without it.
+func (c *commitRequestCore) awaitEarlierWrites(
+	ctx context.Context, p commitRequestPath, cr *configbutleraiv1alpha3.CommitRequest,
+	target *configbutleraiv1alpha3.GitTarget,
+) {
+	if c.barrier == nil {
+		return
+	}
+	start := time.Now()
+	var answered atomic.Int64
+	answer := make(chan struct{}, 1)
+	deliver := func() {
+		answered.Add(1)
+		select {
+		case answer <- struct{}{}:
+		default:
+		}
+	}
+	gitDest := itypes.NewResourceReference(target.Name, target.Namespace)
+	streams, err := c.barrier(ctx, gitDest, cr.ResourceVersion, deliver)
+	if err != nil {
+		p.log.Info("CommitRequest attaches without waiting for the writes before it", "name",
+			client.ObjectKeyFromObject(cr), "reason", err.Error())
+		return
+	}
+	bound := c.barrierLimit
+	if bound == 0 {
+		bound = saveBarrierLimit
+	}
+	limit := time.NewTimer(bound)
+	defer limit.Stop()
+	for answered.Load() < int64(streams) {
+		select {
+		case <-answer:
+		case <-limit.C:
+			p.log.Info("CommitRequest attaches before every watch stream reached it", "name",
+				client.ObjectKeyFromObject(cr), "streams", streams, "answered", answered.Load(),
+				"waited", bound.String())
+			return
+		case <-ctx.Done():
+			return
+		}
+	}
+	p.log.V(1).Info("CommitRequest waited for the writes before it", "name", client.ObjectKeyFromObject(cr),
+		"streams", streams, "waited", time.Since(start).String())
 }
 
 // creator is the request's author, found from its audit fact on the route of the GitTarget's

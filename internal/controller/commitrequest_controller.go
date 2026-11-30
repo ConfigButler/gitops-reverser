@@ -175,6 +175,9 @@ type CommitRequestReconciler struct {
 	// InFlight remembers the requests this reconciler attached, so a shutdown writes the outcomes
 	// their workers decide while they drain. Nil remembers nothing.
 	InFlight *CommitRequestsInFlight
+	// Barrier holds a request back until the watch has queued every write accepted before it, so a
+	// save filed after its writes attaches after them. Nil attaches without waiting.
+	Barrier SaveBarrierFunc
 
 	streamsOnce sync.Once
 	streams     *commitRequestStreams
@@ -200,7 +203,7 @@ func (r *CommitRequestReconciler) core() *commitRequestCore {
 	r.streamsOnce.Do(func() { r.streams = &commitRequestStreams{set: r.FactStreams} })
 	return &commitRequestCore{
 		reader: r.Client, finalizer: r.Finalizer, authors: r.Authors, streams: r.streams, ttl: r.TTL,
-		wakeFallback: r.Wakes.fallback(), inFlight: r.InFlight,
+		wakeFallback: r.Wakes.fallback(), inFlight: r.InFlight, barrier: r.Barrier,
 	}
 }
 

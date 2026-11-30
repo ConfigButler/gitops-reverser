@@ -136,13 +136,7 @@ func (m *Manager) advanceStreamProgress(gitDest types.ResourceReference, key tar
 // it has handled that write, and returns how many streams will. It lists the source cluster, so it
 // runs off the branch worker's loop.
 func (m *Manager) ApplyBarrier(ctx context.Context, gitDest types.ResourceReference, deliver func()) (int, error) {
-	m.streamProgressMu.Lock()
-	streams := make([]*streamProgress, 0, len(m.streamProgress[gitDest.Key()]))
-	for _, progress := range m.streamProgress[gitDest.Key()] {
-		streams = append(streams, progress)
-	}
-	m.streamProgressMu.Unlock()
-
+	streams := m.runningStreams(gitDest)
 	clusterID := m.clusterIDForGitTarget(gitDest)
 	for _, progress := range streams {
 		mark, err := m.collectionMark(ctx, clusterID, progress.key)
@@ -152,6 +146,17 @@ func (m *Manager) ApplyBarrier(ctx context.Context, gitDest types.ResourceRefere
 		progress.await(mark, deliver)
 	}
 	return len(streams), nil
+}
+
+// runningStreams is the progress of every running stream of gitDest.
+func (m *Manager) runningStreams(gitDest types.ResourceReference) []*streamProgress {
+	m.streamProgressMu.Lock()
+	defer m.streamProgressMu.Unlock()
+	streams := make([]*streamProgress, 0, len(m.streamProgress[gitDest.Key()]))
+	for _, progress := range m.streamProgress[gitDest.Key()] {
+		streams = append(streams, progress)
+	}
+	return streams
 }
 
 // collectionMark is the newest resourceVersion among the objects of a stream's collection: the

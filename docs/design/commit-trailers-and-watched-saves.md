@@ -1,10 +1,10 @@
-# Design: commit trailers, and saves watched in order with their writes
+# Design: commit trailers, and saves ordered after their writes
 
-Status: **proposal, not built.** Steps 0 and 1 of
+Status: **built** (#498). Steps 0 and 1 of
 [commit-window-use-cases.md](../future/commit-window-use-cases.md), which holds the assumptions (A1
 no restarts, A2 input order), the three design statements, and the saving direction this page
-makes concrete. The tests listed under [what is proven today](#what-is-proven-today) are built
-with this page and pass on the current code.
+makes concrete. [What was proven first](#what-was-proven-first) lists the tests written against
+the code before either step, and each step lists the tests that came with it.
 
 ## Why these two first
 
@@ -14,29 +14,30 @@ The saving design rests on two things the worker does not have yet:
   whether a save held what its client sent, so no later step can be judged. Step 0 adds it, as
   commit trailers, and is the instrument for everything after it.
 - **Order.** A save that reaches the branch queue after its writes ends its change exactly (A2).
-  Today a save takes a path of its own and is not ordered with the writes. Step 1 puts it on the
-  writes' path.
+  A save took a path of its own and was not ordered with the writes. Step 1 holds it until the
+  writes before it are queued.
 
 Neither changes how windows are keyed, how footprints are proven, or what a commit contains. The
 change key, G1 (proof per document) and dropping `other_target` come after, and are out of scope
 here.
 
-## What is proven today
+## What was proven first
 
-These tests come with this page. Each pins a fact the steps build on, or a failure they address.
+These tests were written against the code before either step. Each pins a fact the steps build on,
+or a failure they address.
 
 | Test | What it proves |
 | --- | --- |
 | `TestAuthorFactFromEvent_KeepsAClientChosenAuditIDVerbatim` (`internal/queue`) | A client-chosen audit ID (`chg-7f3a.2`, `tenant-acme/save-7f3a:3`) reaches the attribution fact byte for byte, and survives the stream's JSON encoding |
-| `TestAuthorResolver_TheMatchedFactCarriesTheClientsAuditID` (`internal/watch`) | The join matches the fact of the write at the event's own version, and that fact holds the client's audit ID. `ResolveAuthor` hands on only the author, so the ID stops there |
-| `TestAuthorResolver_AWaitHoldsOnlyItsOwnQuery` (`internal/watch`) | A write still waiting for its audit fact does not hold back a `CommitRequest` whose fact is already there: the save is attributed first |
+| `TestAuthorResolver_TheMatchedFactCarriesTheClientsAuditID` (`internal/watch`) | The join matches the fact of the write at the event's own version, and that fact holds the client's audit ID. Before step 0 `ResolveAuthor` handed on only the author, so the ID stopped there |
+| `TestAuthorResolver_AWaitHoldsOnlyItsOwnQuery` (`internal/watch`) | A write still waiting for its audit fact does not hold back a `CommitRequest` whose fact is already there: the save is attributed first. Still true; step 1's barrier is what keeps the save from attaching first |
 | `TestSaveOrder_ASaveAfterItsWritesEndsTheChange` (`internal/git`) | Write, write, save (`maxDuration: "0s"`), write: the save's commit holds the two writes before it, and the write after it opens a window of its own |
 | `TestSaveOrder_AWriteQueuedAfterItsSaveMissesIt` (`internal/git`) | The same save with one write queued after it, though written before: the save's commit misses it, and it commits alone with the generated message. Only the order differs |
 | `TestSaveOrder_AnotherAuthorsWriteBeforeTheSaveStaysOut` (`internal/git`) | Another author's write queued before the save stays in their own window; the save holds only its author's writes |
 
-Together: the client's audit ID is already in hand at the join (step 0 only has to carry it), and
-once a save is in order with its writes, today's worker already gives it the right membership (step
-1 only has to deliver the order).
+Together: the client's audit ID was already in hand at the join (step 0 only had to carry it), and
+once a save is in order with its writes, the worker already gives it the right membership (step 1
+only had to deliver the order).
 
 ## Step 0: the audit ID on every event, and commit trailers
 
@@ -137,89 +138,89 @@ What follows from making them template data:
 The lines are evidence only in a signed commit; the [commit signing](../commit-signing.md) page gets
 one sentence saying so.
 
-### Tests with the build
+### Tests that came with it
 
-- `attachAuthor` stamps the audit ID for each tier, and none for unresolved and not-attempted.
-- A window collects the IDs of coalesced writes of one object, in order and without repeats.
-- Rendering: the default templates end with the block; a custom template without `.Trailers`
-  has none; `.Resources[].AuditIDs` and `.CommitRequest` in a custom template; the cap and the
-  omitted count apply to the block only; an empty commit; no line for a write without an ID;
-  nothing for a resync; a failing `requestTemplate` falls back with the default block.
-- Validation: a template that uses the new fields is valid, and a misspelled field gives
-  `Validated=False`.
-- The reference model checks every commit's `Audit-ID` lines against the writes its window
-  collected.
-- e2e, in the attribution suite: a write sent with an `Audit-ID` header (a client-go transport that
-  sets it) lands in a commit whose trailers name that ID.
+- `ResolveAuthor` hands on the matched fact's audit ID, and none for an unresolved outcome
+  (`internal/watch/author_resolver_audit_id_test.go`); a routed event carries it
+  (`TestDesiredStateChangeFilter_AReplayedStatusUpdateStaysOutOfAnotherAuthorsWindow`).
+- `internal/git/commit_trailers_test.go`: the block's order and its one line per ID, the cap and
+  the omitted count, an ID with a line break left out, the message kept byte for byte, a coalesced
+  write keeping the IDs it replaced, a save's commit naming its writes and itself, the default
+  `liveTemplate`, a custom template with and without `.Trailers`, the unframed save, and the
+  fallback.
+- Every empty commit for a save carries the `Commit-Request` line alone
+  (`requirePushedEmptyCommit`).
+- The reference model gives each write an audit ID and checks every commit's trailers against the
+  writes its window collected, coalescing included.
+- e2e (`commit_request_e2e_test.go`): git itself parses the save commit's trailers, the
+  `Commit-Request` line names the request by namespace, name and UID, and the attributed write has
+  an `Audit-ID` line.
 
-## Step 1: the `CommitRequest` on the writes' path
+## Step 1: a save waits for the writes before it
 
-### Today
+### Before
 
-A `CommitRequest` reaches the worker on a path of its own (`internal/controller/commitrequest_core.go`):
+A `CommitRequest` reached the worker on a path of its own (`internal/controller/commitrequest_core.go`):
 
 1. The control-cluster reconciler, or the `CommitRequestServer`'s watch of a source cluster, hands
    it to `commitRequestCore`.
 2. `creator` waits for its audit fact, within the same grace as a write's.
-3. The owner **claims** it by writing its first status (the author, `Ready=Unknown`) and only then
-   attaches (rule 3 in that file).
-4. The finalizer sends `Attach` to the branch worker's FIFO.
+3. The owner claims it by writing its first status, then attaches it to the branch worker's FIFO.
 
-The writes take another path: one stream per watched type, the audit wait inline, then the event
-router into the same FIFO. Nothing orders the two, and the claim's status write adds an API round
-trip in front of the save.
+The writes take another path: one stream per watched type, each waiting for its own events' audit
+facts, then the event router into the same FIFO. Nothing ordered the two
+(`TestAuthorResolver_AWaitHoldsOnlyItsOwnQuery`), so a save whose fact arrived first could attach
+before a write made before it, and miss it (`TestSaveOrder_AWriteQueuedAfterItsSaveMissesIt`).
 
-### The change
+### The barrier
 
-On a source cluster, and on the control cluster when it is also the source (the in-cluster
-`KubeProvider`), a `CommitRequest` is watched and queued like a write:
+Before the claim, the request waits until every running watch stream of its `GitTarget` has handled
+every write the API server accepted before the request (`commitRequestCore.awaitEarlierWrites`,
+`watch.Manager.SaveBarrier`). It reuses the machinery of the apply barrier
+(`internal/watch/apply_barrier.go`): a stream records how far it has got after it routed an event,
+so once it answers, every write it handled is on the worker's queue ahead of anything sent after.
 
-- **The same path.** Its watch event goes through the same handling as a write: the audit wait
-  (`attachAuthor`, a creation query by UID), the producer gate, and the event router, which turns
-  it into an `Attach` entry on the branch FIFO. It is not mirrored to Git.
-- **The attach before the claim.** The status write no longer stands in front of the attach. The
-  worker answers a re-sent attach for a UID it already holds with its first decision
-  (`TestAttach_IdempotentReSendKeepsFirstDeadline` pins that today), so the owner's claim can follow
-  the attach instead of gating it. The controller keeps ownership, the owner rule (the path the
-  `GitTarget`'s `KubeProvider` picks), and every status write; it decides nothing the worker
-  decides.
-- **Finished requests stay where they are.** A relist serves finished requests from the listed
-  object (#490, #495); that is status projection and stays in the controller.
+- **The mark.** Per stream, the request's own `resourceVersion`, or the newest write its collection
+  holds when that is older. A quiet collection whose last write came before the save has nothing
+  more to deliver and answers at once, instead of holding the save until a bookmark.
+- **The audit wait is inside it.** A stream blocked waiting for an event's audit fact has not handled
+  that event, so it holds the save. That is the overtaking the test above shows, closed.
+- **Bounded.** A stream that stopped never answers. Past `saveBarrierLimit` (10 seconds) the request
+  attaches as it did before, and logs it. A source whose `resourceVersion`s are not numbers fails
+  the barrier, and the request attaches without it.
+- **One API server.** The barrier compares a request's `resourceVersion` with its writes'. That is
+  sound only on one API server, and every request that is served is on its writes' one: the
+  control-cluster path owns a request only for an in-cluster `KubeProvider`, and a source-cluster
+  path only for its own (`commitRequestCore.owns`). A control-cluster request for a remote source
+  cluster is refused today, with "create the CommitRequest there".
 
-The control-cluster path for a remote source cluster stays as it is, on its timers (decided
-2026-11-30): it is on another API server than its writes, so A2 does not hold for it.
+### What it does not cover
 
-A client then writes and saves, in that order, with `maxDuration: "0s"` (or a short
-`idleTimeout`): the save ends its window at its place in the queue. The defaults do not change.
+- **Deletions.** A deletion made just before the save is in no list, so no mark waits for it. The
+  apply barrier has the same limit.
+- **The assumption itself.** Kubernetes leaves `resourceVersion`s opaque; comparing them as numbers
+  is what every etcd-backed API server allows in practice, not a promise. That is A2's own status:
+  likely enough to build on, with timers as the bound.
 
-### The ordering risk
+The barrier replaces the plan this page first proposed: routing a `CommitRequest` through the
+writes' watch handling and attaching before the claim. That plan would have shortened the save's
+path, which is the direction that makes overtaking more likely, and it still left two streams
+unordered. The barrier orders them, keeps the existing claim and ownership rules, and reuses
+machinery that is already proven for applies.
 
-Within one type a wait keeps order: a stream handles its events one at a time, the audit wait
-inline. Across types it does not (`TestAuthorResolver_AWaitHoldsOnlyItsOwnQuery`): a `ConfigMap`
-write still waiting for its fact can be overtaken by the `CommitRequest` that follows it, when the
-save's fact arrives first. The save then misses that write, as
-`TestSaveOrder_AWriteQueuedAfterItsSaveMissesIt` shows, and the trailers show the miss.
+### Tests that came with it
 
-A fix exists: hold a save while a write of its author on its branch is still in the audit wait.
-It is not part of step 1. Step 0's trailers measure how often the overtaking happens, and the fix
-is built only if it matters.
-
-### Tests with the build
-
-- A watch-level test: a `ConfigMap` event and a `CommitRequest` event of one author, through the
-  real handling with a fake resolver, reach the FIFO as write, then attach.
-- The `TestSaveOrder_` tests through that path instead of calling the loop directly.
-- The claim follows the attach: a re-sent attach, a relist, and a second observer each leave one
-  decision and one status.
-- e2e: a person writes two `ConfigMap`s and then creates a `CommitRequest` with `maxDuration: "0s"`;
-  the commit holds both writes, carries the message, and its trailers name both writes and the
-  request.
+- `internal/watch/save_barrier_test.go`: a stream answers once it passed the save, and not for a
+  write after it; a quiet collection does not hold the save; a non-numeric `resourceVersion` fails.
+- `internal/controller/commitrequest_barrier_test.go`: the claim and the attach wait for every
+  stream, for the request's own `GitTarget` and `resourceVersion`; a failed barrier holds nothing;
+  an unanswered one is passed at its limit.
+- The `TestSaveOrder_` tests pin what the order then gives: the save holds exactly the writes queued
+  before it.
 
 ## Open questions
 
 1. Should the default `liveTemplate` keep the resource list in the body now that the trailers list
    the writes, or is one of the two enough?
-2. Whether the in-cluster case needs its own watch of `CommitRequest`s, or the watch the
-   `CommitRequestServer` keeps for source clusters serves it too.
-3. Whether the claim's status write moves after the attach for every path, or only for the watched
-   one.
+2. Should a save that passed its barrier only at the limit say so on its `Ready` message, as a
+   save cut short by another write does?
