@@ -425,7 +425,7 @@ queue:
 
 | Case | What happens | How it shows |
 | --- | --- | --- |
-| The write's audit event was dropped, or came after the grace window | It arrives with no author and no key, and lands in the unattributed window | Its `Audit-ID` is in no commit's trailers; the commit counts it in `Audit-ID-Unattributed` |
+| The write's audit event was dropped, or came after the grace window | It arrives with no author and no key, and lands in the unattributed window | Its audit ID is in no commit's trailers; the commit counts it in `Audit-Unattributed-Count` |
 | A list of the type skipped the version | The later version arrives, under the later writer | The trailers name the later write |
 | The client sent no key (a `kubectl delete`, a forgotten header) | It joins the author's keyless window, or the change, when it touches an object the change holds | Trailers |
 

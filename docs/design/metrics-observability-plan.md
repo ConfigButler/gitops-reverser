@@ -212,7 +212,7 @@ during an incident and cheap enough not to cause one; the last two are about whe
    | Class | Means | Belongs on the exceptions panel? |
    |---|---|---|
    | **expected** | the pipeline working: `routed`, `unchanged`, `cached`, `retained`, `deleted_*` | no |
-   | **degraded** | it worked, on weaker evidence or in a fallback shape: `name` and `deletecollection_scope` tiers, `list_fallback` recovery, `unresolved` authorship | no, but a trend panel |
+   | **degraded** | it worked, on weaker evidence or in a fallback shape: `name_only` and `collection_scope` tiers, `list_fallback` recovery, `unresolved` authorship | no, but a trend panel |
    | **recoverable** | it failed and will be retried: a failed push holding its writes, a resync that will re-run | only as a rate, never as a loss total |
    | **loss** | an observed change that did not reach Git and nothing will retry: `route_failed`, a queue drop, a placement refusal, a trimmed fact | yes |
 

@@ -20,7 +20,9 @@ message only on some branch passes validation and falls back at commit time.
 | Live window of any size | `liveTemplate` |
 | Atomic snapshot or resync | `reconcileTemplate` |
 
-The default live template produces a Conventional Commits subject and one retained entry per body line:
+The default live template produces a Conventional Commits subject, one retained entry per body
+line, and the [trailers](#commit-trailers) after a blank line. A template that leaves out
+`.Trailers` writes no trailers:
 
 ```yaml
 spec:
@@ -32,6 +34,8 @@ spec:
         {{range .Resources -}}
         - [{{.Operation}}] {{.APIVersion}}/{{.Resource}}/{{.Namespace}}/{{.Name}}
         {{end -}}
+        {{with .Trailers}}
+        {{.}}{{end}}
       reconcileTemplate: "chore: reconcile {{.Count}} {{if .Resource}}{{.Resource}}{{else}}resources{{end}}{{if .Namespace}} in {{.Namespace}}{{end}}{{if .ResourceVersion}} (last resourceVersion: {{.ResourceVersion}}){{end}}"
 ```
 
@@ -39,6 +43,7 @@ spec:
 |---|---|
 | `liveTemplate` | `Author`, `GitTarget`, `Count`, `Operations`, `Resources`, and the `LabelValues` / `LabelValue` accessors |
 | `requestTemplate` | the same fields, plus `RequestMessage` |
+| Both | the account: `Trailers`, `Requests`, `Account` and `CommitRequest` (see [template fields](#template-fields)) |
 | Each `Resources` entry | `Operation`, `Group`, `Version`, `Resource`, `Kind`, `Namespace`, `Name`, `APIVersion`, `ResourceVersion`, `Generation`, `Labels`, and the `Label` accessor |
 | `reconcileTemplate` | `Count`, `GitTarget`, `Group`, `Version`, `Resource`, `APIVersion`, `Namespace`, `ResourceVersion` |
 
@@ -75,6 +80,8 @@ spec:
         {{range .Resources -}}
         - [{{.Operation}}] {{.APIVersion}}/{{.Resource}}/{{.Namespace}}/{{.Name}}
         {{end -}}
+        {{with .Trailers}}
+        {{.}}{{end}}
 ```
 
 It renders only for a commit a save request gave its message: the window the request attached to,
@@ -261,6 +268,8 @@ liveTemplate: |-
   {{range .Resources -}}
   - [{{.Operation}}] {{.Kind}} {{.Namespace}}/{{.Name}} ({{.Label "app.kubernetes.io/instance"}})
   {{end -}}
+  {{with .Trailers}}
+  {{.}}{{end}}
 ```
 
 Three things to know:
@@ -298,6 +307,8 @@ liveTemplate: |-
   {{range .Resources -}}
   - [{{.Operation}}] {{.APIVersion}}/{{.Resource}}/{{.Namespace}}/{{.Name}}{{with .ResourceVersion}}@{{.}}{{end}}{{with .Generation}} gen{{.}}{{end}}
   {{end -}}
+  {{with .Trailers}}
+  {{.}}{{end}}
 ```
 
 | | `{{.ResourceVersion}}` | `{{.Generation}}` |

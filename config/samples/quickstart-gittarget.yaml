@@ -24,7 +24,7 @@ spec:
       idleTimeout: "5s"
       maxDuration: "1m"
     # message:
-    #   liveTemplate: "audit: {{range .Resources}}[{{.Operation}}] {{.APIVersion}}/{{.Resource}}/{{.Name}}{{end}}"
+    #   liveTemplate: "audit: {{range .Resources}}[{{.Operation}}] {{.APIVersion}}/{{.Resource}}/{{.Name}}{{end}}{{with .Trailers}}\n\n{{.}}{{end}}"
     #   reconcileTemplate: "chore: reconcile {{.Count}} {{.Resource}}"
   encryption:
     provider: sops
