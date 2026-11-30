@@ -805,15 +805,18 @@ func (m *windowModel) pendingCharge() int64 {
 }
 
 // modelTrailers is the trailer block the model expects on a commit of changes: an Audit-ID line for
-// each new audit ID of an exact or deletion match, in the order of the changes and, within one, of its
-// records; the weak and the unattributed records counted; Audit-Matched; then the save's
-// Commit-Request line. Written out here rather than through LiveCommitMessageData.Trailers, so the
-// model checks the worker's.
+// each new audit ID of an exact or deletion match, then an Audit-ID-Weak-Match line for each new audit
+// ID and tier of a weak one, in the order of the changes and, within one, of its records; the weak and
+// the unattributed records counted; Audit-Matched; then the save's Commit-Request line. Written out
+// here rather than through LiveCommitMessageData.Trailers, so the model checks the worker's.
 func modelTrailers(changes []modelEdit, save *modelSave) string {
-	ids, records, weak, unattributed := modelAccount(changes)
+	precise, weakIDs, records, weak, unattributed := modelAccount(changes)
 	var lines []string
-	for _, id := range ids {
+	for _, id := range precise {
 		lines = append(lines, "Audit-ID: "+id)
+	}
+	for _, id := range weakIDs {
+		lines = append(lines, "Audit-ID-Weak-Match: "+id)
 	}
 	if records > 0 {
 		if weak > 0 {
@@ -835,30 +838,33 @@ func modelTrailers(changes []modelEdit, save *modelSave) string {
 }
 
 // modelAccount is the account of a commit of changes: the distinct audit IDs of its exact and
-// deletion matches in order, and how many records, weak ones and unattributed ones it has.
-func modelAccount(changes []modelEdit) ([]string, int, int, int) {
-	var ids []string
+// deletion matches in order, the distinct "<ID> (<tier>)" of its weak ones, and how many records,
+// weak ones and unattributed ones it has.
+func modelAccount(changes []modelEdit) ([]string, []string, int, int, int) {
+	var precise, weakIDs []string
 	records, weak, unattributed := 0, 0, 0
-	listed := map[string]bool{}
 	for _, edit := range changes {
 		for _, r := range edit.requests {
 			records++
 			switch r.Match {
 			case MatchExact, MatchDeleteSticky, MatchDeleteCollectionBodyUID:
-				if r.AuditID != "" && !listed[r.AuditID] {
-					listed[r.AuditID] = true
-					ids = append(ids, r.AuditID)
+				if r.AuditID != "" && !slices.Contains(precise, r.AuditID) {
+					precise = append(precise, r.AuditID)
 				}
 			case MatchAbsent:
 				unattributed++
 			case MatchLatest, MatchResourceVersion, MatchName, MatchDeleteCollectionScope:
 				weak++
+				named := r.AuditID + " (" + string(r.Match) + ")"
+				if r.AuditID != "" && !slices.Contains(weakIDs, named) {
+					weakIDs = append(weakIDs, named)
+				}
 			case MatchNotAttempted:
 				// Never drawn: the model runs with attribution on (modelTiers).
 			}
 		}
 	}
-	return ids, records, weak, unattributed
+	return precise, weakIDs, records, weak, unattributed
 }
 
 func generatedMessage(changes []modelEdit) string {

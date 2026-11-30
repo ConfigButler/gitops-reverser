@@ -336,10 +336,11 @@ spec:
                             or empty when they differ.
                           - Trailers: the commit's trailer block, or empty. It has an Audit-ID
                             line for each request linked precisely to an object the commit
-                            writes, each ID once; Audit-ID-Weak and Audit-ID-Unattributed, the
-                            counts of the other requests; Audit-Matched, "all" or "partial"; and
-                            a Commit-Request line when a CommitRequest gave the message. With
-                            author attribution off it has no Audit lines.
+                            writes, each ID once; an Audit-ID-Weak-Match line, "<id> (<match>)",
+                            for each request linked by a weaker match; Audit-ID-Weak and
+                            Audit-ID-Unattributed, record counts; Audit-Matched, "all" or
+                            "partial"; and a Commit-Request line when a CommitRequest gave the
+                            message. With author attribution off it has no Audit lines.
                           - Requests: every request record of the commit, each with its Resource.
                           - Account: the Observed, Precise, Weak and Unattributed record counts,
                             and AllObservedMatched, true when every record is precise.

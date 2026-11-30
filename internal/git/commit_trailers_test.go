@@ -42,7 +42,8 @@ func isTrailerBlock(block string) bool {
 		switch {
 		case !ok:
 			return false
-		case key == trailerAuditID, key == trailerAuditIDWeak, key == trailerAuditIDUnattributed,
+		case key == trailerAuditID, key == trailerAuditIDWeakMatch, key == trailerAuditIDWeak,
+			key == trailerAuditIDUnattributed,
 			key == trailerAuditMatched, key == trailerCommitRequest:
 		default:
 			return false
@@ -84,9 +85,10 @@ func TestObservedRequest_EachTierHasItsLinkage(t *testing.T) {
 	}
 }
 
-// The block lists each precise ID once, in resource order then arrival order, counts the weak and
-// unattributed records, says whether every record was precise, and names the save last.
-func TestTrailers_ListThePreciseIDsAndCountTheRest(t *testing.T) {
+// The block lists each precise ID once, in resource order then arrival order, then each weak ID with
+// its tier under a key of its own, counts the weak and unattributed records, says whether every
+// record was precise, and names the save last.
+func TestTrailers_ListThePreciseAndWeakIDsAndCountTheRest(t *testing.T) {
 	block := trailersOf(CommitRequestRef{Namespace: "team-a", Name: "save-7f3a", UID: "3c9e"},
 		[]ObservedRequest{record("a", "1", "chg-1.1", MatchExact), record("a", "3", "chg-1.3", MatchExact)},
 		[]ObservedRequest{record("b", "2", "chg-1.2", MatchDeleteSticky), record("b", "4", "chg-1.1", MatchExact)},
@@ -95,17 +97,44 @@ func TestTrailers_ListThePreciseIDsAndCountTheRest(t *testing.T) {
 	)
 
 	assert.Equal(t, "Audit-ID: chg-1.1\nAudit-ID: chg-1.3\nAudit-ID: chg-1.2\n"+
+		"Audit-ID-Weak-Match: weak-1 (name)\n"+
 		"Audit-ID-Weak: 1\nAudit-ID-Unattributed: 1\nAudit-Matched: partial\n"+
 		"Commit-Request: team-a/save-7f3a 3c9e", block)
-	assert.NotContains(t, block, "weak-1", "a weak match is counted, never listed")
+}
+
+// One ID can be linked by several matches: each association keeps its own reason, and an ID that is
+// precise for one object and weak for another is on both keys. A repeated (ID, tier) is named once.
+func TestTrailers_AWeakIDKeepsEachReason(t *testing.T) {
+	block := trailersOf(CommitRequestRef{},
+		[]ObservedRequest{record("a", "1", "dc-1", MatchDeleteCollectionScope)},
+		[]ObservedRequest{record("b", "2", "dc-1", MatchName), record("b", "3", "dc-1", MatchName)},
+		[]ObservedRequest{record("c", "4", "dc-1", MatchDeleteCollectionBodyUID)},
+	)
+	assert.Equal(t, "Audit-ID: dc-1\n"+
+		"Audit-ID-Weak-Match: dc-1 (deletecollection_scope)\nAudit-ID-Weak-Match: dc-1 (name)\n"+
+		"Audit-ID-Weak: 3\nAudit-Matched: partial", block)
+}
+
+// The tier is the line's last parenthesized word, from a fixed set, so a client-supplied ID that
+// holds spaces and parentheses of its own is read back whole: everything before the last " (".
+func TestTrailers_AWeakLineReadsBackAnyID(t *testing.T) {
+	const id = "tenant (a) save:3 (name)"
+	block := trailersOf(CommitRequestRef{}, []ObservedRequest{record("a", "1", id, MatchLatest)})
+	line, _, _ := strings.Cut(block, "\n")
+	value, found := strings.CutPrefix(line, trailerAuditIDWeakMatch+": ")
+	require.True(t, found)
+	cut := strings.LastIndex(value, " (")
+	assert.Equal(t, id, value[:cut])
+	assert.Equal(t, "(latest)", value[cut+1:])
 }
 
 func TestTrailers_AllMatchedOnlyWhenEveryRecordIsPrecise(t *testing.T) {
 	assert.Equal(t, "Audit-ID: x\nAudit-ID: y\nAudit-Matched: all", trailersOf(CommitRequestRef{},
 		[]ObservedRequest{record("a", "1", "x", MatchExact)},
 		[]ObservedRequest{record("b", "2", "y", MatchDeleteCollectionBodyUID)}))
-	assert.Equal(t, "Audit-ID: x\nAudit-ID-Weak: 1\nAudit-Matched: partial", trailersOf(CommitRequestRef{},
-		[]ObservedRequest{record("a", "1", "x", MatchExact), record("a", "2", "y", MatchLatest)}))
+	assert.Equal(t, "Audit-ID: x\nAudit-ID-Weak-Match: y (latest)\nAudit-ID-Weak: 1\nAudit-Matched: partial",
+		trailersOf(CommitRequestRef{},
+			[]ObservedRequest{record("a", "1", "x", MatchExact), record("a", "2", "y", MatchLatest)}))
 	assert.Equal(t, "Audit-ID-Unattributed: 1\nAudit-Matched: partial", trailersOf(CommitRequestRef{},
 		[]ObservedRequest{record("a", "1", "", MatchAbsent)}))
 }

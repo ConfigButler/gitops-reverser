@@ -110,6 +110,7 @@ fix(shop): cart limit
 
 Audit-ID: 0b7c9a2e-5c0f-4c8e-9a51-6d1f3e2b7a10
 Audit-ID: 5e21d0c4-8a3b-4f6e-b0d2-1c9e7f4a3b85
+Audit-ID-Weak-Match: 9d4f2b17-3e6a-4c1d-8f0b-7a2e5c9d1b34 (name)
 Audit-ID-Weak: 1
 Audit-Matched: partial
 Commit-Request: team-a/save-7f3a 3c9e2d1a-6f0b-4e8c-a5d7-2b1f9e8c4a60
@@ -120,19 +121,24 @@ Commit-Request: team-a/save-7f3a 3c9e2d1a-6f0b-4e8c-a5d7-2b1f9e8c4a60
   request deleted that UID. Each ID appears once, in the order of the commit's resources. A write
   that a later write in the same commit replaced is listed too: both requests were linked to an
   object the commit writes. A client that sends its own `Audit-ID` header finds that value here.
-- **`Audit-ID-Weak: <count>`** counts the requests linked by weaker evidence, such as the object's
-  name alone. They are counted and never listed, because a listed ID claims more than such a match
-  can support.
+- **`Audit-ID-Weak-Match: <id> (<match>)`** names a request linked by weaker evidence, such as the
+  object's name alone, with the match that linked it. It has a key of its own, so a reader of
+  `Audit-ID` gets the precise links alone. The match is the line's last word in parentheses, one of
+  `latest`, `resource_version`, `name` or `deletecollection_scope`; the ID is everything before the
+  space and parenthesis that open it, whatever a client put in it. Each ID and match pair appears
+  once: one ID linked to two objects by two different matches has two lines.
+- **`Audit-ID-Weak: <count>`** counts the records linked by weaker evidence: one per object and
+  version, so one request can count more than once.
 - **`Audit-ID-Unattributed: <count>`** counts the writes attribution found no request for.
 - **`Audit-Matched`** is `all` when every request observed for the commit's objects was linked
   precisely, and `partial` otherwise.
 - **`Commit-Request`** names the save that gave the message: its namespace, name and UID. A name
   can be reused; a UID cannot.
 
-The counts leave out a line when they are zero. With author attribution off there are no `Audit-*`
-lines, since nothing was attempted. A resync commit has no block: no request is linked to it.
-Nothing caps the lines: a window holds as many records as its retained-byte budget allows, so a
-large apply makes a long message.
+The counts leave out a line when they are zero, and an ID is left out when attribution has none.
+With author attribution off there are no `Audit-*` lines, since nothing was attempted. A resync
+commit has no block: no request is linked to it. Nothing caps the lines: a window holds as many
+records as its retained-byte budget allows, so a large apply makes a long message.
 
 **What the account claims, and what it does not.** A link is evidence of association, not proof
 that the request produced the version: a no-op request that returned an existing version links to it
@@ -146,10 +152,12 @@ account; it does not make it complete.
 
 ### Reading the trailers
 
-The block is always the message's last paragraph. Read it with either of:
+The block is always the message's last paragraph. Read one key with `%(trailers:key=…)`, which
+matches the key exactly, or the whole block with `interpret-trailers --parse --no-divider`:
 
 ```bash
 git log --format='%(trailers:key=Audit-ID,valueonly)'
+git log --format='%(trailers:key=Audit-ID-Weak-Match,valueonly)'
 git log -1 --format=%B <commit> | git interpret-trailers --parse --no-divider
 ```
 

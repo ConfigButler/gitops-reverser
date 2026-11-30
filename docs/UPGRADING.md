@@ -10,8 +10,9 @@ We are pre-1.0, so breaking changes bump the **minor** version (release-please i
 ## Commit messages end with trailers
 
 A commit's message ends with its [trailers](commit-messages.md#commit-trailers) after a blank line:
-an `Audit-ID` line for each API request linked precisely to an object the commit writes,
-`Audit-ID-Weak` and `Audit-ID-Unattributed` counts of the other requests, `Audit-Matched: all` or
+an `Audit-ID` line for each API request linked precisely to an object the commit writes, an
+`Audit-ID-Weak-Match: <id> (<match>)` line for each one linked by a weaker match,
+`Audit-ID-Weak` and `Audit-ID-Unattributed` record counts, `Audit-Matched: all` or
 `partial`, and a `Commit-Request` line when a save gave the message. The built-in `liveTemplate`
 renders them, and a save without a `requestTemplate` is its message followed by them. A
 `liveTemplate` or `requestTemplate` of your own has them only where it renders `{{.Trailers}}`;

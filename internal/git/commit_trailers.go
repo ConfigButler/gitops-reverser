@@ -15,6 +15,9 @@ import (
 const (
 	// trailerAuditID names one request a precise record links to an object the commit writes.
 	trailerAuditID = "Audit-ID"
+	// trailerAuditIDWeakMatch names one request a weak match links to an object the commit writes,
+	// with the match: "<audit ID> (<tier>)".
+	trailerAuditIDWeakMatch = "Audit-ID-Weak-Match"
 	// trailerAuditIDWeak counts the records linked by a weak match.
 	trailerAuditIDWeak = "Audit-ID-Weak"
 	// trailerAuditIDUnattributed counts the records attribution found no request for.
@@ -83,7 +86,10 @@ func (d LiveCommitMessageData) Account() CommitAccount {
 // newline, or empty when there is nothing to say:
 //
 //   - an Audit-ID line for each distinct audit ID of a precise record, in the commit's resource order
-//     and arrival order within a resource; a weak match is counted, never listed;
+//     and arrival order within a resource;
+//   - an Audit-ID-Weak-Match line for each distinct audit ID and tier of a weak record, in the same
+//     order: "<audit ID> (<tier>)". The tier is one word of a fixed set, so the ID is everything
+//     before the line's last " (", whatever it contains; one ID linked by two tiers has two lines;
 //   - Audit-ID-Weak and Audit-ID-Unattributed, record counts, when not zero;
 //   - Audit-Matched: "all" when every record is precise, "partial" otherwise;
 //   - Commit-Request, when a save gave the message.
@@ -97,17 +103,8 @@ func (d LiveCommitMessageData) Trailers() string {
 	var lines []string
 	account := d.Account()
 	if attempted := account.Precise + account.Weak + account.Unattributed; attempted > 0 {
-		seen := map[string]bool{}
-		for _, resource := range d.Resources {
-			for _, record := range resource.Requests {
-				id := record.AuditID
-				if !record.Precise() || id == "" || strings.ContainsAny(id, "\r\n") || seen[id] {
-					continue
-				}
-				seen[id] = true
-				lines = append(lines, trailerAuditID+": "+id)
-			}
-		}
+		lines = append(lines, d.requestLines(true)...)
+		lines = append(lines, d.requestLines(false)...)
 		if account.Weak > 0 {
 			lines = append(lines, fmt.Sprintf("%s: %d", trailerAuditIDWeak, account.Weak))
 		}
@@ -125,6 +122,36 @@ func (d LiveCommitMessageData) Trailers() string {
 			request.UID))
 	}
 	return strings.Join(lines, "\n")
+}
+
+// requestLines is the Audit-ID lines of the precise records, or the Audit-ID-Weak-Match lines of the
+// weak ones, each named once, in the commit's order. An ID that is empty, or holds a line break, is
+// left out.
+func (d LiveCommitMessageData) requestLines(precise bool) []string {
+	var lines []string
+	seen := map[string]bool{}
+	for _, resource := range d.Resources {
+		for _, record := range resource.Requests {
+			id := record.AuditID
+			if id == "" || strings.ContainsAny(id, "\r\n") {
+				continue
+			}
+			var line string
+			switch {
+			case precise && record.Precise():
+				line = trailerAuditID + ": " + id
+			case !precise && record.Linkage() == LinkageWeak:
+				line = fmt.Sprintf("%s: %s (%s)", trailerAuditIDWeakMatch, id, record.Match)
+			default:
+				continue
+			}
+			if !seen[line] {
+				seen[line] = true
+				lines = append(lines, line)
+			}
+		}
+	}
+	return lines
 }
 
 // withTrailers is message followed by the trailer block after a blank line, or message alone when

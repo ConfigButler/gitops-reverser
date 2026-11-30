@@ -113,13 +113,16 @@ fix(shop): cart limit
 
 Audit-ID: 0b7c9a2e-5c0f-4c8e-9a51-6d1f3e2b7a10
 Audit-ID: 5e21d0c4-8a3b-4f6e-b0d2-1c9e7f4a3b85
+Audit-ID-Weak-Match: 9d4f2b17-3e6a-4c1d-8f0b-7a2e5c9d1b34 (name)
 Audit-ID-Weak: 1
 Audit-Matched: partial
 Commit-Request: team-a/save-7f3a 3c9e2d1a-6f0b-4e8c-a5d7-2b1f9e8c4a60
 ```
 
 - **`Audit-ID`**, once for each distinct audit ID of a precise record, in the commit's resource
-  order and arrival order within a resource. Weak matches are never listed (finding 1).
+  order and arrival order within a resource. A weak match is never on this key (finding 1).
+- **`Audit-ID-Weak-Match: <id> (<tier>)`**, once for each distinct audit ID and tier of a weak
+  record, in the same order. See [a weak match is listed apart](#a-weak-match-is-listed-apart).
 - **`Audit-ID-Weak: <n>`** and **`Audit-ID-Unattributed: <n>`**, record counts, when not zero.
 - **`Audit-Matched: all`** when `.AllObservedMatched` holds, **`partial`** otherwise (finding 4).
 - **`Commit-Request`**, when a save gave the message.
@@ -134,17 +137,32 @@ many lines its commit can have, once the records are charged to it (see
 [other findings](#other-review-findings-on-498)). A 5,000-object apply makes a long message, which
 is an honest account of a large change. A limit can be added when someone asks for one.
 
-## A weak match is counted, not listed
+## A weak match is listed apart
 
 The commit's author header already rests on the same match: a commit credited by a name match names
 its author on that evidence. What the trailer adds is a pointer to one specific request, and a
-pointer invites more trust than a name. So the default holds the pointer to a stricter standard than
-the author: only a precise link is written as an ID. A weak match still counts, so the block says it
-exists without vouching for it.
+pointer invites more trust than a name. So a weak pointer never shares the `Audit-ID` key: a reader
+of that key gets the precise links alone, and `Audit-Matched: partial` still says the account is not
+all precise.
 
-Labeling each line instead (`Audit-ID: abc (name)`) was the alternative. It makes the value harder to
-parse, and every consumer would have to learn the tiers. The records keep the label for those who
-want it; the default block stays free of it.
+The first decision was to count a weak match and not list it. It was revised (2026-11-30): a
+client that knows its own audit IDs wants to find every request the reverser linked to a commit,
+and a count cannot be looked up. So each weak match is listed under a key of its own, with the tier
+that linked it: `Audit-ID-Weak-Match: <id> (<tier>)`.
+
+- **The reason is readable without quoting the ID.** The tier is the line's last parenthesized word,
+  from a fixed set without spaces, so the ID is everything before the space and parenthesis that open
+  it, whatever a client put in it: `tenant (a) save:3 (name)` reads back as the ID `tenant (a) save:3`. An ID that
+  holds a line break is left out, as on `Audit-ID`.
+- **Each reason is kept.** Lines are distinct by ID and tier: one ID linked to two objects by
+  `name` and by `deletecollection_scope` has two lines. An ID that is precise for one object and
+  weak for another is on both keys.
+- **`Audit-ID-Weak` stays a count of records**, which also covers a weak match whose fact carried
+  no audit ID.
+
+Labeling the `Audit-ID` lines instead (`Audit-ID: abc (name)`) is still rejected: it would make the
+value of the precise key harder to parse, and every consumer of that key would have to learn the
+tiers.
 
 ## A save's message cannot carry a trailer of its own
 
@@ -165,7 +183,7 @@ Two measures, because each covers what the other cannot.
    block, so the docs name it as unsuitable for a commit body.
 
 A `---` line is not refused: it is an ordinary Markdown rule. A custom template that renders
-trailer-shaped text after the block, or weak matches as `Audit-ID` lines, brings the problem back;
+trailer-shaped text after the block, or weak matches on the `Audit-ID` key, brings the problem back;
 that is the template owner's choice, and the docs say so. A message cannot carry a carriage return
 already (the schema refuses control characters other than newline), so a CRLF variant needs no rule
 of its own.
@@ -199,7 +217,7 @@ An ID's absence proves nothing. A write can be missing from the `Audit-ID` lines
 
 | Cause | Visible in the block as |
 | --- | --- |
-| A weak match | `Audit-ID-Weak` |
+| A weak match | `Audit-ID-Weak-Match` and `Audit-ID-Weak` |
 | Attribution found no fact | `Audit-ID-Unattributed` |
 | Attribution is off | No `Audit-*` lines at all |
 | The write canceled out, or matched Git | Nothing: the object is not in the commit |
@@ -222,7 +240,11 @@ guarantee it, in either direction:
 
 - **A save can miss an earlier write**: after the 10-second bound, when the barrier cannot be
   established (`resourceVersion`s that are not numbers, a list that fails), and for a deletion made
-  just before the save, which no list shows.
+  just before the save, which no list shows. The last is a real case, not only a known limit: an
+  editor that stages deletes and saves right after them loses the delete to a commit of its own.
+  Until the barrier covers it
+  ([proposal](commit-trailers-and-watched-saves.md#proposal-a-deletion-just-before-the-save)), such
+  a save files before its writes, with `attach: Next`.
 - **A save can hold a later write**: a write accepted after the save, that reaches the worker before
   the save attaches, joins the save's window.
 
@@ -312,6 +334,8 @@ for step 0. The `UPGRADING.md` entry describes the final keys and fields, as a n
 
 - **No cap on the trailer lines** (2026-11-30): the window's retained-byte budget is the bound. A
   limit is added when someone asks for one.
+- **A weak match is listed under its own key, with its tier** (revised 2026-11-30, from counted
+  only): `Audit-ID-Weak-Match: <id> (<tier>)`, distinct by ID and tier.
 - **`latest` and `resource_version` are weak** for this release; a precise deletion link
   (`delete_sticky`, `deletecollection_body_uid`) is told apart from an exact version link through
   `.Linkage`.

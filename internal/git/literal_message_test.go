@@ -113,12 +113,14 @@ func TestGeneratedTrailerKeyPattern_IsTheCRDRule(t *testing.T) {
 func TestGeneratedBlock_TheDocumentedReadersReturnItPastADivider(t *testing.T) {
 	message := withTrailers("fix: a\n\n---\nbody under a rule", LiveCommitMessageData{
 		Resources: []ResourceRef{{Requests: []ObservedRequest{
-			{AuditID: "id-1", Match: MatchExact, Retained: true, UID: "u", ResourceVersion: "1"},
+			{AuditID: "id-1", Match: MatchExact, UID: "u", ResourceVersion: "1"},
+			{AuditID: "id (2)", Match: MatchName, Retained: true, UID: "u", ResourceVersion: "2"},
 		}}},
 		CommitRequest: CommitRequestRef{Namespace: "team-a", Name: "save", UID: "uid-save"},
 	}.Trailers())
 	require.NoError(t, ValidateLiteralCommitMessage("fix: a\n\n---\nbody under a rule"))
-	want := "Audit-ID: id-1\nAudit-Matched: all\nCommit-Request: team-a/save uid-save"
+	want := "Audit-ID: id-1\nAudit-ID-Weak-Match: id (2) (name)\nAudit-ID-Weak: 1\nAudit-Matched: partial\n" +
+		"Commit-Request: team-a/save uid-save"
 
 	parse := exec.Command("git", "interpret-trailers", "--parse", "--no-divider")
 	parse.Stdin = strings.NewReader(message)
@@ -136,5 +138,8 @@ func TestGeneratedBlock_TheDocumentedReadersReturnItPastADivider(t *testing.T) {
 	gitIn(t, dir, "init", "--quiet")
 	gitIn(t, dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "--quiet",
 		"--allow-empty", "-m", message)
-	assert.Equal(t, "id-1", gitIn(t, dir, "log", "-1", "--format=%(trailers:key=Audit-ID,valueonly)"))
+	assert.Equal(t, "id-1", gitIn(t, dir, "log", "-1", "--format=%(trailers:key=Audit-ID,valueonly)"),
+		"the Audit-ID key holds the precise links alone")
+	assert.Equal(t, "id (2) (name)",
+		gitIn(t, dir, "log", "-1", "--format=%(trailers:key=Audit-ID-Weak-Match,valueonly)"))
 }
