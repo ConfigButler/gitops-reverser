@@ -1,7 +1,10 @@
 # Commit windows: who they serve, and what each situation should give
 
 Status: **exploration.** The design statements are decided (2026-11-30); everything after them is
-open. This page steps back from how commit windows work
+open. For now the plan assumes GitOps Reverser does not restart: restart recovery, the journal and
+HA are out of scope, and rows about a crash are kept only to mark them so.
+
+This page steps back from how commit windows work
 ([concurrent-author-windows.md](../design/concurrent-author-windows.md) has that) and asks what they
 are for: which people depend on them, which outcome each person expects in which situation, where
 today's behavior falls short, and whether "author" is the only thing a window should group by.
@@ -36,7 +39,8 @@ state:
   recorded decisions, so a lost status update is retried from the history and never decides again.
 
 Until the journal is built, everything stays in memory as today; a clean shutdown still closes and
-pushes every window. The statement sets the direction of each step; what ships now is unchanged.
+pushes every window. The journal itself is out of scope for now: the plan assumes no restarts, and
+statement 1 applies to how decisions are made. The statement sets the direction of each step; what ships now is unchanged.
 
 Today a window decision also reads inputs that are not queue entries:
 
@@ -176,7 +180,7 @@ concurrent windows stage 3 (0.58.0). Rows marked with a gap link to [the gaps](#
 | One save covering objects in two `GitTarget`s on one branch | One commit | Two commits: a save names one target, and a write of another target closes the window (`other_target`). [G3](#g3-one-save-across-gittargets) |
 | A slow apply of 500 objects | One commit | Splits at `maxDuration` (default `1m`) or the buffer limit |
 | The operator is redeployed while a save collects | The save lands whole | A clean shutdown closes the window early (`shutdown`) and pushes it with the save's message; edits after that are not in the save |
-| The operator crashes while a save collects | The save still lands | The window and the save's message are lost; the resync after the restart commits the change with no person's name or message. [G5](#g5-a-crash-loses-the-open-window) |
+| The operator crashes while a save collects | The save still lands | Out of scope for now. The window and the save's message are lost. [G5](#g5-a-crash-loses-the-open-window) |
 
 ### Several people, one branch
 
@@ -244,19 +248,104 @@ that membership, and it is also a grouping key: two change sets of one author ar
 
 Where the membership could come from, each with its cost:
 
-- **The save names its objects.** A `CommitRequest` lists the objects (and perhaps their
-  `resourceVersion`s) it saves. Precise and visible, but the client has to track what it wrote, and
-  a write the list misses stays outside the save.
-- **The write carries a change ID.** An annotation on each object would reach Git as noise, and is
-  stripped only if sanitize learns it. A request header would not reach the audit event unless it
-  travels in `user.extra`, which only a client that impersonates can set. To verify before relying
-  on it.
+- **The save names its objects**, with their `resourceVersion`s. Checkable by equality, but a
+  version exists only after the write, so a client cannot file the save first; a no-op apply
+  answers with the previous writer's version.
+- **The save names its writes by audit ID** (gitops-api ask #45). A client that controls its HTTP
+  requests sends an `Audit-ID` header, and kube-apiserver takes a client-sent value as the event's
+  own `auditID`; gitops-api measured it through kcp's front-proxy, and our facts already store it
+  (`AuthorFact.AuditID`, which the join does not read yet). Known before the write, but not unique:
+  any client can send any string.
+- **The write carries a reason** (gitops-api ask #48): an annotation that a
+  `ValidatingAdmissionPolicy` copies into the write's audit annotations, so `kubectl` can use it.
+  The sentence is the key; it gives no list, so no completion signal.
 - **The window opens on the save.** Ruled out by the decided principle that only writes open a
   window ([commit-timing-surface.md](../design/commit-timing-surface.md)).
 
-The first is the smallest step, and it fits a browser app, which knows what it wrote. It is also
-the honest answer to the two-saves-in-a-row row above: with named objects, a second save could
-collect beside the first instead of being refused.
+None of them can make a save exactly its edits.
+[Saving: what a change set can promise](#saving-what-a-change-set-can-promise) works out why, and
+what a save can promise instead.
+
+## Saving: what a change set can promise
+
+A save cannot promise "exactly these edits". A commit holds whole objects
+([statement 2](#2-the-api-is-the-source-of-truth)), so the version of an object a save commits
+holds every edit made to it before that version, named or not, and an edit made to it afterwards
+cannot be held back. Naming writes can give three things, and no more:
+
+1. **A completion signal:** the save knows when every write it named has reached the queue, instead
+   of guessing with an idle timer.
+2. **A start boundary:** the author's writes to other objects that the save did not name stay out,
+   which `attach: Next` only approximates.
+3. **An account:** every named write ends with an outcome the client can read, so a write that
+   missed the save is visible instead of silent.
+
+### How a named write misses its save
+
+Each case below happens with a running reverser and no restart. "Lands" is where the write's
+content ends up in Git.
+
+| Case | What the queue sees | Where the content lands |
+| --- | --- | --- |
+| The write failed (a 4xx) | Nothing: no fact, no event | Nowhere; nothing changed |
+| A no-op write | A fact, but no watch event, and facts do not reach the branch queue | Nowhere; nothing changed |
+| Its audit event was dropped, or came after the grace window | An event with no author and no audit ID | In the unattributed window's commit, under no one's name |
+| A watch gap: the type was listed again, and only a later version arrived | A later version, joined to the later writer's fact | In whichever window holds the later version, credited to its writer |
+| The author wrote the object again without naming it, before or between named writes | The unnamed version, then the named one | In the save's commit: the named version contains the unnamed edit |
+| Another author wrote the object in between | Their write, which closes the save's window (`path_conflict`) | Split: the save's first commit holds the earlier version, and the rest commits after theirs |
+| The write was sent before the save registered | An event the worker put in an ordinary window before it knew the ID | In that window's commit, with a generated message |
+| Two open saves of one author name the same ID | One event, two claims | Ambiguous, unless the rules refuse the second save |
+
+So a save can miss edits it named and hold edits it did not, and neither can be prevented: the
+content is the cluster's, and the cluster does not know about saves. What the design can do is
+make every such case visible.
+
+### Coping: account, never promise
+
+If named writes are built, these rules keep them honest:
+
+- **Every named ID ends with one outcome**, in the save's status, each derived from queue entries
+  (statement 1):
+  - `Committed`: its version is in the save's commit;
+  - `CommittedElsewhere`: its version went into another commit, named by hash (a split, or a write
+    sent before the save registered);
+  - `Unchanged`: the write changed nothing (needs facts without an event to enter the queue);
+  - `NotObserved`: no event with that ID reached the queue before the save's deadline, with what
+    the worker knows (no fact at all, an unattributed event, a list of the type in between).
+- **A save holds objects, not edits.** A write of the save's author to an object the save holds
+  joins the save, named or not, because its content cannot be held back anyway. The commit says so:
+  its `Audit-ID` trailers (#46) list every write whose version it holds, named or not.
+- **The deadline still bounds the save.** Membership can end a save early, never keep it open past
+  its `maxDuration`.
+- **Matching is author plus ID**, never the ID alone, so nobody can stall or take another person's
+  save with a copied ID (gitops-api's rule 2).
+- **An ID belongs to one open save of its author.** A second save naming an ID an open save holds is
+  refused.
+
+Under these rules the answer to "it could skip edits" is: yes, and the save says which, and the
+commit says what it holds.
+
+### Options, compared
+
+| Option | Completion | Start boundary | Account | Cost |
+| --- | --- | --- | --- | --- |
+| Trailers only (#46), today's timers | No: timers | `attach: Next` | Per commit: the trailers say which writes a commit holds, and a client can check its own IDs | Small: the audit ID joins the event, plus trailers |
+| Named audit IDs (#45), with the rules above | When every ID has an outcome | By naming | Per save, per ID | Medium: a window per change set, facts without an event in the queue, the outcome per ID in status |
+| Named objects with `resourceVersion` | By equality | By naming | Per save | Medium, and a client cannot file the save first |
+| A reason on the write (#48) | No: timers | By sentence | Per commit | Small in the reverser, plus an admission policy; waits on gitops-api's kcp spike |
+
+**Recommended order:** trailers first. They are decided (on by default, 2026-11-30), they serve every
+commit, and they turn the open question into a measurement: with `Audit-ID` trailers, gitops-api's
+editor can check after each save which of its IDs landed in the save's commit, which in another,
+and which in none. If that shows saves missing or sweeping writes often, build named audit IDs with
+the rules above, scoped to completion and account. If it shows they rarely do, the timers are good
+enough and #45 is not worth its cost.
+
+### Decided
+
+- **Commit trailers are on by default** (2026-11-30): one `Audit-ID` line per write whose version a
+  commit holds, a `Commit-Request` line with the request's UID when a save gave the message, and a
+  cap with a count of the lines left out. A `GitTarget` field can turn them off.
 
 ## What statement 1 means for `CommitRequest`
 
@@ -270,27 +359,24 @@ Much of that shape exists already; the table says what stays and what moves.
 | The spec | Immutable after creation (CEL) | Stays: the spec is the command's payload, and the history depends on it never changing |
 | Entering the queue | `Attach` on the branch FIFO, sent by the controller | Stays; the entry records the request's UID, author and timing policy, as `CommitRequested` in the event model |
 | Attach, refusal, no window | Decided by the worker (`SaveInProgress`, `NoOpenWindow`, `WindowMismatch`) | Stays, recorded as a decision with the window ID it is about |
-| Timers (`attachTimeout`, `idleTimeout`, `maxDuration`) | In-memory timers on the worker's clock | Absolute deadlines recorded at registration; a firing is an entry, so a restart cannot grant a fresh full timeout |
+| Timers (`attachTimeout`, `idleTimeout`, `maxDuration`) | In-memory timers on the worker's clock | Absolute deadlines recorded at registration; a firing is an entry, ordered against the writes around it |
 | Withdrawal past the controller's safety window | A `Withdraw` command; the worker decides whether it is still possible | Stays: it is already a command the worker answers |
 | A window closed early | The `Ready` message says why (`path_conflict`, `unproven_footprint`, ...) | Stays: the close reason is a recorded decision, projected into the message |
-| `Committed`, with branch and commit | Polled by the controller from an outcome the worker keeps 15 minutes (`commitRequestOutcomeTTL`) | A receipt in the history, written after the push result is recorded; status is projected from it and retried from it, never decided again |
+| `Committed`, with branch and commit | Polled by the controller from an outcome the worker keeps 15 minutes (`commitRequestOutcomeTTL`) | A recorded decision, made once the push result is an entry; status is projected from it and retried from it, never decided again |
 | A redelivered request (relist, restart, #490 and #495) | The controller serves a finished request from the delivered object, so it does not ask the worker again | The command's UID finds its recorded decision; the same answer comes back however often it is delivered |
-| A crash while a save collects | The save and its window are lost ([G5](#g5-a-crash-loses-the-open-window)) | The command, its attachment and the window's writes are in the history; the new process rebuilds the window and the save keeps its original deadlines |
 
 Three implications reach the API, and each is a decision for later:
 
-1. **Membership becomes checkable.** Statement 1 makes the arrival-order problem reproducible, not
-   solved: a save processed before its writes still misses them. A save that names its objects with
-   their `resourceVersion`s ([an explicit change set](#an-explicit-change-set)) turns membership into
-   something the queue can check. The save waits until the queue holds an entry for each named
-   object at exactly that `resourceVersion`. The check is equality, never ordering, because a
-   `resourceVersion` is opaque; and when a relist of the type means the queue may never show that
-   version, the save fails with that reason instead of guessing.
+1. **Membership becomes checkable, not guaranteed.** Statement 1 makes the arrival-order problem
+   reproducible, not solved: a save processed before its writes still misses them. Naming writes
+   makes membership something the queue can check, and
+   [saving: what a change set can promise](#saving-what-a-change-set-can-promise) works out what
+   that can and cannot give.
 2. **A save can name its branch.** Statement 3 keys windows by branch; a save's command then names a
    branch, or several targets, instead of one `spec.gitTargetRef` (G3).
-3. **Status can name the decision.** With a durable history, window IDs stop resetting on restart.
-   A `status` field with the window ID, or the queue position of the decision, lets a person match
-   their save to the log lines and the commit, which is statement 1 made visible to the user.
+3. **Status can name the decision.** A `status` field with the window ID, unique for the life of
+   the worker, lets a person match their save to the log lines and the commit, which is statement 1
+   made visible to the user. The `Commit-Request` trailer does the same from the commit's side.
 
 What does not change: a save still only attaches, and never opens a window
 ([commit-timing-surface.md](../design/commit-timing-surface.md)). Opening a window on a save would
@@ -379,11 +465,9 @@ how often `path_conflict` fires on one object before reopening it.
 
 ### G5: a crash loses the open window
 
-A clean shutdown closes and pushes every open window, saves included, so a planned deploy splits a
-save at worst. A crash drops the open windows and the messages of their saves, and the change
-reaches Git only through the resync after the restart, with no person's name or message. The fix is
-the journal [statement 1](#1-every-commit-is-explainable-from-the-branch-queue) points to; the
-[HA plan](ha-gittarget-distribution-plan.md#durable-write-journal) owns building it.
+Out of scope for now: the plan assumes no restarts. A clean shutdown closes and pushes every open
+window, saves included; a crash drops them. The fix is the journal statement 1 points to, which the
+[HA plan](ha-gittarget-distribution-plan.md#durable-write-journal) owns.
 
 ### G6: incoming commits split windows
 
@@ -397,12 +481,14 @@ worth its latency.
 1. Is the trade in [the trade concurrency makes](#the-trade-concurrency-makes) the right default for
    every `GitTarget`, or does a repository that bisects need a way to ask for one timeline (a single
    window per branch)?
-2. Should a save name its objects ([an explicit change set](#an-explicit-change-set)), and if so, is
-   that a field on `CommitRequest` or a second kind? And what does a save do when a relist means the
-   queue cannot show a named `resourceVersion`: fail, or fall back to today's attach?
+2. After the trailers, are named writes worth building? The measurement in
+   [options, compared](#options-compared) decides it. If they are: does a write of the save's
+   author to an object the save holds join the save (the rule above), or close it? And does a write
+   sent before the save registers stay `CommittedElsewhere`, or may the save take the window holding
+   it?
 3. Which of the inputs outside the queue moves in first? Deadlines are the cheapest and remove the
    most reads of the clock; configuration changes need an effective point the event model has not
-   fixed yet.
+   fixed yet. Named writes add one: facts with no watch event, for `Unchanged`.
 4. For G1, is document order inside a shared file allowed to follow close order, or must a create
    keep arrival order?
 5. When the grouping question moves up to branches (review-first flows), does the same key (author,
