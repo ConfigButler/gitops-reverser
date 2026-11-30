@@ -336,11 +336,11 @@ flowchart TD
     C -->|yes| F{is this a removal?}
 
     F -->|no: a write| D{a fact under<br/>this uid and rv?}
-    D -->|match| E[exact]
+    D -->|match| E[uid_version]
     D -->|no match| R{rv-only hatch?}
-    R -->|match| S[resource_version]
+    R -->|match| S[version_only]
     R -->|no match| T{name tier?}
-    T -->|match| U[name]
+    T -->|match| U[name_only]
     T -->|no match| Z
 
     F -->|yes| V{object terminating?}
@@ -386,6 +386,7 @@ else (the object's last edit under its uid, its name, or another version) never 
 | collection scope | namespace + selector + window | `collection_scope` | a collection request covering it was made |
 | rv-only | rv | `version_only` | a fact with an rv but no uid |
 | name | namespace + name | `name_only` | the only key an aggregated write has |
+| creation | uid (its creating fact) | `create_uid` | who created this object; asked only of a `CommitRequest`, never of a watched write |
 | absent | none | `absent` | the explicit unresolved author |
 
 For a terminating object the sticky row ranks above the exact row; see the rules below.

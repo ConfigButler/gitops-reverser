@@ -1091,6 +1091,7 @@ same `user`/`serviceaccount`/`none` vocabulary `git_commits_total{author_kind}` 
 | `name_only` | namespace + name | the same, for a fact with no uid (an aggregated API's usual shape) |
 | `collection_scope` | namespace + selector + window | a collection request covering it was made |
 | `version_only` | rv (the escape hatch for a fact with no uid) | a fact for this exact version, unidentified |
+| `create_uid` | uid (its creating fact) | who created a `CommitRequest`; never asked of a watched write |
 | `absent` | none | nothing usable arrived in time |
 
 Three rules carry most of the behavior. **A fact about a deletion may not be replaced by a fact about

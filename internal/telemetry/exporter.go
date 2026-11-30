@@ -365,7 +365,8 @@ var (
 	// AttributionResolutionsTotal counts watch-event attribution resolver outcomes, labelled by
 	// {tier, actor_kind, group, version, resource}. tier names WHICH evidence answered
 	// (uid_version/delete_uid/delete_uid_fallback/collection_uid/version_only/name_only/
-	// collection_scope/absent, the same words as a commit's trailers) and actor_kind
+	// collection_scope/absent, the same words as a commit's trailers; create_uid answers a
+	// CommitRequest's question who created it) and actor_kind
 	// names WHO it named (user/serviceaccount/none) — two orthogonal questions, so they are two
 	// labels. Match coverage is tier!="absent"; anything narrower reads the collection and name
 	// tiers as misses.

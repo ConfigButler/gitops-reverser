@@ -170,7 +170,7 @@ func TestFactIndex_CreationQueryReadsOnlyTheCreatingFact(t *testing.T) {
 	creation := FactQuery{AuditRoute: "prod-eu-1", GroupResource: deploymentsGroupResource(),
 		UID: factIndexTestUID, Namespace: "team-a", ExactCapable: true, Creation: true}
 	resolution := harness.resolve(creation)
-	require.Equal(t, AttributionUIDVersion, resolution.Result)
+	require.Equal(t, AttributionCreateUID, resolution.Result, "a creation query checks no version")
 	require.Equal(t, "alice", resolution.Fact.Author, "the creator, not the later writer")
 	require.Equal(t, "label-controller",
 		harness.resolve(objectQuery("prod-eu-1", factIndexTestUID, "102", true)).Fact.Author,
@@ -198,7 +198,7 @@ func TestFactIndex_CreationSurvivesANoOpWriteAtItsVersion(t *testing.T) {
 
 	resolution := harness.resolve(FactQuery{AuditRoute: "prod-eu-1", GroupResource: deploymentsGroupResource(),
 		UID: factIndexTestUID, Namespace: "team-a", ExactCapable: true, Creation: true})
-	require.Equal(t, AttributionUIDVersion, resolution.Result)
+	require.Equal(t, AttributionCreateUID, resolution.Result)
 	require.Equal(t, "alice", resolution.Fact.Author, "the creator, not the no-op writer")
 }
 

@@ -48,6 +48,10 @@ up to 10 seconds. It is best effort: a save can still miss an earlier write, or 
 A query, alert or dashboard that filters on an old value matches nothing; replace it with the new
 one. A query on `tier!="absent"`, the coverage rate, is unchanged.
 
+A `CommitRequest`'s creator, counted under `exact` before, is counted under its own value,
+`create_uid`: that lookup checks the UID alone, so it is not a version match. A query for
+`tier="uid_version"` that should still count saves' creators adds `create_uid`.
+
 ## `close_reason="identity_change"` is three reasons
 
 `gitopsreverser_git_commit_windows_total` no longer has `close_reason="identity_change"`. What it

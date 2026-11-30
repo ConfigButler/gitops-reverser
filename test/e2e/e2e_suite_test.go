@@ -258,7 +258,7 @@ func reportAttributionStats() {
 	// apart because collection_scope resolves what used to degrade to committer-authored.
 	for _, tier := range []string{
 		"delete_uid", "uid_version", "collection_uid", "delete_uid_fallback", "name_only",
-		"collection_scope", "version_only", "absent",
+		"collection_scope", "version_only", "create_uid", "absent",
 	} {
 		n, qErr := queryPrometheus(fmt.Sprintf(
 			`sum(max_over_time(gitopsreverser_attribution_resolutions_total{tier=%q}[2h])) or vector(0)`, tier))

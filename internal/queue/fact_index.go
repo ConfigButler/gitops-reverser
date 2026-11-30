@@ -284,7 +284,7 @@ func (i *FactIndex) Lookup(query FactQuery) AuthorResolution {
 	}
 	if query.Creation {
 		if fact, found := facts.lookupCreation(query.UID, cutoff); found {
-			return AuthorResolution{Fact: fact, Result: AttributionUIDVersion}
+			return AuthorResolution{Fact: fact, Result: AttributionCreateUID}
 		}
 		return AuthorResolution{Result: AttributionAbsent}
 	}

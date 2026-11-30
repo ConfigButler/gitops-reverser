@@ -69,7 +69,8 @@ type AttributionResult string
 // before #498 shipped, so every surface uses one word per match.
 //
 // name_only can hold a delete fact or a write, so it does not claim a verb; delete_uid_fallback holds
-// only a delete, which is what lets it say so.
+// only a delete, which is what lets it say so. create_uid answers only the question who created an
+// object, which a CommitRequest asks of itself; it never reaches a commit's trailers.
 const (
 	// AttributionDeleteUID is answered by the sticky removal pointer: a delete-verb fact filed by uid into a
 	// slot no later WRITE may overwrite. The stickiness is the whole reason it can answer at all —
@@ -117,6 +118,10 @@ const (
 	// specific tier missed. It is also the tier that resolves what the deleted expander gave up on:
 	// a collection delete the API server sent no response body for.
 	AttributionCollectionScope AttributionResult = "collection_scope"
+	// AttributionCreateUID is the request that created this UID, found through the uid-latest slot:
+	// the answer to a creation query (FactQuery.Creation), which names no version. A CommitRequest's
+	// claim asks it to name the request's creator.
+	AttributionCreateUID AttributionResult = "create_uid"
 	// AttributionAbsent means no usable author fact matched before the grace elapsed.
 	AttributionAbsent AttributionResult = "absent"
 )

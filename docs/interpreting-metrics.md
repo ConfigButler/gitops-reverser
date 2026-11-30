@@ -1108,6 +1108,7 @@ statement about a request whose scope covered the object, and can name the wrong
 | `name_only` | A match on `(namespace, name)` for a fact carrying neither a UID nor a resourceVersion: the usual shape of an aggregated API's audit event, and of a delete the API server answered with a `Status`. |
 | `collection_scope` | A removal matched to a `deletecollection` by scope alone (same type and namespace, the request's selector accepting the object's labels, within the collection window). The weakest evidence the join has, and the only one that can name the wrong actor, which is why it is reached only when every more specific tier missed. |
 | `version_only` | The RV-only escape hatch: a fact that carried a resourceVersion and no UID, matched on that version alone. |
+| `create_uid` | The request that created this UID: the answer to a `CommitRequest`'s question who created it, which names no version. It never answers a watched write, and never reaches a commit's trailers. |
 | `absent` | No usable fact matched before the grace window elapsed. The resulting live commit is authored as `unknown (attribution unresolved)`. |
 
 | `actor_kind` | Meaning |
