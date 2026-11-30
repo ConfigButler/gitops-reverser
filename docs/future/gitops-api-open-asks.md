@@ -1,11 +1,17 @@
 # gitops-reverser in production: how we use it, and what we'd still like
 
-_From the [gitops-api](https://github.com/ConfigButler/gitops-api) team. **Revision 21, 2026-11-27**
+_From the [gitops-api](https://github.com/ConfigButler/gitops-api) team. **Revision 23, 2026-11-30**
 (first sent 2026-07-09). Written to be readable from the gitops-reverser repo — no gitops-api
 knowledge assumed. Every ask is traced to something we measured on a running system. **We run
-`v0.57.0`.**_
+`v0.58.0`.**_
 
 ## Where this stands
+
+**`0.58.0` answered #42 and #43 the day we reported #43, and we adopted it the same evening.** With
+nothing stored, 165 requests filed across a full relist were all claimed within 0.8 s, where 0.57.0
+left up to 20 s blind. Measuring that turned up a second, smaller cause, #44, and you fixed it three
+days later (#495, on `main`, in the next release). A cut-short save now says why in its `Ready`
+message, and our editor shows it.
 
 **`0.56.0` answered four of our six asks, and we adopted `0.57.0` the day after it was tagged.** A
 save is reported as the worker reaches each phase (#40), its push skips the cooldown (#41), a
@@ -18,8 +24,9 @@ carries the name and email claims onto the save's own audit event. Adoption writ
 
 | Open | What it is |
 |---|---|
-| **43** 🟠 new, a bug | A source cluster's `CommitRequest`s go unseen for 10 s every 5 min 10 s ([report](https://github.com/ConfigButler/gitops-api/blob/main/hack/spikes/BUG-commitrequest-watch-reconnect-gap.md)) |
-| **42** ⚪ new | Tell a `CommitRequest` when a `path_conflict` closed its window early |
+| **45** 🔵 new | A `CommitRequest` names its writes by audit ID ([asks](https://github.com/ConfigButler/gitops-api/blob/main/docs/design/upstream-ask-change-reasons.md)) |
+| **46** 🔵 new | `Audit-ID` and `Commit-Request` trailers on every commit ([asks](https://github.com/ConfigButler/gitops-api/blob/main/docs/design/upstream-ask-change-reasons.md)) |
+| **48** 🔵 new, waits on our spike | A reason carried on the write, through an audit annotation ([asks](https://github.com/ConfigButler/gitops-api/blob/main/docs/design/upstream-ask-change-reasons.md)) |
 | **37** ⚪ | Default `gitTargetRef.namespace` on a source cluster to the serving `KubeProvider`'s namespace |
 | **36** ⚪ | `AuthorUnresolved` as a failure (`Ready=False`), not a success |
 | **10** ⚪ | Sibling inference can place an object in another namespace's directory — cosmetic |
@@ -70,29 +77,16 @@ when they part.
 
 ## Open asks
 
-### 43. A source cluster's `CommitRequest`s go unseen for 10 s every 5 min 10 s
+### 45, 46, 48. A reason per write
 
-**Ask.** In `CommitRequestServer.watchNamespace`, wait `commitRequestReconnect` only after a watch
-that ended in an error; after a clean end (the 5-minute `TimeoutSeconds`), list and watch again at
-once, or resume from the last resourceVersion.
+**Ask.** Let a `CommitRequest` name its writes by the `Audit-ID` the client sends (#45), end each
+commit with trailers naming the writes and request it holds (#46), and read a commit message from an
+audit annotation so that `kubectl` can give a write its reason (#48).
 
-**Why.** Every clean end is followed by a 10 s wait in which nothing watches the namespace, so a
-request created then is claimed up to 10 s late: ~3% of our saves. Reproduced on demand by filing
-requests inside predicted gaps (9.5 s against 0.6 s outside them), and it is not audit lag (the
-create's fact was published the same second). A client that waits for registration before writing,
-as the protocol asks, can time out and lose its message. Full report, evidence and a suggested test:
-[BUG-commitrequest-watch-reconnect-gap.md](https://github.com/ConfigButler/gitops-api/blob/main/hack/spikes/BUG-commitrequest-watch-reconnect-gap.md).
-
-### 42. Tell a `CommitRequest` when a `path_conflict` closed its window early
-
-**Ask.** When a window an attached request holds is closed by `path_conflict` (another author's write
-overlapped its footprint), say so on the request: a condition reason, or a line in `Ready`'s message.
-
-**Why.** It was our open question 4 on `concurrent-author-windows.md`, and `0.56.0` shipped the
-stage without it: `path_conflict` is a close reason on `git_commit_windows_total` and nothing on the
-request (**checked** in `v0.57.0`: `window_admission.go` finalizes the window, the request sees an
-ordinary close). A save that commits less than its author meant to save, silently, is the bug we
-once built our own lock for. Today each tenant has one human, so it is polish until that changes.
+**Why.** A save's message is bound to an author and a timer, and our editor works around that four
+ways. Your `commit-window-use-cases.md` calls the missing piece an explicit change set; these are two
+carriers for it. The rules we depend on, and a correction about the `Audit-ID` header, are on their
+own page: [upstream-ask-change-reasons.md](https://github.com/ConfigButler/gitops-api/blob/main/docs/design/upstream-ask-change-reasons.md).
 
 ### 37. Default `gitTargetRef.namespace` on a source cluster
 
@@ -195,7 +189,10 @@ One line each: what happened, and whether we are happy.
 | 38 | Refuse a source-cluster request whose `GitTarget` does not mirror that cluster | `0.56.0` (#465), `NotAllowed` naming both clusters | **Happy** — and it is collected after the TTL now |
 | 39 | `CurrentOrNext` labels an earlier write | `0.56.0` (#465): the shift was #40's poll, with a regression test | **Happy** — we keep `attach: Next` until we have measured both |
 | 40, 41 | Report a request's phases without the poll; skip `PushCooldown` for a save's push | `0.56.0` (#465) | **Very happy** — create → `Committed` 6.8 s → 4–5 s |
-| — | `concurrent-author-windows.md` stage 2 (a vote) | `0.56.0` (#467, #469, #470) | **Happy** — question 4 is now #42 |
+| 42 | Tell a `CommitRequest` when a `path_conflict` closed its window early | `0.58.0` (#491), for every close a write outside the window causes, in `Ready`'s message | **Happier than asked** — our editor shows it, and our cross-author test pins the wording |
+| 43 | The 10 s wait after a clean `CommitRequest` watch end | `0.58.0` (#490), relist at once | **Happy** — fixed the same day; with nothing stored, worst claim 20 s → 0.8 s. It uncovered #44 |
+| 44 | After each relist, a new `CommitRequest` waits behind a re-read of every stored one | #495, on `main` for the next release: a relist serves finished and unclaimed requests from the listed object | **Happy** — fixed three days after the [report](https://github.com/ConfigButler/gitops-api/blob/main/hack/spikes/BUG-commitrequest-relist-throttle.md); we re-run `task editor-claim-gap` with requests stored when we adopt it |
+| — | `concurrent-author-windows.md` stage 2 (a vote) | `0.56.0` (#467, #469, #470) | **Happy** — measured on `0.58.0`: two authors get a window each in our layout (`windows_open` 2, no `unproven_footprint`) |
 | — | Filter `kube-root-ca.crt` (a vote) | `0.55.0` | **Happy** — a rebuild makes no commit at all |
 | — | `WatchRule` readiness lag (never filed) | `0.44.0` (#343) | **Happy** — rule readiness is usable as an alert |
 
@@ -220,7 +217,7 @@ So a wishlist does not become a blame list:
 
 ## Suggested order
 
-0. **#43**, the watch gap: a bug, small to fix, and every saving client feels it.
 1. **The durable worker queue** (our vote) — the last thing that makes a reverser deploy visible to
    someone editing.
-2. **#36**, **#37**, **#42** and **#10** — polish, whenever.
+2. **#46, then #45, then #48** — the change reasons; their own page gives the order and why.
+3. **#36**, **#37** and **#10** — polish, whenever.
