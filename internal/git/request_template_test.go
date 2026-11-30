@@ -136,12 +136,13 @@ func TestValidateCommitConfig_RejectsARequestTemplateThatDropsTheMessage(t *test
 // source scan for the literal "{{.RequestMessage}}" would reject all but the first.
 func TestValidateCommitConfig_AcceptsEveryHonestSpellingOfRequestMessage(t *testing.T) {
 	for name, template := range map[string]string{
-		"direct":        "{{.RequestMessage}}",
-		"piped":         `{{.RequestMessage | printf "%s"}}`,
-		"via variable":  "{{$m := .RequestMessage}}chore: save\n\n{{$m}}",
-		"guarded":       "{{if .RequestMessage}}{{.RequestMessage}}{{end}}",
-		"with a body":   requestBodyTemplate,
-		"with a prefix": "save: {{.RequestMessage}}",
+		"direct":         "{{.RequestMessage}}",
+		"piped":          `{{.RequestMessage | printf "%s"}}`,
+		"via variable":   "{{$m := .RequestMessage}}chore: save\n\n{{$m}}",
+		"guarded":        "{{if .RequestMessage}}{{.RequestMessage}}{{end}}",
+		"with a body":    requestBodyTemplate,
+		"with a prefix":  "save: {{.RequestMessage}}",
+		"on the request": "{{if .CommitRequest.UID}}{{.RequestMessage}}{{end}}",
 	} {
 		t.Run(name, func(t *testing.T) {
 			assert.NoError(t, ValidateCommitConfig(requestConfig(template)))

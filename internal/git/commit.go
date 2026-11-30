@@ -287,10 +287,15 @@ func validateRequestTemplate(config CommitConfig, events []Event) error {
 	if err != nil {
 		return err
 	}
+	// The probe is a save as the worker renders one, attached request included, so a template that
+	// reads .CommitRequest before the message is checked as it runs.
 	rendered, err := renderRequestCommitMessage(PendingWrite{
 		Kind:          PendingWriteCommit,
 		CommitMessage: probe,
 		Events:        events,
+		CommitRequest: &commitRequestID{
+			Namespace: "default", Name: "sample-commit-request", UID: "00000000-0000-0000-0000-000000000002",
+		},
 	}, config)
 	if err != nil {
 		return err
