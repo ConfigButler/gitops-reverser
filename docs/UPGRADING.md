@@ -13,7 +13,7 @@ A commit's message ends with its [trailers](commit-messages.md#commit-trailers) 
 an `Audit-ID-Strong: <id> (<match>)` line for each API request a strong match links to an object
 the commit writes, an `Audit-ID-Weak: <id> (<match>)` line for each one a weak match links, the
 `Audit-Strong-Count`, `Audit-Weak-Count` and `Audit-Unattributed-Count` record counts, and a
-`Commit-Request` line when a save gave the message. The built-in `liveTemplate`
+`Commit-Request` line when a save is attached, whether or not it set the message. The built-in `liveTemplate`
 renders them, and a save without a `requestTemplate` is its message followed by them. A
 `liveTemplate` or `requestTemplate` of your own has them only where it renders `{{.Trailers}}`;
 leave it out to keep messages as they were. Templates also receive `.Requests`, `.Account`, and

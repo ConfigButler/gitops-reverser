@@ -109,7 +109,7 @@ Alert on that rate: the commit itself succeeds and no condition moves, so it is 
 ## Commit trailers
 
 Every commit can end with its account: the API requests GitOps Reverser observed for the objects
-the commit writes, how strongly it linked each one, and the save that gave the commit its message,
+the commit writes, how strongly it linked each one, and the save attached to the commit, if any,
 as [Git trailers](https://git-scm.com/docs/git-interpret-trailers):
 
 ```text
@@ -155,7 +155,7 @@ as the write that made it.
 | `Audit-Strong-Count` | Commit | How many records are strong |
 | `Audit-Weak-Count` | Commit | How many records are weak |
 | `Audit-Unattributed-Count` | Commit | How many records have no request |
-| `Commit-Request` | Save that gave the message | `<namespace>/<name> <uid>`; a name can be reused, a UID cannot |
+| `Commit-Request` | Save attached to the commit's window, with a message of its own or not | `<namespace>/<name> <uid>`; a name can be reused, a UID cannot |
 
 - **IDs and counts measure different things.** An ID line names a request once, however many
   objects it touched. A count counts records: one per object and version, so one collection delete
@@ -219,7 +219,7 @@ The account is template data, so the `GitTarget` decides whether and where it ap
 | `.Requests` | Every request record of the commit, each with its `.Resource` |
 | `.Requests` on each of `.Resources` | That resource's records, in arrival order |
 | `.Account` | `.Observed`, `.Strong`, `.Weak` and `.Unattributed` record counts, and `.AllObservedStrong` |
-| `.CommitRequest` | `.Namespace`, `.Name` and `.UID` of the save that gave the message; empty fields when none did |
+| `.CommitRequest` | `.Namespace`, `.Name` and `.UID` of the save attached to the commit, with a message or not; empty fields when none is |
 
 A record is one request and resource association: one collection delete of ten objects is ten
 records with one audit ID. Each record has:

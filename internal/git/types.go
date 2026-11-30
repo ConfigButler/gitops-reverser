@@ -1015,8 +1015,8 @@ type LiveCommitMessageData struct {
 	// ResourceRef's own comment gives about the placement vocabulary: a reader should not have to
 	// learn two vocabularies to describe one commit. One sample builder then serves both renders.
 	RequestMessage string
-	// CommitRequest names the save that gave the commit its message; every field is empty when no
-	// save did.
+	// CommitRequest names the save attached to the commit's window, whether or not it set the
+	// message; every field is empty when no save is attached.
 	CommitRequest CommitRequestRef
 	// The commit's account is derived from Resources, never stored beside it: see Requests, Account
 	// and Trailers (commit_trailers.go).

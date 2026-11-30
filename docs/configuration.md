@@ -3032,8 +3032,20 @@ The entire spec is immutable. Create a new `CommitRequest` for each save attempt
 
 A present message accepts 1–1024 Unicode characters, including newline. All other ASCII control
 characters, including tab, carriage return, and DEL, are rejected, as is whitespace-only text.
-Accepted surrounding spaces are preserved. Braces such as `{{.Author}}` remain literal; omission
-uses [the live template](commit-messages.md). To frame a save message with what was saved,
+Accepted surrounding spaces are preserved. The commit ends with
+[trailers](commit-messages.md#commit-trailers) that GitOps Reverser writes itself, so two more
+things are rejected. One is a line that starts with a key beginning with `Audit-`, or with
+`Commit-Request`, followed by a colon, in any case and with spaces allowed before the colon: a
+reader could take it for a trailer. The other is git's scissors line, which hides every trailer
+after it:
+
+```text
+------------------------ >8 ------------------------
+```
+
+Without a `requestTemplate`, the commit's message is the request's message, a blank line, then
+the trailers. Braces such as `{{.Author}}` remain literal;
+omission uses [the live template](commit-messages.md). To frame a save message with what was saved,
 configure [`requestTemplate`](commit-messages.md#framing-a-save-message) on the GitTarget. The request is still never
 parsed as a template. A rejected request leaves automatic mirroring
 available. The submitter chooses any semantic prefix; free-form messages are accepted.
@@ -3114,8 +3126,15 @@ window at once. The wait improves the order; it does not guarantee it, in either
   written before the save and again after it can also arrive after the attach; the save's commit
   holds its later state only if that write reaches the worker before the window closes.
 - A save can hold a later write: one accepted after the save that reaches the worker before the
-  save attaches joins its window. The wait itself never holds the save for a later write, so the
-  edits made after filing a save are still there for it to collect.
+  save attaches joins its window. The wait never holds the save for a later edit or create, so the
+  edits made after filing a save are still there for it to collect. It can hold it for a deletion
+  made after the save but before the wait listed the collection: a removal carries no version to
+  compare with the save's, so the wait cannot tell it from one made before. With `attach: Next`,
+  such a deletion then reaches the worker before the request and is in the window `Next` closes.
+  A deletion made once the request's `Ready` reason is `WaitingForWindow` is never waited for.
+- An object created and deleted before the save, both before its watch stream had handled either,
+  is in no list and was never held, so nothing waits for it. Git never held it either, and the two
+  events cancel out: they leave Git as it was, at most a commit later.
 
 A request that did not wait says so on its `Ready` message, through to its final status: "attached
 before every watch stream had caught up (timed out after 10s)", or "attached without waiting for

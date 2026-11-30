@@ -94,7 +94,7 @@ has:
 | `.Requests` | Every record of the commit, each with its `.Resource` |
 | `.Resources[].Requests` | Per resource, its records in arrival order |
 | `.Account` | Record counts (`.Observed`, `.Strong`, `.Weak`, `.Unattributed`) and `.AllObservedStrong` |
-| `.CommitRequest` | The namespace, name and UID of the save that gave the message; empty fields when none did |
+| `.CommitRequest` | The namespace, name and UID of the save attached to the commit, with a message or not; empty fields when none is |
 
 `.Requests`, `.Account` and `.Trailers` are computed from the records each time, so a template's own
 rendering and the block cannot disagree.
@@ -122,7 +122,8 @@ strengths:
 - **`Audit-Strong-Count`**, **`Audit-Weak-Count`** and **`Audit-Unattributed-Count`**: record
   counts, always written, zero included. They are the only lines that make a claim, and only about
   the requests the reverser observed; an absent ID proves nothing.
-- **`Commit-Request`**: the request's namespace, name and UID, when a save gave the message.
+- **`Commit-Request`**: the request's namespace, name and UID, when a save is attached, whether or
+  not it set the message.
 
 With attribution off, or no record at all, there is no `Audit-*` line. A resync commit has no block.
 

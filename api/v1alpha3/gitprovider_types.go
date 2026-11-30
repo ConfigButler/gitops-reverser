@@ -220,8 +220,9 @@ type CommitMessageSpec struct {
 	//   match links to an object the commit writes, then an Audit-ID-Weak
 	//   line for each one a weak match links, each once; the
 	//   Audit-Strong-Count, Audit-Weak-Count and Audit-Unattributed-Count
-	//   record counts; and a Commit-Request line when a CommitRequest gave
-	//   the message. With author attribution off it has no Audit lines.
+	//   record counts; and a Commit-Request line when a CommitRequest saved
+	//   the commit, with a message of its own or not. With author
+	//   attribution off it has no Audit lines.
 	// - Requests: every request record of the commit, each with its Resource.
 	// - Account: the Observed, Strong, Weak and Unattributed record counts,
 	//   and AllObservedStrong, true when every record is strong.

@@ -439,7 +439,7 @@ decides whether and how to include them. As built ([commit-account.md](../design
 the block holds an `Audit-ID-Strong` line per request a strong match links to an object the commit
 writes and an `Audit-ID-Weak` line per request a weak match links, each with its match, a record
 count per strength and for the unattributed, and a `Commit-Request`
-line with the request's UID when a save gave the message, with no cap. A `Change` line with the key
+line with the request's UID when a save is attached, with no cap. A `Change` line with the key
 is still to come. They make the account above readable by anyone with the repository, long after the
 facts expire.
 

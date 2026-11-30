@@ -166,7 +166,7 @@ The keys follow the strengths: `Audit-ID-<Strength>` lists a strength's audit ID
   add up to every record. An ID line names a request once; a count counts its associations, so a
   collection delete of ten objects is one ID line and a count of ten. Weak and unattributed counts
   of zero say every observed write was linked strongly (finding 4).
-- **`Commit-Request`**, when a save gave the message.
+- **`Commit-Request`**, when a save is attached, whether or not it set the message.
 - **Attribution off**: no `Audit-*` lines at all, since nothing was attempted. Only `Commit-Request`
   remains.
 - **A resync commit** has no block: no request is linked to it.
@@ -289,16 +289,19 @@ guarantee it, in either direction:
 
 - **A save can miss an earlier write**: after the 10-second bound, and when the barrier cannot be
   established (`resourceVersion`s that are not numbers, a list that fails). A deletion made just
-  before the save is no longer one of them: no list shows it, but the stream still holds the object,
-  and the barrier waits for that removal
+  before the save of an object the stream holds is no longer one of them: no list shows it, but the
+  stream still holds the object, and the barrier waits for that removal
   ([deletions](commit-trailers-and-watched-saves.md#the-barrier)). An editor that stages deletes
-  and saves right after them gets the deletes in the save's commit.
+  of objects Git holds, and saves right after them, gets the deletes in the save's commit. An object
+  created and deleted before the save, both before the stream handled either, was never held, so
+  nothing waits for it; Git never held it, and the two events leave Git as it was.
   An object written before the save and again after it shows only its later version to the
   barrier's list, so its earlier write can arrive after the attach too; the commit holds the later
   state only if that write reaches the worker before the window closes.
 - **A save can hold a later write**: a write accepted after the save, that reaches the worker before
-  the save attaches, joins the save's window. The barrier never waits for one: it marks each stream
-  at the newest write not past the save.
+  the save attaches, joins the save's window. The barrier never waits for a later edit or create: it
+  marks each stream at the newest write not past the save. It does wait for a deletion made after
+  the save and before its list, since a removal has no version to compare with the save's.
 
 **The save says when it did not wait.** When the barrier timed out, or could not be established,
 the request's `Ready` message says so, and keeps saying it through its final status: "attached before
