@@ -6,12 +6,12 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -33,9 +33,8 @@ type fakeBarrier struct {
 	// answer, when set, is run with the barrier's deliver: it decides when, and how often, to answer.
 	answer func(deliver func())
 
-	gitDest  itypes.ResourceReference
-	rv       string
-	released atomic.Bool
+	gitDest itypes.ResourceReference
+	rv      string
 }
 
 func (b *fakeBarrier) barrier(
@@ -51,46 +50,39 @@ func (b *fakeBarrier) barrier(
 	return b.streams, nil
 }
 
-// serveHeld serves the request once with barrier, and reports whether the barrier was released
-// when the claim was written: the claim, and the attach after it, come only once it is.
-func serveHeld(t *testing.T, barrier *fakeBarrier, limit time.Duration) (*fakeFinalizer, bool) {
+// serveHeld serves the request once with barrier, and returns the finalizer it attached through.
+func serveHeld(t *testing.T, barrier *fakeBarrier, limit time.Duration) *fakeFinalizer {
 	t.Helper()
-	c := newCommitRequestClient(t, nil, newCommitRequest("save"))
 	f := &fakeFinalizer{}
-	core := &commitRequestCore{reader: c, finalizer: f, barrier: barrier.barrier, barrierLimit: limit}
-	path := controlPath(c)
-	var releasedAtClaim atomic.Bool
-	path.store = authorCheckingStore{typedCommitRequestStore: typedCommitRequestStore{reader: c, writer: c},
-		onWrite: func(*configv1alpha3.CommitRequest) {
-			if len(f.calls) == 0 {
-				releasedAtClaim.Store(barrier.released.Load())
-			}
-		}}
+	core, path, _ := barrierCore(t, barrier.barrier, limit, f)
 	serveStep(t, core, path, "save")
-	return f, releasedAtClaim.Load()
+	return f
 }
 
-// The claim and the attach wait for every stream: two streams, answering a moment apart.
+// The claim and the attach wait for every stream: one answer of two holds the request to the limit,
+// where it attaches saying it did not wait, and two answers release it with nothing to say.
 func TestCommitRequestBarrier_TheAttachWaitsForEveryStream(t *testing.T) {
-	barrier := &fakeBarrier{streams: 2}
-	barrier.answer = func(deliver func()) {
-		deliver()
-		time.Sleep(50 * time.Millisecond)
-		barrier.released.Store(true)
-		deliver()
-	}
-	f, releasedAtClaim := serveHeld(t, barrier, 0)
+	one := &fakeBarrier{streams: 2, answer: func(deliver func()) { deliver() }}
+	core, path, c := barrierCore(t, one.barrier, 30*time.Millisecond, &fakeFinalizer{})
+	serveStep(t, core, path, "save")
+	ready := commitRequestReady(t, c, "save")
+	require.NotNil(t, ready)
+	assert.Contains(t, ready.Message, "timed out after 30ms", "one answer of two did not release it")
 
-	assert.True(t, releasedAtClaim, "the claim waited for the second stream")
-	require.Len(t, f.calls, 1, "the request attached once the barrier was passed")
-	assert.Equal(t, itypes.NewResourceReference("team-a-config", "default"), barrier.gitDest,
+	both := &fakeBarrier{streams: 2, answer: func(deliver func()) { deliver(); deliver() }}
+	core, path, c = barrierCore(t, both.barrier, time.Minute, &fakeFinalizer{})
+	serveStep(t, core, path, "save")
+	ready = commitRequestReady(t, c, "save")
+	require.NotNil(t, ready)
+	assert.NotContains(t, ready.Message, "; attached", "both answered: the barrier was passed")
+	assert.Equal(t, itypes.NewResourceReference("team-a-config", "default"), both.gitDest,
 		"the barrier is of the request's GitTarget")
-	assert.NotEmpty(t, barrier.rv, "the mark is the request's own resourceVersion")
+	assert.NotEmpty(t, both.rv, "the mark is the request's own resourceVersion")
 }
 
 // A barrier that cannot be placed holds nothing: the request attaches as it would without one.
 func TestCommitRequestBarrier_AFailedBarrierDoesNotHoldTheSave(t *testing.T) {
-	f, _ := serveHeld(t, &fakeBarrier{err: errors.New("resourceVersion is not a number")}, 0)
+	f := serveHeld(t, &fakeBarrier{err: errors.New("resourceVersion is not a number")}, 0)
 	require.Len(t, f.calls, 1)
 }
 
@@ -98,7 +90,7 @@ func TestCommitRequestBarrier_AFailedBarrierDoesNotHoldTheSave(t *testing.T) {
 func TestCommitRequestBarrier_AnUnansweredBarrierIsPassedAtItsLimit(t *testing.T) {
 	const limit = 30 * time.Millisecond
 	start := time.Now()
-	f, _ := serveHeld(t, &fakeBarrier{streams: 1}, limit)
+	f := serveHeld(t, &fakeBarrier{streams: 1}, limit)
 	require.Len(t, f.calls, 1, "the request attaches at the limit")
 	assert.GreaterOrEqual(t, time.Since(start), limit)
 }
@@ -198,4 +190,55 @@ func TestCommitRequestBarrier_TheNoteOutlivesTheReconcileThatClaimed(t *testing.
 	assert.Equal(t, crReasonCommitted, ready.Reason)
 	assert.True(t, strings.HasSuffix(ready.Message, "the barrier could not be established: "+
 		`the save's resourceVersion "x" is not a number`), "in its final status: %q", ready.Message)
+}
+
+// noteFor is a claimed request named save, with uid, for the notes tests.
+func noteFor(uid string) *configv1alpha3.CommitRequest {
+	cr := newCommitRequest("save")
+	cr.UID = types.UID(uid)
+	markCommitRequestProgressing(cr, "", "")
+	return cr
+}
+
+// readyMessage is the Ready message notes leave on a fresh copy of cr's claim, on path p.
+func readyMessage(n *barrierNotes, p commitRequestPath, uid string) string {
+	cr := noteFor(uid)
+	n.appendTo(p, cr)
+	return apimeta.FindStatusCondition(cr.Status.Conditions, ConditionTypeReady).Message
+}
+
+// A claim retried after a timed-out barrier, whose barrier then waited, reports that it waited.
+func TestBarrierNotes_ABarrierThatWaitedReplacesAnEarlierAttemptsNote(t *testing.T) {
+	n, p := &barrierNotes{}, commitRequestPath{}
+	plain := readyMessage(n, p, "u1")
+	n.remember(p, noteFor("u1"), "; timed out")
+	require.Equal(t, plain+"; timed out", readyMessage(n, p, "u1"))
+	n.remember(p, noteFor("u1"), "")
+	assert.Equal(t, plain, readyMessage(n, p, "u1"))
+}
+
+// One server serves every source cluster, and two of them may each hold a request named save.
+func TestBarrierNotes_ARequestOfTheSameNameOnAnotherSourceClusterKeepsItsOwnNote(t *testing.T) {
+	n := &barrierNotes{}
+	east := commitRequestPath{provider: types.NamespacedName{Namespace: "ops", Name: "east"}}
+	west := commitRequestPath{provider: types.NamespacedName{Namespace: "ops", Name: "west"}}
+	plain := readyMessage(n, east, "e")
+	n.remember(east, noteFor("e"), "; east")
+	n.remember(west, noteFor("w"), "; west")
+	assert.Equal(t, plain+"; east", readyMessage(n, east, "e"))
+	assert.Equal(t, plain+"; west", readyMessage(n, west, "w"))
+
+	n.forget(west, types.NamespacedName{Namespace: "default", Name: "save"})
+	assert.Equal(t, plain+"; east", readyMessage(n, east, "e"), "forgetting west's leaves east's")
+}
+
+// A finished request's note is dropped by its UID: a newer request of the same name keeps its own.
+func TestBarrierNotes_DropRemovesOnlyThatRequestsNote(t *testing.T) {
+	n, p := &barrierNotes{}, commitRequestPath{}
+	plain := readyMessage(n, p, "new")
+	n.remember(p, noteFor("new"), "; new")
+	n.drop(p, noteFor("old"))
+	assert.Equal(t, plain+"; new", readyMessage(n, p, "new"), "an older request's drop keeps it")
+	n.drop(p, noteFor("new"))
+	assert.Equal(t, plain, readyMessage(n, p, "new"))
 }

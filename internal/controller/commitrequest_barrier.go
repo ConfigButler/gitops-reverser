@@ -136,11 +136,12 @@ func (c *commitRequestCore) awaitEarlierWrites(
 	return barrierResult{end: barrierWaited}
 }
 
-// barrierNotes holds the barrier note of each request claimed, by name and UID, until the request is
-// finished or gone. The reconciler, or the source-cluster server, holds one for every core it builds.
-// It is in memory: a restart loses the request's attach anyway. A nil one holds nothing.
+// barrierNotes holds the barrier note of each request claimed, by path, name and UID, until the
+// request is finished or gone. The reconciler, or the source-cluster server, holds one for every core
+// it builds; the server serves many source clusters, each of which may hold a request of the same
+// name. It is in memory: a restart loses the request's attach anyway. A nil one holds nothing.
 type barrierNotes struct {
-	notes sync.Map // types.NamespacedName -> barrierNote
+	notes sync.Map // inFlightKey -> barrierNote
 }
 
 type barrierNote struct {
@@ -148,21 +149,31 @@ type barrierNote struct {
 	note string
 }
 
-// remember records cr's barrier note; an empty one records nothing.
-func (n *barrierNotes) remember(cr *configbutleraiv1alpha3.CommitRequest, note string) {
-	if n == nil || note == "" {
+// noteKey is cr's key among the notes, on path p.
+func noteKey(p commitRequestPath, key types.NamespacedName) inFlightKey {
+	return inFlightKey{provider: p.provider, request: key}
+}
+
+// remember records cr's barrier note on path p. An empty one, from a barrier that waited, drops what
+// an earlier attempt at the claim recorded: the claim that is written says how this one ended.
+func (n *barrierNotes) remember(p commitRequestPath, cr *configbutleraiv1alpha3.CommitRequest, note string) {
+	if n == nil {
 		return
 	}
-	n.notes.Store(client.ObjectKeyFromObject(cr), barrierNote{uid: cr.UID, note: note})
+	if note == "" {
+		n.drop(p, cr)
+		return
+	}
+	n.notes.Store(noteKey(p, client.ObjectKeyFromObject(cr)), barrierNote{uid: cr.UID, note: note})
 }
 
 // appendTo adds cr's barrier note, if any, to its Ready message. It follows every write of that
 // message, which always writes it afresh.
-func (n *barrierNotes) appendTo(cr *configbutleraiv1alpha3.CommitRequest) {
+func (n *barrierNotes) appendTo(p commitRequestPath, cr *configbutleraiv1alpha3.CommitRequest) {
 	if n == nil {
 		return
 	}
-	value, ok := n.notes.Load(client.ObjectKeyFromObject(cr))
+	value, ok := n.notes.Load(noteKey(p, client.ObjectKeyFromObject(cr)))
 	if !ok {
 		return
 	}
@@ -175,10 +186,24 @@ func (n *barrierNotes) appendTo(cr *configbutleraiv1alpha3.CommitRequest) {
 	}
 }
 
-// forget drops the note of the request at key.
-func (n *barrierNotes) forget(key types.NamespacedName) {
+// drop removes cr's own note, once its outcome is written: no later write rewrites Ready. A note of
+// a newer request of the same name is kept.
+func (n *barrierNotes) drop(p commitRequestPath, cr *configbutleraiv1alpha3.CommitRequest) {
 	if n == nil {
 		return
 	}
-	n.notes.Delete(key)
+	key := noteKey(p, client.ObjectKeyFromObject(cr))
+	if value, ok := n.notes.Load(key); ok {
+		if note, _ := value.(barrierNote); note.uid == cr.UID {
+			n.notes.CompareAndDelete(key, value)
+		}
+	}
+}
+
+// forget drops the note of the request at key on path p, which is gone or finished.
+func (n *barrierNotes) forget(p commitRequestPath, key types.NamespacedName) {
+	if n == nil {
+		return
+	}
+	n.notes.Delete(noteKey(p, key))
 }
