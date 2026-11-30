@@ -249,106 +249,132 @@ the limit plainly: "nothing proves a save holds every edit its author meant", an
 exactly these edits" needs explicit membership and a completion signal. An explicit change set is
 that membership, and it is also a grouping key: two change sets of one author are two windows.
 
-Where the membership could come from, each with its cost:
+The membership can be stated in two directions:
 
-- **The save names its objects**, with their `resourceVersion`s. Checkable by equality, but a
-  version exists only after the write, so a client cannot file the save first; a no-op apply
-  answers with the previous writer's version.
-- **The save names its writes by audit ID** (gitops-api ask #45). A client that controls its HTTP
-  requests sends an `Audit-ID` header, and kube-apiserver takes a client-sent value as the event's
-  own `auditID`; gitops-api measured it through kcp's front-proxy, and our facts already store it
-  (`AuthorFact.AuditID`, which the join does not read yet). Known before the write, but not unique:
-  any client can send any string.
-- **The write carries a reason** (gitops-api ask #48): an annotation that a
-  `ValidatingAdmissionPolicy` copies into the write's audit annotations, so `kubectl` can use it.
-  The sentence is the key; it gives no list, so no completion signal.
-- **The window opens on the save.** Ruled out by the decided principle that only writes open a
-  window ([commit-timing-surface.md](../design/commit-timing-surface.md)).
+- **A save lists its writes**, by audit ID (gitops-api ask #45) or as objects with their
+  `resourceVersion`s. One entry in the queue then refers to other entries, and the worker has to
+  join them: a no-op write has a fact but no watch event, a version can be skipped by a list of the
+  type, and the save can arrive before or after what it names.
+- **Each write says which change it belongs to.** Every entry carries its own grouping value, and
+  grouping is a plain key, like the author today. This is the direction
+  [the design below](#saving-a-change-key-on-every-write) takes.
 
-None of them can make a save exactly its edits.
-[Saving: what a change set can promise](#saving-what-a-change-set-can-promise) works out why, and
-what a save can promise instead.
+The window never opens on the save: only writes open a window
+([commit-timing-surface.md](../design/commit-timing-surface.md)).
 
-## Saving: what a change set can promise
+## Saving: a change key on every write
 
-A save cannot promise "exactly these edits". A commit holds whole objects
-([statement 2](#2-the-api-is-the-source-of-truth)), so the version of an object a save commits
-holds every edit made to it before that version, named or not, and an edit made to it afterwards
-cannot be held back. Naming writes can give three things, and no more:
+Status: **direction decided (2026-11-30), details open.** Grouping lives on the writes. Each write
+carries what it belongs to, and no queue entry refers to other entries. This section designs saving
+from that rule and the three design statements, and then checks it against every gitops-api ask.
 
-1. **A completion signal:** the save knows when every write it named has reached the queue, instead
-   of guessing with an idle timer.
-2. **A start boundary:** the author's writes to other objects that the save did not name stay out,
-   which `attach: Next` only approximates.
-3. **An account:** every named write ends with an outcome the client can read, so a write that
-   missed the save is visible instead of silent.
+### What a save can promise
 
-### How a named write misses its save
+A commit holds whole objects ([statement 2](#2-the-api-is-the-source-of-truth)), so the version of
+an object a save commits holds every edit made to it before that version, and an edit made to it
+afterwards cannot be held back. No design makes a save exactly its edits. Grouping can give:
 
-Each case below happens with a running reverser and no restart. "Lands" is where the write's
-content ends up in Git.
+1. **A boundary:** writes that belong to another change, or to none, stay out of the commit, unless
+   they changed an object the change holds.
+2. **A message that belongs to the change**, not to whatever window happened to be open.
+3. **An account:** every commit says which writes it holds (the trailers below), so a write that
+   missed its change is visible instead of silent.
 
-| Case | What the queue sees | Where the content lands |
+### The model
+
+- **A change key.** A write may carry a change key, an opaque string the client chooses. A write
+  carries it on the request itself (see [carriers](#how-a-key-travels)), so it reaches the queue
+  inside the write's own entry, joined from the audit fact like the author.
+- **The window key gains it.** A window is keyed by branch, author, attribution outcome and change
+  key ([statement 3](#3-one-queue-per-branch-and-the-branch-is-the-unit-of-a-commit) for the branch).
+  A write with no key behaves as today: it joins its author's keyless window.
+- **Matching is author plus key.** A key copied by someone else is their own change, so nobody can
+  join, stall or take another person's change by sending its key.
+- **Only writes open a window**, as today. The first write with a new key opens its window;
+  nothing else does.
+- **The message comes with the change.** Either every write carries it (a reason on the write), or
+  a `CommitRequest` names the key and gives the message and the timers. A save that names a key
+  attaches to that change's window, whenever it arrives: before the first write (it waits for the
+  window, as `attach: Next` does today) or after the last. Without either, the commit gets the
+  generated message.
+- **A change closes on its own timers.** Only writes with its key restart its idle timer, so a long
+  idle timeout costs that change's own latency and nobody else's. The flush, `path_conflict` and
+  the other close reasons keep their meaning.
+- **A change can span targets.** With windows per branch, one key across two folders of one branch
+  is one commit ([G3](#g3-one-save-across-gittargets)).
+
+Every decision is a function of the worker's state and the next entry: the key and the message
+travel in the write's entry, and the save is an entry that names a key. That is statement 1 with no
+join between entries.
+
+### How a key travels
+
+The key has to reach the audit event, because that is the only per-request record the reverser
+sees with the author.
+
+| Carrier | Clients | Deletes | Notes |
+| --- | --- | --- | --- |
+| `Audit-ID` header, structured as the key plus a per-request suffix | Clients that set their own headers: a browser app, a script, an agent | Yes | kube-apiserver takes a client-sent value as the event's `auditID` (measured by gitops-api through kcp). Keep the suffix unique: audit consumers pair a request's stages by `auditID` |
+| An object annotation that a `ValidatingAdmissionPolicy` copies into the write's audit annotations | Any client, `kubectl apply` and Helm included | No: a delete sends no object | gitops-api ask #48. The annotation is stripped from Git. The key can be the message itself: same sentence, same change |
+| Impersonation extras (`Impersonate-Extra-*`) | A proxy with impersonation rights | Yes | Changes who the audit event names as the user; not for end users |
+
+A key in `Audit-ID` and a reason in an annotation compose: a browser app uses the header, `kubectl`
+uses the annotation, and both name a change.
+
+### Rules where changes meet
+
+| Situation | Rule | Why |
 | --- | --- | --- |
-| The write failed (a 4xx) | Nothing: no fact, no event | Nowhere; nothing changed |
-| A no-op write | A fact, but no watch event, and facts do not reach the branch queue | Nowhere; nothing changed |
-| Its audit event was dropped, or came after the grace window | An event with no author and no audit ID | In the unattributed window's commit, under no one's name |
-| A watch gap: the type was listed again, and only a later version arrived | A later version, joined to the later writer's fact | In whichever window holds the later version, credited to its writer |
-| The author wrote the object again without naming it, before or between named writes | The unnamed version, then the named one | In the save's commit: the named version contains the unnamed edit |
-| Another author wrote the object in between | Their write, which closes the save's window (`path_conflict`) | Split: the save's first commit holds the earlier version, and the rest commits after theirs |
-| The write was sent before the save registered | An event the worker put in an ordinary window before it knew the ID | In that window's commit, with a generated message |
-| Two open saves of one author name the same ID | One event, two claims | Ambiguous, unless the rules refuse the second save |
+| The change's author writes an object the change holds, without the key | The write joins the change (decided 2026-11-30) | Its content is in the object's version anyway; the trailers list it |
+| The author writes, under another key, an object this change holds | The earlier change closes first (`path_conflict`), and the save reports the split | Two changes of one author on one object are two people for ordering purposes |
+| Another author writes an object the change holds | As today: `path_conflict`, reported on the save | Unchanged |
+| A write with the key arrives after its change closed | It opens a new window with the same key; the save reports a second commit | Only writes open windows; the key is not a lock |
+| Two writes with one key carry different messages | Open question | The sentence-as-key carrier avoids it by construction |
 
-So a save can miss edits it named and hold edits it did not, and neither can be prevented: the
-content is the cluster's, and the cluster does not know about saves. What the design can do is
-make every such case visible.
+### How a keyed write can still miss its change
 
-### Coping: account, never promise
+With grouping on the writes, the misses that are left are the ones where the key never reaches the
+queue:
 
-If named writes are built, these rules keep them honest:
+| Case | What happens | How it shows |
+| --- | --- | --- |
+| The write's audit event was dropped, or came after the grace window | It arrives with no author and no key, and lands in the unattributed window | Its `Audit-ID` is in no commit's trailers |
+| A list of the type skipped the version | The later version arrives, under the later writer | The trailers name the later write |
+| The client sent no key (a `kubectl delete`, a forgotten header) | It joins the author's keyless window, or the change, when it touches an object the change holds | Trailers |
 
-- **Every named ID ends with one outcome**, in the save's status, each derived from queue entries
-  (statement 1):
-  - `Committed`: its version is in the save's commit;
-  - `CommittedElsewhere`: its version went into another commit, named by hash (a split, or a write
-    sent before the save registered);
-  - `Unchanged`: the write changed nothing (needs facts without an event to enter the queue);
-  - `NotObserved`: no event with that ID reached the queue before the save's deadline, with what
-    the worker knows (no fact at all, an unattributed event, a list of the type in between).
-- **A save holds objects, not edits.** A write of the save's author to an object the save holds
-  joins the save, named or not, because its content cannot be held back anyway. The commit says so:
-  its `Audit-ID` trailers (#46) list every write whose version it holds, named or not.
-- **The deadline still bounds the save.** Membership can end a save early, never keep it open past
-  its `maxDuration`.
-- **Matching is author plus ID**, never the ID alone, so nobody can stall or take another person's
-  save with a copied ID (gitops-api's rule 2).
-- **An ID belongs to one open save of its author.** A second save naming an ID an open save holds is
-  refused.
+A no-op write needs nothing: it changes no file, so there is nothing to group.
 
-Under these rules the answer to "it could skip edits" is: yes, and the save says which, and the
-commit says what it holds.
+### Commit trailers
 
-### Options, compared
+Decided (2026-11-30): **on by default**, and a `GitTarget` field can turn them off. Each commit ends
+with one `Audit-ID` line per write whose version it holds, a `Change` line with the key when it has
+one, and a `Commit-Request` line with the request's UID when a save gave the message, with a cap and
+a count of the lines left out. They make the account above readable by anyone with the repository,
+long after the facts expire.
 
-| Option | Completion | Start boundary | Account | Cost |
-| --- | --- | --- | --- | --- |
-| Trailers only (#46), today's timers | No: timers | `attach: Next` | Per commit: the trailers say which writes a commit holds, and a client can check its own IDs | Small: the audit ID joins the event, plus trailers |
-| Named audit IDs (#45), with the rules above | When every ID has an outcome | By naming | Per save, per ID | Medium: a window per change set, facts without an event in the queue, the outcome per ID in status |
-| Named objects with `resourceVersion` | By equality | By naming | Per save | Medium, and a client cannot file the save first |
-| A reason on the write (#48) | No: timers | By sentence | Per commit | Small in the reverser, plus an admission policy; waits on gitops-api's kcp spike |
+### The asks, checked against the design
 
-**Recommended order:** trailers first. They are decided (on by default, 2026-11-30), they serve every
-commit, and they turn the open question into a measurement: with `Audit-ID` trailers, gitops-api's
-editor can check after each save which of its IDs landed in the save's commit, which in another,
-and which in none. If that shows saves missing or sweeping writes often, build named audit IDs with
-the rules above, scoped to completion and account. If it shows they rarely do, the timers are good
-enough and #45 is not worth its cost.
+| Ask or workaround | Under this design |
+| --- | --- |
+| #45, a save lists its writes by audit ID | Replaced: the writes carry the key in their `Audit-ID`, and the save names the key |
+| #46, trailers | Built as part of it, on by default |
+| #48, a reason on the write | One carrier of the key, and the message source for clients that cannot create a save |
+| Their editor waits about 1 s for the save to register before writing | Not needed: the writes open the change's window, and the save attaches by key whenever it arrives |
+| `attach: Next`, to keep stray writes out | Not needed for keyed writes: a write without the key stays out unless it touches an object the change holds |
+| A 500 ms `idleTimeout` | Can be as long as the client likes: only the change's own writes keep it open |
+| One save at a time per author (`SaveInProgress`) | Two keys are two windows: two saves of one author run side by side on different objects |
+| The durable worker queue (their vote) | Out of scope: the plan assumes no restarts |
 
-### Decided
+### Rejected
 
-- **Commit trailers are on by default** (2026-11-30): one `Audit-ID` line per write whose version a
-  commit holds, a `Commit-Request` line with the request's UID when a save gave the message, and a
-  cap with a count of the lines left out. A `GitTarget` field can turn them off.
+- **A save that lists its writes** (#45 as asked): an entry that refers to other entries, which the
+  worker must join; it needs facts without events in the queue for no-op writes, and it waits on
+  writes that a list or a lost audit event can make it never see.
+- **Objects with their `resourceVersion`s:** the same join, and a client cannot file the save before
+  it writes.
+- **Field managers as the key** (`--field-manager` is in every request and every client): a manager
+  per change would fill `managedFields` and change server-side apply conflicts, which is what field
+  managers are for.
 
 ## What statement 1 means for `CommitRequest`
 
@@ -370,11 +396,10 @@ Much of that shape exists already; the table says what stays and what moves.
 
 Three implications reach the API, and each is a decision for later:
 
-1. **Membership becomes checkable, not guaranteed.** Statement 1 makes the arrival-order problem
-   reproducible, not solved: a save processed before its writes still misses them. Naming writes
-   makes membership something the queue can check, and
-   [saving: what a change set can promise](#saving-what-a-change-set-can-promise) works out what
-   that can and cannot give.
+1. **A save names a change key.** Statement 1 makes the arrival-order problem reproducible, not
+   solved, while saves attach by time. With a key on every write
+   ([saving: a change key on every write](#saving-a-change-key-on-every-write)), the save attaches to
+   its change whenever it arrives, and the order stops mattering.
 2. **A save can name its branch.** Statement 3 keys windows by branch; a save's command then names a
    branch, or several targets, instead of one `spec.gitTargetRef` (G3).
 3. **Status can name the decision.** A `status` field with the window ID, unique for the life of
@@ -485,14 +510,12 @@ worth its latency.
 1. Is the trade in [the trade concurrency makes](#the-trade-concurrency-makes) the right default for
    every `GitTarget`, or does a repository that bisects need a way to ask for one timeline (a single
    window per branch)?
-2. After the trailers, are named writes worth building? The measurement in
-   [options, compared](#options-compared) decides it. If they are: does a write of the save's
-   author to an object the save holds join the save (the rule above), or close it? And does a write
-   sent before the save registers stay `CommittedElsewhere`, or may the save take the window holding
-   it?
+2. For the change key: when two writes of one key carry different messages, which wins, or does
+   the change split? Does the keyless, time-based attach stay for clients that cannot send a key,
+   or is it retired once keys exist? What syntax does a key take inside `Audit-ID`?
 3. Which of the inputs outside the queue moves in first? Deadlines are the cheapest and remove the
    most reads of the clock; configuration changes need an effective point the event model has not
-   fixed yet. Named writes add one: facts with no watch event, for `Unchanged`.
+   fixed yet.
 4. For G1, is document order inside a shared file allowed to follow close order, or must a create
    keep arrival order?
 5. When the grouping question moves up to branches (review-first flows), does the same key (author,
