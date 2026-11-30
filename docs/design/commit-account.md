@@ -287,15 +287,12 @@ The save barrier (step 1) waits, up to 10 seconds, until every watch stream of t
 `GitTarget` has handled the writes accepted before the save. It improves the order; it does not
 guarantee it, in either direction:
 
-- **A save can miss an earlier write**: after the 10-second bound, when the barrier cannot be
-  established (`resourceVersion`s that are not numbers, a list that fails), and for a deletion made
-  just before the save, which no list shows. The last is a real case, not only a known limit: an
-  editor that stages deletes and saves right after them loses the delete to a commit of its own.
-  Until the barrier covers it
-  ([proposal](commit-trailers-and-watched-saves.md#proposal-a-deletion-just-before-the-save)), such
-  a save files before its writes, with `attach: Next`, and makes them once the request's `Ready`
-  reason is `WaitingForWindow`: a write that reaches the worker before the request registers is in
-  the window `attach: Next` closes.
+- **A save can miss an earlier write**: after the 10-second bound, and when the barrier cannot be
+  established (`resourceVersion`s that are not numbers, a list that fails). A deletion made just
+  before the save is no longer one of them: no list shows it, but the stream still holds the object,
+  and the barrier waits for that removal
+  ([deletions](commit-trailers-and-watched-saves.md#the-barrier)). An editor that stages deletes
+  and saves right after them gets the deletes in the save's commit.
   An object written before the save and again after it shows only its later version to the
   barrier's list, so its earlier write can arrive after the attach too; the commit holds the later
   state only if that write reaches the worker before the window closes.

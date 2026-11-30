@@ -25,13 +25,17 @@ import (
 // the save attaches, which a mark at the save itself did whenever the collection was quiet until
 // then, because only the later edit could carry the stream past it.
 //
+// A deletion just before the save is in no list, so the mark does not cover it; the removals the
+// stream still holds do (streamProgress.await). A deletion just after the save, before the list, is
+// waited for too: a removal carries no version to compare with the save's.
+//
 // The barrier rests on things Kubernetes does not promise: that resourceVersions of one API server
-// are comparable as numbers across types, that a deletion, which no list shows, came after the save,
-// and that an object written again after the save was not also written before it, whose earlier
-// version the list no longer shows. Where the first fails the barrier fails, and the save attaches
-// without it. The other two can let an earlier write reach the worker after the attach, where it
-// joins the save's window if one is open; the save's commit holds an object's later state only if
-// that write too reaches the worker before the window closes. The save's own timers bound every case.
+// are comparable as numbers across types, and that an object written again after the save was not
+// also written before it, whose earlier version the list no longer shows. Where the first fails the
+// barrier fails, and the save attaches without it. The second can let an earlier write reach the
+// worker after the attach, where it joins the save's window if one is open; the save's commit holds
+// the object's later state only if that write too reaches the worker before the window closes. The
+// save's own timers bound every case.
 
 // SaveBarrier marks every running stream of gitDest at the write a save, whose resourceVersion is
 // saveResourceVersion, must not overtake, has each call deliver once it has handled that write, and
@@ -46,11 +50,11 @@ func (m *Manager) SaveBarrier(
 	streams := m.runningStreams(gitDest)
 	clusterID := m.clusterIDForGitTarget(gitDest)
 	for _, progress := range streams {
-		mark, err := m.collectionMarkUpTo(ctx, clusterID, progress.key, save)
+		view, err := m.listCollection(ctx, clusterID, progress.key, save)
 		if err != nil {
 			return 0, fmt.Errorf("mark %s for %s: %w", progress.key.Collection().String(), gitDest.String(), err)
 		}
-		progress.await(mark, deliver)
+		progress.await(view, deliver)
 	}
 	return len(streams), nil
 }

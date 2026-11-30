@@ -20,10 +20,10 @@ import (
 
 // A save's barrier (docs/design/commit-trailers-and-watched-saves.md, step 1, and
 // docs/design/commit-account.md): before a request is claimed, it waits until every running watch
-// stream of its GitTarget has handled the writes accepted before it. It is best effort in both
-// directions: a save can still miss an earlier write (past the limit, when the barrier cannot be
-// established, or for a deletion no list shows), and can hold a later one. When it did not wait, the
-// request's Ready message says so, through to its final status, without failing the save.
+// stream of its GitTarget has handled the writes and deletions accepted before it. It is best effort
+// in both directions: a save can still miss an earlier write (past the limit, when the barrier cannot
+// be established, or for an object written again since), and can hold a later one. When it did not
+// wait, the request's Ready message says so, through to its final status, without failing the save.
 
 // SaveBarrierFunc marks every running watch stream of gitDest at the write a save, at
 // saveResourceVersion, must not overtake, has each call deliver once it is past it, and returns how

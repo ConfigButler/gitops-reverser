@@ -111,3 +111,17 @@ func TestApplyBarrier_AStoppedStreamDoesNotRemoveItsReplacement(t *testing.T) {
 	manager.untrackStreamProgress(gitDest, key, newer)
 	assert.Empty(t, manager.streamProgress)
 }
+
+// An apply that pruned an object before the barrier's list is waited for as a save is: the stream
+// still holds it, and answers once it has handed the worker that removal.
+func TestApplyBarrier_APruneBeforeTheListHoldsIt(t *testing.T) {
+	manager, progress, gitDest := deletionBarrierStream(t, barrierListAt("31"), listedObject{uid: "pruned", rv: "15"})
+
+	var delivered atomic.Int32
+	_, err := manager.ApplyBarrier(context.Background(), gitDest, func() { delivered.Add(1) })
+	require.NoError(t, err)
+	assert.Zero(t, delivered.Load())
+
+	progress.took("pruned", "30", true)
+	assert.Equal(t, int32(1), delivered.Load())
+}

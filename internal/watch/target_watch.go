@@ -184,6 +184,9 @@ type targetWatchStream struct {
 	// changes is this stream's desired-state change filter. runTargetWatch gives every stream a fresh
 	// one, so a replacement stream starts with no baselines; nil passes every event.
 	changes *desiredStateChangeFilter
+	// progress is how far this stream has got, and what the worker holds from it, for the barriers
+	// to read. runTargetWatch gives every stream its own; nil records nothing.
+	progress *streamProgress
 }
 
 // markReplayed records that this stream's replay completed and its cursor is the stream's own.
@@ -574,6 +577,7 @@ func (m *Manager) runTargetWatch(
 	stream.changes = newDesiredStateChangeFilter()
 	progress := m.trackStreamProgress(gitDest, stream.key)
 	defer m.untrackStreamProgress(gitDest, stream.key, progress)
+	stream.progress = progress
 	for ctx.Err() == nil {
 		err := m.targetWatchReplayAndStream(ctx, log, gitDest, stream, stream.hasReplayed())
 		recordWatchSessionEnded(ctx, m.clusterIDForGitTarget(gitDest), stream.key.GVR, sessionEndReason(ctx, err))
@@ -1077,6 +1081,7 @@ func (m *Manager) enqueueReplayResync(
 	// its content is the baseline for those events. A refused or never-completed snapshot never
 	// gets here, and the stream keeps the baselines of what the worker did accept.
 	stream.changes.adopt(snapshot.baselines)
+	stream.progress.adopt(snapshot.held)
 	if snapshot.generated > 0 {
 		log.Info("target snapshot left out cluster-generated objects on purpose; Git never holds them",
 			"gitDest", gitDest.String(), "gvr", stream.key.GVR.String(), "namespace", stream.key.Namespace,
@@ -1248,6 +1253,7 @@ func (m *Manager) routeLiveTargetWatchEvent(
 			return rv, err
 		}
 		stream.changes.accept(change)
+		stream.progress.took(change.uid, u.GetResourceVersion(), change.remove)
 		recordWatchEvent(ctx, gitDest, stream.key.GVR, watchOutcomeRouted)
 		return rv, nil
 	case watch.Error:
