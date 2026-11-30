@@ -805,27 +805,23 @@ func (m *windowModel) pendingCharge() int64 {
 }
 
 // modelTrailers is the trailer block the model expects on a commit of changes: an Audit-ID-Strong line
-// for each new audit ID of an exact or deletion match, then an Audit-ID-Weak line for each new audit
-// ID and tier of a weak one, in the order of the changes and, within one, of its records; the weak and
-// the unattributed records counted; Audit-Matched; then the save's Commit-Request line. Written out
-// here rather than through LiveCommitMessageData.Trailers, so the model checks the worker's.
+// for each new audit ID and match of an exact, deletion or delete-only latest match, then an
+// Audit-ID-Weak line for each of a weak one, in the order of the changes and, within one, of its
+// records; the strong, weak and unattributed records counted; then the save's Commit-Request line.
+// Written out here rather than through LiveCommitMessageData.Trailers, so the model checks the
+// worker's.
 func modelTrailers(changes []modelEdit, save *modelSave) string {
-	precise, weakIDs, records, weak, unattributed := modelAccount(changes)
+	a := modelAccount(changes)
 	var lines []string
-	for _, id := range precise {
-		lines = append(lines, "Audit-ID-Strong: "+id)
+	for _, named := range a.strongIDs {
+		lines = append(lines, "Audit-ID-Strong: "+named)
 	}
-	for _, id := range weakIDs {
-		lines = append(lines, "Audit-ID-Weak: "+id)
+	for _, named := range a.weakIDs {
+		lines = append(lines, "Audit-ID-Weak: "+named)
 	}
-	if records > 0 {
-		lines = append(lines, fmt.Sprintf("Audit-Strong-Count: %d", records-weak-unattributed),
-			fmt.Sprintf("Audit-Weak-Count: %d", weak), fmt.Sprintf("Audit-Unattributed-Count: %d", unattributed))
-		if weak+unattributed == 0 {
-			lines = append(lines, "Audit-Matched: all")
-		} else {
-			lines = append(lines, "Audit-Matched: partial")
-		}
+	if a.strong+a.weak+a.unattributed > 0 {
+		lines = append(lines, fmt.Sprintf("Audit-Strong-Count: %d", a.strong),
+			fmt.Sprintf("Audit-Weak-Count: %d", a.weak), fmt.Sprintf("Audit-Unattributed-Count: %d", a.unattributed))
 	}
 	if save != nil {
 		lines = append(lines, "Commit-Request: default/"+save.name+" uid-"+save.name)
@@ -833,34 +829,38 @@ func modelTrailers(changes []modelEdit, save *modelSave) string {
 	return strings.Join(lines, "\n")
 }
 
-// modelAccount is the account of a commit of changes: the distinct audit IDs of its exact and
-// deletion matches in order, the distinct "<ID> (<tier>)" of its weak ones, and how many records,
-// weak ones and unattributed ones it has.
-func modelAccount(changes []modelEdit) ([]string, []string, int, int, int) {
-	var precise, weakIDs []string
-	records, weak, unattributed := 0, 0, 0
+// modelCommitAccount is the model's account of a commit: the distinct "<ID> (<match>)" of its strong
+// and of its weak records in order, and how many records of each strength it has.
+type modelCommitAccount struct {
+	strongIDs, weakIDs         []string
+	strong, weak, unattributed int
+}
+
+// modelAccount is the account of a commit of changes.
+func modelAccount(changes []modelEdit) modelCommitAccount {
+	var a modelCommitAccount
 	for _, edit := range changes {
 		for _, r := range edit.requests {
-			records++
+			named := r.AuditID + " (" + string(r.Match) + ")"
 			switch r.Match {
-			case MatchExact, MatchDeleteSticky, MatchDeleteCollectionBodyUID:
-				if r.AuditID != "" && !slices.Contains(precise, r.AuditID) {
-					precise = append(precise, r.AuditID)
+			case MatchExact, MatchDeleteSticky, MatchDeleteCollectionBodyUID, MatchLatest:
+				a.strong++
+				if r.AuditID != "" && !slices.Contains(a.strongIDs, named) {
+					a.strongIDs = append(a.strongIDs, named)
+				}
+			case MatchResourceVersion, MatchName, MatchDeleteCollectionScope:
+				a.weak++
+				if r.AuditID != "" && !slices.Contains(a.weakIDs, named) {
+					a.weakIDs = append(a.weakIDs, named)
 				}
 			case MatchAbsent:
-				unattributed++
-			case MatchLatest, MatchResourceVersion, MatchName, MatchDeleteCollectionScope:
-				weak++
-				named := r.AuditID + " (" + string(r.Match) + ")"
-				if r.AuditID != "" && !slices.Contains(weakIDs, named) {
-					weakIDs = append(weakIDs, named)
-				}
+				a.unattributed++
 			case MatchNotAttempted:
 				// Never drawn: the model runs with attribution on (modelTiers).
 			}
 		}
 	}
-	return precise, weakIDs, records, weak, unattributed
+	return a
 }
 
 func generatedMessage(changes []modelEdit) string {

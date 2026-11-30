@@ -118,7 +118,7 @@ func latestCommitMessageForPath(g Gomega, checkoutDir, relPath string) string {
 // commitTrailerKeys are the trailers GitOps Reverser ends a commit's message with.
 var commitTrailerKeys = []string{
 	"Audit-ID-Strong", "Audit-ID-Weak", "Audit-Strong-Count", "Audit-Weak-Count", "Audit-Unattributed-Count",
-	"Audit-Matched", "Commit-Request",
+	"Commit-Request",
 }
 
 // messageBeforeTrailers is a commit message without its trailer block: what the template, or a
@@ -137,6 +137,19 @@ func messageBeforeTrailers(message string) string {
 		}
 	}
 	return message[:cut]
+}
+
+// expectEveryRecordStrong fails unless the commit at rev linked every write it observed by a strong
+// match: at least one strong record, and no weak or unattributed one.
+func expectEveryRecordStrong(g Gomega, checkoutDir, rev string) {
+	GinkgoHelper()
+
+	g.Expect(commitTrailerValues(g, checkoutDir, rev, "Audit-Strong-Count")).To(HaveExactElements(Not(Equal("0"))),
+		"commit %s counts its strong records", rev)
+	g.Expect(commitTrailerValues(g, checkoutDir, rev, "Audit-Weak-Count")).To(Equal([]string{"0"}),
+		"commit %s has no weak record", rev)
+	g.Expect(commitTrailerValues(g, checkoutDir, rev, "Audit-Unattributed-Count")).To(Equal([]string{"0"}),
+		"commit %s has no unattributed record", rev)
 }
 
 // commitTrailerValues is every value of the trailer key on rev, as git itself parses the trailers:

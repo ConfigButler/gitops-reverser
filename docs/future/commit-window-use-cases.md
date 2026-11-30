@@ -437,8 +437,8 @@ Decided (2026-11-30): **on by default, through the commit templates.** The trail
 data (`.Trailers`), and the default templates end with them; a `GitTarget` with its own template
 decides whether and how to include them. As built ([commit-account.md](../design/commit-account.md)),
 the block holds an `Audit-ID-Strong` line per request a strong match links to an object the commit
-writes, an `Audit-ID-Weak` line with its match per request a weak match links, a record count per
-level, `Audit-Matched: all` or `partial`, and a `Commit-Request`
+writes and an `Audit-ID-Weak` line per request a weak match links, each with its match, a record
+count per strength and for the unattributed, and a `Commit-Request`
 line with the request's UID when a save gave the message, with no cap. A `Change` line with the key
 is still to come. They make the account above readable by anyone with the repository, long after the
 facts expire.

@@ -335,16 +335,15 @@ spec:
                           - LabelValue "key": the value of one label that every resource shares,
                             or empty when they differ.
                           - Trailers: the commit's trailer block, or empty. It has an
-                            Audit-ID-Strong line for each request a strong match links to an
-                            object the commit writes, and an Audit-ID-Weak line, "<id> (<match>)",
-                            for each one a weak match links, each once; the Audit-Strong-Count,
-                            Audit-Weak-Count and Audit-Unattributed-Count record counts;
-                            Audit-Matched, "all" or "partial"; and a Commit-Request line when a
-                            CommitRequest gave the message. With author attribution off it has
-                            no Audit lines.
+                            Audit-ID-Strong line, "<id> (<match>)", for each request a strong
+                            match links to an object the commit writes, then an Audit-ID-Weak
+                            line for each one a weak match links, each once; the
+                            Audit-Strong-Count, Audit-Weak-Count and Audit-Unattributed-Count
+                            record counts; and a Commit-Request line when a CommitRequest gave
+                            the message. With author attribution off it has no Audit lines.
                           - Requests: every request record of the commit, each with its Resource.
                           - Account: the Observed, Strong, Weak and Unattributed record counts,
-                            and AllObservedMatched, true when every record is strong.
+                            and AllObservedStrong, true when every record is strong.
                           - CommitRequest: the Namespace, Name and UID of that CommitRequest.
 
                           The built-in template ends with the trailer block after a blank line. A
@@ -359,11 +358,11 @@ spec:
                           without a spec, so guard them with {{with}}.
 
                           A request record has AuditID, empty when no request was found; Match,
-                          the attribution match; Level, its level: "strong", "weak",
-                          "unattributed" or "not_attempted"; Retained, false for a version a
-                          later one replaced; Verb, ResourceVersion, StageTimestamp, UID and
-                          Source. A record links a request to an object; it does not prove the
-                          request made the change.
+                          the attribution match, "absent" for none and "not_attempted" with
+                          attribution off; Strength, "strong", "weak" or "none"; Retained, false
+                          for a version a later one replaced; Verb, ResourceVersion,
+                          StageTimestamp, UID and Source. A record links a request to an object;
+                          it does not prove the request made the change.
 
                           A CommitRequest's message replaces this template without changing the
                           author; spec.commit.message.requestTemplate can wrap that message.

@@ -119,8 +119,7 @@ var _ = Describe("Concurrent Authors", Label("concurrent-authors", "commit-reque
 				g.Expect(commitTrailerValues(g, p.repo.CheckoutDir, aliceSHA, "Commit-Request")).
 					To(ConsistOf(HavePrefix(p.ns + "/save-storefront ")))
 				for _, sha := range []string{aliceSHA, bobSHA} {
-					g.Expect(commitTrailerValues(g, p.repo.CheckoutDir, sha, "Audit-Matched")).
-						To(Equal([]string{"all"}), "every write of commit %s was linked precisely", sha[:8])
+					expectEveryRecordStrong(g, p.repo.CheckoutDir, sha)
 				}
 			}, time.Minute, 2*time.Second).Should(Succeed())
 		})

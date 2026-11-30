@@ -22,7 +22,8 @@ const (
 	MatchDeleteSticky RequestMatch = "delete_sticky"
 	// MatchDeleteCollectionBodyUID is a collection delete whose response named the resource's UID.
 	MatchDeleteCollectionBodyUID RequestMatch = "deletecollection_body_uid"
-	// MatchLatest is the resource's last fact, which names no specific version.
+	// MatchLatest is the resource's last fact by UID, accepted only for a removal and only when it is a
+	// delete: the deletion of this UID, found when the sticky pointer was evicted.
 	MatchLatest RequestMatch = "latest"
 	// MatchResourceVersion is a fact at the observed version whose UID the lookup does not verify.
 	MatchResourceVersion RequestMatch = "resource_version"
@@ -36,21 +37,23 @@ const (
 	MatchNotAttempted RequestMatch = "not_attempted"
 )
 
-// RequestLevel is how strongly a match links a request to an observed version: the level the
-// commit's trailers group the request under.
-type RequestLevel string
+// RequestStrength is how strongly a match links a request to an observed version: the strength the
+// commit's trailers group the request under. It describes the association, never who caused the
+// change.
+type RequestStrength string
 
 const (
-	// LevelStrong is a request whose fact named this resource's UID at this exact version, or that
-	// deleted this UID: the exact, delete_sticky and deletecollection_body_uid matches.
-	LevelStrong RequestLevel = "strong"
-	// LevelWeak is a request linked by evidence short of that: the latest, resource_version, name and
+	// StrengthStrong is a request whose fact named this resource's UID at this exact version, or that
+	// deleted this UID: the exact, delete_sticky, deletecollection_body_uid and latest matches. latest
+	// answers only a removal, and only with a delete fact keyed by this UID: the deletion found when
+	// the sticky pointer was evicted.
+	StrengthStrong RequestStrength = "strong"
+	// StrengthWeak is a request linked by evidence short of that: the resource_version, name and
 	// deletecollection_scope matches.
-	LevelWeak RequestLevel = "weak"
-	// LevelUnattributed is attribution that found no request: the absent match.
-	LevelUnattributed RequestLevel = "unattributed"
-	// LevelNotAttempted is attribution that is off.
-	LevelNotAttempted RequestLevel = "not_attempted"
+	StrengthWeak RequestStrength = "weak"
+	// StrengthNone is no request linked: attribution found none (absent), or was off (not_attempted).
+	// Match tells the two apart.
+	StrengthNone RequestStrength = "none"
 )
 
 // ObservedRequest is one association between an API request and a resource version the window
@@ -77,20 +80,18 @@ type ObservedRequest struct {
 	Source string
 }
 
-// Level is the level of the record's match. A tier this build does not know is weak, so it is never
-// written as a strong link.
-func (r ObservedRequest) Level() RequestLevel {
+// Strength is the strength of the record's match. A match this build does not know is weak, so it is
+// never written as a strong link.
+func (r ObservedRequest) Strength() RequestStrength {
 	switch r.Match {
-	case MatchExact, MatchDeleteSticky, MatchDeleteCollectionBodyUID:
-		return LevelStrong
-	case MatchAbsent:
-		return LevelUnattributed
-	case MatchNotAttempted:
-		return LevelNotAttempted
-	case MatchLatest, MatchResourceVersion, MatchName, MatchDeleteCollectionScope:
-		return LevelWeak
+	case MatchExact, MatchDeleteSticky, MatchDeleteCollectionBodyUID, MatchLatest:
+		return StrengthStrong
+	case MatchAbsent, MatchNotAttempted:
+		return StrengthNone
+	case MatchResourceVersion, MatchName, MatchDeleteCollectionScope:
+		return StrengthWeak
 	default:
-		return LevelWeak
+		return StrengthWeak
 	}
 }
 

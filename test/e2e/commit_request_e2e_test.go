@@ -133,8 +133,7 @@ var _ = Describe("Save Request", Label("commit-request", "audit-consumer"), Orde
 				To(Equal([]string{fmt.Sprintf("%s/%s %s", testNs, commitRequestName, uid)}))
 			Expect(commitTrailerValues(Default, repo.CheckoutDir, reportedSHA, "Audit-ID-Strong")).
 				NotTo(BeEmpty(), "the attributed write is named by its audit ID")
-			Expect(commitTrailerValues(Default, repo.CheckoutDir, reportedSHA, "Audit-Matched")).
-				To(Equal([]string{"all"}), "every write the save observed was linked precisely")
+			expectEveryRecordStrong(Default, repo.CheckoutDir, reportedSHA)
 		}
 
 		// The wiring check for the metric instruments, made here because this is where the evidence

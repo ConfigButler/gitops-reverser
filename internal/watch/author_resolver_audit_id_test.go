@@ -174,7 +174,7 @@ func TestAttachAuthor_ANoOpPatchLinksPreciselyWithoutMakingTheVersion(t *testing
 	require.Len(t, event.Requests, 1)
 	record := event.Requests[0]
 	assert.Equal(t, git.MatchExact, record.Match)
-	assert.Equal(t, git.LevelStrong, record.Level(), "linked to the version strongly")
+	assert.Equal(t, git.StrengthStrong, record.Strength(), "linked to the version strongly")
 	assert.Equal(t, "bot-noop", record.AuditID, "the request observed with the version")
 	assert.Equal(t, "patch", record.Verb, "which the record names as a patch, not as the create")
 }

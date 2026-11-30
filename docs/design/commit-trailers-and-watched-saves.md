@@ -94,7 +94,7 @@ has:
 | `.Trailers` | The ready-made block, empty when there is nothing to say |
 | `.Requests` | Every record of the commit, each with its `.Resource` |
 | `.Resources[].Requests` | Per resource, its records in arrival order |
-| `.Account` | Record counts (`.Observed`, `.Strong`, `.Weak`, `.Unattributed`) and `.AllObservedMatched` |
+| `.Account` | Record counts (`.Observed`, `.Strong`, `.Weak`, `.Unattributed`) and `.AllObservedStrong` |
 | `.CommitRequest` | The namespace, name and UID of the save that gave the message; empty fields when none did |
 
 `.Requests`, `.Account` and `.Trailers` are computed from the records each time, so a template's own
@@ -103,28 +103,26 @@ rendering and the block cannot disagree.
 ```text
 fix(shop): cart limit
 
-Audit-ID-Strong: chg-7f3a.1
-Audit-ID-Strong: chg-7f3a.2
+Audit-ID-Strong: chg-7f3a.1 (exact)
+Audit-ID-Strong: chg-7f3a.2 (delete_sticky)
 Audit-ID-Weak: chg-7f3a.3 (name)
 Audit-Strong-Count: 2
 Audit-Weak-Count: 1
 Audit-Unattributed-Count: 0
-Audit-Matched: partial
 Commit-Request: team-a/save-7f3a 3c9e2d1a-...
 ```
 
-Each match has a level: strong (an exact version, or the deletion of the UID), weak, or
-unattributed; the table of matches is in
-[commit-messages.md](../commit-messages.md#match-types-and-levels). The keys follow the levels:
+Each match has a strength: strong (an exact version, or the deletion of the UID) or weak; a write
+with no request has none and is unattributed. The table of matches is in
+[commit-messages.md](../commit-messages.md#matches-and-their-strength). The keys follow the
+strengths:
 
-- **`Audit-ID-Strong`**: once for each distinct ID of a strong record.
-- **`Audit-ID-Weak: <id> (<match>)`**: once for each distinct ID and match of a weak record, so a
-  reader of `Audit-ID-Strong` gets the strong links alone.
+- **`Audit-ID-Strong: <id> (<match>)`**: once for each distinct ID and match of a strong record.
+- **`Audit-ID-Weak: <id> (<match>)`**: the same for a weak record, so a reader of
+  `Audit-ID-Strong` gets the strong links alone.
 - **`Audit-Strong-Count`**, **`Audit-Weak-Count`** and **`Audit-Unattributed-Count`**: record
-  counts, always written, zero included.
-- **`Audit-Matched`**: `all` when every record is strong, `partial` otherwise. It is the one line
-  that makes a claim, and only about the requests the reverser observed; an absent ID proves
-  nothing.
+  counts, always written, zero included. They are the only lines that make a claim, and only about
+  the requests the reverser observed; an absent ID proves nothing.
 - **`Commit-Request`**: the request's namespace, name and UID, when a save gave the message.
 
 With attribution off, or no record at all, there is no `Audit-*` line. A resync commit has no block.
@@ -166,7 +164,7 @@ two patterns equal. Readers that ignore a `---` in the body are named in
 - `internal/watch/author_resolver_audit_id_test.go`: the resolver hands on the tier and the matched
   fact; `attachAuthor` builds an exact, a weak, an absent and a `not_attempted` record; a no-op
   `PATCH` after a create links strongly and names the `patch`.
-- `internal/git/commit_trailers_test.go`: the level of each match; the identity table (a
+- `internal/git/commit_trailers_test.go`: the strength of each match; the identity table (a
   collection delete of several objects, a repeated observation, several unattributed writes, a
   reused audit ID, a no-op write); the block's lines and counts for strong, weak, unattributed and
   attribution-off commits, uncapped; a weak ID kept per tier and read back whole; `.Retained` across
@@ -180,8 +178,8 @@ two patterns equal. Readers that ignore a `---` in the body are named in
   messages.
 - The reference model draws a match for every write, checks every commit's block against the records
   its window kept, and checks the charge, records included, after every step.
-- e2e: the save specs read `Audit-Matched: all` with git's own parser, and a `CommitRequest` with an
-  `Audit-ID-Strong:` line in its message is refused by the API server.
+- e2e: the save specs read, with git's own parser, weak and unattributed counts of zero, and a
+  `CommitRequest` with an `Audit-ID-Strong:` line in its message is refused by the API server.
 
 ## Step 1: a save waits for the writes before it
 

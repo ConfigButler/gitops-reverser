@@ -108,33 +108,32 @@ as [Git trailers](https://git-scm.com/docs/git-interpret-trailers):
 ```text
 fix(shop): cart limit
 
-Audit-ID-Strong: 0b7c9a2e-5c0f-4c8e-9a51-6d1f3e2b7a10
-Audit-ID-Strong: 5e21d0c4-8a3b-4f6e-b0d2-1c9e7f4a3b85
+Audit-ID-Strong: 0b7c9a2e-5c0f-4c8e-9a51-6d1f3e2b7a10 (exact)
+Audit-ID-Strong: 5e21d0c4-8a3b-4f6e-b0d2-1c9e7f4a3b85 (delete_sticky)
 Audit-ID-Weak: 9d4f2b17-3e6a-4c1d-8f0b-7a2e5c9d1b34 (name)
 Audit-Strong-Count: 2
 Audit-Weak-Count: 1
 Audit-Unattributed-Count: 0
-Audit-Matched: partial
 Commit-Request: team-a/save-7f3a 3c9e2d1a-6f0b-4e8c-a5d7-2b1f9e8c4a60
 ```
 
-### Match types and levels
+### Matches and their strength
 
 [Attribution](attribution-setup-guide.md) links each write the commit holds to the API request
-behind it, by one of these matches. Each match has a level, and the trailers group the requests by
-level:
+behind it, by one of these matches. A match's strength describes the association; the match itself
+says what evidence it rests on:
 
-| Match | Level | What it found |
+| Match | Strength | What it found |
 | --- | --- | --- |
 | `exact` | Strong | A request whose audit event named this object's UID at this exact resourceVersion |
 | `delete_sticky` | Strong | The request that deleted this object's UID |
 | `deletecollection_body_uid` | Strong | A collection delete whose response listed this object's UID |
-| `latest` | Weak | This object's last request, by UID alone: it names no version |
+| `latest` | Strong | The delete of this object's UID, found through the object's last request; used for a removal only, and only when that request is a delete |
 | `resource_version` | Weak | A request at this resourceVersion whose UID the match does not check |
 | `name` | Weak | A request that named this object by namespace and name alone, as an aggregated API's audit event does; a name can be reused |
 | `deletecollection_scope` | Weak | A collection delete whose namespace and selector covered this object; it can name the wrong request |
-| `absent` | Unattributed | No request: no audit event matched within the grace |
-| `not_attempted` | Not attempted | Author attribution is off; nothing was looked for |
+| `absent` | None: unattributed | No request: no audit event matched within the grace |
+| `not_attempted` | None | Author attribution is off; nothing was looked for |
 
 A strong match links a request to this object's version or its deletion. It does not prove the
 request made the change: a no-op request that returned an existing version links to it as strongly
@@ -144,25 +143,26 @@ as the write that made it.
 
 | Key | One line per | Value |
 | --- | --- | --- |
-| `Audit-ID-Strong` | Distinct audit ID of a strong match | The audit ID |
-| `Audit-ID-Weak` | Distinct audit ID and match of a weak match | `<audit ID> (<match>)` |
+| `Audit-ID-Strong` | Distinct audit ID and match of a strong record | `<audit ID> (<match>)` |
+| `Audit-ID-Weak` | Distinct audit ID and match of a weak record | `<audit ID> (<match>)` |
 | `Audit-Strong-Count` | Commit | How many records are strong |
 | `Audit-Weak-Count` | Commit | How many records are weak |
-| `Audit-Unattributed-Count` | Commit | How many records are unattributed |
-| `Audit-Matched` | Commit | `all` when every record is strong, `partial` otherwise |
+| `Audit-Unattributed-Count` | Commit | How many records have no request |
 | `Commit-Request` | Save that gave the message | `<namespace>/<name> <uid>`; a name can be reused, a UID cannot |
 
 - **IDs and counts measure different things.** An ID line names a request once, however many
   objects it touched. A count counts records: one per object and version, so one collection delete
   of ten objects is one `Audit-ID-Strong` line and `Audit-Strong-Count: 10`. The three counts are
-  always written, zero included, and add up to every record of the commit.
+  always written, zero included, and add up to every record of the commit. A commit whose weak and
+  unattributed counts are both zero linked every write it observed strongly.
 - **IDs are listed in the commit's order**: by resource, then by arrival. A write that a later write
   in the same commit replaced is listed too: both requests were linked to an object the commit
   writes. A client that sends its own `Audit-ID` header finds that value here.
-- **A weak line says which match linked it.** The match is the line's last word in parentheses,
+- **Every ID line says which match linked it.** The match is the line's last word in parentheses,
   from the fixed set above, so the ID is everything before the space and parenthesis that open it,
-  whatever a client put in it. One ID linked to two objects by two different matches has two lines.
-  An ID that is strong for one object and weak for another is on both keys.
+  whatever a client put in it; read both keys that way. One ID linked to two objects by two
+  different matches has two lines. An ID that is strong for one object and weak for another is on
+  both keys.
 - **An ID is left out when there is none**: an unattributed record has no ID, and a weak match
   whose audit event carried none is counted only.
 - **With author attribution off there are no `Audit-*` lines**, since nothing was attempted. A
@@ -173,10 +173,10 @@ as the write that made it.
 **What the account claims, and what it does not.** A link is evidence of association, not proof
 that the request produced the version. The account never proves it is complete, and a missing ID
 proves nothing: a write is also missing when it canceled out within its window, when the watch
-skipped its version after a gap, or when a custom template left the block out. `Audit-Matched: all`
-is the one line that makes a claim, and only about the requests GitOps Reverser observed; read that
-line, never silence. A request's details live in the source cluster's retained audit records, as far
-as its audit policy and retention keep them. A [signed commit](commit-signing.md) authenticates the
+skipped its version after a gap, or when a custom template left the block out. The counts make the
+only claim, and only about the requests GitOps Reverser observed: read them, never silence. A
+request's details live in the source cluster's retained audit records, as far as its audit policy
+and retention keep them. A [signed commit](commit-signing.md) authenticates the
 account; it does not make it complete.
 
 ### Reading the trailers
@@ -209,7 +209,7 @@ The account is template data, so the `GitTarget` decides whether and where it ap
 | `.Trailers` | The ready-made block above, empty when there is nothing to say |
 | `.Requests` | Every request record of the commit, each with its `.Resource` |
 | `.Requests` on each of `.Resources` | That resource's records, in arrival order |
-| `.Account` | `.Observed`, `.Strong`, `.Weak` and `.Unattributed` record counts, and `.AllObservedMatched` |
+| `.Account` | `.Observed`, `.Strong`, `.Weak` and `.Unattributed` record counts, and `.AllObservedStrong` |
 | `.CommitRequest` | `.Namespace`, `.Name` and `.UID` of the save that gave the message; empty fields when none did |
 
 A record is one request and resource association: one collection delete of ten objects is ten
@@ -218,8 +218,8 @@ records with one audit ID. Each record has:
 | Field | What it holds |
 | --- | --- |
 | `.AuditID` | The linked request's audit ID; empty when attribution found none |
-| `.Match` | The match that linked it, from [the table above](#match-types-and-levels) |
-| `.Level` | Its level: `strong`, `weak`, `unattributed` or `not_attempted` |
+| `.Match` | The match that linked it, from [the table above](#matches-and-their-strength) |
+| `.Strength` | Its strength: `strong`, `weak`, or `none` when no request was linked (`.Match` says why) |
 | `.Retained` | True for the version the commit writes; false for one a later observation replaced, and for an object the commit leaves unchanged |
 | `.Verb`, `.StageTimestamp` | The linked request's verb, and when the API server completed it |
 | `.ResourceVersion`, `.UID` | The observed version and the resource's UID |

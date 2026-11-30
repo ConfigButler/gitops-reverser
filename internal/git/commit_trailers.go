@@ -12,11 +12,13 @@ import (
 // whether and where they appear; the default templates end with them. A save's message may not carry
 // these keys itself (ValidateLiteralCommitMessage), so no reader can take an invented line for one.
 //
-// The keys follow the levels of RequestLevel: Audit-ID-<Level> lists a level's audit IDs, and
-// Audit-<Level>-Count counts its records.
+// The keys follow the strengths of RequestStrength: Audit-ID-<Strength> lists a strength's audit IDs
+// with the match that linked each, and Audit-<Strength>-Count counts its records; the records no
+// request was linked to are counted as unattributed.
 
 const (
-	// trailerAuditIDStrong names one request a strong match links to an object the commit writes.
+	// trailerAuditIDStrong names one request a strong match links to an object the commit writes, with
+	// the match: "<audit ID> (<match>)".
 	trailerAuditIDStrong = "Audit-ID-Strong"
 	// trailerAuditIDWeak names one request a weak match links to an object the commit writes, with
 	// the match: "<audit ID> (<match>)".
@@ -27,13 +29,11 @@ const (
 	trailerAuditWeakCount = "Audit-Weak-Count"
 	// trailerAuditUnattributedCount counts the records attribution found no request for.
 	trailerAuditUnattributedCount = "Audit-Unattributed-Count"
-	// trailerAuditMatched says whether every record is strong: "all" or "partial".
-	trailerAuditMatched = "Audit-Matched"
 	// trailerCommitRequest names the save that gave the commit its message.
 	trailerCommitRequest = "Commit-Request"
 )
 
-// CommitAccount is the count of a commit's records by level. It is derived from the records every
+// CommitAccount is the count of a commit's records by the strength of their match. It is derived from the records every
 // time (LiveCommitMessageData.Account), so a template's own rendering and the default block cannot
 // disagree.
 type CommitAccount struct {
@@ -46,9 +46,9 @@ type CommitAccount struct {
 	Weak int
 	// Unattributed is the records attribution found no request for.
 	Unattributed int
-	// AllObservedMatched is true when attribution is on and every record is strong. It says nothing
+	// AllObservedStrong is true when attribution is on and every record is strong. It says nothing
 	// about requests the reverser never observed.
-	AllObservedMatched bool
+	AllObservedStrong bool
 }
 
 // Requests is every record of the commit, each with its resource, in the order of the resources and,
@@ -70,34 +70,32 @@ func (d LiveCommitMessageData) Account() CommitAccount {
 	for _, resource := range d.Resources {
 		for _, record := range resource.Requests {
 			account.Observed++
-			switch record.Level() {
-			case LevelStrong:
-				account.Strong++
-			case LevelWeak:
-				account.Weak++
-			case LevelUnattributed:
-				account.Unattributed++
-			case LevelNotAttempted:
+			switch {
+			case record.Match == MatchNotAttempted:
 				continue
+			case record.Strength() == StrengthStrong:
+				account.Strong++
+			case record.Strength() == StrengthWeak:
+				account.Weak++
+			default:
+				account.Unattributed++
 			}
 			attempted = true
 		}
 	}
-	account.AllObservedMatched = attempted && account.Observed > 0 && account.Strong == account.Observed
+	account.AllObservedStrong = attempted && account.Observed > 0 && account.Strong == account.Observed
 	return account
 }
 
 // Trailers is the commit's trailer block, in the form git interpret-trailers reads, without a final
 // newline, or empty when there is nothing to say:
 //
-//   - an Audit-ID-Strong line for each distinct audit ID of a strong record, in the commit's resource
-//     order and arrival order within a resource;
-//   - an Audit-ID-Weak line for each distinct audit ID and match of a weak record, in the same order:
-//     "<audit ID> (<match>)". The match is one word of a fixed set, so the ID is everything before
-//     the line's last " (", whatever it contains; one ID linked by two matches has two lines;
+//   - an Audit-ID-Strong line for each distinct audit ID and match of a strong record, in the commit's
+//     resource order and arrival order within a resource, then an Audit-ID-Weak line for each of a
+//     weak one: "<audit ID> (<match>)". The match is one word of a fixed set, so the ID is everything
+//     before the line's last " (", whatever it contains; one ID linked by two matches has two lines;
 //   - Audit-Strong-Count, Audit-Weak-Count and Audit-Unattributed-Count, record counts, zero
-//     included;
-//   - Audit-Matched: "all" when every record is strong, "partial" otherwise;
+//     included: together they say whether every record is strong;
 //   - Commit-Request, when a save gave the message.
 //
 // With attribution off, or no record at all, there is no Audit-* line: nothing was attempted. No
@@ -109,17 +107,12 @@ func (d LiveCommitMessageData) Trailers() string {
 	var lines []string
 	account := d.Account()
 	if account.Strong+account.Weak+account.Unattributed > 0 {
-		lines = append(lines, d.requestLines(LevelStrong)...)
-		lines = append(lines, d.requestLines(LevelWeak)...)
+		lines = append(lines, d.requestLines(StrengthStrong, trailerAuditIDStrong)...)
+		lines = append(lines, d.requestLines(StrengthWeak, trailerAuditIDWeak)...)
 		lines = append(lines,
 			fmt.Sprintf("%s: %d", trailerAuditStrongCount, account.Strong),
 			fmt.Sprintf("%s: %d", trailerAuditWeakCount, account.Weak),
 			fmt.Sprintf("%s: %d", trailerAuditUnattributedCount, account.Unattributed))
-		matched := "partial"
-		if account.AllObservedMatched {
-			matched = "all"
-		}
-		lines = append(lines, trailerAuditMatched+": "+matched)
 	}
 	if request := d.CommitRequest; request.UID != "" {
 		lines = append(lines, fmt.Sprintf("%s: %s/%s %s", trailerCommitRequest, request.Namespace, request.Name,
@@ -128,22 +121,18 @@ func (d LiveCommitMessageData) Trailers() string {
 	return strings.Join(lines, "\n")
 }
 
-// requestLines is the Audit-ID-Strong lines of the strong records, or the Audit-ID-Weak lines of the
-// weak ones, each named once, in the commit's order. An ID that is empty, or holds a line break, is
-// left out.
-func (d LiveCommitMessageData) requestLines(level RequestLevel) []string {
+// requestLines is the lines under key of the records of one strength, "<audit ID> (<match>)", each
+// named once, in the commit's order. An ID that is empty, or holds a line break, is left out.
+func (d LiveCommitMessageData) requestLines(strength RequestStrength, key string) []string {
 	var lines []string
 	seen := map[string]bool{}
 	for _, resource := range d.Resources {
 		for _, record := range resource.Requests {
 			id := record.AuditID
-			if record.Level() != level || id == "" || strings.ContainsAny(id, "\r\n") {
+			if record.Strength() != strength || id == "" || strings.ContainsAny(id, "\r\n") {
 				continue
 			}
-			line := trailerAuditIDStrong + ": " + id
-			if level == LevelWeak {
-				line = fmt.Sprintf("%s: %s (%s)", trailerAuditIDWeak, id, record.Match)
-			}
+			line := fmt.Sprintf("%s: %s (%s)", key, id, record.Match)
 			if !seen[line] {
 				seen[line] = true
 				lines = append(lines, line)

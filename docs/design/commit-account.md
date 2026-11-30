@@ -66,7 +66,7 @@ same records across the whole commit, each with its `.Resource`.
 | --- | --- |
 | `.AuditID` | The linked request's audit ID. Empty when attribution found no fact. Client-supplied when the client sent an `Audit-ID` header, so not unique |
 | `.Match` | The match that linked it: `exact`, `delete_sticky`, `deletecollection_body_uid`, `latest`, `resource_version`, `name`, `deletecollection_scope`, `absent` (no fact), or `not_attempted` (attribution is off) |
-| `.Level` | The match's level: `strong`, `weak`, `unattributed` or `not_attempted` (see [levels](#levels)) |
+| `.Strength` | The match's strength: `strong`, `weak`, or `none` when no request was linked (see [strength](#match-strength)) |
 | `.Retained` | True for the record of the version the commit writes; false for one a later observation of the same resource replaced |
 | `.Verb` | The linked request's verb, from its fact |
 | `.ResourceVersion` | The observed version the record is about |
@@ -78,35 +78,43 @@ same records across the whole commit, each with its `.Resource`.
 All of it is on the watch event, the attribution fact (`queue.AuthorFact`) or the join's result
 (`queue.AuthorResolution.Result`). Nothing new is read from the API server.
 
-### Levels
+### Match strength
 
-Every match has one level, and the trailers and `.Account` group by it:
+Every match has one strength, and the trailers and `.Account` group by it. Strength describes the
+association; the match says what evidence it rests on.
 
-| Match | Level | What it found |
+| Match | Strength | What it found |
 | --- | --- | --- |
 | `exact` | Strong | A fact naming this object's UID at this exact version |
 | `delete_sticky` | Strong | The request that deleted this object's UID |
 | `deletecollection_body_uid` | Strong | A collection delete whose response listed this UID |
-| `latest` | Weak | The object's last fact, by UID alone: no specific version |
+| `latest` | Strong | The delete of this object's UID, through the object's last fact |
 | `resource_version` | Weak | A fact at this version whose UID the lookup does not verify |
 | `name` | Weak | A fact naming the object by namespace and name alone; a name can be reused |
 | `deletecollection_scope` | Weak | A collection delete whose scope covered the object |
-| `absent` | Unattributed | No fact |
-| `not_attempted` | Not attempted | Attribution is off |
+| `absent` | None | No fact: the record is unattributed |
+| `not_attempted` | None | Attribution is off |
 
 **What strong claims, and what it does not.** A strong match links a request to this object's exact
 version, or to the deletion of its UID. It does not mean the request created the version: a no-op
 request that returned an existing version links to it just as strongly as the write that made it
 (finding 5). Proving causation would need evidence the audit log does not carry, so the account does
-not claim it.
+not claim it, and no word for it (verified, certain, proven) appears in the account.
 
-`latest` is weak although it is keyed by UID: it names the object's last fact, not a specific version.
-`resource_version` is weak because the lookup does not verify the UID. Both stay weak until a case
-shows otherwise.
+**`latest` is strong.** Its name suggests the object's last fact of any kind, but the join answers
+with it only for a removal, and only when that last fact, keyed by this UID, is a delete
+(`FactIndex.lookupRemoval`, `isRemovalVerb`). That is the deletion of this UID, the evidence
+`delete_sticky` rests on, found when the sticky pointer was evicted. It was first classed weak from
+its name; reading the guard moved it (2026-11-30). `resource_version` stays weak because the lookup
+does not verify the UID.
 
-The levels were first called linkages (`version`, `deletion`, `weak`, `none`) with a `.Precise`
-flag; they were renamed before #498 shipped (2026-11-30), so the trailer keys, the counts and the
-template fields use one word per level.
+`absent` and `not_attempted` are outcomes, not strengths: both have strength none, and `.Match`
+tells them apart. Only `absent` is counted, as unattributed: with attribution off nothing was
+attempted.
+
+The strengths were first called linkages (`version`, `deletion`, `weak`, `none`) with a `.Precise`
+flag, then levels; they were renamed before #498 shipped (2026-11-30), so the trailer keys, the
+counts and the template fields use one word per strength.
 
 ### `.Account`, derived from the records
 
@@ -115,11 +123,11 @@ template fields use one word per level.
 | `.Observed` | The records: request and resource associations the window observed for the objects the commit writes |
 | `.Strong` | Records with a strong match |
 | `.Weak` | Records with a weak match |
-| `.Unattributed` | Records with no match |
-| `.AllObservedMatched` | True when attribution is on and every record is strong |
+| `.Unattributed` | Records whose match is `absent` |
+| `.AllObservedStrong` | True when attribution is on and every record is strong |
 
 The counts are computed from `.Requests`, never kept beside them, so a template's own rendering and
-the default block cannot disagree. `.AllObservedMatched` is named for exactly what it states: it
+the default block cannot disagree. `.AllObservedStrong` is named for exactly what it states: it
 says nothing about requests the reverser never observed, such as the versions a watch skips when it
 lists its type again after a gap.
 
@@ -130,28 +138,28 @@ One policy renders the records into the block the default templates end with:
 ```text
 fix(shop): cart limit
 
-Audit-ID-Strong: 0b7c9a2e-5c0f-4c8e-9a51-6d1f3e2b7a10
-Audit-ID-Strong: 5e21d0c4-8a3b-4f6e-b0d2-1c9e7f4a3b85
+Audit-ID-Strong: 0b7c9a2e-5c0f-4c8e-9a51-6d1f3e2b7a10 (exact)
+Audit-ID-Strong: 5e21d0c4-8a3b-4f6e-b0d2-1c9e7f4a3b85 (delete_sticky)
 Audit-ID-Weak: 9d4f2b17-3e6a-4c1d-8f0b-7a2e5c9d1b34 (name)
 Audit-Strong-Count: 2
 Audit-Weak-Count: 1
 Audit-Unattributed-Count: 0
-Audit-Matched: partial
 Commit-Request: team-a/save-7f3a 3c9e2d1a-6f0b-4e8c-a5d7-2b1f9e8c4a60
 ```
 
-The keys follow the levels: `Audit-ID-<Level>` lists a level's audit IDs, and
-`Audit-<Level>-Count` counts its records.
+The keys follow the strengths: `Audit-ID-<Strength>` lists a strength's audit IDs, and
+`Audit-<Strength>-Count` counts its records.
 
-- **`Audit-ID-Strong`**, once for each distinct audit ID of a strong record, in the commit's
-  resource order and arrival order within a resource. A weak match is never on this key (finding 1).
-- **`Audit-ID-Weak: <id> (<match>)`**, once for each distinct audit ID and match of a weak record,
-  in the same order. See [a weak match is listed apart](#a-weak-match-is-listed-apart).
+- **`Audit-ID-Strong: <id> (<match>)`**, once for each distinct audit ID and match of a strong
+  record, in the commit's resource order and arrival order within a resource. A weak match is never
+  on this key (finding 1).
+- **`Audit-ID-Weak: <id> (<match>)`**, the same for a weak record. See
+  [a weak match is listed apart](#a-weak-match-is-listed-apart).
 - **`Audit-Strong-Count`**, **`Audit-Weak-Count`** and **`Audit-Unattributed-Count`**, record counts,
   always written, zero included: a count that is left out reads like one that was not taken. They
   add up to every record. An ID line names a request once; a count counts its associations, so a
-  collection delete of ten objects is one ID line and a count of ten.
-- **`Audit-Matched: all`** when `.AllObservedMatched` holds, **`partial`** otherwise (finding 4).
+  collection delete of ten objects is one ID line and a count of ten. Weak and unattributed counts
+  of zero say every observed write was linked strongly (finding 4).
 - **`Commit-Request`**, when a save gave the message.
 - **Attribution off**: no `Audit-*` lines at all, since nothing was attempted. Only `Commit-Request`
   remains.
@@ -169,12 +177,12 @@ is an honest account of a large change. A limit can be added when someone asks f
 The commit's author header already rests on the same match: a commit credited by a name match names
 its author on that evidence. What the trailer adds is a pointer to one specific request, and a
 pointer invites more trust than a name. So a weak pointer never shares the strong key: a reader of
-`Audit-ID-Strong` gets the strong links alone, and `Audit-Matched: partial` still says the account
-is not all strong.
+`Audit-ID-Strong` gets the strong links alone, and `Audit-Weak-Count` still says the account is not
+all strong.
 
 The first decision was to count a weak match and not list it. It was revised (2026-11-30): a
 client that knows its own audit IDs wants to find every request the reverser linked to a commit,
-and a count cannot be looked up. So each weak match is listed under its level's key, with the match
+and a count cannot be looked up. So each weak match is listed under its strength's key, with the match
 that linked it: `Audit-ID-Weak: <id> (<match>)`.
 
 - **The reason is readable without quoting the ID.** The match is the line's last parenthesized
@@ -187,9 +195,14 @@ that linked it: `Audit-ID-Weak: <id> (<match>)`.
 - **`Audit-Weak-Count` counts the records**, which also covers a weak match whose fact carried no
   audit ID.
 
-A strong line carries no match: its level already says what it identifies, and its value stays a
-bare ID a client can look up. Labeling the strong lines too (`Audit-ID-Strong: abc (exact)`) was
-left out for that reason.
+**Strong lines carry their match too** (revised 2026-11-30). A bare strong ID dropped the difference
+between a version link (`exact`) and a deletion link (`delete_sticky`, `deletecollection_body_uid`,
+`latest`), and two formats meant two parsing rules. One format throughout: a consumer reads the
+final parenthesized word off every ID line, and both keys are distinct by ID and match.
+
+The display uses the match names themselves, the same words as `.Match` and the
+`attribution_resolutions_total{tier}` metric, rather than a second vocabulary for the explanations:
+one name per match, explained in a table, keeps the trailers, the templates and the metrics aligned.
 
 ## A save's message cannot carry a trailer of its own
 
@@ -230,7 +243,7 @@ When nothing survives, nothing records it:
 | --- | --- |
 | A write undone in the same window, with no save | The object is unchanged, so it is not in the commit, and its records go with it |
 | Every write in a window matches Git, with no save | No commit is made, and the records are dropped |
-| A save with nothing to commit, `whenNothingToCommit: CommitEmpty` | The empty commit carries the records of its window, none retained, and `Audit-Matched` |
+| A save with nothing to commit, `whenNothingToCommit: CommitEmpty` | The empty commit carries the records of its window, none retained, and the counts |
 | A save with nothing to commit, the default `Resolve` | No commit, no records. The request's status says nothing was committed, as today |
 
 A commit cannot record what it did not commit. A dropped record is logged at debug level with its
@@ -251,9 +264,14 @@ An ID's absence proves nothing. A write can be missing from the `Audit-ID-Strong
 | The watch skipped the version (a list after a gap) | Nothing: the reverser never observed it |
 | A custom template left the block out | Nothing: the template decided |
 
-`Audit-Matched: all` is the only line that makes a claim, and its claim is narrow: every association
-the reverser observed for the commit's objects was linked strongly. Every other case reads
-`partial`. A consumer reads the line; it never infers completeness from silence.
+The counts are the only lines that make a claim, and the claim is narrow: weak and unattributed
+counts of zero say every association the reverser observed for the commit's objects was linked
+strongly. A consumer reads the counts, which are always written; it never infers completeness from
+silence.
+
+A summary line, `Audit-Matched: all` or `partial`, was dropped before #498 shipped (2026-11-30):
+`partial` read the same for a write with no request and for a weak match, which is missing
+attribution and weaker evidence, two different things. The counts already say which.
 
 The reverser keeps no complete record of its own: under the current assumption of no restarts
 nothing it holds is durable, and the source cluster's audit records are where a request's details
@@ -317,8 +335,8 @@ up to 10 seconds, for the writes made before it", with the two directions above.
 
 The code follows the list above, with these shapes:
 
-- `.Requests`, `.Account` and `.Trailers` are methods of the template data, and `.Level` a method
-  of a record, so nothing derived is ever stored beside the records. A template
+- `.Requests`, `.Account` and `.Trailers` are methods of the template data, and `.Strength` a
+  method of a record, so nothing derived is ever stored beside the records. A template
   reads them as fields.
 - A window's records of a repeated observation are one: the held record takes the later one's
   `.Retained`, so the version the commit writes stays retained.
@@ -332,10 +350,10 @@ The code follows the list above, with these shapes:
 
 ## How to test it
 
-- **Unit**: each match's record and `.Level`; record identity for a collection delete of
+- **Unit**: each match's record and `.Strength`; record identity for a collection delete of
   several objects, a repeated observation, several unattributed writes and a reused audit ID; the
   block's lines and counts for strong, weak, unattributed and attribution-off commits;
-  `Audit-Matched: all` only when it holds; `.Retained` across an overwrite; a no-op `PATCH` after a
+  `.AllObservedStrong` only when it holds; `.Retained` across an overwrite; a no-op `PATCH` after a
   create, whose record links strongly without claiming to have made the version; records dropped
   when a write cancels out; the empty `CommitEmpty` commit's records; the charge, with a long
   client-supplied ID.
@@ -346,8 +364,9 @@ The code follows the list above, with these shapes:
 - **Barrier**: a timeout and a barrier that cannot be established each leave their message on
   `Ready`, through to a `Committed` request; a slow list is bounded by the same deadline.
 - **Reference model**: each write carries a record with a match drawn at random; every commit's block
-  is checked against the records its window kept, including the counts and `Audit-Matched`.
-- **e2e**: the existing save specs check `Audit-Matched: all` for attributed writes; a spec creates a
+  is checked against the records its window kept, including the counts.
+- **e2e**: the existing save specs check that every attributed write is strong (weak and
+  unattributed counts of zero); a spec creates a
   `CommitRequest` with an `Audit-ID:` line in its message and expects the API server to refuse it.
 
 ## Rollout
@@ -361,15 +380,16 @@ for step 0. The `UPGRADING.md` entry describes the final keys and fields, as a n
 
 - **No cap on the trailer lines** (2026-11-30): the window's retained-byte budget is the bound. A
   limit is added when someone asks for one.
-- **One word per level** (2026-11-30): levels Strong, Weak and Unattributed; `Audit-ID-<Level>`
-  lists a level's IDs and `Audit-<Level>-Count` counts its records, every count written, zero
-  included. `.Level` and `.Account.Strong` use the same words. A save's message may not carry any
-  `Audit-` key.
-- **A weak match is listed, with its match** (revised 2026-11-30, from counted only):
-  `Audit-ID-Weak: <id> (<match>)`, distinct by ID and match.
-- **`latest` and `resource_version` are weak** for this release. A strong deletion link
-  (`delete_sticky`, `deletecollection_body_uid`) is told apart from an exact version link through
-  `.Match`.
+- **One word per strength** (2026-11-30): strengths Strong and Weak; `Audit-ID-<Strength>` lists
+  a strength's IDs as `<id> (<match>)`, and `Audit-<Strength>-Count` counts its records, with
+  `Audit-Unattributed-Count` beside them, every count written, zero included. `.Strength` and
+  `.Account.Strong` use the same words. A save's message may not carry any `Audit-` key.
+- **Every ID line names its match** (revised 2026-11-30, from weak lines only), in the match names
+  `.Match` and the metrics use. Both keys are distinct by ID and match.
+- **No `Audit-Matched` line** (2026-11-30): the counts say it without folding a weak match into the
+  same `partial` as a missing one. `.AllObservedStrong` keeps the summary for templates.
+- **`latest` is strong, `resource_version` weak** (2026-11-30): `latest` answers only a removal, with
+  a delete fact keyed by this UID.
 - **A barrier that timed out or could not be established is reported on `Ready`**, through to the
   final status, without making a committed save fail.
 
