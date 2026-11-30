@@ -138,7 +138,7 @@ so you never have to read a proposal to find out it already shipped.
 
 | Doc | Open question |
 |---|---|
-| [`branch-worker-event-model.md`](design/branch-worker-event-model.md) | **proposal; its in-process fixes are built in #412 and #413.** Publication retry, Git operation deadlines, intake pause and resume, and publication status are done. Open: worker ownership, FIFO inputs, save and deadline semantics, and the transition boundary for later durability, which is deferred: restart recovery stays in memory for now (decided 2026-10-28). Journal storage and rollout belong to the HA plan. |
+| [`branch-worker-event-model.md`](design/branch-worker-event-model.md) | **proposal; its in-process fixes are built in #412 and #413.** Publication retry, Git operation deadlines, intake pause and resume, and publication status are done. Open: worker ownership, FIFO inputs, save and deadline semantics, and the transition boundary for later durability, which is deferred: restart recovery stays in memory for now (decided 2026-10-28). Direction decided 2026-11-30: event history is the source of truth, every commit explainable from the branch queue. Journal storage and rollout belong to the HA plan. |
 | [`gittarget-branch-worker-pending-writes.md`](design/gittarget-branch-worker-pending-writes.md) | **built in #413.** Ordered pending writes, one materializer and one retry schedule; a safe admission boundary for the watch; Git call deadlines; intake pause and resume; publication status. Holds the recovery contract for an outage, replay limits, and the acceptance scenarios. |
 | [`gittarget-parent-branch.md`](design/gittarget-parent-branch.md) | **merged in #407; the field moved to `GitBranch` in #429.** `GitBranch.spec.parentBranch`: a branch stays on standby until a write needs it, then is created from the parent's tip as checked at publication. The contract as built, the defect it started from, prior art and naming. Open: reporting the parent per branch in status. |
 | [`gittarget-parent-hardening.md`](design/gittarget-parent-hardening.md) | **done in #407.** Parent changes on a live worker, an empty repository gaining a ref, an unresolved default branch, recovery that cannot strand work, and the refused upload, without adding a pull to the fast path; plus the two recovery fixes from the review at `93120caf`. Records the merge boundary and the next separate PRs. |
@@ -209,6 +209,10 @@ than install manifests. What changed is that they are now checked.
 [`idea-application-editing.md`](future/idea-application-editing.md) is where the
 whole edit-through-the-API workstream started, and still holds the branch/session
 grouping strategies nothing else covers.
+[`commit-window-use-cases.md`](future/commit-window-use-cases.md) holds the three design
+statements commit windows answer to (every commit explainable from the branch queue, which leads;
+the API as source of truth; one window per branch), the personas, what each situation should
+commit, and the gaps, with what the first statement means for `CommitRequest`.
 [`ha-gittarget-distribution-plan.md`](future/ha-gittarget-distribution-plan.md) owns the durable
 journal, publication recovery, outage retention, and persistence/HA rollout. The branch worker
 event model owns execution semantics and the Git operation-deadline fix; its publication retry
