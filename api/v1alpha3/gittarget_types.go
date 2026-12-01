@@ -252,7 +252,7 @@ type GitTargetCommitSpec struct {
 	// change applies to windows opened afterward. A CommitRequest attached to a
 	// window replaces both timers for that window.
 	// +optional
-	Window *CommitWindow `json:"window,omitempty"`
+	Window *CommitWindowTimers `json:"window,omitempty"`
 
 	// Message sets the commit message templates. A template left empty uses the
 	// built-in one.
@@ -260,11 +260,11 @@ type GitTargetCommitSpec struct {
 	Message *CommitMessageSpec `json:"message,omitempty"`
 }
 
-// CommitWindow holds the two timers that close a GitTarget's commit windows. A
-// change to them applies to windows that open afterward; a window already open
-// keeps the timers it opened with.
+// CommitWindowTimers holds the two timers that close a GitTarget's commit
+// windows. A change to them applies to windows that open afterward; a window
+// already open keeps the timers it opened with.
 // +kubebuilder:validation:XValidation:rule="!has(self.idleTimeout) || !has(self.maxDuration) || duration(self.idleTimeout) <= duration(self.maxDuration)",message="spec.commit.window.idleTimeout must not exceed maxDuration"
-type CommitWindow struct {
+type CommitWindowTimers struct {
 	// IdleTimeout closes the window this long after its last write, as a Go
 	// duration ("5s", "750ms"). "0s" makes one commit per write. At most "24h".
 	// Defaults to "5s".

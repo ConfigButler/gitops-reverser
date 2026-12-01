@@ -76,7 +76,7 @@ The operator's own API surface and the reconcilers behind it.
 
 | Component | Path | Role |
 |---|---|---|
-| CRD types | [`api/v1alpha3/`](../api/v1alpha3/) | the ten kinds users apply |
+| CRD types | [`api/v1alpha3/`](../api/v1alpha3/) | the ten kinds users apply, and the `CommitWindow` record the operator writes |
 | Reconcilers | [`internal/controller/`](../internal/controller/) | one per kind, plus shared condition and status helpers |
 | CommitRequest core | [`internal/controller/commitrequest_core.go`](../internal/controller/commitrequest_core.go) | serves a `CommitRequest` for both paths: the control-cluster reconciler, and the server that watches source clusters' requests through their `KubeProvider`s |
 | Access grants | [`internal/authz/`](../internal/authz/) | one admission decision per act, read from the grant lists on the referenced object (`allowedGitBranches`, `allowedGitTargets`, `allowedApplierClaims`) with the scope that applies, in their own package because several call sites need the same answer |

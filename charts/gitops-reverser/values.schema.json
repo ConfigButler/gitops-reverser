@@ -121,6 +121,10 @@
         "commitRequestTTL": {
           "type": "string",
           "description": "How long a CommitRequest is kept once it finishes, as a duration (e.g. 48h). Written onto the request as the configbutler.ai/delete-after annotation when it finishes; \"0\" writes none, so requests are kept."
+        },
+        "commitWindowTTL": {
+          "type": "string",
+          "description": "How long a CommitWindow record is kept once its outcome is recorded, as a duration (e.g. 48h). Written onto the record as the configbutler.ai/delete-after annotation; \"0\" writes none, so records are kept."
         }
       }
     },

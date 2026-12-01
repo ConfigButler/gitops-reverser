@@ -214,8 +214,15 @@ whole edit-through-the-API workstream started, and still holds the branch/sessio
 grouping strategies nothing else covers.
 [`commit-window-use-cases.md`](future/commit-window-use-cases.md) holds the three design
 statements commit windows answer to (every commit explainable from the branch queue, which leads;
-the API as source of truth; one window per branch), the personas, what each situation should
-commit, and the gaps, with what the first statement means for `CommitRequest`.
+the API as source of truth; one queue per branch, with each commit within one `GitTarget`), the
+personas, what each situation should commit, and the gaps, with what the first statement means for
+`CommitRequest`. [`idea-commit-window-records.md`](future/idea-commit-window-records.md) makes
+windows visible: a `CommitWindow` record per window, linked both ways with the `CommitRequest`
+that finished it, and where each commit-window concept lives.
+[`decision-commit-windows-per-gittarget.md`](future/decision-commit-windows-per-gittarget.md)
+records why a commit never spans `GitTarget`s (decided 2026-12-01), and
+[`decision-commitrequest-and-commitwindow.md`](future/decision-commitrequest-and-commitwindow.md)
+why `CommitRequest` and `CommitWindow` stay two kinds, and why the window keeps its name.
 [`ha-gittarget-distribution-plan.md`](future/ha-gittarget-distribution-plan.md) owns the durable
 journal, publication recovery, outage retention, and persistence/HA rollout. The branch worker
 event model owns execution semantics and the Git operation-deadline fix; its publication retry

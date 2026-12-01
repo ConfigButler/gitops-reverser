@@ -561,6 +561,14 @@ func dumpFailureDiagnostics() {
 		_, _ = fmt.Fprintf(GinkgoWriter, "Failed to get CommitRequests: %s\n", err)
 	}
 
+	By("Fetching CommitWindow diagnostics")
+	commitWindowsOutput, err := kubectlRun("get", "commitwindows.configbutler.ai", "--all-namespaces", "-o", "wide")
+	if err == nil {
+		_, _ = fmt.Fprintf(GinkgoWriter, "CommitWindows:\n%s", commitWindowsOutput)
+	} else {
+		_, _ = fmt.Fprintf(GinkgoWriter, "Failed to get CommitWindows: %s\n", err)
+	}
+
 	podNames, err := controllerPodNames()
 	if err != nil {
 		_, _ = fmt.Fprintf(GinkgoWriter, "Failed to get controller pod names: %s\n", err)

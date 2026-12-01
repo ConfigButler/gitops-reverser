@@ -363,3 +363,45 @@ Canonical reads:
 claims no actor and can attach only to an unnamed window. That does not itself determine the Git
 author: the attached watch window is configured-author (the committer) when watch attribution is
 disabled, or explicitly unresolved when watch attribution ran but could not name an actor.
+
+### CommitWindow (record)
+
+A `CommitWindow` is one object per commit window, written only by the operator. Like a `Job`, it
+does bounded work and its conditions are **monotonic**: they move forward once each and never back.
+It keeps the trio every kind in this project shares, and `status.outcome` stays the historical
+result beside them:
+
+| Window | Ready | Reconciling | Stalled | Reason |
+|---|---|---|---|---|
+| Collecting writes | Unknown | True | False | `CollectingWindow` |
+| Closed, its commit waiting for the push | Unknown | True | False | `WaitingForPush` |
+| `Committed`, `NoChange` | True | False | False | the outcome |
+| `Dropped`, `Refused`, `Interrupted` | False | False | True | the outcome |
+
+`Ready=False` with reason `Interrupted` means the record cannot establish that the window succeeded,
+not that Git refused the commit: the commit may have reached the remote anyway. There is one
+condition per type, never one per outcome.
+
+Its status moves with the workload, which the rule at the top of this page sends to metrics. It
+passes anyway, because the rule bounds a **configuration** object's status, and a `CommitWindow` is
+not one: like a Kubernetes `Event` or a `Job`, it is one object per occurrence, and the occurrence
+is a window. What the rule protects against stays bounded:
+
+- **Writes per window, not per write.** A create, at most one status write a second while the
+  window collects, one at its close, one at its outcome (after the `delete-after` stamp), and the
+  deletion once that stamp has passed: 48 hours by default, never with a TTL of `0`, and never for a
+  record whose `delete-after` an operator removed (see
+  [Records are deleted 48 hours after their outcome](../configuration.md#records-are-deleted-48-hours-after-their-outcome)).
+  A burst of writes becomes one API write, and the conditions ride the same writes.
+- **No feedback loop.** Nothing in the operator watches `CommitWindow`s; a sweep lists them once a
+  minute, a page at a time and uncached, to delete the expired ones and mark the orphaned ones
+  `Interrupted`. They are excluded from mirroring, or each record would commit and open a window of
+  its own.
+- **Bounded memory.** The writer holds at most 1,000 unwritten windows, and gives up the oldest
+  that ended first. Giving one up is counted in `gitopsreverser_commit_window_record_writes_total`
+  and logged. The sweep marks it `Interrupted` when its record exists; one given up before its
+  record was created has none.
+- **Never on the commit's path.** The branch worker hands each decision to the writer without
+  waiting, and a failed record write never holds a commit back.
+
+The design is in [idea-commit-window-records.md](../future/idea-commit-window-records.md#conditions).

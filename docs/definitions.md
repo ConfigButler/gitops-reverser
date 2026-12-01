@@ -39,7 +39,7 @@ Almost every naming mistake in this project's history came from one ambiguity: t
 without a side, or "namespace" without a direction. Fix the side first and the rest of the
 vocabulary follows.
 
-**Control cluster.** The cluster the operator runs in, and where its own ten kinds live. When a
+**Control cluster.** The cluster the operator runs in, and where its own eleven kinds live. When a
 document says "a namespace" with no qualifier, it means a control-cluster namespace. `CommitRequest`
 is the one operator kind that can also live on a source cluster, next to the edits it saves.
 
@@ -177,6 +177,13 @@ it commits. Only a write opens one; nothing else does. It closes on its `idleTim
 its `maxDuration` after opening, whichever comes first, or earlier for a flush, unless a
 `CommitRequest` holds it. Windows do not merge across authors, which is why attribution can be
 per-commit.
+
+**CommitWindow (record).** The operator's record of one commit window: what it collected, why it
+closed, and how it ended (`Committed`, `NoChange`, `Dropped`, `Refused` or `Interrupted`). Written
+only by the operator, one per window, in the window's `GitTarget` namespace; a record reports, and
+nothing reads it back. The window is the interval; the `CommitWindow` is its record. A
+`CommitRequest` that attached names its window in `status.commitWindow`, and the window names the
+request in `status.commitRequest`.
 
 **Attach.** What a `CommitRequest`, on the control cluster or on a source cluster, does to a commit
 window: it gives the window its message and

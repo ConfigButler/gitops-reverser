@@ -10,4 +10,5 @@ resources:
   - bases/configbutler.ai_gittargets.yaml
   - bases/configbutler.ai_kubeproviders.yaml
   - bases/configbutler.ai_commitrequests.yaml
+  - bases/configbutler.ai_commitwindows.yaml
   - bases/configbutler.ai_watchrules.yaml

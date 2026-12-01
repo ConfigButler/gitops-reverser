@@ -192,7 +192,7 @@ type CommitRequestReconciler struct {
 // deleted. It is written once, when the request finishes, and from then on the annotation alone
 // decides: remove it to keep the request, or edit it to move the deletion. A request that finished
 // before this annotation existed carries none and is never deleted.
-const CommitRequestDeleteAfterAnnotation = "configbutler.ai/delete-after"
+const CommitRequestDeleteAfterAnnotation = configbutleraiv1alpha3.DeleteAfterAnnotation
 
 // +kubebuilder:rbac:groups=configbutler.ai,resources=commitrequests,verbs=get;list;watch;patch;delete
 // +kubebuilder:rbac:groups=configbutler.ai,resources=commitrequests/status,verbs=get;update;patch

@@ -265,6 +265,13 @@ var (
 	// to log lines. timer_source keeps explicit saves from distorting the tuning of a target's own
 	// defaults.
 	GitCommitWindowsTotal metric.Int64Counter
+	// CommitWindowRecordWritesTotal counts the writes of CommitWindow records, labelled by {outcome}:
+	// `written` (an API write of a record landed), `retried` (one failed and is tried again with
+	// backoff) or `given_up` (a record's last state was dropped unwritten: the writer held more than
+	// it may, or the record could not be created). A record given up is found by the sweep and
+	// marked Interrupted. Records never hold a commit back, so this is the one place their trouble
+	// shows.
+	CommitWindowRecordWritesTotal metric.Int64Counter
 	// GitPushesTotal counts push CYCLES at their terminal end, labelled by {gitbranch_namespace,
 	// gitbranch_name, provider_*, outcome} where outcome is `pushed` or `failed`. A cycle that exhausts
 	// its replay retries was previously a log line and nothing else: the mirror stops advancing and
@@ -585,6 +592,7 @@ func registerCounters() error {
 		{"gitopsreverser_git_commit_failures_total", &GitCommitFailuresTotal},
 		{"gitopsreverser_git_writes_dropped_total", &GitWritesDroppedTotal},
 		{"gitopsreverser_git_commit_windows_total", &GitCommitWindowsTotal},
+		{"gitopsreverser_commit_window_record_writes_total", &CommitWindowRecordWritesTotal},
 		{"gitopsreverser_git_pushes_total", &GitPushesTotal},
 		{"gitopsreverser_git_push_retries_total", &GitPushRetriesTotal},
 		{"gitopsreverser_git_fetches_total", &GitFetchesTotal},

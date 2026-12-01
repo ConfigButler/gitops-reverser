@@ -213,6 +213,12 @@ func applyFinalizeResultToStatus(
 ) {
 	cr.Status.ObservedGeneration = cr.Generation
 	cr.Status.Branch = result.Branch
+	// Every request that attached names its window, whatever happened to it afterwards.
+	if result.Window != nil {
+		cr.Status.CommitWindow = &configv1alpha3.CommitWindowReference{
+			Name: result.Window.Name, Namespace: result.Window.Namespace,
+		}
+	}
 
 	if finalizeErr != nil {
 		reason := crReasonFinalizeFailed

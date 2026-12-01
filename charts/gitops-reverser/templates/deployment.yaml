@@ -105,6 +105,7 @@ spec:
             - --branch-buffer-max-size={{ .Values.controllerManager.branchBufferMaxSize }}
             - --git-refresh-interval={{ .Values.git.refreshInterval }}
             - --commit-request-ttl={{ .Values.controllerManager.commitRequestTTL }}
+            - --commit-window-ttl={{ .Values.controllerManager.commitWindowTTL }}
             {{- if .Values.servers.receiver.enabled }}
             - --receiver-bind-address={{ .Values.servers.receiver.bindAddress }}
             {{- end }}

@@ -103,6 +103,11 @@ controllerManager:
   # it finishes; remove or edit that annotation to keep one request or move its deletion. Set "0"
   # to write no annotation, so new requests are kept.
   commitRequestTTL: 48h
+  # How long a CommitWindow record is kept once its outcome is recorded, as a duration. Every
+  # commit window leaves one record behind. The controller writes the deletion time onto the record
+  # as the annotation configbutler.ai/delete-after; remove or edit that annotation to keep one
+  # record or move its deletion. Set "0" to write no annotation, so new records are kept.
+  commitWindowTTL: 48h
 
 # How the operator treats the Git remote.
 git:

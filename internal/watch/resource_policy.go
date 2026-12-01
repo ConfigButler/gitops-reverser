@@ -26,7 +26,10 @@ func isDefaultResourceExcluded(group, resource string) bool {
 		groupResourceKey("batch", "cronjobs"),
 		// A save is a request to GitOps Reverser, never state to mirror. A CommitRequest may sit in a
 		// namespace a WatchRule mirrors, on a source cluster as on the control cluster.
-		groupResourceKey("configbutler.ai", "commitrequests"):
+		groupResourceKey("configbutler.ai", "commitrequests"),
+		// A CommitWindow is GitOps Reverser's record of a window. Mirrored, each record would commit,
+		// and the commit would open a window of its own.
+		groupResourceKey("configbutler.ai", "commitwindows"):
 		return true
 	default:
 		return false

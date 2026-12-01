@@ -22,6 +22,7 @@ var commitRequestSchemaHashes = map[int]string{
 	1: "395df39c86bc4c0350eb2c476dd0ae02db2a7513f03962103416123b0cbb5476",
 	2: "41060fecb5109059cb04f03124c60d3166a1b3e8b55ee225382a556087a2f5fc",
 	3: "6795247be6a062dd48b356be3adceba8ccd0f5204e408c65e2f9b095c0718334",
+	4: "0efacf043af014cf000638b2e3af183dc0444d9beb396ad17793da318ca56819",
 }
 
 // commitRequestRevisionLine is the last line of the kind's description.

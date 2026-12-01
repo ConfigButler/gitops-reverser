@@ -5,6 +5,8 @@ package git
 import (
 	"slices"
 	"time"
+
+	"k8s.io/apimachinery/pkg/util/uuid"
 )
 
 // commitWindows is the set of commit windows a branch worker holds open, and what they are charged.
@@ -57,6 +59,8 @@ func (s *commitWindows) open(e Event, writer eventContentWriter, now time.Time) 
 	s.windowSeq++
 	w := newOpenWindow(e, writer)
 	w.seq = s.windowSeq
+	w.name = newWindowName(e.GitTargetName, now)
+	w.id = string(uuid.NewUUID())
 	w.openedAt = now
 	s.windows = append(s.windows, w)
 	return w

@@ -440,6 +440,10 @@ type PendingWrite struct {
 	decision uint64
 	// origin is what the write's outcome is settled against. See writeOrigin.
 	origin writeOrigin
+	// window is the record of the window this write closed, so the write's outcome reaches it
+	// (window_recorder.go). Nil for every other write, and once the outcome is recorded.
+	// Loop-goroutine only.
+	window *windowRef
 	// footprint is the footprint of the window the write closed, when that window was ever open
 	// beside another, proven again on the tree its first commit is planned on (proveBeforeCommit):
 	// that commit may change no file outside it (footprint.go). Nil for every other write.
