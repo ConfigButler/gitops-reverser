@@ -24,6 +24,10 @@ type record struct {
 	// (v1alpha3.CommitWindowIDAnnotation).
 	id        string
 	gitTarget string
+	// gitTargetUID is the UID of the GitTarget the window opened under, or empty when the worker
+	// could not read it. When set, the record is owned by that GitTarget, never by one recreated in
+	// its name; when empty, by whichever GitTarget holds the name when the record is created.
+	gitTargetUID string
 
 	status v1alpha3.CommitWindowStatus
 	// objects are the window's objects in the order they were first written; index finds one by key.
@@ -60,12 +64,13 @@ func (r *record) dirty() bool { return r.version != r.written }
 // newRecord is the record of a window that just opened.
 func newRecord(update git.WindowUpdate, seq uint64) *record {
 	r := &record{
-		key:       types.NamespacedName{Namespace: update.Namespace, Name: update.Name},
-		id:        update.ID,
-		gitTarget: update.GitTarget,
-		index:     map[git.WindowObjectKey]int{},
-		auditIDs:  map[string]bool{},
-		seq:       seq,
+		key:          types.NamespacedName{Namespace: update.Namespace, Name: update.Name},
+		id:           update.ID,
+		gitTarget:    update.GitTarget,
+		gitTargetUID: update.GitTargetUID,
+		index:        map[git.WindowObjectKey]int{},
+		auditIDs:     map[string]bool{},
+		seq:          seq,
 	}
 	openedAt := metav1.NewTime(update.At)
 	r.status.Branch = update.Branch

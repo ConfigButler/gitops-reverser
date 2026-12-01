@@ -12,6 +12,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
+	"github.com/ConfigButler/gitops-reverser/internal/retention"
 	"github.com/ConfigButler/gitops-reverser/internal/types"
 	"github.com/ConfigButler/gitops-reverser/internal/watch"
 )
@@ -178,7 +179,7 @@ const (
 	// DefaultCommitRequestTTL is how long a CommitRequest is kept once it finishes. Each save leaves
 	// one object behind, so without an expiry they accumulate in etcd for as long as the namespace
 	// lives. Two days leaves a weekend's worth of saves to inspect.
-	DefaultCommitRequestTTL = 48 * time.Hour
+	DefaultCommitRequestTTL = retention.DefaultTTL
 	// RequeueStreamSettleInterval is the requeue interval while a Ready GitTarget still
 	// has streams pending replay completion. Stream status is computed during reconcile, so
 	// this keeps status.streams fresh while watches converge.

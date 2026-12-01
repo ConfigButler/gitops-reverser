@@ -393,10 +393,10 @@ is a window. What the rule protects against stays bounded:
   record whose `delete-after` an operator removed (see
   [Records are deleted 48 hours after their outcome](../configuration.md#records-are-deleted-48-hours-after-their-outcome)).
   A burst of writes becomes one API write, and the conditions ride the same writes.
-- **No feedback loop.** Nothing in the operator watches `CommitWindow`s; a sweep lists them once a
-  minute, a page at a time and uncached, to delete the expired ones and mark the orphaned ones
-  `Interrupted`. They are excluded from mirroring, or each record would commit and open a window of
-  its own.
+- **No feedback loop.** Nothing in the operator watches `CommitWindow`s. A sweep lists them at
+  startup and a minute after each pass ends, a page at a time, uncached, and between the record
+  writes, to delete the expired ones and mark the orphaned ones `Interrupted`. They are excluded from
+  mirroring, or each record would commit and open a window of its own.
 - **Bounded memory.** The writer holds at most 1,000 unwritten windows, and gives up the oldest
   that ended first. Giving one up is counted in `gitopsreverser_commit_window_record_writes_total`
   and logged. The sweep marks it `Interrupted` when its record exists; one given up before its
@@ -404,4 +404,5 @@ is a window. What the rule protects against stays bounded:
 - **Never on the commit's path.** The branch worker hands each decision to the writer without
   waiting, and a failed record write never holds a commit back.
 
-The design is in [idea-commit-window-records.md](../future/idea-commit-window-records.md#conditions).
+Why the record has conditions at all is in
+[idea-commit-window-records.md](../future/idea-commit-window-records.md#conditions).

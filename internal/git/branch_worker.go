@@ -1423,8 +1423,9 @@ func (l *branchWorkerEventLoop) appendLiveEvent(event Event) {
 				"decision", decisionWindowOpened)
 			// One window, one GitTarget: snapshot that target's timers now, so a later edit to the
 			// target never moves a deadline already running.
-			timers, sources := l.w.commitWindowWithSources(
+			timers, sources, targetUID := l.w.commitWindowWithSources(
 				l.w.ctx, event.GitTargetName, event.GitTargetNamespace, l.defaultWindow)
+			window.gitTargetUID = targetUID
 			window.timers = windowTimers{
 				idle:  timers.idleTimeout,
 				maxAt: l.w.now().Add(timers.maxDuration),
@@ -3204,17 +3205,17 @@ func (w *BranchWorker) commitWindowFor(
 	targetName, targetNamespace string,
 	fallback commitWindowDefaults,
 ) commitWindowDefaults {
-	resolved, _ := w.commitWindowWithSources(ctx, targetName, targetNamespace, fallback)
+	resolved, _, _ := w.commitWindowWithSources(ctx, targetName, targetNamespace, fallback)
 	return resolved
 }
 
-// commitWindowWithSources is commitWindowFor, with where each timer came from: the GitTarget, or
-// the default.
+// commitWindowWithSources is commitWindowFor, with where each timer came from, the GitTarget or the
+// default, and the UID of the GitTarget it read: empty when it read none.
 func (w *BranchWorker) commitWindowWithSources(
 	ctx context.Context,
 	targetName, targetNamespace string,
 	fallback commitWindowDefaults,
-) (commitWindowDefaults, WindowTimersRecord) {
+) (commitWindowDefaults, WindowTimersRecord, string) {
 	sources := WindowTimersRecord{
 		Idle: fallback.idleTimeout, IdleSource: configv1alpha3.CommitWindowTimerSourceDefault,
 		Max: fallback.maxDuration, MaxSource: configv1alpha3.CommitWindowTimerSourceDefault,
@@ -3222,17 +3223,18 @@ func (w *BranchWorker) commitWindowWithSources(
 	// No client is legitimate — the CLI and the narrower unit tests run a worker with none — and it
 	// means there is no GitTarget to ask, not that the default is wrong.
 	if w.Client == nil || targetName == "" || targetNamespace == "" {
-		return fallback, sources
+		return fallback, sources, ""
 	}
 	target, err := w.getGitTarget(ctx, targetName, targetNamespace)
 	if err != nil {
 		w.Log.V(1).Info("Could not read GitTarget for its commit window, using the default",
 			"gitTarget", targetNamespace+"/"+targetName, "error", err.Error())
-		return fallback, sources
+		return fallback, sources, ""
 	}
+	targetUID := string(target.UID)
 	resolved := fallback
 	if target.Spec.Commit == nil || target.Spec.Commit.Window == nil {
-		return resolved, sources
+		return resolved, sources, targetUID
 	}
 	if idle := target.Spec.Commit.Window.IdleTimeout; idle != nil {
 		resolved.idleTimeout = idle.Duration
@@ -3242,7 +3244,7 @@ func (w *BranchWorker) commitWindowWithSources(
 		resolved.maxDuration = maxDuration.Duration
 		sources.Max, sources.MaxSource = maxDuration.Duration, configv1alpha3.CommitWindowTimerSourceGitTarget
 	}
-	return resolved, sources
+	return resolved, sources, targetUID
 }
 
 // LastRemoteObservation returns what the worker last proved about the target branch, and whether

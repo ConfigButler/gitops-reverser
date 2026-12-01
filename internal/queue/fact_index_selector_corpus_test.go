@@ -123,7 +123,12 @@ func TestRemoval_CapturedExitThenDeletion(t *testing.T) {
 		h := newFactIndexHarness(t, FactIndexConfig{})
 		h.publish(configMapFactStream(route), carol)
 		h.publish(configMapFactStream(route), bob)
-		h.waitForFacts(2)
+		// Wait for Bob's fact itself: a count is no proof, since Carol's alone fills two entries. An
+		// exact query at Bob's (uid, resourceVersion) only his fact answers: Carol's carries no
+		// resourceVersion.
+		bobInHand := corpusRemovalQuery(route, exit)
+		bobInHand.ExactCapable, bobInHand.Terminating = true, false
+		require.Equal(t, "bob@example.com", h.resolve(bobInHand).Fact.Author, "Bob's fact never arrived")
 		require.Equal(t, "bob@example.com", h.resolve(corpusRemovalQuery(route, exit)).Fact.Author)
 	})
 	t.Run("accepted risk: only the deletion's fact is in hand", func(t *testing.T) {

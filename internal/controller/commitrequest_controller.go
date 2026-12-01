@@ -19,6 +19,7 @@ import (
 	configbutleraiv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 	"github.com/ConfigButler/gitops-reverser/internal/git"
 	"github.com/ConfigButler/gitops-reverser/internal/queue"
+	"github.com/ConfigButler/gitops-reverser/internal/retention"
 	"github.com/ConfigButler/gitops-reverser/internal/watch"
 )
 
@@ -258,9 +259,10 @@ func (s typedCommitRequestStore) annotate(
 	return s.writer.Patch(ctx, cr, patch)
 }
 
-func (s typedCommitRequestStore) remove(ctx context.Context, cr *configbutleraiv1alpha3.CommitRequest) error {
-	uid, resourceVersion := cr.UID, cr.ResourceVersion
-	return s.writer.Delete(ctx, cr, client.Preconditions{UID: &uid, ResourceVersion: &resourceVersion})
+func (s typedCommitRequestStore) remove(
+	ctx context.Context, cr *configbutleraiv1alpha3.CommitRequest,
+) (bool, error) {
+	return retention.Delete(ctx, s.writer, cr)
 }
 
 // SetupWithManager sets up the controller with the Manager. Each step decides from the stored object

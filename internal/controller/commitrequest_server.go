@@ -27,6 +27,7 @@ import (
 
 	configbutleraiv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 	"github.com/ConfigButler/gitops-reverser/internal/queue"
+	"github.com/ConfigButler/gitops-reverser/internal/retention"
 	"github.com/ConfigButler/gitops-reverser/internal/watch"
 )
 
@@ -730,16 +731,23 @@ func (s dynamicCommitRequestStore) annotate(
 	return commitRequestInto(written, cr)
 }
 
-func (s dynamicCommitRequestStore) remove(ctx context.Context, cr *configbutleraiv1alpha3.CommitRequest) error {
-	uid, resourceVersion := cr.UID, cr.ResourceVersion
+func (s dynamicCommitRequestStore) remove(
+	ctx context.Context, cr *configbutleraiv1alpha3.CommitRequest,
+) (bool, error) {
 	err := s.resource.Namespace(cr.Namespace).Delete(ctx, cr.Name, metav1.DeleteOptions{
-		Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &resourceVersion},
+		Preconditions: retention.Preconditions(cr),
 	})
-	if apierrors.IsForbidden(err) && s.undeletable != nil {
+	switch {
+	case err == nil:
+		return true, nil
+	case apierrors.IsNotFound(err):
+		return false, nil
+	case apierrors.IsForbidden(err) && s.undeletable != nil:
 		s.undeletable(cr.Namespace)
-		return nil
+		return false, nil
+	default:
+		return false, err
 	}
-	return err
 }
 
 func commitRequestFromUnstructured(u *unstructured.Unstructured) (*configbutleraiv1alpha3.CommitRequest, error) {
