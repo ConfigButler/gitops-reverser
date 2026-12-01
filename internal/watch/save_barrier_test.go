@@ -169,6 +169,25 @@ func TestSaveBarrier_ASnapshotWithoutTheObjectAnswersOnceSettled(t *testing.T) {
 	assert.Equal(t, int32(1), delivered.Load())
 }
 
+// An object a snapshot and the save's list both left out, that the stream takes again after the list
+// before the snapshot settles, no longer holds the save: its event rides the worker's queue behind
+// the snapshot that removes it.
+func TestSaveBarrier_AnObjectBackAfterTheListIsNoLongerARemoval(t *testing.T) {
+	manager, progress, gitDest := deletionBarrierStream(t,
+		barrierListAt("31"), listedObject{uid: "back", rv: "15"})
+
+	var delivered atomic.Int32
+	_, err := manager.SaveBarrier(context.Background(), gitDest, "30", func() { delivered.Add(1) })
+	require.NoError(t, err)
+	settled := progress.adopt(map[k8stypes.UID]uint64{})
+	assert.Zero(t, delivered.Load(), "the snapshot that removes \"back\" is not settled")
+
+	progress.took("back", "35", false)
+	assert.Equal(t, int32(1), delivered.Load(), "the stream took \"back\" again after the list")
+	settled()
+	assert.Equal(t, int32(1), delivered.Load())
+}
+
 // A snapshot the worker discards is never settled. The fresh one that replaces it marks the object
 // again, and only its settling releases it: a late answer for the first does not.
 func TestSaveBarrier_ADiscardedSnapshotReleasesNothing(t *testing.T) {

@@ -119,7 +119,7 @@ only the API server knows what exists now. The list answers what the stream has 
    - **the removals**: every UID the stream holds, taken at or before the save, that the list does
      not show.
 3. **The stream answers** once `seen` has reached the mark and none of the removals is held any
-   more. It answers from its own step, right after it routed an event, so everything it routed is on
+   more as it was taken then. It answers from its own step, right after it routed an event, so everything it routed is on
    the worker's queue first.
 4. **The claim and the attach** follow once every stream answered, or after 10 seconds in all, lists
    included. A request that did not wait says so on its `Ready` message.
@@ -182,7 +182,9 @@ sequenceDiagram
 - **A left-out object stays held until its snapshot settles.** After a gap, a stream relists and
   enqueues a snapshot; the objects it leaves out are removed when the worker applies it. The worker
   can discard a snapshot that an apply made stale, and asks for a fresh one. Releasing the objects
-  at enqueue would let a save through before their removal.
+  at enqueue would let a save through before their removal. An object the stream takes again after
+  the list, before that snapshot settles, is no longer a removal the save waits for: its event rides
+  the worker's queue behind the snapshot.
 - **A stream past the save answers at once.** A watch hands on one collection in order, so a stream
   that has handled a version past the save's has handed on every write and removal before it. A
   snapshot that is still settling holds removals the stream cannot date, so it lists then.

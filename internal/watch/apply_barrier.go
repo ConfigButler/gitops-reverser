@@ -88,7 +88,10 @@ type streamProgress struct {
 // progressWaiter is one barrier waiting for a stream to reach mark, and to have handed the worker
 // the removal of every object in removals.
 type progressWaiter struct {
-	mark     uint64
+	mark uint64
+	// at is the list's resourceVersion: a removal is handed on once the stream no longer holds the
+	// object as it took it no later than the list.
+	at       uint64
 	removals []k8stypes.UID
 	deliver  func()
 }
@@ -195,7 +198,7 @@ func (p *streamProgress) reachedLocked(waiter progressWaiter) bool {
 		return false
 	}
 	for _, uid := range waiter.removals {
-		if _, held := p.held[uid]; held {
+		if at, held := p.held[uid]; held && at <= waiter.at {
 			return false
 		}
 	}
@@ -206,10 +209,11 @@ func (p *streamProgress) reachedLocked(waiter progressWaiter) bool {
 // the view shows: at once when it already has. A removal is an object the stream holds, taken no
 // later than the list, that the list does not show. It was deleted, or left the collection's
 // selection, before the list, and the stream has not handed that on yet. An object taken after the
-// list is no removal: the list could not have shown it.
+// list is no removal: the list could not have shown it. Nor is one taken again after the list, while
+// the snapshot that left it out settles: its event rides the worker's queue behind that snapshot.
 func (p *streamProgress) await(view collectionView, deliver func()) {
 	p.mu.Lock()
-	waiter := progressWaiter{mark: view.mark, deliver: deliver}
+	waiter := progressWaiter{mark: view.mark, at: view.at, deliver: deliver}
 	if view.uids != nil {
 		for uid, at := range p.held {
 			if _, listed := view.uids[uid]; !listed && at <= view.at {
