@@ -257,6 +257,25 @@ func TestWriter_RecordsAWindowFromOpenToOutcome(t *testing.T) {
 	assert.False(t, w.open(client.ObjectKeyFromObject(window)), "a record written to its end is let go")
 }
 
+// A window of a keyed change records its key in status.changeKey and in the label a client selects the
+// windows of its key with; a keyless window has neither.
+func TestWriter_RecordsTheChangeKey(t *testing.T) {
+	w, c, clock := newTestWriter(t, interceptor.Funcs{})
+	keyed, keyless := testTarget+"-keyed", testTarget+"-plain"
+	u := opened(keyed, clock.Now(), configMapWrite("web", "chg-edit-1.1"))
+	u.ChangeKey = "edit-1"
+	w.RecordWindow(u)
+	w.RecordWindow(opened(keyless, clock.Now(), configMapWrite("db", "a1")))
+	w.writeDue(context.Background())
+
+	window := get(t, c, keyed)
+	assert.Equal(t, "edit-1", window.Status.ChangeKey)
+	assert.Equal(t, "edit-1", window.Labels[v1alpha3.CommitWindowChangeKeyLabel])
+	window = get(t, c, keyless)
+	assert.Empty(t, window.Status.ChangeKey)
+	assert.NotContains(t, window.Labels, v1alpha3.CommitWindowChangeKeyLabel)
+}
+
 // An open window is written at most once a second; its close is written at once.
 func TestWriter_AnOpenWindowIsWrittenAtMostOnceASecond(t *testing.T) {
 	reader := initMetrics(t)

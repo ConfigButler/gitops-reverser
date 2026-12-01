@@ -214,6 +214,7 @@ func (l *branchWorkerEventLoop) handleAttachCommitRequest(req *AttachCommitReque
 		attribution:        req.Attribution,
 		gitTargetName:      req.GitTargetName,
 		gitTargetNamespace: req.GitTargetNamespace,
+		changeKey:          req.ChangeKey,
 		message:            req.Message,
 		seq:                l.crSeq,
 		attachDeadline:     l.w.now().Add(req.AttachTimeout),
@@ -224,9 +225,11 @@ func (l *branchWorkerEventLoop) handleAttachCommitRequest(req *AttachCommitReque
 	}
 	if earlier := l.saveInProgress(pcr, req.Attach); earlier != nil {
 		l.w.recordCommitRequestOutcome(id, FinalizeResult{Branch: l.w.Branch, Outcome: FinalizeSaveInProgress})
-		l.w.Log.Info("CommitRequest refused: an earlier save of the same author on the GitTarget is in progress",
+		l.w.Log.Info("CommitRequest refused: an earlier save of the same author and change key on the GitTarget "+
+			"is in progress",
 			"request", id.Namespace+"/"+id.Name, "earlier", earlier.id.Namespace+"/"+earlier.id.Name,
-			"author", req.Author.Username, "target", req.GitTargetNamespace+"/"+req.GitTargetName)
+			"author", req.Author.Username, "changeKey", req.ChangeKey,
+			"target", req.GitTargetNamespace+"/"+req.GitTargetName)
 		return
 	}
 	l.pendingCRs[id] = pcr
@@ -234,6 +237,7 @@ func (l *branchWorkerEventLoop) handleAttachCommitRequest(req *AttachCommitReque
 	l.w.Log.Info("CommitRequest registered with worker",
 		"request", id.Namespace+"/"+id.Name,
 		"author", req.Author.Username,
+		"changeKey", req.ChangeKey,
 		"target", req.GitTargetNamespace+"/"+req.GitTargetName,
 		"attach", string(req.Attach),
 		"attachTimeout", req.AttachTimeout.String())
@@ -264,10 +268,10 @@ func (l *branchWorkerEventLoop) handleAttachCommitRequest(req *AttachCommitReque
 }
 
 // saveInProgress returns the earlier request a newly registered one would race for one window, or nil.
-// That is one of the same author on the same GitTarget (sameSaver) that is still waiting for a window,
-// or that is collecting an open window. A request that asks for the Next window does not race one that
-// is collecting: it closes that window under the earlier request's message first. A request already
-// waiting for its push holds no window, so it races nothing.
+// That is one of the same author and change key on the same GitTarget (sameSaver) that is still
+// waiting for a window, or that is collecting an open window. A request that asks for the Next window
+// does not race one that is collecting: it closes that window under the earlier request's message
+// first. A request already waiting for its push holds no window, so it races nothing.
 func (l *branchWorkerEventLoop) saveInProgress(
 	pcr *pendingCommitRequest, attach v1alpha3.AttachPolicy,
 ) *pendingCommitRequest {
@@ -490,6 +494,7 @@ func (w *BranchWorker) buildEmptyCommitWrite(
 	return &PendingWrite{
 		Kind:          PendingWriteEmptyCommit,
 		CommitMessage: pcr.message,
+		ChangeKey:     pcr.changeKey,
 		CommitConfig: ResolveCommitConfig(provider.Spec.Commit).
 			WithTargetMessage(metadata.CommitMessage),
 		Signer:             signer,
@@ -529,6 +534,10 @@ func (l *branchWorkerEventLoop) resolveCommitRequest(id commitRequestID, result 
 		result.Branch = l.w.Branch
 	}
 	pcr := l.pendingCRs[id]
+	if pcr != nil && result.Err == nil {
+		// A request that ends without a window, or before its window closed, finishes its change here.
+		l.finishChange(pcr)
+	}
 	if pcr != nil && pcr.closedEarlyBy != "" {
 		result.WindowClosedEarly = pcr.closedEarlyBy.metricLabel()
 	}
@@ -537,6 +546,7 @@ func (l *branchWorkerEventLoop) resolveCommitRequest(id commitRequestID, result 
 		if pcr.window != "" {
 			result.Window = &WindowName{Name: pcr.window, Namespace: pcr.gitTargetNamespace}
 		}
+		result.EarlierWindows = pcr.earlierWindows
 	}
 	result.Timing.ResolvedAt = l.w.now()
 	l.w.recordCommitRequestOutcome(id, result)
@@ -551,6 +561,18 @@ func (l *branchWorkerEventLoop) resolveCommitRequest(id commitRequestID, result 
 		"commit", result.Commit,
 		"windowClosedEarly", result.WindowClosedEarly,
 		"err", result.Err)
+}
+
+// finishChange ends the request's keyed change: the request takes the windows of the change that
+// closed before it, and the change is forgotten, so a later write of the key starts a new one. It runs
+// once per request, when its window closes or, for a request that never attached, when it resolves.
+func (l *branchWorkerEventLoop) finishChange(pcr *pendingCommitRequest) {
+	if pcr.changeKey == "" || pcr.finishedChange {
+		return
+	}
+	pcr.finishedChange = true
+	pcr.earlierWindows = l.changes.earlier(pcr.change(), pcr.window)
+	l.changes.finished(pcr.change())
 }
 
 // rearmAttachTimer arms the timer for the earliest attach deadline among waiting requests, so a

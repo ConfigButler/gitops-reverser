@@ -109,8 +109,8 @@ Alert on that rate: the commit itself succeeds and no condition moves, so it is 
 ## Commit trailers
 
 Every commit can end with its account: the API requests GitOps Reverser observed for the objects
-the commit writes, how strongly it linked each one, and the save attached to the commit, if any,
-as [Git trailers](https://git-scm.com/docs/git-interpret-trailers):
+the commit writes, how strongly it linked each one, the change it belongs to, and the save attached
+to the commit, if any, as [Git trailers](https://git-scm.com/docs/git-interpret-trailers):
 
 ```text
 fix(shop): cart limit
@@ -121,6 +121,7 @@ Audit-ID-Weak: 9d4f2b17-3e6a-4c1d-8f0b-7a2e5c9d1b34 (name_only)
 Audit-Strong-Count: 2
 Audit-Weak-Count: 1
 Audit-Unattributed-Count: 0
+Change: cart-limit
 Commit-Request: team-a/save-7f3a 3c9e2d1a-6f0b-4e8c-a5d7-2b1f9e8c4a60
 ```
 
@@ -155,6 +156,7 @@ as the write that made it.
 | `Audit-Strong-Count` | Commit | How many records are strong |
 | `Audit-Weak-Count` | Commit | How many records are weak |
 | `Audit-Unattributed-Count` | Commit | How many records have no request |
+| `Change` | Commit of a keyed change | The [change key](configuration.md#saving-one-change-of-several) the commit's writes carried in their `Audit-ID`, or that the save of an empty commit named |
 | `Commit-Request` | Save attached to the commit's window, or the save of an empty commit no window reached in time, with a message of its own or not | `<namespace>/<name> <uid>`; a name can be reused, a UID cannot |
 
 - **IDs and counts measure different things.** An ID line names a request once, however many
@@ -201,8 +203,8 @@ Do not use plain `git interpret-trailers --parse` on a commit body: it stops at 
 message that has one returns nothing of the block.
 
 A save's `spec.message` cannot carry these keys itself: a line starting with any key that begins
-with `Audit-`, a prefix the account reserves, or with `Commit-Request`, followed by a colon is
-refused, in any case and with spaces before the colon, as git reads them. The API server refuses it when the `CommitRequest`
+with `Audit-`, a prefix the account reserves, or with `Commit-Request` or `Change`, followed by a
+colon is refused, in any case and with spaces before the colon, as git reads them. The API server refuses it when the `CommitRequest`
 is created, and the worker refuses it again before it commits. So is git's scissors line,
 `# ------------------------ >8 ------------------------` after any comment string: git reads no
 trailer past it, `--no-divider` included. A `---` line is allowed. A custom
@@ -220,6 +222,7 @@ The account is template data, so the `GitTarget` decides whether and where it ap
 | `.Requests` on each of `.Resources` | That resource's records, in arrival order |
 | `.Account` | `.Observed`, `.Strong`, `.Weak` and `.Unattributed` record counts, and `.AllObservedStrong` |
 | `.CommitRequest` | `.Namespace`, `.Name` and `.UID` of the save attached to the commit, with a message or not; empty fields when none is |
+| `.ChangeKey` | The change key of a keyed change's commit; empty for every other commit |
 
 A record is one request and resource association: one collection delete of ten objects is ten
 records with one audit ID. Each record has:

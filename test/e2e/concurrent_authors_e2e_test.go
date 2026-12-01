@@ -246,6 +246,86 @@ var _ = Describe("Concurrent Authors", Label("concurrent-authors", "commit-reque
 				"alice's window closed with path_conflict",
 			)
 		})
+
+		// Keyed saves (docs/future/commit-window-use-cases.md, "Saving: a change key on every write"): one
+		// person with two changes open at once, as in two tabs. Every write carries its change's key in
+		// its Audit-ID, so the worker holds a window per key, and each save names its key: two commits,
+		// each with its own message, its own files and a Change trailer, and a CommitWindow per change.
+		It("gives one person two changes open at once, saved under their keys, one commit each", func() {
+			seed := GinkgoRandomSeed()
+			keyA, keyB := fmt.Sprintf("tab-a-%d", seed), fmt.Sprintf("tab-b-%d", seed)
+			alice := author{user: "alice"}
+			tabA, tabB := newKeyedWriter(alice.user, keyA), newKeyedWriter(alice.user, keyB)
+			catalog := fmt.Sprintf("catalog-%d", seed)
+			search := fmt.Sprintf("search-%d", seed)
+			reviews := fmt.Sprintf("reviews-%d", seed)
+			file := func(name string) string {
+				return path.Join(basePath, p.ns, "apps/deployments", name+".yaml")
+			}
+			base := pulledHead(p.repo.CheckoutDir)
+
+			By("alice works in two tabs at once, each sending its change key")
+			tabA.create(p.ns, catalog)
+			tabB.create(p.ns, reviews)
+			tabA.create(p.ns, search)
+
+			By("the branch worker holds a window per change, and commits nothing")
+			expectOpenWindows(p.ns, 2)
+			Consistently(func(g Gomega) {
+				pullLatestRepoState(g, p.repo.CheckoutDir)
+				g.Expect(headOf(g, p.repo.CheckoutDir)).To(Equal(base),
+					"a window closed before its change was saved\n%s",
+					recentCommitDiagnostics(p.repo.CheckoutDir, basePath))
+			}, 6*time.Second, 2*time.Second).Should(Succeed())
+
+			By("alice saves each change under its key, with its own message")
+			const messageA, messageB = "feat: add the catalog and search", "feat: add reviews"
+			alice.kubectl(p.ns, keyedCommitRequestManifest(p.ns, "save-tab-b", p.gitTarget, messageB, keyB, "8s"),
+				"create", "-f", "-")
+			alice.kubectl(p.ns, keyedCommitRequestManifest(p.ns, "save-tab-a", p.gitTarget, messageA, keyA, "8s"),
+				"create", "-f", "-")
+			shaB := awaitSave(p, "save-tab-b")
+			shaA := awaitSave(p, "save-tab-a")
+
+			By("each change is one commit: its message, its files, its Change trailer")
+			Eventually(func(g Gomega) {
+				pullLatestRepoState(g, p.repo.CheckoutDir)
+				diagnostics := recentCommitDiagnostics(p.repo.CheckoutDir, basePath)
+				g.Expect(commitsSince(g, p.repo.CheckoutDir, base)).To(ConsistOf(shaA, shaB),
+					"exactly the two saves were committed\n%s", diagnostics)
+				author{user: alice.user, message: messageA}.expectCommit(g, p.repo.CheckoutDir, shaA,
+					file(catalog), file(search))
+				author{user: alice.user, message: messageB}.expectCommit(g, p.repo.CheckoutDir, shaB, file(reviews))
+				g.Expect(commitTrailerValues(g, p.repo.CheckoutDir, shaA, "Change")).To(Equal([]string{keyA}))
+				g.Expect(commitTrailerValues(g, p.repo.CheckoutDir, shaB, "Change")).To(Equal([]string{keyB}))
+				g.Expect(commitTrailerValues(g, p.repo.CheckoutDir, shaA, "Audit-ID-Strong")).
+					To(HaveEach(HavePrefix("chg-"+keyA+".")), "every write of the change is named by its own ID")
+				for _, sha := range []string{shaA, shaB} {
+					expectEveryRecordStrong(g, p.repo.CheckoutDir, sha)
+				}
+			}, time.Minute, 2*time.Second).Should(Succeed())
+
+			By("each change has one CommitWindow, selected by its key and named by its save")
+			for save, key := range map[string]string{"save-tab-a": keyA, "save-tab-b": keyB} {
+				Eventually(func(g Gomega) {
+					windows, err := kubectlRunInNamespace(
+						p.ns,
+						"get",
+						"commitwindows",
+						"-l",
+						"configbutler.ai/change-key="+key,
+						"-o",
+						"jsonpath={range .items[*]}{.metadata.name} {.status.changeKey} {.status.outcome}{\"\\n\"}{end}",
+					)
+					g.Expect(err).NotTo(HaveOccurred())
+					named, err := kubectlRunInNamespace(p.ns, "get", "commitrequest", save,
+						"-o", "jsonpath={.status.commitWindow.name}")
+					g.Expect(err).NotTo(HaveOccurred())
+					g.Expect(nonEmptyTrimmedLines(windows)).To(Equal([]string{named + " " + key + " Committed"}),
+						"the change's one window, committed, is the one its save names")
+				}, time.Minute, 2*time.Second).Should(Succeed())
+			}
+		})
 	})
 
 // awaitSave waits for the named CommitRequest to be committed and pushed, and returns its commit.

@@ -31,6 +31,8 @@ const (
 	trailerAuditUnattributedCount = "Audit-Unattributed-Count"
 	// trailerCommitRequest names the save attached to the commit's window, with a message or not.
 	trailerCommitRequest = "Commit-Request"
+	// trailerChange names the change the commit belongs to: the change key its writes carried.
+	trailerChange = "Change"
 )
 
 // CommitAccount is the count of a commit's records by the strength of their match. It is derived from the records every
@@ -96,6 +98,7 @@ func (d LiveCommitMessageData) Account() CommitAccount {
 //     before the line's last " (", whatever it contains; one ID linked by two matches has two lines;
 //   - Audit-Strong-Count, Audit-Weak-Count and Audit-Unattributed-Count, record counts, zero
 //     included: together they say whether every record is strong;
+//   - Change, the commit's change key, when its writes carried one;
 //   - Commit-Request, when a save is attached, whether or not it set the message.
 //
 // With attribution off, or no record at all, there is no Audit-* line: nothing was attempted. No
@@ -113,6 +116,10 @@ func (d LiveCommitMessageData) Trailers() string {
 			fmt.Sprintf("%s: %d", trailerAuditStrongCount, account.Strong),
 			fmt.Sprintf("%s: %d", trailerAuditWeakCount, account.Weak),
 			fmt.Sprintf("%s: %d", trailerAuditUnattributedCount, account.Unattributed))
+	}
+	// A key is a DNS label (ValidChangeKey), so it cannot add a line of its own either.
+	if d.ChangeKey != "" && ValidChangeKey(d.ChangeKey) {
+		lines = append(lines, fmt.Sprintf("%s: %s", trailerChange, d.ChangeKey))
 	}
 	if request := d.CommitRequest; request.UID != "" {
 		lines = append(lines, fmt.Sprintf("%s: %s/%s %s", trailerCommitRequest, request.Namespace, request.Name,

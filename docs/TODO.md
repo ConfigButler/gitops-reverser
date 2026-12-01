@@ -75,11 +75,10 @@ green in CI on PR #476.
 
 Their argument for each is in [gitops-api-open-asks.md](future/gitops-api-open-asks.md).
 
-- [ ] **Keyed writes and keyed saves** (replaces #45): a change key in a write's `Audit-ID`
+- [x] **Keyed writes and keyed saves** (replaces #45): a change key in a write's `Audit-ID`
   (`chg-<key>.<n>`), windows keyed by it as well, `CommitRequest.spec.changeKey`,
-  `CommitWindow.status.changeKey`, and a `Change` trailer. The commit account, the save barrier and
-  `CommitWindow` records it builds on are built (#498, #500, #501).
-  [Where this stands](future/commit-window-use-cases.md#where-this-stands).
+  `CommitWindow.status.changeKey`, and a `Change` trailer.
+  [Saving one change of several](configuration.md#saving-one-change-of-several).
 - [ ] **#48**: a key or reason on the write through an annotation a `ValidatingAdmissionPolicy`
   copies into the audit event, for clients that can't set headers. After keyed writes.
 - [ ] **#34**: an e2e with an in-cluster applier and a remote source cluster, provoking one apply

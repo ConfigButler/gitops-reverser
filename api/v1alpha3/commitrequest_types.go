@@ -23,7 +23,7 @@ import (
 // including one that only touches metadata — was rejected as a spec change.
 // CommitRequestWindow compares its durations as durations, which compares what
 // the fields mean instead of how they were spelled.
-// +kubebuilder:validation:XValidation:rule="self.gitTargetRef == oldSelf.gitTargetRef && has(self.message) == has(oldSelf.message) && (!has(self.message) || self.message == oldSelf.message) && has(self.window) == has(oldSelf.window) && has(self.whenNothingToCommit) == has(oldSelf.whenNothingToCommit) && (!has(self.whenNothingToCommit) || self.whenNothingToCommit == oldSelf.whenNothingToCommit) && has(self.catchUp) == has(oldSelf.catchUp) && (!has(self.catchUp) || self.catchUp == oldSelf.catchUp)",message="CommitRequest spec is immutable after creation"
+// +kubebuilder:validation:XValidation:rule="self.gitTargetRef == oldSelf.gitTargetRef && has(self.message) == has(oldSelf.message) && (!has(self.message) || self.message == oldSelf.message) && has(self.window) == has(oldSelf.window) && has(self.whenNothingToCommit) == has(oldSelf.whenNothingToCommit) && (!has(self.whenNothingToCommit) || self.whenNothingToCommit == oldSelf.whenNothingToCommit) && has(self.catchUp) == has(oldSelf.catchUp) && (!has(self.catchUp) || self.catchUp == oldSelf.catchUp) && has(self.changeKey) == has(oldSelf.changeKey) && (!has(self.changeKey) || self.changeKey == oldSelf.changeKey)",message="CommitRequest spec is immutable after creation"
 // +kubebuilder:validation:XValidation:rule="!has(self.whenNothingToCommit) || self.whenNothingToCommit != 'CommitEmpty' || has(self.message)",message="whenNothingToCommit: CommitEmpty requires spec.message, because a message is all an empty commit records"
 type CommitRequestSpec struct {
 	// GitTargetRef names the GitTarget whose commit window this request
@@ -46,17 +46,37 @@ type CommitRequestSpec struct {
 	// characters are rejected.
 	//
 	// A line may not start with a key that begins with Audit-, or with
-	// Commit-Request, followed by a colon, in any case: the commit ends with
-	// those trailers, and GitOps Reverser writes them itself. Nor may it
-	// hold git's scissors line, which hides every trailer after it.
+	// Commit-Request or Change, followed by a colon, in any case: the commit
+	// ends with those trailers, and GitOps Reverser writes them itself. Nor
+	// may it hold git's scissors line, which hides every trailer after it.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=1024
 	// +kubebuilder:validation:Pattern=`^[^\x00-\x09\x0B-\x1F\x7F]*$`
 	// +kubebuilder:validation:XValidation:rule="self.matches(r'[^\\s\\x{0085}\\x{00A0}\\x{1680}\\x{2000}-\\x{200A}\\x{2028}\\x{2029}\\x{202F}\\x{205F}\\x{3000}]')",message="message must contain a non-whitespace character"
-	// +kubebuilder:validation:XValidation:rule="!self.matches(r'(?im)^(audit-[a-z0-9-]+|commit-request) *:')",message="message must not contain a line starting with an Audit- key or Commit-Request followed by a colon: GitOps Reverser writes those trailers itself"
+	// +kubebuilder:validation:XValidation:rule="!self.matches(r'(?im)^(audit-[a-z0-9-]+|commit-request|change) *:')",message="message must not contain a line starting with an Audit- key, Commit-Request or Change followed by a colon: GitOps Reverser writes those trailers itself"
 	// +kubebuilder:validation:XValidation:rule="!self.contains('------------------------ >8 ------------------------')",message="message must not contain git's scissors line: git reads no trailer after it"
 	Message string `json:"message,omitempty"`
+
+	// ChangeKey names the change this request saves: the request attaches
+	// only to a window of its author that collects writes sent with this key,
+	// and two requests of one author with different keys run side by side. A
+	// write carries the key in its Audit-ID header, as "chg-<key>.<n>" with
+	// <n> different for every request. Omitted, the request attaches to the
+	// author's window of writes sent without a key.
+	//
+	// A key is a name, not a lock: written again after its request ended, it
+	// opens a new window. A key someone else sends is their own change.
+	//
+	// Lowercase letters, digits and "-", starting and ending with a letter or
+	// digit, at most 63 characters. A source cluster needs this CRD at schema
+	// revision 5 or later; send the request with strict field validation, so
+	// an older CRD refuses the field instead of dropping it.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	ChangeKey string `json:"changeKey,omitempty"`
 
 	// The default is spelled out rather than {} because the API server checks a default against
 	// the block's CEL rules without applying the nested field defaults first.
@@ -297,6 +317,17 @@ type CommitRequestStatus struct {
 	// +optional
 	CommitWindow *CommitWindowReference `json:"commitWindow,omitempty"`
 
+	// EarlierCommitWindows names, oldest first, the windows of this request's
+	// change that closed before the request ended: the change split, and they
+	// committed without spec.message. A window closes early on its own
+	// timers, or when another change wrote an object it held. Only a request
+	// with spec.changeKey lists any, at most the 10 newest. Set once the
+	// request ends.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=10
+	EarlierCommitWindows []CommitWindowReference `json:"earlierCommitWindows,omitempty"`
+
 	// AppliedRevision is the revision the GitTarget's applier reported applying
 	// for this request, as in a Kustomization's status.lastAppliedRevision. It
 	// holds the request's commit, and may be a later one. Set once Applied is
@@ -333,7 +364,7 @@ type CommitRequestStatus struct {
 // spec is immutable, and status.commit reports the commit once it is on the
 // remote.
 //
-// Schema revision 4, compatible from revision 2.
+// Schema revision 5, compatible from revision 5.
 type CommitRequest struct {
 	metav1.TypeMeta `json:",inline"`
 
@@ -375,8 +406,8 @@ func (s *CommitRequest) GitTargetKey() types.NamespacedName {
 // schema this operator was built with, and the oldest revision it can serve: the last line of the
 // kind's description.
 const (
-	CommitRequestSchemaRevision = 4
-	CommitRequestSchemaFloor    = 2
+	CommitRequestSchemaRevision = 5
+	CommitRequestSchemaFloor    = 5
 )
 
 func init() {

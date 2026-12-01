@@ -12,7 +12,7 @@ import (
 // commitWindows is the set of commit windows a branch worker holds open, and what they are charged.
 // Every path that reads a window says which one it means, or all of them.
 //
-// Several windows may be open side by side, one per author on the GitTarget, while their footprints
+// Several windows may be open side by side, one per author and change key on the GitTarget, while their footprints
 // are proven not to overlap (footprint.go, docs/design/concurrent-author-windows.md). A write that
 // cannot be admitted beside a window closes that window first (blocking). Windows that one trigger
 // closes close oldest first, by the sequence number each took when it opened, never by map order or
@@ -66,8 +66,17 @@ func (s *commitWindows) open(e Event, writer eventContentWriter, now time.Time) 
 	return w
 }
 
-// forWrite returns the open window the write e joins, or nil when it must open one.
+// forWrite returns the open window the write e joins, or nil when it must open one: the window of its
+// author and change key. A keyless write of an object one of its author's keyed windows holds joins
+// that window instead: its content is in the object's version anyway, and the trailers account for it.
 func (s *commitWindows) forWrite(e Event) *openWindow {
+	if e.ChangeKey == "" {
+		for _, w := range s.windows {
+			if w.ChangeKey != "" && w.sameAuthor(e) && w.holds(e) {
+				return w
+			}
+		}
+	}
 	for _, w := range s.windows {
 		if w.canAppend(e) {
 			return w
@@ -97,14 +106,15 @@ func (s *commitWindows) forRequest(p *pendingCommitRequest) *openWindow {
 	return nil
 }
 
-// foreignTo returns the oldest open window the request may not attach to, while none it may attach
-// to is open, or nil. A window of the request's own author stands in no other author's way.
+// foreignTo returns the oldest open window of another author or GitTarget, while none the request may
+// attach to is open, or nil. A window of the request's own author stands in no other author's way,
+// whatever its change key.
 func (s *commitWindows) foreignTo(p *pendingCommitRequest) *openWindow {
 	if s.forRequest(p) != nil {
 		return nil
 	}
 	for _, w := range s.windows {
-		if !p.matchesWindow(w) {
+		if !p.sameAuthorAs(w) {
 			return w
 		}
 	}

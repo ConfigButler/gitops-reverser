@@ -25,26 +25,23 @@ belongs to, and a save finishes that change, and only that change.
 | A `CommitWindow` per window | Every window is visible, with what it collected, why it closed and what it published, including windows that end without a commit; linked both ways with the `CommitRequest` that finished it (`CommitRequest.status.commitWindow`) | #501, [idea-commit-window-records.md](idea-commit-window-records.md) |
 | One owner for the records | Every change to a record is made from one loop; a record is bound to the UID of the `GitTarget` that opened its window; CommitRequests and CommitWindows share `internal/retention` | #503 |
 | Two decisions | A commit stays within one `GitTarget`; `CommitRequest` and `CommitWindow` stay two kinds, and clients never create a `CommitWindow` | [decision-commit-windows-per-gittarget.md](decision-commit-windows-per-gittarget.md), [decision-commitrequest-and-commitwindow.md](decision-commitrequest-and-commitwindow.md) |
+| Keyed writes and keyed saves | A write names its change in its `Audit-ID` (`chg-<key>.<n>`); windows are keyed by `GitTarget`, author and change key; `CommitRequest.spec.changeKey` finishes one change; `status.earlierCommitWindows`, `CommitWindow.status.changeKey` and its label, and a `Change` trailer report it | [saving one change of several](../configuration.md#saving-one-change-of-several) |
 
-The tests that pin what a key needs on the way in exist already: a structured `Audit-ID`
-(`chg-<key>.<n>`) reaches the author fact byte for byte
-([author_fact_audit_id_test.go](../../internal/queue/author_fact_audit_id_test.go)).
+How the keyed step answered what the design left open:
 
-### Next: keyed writes and keyed saves
+- **Key syntax:** a DNS label, at most 63 characters, after the prefix `chg-` and before the first
+  `.`. Anything else in an `Audit-ID` is keyless. A key is also a valid label value, which is what
+  lets a client select its `CommitWindow`s with `configbutler.ai/change-key=<key>`.
+- **A keyed save that finds only its author's other windows** ends `NoWindow`, not `WindowMismatch`:
+  those windows stand in no other author's way.
+- **The earlier windows a save lists** are the change's windows that closed before the save finished
+  it, remembered by the branch worker (up to 10 per change, 256 changes), and forgotten when the
+  save finishes the change, so a key used again lists none of the previous change's.
+- **Source clusters:** the `CommitRequest` schema is at revision 5, compatible from 5. Nothing reads
+  the floor at runtime yet, so a client that sends keys creates its requests with strict field
+  validation; an older CRD then refuses `spec.changeKey` instead of dropping it.
 
-Nothing of it is built. The model is in [saving: a change key on every write](#saving-a-change-key-on-every-write),
-the lifecycle in [changes, windows and saves](#changes-windows-and-saves). In one PR:
-
-- **The key on the write.** Parsed from the write's `Audit-ID` (a fixed prefix and a separator,
-  `chg-<key>.<n>`), carried on the event from its audit fact, like the author.
-- **The window key gains it.** Windows are keyed by `GitTarget`, author and change key. A keyless
-  write joins its author's keyless window, or the change, when it touches an object the change
-  holds.
-- **`CommitRequest.spec.changeKey`.** A save names the key it finishes and attaches to the newest
-  open window of its author and key. A save without a key behaves as today.
-- **`CommitWindow.status.changeKey`**, so a frontend watches the windows of its key, and the save's
-  status lists the earlier windows of its key when the change split.
-- **A `Change` trailer** with the key, beside the commit account.
+### Next
 
 Later, and on its own: the annotation carrier (gitops-api ask #48), a `ValidatingAdmissionPolicy`
 that copies a key or reason into the write's audit annotations, for clients that can't set headers.
@@ -202,7 +199,7 @@ Two consequences run through the rest of the page:
 ### 3. One queue per branch; a commit stays within one `GitTarget`
 
 Every `GitTarget` that writes a branch feeds the same branch worker, through one ordered queue. A
-commit stays within one `GitTarget`: a window is keyed by `GitTarget` and author, and never holds two
+commit stays within one `GitTarget`: a window is keyed by `GitTarget`, author and change key, and never holds two
 targets' writes. This was decided on 2026-12-01
 ([the decision](decision-commit-windows-per-gittarget.md)): few known cases need one commit across
 targets, and since each `GitTarget` watches one cluster, such windows would also cross clusters,
@@ -341,8 +338,6 @@ Situations a design has to answer before it is built. Each row names the decisio
 
 | Situation | Decision it tests |
 | --- | --- |
-| A save arrives after its keyed window already committed | The late save's outcome, and who owns the message ([changes, windows and saves](#changes-windows-and-saves)) |
-| The same key keeps going after a forced close | How one change relates to several windows, and how the split is reported |
 | A key annotation stays on an object through a later, unrelated edit | Whether object metadata can carry per-request intent ([how a key travels](#how-a-key-travels)) |
 | The push succeeds, but the `CommitWindow` or `CommitRequest` status write fails | Commit success against diagnostic completeness: the record ends `Interrupted`, the commit stands |
 | Two objects in separate files, one depending on the other (a Deployment and its `ConfigMap`) | Content independence against a usable intermediate state: separate files are not separate changes |
@@ -350,7 +345,8 @@ Situations a design has to answer before it is built. Each row names the decisio
 
 ## What else could a window group by
 
-Today a window is keyed by **(`GitTarget`, author)**. The author is whoever the audit fact named,
+Today a window is keyed by **(`GitTarget`, author, change key)**; this section was written when it was
+**(`GitTarget`, author)**, and the change key is the finer key it arrived at. The author is whoever the audit fact named,
 at any match strength: a write linked by a weak match joins the same window as one linked by a
 strong match, and the commit account tells the two apart. A write whose author was not found counts
 as an author of its own (unresolved), so it never lands in a named person's commit. A new key can
@@ -394,8 +390,8 @@ The window never opens on the save: only writes open a window
 
 ## Saving: a change key on every write
 
-Status: **direction decided (2026-11-30), details open, not built.** The trailers and the save
-barrier it builds on are built ([where this stands](#where-this-stands)). Grouping lives on the writes. Each write
+Status: **built (2026-12-01)**, with the header carrier only; the annotation carrier (#48) and two
+messages under one key are open ([where this stands](#where-this-stands)). Grouping lives on the writes. Each write
 carries what it belongs to, and no queue entry refers to other entries. This section designs saving
 from that rule and the three design statements, and then checks it against every gitops-api ask.
 

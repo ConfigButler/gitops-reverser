@@ -1153,6 +1153,9 @@ type branchWorkerEventLoop struct {
 	savedCatchUps map[itypes.ResourceReference]map[commitRequestID]string
 	// crSeq numbers registrations, so competing requests attach first come, first served.
 	crSeq uint64
+	// changes is the windows of each keyed change that closed before a save finished it. Loop-goroutine
+	// only.
+	changes changeHistory
 	// refusalTimer fires at the earliest deadline in refusalPending. See refusal_reapply.go.
 	refusalTimer *time.Timer
 	// refusalPending holds one entry per GitTarget and watched collection with a coalesced reapply
@@ -1417,6 +1420,7 @@ func (l *branchWorkerEventLoop) appendLiveEvent(event Event) {
 				"window", window.seq,
 				"branch", l.w.Branch,
 				"author", event.UserInfo.Username,
+				"changeKey", event.ChangeKey,
 				"gitTarget", event.GitTargetNamespace+"/"+event.GitTargetName,
 				"resource", event.Identifier.String(),
 				"footprint", footprintString(proven),
@@ -1674,6 +1678,7 @@ func (l *branchWorkerEventLoop) finalizeWindow(window *openWindow, reason window
 	// its collection time never includes the commit.
 	l.w.recordWindowClosed(window, reason)
 	l.recordWindowClosed(window, reason)
+	l.closeChangeWindow(window)
 	events := window.orderedEvents()
 	windowAuthor := window.Author
 	targetName, targetNamespace := window.GitTarget, window.GitTargetNamespace
@@ -1704,6 +1709,7 @@ func (l *branchWorkerEventLoop) finalizeWindow(window *openWindow, reason window
 		"windowTarget", windowTarget,
 		"window", window.seq,
 		"branch", l.w.Branch,
+		"changeKey", window.ChangeKey,
 		"events", len(events),
 		"windowBytes", window.bytes,
 		"pendingWrites", len(l.pendingWrites),
@@ -1723,6 +1729,7 @@ func (l *branchWorkerEventLoop) finalizeWindow(window *openWindow, reason window
 		return
 	}
 	pendingWrite.CommitMessage = effectiveMessage
+	pendingWrite.ChangeKey = window.ChangeKey
 	pendingCR, proceed := l.gateBuiltWindow(window, pendingCR, pendingWrite.Target(), reason)
 	if !proceed {
 		return
@@ -1749,6 +1756,22 @@ func (l *branchWorkerEventLoop) finalizeWindow(window *openWindow, reason window
 		"footprint", footprintString(pendingWrite.footprint),
 		"events", len(events),
 		"pendingWrites", len(l.pendingWrites))
+}
+
+// closeChangeWindow accounts for a closing window of a keyed change: a save attached to it finishes the
+// change here, and takes the change's earlier windows; without one, the window is an earlier window of
+// the change, for the save that finishes it later.
+func (l *branchWorkerEventLoop) closeChangeWindow(window *openWindow) {
+	if window.ChangeKey == "" {
+		return
+	}
+	if window.pendingCR != nil {
+		if pcr := l.pendingCRs[*window.pendingCR]; pcr != nil {
+			l.finishChange(pcr)
+			return
+		}
+	}
+	l.changes.closed(window)
 }
 
 // closingFootprint marks the closing window's write for the check before its commit when the window

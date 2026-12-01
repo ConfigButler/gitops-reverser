@@ -18,6 +18,11 @@ import (
 // carries the ID of the window it is writing.
 const CommitWindowIDAnnotation = "configbutler.ai/commit-window-id"
 
+// CommitWindowChangeKeyLabel carries the change key of a window that collects a keyed change, written
+// when the record is created, so a client watches the windows of its key with a label selector. A
+// change key is a DNS label, so it is always a valid label value.
+const CommitWindowChangeKeyLabel = "configbutler.ai/change-key"
+
 // The condition reasons of a CommitWindow while it has no outcome. Once it has one, the reason is the
 // outcome.
 const (
@@ -361,6 +366,14 @@ type CommitWindowStatus struct {
 	// event of the write that opened it.
 	// +optional
 	Author *CommitWindowAuthor `json:"author,omitempty"`
+
+	// ChangeKey is the change the window collects: the key its author's
+	// writes carried in their Audit-ID header. One change may have several
+	// windows, when one closed before its author was done; the
+	// configbutler.ai/change-key label selects them. Omitted for a window of
+	// writes sent without a key.
+	// +optional
+	ChangeKey string `json:"changeKey,omitempty"`
 
 	// OpenedAt is when the write that opened the window arrived.
 	// +optional

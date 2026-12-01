@@ -343,9 +343,12 @@ type ResolvedTargetMetadata struct {
 
 // PendingWrite is the unit retained until a push succeeds.
 type PendingWrite struct {
-	Kind               PendingWriteKind
-	Events             []Event
-	CommitMessage      string
+	Kind          PendingWriteKind
+	Events        []Event
+	CommitMessage string
+	// ChangeKey is the change the write commits: its window's key, or the key of the CommitRequest an
+	// empty commit records. Empty for every other write.
+	ChangeKey          string
 	CommitConfig       CommitConfig
 	Signer             gogit.Signer
 	GitTargetName      string
@@ -779,6 +782,11 @@ type Event struct {
 	// the only assignment outside tests.
 	Attribution AttributionOutcome
 
+	// ChangeKey is the change the write belongs to, from the Audit-ID of the request attribution
+	// matched it to (ChangeKeyFromAuditID); empty for a keyless write, and whenever no request was
+	// matched. Stamped by attachAuthor with the author.
+	ChangeKey string
+
 	// Path is the POSIX-like relative path prefix for this event's files.
 	// This comes from the GitTarget that claimed this event.
 	// Empty string means write to repository root.
@@ -1028,6 +1036,9 @@ type LiveCommitMessageData struct {
 	// CommitRequest names the save attached to the commit's window, whether or not it set the
 	// message; every field is empty when no save is attached.
 	CommitRequest CommitRequestRef
+	// ChangeKey is the change the commit belongs to: the key its writes carried in their Audit-ID, or
+	// the key of the save an empty commit records. Empty for a keyless commit.
+	ChangeKey string
 	// The commit's account is derived from Resources, never stored beside it: see Requests, Account
 	// and Trailers (commit_trailers.go).
 }

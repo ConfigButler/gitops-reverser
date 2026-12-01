@@ -172,11 +172,21 @@ full term wherever a parent *resource* could be meant. Not "base", which names a
 base and base trust, and not "source", which names the source cluster. Once the write branch exists,
 the parent branch is not followed.
 
-**Commit window.** The interval a branch worker batches one author's writes to one target over before
-it commits. Only a write opens one; nothing else does. It closes on its `idleTimeout` of silence or
-its `maxDuration` after opening, whichever comes first, or earlier for a flush, unless a
-`CommitRequest` holds it. Windows do not merge across authors, which is why attribution can be
-per-commit.
+**Commit window.** The interval a branch worker batches one author's writes to one target, under one
+change key or none, over before it commits. Only a write opens one; nothing else does. It closes on
+its `idleTimeout` of silence or its `maxDuration` after opening, whichever comes first, or earlier
+for a flush, unless a `CommitRequest` holds it. Windows do not merge across authors, which is why
+attribution can be per-commit.
+
+**Change.** What a person meant to save as one, named by its change key: one author's writes to one
+`GitTarget` under one key. Logical: the branch worker holds no object for it. One change can take
+several commit windows, when one closes before the person is done (the change splits), and a save
+finishes it. Not "session" or "transaction", which promise isolation a change does not have.
+
+**Change key.** The name a client gives a change: a DNS label it sends in each write's `Audit-ID`
+header as `chg-<key>.<n>`, and in `CommitRequest.spec.changeKey`. A name, not a lock: matched with
+the author, never alone, and free to use again once a save finished the change. `ChangeKey` in Go,
+`changeKey` in the API, the `Change` trailer in Git. Never a metric label.
 
 **CommitWindow (record).** The operator's record of one commit window: what it collected, why it
 closed, and how it ended (`Committed`, `NoChange`, `Dropped`, `Refused` or `Interrupted`). Written

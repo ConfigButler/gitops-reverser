@@ -1341,6 +1341,9 @@ func (m *Manager) attachAuthor(
 	event.Attribution = outcome
 	if outcome == git.AttributionResolved {
 		event.UserInfo = userInfo
+		// The change the write belongs to travels in the matched request's Audit-ID, as the author
+		// does in its fact: any match names it, and no match names none.
+		event.ChangeKey = git.ChangeKeyFromAuditID(match.Fact.AuditID)
 	}
 	tier := git.RequestMatch(match.Result)
 	switch {

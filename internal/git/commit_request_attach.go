@@ -119,6 +119,10 @@ type FinalizeResult struct {
 	// Window names the CommitWindow record of the window the request attached to, whatever happened
 	// to it afterwards. Nil when the request never attached to a window.
 	Window *WindowName
+	// EarlierWindows names, oldest first, the windows of the request's change that closed before the
+	// request finished it: the change split, and they committed without its message. Only a request
+	// with a change key has any; at most maxEarlierWindowsPerChange, the newest.
+	EarlierWindows []WindowName
 }
 
 // WindowName names a commit window's CommitWindow record: in its GitTarget's namespace.
@@ -181,6 +185,10 @@ type AttachCommitRequest struct {
 	// Empty matches any.
 	GitTargetUID string
 
+	// ChangeKey is the change the request finishes: it attaches only to a window of its author and
+	// this key. Empty attaches to the author's keyless window, as a request always did.
+	ChangeKey string
+
 	// Message is the verbatim commit message to attach to the window. Empty keeps
 	// the generated grouped-commit message.
 	Message string
@@ -222,7 +230,9 @@ type pendingCommitRequest struct {
 	attribution        AttributionOutcome
 	gitTargetName      string
 	gitTargetNamespace string
-	message            string
+	// changeKey is the change the request finishes; empty for the author's keyless window.
+	changeKey string
+	message   string
 	// seq is the registration order: competing requests attach first come, first served.
 	seq uint64
 	// attachDeadline is registration + attachTimeout, stamped once on first registration
@@ -266,6 +276,10 @@ type pendingCommitRequest struct {
 	// finalize (CommitRequestTiming). Zero until then.
 	attachedAt time.Time
 	closedAt   time.Time
+	// finishedChange is set once the request finished its keyed change, and earlierWindows is the
+	// change's windows that closed before then (changeHistory).
+	finishedChange bool
+	earlierWindows []WindowName
 }
 
 // boundTo binds the request to the write decided at decided. An empty commit is attached and closed
@@ -296,8 +310,8 @@ func (p *pendingCommitRequest) expiryOutcome() FinalizeOutcome {
 	return FinalizeNoOpenWindow
 }
 
-// matchesWindow reports whether the request identifies the given open window, by GitTarget and
-// by author.
+// matchesWindow reports whether the request identifies the given open window, by GitTarget, by
+// author and by change key. A request without a key matches only the author's keyless window.
 //
 // The two attribution outcomes compared here are produced by DIFFERENT, INDEPENDENTLY
 // CONFIGURED subsystems: the window's comes from mirrored-resource attribution
@@ -318,6 +332,12 @@ func (p *pendingCommitRequest) expiryOutcome() FinalizeOutcome {
 // would let one author's request finalize another's window. Comparing both costs nothing and
 // keeps "bob never attaches to alice's window" true regardless of what the outcomes say.
 func (p *pendingCommitRequest) matchesWindow(w *openWindow) bool {
+	return p.sameAuthorAs(w) && p.changeKey == w.ChangeKey
+}
+
+// sameAuthorAs reports whether the window is of the request's GitTarget and author, whatever its
+// change key.
+func (p *pendingCommitRequest) sameAuthorAs(w *openWindow) bool {
 	if p == nil || w == nil {
 		return false
 	}
@@ -327,11 +347,11 @@ func (p *pendingCommitRequest) matchesWindow(w *openWindow) bool {
 	return p.author.Username == w.Author && p.attribution.NamesActor() == w.Attribution.NamesActor()
 }
 
-// sameSaver reports whether two requests would save one window: the same GitTarget and the same
-// author, by the comparison matchesWindow makes.
+// sameSaver reports whether two requests would save one window: the same GitTarget, author and change
+// key, by the comparison matchesWindow makes. Two saves of one author with different keys save
+// different windows, and run side by side.
 func (p *pendingCommitRequest) sameSaver(other *pendingCommitRequest) bool {
-	return p.gitTargetName == other.gitTargetName && p.gitTargetNamespace == other.gitTargetNamespace &&
-		p.author.Username == other.author.Username && p.attribution.NamesActor() == other.attribution.NamesActor()
+	return p.change() == other.change()
 }
 
 // commitRequestOutcomeEntry is a resolved outcome retained for the controller to

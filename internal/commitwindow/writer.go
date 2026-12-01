@@ -450,6 +450,7 @@ func (w *Writer) create(ctx context.Context, j job) (*v1alpha3.CommitWindow, err
 			Name:        r.key.Name,
 			Namespace:   r.key.Namespace,
 			Annotations: map[string]string{v1alpha3.CommitWindowIDAnnotation: r.id},
+			Labels:      changeKeyLabels(j.status.ChangeKey),
 			OwnerReferences: []metav1.OwnerReference{{
 				APIVersion: v1alpha3.GroupVersion.String(),
 				Kind:       "GitTarget",
@@ -598,4 +599,12 @@ func countWrite(outcome string) {
 	}
 	telemetry.CommitWindowRecordWritesTotal.Add(context.Background(), 1,
 		metric.WithAttributes(attribute.String("outcome", outcome)))
+}
+
+// changeKeyLabels is the labels of the record of a window of the change key, or nil for a keyless one.
+func changeKeyLabels(key string) map[string]string {
+	if key == "" {
+		return nil
+	}
+	return map[string]string{v1alpha3.CommitWindowChangeKeyLabel: key}
 }
