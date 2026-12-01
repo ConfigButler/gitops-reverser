@@ -463,6 +463,50 @@ func TestWriter_TheDeleteAfterTimeIsStampedBeforeTheOutcome(t *testing.T) {
 	assert.Equal(t, v1alpha3.CommitWindowOutcomeCommitted, get(t, c, name).Status.Outcome)
 }
 
+// A status write in flight when the writer gives its window up, and the sweep marks the record
+// Interrupted, conflicts, and never writes its older state over the outcome: the conditions stay
+// terminal.
+func TestWriter_AnInFlightWriteNeverUndoesAnInterruptedRecord(t *testing.T) {
+	ctx := context.Background()
+	name := testTarget + "-evicted"
+	var (
+		w     *Writer
+		c     client.Client
+		clock *testClock
+		armed atomic.Bool
+	)
+	w, c, clock = newTestWriter(t, interceptor.Funcs{
+		SubResourceUpdate: func(ctx context.Context, c client.Client, _ string, obj client.Object,
+			_ ...client.SubResourceUpdateOption) error {
+			if armed.CompareAndSwap(true, false) {
+				// While this write is in flight: over the limit, the window is given up, and the sweep
+				// marks its record Interrupted.
+				w.MaxUnwritten = 1
+				w.RecordWindow(opened(testTarget+"-newer", clock.Now(), configMapWrite("db", "b1")))
+				if err := w.Sweep(ctx); err != nil {
+					return err
+				}
+			}
+			return c.Status().Update(ctx, obj)
+		},
+	})
+	w.RecordWindow(opened(name, clock.Now(), configMapWrite("web", "a1")))
+	w.writeDue(ctx)
+
+	clock.advance(w.StatusInterval)
+	w.RecordWindow(wrote(name, clock.Now(), configMapWrite("api", "a2")))
+	armed.Store(true)
+	w.writeDue(ctx)
+
+	window := get(t, c, name)
+	assert.Equal(t, v1alpha3.CommitWindowOutcomeInterrupted, window.Status.Outcome)
+	ready, _ := condition(window, "Ready")
+	stalled, _ := condition(window, "Stalled")
+	assert.Equal(t, metav1.ConditionFalse, ready)
+	assert.Equal(t, metav1.ConditionTrue, stalled)
+	assert.False(t, w.open(types.NamespacedName{Namespace: testNamespace, Name: name}))
+}
+
 // RecordWindow never waits for the API server: a create that hangs holds up the writer, never the
 // caller.
 func TestWriter_ASlowAPIServerNeverBlocksTheCaller(t *testing.T) {

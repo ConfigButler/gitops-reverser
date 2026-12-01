@@ -64,6 +64,9 @@ var (
 	errGone = errors.New("the CommitWindow or its GitTarget is gone")
 	// errNameTaken is a create whose name another window's record holds.
 	errNameTaken = errors.New("another window's record holds the name")
+	// errEnded is a status write whose record took another outcome meanwhile, such as the sweep's
+	// Interrupted after the writer gave the window up: an outcome is final, and is never written over.
+	errEnded = errors.New("the record holds another outcome")
 )
 
 var (
@@ -303,6 +306,12 @@ func (w *Writer) settle(j job, current *v1alpha3.CommitWindow, err error) time.T
 		w.log.V(1).Info("CommitWindow record not written: it, or its GitTarget, is gone",
 			"commitWindow", r.key.String())
 		return time.Time{}
+	case errors.Is(err, errEnded):
+		delete(w.records, r.key)
+		countWrite(outcomeGivenUp)
+		w.log.Info("Gave up a CommitWindow record: it holds another outcome, which is final",
+			"commitWindow", r.key.String(), "outcome", string(j.status.Outcome))
+		return time.Time{}
 	case errors.Is(err, errNameTaken):
 		delete(w.records, r.key)
 		countWrite(outcomeGivenUp)
@@ -427,7 +436,9 @@ func recordsWindow(window *v1alpha3.CommitWindow, id string) bool {
 }
 
 // writeStatus replaces current's status with status, conditional on current's resourceVersion: a
-// conflict reads the CommitWindow again, checks it is still the window id's record, and retries.
+// conflict reads the CommitWindow again, checks it is still the window id's record, and retries. A
+// record that has an outcome by then is final: the same outcome is this write's, landed with its
+// answer lost, and any other is errEnded.
 func (w *Writer) writeStatus(
 	ctx context.Context, current *v1alpha3.CommitWindow, id string, status v1alpha3.CommitWindowStatus,
 ) (*v1alpha3.CommitWindow, error) {
@@ -448,6 +459,12 @@ func (w *Writer) writeStatus(
 		fresh, err := w.reread(ctx, key, id)
 		if err != nil {
 			return nil, err
+		}
+		if fresh.Status.Outcome != "" {
+			if fresh.Status.Outcome == status.Outcome {
+				return fresh, nil
+			}
+			return nil, errEnded
 		}
 		current = fresh
 	}
