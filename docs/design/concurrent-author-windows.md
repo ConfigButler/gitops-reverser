@@ -450,9 +450,9 @@ the reference model checks every commit.
 - **P1. A footprint that is too small.** A write lands somewhere its footprint did not name (an
   existing document in an unexpected file, a generator source, a removal that edits a shared file),
   and two windows commit to one file in the wrong order. *Mitigation:* footprints are proven or
-  unknown, never guessed; the table's "no" rows stay serial; the check before the commit refuses a
-  write that changes more than its footprint; the reference model includes shared files and
-  generator layouts.
+  unknown, never guessed; the table's "no" rows stay serial within their folder; the check before
+  the commit refuses a write that changes more than its footprint, or a file outside its folder;
+  the reference model includes shared files, generator layouts and a second `GitTarget`.
 - **P2. A close trigger loses its exception.** A push hint or an apply flush that closes a window
   carrying a save splits a save that is protected today. *Mitigation:* the trigger table above is the
   specification, and each exception has a test in stage 3.

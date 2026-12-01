@@ -1465,15 +1465,17 @@ editing them affects windows that open afterward, never one already running. A
 [`CommitRequest`](#the-request-window-specwindow) that attaches to a window replaces both timers
 for that window.
 
-A branch worker holds a window per author of one target, side by side, while it can prove their
-writes change different files: each object alone in its own file, at the built-in path or where its
-document already lives, with no kustomization governing it and no `placement.byType` or
-`placement.default` template for a new one. Anything it cannot prove stays serial, one window at a
-time: an object in a file with other documents, anything under a kustomization or with
-`useKustomize` on, a new document placed by a template, an encrypted type. Such a write, a write to
-a file another author's open window holds, and a write of another target close the windows it
-cannot sit beside first, so those still split a burst. **Commits land in the order their windows
-close**, not the order their first writes arrived: with Alice's window open since 10:00 and Bob's
+A branch worker holds a window per target, author and change key, side by side, while it can prove
+their writes change different files. Windows of different targets on one branch can, since two
+targets never share a folder. Within one target, a write is proven when its object is alone in its
+own file, at the built-in path or where its document already lives, with no kustomization governing
+it and no `placement.byType` or `placement.default` template for a new one. Anything it cannot
+prove stays serial, one window at a time within its target: an object in a file with other
+documents, anything under a kustomization or with `useKustomize` on, a new document placed by a
+template, an encrypted type. Such a write, and a write to a file another author's open window holds,
+close the windows of that target it cannot sit beside first, so those still split a burst. A folder
+that reads files outside `spec.path` stays serial with every target on the branch. **Commits land in
+the order their windows close**, not the order their first writes arrived: with Alice's window open since 10:00 and Bob's
 since 10:01, Bob's commit can come first. No file ever goes back in time, but `git log` is no
 longer one timeline of edits.
 

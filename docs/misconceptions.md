@@ -174,8 +174,8 @@ Two habits caused more of these than any single gap in knowledge. They are liste
 - **`windowPathKey` is the Git path after placement.** It is the `GitTarget` path joined with the
   generated file name; the write plan resolves the destination only at commit
   ([concurrent-author-windows.md](design/concurrent-author-windows.md)).
-- **The push cooldown is inert now that the commit window batches.** A write of another `GitTarget`,
-  or one whose footprint overlaps or cannot be proven, still closes the open windows early, and
+- **The push cooldown is inert now that the commit window batches.** A write whose footprint
+  overlaps or cannot be proven, or a change of a window's `GitTarget`, still closes windows early, and
   windows open side by side close within seconds of each other; the cooldown batches those commits.
   The earlier "remove it" was retracted ([push-cooldown.md](design/push-cooldown.md)).
 - **An idle apply follow ends when the worker's record ages out.** That happened only when another

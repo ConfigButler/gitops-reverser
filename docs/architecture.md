@@ -709,7 +709,7 @@ Following the ConfigMap edit:
 4. **Route + window.** The event flows into the
    [GitTargetEventStream](../internal/reconcile/git_target_event_stream.go), and the
    [BranchWorker](../internal/git/branch_worker.go) appends it to the open commit window for
-   `(author, GitTarget)`.
+   `(GitTarget, author, change key)`.
 5. **Commit + push.** When the window closes (5s of silence, a `CommitRequest`, a buffer limit, or a
    write to one of its files by another author, which closes it first), the
    manifest aware writer patches `team-a/.../app-config.yaml` in place, commits as the resolved author,
