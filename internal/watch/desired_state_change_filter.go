@@ -119,6 +119,9 @@ func desiredStateHash(obj *unstructured.Unstructured) (string, bool) {
 type replaySnapshot struct {
 	desired   []manifestanalyzer.DesiredResource
 	baselines map[k8stypes.UID]string
+	// held is each object's resourceVersion by UID, for the stream's progress to adopt with the
+	// baselines: what a barrier compares its list with (streamProgress.await).
+	held map[k8stypes.UID]uint64
 	// start is the branch worker's ApplyState read when the collection started, nil when it could
 	// not be read. The worker discards a snapshot an apply made stale (git.ResyncRequest).
 	start *git.ApplyState
@@ -151,6 +154,12 @@ func (r *replaySnapshot) add(gvr schema.GroupVersionResource, u *unstructured.Un
 	}
 	if hash, hashed := desiredStateHash(desired.Object); hashed && u.GetUID() != "" {
 		r.baselines[u.GetUID()] = hash
+	}
+	if u.GetUID() != "" {
+		if r.held == nil {
+			r.held = map[k8stypes.UID]uint64{}
+		}
+		r.held[u.GetUID()] = parseVersion(u.GetResourceVersion())
 	}
 }
 

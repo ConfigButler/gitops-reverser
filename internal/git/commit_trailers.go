@@ -29,7 +29,7 @@ const (
 	trailerAuditWeakCount = "Audit-Weak-Count"
 	// trailerAuditUnattributedCount counts the records attribution found no request for.
 	trailerAuditUnattributedCount = "Audit-Unattributed-Count"
-	// trailerCommitRequest names the save that gave the commit its message.
+	// trailerCommitRequest names the save attached to the commit's window, with a message or not.
 	trailerCommitRequest = "Commit-Request"
 )
 
@@ -96,7 +96,7 @@ func (d LiveCommitMessageData) Account() CommitAccount {
 //     before the line's last " (", whatever it contains; one ID linked by two matches has two lines;
 //   - Audit-Strong-Count, Audit-Weak-Count and Audit-Unattributed-Count, record counts, zero
 //     included: together they say whether every record is strong;
-//   - Commit-Request, when a save gave the message.
+//   - Commit-Request, when a save is attached, whether or not it set the message.
 //
 // With attribution off, or no record at all, there is no Audit-* line: nothing was attempted. No
 // line is capped: the window's retained-byte budget bounds how many records it holds.

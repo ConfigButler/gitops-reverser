@@ -1,0 +1,148 @@
+# Written by TestListPositionsAcrossTypes (test/mutationlab/e2e/list_positions_test.go).
+# What the save barrier relies on about resourceVersions and lists, measured against the API
+# server. <rv-N> numbers the resourceVersions of this run's own writes by numeric rank; a
+# list taken now also counts other components' writes, so it is <list-rv-now>.
+facts:
+  - id: F1
+    claim: 'Writes to ConfigMaps, Secrets and a custom resource, made one after another, get strictly increasing resourceVersions: one counter across types'
+    holds: true
+    writes:
+      - request: create configmaps/f1-a
+        resourceVersion: <rv-1>
+      - request: create secrets/f1-s
+        resourceVersion: <rv-2>
+      - request: create markers/f1-m
+        resourceVersion: <rv-3>
+      - request: update configmaps/f1-a
+        resourceVersion: <rv-4>
+      - request: update markers/f1-m
+        resourceVersion: <rv-5>
+      - request: delete configmaps/f1-a (its DELETED event)
+        resourceVersion: <rv-6>
+      - request: update secrets/f1-s
+        resourceVersion: <rv-7>
+    observed:
+      - 'F8, a DELETED event carries a resourceVersion after the object''s last write: true'
+  - id: F2
+    claim: A plain list's own resourceVersion is the cluster's revision, not the newest version of the listed type
+    holds: true
+    writes:
+      - request: create configmaps/f2-a
+        resourceVersion: <rv-8>
+      - request: update secrets/f1-s
+        resourceVersion: <rv-9>
+      - request: update markers/f1-m
+        resourceVersion: <rv-10>
+    lists:
+      - call: list configmaps (consistent, no resourceVersion)
+        listResourceVersion: <list-rv-now>
+        items:
+          - name: f2-a
+            resourceVersion: <rv-8>
+    observed:
+      - 'the list''s resourceVersion is at or past the later Secret and Marker writes: true'
+      - 'the list''s resourceVersion is past the newest listed ConfigMap: true'
+  - id: F3
+    claim: 'A ConfigMap list at a custom resource''s resourceVersion R, with resourceVersionMatch=Exact, is the collection as it stood at R: an object written again after R shows its earlier version, one deleted after R is present, one created after R is absent, and the list reports R'
+    holds: true
+    writes:
+      - request: create configmaps/f3-a (subset)
+        resourceVersion: <rv-11>
+      - request: create configmaps/f3-b (subset)
+        resourceVersion: <rv-12>
+      - request: create configmaps/f3-d
+        resourceVersion: <rv-13>
+      - request: create markers/f3-save (R, the stand-in save)
+        resourceVersion: <rv-14>
+      - request: update configmaps/f3-a
+        resourceVersion: <rv-15>
+      - request: delete configmaps/f3-b (its DELETED event)
+        resourceVersion: <rv-16>
+      - request: create configmaps/f3-c (subset)
+        resourceVersion: <rv-17>
+    lists:
+      - call: list configmaps, resourceVersion=R, Exact
+        listResourceVersion: <rv-14>
+        items:
+          - name: f2-a
+            resourceVersion: <rv-8>
+          - name: f3-a
+            resourceVersion: <rv-11>
+          - name: f3-b
+            resourceVersion: <rv-12>
+          - name: f3-d
+            resourceVersion: <rv-13>
+      - call: list configmaps, resourceVersion=R, Exact, subset selector
+        listResourceVersion: <rv-14>
+        items:
+          - name: f3-a
+            resourceVersion: <rv-11>
+          - name: f3-b
+            resourceVersion: <rv-12>
+      - call: list configmaps now, subset selector (contrast)
+        listResourceVersion: <list-rv-now>
+        items:
+          - name: f3-a
+            resourceVersion: <rv-15>
+          - name: f3-c
+            resourceVersion: <rv-17>
+  - id: F4
+    claim: 'An Exact list at R paged one object at a time reports R on every page, and its pages together are the unpaged list. A continue page names neither resourceVersion nor resourceVersionMatch: its token carries R, and the API server refuses a page that repeats them'
+    holds: true
+    lists:
+      - call: list configmaps, resourceVersion=R, Exact, limit=1
+        pages:
+          - listResourceVersion: <rv-14>
+            items:
+              - f2-a
+          - listResourceVersion: <rv-14>
+            items:
+              - f3-a
+          - listResourceVersion: <rv-14>
+            items:
+              - f3-b
+          - listResourceVersion: <rv-14>
+            items:
+              - f3-d
+          - listResourceVersion: <rv-14>
+            items: []
+  - id: F5
+    claim: A metadata-only list (PartialObjectMetadataList) shows the same UIDs and object resourceVersions as the full list, and at R the same list resourceVersion
+    holds: true
+    observed:
+      - 'at R, Exact: same UIDs, versions and list resourceVersion: true'
+      - 'consistent list now: same UIDs and versions: true'
+  - id: F3b
+    claim: An Exact list of a quiet collection at another type's write made just before it answers at once, at that write, though the collection's watch cache saw no event at or past it
+    holds: true
+    writes:
+      - request: create configmaps/f3b-quiet
+        resourceVersion: <rv-18>
+      - request: create markers/f3b-save (R)
+        resourceVersion: <rv-19>
+    lists:
+      - call: list configmaps, resourceVersion=R, Exact, right after R
+        listResourceVersion: <rv-19>
+        items:
+          - name: f2-a
+            resourceVersion: <rv-8>
+          - name: f3-a
+            resourceVersion: <rv-15>
+          - name: f3-c
+            resourceVersion: <rv-17>
+          - name: f3-d
+            resourceVersion: <rv-13>
+          - name: f3b-quiet
+            resourceVersion: <rv-18>
+    observed:
+      - 'answered in under a second: true'
+  - id: F6
+    claim: An Exact list at a resourceVersion the cluster has not reached fails with 504 Timeout, but only after tens of seconds, so a caller with a shorter deadline sees its own timeout first
+    holds: true
+    lists:
+      - call: list configmaps, resourceVersion=<future-rv> (now + 10000000), Exact
+        error:
+          code: 504
+          reason: Timeout
+          message: 'Timeout: Too large resource version: N, current: N'
+          took: 10s or more

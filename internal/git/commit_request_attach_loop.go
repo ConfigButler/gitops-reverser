@@ -379,6 +379,7 @@ func (l *branchWorkerEventLoop) attachToWindow(window *openWindow, pcr *pendingC
 	id := pcr.id
 	window.pendingCR = &id
 	pcr.attached = true
+	pcr.attachedAt = now
 	l.windows.charge(window, attachCharge(pcr.message))
 	timers := windowTimers{noIdle: pcr.idleTimeout == nil, maxAt: now.Add(pcr.maxDuration)}
 	if pcr.idleTimeout != nil {
@@ -524,6 +525,10 @@ func (l *branchWorkerEventLoop) resolveCommitRequest(id commitRequestID, result 
 	if pcr != nil && pcr.closedEarlyBy != "" {
 		result.WindowClosedEarly = pcr.closedEarlyBy.metricLabel()
 	}
+	if pcr != nil {
+		result.Timing.AttachedAt, result.Timing.ClosedAt = pcr.attachedAt, pcr.closedAt
+	}
+	result.Timing.ResolvedAt = l.w.now()
 	l.w.recordCommitRequestOutcome(id, result)
 	if pcr != nil && pcr.catchUpNow {
 		l.catchUpAfterSave(pcr, result.Commit)

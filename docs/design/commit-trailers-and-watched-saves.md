@@ -4,8 +4,7 @@ Status: **built** (#498). Steps 0 and 1 of
 [commit-window-use-cases.md](../future/commit-window-use-cases.md), which holds the assumptions (A1
 no restarts, A2 input order), the three design statements, and the saving direction this page
 makes concrete. Step 0 is built as [commit-account.md](commit-account.md) specifies; step 1 is built
-as described here, and is best effort. One part is not built: covering a deletion made just before
-the save ([proposal](#proposal-a-deletion-just-before-the-save)).
+as described here, deletions included, and is best effort.
 [What was proven first](#what-was-proven-first) lists the tests written against the code before
 either step, and each step lists the tests that came with it.
 
@@ -95,7 +94,7 @@ has:
 | `.Requests` | Every record of the commit, each with its `.Resource` |
 | `.Resources[].Requests` | Per resource, its records in arrival order |
 | `.Account` | Record counts (`.Observed`, `.Strong`, `.Weak`, `.Unattributed`) and `.AllObservedStrong` |
-| `.CommitRequest` | The namespace, name and UID of the save that gave the message; empty fields when none did |
+| `.CommitRequest` | The namespace, name and UID of the save attached to the commit, with a message or not; empty fields when none is |
 
 `.Requests`, `.Account` and `.Trailers` are computed from the records each time, so a template's own
 rendering and the block cannot disagree.
@@ -123,7 +122,8 @@ strengths:
 - **`Audit-Strong-Count`**, **`Audit-Weak-Count`** and **`Audit-Unattributed-Count`**: record
   counts, always written, zero included. They are the only lines that make a claim, and only about
   the requests the reverser observed; an absent ID proves nothing.
-- **`Commit-Request`**: the request's namespace, name and UID, when a save gave the message.
+- **`Commit-Request`**: the request's namespace, name and UID, when a save is attached, whether or
+  not it set the message.
 
 With attribution off, or no record at all, there is no `Audit-*` line. A resync commit has no block.
 
@@ -207,13 +207,27 @@ every write the API server accepted before the request (`commitRequestCore.await
 so once it answers, every write it handled is on the worker's queue ahead of anything sent after.
 
 - **The mark.** Per stream, the newest write its collection holds that is not past the request's
-  own `resourceVersion`. A stream that has handled it has every earlier write on the queue, and a
-  write after the save never holds it. The first version marked at the save itself, which a stream
-  quiet since before the save could pass only by handling a later write: a person who filed a save
-  and then made the edit it was for had that edit queued, and with a short window committed alone,
+  own `resourceVersion`. The barrier lists the collection as it stood at that `resourceVersion`
+  (`resourceVersionMatch=Exact`), metadata only, so the list shows nothing after the save. A stream
+  that has handled the mark has every earlier write on the queue, and a write after the save does
+  not hold it, unless its collection refused that list (below). A stream that has already handled
+  a version past the save answers without a list. The first version marked at the save itself,
+  which a stream quiet since before the save could pass only by handling a later write: a person
+  who filed a save and then made the edit it was for had that edit queued, and with a short window committed alone,
   before the save attached. The source-cluster e2e caught it on every run.
 - **The audit wait is inside it.** A stream blocked waiting for an event's audit fact has not handled
   that event, so it holds the save. That is the overtaking the test above shows, closed.
+- **Deletions.** A deletion is in no list, so no mark covers it. The stream knows what the worker
+  holds from it, though: every object whose create or update the worker took, and whose removal it
+  has not, by UID, with the `resourceVersion` it was taken at (`streamProgress.held`, written where
+  the stream's change filter records what the worker took, and replaced by an accepted snapshot). An
+  object the stream holds, taken no later than the list's own `resourceVersion` (the save's), that
+  the list does not show was deleted, or left the collection's selection, before the save. The request waits until
+  the stream has handed the worker each of those removals too (`streamProgress.await`). An object
+  taken after the list is no removal: the list could not have shown it. A recreate under the same
+  name has a new UID, so the save waits for the old one's removal, which comes first. A delete held
+  by a finalizer first stamps a new version the list shows, so the mark covers it. The apply barrier
+  uses the same list, so an apply that pruned an object waits for that removal as well.
 - **Bounded.** A stream that stopped never answers. The barrier's list calls and its wait run under
   one `saveBarrierLimit` (10 seconds); past it the request attaches as it did before, and its
   `Ready` message says it timed out. A source whose `resourceVersion`s are not numbers fails the
@@ -228,22 +242,16 @@ so once it answers, every write it handled is on the worker's queue ahead of any
 
 ### What it does not cover
 
-- **Deletions.** A deletion made just before the save is in no list, so no mark waits for it. The
-  apply barrier has the same limit. A client team hits this: their editor stages deletes, so with
-  write-then-save a staged delete can reach the worker after the save and commit alone under the
-  generated message. Until the proposal below is built, a save that includes a delete files first
-  (`attach: Next`), and the client makes the delete once the request's `Ready` reason is
-  `WaitingForWindow`. Creating the request does not register it: the claim waits for the request's
-  own audit fact and the barrier first, and a delete that reaches the worker before the request
-  registers is in the window `attach: Next` closes. A change key does not help: a keyed write that
-  arrives after its change closed opens a window of its own.
-- **An object written before the save and again after it.** The list shows only its later version,
-  so no mark covers the earlier write, and it can reach the worker after the save attached. It joins
-  the save's window when one is open. The commit writes the later state only if that write reaches
-  the worker before the window closes; otherwise the later state goes into a later commit.
+- **A collection that refuses the list at the save.** The barrier lists each collection as it
+  stood at the save's `resourceVersion`, so an object written again after the save shows its earlier
+  write, and an object deleted after the save is still listed. A collection that refuses that list,
+  such as one served by another API server, is listed as it is now, and both gaps return for it: the
+  earlier write can reach the worker after the save attached, and a deletion after the save but
+  before the list is waited for ([how the save barrier works](save-barrier.md#assumptions)).
 - **The assumption itself.** Kubernetes leaves `resourceVersion`s opaque; comparing them as numbers
   is what every etcd-backed API server allows in practice, not a promise. That is A2's own status:
-  likely enough to build on, with timers as the bound.
+  likely enough to build on, with timers as the bound. A list whose own `resourceVersion` is not a
+  number cannot tell a removal from a later create, so the barrier then waits for no removal.
 
 The barrier replaces the plan this page first proposed: routing a `CommitRequest` through the
 writes' watch handling and attaching before the claim. That plan would have shortened the save's
@@ -251,12 +259,10 @@ path, which is the direction that makes overtaking more likely, and it still lef
 unordered. The barrier orders them, keeps the existing claim and ownership rules, and reuses
 machinery that is already proven for applies.
 
-### Proposal: a deletion just before the save
+### What a delete leaves behind
 
-Not built; a follow-up to #498.
-
-**What is recorded.** The mutation lab corpus (`test/mutationlab/corpus`, k3s v1.36 and v1.37.1)
-measured what a delete leaves behind:
+The mutation lab corpus (`test/mutationlab/corpus`, k3s v1.36 and v1.37.1) recorded the shapes the
+deletion rule rests on:
 
 | Observation | Recorded in |
 | --- | --- |
@@ -264,66 +270,18 @@ measured what a delete leaves behind:
 | A `deletecollection` of three objects gives three `DELETED` events, each with a new resourceVersion (`<rv-4>` to `<rv-6>`), after the items' `<rv-1>` to `<rv-3>` | `configmap/deletecollection/watch.deleted.cm-*.yaml` |
 | A delete held by a finalizer first stamps a new resourceVersion on the object, which a list still shows, then gets a newer one when it goes | `deletion_intent_actor_test.go`, `docs/spec/attribution.md` |
 | The audit event of a plain delete carries no resourceVersion: a `Status` with the UID | `configmap/owner-ref-cascade/audit.delete.cm-parent.yaml` |
-| A `deletecollection` response's list resourceVersion varies between runs on 1.37.1 | `test/mutationlab/corpus/CLUSTER.md` |
 
-So a delete does move the type forward, and the stream handles it as an event of its own. What the
-barrier lacks is a way to know there is one to wait for. Not recorded, and not needed below: whether
-a list's own `metadata.resourceVersion` moves on a delete, and how often a quiet watch gets a
-bookmark.
-
-**The idea: the list shows what exists; the stream knows what it holds.** A stream already keeps,
-per object UID, what the worker accepted (`desiredStateChangeFilter`), and drops a UID once the
-worker accepted its removal. The barrier's list is taken after the save was created. So a UID the
-stream holds that the list does not show was deleted, before the save or just after it, and its
-removal has not reached the worker yet. The barrier waits for exactly those:
-
-1. `collectionMark` returns the UIDs the list shows, beside the newest resourceVersion.
-2. When the barrier registers on a stream, the stream compares them with the UIDs it holds. The
-   pending removals are the held UIDs the list lacks.
-3. The stream answers once its progress reached the mark, as today, **and** it has accepted the
-   removal of every pending UID, or adopted a snapshot that no longer holds it (a relist after a
-   gap).
-
-**Why the measured shapes make it sound.**
-
-- A plain delete and every object of a `deletecollection` get their own `DELETED` event. The stream
-  handles each, and the UID leaves its set. No audit fact is needed, so it works with attribution
-  off, where the facts of a plain delete would not help anyway: they carry no resourceVersion.
-- A delete held by a finalizer is already covered: its deletion stamp is a new version the list
-  shows, so the mark waits for it, and the reverser treats it as the removal.
-- A recreate under the same name has a new UID. The list shows the new one and the stream holds the
-  old one, so the barrier waits for the old one's removal, which comes first.
-
-**What it changes.**
-
-- The stream keeps its held UIDs where the barrier can read them: the filter's map is the stream
-  goroutine's alone, and an object whose content cannot be hashed has no entry in it. A held-UID
-  set beside the filter, under the progress lock, written where the filter accepts and adopts,
-  covers both.
-- The list call already returns every item; keeping their UIDs costs one set per stream for the
-  barrier's life.
-
-**Its limits, and what keeps them bounded.**
-
-- A deletion made just after the save, but before the list, is waited for too, though a later
-  write no longer is: a removal has no version to compare with the save's. The deletion then
-  reaches the worker before the save, and joins the save's window only when one is still open.
-- A removal still waiting for its audit fact holds the barrier, as a write does today. The 10-second
-  limit bounds it, and a timeout says so on `Ready`.
-- An object the stream holds but its list no longer selects (a label change took it out of the
-  `WatchRule`) is a removal the stream handles too, so it is waited for, correctly.
-
-**Tests.** A fake stream that holds a UID the list lacks answers only once that removal is accepted,
-and at once when the list holds every UID; a relist that drops the UID answers it; a recreate under
-the same name waits for the old UID. In the e2e: delete an object, save at once with `attach:
-CurrentOrNext` and `maxDuration: "0s"`, and expect the deletion in the save's commit, which today
-fails some of the time.
+So every deleted object reaches the stream as an event of its own, and the rule needs no audit fact:
+it works with attribution off, where a plain delete's fact would not help anyway.
 
 ### Tests that came with it
 
 - `internal/watch/save_barrier_test.go`: a stream answers once it handled the newest write before
   the save, and a write after the save does not hold it; a quiet collection does not hold the save;
-  a non-numeric `resourceVersion` fails.
+  a non-numeric `resourceVersion` fails. A deletion just before the save holds it until the stream
+  hands that removal on; an object taken after the list does not; an accepted snapshot without the
+  object answers; a recreate waits for the old UID; a routed delete releases the object. An apply
+  that pruned an object waits for that removal too (`apply_barrier_test.go`).
 - `internal/controller/commitrequest_barrier_test.go`: the claim and the attach wait for every
   stream, for the request's own `GitTarget` and `resourceVersion`; a failed barrier holds nothing;
   an unanswered one is passed at its limit; a slow list is bounded by the same limit; a barrier that
@@ -331,6 +289,8 @@ fails some of the time.
   separate reconciles.
 - The `TestSaveOrder_` tests pin what the order then gives: the save holds the writes queued before
   it.
+- e2e (`commit_request_deletion_e2e_test.go`): an edit, a deletion, and a save filed at once with
+  `maxDuration: "0s"` land in the save's one commit, and nothing commits after it.
 
 ## Open questions
 

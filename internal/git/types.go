@@ -738,6 +738,12 @@ type Event struct {
 	// for producers that observed no write (reconcile, bootstrap, a resync).
 	Requests []ObservedRequest
 
+	// WatchedAt is when the watch stream took this event, on this process's clock: what
+	// git_write_to_push_duration_seconds measures an unattributed write from. Once a commit window
+	// coalesced earlier events of the same object into this one, it is the earliest of theirs. Zero
+	// for producers that observed no write (reconcile, bootstrap, a resync).
+	WatchedAt time.Time
+
 	// Operation is the admission operation (CREATE, UPDATE, DELETE).
 	Operation string
 
@@ -1015,8 +1021,8 @@ type LiveCommitMessageData struct {
 	// ResourceRef's own comment gives about the placement vocabulary: a reader should not have to
 	// learn two vocabularies to describe one commit. One sample builder then serves both renders.
 	RequestMessage string
-	// CommitRequest names the save that gave the commit its message; every field is empty when no
-	// save did.
+	// CommitRequest names the save attached to the commit's window, whether or not it set the
+	// message; every field is empty when no save is attached.
 	CommitRequest CommitRequestRef
 	// The commit's account is derived from Resources, never stored beside it: see Requests, Account
 	// and Trailers (commit_trailers.go).

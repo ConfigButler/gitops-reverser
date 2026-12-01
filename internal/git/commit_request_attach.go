@@ -113,6 +113,21 @@ type FinalizeResult struct {
 	// "footprint_fallback". The author's edits after that write are not in this request's commit.
 	// Empty when the window closed for any other reason.
 	WindowClosedEarly string
+	// Timing is when the worker reached each stage of the request, for
+	// commit_request_stage_duration_seconds. Zero in a field the request never reached.
+	Timing CommitRequestTiming
+}
+
+// CommitRequestTiming is when the worker reached each stage of a request, on this process's clock.
+type CommitRequestTiming struct {
+	// AttachedAt is when the request was attached: to an open window, or to its own empty commit.
+	AttachedAt time.Time
+	// ClosedAt is when the window it was attached to began to finalize; for an empty commit, when
+	// that record was decided.
+	ClosedAt time.Time
+	// ResolvedAt is when the worker resolved the request: for a committed one, once its commit
+	// reached the remote.
+	ResolvedAt time.Time
 }
 
 // The values of FinalizeResult.WindowClosedEarly: the close_reason of git_commit_windows_total for a
@@ -236,6 +251,22 @@ type pendingCommitRequest struct {
 	// closedEarlyBy is the reason a write outside the window this request is attached to closed it
 	// early (closedEarlyByAnotherWrite), empty otherwise. It is reported on the request's result.
 	closedEarlyBy windowFinalizeReason
+	// attachedAt and closedAt are when the request was attached and when its window began to
+	// finalize (CommitRequestTiming). Zero until then.
+	attachedAt time.Time
+	closedAt   time.Time
+}
+
+// boundTo binds the request to the write decided at decided. An empty commit is attached and closed
+// there, where it is decided: no window held it.
+func (p *pendingCommitRequest) boundTo(decided time.Time) {
+	p.attached = true
+	if p.attachedAt.IsZero() {
+		p.attachedAt = decided
+	}
+	if p.closedAt.IsZero() {
+		p.closedAt = decided
+	}
 }
 
 // expiryOutcome is the terminal outcome for a request whose attach timeout ran out without it

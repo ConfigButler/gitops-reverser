@@ -16,6 +16,7 @@ import (
 	k8stypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/metadata"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 
@@ -111,7 +112,10 @@ type clusterContext struct {
 	restConfig    *rest.Config
 	configVersion string
 	dynamicClient dynamic.Interface
-	discovery     apiResourceDiscovery
+	// metadataClient lists objects as PartialObjectMetadata: identity and resourceVersion without
+	// content, which is all a barrier's list reads.
+	metadataClient metadata.Interface
+	discovery      apiResourceDiscovery
 
 	// Logging state, edge-triggered per cluster so a degraded remote does not silence the
 	// local cluster's transitions and vice versa. catalogReadyOnce synchronizes itself; the
@@ -605,6 +609,7 @@ func (m *Manager) refreshClusterCredentials(ctx context.Context, cc *clusterCont
 	cc.restConfig = cfg
 	cc.configVersion = version
 	cc.dynamicClient = nil
+	cc.metadataClient = nil
 	cc.discovery = nil
 	cc.clientsMu.Unlock()
 
@@ -691,6 +696,7 @@ func (m *Manager) dropClusterClients(cc *clusterContext) bool {
 	cc.restConfig = nil
 	cc.configVersion = ""
 	cc.dynamicClient = nil
+	cc.metadataClient = nil
 	cc.discovery = nil
 	return true
 }
@@ -719,6 +725,35 @@ func (m *Manager) clusterDynamicClient(ctx context.Context, clusterID string) (d
 	}
 	cc.dynamicClient = dc
 	return dc, nil
+}
+
+// errNoMetadataClient is a cluster whose lists can only be taken in full: a test's injected client.
+var errNoMetadataClient = errors.New("no metadata client for this cluster")
+
+// clusterMetadataClient returns the client a cluster's metadata-only lists run on.
+func (m *Manager) clusterMetadataClient(ctx context.Context, clusterID string) (metadata.Interface, error) {
+	cc := m.cluster(clusterID)
+
+	// A test's injected dynamic client has no REST config behind it to build one from.
+	if cc.isLocal() && m.dynamicClient != nil {
+		return nil, errNoMetadataClient
+	}
+
+	cc.clientsMu.Lock()
+	defer cc.clientsMu.Unlock()
+	if cc.metadataClient != nil {
+		return cc.metadataClient, nil
+	}
+	cfg, err := m.clusterRESTConfigLocked(ctx, cc)
+	if err != nil {
+		return nil, err
+	}
+	mc, err := metadata.NewForConfig(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("build metadata client for cluster %q: %w", describeCluster(clusterID), err)
+	}
+	cc.metadataClient = mc
+	return mc, nil
 }
 
 // ApplierDynamicClient returns the client an applier in clusterID is asked through, with that

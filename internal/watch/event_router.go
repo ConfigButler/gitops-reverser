@@ -442,10 +442,30 @@ func (r *EventRouter) drainScopedResync(
 	snapshots uint64,
 	resultCh chan git.ResyncResult,
 ) {
+	r.drainScopedResyncThen(gitDest, collection, kind, renderFidelityEpoch, snapshots, resultCh, nil)
+}
+
+// drainScopedResyncThen is drainScopedResync that also calls settled, when it is not nil, once the
+// outcome settles the snapshot: applied, refused, failed, or never answered.
+func (r *EventRouter) drainScopedResyncThen(
+	gitDest types.ResourceReference,
+	collection types.CollectionKey,
+	kind string,
+	renderFidelityEpoch uint64,
+	snapshots uint64,
+	resultCh chan git.ResyncResult,
+	settled func(),
+) {
+	if settled == nil {
+		settled = func() {}
+	}
 	select {
 	case result := <-resultCh:
-		if settlesSnapshot(result.Err) && r.WatchManager != nil {
-			r.WatchManager.markSnapshotSettled(gitDest, collection, snapshots)
+		if settlesSnapshot(result.Err) {
+			settled()
+			if r.WatchManager != nil {
+				r.WatchManager.markSnapshotSettled(gitDest, collection, snapshots)
+			}
 		}
 		if result.Err != nil {
 			r.handleScopedResyncError(gitDest, collection, kind, renderFidelityEpoch, result.Err)
@@ -475,6 +495,7 @@ func (r *EventRouter) drainScopedResync(
 			)
 		}
 	case <-time.After(resyncSignalTimeout):
+		settled()
 		if r.WatchManager != nil {
 			r.WatchManager.markSnapshotSettled(gitDest, collection, snapshots)
 		}

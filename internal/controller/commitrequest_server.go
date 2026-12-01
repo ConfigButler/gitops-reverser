@@ -130,6 +130,8 @@ type CommitRequestServer struct {
 	// notes are the barrier notes of the requests claimed here, shared by every core built: the step
 	// that writes a request's outcome is rarely the one that claimed it.
 	notes barrierNotes
+	// timings holds when each request was first seen and its attach first sent (requestTimings).
+	timings requestTimings
 
 	// after is the timer a request's goroutine waits on between steps: time.After when nil. A test
 	// steps it, so only a wake or the test can take the next step.
@@ -595,9 +597,19 @@ func (s *CommitRequestServer) session(
 				}
 			case k8swatch.Error:
 				return time.Since(opened), apierrors.FromObject(ev.Object)
-			case k8swatch.Deleted, k8swatch.Bookmark:
+			case k8swatch.Deleted:
+				s.forgetDeleted(watcher, ev.Object)
+			case k8swatch.Bookmark:
 			}
 		}
+	}
+}
+
+// forgetDeleted drops what this process timed of a deleted request. One deleted before its claim has no
+// finalizer, so no step sees it go.
+func (s *CommitRequestServer) forgetDeleted(watcher *commitRequestWatcher, object runtime.Object) {
+	if u, isObject := object.(*unstructured.Unstructured); isObject {
+		s.timings.forget(watcher.path, k8stypes.NamespacedName{Namespace: u.GetNamespace(), Name: u.GetName()})
 	}
 }
 
@@ -667,7 +679,7 @@ func (s *CommitRequestServer) core() *commitRequestCore {
 	return &commitRequestCore{
 		reader: s.Client, controlRequests: s.APIReader, finalizer: s.Finalizer, authors: s.Authors,
 		streams: s.streams, ttl: s.TTL, wakeFallback: s.Wakes.fallback(), inFlight: s.InFlight,
-		barrier: s.Barrier, notes: &s.notes,
+		barrier: s.Barrier, notes: &s.notes, timings: &s.timings,
 	}
 }
 

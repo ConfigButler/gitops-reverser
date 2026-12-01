@@ -125,6 +125,9 @@ func (w *openWindow) add(e Event) (Event, Event, bool) {
 		w.pathOrder = append(w.pathOrder, key)
 	} else {
 		e.Requests = mergeObservedRequests(replaced.Requests, e.Requests)
+		if !replaced.WatchedAt.IsZero() && (e.WatchedAt.IsZero() || replaced.WatchedAt.Before(e.WatchedAt)) {
+			e.WatchedAt = replaced.WatchedAt
+		}
 	}
 	w.pathToEvent[key] = e
 	return e, replaced, exists

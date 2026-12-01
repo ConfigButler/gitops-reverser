@@ -121,6 +121,9 @@ type commitRequestCore struct {
 	// message to say through to its final status. It outlives the core: a reconciler builds a core
 	// per step, and the step that writes the outcome is rarely the one that claimed. Nil holds none.
 	notes *barrierNotes
+	// timings holds, per request, when it was first seen and its attach first sent, for the timing
+	// recorded with its outcome. It outlives the core, as notes does. Nil holds none.
+	timings *requestTimings
 }
 
 // serve takes one step for the request key on path p, and says how soon to take the next. Zero means
@@ -133,17 +136,20 @@ func (c *commitRequestCore) serve(
 		if apierrors.IsNotFound(err) {
 			c.inFlight.forget(p, key)
 			c.notes.forget(p, key)
+			c.timings.forget(p, key)
 		}
 		return 0, client.IgnoreNotFound(err)
 	}
 	if !cr.DeletionTimestamp.IsZero() {
 		c.inFlight.forget(p, key)
 		c.notes.forget(p, key)
+		c.timings.forget(p, key)
 		return 0, nil
 	}
 	if commitRequestIsTerminal(cr) {
 		c.inFlight.forget(p, key)
 		c.notes.forget(p, key)
+		c.timings.forget(p, key)
 		return c.serveFinished(ctx, p, cr)
 	}
 	if c.finalizer == nil {
@@ -176,11 +182,13 @@ func (c *commitRequestCore) serveDelivered(
 func (c *commitRequestCore) serveOpen(
 	ctx context.Context, p commitRequestPath, cr *configbutleraiv1alpha3.CommitRequest,
 ) (time.Duration, error) {
+	c.timings.see(p, cr)
 	if cr.Spec.GitTargetRef.Name == "" {
 		return 0, c.refusePrunedGitTargetRef(ctx, p, cr)
 	}
 	targetKey, named := p.gitTargetKey(cr)
 	if !named {
+		c.timings.forget(p, client.ObjectKeyFromObject(cr))
 		return 0, nil
 	}
 	target, found, err := c.gitTarget(ctx, targetKey)
@@ -204,6 +212,9 @@ func (c *commitRequestCore) serveOpen(
 			return c.decide(ctx, p, cr, commitRequestOutcome{err: fmt.Errorf("%w: %s", errCommitRequestNotAllowed,
 				refusal)}, false)
 		}
+		// Its owner times it. A source cluster's watch does not report a deletion to this path, so
+		// an entry kept for a request it never owns would outlive the request.
+		c.timings.forget(p, client.ObjectKeyFromObject(cr))
 		return commitRequestUnownedRecheck, nil
 	}
 	if commitRequestClaimed(cr) {
@@ -568,6 +579,7 @@ func (c *commitRequestCore) drive(
 		// worker's FIFO and could register the request after it was cancelled.
 		return c.withdraw(ctx, p, cr, attach)
 	}
+	c.timings.sending(p, cr)
 	result, resolved, err := c.finalizer.ServiceCommitRequest(ctx, attach)
 	if err != nil || !resolved {
 		if err != nil {

@@ -184,6 +184,9 @@ type targetWatchStream struct {
 	// changes is this stream's desired-state change filter. runTargetWatch gives every stream a fresh
 	// one, so a replacement stream starts with no baselines; nil passes every event.
 	changes *desiredStateChangeFilter
+	// progress is how far this stream has got, and what the worker holds from it, for the barriers
+	// to read. runTargetWatch gives every stream its own; nil records nothing.
+	progress *streamProgress
 }
 
 // markReplayed records that this stream's replay completed and its cursor is the stream's own.
@@ -574,6 +577,7 @@ func (m *Manager) runTargetWatch(
 	stream.changes = newDesiredStateChangeFilter()
 	progress := m.trackStreamProgress(gitDest, stream.key)
 	defer m.untrackStreamProgress(gitDest, stream.key, progress)
+	stream.progress = progress
 	for ctx.Err() == nil {
 		err := m.targetWatchReplayAndStream(ctx, log, gitDest, stream, stream.hasReplayed())
 		recordWatchSessionEnded(ctx, m.clusterIDForGitTarget(gitDest), stream.key.GVR, sessionEndReason(ctx, err))
@@ -1067,8 +1071,15 @@ func (m *Manager) enqueueReplayResync(
 	// The stream.key (GVR + namespace) is threaded to the drain for diagnostics. A refused
 	// Git path acceptance is target-level state, so the drain records GitPathAccepted=False rather
 	// than mutating this stream's watch readiness.
-	go m.EventRouter.drainScopedResync(
-		gitDest, stream.key.Collection(), "reconcile", stream.revision, snapshots, resultCh)
+	// An enqueued snapshot is the worker's next word on this collection, so the stream holds what it
+	// holds from here. The objects it leaves out stay held until the worker settles it: it can still
+	// discard the snapshot, and then their removals have not reached the worker.
+	var settled func()
+	if enqueued {
+		settled = stream.progress.adopt(snapshot.held)
+	}
+	go m.EventRouter.drainScopedResyncThen(
+		gitDest, stream.key.Collection(), "reconcile", stream.revision, snapshots, resultCh, settled)
 	if !enqueued {
 		return fmt.Errorf("target replay resync for %s on %s dropped: %w",
 			stream.key.GVR.String(), gitDest.String(), git.ErrFinalizeQueueFull)
@@ -1164,9 +1175,10 @@ func (m *Manager) routeLiveTargetWatchEvent(
 	// handleTargetWatchSessionEvent instead — so the ordinary case of a freshly started watch
 	// reported no occupancy at all. A stream is single-threaded, so time spent in this function is
 	// time nothing else on that stream is being read, which is the whole signal.
+	taken := time.Now()
 	defer func(started time.Time) {
 		recordWatchEventHandling(ctx, m.clusterIDForGitTarget(gitDest), stream.key.GVR, started)
-	}(time.Now())
+	}(taken)
 
 	rv := targetWatchEventResourceVersion(ev)
 
@@ -1207,6 +1219,7 @@ func (m *Manager) routeLiveTargetWatchEvent(
 		}
 		op := operationForLiveTargetWatchEvent(ev.Type, u)
 		event := targetWatchGitEvent(stream.key.GVR, u, op)
+		event.WatchedAt = taken
 		// Stamp the producing collection and stream incarnation before the event leaves the stream.
 		// It is the only place both are known: an object does not name the collection that delivered
 		// it (all namespaces or one, which selector), so downstream it cannot be recovered.
@@ -1248,6 +1261,7 @@ func (m *Manager) routeLiveTargetWatchEvent(
 			return rv, err
 		}
 		stream.changes.accept(change)
+		stream.progress.took(change.uid, u.GetResourceVersion(), change.remove)
 		recordWatchEvent(ctx, gitDest, stream.key.GVR, watchOutcomeRouted)
 		return rv, nil
 	case watch.Error:

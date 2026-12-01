@@ -101,6 +101,18 @@ type Manager struct {
 		namespace string,
 		opts metav1.ListOptions,
 	) (*unstructured.UnstructuredList, error)
+	// targetWatchMetadataList overrides how a barrier's metadata-only lists are taken. nil builds
+	// them from the cluster's REST config, unless targetWatchList is set: then a barrier lists in
+	// full.
+	targetWatchMetadataList func(
+		ctx context.Context,
+		gvr schema.GroupVersionResource,
+		namespace string,
+		opts metav1.ListOptions,
+	) (*metav1.PartialObjectMetadataList, error)
+	// exactListTimeout overrides how long a barrier's list at a resourceVersion may take before the
+	// barrier lists as the collection is now (the const of that name when zero).
+	exactListTimeout time.Duration
 
 	// SourceClusters resolves a GitTarget's source cluster — a KubeProvider's namespace/name — into
 	// a rest.Config, reading the kubeconfig Secret the provider names from its own namespace. It is

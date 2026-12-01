@@ -439,7 +439,7 @@ decides whether and how to include them. As built ([commit-account.md](../design
 the block holds an `Audit-ID-Strong` line per request a strong match links to an object the commit
 writes and an `Audit-ID-Weak` line per request a weak match links, each with its match, a record
 count per strength and for the unattributed, and a `Commit-Request`
-line with the request's UID when a save gave the message, with no cap. A `Change` line with the key
+line with the request's UID when a save is attached, with no cap. A `Change` line with the key
 is still to come. They make the account above readable by anyone with the repository, long after the
 facts expire.
 
@@ -617,11 +617,11 @@ worth its latency.
      a reason on the write (#48) the sentence is the key, so two messages under one key do not
      arise for them.
    - **A keyless save keeps `attach: Next`**, at least for a save that includes a delete: until
-     the barrier covers a deletion just before the save
-     ([commit-trailers-and-watched-saves.md](../design/commit-trailers-and-watched-saves.md#proposal-a-deletion-just-before-the-save)),
-     filing the save first is the only order that holds it. The delete then waits until the
-     request's `Ready` reason is `WaitingForWindow`: a delete that reaches the worker before the
-     request registers is in the window `attach: Next` closes.
+     the barrier covered a deletion just before the save, filing the save first, and deleting once
+     the request's `Ready` reason was `WaitingForWindow`, was the only order that held it. The
+     barrier now covers it
+     ([commit-trailers-and-watched-saves.md](../design/commit-trailers-and-watched-saves.md#the-barrier)),
+     so write-then-save with `CurrentOrNext` holds a staged delete too.
 3. Which of the inputs outside the queue moves in first? Saves as watched entries are the one A2
    needs. Deadlines are the cheapest and remove the most reads of the clock; configuration changes
    need an effective point the event model has not fixed yet.

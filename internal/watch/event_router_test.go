@@ -649,3 +649,28 @@ func testGitBranchObject() *configv1alpha3.GitBranch {
 		},
 	}
 }
+
+// The drain releases a snapshot's left-out objects (settled) only for an outcome that settles the
+// snapshot: an applied one does, a discarded or superseded one does not, since its replacement will.
+func TestDrainScopedResyncThen_SettlesOnlyASettledSnapshot(t *testing.T) {
+	gitDest := types.NewResourceReference("target", "team-a")
+	collection := targetWatchKey{GVR: configmapsGVR}.Collection()
+	for _, tc := range []struct {
+		name    string
+		result  git.ResyncResult
+		settles bool
+	}{
+		{name: "applied", result: git.ResyncResult{}, settles: true},
+		{name: "discarded", result: git.ResyncResult{Err: git.ErrResyncDiscarded}},
+		{name: "superseded", result: git.ResyncResult{Err: git.ErrResyncSuperseded}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			router := &EventRouter{Log: logr.Discard()}
+			resultCh := make(chan git.ResyncResult, 1)
+			resultCh <- tc.result
+			settled := false
+			router.drainScopedResyncThen(gitDest, collection, "reconcile", 0, 0, resultCh, func() { settled = true })
+			assert.Equal(t, tc.settles, settled)
+		})
+	}
+}

@@ -1672,9 +1672,12 @@ func (l *branchWorkerEventLoop) finalizeWindow(window *openWindow, reason window
 	windowTarget := targetNamespace + "/" + targetName
 	pendingCR := window.pendingCR
 	effectiveMessage := window.pendingMessage
-	if pendingCR != nil && reason.closedEarlyByAnotherWrite() {
+	if pendingCR != nil {
 		if pcr := l.pendingCRs[*pendingCR]; pcr != nil {
-			pcr.closedEarlyBy = reason
+			pcr.closedAt = l.w.now()
+			if reason.closedEarlyByAnotherWrite() {
+				pcr.closedEarlyBy = reason
+			}
 		}
 	}
 	// The render-fidelity gate drops the whole window, request or not: its events were planned
@@ -2974,6 +2977,7 @@ func (w *BranchWorker) publishCommitsForPush(pendingWrites []PendingWrite) {
 			messageSource: pendingWrite.messageSource(),
 		}]++
 	}
+	w.recordWritesToPush(ctx, pendingWrites)
 	for labels, count := range counts {
 		// Label by the recording BranchWorker's GitBranch {gitbranch_namespace, gitbranch_name}
 		// plus author_kind and message_source. The prefixed key names avoid the reserved
