@@ -13,7 +13,9 @@ green in CI on PR #476.
 
 ## Applier claims and bi-directional editing
 
-- [ ] **Restart recovery: persist current state.** A graceful stop pushes its windows and writes the
+- [ ] **Restart recovery: persist the branch's history.** Event history leads (decided 2026-11-30):
+  the journal of commands, observations and decisions is the source of truth, and the state below
+  is what a checkpoint of it must rebuild. A graceful stop pushes its windows and writes the
   outcomes of the saves they carried (`CommitRequestsInFlight.Settle`); everything else the branch
   worker keeps in memory is lost on any restart, and a crash, or a stop past its grace period, loses
   all of it. Nothing is persisted. What must survive: the

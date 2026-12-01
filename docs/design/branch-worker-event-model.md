@@ -15,8 +15,10 @@ The broader ownership contract is in [the architecture](../architecture.md#git-w
 Status: design proposal, aligned 2026-10-04 with #413, which built every step of the
 [pending-writes plan](gittarget-branch-worker-pending-writes.md): ordered pending writes and one materializer, one retry
 schedule, the watch's admission boundary, Git call deadlines, intake pause and resume, and the
-publication status. Event names and the transition boundary are proposals. This document changes
-no runtime behavior and does not establish a restart or exactly-once guarantee.
+publication status. Event names and the transition boundary are proposals; the direction, event
+history as the source of truth, is decided (2026-11-30, see
+[Commands, facts, and effects](#commands-facts-and-effects)). This document changes no runtime
+behavior and does not establish a restart or exactly-once guarantee.
 
 ## Publication progress (built in #412 and #413)
 
@@ -328,10 +330,16 @@ Facts describe decisions already made; a duplicate command must find its previou
 **Give each decision a specific name and a reason**, in the product's words: `SaveAttached`,
 `WindowClosed` with its close reason, rather than a generic `StateChanged` that leaves the reader to
 compare two states. Today those names serve log lines, close reasons and tests, with the identities
-the decision is about (request UID, window ID). They are not a journal schema. Whether restart
-recovery stores durable current state (pending work, deadlines, receipts) or an event history is
-still open; the HA plan decides it from the guarantees it needs and their measured cost. Git
-already keeps the authored history of every published change, which weighs toward current state.
+the decision is about (request UID, window ID); they become the journal's fact names, versioned,
+once the journal is built.
+
+**Event history leads (decided 2026-11-30).** Every commit has to be explainable from the branch
+queue, and when restart recovery is built it persists the branch's history of commands,
+observations and decisions, with checkpoints; durable current state is a cache of that history,
+never the source of truth. A new input the worker needs enters as a queue entry, not as a read in a
+handler. See the
+[design statements](../future/commit-window-use-cases.md#1-every-commit-is-explainable-from-the-branch-queue)
+and what they mean for `CommitRequest`. Nothing is persisted until the HA plan builds the journal.
 
 ```mermaid
 flowchart TD
