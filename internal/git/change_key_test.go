@@ -349,3 +349,70 @@ func TestChangeHistory_IsBounded(t *testing.T) {
 	assert.Len(t, h.changes, maxRememberedChanges)
 	assert.Empty(t, h.earlier(changeOf(window("a", 0)), ""), "the change closed longest ago is forgotten")
 }
+
+// expireKeyed runs out the attach deadline of the waiting save name.
+func (f *echoFixture) expireKeyed(name string) {
+	id := commitRequestID{Namespace: "default", Name: name, UID: "uid-" + name}
+	f.loop.pendingCRs[id].attachDeadline = time.Now().Add(-time.Millisecond)
+	f.loop.serviceCommitRequests()
+	f.loop.endWake(0)
+}
+
+// emptyKeyedReq is a keyed save that records its message in an empty commit when no window of its key
+// reaches it.
+func emptyKeyedReq(name, author, key string) *AttachCommitRequest {
+	req := keyedReq(name, author, key)
+	req.CommitEmpty = true
+	return req
+}
+
+// An empty commit's save finishes its change where the empty commit is decided, as a window's save
+// does where the window closes. While the empty commit waits for its push, a later window and save of
+// the key are the next change: the later save takes none of the earlier windows, and the empty
+// commit's save keeps the one it found.
+func TestKeyedSaves_AnEmptyCommitsSaveFinishesItsChangeWhenDecided(t *testing.T) {
+	f := newAdmissionFixture(t, "keyed-empty-then-save", nil)
+
+	f.writeKeyed("alice", "a", "x", "x2")
+	first := f.loop.windows.all()[0]
+	f.closeNow(first)
+	serviceAttach(f.loop, emptyKeyedReq("empty", "alice", "a"))
+	f.expireKeyed("empty")
+	_, resolved := f.worker.LookupCommitRequestOutcome("default", "empty", "uid-empty")
+	require.False(t, resolved, "the empty commit waits for its push")
+
+	f.writeKeyed("alice", "a", "x", "x3")
+	serviceAttach(f.loop, keyedReq("later", "alice", "a"))
+	f.closeNow(f.loop.windows.all()[0])
+	f.loop.pushPending()
+
+	empty := keyedOutcome(t, f.worker, "empty")
+	assert.Equal(t, FinalizeNoOpenWindow, empty.Outcome)
+	assert.Equal(t, []WindowName{{Name: first.name, Namespace: "default"}}, empty.EarlierWindows)
+	assert.Empty(t, keyedOutcome(t, f.worker, "later").EarlierWindows)
+}
+
+// A window of the key that closes without a save while the empty commit waits for its push is not the
+// empty commit's save's: it stays the key's next change's, for the save that finishes that one.
+func TestKeyedSaves_AWindowClosedAfterAnEmptyCommitIsDecidedIsTheNextChanges(t *testing.T) {
+	f := newAdmissionFixture(t, "keyed-empty-then-window", nil)
+
+	f.writeKeyed("alice", "a", "x", "x2")
+	first := f.loop.windows.all()[0]
+	f.closeNow(first)
+	serviceAttach(f.loop, emptyKeyedReq("empty", "alice", "a"))
+	f.expireKeyed("empty")
+
+	f.writeKeyed("alice", "a", "x", "x3")
+	second := f.loop.windows.all()[0]
+	f.closeNow(second)
+	f.loop.pushPending()
+
+	empty := keyedOutcome(t, f.worker, "empty")
+	assert.Equal(t, []WindowName{{Name: first.name, Namespace: "default"}}, empty.EarlierWindows)
+
+	serviceAttach(f.loop, keyedReq("late", "alice", "a"))
+	f.expireKeyed("late")
+	assert.Equal(t, []WindowName{{Name: second.name, Namespace: "default"}},
+		keyedOutcome(t, f.worker, "late").EarlierWindows)
+}

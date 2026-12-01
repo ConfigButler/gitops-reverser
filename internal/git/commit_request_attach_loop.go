@@ -462,6 +462,10 @@ func (l *branchWorkerEventLoop) decideEmptyCommit(pcr *pendingCommitRequest) (bo
 			"request", pcr.id.Namespace+"/"+pcr.id.Name)
 		return false, fmt.Errorf("record the message in an empty commit: %w", err)
 	}
+	// The save ends its keyed change here, where its empty commit is decided, as a save attached to a
+	// window ends it where the window closes: a window of the key that closes while the empty commit
+	// waits for its push is the next change's, never this one's.
+	l.finishChange(pcr)
 	// An empty commit that fails for good resolves the request itself, so either way the request
 	// is no longer the caller's to resolve.
 	l.decide(*pendingWrite)
@@ -565,7 +569,8 @@ func (l *branchWorkerEventLoop) resolveCommitRequest(id commitRequestID, result 
 
 // finishChange ends the request's keyed change: the request takes the windows of the change that
 // closed before it, and the change is forgotten, so a later write of the key starts a new one. It runs
-// once per request, when its window closes or, for a request that never attached, when it resolves.
+// once per request, when the request is bound to its write (its window closes, or its empty commit is
+// decided) or, for a request that ends without either, when it resolves.
 func (l *branchWorkerEventLoop) finishChange(pcr *pendingCommitRequest) {
 	if pcr.changeKey == "" || pcr.finishedChange {
 		return
