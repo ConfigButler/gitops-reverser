@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -111,7 +112,7 @@ func configMapWrite(name, auditID string) *git.WindowWriteRecord {
 
 func update(kind git.WindowUpdateKind, name string, at time.Time) git.WindowUpdate {
 	return git.WindowUpdate{Kind: kind, Name: name, ID: windowID(name), Namespace: testNamespace,
-		GitTarget: testTarget, At: at}
+		GitTarget: testTarget, GitTargetUID: string(gitTarget().UID), At: at}
 }
 
 // windowID is the ID the tests give the window name.
@@ -463,27 +464,42 @@ func TestWriter_TheDeleteAfterTimeIsStampedBeforeTheOutcome(t *testing.T) {
 	assert.Equal(t, v1alpha3.CommitWindowOutcomeCommitted, get(t, c, name).Status.Outcome)
 }
 
-// A status write in flight when the writer gives its window up, and the sweep marks the record
-// Interrupted, conflicts, and never writes its older state over the outcome: the conditions stay
-// terminal.
+// interruptOutside marks the record name Interrupted as another process would: an earlier leader
+// whose sweep still ran.
+func interruptOutside(ctx context.Context, c client.Client, name string) error {
+	window := &v1alpha3.CommitWindow{}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: name}, window); err != nil {
+		return err
+	}
+	window.Status.Outcome = v1alpha3.CommitWindowOutcomeInterrupted
+	window.Status.Message = interruptedMessage
+	setConditions(&window.Status, time.Now())
+	return c.Status().Update(ctx, window)
+}
+
+// assertInterrupted asserts the record name holds the outcome Interrupted, and terminal conditions.
+func assertInterrupted(t *testing.T, c client.Client, name string) {
+	t.Helper()
+	window := get(t, c, name)
+	assert.Equal(t, v1alpha3.CommitWindowOutcomeInterrupted, window.Status.Outcome)
+	ready, _ := condition(window, conditionReady)
+	stalled, _ := condition(window, conditionStalled)
+	assert.Equal(t, metav1.ConditionFalse, ready)
+	assert.Equal(t, metav1.ConditionTrue, stalled)
+}
+
+// A status write in flight when another process marks the record Interrupted conflicts, and never
+// writes its older state over the outcome: the conditions stay terminal, and the record is given up.
 func TestWriter_AnInFlightWriteNeverUndoesAnInterruptedRecord(t *testing.T) {
+	reader := initMetrics(t)
 	ctx := context.Background()
 	name := testTarget + "-evicted"
-	var (
-		w     *Writer
-		c     client.Client
-		clock *testClock
-		armed atomic.Bool
-	)
-	w, c, clock = newTestWriter(t, interceptor.Funcs{
+	var armed atomic.Bool
+	w, c, clock := newTestWriter(t, interceptor.Funcs{
 		SubResourceUpdate: func(ctx context.Context, c client.Client, _ string, obj client.Object,
 			_ ...client.SubResourceUpdateOption) error {
 			if armed.CompareAndSwap(true, false) {
-				// While this write is in flight: over the limit, the window is given up, and the sweep
-				// marks its record Interrupted.
-				w.MaxUnwritten = 1
-				w.RecordWindow(opened(testTarget+"-newer", clock.Now(), configMapWrite("db", "b1")))
-				if err := w.Sweep(ctx); err != nil {
+				if err := interruptOutside(ctx, c, obj.GetName()); err != nil {
 					return err
 				}
 			}
@@ -498,34 +514,22 @@ func TestWriter_AnInFlightWriteNeverUndoesAnInterruptedRecord(t *testing.T) {
 	armed.Store(true)
 	w.writeDue(ctx)
 
-	window := get(t, c, name)
-	assert.Equal(t, v1alpha3.CommitWindowOutcomeInterrupted, window.Status.Outcome)
-	ready, _ := condition(window, "Ready")
-	stalled, _ := condition(window, "Stalled")
-	assert.Equal(t, metav1.ConditionFalse, ready)
-	assert.Equal(t, metav1.ConditionTrue, stalled)
+	assertInterrupted(t, c, name)
 	assert.False(t, w.open(types.NamespacedName{Namespace: testNamespace, Name: name}))
+	assert.Equal(t, int64(1), writes(t, reader, outcomeGivenUp))
 }
 
-// A delete-after stamp in flight when the writer gives its ended window up, and the sweep marks the
-// record Interrupted, conflicts; the record it reads again is final, so the outcome the writer held
-// never reaches it.
+// A delete-after stamp in flight when another process marks the record Interrupted conflicts; the
+// record it reads again is final, so the outcome the writer held never reaches it.
 func TestWriter_AStampThatConflictsNeverUndoesAnInterruptedRecord(t *testing.T) {
 	ctx := context.Background()
 	name := testTarget + "-stamped"
-	var (
-		w     *Writer
-		c     client.Client
-		clock *testClock
-		armed atomic.Bool
-	)
-	w, c, clock = newTestWriter(t, interceptor.Funcs{
+	var armed atomic.Bool
+	w, c, clock := newTestWriter(t, interceptor.Funcs{
 		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch,
 			opts ...client.PatchOption) error {
 			if armed.CompareAndSwap(true, false) {
-				w.MaxUnwritten = 1
-				w.RecordWindow(opened(testTarget+"-newer", clock.Now(), configMapWrite("db", "b1")))
-				if err := w.Sweep(ctx); err != nil {
+				if err := interruptOutside(ctx, c, obj.GetName()); err != nil {
 					return err
 				}
 			}
@@ -540,12 +544,106 @@ func TestWriter_AStampThatConflictsNeverUndoesAnInterruptedRecord(t *testing.T) 
 	armed.Store(true)
 	w.writeDue(ctx)
 
+	assertInterrupted(t, c, name)
+	assert.False(t, w.open(types.NamespacedName{Namespace: testNamespace, Name: name}))
+}
+
+// A window given up while its write is in flight is written as it stood; the loop's next sweep pass
+// then finds the record without an outcome, no longer held, and marks it Interrupted. The write and
+// the mark never race: one goroutine makes both, one after the other.
+func TestWriter_AWindowGivenUpMidWriteIsInterruptedByTheNextPass(t *testing.T) {
+	ctx := context.Background()
+	name := testTarget + "-given-up"
+	var (
+		w     *Writer
+		clock *testClock
+		armed atomic.Bool
+	)
+	w, c, clock := newTestWriter(t, interceptor.Funcs{
+		SubResourceUpdate: func(ctx context.Context, c client.Client, _ string, obj client.Object,
+			_ ...client.SubResourceUpdateOption) error {
+			if armed.CompareAndSwap(true, false) {
+				// While this write is in flight: over the limit, the window is given up.
+				w.MaxUnwritten = 1
+				w.RecordWindow(opened(testTarget+"-newer", clock.Now(), configMapWrite("db", "b1")))
+			}
+			return c.Status().Update(ctx, obj)
+		},
+	})
+	w.RecordWindow(opened(name, clock.Now(), configMapWrite("web", "a1")))
+	w.writeDue(ctx)
+
+	clock.advance(w.StatusInterval)
+	w.RecordWindow(wrote(name, clock.Now(), configMapWrite("api", "a2")))
+	armed.Store(true)
+	w.writeDue(ctx)
+	require.False(t, w.open(types.NamespacedName{Namespace: testNamespace, Name: name}))
 	window := get(t, c, name)
-	assert.Equal(t, v1alpha3.CommitWindowOutcomeInterrupted, window.Status.Outcome)
-	ready, _ := condition(window, "Ready")
-	stalled, _ := condition(window, "Stalled")
-	assert.Equal(t, metav1.ConditionFalse, ready)
-	assert.Equal(t, metav1.ConditionTrue, stalled)
+	require.Empty(t, window.Status.Outcome)
+	assert.Equal(t, int32(2), window.Status.WriteCount, "the write in flight landed")
+
+	require.NoError(t, sweepPass(w))
+	assertInterrupted(t, c, name)
+}
+
+// A GitTarget deleted and recreated under the same name while a record waits to be created again
+// never owns it: the window's GitTarget is gone, and so is its record.
+func TestWriter_ARecreatedGitTargetNeverOwnsAnEarlierWindow(t *testing.T) {
+	var fail atomic.Bool
+	fail.Store(true)
+	w, c, clock := newTestWriter(t, interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if _, record := obj.(*v1alpha3.CommitWindow); record && fail.Load() {
+				return errors.New("the API server is away")
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+	})
+	ctx := context.Background()
+	name := testTarget + "-recreated"
+	key := types.NamespacedName{Namespace: testNamespace, Name: name}
+	w.RecordWindow(opened(name, clock.Now(), configMapWrite("web", "a1")))
+	w.writeDue(ctx)
+	require.True(t, w.open(key), "held for a retry")
+
+	require.NoError(t, c.Delete(ctx, gitTarget()))
+	recreated := gitTarget()
+	recreated.UID = "recreated-uid"
+	require.NoError(t, c.Create(ctx, recreated))
+	fail.Store(false)
+	clock.advance(retryBase)
+	w.writeDue(ctx)
+
+	assert.False(t, w.open(key), "the window's GitTarget is gone")
+	err := c.Get(ctx, key, &v1alpha3.CommitWindow{})
+	assert.True(t, apierrors.IsNotFound(err), "the recreated GitTarget owns no record of the window")
+}
+
+// The loop Start runs writes the records and sweeps between them: a window recorded while it runs is
+// written to its outcome, and a record an earlier process left without one is marked Interrupted.
+func TestWriter_StartWritesAndSweeps(t *testing.T) {
+	w, c, clock := newTestWriter(t, interceptor.Funcs{}, storedWindow("orphaned", "", nil))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- w.Start(ctx) }()
+
+	name := testTarget + "-live1"
+	w.RecordWindow(opened(name, clock.Now(), configMapWrite("web", "a1")))
+	w.RecordWindow(ended(name, clock.Now(), v1alpha3.CommitWindowOutcomeNoChange))
+	outcome := func(name string) v1alpha3.CommitWindowOutcome {
+		window := &v1alpha3.CommitWindow{}
+		if err := c.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: name}, window); err != nil {
+			return ""
+		}
+		return window.Status.Outcome
+	}
+	assert.Eventually(t, func() bool {
+		return outcome(name) == v1alpha3.CommitWindowOutcomeNoChange &&
+			outcome("orphaned") == v1alpha3.CommitWindowOutcomeInterrupted
+	}, 5*time.Second, 10*time.Millisecond)
+
+	cancel()
+	require.NoError(t, <-done)
 }
 
 // An outcome whose write landed with its answer lost is tried again. By then somebody removed the

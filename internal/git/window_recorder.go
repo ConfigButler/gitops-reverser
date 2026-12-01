@@ -52,6 +52,10 @@ type WindowUpdate struct {
 	ID        string
 	Namespace string
 	GitTarget string
+	// GitTargetUID is the UID of the GitTarget the window opened under, set on WindowOpened; empty
+	// when the worker could not read the GitTarget. A GitTarget recreated under the same name has
+	// another UID, and never owns this window's record.
+	GitTargetUID string
 	// At is when the worker decided, on its clock.
 	At time.Time
 
@@ -244,6 +248,7 @@ func (l *branchWorkerEventLoop) recordWindowWrite(window *openWindow, e Event, o
 	update.Write = windowWrite(e, windowPathKey(e, window.writer))
 	if opened {
 		update.Branch, update.Author, update.Attribution = l.w.Branch, window.Author, window.Attribution
+		update.GitTargetUID = window.gitTargetUID
 	}
 	l.w.recordWindow(update)
 }

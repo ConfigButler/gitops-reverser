@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package commitwindow keeps a CommitWindow record of every commit window a branch worker opens:
-// docs/future/idea-commit-window-records.md. The worker hands each decision to the Writer without
-// waiting; the Writer writes the records off the worker's loop, and a sweep deletes the expired ones
-// and marks the ones whose outcome was never recorded Interrupted.
+// docs/configuration.md#commit-window-records. The worker hands each decision to the Writer without
+// waiting. The Writer's one loop makes every change to a record: it writes the records, and, a page
+// at a time between those writes, sweeps them, deleting the expired ones and marking Interrupted the
+// ones whose outcome was never recorded.
 package commitwindow
 
 import (
@@ -38,7 +39,8 @@ const (
 	DefaultMaxUnwritten = 1000
 	// DefaultStatusInterval is how often, at most, an open window's status is written.
 	DefaultStatusInterval = time.Second
-	// DefaultSweepInterval is how often the sweep runs, after once at startup.
+	// DefaultSweepInterval is how long after one sweep pass ends the next starts. The first starts at
+	// once.
 	DefaultSweepInterval = time.Minute
 
 	// retryBase and retryMax bound the backoff of a write that failed.
@@ -60,12 +62,13 @@ const (
 )
 
 var (
-	// errGone is a write whose CommitWindow, or GitTarget, is gone: nothing is left to record.
+	// errGone is a write whose CommitWindow, or GitTarget, is gone: nothing is left to record. A
+	// GitTarget recreated under the same name is another one, and gone too.
 	errGone = errors.New("the CommitWindow or its GitTarget is gone")
 	// errNameTaken is a create whose name another window's record holds.
 	errNameTaken = errors.New("another window's record holds the name")
 	// errEnded is a status write whose record took another outcome meanwhile, such as the sweep's
-	// Interrupted after the writer gave the window up: an outcome is final, and is never written over.
+	// Interrupted of an earlier leader that still ran: an outcome is final, and is never written over.
 	errEnded = errors.New("the record holds another outcome")
 	// errRecorded is a write whose record holds its outcome already: an earlier write of it landed,
 	// and its answer was lost. The write is done, and nothing else of the record is touched.
@@ -87,6 +90,12 @@ var (
 // tried again with backoff, and a window that ended is held until it is written, unless the writer
 // holds more than MaxUnwritten windows: then the oldest that ended are given up first, counted and
 // logged. Nothing here ever reaches back into a worker.
+//
+// One goroutine, the loop Start runs, makes every API call: the record writes, and the sweep's list,
+// deletes and Interrupted marks. RecordWindow only changes the records in memory, under mu, and wakes
+// the loop. Every write is still conditional on the record's resourceVersion, because the writer is
+// not the only one who changes records: somebody may edit one, or remove its delete-after time to keep
+// it, and an earlier leader may not have stopped yet.
 type Writer struct {
 	// client creates, updates and deletes CommitWindows, and reads GitTargets from the cache.
 	client client.Client
@@ -108,6 +117,9 @@ type Writer struct {
 	records map[types.NamespacedName]*record
 	seq     uint64
 	wake    chan struct{}
+
+	// sweep is where the sweep stands; only the loop reads or changes it.
+	sweep sweepState
 }
 
 // NewWriter returns a Writer that writes through c and lists through apiReader.
@@ -191,9 +203,11 @@ func (w *Writer) limit() {
 	}
 }
 
-// Start writes the records and runs the sweep until ctx ends.
+// Start runs the loop that makes every change to a record, until ctx ends. Each turn writes every
+// record that is due, then reads and handles one sweep page if a pass is under way or due. It waits
+// for the next write or pass to fall due, or for RecordWindow, only once no pass is under way: the
+// pages of one pass follow one another, with the writes that fell due in between.
 func (w *Writer) Start(ctx context.Context) error {
-	go w.runSweep(ctx)
 	var timer *time.Timer
 	defer func() {
 		if timer != nil {
@@ -201,19 +215,37 @@ func (w *Writer) Start(ctx context.Context) error {
 		}
 	}()
 	for {
-		next := w.writeDue(ctx)
-		var due <-chan time.Time
-		if !next.IsZero() {
-			timer = resetTimer(timer, max(next.Sub(w.now()), 0))
-			due = timer.C
+		next := w.turn(ctx)
+		if ctx.Err() != nil {
+			return nil
 		}
+		if w.sweep.running {
+			continue
+		}
+		timer = resetTimer(timer, max(next.Sub(w.now()), 0))
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-w.wake:
-		case <-due:
+		case <-timer.C:
 		}
 	}
+}
+
+// turn is one turn of the loop: it writes every record that is due, then reads and handles one sweep
+// page when a pass is under way or due. It returns when the next write or pass falls due.
+func (w *Writer) turn(ctx context.Context) time.Time {
+	next := w.writeDue(ctx)
+	if ctx.Err() == nil && w.sweepDue() {
+		if err := w.sweepPage(ctx); err != nil && ctx.Err() == nil {
+			w.log.Error(err, "CommitWindow sweep could not list the records; the next pass starts over",
+				"nextPass", w.sweep.nextPass)
+		}
+	}
+	if next.IsZero() || w.sweep.nextPass.Before(next) {
+		next = w.sweep.nextPass
+	}
+	return next
 }
 
 // resetTimer arms timer, or a new one, to fire after d.
@@ -392,9 +424,10 @@ func final(window *v1alpha3.CommitWindow, outcome v1alpha3.CommitWindowOutcome) 
 	return errEnded
 }
 
-// create creates the CommitWindow, owned by its GitTarget, which is read from the cache for its UID,
-// and carrying the window's ID. A window that ended before it was first written gets its delete-after
-// time on creation.
+// create creates the CommitWindow, owned by its GitTarget, and carrying the window's ID. The GitTarget
+// is read from the cache: one whose UID is not the one the window opened under was deleted and
+// recreated under the same name since, and the window's is gone. A window that ended before it was
+// first written gets its delete-after time on creation.
 func (w *Writer) create(ctx context.Context, j job) (*v1alpha3.CommitWindow, error) {
 	r := j.r
 	target := &v1alpha3.GitTarget{}
@@ -408,7 +441,7 @@ func (w *Writer) create(ctx context.Context, j job) (*v1alpha3.CommitWindow, err
 		}
 		return nil, fmt.Errorf("read GitTarget %s/%s: %w", r.key.Namespace, r.gitTarget, err)
 	}
-	if !target.DeletionTimestamp.IsZero() {
+	if !target.DeletionTimestamp.IsZero() || (r.gitTargetUID != "" && string(target.UID) != r.gitTargetUID) {
 		return nil, errGone
 	}
 	window := &v1alpha3.CommitWindow{

@@ -83,6 +83,11 @@ func newRecordedLoop(t *testing.T) (*BranchWorker, *branchWorkerEventLoop, *reco
 	t.Helper()
 	worker, _, _ := setupCommitPushSplitWorker(t)
 	createPlainGitTarget(t, worker, "team-a", "team-a")
+	// The fake API server draws no UIDs: give the GitTarget one, which its windows carry.
+	target, err := worker.getGitTarget(worker.ctx, "team-a", "default")
+	require.NoError(t, err)
+	target.UID = "team-a-uid"
+	require.NoError(t, worker.Client.Update(worker.ctx, target))
 	recorder := &recordingRecorder{}
 	worker.windowRecorder = recorder
 	loop := newBranchWorkerEventLoop(worker, time.Hour)
@@ -126,6 +131,15 @@ func TestWindowRecorder_ACommittedWindowIsRecordedFromOpenToPush(t *testing.T) {
 	}
 	assert.Equal(t, "default", opened.Namespace)
 	assert.Equal(t, "team-a", opened.GitTarget)
+	target, err := worker.getGitTarget(worker.ctx, "team-a", "default")
+	require.NoError(t, err)
+	assert.Equal(t, "team-a-uid", string(target.UID))
+	assert.Equal(
+		t,
+		string(target.UID),
+		opened.GitTargetUID,
+		"a window carries the UID of the GitTarget it opened under",
+	)
 	assert.Equal(t, "main", opened.Branch)
 	assert.Equal(t, "alice", opened.Author)
 	require.NotNil(t, opened.Write)
