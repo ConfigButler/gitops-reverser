@@ -56,9 +56,9 @@ What sets it apart:
 - **A commit can say why.** Changes are grouped into commit windows, and a `CommitRequest` lets the
   person making a change explain **why** it was necessary. See [commit windows](#commit-windows).
 - **A commit says what it holds.** With the default templates, a commit ends with Git trailers that
-  name the API requests behind the objects it writes, by audit ID, and the save that closed it, so
-  anyone with the repository can trace a change back to its request. A commit no request is
-  linked to, such as a resync's, has none. See [commit trailers](docs/commit-messages.md#commit-trailers).
+  name the save that closed it and, with author attribution on, the API requests behind the
+  objects it writes, by audit ID, so anyone with the repository can trace a change back to its
+  request. A commit no request is linked to, such as a resync's, has none. See [commit trailers](docs/commit-messages.md#commit-trailers).
 
 ## How it works
 

@@ -597,9 +597,19 @@ func (s *CommitRequestServer) session(
 				}
 			case k8swatch.Error:
 				return time.Since(opened), apierrors.FromObject(ev.Object)
-			case k8swatch.Deleted, k8swatch.Bookmark:
+			case k8swatch.Deleted:
+				s.forgetDeleted(watcher, ev.Object)
+			case k8swatch.Bookmark:
 			}
 		}
+	}
+}
+
+// forgetDeleted drops what this process timed of a deleted request. One deleted before its claim has no
+// finalizer, so no step sees it go.
+func (s *CommitRequestServer) forgetDeleted(watcher *commitRequestWatcher, object runtime.Object) {
+	if u, isObject := object.(*unstructured.Unstructured); isObject {
+		s.timings.forget(watcher.path, k8stypes.NamespacedName{Namespace: u.GetNamespace(), Name: u.GetName()})
 	}
 }
 

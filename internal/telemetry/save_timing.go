@@ -43,10 +43,11 @@ var BarrierListDurationSeconds metric.Float64Histogram
 // CommitRequestDurationSeconds records a CommitRequest from when this process first saw it to the
 // terminal outcome the controller decided for it: for a committed save, after its commit reached the
 // remote, which is what the client waiting on the request's Ready condition sees. Labelled by
-// {outcome}, the frozen enum of commit_requests_total, observed at the same site with the same
-// counting semantics. The API server's delivery of the request to the watch comes before it, and is
-// not in it. A restart forgets when a request was first seen: one served across a restart is
-// measured from the restart.
+// {outcome}, the frozen enum of commit_requests_total, observed once the outcome is written to the
+// request's status: a failed status write records nothing, and the step that writes it measures from
+// the first step, so a request is observed once. The API server's delivery of the request to the
+// watch comes before it, and is not in it. A restart forgets when a request was first seen: one
+// served across a restart is measured from the restart.
 var CommitRequestDurationSeconds metric.Float64Histogram
 
 // CommitRequestStageDurationSeconds splits a committed save's commit_request_duration_seconds into

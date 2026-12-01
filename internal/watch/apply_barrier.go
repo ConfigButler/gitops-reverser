@@ -397,7 +397,7 @@ func (p *streamProgress) learn(served listWay, failed []failedList) listRefusals
 // resourceVersion is refused when the same kind of list, made now, then served, and it either ran
 // past exactListTimeout or failed with the API server's answer about the collection. A metadata-only
 // list is refused when the full one then served, and the metadata-only list made now failed with such
-// an answer.
+// an answer, or for want of a metadata client.
 func refusals(served listWay, failed []failedList) listRefusals {
 	var refused listRefusals
 	for _, f := range failed {
@@ -405,7 +405,8 @@ func refusals(served listWay, failed []failedList) listRefusals {
 		if f.list.at != "" && served.at == "" && f.list.metadata == served.metadata && refusedExact {
 			refused.exact = true
 		}
-		if f.list.metadata && !served.metadata && f.list.at == "" && refusedByServer(f.err) {
+		metadataRefused := refusedByServer(f.err) || errors.Is(f.err, errNoMetadataClient)
+		if f.list.metadata && !served.metadata && f.list.at == "" && metadataRefused {
 			refused.metadata = true
 		}
 	}

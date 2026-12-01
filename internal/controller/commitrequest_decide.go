@@ -77,7 +77,8 @@ func (o commitRequestOutcome) apply(cr *configbutleraiv1alpha3.CommitRequest) {
 //
 // An outcome after the claim is counted once, where it is settled, rather than per write attempt: the
 // counter measures what the worker decided. One decided before the claim is counted only once written,
-// since a path that loses the race decided nothing.
+// since a path that loses the race decided nothing. Its timing is observed once the outcome is written,
+// on either path: a step that retries a failed write would measure itself from the retry.
 func (c *commitRequestCore) decide(
 	ctx context.Context, p commitRequestPath, cr *configbutleraiv1alpha3.CommitRequest,
 	o commitRequestOutcome, afterClaim bool,
@@ -88,7 +89,6 @@ func (c *commitRequestCore) decide(
 	}
 	if afterClaim {
 		recordCommitRequestOutcome(ctx, o.metricOutcome(), target)
-		c.recordCommitRequestTiming(ctx, p, cr, o)
 	}
 	current, written, err := c.writeOutcome(ctx, p, cr, o, afterClaim)
 	if err != nil || !written {
@@ -101,8 +101,8 @@ func (c *commitRequestCore) decide(
 	c.inFlight.forget(p, client.ObjectKeyFromObject(current))
 	if !afterClaim {
 		recordCommitRequestOutcome(ctx, o.metricOutcome(), target)
-		c.recordCommitRequestTiming(ctx, p, cr, o)
 	}
+	c.recordCommitRequestTiming(ctx, p, cr, o)
 	c.stampDeleteAfter(ctx, p, current)
 	readyReason, readyMessage := commitRequestReadyReason(current)
 	p.log.Info("CommitRequest finalized",

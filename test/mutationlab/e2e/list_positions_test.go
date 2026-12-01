@@ -196,12 +196,15 @@ func (lab *positionsLab) ensureMarkerCRD(ctx context.Context, t *testing.T) {
 		},
 	}}
 	_, err := lab.dyn.Resource(crdGVR).Create(ctx, crd, metav1.CreateOptions{})
-	if err != nil && !apierrors.IsAlreadyExists(err) {
+	switch {
+	case err == nil:
+		// Only a CRD this run created is deleted: deleting one another run made deletes its Markers.
+		t.Cleanup(func() {
+			_ = lab.dyn.Resource(crdGVR).Delete(context.Background(), crd.GetName(), metav1.DeleteOptions{})
+		})
+	case !apierrors.IsAlreadyExists(err):
 		t.Fatalf("create Marker CRD: %v", err)
 	}
-	t.Cleanup(func() {
-		_ = lab.dyn.Resource(crdGVR).Delete(context.Background(), crd.GetName(), metav1.DeleteOptions{})
-	})
 	deadline := time.Now().Add(time.Minute)
 	for {
 		_, err := lab.dyn.Resource(markersGVR).Namespace("default").List(ctx, metav1.ListOptions{Limit: 1})

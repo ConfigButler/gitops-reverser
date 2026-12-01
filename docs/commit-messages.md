@@ -155,7 +155,7 @@ as the write that made it.
 | `Audit-Strong-Count` | Commit | How many records are strong |
 | `Audit-Weak-Count` | Commit | How many records are weak |
 | `Audit-Unattributed-Count` | Commit | How many records have no request |
-| `Commit-Request` | Save attached to the commit's window, with a message of its own or not | `<namespace>/<name> <uid>`; a name can be reused, a UID cannot |
+| `Commit-Request` | Save attached to the commit's window, or the save of an empty commit no window reached in time, with a message of its own or not | `<namespace>/<name> <uid>`; a name can be reused, a UID cannot |
 
 - **IDs and counts measure different things.** An ID line names a request once, however many
   objects it touched. A count counts records: one per object and version, so one collection delete

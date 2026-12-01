@@ -209,11 +209,11 @@ so once it answers, every write it handled is on the worker's queue ahead of any
 - **The mark.** Per stream, the newest write its collection holds that is not past the request's
   own `resourceVersion`. The barrier lists the collection as it stood at that `resourceVersion`
   (`resourceVersionMatch=Exact`), metadata only, so the list shows nothing after the save. A stream
-  that has handled the mark has every earlier write on the queue, and a write after the save never
-  holds it. A stream that has already handled a version past the save answers without a list. The
-  first version marked at the save itself, which a stream quiet since before the save could pass
-  only by handling a later write: a person who filed a save
-  and then made the edit it was for had that edit queued, and with a short window committed alone,
+  that has handled the mark has every earlier write on the queue, and a write after the save does
+  not hold it, unless its collection refused that list (below). A stream that has already handled
+  a version past the save answers without a list. The first version marked at the save itself,
+  which a stream quiet since before the save could pass only by handling a later write: a person
+  who filed a save and then made the edit it was for had that edit queued, and with a short window committed alone,
   before the save attached. The source-cluster e2e caught it on every run.
 - **The audit wait is inside it.** A stream blocked waiting for an event's audit fact has not handled
   that event, so it holds the save. That is the overtaking the test above shows, closed.

@@ -4,13 +4,19 @@ package controller
 
 import (
 	"context"
+	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	configbutleraiv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 	"github.com/ConfigButler/gitops-reverser/internal/git"
@@ -124,6 +130,47 @@ func TestRecordCommitRequestTiming_StagesOnlyForACommittedSave(t *testing.T) {
 			map[string]string{"stage": stage})
 		assert.Equal(t, uint64(1), count, stage)
 	}
+}
+
+// A request is timed once its outcome is written. A step whose status write failed records nothing,
+// and the step that writes it is measured from when the request was first seen, not from its retry.
+func TestRecordCommitRequestTiming_AFailedStatusWriteRecordsNothing(t *testing.T) {
+	reader, err := telemetry.InitTestExporter()
+	require.NoError(t, err)
+	var down atomic.Bool
+	down.Store(true)
+	fns := interceptor.Funcs{
+		SubResourceUpdate: func(
+			ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption,
+		) error {
+			if down.Load() {
+				return apierrors.NewInternalError(errors.New("status write is down"))
+			}
+			return c.SubResource(sub).Update(ctx, obj, opts...)
+		},
+	}
+	c := newCommitRequestClient(t, &fns, withInProgress(newCommitRequest("save-timed")))
+	f := &fakeFinalizer{
+		result:   git.FinalizeResult{Outcome: git.FinalizeCommitted, Commit: "abc", Branch: "main"},
+		resolved: true,
+	}
+	r := &CommitRequestReconciler{Client: c, APIReader: c, Finalizer: f}
+	request := ctrl.Request{NamespacedName: client.ObjectKey{Namespace: "default", Name: "save-timed"}}
+
+	_, err = r.Reconcile(context.Background(), request)
+	require.Error(t, err)
+	count, _ := telemetry.CollectHistogramCount(reader, "gitopsreverser_commit_request_duration_seconds", nil)
+	assert.Zero(t, count, "the outcome is not written yet")
+
+	const retryAfter = 50 * time.Millisecond
+	time.Sleep(retryAfter)
+	down.Store(false)
+	_, err = r.Reconcile(context.Background(), request)
+	require.NoError(t, err)
+	count, _ = telemetry.CollectHistogramCount(reader, "gitopsreverser_commit_request_duration_seconds", nil)
+	assert.Equal(t, uint64(1), count)
+	sum, _ := telemetry.CollectHistogramSum(reader, "gitopsreverser_commit_request_duration_seconds", nil)
+	assert.GreaterOrEqual(t, sum, retryAfter.Seconds(), "measured from the first step, not the retry")
 }
 
 // A barrier records how long it held its request, by how it ended; a skipped one records nothing.

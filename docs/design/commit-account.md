@@ -300,8 +300,9 @@ guarantee it, in either direction:
   refuses that list is listed as it is now, and there the earlier write can arrive after the attach
   ([assumptions](save-barrier.md#assumptions)).
 - **A save can hold a later write**: a write accepted after the save, that reaches the worker before
-  the save attaches, joins the save's window. The barrier never waits for a later write, a deletion
-  included: the list at the save still shows an object deleted after it.
+  the save attaches, joins the save's window. The barrier does not wait for a later write, a deletion
+  included: the list at the save still shows an object deleted after it. A collection that refuses
+  that list is the exception: there, a deletion after the save but before the list is waited for.
 
 **The save says when it did not wait.** When the barrier timed out, or could not be established,
 the request's `Ready` message says so, and keeps saying it through its final status: "attached before

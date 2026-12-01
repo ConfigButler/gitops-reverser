@@ -188,6 +188,7 @@ func (c *commitRequestCore) serveOpen(
 	}
 	targetKey, named := p.gitTargetKey(cr)
 	if !named {
+		c.timings.forget(p, client.ObjectKeyFromObject(cr))
 		return 0, nil
 	}
 	target, found, err := c.gitTarget(ctx, targetKey)
@@ -211,6 +212,9 @@ func (c *commitRequestCore) serveOpen(
 			return c.decide(ctx, p, cr, commitRequestOutcome{err: fmt.Errorf("%w: %s", errCommitRequestNotAllowed,
 				refusal)}, false)
 		}
+		// Its owner times it. A source cluster's watch does not report a deletion to this path, so
+		// an entry kept for a request it never owns would outlive the request.
+		c.timings.forget(p, client.ObjectKeyFromObject(cr))
 		return commitRequestUnownedRecheck, nil
 	}
 	if commitRequestClaimed(cr) {

@@ -219,11 +219,16 @@ func TestCommitRequestCore_AGitTargetMirroringAnotherCluster(t *testing.T) {
 		c := newCommitRequestClient(t, nil, newCommitRequest("save"), mirroringTarget("edge"),
 			kubeconfigProvider("edge", true))
 		f := committed()
-		after := serveStep(t, &commitRequestCore{reader: c, finalizer: f}, controlPath(c), "save")
+		timings := &requestTimings{}
+		after := serveStep(t, &commitRequestCore{reader: c, finalizer: f, timings: timings}, controlPath(c), "save")
 
 		assert.Nil(t, commitRequestReady(t, c, "save"), "left alone")
 		assert.Empty(t, f.calls)
 		assert.Equal(t, commitRequestUnownedRecheck, after)
+		timings.timings.Range(func(key, _ any) bool {
+			t.Errorf("an unowned request keeps no timing, but %v is held", key)
+			return true
+		})
 	})
 }
 

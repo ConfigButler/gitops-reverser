@@ -59,9 +59,10 @@ flowchart TB
 
 The barrier holds the save until every watch stream of its `GitTarget` has handed the branch worker
 everything the API server accepted before the save. From then on, the worker's queue has the save
-behind its writes, in the API server's order. It does that by asking the API server for each
-collection as it stood at the save's own resourceVersion, and waiting for each stream to catch up
-with that list.
+behind every write it covers. Each stream keeps its own collection's order; the writes of two
+collections can reach the queue in either order, but all of them come before the save. It does
+that by asking the API server for each collection as it stood at the save's own resourceVersion,
+and waiting for each stream to catch up with that list.
 
 ## What the API server gives back
 
@@ -209,8 +210,10 @@ sequenceDiagram
 - **An object created and deleted before the save, before the stream handled either.** It was never
   held and is in no list, so nothing waits for it. Git never held it, and the two events leave Git
   as it was.
-- **A later write.** The barrier never waits for a write after the save, but one that reaches the
-  worker before the save attaches joins its window, a deletion included.
+- **A later write.** Where the list at the save served, the barrier does not wait for a write after
+  the save; where the collection refused it, a deletion after the save but before the list is
+  waited for, as above. Either way, a later write that reaches the worker before the save attaches
+  joins its window, a deletion included.
 - **Versions that are not numbers.** A list whose object versions are not numbers fails the
   barrier. A list whose own version is not a number waits for no removal.
 
