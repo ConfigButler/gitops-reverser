@@ -38,9 +38,8 @@ type record struct {
 	// clean when the two agree.
 	version uint64
 	written uint64
-	// created says the CommitWindow exists; current is the object as the API server last returned
-	// it, whose resourceVersion the next status write is conditional on.
-	created bool
+	// current is the object as the API server last returned it, whose resourceVersion the next
+	// status write is conditional on.
 	current *v1alpha3.CommitWindow
 	// lastWrite is when the status was last written: an open window is written at most once per
 	// statusInterval.

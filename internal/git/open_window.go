@@ -54,8 +54,6 @@ type openWindow struct {
 	// timerSources is the timers in force as the window's record shows them: each value and where
 	// it came from.
 	timerSources WindowTimersRecord
-	// writeCount is how many writes the window took, before writes to one path were combined.
-	writeCount int
 
 	// timers decide when the window closes. They are the GitTarget's, snapshotted when the window
 	// opened, until a CommitRequest attaches and replaces them with its own.

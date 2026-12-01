@@ -112,8 +112,6 @@ type WindowWriteRecord struct {
 	Operation string
 	// Path is the Git path the window grouped the write under.
 	Path string
-	// ResourceVersion is the version the write produced.
-	ResourceVersion string
 	// Requests are the commit account's records of the write.
 	Requests []ObservedRequest
 }
@@ -203,13 +201,12 @@ func windowWrite(e Event, path string) *WindowWriteRecord {
 		uid = e.Requests[i].UID
 	}
 	return &WindowWriteRecord{
-		Key:             windowObjectKey(e.Identifier),
-		Version:         e.Identifier.Version,
-		UID:             uid,
-		Operation:       e.Operation,
-		Path:            path,
-		ResourceVersion: e.ResourceVersion,
-		Requests:        append([]ObservedRequest(nil), e.Requests...),
+		Key:       windowObjectKey(e.Identifier),
+		Version:   e.Identifier.Version,
+		UID:       uid,
+		Operation: e.Operation,
+		Path:      path,
+		Requests:  append([]ObservedRequest(nil), e.Requests...),
 	}
 }
 

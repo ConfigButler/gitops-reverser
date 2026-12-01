@@ -1448,7 +1448,6 @@ func (l *branchWorkerEventLoop) appendLiveEvent(event Event) {
 		}
 		window.lastWriteAt = l.w.now()
 		l.windows.charge(window, eventRetainedCharge(&stored))
-		window.writeCount++
 		l.recordWindowWrite(window, event, opened)
 
 		if opened {
