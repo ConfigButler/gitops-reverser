@@ -13,6 +13,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"sigs.k8s.io/kustomize/api/krusty"
+	"sigs.k8s.io/kustomize/kyaml/filesys"
+
 	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 	itypes "github.com/ConfigButler/gitops-reverser/internal/types"
 )
@@ -240,13 +243,17 @@ func TestWindowTargets_ASaveInEachTargetAtOnce(t *testing.T) {
 	f.loop.finalizeOpenWindowWithReason(windowFinalizeReasonShutdown)
 	f.loop.endWake(0)
 	f.loop.pushPending()
-	for range 2 {
-		result, ok := outcome(t, f.worker)
-		require.True(t, ok)
-		require.NoError(t, result.Err)
-		assert.Equal(t, FinalizeCommitted, result.Outcome)
-		assert.Empty(t, result.WindowClosedEarly)
+	for _, save := range []*AttachCommitRequest{attachReq("alice", time.Hour), bobSave} {
+		result, ok := f.worker.LookupCommitRequestOutcome(save.Namespace, save.Name, save.UID)
+		require.True(t, ok, "%s is resolved", save.Name)
+		require.NoError(t, result.Err, save.Name)
+		assert.Equal(t, FinalizeCommitted, result.Outcome, save.Name)
+		assert.Empty(t, result.WindowClosedEarly, save.Name)
+		assert.NotEmpty(t, result.Commit, save.Name)
 	}
+	aliceResult, _ := outcome(t, f.worker)
+	bobResult, _ := f.worker.LookupCommitRequestOutcome(bobSave.Namespace, bobSave.Name, bobSave.UID)
+	assert.NotEqual(t, aliceResult.Commit, bobResult.Commit, "one commit each")
 	assert.Equal(t, teamBDocument("b2"), f.onMain(teamBFile()))
 	assert.Equal(t, echoDocument("x", "x2"), f.onMain(echoFile("x")))
 }
@@ -388,4 +395,82 @@ func TestWindowTargets_AnotherTargetsWindowIsNoMismatch(t *testing.T) {
 	result, ok := outcome(t, f.worker)
 	require.True(t, ok)
 	assert.Equal(t, FinalizeNoOpenWindow, result.Outcome)
+}
+
+// A folder that reads another folder's files is unknown everywhere whatever else makes its writes
+// unknown: what it reads is decided before any cause inside it. Placement settings and a missing
+// bootstrap file used to be decided first, which scoped the overlay's footprint to its own folder and
+// let it collect beside the base it reads.
+func TestWindowTargets_AFolderThatReadsOutsideIsGlobalWhateverElseHoldsIt(t *testing.T) {
+	for _, mode := range []string{"useKustomize", "placement.default", "a missing bootstrap file"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newAdmissionFixture(t, "targets-reads-outside-"+strings.ReplaceAll(mode, " ", "-"), map[string]string{
+				"team-b/kustomization.yaml":        kustomizationOf("../shared", "default/configmaps/b.yaml"),
+				"team-b/default/configmaps/b.yaml": teamBDocument("b0"),
+				"shared/kustomization.yaml":        kustomizationOf("cm.yaml"),
+				"shared/cm.yaml":                   echoDocument("shared", "s"),
+			})
+			if mode == "a missing bootstrap file" {
+				createGitTargetWithPruneMode(t, f.worker, "team-b", "team-b", configv1alpha3.PruneOnEvent)
+			} else {
+				bootstrapTeamB(f)
+				bumpGitTarget(f, "team-b", func(target *configv1alpha3.GitTarget) {
+					target.Spec.Placement = &configv1alpha3.GitTargetPlacementSpec{}
+					if mode == "useKustomize" {
+						target.Spec.Placement.UseKustomize = true
+					} else {
+						target.Spec.Placement.Default = "all.yaml"
+					}
+				})
+			}
+			f.writeBy("alice", "x", "x2")
+			f.writeWindow(teamBEvent("bob", "b2"))
+
+			require.Equal(t, []string{"bob"}, authorsOf(f.loop.windows.all()), "bob's write closes alice's window")
+			bob := footprintOf(t, f, "bob", "team-b")
+			assert.True(t, bob.everywhere)
+			assert.Equal(t, "the folder reads files outside spec.path", bob.unknown)
+		})
+	}
+}
+
+// The ordering a base and its overlay need: alice edits the base's image in team-a, then bob edits
+// the overlay in team-b twice, ending at the image the base held. Were their windows side by side,
+// bob's last edit would be a no-op against the base Git holds, dropped, and alice's base edit,
+// committed after, would show through the overlay. Serial, the overlay ends at bob's image.
+func TestWindowTargets_AnOverlayEditLandsAfterTheBaseEditItReads(t *testing.T) {
+	overlay := "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nnamespace: production\n" +
+		"resources:\n- ../team-a\nimages:\n- name: ghcr.io/example/podinfo\n  newName: ghcr.io/example/podinfo\n"
+	f := newAdmissionFixture(t, "targets-overlay-order", map[string]string{
+		echoTarget + "/kustomization.yaml": kustomizationOf("deployment.yaml"),
+		echoTarget + "/deployment.yaml":    overlayBaseDeploymentYAML,
+		"team-b/kustomization.yaml":        overlay,
+	})
+	f.worker.mapper = deploymentAndConfigMapMapper()
+	bumpGitTarget(f, echoTarget, func(target *configv1alpha3.GitTarget) { target.Spec.SerializeNamespace = new(bool) })
+	createGitTargetWithPruneMode(t, f.worker, "team-b", "team-b", configv1alpha3.PruneOnEvent)
+
+	base := overlayDeploymentEvent("ghcr.io/example/podinfo:6.5.0")
+	base.Object.SetNamespace("default")
+	base.Identifier.Namespace = "default"
+	base.GitTargetName, base.GitTargetNamespace, base.Path = echoTarget, "default", echoTarget
+	base.UserInfo.Username = "alice"
+	f.writeWindow(base)
+	for _, image := range []string{"ghcr.io/example/podinfo:6.4.0", "ghcr.io/example/podinfo:6.3.0"} {
+		edit := overlayDeploymentEvent(image)
+		edit.GitTargetName, edit.GitTargetNamespace, edit.Path = "team-b", "default", "team-b"
+		edit.UserInfo.Username = "bob"
+		f.writeWindow(edit)
+	}
+	require.Equal(t, []string{"bob"}, authorsOf(f.loop.windows.all()), "the overlay's write closed the base's window")
+
+	f.loop.finalizeOpenWindowWithReason(windowFinalizeReasonShutdown)
+	f.loop.endWake(0)
+	f.loop.pushPending()
+	resources, err := krusty.MakeKustomizer(krusty.MakeDefaultOptions()).
+		Run(filesys.MakeFsOnDisk(), filepath.Join(f.worker.repoPath(), "team-b"))
+	require.NoError(t, err)
+	rendered, err := resources.AsYaml()
+	require.NoError(t, err)
+	assert.Contains(t, string(rendered), "image: ghcr.io/example/podinfo:6.3.0", "bob's last overlay edit stands")
 }

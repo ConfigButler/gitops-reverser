@@ -171,7 +171,11 @@ compares folders, and a nested pair, in the moment before the controller refuses
 overlaps and stays serial.
 
 A few causes reach outside the folder, and stay unknown everywhere, overlapping every window of the
-branch:
+branch. What the folder reads is decided first, before any cause inside it: an overlay over a base
+another `GitTarget` owns depends on that target's windows even when its placement settings or a
+missing bootstrap file would make its own writes unknown anyway. Were it scoped to its folder, the
+overlay's window could collect beside the base's, its last edit could match the base Git still holds
+and be dropped as a no-op, and the base's commit, landing after, would show through the overlay.
 
 | Cause | Why it is not bounded by the folder |
 | --- | --- |

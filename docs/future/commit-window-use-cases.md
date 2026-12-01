@@ -35,6 +35,12 @@ How G3 answered what its design left open:
   checked out, a folder that cannot be scanned, and a proof made while the checkout lags with no
   current index of the folder. Every other cause is bounded by the folder; the table is in
   [concurrent-author-windows.md](../design/concurrent-author-windows.md#an-unknown-footprint-is-bounded-by-its-folder).
+- **A folder that reads files outside `spec.path`** is unknown everywhere whatever else makes its
+  writes unknown: the read outside is decided first. A review found the first build deciding
+  placement settings and missing bootstrap files before it, which let an overlay collect beside the
+  base it reads and lose its last edit.
+- **`OtherTarget` stays accepted in the `CommitWindow` enum** for one release: during an upgrade the
+  new CRD is applied while the previous controller still writes it. Nothing writes it now.
 - **The close on a configuration change** is a new reason, `target_changed`. It fires on any
   generation change of the `GitTarget`, not only `spec.path`, encryption or placement: every proof
   is tied to the generation already, and a spec change while a window is open is rare.

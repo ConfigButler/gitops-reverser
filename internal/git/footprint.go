@@ -342,24 +342,17 @@ func (l *branchWorkerEventLoop) buildFootprintIndex(
 	if err != nil {
 		return ix.unknownEverywhere("the GitTarget cannot be resolved")
 	}
-	// Every cause below but the ones marked is inside the folder: the write plan refuses a write
-	// that escapes spec.path (pathScopePrecondition), and the bootstrap files land in it.
 	ix.policy = md.Placement
 	ix.root, ix.base = l.w.repoPath(), sanitizePath(md.Path)
-	if why := wholeTargetUnproven(md.Placement); why != "" {
-		return ix.unknownInFolder(why)
-	}
 	if _, err := os.Stat(filepath.Join(ix.root, ".git")); err != nil {
 		// Outside: nothing says what the first checkout holds.
 		return ix.unknownEverywhere("the repository is not checked out")
 	}
-	if missing := missingBootstrapFile(ix.root, ix.base, md.BootstrapOptions); missing != "" {
-		return ix.unknownInFolder("the folder's bootstrap file " + missing + " is not in Git yet")
-	}
 
-	l.w.repoMu.Lock()
-	scoped, err := scanRenderScope(ix.root, ix.base)
-	l.w.repoMu.Unlock()
+	// What the folder reads is decided first, before any cause inside it: a folder that reads
+	// another folder's files depends on that folder's windows whatever else makes its own writes
+	// unknown, so a base and the overlay that reads it never collect side by side.
+	scoped, err := l.scanFolder(ix.root, ix.base)
 	switch {
 	case err != nil:
 		// Outside: an unreadable folder may read anything.
@@ -367,7 +360,17 @@ func (l *branchWorkerEventLoop) buildFootprintIndex(
 	case scoped.writeSubdir != "" || generatorReadsOutside(scoped.scan.InputFiles):
 		// Outside: what the folder renders depends on files another folder holds.
 		return ix.unknownEverywhere("the folder reads files outside spec.path")
-	case len(scoped.scan.InputFiles) > 0:
+	}
+
+	// Every cause from here on is inside the folder: the write plan refuses a write that escapes
+	// spec.path (pathScopePrecondition), and the bootstrap files land in it.
+	if why := wholeTargetUnproven(md.Placement); why != "" {
+		return ix.unknownInFolder(why)
+	}
+	if missing := missingBootstrapFile(ix.root, ix.base, md.BootstrapOptions); missing != "" {
+		return ix.unknownInFolder("the folder's bootstrap file " + missing + " is not in Git yet")
+	}
+	if len(scoped.scan.InputFiles) > 0 {
 		return ix.unknownInFolder("the folder feeds a configMapGenerator")
 	}
 	mapper := l.w.mapperForCluster(clusterIDForEvents(events))
@@ -384,6 +387,17 @@ func (l *branchWorkerEventLoop) buildFootprintIndex(
 		ix.content[f.Path] = f.Content
 	}
 	return ix
+}
+
+// scanFolder scans the folder at base as the write plan does. A folder that does not exist yet, as
+// before a GitTarget's first commit, holds nothing and reads nothing.
+func (l *branchWorkerEventLoop) scanFolder(root, base string) (renderScopeResult, error) {
+	l.w.repoMu.Lock()
+	defer l.w.repoMu.Unlock()
+	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(base))); errors.Is(err, os.ErrNotExist) {
+		return renderScopeResult{renderBase: base}, nil
+	}
+	return scanRenderScope(root, base)
 }
 
 // generatorReadsOutside reports whether a configMapGenerator input, relative to the folder, is

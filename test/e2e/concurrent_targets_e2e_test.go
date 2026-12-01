@@ -4,7 +4,9 @@ package e2e
 
 import (
 	"fmt"
+	"os/exec"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -12,18 +14,14 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-// Concurrent Targets is G3 of docs/future/commit-window-use-cases.md: two GitTargets on one GitBranch,
-// in sibling folders, and a person working in each at the same time. A write of another GitTarget is
-// no reason by itself to close a window: the folders share no file, so each author keeps a window
-// open, and each save is one commit within its own folder.
+// Concurrent Targets is G3 of docs/future/commit-window-use-cases.md: GitTargets on one GitBranch, in
+// sibling folders, and a person working in each at the same time. A write of another GitTarget is no
+// reason by itself to close a window: the folders share no file, so each author keeps a window open,
+// and each save is one commit within its own folder.
 //
-// Before G3, bob's first write in team-b closed alice's window in team-a (other_target), so alice's
-// work was committed under a generated message before she saved. The quiet wait and the commit
-// contents below both catch that.
-//
-// Both folders are seeded first: a folder's first commit adds its bootstrap files, and until they are
-// in Git its writes cannot be proven. They still open beside the other folder's window, but seeding
-// keeps the spec about the steady state.
+// team-a and team-b are seeded in BeforeAll, so each spec runs on its own. team-c is left cold: its
+// first commit adds its bootstrap files and .sops.yaml, and they must land in its own commit, never in
+// the commit of a window open beside it.
 //
 // Not Serial: the spec owns its namespace and Gitea repository.
 var _ = Describe("Concurrent Targets", Label("concurrent-authors", "commit-request", "audit-consumer"), Ordered,
@@ -35,7 +33,7 @@ var _ = Describe("Concurrent Targets", Label("concurrent-authors", "commit-reque
 		var (
 			ns, gitProvider string
 			repo            *RepoArtifacts
-			teams           = []string{"a", "b"}
+			teams           = []string{"a", "b", "c"}
 			targets         = map[string]string{}
 			watchRules      = map[string]string{}
 		)
@@ -44,9 +42,12 @@ var _ = Describe("Concurrent Targets", Label("concurrent-authors", "commit-reque
 			return windowedDeploymentPipeline{ns: ns, repo: repo, gitProvider: gitProvider,
 				gitTarget: targets[team], watchRule: watchRules[team], basePath: basePath}
 		}
+		file := func(team, name string) string {
+			return path.Join(folder(team), ns, "apps/deployments", name+".yaml")
+		}
 
 		BeforeAll(func() {
-			By("creating the namespace, its repository, and two GitTargets on one branch")
+			By("creating the namespace, its repository, and three GitTargets on one branch")
 			ns = testNamespaceFor("concurrent-targets")
 			_, _ = kubectlRun("create", "namespace", ns)
 			repo = SetupRepo(resolveE2EContext(), ns, fmt.Sprintf("e2e-concurrent-targets-%d", GinkgoRandomSeed()))
@@ -61,11 +62,21 @@ var _ = Describe("Concurrent Targets", Label("concurrent-authors", "commit-reque
 				targets[team] = fmt.Sprintf("team-%s-gittarget-%d", team, seed)
 				watchRules[team] = fmt.Sprintf("team-%s-watchrule-%d", team, seed)
 				createValidatedGitTargetWithCommitWindow(targets[team], ns, gitProvider, folder(team), commitWindow)
-				applyTeamDeploymentWatchRule(ns, watchRules[team], targets[team], team)
+				applyTeamWatchRule(ns, watchRules[team], targets[team], team)
 				verifyResourceStatus("watchrule", watchRules[team], ns, "True", "Succeeded", "")
 			}
 			for _, team := range teams {
 				waitForStreamsRunning(targets[team], ns)
+			}
+
+			By("seeding team-a and team-b, so their bootstrap files are committed; team-c stays cold")
+			for _, team := range []string{"a", "b"} {
+				save := "save-seed-" + team
+				author{user: "seeder"}.kubectl(ns,
+					commitRequestManifest(ns, save, targets[team], "chore: seed team-"+team, "8s")+"---\n"+
+						teamDeploymentManifest(ns, fmt.Sprintf("seed-%s-%d", team, seed), team),
+					"create", "-f", "-")
+				awaitSave(pipeline(team), save)
 			}
 		})
 
@@ -84,20 +95,7 @@ var _ = Describe("Concurrent Targets", Label("concurrent-authors", "commit-reque
 			bob := author{user: "bob", message: "feat: add the order queue"}
 			aliceAPI, aliceWeb := fmt.Sprintf("storefront-api-%d", seed), fmt.Sprintf("storefront-web-%d", seed)
 			bobQueue, bobCron := fmt.Sprintf("order-queue-%d", seed), fmt.Sprintf("order-cleanup-%d", seed)
-			file := func(team, name string) string {
-				return path.Join(folder(team), ns, "apps/deployments", name+".yaml")
-			}
-
-			By("seeding both folders, so their bootstrap files are committed")
-			for _, team := range teams {
-				save := "save-seed-" + team
-				author{user: "seeder", message: "chore: seed team-" + team}.kubectl(ns,
-					commitRequestManifest(ns, save, targets[team], "chore: seed team-"+team, "8s")+"---\n"+
-						teamDeploymentManifest(ns, fmt.Sprintf("seed-%s-%d", team, seed), team),
-					"create", "-f", "-")
-				awaitSave(pipeline(team), save)
-			}
-			seedSHA := pulledHead(repo.CheckoutDir)
+			base := pulledHead(repo.CheckoutDir)
 
 			By("alice works in team-a and bob in team-b, interleaved")
 			alice.createIn(ns, aliceAPI, "a")
@@ -109,7 +107,7 @@ var _ = Describe("Concurrent Targets", Label("concurrent-authors", "commit-reque
 			expectOpenWindows(ns, 2)
 			Consistently(func(g Gomega) {
 				pullLatestRepoState(g, repo.CheckoutDir)
-				g.Expect(headOf(g, repo.CheckoutDir)).To(Equal(seedSHA),
+				g.Expect(headOf(g, repo.CheckoutDir)).To(Equal(base),
 					"a window closed before its author saved\n%s", recentCommitDiagnostics(repo.CheckoutDir, basePath))
 			}, 10*time.Second, 2*time.Second).Should(Succeed())
 
@@ -123,27 +121,206 @@ var _ = Describe("Concurrent Targets", Label("concurrent-authors", "commit-reque
 			Eventually(func(g Gomega) {
 				pullLatestRepoState(g, repo.CheckoutDir)
 				diagnostics := recentCommitDiagnostics(repo.CheckoutDir, basePath)
-				g.Expect(commitsSince(g, repo.CheckoutDir, seedSHA)).To(ConsistOf(aliceSHA, bobSHA),
-					"exactly the two saves were committed after the seeds\n%s", diagnostics)
+				g.Expect(commitsSince(g, repo.CheckoutDir, base)).To(ConsistOf(aliceSHA, bobSHA),
+					"exactly the two saves were committed\n%s", diagnostics)
 				alice.expectCommit(g, repo.CheckoutDir, aliceSHA, file("a", aliceAPI), file("a", aliceWeb))
 				bob.expectCommit(g, repo.CheckoutDir, bobSHA, file("b", bobQueue), file("b", bobCron))
 				for _, sha := range []string{aliceSHA, bobSHA} {
 					expectEveryRecordStrong(g, repo.CheckoutDir, sha)
 				}
 			}, time.Minute, 2*time.Second).Should(Succeed())
+			expectNotClosedEarly(ns, "save-storefront", "save-order-queue")
+		})
 
-			By("neither window was closed early")
-			for _, save := range []string{"save-storefront", "save-order-queue"} {
-				message, err := kubectlRunInNamespace(ns, "get", "commitrequest", save,
-					"-o", `jsonpath={.status.conditions[?(@.type=="Ready")].message}`)
-				Expect(err).NotTo(HaveOccurred())
-				Expect(message).NotTo(ContainSubstring("closed early"), "%s: %s", save, message)
+		// team-c is cold and encrypts its Secrets. Carol's first window there changes nothing (she
+		// creates a Secret and deletes it again), so it commits nothing and leaves no bootstrap file
+		// staged. Her next window is team-c's first commit: its bootstrap files, its .sops.yaml and her
+		// encrypted Secret, all in team-c. Alice's window in team-a stays open throughout, and her
+		// commit holds her file and nothing of team-c's.
+		It("keeps a cold, encrypted GitTarget's first commit in its own folder, beside another's window", func() {
+			seed := GinkgoRandomSeed()
+			alice := author{user: "alice", message: "feat: add the catalog"}
+			carol := author{user: "carol", message: "feat: add the payment credentials"}
+			aliceCatalog := fmt.Sprintf("catalog-%d", seed)
+			draft, creds := fmt.Sprintf("draft-%d", seed), fmt.Sprintf("payment-creds-%d", seed)
+			secretFile := func(name string) string {
+				return path.Join(folder("c"), ns, "secrets", name+".sops.yaml")
 			}
+			base := pulledHead(repo.CheckoutDir)
+
+			By("alice opens a window in team-a")
+			alice.createIn(ns, aliceCatalog, "a")
+			expectOpenWindows(ns, 1)
+
+			By("carol's first window in cold team-c changes nothing, and saving it commits nothing")
+			carol.kubectl(ns, teamSecretManifest(ns, draft, "c", "draft"), "create", "-f", "-")
+			expectOpenWindows(ns, 2)
+			carol.kubectl(ns, "", "delete", "secret", draft)
+			carol.save(ns, "save-draft", targets["c"])
+			Eventually(func(g Gomega) {
+				outcome := readCommitRequestOutcome(g, ns, "save-draft")
+				g.Expect(outcome.isTerminal()).To(BeTrue(), "%s", outcome)
+				g.Expect(outcome.Reason).To(Equal("AlreadyPresent"), "%s", outcome)
+			}, 2*time.Minute, 2*time.Second).Should(Succeed())
+			Expect(pulledHead(repo.CheckoutDir)).To(Equal(base), "nothing was committed")
+
+			By("carol's second window is team-c's first commit, while alice's window stays open")
+			carol.kubectl(ns, teamSecretManifest(ns, creds, "c", "s3cr3t-value"), "create", "-f", "-")
+			expectOpenWindows(ns, 2)
+			carol.save(ns, "save-creds", targets["c"])
+			carolSHA := awaitSave(pipeline("c"), "save-creds")
+			expectOpenWindows(ns, 1)
+
+			By("alice saves")
+			alice.save(ns, "save-catalog", targets["a"])
+			aliceSHA := awaitSave(pipeline("a"), "save-catalog")
+
+			By("team-c's bootstrap files, .sops.yaml and encrypted Secret are in carol's commit alone")
+			Eventually(func(g Gomega) {
+				pullLatestRepoState(g, repo.CheckoutDir)
+				diagnostics := recentCommitDiagnostics(repo.CheckoutDir, basePath)
+				g.Expect(commitsOldestFirst(g, repo.CheckoutDir, base)).To(Equal([]string{carolSHA, aliceSHA}),
+					"carol's commit, then alice's\n%s", diagnostics)
+				carolFiles := changedFiles(g, repo.CheckoutDir, carolSHA)
+				g.Expect(carolFiles).To(ContainElements(
+					path.Join(folder("c"), ".sops.yaml"),
+					path.Join(folder("c"), ".gittargetignore"),
+					secretFile(creds)), "team-c's first commit\n%s", diagnostics)
+				g.Expect(carolFiles).To(HaveEach(HavePrefix(folder("c")+"/")), "and nothing outside team-c")
+				g.Expect(carolFiles).NotTo(ContainElement(secretFile(draft)), "the draft left no trace")
+				secret := fileAt(g, repo.CheckoutDir, carolSHA, secretFile(creds))
+				g.Expect(secret).To(ContainSubstring("ENC[AES256_GCM"), "the Secret is encrypted")
+				g.Expect(secret).NotTo(ContainSubstring("s3cr3t-value"))
+				alice.expectCommit(g, repo.CheckoutDir, aliceSHA, file("a", aliceCatalog))
+			}, time.Minute, 2*time.Second).Should(Succeed())
+			expectNotClosedEarly(ns, "save-creds", "save-catalog")
 		})
 	})
 
-// applyTeamDeploymentWatchRule routes the namespace's Deployments labeled team=<team> to targetName.
-func applyTeamDeploymentWatchRule(namespace, name, targetName, team string) {
+// Concurrent Targets: an overlay and its base. A GitTarget whose folder reads files outside its
+// spec.path (an overlay over ../base) depends on the windows of the GitTarget that owns those files:
+// its footprint is unknown everywhere, whatever else makes it unknown, so a write there closes the
+// base's window first. The overlay target also declares placement.useKustomize and starts without its
+// bootstrap files, the two causes that used to be decided before the read outside.
+//
+// Alice edits the base's image, then bob edits the overlay's image twice, ending at the image Git's
+// base held before alice. Were the two windows side by side, bob's last edit would be a no-op against
+// that base and dropped, and alice's commit, landing after, would show through the overlay. Serial,
+// alice's commit lands first and the overlay records bob's image.
+//
+// Two namespaces, one GitBranch shared from the base's namespace: the overlay renders into its own.
+var _ = Describe("Concurrent Targets: an overlay and its base", Label("concurrent-authors", "commit-request",
+	"audit-consumer"), Ordered, func() {
+	const (
+		root         = "e2e/concurrent-overlay"
+		image        = "ghcr.io/example/podinfo"
+		commitWindow = "120s"
+	)
+	var (
+		baseNs, overlayNs string
+		repo              *RepoArtifacts
+		seed              = GinkgoRandomSeed()
+		provider          = fmt.Sprintf("overlay-gitprovider-%d", seed)
+		branch            = fmt.Sprintf("overlay-main-%d", seed)
+		baseTarget        = fmt.Sprintf("base-gittarget-%d", seed)
+		overlayTarget     = fmt.Sprintf("overlay-gittarget-%d", seed)
+		baseRule          = fmt.Sprintf("base-watchrule-%d", seed)
+		overlayRule       = fmt.Sprintf("overlay-watchrule-%d", seed)
+	)
+	basePath, overlayPath := path.Join(root, "base"), path.Join(root, "overlay")
+
+	BeforeAll(func() {
+		baseNs, overlayNs = testNamespaceFor("concurrent-base"), testNamespaceFor("concurrent-overlay")
+		for _, ns := range []string{baseNs, overlayNs} {
+			_, _ = kubectlRun("create", "namespace", ns)
+			applySOPSAgeKeyToNamespace(ns)
+		}
+		repo = SetupRepo(resolveE2EContext(), baseNs, fmt.Sprintf("e2e-concurrent-overlay-%d", seed))
+		_, err := kubectlRunInNamespace(baseNs, "apply", "-f", repo.SecretsYAML)
+		Expect(err).NotTo(HaveOccurred(), "failed to apply git secrets to namespace")
+
+		By("seeding a base and an overlay that reads it, without their bootstrap files")
+		pushFileFromOutside(repo, path.Join(basePath, "kustomization.yaml"),
+			"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n- web.yaml\n",
+			"e2e: the base")
+		pushFileFromOutside(repo, path.Join(basePath, "web.yaml"), webDeploymentManifest(baseNs, image+":1.0.0"),
+			"e2e: the base's Deployment")
+		pushFileFromOutside(repo, path.Join(overlayPath, "kustomization.yaml"), fmt.Sprintf(
+			"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nnamespace: %s\n"+
+				"resources:\n- ../base\nimages:\n- name: %s\n  newName: %s\n", overlayNs, image, image),
+			"e2e: the overlay")
+
+		By("applying both to the cluster as Git renders them")
+		_, err = kubectlRunWithStdin(baseNs, webDeploymentManifest(baseNs, image+":1.0.0"), "apply", "-f", "-")
+		Expect(err).NotTo(HaveOccurred())
+		rendered := renderOverlay(Default, repo.CheckoutDir, overlayPath)
+		_, err = kubectlRunWithStdin(overlayNs, rendered, "apply", "-f", "-")
+		Expect(err).NotTo(HaveOccurred())
+
+		By("creating one GitBranch shared with the overlay's namespace, and a GitTarget in each")
+		createReadyGitProvider(provider, baseNs, repo.GitSecretHTTP, repo.RepoURLHTTP)
+		applySharedGitBranch(branch, baseNs, provider, "main", overlayNs)
+		applyWindowedGitTarget(baseTarget, baseNs, branch, baseNs, basePath, commitWindow, "")
+		applyWindowedGitTarget(overlayTarget, overlayNs, branch, baseNs, overlayPath, commitWindow,
+			"  placement:\n    useKustomize: true\n")
+		applyDeploymentWatchRule(baseNs, baseRule, baseTarget)
+		applyDeploymentWatchRule(overlayNs, overlayRule, overlayTarget)
+		waitForStreamsRunning(baseTarget, baseNs)
+		waitForStreamsRunning(overlayTarget, overlayNs)
+	})
+
+	AfterAll(func() {
+		cleanupWatchRule(overlayRule, overlayNs)
+		cleanupWatchRule(baseRule, baseNs)
+		cleanupGitTarget(overlayTarget, overlayNs)
+		cleanupGitTarget(baseTarget, baseNs)
+		cleanupNamespacedResource(baseNs, "gitbranch", branch)
+		cleanupNamespacedResource(baseNs, "gitprovider", provider)
+		cleanupNamespace(overlayNs)
+		cleanupNamespace(baseNs)
+	})
+
+	It("lands the base's edit before the overlay's that reads it, and renders the overlay's last edit", func() {
+		bob := author{user: "bob", message: "fix: pin the production image"}
+		base := settledHead(repo.CheckoutDir)
+
+		By("alice edits the base's image")
+		author{user: "alice"}.kubectl(baseNs, "", "set", "image", "deployment/web", "web="+image+":2.0.0")
+		expectOpenWindows(baseNs, 1)
+
+		By("bob edits the overlay's image twice, ending at the image Git's base held")
+		bob.kubectl(overlayNs, "", "set", "image", "deployment/web", "web="+image+":3.0.0")
+		bob.kubectl(overlayNs, "", "set", "image", "deployment/web", "web="+image+":1.0.0")
+		bob.save(overlayNs, "save-pin", overlayTarget)
+		bobSHA := awaitSave(windowedDeploymentPipeline{ns: overlayNs, repo: repo, basePath: root}, "save-pin")
+
+		By("alice's window closed before bob's write, and her commit landed first")
+		Eventually(func(g Gomega) {
+			pullLatestRepoState(g, repo.CheckoutDir)
+			diagnostics := recentCommitDiagnostics(repo.CheckoutDir, root)
+			commits := commitsOldestFirst(g, repo.CheckoutDir, base)
+			g.Expect(commits).To(HaveLen(2), "alice's commit, then bob's\n%s", diagnostics)
+			g.Expect(commits[1]).To(Equal(bobSHA), "bob's commit is the last\n%s", diagnostics)
+			g.Expect(changedFiles(g, repo.CheckoutDir, commits[0])).
+				To(ContainElement(path.Join(basePath, "web.yaml")), "the first commit is alice's base edit")
+			g.Expect(fileAt(g, repo.CheckoutDir, "HEAD", path.Join(basePath, "web.yaml"))).
+				To(ContainSubstring(image + ":2.0.0"))
+			g.Expect(renderOverlay(g, repo.CheckoutDir, overlayPath)).To(ContainSubstring("image: "+image+":1.0.0"),
+				"the overlay renders bob's last edit, not alice's base\n%s", diagnostics)
+		}, time.Minute, 2*time.Second).Should(Succeed())
+
+		Eventually(func(g Gomega) {
+			reasons, err := kubectlRunInNamespace(baseNs, "get", "commitwindows",
+				"-o", "jsonpath={range .items[*]}{.status.closeReason}{\"\\n\"}{end}")
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(nonEmptyTrimmedLines(reasons)).To(ContainElement("UnprovenFootprint"),
+				"bob's write, whose folder reads the base, closed alice's window")
+		}, time.Minute, 2*time.Second).Should(Succeed())
+	})
+})
+
+// applyTeamWatchRule routes the namespace's Deployments and Secrets labeled team=<team> to targetName.
+func applyTeamWatchRule(namespace, name, targetName, team string) {
 	GinkgoHelper()
 	manifest := fmt.Sprintf(`apiVersion: configbutler.ai/v1alpha3
 kind: WatchRule
@@ -160,9 +337,15 @@ spec:
     objectSelector:
       matchLabels:
         team: %s
-`, name, namespace, targetName, team)
+  - apiGroups: [""]
+    apiVersions: ["v1"]
+    resources: ["secrets"]
+    objectSelector:
+      matchLabels:
+        team: %s
+`, name, namespace, targetName, team, team)
 	_, err := kubectlRunWithStdin(namespace, manifest, "apply", "-f", "-")
-	Expect(err).NotTo(HaveOccurred(), "failed to apply the team-%s Deployment WatchRule", team)
+	Expect(err).NotTo(HaveOccurred(), "failed to apply the team-%s WatchRule", team)
 }
 
 // teamDeploymentManifest is deploymentManifest labeled team=<team>, so one WatchRule routes it.
@@ -171,8 +354,113 @@ func teamDeploymentManifest(namespace, name, team string) string {
 		"  namespace: "+namespace+"\n", "  namespace: "+namespace+"\n  labels:\n    team: "+team+"\n", 1)
 }
 
+// teamSecretManifest is an Opaque Secret labeled team=<team> holding value.
+func teamSecretManifest(namespace, name, team, value string) string {
+	return fmt.Sprintf(`apiVersion: v1
+kind: Secret
+metadata:
+  name: %s
+  namespace: %s
+  labels:
+    team: %s
+type: Opaque
+stringData:
+  password: %s
+`, name, namespace, team, value)
+}
+
 // createIn creates a Deployment labeled for team, as the person.
 func (a author) createIn(namespace, name, team string) {
 	GinkgoHelper()
 	a.kubectl(namespace, teamDeploymentManifest(namespace, name, team), "create", "-f", "-")
+}
+
+// expectNotClosedEarly asserts no save's Ready message says its window closed early.
+func expectNotClosedEarly(namespace string, saves ...string) {
+	GinkgoHelper()
+	for _, save := range saves {
+		message, err := kubectlRunInNamespace(namespace, "get", "commitrequest", save,
+			"-o", `jsonpath={.status.conditions[?(@.type=="Ready")].message}`)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(message).NotTo(ContainSubstring("closed early"), "%s: %s", save, message)
+	}
+}
+
+// webDeploymentManifest is the Deployment web in namespace, running image.
+func webDeploymentManifest(namespace, image string) string {
+	return fmt.Sprintf(`apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: %s
+spec:
+  replicas: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: web
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: web
+    spec:
+      containers:
+      - name: web
+        image: %s
+`, namespace, image)
+}
+
+// renderOverlay is kustomize's render of the folder at the checkout's HEAD.
+func renderOverlay(g Gomega, checkoutDir, folder string) string {
+	out, err := exec.Command("kubectl", "kustomize", filepath.Join(checkoutDir, folder)).CombinedOutput()
+	g.Expect(err).NotTo(HaveOccurred(), "kubectl kustomize %s: %s", folder, out)
+	return string(out)
+}
+
+// applyWindowedGitTarget applies a GitTarget on the GitBranch branchNS/branchName, with an idle timeout
+// of window, encryption as every e2e GitTarget has it, and extra appended to its spec.
+func applyWindowedGitTarget(name, namespace, branchName, branchNS, targetPath, window, extra string) {
+	GinkgoHelper()
+	_, err := kubectlRunWithStdin("", fmt.Sprintf(`apiVersion: configbutler.ai/v1alpha3
+kind: GitTarget
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  gitBranchRef:
+    name: %s
+    namespace: %s
+%s
+  path: %s
+  commit:
+    window:
+      idleTimeout: "%s"
+      maxDuration: "%s"
+  encryption:
+    provider: sops
+    age:
+      enabled: true
+      recipients:
+        extractFromSecret: true
+    secretRef:
+      name: %s
+%s`, name, namespace, branchName, branchNS, localKubeProviderRef(), targetPath, window, e2eCommitMaxDuration,
+		e2eEncryptionRefName, extra), "apply", "-f", "-")
+	Expect(err).NotTo(HaveOccurred(), "failed to apply GitTarget %s/%s", namespace, name)
+	verifyResourceCondition("gittarget", name, namespace, "Validated", "True", "Succeeded", "")
+}
+
+// settledHead is the checkout's HEAD once it has stopped moving for a few seconds: a new GitTarget's
+// first reconcile may still be committing when its streams run.
+func settledHead(checkoutDir string) string {
+	GinkgoHelper()
+	var head string
+	Eventually(func(g Gomega) {
+		pullLatestRepoState(g, checkoutDir)
+		head = headOf(g, checkoutDir)
+		g.Consistently(func(g Gomega) {
+			pullLatestRepoState(g, checkoutDir)
+			g.Expect(headOf(g, checkoutDir)).To(Equal(head))
+		}, 8*time.Second, 2*time.Second).Should(Succeed())
+	}, 2*time.Minute, time.Second).Should(Succeed())
+	return head
 }

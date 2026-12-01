@@ -291,6 +291,8 @@ func TestWindowRecorder_EveryCloseReasonMaps(t *testing.T) {
 		configv1alpha3.CommitWindowCloseBufferLimit: true, configv1alpha3.CommitWindowCloseResyncBeforeApply: true,
 		configv1alpha3.CommitWindowCloseForeignCommit: true, configv1alpha3.CommitWindowCloseApplyDue: true,
 		configv1alpha3.CommitWindowCloseShutdown: true,
+		// Accepted for an upgrade from 0.59, whose controller still writes it; no reason maps to it.
+		configv1alpha3.CommitWindowCloseOtherTarget: false,
 	}
 	seen := make(map[configv1alpha3.CommitWindowCloseReason]windowFinalizeReason, len(reasons))
 	for _, reason := range reasons {
@@ -305,7 +307,13 @@ func TestWindowRecorder_EveryCloseReasonMaps(t *testing.T) {
 		}
 		assert.Equal(t, pascal.String(), string(got), "the metric label of %s, in PascalCase", reason)
 	}
-	assert.Len(t, seen, len(enum), "every value of the enum is some reason's")
+	written := 0
+	for _, mapped := range enum {
+		if mapped {
+			written++
+		}
+	}
+	assert.Len(t, seen, written, "every value of the enum but the legacy one is some reason's")
 	assert.Empty(t, windowFinalizeReasonUnspecified.closeReason())
 }
 
