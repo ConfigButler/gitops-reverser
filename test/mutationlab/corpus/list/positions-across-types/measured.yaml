@@ -137,7 +137,7 @@ facts:
     observed:
       - 'answered in under a second: true'
   - id: F6
-    claim: An Exact list at a resourceVersion the cluster has not reached fails with 504 Timeout, but only after tens of seconds: a caller with a shorter deadline sees its own timeout first
+    claim: An Exact list at a resourceVersion the cluster has not reached fails with 504 Timeout, but only after tens of seconds, so a caller with a shorter deadline sees its own timeout first
     holds: true
     lists:
       - call: list configmaps, resourceVersion=<future-rv> (now + 10000000), Exact

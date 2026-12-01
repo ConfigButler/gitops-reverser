@@ -632,7 +632,7 @@ func (lab *positionsLab) exactListInTheFuture(ctx context.Context, t *testing.T)
 	tokenize(outcome.Items)
 	return fact{
 		ID:    "F6",
-		Claim: "An Exact list at a resourceVersion the cluster has not reached fails with 504 Timeout, but only after tens of seconds: a caller with a shorter deadline sees its own timeout first",
+		Claim: "An Exact list at a resourceVersion the cluster has not reached fails with 504 Timeout, but only after tens of seconds, so a caller with a shorter deadline sees its own timeout first",
 		Holds: outcome.Error != nil,
 		Lists: []listOutcome{outcome},
 	}
