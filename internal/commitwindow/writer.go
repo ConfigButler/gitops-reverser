@@ -298,8 +298,7 @@ func (w *Writer) settle(j job, current *v1alpha3.CommitWindow, err error) time.T
 	switch {
 	case err == nil:
 		countWrite(outcomeWritten)
-		r.written, r.created, r.current, r.lastWrite, r.failures, r.retryAt = j.version, true, current, now, 0,
-			time.Time{}
+		r.written, r.current, r.lastWrite, r.failures, r.retryAt = j.version, current, now, 0, time.Time{}
 		if r.terminal() && !r.dirty() {
 			delete(w.records, r.key)
 		}
@@ -384,14 +383,13 @@ func (w *Writer) writeSteps(ctx context.Context, j job) (*v1alpha3.CommitWindow,
 // final is nil while window has no outcome. With one it is final: errRecorded when it is outcome,
 // this write's own, and errEnded when it is another.
 func final(window *v1alpha3.CommitWindow, outcome v1alpha3.CommitWindowOutcome) error {
-	switch window.Status.Outcome {
-	case "":
+	if window.Status.Outcome == "" {
 		return nil
-	case outcome:
-		return errRecorded
-	default:
-		return errEnded
 	}
+	if window.Status.Outcome == outcome {
+		return errRecorded
+	}
+	return errEnded
 }
 
 // create creates the CommitWindow, owned by its GitTarget, which is read from the cache for its UID,
