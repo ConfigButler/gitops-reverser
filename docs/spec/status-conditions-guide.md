@@ -389,8 +389,10 @@ is a window. What the rule protects against stays bounded:
 
 - **Writes per window, not per write.** A create, at most one status write a second while the
   window collects, one at its close, one at its outcome (after the `delete-after` stamp), and the
-  deletion 48 hours later. A burst of writes becomes one API write, and the conditions ride the same
-  writes.
+  deletion once that stamp has passed: 48 hours by default, never with a TTL of `0`, and never for a
+  record whose `delete-after` an operator removed (see
+  [Records are deleted 48 hours after their outcome](../configuration.md#records-are-deleted-48-hours-after-their-outcome)).
+  A burst of writes becomes one API write, and the conditions ride the same writes.
 - **No feedback loop.** Nothing in the operator watches `CommitWindow`s; a sweep lists them once a
   minute, a page at a time and uncached, to delete the expired ones and mark the orphaned ones
   `Interrupted`. They are excluded from mirroring, or each record would commit and open a window of
