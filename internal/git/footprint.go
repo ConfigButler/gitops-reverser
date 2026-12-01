@@ -24,9 +24,14 @@ import (
 // by side only while their footprints are proven not to overlap: otherwise the one that closes last
 // could put an older value of a file over a newer one. See docs/design/concurrent-author-windows.md.
 //
-// A footprint is proven only where that is cheap and certain, and is unknown everywhere else; unknown
-// overlaps everything, so those writes stay serial, one window at a time, as before. A write is
-// proven when all of these hold, on the checkout the next commit is planned on:
+// A footprint is proven only where that is cheap and certain, and is unknown everywhere else. An
+// unknown footprint still knows its GitTarget's folder: every file a GitTarget's commit changes is
+// inside it (the write plan refuses a write that escapes spec.path, and the bootstrap files land
+// in it), so it overlaps whatever is inside that folder and nothing outside it. Two GitTargets of
+// one branch never nest, so their windows stay open side by side whatever their footprints. Only a
+// cause that reaches outside the folder, such as a folder that reads files outside spec.path, or a
+// GitTarget that cannot be read at all, makes a footprint unknown everywhere, overlapping every
+// other. A write is proven when all of these hold, on the checkout the next commit is planned on:
 //
 //   - the GitTarget declares no placement.default and no useKustomize, and no placement.byType
 //     template for the object's kind: a template can bundle several objects into one file;
@@ -42,8 +47,9 @@ import (
 // A proof holds for one revision: the checkout, named by how many resets and own commits it has
 // seen, and the GitTarget's generation. Before a write is admitted beside other windows, every open
 // window is proven again against the current revision (FootprintReproved). And before a proven
-// window's write is committed, every path the commit would change must be inside its footprint: a
-// commit that changes more is a footprint bug, and is refused (footprintViolationError).
+// window's write is committed, every path the commit would change must be inside its footprint, or
+// inside its folder for a footprint unknown there: a commit that changes more is a footprint bug,
+// and is refused (footprintViolationError).
 
 // footprint is the set of Git files a window's writes may change, as proven against one revision.
 type footprint struct {
@@ -51,8 +57,24 @@ type footprint struct {
 	paths []string
 	// unknown says why the footprint could not be proven; empty when it is.
 	unknown string
+	// folder is the GitTarget's folder, slash-relative to the worktree root, "" for the root. An
+	// unknown footprint may change any file inside it, and none outside it, unless everywhere.
+	folder string
+	// everywhere says an unknown footprint may change any file of the branch: its cause reaches
+	// outside the folder, or the folder is not known.
+	everywhere bool
 	// revision is what the footprint was proven against.
 	revision footprintRevision
+}
+
+// unknownEverywhere is a footprint that cannot be proven, and may change any file of the branch.
+func unknownEverywhere(why string, rev footprintRevision) footprint {
+	return footprint{unknown: why, everywhere: true, revision: rev}
+}
+
+// unknownIn is a footprint that cannot be proven, and may change any file inside folder.
+func unknownIn(folder, why string, rev footprintRevision) footprint {
+	return footprint{unknown: why, folder: folder, revision: rev}
 }
 
 // footprintRevision is what a footprint is proven against: the checkout, named by how many resets
@@ -61,44 +83,75 @@ type footprintRevision struct {
 	resets     uint64
 	commits    uint64
 	generation int64
+	// read says the GitTarget could be read, so generation is its own.
+	read bool
 }
 
 // known reports whether the footprint is proven.
 func (f footprint) known() bool { return f.unknown == "" }
 
-// overlaps reports whether the two footprints may change one file: when either is unknown, or they
-// share a path.
+// overlaps reports whether the two footprints may change one file: when they share a path, when an
+// unknown one reaches a path of the other, or when both are unknown and their folders nest. An
+// unknown footprint that reaches everywhere overlaps every other.
 func (f footprint) overlaps(other footprint) bool {
-	if !f.known() || !other.known() {
-		return true
-	}
-	for _, p := range f.paths {
-		if _, found := slices.BinarySearch(other.paths, p); found {
-			return true
+	switch {
+	case f.known() && other.known():
+		for _, p := range f.paths {
+			if _, found := slices.BinarySearch(other.paths, p); found {
+				return true
+			}
 		}
+		return false
+	case !f.known() && !other.known():
+		return f.everywhere || other.everywhere || foldersNest(f.folder, other.folder)
+	case !f.known():
+		return f.reachesAny(other.paths)
+	default:
+		return other.reachesAny(f.paths)
 	}
-	return false
 }
 
-// union is every path of both, proven against f's revision; unknown when either is.
-func (f footprint) union(other footprint) footprint {
-	if !f.known() {
-		return f
+// reachesAny reports whether the unknown footprint f may change one of paths.
+func (f footprint) reachesAny(paths []string) bool {
+	if f.everywhere {
+		return true
 	}
-	if !other.known() {
-		return footprint{unknown: other.unknown, revision: f.revision}
+	return slices.ContainsFunc(paths, func(p string) bool { return pathInFolder(p, f.folder) })
+}
+
+// union is every path of both, proven against f's revision; unknown when either is, as wide as the
+// wider of the two.
+func (f footprint) union(other footprint) footprint {
+	switch {
+	case !f.known() && (other.known() || f.everywhere || !other.everywhere):
+		return f
+	case !other.known():
+		other.paths, other.revision = nil, f.revision
+		return other
 	}
 	paths := slices.Concat(f.paths, other.paths)
 	slices.Sort(paths)
-	return footprint{paths: slices.Compact(paths), revision: f.revision}
+	return footprint{paths: slices.Compact(paths), folder: f.folder, revision: f.revision}
 }
 
-// outside returns the paths that are not in the footprint.
+// checkable reports whether a commit can be checked against the footprint: one that reaches
+// everywhere allows any path.
+func (f footprint) checkable() bool { return f.known() || !f.everywhere }
+
+// outside returns the paths the footprint does not allow: those not in it, or, for one unknown
+// inside its folder, those outside the folder.
 func (f footprint) outside(paths []string) []string {
 	var out []string
 	for _, p := range paths {
-		if _, found := slices.BinarySearch(f.paths, p); !found {
-			out = append(out, p)
+		switch {
+		case !f.known():
+			if !f.everywhere && !pathInFolder(p, f.folder) {
+				out = append(out, p)
+			}
+		default:
+			if _, found := slices.BinarySearch(f.paths, p); !found {
+				out = append(out, p)
+			}
 		}
 	}
 	return out
@@ -106,10 +159,33 @@ func (f footprint) outside(paths []string) []string {
 
 // String is the footprint for a log line.
 func (f footprint) String() string {
-	if !f.known() {
-		return "unknown: " + f.unknown
+	switch {
+	case f.known():
+		return "[" + strings.Join(f.paths, " ") + "]"
+	case f.everywhere:
+		return "unknown everywhere: " + f.unknown
+	default:
+		return "unknown in " + folderString(f.folder) + ": " + f.unknown
 	}
-	return "[" + strings.Join(f.paths, " ") + "]"
+}
+
+// pathInFolder reports whether p, slash-relative to the worktree root, is inside folder ("" is the
+// root, which holds every path).
+func pathInFolder(p, folder string) bool {
+	return folder == "" || p == folder || strings.HasPrefix(p, folder+"/")
+}
+
+// foldersNest reports whether one folder is the other or holds it.
+func foldersNest(a, b string) bool {
+	return pathInFolder(a, b) || pathInFolder(b, a)
+}
+
+// folderString is a folder for a log line.
+func folderString(folder string) string {
+	if folder == "" {
+		return "/"
+	}
+	return folder + "/"
 }
 
 // String is the revision for a log line.
@@ -132,6 +208,9 @@ type footprintIndex struct {
 	revision footprintRevision
 	// unknown says why no write of the GitTarget can be proven at this revision; empty when they can.
 	unknown string
+	// everywhere says the unknown's cause reaches outside the folder, or the folder is not known: a
+	// write of the GitTarget may then change any file of the branch.
+	everywhere bool
 	// base is the GitTarget's folder, slash-relative to the worktree root.
 	base   string
 	root   string
@@ -154,6 +233,7 @@ func (l *branchWorkerEventLoop) currentRevision(name, namespace string) (footpri
 		resets:     l.w.checkoutResets.Load(),
 		commits:    l.w.checkoutCommits.Load(),
 		generation: target.Generation,
+		read:       true,
 	}, true
 }
 
@@ -169,27 +249,66 @@ func (l *branchWorkerEventLoop) proveEvents(name, namespace string, events []Eve
 func (l *branchWorkerEventLoop) proveOn(name, namespace string, events []Event, planned bool) footprint {
 	rev, ok := l.currentRevision(name, namespace)
 	if !ok {
-		return footprint{unknown: "the GitTarget cannot be read"}
+		return unknownEverywhere("the GitTarget cannot be read", footprintRevision{})
 	}
+	target := itypes.NewResourceReference(name, namespace)
 	if !planned {
-		return footprint{unknown: "the checkout does not hold every decided write yet", revision: rev}
+		return l.unplannedFootprint(target, rev)
 	}
-	ix := l.footprintIndexFor(itypes.NewResourceReference(name, namespace), rev, events)
-	f := footprint{revision: rev}
+	ix := l.footprintIndexFor(target, rev, events)
 	if ix.unknown != "" {
-		f.unknown = ix.unknown
-		return f
+		return ix.unknownFootprint()
 	}
+	f := footprint{folder: ix.base, revision: rev}
 	for i := range events {
 		file, why := ix.fileFor(events[i])
 		if why != "" {
-			return footprint{unknown: why, revision: rev}
+			// Every cause fileFor names is about where in the folder the write lands: the write plan
+			// refuses one that escapes spec.path.
+			return unknownIn(ix.base, why, rev)
 		}
 		if file != "" {
-			f = f.union(footprint{paths: []string{file}, revision: rev})
+			f = f.union(footprint{paths: []string{file}, folder: ix.base, revision: rev})
 		}
 	}
 	return f
+}
+
+// unplannedFootprint is the footprint of a write proven while the checkout is not the tree its
+// commit is planned on: unknown, inside the folder when the GitTarget's last index, at this
+// generation and with no reset since, found that the folder reaches nothing outside spec.path. The
+// commits in between are the worker's own, which write inside their folders and add no reference
+// out of one; only a reset, or a change of the GitTarget, can make a folder reach outside.
+func (l *branchWorkerEventLoop) unplannedFootprint(target itypes.ResourceReference, rev footprintRevision) footprint {
+	const why = "the checkout does not hold every decided write yet"
+	ix := l.footprints[target]
+	if ix == nil || ix.everywhere || ix.revision.resets != rev.resets || ix.revision.generation != rev.generation {
+		return unknownEverywhere(why, rev)
+	}
+	return unknownIn(ix.base, why, rev)
+}
+
+// unknownFootprint is the footprint of every write of the GitTarget at the index's revision, which
+// none can be proven at.
+func (ix *footprintIndex) unknownFootprint() footprint {
+	if ix.everywhere {
+		return unknownEverywhere(ix.unknown, ix.revision)
+	}
+	return unknownIn(ix.base, ix.unknown, ix.revision)
+}
+
+// unknownEverywhere records that no write of the GitTarget can be proven, for a cause that reaches
+// outside its folder.
+func (ix *footprintIndex) unknownEverywhere(why string) *footprintIndex {
+	ix.unknown, ix.everywhere = why, true
+	return ix
+}
+
+// unknownInFolder records that no write of the GitTarget can be proven, for a cause inside its
+// folder.
+func (ix *footprintIndex) unknownInFolder(why string) *footprintIndex {
+	ix.unknown = why
+	return ix
 }
 
 // proveWindow proves the footprint of every write window holds, against the current revision.
@@ -221,22 +340,21 @@ func (l *branchWorkerEventLoop) buildFootprintIndex(
 	ix := &footprintIndex{revision: rev, writer: l.w.contentWriter}
 	md, err := l.w.resolveTargetMetadata(l.w.ctx, target.Name, target.Namespace)
 	if err != nil {
-		ix.unknown = "the GitTarget cannot be resolved"
-		return ix
+		return ix.unknownEverywhere("the GitTarget cannot be resolved")
 	}
+	// Every cause below but the ones marked is inside the folder: the write plan refuses a write
+	// that escapes spec.path (pathScopePrecondition), and the bootstrap files land in it.
 	ix.policy = md.Placement
-	if why := wholeTargetUnproven(md.Placement); why != "" {
-		ix.unknown = why
-		return ix
-	}
 	ix.root, ix.base = l.w.repoPath(), sanitizePath(md.Path)
+	if why := wholeTargetUnproven(md.Placement); why != "" {
+		return ix.unknownInFolder(why)
+	}
 	if _, err := os.Stat(filepath.Join(ix.root, ".git")); err != nil {
-		ix.unknown = "the repository is not checked out"
-		return ix
+		// Outside: nothing says what the first checkout holds.
+		return ix.unknownEverywhere("the repository is not checked out")
 	}
 	if missing := missingBootstrapFile(ix.root, ix.base, md.BootstrapOptions); missing != "" {
-		ix.unknown = "the folder's bootstrap file " + missing + " is not in Git yet"
-		return ix
+		return ix.unknownInFolder("the folder's bootstrap file " + missing + " is not in Git yet")
 	}
 
 	l.w.repoMu.Lock()
@@ -244,22 +362,20 @@ func (l *branchWorkerEventLoop) buildFootprintIndex(
 	l.w.repoMu.Unlock()
 	switch {
 	case err != nil:
-		ix.unknown = "the folder cannot be scanned"
-		return ix
-	case scoped.writeSubdir != "":
-		ix.unknown = "the folder reads files outside spec.path"
-		return ix
+		// Outside: an unreadable folder may read anything.
+		return ix.unknownEverywhere("the folder cannot be scanned")
+	case scoped.writeSubdir != "" || generatorReadsOutside(scoped.scan.InputFiles):
+		// Outside: what the folder renders depends on files another folder holds.
+		return ix.unknownEverywhere("the folder reads files outside spec.path")
 	case len(scoped.scan.InputFiles) > 0:
-		ix.unknown = "the folder feeds a configMapGenerator"
-		return ix
+		return ix.unknownInFolder("the folder feeds a configMapGenerator")
 	}
 	mapper := l.w.mapperForCluster(clusterIDForEvents(events))
 	ix.store = manifestanalyzer.BuildStoreFromScan(l.w.ctx, scoped.scan, mapper, manifestanalyzer.WriterAllowlist(),
 		manifestanalyzer.WithDeclaredNamespace(md.Namespaces.declaredNamespace()))
 	for _, k := range ix.store.Kustomizations {
 		if k.Unsupported {
-			ix.unknown = "the folder holds a kustomization the writer does not model"
-			return ix
+			return ix.unknownInFolder("the folder holds a kustomization the writer does not model")
 		}
 	}
 	ix.docLoc = ix.store.DocumentLocations()
@@ -268,6 +384,15 @@ func (l *branchWorkerEventLoop) buildFootprintIndex(
 		ix.content[f.Path] = f.Content
 	}
 	return ix
+}
+
+// generatorReadsOutside reports whether a configMapGenerator input, relative to the folder, is
+// outside it.
+func generatorReadsOutside(inputs []manifestedit.FileContent) bool {
+	return slices.ContainsFunc(inputs, func(f manifestedit.FileContent) bool {
+		clean := path.Clean(filepath.ToSlash(f.Path))
+		return clean == ".." || strings.HasPrefix(clean, "../") || path.IsAbs(clean)
+	})
 }
 
 // wholeTargetUnproven says why no write of a GitTarget with this placement can be proven, or "".
@@ -285,8 +410,8 @@ func wholeTargetUnproven(policy *manifestanalyzer.PlacementPolicy) string {
 }
 
 // missingBootstrapFile names a bootstrap file the next commit to the folder would add, or "". It reads
-// the commit HEAD names, not the disk: a write that committed nothing leaves its bootstrap files
-// staged, and the next commit adds them.
+// the commit HEAD names, not the disk: a write stages its folder's bootstrap files before it plans,
+// and they commit with it, or are taken back when it changes nothing (discardUncommittedBootstrap).
 func missingBootstrapFile(root, base string, options pathBootstrapOptions) string {
 	if !options.Enabled {
 		return ""
@@ -468,7 +593,7 @@ func (l *branchWorkerEventLoop) proveBeforeCommit(i int) {
 }
 
 // checkFootprint refuses the commit about to be made from the staged changes when it changes a file
-// outside the write's footprint. It checks a write's first commit only, against a footprint proven
+// outside the write's footprint, or outside its folder for a footprint unknown inside it. It checks a write's first commit only, against a footprint proven
 // on the tree the commit is planned on (proveBeforeCommit). A proof of another tree, after a reset
 // or a change of the GitTarget, says nothing about this one, and the commit is not checked
 // (FootprintCheckSkipped). It reports whether it checked the commit: the caller logs
@@ -477,7 +602,7 @@ func (w *BranchWorker) checkFootprint(
 	worktree *gogit.Worktree, pendingWrite *PendingWrite, first bool,
 ) (bool, error) {
 	f := pendingWrite.footprint
-	if f == nil || !f.known() || !first {
+	if f == nil || !f.checkable() || !first {
 		return false, nil
 	}
 	if !w.provenOnCheckout(pendingWrite.Target(), f.revision) {

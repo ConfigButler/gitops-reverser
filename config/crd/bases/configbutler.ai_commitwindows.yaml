@@ -140,8 +140,9 @@ spec:
 
                   - "IdleTimeout", "MaxDuration": its timers ran out.
                   - "AttachNext": a CommitRequest asked for the next window.
-                  - "PathConflict", "UnprovenFootprint", "OtherTarget", "SingleWindow",
+                  - "PathConflict", "UnprovenFootprint", "SingleWindow",
                     "FootprintFallback": a write outside the window closed it early.
+                  - "TargetChanged": its GitTarget's spec changed while it was open.
                   - "BufferLimit", "ResyncBeforeApply", "ForeignCommit", "ApplyDue",
                     "Shutdown": the branch closed every window it held.
                 enum:
@@ -150,7 +151,7 @@ spec:
                 - AttachNext
                 - PathConflict
                 - UnprovenFootprint
-                - OtherTarget
+                - TargetChanged
                 - SingleWindow
                 - FootprintFallback
                 - BufferLimit

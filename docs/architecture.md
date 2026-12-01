@@ -1550,10 +1550,12 @@ no branch worker exists at all, including before any `GitTarget` has been create
 - **Worker manager**: [internal/git/worker_manager.go](../internal/git/worker_manager.go)
 
 `BranchWorker` owns a local clone and a single FIFO event loop for its repository branch. Events
-accumulate in one open commit window, which accepts only one `(author, GitTarget)` pair at a time:
+accumulate in commit windows, one per `(GitTarget, author, change key)`, several open side by side
+([concurrent-author-windows.md](design/concurrent-author-windows.md)):
 
-- same author + same GitTarget: append to the window;
-- different author or GitTarget: finalize the current window first;
+- a write joins the open window of its GitTarget, author and change key, or opens one;
+- a write closes another window first only when the two may change one file (`path_conflict`,
+  `unproven_footprint`); a write of another GitTarget, whose folder is its own, closes none by itself;
 - repeated writes to the same Git path inside a window use last write wins.
 
 The window finalizes when its `idleTimeout` passes with no new matching event, its `maxDuration` runs

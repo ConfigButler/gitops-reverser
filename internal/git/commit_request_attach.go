@@ -41,7 +41,7 @@ const (
 	// same-author window was there to attach to, so nothing was committed for it.
 	FinalizeNoOpenWindow FinalizeOutcome = "NoOpenWindow"
 	// FinalizeWindowMismatch means a window was open during the request's wait that belonged to
-	// a different author or GitTarget, so it was left untouched and the wait ran out without a
+	// a different author on the request's GitTarget, so it was left untouched and the wait ran out without a
 	// window this request could attach to. It is a refusal a human can see: the author's own edits
 	// went into somebody else's commit, under a generated message rather than theirs.
 	//
@@ -144,11 +144,11 @@ type CommitRequestTiming struct {
 }
 
 // The values of FinalizeResult.WindowClosedEarly: the close_reason of git_commit_windows_total for a
-// window a write outside it closed early.
+// window a write outside it, or a change of its GitTarget, closed early.
 const (
 	WindowClosedEarlyPathConflict      = "path_conflict"
 	WindowClosedEarlyUnprovenFootprint = "unproven_footprint"
-	WindowClosedEarlyOtherTarget       = "other_target"
+	WindowClosedEarlyTargetChanged     = "target_changed"
 	WindowClosedEarlySingleWindow      = "single_window"
 	WindowClosedEarlyFootprintFallback = "footprint_fallback"
 )
@@ -260,15 +260,16 @@ type pendingCommitRequest struct {
 	// and stamp this request's message onto a commit somebody else authored.
 	attached bool
 	// sawForeignWindow is set when a window was open during this request's wait that it could
-	// not attach to, because the window belonged to a different author or GitTarget.
+	// not attach to, because the window belonged to a different author on its GitTarget.
 	//
 	// It is STICKY rather than checked at expiry, and that is the whole point: a foreign window
 	// runs on its own timer and is usually finalized before this request's wait runs out, so an
 	// instant check at expiry would miss the common case and report the refusal as "nothing was
 	// pending" — intermittently, which is worse than never.
 	sawForeignWindow bool
-	// closedEarlyBy is the reason a write outside the window this request is attached to closed it
-	// early (closedEarlyByAnotherWrite), empty otherwise. It is reported on the request's result.
+	// closedEarlyBy is the reason a write outside the window this request is attached to, or a change
+	// of its GitTarget, closed it early (closedEarly), empty otherwise. It is reported on the
+	// request's result.
 	closedEarlyBy windowFinalizeReason
 	// window is the record name of the window the request attached to; empty until it attaches.
 	window string

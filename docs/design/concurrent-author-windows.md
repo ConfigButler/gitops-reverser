@@ -152,10 +152,41 @@ A write is **proven independent** only when all of these hold:
 | An object under a kustomization, a generator source, or any layout the worker renders | unknown | no |
 | An object the index cannot place | unknown | no |
 
-"No" closes every other open window first, reported as `unproven_footprint` (`identity_change`
-before the split into precise reasons). The rule never guesses: unknown is treated as overlapping
-everything. Shared files and kustomize layouts are the obvious next candidates once the base change
-is measured; each needs its own proof.
+"No" closes every other open window of the same `GitTarget` first, reported as
+`unproven_footprint` (`identity_change` before the split into precise reasons). The rule never
+guesses inside a folder: unknown overlaps every file of it. Shared files and kustomize layouts are
+the obvious next candidates once the base change is measured; each needs its own proof.
+
+### An unknown footprint is bounded by its folder
+
+Every file a `GitTarget`'s commit changes is inside its folder: the write plan refuses a write that
+escapes `spec.path` (`pathScopePrecondition`), the bootstrap files and `.sops.yaml` land in it, and
+a write that changes nothing takes back the bootstrap files it staged, since the index is shared by
+every `GitTarget` of the branch and they would otherwise ride the next commit. So an unknown
+footprint is "any file inside this folder", and it overlaps another window's footprint only when
+that one has a file in the folder, or is unknown in a folder that nests with it. Two `GitTarget`s of
+a branch never nest (the GitTarget controller refuses equal or nested paths), so their windows stay
+open side by side whatever their layouts. The worker does not rely on that refusal: the overlap
+compares folders, and a nested pair, in the moment before the controller refuses the later one,
+overlaps and stays serial.
+
+A few causes reach outside the folder, and stay unknown everywhere, overlapping every window of the
+branch:
+
+| Cause | Why it is not bounded by the folder |
+| --- | --- |
+| The folder reads files outside `spec.path` (a kustomize base, a `configMapGenerator` input) | what it renders depends on another folder's files |
+| The `GitTarget` cannot be read or resolved | its folder is not known |
+| The repository is not checked out | nothing says what the first checkout holds |
+| The folder cannot be scanned | it may read anything |
+| The checkout does not hold every decided write yet, and the `GitTarget`'s last index is of another generation, a reset ago, or reached outside | nothing current says the folder stays inside |
+
+Every other cause is about where in the folder a write lands, and is unknown inside it:
+`placement.useKustomize`, `placement.default`, a `placement.byType` template, a bootstrap file not
+in Git yet, a `configMapGenerator` fed from the folder, a kustomization the writer does not model, a
+field patch, an encrypted type, a document under a kustomization or in a shared file, a new document
+at a taken path. The check before a commit holds such a window to its folder: a commit that changes
+a file outside it is refused, as for a proven footprint.
 
 ### A footprint proof is tied to a revision
 
@@ -170,14 +201,21 @@ from, plus the `GitTarget` generation. The invariant:
 > A write may join or open a window beside others only while every open window's footprint is
 > proven against the current revision.
 
-When the revision changes (an own commit, a replay, a fetched foreign commit, a `GitTarget`
-generation change), the worker recomputes every open window's footprint against the new index
-**before** the next write is admitted beside others. A footprint that is now unknown, or that now
-overlaps another window's, closes the windows involved, oldest first, with `path_conflict`.
+When the revision changes (an own commit, a replay, a fetched foreign commit), the worker
+recomputes every open window's footprint against the new index **before** the next write is
+admitted beside others. A footprint that now overlaps another window's closes the windows involved,
+oldest first, with `path_conflict`, or `unproven_footprint` when an unknown one is involved.
+
+A `GitTarget` generation change is different: a new `spec.path`, encryption or placement can move
+the folder, or change what a write there may touch, so no proof of the old spec says anything. The
+target's open windows that were proven close first, with `target_changed`, before the next write is
+admitted. The other targets' windows stay open. A window never proven (it had no company) is proven
+afresh instead.
 
 A last check runs at materialization, **before the commit**: every path the write's commit would
-change must be inside the window's footprint. That is the whole batch's changed files;
-`writeBatch.touched` covers one event at a time and is not enough. A write that changes more is a
+change must be inside the window's footprint, or inside its folder for a footprint unknown there.
+That is the whole batch's changed files; `writeBatch.touched` covers one event at a time and is not
+enough. A write that changes more is a
 footprint bug, and committing it could put an older value over a newer one, so the worker refuses
 it: it undoes the worktree, fails the window's save with the paths in its message, falls back to
 one window for the rest of its life, and asks a resync of the `GitTarget`, which brings Git back to
@@ -200,8 +238,8 @@ unrelated push split a save that is protected today.
 | `buffer_limit` | every window | none |
 | `path_conflict` | the windows whose footprint the new write overlaps | none |
 | `footprint_fallback` | every window but the newest, when a commit outside its footprint makes the worker hold one window at a time | none |
-| `other_target` | every other window, before a write of another `GitTarget` | none |
-| `unproven_footprint` | a window whose footprint, or the write's, cannot be proven | none |
+| `target_changed` | the windows of a `GitTarget` whose spec changed since they were proven, before the next write is admitted | none |
+| `unproven_footprint` | a window whose footprint, or the write's, cannot be proven, and reaches the other's files | none |
 | `single_window` | every other window, once the worker holds one window at a time | none |
 | `idle_timeout`, `max_duration`, `attach_next` | that window only | none |
 
@@ -305,8 +343,10 @@ release, because stage 2 shipped without a flag.
    one window allowed. Add the controllable clock, the opening sequence number, and the reference
    model. Every existing test passes unchanged.
 2. **Built. Allow several windows for proven-independent destinations.** Writes keep whole-object commits
-   and apply behavior stays as it is. Writes of another `GitTarget` keep closing other windows
-   (`other_target`), and every layout in the footprint table's "no" rows stays serial.
+   and apply behavior stays as it is. Writes of another `GitTarget` kept closing other windows
+   (`other_target`) until G3 bounded an unknown footprint by its folder (see
+   [An unknown footprint is bounded by its folder](#an-unknown-footprint-is-bounded-by-its-folder)),
+   and every layout in the footprint table's "no" rows stays serial within its folder.
 3. **Built. Test the failure boundaries.** Both close orders,
    conflicting writes, delete and recreate, `attach_next`, zero-duration windows, resync, shutdown,
    failed publication and replay, and buffer pressure, each against the reference model, which
@@ -316,7 +356,7 @@ release, because stage 2 shipped without a flag.
    from the metrics: `git_commit_windows_open` shows windows open side by side,
    `git_commit_windows_single` a worker that fell back to one at a time, and
    `git_commit_windows_total` by `close_reason` the forced splits (`path_conflict`,
-   `unproven_footprint`, `other_target`, `single_window`, `footprint_fallback`). Memory is not
+   `unproven_footprint`, `target_changed`, `single_window`, `footprint_fallback`). Memory is not
    measured yet: the retained-byte budget charges windows and pending writes, but not the footprint
    indexes, the accepted versions or the withheld-field records.
 5. **Proposed. Reconsider the follow-ups** in
@@ -382,8 +422,8 @@ Three layers, each catching what the one below cannot:
 | Layer | Where | What it proves |
 | --- | --- | --- |
 | Reference model | `internal/git/window_model_test.go` | Random runs of every input above, with several windows open, against an independent implementation: author, message and files of every commit, no older write landing after a newer conflicting one, each save settled once, the retained charge after every step. 20 seeds of 60 steps in CI, with the reach floors of stage 3. |
-| Admission unit tests | `internal/git/window_admission_test.go` | Each rule on its own: disjoint authors keep a window each, a write to another window's file closes it first, unproven writes and another `GitTarget` stay serial, a footprint bug is refused and the worker falls back, a reset or a `GitTarget` change proves the open windows again, shutdown closes oldest first, the gauges. |
-| e2e, label `concurrent-authors` | `test/e2e/concurrent_authors_e2e_test.go` | The whole path: kubectl as each person, audit attribution, watch, branch worker, Gitea, a `CommitRequest` per save. Two authors interleave and each save is one commit; three authors hold three windows at once (`git_commit_windows_open` reads 3), save in the reverse of the order they started, and Git's history is that close order; a write to a file in another author's open window closes that window first (`path_conflict`), its commit lands first with the older copy, and Git ends with the newer one. |
+| Admission unit tests | `internal/git/window_admission_test.go`, `internal/git/window_targets_test.go` | Each rule on its own: disjoint authors keep a window each, a write to another window's file closes it first, unproven writes stay serial within their folder, windows of two `GitTarget`s stay open side by side (kustomize layouts, shared files, a first commit with its bootstrap files, a save in each, keyed windows), a folder that reads outside `spec.path` stays serial, a footprint bug is refused and the worker falls back, a commit outside its folder is refused, a reset proves the open windows again, a `GitTarget` change closes that target's windows, shutdown closes oldest first, the gauges. |
+| e2e, label `concurrent-authors` | `test/e2e/concurrent_authors_e2e_test.go` | The whole path: kubectl as each person, audit attribution, watch, branch worker, Gitea, a `CommitRequest` per save. Two authors interleave and each save is one commit; three authors hold three windows at once (`git_commit_windows_open` reads 3), save in the reverse of the order they started, and Git's history is that close order; a write to a file in another author's open window closes that window first (`path_conflict`), its commit lands first with the older copy, and Git ends with the newer one. Two people in two `GitTarget`s of one branch hold a window each and save one commit each, within their own folders (`concurrent_targets_e2e_test.go`). |
 | e2e, label `concurrent-authors-outage` | `test/e2e/concurrent_authors_outage_e2e_test.go` | Two saves made while Git refuses every push stay pending, neither gives up, and the retry publishes both as one commit each once Git is back. |
 
 ## What it costs
@@ -397,7 +437,7 @@ Three layers, each catching what the one below cannot:
   repositories).
 - **Memory.** One window per active author. The byte cap stays global, but it does not charge the
   footprint indexes, the accepted versions or the withheld-field records.
-- **Metrics.** `git_commit_windows_total` has `close_reason="path_conflict"` and
+- **Metrics.** `git_commit_windows_total` has `close_reason="path_conflict"`, `"target_changed"` and
   `"footprint_fallback"`; `git_commit_windows_open` shows how often authors overlap at all, and
   `git_commit_windows_single` a worker that fell back to one window.
 
@@ -445,17 +485,16 @@ the reference model checks every commit.
 
 ## Open questions
 
-Settled by the build: `buffer_limit` closes every window; windows of different `GitTarget`s on one
-branch stay serial; the proof at arrival is the placement index, with its cost under
-[what it costs](#what-it-costs).
+Settled by the build: `buffer_limit` closes every window; the proof at arrival is the placement
+index, with its cost under [what it costs](#what-it-costs).
 
-1. Do windows of different `GitTarget`s on one branch stay open side by side later? The
-   per-`GitTarget` encryption and bootstrap that made one window per target necessary are per window
-   already.
+1. Do windows of different `GitTarget`s on one branch stay open side by side later? **Answered
+   (G3):** yes. A commit stays within one `GitTarget`, and an unknown footprint is bounded by its
+   folder, so another target's write closes no window by itself.
 2. Is a cap on open windows needed beyond the byte cap, such as one per `GitTarget`?
 3. When a save's own window is closed early by `path_conflict`, it commits with the save's message
    and less than the person meant to save. Is that acceptable, or should the save report it?
    **Answered:** the save reports it, for this and every other close a write outside the window
-   causes (`unproven_footprint`, `other_target`, `single_window`, `footprint_fallback`). The request
+   causes (`unproven_footprint`, `target_changed`, `single_window`, `footprint_fallback`). The request
    ends as before, and its `Ready` and `Reconciling` messages add why the window closed early, so its
    edits after that are not part of the save.

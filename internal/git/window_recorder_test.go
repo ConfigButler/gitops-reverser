@@ -280,13 +280,13 @@ func TestWindowRecorder_EveryCloseReasonMaps(t *testing.T) {
 		windowFinalizeReasonIdleTimeout, windowFinalizeReasonMaxDuration, windowFinalizeReasonAttachNext,
 		windowFinalizeReasonResyncBeforeApply, windowFinalizeReasonBufferLimit, windowFinalizeReasonShutdown,
 		windowFinalizeReasonForeignCommit, windowFinalizeReasonApplyDue, windowFinalizeReasonPathConflict,
-		windowFinalizeReasonFootprintFallback, windowFinalizeReasonOtherTarget,
+		windowFinalizeReasonFootprintFallback, windowFinalizeReasonTargetChanged,
 		windowFinalizeReasonUnprovenFootprint, windowFinalizeReasonSingleWindow,
 	}
 	enum := map[configv1alpha3.CommitWindowCloseReason]bool{
 		configv1alpha3.CommitWindowCloseIdleTimeout: true, configv1alpha3.CommitWindowCloseMaxDuration: true,
 		configv1alpha3.CommitWindowCloseAttachNext: true, configv1alpha3.CommitWindowClosePathConflict: true,
-		configv1alpha3.CommitWindowCloseUnprovenFootprint: true, configv1alpha3.CommitWindowCloseOtherTarget: true,
+		configv1alpha3.CommitWindowCloseUnprovenFootprint: true, configv1alpha3.CommitWindowCloseTargetChanged: true,
 		configv1alpha3.CommitWindowCloseSingleWindow: true, configv1alpha3.CommitWindowCloseFootprintFallback: true,
 		configv1alpha3.CommitWindowCloseBufferLimit: true, configv1alpha3.CommitWindowCloseResyncBeforeApply: true,
 		configv1alpha3.CommitWindowCloseForeignCommit: true, configv1alpha3.CommitWindowCloseApplyDue: true,

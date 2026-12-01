@@ -454,9 +454,9 @@ const (
 	// windowFinalizeReasonFootprintFallback closes the windows open side by side when a commit outside
 	// its footprint makes the worker fall back to one window at a time (fallBackToSingleWindow).
 	windowFinalizeReasonFootprintFallback windowFinalizeReason = "footprint-fallback"
-	// windowFinalizeReasonOtherTarget closes the open windows before a write of another GitTarget on
-	// the branch: per-target encryption and bootstrap stay serial.
-	windowFinalizeReasonOtherTarget windowFinalizeReason = "other-target"
+	// windowFinalizeReasonTargetChanged closes a window proven under an older generation of its
+	// GitTarget before a write is admitted beside it: no proof of the old spec says anything.
+	windowFinalizeReasonTargetChanged windowFinalizeReason = "target-changed"
 	// windowFinalizeReasonUnprovenFootprint closes a window before a write of another author when the
 	// write's footprint, or the window's, cannot be proven, so the two may touch the same file.
 	windowFinalizeReasonUnprovenFootprint windowFinalizeReason = "unproven-footprint"
@@ -465,12 +465,12 @@ const (
 	windowFinalizeReasonSingleWindow windowFinalizeReason = "single-window"
 )
 
-// closedEarlyByAnotherWrite reports whether a window closed for this reason was cut short by a write
-// outside it, or by the worker's fallback to one window, rather than by its own timers or its owner.
-// A request attached to such a window is told so.
-func (r windowFinalizeReason) closedEarlyByAnotherWrite() bool {
+// closedEarly reports whether a window closed for this reason was cut short by a write outside it, by
+// a change of its GitTarget, or by the worker's fallback to one window, rather than by its own timers
+// or its owner. A request attached to such a window is told so.
+func (r windowFinalizeReason) closedEarly() bool {
 	switch r {
-	case windowFinalizeReasonPathConflict, windowFinalizeReasonOtherTarget, windowFinalizeReasonUnprovenFootprint,
+	case windowFinalizeReasonPathConflict, windowFinalizeReasonTargetChanged, windowFinalizeReasonUnprovenFootprint,
 		windowFinalizeReasonSingleWindow, windowFinalizeReasonFootprintFallback:
 		return true
 	case windowFinalizeReasonUnspecified, windowFinalizeReasonIdleTimeout, windowFinalizeReasonMaxDuration,
@@ -1089,7 +1089,7 @@ func (w *BranchWorker) processEvents() {
 type branchWorkerEventLoop struct {
 	// windows holds the live commit-shaped event windows and what they are charged. A window is
 	// finalized when its idle or max-duration timer runs out, and eagerly when a write cannot be
-	// admitted beside it (another GitTarget, an unproven or overlapping footprint), on resync
+	// admitted beside it (an unproven or overlapping footprint, a changed GitTarget), on resync
 	// arrivals, byte-cap trips, an attach: Next, and shutdown.
 	windows commitWindows
 	// footprints are the placement indexes footprints are proven with, by GitTarget, and
@@ -1688,7 +1688,7 @@ func (l *branchWorkerEventLoop) finalizeWindow(window *openWindow, reason window
 	if pendingCR != nil {
 		if pcr := l.pendingCRs[*pendingCR]; pcr != nil {
 			pcr.closedAt = l.w.now()
-			if reason.closedEarlyByAnotherWrite() {
+			if reason.closedEarly() {
 				pcr.closedEarlyBy = reason
 			}
 		}
@@ -3128,7 +3128,7 @@ func (r windowFinalizeReason) metricLabel() string {
 	case windowFinalizeReasonIdleTimeout, windowFinalizeReasonMaxDuration, windowFinalizeReasonAttachNext,
 		windowFinalizeReasonBufferLimit, windowFinalizeReasonResyncBeforeApply, windowFinalizeReasonShutdown,
 		windowFinalizeReasonForeignCommit, windowFinalizeReasonApplyDue, windowFinalizeReasonPathConflict,
-		windowFinalizeReasonFootprintFallback, windowFinalizeReasonOtherTarget, windowFinalizeReasonUnprovenFootprint,
+		windowFinalizeReasonFootprintFallback, windowFinalizeReasonTargetChanged, windowFinalizeReasonUnprovenFootprint,
 		windowFinalizeReasonSingleWindow, windowFinalizeReasonUnspecified:
 		return strings.ReplaceAll(string(r), "-", "_")
 	default:

@@ -9,19 +9,23 @@ import (
 // This file is how a live write is admitted to the open commit windows: which windows it joins,
 // opens beside, or closes first. See docs/design/concurrent-author-windows.md.
 //
-// A write joins the open window of its author, attribution and GitTarget, or opens one. Windows of
-// other authors stay open beside it while every footprint is proven and none overlaps (footprint.go).
+// A write joins the open window of its author, attribution, GitTarget and change key, or opens one.
+// Windows of other authors, change keys and GitTargets stay open beside it while no footprint
+// overlaps (footprint.go): a window closes for another write only when the two may change one file.
 // Otherwise the windows it cannot sit beside close first, oldest first, so their commits land before
 // its own:
 //
-//   - every other window, with close reason other_target, when the write is of another GitTarget;
 //   - every other window, with close reason single_window, once the worker fell back to one window;
-//   - a window whose footprint, or the write's, cannot be proven, with close reason unproven_footprint;
-//   - the windows whose footprint overlaps the write's, with close reason path_conflict.
+//   - a window whose footprint, or the write's, cannot be proven and reaches the other's files, with
+//     close reason unproven_footprint;
+//   - the windows whose proven footprint shares a file with the write's, with close reason
+//     path_conflict.
 //
 // Before a write is admitted beside others, every open window is proven against the current revision
 // (FootprintReproved); windows whose new proofs overlap close first, with path_conflict when they share
-// a proven path and unproven_footprint when a proof is unknown.
+// a proven path and unproven_footprint when a proof is unknown. A window proven under an older
+// generation of its GitTarget closes before that, with target_changed: a spec change can move the
+// folder, or change what a write there may touch, and no proof of the old one says anything.
 //
 // The decisions have names in the log lines, and the reference model reads them: WindowOpened,
 // WriteJoinedWindow, FootprintReproved, WindowClosed (with its reason), FootprintChecked and
@@ -47,9 +51,9 @@ func (l *branchWorkerEventLoop) admitWrite(event Event) *footprint {
 	if len(others) == 0 {
 		return l.extendedFootprint(own, event)
 	}
-	if reason, why := l.serialAdmission(event, others); why != "" {
+	if l.singleWindow {
 		for _, other := range others {
-			l.closeBeforeWrite(other, event, reason, why)
+			l.closeBeforeWrite(other, event, windowFinalizeReasonSingleWindow, "the worker holds one window at a time")
 		}
 		return l.extendedFootprint(own, event)
 	}
@@ -57,20 +61,17 @@ func (l *branchWorkerEventLoop) admitWrite(event Event) *footprint {
 	// Every proof first, while the checkout still holds every decided write: closing a window below
 	// decides another.
 	write := l.proveEvents(event.GitTargetName, event.GitTargetNamespace, []Event{event})
-	l.reproveOpenWindows(write.revision)
+	changed := l.reproveOpenWindows()
+	for _, window := range changed {
+		l.closeBeforeWrite(window, event, windowFinalizeReasonTargetChanged,
+			"the window's GitTarget changed since its footprint was proven")
+	}
 	l.closeConflictingWindows()
 
 	own = l.windows.forWrite(event)
 	for _, other := range l.windows.others(own) {
-		switch {
-		case !write.known():
-			l.closeBeforeWrite(other, event, windowFinalizeReasonUnprovenFootprint,
-				"the write's footprint is "+write.String())
-		case !other.footprint.known():
-			l.closeBeforeWrite(other, event, windowFinalizeReasonUnprovenFootprint,
-				"the window's footprint is "+other.footprint.String())
-		case other.footprint.overlaps(write):
-			l.closeBeforeWrite(other, event, windowFinalizeReasonPathConflict,
+		if reason, overlap := overlapCloseReason(*other.footprint, write); overlap {
+			l.closeBeforeWrite(other, event, reason,
 				"the write's footprint "+write.String()+" overlaps the window's "+other.footprint.String())
 		}
 	}
@@ -79,20 +80,6 @@ func (l *branchWorkerEventLoop) admitWrite(event Event) *footprint {
 	}
 	joined := own.footprint.union(write)
 	return &joined
-}
-
-// serialAdmission says why a write cannot be admitted beside other windows whatever their
-// footprints, and the close reason that gives them; "" when it can be.
-func (l *branchWorkerEventLoop) serialAdmission(event Event, others []*openWindow) (windowFinalizeReason, string) {
-	switch {
-	case l.singleWindow:
-		return windowFinalizeReasonSingleWindow, "the worker holds one window at a time"
-	case others[0].GitTarget != event.GitTargetName || others[0].GitTargetNamespace != event.GitTargetNamespace:
-		// Every open window is of one GitTarget: per-target encryption and bootstrap stay serial.
-		return windowFinalizeReasonOtherTarget, "the write is of another GitTarget"
-	default:
-		return "", ""
-	}
 }
 
 // extendedFootprint is the footprint own takes with the write, while no other window is open: a
@@ -110,13 +97,30 @@ func (l *branchWorkerEventLoop) extendedFootprint(own *openWindow, event Event) 
 	return &joined
 }
 
-// reproveOpenWindows proves every open window again whose footprint is not proven against rev.
-func (l *branchWorkerEventLoop) reproveOpenWindows(rev footprintRevision) {
+// reproveOpenWindows proves every open window again whose footprint is not proven against its
+// GitTarget's current revision, and returns, without proving them, the windows proven under an older
+// generation of their GitTarget: they close with target_changed.
+func (l *branchWorkerEventLoop) reproveOpenWindows() []*openWindow {
+	var changed []*openWindow
 	for _, window := range l.windows.all() {
-		if window.footprint == nil || window.footprint.revision != rev {
-			l.reprove(window, rev)
+		rev, ok := l.currentRevision(window.GitTarget, window.GitTargetNamespace)
+		switch {
+		case window.footprint == nil:
+		case ok && window.footprint.revision == rev:
+			continue
+		case ok && targetChangedSince(*window.footprint, rev):
+			changed = append(changed, window)
+			continue
 		}
+		l.reprove(window, rev)
 	}
+	return changed
+}
+
+// targetChangedSince reports whether f was proven under another generation of its GitTarget than
+// rev's. A footprint proven while the GitTarget could not be read names no generation.
+func targetChangedSince(f footprint, rev footprintRevision) bool {
+	return f.revision.read && f.revision.generation != rev.generation
 }
 
 // reprove proves window's footprint again, from every write it holds.
@@ -133,8 +137,8 @@ func (l *branchWorkerEventLoop) reprove(window *openWindow, rev footprintRevisio
 
 // closeConflictingWindows closes, oldest first, every open window whose footprint overlaps another
 // open window's, once more than one is open. A window that shares a proven path with another closes
-// with path_conflict; one that overlaps only because a footprint is no longer proven, as after a
-// GitTarget change, closes with unproven_footprint.
+// with path_conflict; one that overlaps only because a footprint is no longer proven closes with
+// unproven_footprint.
 func (l *branchWorkerEventLoop) closeConflictingWindows() {
 	open := l.windows.all()
 	if len(open) <= 1 {

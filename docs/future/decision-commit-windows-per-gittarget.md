@@ -8,9 +8,8 @@ evidence and from these arguments.
 ## The question
 
 Several `GitTarget`s can write to one branch, each in its own folder, and each `GitTarget` watches
-one cluster. Today a window holds one `GitTarget`'s writes: when the same author writes through a
-second target on the branch, the first window closes (`close_reason="other_target"`) and a second
-opens, so one change becomes two commits.
+one cluster. A window holds one `GitTarget`'s writes: when the same author writes through a second
+target on the branch, a second window opens beside the first, so one change becomes two commits.
 
 Letting a window span `GitTarget`s would make the branch the unit of a commit, as design statement
 3 in [commit-window-use-cases.md](commit-window-use-cases.md) suggests. Because a
@@ -30,9 +29,9 @@ window's few seconds**, and wants one commit. Nothing shows that this is common:
   `WatchRule`s can feed one `GitTarget`, so the scope of a change can be the scope of one target.
 - The cost below is paid by every installation; the benefit only by the few that hit the case.
 
-The demand can be measured instead of guessed: `git_commit_windows_total{close_reason="other_target"}`
-counts every window the rule cut short, and `timer_source="commit_request"` shows the ones a save
-was waiting on. There is no such measurement yet.
+Until G3, `git_commit_windows_total{close_reason="other_target"}` counted every window a write of
+another target cut short. Since G3 such a write closes nothing, so no close reason counts the case;
+two commits of one author in two targets of a branch, seconds apart, are what to look for.
 
 ### The same name on two clusters is not the same person
 
@@ -98,8 +97,8 @@ Stated plainly, so the trade is visible:
 - Timers and message templates stay on `GitTarget.spec.commit`. An attached `CommitRequest`'s
   timers replace the `GitTarget`'s for its window.
 - The window metrics keep their `gittarget_*` labels.
-- `close_reason="other_target"` can still go, for another reason: windows of different
-  `GitTarget`s may stay open side by side, each committing within its own target
+- `close_reason="other_target"` is gone, for another reason: windows of different `GitTarget`s stay
+  open side by side, each committing within its own target
   ([G3 in commit-window-use-cases.md](commit-window-use-cases.md#g3-windows-of-different-gittargets-side-by-side)).
   That changes when windows close, never what one commit holds.
 - No assumption about identities across clusters is needed: a `GitTarget` watches one cluster.
@@ -110,7 +109,8 @@ Stated plainly, so the trade is visible:
 
 All three, not one of them:
 
-1. **Measured demand:** a steady `other_target` rate, especially on saves.
+1. **Measured demand:** one person's change steadily landing as two commits in two `GitTarget`s of a
+   branch, especially on saves.
 2. **A concrete client case** that one `GitTarget` per change cannot serve.
 3. **An identity design** that keeps a window to people the operator can prove are the same, such
    as identity domains on `KubeProvider`s, instead of assuming it.

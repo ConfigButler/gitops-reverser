@@ -5,6 +5,7 @@ package git
 import (
 	"bytes"
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"text/template"
 
 	gogit "github.com/go-git/go-git/v6"
+	"github.com/go-git/go-git/v6/plumbing/format/index"
 )
 
 const (
@@ -193,4 +195,69 @@ func renderSOPSBootstrapTemplate(raw []byte, data bootstrapTemplateData) ([]byte
 	}
 
 	return rendered.Bytes(), nil
+}
+
+// discardUncommittedBootstrap takes back the bootstrap files a write that changed nothing staged in
+// the folders of its events: those HEAD does not hold. They are written again by the folder's next
+// write that changes something, and commit with it.
+func discardUncommittedBootstrap(worktree *gogit.Worktree, events []Event) error {
+	seen := map[string]struct{}{}
+	for _, event := range events {
+		base := sanitizePath(event.Path)
+		if _, done := seen[base]; done {
+			continue
+		}
+		seen[base] = struct{}{}
+		if err := discardUncommittedBootstrapIn(worktree, base, event.BootstrapOptions); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// discardUncommittedBootstrapIn takes back the bootstrap files staged in the folder base that HEAD
+// does not hold, and the directories they leave empty.
+func discardUncommittedBootstrapIn(worktree *gogit.Worktree, base string, options pathBootstrapOptions) error {
+	if !options.Enabled {
+		return nil
+	}
+	tree, err := headTree(worktree.Filesystem().Root())
+	if err != nil {
+		return nil //nolint:nilerr // an unborn branch: nothing to compare against, as before
+	}
+	entries, err := fs.ReadDir(bootstrapTemplateFS, bootstrapTemplateDir)
+	if err != nil {
+		return fmt.Errorf("failed to read bootstrap template directory: %w", err)
+	}
+	var removed []string
+	for _, entry := range entries {
+		if shouldSkipBootstrapEntry(entry, options) {
+			continue
+		}
+		gitPath := path.Join(base, entry.Name())
+		if _, err := tree.File(gitPath); err == nil {
+			continue
+		}
+		if err := discardStagedAddition(worktree, gitPath); err != nil {
+			return err
+		}
+		removed = append(removed, gitPath)
+	}
+	// A folder the write created for its bootstrap files goes with them.
+	pruneEmptyDirs(worktree, removed)
+	return nil
+}
+
+// discardStagedAddition removes gitPath, a file HEAD does not hold, from the index and the disk.
+func discardStagedAddition(worktree *gogit.Worktree, gitPath string) error {
+	if _, err := worktree.Filesystem().Stat(gitPath); err != nil {
+		return nil //nolint:nilerr // not written: nothing to take back
+	}
+	if _, err := worktree.Remove(gitPath); err != nil && !errors.Is(err, index.ErrEntryNotFound) {
+		return fmt.Errorf("failed to unstage bootstrap file %s: %w", gitPath, err)
+	}
+	if err := worktree.Filesystem().Remove(gitPath); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("failed to remove bootstrap file %s: %w", gitPath, err)
+	}
+	return nil
 }

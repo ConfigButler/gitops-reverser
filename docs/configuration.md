@@ -3232,9 +3232,11 @@ things split it:
   A write after the close commits on its own, under the generated message. For such a folder, give
   the request a longer window, `spec.window.maxDuration: "10s"` for example, or rolling collection
   (see [the request window](#the-request-window-specwindow)); the commit lands that much later.
-- **Other writes on the branch.** A write for another `GitTarget` on the same branch, or by another
-  author to a file the branch worker cannot prove apart from your window's files, closes yours
-  early, with the request's message, and your later writes commit under the generated message.
+- **Other writes on the branch.** A write by another author to a file your window holds, or to a
+  file the branch worker cannot prove apart from your window's files, closes yours early, with the
+  request's message, and your later writes commit under the generated message. So does a change of
+  the `GitTarget`'s spec while your window is open. A write of another `GitTarget` on the same
+  branch does not: two `GitTarget`s of a branch never share a folder.
 
 The request then ends `Committed` with the writes its window held.
 
@@ -3449,9 +3451,8 @@ request produced a pushed commit:
   its message, before it opens one of its own. When a write outside a request's window closes it
   that way, the request still ends as its outcome says, and its `Ready` message adds why the window
   closed early: another author's write, or a write of another change key, touched a file it held,
-  the two could not be proven apart, a
-  write of another `GitTarget` on the branch arrived, or the branch worker holds one window at a
-  time. The author's edits after that are not part of the save. `git_commit_windows_total` counts
+  the two could not be proven apart, the `GitTarget`'s spec changed, or the branch worker holds one
+  window at a time. The author's edits after that are not part of the save. `git_commit_windows_total` counts
   these closes by `close_reason`, with `timer_source="commit_request"` for a save's window.
 
   `SaveInProgress` is decided when the branch worker registers the request, which is after its

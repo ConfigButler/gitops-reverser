@@ -107,10 +107,6 @@ Their argument for each is in [gitops-api-open-asks.md](future/gitops-api-open-a
 
 ## Branch worker and CommitRequests
 
-- [ ] **Windows of different `GitTarget`s side by side** (G3): stop closing every window on a write
-  of another target (`other_target`). Needs footprints scoped to a target's folder, bootstrap files
-  inside it, and a close on a target's configuration change.
-  [G3](future/commit-window-use-cases.md#g3-windows-of-different-gittargets-side-by-side).
 - [ ] **Measure the footprint index** on realistic repositories and commit rates before widening the
   layouts it proves. It is rebuilt whenever its revision changes, every local commit included; a
   review measured a rebuild at about 3.5 ms and 3.9 MB allocated for 100 small manifests, and 33 ms

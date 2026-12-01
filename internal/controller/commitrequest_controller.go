@@ -52,7 +52,7 @@ type CommitRequestFinalizer interface {
 const saveInProgressMessage = "an earlier save of the same author on this GitTarget was still waiting for " +
 	"or collecting a commit window, which carries one message; save again once it resolved"
 
-const windowMismatchMessage = "the open commit window belongs to a different author or GitTarget; " +
+const windowMismatchMessage = "the open commit window belongs to a different author on this GitTarget; " +
 	"nothing was committed for this request"
 
 // resolveTimeoutMessage explains the fail-closed resolve bound: the worker never acted on the

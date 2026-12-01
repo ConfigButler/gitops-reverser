@@ -192,7 +192,8 @@ func (w *BranchWorker) executeResyncPendingWrite(
 		return 0, err
 	}
 	if !anyChanges && (!createsFolder || !pendingWrite.resyncActions.bootstrap) {
-		return 0, nil
+		// As for a live write: bootstrap files left staged would ride another GitTarget's commit.
+		return 0, discardUncommittedBootstrapIn(worktree, base, target.BootstrapOptions)
 	}
 	if err := commitResync(ctx, worktree, target, pendingWrite, stats); err != nil {
 		return 0, err

@@ -129,10 +129,13 @@ func TestWindowAdmission_ARequestWhoseWindowAnotherWriteClosedIsToldWhy(t *testi
 			want:  WindowClosedEarlyUnprovenFootprint,
 		},
 		{
-			name:   "a write of another GitTarget on the branch",
-			before: bootstrapTeamB,
-			other:  func(f *echoFixture) { f.writeWindow(teamBEvent("carol", "b2")) },
-			want:   WindowClosedEarlyOtherTarget,
+			name: "the window's GitTarget changes",
+			other: func(f *echoFixture) {
+				f.writeBy("bob", "z", "z2") // company: alice's window is proven beside bob's
+				bumpGitTarget(f, echoTarget, func(*configv1alpha3.GitTarget) {})
+				f.writeBy("carol", "q", "q3")
+			},
+			want: WindowClosedEarlyTargetChanged,
 		},
 		{
 			name:   "another author writes while the worker holds one window",
@@ -178,21 +181,21 @@ func TestWindowAdmission_ARequestWhoseWindowAnotherWriteClosedIsToldWhy(t *testi
 
 // The reasons a request is told its window closed early are the values FinalizeResult.WindowClosedEarly
 // documents, each under its close_reason label.
-func TestWindowFinalizeReason_ClosedEarlyByAnotherWrite(t *testing.T) {
+func TestWindowFinalizeReason_ClosedEarly(t *testing.T) {
 	var early []string
 	for _, reason := range []windowFinalizeReason{
 		windowFinalizeReasonUnspecified, windowFinalizeReasonIdleTimeout, windowFinalizeReasonMaxDuration,
 		windowFinalizeReasonAttachNext, windowFinalizeReasonResyncBeforeApply, windowFinalizeReasonBufferLimit,
 		windowFinalizeReasonShutdown, windowFinalizeReasonForeignCommit, windowFinalizeReasonApplyDue,
-		windowFinalizeReasonPathConflict, windowFinalizeReasonFootprintFallback, windowFinalizeReasonOtherTarget,
+		windowFinalizeReasonPathConflict, windowFinalizeReasonFootprintFallback, windowFinalizeReasonTargetChanged,
 		windowFinalizeReasonUnprovenFootprint, windowFinalizeReasonSingleWindow,
 	} {
-		if reason.closedEarlyByAnotherWrite() {
+		if reason.closedEarly() {
 			early = append(early, reason.metricLabel())
 		}
 	}
 	assert.ElementsMatch(t, []string{
-		WindowClosedEarlyPathConflict, WindowClosedEarlyUnprovenFootprint, WindowClosedEarlyOtherTarget,
+		WindowClosedEarlyPathConflict, WindowClosedEarlyUnprovenFootprint, WindowClosedEarlyTargetChanged,
 		WindowClosedEarlySingleWindow, WindowClosedEarlyFootprintFallback,
 	}, early)
 }
@@ -205,6 +208,17 @@ func bootstrapTeamB(f *echoFixture) {
 	f.loop.defaultWindow = commitWindowDefaults{}
 	f.writeWindow(teamBEvent("carol", "b1"))
 	f.loop.defaultWindow = window
+}
+
+// bumpGitTarget changes the spec of the fixture's GitTarget name, and raises its generation as the API
+// server would.
+func bumpGitTarget(f *echoFixture, name string, change func(*configv1alpha3.GitTarget)) {
+	f.t.Helper()
+	var target configv1alpha3.GitTarget
+	require.NoError(f.t, f.worker.Client.Get(f.worker.ctx, keyOf(name), &target))
+	change(&target)
+	target.Generation++
+	require.NoError(f.t, f.worker.Client.Update(f.worker.ctx, &target))
 }
 
 // teamBEvent is an update by author of a ConfigMap of GitTarget team-b.
@@ -390,18 +404,42 @@ func TestWindowAdmission_ShutdownDecidesTheWritesAlreadyQueued(t *testing.T) {
 		"each in its author's window")
 }
 
-func TestWindowAdmission_AWriteOfAnotherGitTargetClosesTheOpenWindows(t *testing.T) {
+// TestWindowAdmission_WindowsOfTwoGitTargetsStayOpenSideBySide is G3: a write of another GitTarget on
+// the branch is no reason by itself to close a window. Alice in the echo target and bob in team-b
+// share no file, so each keeps a window, and each commits within its own folder.
+func TestWindowAdmission_WindowsOfTwoGitTargetsStayOpenSideBySide(t *testing.T) {
 	f := newAdmissionFixture(t, "admission-other-target", nil)
-	reader := captureInfo(f.worker)
 	bootstrapTeamB(f)
 	require.Empty(t, f.loop.windows.all())
 
 	f.writeBy("alice", "x", "x2")
 	f.writeWindow(teamBEvent("bob", "b2"))
+	f.writeBy("alice", "x", "x3")
+	f.writeWindow(teamBEvent("bob", "b3"))
 
-	assert.Equal(t, []string{"bob"}, authorsOf(f.loop.windows.all()))
-	assert.Len(t, reader.matching(`"msg"="Finalizing open commit window" "reason"="other-target" `+
-		`"windowAuthor"="alice"`), 1, "per-target encryption and bootstrap stay serial")
+	open := f.loop.windows.all()
+	require.Equal(t, []string{"alice", "bob"}, authorsOf(open))
+	assert.Equal(t, []string{echoTarget, "team-b"}, []string{open[0].GitTarget, open[1].GitTarget})
+	assert.Equal(t, []string{echoFile("x")}, open[0].footprint.paths)
+	assert.Equal(t, []string{teamBFile()}, open[1].footprint.paths)
+
+	f.loop.finalizeOpenWindowWithReason(windowFinalizeReasonShutdown)
+	f.loop.endWake(0)
+	f.loop.pushPending()
+	log := splitLines(gitIn(t, f.repoDir, "log", "--reverse", "--format=%an", "-2", "main"))
+	assert.Equal(t, []string{"alice", "bob"}, log, "one commit per window, oldest first")
+	assert.Equal(t, []string{echoFile("x")}, changedFiles(t, f.repoDir, "main~1"), "alice's commit stays in her folder")
+	assert.Equal(t, []string{teamBFile()}, changedFiles(t, f.repoDir, "main"), "bob's in his")
+	assert.Equal(t, echoDocument("x", "x3"), f.onMain(echoFile("x")))
+}
+
+// teamBFile is the file of teamBEvent's ConfigMap.
+func teamBFile() string { return "team-b/default/configmaps/b.yaml" }
+
+// changedFiles is every file the commit rev changes against its parent.
+func changedFiles(t *testing.T, repo, rev string) []string {
+	t.Helper()
+	return splitLines(gitIn(t, repo, "diff-tree", "--no-commit-id", "--name-only", "-r", rev))
 }
 
 // TestWindowAdmission_AFootprintBugIsRefusedOnTheRealPath drives a footprint bug through the loop: two
@@ -494,6 +532,8 @@ func TestFootprint_UnknownReasons(t *testing.T) {
 		placement *configv1alpha3.GitTargetPlacementSpec
 		event     Event
 		why       string
+		// everywhere says the cause reaches outside the folder; every other is inside it.
+		everywhere bool
 	}{
 		"a field patch":     {event: patch, why: "a field patch"},
 		"an encrypted type": {event: secret, why: "an encrypted type"},
@@ -516,7 +556,15 @@ func TestFootprint_UnknownReasons(t *testing.T) {
 				"shared/kustomization.yaml":        kustomization("resources:\n- cm.yaml\n"),
 				"shared/cm.yaml":                   echoDocument("shared", "s"),
 			},
-			event: created, why: "the folder reads files outside spec.path",
+			event: created, why: "the folder reads files outside spec.path", everywhere: true,
+		},
+		"a generator input outside spec.path": {
+			files: map[string]string{
+				echoTarget + "/kustomization.yaml": kustomization(
+					"configMapGenerator:\n- name: g\n  files:\n  - ../shared/data.txt\n"),
+				"shared/data.txt": "data\n",
+			},
+			event: created, why: "the folder reads files outside spec.path", everywhere: true,
 		},
 		"a folder that feeds a generator": {
 			files: map[string]string{
@@ -559,6 +607,10 @@ func TestFootprint_UnknownReasons(t *testing.T) {
 			got := f.loop.proveEvents(echoTarget, "default", []Event{tc.event})
 			assert.False(t, got.known())
 			assert.Equal(t, tc.why, got.unknown)
+			assert.Equal(t, tc.everywhere, got.everywhere)
+			if !tc.everywhere {
+				assert.Equal(t, echoTarget, got.folder, "an unknown inside the folder names it")
+			}
 		})
 	}
 }
@@ -663,27 +715,56 @@ func TestWindowAdmission_TheGaugesShowConcurrencyAndAFallback(t *testing.T) {
 }
 
 func TestFootprint_OverlapUnionAndOutside(t *testing.T) {
-	a := footprint{paths: []string{"a", "b"}}
-	b := footprint{paths: []string{"c"}}
-	unknown := footprint{unknown: "why"}
+	a := footprint{paths: []string{"a/1", "a/2"}}
+	b := footprint{paths: []string{"b/1"}}
+	everywhere := unknownEverywhere("why", footprintRevision{})
+	inA := unknownIn("a", "why", footprintRevision{})
+	inB := unknownIn("b", "why", footprintRevision{})
+	inAB := unknownIn("ab", "why", footprintRevision{})
+	inSub := unknownIn("a/sub", "why", footprintRevision{})
+	inRoot := unknownIn("", "why", footprintRevision{})
 
 	assert.False(t, a.overlaps(b))
-	assert.True(t, a.overlaps(footprint{paths: []string{"b"}}))
-	assert.True(t, a.overlaps(unknown), "unknown overlaps everything")
-	assert.True(t, unknown.overlaps(footprint{}))
-	assert.Equal(t, []string{"a", "b", "c"}, a.union(b).paths)
-	assert.False(t, a.union(unknown).known())
-	assert.Equal(t, []string{"d"}, a.outside([]string{"a", "d"}))
-	assert.Equal(t, "[a b]", a.String())
-	assert.Equal(t, "unknown: why", unknown.String())
+	assert.True(t, a.overlaps(footprint{paths: []string{"a/2"}}))
+	assert.True(t, a.overlaps(everywhere), "unknown everywhere overlaps everything")
+	assert.True(t, everywhere.overlaps(footprint{}))
+	assert.True(t, everywhere.overlaps(inB))
+	assert.True(t, inA.overlaps(a), "unknown in a folder overlaps what is inside it")
+	assert.True(t, a.overlaps(inA))
+	assert.False(t, inA.overlaps(b), "and nothing outside it")
+	assert.False(t, inA.overlaps(footprint{}))
+	assert.False(t, inA.overlaps(inB), "sibling folders do not overlap")
+	assert.False(t, inA.overlaps(inAB), "a folder is not a prefix of a sibling's name")
+	assert.True(t, inA.overlaps(inSub), "nested folders do")
+	assert.True(t, inSub.overlaps(inA))
+	assert.True(t, inRoot.overlaps(b), "the root folder holds every path")
+	assert.True(t, inRoot.overlaps(inB))
+
+	assert.Equal(t, []string{"a/1", "a/2", "b/1"}, a.union(b).paths)
+	assert.False(t, a.union(inA).known())
+	assert.Equal(t, inA, a.union(inA))
+	assert.Equal(t, inA, inA.union(a))
+	assert.True(t, inA.union(everywhere).everywhere, "the wider unknown wins")
+	assert.True(t, everywhere.union(inA).everywhere)
+
+	assert.Equal(t, []string{"a/3"}, a.outside([]string{"a/1", "a/3"}))
+	assert.Equal(t, []string{"b/1", "ab/1"}, inA.outside([]string{"a/1", "a/x/y", "b/1", "ab/1"}))
+	assert.True(t, inA.checkable())
+	assert.True(t, a.checkable())
+	assert.False(t, everywhere.checkable(), "a footprint that reaches everywhere allows any commit")
+
+	assert.Equal(t, "[a/1 a/2]", a.String())
+	assert.Equal(t, "unknown everywhere: why", everywhere.String())
+	assert.Equal(t, "unknown in a/: why", inA.String())
+	assert.Equal(t, "unknown in /: why", inRoot.String())
 	assert.Equal(t, "unproven", footprintString(nil))
 }
 
-// TestWindowAdmission_AGitTargetChangeProvesTheOpenWindowsAgain pins the generation in a footprint's
-// revision: a GitTarget that now places by a template proves nothing, so two windows proven apart
-// before the change close once the next write proves them again. With the generation left out, the
-// index of the old spec was reused, and they stayed open side by side.
-func TestWindowAdmission_AGitTargetChangeProvesTheOpenWindowsAgain(t *testing.T) {
+// TestWindowAdmission_AGitTargetChangeClosesItsWindows pins the generation in a footprint's revision:
+// a window proven under an older spec of its GitTarget closes before the next write is admitted
+// beside it, with target_changed, whatever the new spec proves. With the generation left out, the
+// index of the old spec was reused, and the windows stayed open side by side.
+func TestWindowAdmission_AGitTargetChangeClosesItsWindows(t *testing.T) {
 	f := newAdmissionFixture(t, "admission-generation", nil)
 	reader := captureInfo(f.worker)
 	f.writeBy("alice", "x", "x2")
@@ -691,24 +772,41 @@ func TestWindowAdmission_AGitTargetChangeProvesTheOpenWindowsAgain(t *testing.T)
 	f.writeBy("bob", "z", "z2")
 	require.Equal(t, []string{"alice", "bob"}, authorsOf(f.loop.windows.all()))
 
-	var target configv1alpha3.GitTarget
-	require.NoError(t, f.worker.Client.Get(f.worker.ctx, keyOf(echoTarget), &target))
-	target.Spec.Placement = &configv1alpha3.GitTargetPlacementSpec{Default: "all.yaml"}
-	target.Generation++
-	require.NoError(t, f.worker.Client.Update(f.worker.ctx, &target))
+	bumpGitTarget(f, echoTarget, func(target *configv1alpha3.GitTarget) {
+		target.Spec.Placement = &configv1alpha3.GitTargetPlacementSpec{Default: "all.yaml"}
+	})
 	f.writeBy("carol", "q", "q3")
 
 	assert.Equal(t, []string{"carol"}, authorsOf(f.loop.windows.all()),
-		"proven again under the new spec, the open windows are unknown, and close before carol's write")
+		"the open windows were proven under the old spec, and close before carol's write")
 	for _, author := range []string{"alice", "bob"} {
-		assert.Len(t, reader.matching(`"msg"="Finalizing open commit window" "reason"="unproven-footprint" `+
-			`"windowAuthor"="`+author+`"`), 1, "%s's window shares no proven file: it is unproven", author)
+		assert.Len(t, reader.matching(`"msg"="Finalizing open commit window" "reason"="target-changed" `+
+			`"windowAuthor"="`+author+`"`), 1, author)
 	}
 	f.loop.pushPending()
 	result, ok := outcome(t, f.worker)
 	require.True(t, ok)
-	assert.Equal(t, WindowClosedEarlyUnprovenFootprint, result.WindowClosedEarly,
-		"alice's save is not told another author touched its file")
+	assert.Equal(t, WindowClosedEarlyTargetChanged, result.WindowClosedEarly)
+}
+
+// TestWindowAdmission_APathChangeClosesOnlyThatTargetsWindows: team-b moves to another folder while
+// alice's window in the echo target and bob's in team-b are open. The next write closes bob's window,
+// proven of the old folder, and leaves alice's open.
+func TestWindowAdmission_APathChangeClosesOnlyThatTargetsWindows(t *testing.T) {
+	f := newAdmissionFixture(t, "admission-path-change", nil)
+	reader := captureInfo(f.worker)
+	bootstrapTeamB(f)
+	f.writeBy("alice", "x", "x2")
+	f.writeWindow(teamBEvent("bob", "b2"))
+	require.Equal(t, []string{"alice", "bob"}, authorsOf(f.loop.windows.all()))
+
+	bumpGitTarget(f, "team-b", func(target *configv1alpha3.GitTarget) { target.Spec.Path = "team-b-moved" })
+	f.writeBy("alice", "x", "x3")
+
+	assert.Equal(t, []string{"alice"}, authorsOf(f.loop.windows.all()), "only team-b's window closes")
+	assert.Len(t, reader.matching(`"msg"="Finalizing open commit window" "reason"="target-changed" `+
+		`"windowAuthor"="bob"`), 1)
+	assert.Empty(t, reader.matching(`"reason"="target-changed" "windowAuthor"="alice"`))
 }
 
 // TestWindowAdmission_AResetProvesTheOpenWindowsAgain pins the resets in a footprint's revision. A push
