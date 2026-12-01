@@ -467,6 +467,12 @@ func TestWindowTargets_AnOverlayEditLandsAfterTheBaseEditItReads(t *testing.T) {
 	f.loop.finalizeOpenWindowWithReason(windowFinalizeReasonShutdown)
 	f.loop.endWake(0)
 	f.loop.pushPending()
+	// The fixture's base already holds 6.3.0, so bob's last edit would render even with alice's lost:
+	// her base edit must be on main, committed before bob's.
+	assert.Equal(t, []string{"bob", "alice"}, splitLines(gitIn(t, f.repoDir, "log", "-2", "--format=%an", "main")),
+		"alice's base commit, then bob's overlay commit")
+	assert.Contains(t, f.onMain(echoTarget+"/deployment.yaml"), "image: ghcr.io/example/podinfo:6.5.0",
+		"alice's base edit is published")
 	resources, err := krusty.MakeKustomizer(krusty.MakeDefaultOptions()).
 		Run(filesys.MakeFsOnDisk(), filepath.Join(f.worker.repoPath(), "team-b"))
 	require.NoError(t, err)
