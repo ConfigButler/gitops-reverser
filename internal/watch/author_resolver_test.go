@@ -71,12 +71,12 @@ func TestAuthorResolver_HumanHit(t *testing.T) {
 	lookup := &fakeLookup{
 		resolution: queue.AuthorResolution{
 			Fact:   queue.AuthorFact{Author: "alice", Email: "a@x.io"},
-			Result: queue.AttributionExact,
+			Result: queue.AttributionUIDVersion,
 		},
 	}
 	r := NewAuthorResolver(lookup, DefaultAttributionGraceWindow, logr.Discard(), nil)
 
-	ui, outcome := r.ResolveAuthor(context.Background(), resolverQuery("prod-eu-1", "uid-1", "101", true))
+	ui, outcome, _ := r.ResolveAuthor(context.Background(), resolverQuery("prod-eu-1", "uid-1", "101", true))
 	require.Equal(t, git.AttributionResolved, outcome)
 	assert.Equal(t, "alice", ui.Username)
 	assert.Equal(t, "a@x.io", ui.Email)
@@ -96,19 +96,19 @@ func TestAuthorResolver_ServiceAccountIsNamed(t *testing.T) {
 	lookup := &fakeLookup{
 		resolution: queue.AuthorResolution{
 			Fact:   queue.AuthorFact{Author: sa},
-			Result: queue.AttributionExact,
+			Result: queue.AttributionUIDVersion,
 		},
 	}
 	r := NewAuthorResolver(lookup, DefaultAttributionGraceWindow, logr.Discard(), nil)
 
-	ui, outcome := r.ResolveAuthor(context.Background(), resolverQuery("prod-eu-1", "uid-1", "101", true))
+	ui, outcome, _ := r.ResolveAuthor(context.Background(), resolverQuery("prod-eu-1", "uid-1", "101", true))
 	require.Equal(t, git.AttributionResolved, outcome,
 		"a matched service account is named, not collapsed to the committer")
 	assert.Equal(t, sa, ui.Username)
 
 	count, ok := telemetry.CollectInt64Sum(reader, "gitopsreverser_attribution_resolutions_total",
 		map[string]string{
-			"tier":       string(queue.AttributionExact),
+			"tier":       string(queue.AttributionUIDVersion),
 			"actor_kind": string(queue.ActorKindServiceAccount),
 			"resource":   "deployments",
 		})
@@ -119,7 +119,7 @@ func TestAuthorResolver_ServiceAccountIsNamed(t *testing.T) {
 	// MODIFIED event is a write, and a write does not hold a fallback and keep waiting.
 	waitCount, ok := telemetry.CollectHistogramCount(reader, "gitopsreverser_attribution_resolution_wait_seconds",
 		map[string]string{
-			"tier":       string(queue.AttributionExact),
+			"tier":       string(queue.AttributionUIDVersion),
 			"event_kind": attributionEventKindWrite,
 		})
 	require.True(t, ok)
@@ -136,16 +136,16 @@ func TestAuthorResolver_UserAndServiceAccountShareOneTier(t *testing.T) {
 		lookup := &fakeLookup{
 			resolution: queue.AuthorResolution{
 				Fact:   queue.AuthorFact{Author: author},
-				Result: queue.AttributionExact,
+				Result: queue.AttributionUIDVersion,
 			},
 		}
 		r := NewAuthorResolver(lookup, DefaultAttributionGraceWindow, logr.Discard(), nil)
-		_, outcome := r.ResolveAuthor(context.Background(), resolverQuery("prod-eu-1", "uid-1", "101", true))
+		_, outcome, _ := r.ResolveAuthor(context.Background(), resolverQuery("prod-eu-1", "uid-1", "101", true))
 		require.Equal(t, git.AttributionResolved, outcome)
 	}
 
 	tierTotal, ok := telemetry.CollectInt64Sum(reader, "gitopsreverser_attribution_resolutions_total",
-		map[string]string{"tier": string(queue.AttributionExact)})
+		map[string]string{"tier": string(queue.AttributionUIDVersion)})
 	require.True(t, ok)
 	assert.Equal(t, int64(2), tierTotal, "counting one tier is one selector, not a sum of two series")
 
@@ -157,7 +157,7 @@ func TestAuthorResolver_UserAndServiceAccountShareOneTier(t *testing.T) {
 		queue.ActorKindNone: 0,
 	} {
 		got, found := telemetry.CollectInt64Sum(reader, "gitopsreverser_attribution_resolutions_total",
-			map[string]string{"tier": string(queue.AttributionExact), "actor_kind": string(kind)})
+			map[string]string{"tier": string(queue.AttributionUIDVersion), "actor_kind": string(kind)})
 		require.Equal(t, want > 0, found, "actor kind %q", kind)
 		assert.Equal(t, want, got, "actor kind %q", kind)
 	}
@@ -173,7 +173,7 @@ func TestAuthorResolver_RemovalWaitIsItsOwnSeries(t *testing.T) {
 	lookup := &fakeLookup{resolution: queue.AuthorResolution{Result: queue.AttributionAbsent}}
 	r := NewAuthorResolver(lookup, 0, logr.Discard(), nil)
 
-	_, outcome := r.ResolveAuthor(context.Background(), resolverQuery("prod-eu-1", "uid-1", "999", false))
+	_, outcome, _ := r.ResolveAuthor(context.Background(), resolverQuery("prod-eu-1", "uid-1", "999", false))
 	require.Equal(t, git.AttributionUnresolved, outcome)
 
 	removals, ok := telemetry.CollectHistogramCount(reader, "gitopsreverser_attribution_resolution_wait_seconds",
@@ -208,7 +208,7 @@ func TestAuthorResolver_MissExpiresToUnresolved(t *testing.T) {
 	// A zero grace does a single lookup and, on a miss, reports UNRESOLVED — attribution ran
 	// and did not name anyone. It is deliberately not NotAttempted, which would claim
 	// attribution was never switched on. There is no miss-marker write-back.
-	ui, outcome := r.ResolveAuthor(context.Background(), resolverQuery("prod-eu-1", "uid-1", "101", true))
+	ui, outcome, _ := r.ResolveAuthor(context.Background(), resolverQuery("prod-eu-1", "uid-1", "101", true))
 	assert.Equal(t, git.AttributionUnresolved, outcome)
 	assert.Empty(t, ui.Username, "an unresolved attribution names nobody")
 	assert.Equal(t, 1, lookup.calls)
@@ -218,12 +218,12 @@ func TestAuthorResolver_DeleteEventIsNotExactCapable(t *testing.T) {
 	lookup := &fakeLookup{
 		resolution: queue.AuthorResolution{
 			Fact:   queue.AuthorFact{Author: "alice"},
-			Result: queue.AttributionLatest,
+			Result: queue.AttributionDeleteUIDFallback,
 		},
 	}
 	r := NewAuthorResolver(lookup, DefaultAttributionGraceWindow, logr.Discard(), nil)
 
-	_, outcome := r.ResolveAuthor(context.Background(), resolverQuery("prod-eu-1", "uid-1", "999", false))
+	_, outcome, _ := r.ResolveAuthor(context.Background(), resolverQuery("prod-eu-1", "uid-1", "999", false))
 	require.Equal(t, git.AttributionResolved, outcome)
 	assert.False(t, lookup.lastQuery.ExactCapable, "a removal event may consult the weaker tiers")
 }
@@ -232,13 +232,13 @@ func TestAuthorResolver_WaitsThroughGraceWindowForLateFact(t *testing.T) {
 	lookup := &fakeLookup{
 		resolution: queue.AuthorResolution{
 			Fact:   queue.AuthorFact{Author: "bob"},
-			Result: queue.AttributionExact,
+			Result: queue.AttributionUIDVersion,
 		},
 		availableAfter: 50 * time.Millisecond,
 	}
 	r := NewAuthorResolver(lookup, 2*time.Second, logr.Discard(), nil)
 
-	ui, outcome := r.ResolveAuthor(context.Background(), resolverQuery("prod-eu-1", "uid-1", "101", true))
+	ui, outcome, _ := r.ResolveAuthor(context.Background(), resolverQuery("prod-eu-1", "uid-1", "101", true))
 	require.Equal(t, git.AttributionResolved, outcome)
 	assert.Equal(t, "bob", ui.Username)
 	assert.Equal(t, 1, lookup.calls, "the resolver asks once and the index does the waiting")
@@ -250,7 +250,7 @@ func TestAuthorResolver_WaitsThroughGraceWindowForLateFact(t *testing.T) {
 func TestAuthorResolver_NilLookupIsNotAttempted(t *testing.T) {
 	r := NewAuthorResolver(nil, DefaultAttributionGraceWindow, logr.Discard(), nil)
 
-	ui, outcome := r.ResolveAuthor(context.Background(), resolverQuery("prod-eu-1", "uid-1", "101", true))
+	ui, outcome, _ := r.ResolveAuthor(context.Background(), resolverQuery("prod-eu-1", "uid-1", "101", true))
 
 	assert.Equal(t, git.AttributionNotAttempted, outcome,
 		"attribution that was never enabled has not failed — the committer legitimately authors")
@@ -272,12 +272,12 @@ func TestAuthorResolver_AuthorlessFactIsUnresolved(t *testing.T) {
 	lookup := &fakeLookup{
 		resolution: queue.AuthorResolution{
 			Fact:   queue.AuthorFact{Author: ""},
-			Result: queue.AttributionExact,
+			Result: queue.AttributionUIDVersion,
 		},
 	}
 	r := NewAuthorResolver(lookup, DefaultAttributionGraceWindow, logr.Discard(), nil)
 
-	_, outcome := r.ResolveAuthor(context.Background(), resolverQuery("prod-eu-1", "uid-1", "101", true))
+	_, outcome, _ := r.ResolveAuthor(context.Background(), resolverQuery("prod-eu-1", "uid-1", "101", true))
 
 	assert.Equal(t, git.AttributionUnresolved, outcome)
 
@@ -285,7 +285,7 @@ func TestAuthorResolver_AuthorlessFactIsUnresolved(t *testing.T) {
 	// from a resolution that named somebody, which reading coverage off the tier alone cannot.
 	named, ok := telemetry.CollectInt64Sum(reader, "gitopsreverser_attribution_resolutions_total",
 		map[string]string{
-			"tier":       string(queue.AttributionExact),
+			"tier":       string(queue.AttributionUIDVersion),
 			"actor_kind": string(queue.ActorKindNone),
 		})
 	require.True(t, ok, "an authorless match must not be recorded as a named actor")
@@ -308,7 +308,7 @@ func TestAuthorResolver_WarnsOnceForARouteThatNeverResolves(t *testing.T) {
 
 	const route = "srcns-delegating"
 	for range attribution.UnresolvedWarnThreshold {
-		_, outcome := resolver.ResolveAuthor(context.Background(), resolverQuery(route, "uid-1", "101", true))
+		_, outcome, _ := resolver.ResolveAuthor(context.Background(), resolverQuery(route, "uid-1", "101", true))
 		require.Equal(t, git.AttributionUnresolved, outcome)
 	}
 
@@ -320,11 +320,11 @@ func TestAuthorResolver_WarnsOnceForARouteThatNeverResolves(t *testing.T) {
 	other := &fakeLookup{
 		resolution: queue.AuthorResolution{
 			Fact:   queue.AuthorFact{Author: "alice"},
-			Result: queue.AttributionExact,
+			Result: queue.AttributionUIDVersion,
 		},
 	}
 	healthy := NewAuthorResolver(other, 0, logr.Discard(), &attribution.RouteHealth{})
-	_, outcome := healthy.ResolveAuthor(context.Background(), resolverQuery("default", "uid-2", "1", true))
+	_, outcome, _ := healthy.ResolveAuthor(context.Background(), resolverQuery("default", "uid-2", "1", true))
 	assert.Equal(t, git.AttributionResolved, outcome)
 }
 
@@ -343,12 +343,12 @@ func TestAuthorResolver_AuthorlessMatchProvesTheRouteIsAlive(t *testing.T) {
 
 	authorless := &fakeLookup{resolution: queue.AuthorResolution{
 		Fact:   queue.AuthorFact{Author: ""},
-		Result: queue.AttributionExact,
+		Result: queue.AttributionUIDVersion,
 	}}
 	resolver := NewAuthorResolver(authorless, 0, logr.Discard(), health)
 
 	for range attribution.UnresolvedWarnThreshold {
-		_, outcome := resolver.ResolveAuthor(context.Background(), resolverQuery(route, "uid-1", "101", true))
+		_, outcome, _ := resolver.ResolveAuthor(context.Background(), resolverQuery(route, "uid-1", "101", true))
 		require.Equal(t, git.AttributionUnresolved, outcome, "an authorless fact still names nobody")
 	}
 
@@ -368,7 +368,7 @@ func TestAuthorResolver_WaitHistogramCarriesNoType(t *testing.T) {
 
 	lookup := &fakeLookup{resolution: queue.AuthorResolution{Result: queue.AttributionAbsent}}
 	r := NewAuthorResolver(lookup, 0, logr.Discard(), nil)
-	_, _ = r.ResolveAuthor(context.Background(), resolverQuery("prod-eu-1", "uid-1", "999", false))
+	_, _, _ = r.ResolveAuthor(context.Background(), resolverQuery("prod-eu-1", "uid-1", "999", false))
 
 	_, typed := telemetry.CollectHistogramCount(reader, "gitopsreverser_attribution_resolution_wait_seconds",
 		map[string]string{"resource": resolverGVR.Resource})

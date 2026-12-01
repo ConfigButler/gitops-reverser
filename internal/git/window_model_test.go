@@ -239,11 +239,41 @@ func (f *modelFootprint) union(other modelFootprint) modelFootprint {
 // modelEdit is one accepted write: seq is the order the worker accepted it in, and value is the
 // document's key, empty for a delete.
 type modelEdit struct {
-	seq    int
-	obj    string
-	value  string
-	op     string
-	charge int64
+	seq   int
+	obj   string
+	value string
+	op    string
+	// bare is what keeping the edit's event costs without its request records.
+	bare int64
+	// requests are the records the edit's state carries: those of the edits of the same object it
+	// replaced in its window, no longer retained, then its own, without repeating an association.
+	requests []ObservedRequest
+}
+
+// charge is what keeping the edit costs: its event, and every record it carries.
+func (e modelEdit) charge() int64 { return e.bare + observedRequestsCharge(e.requests) }
+
+// modelKeepRequests is the records an edit carries once it replaces an edit holding held: held, none
+// retained, then each of own that is not already there by UID, version and audit ID, which instead
+// passes its retained on.
+func modelKeepRequests(held, own []ObservedRequest) []ObservedRequest {
+	var out []ObservedRequest
+	for _, r := range held {
+		r.Retained = false
+		out = append(out, r)
+	}
+	for _, r := range own {
+		found := false
+		for i := range out {
+			if out[i].UID == r.UID && out[i].ResourceVersion == r.ResourceVersion && out[i].AuditID == r.AuditID {
+				out[i].Retained, found = r.Retained, true
+			}
+		}
+		if !found {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 type modelSave struct {
@@ -588,12 +618,13 @@ func (m *windowModel) write(author string, edit modelEdit, pressure bool) {
 	}
 	w.footprint = footprint
 	if old, ok := w.latest[edit.obj]; ok {
-		w.charge -= old.charge
+		w.charge -= old.charge()
+		edit.requests = modelKeepRequests(old.requests, edit.requests)
 	} else {
 		w.objs = append(w.objs, edit.obj)
 	}
 	w.latest[edit.obj] = edit
-	w.charge += edit.charge
+	w.charge += edit.charge()
 	w.lastWriteAt = m.now
 	if opened {
 		m.noteForeign()
@@ -750,10 +781,10 @@ func (m *windowModel) close(w *modelWindow, reason windowFinalizeReason) {
 	p := modelPending{save: w.save, author: w.author, changes: changes, footprint: footprint, charge: w.charge,
 		changesTree: changesTree}
 	if w.save != nil {
-		p.message = w.save.message
+		p.message = withTrailers(w.save.message, modelTrailers(changes, w.save))
 		p.charge -= pendingWriteOverheadBytes
 	} else {
-		p.message = generatedMessage(changes)
+		p.message = withTrailers(generatedMessage(changes), modelTrailers(changes, nil))
 	}
 	m.decide(p)
 }
@@ -771,6 +802,65 @@ func (m *windowModel) pendingCharge() int64 {
 		charge += p.charge
 	}
 	return charge
+}
+
+// modelTrailers is the trailer block the model expects on a commit of changes: an Audit-ID-Strong line
+// for each new audit ID and match of an exact, deletion or delete-only latest match, then an
+// Audit-ID-Weak line for each of a weak one, in the order of the changes and, within one, of its
+// records; the strong, weak and unattributed records counted; then the save's Commit-Request line.
+// Written out here rather than through LiveCommitMessageData.Trailers, so the model checks the
+// worker's.
+func modelTrailers(changes []modelEdit, save *modelSave) string {
+	a := modelAccount(changes)
+	var lines []string
+	for _, named := range a.strongIDs {
+		lines = append(lines, "Audit-ID-Strong: "+named)
+	}
+	for _, named := range a.weakIDs {
+		lines = append(lines, "Audit-ID-Weak: "+named)
+	}
+	if a.strong+a.weak+a.unattributed > 0 {
+		lines = append(lines, fmt.Sprintf("Audit-Strong-Count: %d", a.strong),
+			fmt.Sprintf("Audit-Weak-Count: %d", a.weak), fmt.Sprintf("Audit-Unattributed-Count: %d", a.unattributed))
+	}
+	if save != nil {
+		lines = append(lines, "Commit-Request: default/"+save.name+" uid-"+save.name)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// modelCommitAccount is the model's account of a commit: the distinct "<ID> (<match>)" of its strong
+// and of its weak records in order, and how many records of each strength it has.
+type modelCommitAccount struct {
+	strongIDs, weakIDs         []string
+	strong, weak, unattributed int
+}
+
+// modelAccount is the account of a commit of changes.
+func modelAccount(changes []modelEdit) modelCommitAccount {
+	var a modelCommitAccount
+	for _, edit := range changes {
+		for _, r := range edit.requests {
+			named := r.AuditID + " (" + string(r.Match) + ")"
+			switch r.Match {
+			case MatchUIDVersion, MatchDeleteUID, MatchCollectionUID, MatchDeleteUIDFallback:
+				a.strong++
+				if r.AuditID != "" && !slices.Contains(a.strongIDs, named) {
+					a.strongIDs = append(a.strongIDs, named)
+				}
+			case MatchVersionOnly, MatchNameOnly, MatchCollectionScope:
+				a.weak++
+				if r.AuditID != "" && !slices.Contains(a.weakIDs, named) {
+					a.weakIDs = append(a.weakIDs, named)
+				}
+			case MatchAbsent:
+				a.unattributed++
+			case MatchNotAttempted:
+				// Never drawn: the model runs with attribution on (modelTiers).
+			}
+		}
+	}
+	return a
 }
 
 func generatedMessage(changes []modelEdit) string {
@@ -1103,6 +1193,12 @@ func (m *windowModel) shutdown() {
 
 // windowModelRun drives one worker and one model with the same random inputs.
 type windowModelRun struct {
+	// audits numbers the run's writes, for their audit IDs and resourceVersions.
+	audits int
+	// observed is the last record each object's write carried, which a no-op write may deliver again.
+	observed map[string]ObservedRequest
+	// tiers draws the records, apart from rng, so drawing them leaves the run's steps as they were.
+	tiers     *rand.Rand
 	t         *testing.T
 	seed      int64
 	f         *echoFixture
@@ -1443,11 +1539,45 @@ func (r *windowModelRun) write(pressure bool) {
 	r.writeAs(author, obj, value, kind, pressure)
 }
 
+// modelTiers are the attribution tiers a write's record is drawn from.
+var modelTiers = []RequestMatch{
+	MatchUIDVersion, MatchUIDVersion, MatchUIDVersion, MatchDeleteUID, MatchCollectionUID, MatchDeleteUIDFallback,
+	MatchVersionOnly, MatchNameOnly, MatchCollectionScope, MatchAbsent,
+}
+
+// record is the request record of the run's next write of obj: a tier drawn at random, an audit ID
+// unless no fact matched, and a version of its own. A no-op write sometimes delivers the object's last
+// record again, as a list after a gap repeats a version: the same association.
+func (r *windowModelRun) record(obj, kind string) ObservedRequest {
+	if r.tiers == nil {
+		r.tiers = rand.New(rand.NewSource(r.seed))
+	}
+	if last, ok := r.observed[obj]; ok && kind == "no-op" && r.tiers.Intn(2) == 0 {
+		return last
+	}
+	r.audits++
+	tier := modelTiers[r.tiers.Intn(len(modelTiers))]
+	record := ObservedRequest{Match: tier, Retained: true, UID: "uid-" + obj,
+		ResourceVersion: strconv.Itoa(r.audits), Source: "default/local"}
+	if tier != MatchAbsent {
+		record.AuditID, record.Verb = "audit-"+strconv.Itoa(r.audits), "update"
+	}
+	if r.observed == nil {
+		r.observed = map[string]ObservedRequest{}
+	}
+	r.observed[obj] = record
+	return record
+}
+
 // writeAs is the live write of obj to value by author.
 func (r *windowModelRun) writeAs(author, obj, value, kind string, pressure bool) {
 	event := r.event(author, obj, value)
-	r.notef("%s %s %s=%q pressure=%v", author, kind, obj, value, pressure)
-	edit := modelEdit{obj: obj, value: value, op: event.Operation, charge: eventRetainedCharge(&event)}
+	bare := eventRetainedCharge(&event)
+	record := r.record(obj, kind)
+	event.Requests = []ObservedRequest{record}
+	r.notef("%s %s %s=%q pressure=%v audit=%q tier=%s rv=%s", author, kind, obj, value, pressure, record.AuditID,
+		record.Match, record.ResourceVersion)
+	edit := modelEdit{obj: obj, value: value, op: event.Operation, bare: bare, requests: event.Requests}
 	item := WorkItem{Request: &WriteRequest{Events: []Event{event}}}
 	if pressure {
 		limit := r.f.worker.branchBufferMaxBytes

@@ -1289,6 +1289,7 @@ func (m *Manager) attachAuthor(
 	// value; every non-live path (reconcile, resync, bootstrap) relies on the same zero value,
 	// and a non-empty constant turns all of them into a fourth state that matches nothing.
 	if m.AuthorResolver == nil {
+		event.Requests = []git.ObservedRequest{observedRequest(event, u, git.MatchNotAttempted, queue.AuthorFact{})}
 		return
 	}
 	// A removal (a DELETED event, or a deletion-as-intent UPDATE carrying a
@@ -1308,7 +1309,7 @@ func (m *Manager) attachAuthor(
 	// deletecollection the API server sent no response body for is joined by SCOPE — same type and
 	// namespace, the request's selector accepting these labels, within the collection window — which
 	// is the case the deleted expander gave up on entirely.
-	userInfo, outcome := m.AuthorResolver.ResolveAuthor(ctx, AuthorQuery{
+	userInfo, outcome, match := m.AuthorResolver.ResolveAuthor(ctx, AuthorQuery{
 		AuditRoute:      m.auditRouteForCluster(event.SourceCluster),
 		GVR:             gvr,
 		UID:             u.GetUID(),
@@ -1326,6 +1327,33 @@ func (m *Manager) attachAuthor(
 	event.Attribution = outcome
 	if outcome == git.AttributionResolved {
 		event.UserInfo = userInfo
+	}
+	tier := git.RequestMatch(match.Result)
+	switch {
+	case outcome == git.AttributionNotAttempted:
+		tier = git.MatchNotAttempted
+	case match.Result == "":
+		tier = git.MatchAbsent
+	}
+	event.Requests = []git.ObservedRequest{observedRequest(event, u, tier, match.Fact)}
+}
+
+// observedRequest is the record of the request attribution linked to the version u the event
+// observed (docs/design/commit-account.md): the tier and the matched fact's audit ID, verb and stage
+// timestamp, with the version's UID and resourceVersion and the KubeProvider it was watched through.
+// It is retained: a window marks it otherwise once a later observation replaces it.
+func observedRequest(
+	event *git.Event, u *unstructured.Unstructured, tier git.RequestMatch, fact queue.AuthorFact,
+) git.ObservedRequest {
+	return git.ObservedRequest{
+		AuditID:         fact.AuditID,
+		Match:           tier,
+		Retained:        true,
+		Verb:            fact.Verb,
+		ResourceVersion: u.GetResourceVersion(),
+		StageTimestamp:  fact.StageTimestamp,
+		UID:             string(u.GetUID()),
+		Source:          event.SourceCluster,
 	}
 }
 

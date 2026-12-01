@@ -1084,13 +1084,14 @@ same `user`/`serviceaccount`/`none` vocabulary `git_commits_total{author_kind}` 
 
 | Tier | Key | What it asserts |
 |---|---|---|
-| `delete_sticky` | uid (a delete fact, sticky) | who asked for this object's deletion |
-| `exact` | uid + rv | this actor produced this exact version |
-| `deletecollection_body_uid` | uid in a collection fact's set | the API server said this request deleted this object |
-| `latest` | uid (the object's own delete fact) | who removed it, when the sticky slot was evicted |
-| `name` | namespace + name | the same, for a fact with no uid (an aggregated API's usual shape) |
-| `deletecollection_scope` | namespace + selector + window | a collection request covering it was made |
-| `resource_version` | rv (the escape hatch for a fact with no uid) | a fact for this exact version, unidentified |
+| `delete_uid` | uid (a delete fact, sticky) | who asked for this object's deletion |
+| `uid_version` | uid + rv | this actor's request returned this exact version |
+| `collection_uid` | uid in a collection fact's set | the API server said this request deleted this object |
+| `delete_uid_fallback` | uid (the object's own delete fact) | who removed it, when the sticky slot was evicted |
+| `name_only` | namespace + name | the same, for a fact with no uid (an aggregated API's usual shape) |
+| `collection_scope` | namespace + selector + window | a collection request covering it was made |
+| `version_only` | rv (the escape hatch for a fact with no uid) | a fact for this exact version, unidentified |
+| `create_uid` | uid (its creating fact) | who created a `CommitRequest`; never asked of a watched write |
 | `absent` | none | nothing usable arrived in time |
 
 Three rules carry most of the behavior. **A fact about a deletion may not be replaced by a fact about

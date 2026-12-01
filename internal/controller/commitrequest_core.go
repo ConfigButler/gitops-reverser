@@ -112,6 +112,15 @@ type commitRequestCore struct {
 	ttl time.Duration
 	// inFlight remembers the requests this core attached, for the shutdown to settle; nil remembers none.
 	inFlight *CommitRequestsInFlight
+	// barrier holds a request back until the watch has queued every write accepted before it; nil
+	// attaches without waiting.
+	barrier SaveBarrierFunc
+	// barrierLimit bounds that wait; zero is saveBarrierLimit.
+	barrierLimit time.Duration
+	// notes holds, per request claimed, how its barrier ended when it did not wait, for its Ready
+	// message to say through to its final status. It outlives the core: a reconciler builds a core
+	// per step, and the step that writes the outcome is rarely the one that claimed. Nil holds none.
+	notes *barrierNotes
 }
 
 // serve takes one step for the request key on path p, and says how soon to take the next. Zero means
@@ -123,15 +132,18 @@ func (c *commitRequestCore) serve(
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			c.inFlight.forget(p, key)
+			c.notes.forget(p, key)
 		}
 		return 0, client.IgnoreNotFound(err)
 	}
 	if !cr.DeletionTimestamp.IsZero() {
 		c.inFlight.forget(p, key)
+		c.notes.forget(p, key)
 		return 0, nil
 	}
 	if commitRequestIsTerminal(cr) {
 		c.inFlight.forget(p, key)
+		c.notes.forget(p, key)
 		return c.serveFinished(ctx, p, cr)
 	}
 	if c.finalizer == nil {
@@ -148,13 +160,14 @@ func (c *commitRequestCore) serve(
 //
 // A finished request is not forgotten from the in-flight requests here: an old object may carry the
 // name of a newer request. The step that wrote its outcome forgot it already, and Settle reads any
-// request still remembered fresh.
+// request still remembered fresh. Its barrier note is dropped here, by its UID, for the same reason.
 func (c *commitRequestCore) serveDelivered(
 	ctx context.Context, p commitRequestPath, delivered *configbutleraiv1alpha3.CommitRequest,
 ) (time.Duration, error) {
 	if !commitRequestIsTerminal(delivered) || !delivered.DeletionTimestamp.IsZero() {
 		return c.serve(ctx, p, client.ObjectKeyFromObject(delivered))
 	}
+	c.notes.drop(p, delivered)
 	return c.serveFinished(ctx, p, delivered)
 }
 
@@ -378,6 +391,7 @@ func (c *commitRequestCore) claim(
 	if refused {
 		return c.decide(ctx, p, cr, commitRequestOutcome{authorUnresolved: true}, false)
 	}
+	c.notes.remember(p, cr, c.awaitEarlierWrites(ctx, p, cr, target).note())
 
 	claimed, err := c.writeClaim(ctx, p, cr, author, string(target.UID))
 	if err != nil || !claimed {
@@ -407,7 +421,7 @@ func (c *commitRequestCore) creator(
 		return git.UserInfo{}, false, nil
 	}
 	c.streams.ensure(provider.AuditRoute())
-	user, outcome := c.authors.ResolveAuthor(ctx, watch.AuthorQuery{
+	user, outcome, _ := c.authors.ResolveAuthor(ctx, watch.AuthorQuery{
 		AuditRoute:   provider.AuditRoute(),
 		GVR:          commitRequestGVR(),
 		UID:          cr.UID,
@@ -443,6 +457,7 @@ func (c *commitRequestCore) writeClaim(
 		cr.Status.Author = commitRequestAuthor(author)
 		cr.Status.GitTargetUID = targetUID
 		markCommitRequestProgressing(cr, "", "")
+		c.notes.appendTo(p, cr)
 		err := p.store.updateStatus(ctx, cr)
 		if err == nil {
 			return true, nil
@@ -633,6 +648,7 @@ func (c *commitRequestCore) recordPhase(
 		return poll, nil
 	}
 	markCommitRequestProgressing(cr, phase, held)
+	c.notes.appendTo(p, cr)
 	if err := p.store.updateStatus(ctx, cr); err != nil {
 		return poll, ignoreConflict(err)
 	}

@@ -133,8 +133,12 @@ func (c *commitRequestCore) writeOutcome(
 			return current, false, nil
 		}
 		o.apply(current)
+		c.notes.appendTo(p, current)
 		err := p.store.updateStatus(ctx, current)
 		if err == nil {
+			if commitRequestIsTerminal(current) {
+				c.notes.drop(p, current)
+			}
 			return current, true, nil
 		}
 		if !apierrors.IsConflict(err) || attempt == commitRequestStatusAttempts {

@@ -5,6 +5,7 @@ package watch
 import (
 	"context"
 	"fmt"
+	"math"
 	"strconv"
 	"sync"
 
@@ -136,13 +137,7 @@ func (m *Manager) advanceStreamProgress(gitDest types.ResourceReference, key tar
 // it has handled that write, and returns how many streams will. It lists the source cluster, so it
 // runs off the branch worker's loop.
 func (m *Manager) ApplyBarrier(ctx context.Context, gitDest types.ResourceReference, deliver func()) (int, error) {
-	m.streamProgressMu.Lock()
-	streams := make([]*streamProgress, 0, len(m.streamProgress[gitDest.Key()]))
-	for _, progress := range m.streamProgress[gitDest.Key()] {
-		streams = append(streams, progress)
-	}
-	m.streamProgressMu.Unlock()
-
+	streams := m.runningStreams(gitDest)
 	clusterID := m.clusterIDForGitTarget(gitDest)
 	for _, progress := range streams {
 		mark, err := m.collectionMark(ctx, clusterID, progress.key)
@@ -154,9 +149,28 @@ func (m *Manager) ApplyBarrier(ctx context.Context, gitDest types.ResourceRefere
 	return len(streams), nil
 }
 
+// runningStreams is the progress of every running stream of gitDest.
+func (m *Manager) runningStreams(gitDest types.ResourceReference) []*streamProgress {
+	m.streamProgressMu.Lock()
+	defer m.streamProgressMu.Unlock()
+	streams := make([]*streamProgress, 0, len(m.streamProgress[gitDest.Key()]))
+	for _, progress := range m.streamProgress[gitDest.Key()] {
+		streams = append(streams, progress)
+	}
+	return streams
+}
+
 // collectionMark is the newest resourceVersion among the objects of a stream's collection: the
 // position of the latest write to any of them. An empty collection is zero.
 func (m *Manager) collectionMark(ctx context.Context, clusterID string, key targetWatchKey) (uint64, error) {
+	return m.collectionMarkUpTo(ctx, clusterID, key, math.MaxUint64)
+}
+
+// collectionMarkUpTo is the newest resourceVersion among the collection's objects that is not past
+// ceiling, from a list made now, or zero when there is none.
+func (m *Manager) collectionMarkUpTo(
+	ctx context.Context, clusterID string, key targetWatchKey, ceiling uint64,
+) (uint64, error) {
 	var mark uint64
 	opts := metav1.ListOptions{Limit: barrierListPage}
 	for {
@@ -170,7 +184,9 @@ func (m *Manager) collectionMark(ctx context.Context, clusterID string, key targ
 			if err != nil {
 				return 0, fmt.Errorf("resourceVersion %q of %s is not a number", rv, list.Items[i].GetName())
 			}
-			mark = max(mark, n)
+			if n <= ceiling {
+				mark = max(mark, n)
+			}
 		}
 		if list.GetContinue() == "" {
 			return mark, nil

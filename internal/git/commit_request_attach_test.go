@@ -170,7 +170,7 @@ func TestAttach_CommitsOpenWindow(t *testing.T) {
 	assert.Equal(t, ref.Hash().String(), res.Commit)
 	commit, err := repo.CommitObject(ref.Hash())
 	require.NoError(t, err)
-	assert.Equal(t, message, commit.Message, "the attached message must be used verbatim")
+	assert.Equal(t, message, withoutTrailers(commit.Message), "the attached message must be used verbatim")
 	assert.Equal(t, "alice", commit.Author.Name)
 }
 
@@ -335,7 +335,7 @@ func TestAttach_WritesAfterTheClaimJoinOneCommit(t *testing.T) {
 	require.NoError(t, err)
 	commit, err := repo.CommitObject(plumbing.NewHash(res.Commit))
 	require.NoError(t, err)
-	assert.Equal(t, "save: two writes", commit.Message)
+	assert.Equal(t, "save: two writes", withoutTrailers(commit.Message))
 	stats, err := commit.Stats()
 	require.NoError(t, err)
 	changed := make([]string, 0, len(stats))
@@ -771,7 +771,12 @@ func TestAttach_ResyncCutOffCarriesMessageAndResolvesOnPush(t *testing.T) {
 	assert.Equal(t, ref.Hash().String(), res.Commit, "the reported SHA must be the commit on the remote")
 	commit, err := serverRepo.CommitObject(ref.Hash())
 	require.NoError(t, err)
-	assert.Equal(t, message, commit.Message, "the cut-off commit must carry the user's message verbatim")
+	assert.Equal(
+		t,
+		message,
+		withoutTrailers(commit.Message),
+		"the cut-off commit must carry the user's message verbatim",
+	)
 }
 
 // TestAttach_ConflictReplayResolvesToPostReplaySHA is the §8.3 complementary pin:
@@ -821,7 +826,7 @@ func TestAttach_ConflictReplayResolvesToPostReplaySHA(t *testing.T) {
 	assert.NotEqual(t, localSHA.String(), res.Commit, "the SHA must be refreshed to the post-replay hash")
 	commit, err := serverRepo.CommitObject(ref.Hash())
 	require.NoError(t, err)
-	assert.Equal(t, message, commit.Message, "the replayed commit keeps the user's message")
+	assert.Equal(t, message, withoutTrailers(commit.Message), "the replayed commit keeps the user's message")
 }
 
 // TestAttributionOutcome_ZeroValueIsNotAttempted pins the coupling the whole matching rule rests on:

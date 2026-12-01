@@ -346,6 +346,7 @@ func main() {
 		TTL:         cfg.commitRequestTTL,
 		Wakes:       commitRequestWakes,
 		InFlight:    commitRequestsInFlight,
+		Barrier:     watchMgr.SaveBarrier,
 		Log:         ctrl.Log.WithName("commitrequests"),
 	}
 	fatalIfErr(mgr.Add(commitRequestServer), "unable to add the CommitRequest server")
@@ -436,6 +437,7 @@ func main() {
 		TTL:         cfg.commitRequestTTL,
 		Wakes:       commitRequestWakes,
 		InFlight:    commitRequestsInFlight,
+		Barrier:     watchMgr.SaveBarrier,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "CommitRequest")
 		os.Exit(1)

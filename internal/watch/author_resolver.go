@@ -117,7 +117,12 @@ type AuthorResolver interface {
 	// expressed by leaving Manager.AuthorResolver nil (attachAuthor returns early, leaving the
 	// event's zero AttributionNotAttempted), never by constructing a resolver over a nil
 	// lookup. cmd/main.go only builds one with a non-nil index.
-	ResolveAuthor(ctx context.Context, query AuthorQuery) (git.UserInfo, git.AttributionOutcome)
+	//
+	// match is the lookup's result: the tier and the fact it matched, which hold what the event's
+	// request record needs (the audit ID, the verb, the stage timestamp). Its Result is
+	// queue.AttributionAbsent when no fact matched, and whenever nothing was attempted.
+	ResolveAuthor(ctx context.Context, query AuthorQuery) (user git.UserInfo, outcome git.AttributionOutcome,
+		match queue.AuthorResolution)
 }
 
 type attributionResolver struct {
@@ -146,15 +151,16 @@ func NewAuthorResolver(
 func (r *attributionResolver) ResolveAuthor(
 	ctx context.Context,
 	query AuthorQuery,
-) (git.UserInfo, git.AttributionOutcome) {
+) (git.UserInfo, git.AttributionOutcome, queue.AuthorResolution) {
 	start := time.Now()
+	absent := queue.AuthorResolution{Result: queue.AttributionAbsent}
 	// A nil lookup is configured-author mode: attribution was never switched on, so nothing
 	// was attempted and the committer legitimately authors the commit. Defensive only —
 	// production expresses that mode with a nil Manager.AuthorResolver, so this branch is
 	// unreachable there (cmd/main.go always passes a non-nil index).
 	if r.lookup == nil {
 		recordAttributionResolution(ctx, query, queue.AttributionAbsent, queue.ActorKindNone, time.Since(start))
-		return git.UserInfo{}, git.AttributionNotAttempted
+		return git.UserInfo{}, git.AttributionNotAttempted, absent
 	}
 	// One call, not a loop. The whole wait — register the waiter, read the index, block on the
 	// waiter or the grace deadline — belongs to the index, which is the only thing that knows when a
@@ -170,11 +176,11 @@ func (r *attributionResolver) ResolveAuthor(
 		// wrong diagnosis ("no facts have ever arrived") and silently burn the route's one warning,
 		// since reaching the threshold latches it whether or not the caller logs.
 		r.health.ObserveResolution(query.AuditRoute, true)
-		return ui, outcome
+		return ui, outcome, resolution
 	}
 	recordAttributionResolution(ctx, query, queue.AttributionAbsent, queue.ActorKindNone, time.Since(start))
 	r.warnIfRouteNeverResolves(query.AuditRoute, query.GVR)
-	return git.UserInfo{}, git.AttributionUnresolved
+	return git.UserInfo{}, git.AttributionUnresolved, absent
 }
 
 // userInfoForResolution turns a matched fact into a commit author. The matched

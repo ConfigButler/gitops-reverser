@@ -65,7 +65,14 @@ func renderRequestCommitMessage(pendingWrite PendingWrite, config CommitConfig) 
 // liveMessageData is the template context both live renders share. One builder, because a framed
 // request commit is a live window that happens to carry a message — not a different kind of commit.
 func (p PendingWrite) liveMessageData() LiveCommitMessageData {
-	return buildLiveCommitMessageData(p.Author(), p.Target().Name, p.CommitMessage, p.Events)
+	data := buildLiveCommitMessageData(p.Author(), p.Target().Name, p.CommitMessage,
+		unchangedNotRetained(p.Events, p.changedBy))
+	if p.CommitRequest != nil {
+		data.CommitRequest = CommitRequestRef{
+			Namespace: p.CommitRequest.Namespace, Name: p.CommitRequest.Name, UID: p.CommitRequest.UID,
+		}
+	}
+	return data
 }
 
 func renderCommitTemplate(name, text string, data any) (string, error) {
@@ -169,6 +176,7 @@ func liveValidationSamples(sampleEvent Event) [][]Event {
 			event.Identifier.Name = operation
 			event.ResourceVersion = sampleResourceVersion(operation)
 			event.Generation = sampleGeneration(operation)
+			event.Requests = sampleRequests(operation)
 			if operation == "CREATE" {
 				event.Object = sampleLabeledObject()
 			}
@@ -190,6 +198,32 @@ func sampleResourceVersion(operation string) string {
 		return "20003"
 	default:
 		return ""
+	}
+}
+
+// sampleRequests gives the validation samples every kind of record a template may range over: the
+// CREATE a precise record that replaced a weak one, the UPDATE an unattributed write, and the DELETE a
+// deletion link, so a template reading .Requests, .Account or a record's fields is checked here.
+func sampleRequests(operation string) []ObservedRequest {
+	record := ObservedRequest{
+		Verb: "update", UID: "00000000-0000-0000-0000-000000000001", Source: "default/example-provider",
+		StageTimestamp: "2026-01-01T00:00:00.000000Z", Retained: true,
+	}
+	switch operation {
+	case "CREATE":
+		replaced, kept := record, record
+		replaced.AuditID, replaced.Match, replaced.ResourceVersion, replaced.Retained =
+			"sample-audit-id-1", MatchNameOnly, "20000", false
+		kept.AuditID, kept.Match, kept.ResourceVersion, kept.Verb =
+			"sample-audit-id-2", MatchUIDVersion, sampleResourceVersion(operation), "create"
+		return []ObservedRequest{replaced, kept}
+	case "DELETE":
+		record.AuditID, record.Match, record.ResourceVersion, record.Verb =
+			"sample-audit-id-3", MatchDeleteUID, sampleResourceVersion(operation), "delete"
+		return []ObservedRequest{record}
+	default:
+		record.Match, record.Verb, record.StageTimestamp = MatchAbsent, "", ""
+		return []ObservedRequest{record}
 	}
 }
 
@@ -253,10 +287,15 @@ func validateRequestTemplate(config CommitConfig, events []Event) error {
 	if err != nil {
 		return err
 	}
+	// The probe is a save as the worker renders one, attached request included, so a template that
+	// reads .CommitRequest before the message is checked as it runs.
 	rendered, err := renderRequestCommitMessage(PendingWrite{
 		Kind:          PendingWriteCommit,
 		CommitMessage: probe,
 		Events:        events,
+		CommitRequest: &commitRequestID{
+			Namespace: "default", Name: "sample-commit-request", UID: "00000000-0000-0000-0000-000000000002",
+		},
 	}, config)
 	if err != nil {
 		return err

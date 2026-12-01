@@ -1111,3 +1111,47 @@ func TestResync_WorkerEmptyDesiredSweepsManagedResource(t *testing.T) {
 
 	loop.stopTimers()
 }
+
+// A replay decides afresh which objects its commit writes: an object the newer tip already holds is
+// left unchanged, and its records are not retained in the replayed commit's message.
+func TestBranchWorker_Replay_AnObjectTheNewTipHoldsIsNotRetained(t *testing.T) {
+	worker, serverRepo, remoteURL := setupCommitPushSplitWorker(t)
+
+	kept := configMapEvent("kept", "alice", "team-a")
+	kept.Requests = []ObservedRequest{record("uid-kept", "1", "id-kept", MatchUIDVersion)}
+	there := configMapEvent("already-there", "alice", "team-a")
+	there.Requests = []ObservedRequest{record("uid-there", "2", "id-there", MatchUIDVersion)}
+	pendingWrite, err := worker.buildGroupedPendingWrite(worker.ctx, []Event{kept, there})
+	require.NoError(t, err)
+	pendingWrite.CommitConfig.Message.LiveTemplate =
+		"sync{{range .Requests}} {{.AuditID}}={{.Retained}}{{end}}"
+	writes := []PendingWrite{*pendingWrite}
+	require.NoError(t, worker.commitPendingWrites(writes))
+
+	gitPath := filepath.ToSlash(filepath.Join(there.Path,
+		generateFilePath(there.Identifier, itypes.SensitiveResourcePolicy{})))
+	desired, err := os.ReadFile(filepath.Join(worker.repoPath(), gitPath))
+	require.NoError(t, err)
+	otherPath := filepath.Join(t.TempDir(), "other")
+	otherRepo, otherWorktree := initLocalRepo(t, otherPath, remoteURL, "main")
+	require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(otherPath, gitPath)), 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(otherPath, gitPath), desired, 0o600))
+	_, err = otherWorktree.Add(gitPath)
+	require.NoError(t, err)
+	_, err = otherWorktree.Commit("external: the same content", &git.CommitOptions{
+		Author: &object.Signature{Name: "External", Email: "external@example.com", When: time.Now()},
+	})
+	require.NoError(t, err)
+	require.NoError(t, otherRepo.Push(&git.PushOptions{
+		RefSpecs: []config.RefSpec{config.RefSpec("refs/heads/main:refs/heads/main")},
+	}))
+
+	require.NoError(t, worker.pushPendingCommits(writes))
+
+	head, err := serverRepo.Reference(plumbing.NewBranchReferenceName("main"), true)
+	require.NoError(t, err)
+	commit, err := serverRepo.CommitObject(head.Hash())
+	require.NoError(t, err)
+	assert.Equal(t, "sync id-kept=true id-there=false", strings.TrimSpace(commit.Message),
+		"the replayed commit writes no version of the object the new tip already held")
+}

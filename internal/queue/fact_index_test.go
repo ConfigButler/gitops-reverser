@@ -143,7 +143,7 @@ func TestFactIndex_JoinPolicyDependsOnTheEventKind(t *testing.T) {
 
 	// ADDED / MODIFIED present the resourceVersion the write produced, so they join exactly.
 	exact := harness.resolve(objectQuery("prod-eu-1", "uid-1", "101", true))
-	require.Equal(t, AttributionExact, exact.Result)
+	require.Equal(t, AttributionUIDVersion, exact.Result)
 	require.Equal(t, "alice", exact.Fact.Author)
 
 	harness.waitForFacts(2)
@@ -170,7 +170,7 @@ func TestFactIndex_CreationQueryReadsOnlyTheCreatingFact(t *testing.T) {
 	creation := FactQuery{AuditRoute: "prod-eu-1", GroupResource: deploymentsGroupResource(),
 		UID: factIndexTestUID, Namespace: "team-a", ExactCapable: true, Creation: true}
 	resolution := harness.resolve(creation)
-	require.Equal(t, AttributionExact, resolution.Result)
+	require.Equal(t, AttributionCreateUID, resolution.Result, "a creation query checks no version")
 	require.Equal(t, "alice", resolution.Fact.Author, "the creator, not the later writer")
 	require.Equal(t, "label-controller",
 		harness.resolve(objectQuery("prod-eu-1", factIndexTestUID, "102", true)).Fact.Author,
@@ -198,7 +198,7 @@ func TestFactIndex_CreationSurvivesANoOpWriteAtItsVersion(t *testing.T) {
 
 	resolution := harness.resolve(FactQuery{AuditRoute: "prod-eu-1", GroupResource: deploymentsGroupResource(),
 		UID: factIndexTestUID, Namespace: "team-a", ExactCapable: true, Creation: true})
-	require.Equal(t, AttributionExact, resolution.Result)
+	require.Equal(t, AttributionCreateUID, resolution.Result)
 	require.Equal(t, "alice", resolution.Fact.Author, "the creator, not the no-op writer")
 }
 
@@ -461,7 +461,7 @@ func TestFactIndex_CollectionMatchesByUIDMembership(t *testing.T) {
 	// the API server said it deleted this object or it did not.
 	for _, uid := range []string{"uid-1", "uid-2"} {
 		resolution := harness.resolve(objectQuery("prod-eu-1", uid, "999", false))
-		require.Equal(t, AttributionDeleteCollectionBodyUID, resolution.Result)
+		require.Equal(t, AttributionCollectionUID, resolution.Result)
 		require.Equal(t, "alice", resolution.Fact.Author)
 	}
 
@@ -482,7 +482,7 @@ func TestFactIndex_CollectionMatchesByScopeAndSelector(t *testing.T) {
 	matching := objectQuery("prod-eu-1", "uid-1", "999", false)
 	matching.Labels = map[string]string{"app": "web", "tier": "front"}
 	resolution := harness.resolve(matching)
-	require.Equal(t, AttributionDeleteCollectionScope, resolution.Result)
+	require.Equal(t, AttributionCollectionScope, resolution.Result)
 	require.Equal(t, "alice", resolution.Fact.Author)
 
 	// The selector is the intent the actor expressed: an object it does not select was not part of
@@ -505,7 +505,7 @@ func TestFactIndex_CollectionWithNoSelectorCoversTheWholeNamespace(t *testing.T)
 
 	// No selector is what --all means.
 	unlabelled := objectQuery("prod-eu-1", "uid-9", "999", false)
-	require.Equal(t, AttributionDeleteCollectionScope, harness.resolve(unlabelled).Result)
+	require.Equal(t, AttributionCollectionScope, harness.resolve(unlabelled).Result)
 }
 
 func TestFactIndex_CollectionScopeMatchStopsAtTheWindow(t *testing.T) {
@@ -514,7 +514,7 @@ func TestFactIndex_CollectionScopeMatchStopsAtTheWindow(t *testing.T) {
 	harness.publish(factIndexTestStream("prod-eu-1"), aliceCollectionFact(""))
 	harness.waitForFacts(1)
 	scoped := harness.resolve(objectQuery("prod-eu-1", "uid-9", "9", false))
-	require.Equal(t, AttributionDeleteCollectionScope, scoped.Result)
+	require.Equal(t, AttributionCollectionScope, scoped.Result)
 
 	// An unrelated delete later in the same namespace must not be claimed by a collection that has
 	// long since finished.
@@ -534,7 +534,7 @@ func TestFactIndex_CollectionScopeIsWeakerThanAnObjectsOwnFact(t *testing.T) {
 	harness.waitForFacts(4)
 
 	resolution := harness.resolve(objectQuery("prod-eu-1", "uid-1", "999", false))
-	require.Equal(t, AttributionDeleteSticky, resolution.Result)
+	require.Equal(t, AttributionDeleteUID, resolution.Result)
 	require.Equal(t, "bob", resolution.Fact.Author)
 }
 
@@ -560,7 +560,7 @@ func TestFactIndex_CollectionUIDOutranksAStaleWriteFact(t *testing.T) {
 	harness.waitForFacts(3)
 
 	resolution := harness.resolve(objectQuery("prod-eu-1", factIndexTestUID, "999", false))
-	require.Equal(t, AttributionDeleteCollectionBodyUID, resolution.Result)
+	require.Equal(t, AttributionCollectionUID, resolution.Result)
 	require.Equal(t, "alice", resolution.Fact.Author,
 		"the removal was caused by alice's collection delete, not by bob's earlier update")
 
@@ -605,7 +605,7 @@ func TestFactIndex_NameTierJoinsAFactCarryingNoUIDOrResourceVersion(t *testing.T
 	// The watch event carries the full object, so it has a uid and an rv the fact does not. Every
 	// stronger tier therefore misses, and the name is the only thing the two sides share.
 	resolution := harness.resolve(namedQuery("uid-9", "77", "fl-1", true))
-	require.Equal(t, AttributionName, resolution.Result)
+	require.Equal(t, AttributionNameOnly, resolution.Result)
 	require.Equal(t, "alice", resolution.Fact.Author)
 
 	// A different object of the same type in the same namespace is not covered by it.
@@ -634,7 +634,7 @@ func TestFactIndex_NameTierRanksBelowEveryStrongerTier(t *testing.T) {
 	harness.waitForFacts(3)
 
 	exact := harness.resolve(namedQuery(factIndexTestUID, "101", "fl-1", true))
-	require.Equal(t, AttributionExact, exact.Result)
+	require.Equal(t, AttributionUIDVersion, exact.Result)
 	require.Equal(t, "uid-tier", exact.Fact.Author)
 
 	// Neither write is evidence about a removal, whichever key it is filed under.
@@ -649,7 +649,7 @@ func TestFactIndex_NameTierResolvesAnAggregatedRemovalToItsDeleter(t *testing.T)
 	harness.publish(factIndexTestStream("prod-eu-1"), aggregatedFact("alice", "fl-del", "delete"))
 
 	removal := harness.resolve(namedQuery("uid-9", "999", "fl-del", false))
-	require.Equal(t, AttributionName, removal.Result)
+	require.Equal(t, AttributionNameOnly, removal.Result)
 	require.Equal(t, "alice", removal.Fact.Author)
 }
 
@@ -668,7 +668,7 @@ func TestFactIndex_ARemovalReachesItsDeleteFactKeyedByName(t *testing.T) {
 	// name the wrong actor and, worse, keep the caller waiting out the whole grace for evidence that
 	// is already here — blocking the watch shard for every later event of this type.
 	removal := harness.resolve(namedQuery(factIndexTestUID, "999", "cm-parent", false))
-	require.Equal(t, AttributionName, removal.Result)
+	require.Equal(t, AttributionNameOnly, removal.Result)
 	require.Equal(t, "the-deleter", removal.Fact.Author)
 }
 
@@ -717,7 +717,7 @@ func TestFactIndex_NameFactWakesAWaiterThatArrivedFirst(t *testing.T) {
 
 	select {
 	case resolution := <-resolved:
-		require.Equal(t, AttributionName, resolution.Result)
+		require.Equal(t, AttributionNameOnly, resolution.Result)
 		require.Equal(t, "alice", resolution.Fact.Author)
 	case <-time.After(factIndexTestGrace * 2):
 		t.Fatal("a name-tier fact never woke the waiting query")
@@ -850,7 +850,7 @@ func TestFactIndex_OneFactServesEveryGitTargetWaitingForIt(t *testing.T) {
 		select {
 		case resolution := <-results:
 			require.Equal(t, "alice", resolution.Fact.Author)
-			require.Equal(t, AttributionExact, resolution.Result)
+			require.Equal(t, AttributionUIDVersion, resolution.Result)
 		case <-time.After(10 * time.Second):
 			t.Fatal("a waiter was never woken: waking must reach every resolver on the key, not one")
 		}
@@ -890,7 +890,7 @@ func TestFactIndex_ARemovalWaitsForEvidenceAboutTheDeletion(t *testing.T) {
 
 	resolution := harness.index.Await(t.Context(),
 		removalFactQuery(factIndexTestUID), 5*time.Second)
-	require.Equal(t, AttributionDeleteCollectionBodyUID, resolution.Result)
+	require.Equal(t, AttributionCollectionUID, resolution.Result)
 	require.Equal(t, "alice", resolution.Fact.Author,
 		"a removal must wait for evidence about the deletion, not settle for the last edit")
 }
@@ -955,7 +955,7 @@ func TestFactIndex_TheRemovalPointerOutlivesTheTTL(t *testing.T) {
 		harness.index.Lookup(objectQuery("prod-eu-1", factIndexTestUID, "101", true)).Result)
 
 	resolution := harness.index.Lookup(removalFactQuery(factIndexTestUID))
-	require.Equal(t, AttributionDeleteSticky, resolution.Result,
+	require.Equal(t, AttributionDeleteUID, resolution.Result,
 		"a removal still reaches the pointer once every TTL-bounded tier has expired")
 	require.Equal(t, "alice", resolution.Fact.Author)
 	require.Equal(t, 1, harness.index.Len(), "and the pointer is what the index is still holding")
@@ -999,7 +999,7 @@ func TestFactIndex_ARecreatedNameDoesNotInheritThePreviousDeleter(t *testing.T) 
 
 	// The first object's pointer is untouched by any of that: it is a statement about a uid.
 	previous := harness.index.Lookup(removalFactQuery("uid-old"))
-	require.Equal(t, AttributionDeleteSticky, previous.Result)
+	require.Equal(t, AttributionDeleteUID, previous.Result)
 	require.Equal(t, "alice", previous.Fact.Author)
 }
 
@@ -1027,12 +1027,12 @@ func TestFactIndex_ExactAndResourceVersionAreDistinctTiers(t *testing.T) {
 
 	// A removal at the version alice's write produced joins her uid-bearing fact: the exact tier.
 	removal := harness.resolve(objectQuery("prod-eu-1", factIndexTestUID, "101", false))
-	require.Equal(t, AttributionExact, removal.Result)
+	require.Equal(t, AttributionUIDVersion, removal.Result)
 	require.Equal(t, "alice", removal.Fact.Author)
 
 	// A fact with no uid is reachable only through the resourceVersion it carried.
 	hatch := harness.resolve(objectQuery("prod-eu-1", "", "202", true))
-	require.Equal(t, AttributionResourceVersion, hatch.Result)
+	require.Equal(t, AttributionVersionOnly, hatch.Result)
 	require.Equal(t, "rv-actor", hatch.Fact.Author)
 }
 
@@ -1047,7 +1047,7 @@ func TestFactIndex_ActorKindIsDerivedFromTheAuthor(t *testing.T) {
 	// A resolution that matched nothing names nobody, whatever fact it is carrying.
 	require.Equal(t, ActorKindNone, AuthorResolution{Result: AttributionAbsent}.ActorKind())
 	require.Equal(t, ActorKindUser,
-		AuthorResolution{Result: AttributionName, Fact: AuthorFact{Author: "alice"}}.ActorKind())
+		AuthorResolution{Result: AttributionNameOnly, Fact: AuthorFact{Author: "alice"}}.ActorKind())
 }
 
 // erroringFollower fails every read, which is the shape of a wedged follower: Run does not give up

@@ -7,6 +7,52 @@ guidance that the changelog's breaking-change entries link to.
 We are pre-1.0, so breaking changes bump the **minor** version (release-please is configured with
 `bump-minor-pre-major`) rather than the major. Read the relevant entry before upgrading across it.
 
+## Commit messages end with trailers
+
+A commit's message ends with its [trailers](commit-messages.md#commit-trailers) after a blank line:
+an `Audit-ID-Strong: <id> (<match>)` line for each API request a strong match links to an object
+the commit writes, an `Audit-ID-Weak: <id> (<match>)` line for each one a weak match links, the
+`Audit-Strong-Count`, `Audit-Weak-Count` and `Audit-Unattributed-Count` record counts, and a
+`Commit-Request` line when a save gave the message. The built-in `liveTemplate`
+renders them, and a save without a `requestTemplate` is its message followed by them. A
+`liveTemplate` or `requestTemplate` of your own has them only where it renders `{{.Trailers}}`;
+leave it out to keep messages as they were. Templates also receive `.Requests`, `.Account`, and
+`.Requests` on each resource. A tool that compares a save's commit message with the request's
+`spec.message` should compare the part before the trailers.
+
+A `CommitRequest`'s `spec.message` may not contain a line starting with any `Audit-` key or
+`Commit-Request` followed by a colon, in any case, nor git's scissors line
+(`------------------------ >8 ------------------------`), which hides the trailers after it: the API
+server refuses it, and a stored request that has one fails.
+
+A `CommitRequest` waits, before it attaches, until the watch has queued every write made before it,
+up to 10 seconds. It is best effort: a save can still miss an earlier write, or hold a later one (see
+[the save request](configuration.md#commitrequest)). A request that did not wait says so on its
+`Ready` message.
+
+## Attribution tiers are named for their evidence
+
+`gitopsreverser_attribution_resolutions_total{tier}` takes new values, the same words a commit's
+[trailers](commit-messages.md#matches-and-their-strength) use for the match:
+
+| Old `tier` | New `tier` |
+| --- | --- |
+| `exact` | `uid_version` |
+| `delete_sticky` | `delete_uid` |
+| `deletecollection_body_uid` | `collection_uid` |
+| `latest` | `delete_uid_fallback` |
+| `resource_version` | `version_only` |
+| `name` | `name_only` |
+| `deletecollection_scope` | `collection_scope` |
+| `absent` | `absent` |
+
+A query, alert or dashboard that filters on an old value matches nothing; replace it with the new
+one. A query on `tier!="absent"`, the coverage rate, is unchanged.
+
+A `CommitRequest`'s creator, counted under `exact` before, is counted under its own value,
+`create_uid`: that lookup checks the UID alone, so it is not a version match. A query for
+`tier="uid_version"` that should still count saves' creators adds `create_uid`.
+
 ## `close_reason="identity_change"` is three reasons
 
 `gitopsreverser_git_commit_windows_total` no longer has `close_reason="identity_change"`. What it

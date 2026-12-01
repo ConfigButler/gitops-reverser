@@ -326,7 +326,7 @@ func TestDecidedWrite_SameObjectEditsReplayAsDecidedOntoARemoteHoldingTheLast(t 
 	require.Len(t, replayed, 2, "both decisions are commits: a revert, then the reapply")
 	assert.Equal(t, string(first), fileAt(t, replayed[0], gitPath), "the first write reverts the remote's value")
 	assert.Equal(t, string(second), fileAt(t, replayed[1], gitPath), "the second applies it again")
-	assert.Equal(t, "set value to 2", replayed[1].Message)
+	assert.Equal(t, "set value to 2", withoutTrailers(replayed[1].Message))
 
 	outcome, ok := f.worker.LookupCommitRequestOutcome(save.Namespace, save.Name, save.UID)
 	require.True(t, ok)

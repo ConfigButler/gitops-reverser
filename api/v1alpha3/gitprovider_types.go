@@ -215,14 +215,35 @@ type CommitMessageSpec struct {
 	// - LabelValues "key": the distinct values of one label across Resources.
 	// - LabelValue "key": the value of one label that every resource shares,
 	//   or empty when they differ.
+	// - Trailers: the commit's trailer block, or empty. It has an
+	//   Audit-ID-Strong line, "<id> (<match>)", for each request a strong
+	//   match links to an object the commit writes, then an Audit-ID-Weak
+	//   line for each one a weak match links, each once; the
+	//   Audit-Strong-Count, Audit-Weak-Count and Audit-Unattributed-Count
+	//   record counts; and a Commit-Request line when a CommitRequest gave
+	//   the message. With author attribution off it has no Audit lines.
+	// - Requests: every request record of the commit, each with its Resource.
+	// - Account: the Observed, Strong, Weak and Unattributed record counts,
+	//   and AllObservedStrong, true when every record is strong.
+	// - CommitRequest: the Namespace, Name and UID of that CommitRequest.
+	//
+	// The built-in template ends with the trailer block after a blank line. A
+	// custom template has trailers only where it renders .Trailers.
 	//
 	// Each resource has Operation, Group, Version, Resource, Kind, Namespace,
-	// Name, APIVersion, ResourceVersion, Generation and Labels. Namespace is
-	// "_cluster" for a cluster-scoped resource. Read one label with
-	// {{.Label "key"}}; {{.Labels.key}} fails the commit for a resource without
-	// that label. Kind and Labels are empty for a deletion, ResourceVersion
-	// can be empty, and Generation is 0 for a kind without a spec, so guard
-	// them with {{with}}.
+	// Name, APIVersion, ResourceVersion, Generation, Labels and Requests, its
+	// request records. Namespace is "_cluster" for a cluster-scoped resource.
+	// Read one label with {{.Label "key"}}; {{.Labels.key}} fails the commit
+	// for a resource without that label. Kind and Labels are empty for a
+	// deletion, ResourceVersion can be empty, and Generation is 0 for a kind
+	// without a spec, so guard them with {{with}}.
+	//
+	// A request record has AuditID, empty when no request was found; Match,
+	// the attribution match, "absent" for none and "not_attempted" with
+	// attribution off; Strength, "strong", "weak" or "none"; Retained, false
+	// for a version a later one replaced; Verb, ResourceVersion,
+	// StageTimestamp, UID and Source. A record links a request to an object;
+	// it does not prove the request made the change.
 	//
 	// A CommitRequest's message replaces this template without changing the
 	// author; spec.commit.message.requestTemplate can wrap that message.
@@ -241,8 +262,9 @@ type CommitMessageSpec struct {
 	// is used only for a commit whose CommitRequest supplied a message, and gets
 	// liveTemplate's fields plus RequestMessage, the message as written; template
 	// syntax inside the message stays literal. Omitted, the message is committed
-	// as written. A template that never renders RequestMessage is rejected, and
-	// one that fails at commit time commits the message as written.
+	// as written, then the trailer block after a blank line. A template that
+	// never renders RequestMessage is rejected, and one that fails at commit
+	// time commits the message as written, then the trailer block.
 	// +optional
 	RequestTemplate string `json:"requestTemplate,omitempty"`
 

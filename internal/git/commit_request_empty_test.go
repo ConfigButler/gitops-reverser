@@ -38,7 +38,9 @@ func requirePushedEmptyCommit(t *testing.T, serverRepo *gogit.Repository, res Fi
 	assert.Equal(t, res.Commit, head.Hash().String(), "the empty commit is what the remote now holds")
 	commit, err := serverRepo.CommitObject(head.Hash())
 	require.NoError(t, err)
-	assert.Equal(t, message, commit.Message)
+	assert.Equal(t, message, withoutTrailers(commit.Message))
+	assert.Regexp(t, `\n\nCommit-Request: default/\S+ \S+$`, commit.Message,
+		"an empty commit's trailers name the save alone: it carries no write")
 	require.Equal(t, 1, commit.NumParents())
 	parent, err := commit.Parent(0)
 	require.NoError(t, err)
@@ -384,11 +386,11 @@ func TestCommitEmpty_ARecordThatFailedToPushLandsInOrderAfterTheRemoteMoved(t *t
 	require.Len(t, landed, 2, "both commits sit on top of the other writer's, which is kept")
 
 	record, later := landed[0], landed[1]
-	assert.Equal(t, message, record.Message, "the record comes first")
+	assert.Equal(t, message, withoutTrailers(record.Message), "the record comes first")
 	competingCommit, err := serverRepo.CommitObject(competing.Hash())
 	require.NoError(t, err)
 	assert.Equal(t, competingCommit.TreeHash, record.TreeHash, "and it is still empty after the replay")
-	assert.NotEqual(t, message, later.Message, "the later commit is on top of it")
+	assert.NotEqual(t, message, withoutTrailers(later.Message), "the later commit is on top of it")
 	assert.NotEqual(t, record.TreeHash, later.TreeHash, "and carries its own change")
 
 	res, ok := outcome(t, worker)
@@ -489,7 +491,7 @@ func TestCommitEmpty_ABufferFlushStillServesTheWaitingSaves(t *testing.T) {
 		assert.Equal(t, FinalizeCommitted, res.Outcome, "the save took the write, not NoWindow")
 		commit, err := serverRepo.CommitObject(plumbing.NewHash(res.Commit))
 		require.NoError(t, err)
-		assert.Equal(t, "save: the flushed write", commit.Message)
+		assert.Equal(t, "save: the flushed write", withoutTrailers(commit.Message))
 	})
 
 	t.Run("another author's waiting CommitEmpty save sees the flushed window", func(t *testing.T) {

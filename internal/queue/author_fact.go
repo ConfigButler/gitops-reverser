@@ -59,17 +59,20 @@ const serviceAccountUserPrefix = "system:serviceaccount:"
 // resolutions a sum of two series and made the actor kind unaskable of every other tier.
 type AttributionResult string
 
-// Three values are named for the VERB that produced the fact and how it matched — delete_sticky,
-// deletecollection_body_uid, deletecollection_scope — because those three are the tiers reachable
-// only by a removal, and naming the source is the honest thing to do: it says where the evidence came
-// from rather than asserting what it proves. Two of them are statements about this exact object; the
-// third, deletecollection_scope, is a statement about a request whose scope covered it, and can name
-// the wrong actor. A name that claimed otherwise would be read as a guarantee it cannot give.
+// Each value names the evidence the match rests on, not the structure that answered it, because the
+// same words reach a commit's trailers (git.RequestMatch) and are read by people who never see the
+// index: uid_version (the UID at this version), delete_uid and delete_uid_fallback (the delete of
+// this UID), collection_uid (a collection delete that listed this UID), version_only, name_only and
+// collection_scope (evidence short of the UID, which can name the wrong actor). A name that claimed
+// more than its evidence would be read as a guarantee it cannot give. They were renamed from exact,
+// delete_sticky, latest, deletecollection_body_uid, resource_version, name and deletecollection_scope
+// before #498 shipped, so every surface uses one word per match.
 //
-// `latest` and `name` can hold a delete fact too, so they are NOT named for one: either can equally
-// hold a write, and a value that could mean either must not claim a verb.
+// name_only can hold a delete fact or a write, so it does not claim a verb; delete_uid_fallback holds
+// only a delete, which is what lets it say so. create_uid answers only the question who created an
+// object, which a CommitRequest asks of itself; it never reaches a commit's trailers.
 const (
-	// AttributionDeleteSticky is the sticky removal pointer: a delete-verb fact filed by uid into a
+	// AttributionDeleteUID is answered by the sticky removal pointer: a delete-verb fact filed by uid into a
 	// slot no later WRITE may overwrite. The stickiness is the whole reason it can answer at all —
 	// every other structure would have been overwritten by the finalizer patch following the
 	// delete. Only a removal consults it: before the exact tier for a terminating object, after it
@@ -77,30 +80,29 @@ const (
 	//
 	// The only tier the TTL does not bound: a uid is unique across space and time, so the statement
 	// can never be superseded. See docs/spec/attribution.md.
-	AttributionDeleteSticky AttributionResult = "delete_sticky"
-	// AttributionExact is an exact UID+resourceVersion match: this actor produced this exact version.
+	AttributionDeleteUID AttributionResult = "delete_uid"
+	// AttributionUIDVersion is an exact UID+resourceVersion match: this actor's request returned this
+	// exact version.
 	// For a removal it is the write that took the object out of view, such as a label exit.
-	AttributionExact AttributionResult = "exact"
-	// AttributionLatest is the uid-latest tier, the object's own last fact keyed by uid alone. A
-	// removal accepts it only when that fact is a delete, which the sticky pointer normally answers
-	// first, so it is reported only when the pointer was evicted. A write here is never an answer:
-	// it says who edited the object, not who removed it.
-	AttributionLatest AttributionResult = "latest"
-	// AttributionResourceVersion is the rv-only escape hatch: a fact that carried a resourceVersion
-	// and no uid, matched on that version alone. It and AttributionLatest were one value ("weak")
-	// and are different evidence, which is why they are now two.
-	AttributionResourceVersion AttributionResult = "resource_version"
-	// AttributionDeleteCollectionBodyUID is a removal matched to a deletecollection fact whose uid set
+	AttributionUIDVersion AttributionResult = "uid_version"
+	// AttributionDeleteUIDFallback is the delete of this UID found through the uid-latest slot, the
+	// object's own last fact keyed by uid alone. A removal accepts it only when that fact is a delete,
+	// which the sticky pointer normally answers first, so it is reported only when the pointer was
+	// evicted. A write there is never an answer: it says who edited the object, not who removed it.
+	AttributionDeleteUIDFallback AttributionResult = "delete_uid_fallback"
+	// AttributionVersionOnly is the rv-only escape hatch: a fact that carried a resourceVersion
+	// and no uid, matched on that version alone. It and AttributionDeleteUIDFallback were once one
+	// value ("weak") and are different evidence, which is why they are two.
+	AttributionVersionOnly AttributionResult = "version_only"
+	// AttributionCollectionUID is a removal matched to a deletecollection fact whose uid set
 	// contains this object. There is no over-attribution risk in it: either the API server said it
 	// deleted this object, or it did not.
 	//
-	// "body" is in the name because the uid set comes from the RESPONSE BODY, which is the part the
-	// API server may not send — a proxied collection delete sends none, and a set past
-	// DefaultCollectionUIDCap is dropped. Both land on the scope tier instead, counted on
-	// attribution_collection_without_uidset_total, so the name says which half of the pair answered
-	// and why the other one exists.
-	AttributionDeleteCollectionBodyUID AttributionResult = "deletecollection_body_uid"
-	// AttributionName is a match on (namespace, name) for a fact that carries neither a uid nor a
+	// The uid set comes from the RESPONSE BODY, which is the part the API server may not send — a
+	// proxied collection delete sends none, and a set past DefaultCollectionUIDCap is dropped. Both
+	// land on collection_scope instead, counted on attribution_collection_without_uidset_total.
+	AttributionCollectionUID AttributionResult = "collection_uid"
+	// AttributionNameOnly is a match on (namespace, name) for a fact that carries neither a uid nor a
 	// resourceVersion. It is the tier of last resort for a type whose audit event cannot express
 	// object identity: the kube-apiserver proxies an aggregated-API request and never decodes the
 	// response, so the objectRef carries the name from the URL path and nothing else, and there is no
@@ -109,13 +111,18 @@ const (
 	// It ranks below every other per-object tier because a name is REUSED after a delete and
 	// recreate where a uid is not, so it can name the author of a previous object that held this
 	// name. The TTL is what bounds that: the wrong answer requires the recreate to happen inside it.
-	AttributionName AttributionResult = "name"
-	// AttributionDeleteCollectionScope is a removal matched to a deletecollection fact by scope alone —
+	AttributionNameOnly AttributionResult = "name_only"
+	// AttributionCollectionScope is a removal matched to a deletecollection fact by scope alone —
 	// same type and namespace, selector accepting the object's labels, within the collection window.
 	// It is the weakest evidence the join has, which is why it is reached only when every more
 	// specific tier missed. It is also the tier that resolves what the deleted expander gave up on:
 	// a collection delete the API server sent no response body for.
-	AttributionDeleteCollectionScope AttributionResult = "deletecollection_scope"
+	AttributionCollectionScope AttributionResult = "collection_scope"
+	// AttributionCreateUID is the request that created this UID, read from its own creation slot,
+	// which only a creating fact fills and no later write replaces: the answer to a creation query
+	// (FactQuery.Creation), which names no version. A CommitRequest's claim asks it to name the
+	// request's creator.
+	AttributionCreateUID AttributionResult = "create_uid"
 	// AttributionAbsent means no usable author fact matched before the grace elapsed.
 	AttributionAbsent AttributionResult = "absent"
 )

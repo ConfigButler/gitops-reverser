@@ -115,7 +115,8 @@ const (
 	DefaultLiveCommitMessageTemplate = "chore: sync {{.Count}} resource{{if ne .Count 1}}s{{end}}\n\n" +
 		"{{range .Resources -}}" +
 		"- [{{.Operation}}] {{.APIVersion}}/{{.Resource}}/{{.Namespace}}/{{.Name}}\n" +
-		"{{end -}}"
+		"{{end -}}" +
+		"{{with .Trailers}}\n{{.}}{{end}}"
 
 	resourceRefStringPartCap = 5
 )
@@ -409,6 +410,10 @@ type PendingWrite struct {
 	// and a resync carries resyncActions instead of its snapshot. A replay applies those actions to
 	// the newer tip, and plans nothing else again. Loop-goroutine only.
 	actionsDecided bool
+	// changedBy says, by event, whether the latest execution's plan changed the tree: the records of an
+	// event it left unchanged are not retained in that commit's message (unchangedNotRetained). Nil
+	// when every event changed it, or before the first execution. Loop-goroutine only.
+	changedBy []bool
 	// resyncActions is what a resync decided on its tree: the upserts that changed it and the
 	// documents its sweep removed. Nil until decided. See actionsDecided.
 	resyncActions *resyncActions
@@ -726,6 +731,13 @@ type Event struct {
 	// has none": a ConfigMap or a Secret never carries one, only types with a spec do.
 	Generation int64
 
+	// Requests are the records of the API requests attribution linked to this event's state
+	// (ObservedRequest): the one the live watch observed, and, once a commit window coalesced
+	// earlier events of the same object into this one, theirs before it, no longer retained.
+	// PROVENANCE like ResourceVersion: they never reach a manifest, only the commit's account. Empty
+	// for producers that observed no write (reconcile, bootstrap, a resync).
+	Requests []ObservedRequest
+
 	// Operation is the admission operation (CREATE, UPDATE, DELETE).
 	Operation string
 
@@ -942,6 +954,10 @@ type ResourceRef struct {
 	//
 	// Guard it with {{with .Generation}}, which renders nothing for 0.
 	Generation int64
+	// Requests are the records of the requests linked to this resource, in arrival order
+	// (Event.Requests): the retained one for the version the commit writes, and those of the
+	// observations it replaced.
+	Requests []ObservedRequest
 }
 
 // Label is the value of one label on this resource, and "" when it does not carry the label.
@@ -999,6 +1015,27 @@ type LiveCommitMessageData struct {
 	// ResourceRef's own comment gives about the placement vocabulary: a reader should not have to
 	// learn two vocabularies to describe one commit. One sample builder then serves both renders.
 	RequestMessage string
+	// CommitRequest names the save that gave the commit its message; every field is empty when no
+	// save did.
+	CommitRequest CommitRequestRef
+	// The commit's account is derived from Resources, never stored beside it: see Requests, Account
+	// and Trailers (commit_trailers.go).
+}
+
+// RequestRef is one record of a commit's account with the resource it is about: an element of
+// LiveCommitMessageData.Requests.
+type RequestRef struct {
+	ObservedRequest
+
+	// Resource is the resource the record is about.
+	Resource ResourceRef
+}
+
+// CommitRequestRef names a CommitRequest in a commit message's template context.
+type CommitRequestRef struct {
+	Namespace string
+	Name      string
+	UID       string
 }
 
 // LabelValues is the sorted, distinct set of values this commit's resources carry for one

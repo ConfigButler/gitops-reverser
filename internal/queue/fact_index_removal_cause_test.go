@@ -52,7 +52,7 @@ func TestFactIndex_RemovalNamesTheWriteAtItsOwnVersionFirst(t *testing.T) {
 
 			started := time.Now()
 			resolution := h.resolve(removalQuery(route, false))
-			require.Equal(t, AttributionExact, resolution.Result)
+			require.Equal(t, AttributionUIDVersion, resolution.Result)
 			require.Equal(t, "bob", resolution.Fact.Author)
 			require.Less(t, time.Since(started), time.Second, "the exit's write must not wait out the grace")
 		})
@@ -89,7 +89,7 @@ func TestFactIndex_RemovalResolvesAUIDOnlyDeletionAtOnce(t *testing.T) {
 
 		started := time.Now()
 		resolution := h.resolve(removalQuery(route, terminating))
-		require.Equal(t, AttributionDeleteSticky, resolution.Result)
+		require.Equal(t, AttributionDeleteUID, resolution.Result)
 		require.Equal(t, "carol", resolution.Fact.Author)
 		require.Less(t, time.Since(started), time.Second)
 	}
@@ -120,7 +120,7 @@ func TestFactIndex_RemovalNamesAnRVOnlyWriteAtItsOwnVersion(t *testing.T) {
 		AuthorFact{Namespace: "team-a", ResourceVersion: "11", Author: "bob", Verb: "patch"})
 
 	resolution := h.resolve(removalQuery(route, false))
-	require.Equal(t, AttributionResourceVersion, resolution.Result)
+	require.Equal(t, AttributionVersionOnly, resolution.Result)
 	require.Equal(t, "bob", resolution.Fact.Author)
 }
 
@@ -168,7 +168,7 @@ func TestFactIndex_AFinalizerClearedByAControllerNamesTheDeleter(t *testing.T) {
 
 				started := time.Now()
 				resolution := h.resolve(removalQuery(route, true))
-				require.Equal(t, AttributionDeleteSticky, resolution.Result)
+				require.Equal(t, AttributionDeleteUID, resolution.Result)
 				require.Equal(t, "carol", resolution.Fact.Author)
 				require.Less(t, time.Since(started), time.Second)
 			})
@@ -190,7 +190,7 @@ func TestFactIndex_RemovalReadsAWholeBatchBeforeWaking(t *testing.T) {
 	h.publish(factIndexTestStream(route), verbFact("carol", "", "delete"), verbFact("bob", "11", "patch"))
 
 	resolution := <-done
-	require.Equal(t, AttributionExact, resolution.Result)
+	require.Equal(t, AttributionUIDVersion, resolution.Result)
 	require.Equal(t, "bob", resolution.Fact.Author)
 }
 
@@ -206,6 +206,6 @@ func TestFactIndex_RemovalNamesTheDeleterWhenTheExitFactArrivesLater(t *testing.
 	h.waitForFacts(1)
 
 	resolution := h.resolve(removalQuery(route, false))
-	require.Equal(t, AttributionDeleteSticky, resolution.Result)
+	require.Equal(t, AttributionDeleteUID, resolution.Result)
 	require.Equal(t, "carol", resolution.Fact.Author)
 }

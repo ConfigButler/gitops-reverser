@@ -876,7 +876,7 @@ spec:
 			Expect(committed).To(Equal("saved-1"))
 			body, err := gitRun(p.repo.CheckoutDir, "show", "-s", "--format=%B", commit)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(strings.TrimSpace(body)).To(Equal(message))
+			Expect(messageBeforeTrailers(body)).To(Equal(message))
 
 			Eventually(func(g Gomega) {
 				g.Expect(saveField(g, `{.status.conditions[?(@.type=="Applied")].status}`)).To(Equal("True"))

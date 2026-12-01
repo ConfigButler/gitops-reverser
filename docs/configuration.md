@@ -1434,7 +1434,7 @@ spec:
       idleTimeout: "5s"
       maxDuration: "1m"
     message:
-      liveTemplate: "chore: sync {{.Count}} resource{{if ne .Count 1}}s{{end}}"
+      liveTemplate: "chore: sync {{.Count}} resource{{if ne .Count 1}}s{{end}}{{with .Trailers}}\n\n{{.}}{{end}}"
 ```
 
 Configure [automatic messages](commit-messages.md), submit a [save message](#commitrequest),
@@ -1497,7 +1497,7 @@ messages.
 spec:
   commit:
     message:
-      liveTemplate: "chore: sync {{.Count}} resource{{if ne .Count 1}}s{{end}}"
+      liveTemplate: "chore: sync {{.Count}} resource{{if ne .Count 1}}s{{end}}{{with .Trailers}}\n\n{{.}}{{end}}"
 ```
 
 See [commit messages](commit-messages.md) for the full reference: the precedence rules, every field
@@ -3100,6 +3100,30 @@ writes wants `Next`, so it does not sweep up the author's earlier, unrelated edi
 separates work the worker already collected from work that reaches it afterward. It cannot prove a
 write was made after the request: a write still held for its audit fact arrives later and lands in
 the next window.
+
+**A save waits, up to 10 seconds, for the writes made before it.** Before a request is claimed and
+attached, it waits until every watch stream of its `GitTarget` has handled every write the API
+server accepted before the request: then those writes are in the worker's queue ahead of it, even
+when the request's own audit fact arrived first. With `maxDuration: "0s"`, such a save ends its
+window at once. The wait improves the order; it does not guarantee it, in either direction:
+
+- A save can miss an earlier write: when the wait reaches its 10 seconds, its list calls included;
+  when it cannot be established, because it compares `resourceVersion`s as numbers, which Kubernetes
+  does not promise, or a list fails; and for a deletion made just before the save, which no list
+  shows. The request then attaches without it, and its timers bound the rest. A save that must
+  hold a deletion is created before it, with `attach: Next`, and the deletion is made once the
+  request's `Ready` reason is `WaitingForWindow`: until the worker has registered the request, a
+  write that reaches it first is in the window `attach: Next` closes. An object written before the
+  save and again after it can also arrive after the attach; the save's commit holds its later state
+  only if that write reaches the worker before the window closes.
+- A save can hold a later write: one accepted after the save that reaches the worker before the
+  save attaches joins its window. The wait itself never holds the save for a later write, so the
+  edits made after filing a save are still there for it to collect.
+
+A request that did not wait says so on its `Ready` message, through to its final status: "attached
+before every watch stream had caught up (timed out after 10s)", or "attached without waiting for
+earlier writes: the barrier could not be established", followed by the reason. A request that then
+commits stays `Ready=True`: the message is the account of how it attached, never a failure.
 
 Competing requests from one author are not queued. A window carries one message, so while an
 earlier request of the same author on the same `GitTarget` waits for a window or collects one, a

@@ -284,7 +284,7 @@ func (i *FactIndex) Lookup(query FactQuery) AuthorResolution {
 	}
 	if query.Creation {
 		if fact, found := facts.lookupCreation(query.UID, cutoff); found {
-			return AuthorResolution{Fact: fact, Result: AttributionExact}
+			return AuthorResolution{Fact: fact, Result: AttributionCreateUID}
 		}
 		return AuthorResolution{Result: AttributionAbsent}
 	}
@@ -293,17 +293,17 @@ func (i *FactIndex) Lookup(query FactQuery) AuthorResolution {
 	}
 	if query.UID != "" && query.ResourceVersion != "" {
 		if fact, found := facts.lookupExact(query.UID, query.ResourceVersion, cutoff); found {
-			return AuthorResolution{Fact: fact, Result: AttributionExact}
+			return AuthorResolution{Fact: fact, Result: AttributionUIDVersion}
 		}
 	}
 	if query.ResourceVersion != "" {
 		if fact, found := facts.lookupRV(query.ResourceVersion, cutoff); found {
-			return AuthorResolution{Fact: fact, Result: AttributionResourceVersion}
+			return AuthorResolution{Fact: fact, Result: AttributionVersionOnly}
 		}
 	}
 	if query.Name != "" {
 		if fact, found := facts.lookupName(query.Namespace, query.Name, cutoff); found {
-			return AuthorResolution{Fact: fact, Result: AttributionName}
+			return AuthorResolution{Fact: fact, Result: AttributionNameOnly}
 		}
 	}
 	return AuthorResolution{Result: AttributionAbsent}
@@ -352,10 +352,10 @@ func (i *FactIndex) lookupRemoval(
 	}
 	if query.UID != "" {
 		if fact, found := facts.matchCollectionUID(query, cutoff); found {
-			return AuthorResolution{Fact: fact, Result: AttributionDeleteCollectionBodyUID}
+			return AuthorResolution{Fact: fact, Result: AttributionCollectionUID}
 		}
 		if fact, found := facts.lookupLatest(query.UID, cutoff); found && isRemovalVerb(fact.Verb) {
-			return AuthorResolution{Fact: fact, Result: AttributionLatest}
+			return AuthorResolution{Fact: fact, Result: AttributionDeleteUIDFallback}
 		}
 	}
 	// The object's own delete fact keyed by NAME, the only key it has when the audit event names no
@@ -364,13 +364,13 @@ func (i *FactIndex) lookupRemoval(
 	// tiers above (auditutil.IdentityFromAuditEvent).
 	if query.Name != "" {
 		if fact, found := facts.lookupName(query.Namespace, query.Name, cutoff); found && isRemovalVerb(fact.Verb) {
-			return AuthorResolution{Fact: fact, Result: AttributionName}
+			return AuthorResolution{Fact: fact, Result: AttributionNameOnly}
 		}
 	}
 	// Scope matching is last because it can name the wrong human: an unrelated delete by another
 	// actor in the same window is claimed by its own fact above and never reaches here.
 	if fact, found := facts.matchCollectionScope(query, now, cutoff, i.collectionWindow); found {
-		return AuthorResolution{Fact: fact, Result: AttributionDeleteCollectionScope}
+		return AuthorResolution{Fact: fact, Result: AttributionCollectionScope}
 	}
 	return AuthorResolution{Result: AttributionAbsent}
 }
@@ -384,12 +384,12 @@ func lookupAtVersion(facts *scopeFacts, query FactQuery, cutoff time.Time) Autho
 	if query.UID != "" {
 		if fact, found := facts.lookupExact(query.UID, query.ResourceVersion, cutoff); found &&
 			causedRemovalAtVersion(fact.Verb, query.Terminating) {
-			return AuthorResolution{Fact: fact, Result: AttributionExact}
+			return AuthorResolution{Fact: fact, Result: AttributionUIDVersion}
 		}
 	}
 	if fact, found := facts.lookupRV(query.ResourceVersion, cutoff); found &&
 		causedRemovalAtVersion(fact.Verb, query.Terminating) {
-		return AuthorResolution{Fact: fact, Result: AttributionResourceVersion}
+		return AuthorResolution{Fact: fact, Result: AttributionVersionOnly}
 	}
 	return AuthorResolution{Result: AttributionAbsent}
 }
@@ -411,7 +411,7 @@ func stickyRemoval(facts *scopeFacts, query FactQuery) AuthorResolution {
 		return AuthorResolution{Result: AttributionAbsent}
 	}
 	if fact, found := facts.lookupRemovalPointer(query.UID); found {
-		return AuthorResolution{Fact: fact, Result: AttributionDeleteSticky}
+		return AuthorResolution{Fact: fact, Result: AttributionDeleteUID}
 	}
 	return AuthorResolution{Result: AttributionAbsent}
 }

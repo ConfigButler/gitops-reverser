@@ -177,10 +177,13 @@ first, and a uid-keyed fact always answers there. A second copy of that same fac
 would never be the one read. Storing it anyway costs the entry on every replica following the type,
 for the whole TTL, and again on every restart replay, and buys nothing.
 
-The one branch that files more than once is the uid case: `exact` (when the fact also has a
-resourceVersion) serves creates and updates, `latest` serves removals, and the two answer different
-questions about the same object. A fact whose own verb is a **removal** takes a third structure, the
-sticky removal pointer, which answers a question no later fact can: who asked for the deletion.
+The one branch that files more than once is the uid case. The uid and resourceVersion slot (when
+the fact also has a resourceVersion) answers creates and updates, as `uid_version`; the uid-latest
+slot answers removals, as `delete_uid_fallback`; the two answer different questions about the same
+object. A creating fact also fills a creation slot that no later write replaces, which answers who
+created the object, as `create_uid`: a `CommitRequest` asks it of itself. A fact whose own verb is a
+**removal** takes one more structure, the sticky removal pointer, which answers a question no later
+fact can, who asked for the deletion, as `delete_uid`.
 
 So the rule is: keep every field, file under exactly the keys a query could reach you by.
 
@@ -336,27 +339,27 @@ flowchart TD
     C -->|yes| F{is this a removal?}
 
     F -->|no: a write| D{a fact under<br/>this uid and rv?}
-    D -->|match| E[exact]
+    D -->|match| E[uid_version]
     D -->|no match| R{rv-only hatch?}
-    R -->|match| S[resource_version]
+    R -->|match| S[version_only]
     R -->|no match| T{name tier?}
-    T -->|match| U[name]
+    T -->|match| U[name_only]
     T -->|no match| Z
 
     F -->|yes| V{object terminating?}
     V -->|no| W{a patch, update or delete<br/>at this uid and rv?}
-    W -->|yes| E2[exact: what removed it]
+    W -->|yes| E2[uid_version: what removed it]
     W -->|no| AA
     V -->|yes| AA{sticky removal pointer<br/>for its uid?}
-    AA -->|yes| AB[delete_sticky]
+    AA -->|yes| AB[delete_uid]
     AA -->|no| X{terminating, and a delete<br/>at this uid and rv?}
     X -->|yes| E2
     X -->|no| G{uid in a collection's<br/>uid set?}
-    G -->|yes| H[deletecollection_body_uid]
+    G -->|yes| H[collection_uid]
     G -->|no| L{a DELETE fact under<br/>its uid or name?}
-    L -->|yes| M[latest / name]
+    L -->|yes| M[delete_uid_fallback / name_only]
     L -->|no| P{collection covers<br/>this scope + selector?}
-    P -->|yes| Q[deletecollection_scope]
+    P -->|yes| Q[collection_scope]
     P -->|no| Z
 
     style Z fill:#7f1d1d,color:#fff
@@ -378,14 +381,15 @@ else (the object's last edit under its uid, its name, or another version) never 
 
 | Tier | Key | `tier` label | What it asserts |
 |---|---|---|---|
-| exact | uid + rv | `exact` | this actor produced this exact version; for a removal, the write that took the object out of view |
-| delete, sticky | uid (a delete fact, sticky) | `delete_sticky` | who asked for this object's deletion |
-| collection uid | uid in a collection's set | `deletecollection_body_uid` | the API server said this request deleted this object |
-| latest, delete | uid | `latest` | this object's own delete fact, if the sticky pointer was evicted |
-| name, delete | namespace + name | `name` | this object's own delete fact, when it has no uid |
-| collection scope | namespace + selector + window | `deletecollection_scope` | a collection request covering it was made |
-| rv-only | rv | `resource_version` | a fact with an rv but no uid |
-| name | namespace + name | `name` | the only key an aggregated write has |
+| exact | uid + rv | `uid_version` | this actor's request returned this exact version; for a removal, the write that took the object out of view |
+| delete, sticky | uid (a delete fact, sticky) | `delete_uid` | who asked for this object's deletion |
+| collection uid | uid in a collection's set | `collection_uid` | the API server said this request deleted this object |
+| latest, delete | uid | `delete_uid_fallback` | this object's own delete fact, if the sticky pointer was evicted |
+| name, delete | namespace + name | `name_only` | this object's own delete fact, when it has no uid |
+| collection scope | namespace + selector + window | `collection_scope` | a collection request covering it was made |
+| rv-only | rv | `version_only` | a fact with an rv but no uid |
+| name | namespace + name | `name_only` | the only key an aggregated write has |
+| creation | uid (its creating fact) | `create_uid` | who created this object; asked only of a `CommitRequest`, never of a watched write |
 | absent | none | `absent` | the explicit unresolved author |
 
 For a terminating object the sticky row ranks above the exact row; see the rules below.
@@ -584,7 +588,7 @@ flowchart TD
 
     F -->|neither: name only| H[name tier<br/>namespace + name]
     G --> I[exact tier: uid + rv<br/>latest tier: uid]
-    E --> J[deletecollection_body_uid if a uid set arrived<br/>deletecollection_scope otherwise]
+    E --> J[collection_uid if a uid set arrived<br/>collection_scope otherwise]
 
     C --> K[Committer-authored]
     H --> L[Attributed to the actor]
@@ -605,8 +609,7 @@ The discriminator is **the body, not the name**:
   `DELETED` for the same object carries the full body, uid included. The name tier is what reaches
   it.
 - An **aggregated `deletecollection` returns no response body**, so its collection fact carries no
-  uid set and the join can only proceed by scope. That is the case `deletecollection_scope` exists to
-  serve.
+  uid set and the join can only proceed by scope. That is the case `collection_scope` exists to serve.
 - A **`generateName` create on an ordinary type** looks like the same problem and is not:
   `objectRef.name` is empty because the API server assigns the name, but the policy captures at
   `RequestResponse`, so the response object carries the assigned name and uid and the backfill
@@ -623,8 +626,8 @@ publish time and stop paying a grace for evidence that cannot arrive) is ranked 
 
 Attribution answers two questions an operator has to be able to ask separately: **coverage** (did the
 join name an actor at all) and **quality** (on what evidence). `attribution_resolutions_total`
-carries both, as `tier` and `actor_kind`; coverage is `tier != "absent"`, and a shift from `exact`
-toward `name` or `deletecollection_scope` is a quality regression even while coverage holds flat.
+carries both, as `tier` and `actor_kind`; coverage is `tier != "absent"`, and a shift from `uid_version`
+toward `name_only` or `collection_scope` is a quality regression even while coverage holds flat.
 Around it sit the fact pipeline's three loss counters, the follower's liveness pair, and
 `git_commits_total{author_kind}` for what actually reached Git.
 

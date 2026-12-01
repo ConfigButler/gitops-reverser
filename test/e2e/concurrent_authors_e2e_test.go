@@ -109,6 +109,18 @@ var _ = Describe("Concurrent Authors", Label("concurrent-authors", "commit-reque
 
 				g.Expect(fileAt(g, p.repo.CheckoutDir, aliceSHA, file(aliceAPI))).To(ContainSubstring("tier: frontend"),
 					"alice's update after bob's writes is in her commit")
+
+				// The account: every write a save holds is named, the label alice coalesced into her
+				// first create included, every one linked precisely, and each save names itself.
+				g.Expect(commitTrailerValues(g, p.repo.CheckoutDir, aliceSHA, "Audit-ID-Strong")).To(HaveLen(3),
+					"alice's two creates and her label")
+				g.Expect(commitTrailerValues(g, p.repo.CheckoutDir, bobSHA, "Audit-ID-Strong")).To(HaveLen(2),
+					"bob's two creates")
+				g.Expect(commitTrailerValues(g, p.repo.CheckoutDir, aliceSHA, "Commit-Request")).
+					To(ConsistOf(HavePrefix(p.ns + "/save-storefront ")))
+				for _, sha := range []string{aliceSHA, bobSHA} {
+					expectEveryRecordStrong(g, p.repo.CheckoutDir, sha)
+				}
 			}, time.Minute, 2*time.Second).Should(Succeed())
 		})
 
@@ -308,7 +320,7 @@ func (a author) expectCommit(g Gomega, checkoutDir, sha string, files ...string)
 	authorLine, message, _ := strings.Cut(out, "\n")
 	g.Expect(authorLine).To(Equal(fmt.Sprintf("%s <%s@noreply.cluster.local>", a.user, a.user)),
 		"commit %s is %s's", sha[:8], a.user)
-	g.Expect(strings.TrimSpace(message)).To(Equal(a.message), "commit %s carries %s's message", sha[:8], a.user)
+	g.Expect(messageBeforeTrailers(message)).To(Equal(a.message), "commit %s carries %s's message", sha[:8], a.user)
 
 	want := slices.Sorted(slices.Values(files))
 	g.Expect(changedFiles(g, checkoutDir, sha)).To(Equal(want), "commit %s changes only %s's files", sha[:8], a.user)

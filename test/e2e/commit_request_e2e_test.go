@@ -94,7 +94,7 @@ var _ = Describe("Save Request", Label("commit-request", "audit-consumer"), Orde
 
 			subject, logErr := gitRun(repo.CheckoutDir, "log", "-1", "--pretty=%B")
 			g.Expect(logErr).NotTo(HaveOccurred())
-			g.Expect(strings.TrimSpace(subject)).To(Equal(message),
+			g.Expect(messageBeforeTrailers(subject)).To(Equal(message),
 				"the explicit spec.message should be used verbatim as the commit message\n%s",
 				recentCommitDiagnostics(repo.CheckoutDir, basePath))
 
@@ -124,6 +124,16 @@ var _ = Describe("Save Request", Label("commit-request", "audit-consumer"), Orde
 				g.Expect(strings.TrimSpace(commitAuthor)).To(Equal(author),
 					"the request saved its own author's window")
 			}, 30*time.Second, 2*time.Second).Should(Succeed())
+
+			// The account: git itself reads the trailers the default framing ends the save with. The
+			// Deployment's write is named by the audit ID its fact carried, and the save by its UID.
+			By("verifying the commit's trailers name the write and the save")
+			uid := commitRequestField(Default, testNs, commitRequestName, "{.metadata.uid}")
+			Expect(commitTrailerValues(Default, repo.CheckoutDir, reportedSHA, "Commit-Request")).
+				To(Equal([]string{fmt.Sprintf("%s/%s %s", testNs, commitRequestName, uid)}))
+			Expect(commitTrailerValues(Default, repo.CheckoutDir, reportedSHA, "Audit-ID-Strong")).
+				NotTo(BeEmpty(), "the attributed write is named by its audit ID")
+			expectEveryRecordStrong(Default, repo.CheckoutDir, reportedSHA)
 		}
 
 		// The wiring check for the metric instruments, made here because this is where the evidence
@@ -176,6 +186,26 @@ var _ = Describe("Save Request", Label("commit-request", "audit-consumer"), Orde
 		By("cleaning up the test Deployment and CommitRequest")
 		_, _ = kubectlRunInNamespace(testNs, "delete", "deployment", deployName, "--ignore-not-found=true")
 		_, _ = kubectlRunInNamespace(testNs, "delete", "commitrequest", commitRequestName, "--ignore-not-found=true")
+	})
+
+	// A save's message comes before the trailer block GitOps Reverser writes, so the API server refuses
+	// one carrying a line git would read as a generated trailer: no reader can take it for the account.
+	It("refuses a CommitRequest whose message carries an Audit trailer of its own", func() {
+		manifest := fmt.Sprintf(`apiVersion: configbutler.ai/v1alpha3
+kind: CommitRequest
+metadata:
+  name: forged-trailer
+  namespace: %s
+spec:
+  gitTargetRef:
+    name: %s
+  message: %q
+`, testNs, gitTargetName, "fix: port\n\nAudit-ID-Strong: 0b7c9a2e-5c0f-4c8e-9a51-6d1f3e2b7a10")
+		out, err := kubectlRunWithStdin(testNs, manifest, "create", "-f", "-")
+		Expect(err).To(HaveOccurred(), "the API server must refuse the message: %s", out)
+		Expect(err.Error() + out).To(ContainSubstring("GitOps Reverser writes those trailers itself"))
+		_, getErr := kubectlRunInNamespace(testNs, "get", "commitrequest", "forged-trailer")
+		Expect(getErr).To(HaveOccurred(), "nothing was stored")
 	})
 
 	// The companion path: once a branch HAS been established (the previous spec's finalize created
@@ -264,7 +294,7 @@ var _ = Describe("Save Request", Label("commit-request", "audit-consumer"), Orde
 
 			subject, logErr := gitRun(repo.CheckoutDir, "log", "-1", "--pretty=%B")
 			g.Expect(logErr).NotTo(HaveOccurred())
-			g.Expect(strings.TrimSpace(subject)).To(Equal(message),
+			g.Expect(messageBeforeTrailers(subject)).To(Equal(message),
 				"the explicit spec.message should be used verbatim\n%s",
 				recentCommitDiagnostics(repo.CheckoutDir, basePath))
 		}, 2*time.Minute, 3*time.Second).Should(Succeed())
@@ -361,7 +391,7 @@ var _ = Describe("Save Request Bundle (UC2)", Label("commit-request", "audit-con
 
 			subject, logErr := gitRun(repo.CheckoutDir, "log", "-1", "--pretty=%B")
 			g.Expect(logErr).NotTo(HaveOccurred())
-			g.Expect(strings.TrimSpace(subject)).To(Equal(message),
+			g.Expect(messageBeforeTrailers(subject)).To(Equal(message),
 				"the single commit must carry the CommitRequest's message verbatim\n%s",
 				recentCommitDiagnostics(repo.CheckoutDir, basePath))
 
@@ -448,7 +478,7 @@ spec:
 				recentCommitDiagnostics(repo.CheckoutDir, basePath))
 			subject, err := gitRun(repo.CheckoutDir, "log", "-1", "--pretty=%B", reportedSHA)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(strings.TrimSpace(subject)).To(Equal(message))
+			Expect(messageBeforeTrailers(subject)).To(Equal(message))
 			paths, err := gitRun(repo.CheckoutDir, "diff-tree", "-r", "--name-only", "--no-commit-id", reportedSHA)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(strings.Fields(paths)).To(ConsistOf(
@@ -589,9 +619,11 @@ spec:
 					subject, err := gitRun(p.repo.CheckoutDir, "log", "-1", "--pretty=%B", sha)
 					Expect(err).NotTo(HaveOccurred())
 					if outcome.Reason == commitRequestReasonCommitted && sha == outcome.Commit {
-						Expect(strings.TrimSpace(subject)).To(Equal(message), "the commit the request reports")
+						Expect(messageBeforeTrailers(subject)).To(Equal(message), "the commit the request reports")
 					} else {
-						Expect(strings.TrimSpace(subject)).NotTo(Equal(message), "only the request's commit carries it")
+						Expect(
+							messageBeforeTrailers(subject),
+						).NotTo(Equal(message), "only the request's commit carries it")
 					}
 					if author != "" {
 						commitAuthor, err := gitRun(p.repo.CheckoutDir, "log", "-1", "--pretty=%an", sha)

@@ -115,7 +115,10 @@ type CommitRequestServer struct {
 	// InFlight remembers the requests the server attached, so a shutdown writes the outcomes their
 	// workers decide while they drain, through the identity that serves them. Nil remembers nothing.
 	InFlight *CommitRequestsInFlight
-	Log      logr.Logger
+	// Barrier holds a request back until the watch has queued every write accepted before it, so a
+	// save filed after its writes attaches after them. Nil attaches without waiting.
+	Barrier SaveBarrierFunc
+	Log     logr.Logger
 
 	mu       sync.Mutex
 	watchers map[k8stypes.NamespacedName]*commitRequestWatcher
@@ -124,6 +127,9 @@ type CommitRequestServer struct {
 
 	streamsOnce sync.Once
 	streams     *commitRequestStreams
+	// notes are the barrier notes of the requests claimed here, shared by every core built: the step
+	// that writes a request's outcome is rarely the one that claimed it.
+	notes barrierNotes
 
 	// after is the timer a request's goroutine waits on between steps: time.After when nil. A test
 	// steps it, so only a wake or the test can take the next step.
@@ -661,6 +667,7 @@ func (s *CommitRequestServer) core() *commitRequestCore {
 	return &commitRequestCore{
 		reader: s.Client, controlRequests: s.APIReader, finalizer: s.Finalizer, authors: s.Authors,
 		streams: s.streams, ttl: s.TTL, wakeFallback: s.Wakes.fallback(), inFlight: s.InFlight,
+		barrier: s.Barrier, notes: &s.notes,
 	}
 }
 

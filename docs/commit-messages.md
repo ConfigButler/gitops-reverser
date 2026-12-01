@@ -16,11 +16,13 @@ message only on some branch passes validation and falls back at commit time.
 | Input, in precedence order | Message source |
 |---|---|
 | [Save request](configuration.md#commitrequest) message, on its window or its empty commit, **and** `requestTemplate` set | `requestTemplate`, with the request's message as `.RequestMessage`; an empty commit lists no resources |
-| Non-empty literal override, including an attached [save request](configuration.md#commitrequest) | Exact supplied text |
+| Non-empty literal override, including an attached [save request](configuration.md#commitrequest) | Exact supplied text, then the [trailers](#commit-trailers) after a blank line |
 | Live window of any size | `liveTemplate` |
 | Atomic snapshot or resync | `reconcileTemplate` |
 
-The default live template produces a Conventional Commits subject and one retained entry per body line:
+The default live template produces a Conventional Commits subject, one retained entry per body
+line, and the [trailers](#commit-trailers) after a blank line. A template that leaves out
+`.Trailers` writes no trailers:
 
 ```yaml
 spec:
@@ -32,6 +34,8 @@ spec:
         {{range .Resources -}}
         - [{{.Operation}}] {{.APIVersion}}/{{.Resource}}/{{.Namespace}}/{{.Name}}
         {{end -}}
+        {{with .Trailers}}
+        {{.}}{{end}}
       reconcileTemplate: "chore: reconcile {{.Count}} {{if .Resource}}{{.Resource}}{{else}}resources{{end}}{{if .Namespace}} in {{.Namespace}}{{end}}{{if .ResourceVersion}} (last resourceVersion: {{.ResourceVersion}}){{end}}"
 ```
 
@@ -39,6 +43,7 @@ spec:
 |---|---|
 | `liveTemplate` | `Author`, `GitTarget`, `Count`, `Operations`, `Resources`, and the `LabelValues` / `LabelValue` accessors |
 | `requestTemplate` | the same fields, plus `RequestMessage` |
+| Both | the account: `Trailers`, `Requests`, `Account` and `CommitRequest` (see [template fields](#template-fields)) |
 | Each `Resources` entry | `Operation`, `Group`, `Version`, `Resource`, `Kind`, `Namespace`, `Name`, `APIVersion`, `ResourceVersion`, `Generation`, `Labels`, and the `Label` accessor |
 | `reconcileTemplate` | `Count`, `GitTarget`, `Group`, `Version`, `Resource`, `APIVersion`, `Namespace`, `ResourceVersion` |
 
@@ -75,11 +80,13 @@ spec:
         {{range .Resources -}}
         - [{{.Operation}}] {{.APIVersion}}/{{.Resource}}/{{.Namespace}}/{{.Name}}
         {{end -}}
+        {{with .Trailers}}
+        {{.}}{{end}}
 ```
 
 It renders only for a commit a save request gave its message: the window the request attached to,
 or the empty commit of a request no window reached in time. Every other window is unaffected. Omit
-it and request messages are committed verbatim, exactly as before.
+it and a request's message is committed verbatim, followed by the [trailers](#commit-trailers).
 
 The request is **never** parsed as a template. Its message arrives as `.RequestMessage` and is
 committed unaltered, so a save-button user supplies the content while the operator owns the
@@ -95,9 +102,155 @@ than scanning the template's text.
 `requestTemplate` is validated against the same window shapes as `liveTemplate`, so a template
 reading a label some resources do not carry is caught when the target reconciles rather than at
 commit time. If one
-does fail to render in production, the request's message is committed verbatim instead of the
-window being lost, and the commit is counted under `message_source="commit_request_fallback"`.
+does fail to render in production, the request's message is committed verbatim, followed by the
+trailers, instead of the window being lost, and the commit is counted under `message_source="commit_request_fallback"`.
 Alert on that rate: the commit itself succeeds and no condition moves, so it is the only signal.
+
+## Commit trailers
+
+Every commit can end with its account: the API requests GitOps Reverser observed for the objects
+the commit writes, how strongly it linked each one, and the save that gave the commit its message,
+as [Git trailers](https://git-scm.com/docs/git-interpret-trailers):
+
+```text
+fix(shop): cart limit
+
+Audit-ID-Strong: 0b7c9a2e-5c0f-4c8e-9a51-6d1f3e2b7a10 (uid_version)
+Audit-ID-Strong: 5e21d0c4-8a3b-4f6e-b0d2-1c9e7f4a3b85 (delete_uid)
+Audit-ID-Weak: 9d4f2b17-3e6a-4c1d-8f0b-7a2e5c9d1b34 (name_only)
+Audit-Strong-Count: 2
+Audit-Weak-Count: 1
+Audit-Unattributed-Count: 0
+Commit-Request: team-a/save-7f3a 3c9e2d1a-6f0b-4e8c-a5d7-2b1f9e8c4a60
+```
+
+### Matches and their strength
+
+[Attribution](attribution-setup-guide.md) links each write the commit holds to the API request
+behind it, by one of these matches. A match's strength describes the association; the match itself
+says what evidence it rests on:
+
+| Match | Strength | What it found |
+| --- | --- | --- |
+| `uid_version` | Strong | A request whose audit event named this object's UID at this exact resourceVersion |
+| `delete_uid` | Strong | The request that deleted this object's UID |
+| `collection_uid` | Strong | A collection delete whose response listed this object's UID |
+| `delete_uid_fallback` | Strong | The delete of this object's UID, found through the object's last request; used for a removal only, and only when that request is a delete |
+| `version_only` | Weak | A request at this resourceVersion whose UID the match does not check |
+| `name_only` | Weak | A request that named this object by namespace and name alone, as an aggregated API's audit event does; a name can be reused |
+| `collection_scope` | Weak | A collection delete whose namespace and selector covered this object; it can name the wrong request |
+| `absent` | None: unattributed | No request: no audit event matched within the grace |
+| `not_attempted` | None | Author attribution is off; nothing was looked for |
+
+A strong match links a request to this object's version or its deletion. It does not prove the
+request made the change: a no-op request that returned an existing version links to it as strongly
+as the write that made it.
+
+### The keys
+
+| Key | One line per | Value |
+| --- | --- | --- |
+| `Audit-ID-Strong` | Distinct audit ID and match of a strong record | `<audit ID> (<match>)` |
+| `Audit-ID-Weak` | Distinct audit ID and match of a weak record | `<audit ID> (<match>)` |
+| `Audit-Strong-Count` | Commit | How many records are strong |
+| `Audit-Weak-Count` | Commit | How many records are weak |
+| `Audit-Unattributed-Count` | Commit | How many records have no request |
+| `Commit-Request` | Save that gave the message | `<namespace>/<name> <uid>`; a name can be reused, a UID cannot |
+
+- **IDs and counts measure different things.** An ID line names a request once, however many
+  objects it touched. A count counts records: one per object and version, so one collection delete
+  of ten objects is one `Audit-ID-Strong` line and `Audit-Strong-Count: 10`. The three counts are
+  always written, zero included, and add up to every record of the commit. A commit whose weak and
+  unattributed counts are both zero linked every write it observed strongly.
+- **IDs are listed in the commit's order**: by resource, then by arrival. A write that a later write
+  in the same commit replaced is listed too: both requests were linked to an object the commit
+  writes. A client that sends its own `Audit-ID` header finds that value here.
+- **Every ID line says which match linked it.** The match is the line's last word in parentheses,
+  from the fixed set above, so the ID is everything before the space and parenthesis that open it,
+  whatever a client put in it; read both keys that way. One ID linked to two objects by two
+  different matches has two lines. An ID that is strong for one object and weak for another is on
+  both keys.
+- **An ID is left out when there is none**: an unattributed record has no ID, and a weak match
+  whose audit event carried none is counted only.
+- **With author attribution off there are no `Audit-*` lines**, since nothing was attempted. A
+  resync commit has no block: no request is linked to it.
+- **Nothing caps the lines.** A window holds as many records as its retained-byte budget allows, so a
+  large apply makes a long message.
+
+**What the account claims, and what it does not.** A link is evidence of association, not proof
+that the request produced the version. The account never proves it is complete, and a missing ID
+proves nothing: a write is also missing when it canceled out within its window, when the watch
+skipped its version after a gap, or when a custom template left the block out. The counts make the
+only claim, and only about the requests GitOps Reverser observed: read them, never silence. A
+request's details live in the source cluster's retained audit records, as far as its audit policy
+and retention keep them. A [signed commit](commit-signing.md) authenticates the
+account; it does not make it complete.
+
+### Reading the trailers
+
+The block is always the message's last paragraph. Read one key with `%(trailers:key=…)`, which
+matches the key exactly, or the whole block with `interpret-trailers --parse --no-divider`:
+
+```bash
+git log --format='%(trailers:key=Audit-ID-Strong,valueonly)'
+git log --format='%(trailers:key=Audit-ID-Weak,valueonly)'
+git log -1 --format=%B <commit> | git interpret-trailers --parse --no-divider
+```
+
+Do not use plain `git interpret-trailers --parse` on a commit body: it stops at a `---` line, and a
+message that has one returns nothing of the block.
+
+A save's `spec.message` cannot carry these keys itself: a line starting with any key that begins
+with `Audit-`, a prefix the account reserves, or with `Commit-Request`, followed by a colon is
+refused, in any case and with spaces before the colon, as git reads them. The API server refuses it when the `CommitRequest`
+is created, and the worker refuses it again before it commits. So is git's scissors line,
+`# ------------------------ >8 ------------------------` after any comment string: git reads no
+trailer past it, `--no-divider` included. A `---` line is allowed. A custom
+template that renders trailer-shaped text after the block, or weak matches as `Audit-ID-Strong`
+lines, brings the problem back; that is its owner's choice.
+
+### Template fields
+
+The account is template data, so the `GitTarget` decides whether and where it appears:
+
+| Field | What it holds |
+| --- | --- |
+| `.Trailers` | The ready-made block above, empty when there is nothing to say |
+| `.Requests` | Every request record of the commit, each with its `.Resource` |
+| `.Requests` on each of `.Resources` | That resource's records, in arrival order |
+| `.Account` | `.Observed`, `.Strong`, `.Weak` and `.Unattributed` record counts, and `.AllObservedStrong` |
+| `.CommitRequest` | `.Namespace`, `.Name` and `.UID` of the save that gave the message; empty fields when none did |
+
+A record is one request and resource association: one collection delete of ten objects is ten
+records with one audit ID. Each record has:
+
+| Field | What it holds |
+| --- | --- |
+| `.AuditID` | The linked request's audit ID; empty when attribution found none |
+| `.Match` | The match that linked it, from [the table above](#matches-and-their-strength) |
+| `.Strength` | Its strength: `strong`, `weak`, or `none` when no request was linked (`.Match` says why) |
+| `.Retained` | True for the version the commit writes; false for one a later observation replaced, and for an object the commit leaves unchanged |
+| `.Verb`, `.StageTimestamp` | The linked request's verb, and when the API server completed it |
+| `.ResourceVersion`, `.UID` | The observed version and the resource's UID |
+| `.Source` | The `KubeProvider` the write was watched through |
+
+`.Account` is computed from the records each time, so a template's own rendering and the block
+cannot disagree.
+
+The built-in `liveTemplate` ends with `{{with .Trailers}}` after a blank line, and a save without a
+`requestTemplate` is its message followed by the block. A custom template has them only where it
+renders `.Trailers`, so add it to keep them:
+
+```yaml
+requestTemplate: |-
+  {{.RequestMessage}}
+
+  {{range .Resources -}}
+  - {{.Kind}}/{{.Name}}
+  {{end -}}
+  {{with .Trailers}}
+  {{.}}{{end}}
+```
 
 ## Kind, scope, and labels
 
@@ -117,6 +270,8 @@ liveTemplate: |-
   {{range .Resources -}}
   - [{{.Operation}}] {{.Kind}} {{.Namespace}}/{{.Name}} ({{.Label "app.kubernetes.io/instance"}})
   {{end -}}
+  {{with .Trailers}}
+  {{.}}{{end}}
 ```
 
 Three things to know:
@@ -154,6 +309,8 @@ liveTemplate: |-
   {{range .Resources -}}
   - [{{.Operation}}] {{.APIVersion}}/{{.Resource}}/{{.Namespace}}/{{.Name}}{{with .ResourceVersion}}@{{.}}{{end}}{{with .Generation}} gen{{.}}{{end}}
   {{end -}}
+  {{with .Trailers}}
+  {{.}}{{end}}
 ```
 
 | | `{{.ResourceVersion}}` | `{{.Generation}}` |

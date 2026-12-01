@@ -44,11 +44,18 @@ type CommitRequestSpec struct {
 	// It is 1–1024 characters and must contain a non-whitespace character.
 	// Newlines are allowed, for a subject and body; tabs and other control
 	// characters are rejected.
+	//
+	// A line may not start with a key that begins with Audit-, or with
+	// Commit-Request, followed by a colon, in any case: the commit ends with
+	// those trailers, and GitOps Reverser writes them itself. Nor may it
+	// hold git's scissors line, which hides every trailer after it.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=1024
 	// +kubebuilder:validation:Pattern=`^[^\x00-\x09\x0B-\x1F\x7F]*$`
 	// +kubebuilder:validation:XValidation:rule="self.matches(r'[^\\s\\x{0085}\\x{00A0}\\x{1680}\\x{2000}-\\x{200A}\\x{2028}\\x{2029}\\x{202F}\\x{205F}\\x{3000}]')",message="message must contain a non-whitespace character"
+	// +kubebuilder:validation:XValidation:rule="!self.matches(r'(?im)^(audit-[a-z0-9-]+|commit-request) *:')",message="message must not contain a line starting with an Audit- key or Commit-Request followed by a colon: GitOps Reverser writes those trailers itself"
+	// +kubebuilder:validation:XValidation:rule="!self.contains('------------------------ >8 ------------------------')",message="message must not contain git's scissors line: git reads no trailer after it"
 	Message string `json:"message,omitempty"`
 
 	// The default is spelled out rather than {} because the API server checks a default against
@@ -309,7 +316,7 @@ type CommitRequestStatus struct {
 // spec is immutable, and status.commit reports the commit once it is on the
 // remote.
 //
-// Schema revision 2, compatible from revision 2.
+// Schema revision 3, compatible from revision 2.
 type CommitRequest struct {
 	metav1.TypeMeta `json:",inline"`
 
@@ -351,7 +358,7 @@ func (s *CommitRequest) GitTargetKey() types.NamespacedName {
 // schema this operator was built with, and the oldest revision it can serve: the last line of the
 // kind's description.
 const (
-	CommitRequestSchemaRevision = 2
+	CommitRequestSchemaRevision = 3
 	CommitRequestSchemaFloor    = 2
 )
 

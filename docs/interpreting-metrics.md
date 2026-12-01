@@ -1084,33 +1084,31 @@ sum(rate(gitopsreverser_attribution_resolutions_total{tier!="absent"}[5m]))
 sum(rate(gitopsreverser_attribution_resolutions_total[5m]))
 ```
 
-Coverage is `tier!="absent"` and nothing narrower. `tier=~"exact.*"` reads the collection and name
-tiers as misses, which they are not: they named an actor.
+Coverage is `tier!="absent"` and nothing narrower. `tier="uid_version"` alone reads the collection
+and name tiers as misses, which they are not: they named an actor.
 
 The two labels answer two different questions. **`tier`** names which evidence produced the author,
 and it is ordered, strongest first. **`actor_kind`** names who that evidence named, in the same
 vocabulary `git_commits_total{author_kind}` uses.
 
-Three values are named for the **verb that produced the fact** and how it matched:
-`delete_sticky`, `deletecollection_body_uid`, `deletecollection_scope`. Those are the tiers only a
-removal can reach, and naming the source is deliberate: it says where the evidence came from rather
-than what it proves. Two of the three are statements about *this object*; `deletecollection_scope` is
-a statement about a request whose scope covered it, and can name the wrong actor. So
-`tier=~"delete.*"` reads as "resolved on deletion-specific evidence", never as a guarantee that the
-actor named asked for this object's removal.
-
-`latest` and `name` can hold a delete fact too, and are deliberately *not* named for one: either can
-equally hold a write, and a value that could mean either must not claim a verb.
+Each value names the **evidence** the match rests on, in the same words a commit's
+[trailers](commit-messages.md#matches-and-their-strength) use: `uid_version` (the UID at this
+version), `delete_uid` and `delete_uid_fallback` (the delete of this UID), `collection_uid` (a
+collection delete that listed this UID), and `version_only`, `name_only` and `collection_scope`
+(evidence short of the UID). A name never claims more than its evidence: `collection_scope` is a
+statement about a request whose scope covered the object, and can name the wrong actor.
+`name_only` can hold a delete fact or a write, so it does not claim a verb.
 
 | `tier` | Meaning |
 | --- | --- |
-| `delete_sticky` | The sticky removal pointer: a fact whose own verb is a delete, filed by UID into a slot no later *write* fact may overwrite. Only a removal consults it. For a terminating object it is asked before `exact`, because the removal's resourceVersion is the one the deletion stamped, which a finalizer patch's own fact carries too. It is the only tier the fact TTL does not bound: a UID is unique across space and time, so the statement can never be superseded. |
-| `exact` | Exact UID+resourceVersion match: this actor produced this exact version. For a removal of an object that was not terminating, it is the write that took the object out of view: a label exit. |
-| `deletecollection_body_uid` | A removal whose UID was in the set the API server said a `deletecollection` deleted. No over-attribution risk: either the object was in that set or it was not. It outranks `latest`, because `latest` names whoever last *wrote* an object while a removal asks who *deleted* it. |
-| `latest` | The UID-latest tier: the object's own last fact, keyed by UID alone. A removal accepts it only when that fact is a delete, which `delete_sticky` normally answers first, so it appears only when the sticky pointer was evicted under the index caps. A *write* here never answers a removal. |
-| `name` | A match on `(namespace, name)` for a fact carrying neither a UID nor a resourceVersion: the usual shape of an aggregated API's audit event, and of a delete the API server answered with a `Status`. |
-| `deletecollection_scope` | A removal matched to a `deletecollection` by scope alone (same type and namespace, the request's selector accepting the object's labels, within the collection window). The weakest evidence the join has, and the only one that can name the wrong actor, which is why it is reached only when every more specific tier missed. |
-| `resource_version` | The RV-only escape hatch: a fact that carried a resourceVersion and no UID, matched on that version alone. |
+| `delete_uid` | The sticky removal pointer: a fact whose own verb is a delete, filed by UID into a slot no later *write* fact may overwrite. Only a removal consults it. For a terminating object it is asked before `uid_version`, because the removal's resourceVersion is the one the deletion stamped, which a finalizer patch's own fact carries too. It is the only tier the fact TTL does not bound: a UID is unique across space and time, so the statement can never be superseded. |
+| `uid_version` | Exact UID+resourceVersion match: this actor's request returned this exact version. For a removal of an object that was not terminating, it is the write that took the object out of view: a label exit. |
+| `collection_uid` | A removal whose UID was in the set the API server said a `deletecollection` deleted, in its response body. No over-attribution risk: either the object was in that set or it was not. It outranks `delete_uid_fallback`, the object's own delete fact keyed by UID, which the join reads only when the sticky pointer was evicted. |
+| `delete_uid_fallback` | The object's own last fact, keyed by UID alone, accepted only when that fact is a delete: the delete of this UID. `delete_uid` normally answers first, so it appears only when the sticky pointer was evicted under the index caps. A *write* here never answers a removal. |
+| `name_only` | A match on `(namespace, name)` for a fact carrying neither a UID nor a resourceVersion: the usual shape of an aggregated API's audit event, and of a delete the API server answered with a `Status`. |
+| `collection_scope` | A removal matched to a `deletecollection` by scope alone (same type and namespace, the request's selector accepting the object's labels, within the collection window). The weakest evidence the join has, and the only one that can name the wrong actor, which is why it is reached only when every more specific tier missed. |
+| `version_only` | The RV-only escape hatch: a fact that carried a resourceVersion and no UID, matched on that version alone. |
+| `create_uid` | The request that created this UID: the answer to a `CommitRequest`'s question who created it, which names no version. It never answers a watched write, and never reaches a commit's trailers. |
 | `absent` | No usable fact matched before the grace window elapsed. The resulting live commit is authored as `unknown (attribution unresolved)`. |
 
 | `actor_kind` | Meaning |
@@ -1125,8 +1123,8 @@ coincidence: an audit event whose user cannot be resolved never becomes a fact a
 (counted as a stream decode error below). Every fact that reaches the index therefore names someone,
 which is why coverage can be read off the tier alone.
 
-**Evidence quality, independently of coverage.** A shift from `exact` toward `deletecollection_scope` or
-`name` is a quality regression even while coverage holds flat, so it is worth its own panel:
+**Evidence quality, independently of coverage.** A shift from `uid_version` toward `collection_scope`
+or `name_only` is a quality regression even while coverage holds flat, so it is worth its own panel:
 
 ```promql
 sum by (tier) (rate(gitopsreverser_attribution_resolutions_total[5m]))
@@ -1240,7 +1238,7 @@ gitopsreverser_attribution_transport_info
 
 **How often does a collection delete fall back to scope matching?** A `deletecollection` fact
 carries the UIDs the API server named, when it sent them, and joins by membership. When it cannot,
-the join falls back to `deletecollection_scope`, which is correct but weaker, so the fallback is counted
+the join falls back to `collection_scope`, which is correct but weaker, so the fallback is counted
 rather than inferred:
 
 ```promql
