@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.59.0](https://github.com/ConfigButler/gitops-reverser/compare/v0.58.0...v0.59.0) (2026-12-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* commit messages from the built-in liveTemplate, and save messages without a requestTemplate, now end with a trailer block after a blank line. A tool that compares a save's commit message with its spec.message should compare the part before the trailers.
+
+### Features
+
+* end commits with their commit account, and hold a save until the writes before it are queued ([#498](https://github.com/ConfigButler/gitops-reverser/issues/498)) ([f731ffa](https://github.com/ConfigButler/gitops-reverser/commit/f731ffae22c197505140f9a7656c1a87283f2c34))
+
+
+### Bug Fixes
+
+* **commitrequest:** serve finished requests from the relist, so a new request is not claimed behind them ([#495](https://github.com/ConfigButler/gitops-reverser/issues/495)) ([a9dad6a](https://github.com/ConfigButler/gitops-reverser/commit/a9dad6a51379b643edb1772906fcbf0189c4cb26))
+* **watch:** hold a save for a deletion made just before it ([#500](https://github.com/ConfigButler/gitops-reverser/issues/500)) ([c6a387d](https://github.com/ConfigButler/gitops-reverser/commit/c6a387dc1d0b5c4ec9ed7aa94b07f6e1f8d4125d))
+
+
+### Documentation
+
+* add commit-window use cases, and make event history the leading design statement ([#497](https://github.com/ConfigButler/gitops-reverser/issues/497)) ([57e00c5](https://github.com/ConfigButler/gitops-reverser/commit/57e00c5855c2e66f28052677bdc06e4e21e55e54))
+
 ## [0.58.0](https://github.com/ConfigButler/gitops-reverser/compare/v0.57.0...v0.58.0) (2026-11-27)
 
 
