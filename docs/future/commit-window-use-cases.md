@@ -1,6 +1,7 @@
 # Commit windows: who they serve, and what each situation should give
 
-Status: **exploration.** The assumptions and the design statements are decided (2026-11-30);
+Status: **exploration.** The assumptions and the design statements are decided (2026-11-30;
+statement 3 narrowed 2026-12-01, a commit stays within one `GitTarget`);
 everything after them is open.
 
 This page steps back from how commit windows work
@@ -27,6 +28,14 @@ attaches, it also waits until the watch has queued every write the API server ac
 [commit-trailers-and-watched-saves.md](../design/commit-trailers-and-watched-saves.md#step-1-a-save-waits-for-the-writes-before-it)).
 A person who writes and then saves therefore puts the save **after** the writes in the queue, and
 the design relies on that.
+
+The barrier places a save after the writes before it. It does not keep the writes after it behind
+it, and it gives no total order. While the save waits for a slow stream, for example a Deployment
+write still waiting for its audit fact, a faster stream can deliver a `ConfigMap` write made
+**after** the save, and that write joins the window before the save attaches. Nothing failed for
+that to happen ([save-barrier.md](../design/save-barrier.md#what-it-does-not-promise)). A save
+closes its window at its place in the queue; that place is after its earlier writes, and not
+necessarily before its later ones.
 
 Kubernetes promises order within one watch, not across the watches of two types: a `ConfigMap` and
 a `CommitRequest` arrive on different streams. On one API server both streams deliver within
@@ -140,39 +149,33 @@ Two consequences run through the rest of the page:
 - Sharing a branch between people is not a choice the product makes. The cluster is shared, so the
   branch that records it is shared too ([below](#should-several-people-share-one-branch)).
 
-### 3. One queue per branch, and the branch is the unit of a commit
+### 3. One queue per branch; a commit stays within one `GitTarget`
 
 Every `GitTarget` that writes a branch feeds the same branch worker, through one ordered queue. A
-commit is a change to the branch, so nothing about Git forces a commit to stay inside one target's
-folder. A window should be keyed by **branch and author**, and one person's change across two
-folders of one branch should be one commit.
+commit stays within one `GitTarget`: a window is keyed by `GitTarget`, author and attribution
+outcome, and never holds two targets' writes. This was decided on 2026-12-01
+([the decision](decision-commit-windows-per-gittarget.md)): few known cases need one commit across
+targets, and since each `GitTarget` watches one cluster, such windows would also cross clusters,
+where one username need not be one person.
 
-Today it is not: windows are keyed by `GitTarget` and author, and a write of another target closes
-every open window (`other_target`). That rule is not about ordering. Two `GitTarget`s on one branch
-never write the same or nested folders (the controller refuses the later one), so their footprints
-are disjoint by construction. The rule exists because some commit settings are per target:
-
-| Per-target setting | What a window across targets needs |
-| --- | --- |
-| Commit timers (`spec.commit.window`) | One rule for the window's timers: the opening target's, or the shortest of the targets it holds |
-| Message templates (`spec.commit.message`) | One template for a generated message, or a message that lists each target's part |
-| Encryption and bootstrap | Already applied per write and per folder, not per commit |
-| Write gates (suspension, render fidelity) | A decision for a commit whose targets are not all open: fail it whole, or commit the open part |
-| Save scope (`CommitRequest.spec.gitTargetRef`, `allowedCommitRequests`) | A save that names a branch or several targets, and a grant check for each |
-| The placement index for proofs | One per target already; a window's footprint is the union |
-
-None of these is a correctness obstacle; each is a rule to choose. [G3](#g3-one-save-across-gittargets)
-carries the work.
+Windows of different `GitTarget`s do not have to close each other, though. Today a write of another
+target closes every open window (`other_target`). That rule is not about ordering: two `GitTarget`s
+on one branch never write the same or nested folders (the controller refuses the later one), so
+their footprints are disjoint by construction, and their windows could stay open side by side, each
+committing within its own target. [G3](#g3-windows-of-different-gittargets-side-by-side) carries that work.
 
 ## What a commit window is for
 
 A commit window turns a stream of API writes into commits a person can read and act on. Four
 reasons stand behind it, in order of how much the rest of the product leans on them:
 
-1. **One commit is one change a person meant.** A `git revert` of that commit undoes that change
-   and nothing else. One commit per API write would make a `kubectl apply` of five objects five
-   commits, and a revert would undo a fifth of the change. One commit per minute would merge
-   unrelated changes, and a revert would undo too much.
+1. **One commit is one change a person meant.** A `git revert` of that commit undoes that change's
+   files and nothing else's. Separate files prove that two changes do not overwrite each other;
+   they do not prove the changes independent: a Deployment can depend on someone else's
+   `ConfigMap` in another file, and reverting one can still break the other. One commit per API
+   write would make a `kubectl apply` of five objects five commits, and a revert would undo a fifth
+   of the change. One commit per minute would merge unrelated changes, and a revert would undo too
+   much.
 2. **One commit has one author.** Git records one author per commit, and attribution is the reason
    the product exists. So a window never holds two people's writes, whatever else it groups by.
 3. **A commit can say why.** A save (`CommitRequest`) attaches a message to a window, so the commit
@@ -237,7 +240,7 @@ concurrent windows stage 3 (0.58.0). Rows marked with a gap link to [the gaps](#
 | Edit, then save with a message | One commit, their message | One commit, their message |
 | Save first, then edit (`attach: Next`) | One commit, their message | One commit, their message |
 | Two saves in a row on one target | Two commits, two messages | The second save fails with `SaveInProgress` while the first collects; the client creates it again once the first resolves |
-| One save covering objects in two `GitTarget`s on one branch | One commit | Two commits: a save names one target, and a write of another target closes the window (`other_target`). [G3](#g3-one-save-across-gittargets) |
+| One save covering objects in two `GitTarget`s on one branch | Two commits, one per target: a commit stays within one `GitTarget` ([statement 3](#3-one-queue-per-branch-a-commit-stays-within-one-gittarget)) | Two commits: a save names one target, and a write of another target closes the window (`other_target`) |
 | A slow apply of 500 objects | One commit | Splits at `maxDuration` (default `1m`) or the buffer limit |
 | The operator is redeployed while a save collects | The save lands whole | A clean shutdown closes the window early (`shutdown`) and pushes it with the save's message, when it finishes within its 10s grace period; edits after that are not in the save |
 | The operator crashes while a save collects | The save still lands | Out of scope for now. The window and the save's message are lost. [G5](#g5-a-crash-loses-the-open-window) |
@@ -250,7 +253,7 @@ concurrent windows stage 3 (0.58.0). Rows marked with a gap link to [the gaps](#
 | Three people, as above, saving in the reverse order they started | One commit each, in close order | One commit each, in close order |
 | Two people, different objects **in one file** (a multi-document file, or a `placement.default` such as `all.yaml`) | One commit each | Serial: the second write closes the first window (`unproven_footprint`). [G1](#g1-different-objects-in-one-file) |
 | Two people, different objects under a kustomization | One commit each | Serial (`unproven_footprint`). [G2](#g2-kustomize-layouts) |
-| Two people, each in a different `GitTarget` of one branch | One commit each | Serial: a write of another target closes every open window (`other_target`). [G3](#g3-one-save-across-gittargets) |
+| Two people, each in a different `GitTarget` of one branch | One commit each | Serial: a write of another target closes every open window (`other_target`). [G3](#g3-windows-of-different-gittargets-side-by-side) |
 | Two people, one object, different fields | Arguable: one commit each, or a split with an honest report | The second write closes the first window (`path_conflict`); the first save reports that it closed early. [G4](#g4-one-object-different-fields) |
 | Two people, one object, one field | The later write wins in Git, as in the cluster | Same, by `path_conflict` |
 | A controller writes an object with no audit fact, while a person edits | The person's commit stays theirs | The unattributed write gets a window of its own and sits beside the person's when footprints allow |
@@ -282,6 +285,19 @@ wherever someone else typed. The design pages say this for field ownership (prob
 is already true at the file level, and the user-facing docs should say so next to the close-order
 note in [configuration.md](../configuration.md).
 
+### Still to settle
+
+Situations a design has to answer before it is built. Each row names the decision it tests.
+
+| Situation | Decision it tests |
+| --- | --- |
+| A save arrives after its keyed window already committed | The late save's outcome, and who owns the message ([changes, windows and saves](#changes-windows-and-saves)) |
+| The same key keeps going after a forced close | How one change relates to several windows, and how the split is reported |
+| A key annotation stays on an object through a later, unrelated edit | Whether object metadata can carry per-request intent ([how a key travels](#how-a-key-travels)) |
+| The push succeeds, but the `CommitWindow` or `CommitRequest` status write fails | Commit success against diagnostic completeness: the record ends `Interrupted`, the commit stands |
+| Two objects in separate files, one depending on the other (a Deployment and its `ConfigMap`) | Content independence against a usable intermediate state: separate files are not separate changes |
+| Many keys open while the push or status writes are slow | Memory bounds, fairness between keys, and behavior under overload |
+
 ## What else could a window group by
 
 Today a window is keyed by **(`GitTarget`, author, attribution outcome)**. A new key can move in two
@@ -294,7 +310,7 @@ directions, and they are not equally open:
 | Key | Direction | What it would give | Verdict |
 | --- | --- | --- | --- |
 | Author | (today) | One commit per person | Keep; the floor everything else stands on |
-| `GitTarget` | Drop for the branch, coarser | One person's change across two folders of one branch is one commit | Follows from [statement 3](#3-one-queue-per-branch-and-the-branch-is-the-unit-of-a-commit); [G3](#g3-one-save-across-gittargets) |
+| `GitTarget` | Drop for the branch, coarser | One person's change across two folders of one branch is one commit | Ruled out by [statement 3](#3-one-queue-per-branch-a-commit-stays-within-one-gittarget): a commit stays within one target |
 | Explicit change set | Finer | A client says which writes belong to which save, so two tabs or two tasks of one person stay apart, and a save is exactly its edits | The most valuable new key; needs a carrier ([below](#an-explicit-change-set)) |
 | Application or owner (`app.kubernetes.io/part-of`, an Argo CD `Application`, a Flux `Kustomization`) | Finer | One person touching two apps gets a commit per app | Useful for reverts, but the label is often absent and the key must not change mid-window; later, and opt-in |
 | Session or credential | Finer | Two terminals of one person stay apart | Weak: people do not think in credentials; an explicit change set covers the need better |
@@ -337,8 +353,9 @@ afterwards cannot be held back. No design makes a save exactly its edits. Order 
 give:
 
 1. **An end:** a save filed after its writes closes its change at its place in the queue. Every
-   write of the change before it is in, nothing after it is, and no idle timer guesses when the
-   person is done ([A2](#a2-the-branch-queue-sees-inputs-in-the-order-the-api-server-accepted-them)).
+   write of the change before it is in, and no idle timer guesses when the person is done. A write
+   made after the save can still be in, when it reached the queue before the save did
+   ([A2](#a2-the-branch-queue-sees-inputs-in-the-order-the-api-server-accepted-them)).
 2. **A boundary:** writes that belong to another change, or to none, stay out of the commit, unless
    they changed an object the change holds.
 3. **A message that belongs to the change**, not to whatever window happened to be open.
@@ -368,8 +385,8 @@ for everything else.
 - **A change key.** A write may carry a change key, an opaque string the client chooses. A write
   carries it on the request itself (see [carriers](#how-a-key-travels)), so it reaches the queue
   inside the write's own entry, joined from the audit fact like the author.
-- **The window key gains it.** A window is keyed by branch, author, attribution outcome and change
-  key ([statement 3](#3-one-queue-per-branch-and-the-branch-is-the-unit-of-a-commit) for the branch).
+- **The window key gains it.** A window is keyed by `GitTarget`, author, attribution outcome and
+  change key ([statement 3](#3-one-queue-per-branch-a-commit-stays-within-one-gittarget) for the `GitTarget`).
   A write with no key behaves as today: it joins its author's keyless window.
 - **Matching is author plus key.** A key copied by someone else is their own change, so nobody can
   join, stall or take another person's change by sending its key.
@@ -387,12 +404,41 @@ for everything else.
 - **A change without a save closes on its own timers.** Only writes with its key restart its idle
   timer, so a long idle timeout costs that change's own latency and nobody else's. The flush,
   `path_conflict` and the other close reasons keep their meaning.
-- **A change can span targets.** With windows per branch, one key across two folders of one branch
-  is one commit ([G3](#g3-one-save-across-gittargets)).
+- **A change stays within one target.** One key used in two `GitTarget`s of a branch is two
+  changes, one commit each ([statement 3](#3-one-queue-per-branch-a-commit-stays-within-one-gittarget)).
 
 Every decision is a function of the worker's state and the next entry: the key and the message
 travel in the write's entry, and the save is an entry that names a key. That is statement 1 with no
 join between entries.
+
+### Changes, windows and saves
+
+Three things that are often one, and sometimes are not:
+
+- **A change** is what a person meant, named by its key. It is logical: the worker holds no object
+  for it.
+- **A window** is one collection of writes. Each opening is a new window instance, a
+  `CommitWindow` of its own ([idea-commit-window-records.md](idea-commit-window-records.md)),
+  with the key in its status. A window ends once, in one commit or none.
+- **A commit** is what one window published.
+
+One change can produce several windows and several commits: anything that closes a window before
+the person is done splits the change, and the next keyed write opens a new window of the same key.
+
+```text
+write(key=A) -> idle timeout closes window 1 (commit 1) -> write(key=A) opens window 2 -> save(key=A)
+```
+
+Proposed rules, all within one process lifetime, with no recovery machinery:
+
+| Situation | Rule |
+| --- | --- |
+| A save names a key with an open window | It attaches to that window, the newest open one of its author and key, and gives it the message. Its status names that `CommitWindow`, and only that one |
+| The change was split before the save (window 1 above) | The save describes window 2 only. Window 1's commit carries the generated message. The save's status lists the earlier windows of its key it knows of, so the split is visible |
+| A save arrives after every window of its key closed | As today with no window: it waits up to its `attachTimeout` for the next window of its key, then ends `NoOpenWindow`, with the closed windows of its key listed |
+| Two saves for one author and key | The second is refused while the first waits or collects (`SaveInProgress`), as today per author |
+| A key is used again later | A key is a name, not a lock: a new write opens a new window, a new change in all but name |
+| Every write of the change matched Git already | The window ends `NoChange`, and the save `AlreadyPresent`, as today |
 
 ### How a key travels
 
@@ -408,6 +454,13 @@ sees with the author.
 A key in `Audit-ID` and a reason in an annotation compose: a browser app uses the header, `kubectl`
 uses the annotation, and both name a change.
 
+**An annotation outlives its request.** A header belongs to one request; an annotation stays on the
+object. A later, unrelated edit of the same object, by `kubectl apply` of a file that still carries
+it or by any update that keeps it, sends the old key again, and the policy copies it into that
+edit's audit event. The policy has to copy the key only when the request set or changed it
+(`object` against `oldObject`), and even then a re-apply of the same file looks like no change.
+The header is the reliable carrier; the annotation is the one that works with every client.
+
 ### Rules where changes meet
 
 | Situation | Rule | Why |
@@ -420,14 +473,15 @@ uses the annotation, and both name a change.
 
 ### How a keyed write can still miss its change
 
-With grouping on the writes, the misses that are left are the ones where the key never reaches the
-queue:
+With grouping on the writes, a write can still miss its change in two ways: its key never reaches
+the queue, or its window closed before it came:
 
 | Case | What happens | How it shows |
 | --- | --- | --- |
 | The write's audit event was dropped, or came after the grace window | It arrives with no author and no key, and lands in the unattributed window | Its audit ID is in no commit's trailers; the commit counts it in `Audit-Unattributed-Count` |
 | A list of the type skipped the version | The later version arrives, under the later writer | The trailers name the later write |
 | The client sent no key (a `kubectl delete`, a forgotten header) | It joins the author's keyless window, or the change, when it touches an object the change holds | Trailers |
+| The key arrived, but the window closed before the next write: idle or maximum timer, `path_conflict`, an apply's flush, the buffer limit | The change splits: the next write opens a new window of the same key | Two `CommitWindow`s with one key, and the save names the one it closed ([changes, windows and saves](#changes-windows-and-saves)) |
 
 A no-op write needs nothing: it changes no file, so there is nothing to group.
 
@@ -489,15 +543,18 @@ Four implications reach the API, and each is a decision for later:
 
 1. **A save names a change key.** Statement 1 makes the arrival-order problem reproducible, not
    solved, while saves attach by time. With a key on every write
-   ([saving: a change key on every write](#saving-a-change-key-on-every-write)), the save attaches to
-   its change whenever it arrives, and the order stops mattering.
-2. **A save can name its branch.** Statement 3 keys windows by branch; a save's command then names a
-   branch, or several targets, instead of one `spec.gitTargetRef` (G3).
+   ([saving: a change key on every write](#saving-a-change-key-on-every-write)), the key settles
+   which change a write belongs to. Arrival order still decides which window of that change the
+   save finds open ([changes, windows and saves](#changes-windows-and-saves)).
+2. **A save names one `GitTarget`, as today.** A commit stays within one target (statement 3), so
+   `spec.gitTargetRef` stays the save's scope.
 3. **Every served save shares its writes' API server.** The control-cluster path serves only
    in-cluster `KubeProvider`s; a request for a remote source cluster is created on that cluster.
 4. **Status can name the decision.** A `status` field with the window ID, unique for the life of
    the worker, lets a person match their save to the log lines and the commit, which is statement 1
    made visible to the user. The `Commit-Request` trailer does the same from the commit's side.
+   [idea-commit-window-records.md](idea-commit-window-records.md) takes this further: a
+   `CommitWindow` object per window, which the save's status names.
 
 What does not change: a save still only attaches, and never opens a window
 ([commit-timing-surface.md](../design/commit-timing-surface.md)). Opening a window on a save would
@@ -557,23 +614,35 @@ independence at arrival. Updates of a document in a plain resource file under a 
 no patch naming it, are the cheap first case. After G1, because the same per-document check carries
 over.
 
-### G3: one save across GitTargets
+### G3: windows of different GitTargets side by side
 
-A person who changes two folders of one branch in one save gets two commits, and two people who
-each edit a different target of one branch split each other, because any write of another target
-closes every open window (`other_target`). [Statement 3](#3-one-queue-per-branch-and-the-branch-is-the-unit-of-a-commit)
-says the window belongs to the branch. The work:
+Two people who each edit a different `GitTarget` of one branch split each other, because any write
+of another target closes every open window (`other_target`). A commit stays within one target
+([statement 3](#3-one-queue-per-branch-a-commit-stays-within-one-gittarget)), but the folders of two
+targets on one branch never overlap, so their windows could stay open side by side, each committing
+within its own target.
 
-- key windows by branch, author and attribution outcome, and drop `other_target`; footprints of
-  different targets are disjoint by the folder overlap rule, so the proof needs nothing new;
-- choose the rules in the per-target settings table under statement 3: timers, message template,
-  write gates;
-- let a save name its branch, or a list of targets, with the `allowedCommitRequests` grant checked
-  for each.
+Dropping `other_target` alone is not enough. A window whose footprint is unknown (a kustomize
+layout, a file several objects share) overlaps every other window by the current rule
+(`footprint.overlaps`), so the close would only change its name to `unproven_footprint`, and the
+targets would stay serial. The work is a proof that target folders are enough:
 
-Different authors in different targets is the cheaper half: it needs only dropping `other_target`
-when the authors differ, and none of the per-target rules, because each window still holds one
-target. It could ship first.
+- **A footprint scoped to a folder.** An unknown footprint inside one target is "anything in this
+  target's folder", not "anything at all", and two such footprints of different targets do not
+  overlap.
+- **Every file a commit writes is inside its target's folder.** That includes the bootstrap files
+  and the encryption configuration a target's first commit adds. A file outside the folder makes
+  the footprint unknown everywhere again.
+- **A change to a `GitTarget`'s configuration** (its path, its encryption, its placement) closes
+  that target's windows first, so no window proves independence from a folder that moved.
+- **Tests:** two authors in two targets on one branch commit side by side, with kustomize and
+  shared-file layouts in each target; a target's first commit, with its bootstrap files, beside
+  another target's open window; a path change of one target while the other's window is open; the
+  reference model with two targets.
+
+It can start where the authors differ, the case above. One person's edits in two targets stay two
+commits either way: that is the decision, not a gap
+([decision-commit-windows-per-gittarget.md](decision-commit-windows-per-gittarget.md)).
 
 ### G4: one object, different fields
 
