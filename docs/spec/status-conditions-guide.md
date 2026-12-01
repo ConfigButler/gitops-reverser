@@ -397,7 +397,8 @@ is a window. What the rule protects against stays bounded:
   its own.
 - **Bounded memory.** The writer holds at most 1,000 unwritten windows, and gives up the oldest
   that ended first. Giving one up is counted in `gitopsreverser_commit_window_record_writes_total`
-  and logged; the sweep then marks it `Interrupted`.
+  and logged. The sweep marks it `Interrupted` when its record exists; one given up before its
+  record was created has none.
 - **Never on the commit's path.** The branch worker hands each decision to the writer without
   waiting, and a failed record write never holds a commit back.
 

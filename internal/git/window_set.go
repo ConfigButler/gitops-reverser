@@ -59,7 +59,7 @@ func (s *commitWindows) open(e Event, writer eventContentWriter, now time.Time) 
 	s.windowSeq++
 	w := newOpenWindow(e, writer)
 	w.seq = s.windowSeq
-	w.name = newWindowName(e.GitTargetName)
+	w.name = newWindowName(e.GitTargetName, now)
 	w.id = string(uuid.NewUUID())
 	w.openedAt = now
 	s.windows = append(s.windows, w)

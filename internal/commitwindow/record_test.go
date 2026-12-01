@@ -4,9 +4,11 @@ package commitwindow
 
 import (
 	"context"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -128,4 +130,14 @@ func TestSetConditions_FollowTheRecord(t *testing.T) {
 		assert.Equal(t, metav1.ConditionFalse, reconciling, string(outcome))
 	}
 	assert.Len(t, status.Conditions, 3, "three conditions, never one per outcome")
+}
+
+// A reason of any length fits the record: status.message is cut, on a character boundary.
+func TestBoundedMessage_CutsALongReason(t *testing.T) {
+	assert.Equal(t, "short", boundedMessage("short"))
+	long := strings.Repeat("é", maxMessageBytes)
+	cut := boundedMessage(long)
+	assert.LessOrEqual(t, len(cut), maxMessageBytes)
+	assert.True(t, utf8.ValidString(cut))
+	assert.True(t, strings.HasSuffix(cut, "…"))
 }

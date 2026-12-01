@@ -3,6 +3,7 @@
 package git
 
 import (
+	"strconv"
 	"strings"
 	"time"
 
@@ -138,22 +139,26 @@ func (w *openWindow) ref() *windowRef {
 	return &windowRef{name: w.name, id: w.id, namespace: w.GitTargetNamespace, gitTarget: w.GitTarget}
 }
 
-// windowNameSuffixLength is how many random characters follow the GitTarget's name in a window's
-// record name: 27^8, about 2.8e11 names per GitTarget. A collision is still possible; the window's ID
-// is what keeps one window's record from taking another's (WindowUpdate.ID).
-const windowNameSuffixLength = 8
+// windowNameRandomLength is how many random characters end a window's record name.
+const windowNameRandomLength = 5
 
-// maxWindowNamePrefix keeps a record name within the 253 characters a Kubernetes name may have.
-const maxWindowNamePrefix = 253 - 1 - windowNameSuffixLength
+// maxKubernetesNameLength is the longest name a Kubernetes object may have.
+const maxKubernetesNameLength = 253
 
-// newWindowName names a window of gitTarget: the target's name and a random suffix, so the worker
-// can refer to the record without waiting for the API server.
-func newWindowName(gitTarget string) string {
+// newWindowName names a window of gitTarget that opened at openedAt, so the worker can refer to the
+// record without waiting for the API server: the target's name, the opening time in base-36
+// milliseconds, and 5 random characters. Two windows share a name only when they opened on one
+// GitTarget in the same millisecond and drew the same characters, so a name is the window's for as
+// long as its record is kept. The window's ID still guards the record should that ever happen
+// (WindowUpdate.ID), but a CommitRequest names its window by name, so the name has to be unique on
+// its own.
+func newWindowName(gitTarget string, openedAt time.Time) string {
+	suffix := strconv.FormatInt(openedAt.UnixMilli(), 36) + rand.String(windowNameRandomLength)
 	prefix := gitTarget
-	if len(prefix) > maxWindowNamePrefix {
-		prefix = strings.TrimRight(prefix[:maxWindowNamePrefix], "-.")
+	if maxPrefix := maxKubernetesNameLength - 1 - len(suffix); len(prefix) > maxPrefix {
+		prefix = strings.TrimRight(prefix[:maxPrefix], "-.")
 	}
-	return prefix + "-" + rand.String(windowNameSuffixLength)
+	return prefix + "-" + suffix
 }
 
 // closeReasons is the record's spelling of each close reason: the metric label in PascalCase. The

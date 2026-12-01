@@ -3607,7 +3607,10 @@ the window collects, reason `CollectingWindow`, and once it closed, `WaitingForP
 means the record cannot show the window succeeded, not that Git refused the commit. `kubectl wait
 --for=condition=Ready commitwindow/<name>` waits for a window to succeed. Resyncs, snapshots,
 reconcile and bootstrap commits, and the empty commit of a save no window reached have no window, and
-so no record. Records are never mirrored to Git, whatever a `WatchRule` selects.
+so no record. Records are never mirrored to Git, whatever a `WatchRule` selects. A record is best
+effort and never holds a commit back: when the API server is away for long enough that GitOps
+Reverser gives a window up before its record exists, that window has none, so a missing record does
+not prove that no window opened. The commit's trailers are the permanent account.
 
 ### Records are deleted 48 hours after their outcome
 

@@ -51,6 +51,11 @@ spec:
           the window collects, and deletes it 48 hours after its outcome by
           default. Only GitOps Reverser writes it. A CommitRequest that attaches
           to a window names it in status.commitWindow.
+
+          A record is best effort and never holds a commit back. A window whose
+          record could not be created before GitOps Reverser gave it up has none,
+          so a missing record does not prove that no window opened; the commit's
+          trailers are the permanent account.
         properties:
           apiVersion:
             description: |-
@@ -157,8 +162,9 @@ spec:
               commitRequest:
                 description: |-
                   CommitRequest names the CommitRequest that attached to the window and
-                  gave its commit a message. Omitted when none did. Its
-                  status.commitWindow names this window.
+                  gives its commit a message, from the moment it attached. Omitted when
+                  none did. The request's status.commitWindow names this window once the
+                  request ends, not when it attaches.
                 properties:
                   name:
                     description: Name is the CommitRequest's name.
@@ -250,7 +256,7 @@ spec:
               message:
                 description: |-
                   Message says why the window ended "Dropped", "Refused" or
-                  "Interrupted".
+                  "Interrupted". At most 1024 bytes; a longer reason is cut.
                 type: string
               objectCount:
                 description: |-
@@ -429,13 +435,17 @@ spec:
                 properties:
                   closesAt:
                     description: |-
-                      ClosesAt is when the timers close the window, as of the last update.
-                      A write moves it.
+                      ClosesAt is when the timers close the window, as of the last update:
+                      the earlier of the idle deadline and the maximum duration's. A write
+                      moves the idle deadline; the maximum duration's never moves.
                     format: date-time
                     type: string
                   idleTimeout:
-                    description: IdleTimeout closes the window this long after its
-                      last write.
+                    description: |-
+                      IdleTimeout closes the window this long after its last write. After a
+                      CommitRequest attaches, the first interval runs from the attach, and
+                      each later write starts it again. With source "CommitRequest" and no
+                      value, the request set no idleTimeout: the window has no idle close.
                     properties:
                       source:
                         description: |-
@@ -448,8 +458,8 @@ spec:
                         type: string
                       value:
                         description: |-
-                          Value is the timer's duration. Omitted with source "CommitRequest", when
-                          the request set no idleTimeout: the window then has no idle close.
+                          Value is the timer's duration. Omitted only for an idle timeout that
+                          is not in force; see idleTimeout.
                         type: string
                     required:
                     - source
@@ -471,8 +481,8 @@ spec:
                         type: string
                       value:
                         description: |-
-                          Value is the timer's duration. Omitted with source "CommitRequest", when
-                          the request set no idleTimeout: the window then has no idle close.
+                          Value is the timer's duration. Omitted only for an idle timeout that
+                          is not in force; see idleTimeout.
                         type: string
                     required:
                     - source

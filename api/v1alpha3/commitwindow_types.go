@@ -82,8 +82,8 @@ const (
 
 // CommitWindowTimer is one timer in force, and where it came from.
 type CommitWindowTimer struct {
-	// Value is the timer's duration. Omitted with source "CommitRequest", when
-	// the request set no idleTimeout: the window then has no idle close.
+	// Value is the timer's duration. Omitted only for an idle timeout that
+	// is not in force; see idleTimeout.
 	// +optional
 	// +kubebuilder:validation:Type=string
 	Value *metav1.Duration `json:"value,omitempty"`
@@ -96,7 +96,10 @@ type CommitWindowTimer struct {
 
 // CommitWindowTimersStatus is the timers that close the window.
 type CommitWindowTimersStatus struct {
-	// IdleTimeout closes the window this long after its last write.
+	// IdleTimeout closes the window this long after its last write. After a
+	// CommitRequest attaches, the first interval runs from the attach, and
+	// each later write starts it again. With source "CommitRequest" and no
+	// value, the request set no idleTimeout: the window has no idle close.
 	// +optional
 	IdleTimeout *CommitWindowTimer `json:"idleTimeout,omitempty"`
 
@@ -106,8 +109,9 @@ type CommitWindowTimersStatus struct {
 	// +optional
 	MaxDuration *CommitWindowTimer `json:"maxDuration,omitempty"`
 
-	// ClosesAt is when the timers close the window, as of the last update.
-	// A write moves it.
+	// ClosesAt is when the timers close the window, as of the last update:
+	// the earlier of the idle deadline and the maximum duration's. A write
+	// moves the idle deadline; the maximum duration's never moves.
 	// +optional
 	ClosesAt *metav1.Time `json:"closesAt,omitempty"`
 }
@@ -398,8 +402,9 @@ type CommitWindowStatus struct {
 	Truncated *CommitWindowTruncation `json:"truncated,omitempty"`
 
 	// CommitRequest names the CommitRequest that attached to the window and
-	// gave its commit a message. Omitted when none did. Its
-	// status.commitWindow names this window.
+	// gives its commit a message, from the moment it attached. Omitted when
+	// none did. The request's status.commitWindow names this window once the
+	// request ends, not when it attaches.
 	// +optional
 	CommitRequest *CommitWindowRequestRef `json:"commitRequest,omitempty"`
 
@@ -433,7 +438,7 @@ type CommitWindowStatus struct {
 	Outcome CommitWindowOutcome `json:"outcome,omitempty"`
 
 	// Message says why the window ended "Dropped", "Refused" or
-	// "Interrupted".
+	// "Interrupted". At most 1024 bytes; a longer reason is cut.
 	// +optional
 	Message string `json:"message,omitempty"`
 
@@ -463,6 +468,11 @@ type CommitWindowStatus struct {
 // the window collects, and deletes it 48 hours after its outcome by
 // default. Only GitOps Reverser writes it. A CommitRequest that attaches
 // to a window names it in status.commitWindow.
+//
+// A record is best effort and never holds a commit back. A window whose
+// record could not be created before GitOps Reverser gave it up has none,
+// so a missing record does not prove that no window opened; the commit's
+// trailers are the permanent account.
 type CommitWindow struct {
 	metav1.TypeMeta `json:",inline"`
 

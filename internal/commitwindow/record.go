@@ -5,6 +5,7 @@ package commitwindow
 import (
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -113,7 +114,7 @@ func (r *record) apply(update git.WindowUpdate) {
 func (r *record) end(update git.WindowUpdate) {
 	r.endedAt = update.At
 	r.status.Outcome = update.Outcome
-	r.status.Message = update.Message
+	r.status.Message = boundedMessage(update.Message)
 	if update.Outcome != v1alpha3.CommitWindowOutcomeCommitted {
 		return
 	}
@@ -313,4 +314,21 @@ func stampGeneration(status *v1alpha3.CommitWindowStatus, generation int64) {
 	for i := range status.Conditions {
 		status.Conditions[i].ObservedGeneration = generation
 	}
+}
+
+// maxMessageBytes bounds status.message: an error's text has no limit of its own, and fitStatus cuts
+// only the lists.
+const maxMessageBytes = 1024
+
+// boundedMessage is message cut to maxMessageBytes, on a character boundary, marked as cut.
+func boundedMessage(message string) string {
+	if len(message) <= maxMessageBytes {
+		return message
+	}
+	const mark = "…"
+	cut := maxMessageBytes - len(mark)
+	for cut > 0 && !utf8.RuneStart(message[cut]) {
+		cut--
+	}
+	return message[:cut] + mark
 }

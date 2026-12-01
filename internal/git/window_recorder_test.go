@@ -110,7 +110,6 @@ func TestWindowRecorder_ACommittedWindowIsRecordedFromOpenToPush(t *testing.T) {
 	window := loop.windows.only()
 	require.NotNil(t, window)
 	assert.True(t, strings.HasPrefix(window.name, "team-a-"), "named after its GitTarget: %s", window.name)
-	assert.Len(t, window.name, len("team-a-")+windowNameSuffixLength)
 
 	loop.finalizeOpenWindowWithReason(windowFinalizeReasonIdleTimeout)
 	loop.pushPending()
@@ -297,11 +296,20 @@ func TestWindowRecorder_EveryCloseReasonMaps(t *testing.T) {
 }
 
 // A window's name keeps within the 253 characters a Kubernetes name may have, however long its
-// GitTarget's name.
-func TestNewWindowName_FitsAKubernetesName(t *testing.T) {
-	name := newWindowName(strings.Repeat("a", 253))
+// GitTarget's name, and two windows opened in one millisecond still draw different names.
+func TestNewWindowName_FitsAKubernetesNameAndIsUnique(t *testing.T) {
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	name := newWindowName(strings.Repeat("a", 253), at)
 	assert.LessOrEqual(t, len(name), 253)
-	assert.Regexp(t, `^a+-[a-z0-9]{8}$`, name)
-	first, second := newWindowName("t"), newWindowName("t")
-	assert.NotEqual(t, first, second, "two windows draw different names")
+	assert.Regexp(t, `^a+-[a-z0-9]+$`, name)
+
+	seen := map[string]bool{}
+	// A GitTarget opens a window per author at most; a few dozen in one millisecond is far beyond it.
+	for range 50 {
+		name := newWindowName("t", at)
+		require.False(t, seen[name], "%s drawn twice in one millisecond", name)
+		seen[name] = true
+	}
+	assert.Less(t, newWindowName("t", at), newWindowName("t", at.Add(time.Hour)),
+		"names of one target sort by when their windows opened")
 }

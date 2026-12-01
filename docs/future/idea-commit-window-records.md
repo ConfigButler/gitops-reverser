@@ -75,11 +75,13 @@ now, under its generated message, and registers to finish the next one a write o
 
 - A `CommitWindow` lives in its `GitTarget`'s namespace, owned by the `GitTarget`: deleting the
   target deletes its windows, and the team that owns the target can read them.
-- The worker names it when the window opens, `<gittarget>-<8 random characters>`, so it can refer to
-  it without waiting for the API server. A name can still collide over days of retention, so the
-  window also draws a UUID, written on the record as the `configbutler.ai/commit-window-id`
-  annotation when it is created. The writer writes a record only when it carries its window's ID: a
-  name another window holds is given up, never written over.
+- The worker names it when the window opens, `<gittarget>-<opening time in base-36 milliseconds><5
+  random characters>`, so it can refer to it without waiting for the API server. Two windows share a
+  name only when they opened on one `GitTarget` in the same millisecond and drew the same characters,
+  so a name is unique for as long as records are kept, which a `CommitRequest`'s link by name needs.
+  As a backstop the window also draws a UUID, written on the record as the
+  `configbutler.ai/commit-window-id` annotation when it is created: the writer writes a record only
+  when it carries its window's ID, so a name another window holds is given up, never written over.
 - `spec.gitTargetRef` is the whole spec, immutable. Everything else is status, written only by the
   operator through the status subresource. `observedGeneration` is set for the kstatus readers; the
   spec never changes, so it stays 1.
@@ -199,7 +201,9 @@ is a projection of the branch queue's decisions (design statement 1 in
   writer gives up the oldest terminal states first, counts each in a metric, and logs it.
 - **Unknown outcomes are said so.** At startup and every minute, a sweep marks each `CommitWindow`
   without an outcome that is not open in memory `Interrupted`: the outcome is unknown, and the
-  commit may have reached the remote anyway. The same sweep deletes the expired ones.
+  commit may have reached the remote anyway. The same sweep deletes the expired ones. It can mark
+  only a record that exists: a window given up before its record was created has none, so a missing
+  record does not prove that no window opened.
 
 ### Retention
 
