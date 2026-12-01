@@ -9,8 +9,23 @@ import (
 
 // A CommitWindow is a record, written only by the operator from what a branch worker decided about one
 // commit window: docs/future/idea-commit-window-records.md. Its spec is the GitTarget it belongs to,
-// and never changes; everything else is status. Nothing in the operator watches it, and it has no
-// conditions: a window ends once, so status.outcome says it all.
+// and never changes; everything else is status. Nothing in the operator watches it. Its conditions are
+// the kstatus trio, monotonic like a Job's: collecting, then waiting for the push, then one terminal
+// state; status.outcome stays the historical result.
+
+// CommitWindowIDAnnotation carries the ID of the window a CommitWindow records, written when it is
+// created. Two windows can draw one name, never one ID: GitOps Reverser writes a record only when it
+// carries the ID of the window it is writing.
+const CommitWindowIDAnnotation = "configbutler.ai/commit-window-id"
+
+// The condition reasons of a CommitWindow while it has no outcome. Once it has one, the reason is the
+// outcome.
+const (
+	// CommitWindowReasonCollecting is a window still collecting writes.
+	CommitWindowReasonCollecting = "CollectingWindow"
+	// CommitWindowReasonWaitingForPush is a closed window whose commit is not pushed yet.
+	CommitWindowReasonWaitingForPush = "WaitingForPush"
+)
 
 // CommitWindowSpec defines the desired state of CommitWindow.
 // +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec is immutable"
@@ -308,6 +323,32 @@ const (
 
 // CommitWindowStatus defines the observed state of CommitWindow.
 type CommitWindowStatus struct {
+	// ObservedGeneration is the generation the status was written for. The
+	// spec never changes, so it stays 1.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
+	// Conditions are the latest observations of this CommitWindow's state.
+	// Reconciling and Stalled follow kstatus. They move one way, as a Job's
+	// do:
+	//
+	// - While the window collects writes: Ready=Unknown, Reconciling=True,
+	//   reason "CollectingWindow".
+	// - Closed, its commit not pushed yet: Ready=Unknown, Reconciling=True,
+	//   reason "WaitingForPush".
+	// - "Committed" or "NoChange": Ready=True, Reconciling=False.
+	// - "Dropped", "Refused" or "Interrupted": Ready=False, Stalled=True.
+	//   "Interrupted" means the record cannot show the window succeeded,
+	//   not that Git refused the commit.
+	//
+	// Once the window ends, the reason is status.outcome.
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	// +patchStrategy=merge
+	// +patchMergeKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty" patchStrategy:"merge" patchMergeKey:"type"`
+
 	// Branch is the branch the window commits to.
 	// +optional
 	Branch string `json:"branch,omitempty"`

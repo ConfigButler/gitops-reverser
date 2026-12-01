@@ -1,8 +1,9 @@
 # Idea: a CommitWindow for every commit window
 
-Status: **built.** The shape was agreed on 2026-12-01, the last open choices (no conditions, a
-writer limit of 1,000 unwritten windows) were confirmed the same day, and the record was built with
-them. The user-facing description is [commit window records](../configuration.md#commit-window-records).
+Status: **built.** The shape was agreed on 2026-12-01 and built the same day. A review of the
+built PR changed one choice: the record carries the kstatus conditions beside `outcome`
+([conditions](#conditions)). The user-facing description is
+[commit window records](../configuration.md#commit-window-records).
 
 ## The goal
 
@@ -48,7 +49,8 @@ now, under its generated message, and registers to finish the next one a write o
   ([commit-window-use-cases.md](commit-window-use-cases.md)).
 - **Choices of 2026-12-01:** every window gets a record, with no switch; a save no window reached
   (`CommitEmpty`) gets none; records are deleted 48 hours after their outcome; no count cap for now;
-  no conditions, a plain `outcome`; the writer keeps at most 1,000 unwritten windows.
+  the writer keeps at most 1,000 unwritten windows. First decided without conditions; after review,
+  `Ready`, `Reconciling` and `Stalled` beside `outcome` ([conditions](#conditions)).
 
 ## What it is not
 
@@ -73,11 +75,14 @@ now, under its generated message, and registers to finish the next one a write o
 
 - A `CommitWindow` lives in its `GitTarget`'s namespace, owned by the `GitTarget`: deleting the
   target deletes its windows, and the team that owns the target can read them.
-- The worker names it when the window opens, `<gittarget>-<random suffix>`, so it can refer to it
-  without waiting for the API server.
+- The worker names it when the window opens, `<gittarget>-<8 random characters>`, so it can refer to
+  it without waiting for the API server. A name can still collide over days of retention, so the
+  window also draws a UUID, written on the record as the `configbutler.ai/commit-window-id`
+  annotation when it is created. The writer writes a record only when it carries its window's ID: a
+  name another window holds is given up, never written over.
 - `spec.gitTargetRef` is the whole spec, immutable. Everything else is status, written only by the
-  operator through the status subresource. There is no `observedGeneration`: the spec never
-  changes.
+  operator through the status subresource. `observedGeneration` is set for the kstatus readers; the
+  spec never changes, so it stays 1.
 
 ### The link with `CommitRequest`
 
@@ -159,8 +164,22 @@ status:
 | `Refused` | Its commit was built and then refused, for example by a replay onto a moved branch |
 | `Interrupted` | The outcome was never recorded: the commit may or may not have been pushed |
 
-It has no conditions: a window is a record that ends once, and nothing reconciles it toward a
-state, so `outcome` says it all ([why](#write-rate-and-status-rules)).
+### Conditions
+
+The record changes while the window collects and while its commit waits for the push, and
+consumers ask progress and completion questions of it, so it carries the kstatus trio, monotonic as
+a `Job`'s, as `CommitRequest` does. `outcome` stays the historical result.
+
+| Window | Ready | Reconciling | Stalled | Reason |
+|---|---|---|---|---|
+| Collecting writes | Unknown | True | False | `CollectingWindow` |
+| Closed, waiting for the push | Unknown | True | False | `WaitingForPush` |
+| `Committed`, `NoChange` | True | False | False | the outcome |
+| `Dropped`, `Refused`, `Interrupted` | False | False | True | the outcome |
+
+`Ready=False` with `Interrupted` means the record cannot show the window succeeded, not that Git
+refused the commit. There is one condition per type, never one per outcome, and they are written in
+the status writes the record makes anyway.
 
 Printer columns: Author, Outcome, Reason, Writes, Commit, Age. `kubectl get commitwindows -n shop`
 reads as the target's recent commit activity, including the windows that changed nothing.
@@ -212,8 +231,13 @@ the occurrence is a window. Its cost is still bounded:
   one at its outcome, and the deletion. A busy controller costs a handful of writes per window.
 - **No feedback loop:** nothing in the operator watches `CommitWindow`s; the sweep lists them once a
   minute, and they are excluded from mirroring.
-- **No conditions,** so no condition churn; the conditions guide gets a short section saying why
-  this kind has none.
+- **Conditions move once each:** collecting, waiting for the push, then the outcome, within the
+  writes above. The conditions guide has a section on this kind.
+- **Retention survives a partial write:** a window's `delete-after` time is stamped before its
+  outcome, so a failure between the two leaves a record without an outcome, which the writer or the
+  sweep finishes. A record with an outcome and no `delete-after` was kept on purpose.
+- **The sweep reads a page at a time** (100 records), so its memory is bounded by a page, not by
+  how many records retention keeps.
 
 ## Next: keyed writes and keyed saves
 

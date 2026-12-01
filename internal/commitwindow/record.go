@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -17,7 +18,10 @@ import (
 // was written. The record grows with the window's objects, never with its updates: a write to an
 // object it holds changes that object in place.
 type record struct {
-	key       types.NamespacedName
+	key types.NamespacedName
+	// id is the window's ID: a record of this name is this window's only when it carries the same
+	// (v1alpha3.CommitWindowIDAnnotation).
+	id        string
 	gitTarget string
 
 	status v1alpha3.CommitWindowStatus
@@ -57,6 +61,7 @@ func (r *record) dirty() bool { return r.version != r.written }
 func newRecord(update git.WindowUpdate, seq uint64) *record {
 	r := &record{
 		key:       types.NamespacedName{Namespace: update.Namespace, Name: update.Name},
+		id:        update.ID,
 		gitTarget: update.GitTarget,
 		index:     map[git.WindowObjectKey]int{},
 		auditIDs:  map[string]bool{},
@@ -101,6 +106,7 @@ func (r *record) apply(update git.WindowUpdate) {
 	case git.WindowEnded:
 		r.end(update)
 	}
+	setConditions(&r.status, update.At)
 }
 
 // end records the window's outcome.
@@ -243,4 +249,68 @@ func firstAuditID(records []git.ObservedRequest) string {
 		}
 	}
 	return ""
+}
+
+// The condition types of a CommitWindow: the kstatus trio.
+const (
+	conditionReady       = "Ready"
+	conditionReconciling = "Reconciling"
+	conditionStalled     = "Stalled"
+)
+
+// Condition messages.
+const (
+	collectingMessage     = "collecting writes until the window's timers close it"
+	waitingForPushMessage = "closed; its commit waits to be pushed"
+	committedMessage      = "the window's commit reached the remote"
+	noChangeMessage       = "the window's writes already matched Git, so nothing was committed"
+	notStalledMessage     = "not stalled"
+)
+
+// setConditions sets status's conditions from the state it records: collecting, waiting for the
+// push, or the outcome. A condition whose status changes takes at as its transition time.
+func setConditions(status *v1alpha3.CommitWindowStatus, at time.Time) {
+	ready, reconciling, stalled := metav1.ConditionUnknown, metav1.ConditionTrue, metav1.ConditionFalse
+	reason, message := v1alpha3.CommitWindowReasonCollecting, collectingMessage
+	switch status.Outcome {
+	case "":
+		if status.ClosedAt != nil {
+			reason, message = v1alpha3.CommitWindowReasonWaitingForPush, waitingForPushMessage
+		}
+	case v1alpha3.CommitWindowOutcomeCommitted, v1alpha3.CommitWindowOutcomeNoChange:
+		ready, reconciling = metav1.ConditionTrue, metav1.ConditionFalse
+		reason, message = string(status.Outcome), committedMessage
+		if status.Outcome == v1alpha3.CommitWindowOutcomeNoChange {
+			message = noChangeMessage
+		}
+	case v1alpha3.CommitWindowOutcomeDropped, v1alpha3.CommitWindowOutcomeRefused,
+		v1alpha3.CommitWindowOutcomeInterrupted:
+		ready, reconciling, stalled = metav1.ConditionFalse, metav1.ConditionFalse, metav1.ConditionTrue
+		reason, message = string(status.Outcome), status.Message
+		if message == "" {
+			message = "the window ended " + string(status.Outcome)
+		}
+	}
+	stalledMessage := notStalledMessage
+	if stalled == metav1.ConditionTrue {
+		stalledMessage = message
+	}
+	transition := metav1.NewTime(at)
+	for _, c := range []metav1.Condition{
+		{Type: conditionReady, Status: ready, Reason: reason, Message: message},
+		{Type: conditionReconciling, Status: reconciling, Reason: reason, Message: message},
+		{Type: conditionStalled, Status: stalled, Reason: reason, Message: stalledMessage},
+	} {
+		c.LastTransitionTime = transition
+		c.ObservedGeneration = status.ObservedGeneration
+		apimeta.SetStatusCondition(&status.Conditions, c)
+	}
+}
+
+// stampGeneration sets the generation status and its conditions were written for.
+func stampGeneration(status *v1alpha3.CommitWindowStatus, generation int64) {
+	status.ObservedGeneration = generation
+	for i := range status.Conditions {
+		status.Conditions[i].ObservedGeneration = generation
+	}
 }

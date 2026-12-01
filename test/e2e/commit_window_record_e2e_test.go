@@ -67,6 +67,9 @@ var _ = Describe("CommitWindow records", Label("commit-window-record", "audit-co
 				HaveField("Kind", "GitTarget"), HaveField("Name", p.gitTarget))),
 				"the window is owned by its GitTarget, so deleting the target deletes its windows")
 			g.Expect(window.Metadata.Annotations).To(HaveKey("configbutler.ai/delete-after"))
+			g.Expect(window.Metadata.Annotations).To(HaveKey("configbutler.ai/commit-window-id"))
+			g.Expect(window.condition("Ready")).To(Equal("True/Committed"))
+			g.Expect(window.condition("Stalled")).To(Equal("False/Committed"))
 			if !configuredAuthorModeEnabled() {
 				g.Expect(window.Status.Author.Attribution).To(Equal("Resolved"))
 				g.Expect(window.Status.Author.Username).NotTo(BeEmpty())
@@ -95,6 +98,7 @@ var _ = Describe("CommitWindow records", Label("commit-window-record", "audit-co
 			g.Expect(found).To(BeTrue(), "a NoChange window holds the Deployment\n%s", describeCommitWindows(p.ns))
 			g.Expect(window.Status.Commit).To(BeEmpty(), "a window that changed nothing has no commit")
 			g.Expect(window.Status.WriteCount).To(BeNumerically(">=", 2), "both writes joined the one window")
+			g.Expect(window.condition("Ready")).To(Equal("True/NoChange"))
 		}, 2*time.Minute, 2*time.Second).Should(Succeed())
 
 		Consistently(func(g Gomega) {
@@ -137,7 +141,22 @@ type commitWindowRecord struct {
 		Objects []struct {
 			Name string `json:"name"`
 		} `json:"objects"`
+		Conditions []struct {
+			Type   string `json:"type"`
+			Status string `json:"status"`
+			Reason string `json:"reason"`
+		} `json:"conditions"`
 	} `json:"status"`
+}
+
+// condition is "<status>/<reason>" of the window's condition conditionType, or empty.
+func (w commitWindowRecord) condition(conditionType string) string {
+	for _, c := range w.Status.Conditions {
+		if c.Type == conditionType {
+			return c.Status + "/" + c.Reason
+		}
+	}
+	return ""
 }
 
 // objectNames are the names of the objects the window recorded.

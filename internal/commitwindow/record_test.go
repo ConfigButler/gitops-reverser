@@ -6,6 +6,7 @@ import (
 	"context"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -65,14 +66,14 @@ func TestWriter_AConflictedStatusWriteReadsAgain(t *testing.T) {
 	assert.Equal(t, int32(1), get(t, c, name).Status.WriteCount)
 }
 
-// A create whose earlier attempt landed adopts the record it finds: the same window, opened at the
-// same second.
+// A create whose earlier attempt landed adopts the record it finds: it carries the window's ID.
 func TestWriter_AnEarlierCreateOfTheSameWindowIsAdopted(t *testing.T) {
 	name := testTarget + "-again"
 	w, c, clock := newTestWriter(t, interceptor.Funcs{})
 	openedAt := metav1.NewTime(clock.Now())
 	require.NoError(t, c.Create(context.Background(), &v1alpha3.CommitWindow{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace,
+			Annotations: map[string]string{v1alpha3.CommitWindowIDAnnotation: windowID(name)}},
 	}))
 	stored := get(t, c, name)
 	stored.Status.OpenedAt = &openedAt
@@ -81,6 +82,50 @@ func TestWriter_AnEarlierCreateOfTheSameWindowIsAdopted(t *testing.T) {
 	w.RecordWindow(opened(name, clock.Now(), configMapWrite("web", "a1")))
 	w.writeDue(context.Background())
 	assert.Equal(t, int32(1), get(t, c, name).Status.WriteCount)
-	assert.True(t, sameSecond(nil, nil))
-	assert.False(t, sameSecond(&openedAt, nil))
+}
+
+// The conditions follow the record: collecting, waiting for the push, then the outcome; a window that
+// ended without success is Stalled, and Ready=False.
+func TestSetConditions_FollowTheRecord(t *testing.T) {
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	status := v1alpha3.CommitWindowStatus{}
+	read := func(conditionType string) (metav1.ConditionStatus, string) {
+		for _, c := range status.Conditions {
+			if c.Type == conditionType {
+				return c.Status, c.Reason
+			}
+		}
+		return "", ""
+	}
+
+	setConditions(&status, at)
+	ready, reason := read(conditionReady)
+	assert.Equal(t, metav1.ConditionUnknown, ready)
+	assert.Equal(t, v1alpha3.CommitWindowReasonCollecting, reason)
+
+	closedAt := metav1.NewTime(at)
+	status.ClosedAt = &closedAt
+	setConditions(&status, at)
+	_, reason = read(conditionReady)
+	assert.Equal(t, v1alpha3.CommitWindowReasonWaitingForPush, reason)
+
+	status.Outcome = v1alpha3.CommitWindowOutcomeNoChange
+	setConditions(&status, at)
+	ready, reason = read(conditionReady)
+	assert.Equal(t, metav1.ConditionTrue, ready)
+	assert.Equal(t, "NoChange", reason)
+
+	for _, outcome := range []v1alpha3.CommitWindowOutcome{v1alpha3.CommitWindowOutcomeDropped,
+		v1alpha3.CommitWindowOutcomeRefused, v1alpha3.CommitWindowOutcomeInterrupted} {
+		status.Outcome = outcome
+		setConditions(&status, at)
+		ready, reason = read(conditionReady)
+		assert.Equal(t, metav1.ConditionFalse, ready, string(outcome))
+		assert.Equal(t, string(outcome), reason)
+		stalled, _ := read(conditionStalled)
+		assert.Equal(t, metav1.ConditionTrue, stalled, string(outcome))
+		reconciling, _ := read(conditionReconciling)
+		assert.Equal(t, metav1.ConditionFalse, reconciling, string(outcome))
+	}
+	assert.Len(t, status.Conditions, 3, "three conditions, never one per outcome")
 }

@@ -121,6 +121,10 @@ func TestWindowRecorder_ACommittedWindowIsRecordedFromOpenToPush(t *testing.T) {
 	updates := recorder.of(window.name)
 
 	opened := updates[0]
+	assert.NotEmpty(t, opened.ID, "a window carries an ID drawn when it opened")
+	for _, u := range updates {
+		assert.Equal(t, opened.ID, u.ID, "every update of the window carries its ID, %s too", u.Kind)
+	}
 	assert.Equal(t, "default", opened.Namespace)
 	assert.Equal(t, "team-a", opened.GitTarget)
 	assert.Equal(t, "main", opened.Branch)
@@ -297,7 +301,7 @@ func TestWindowRecorder_EveryCloseReasonMaps(t *testing.T) {
 func TestNewWindowName_FitsAKubernetesName(t *testing.T) {
 	name := newWindowName(strings.Repeat("a", 253))
 	assert.LessOrEqual(t, len(name), 253)
-	assert.Regexp(t, `^a+-[a-z0-9]{5}$`, name)
+	assert.Regexp(t, `^a+-[a-z0-9]{8}$`, name)
 	first, second := newWindowName("t"), newWindowName("t")
 	assert.NotEqual(t, first, second, "two windows draw different names")
 }

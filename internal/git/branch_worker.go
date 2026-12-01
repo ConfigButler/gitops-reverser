@@ -1727,7 +1727,7 @@ func (l *branchWorkerEventLoop) finalizeWindow(window *openWindow, reason window
 	if !proceed {
 		return
 	}
-	ref := &windowRef{name: window.name, namespace: targetNamespace, gitTarget: targetName}
+	ref := window.ref()
 	if pendingWrite.Target().Suspend {
 		// A suspended target still writes, so its scan stays fresh, but it commits nothing.
 		l.w.recordWindowEnded(ref, configv1alpha3.CommitWindowOutcomeDropped, "the GitTarget is suspended")
@@ -1804,8 +1804,7 @@ func (l *branchWorkerEventLoop) gateBuiltWindow(
 // attached CommitRequest as Failed so the controller does not poll forever.
 func (l *branchWorkerEventLoop) dropWindow(window *openWindow, pendingCR *commitRequestID, cause error) {
 	l.windows.remove(window)
-	l.w.recordWindowEnded(&windowRef{name: window.name, namespace: window.GitTargetNamespace,
-		gitTarget: window.GitTarget}, configv1alpha3.CommitWindowOutcomeDropped, cause.Error())
+	l.w.recordWindowEnded(window.ref(), configv1alpha3.CommitWindowOutcomeDropped, cause.Error())
 	if pendingCR != nil {
 		l.resolveCommitRequest(*pendingCR, FinalizeResult{Branch: l.w.Branch, Err: cause})
 	}

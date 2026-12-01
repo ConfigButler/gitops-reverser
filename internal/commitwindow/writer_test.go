@@ -110,7 +110,29 @@ func configMapWrite(name, auditID string) *git.WindowWriteRecord {
 }
 
 func update(kind git.WindowUpdateKind, name string, at time.Time) git.WindowUpdate {
-	return git.WindowUpdate{Kind: kind, Name: name, Namespace: testNamespace, GitTarget: testTarget, At: at}
+	return git.WindowUpdate{Kind: kind, Name: name, ID: windowID(name), Namespace: testNamespace,
+		GitTarget: testTarget, At: at}
+}
+
+// windowID is the ID the tests give the window name.
+func windowID(name string) string { return "id-" + name }
+
+// open reports whether the writer holds a record under key, whatever its window's ID.
+func (w *Writer) open(key types.NamespacedName) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	_, ok := w.records[key]
+	return ok
+}
+
+// condition is the status and reason of window's condition conditionType.
+func condition(window *v1alpha3.CommitWindow, conditionType string) (metav1.ConditionStatus, string) {
+	for _, c := range window.Status.Conditions {
+		if c.Type == conditionType {
+			return c.Status, c.Reason
+		}
+	}
+	return "", ""
 }
 
 func opened(name string, at time.Time, write *git.WindowWriteRecord) git.WindowUpdate {
@@ -202,6 +224,13 @@ func TestWriter_RecordsAWindowFromOpenToOutcome(t *testing.T) {
 	assert.Equal(t, v1alpha3.CommitWindowTimerSourceCommitRequest, status.Timers.MaxDuration.Source)
 	assert.Empty(t, status.Outcome)
 	assert.NotContains(t, window.Annotations, v1alpha3.DeleteAfterAnnotation, "an open window is never stamped")
+	assert.Equal(t, windowID(name), window.Annotations[v1alpha3.CommitWindowIDAnnotation],
+		"the record carries its window's ID")
+	ready, reason := condition(window, conditionReady)
+	assert.Equal(t, metav1.ConditionUnknown, ready)
+	assert.Equal(t, v1alpha3.CommitWindowReasonCollecting, reason)
+	reconciling, _ := condition(window, conditionReconciling)
+	assert.Equal(t, metav1.ConditionTrue, reconciling)
 
 	clock.advance(3 * time.Second)
 	w.RecordWindow(closed(name, clock.Now()))
@@ -214,6 +243,14 @@ func TestWriter_RecordsAWindowFromOpenToOutcome(t *testing.T) {
 	assert.Equal(t, "9f3c2d1", window.Status.Commit)
 	assert.NotNil(t, window.Status.PushedAt)
 	assert.Equal(t, "2", window.Status.Objects[0].RetainedVersion)
+	ready, reason = condition(window, conditionReady)
+	assert.Equal(t, metav1.ConditionTrue, ready)
+	assert.Equal(t, "Committed", reason)
+	reconciling, _ = condition(window, conditionReconciling)
+	assert.Equal(t, metav1.ConditionFalse, reconciling)
+	stalled, _ := condition(window, conditionStalled)
+	assert.Equal(t, metav1.ConditionFalse, stalled)
+	assert.Equal(t, window.Generation, window.Status.ObservedGeneration)
 	assert.Equal(t, clock.Now().Add(DefaultTTL).Format(time.RFC3339),
 		window.Annotations[v1alpha3.DeleteAfterAnnotation])
 	assert.False(t, w.open(client.ObjectKeyFromObject(window)), "a record written to its end is let go")
@@ -335,17 +372,95 @@ func TestWriter_AWindowOfAGoneGitTargetIsLetGo(t *testing.T) {
 // A record whose name another window's record holds is given up, never written over it.
 func TestWriter_ANameAnotherWindowHoldsIsGivenUp(t *testing.T) {
 	reader := initMetrics(t)
-	earlier := metav1.NewTime(time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC))
+	// The other record opened in the same second, so nothing but the window's ID tells them apart.
+	sameSecond := metav1.NewTime(time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC))
 	name := testTarget + "-taken"
 	w, c, clock := newTestWriter(t, interceptor.Funcs{}, &v1alpha3.CommitWindow{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace},
-		Status:     v1alpha3.CommitWindowStatus{OpenedAt: &earlier, Commit: "keep"},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace,
+			Annotations: map[string]string{v1alpha3.CommitWindowIDAnnotation: "another-window"}},
+		Status: v1alpha3.CommitWindowStatus{OpenedAt: &sameSecond, Commit: "keep",
+			Outcome: v1alpha3.CommitWindowOutcomeCommitted},
 	})
 
 	w.RecordWindow(opened(name, clock.Now(), configMapWrite("web", "a1")))
 	w.writeDue(context.Background())
 	assert.Equal(t, int64(1), writes(t, reader, outcomeGivenUp))
+	kept := get(t, c, name).Status
+	assert.Equal(t, "keep", kept.Commit)
+	assert.Equal(t, v1alpha3.CommitWindowOutcomeCommitted, kept.Outcome)
+}
+
+// A record that carries no window ID is never taken for this window's either.
+func TestWriter_ARecordWithoutAnIDIsNotAdopted(t *testing.T) {
+	name := testTarget + "-noid1"
+	w, c, clock := newTestWriter(t, interceptor.Funcs{}, &v1alpha3.CommitWindow{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace},
+		Status:     v1alpha3.CommitWindowStatus{Commit: "keep"},
+	})
+	w.RecordWindow(opened(name, clock.Now(), configMapWrite("web", "a1")))
+	w.writeDue(context.Background())
 	assert.Equal(t, "keep", get(t, c, name).Status.Commit)
+	assert.False(t, w.open(types.NamespacedName{Namespace: testNamespace, Name: name}))
+}
+
+// Two windows that draw one name in the same process never share a record: the second's updates are
+// dropped, and the first's record is written as its own.
+func TestWriter_TwoWindowsOfOneNameNeverMerge(t *testing.T) {
+	reader := initMetrics(t)
+	w, c, clock := newTestWriter(t, interceptor.Funcs{})
+	name := testTarget + "-twins"
+	w.RecordWindow(opened(name, clock.Now(), configMapWrite("web", "a1")))
+
+	twin := opened(name, clock.Now(), configMapWrite("other", "b1"))
+	twin.ID = "id-the-twin"
+	w.RecordWindow(twin)
+	twinWrite := wrote(name, clock.Now(), configMapWrite("other", "b2"))
+	twinWrite.ID = twin.ID
+	w.RecordWindow(twinWrite)
+	twinEnd := ended(name, clock.Now(), v1alpha3.CommitWindowOutcomeDropped)
+	twinEnd.ID = twin.ID
+	w.RecordWindow(twinEnd)
+
+	w.writeDue(context.Background())
+	assert.Equal(t, int64(1), writes(t, reader, outcomeGivenUp))
+	window := get(t, c, name)
+	assert.Equal(t, windowID(name), window.Annotations[v1alpha3.CommitWindowIDAnnotation])
+	assert.Equal(t, int32(1), window.Status.WriteCount)
+	assert.Empty(t, window.Status.Outcome, "the twin's outcome is not this window's")
+	require.Len(t, window.Status.Objects, 1)
+	assert.Equal(t, "web", window.Status.Objects[0].Name)
+}
+
+// A window that ended has its delete-after time stamped before its outcome is written: when the
+// outcome's write fails, the record is left without one, and the next write finishes it.
+func TestWriter_TheDeleteAfterTimeIsStampedBeforeTheOutcome(t *testing.T) {
+	var failStatus atomic.Bool
+	w, c, clock := newTestWriter(t, interceptor.Funcs{
+		SubResourceUpdate: func(ctx context.Context, c client.Client, _ string, obj client.Object,
+			_ ...client.SubResourceUpdateOption) error {
+			if failStatus.Load() {
+				return errors.New("the API server is away")
+			}
+			return c.Status().Update(ctx, obj)
+		},
+	})
+	ctx := context.Background()
+	name := testTarget + "-order"
+	w.RecordWindow(opened(name, clock.Now(), configMapWrite("web", "a1")))
+	w.writeDue(ctx)
+
+	failStatus.Store(true)
+	w.RecordWindow(closed(name, clock.Now()))
+	w.RecordWindow(ended(name, clock.Now(), v1alpha3.CommitWindowOutcomeCommitted))
+	w.writeDue(ctx)
+	window := get(t, c, name)
+	assert.Empty(t, window.Status.Outcome, "the outcome's write failed")
+	assert.Contains(t, window.Annotations, v1alpha3.DeleteAfterAnnotation, "the stamp went first")
+
+	failStatus.Store(false)
+	clock.advance(retryBase)
+	w.writeDue(ctx)
+	assert.Equal(t, v1alpha3.CommitWindowOutcomeCommitted, get(t, c, name).Status.Outcome)
 }
 
 // RecordWindow never waits for the API server: a create that hangs holds up the writer, never the

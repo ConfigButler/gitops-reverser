@@ -45,8 +45,10 @@ const (
 type WindowUpdate struct {
 	Kind WindowUpdateKind
 	// Name is the window's record name, chosen when it opened. Namespace and GitTarget are its
-	// GitTarget's.
+	// GitTarget's. ID is a UUID drawn when the window opened: two windows can draw one name, never one
+	// ID, so a record is the window's only when it carries its ID.
 	Name      string
+	ID        string
 	Namespace string
 	GitTarget string
 	// At is when the worker decided, on its clock.
@@ -126,13 +128,20 @@ type WindowRequestRecord struct {
 // window's record.
 type windowRef struct {
 	name      string
+	id        string
 	namespace string
 	gitTarget string
 }
 
+// ref is what a decided write carries of window.
+func (w *openWindow) ref() *windowRef {
+	return &windowRef{name: w.name, id: w.id, namespace: w.GitTargetNamespace, gitTarget: w.GitTarget}
+}
+
 // windowNameSuffixLength is how many random characters follow the GitTarget's name in a window's
-// record name.
-const windowNameSuffixLength = 5
+// record name: 27^8, about 2.8e11 names per GitTarget. A collision is still possible; the window's ID
+// is what keeps one window's record from taking another's (WindowUpdate.ID).
+const windowNameSuffixLength = 8
 
 // maxWindowNamePrefix keeps a record name within the 253 characters a Kubernetes name may have.
 const maxWindowNamePrefix = 253 - 1 - windowNameSuffixLength
@@ -210,7 +219,7 @@ func (w *BranchWorker) recordWindow(update WindowUpdate) {
 
 // windowUpdate is an update of kind about window.
 func windowUpdate(kind WindowUpdateKind, window *openWindow) WindowUpdate {
-	return WindowUpdate{Kind: kind, Name: window.name, Namespace: window.GitTargetNamespace,
+	return WindowUpdate{Kind: kind, Name: window.name, ID: window.id, Namespace: window.GitTargetNamespace,
 		GitTarget: window.GitTarget}
 }
 
@@ -259,7 +268,7 @@ func (w *BranchWorker) recordWindowEnded(
 	if ref == nil {
 		return
 	}
-	w.recordWindow(WindowUpdate{Kind: WindowEnded, Name: ref.name, Namespace: ref.namespace,
+	w.recordWindow(WindowUpdate{Kind: WindowEnded, Name: ref.name, ID: ref.id, Namespace: ref.namespace,
 		GitTarget: ref.gitTarget, Outcome: outcome, Message: message})
 }
 
@@ -277,7 +286,7 @@ func (l *branchWorkerEventLoop) recordPushedWindows() {
 			l.w.recordWindowEnded(ref, configv1alpha3.CommitWindowOutcomeNoChange, "")
 			continue
 		}
-		l.w.recordWindow(WindowUpdate{Kind: WindowEnded, Name: ref.name, Namespace: ref.namespace,
+		l.w.recordWindow(WindowUpdate{Kind: WindowEnded, Name: ref.name, ID: ref.id, Namespace: ref.namespace,
 			GitTarget: ref.gitTarget, Outcome: configv1alpha3.CommitWindowOutcomeCommitted,
 			Commit: pendingWrite.CommitSHA.String(), Retained: retainedVersions(pendingWrite)})
 	}

@@ -46,8 +46,11 @@ type openWindow struct {
 	// finalize its outcome is resolved (Committed once the carrying write pushes).
 	pendingCR *commitRequestID
 
-	// name is the window's record name (newWindowName), chosen when it opened.
+	// name is the window's record name (newWindowName), chosen when it opened. Names are short enough
+	// to collide in time, so id, a UUID drawn at the same moment, is what identifies the window's
+	// record: the writer never takes a record with another id for this window's.
 	name string
+	id   string
 	// timerSources is the timers in force as the window's record shows them: each value and where
 	// it came from.
 	timerSources WindowTimersRecord

@@ -125,19 +125,31 @@ func (w *Writer) NeedLeaderElection() bool { return true }
 
 // RecordWindow holds update for its window's record. It never blocks on the API server: it changes
 // the record in memory and returns. An update of a window the writer holds no record of, other than
-// its opening, is dropped: the record was given up, and the sweep marks it Interrupted.
+// its opening, is dropped: the record was given up, and the sweep marks it Interrupted. An update
+// whose ID differs from the record held under its name is another window's, and is dropped too.
 func (w *Writer) RecordWindow(update git.WindowUpdate) {
 	key := types.NamespacedName{Namespace: update.Namespace, Name: update.Name}
 	w.mu.Lock()
 	r := w.records[key]
-	if r == nil {
-		if update.Kind != git.WindowOpened {
-			w.mu.Unlock()
-			return
-		}
+	switch {
+	case r == nil && update.Kind == git.WindowOpened:
 		w.seq++
 		r = newRecord(update, w.seq)
 		w.records[key] = r
+	case r == nil:
+		// Given up: the sweep marks it Interrupted.
+		w.mu.Unlock()
+		return
+	case r.id != update.ID:
+		// Another window drew the same name while this one's record is held: its updates never merge
+		// into this record. The newcomer gets none, and the sweep never sees it.
+		w.mu.Unlock()
+		if update.Kind == git.WindowOpened {
+			countWrite(outcomeGivenUp)
+			w.log.Info("Gave up a CommitWindow record: another window's record holds its name",
+				"commitWindow", key.String())
+		}
+		return
 	}
 	r.apply(update)
 	w.limit()
@@ -171,14 +183,6 @@ func (w *Writer) limit() {
 			"commitWindow", victim.key.String(), "outcome", string(victim.status.Outcome),
 			"held", len(w.records), "limit", w.MaxUnwritten)
 	}
-}
-
-// open reports whether the writer holds the record of the window key names.
-func (w *Writer) open(key types.NamespacedName) bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	_, ok := w.records[key]
-	return ok
 }
 
 // Start writes the records and runs the sweep until ctx ends.
@@ -324,8 +328,11 @@ func backoff(failures int) time.Duration {
 	return min(d, retryMax)
 }
 
-// write writes one record: it creates the CommitWindow when it does not exist yet, writes its status,
-// and stamps its delete-after time once it ended. It returns the CommitWindow as last written.
+// write writes one record: it creates the CommitWindow when it does not exist yet and writes its
+// status. A window that ended has its delete-after time stamped BEFORE its outcome is written, so a
+// record with an outcome and no delete-after time is one somebody kept on purpose: a failure between
+// the two writes leaves a record without an outcome, which this writer, or the sweep, finishes later.
+// It returns the CommitWindow as last written.
 func (w *Writer) write(ctx context.Context, j job) (*v1alpha3.CommitWindow, error) {
 	current := j.current
 	if current == nil {
@@ -335,18 +342,19 @@ func (w *Writer) write(ctx context.Context, j job) (*v1alpha3.CommitWindow, erro
 		}
 		current = created
 	}
-	current, err := w.writeStatus(ctx, current, j.status)
-	if err != nil {
-		return nil, err
-	}
 	if j.terminal {
-		return w.stampDeleteAfter(ctx, current, j.endedAt)
+		stamped, err := w.stampDeleteAfter(ctx, current, j.r.id, j.endedAt)
+		if err != nil {
+			return nil, err
+		}
+		current = stamped
 	}
-	return current, nil
+	return w.writeStatus(ctx, current, j.r.id, j.status)
 }
 
-// create creates the CommitWindow, owned by its GitTarget, which is read from the cache for its UID.
-// A window that ended before it was first written gets its delete-after time on creation.
+// create creates the CommitWindow, owned by its GitTarget, which is read from the cache for its UID,
+// and carrying the window's ID. A window that ended before it was first written gets its delete-after
+// time on creation.
 func (w *Writer) create(ctx context.Context, j job) (*v1alpha3.CommitWindow, error) {
 	r := j.r
 	target := &v1alpha3.GitTarget{}
@@ -365,8 +373,9 @@ func (w *Writer) create(ctx context.Context, j job) (*v1alpha3.CommitWindow, err
 	}
 	window := &v1alpha3.CommitWindow{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      r.key.Name,
-			Namespace: r.key.Namespace,
+			Name:        r.key.Name,
+			Namespace:   r.key.Namespace,
+			Annotations: map[string]string{v1alpha3.CommitWindowIDAnnotation: r.id},
 			OwnerReferences: []metav1.OwnerReference{{
 				APIVersion: v1alpha3.GroupVersion.String(),
 				Kind:       "GitTarget",
@@ -378,14 +387,16 @@ func (w *Writer) create(ctx context.Context, j job) (*v1alpha3.CommitWindow, err
 	}
 	window.Spec.GitTargetRef.Name = r.gitTarget
 	if j.terminal && w.TTL > 0 {
-		window.Annotations = map[string]string{v1alpha3.DeleteAfterAnnotation: w.deleteAfter(j.endedAt)}
+		window.Annotations[v1alpha3.DeleteAfterAnnotation] = w.deleteAfter(j.endedAt)
 	}
 	err := w.client.Create(ctx, window)
 	switch {
 	case err == nil:
 		return window, nil
 	case apierrors.IsAlreadyExists(err):
-		return w.adopt(ctx, j)
+		// An earlier create of this record landed and its answer was lost, or another window drew the
+		// same name: only the ID tells the two apart.
+		return w.reread(ctx, r.key, r.id)
 	case apierrors.IsNotFound(err):
 		// The namespace is gone.
 		return nil, errGone
@@ -394,28 +405,37 @@ func (w *Writer) create(ctx context.Context, j job) (*v1alpha3.CommitWindow, err
 	}
 }
 
-// adopt reads the CommitWindow a create found already there: an earlier create of this record that
-// landed and whose answer was lost, or another window's record that drew the same name.
-func (w *Writer) adopt(ctx context.Context, j job) (*v1alpha3.CommitWindow, error) {
-	existing := &v1alpha3.CommitWindow{}
-	if err := w.apiReader.Get(ctx, j.r.key, existing); err != nil {
-		return nil, fmt.Errorf("read %s after its create found it: %w", j.r.key, err)
+// reread reads the CommitWindow key names, uncached, and returns it only when it records the window
+// id: errNameTaken when it records another, or carries no ID at all, and errGone when it is gone.
+func (w *Writer) reread(ctx context.Context, key types.NamespacedName, id string) (*v1alpha3.CommitWindow, error) {
+	fresh := &v1alpha3.CommitWindow{}
+	if err := w.apiReader.Get(ctx, key, fresh); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, errGone
+		}
+		return nil, fmt.Errorf("read %s: %w", key, err)
 	}
-	if opened := existing.Status.OpenedAt; opened != nil && !sameSecond(opened, j.status.OpenedAt) {
+	if !recordsWindow(fresh, id) {
 		return nil, errNameTaken
 	}
-	return existing, nil
+	return fresh, nil
+}
+
+// recordsWindow reports whether window is the record of the window id.
+func recordsWindow(window *v1alpha3.CommitWindow, id string) bool {
+	return id != "" && window.Annotations[v1alpha3.CommitWindowIDAnnotation] == id
 }
 
 // writeStatus replaces current's status with status, conditional on current's resourceVersion: a
-// conflict reads the CommitWindow again and retries.
+// conflict reads the CommitWindow again, checks it is still the window id's record, and retries.
 func (w *Writer) writeStatus(
-	ctx context.Context, current *v1alpha3.CommitWindow, status v1alpha3.CommitWindowStatus,
+	ctx context.Context, current *v1alpha3.CommitWindow, id string, status v1alpha3.CommitWindowStatus,
 ) (*v1alpha3.CommitWindow, error) {
 	key := client.ObjectKeyFromObject(current)
 	for range maxConflicts {
 		next := current.DeepCopy()
 		next.Status = *status.DeepCopy()
+		stampGeneration(&next.Status, next.Generation)
 		err := w.client.Status().Update(ctx, next)
 		switch {
 		case err == nil:
@@ -425,12 +445,9 @@ func (w *Writer) writeStatus(
 		case !apierrors.IsConflict(err):
 			return nil, fmt.Errorf("write the status of %s: %w", key, err)
 		}
-		fresh := &v1alpha3.CommitWindow{}
-		if err := w.apiReader.Get(ctx, key, fresh); err != nil {
-			if apierrors.IsNotFound(err) {
-				return nil, errGone
-			}
-			return nil, fmt.Errorf("read %s: %w", key, err)
+		fresh, err := w.reread(ctx, key, id)
+		if err != nil {
+			return nil, err
 		}
 		current = fresh
 	}
@@ -438,13 +455,31 @@ func (w *Writer) writeStatus(
 }
 
 // stampDeleteAfter writes the delete-after time onto a CommitWindow that ended, unless it carries one
-// already: a value somebody set wins.
+// already: a value somebody set wins. The patch is conditional on current's resourceVersion; a conflict
+// reads the record again, and a record that took a delete-after time meanwhile keeps it.
 func (w *Writer) stampDeleteAfter(
-	ctx context.Context, current *v1alpha3.CommitWindow, endedAt time.Time,
+	ctx context.Context, current *v1alpha3.CommitWindow, id string, endedAt time.Time,
 ) (*v1alpha3.CommitWindow, error) {
 	if w.TTL <= 0 {
 		return current, nil
 	}
+	key := client.ObjectKeyFromObject(current)
+	for range maxConflicts {
+		next, err := w.stampOnce(ctx, current, endedAt)
+		if err == nil || !apierrors.IsConflict(err) {
+			return next, err
+		}
+		if current, err = w.reread(ctx, key, id); err != nil {
+			return nil, err
+		}
+	}
+	return nil, fmt.Errorf("stamp the delete-after time of %s: it kept changing under the write", key)
+}
+
+// stampOnce is one conditional attempt of stampDeleteAfter. A conflict is returned as is.
+func (w *Writer) stampOnce(
+	ctx context.Context, current *v1alpha3.CommitWindow, endedAt time.Time,
+) (*v1alpha3.CommitWindow, error) {
 	if _, set := current.Annotations[v1alpha3.DeleteAfterAnnotation]; set {
 		return current, nil
 	}
@@ -453,12 +488,14 @@ func (w *Writer) stampDeleteAfter(
 		next.Annotations = map[string]string{}
 	}
 	next.Annotations[v1alpha3.DeleteAfterAnnotation] = w.deleteAfter(endedAt)
-	err := w.client.Patch(ctx, next, client.MergeFrom(current))
+	err := w.client.Patch(ctx, next, client.MergeFromWithOptions(current, client.MergeFromWithOptimisticLock{}))
 	switch {
 	case err == nil:
 		return next, nil
 	case apierrors.IsNotFound(err):
 		return nil, errGone
+	case apierrors.IsConflict(err):
+		return nil, err
 	default:
 		return nil, fmt.Errorf("stamp the delete-after time of %s: %w", client.ObjectKeyFromObject(current), err)
 	}
@@ -479,12 +516,4 @@ func countWrite(outcome string) {
 	}
 	telemetry.CommitWindowRecordWritesTotal.Add(context.Background(), 1,
 		metric.WithAttributes(attribute.String("outcome", outcome)))
-}
-
-// sameSecond reports whether a and b are the same time to the second, as the API server stores one.
-func sameSecond(a, b *metav1.Time) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return a.Unix() == b.Unix()
 }

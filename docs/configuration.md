@@ -3600,7 +3600,12 @@ shop-apps-q4w9z   flux-controller                              2                
 | `Refused` | Its commit was built and then refused, for example on a branch that moved; `message` says why |
 | `Interrupted` | The outcome was never recorded, because GitOps Reverser stopped or gave up updating the record. The commit may have reached the remote anyway |
 
-A record has no conditions: a window ends once, and `outcome` says how. Resyncs, snapshots,
+The record carries `Ready`, `Reconciling` and `Stalled`, which move one way, as a `Job`'s do: while
+the window collects, reason `CollectingWindow`, and once it closed, `WaitingForPush`, both
+`Ready=Unknown`; then `Ready=True` for `Committed` and `NoChange`, and `Ready=False` with
+`Stalled=True` for `Dropped`, `Refused` and `Interrupted`, the outcome as the reason. `Interrupted`
+means the record cannot show the window succeeded, not that Git refused the commit. `kubectl wait
+--for=condition=Ready commitwindow/<name>` waits for a window to succeed. Resyncs, snapshots,
 reconcile and bootstrap commits, and the empty commit of a save no window reached have no window, and
 so no record. Records are never mirrored to Git, whatever a `WatchRule` selects.
 
