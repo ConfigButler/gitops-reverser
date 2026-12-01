@@ -38,6 +38,7 @@ import (
 	configbutleraiv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 	"github.com/ConfigButler/gitops-reverser/internal/applier"
 	"github.com/ConfigButler/gitops-reverser/internal/attribution"
+	"github.com/ConfigButler/gitops-reverser/internal/commitwindow"
 	"github.com/ConfigButler/gitops-reverser/internal/controller"
 	"github.com/ConfigButler/gitops-reverser/internal/git"
 	"github.com/ConfigButler/gitops-reverser/internal/kubeconfig"
@@ -195,6 +196,13 @@ func main() {
 		ctrl.Log.WithName("applier").WithName("status"))
 	fatalIfErr(mgr.Add(claimStatusWriter), "unable to add applier claim status writer to manager")
 	workerManager.SetApplierClaimStatusWriter(claimStatusWriter)
+	// Every commit window a worker opens gets a CommitWindow record, written off its queue. The
+	// writer lists CommitWindows uncached: nothing in the operator watches them.
+	commitWindowWriter := commitwindow.NewWriter(mgr.GetClient(), mgr.GetAPIReader(),
+		ctrl.Log.WithName("commitwindows"))
+	commitWindowWriter.TTL = cfg.commitWindowTTL
+	fatalIfErr(mgr.Add(commitWindowWriter), "unable to add CommitWindow writer to manager")
+	workerManager.SetWindowRecorder(commitWindowWriter)
 
 	// WatchRule controller (with WatchManager reference for dynamic reconciliation)
 	fatalIfErr((&controller.WatchRuleReconciler{
@@ -492,6 +500,7 @@ type appConfig struct {
 	attributionGrace            time.Duration
 	gitRefreshInterval          time.Duration
 	commitRequestTTL            time.Duration
+	commitWindowTTL             time.Duration
 	attributionMaxFactsPerType  int
 	attributionMaxFacts         int
 	attributionCollectionWindow time.Duration
@@ -633,6 +642,11 @@ func parseFlagsWithArgs(fs *flag.FlagSet, args []string) (appConfig, error) {
 			"them). The deletion time is written onto the request as the "+
 			controller.CommitRequestDeleteAfterAnnotation+" annotation when it finishes; remove or edit "+
 			"that annotation to keep the request or move its deletion.")
+	fs.DurationVar(&cfg.commitWindowTTL, "commit-window-ttl", commitwindow.DefaultTTL,
+		"How long a CommitWindow is kept once its outcome is recorded (duration string; default 48h, 0 "+
+			"keeps them). The deletion time is written onto the record as the "+
+			configbutleraiv1alpha3.DeleteAfterAnnotation+" annotation; remove or edit that annotation to "+
+			"keep the record or move its deletion.")
 	fs.DurationVar(&cfg.gitRefreshInterval, "git-refresh-interval", controller.DefaultGitRefreshInterval,
 		"How often an IDLE GitTarget re-proves where its branch is on the remote (duration string; "+
 			"default 10m, 0 disables it). A target that is publishing renews that knowledge on every "+
@@ -739,6 +753,9 @@ func parseFlagsWithArgs(fs *flag.FlagSet, args []string) (appConfig, error) {
 	// says that.
 	if cfg.commitRequestTTL < 0 {
 		return appConfig{}, fmt.Errorf("commit-request-ttl must be >= 0, got %s", cfg.commitRequestTTL)
+	}
+	if cfg.commitWindowTTL < 0 {
+		return appConfig{}, fmt.Errorf("commit-window-ttl must be >= 0, got %s", cfg.commitWindowTTL)
 	}
 
 	bufferQuantity, err := resource.ParseQuantity(branchBufferMaxSizeFlag)

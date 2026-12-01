@@ -60,7 +60,7 @@ spec:
           spec is immutable, and status.commit reports the commit once it is on the
           remote.
 
-          Schema revision 3, compatible from revision 2.
+          Schema revision 4, compatible from revision 2.
         properties:
           apiVersion:
             description: |-
@@ -295,6 +295,23 @@ spec:
                 description: Commit is the commit hash. Set once the commit is pushed
                   (Pushed=True).
                 type: string
+              commitWindow:
+                description: |-
+                  CommitWindow names the CommitWindow this request attached to, on the
+                  cluster GitOps Reverser runs in. Set once the request ends, whatever its
+                  outcome. Omitted when the request never attached to a window.
+                properties:
+                  name:
+                    description: Name is the CommitWindow's name.
+                    type: string
+                  namespace:
+                    description: 'Namespace is the CommitWindow''s namespace: its
+                      GitTarget''s.'
+                    type: string
+                required:
+                - name
+                - namespace
+                type: object
               conditions:
                 description: |-
                   Conditions are the latest observations of this CommitRequest's state.

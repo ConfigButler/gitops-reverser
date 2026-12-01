@@ -70,6 +70,7 @@ rules:
   - argocdclaims/status
   - clusterwatchrules/status
   - commitrequests/status
+  - commitwindows/status
   - fluxclaims/status
   - gitbranches/status
   - gitproviders/status
@@ -106,6 +107,17 @@ rules:
   - list
   - patch
   - watch
+- apiGroups:
+  - configbutler.ai
+  resources:
+  - commitwindows
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
 - apiGroups:
   - configbutler.ai
   resources:

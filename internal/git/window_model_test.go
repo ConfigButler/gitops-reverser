@@ -1225,6 +1225,10 @@ type windowModelRun struct {
 	firstSave int
 	// sent records that an apply was sent since it was last cleared.
 	sent bool
+	// recorder is every worker's window recorder, and workers every worker the run started, so a save
+	// a worker before a restart resolved is still found.
+	recorder *recordingRecorder
+	workers  []*BranchWorker
 }
 
 func newWindowModelRun(t *testing.T, seed int64) *windowModelRun {
@@ -1249,6 +1253,9 @@ func newWindowModelRun(t *testing.T, seed int64) *windowModelRun {
 	r.profile = []windowModelProfile{outageProfile, wideProfile, concurrentProfile}[seed%3]
 	r.clock = useTestClock(f.worker)
 	r.logs = captureInfo(f.worker)
+	r.recorder = &recordingRecorder{}
+	f.worker.windowRecorder = r.recorder
+	r.workers = []*BranchWorker{f.worker}
 	f.loop.defaultWindow = commitWindowDefaults{idleTimeout: modelIdle, maxDuration: modelMax}
 	r.base = gitIn(t, f.repoDir, "rev-parse", "main")
 	r.knownTip = r.base
@@ -1806,6 +1813,8 @@ func (r *windowModelRun) restart() {
 		nil, BranchWorkerLimits{})
 	w.Log, w.ctx, w.GitBranch, w.mapper, w.clock = old.Log, old.ctx, old.GitBranch, old.mapper, old.clock
 	w.applyRequester = old.applyRequester
+	w.windowRecorder = old.windowRecorder
+	r.workers = append(r.workers, w)
 	require.NoError(r.t, os.RemoveAll(w.repoRootPath()))
 	require.NoError(r.t, w.ensureRepositoryInitialized(w.ctx))
 	loop := newBranchWorkerEventLoop(w, time.Hour)
@@ -2316,6 +2325,53 @@ func (r *windowModelRun) drained() {
 	}
 	r.checkTree()
 	r.checkGiven()
+	r.checkWindowRecords()
+}
+
+// checkWindowRecords checks the CommitWindow records the workers handed on: every window opened ends
+// with exactly one outcome, after its close, and every save that attached and its window name each
+// other.
+func (r *windowModelRun) checkWindowRecords() {
+	r.t.Helper()
+	attachedTo := map[string]string{}
+	for _, name := range r.recorder.names() {
+		r.checkWindowRecord(name, attachedTo)
+	}
+	for request, window := range attachedTo {
+		for _, worker := range r.workers {
+			res, resolved := worker.LookupCommitRequestOutcome("default", request, "uid-"+request)
+			if resolved && (res.Window == nil || res.Window.Name != window) {
+				r.failf("%s attached to window %s, and its outcome names %v", request, window, res.Window)
+			}
+		}
+	}
+}
+
+// checkWindowRecord checks that the window name closed once and then ended once, and notes in
+// attachedTo the save that attached to it.
+func (r *windowModelRun) checkWindowRecord(name string, attachedTo map[string]string) {
+	r.t.Helper()
+	ended, closed := 0, 0
+	for _, update := range r.recorder.of(name) {
+		switch update.Kind {
+		case WindowEnded:
+			ended++
+		case WindowClosed:
+			closed++
+			if ended > 0 {
+				r.failf("window %s closed after its outcome", name)
+			}
+		case WindowAttached:
+			if _, twice := attachedTo[update.Request.Name]; twice {
+				r.failf("%s attached to two windows", update.Request.Name)
+			}
+			attachedTo[update.Request.Name] = name
+		case WindowOpened, WindowWrite:
+		}
+	}
+	if ended != 1 || closed != 1 {
+		r.failf("window %s closed %d times and ended %d times, not once each", name, closed, ended)
+	}
 }
 
 // checkGiven checks that the saves given back at shutdown have no outcome and no phase.

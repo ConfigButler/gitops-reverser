@@ -327,3 +327,10 @@ kinds:
           pushed, instead of after the applier claim's `catchUpAfter`. The tip may hold later commits,
           and saves pushed close together can share one apply; the `Applied` condition reports it
 
+
+  - kind: CommitWindow
+    title: "`CommitWindow` (namespaced, written by GitOps Reverser): a record of one commit window"
+    intro: "Written by GitOps Reverser, one per commit window. See [commit window records](#commit-window-records)"
+    fields:
+      - path: gitTargetRef
+        doc: The `GitTarget` whose writes the window collects, in this namespace

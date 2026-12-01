@@ -387,6 +387,13 @@ func (l *branchWorkerEventLoop) attachToWindow(window *openWindow, pcr *pendingC
 	}
 	window.timers = timers
 	window.lastWriteAt = now
+	// The request replaces both timers: an idleTimeout it omits means no idle close.
+	window.timerSources = WindowTimersRecord{
+		Idle: timers.idle, NoIdle: timers.noIdle, IdleSource: v1alpha3.CommitWindowTimerSourceCommitRequest,
+		Max: pcr.maxDuration, MaxSource: v1alpha3.CommitWindowTimerSourceCommitRequest,
+	}
+	pcr.window = window.name
+	l.recordWindowAttached(window, pcr)
 	l.w.setCommitRequestPhase(id, PhaseCollectingWindow)
 	l.w.Log.Info("CommitRequest attached to open window",
 		"request", id.Namespace+"/"+id.Name,
@@ -527,6 +534,9 @@ func (l *branchWorkerEventLoop) resolveCommitRequest(id commitRequestID, result 
 	}
 	if pcr != nil {
 		result.Timing.AttachedAt, result.Timing.ClosedAt = pcr.attachedAt, pcr.closedAt
+		if pcr.window != "" {
+			result.Window = &WindowName{Name: pcr.window, Namespace: pcr.gitTargetNamespace}
+		}
 	}
 	result.Timing.ResolvedAt = l.w.now()
 	l.w.recordCommitRequestOutcome(id, result)

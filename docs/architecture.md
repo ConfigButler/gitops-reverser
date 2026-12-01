@@ -344,7 +344,7 @@ open their source watches through that context. The contexts are keyed by the pr
 `namespace/name` and are released when no `GitTarget` references them, so a provider deleted and
 recreated under the same name is a new connection.
 
-The applier is not one of the ten kinds. It belongs to Flux or Argo CD, lives in the cluster the
+The applier is not one of the operator's kinds. It belongs to Flux or Argo CD, lives in the cluster the
 applier claim's `spec.kubeProviderRef` names (the source cluster, or a management cluster), and is
 reached through that `KubeProvider`'s identity. The applier claim is ours: it holds the applier, and
 records the apply operation it started.

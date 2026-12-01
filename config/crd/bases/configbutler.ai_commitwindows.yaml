@@ -1,0 +1,427 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: commitwindows.configbutler.ai
+spec:
+  group: configbutler.ai
+  names:
+    kind: CommitWindow
+    listKind: CommitWindowList
+    plural: commitwindows
+    singular: commitwindow
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.author.username
+      name: Author
+      type: string
+    - jsonPath: .status.outcome
+      name: Outcome
+      type: string
+    - jsonPath: .status.closeReason
+      name: Reason
+      type: string
+    - jsonPath: .status.writeCount
+      name: Writes
+      type: integer
+    - jsonPath: .status.commit
+      name: Commit
+      type: string
+    - jsonPath: .status.branch
+      name: Branch
+      priority: 1
+      type: string
+    - jsonPath: .status.commitRequest.name
+      name: Request
+      priority: 1
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha3
+    schema:
+      openAPIV3Schema:
+        description: |-
+          CommitWindow records one commit window of a GitTarget: the writes it
+          collected, why it closed, and the commit it published, if any. GitOps
+          Reverser creates one for every window it opens, keeps it current while
+          the window collects, and deletes it 48 hours after its outcome by
+          default. Only GitOps Reverser writes it. A CommitRequest that attaches
+          to a window names it in status.commitWindow.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: spec defines the desired state of CommitWindow.
+            properties:
+              gitTargetRef:
+                description: |-
+                  GitTargetRef names the GitTarget whose writes the window collects, in
+                  the CommitWindow's namespace.
+                  Immutable: delete and recreate the CommitWindow to change it.
+                properties:
+                  name:
+                    description: Name of the referent.
+                    type: string
+                required:
+                - name
+                type: object
+            required:
+            - gitTargetRef
+            type: object
+            x-kubernetes-validations:
+            - message: spec is immutable
+              rule: self == oldSelf
+          status:
+            description: status defines the observed state of CommitWindow.
+            properties:
+              author:
+                description: |-
+                  Author is who made the window's writes, established from the audit
+                  event of the write that opened it.
+                properties:
+                  attribution:
+                    description: |-
+                      Attribution is how the author was established:
+
+                      - "Resolved": an audit event named the author.
+                      - "Unresolved": no audit event named one.
+                      - "NotAttempted": author attribution is off.
+                    enum:
+                    - Resolved
+                    - Unresolved
+                    - NotAttempted
+                    type: string
+                  username:
+                    description: |-
+                      Username is the Kubernetes username of the writes' author. Empty when
+                      no audit event named one.
+                    type: string
+                required:
+                - attribution
+                type: object
+              branch:
+                description: Branch is the branch the window commits to.
+                type: string
+              closeReason:
+                description: |-
+                  CloseReason is why the window closed:
+
+                  - "IdleTimeout", "MaxDuration": its timers ran out.
+                  - "AttachNext": a CommitRequest asked for the next window.
+                  - "PathConflict", "UnprovenFootprint", "OtherTarget", "SingleWindow",
+                    "FootprintFallback": a write outside the window closed it early.
+                  - "BufferLimit", "ResyncBeforeApply", "ForeignCommit", "ApplyDue",
+                    "Shutdown": the branch closed every window it held.
+                enum:
+                - IdleTimeout
+                - MaxDuration
+                - AttachNext
+                - PathConflict
+                - UnprovenFootprint
+                - OtherTarget
+                - SingleWindow
+                - FootprintFallback
+                - BufferLimit
+                - ResyncBeforeApply
+                - ForeignCommit
+                - ApplyDue
+                - Shutdown
+                type: string
+              closedAt:
+                description: ClosedAt is when the window stopped collecting writes.
+                format: date-time
+                type: string
+              commit:
+                description: Commit is the hash of the window's commit. Set once it
+                  is pushed.
+                type: string
+              commitRequest:
+                description: |-
+                  CommitRequest names the CommitRequest that attached to the window and
+                  gave its commit a message. Omitted when none did. Its
+                  status.commitWindow names this window.
+                properties:
+                  name:
+                    description: Name is the CommitRequest's name.
+                    type: string
+                  namespace:
+                    description: Namespace is the CommitRequest's namespace.
+                    type: string
+                  uid:
+                    description: UID is the CommitRequest's UID.
+                    type: string
+                required:
+                - name
+                - namespace
+                type: object
+              message:
+                description: |-
+                  Message says why the window ended "Dropped", "Refused" or
+                  "Interrupted".
+                type: string
+              objectCount:
+                description: |-
+                  ObjectCount is how many distinct objects the window's writes changed.
+                  Exact, even when status.objects is cut.
+                format: int32
+                type: integer
+              objects:
+                description: |-
+                  Objects are the objects the window's writes changed, in the order they
+                  were first written. Cut to keep the CommitWindow within its size
+                  limit; status.truncated says so.
+                items:
+                  description: |-
+                    CommitWindowObject is one Kubernetes object the window's writes changed.
+                    Several objects can share one file in Git, so an object is never
+                    identified by its path.
+                  properties:
+                    group:
+                      description: Group is the object's API group. Empty for the
+                        core group.
+                      type: string
+                    name:
+                      description: Name is the object's name.
+                      type: string
+                    namespace:
+                      description: Namespace is the object's namespace. Empty for
+                        a cluster-scoped object.
+                      type: string
+                    operation:
+                      description: |-
+                        Operation is what the latest write did to the object: "Create",
+                        "Update" or "Delete".
+                      enum:
+                      - Create
+                      - Update
+                      - Delete
+                      type: string
+                    path:
+                      description: |-
+                        Path is the file the object is written to when the GitTarget's folder
+                        holds no document for it yet. An object already in Git is written
+                        where its document lives.
+                      type: string
+                    requests:
+                      description: Requests are the requests observed changing the
+                        object, oldest first.
+                      items:
+                        description: CommitWindowObjectRequest is one request observed
+                          changing an object.
+                        properties:
+                          auditID:
+                            description: |-
+                              AuditID is the request's audit ID. Empty when no audit event was
+                              linked.
+                            type: string
+                          match:
+                            description: |-
+                              Match is how the audit event was linked, as the commit's trailers name
+                              it, such as "uid_version", "name_only" or "absent".
+                            type: string
+                          resourceVersion:
+                            description: ResourceVersion is the version of the object
+                              the request produced.
+                            type: string
+                          strength:
+                            description: |-
+                              Strength is how strong the link is:
+
+                              - "Strong": the event named the object's UID at this version, or
+                                deleted it.
+                              - "Weak": weaker evidence, such as the name alone.
+                              - "None": no event was linked.
+                            enum:
+                            - Strong
+                            - Weak
+                            - None
+                            type: string
+                        type: object
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    resource:
+                      description: Resource is the object's resource, in its plural
+                        form.
+                      type: string
+                    retainedVersion:
+                      description: |-
+                        RetainedVersion is the resourceVersion of the object the commit holds.
+                        Set once the commit is pushed; empty when the commit leaves the object
+                        unchanged.
+                      type: string
+                    uid:
+                      description: UID is the object's UID, when known.
+                      type: string
+                    version:
+                      description: Version is the API version the object was watched
+                        at.
+                      type: string
+                  required:
+                  - name
+                  - resource
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
+              openedAt:
+                description: OpenedAt is when the write that opened the window arrived.
+                format: date-time
+                type: string
+              openedBy:
+                description: OpenedBy is the write that opened the window.
+                properties:
+                  auditID:
+                    description: |-
+                      AuditID is the audit ID of the request that made the write. Empty when
+                      no audit event was linked to it.
+                    type: string
+                  group:
+                    description: Group is the object's API group. Empty for the core
+                      group.
+                    type: string
+                  name:
+                    description: Name is the object's name.
+                    type: string
+                  namespace:
+                    description: Namespace is the object's namespace. Empty for a
+                      cluster-scoped object.
+                    type: string
+                  resource:
+                    description: Resource is the object's resource, in its plural
+                      form.
+                    type: string
+                required:
+                - name
+                - resource
+                type: object
+              outcome:
+                description: |-
+                  Outcome is how the window ended. Empty while it collects, and while
+                  its commit waits to be pushed.
+
+                  - "Committed": its commit reached the remote; status.commit names it.
+                  - "NoChange": its writes already matched Git, so nothing was committed.
+                  - "Dropped": no commit was made; status.message says why.
+                  - "Refused": its commit was built and then refused, for example on a
+                    branch that moved; status.message says why.
+                  - "Interrupted": the outcome was never recorded, because GitOps
+                    Reverser stopped or gave up updating this record. The commit may have
+                    reached the remote anyway.
+                enum:
+                - Committed
+                - NoChange
+                - Dropped
+                - Refused
+                - Interrupted
+                type: string
+              pushedAt:
+                description: PushedAt is when the commit reached the remote.
+                format: date-time
+                type: string
+              requestCount:
+                description: |-
+                  RequestCount is how many distinct audit IDs the window's writes carry.
+                  Exact, even when requests are left out of status.objects.
+                format: int32
+                type: integer
+              timers:
+                description: |-
+                  Timers are the timers in force, each with its source. A CommitRequest
+                  that attaches replaces them all.
+                properties:
+                  closesAt:
+                    description: |-
+                      ClosesAt is when the timers close the window, as of the last update.
+                      A write moves it.
+                    format: date-time
+                    type: string
+                  idleTimeout:
+                    description: IdleTimeout closes the window this long after its
+                      last write.
+                    properties:
+                      source:
+                        description: |-
+                          Source is where the value came from: the GitTarget's spec.commit.window,
+                          the attached CommitRequest's spec.window, or the built-in default.
+                        enum:
+                        - GitTarget
+                        - CommitRequest
+                        - Default
+                        type: string
+                      value:
+                        description: |-
+                          Value is the timer's duration. Omitted with source "CommitRequest", when
+                          the request set no idleTimeout: the window then has no idle close.
+                        type: string
+                    required:
+                    - source
+                    type: object
+                  maxDuration:
+                    description: |-
+                      MaxDuration closes the window this long after it opened, or after a
+                      CommitRequest attached. When the idle timeout exceeds it, it fires
+                      first.
+                    properties:
+                      source:
+                        description: |-
+                          Source is where the value came from: the GitTarget's spec.commit.window,
+                          the attached CommitRequest's spec.window, or the built-in default.
+                        enum:
+                        - GitTarget
+                        - CommitRequest
+                        - Default
+                        type: string
+                      value:
+                        description: |-
+                          Value is the timer's duration. Omitted with source "CommitRequest", when
+                          the request set no idleTimeout: the window then has no idle close.
+                        type: string
+                    required:
+                    - source
+                    type: object
+                type: object
+              truncated:
+                description: 'Truncated says which lists were cut: requests first,
+                  then objects.'
+                properties:
+                  objects:
+                    description: |-
+                      Objects is true when status.objects holds fewer objects than
+                      status.objectCount.
+                    type: boolean
+                  requests:
+                    description: Requests is true when requests were left out of status.objects.
+                    type: boolean
+                type: object
+              writeCount:
+                description: |-
+                  WriteCount is how many writes the window took, before writes to the
+                  same object were combined.
+                format: int32
+                type: integer
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

@@ -7,6 +7,25 @@ guidance that the changelog's breaking-change entries link to.
 We are pre-1.0, so breaking changes bump the **minor** version (release-please is configured with
 `bump-minor-pre-major`) rather than the major. Read the relevant entry before upgrading across it.
 
+## Every commit window gets a `CommitWindow` record
+
+A new kind, `CommitWindow`, records each commit window: what it collected, why it closed, and how it
+ended, including the windows that ended without a commit. GitOps Reverser writes one per window in
+the window's `GitTarget` namespace, owned by the `GitTarget`, and deletes it 48 hours after its
+outcome (`--commit-window-ttl`, Helm `controllerManager.commitWindowTTL`; `0` keeps them). Apply the
+release's `crds.yaml` before the upgrade, as the
+[chart's upgrade steps](../charts/gitops-reverser/README.md#upgrading) describe: without the CRD, no
+record is written, and commits are unaffected. The operator's role gains `commitwindows` and
+`commitwindows/status`. A team that should read its windows needs `get`, `list` and `watch` on
+`commitwindows`; see [commit window records](configuration.md#commit-window-records).
+
+A `CommitRequest` names the window it attached to in `status.commitWindow` (`name`, `namespace`),
+whatever its outcome. The `CommitRequest` CRD is at schema revision 4, compatible from revision 2: a
+source cluster still on revision 3 serves its requests as before, and prunes the new field.
+
+In Go, `v1alpha3.CommitWindow`, the timers under `GitTarget.spec.commit.window`, is renamed
+`CommitWindowTimers`; the YAML is unchanged. `v1alpha3.CommitWindow` is the new kind.
+
 ## Commit messages end with trailers
 
 A commit's message ends with its [trailers](commit-messages.md#commit-trailers) after a blank line:

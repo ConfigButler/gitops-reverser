@@ -116,6 +116,15 @@ type FinalizeResult struct {
 	// Timing is when the worker reached each stage of the request, for
 	// commit_request_stage_duration_seconds. Zero in a field the request never reached.
 	Timing CommitRequestTiming
+	// Window names the CommitWindow record of the window the request attached to, whatever happened
+	// to it afterwards. Nil when the request never attached to a window.
+	Window *WindowName
+}
+
+// WindowName names a commit window's CommitWindow record: in its GitTarget's namespace.
+type WindowName struct {
+	Name      string
+	Namespace string
 }
 
 // CommitRequestTiming is when the worker reached each stage of a request, on this process's clock.
@@ -251,6 +260,8 @@ type pendingCommitRequest struct {
 	// closedEarlyBy is the reason a write outside the window this request is attached to closed it
 	// early (closedEarlyByAnotherWrite), empty otherwise. It is reported on the request's result.
 	closedEarlyBy windowFinalizeReason
+	// window is the record name of the window the request attached to; empty until it attaches.
+	window string
 	// attachedAt and closedAt are when the request was attached and when its window began to
 	// finalize (CommitRequestTiming). Zero until then.
 	attachedAt time.Time

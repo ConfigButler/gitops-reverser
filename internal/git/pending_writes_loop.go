@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 
+	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 	itypes "github.com/ConfigButler/gitops-reverser/internal/types"
 )
@@ -339,6 +340,7 @@ func (l *branchWorkerEventLoop) settleCommitted(i int) {
 		l.settleResyncApplied(i)
 	case !pendingWrite.retained():
 		l.removeAt(i)
+		l.w.recordWindowEnded(pendingWrite.window, configv1alpha3.CommitWindowOutcomeNoChange, "")
 	}
 }
 
@@ -447,7 +449,13 @@ func (l *branchWorkerEventLoop) settleFailedChange(pendingWrite PendingWrite, er
 	if errors.As(err, &violation) {
 		l.fallBackToSingleWindow(pendingWrite, violation)
 	}
-	if isRefusal, refused := l.w.reportPathRefusal(err, name, namespace, collection); isRefusal {
+	isRefusal, refused := l.w.reportPathRefusal(err, name, namespace, collection)
+	outcome := configv1alpha3.CommitWindowOutcomeDropped
+	if isRefusal || violation != nil {
+		outcome = configv1alpha3.CommitWindowOutcomeRefused
+	}
+	l.w.recordWindowEnded(pendingWrite.window, outcome, err.Error())
+	if isRefusal {
 		l.w.recordCommitFailure(commitFailureRefused)
 		l.reapplyForRefusal(name, namespace, err.Error(), refused,
 			refusalObservationForEvents(pendingWrite.Events, refused), collection)

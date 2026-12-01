@@ -1,0 +1,422 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package commitwindow
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	"github.com/ConfigButler/gitops-reverser/api/v1alpha3"
+	"github.com/ConfigButler/gitops-reverser/internal/git"
+	"github.com/ConfigButler/gitops-reverser/internal/telemetry"
+)
+
+const (
+	testNamespace = "shop"
+	testTarget    = "shop-apps"
+)
+
+// testClock is a clock the test moves.
+type testClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *testClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *testClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
+func newScheme(t *testing.T) *runtime.Scheme {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1alpha3.AddToScheme(scheme))
+	return scheme
+}
+
+func gitTarget() *v1alpha3.GitTarget {
+	return &v1alpha3.GitTarget{ObjectMeta: metav1.ObjectMeta{
+		Name: testTarget, Namespace: testNamespace, UID: types.UID("target-uid"),
+	}}
+}
+
+// newTestWriter is a Writer over a fake API server holding the GitTarget, on a clock the test moves.
+func newTestWriter(
+	t *testing.T,
+	funcs interceptor.Funcs,
+	objects ...client.Object,
+) (*Writer, client.Client, *testClock) {
+	t.Helper()
+	c := fake.NewClientBuilder().WithScheme(newScheme(t)).
+		WithStatusSubresource(&v1alpha3.CommitWindow{}).
+		WithObjects(append([]client.Object{gitTarget()}, objects...)...).
+		WithInterceptorFuncs(funcs).
+		Build()
+	w := NewWriter(c, c, logr.Discard())
+	clock := &testClock{now: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)}
+	w.now = clock.Now
+	return w, c, clock
+}
+
+func initMetrics(t *testing.T) *sdkmetric.ManualReader {
+	t.Helper()
+	reader, err := telemetry.InitTestExporter()
+	require.NoError(t, err)
+	return reader
+}
+
+func writes(t *testing.T, reader *sdkmetric.ManualReader, outcome string) int64 {
+	t.Helper()
+	value, _ := telemetry.CollectInt64Sum(reader, "gitopsreverser_commit_window_record_writes_total",
+		map[string]string{"outcome": outcome})
+	return value
+}
+
+// configMapWrite is a write of ConfigMap name, linked to the request auditID.
+func configMapWrite(name, auditID string) *git.WindowWriteRecord {
+	return &git.WindowWriteRecord{
+		Key:       git.WindowObjectKey{Resource: "configmaps", Namespace: testNamespace, Name: name},
+		Version:   "v1",
+		UID:       "uid-" + name,
+		Operation: "UPDATE",
+		Path:      testNamespace + "/configmaps/" + name + ".yaml",
+		Requests: []git.ObservedRequest{{
+			AuditID: auditID, Match: git.MatchUIDVersion, ResourceVersion: "1", UID: "uid-" + name,
+		}},
+	}
+}
+
+func update(kind git.WindowUpdateKind, name string, at time.Time) git.WindowUpdate {
+	return git.WindowUpdate{Kind: kind, Name: name, Namespace: testNamespace, GitTarget: testTarget, At: at}
+}
+
+func opened(name string, at time.Time, write *git.WindowWriteRecord) git.WindowUpdate {
+	u := update(git.WindowOpened, name, at)
+	u.Branch, u.Author, u.Attribution = "main", "jane", git.AttributionResolved
+	u.Write = write
+	u.Timers = &git.WindowTimersRecord{
+		Idle: 5 * time.Second, IdleSource: v1alpha3.CommitWindowTimerSourceGitTarget,
+		Max: time.Minute, MaxSource: v1alpha3.CommitWindowTimerSourceDefault, ClosesAt: at.Add(5 * time.Second),
+	}
+	return u
+}
+
+func wrote(name string, at time.Time, write *git.WindowWriteRecord) git.WindowUpdate {
+	u := update(git.WindowWrite, name, at)
+	u.Write = write
+	return u
+}
+
+func closed(name string, at time.Time) git.WindowUpdate {
+	u := update(git.WindowClosed, name, at)
+	u.CloseReason = v1alpha3.CommitWindowCloseIdleTimeout
+	return u
+}
+
+func ended(name string, at time.Time, outcome v1alpha3.CommitWindowOutcome) git.WindowUpdate {
+	u := update(git.WindowEnded, name, at)
+	u.Outcome = outcome
+	if outcome == v1alpha3.CommitWindowOutcomeCommitted {
+		u.Commit = "9f3c2d1"
+		u.Retained = map[git.WindowObjectKey]string{
+			{Resource: "configmaps", Namespace: testNamespace, Name: "web"}: "2",
+		}
+	}
+	return u
+}
+
+func get(t *testing.T, c client.Client, name string) *v1alpha3.CommitWindow {
+	t.Helper()
+	window := &v1alpha3.CommitWindow{}
+	require.NoError(t, c.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: name}, window))
+	return window
+}
+
+// A window's updates become its record: the latest state, written once for a burst, with exact
+// counts, the request that attached, the close and the outcome; the record is owned by its GitTarget
+// and stamped with its delete-after time.
+func TestWriter_RecordsAWindowFromOpenToOutcome(t *testing.T) {
+	reader := initMetrics(t)
+	w, c, clock := newTestWriter(t, interceptor.Funcs{})
+	ctx := context.Background()
+	name := testTarget + "-7k2xq"
+	start := clock.Now()
+
+	w.RecordWindow(opened(name, start, configMapWrite("web", "a1")))
+	w.RecordWindow(wrote(name, start, configMapWrite("web", "a2")))
+	w.RecordWindow(wrote(name, start, configMapWrite("web-config", "a2")))
+	attach := update(git.WindowAttached, name, start)
+	attach.Request = &git.WindowRequestRecord{Namespace: testNamespace, Name: "save-web", UID: "cr-uid"}
+	attach.Timers = &git.WindowTimersRecord{NoIdle: true, IdleSource: v1alpha3.CommitWindowTimerSourceCommitRequest,
+		Max: 2 * time.Second, MaxSource: v1alpha3.CommitWindowTimerSourceCommitRequest}
+	w.RecordWindow(attach)
+	w.writeDue(ctx)
+	assert.Equal(t, int64(1), writes(t, reader, outcomeWritten), "a burst is one write")
+
+	window := get(t, c, name)
+	require.Len(t, window.OwnerReferences, 1)
+	assert.Equal(t, types.UID("target-uid"), window.OwnerReferences[0].UID)
+	assert.Equal(t, "GitTarget", window.OwnerReferences[0].Kind)
+	assert.Equal(t, testTarget, window.Spec.GitTargetRef.Name)
+	status := window.Status
+	assert.Equal(t, "main", status.Branch)
+	assert.Equal(
+		t,
+		v1alpha3.CommitWindowAuthor{Username: "jane", Attribution: v1alpha3.CommitWindowAttributionResolved},
+		*status.Author,
+	)
+	assert.Equal(t, "a1", status.OpenedBy.AuditID)
+	assert.Equal(t, int32(3), status.WriteCount)
+	assert.Equal(t, int32(2), status.ObjectCount)
+	assert.Equal(t, int32(2), status.RequestCount)
+	require.Len(t, status.Objects, 2)
+	assert.Equal(t, "web", status.Objects[0].Name)
+	assert.Len(t, status.Objects[0].Requests, 2)
+	assert.Equal(t, v1alpha3.CommitWindowRequestStrengthStrong, status.Objects[0].Requests[0].Strength)
+	assert.Equal(t, v1alpha3.CommitWindowOperationUpdate, status.Objects[0].Operation)
+	assert.Equal(t, "save-web", status.CommitRequest.Name)
+	assert.Nil(t, status.Timers.IdleTimeout.Value, "a request that sets no idleTimeout has no idle close")
+	assert.Equal(t, v1alpha3.CommitWindowTimerSourceCommitRequest, status.Timers.MaxDuration.Source)
+	assert.Empty(t, status.Outcome)
+	assert.NotContains(t, window.Annotations, v1alpha3.DeleteAfterAnnotation, "an open window is never stamped")
+
+	clock.advance(3 * time.Second)
+	w.RecordWindow(closed(name, clock.Now()))
+	w.RecordWindow(ended(name, clock.Now(), v1alpha3.CommitWindowOutcomeCommitted))
+	w.writeDue(ctx)
+
+	window = get(t, c, name)
+	assert.Equal(t, v1alpha3.CommitWindowCloseIdleTimeout, window.Status.CloseReason)
+	assert.Equal(t, v1alpha3.CommitWindowOutcomeCommitted, window.Status.Outcome)
+	assert.Equal(t, "9f3c2d1", window.Status.Commit)
+	assert.NotNil(t, window.Status.PushedAt)
+	assert.Equal(t, "2", window.Status.Objects[0].RetainedVersion)
+	assert.Equal(t, clock.Now().Add(DefaultTTL).Format(time.RFC3339),
+		window.Annotations[v1alpha3.DeleteAfterAnnotation])
+	assert.False(t, w.open(client.ObjectKeyFromObject(window)), "a record written to its end is let go")
+}
+
+// An open window is written at most once a second; its close is written at once.
+func TestWriter_AnOpenWindowIsWrittenAtMostOnceASecond(t *testing.T) {
+	reader := initMetrics(t)
+	w, c, clock := newTestWriter(t, interceptor.Funcs{})
+	ctx := context.Background()
+	name := testTarget + "-pace1"
+
+	w.RecordWindow(opened(name, clock.Now(), configMapWrite("web", "a1")))
+	w.writeDue(ctx)
+	require.Equal(t, int64(1), writes(t, reader, outcomeWritten))
+
+	w.RecordWindow(wrote(name, clock.Now(), configMapWrite("web", "a2")))
+	next := w.writeDue(ctx)
+	assert.Equal(t, int64(1), writes(t, reader, outcomeWritten), "within the second, nothing more is written")
+	assert.Equal(t, clock.Now().Add(DefaultStatusInterval), next, "the writer wakes when the write is due")
+
+	clock.advance(DefaultStatusInterval)
+	w.writeDue(ctx)
+	assert.Equal(t, int64(2), writes(t, reader, outcomeWritten))
+	assert.Equal(t, int32(2), get(t, c, name).Status.WriteCount)
+
+	w.RecordWindow(wrote(name, clock.Now(), configMapWrite("web", "a3")))
+	w.RecordWindow(closed(name, clock.Now()))
+	w.writeDue(ctx)
+	assert.Equal(t, int64(3), writes(t, reader, outcomeWritten), "the close is written at once")
+	assert.NotNil(t, get(t, c, name).Status.ClosedAt)
+}
+
+// A window that ended is held until its record is written, and a failed write is tried again with
+// backoff.
+func TestWriter_AnEndedWindowIsHeldUntilWritten(t *testing.T) {
+	reader := initMetrics(t)
+	var fail atomic.Bool
+	fail.Store(true)
+	w, c, clock := newTestWriter(t, interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if fail.Load() {
+				return errors.New("the API server is away")
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+	})
+	ctx := context.Background()
+	name := testTarget + "-held1"
+
+	w.RecordWindow(opened(name, clock.Now(), configMapWrite("web", "a1")))
+	w.RecordWindow(closed(name, clock.Now()))
+	w.RecordWindow(ended(name, clock.Now(), v1alpha3.CommitWindowOutcomeNoChange))
+	next := w.writeDue(ctx)
+	assert.Equal(t, int64(1), writes(t, reader, outcomeRetried))
+	assert.Equal(t, clock.Now().Add(retryBase), next)
+	assert.True(t, w.open(types.NamespacedName{Namespace: testNamespace, Name: name}))
+
+	w.writeDue(ctx)
+	assert.Equal(t, int64(1), writes(t, reader, outcomeRetried), "not tried again before its backoff")
+
+	clock.advance(retryBase)
+	fail.Store(false)
+	w.writeDue(ctx)
+	window := get(t, c, name)
+	assert.Equal(t, v1alpha3.CommitWindowOutcomeNoChange, window.Status.Outcome)
+	assert.Contains(t, window.Annotations, v1alpha3.DeleteAfterAnnotation,
+		"a window that ended before it was first written is stamped on creation")
+	assert.False(t, w.open(types.NamespacedName{Namespace: testNamespace, Name: name}))
+}
+
+func TestBackoff_DoublesToItsLimit(t *testing.T) {
+	assert.Equal(t, retryBase, backoff(1))
+	assert.Equal(t, 2*retryBase, backoff(2))
+	assert.Equal(t, retryMax, backoff(30))
+}
+
+// Over its limit, the writer gives up the oldest window that ended first, counts it, and drops any
+// later update of it.
+func TestWriter_OverItsLimitTheOldestEndedWindowIsGivenUp(t *testing.T) {
+	reader := initMetrics(t)
+	w, _, clock := newTestWriter(t, interceptor.Funcs{})
+	w.MaxUnwritten = 2
+	now := clock.Now()
+
+	w.RecordWindow(opened("w-open1", now, configMapWrite("a", "1")))
+	w.RecordWindow(opened("w-ended", now, configMapWrite("b", "2")))
+	w.RecordWindow(ended("w-ended", now, v1alpha3.CommitWindowOutcomeNoChange))
+	w.RecordWindow(opened("w-open2", now, configMapWrite("c", "3")))
+
+	assert.Equal(t, int64(1), writes(t, reader, outcomeGivenUp))
+	key := func(name string) types.NamespacedName {
+		return types.NamespacedName{Namespace: testNamespace, Name: name}
+	}
+	assert.False(t, w.open(key("w-ended")), "the window that ended goes first, though not the oldest")
+	assert.True(t, w.open(key("w-open1")))
+	assert.True(t, w.open(key("w-open2")))
+
+	w.RecordWindow(opened("w-open3", now, configMapWrite("d", "4")))
+	assert.Equal(t, int64(2), writes(t, reader, outcomeGivenUp))
+	assert.False(t, w.open(key("w-open1")), "with none ended, the oldest goes")
+
+	w.RecordWindow(closed("w-open1", now))
+	assert.False(t, w.open(key("w-open1")), "a given-up window's later updates are dropped")
+}
+
+// A window of a GitTarget that is gone is let go without a record.
+func TestWriter_AWindowOfAGoneGitTargetIsLetGo(t *testing.T) {
+	w, c, clock := newTestWriter(t, interceptor.Funcs{})
+	ctx := context.Background()
+	require.NoError(t, c.Delete(ctx, gitTarget()))
+	name := testTarget + "-gone1"
+
+	w.RecordWindow(opened(name, clock.Now(), configMapWrite("web", "a1")))
+	w.writeDue(ctx)
+	assert.False(t, w.open(types.NamespacedName{Namespace: testNamespace, Name: name}))
+}
+
+// A record whose name another window's record holds is given up, never written over it.
+func TestWriter_ANameAnotherWindowHoldsIsGivenUp(t *testing.T) {
+	reader := initMetrics(t)
+	earlier := metav1.NewTime(time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC))
+	name := testTarget + "-taken"
+	w, c, clock := newTestWriter(t, interceptor.Funcs{}, &v1alpha3.CommitWindow{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace},
+		Status:     v1alpha3.CommitWindowStatus{OpenedAt: &earlier, Commit: "keep"},
+	})
+
+	w.RecordWindow(opened(name, clock.Now(), configMapWrite("web", "a1")))
+	w.writeDue(context.Background())
+	assert.Equal(t, int64(1), writes(t, reader, outcomeGivenUp))
+	assert.Equal(t, "keep", get(t, c, name).Status.Commit)
+}
+
+// RecordWindow never waits for the API server: a create that hangs holds up the writer, never the
+// caller.
+func TestWriter_ASlowAPIServerNeverBlocksTheCaller(t *testing.T) {
+	release := make(chan struct{})
+	w, _, clock := newTestWriter(t, interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	defer close(release)
+	w.SweepInterval = time.Hour
+	go func() { _ = w.Start(ctx) }()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := range 2000 {
+			name := testTarget + "-slow" + string(rune('a'+i%26))
+			w.RecordWindow(opened(name, clock.Now(), configMapWrite("web", "a1")))
+			w.RecordWindow(ended(name, clock.Now(), v1alpha3.CommitWindowOutcomeNoChange))
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("RecordWindow blocked behind a hanging API server")
+	}
+}
+
+// The size guard cuts the requests, then the objects, until the record fits; the counts stay exact.
+func TestFitStatus_CutsListsAndKeepsCounts(t *testing.T) {
+	r := newRecord(opened("big", time.Now(), nil), 1)
+	long := strings.Repeat("x", 200)
+	for i := range 3000 {
+		write := configMapWrite("object-"+strings.Repeat("o", 40)+string(rune('a'+i%26))+itoa(i), long+itoa(i))
+		for j := range 3 {
+			write.Requests = append(write.Requests, git.ObservedRequest{AuditID: long + itoa(i) + "-" + itoa(j)})
+		}
+		r.apply(wrote("big", time.Now(), write))
+	}
+	status := r.snapshot()
+	assert.LessOrEqual(t, statusSize(&status), maxStatusBytes)
+	require.NotNil(t, status.Truncated)
+	assert.True(t, status.Truncated.Requests)
+	assert.True(t, status.Truncated.Objects)
+	assert.Equal(t, int32(3000), status.ObjectCount, "the count stays exact")
+	assert.Equal(t, int32(12000), status.RequestCount)
+	assert.Equal(t, int32(3000), status.WriteCount)
+	assert.Less(t, len(status.Objects), 3000)
+
+	small := newRecord(opened("small", time.Now(), configMapWrite("web", "a1")), 2)
+	small.apply(wrote("small", time.Now(), configMapWrite("web", "a1")))
+	fitted := small.snapshot()
+	assert.Nil(t, fitted.Truncated, "a record that fits is not cut")
+}
+
+func itoa(i int) string {
+	if i == 0 {
+		return "0"
+	}
+	var b []byte
+	for ; i > 0; i /= 10 {
+		b = append([]byte{byte('0' + i%10)}, b...)
+	}
+	return string(b)
+}

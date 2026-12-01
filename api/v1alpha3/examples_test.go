@@ -139,6 +139,8 @@ func newExampleObject(kind string) any {
 		return &ClusterWatchRule{}
 	case "CommitRequest":
 		return &CommitRequest{}
+	case "CommitWindow":
+		return &CommitWindow{}
 	case ApplierClaimKindFlux:
 		return &FluxClaim{}
 	case ApplierClaimKindArgoCD:

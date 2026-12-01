@@ -149,7 +149,10 @@ type BranchWorker struct {
 	applyRequester ApplyRequester
 	// claimStatus writes each applier's operation to its applier claim's status; nil writes nothing.
 	claimStatus ApplierClaimStatusWriter
-	inbox       applyInbox
+	// windowRecorder keeps a CommitWindow record of each window the loop decides about
+	// (window_recorder.go); nil records nothing.
+	windowRecorder WindowRecorder
+	inbox          applyInbox
 	// applyWake wakes the loop to service the appliers without queueing a work item: an attempt
 	// reported back.
 	applyWake chan struct{}
@@ -1420,12 +1423,13 @@ func (l *branchWorkerEventLoop) appendLiveEvent(event Event) {
 				"decision", decisionWindowOpened)
 			// One window, one GitTarget: snapshot that target's timers now, so a later edit to the
 			// target never moves a deadline already running.
-			timers := l.w.commitWindowFor(
+			timers, sources := l.w.commitWindowWithSources(
 				l.w.ctx, event.GitTargetName, event.GitTargetNamespace, l.defaultWindow)
 			window.timers = windowTimers{
 				idle:  timers.idleTimeout,
 				maxAt: l.w.now().Add(timers.maxDuration),
 			}
+			window.timerSources = sources
 			opened = true
 		} else {
 			l.w.Log.V(1).Info("Write joined open commit window",
@@ -1444,6 +1448,8 @@ func (l *branchWorkerEventLoop) appendLiveEvent(event Event) {
 		}
 		window.lastWriteAt = l.w.now()
 		l.windows.charge(window, eventRetainedCharge(&stored))
+		window.writeCount++
+		l.recordWindowWrite(window, event, opened)
 
 		if opened {
 			// A waiting CommitRequest gets the new window BEFORE anything can close it: before the
@@ -1553,6 +1559,7 @@ func (l *branchWorkerEventLoop) handleShutdown() {
 		l.pushPending()
 	}
 	l.failUnpushedCommitRequests()
+	l.interruptUnpushedWindows()
 	l.drainUnhandledQueueItems()
 }
 
@@ -1666,6 +1673,7 @@ func (l *branchWorkerEventLoop) finalizeWindow(window *openWindow, reason window
 	// Counted here, before anything can fail or find no diff, so every window is counted once and
 	// its collection time never includes the commit.
 	l.w.recordWindowClosed(window, reason)
+	l.recordWindowClosed(window, reason)
 	events := window.orderedEvents()
 	windowAuthor := window.Author
 	targetName, targetNamespace := window.GitTarget, window.GitTargetNamespace
@@ -1718,6 +1726,13 @@ func (l *branchWorkerEventLoop) finalizeWindow(window *openWindow, reason window
 	pendingCR, proceed := l.gateBuiltWindow(window, pendingCR, pendingWrite.Target(), reason)
 	if !proceed {
 		return
+	}
+	ref := &windowRef{name: window.name, namespace: targetNamespace, gitTarget: targetName}
+	if pendingWrite.Target().Suspend {
+		// A suspended target still writes, so its scan stays fresh, but it commits nothing.
+		l.w.recordWindowEnded(ref, configv1alpha3.CommitWindowOutcomeDropped, "the GitTarget is suspended")
+	} else {
+		pendingWrite.window = ref
 	}
 	l.carryRequestOnWrite(pendingWrite, pendingCR)
 	pendingWrite.footprint = l.closingFootprint(window)
@@ -1789,6 +1804,8 @@ func (l *branchWorkerEventLoop) gateBuiltWindow(
 // attached CommitRequest as Failed so the controller does not poll forever.
 func (l *branchWorkerEventLoop) dropWindow(window *openWindow, pendingCR *commitRequestID, cause error) {
 	l.windows.remove(window)
+	l.w.recordWindowEnded(&windowRef{name: window.name, namespace: window.GitTargetNamespace,
+		gitTarget: window.GitTarget}, configv1alpha3.CommitWindowOutcomeDropped, cause.Error())
 	if pendingCR != nil {
 		l.resolveCommitRequest(*pendingCR, FinalizeResult{Branch: l.w.Branch, Err: cause})
 	}
@@ -1886,6 +1903,7 @@ func (l *branchWorkerEventLoop) pushPending() {
 	// The writes are now on the remote: resolve every CommitRequest riding one with
 	// the pushed commit's own SHA (§6.5) — "Committed" means "on the remote".
 	l.resolvePushedCommitRequests()
+	l.recordPushedWindows()
 
 	l.pendingWrites = nil
 	l.pendingWritesBytes = 0
@@ -3188,28 +3206,45 @@ func (w *BranchWorker) commitWindowFor(
 	targetName, targetNamespace string,
 	fallback commitWindowDefaults,
 ) commitWindowDefaults {
+	resolved, _ := w.commitWindowWithSources(ctx, targetName, targetNamespace, fallback)
+	return resolved
+}
+
+// commitWindowWithSources is commitWindowFor, with where each timer came from: the GitTarget, or
+// the default.
+func (w *BranchWorker) commitWindowWithSources(
+	ctx context.Context,
+	targetName, targetNamespace string,
+	fallback commitWindowDefaults,
+) (commitWindowDefaults, WindowTimersRecord) {
+	sources := WindowTimersRecord{
+		Idle: fallback.idleTimeout, IdleSource: configv1alpha3.CommitWindowTimerSourceDefault,
+		Max: fallback.maxDuration, MaxSource: configv1alpha3.CommitWindowTimerSourceDefault,
+	}
 	// No client is legitimate — the CLI and the narrower unit tests run a worker with none — and it
 	// means there is no GitTarget to ask, not that the default is wrong.
 	if w.Client == nil || targetName == "" || targetNamespace == "" {
-		return fallback
+		return fallback, sources
 	}
 	target, err := w.getGitTarget(ctx, targetName, targetNamespace)
 	if err != nil {
 		w.Log.V(1).Info("Could not read GitTarget for its commit window, using the default",
 			"gitTarget", targetNamespace+"/"+targetName, "error", err.Error())
-		return fallback
+		return fallback, sources
 	}
 	resolved := fallback
 	if target.Spec.Commit == nil || target.Spec.Commit.Window == nil {
-		return resolved
+		return resolved, sources
 	}
 	if idle := target.Spec.Commit.Window.IdleTimeout; idle != nil {
 		resolved.idleTimeout = idle.Duration
+		sources.Idle, sources.IdleSource = idle.Duration, configv1alpha3.CommitWindowTimerSourceGitTarget
 	}
 	if maxDuration := target.Spec.Commit.Window.MaxDuration; maxDuration != nil {
 		resolved.maxDuration = maxDuration.Duration
+		sources.Max, sources.MaxSource = maxDuration.Duration, configv1alpha3.CommitWindowTimerSourceGitTarget
 	}
-	return resolved
+	return resolved, sources
 }
 
 // LastRemoteObservation returns what the worker last proved about the target branch, and whether

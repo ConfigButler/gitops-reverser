@@ -30,3 +30,8 @@ type StreamsStatus struct {
 	// +kubebuilder:validation:MaxItems=5
 	PendingSample []string `json:"pendingSample,omitempty"`
 }
+
+// DeleteAfterAnnotation carries the RFC 3339 time after which a finished CommitRequest or
+// CommitWindow is deleted. GitOps Reverser writes it once, when the object finishes; from then on the
+// annotation alone decides: remove it to keep the object, or edit it to move the deletion.
+const DeleteAfterAnnotation = "configbutler.ai/delete-after"

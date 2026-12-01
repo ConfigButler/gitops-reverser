@@ -1,7 +1,8 @@
 # Idea: a CommitWindow for every commit window
 
-Status: **decided, being built.** The shape was agreed on 2026-12-01, and the last open choices
-(no conditions, a writer limit of 1,000 unwritten windows) were confirmed the same day.
+Status: **built.** The shape was agreed on 2026-12-01, the last open choices (no conditions, a
+writer limit of 1,000 unwritten windows) were confirmed the same day, and the record was built with
+them. The user-facing description is [commit window records](../configuration.md#commit-window-records).
 
 ## The goal
 

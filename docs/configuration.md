@@ -186,6 +186,14 @@ The references are immutable: to hold another `Application`, delete the applier 
 | `whenNothingToCommit` | `Resolve` | `CommitEmpty` records the message in an empty commit when nothing changed |
 | `catchUp` | `AsDefinedOnClaim` | `AfterPush` asks the `GitTarget`'s applier to apply the branch tip right after the commit is pushed, instead of after the applier claim's `catchUpAfter`. The tip may hold later commits, and saves pushed close together can share one apply; the `Applied` condition reports it |
 
+### `CommitWindow` (namespaced, written by GitOps Reverser): a record of one commit window
+
+Written by GitOps Reverser, one per commit window. See [commit window records](#commit-window-records)
+
+| Field | Default | What it does |
+|---|---|---|
+| `gitTargetRef` | **required** | The `GitTarget` whose writes the window collects, in this namespace |
+
 <!-- END GENERATED: settings-index -->
 
 ## Sharing connections across namespaces
@@ -3550,6 +3558,71 @@ while `spec.commitRequests` is `Ignore`. `kubectl get kubeprovider -o wide` show
 It is checked on every resync, so a CRD applied by hand clears it without a restart. A finished
 request the credential may not delete stays in place; the message says so, and the condition stays
 `True`, because serving works.
+
+## Commit window records
+
+GitOps Reverser writes a `CommitWindow` for every commit window it opens, in the namespace of the
+window's `GitTarget` and owned by it. The record shows what the window collected, why it closed, and
+how it ended, including when it ended without a commit, which Git keeps no trace of. Nobody creates
+or edits one: the operator writes it, and nothing reads it back.
+
+`kubectl get commitwindows -n shop` reads as the target's recent commit activity:
+
+```text
+NAME              AUTHOR             OUTCOME     REASON        WRITES   COMMIT    AGE
+shop-apps-7k2xq   jane@example.com   Committed   AttachNext    3        9f3c2d1   4m
+shop-apps-m8d2r   jane@example.com   NoChange    IdleTimeout   1                  2m
+shop-apps-q4w9z   flux-controller                              2                  3s
+```
+
+`-o wide` adds the branch and the `CommitRequest` that attached. The status holds:
+
+- `author`, `openedAt`, `openedBy`: who made the writes, and the write that opened the window, with
+  its audit ID.
+- `timers`: the idle timeout and maximum duration in force, each with its source (`GitTarget`,
+  `CommitRequest` or `Default`), and `closesAt`. An attached `CommitRequest` replaces both timers.
+- `writeCount`, `objectCount`, `requestCount`, and `objects`: each object written, with the
+  requests observed changing it, as in the commit's trailers, and `retainedVersion`, the version the
+  commit holds. Several objects can share one file, so an object is never identified by its path.
+  The lists are cut to keep the record under 512 KiB; the counts stay exact, and `truncated` says
+  which list was cut.
+- `commitRequest`: the save that attached and gave the commit its message. Its
+  `status.commitWindow` names the window back, whatever the save's outcome.
+- `closedAt`, `closeReason`: the reasons `git_commit_windows_total` counts, in PascalCase.
+- `outcome`, `message`, `commit`, `pushedAt`.
+
+| `outcome` | Meaning |
+| --- | --- |
+| (empty) | Still collecting, or closed and waiting for its commit to be pushed |
+| `Committed` | Its commit reached the remote; `commit` names it |
+| `NoChange` | Its writes already matched Git, so nothing was committed |
+| `Dropped` | No commit: the `GitTarget` was suspended or its render fidelity not established, or the write could not be built; `message` says which |
+| `Refused` | Its commit was built and then refused, for example on a branch that moved; `message` says why |
+| `Interrupted` | The outcome was never recorded, because GitOps Reverser stopped or gave up updating the record. The commit may have reached the remote anyway |
+
+A record has no conditions: a window ends once, and `outcome` says how. Resyncs, snapshots,
+reconcile and bootstrap commits, and the empty commit of a save no window reached have no window, and
+so no record. Records are never mirrored to Git, whatever a `WatchRule` selects.
+
+### Records are deleted 48 hours after their outcome
+
+When a window ends, GitOps Reverser writes `configbutler.ai/delete-after` onto its record, as it
+does for a [finished `CommitRequest`](#finished-requests-are-deleted-after-48-hours), and deletes the
+record once that time has passed. Remove or edit the annotation to keep one record or move its
+deletion. The period comes from `--commit-window-ttl` (Helm: `controllerManager.commitWindowTTL`,
+default `48h`); `0` writes no annotation, so new records are kept. A record still collecting is
+never deleted, and deleting a `GitTarget` deletes its records.
+
+### Reading the records
+
+The chart grants no one read access to `CommitWindow`s. A team that owns a `GitTarget` needs this
+rule in a `Role` of the target's namespace:
+
+```yaml
+- apiGroups: [configbutler.ai]
+  resources: [commitwindows]
+  verbs: [get, list, watch]
+```
 
 ## Audit ingestion settings
 

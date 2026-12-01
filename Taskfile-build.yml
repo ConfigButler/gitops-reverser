@@ -73,6 +73,7 @@ tasks:
           paths=./api/... \
           paths=./internal/controller/... \
           paths=./internal/watch/... \
+          paths=./internal/commitwindow/... \
           paths=./cmd/... \
           output:crd:artifacts:config=config/crd/bases
         find config/crd/bases -maxdepth 1 -name '*.yaml' ! -newer "$marker" -delete

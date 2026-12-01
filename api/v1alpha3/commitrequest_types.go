@@ -204,6 +204,17 @@ type CommitRequestAuthor struct {
 	Email string `json:"email,omitempty"`
 }
 
+// CommitWindowReference names a CommitWindow.
+type CommitWindowReference struct {
+	// Name is the CommitWindow's name.
+	// +required
+	Name string `json:"name"`
+
+	// Namespace is the CommitWindow's namespace: its GitTarget's.
+	// +required
+	Namespace string `json:"namespace"`
+}
+
 // CommitRequestStatus defines the observed state of CommitRequest. Progress
 // and outcome are reported entirely through conditions (kstatus-compatible),
 // so the object carries no lifecycle phase string:
@@ -280,6 +291,12 @@ type CommitRequestStatus struct {
 	// +optional
 	Commit string `json:"commit,omitempty"`
 
+	// CommitWindow names the CommitWindow this request attached to, on the
+	// cluster GitOps Reverser runs in. Set once the request ends, whatever its
+	// outcome. Omitted when the request never attached to a window.
+	// +optional
+	CommitWindow *CommitWindowReference `json:"commitWindow,omitempty"`
+
 	// AppliedRevision is the revision the GitTarget's applier reported applying
 	// for this request, as in a Kustomization's status.lastAppliedRevision. It
 	// holds the request's commit, and may be a later one. Set once Applied is
@@ -316,7 +333,7 @@ type CommitRequestStatus struct {
 // spec is immutable, and status.commit reports the commit once it is on the
 // remote.
 //
-// Schema revision 3, compatible from revision 2.
+// Schema revision 4, compatible from revision 2.
 type CommitRequest struct {
 	metav1.TypeMeta `json:",inline"`
 
@@ -358,7 +375,7 @@ func (s *CommitRequest) GitTargetKey() types.NamespacedName {
 // schema this operator was built with, and the oldest revision it can serve: the last line of the
 // kind's description.
 const (
-	CommitRequestSchemaRevision = 3
+	CommitRequestSchemaRevision = 4
 	CommitRequestSchemaFloor    = 2
 )
 
