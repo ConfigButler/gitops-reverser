@@ -507,6 +507,89 @@ func TestWriter_AnInFlightWriteNeverUndoesAnInterruptedRecord(t *testing.T) {
 	assert.False(t, w.open(types.NamespacedName{Namespace: testNamespace, Name: name}))
 }
 
+// A delete-after stamp in flight when the writer gives its ended window up, and the sweep marks the
+// record Interrupted, conflicts; the record it reads again is final, so the outcome the writer held
+// never reaches it.
+func TestWriter_AStampThatConflictsNeverUndoesAnInterruptedRecord(t *testing.T) {
+	ctx := context.Background()
+	name := testTarget + "-stamped"
+	var (
+		w     *Writer
+		c     client.Client
+		clock *testClock
+		armed atomic.Bool
+	)
+	w, c, clock = newTestWriter(t, interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch,
+			opts ...client.PatchOption) error {
+			if armed.CompareAndSwap(true, false) {
+				w.MaxUnwritten = 1
+				w.RecordWindow(opened(testTarget+"-newer", clock.Now(), configMapWrite("db", "b1")))
+				if err := w.Sweep(ctx); err != nil {
+					return err
+				}
+			}
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+	})
+	w.RecordWindow(opened(name, clock.Now(), configMapWrite("web", "a1")))
+	w.writeDue(ctx)
+
+	w.RecordWindow(closed(name, clock.Now()))
+	w.RecordWindow(ended(name, clock.Now(), v1alpha3.CommitWindowOutcomeCommitted))
+	armed.Store(true)
+	w.writeDue(ctx)
+
+	window := get(t, c, name)
+	assert.Equal(t, v1alpha3.CommitWindowOutcomeInterrupted, window.Status.Outcome)
+	ready, _ := condition(window, "Ready")
+	stalled, _ := condition(window, "Stalled")
+	assert.Equal(t, metav1.ConditionFalse, ready)
+	assert.Equal(t, metav1.ConditionTrue, stalled)
+}
+
+// An outcome whose write landed with its answer lost is tried again. By then somebody removed the
+// delete-after time to keep the record: the retry finds its own outcome, is done, and leaves the
+// record as it is.
+func TestWriter_ARetryOfALandedOutcomeKeepsARecordSomebodyKept(t *testing.T) {
+	ctx := context.Background()
+	name := testTarget + "-kept"
+	var armed atomic.Bool
+	w, c, clock := newTestWriter(t, interceptor.Funcs{
+		SubResourceUpdate: func(ctx context.Context, c client.Client, _ string, obj client.Object,
+			_ ...client.SubResourceUpdateOption) error {
+			if err := c.Status().Update(ctx, obj); err != nil || !armed.CompareAndSwap(true, false) {
+				return err
+			}
+			// The outcome landed. Somebody keeps the record, and the answer is lost.
+			kept := &v1alpha3.CommitWindow{}
+			if err := c.Get(ctx, client.ObjectKeyFromObject(obj), kept); err != nil {
+				return err
+			}
+			delete(kept.Annotations, v1alpha3.DeleteAfterAnnotation)
+			if err := c.Update(ctx, kept); err != nil {
+				return err
+			}
+			return errors.New("connection reset by peer")
+		},
+	})
+	w.RecordWindow(opened(name, clock.Now(), configMapWrite("web", "a1")))
+	w.writeDue(ctx)
+
+	w.RecordWindow(closed(name, clock.Now()))
+	w.RecordWindow(ended(name, clock.Now(), v1alpha3.CommitWindowOutcomeCommitted))
+	armed.Store(true)
+	w.writeDue(ctx)
+	require.True(t, w.open(types.NamespacedName{Namespace: testNamespace, Name: name}), "held for a retry")
+
+	clock.advance(retryBase)
+	w.writeDue(ctx)
+	window := get(t, c, name)
+	assert.Equal(t, v1alpha3.CommitWindowOutcomeCommitted, window.Status.Outcome)
+	assert.NotContains(t, window.Annotations, v1alpha3.DeleteAfterAnnotation, "the record somebody kept stays kept")
+	assert.False(t, w.open(types.NamespacedName{Namespace: testNamespace, Name: name}), "the retry is done")
+}
+
 // RecordWindow never waits for the API server: a create that hangs holds up the writer, never the
 // caller.
 func TestWriter_ASlowAPIServerNeverBlocksTheCaller(t *testing.T) {

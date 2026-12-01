@@ -67,6 +67,9 @@ var (
 	// errEnded is a status write whose record took another outcome meanwhile, such as the sweep's
 	// Interrupted after the writer gave the window up: an outcome is final, and is never written over.
 	errEnded = errors.New("the record holds another outcome")
+	// errRecorded is a write whose record holds its outcome already: an earlier write of it landed,
+	// and its answer was lost. The write is done, and nothing else of the record is touched.
+	errRecorded = errors.New("the record holds this outcome already")
 )
 
 var (
@@ -342,7 +345,21 @@ func backoff(failures int) time.Duration {
 // record with an outcome and no delete-after time is one somebody kept on purpose: a failure between
 // the two writes leaves a record without an outcome, which this writer, or the sweep, finishes later.
 // It returns the CommitWindow as last written.
+//
+// A record that has an outcome is final, whichever write finds it: the create that finds the record
+// there already, the delete-after stamp, or the status write. Its outcome, its conditions and its
+// delete-after annotation, which someone may have removed to keep it, are never touched again.
 func (w *Writer) write(ctx context.Context, j job) (*v1alpha3.CommitWindow, error) {
+	current, err := w.writeSteps(ctx, j)
+	if errors.Is(err, errRecorded) {
+		return current, nil
+	}
+	return current, err
+}
+
+// writeSteps is write's create, stamp and status write. A record found with an outcome ends it with
+// errRecorded, and that record, or errEnded.
+func (w *Writer) writeSteps(ctx context.Context, j job) (*v1alpha3.CommitWindow, error) {
 	current := j.current
 	if current == nil {
 		created, err := w.create(ctx, j)
@@ -351,14 +368,30 @@ func (w *Writer) write(ctx context.Context, j job) (*v1alpha3.CommitWindow, erro
 		}
 		current = created
 	}
+	if err := final(current, j.status.Outcome); err != nil {
+		return current, err
+	}
 	if j.terminal {
-		stamped, err := w.stampDeleteAfter(ctx, current, j.r.id, j.endedAt)
+		stamped, err := w.stampDeleteAfter(ctx, current, j.r.id, j.status.Outcome, j.endedAt)
 		if err != nil {
-			return nil, err
+			return stamped, err
 		}
 		current = stamped
 	}
 	return w.writeStatus(ctx, current, j.r.id, j.status)
+}
+
+// final is nil while window has no outcome. With one it is final: errRecorded when it is outcome,
+// this write's own, and errEnded when it is another.
+func final(window *v1alpha3.CommitWindow, outcome v1alpha3.CommitWindowOutcome) error {
+	switch window.Status.Outcome {
+	case "":
+		return nil
+	case outcome:
+		return errRecorded
+	default:
+		return errEnded
+	}
 }
 
 // create creates the CommitWindow, owned by its GitTarget, which is read from the cache for its UID,
@@ -437,13 +470,15 @@ func recordsWindow(window *v1alpha3.CommitWindow, id string) bool {
 
 // writeStatus replaces current's status with status, conditional on current's resourceVersion: a
 // conflict reads the CommitWindow again, checks it is still the window id's record, and retries. A
-// record that has an outcome by then is final: the same outcome is this write's, landed with its
-// answer lost, and any other is errEnded.
+// record that has an outcome is final, before any attempt (see final).
 func (w *Writer) writeStatus(
 	ctx context.Context, current *v1alpha3.CommitWindow, id string, status v1alpha3.CommitWindowStatus,
 ) (*v1alpha3.CommitWindow, error) {
 	key := client.ObjectKeyFromObject(current)
 	for range maxConflicts {
+		if err := final(current, status.Outcome); err != nil {
+			return current, err
+		}
 		next := current.DeepCopy()
 		next.Status = *status.DeepCopy()
 		stampGeneration(&next.Status, next.Generation)
@@ -460,12 +495,6 @@ func (w *Writer) writeStatus(
 		if err != nil {
 			return nil, err
 		}
-		if fresh.Status.Outcome != "" {
-			if fresh.Status.Outcome == status.Outcome {
-				return fresh, nil
-			}
-			return nil, errEnded
-		}
 		current = fresh
 	}
 	return nil, fmt.Errorf("write the status of %s: it kept changing under the write", key)
@@ -473,9 +502,12 @@ func (w *Writer) writeStatus(
 
 // stampDeleteAfter writes the delete-after time onto a CommitWindow that ended, unless it carries one
 // already: a value somebody set wins. The patch is conditional on current's resourceVersion; a conflict
-// reads the record again, and a record that took a delete-after time meanwhile keeps it.
+// reads the record again, and a record that took a delete-after time meanwhile keeps it. One that took
+// an outcome meanwhile is final (see final), stamped or not: somebody may have removed its time to
+// keep it.
 func (w *Writer) stampDeleteAfter(
-	ctx context.Context, current *v1alpha3.CommitWindow, id string, endedAt time.Time,
+	ctx context.Context, current *v1alpha3.CommitWindow, id string, outcome v1alpha3.CommitWindowOutcome,
+	endedAt time.Time,
 ) (*v1alpha3.CommitWindow, error) {
 	if w.TTL <= 0 {
 		return current, nil
@@ -488,6 +520,9 @@ func (w *Writer) stampDeleteAfter(
 		}
 		if current, err = w.reread(ctx, key, id); err != nil {
 			return nil, err
+		}
+		if err := final(current, outcome); err != nil {
+			return current, err
 		}
 	}
 	return nil, fmt.Errorf("stamp the delete-after time of %s: it kept changing under the write", key)

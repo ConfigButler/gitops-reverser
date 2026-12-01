@@ -197,6 +197,10 @@ is a projection of the branch queue's decisions (design statement 1 in
 - **Latest state per window.** A burst of writes becomes one API write, at most about once a
   second while the window is open.
 - **A terminal state is kept until it is written,** retried with backoff.
+- **An outcome is final.** Whichever write finds the record with an outcome already (the create
+  that finds it there, the `delete-after` stamp, the status write) touches nothing more: its own
+  outcome means an earlier write landed, and another, such as the sweep's `Interrupted`, wins. A
+  `delete-after` somebody removed to keep the record stays removed.
 - **Memory grows with windows, never with updates.** Over its limit of 1,000 unwritten windows, the
   writer gives up the oldest terminal states first, counts each in a metric, and logs it.
 - **Unknown outcomes are said so.** At startup and every minute, a sweep marks each `CommitWindow`
