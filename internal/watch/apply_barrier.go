@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -415,10 +416,9 @@ func refusals(served listWay, failed []failedList) listRefusals {
 
 // refusedByServer reports whether err is the API server's answer about the collection, not about the
 // moment. Any status answers, but these, which a later list may not meet: an expired
-// resourceVersion, too many requests, an unavailable server, and a timeout that is not the storage's
-// "Too large resource version". A dropped connection is no answer at all. An Internal Error does
-// answer: an aggregated API server on its own etcd, such as wardle's, refuses a list at a
-// resourceVersion its etcd has not reached with one ("required revision is a future revision").
+// resourceVersion, too many requests, an unavailable server, a timeout that is not the storage's
+// "Too large resource version", and an Internal Error that is not etcd's future revision. A dropped
+// connection is no answer at all.
 func refusedByServer(err error) bool {
 	var status apierrors.APIStatus
 	if !errors.As(err, &status) {
@@ -430,8 +430,21 @@ func refusedByServer(err error) bool {
 		return false
 	case apierrors.IsTimeout(err):
 		return apierrors.HasStatusCause(err, metav1.CauseTypeResourceVersionTooLarge)
+	case apierrors.IsInternalError(err):
+		return isFutureRevision(status)
 	}
 	return true
+}
+
+// etcdFutureRevision is etcd's ErrFutureRev, which an API server passes on as an Internal Error.
+const etcdFutureRevision = "required revision is a future revision"
+
+// isFutureRevision reports whether status is etcd refusing a read at a revision it has not reached.
+// An aggregated API server on its own etcd, such as wardle's, answers a list at the save's
+// resourceVersion with it, every time: that is the collection's answer. Any other Internal Error is
+// the moment's, such as a backend that recovers.
+func isFutureRevision(status apierrors.APIStatus) bool {
+	return strings.Contains(status.Status().Message, etcdFutureRevision)
 }
 
 // listCollection lists a stream's collection for a barrier whose writes are those not past ceiling:
@@ -446,10 +459,18 @@ func (m *Manager) listCollection(
 		view, timedOut, err := m.listCollectionWithin(ctx, clusterID, progress.key, list, ceiling)
 		if err == nil {
 			recordBarrierList(ctx, barrier, list, time.Since(started))
-			if learned := progress.learn(list, failed); learned.exact || learned.metadata {
+			learned := progress.learn(list, failed)
+			switch {
+			case learned.exact || learned.metadata:
 				m.Log.Info("a barrier's list of this collection falls back for the stream's life",
-					"collection", progress.key.Collection().String(),
+					"collection", progress.key.Collection().String(), "barrier", barrier,
 					"exactRefused", learned.exact, "metadataRefused", learned.metadata,
+					"reason", failed[0].err.Error())
+			case len(failed) > 0:
+				m.Log.Info("a barrier's list of this collection fell back for this barrier only; "+
+					"the next barrier tries the first list again",
+					"collection", progress.key.Collection().String(), "barrier", barrier,
+					"failed", listNames(failed), "served", list.String(),
 					"reason", failed[0].err.Error())
 			}
 			return view, nil
@@ -467,6 +488,21 @@ const (
 	barrierSave  = "save"
 	barrierApply = "apply"
 )
+
+// String names a list as at=<save|now>,objects=<metadata|full>, as its metric labels do.
+func (l listWay) String() string {
+	at, objects := l.labels()
+	return "at=" + at + ",objects=" + objects
+}
+
+// listNames names the lists that failed, in the order they were tried.
+func listNames(failed []failedList) []string {
+	names := make([]string, 0, len(failed))
+	for _, f := range failed {
+		names = append(names, f.list.String())
+	}
+	return names
+}
 
 // labels are how barrier_list_duration_seconds names the way a list was served: at the save's
 // resourceVersion or as the collection is now, and metadata only or full objects.

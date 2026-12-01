@@ -353,14 +353,15 @@ func TestSaveBarrier_AConnectionErrorIsNotRemembered(t *testing.T) {
 }
 
 // An answer about the moment, not the collection, is not remembered: a busy or unavailable API
-// server, or a timeout that is not the storage's "Too large resource version". The next save asks for
-// the exact list again.
+// server, a timeout that is not the storage's "Too large resource version", or an Internal Error that
+// is not etcd's future revision. The next save asks for the exact list again.
 func TestSaveBarrier_ATransientRefusalIsNotRemembered(t *testing.T) {
 	for name, refusal := range map[string]error{
 		"too many requests":   apierrors.NewTooManyRequests("slow down", 1),
 		"service unavailable": apierrors.NewServiceUnavailable("starting"),
 		"server timeout":      apierrors.NewServerTimeout(schema.GroupResource{Resource: "configmaps"}, "list", 1),
 		"timeout":             apierrors.NewTimeoutError("request did not complete", 1),
+		"internal error":      apierrors.NewInternalError(errors.New("etcdserver: leader changed")),
 	} {
 		t.Run(name, func(t *testing.T) {
 			history := &collectionHistory{now: 40, writes: []historyWrite{{uid: "a", rv: 12}}, refuseExact: refusal}
@@ -388,6 +389,24 @@ func TestSaveBarrier_AnInternalErrorRefusalIsRemembered(t *testing.T) {
 	progress.mu.Lock()
 	defer progress.mu.Unlock()
 	assert.True(t, progress.exactRefused)
+}
+
+// A backend error that passes leaves the next save its list at the save: an object written before
+// that save, and again after it, still holds it until the earlier write is handed on.
+func TestSaveBarrier_AnInternalErrorThatPassesKeepsTheNextSaveOrdered(t *testing.T) {
+	history := &collectionHistory{
+		now:         40,
+		writes:      []historyWrite{{uid: "a", rv: 12}, {uid: "a", rv: 25}, {uid: "a", rv: 35}},
+		refuseExact: apierrors.NewInternalError(errors.New("etcdserver: leader changed")),
+	}
+	manager, progress, gitDest := historyStream(t, history, "20", listedObject{uid: "a", rv: "12"})
+	saveBarrier(t, manager, gitDest, "22")
+
+	history.refuseExact = nil
+	delivered := saveBarrier(t, manager, gitDest, "30")
+	assert.Zero(t, delivered.Load(), "the list at the save shows the write at 25, which the stream has not handed on")
+	progress.advance("25")
+	assert.Equal(t, int32(1), delivered.Load())
 }
 
 // A collection served without metadata-only lists is listed in full, still at the save, so the

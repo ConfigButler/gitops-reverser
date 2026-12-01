@@ -194,7 +194,8 @@ sequenceDiagram
   version. When the refusal is the API server's answer about the collection, the stream remembers
   it, so the next save does not wait for the same refusal again. An answer about the moment is not
   remembered: an expired version, `429`, `503`, a timeout other than the storage's "Too large
-  resource version", or a dropped connection.
+  resource version", a `500` other than etcd's "required revision is a future revision", or a
+  dropped connection. Such a list falls back for that barrier only, and the controller logs it.
 - **One code path for applies.** An apply window's barrier uses the same wait. It has no save to
   list at, so it lists the collection as it is now, metadata only, and an apply that pruned an object
   waits for that removal too.
