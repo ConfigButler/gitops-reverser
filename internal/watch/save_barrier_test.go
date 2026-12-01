@@ -187,6 +187,25 @@ func TestSaveBarrier_ADiscardedSnapshotReleasesNothing(t *testing.T) {
 	assert.Equal(t, int32(1), delivered.Load())
 }
 
+// An object a snapshot left out that is back on a live event before the worker settled that snapshot
+// stays held when it is settled: its later deletion, not yet handed on, still holds a save.
+func TestSaveBarrier_AnObjectBackBeforeItsSnapshotSettledStaysHeld(t *testing.T) {
+	manager, progress, gitDest := deletionBarrierStream(t,
+		barrierListAt("31", listedObject{uid: "kept", rv: "12"}),
+		listedObject{uid: "kept", rv: "12"}, listedObject{uid: "back", rv: "15"})
+	settled := progress.adopt(map[k8stypes.UID]uint64{"kept": 12})
+	progress.took("back", "20", false)
+	settled()
+
+	var delivered atomic.Int32
+	_, err := manager.SaveBarrier(context.Background(), gitDest, "30", func() { delivered.Add(1) })
+	require.NoError(t, err)
+	assert.Zero(t, delivered.Load(), "the list at the save no longer shows \"back\": it was deleted")
+
+	progress.took("back", "25", true)
+	assert.Equal(t, int32(1), delivered.Load())
+}
+
 // An object deleted and created again under its name has a new UID. The list shows the new one, and
 // the save waits for the removal of the old one, which the stream hands on first.
 func TestSaveBarrier_ARecreateWaitsForTheOldUID(t *testing.T) {

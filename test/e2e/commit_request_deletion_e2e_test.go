@@ -193,7 +193,7 @@ func expectSaveTimingMetrics(namespace, gitTarget string, changes int) {
 		start = `start="accepted"`
 	}
 	waitForMetric(
-		fmt.Sprintf(`sum(gitopsreverser_git_write_to_push_seconds_count{gittarget_namespace=%q,`+
+		fmt.Sprintf(`sum(gitopsreverser_git_write_to_push_duration_seconds_count{gittarget_namespace=%q,`+
 			`gittarget_name=%q,%s}) or vector(0)`, namespace, gitTarget, start),
 		func(v float64) bool { return v == float64(changes) },
 		fmt.Sprintf("%d changes timed from edit to push (%s)", changes, start),

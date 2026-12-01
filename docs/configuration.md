@@ -3129,8 +3129,10 @@ window at once. The wait improves the order; it does not guarantee it, in either
   of an object written again can arrive after the attach, and a deletion made after the save but
   before the list is waited for.
 - A save can hold a later write: one accepted after the save that reaches the worker before the
-  save attaches joins its window. The wait itself never holds the save for a later write, a
-  deletion included, so the edits made after filing a save are still there for it to collect.
+  save attaches joins its window. The wait itself does not hold the save for a later write, a
+  deletion included, so the edits made after filing a save are still there for it to collect. The
+  one exception is the collection that refuses the list at the save, above: a deletion made there
+  after the save but before the list is waited for.
 - An object created and deleted before the save, both before its watch stream had handled either,
   is in no list and was never held, so nothing waits for it. Git never held it either, and the two
   events cancel out: they leave Git as it was, at most a commit later.

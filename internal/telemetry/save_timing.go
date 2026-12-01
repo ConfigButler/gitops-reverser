@@ -25,19 +25,19 @@ import "go.opentelemetry.io/otel/metric"
 var CommitRequestBarrierDurationSeconds metric.Float64Histogram
 
 // BarrierListDurationSeconds records how long one stream's list took for a barrier, labelled by
-// {barrier, list}. barrier is `save` or `apply`; list is a frozen enum of how the list was served:
+// {barrier, at, objects}, each a frozen enum:
 //
-//	none         — no list: the stream had already handled a version past the save (a save only).
-//	               Observed as zero, so the shortcut's share is a ratio of counts.
-//	at_save      — metadata only, as the collection stood at the save's resourceVersion.
-//	now          — metadata only, as the collection is now: every apply barrier, and a save whose
-//	               collection refused the list at its resourceVersion.
-//	at_save_full — in full at the save's resourceVersion: the collection refused metadata-only lists.
-//	now_full     — in full, as the collection is now.
+//	barrier — `save` or `apply`: which barrier listed.
+//	at      — `save`: as the collection stood at the save's resourceVersion, the list a save's
+//	          barrier asks for. `now`: as the collection is now, which every apply barrier takes, and
+//	          a save's when its collection refused the list at the save.
+//	objects — `metadata`: names and versions only, the list a barrier asks for. `full`: whole
+//	          objects, when the collection refused metadata-only lists.
 //
 // The duration is every attempt the list took, the refused ones included: a fallback's cost is in the
 // list that served it. A list that failed outright records nothing here; its save's barrier is
-// not_established.
+// not_established. A stream already past the save answers without a list and records nothing, so
+// lists per save are this count over commit_request_barrier_duration_seconds'.
 var BarrierListDurationSeconds metric.Float64Histogram
 
 // CommitRequestDurationSeconds records a CommitRequest from when this process first saw it to the
@@ -65,8 +65,8 @@ var CommitRequestDurationSeconds metric.Float64Histogram
 // are split; a stage this process did not see whole (across a restart) splits nothing.
 var CommitRequestStageDurationSeconds metric.Float64Histogram
 
-// GitWriteToPushSeconds records, for each object a pushed commit changed, how long its change took to
-// reach the remote: from its start to the push that put the commit there. Labelled by
+// GitWriteToPushDurationSeconds records, for each object a pushed commit changed, how long its write
+// took to reach the remote: from its start to the push that put the commit there. Labelled by
 // {gittarget_namespace, gittarget_name, start}. start is a frozen enum naming what it is measured
 // from:
 //
@@ -81,4 +81,4 @@ var CommitRequestStageDurationSeconds metric.Float64Histogram
 // An object changed several times in one window is measured from its first change there. Snapshots
 // and resyncs carry no change of their own and record nothing, and neither does an object whose
 // commit left it unchanged.
-var GitWriteToPushSeconds metric.Float64Histogram
+var GitWriteToPushDurationSeconds metric.Float64Histogram

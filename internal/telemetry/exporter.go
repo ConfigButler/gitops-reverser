@@ -696,7 +696,7 @@ func registerHistograms() error {
 			&CommitRequestStageDurationSeconds,
 			commitRequestBuckets,
 		},
-		{"gitopsreverser_git_write_to_push_seconds", &GitWriteToPushSeconds, writeToPushBuckets},
+		{"gitopsreverser_git_write_to_push_duration_seconds", &GitWriteToPushDurationSeconds, writeToPushBuckets},
 		{
 			"gitopsreverser_git_commit_window_duration_seconds",
 			&GitCommitWindowDurationSeconds,

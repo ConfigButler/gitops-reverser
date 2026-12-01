@@ -102,15 +102,17 @@ func (p *streamProgress) advance(rv string) {
 	p.update(func() { p.seen = max(p.seen, n) })
 }
 
-// took records that the worker took a live event for uid at rv: its removal, or its object.
+// took records that the worker took a live event for uid at rv: its removal, or its object. An
+// object a snapshot left out that is back is no longer leaving: the event rides the worker's queue
+// behind that snapshot, so settling the snapshot must not release it.
 func (p *streamProgress) took(uid k8stypes.UID, rv string, removed bool) {
 	if p == nil || uid == "" {
 		return
 	}
 	p.update(func() {
+		delete(p.leaving, uid)
 		if removed {
 			delete(p.held, uid)
-			delete(p.leaving, uid)
 			return
 		}
 		if p.held == nil {
@@ -340,7 +342,9 @@ type listWay struct {
 
 // barrierLists is every list a barrier at at tries, in order, leaving out what this collection
 // refused before: exactly at at and metadata only first, and last as it is now and in full, the list
-// any collection serves.
+// any collection serves. The metadata-only list made now comes second, so a failure of the first
+// says which of the two the collection refuses: when that one fails too, it is metadata-only lists,
+// and the full list is still asked for at at, which keeps the save's order.
 func (p *streamProgress) barrierLists(at string) []listWay {
 	p.mu.Lock()
 	exact := at != "" && !p.exactRefused
@@ -350,11 +354,11 @@ func (p *streamProgress) barrierLists(at string) []listWay {
 	if exact && metadata {
 		lists = append(lists, listWay{at: at, metadata: true})
 	}
-	if exact && !metadata {
-		lists = append(lists, listWay{at: at})
-	}
 	if metadata {
 		lists = append(lists, listWay{metadata: true})
+	}
+	if exact {
+		lists = append(lists, listWay{at: at})
 	}
 	return append(lists, listWay{})
 }
@@ -391,9 +395,9 @@ func (p *streamProgress) learn(served listWay, failed []failedList) listRefusals
 
 // refusals is what the lists that failed before served did say the collection refuses. A list at a
 // resourceVersion is refused when the same kind of list, made now, then served, and it either ran
-// past exactListTimeout or failed with the API server's answer: not the moment's, an expired
-// resourceVersion, and not a dropped connection, which is no answer at all. A metadata-only
-// list is refused when the full one made now then served.
+// past exactListTimeout or failed with the API server's answer about the collection. A metadata-only
+// list is refused when the full one then served, and the metadata-only list made now failed with such
+// an answer.
 func refusals(served listWay, failed []failedList) listRefusals {
 	var refused listRefusals
 	for _, f := range failed {
@@ -401,7 +405,7 @@ func refusals(served listWay, failed []failedList) listRefusals {
 		if f.list.at != "" && served.at == "" && f.list.metadata == served.metadata && refusedExact {
 			refused.exact = true
 		}
-		if f.list.metadata && !served.metadata && f.list.at == "" {
+		if f.list.metadata && !served.metadata && f.list.at == "" && refusedByServer(f.err) {
 			refused.metadata = true
 		}
 	}
@@ -409,10 +413,24 @@ func refusals(served listWay, failed []failedList) listRefusals {
 }
 
 // refusedByServer reports whether err is the API server's answer about the collection, not about the
-// moment: any status but an expired resourceVersion.
+// moment. Any status answers, but these, which a later list may not meet: an expired
+// resourceVersion, too many requests, an unavailable server, and a timeout that is not the storage's
+// "Too large resource version". A dropped connection is no answer at all. An Internal Error does
+// answer: an aggregated API server on its own etcd, such as wardle's, refuses a list at a
+// resourceVersion its etcd has not reached with one ("required revision is a future revision").
 func refusedByServer(err error) bool {
 	var status apierrors.APIStatus
-	return errors.As(err, &status) && !apierrors.IsResourceExpired(err) && !apierrors.IsGone(err)
+	if !errors.As(err, &status) {
+		return false
+	}
+	switch {
+	case apierrors.IsResourceExpired(err), apierrors.IsGone(err),
+		apierrors.IsTooManyRequests(err), apierrors.IsServiceUnavailable(err), apierrors.IsServerTimeout(err):
+		return false
+	case apierrors.IsTimeout(err):
+		return apierrors.HasStatusCause(err, metav1.CauseTypeResourceVersionTooLarge)
+	}
+	return true
 }
 
 // listCollection lists a stream's collection for a barrier whose writes are those not past ceiling:
@@ -426,7 +444,7 @@ func (m *Manager) listCollection(
 	for _, list := range progress.barrierLists(at) {
 		view, timedOut, err := m.listCollectionWithin(ctx, clusterID, progress.key, list, ceiling)
 		if err == nil {
-			recordBarrierList(ctx, barrier, list.label(), time.Since(started))
+			recordBarrierList(ctx, barrier, list, time.Since(started))
 			if learned := progress.learn(list, failed); learned.exact || learned.metadata {
 				m.Log.Info("a barrier's list of this collection falls back for the stream's life",
 					"collection", progress.key.Collection().String(),
@@ -449,28 +467,27 @@ const (
 	barrierApply = "apply"
 )
 
-// listNone is the list label of a stream that answered a save without a list.
-const listNone = "none"
-
-// label is how barrier_list_duration_seconds names the way a list was served.
-func (l listWay) label() string {
-	label := "now"
+// labels are how barrier_list_duration_seconds names the way a list was served: at the save's
+// resourceVersion or as the collection is now, and metadata only or full objects.
+func (l listWay) labels() (string, string) {
+	at, objects := "now", "full"
 	if l.at != "" {
-		label = "at_save"
+		at = "save"
 	}
-	if !l.metadata {
-		label += "_full"
+	if l.metadata {
+		objects = "metadata"
 	}
-	return label
+	return at, objects
 }
 
 // recordBarrierList observes one stream's list for a barrier: how long it took, by how it was served.
-func recordBarrierList(ctx context.Context, barrier, list string, took time.Duration) {
+func recordBarrierList(ctx context.Context, barrier string, list listWay, took time.Duration) {
 	if telemetry.BarrierListDurationSeconds == nil {
 		return
 	}
+	at, objects := list.labels()
 	telemetry.BarrierListDurationSeconds.Record(ctx, took.Seconds(), metric.WithAttributes(
-		attribute.String("barrier", barrier), attribute.String("list", list)))
+		attribute.String("barrier", barrier), attribute.String("at", at), attribute.String("objects", objects)))
 }
 
 // listCollectionWithin lists the collection the one way list says, a list at a resourceVersion

@@ -76,10 +76,10 @@ func TestWriteToPush_RecordsEachPushedChange(t *testing.T) {
 	loop.pushPending()
 
 	match := map[string]string{"gittarget_name": "team-a", "start": writeStartWatched}
-	count, ok := telemetry.CollectHistogramCount(reader, "gitopsreverser_git_write_to_push_seconds", match)
+	count, ok := telemetry.CollectHistogramCount(reader, "gitopsreverser_git_write_to_push_duration_seconds", match)
 	require.True(t, ok)
 	assert.Equal(t, uint64(1), count)
-	sum, _ := telemetry.CollectHistogramSum(reader, "gitopsreverser_git_write_to_push_seconds", match)
+	sum, _ := telemetry.CollectHistogramSum(reader, "gitopsreverser_git_write_to_push_duration_seconds", match)
 	assert.GreaterOrEqual(t, sum, 3.0)
 }
 

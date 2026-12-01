@@ -739,9 +739,9 @@ type Event struct {
 	Requests []ObservedRequest
 
 	// WatchedAt is when the watch stream took this event, on this process's clock: what
-	// git_write_to_push_seconds measures an unattributed change from. Once a commit window coalesced
-	// earlier events of the same object into this one, it is the earliest of theirs. Zero for
-	// producers that observed no write (reconcile, bootstrap, a resync).
+	// git_write_to_push_duration_seconds measures an unattributed write from. Once a commit window
+	// coalesced earlier events of the same object into this one, it is the earliest of theirs. Zero
+	// for producers that observed no write (reconcile, bootstrap, a resync).
 	WatchedAt time.Time
 
 	// Operation is the admission operation (CREATE, UPDATE, DELETE).

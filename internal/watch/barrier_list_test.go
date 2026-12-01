@@ -24,6 +24,16 @@ import (
 	"github.com/ConfigButler/gitops-reverser/internal/types"
 )
 
+// tooLargeResourceVersion is the API server's answer to a list at a resourceVersion its storage has
+// not reached: a 504 Timeout whose cause says so, as k8s.io/apiserver's storage builds it.
+func tooLargeResourceVersion() error {
+	err := apierrors.NewTimeoutError("Too large resource version: 30, current: 20", 1)
+	err.ErrStatus.Details.Causes = []metav1.StatusCause{{
+		Type: metav1.CauseTypeResourceVersionTooLarge, Message: "Too large resource version",
+	}}
+	return err
+}
+
 // historyWrite is one write to the fake collection: an object's create or update at rv, or its
 // deletion.
 type historyWrite struct {
@@ -293,7 +303,7 @@ func TestSaveBarrier_ARefusedExactListFallsBackAndIsRemembered(t *testing.T) {
 	history := &collectionHistory{
 		now:         40,
 		writes:      []historyWrite{{uid: "a", rv: 25}, {uid: "b", rv: 35}},
-		refuseExact: apierrors.NewTimeoutError("Too large resource version", 1),
+		refuseExact: tooLargeResourceVersion(),
 	}
 	manager, progress, gitDest := historyStream(t, history, "20")
 
@@ -342,19 +352,61 @@ func TestSaveBarrier_AConnectionErrorIsNotRemembered(t *testing.T) {
 	assert.False(t, progress.exactRefused)
 }
 
-// A collection served without metadata-only lists is listed in full, and remembered as such.
+// An answer about the moment, not the collection, is not remembered: a busy or unavailable API
+// server, or a timeout that is not the storage's "Too large resource version". The next save asks for
+// the exact list again.
+func TestSaveBarrier_ATransientRefusalIsNotRemembered(t *testing.T) {
+	for name, refusal := range map[string]error{
+		"too many requests":   apierrors.NewTooManyRequests("slow down", 1),
+		"service unavailable": apierrors.NewServiceUnavailable("starting"),
+		"server timeout":      apierrors.NewServerTimeout(schema.GroupResource{Resource: "configmaps"}, "list", 1),
+		"timeout":             apierrors.NewTimeoutError("request did not complete", 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			history := &collectionHistory{now: 40, writes: []historyWrite{{uid: "a", rv: 12}}, refuseExact: refusal}
+			manager, progress, gitDest := historyStream(t, history, "20")
+			saveBarrier(t, manager, gitDest, "30")
+
+			progress.mu.Lock()
+			defer progress.mu.Unlock()
+			assert.False(t, progress.exactRefused)
+		})
+	}
+}
+
+// An Internal Error is the collection's answer: an aggregated API server on its own etcd refuses a
+// list at a resourceVersion that etcd has not reached with one.
+func TestSaveBarrier_AnInternalErrorRefusalIsRemembered(t *testing.T) {
+	history := &collectionHistory{
+		now:         40,
+		writes:      []historyWrite{{uid: "a", rv: 12}},
+		refuseExact: apierrors.NewInternalError(errors.New("etcdserver: mvcc: required revision is a future revision")),
+	}
+	manager, progress, gitDest := historyStream(t, history, "20")
+	saveBarrier(t, manager, gitDest, "30")
+
+	progress.mu.Lock()
+	defer progress.mu.Unlock()
+	assert.True(t, progress.exactRefused)
+}
+
+// A collection served without metadata-only lists is listed in full, still at the save, so the
+// earlier write of an object written again after the save holds it; and the refusal is remembered.
 func TestSaveBarrier_ARefusedMetadataListFallsBackToTheFullList(t *testing.T) {
 	history := &collectionHistory{
 		now:            40,
-		writes:         []historyWrite{{uid: "a", rv: 12}, {uid: "a", rv: 25}},
+		writes:         []historyWrite{{uid: "a", rv: 25}, {uid: "a", rv: 35}},
 		refuseMetadata: apierrors.NewGenericServerResponse(406, "list", schema.GroupResource{}, "", "", 0, false),
 	}
 	manager, progress, gitDest := historyStream(t, history, "20")
 
 	delivered := saveBarrier(t, manager, gitDest, "30")
-	assert.Zero(t, delivered.Load())
+	assert.Zero(t, delivered.Load(), "the full list at the save shows the write at 25, not the one at 35")
 	progress.advance("25")
 	assert.Equal(t, int32(1), delivered.Load())
+	progress.mu.Lock()
+	assert.False(t, progress.exactRefused, "the list at the save was not what the collection refused")
+	progress.mu.Unlock()
 
 	history.calls = nil
 	metadataCalls := history.metadataCalls.Load()
@@ -363,6 +415,22 @@ func TestSaveBarrier_ARefusedMetadataListFallsBackToTheFullList(t *testing.T) {
 	require.NotEmpty(t, history.calls)
 	assert.Equal(t, metav1.ResourceVersionMatchExact, history.calls[0].ResourceVersionMatch,
 		"the full list is still taken at the save")
+}
+
+// A metadata-only list that failed for no answer of the API server's, such as a dropped connection,
+// is not remembered as refused, even though the full list then served.
+func TestSaveBarrier_ADroppedMetadataListIsNotRemembered(t *testing.T) {
+	history := &collectionHistory{
+		now:            40,
+		writes:         []historyWrite{{uid: "a", rv: 12}},
+		refuseMetadata: errors.New("connection reset by peer"),
+	}
+	manager, progress, gitDest := historyStream(t, history, "20")
+	saveBarrier(t, manager, gitDest, "30")
+
+	progress.mu.Lock()
+	defer progress.mu.Unlock()
+	assert.False(t, progress.metadataRefused)
 }
 
 // A barrier whose limit ends while it lists does not fall back: the caller attaches without it.
@@ -422,8 +490,9 @@ func TestSaveBarrier_AnExactListPastItsBoundFallsBackWithinTheLimit(t *testing.T
 	assert.Empty(t, history.calls[0].ResourceVersionMatch, "the timed-out list is remembered as refused")
 }
 
-// Each stream's list is recorded by how it was served: no list for a stream past the save, at the
-// save's resourceVersion, and as the collection is now once that list was refused.
+// Each stream's list is recorded by how it was served: at the save's resourceVersion, and as the
+// collection is now once that list was refused. A stream past the save lists nothing and records
+// nothing.
 func TestBarrierList_RecordsHowEachListWasServed(t *testing.T) {
 	reader, err := telemetry.InitTestExporter()
 	require.NoError(t, err)
@@ -431,14 +500,17 @@ func TestBarrierList_RecordsHowEachListWasServed(t *testing.T) {
 	manager, progress, gitDest := historyStream(t, history, "20")
 
 	saveBarrier(t, manager, gitDest, "30")
-	history.refuseExact = apierrors.NewTimeoutError("Too large resource version", 1)
+	history.refuseExact = tooLargeResourceVersion()
 	saveBarrier(t, manager, gitDest, "31")
 	progress.advance("35")
 	saveBarrier(t, manager, gitDest, "32")
 
-	for list, want := range map[string]uint64{"at_save": 1, "now": 1, "none": 1} {
+	for at, want := range map[string]uint64{"save": 1, "now": 1} {
 		count, _ := telemetry.CollectHistogramCount(reader, "gitopsreverser_barrier_list_duration_seconds",
-			map[string]string{"barrier": "save", "list": list})
-		assert.Equal(t, want, count, list)
+			map[string]string{"barrier": "save", "at": at, "objects": "metadata"})
+		assert.Equal(t, want, count, at)
 	}
+	total, _ := telemetry.CollectHistogramCount(reader, "gitopsreverser_barrier_list_duration_seconds",
+		map[string]string{"barrier": "save"})
+	assert.Equal(t, uint64(2), total, "the stream past the save at 32 listed nothing")
 }

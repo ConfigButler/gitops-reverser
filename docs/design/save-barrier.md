@@ -189,9 +189,11 @@ sequenceDiagram
   for `PartialObjectMetadata`: a list of Secrets costs their names, not their data.
 - **A refused list falls back, and is remembered.** A collection that refuses the list at the save's
   version is listed as it is now, with every object past the save left out of the mark, as the
-  barrier did before. One that refuses metadata-only lists is listed in full. When the refusal is
-  the API server's answer about the collection, not an expired version or a dropped connection, the
-  stream remembers it, so the next save does not wait for the same refusal again.
+  barrier did before. One that refuses metadata-only lists is listed in full, still at the save's
+  version. When the refusal is the API server's answer about the collection, the stream remembers
+  it, so the next save does not wait for the same refusal again. An answer about the moment is not
+  remembered: an expired version, `429`, `503`, a timeout other than the storage's "Too large
+  resource version", or a dropped connection.
 - **One code path for applies.** An apply window's barrier uses the same wait. It has no save to
   list at, so it lists the collection as it is now, metadata only, and an apply that pruned an object
   waits for that removal too.
@@ -278,7 +280,8 @@ built-in and custom resource; an aggregated API server may not support it
 
 **Measured:** F5, plain and at a version.
 
-**When it fails:** a collection that refuses it is listed in full, and the refusal is remembered.
+**When it fails:** a collection that refuses it is listed in full, still at the save's version, and
+the refusal is remembered.
 
 ### A4. A stream that has handled version N has handed on everything up to N
 
@@ -309,15 +312,18 @@ to keep restart recovery in memory.
 Before the barrier, a save leaned on timers to catch writes still in flight: a generous
 `maxDuration`, or filing the save first with `attach: Next`. Now the order comes from the API
 server's own counter. A save waits until what came before it is on the worker's queue, and no
-longer, so write-then-save with `maxDuration: "0s"` commits exactly what was written before the save.
-The timers stay, as the bound for when an assumption fails.
+longer, so write-then-save with `maxDuration: "0s"` commits what was written before the save, plus
+any later write that reached the worker before the save attached
+([what it does not promise](#what-it-does-not-promise)). The timers stay, as the bound for when an
+assumption fails.
 
 The cost is one metadata-only list per stream per save, none for a stream already past the save,
 and one per stream per apply window: a `GitTarget` that watches five quiet collections lists five
 times for each save, reading names and versions only.
 
 Both costs are measured: `commit_request_barrier_duration_seconds` times each barrier by how it
-ended, and `barrier_list_duration_seconds` times each stream's list by how it was served, `none`
-for a stream already past the save. A save's whole time, and its `claim` stage that holds the
+ended, and `barrier_list_duration_seconds` times each stream's list by how it was served: `at` the
+save or `now`, and `metadata` or `full` `objects`. A stream already past the save lists nothing and
+records nothing there. A save's whole time, and its `claim` stage that holds the
 barrier, are `commit_request_duration_seconds` and `commit_request_stage_duration_seconds`
 ([how long until a change is in Git](../interpreting-metrics.md#how-long-until-a-change-is-in-git)).

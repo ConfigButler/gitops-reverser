@@ -54,7 +54,6 @@ func (m *Manager) SaveBarrier(
 	clusterID := m.clusterIDForGitTarget(gitDest)
 	for _, progress := range streams {
 		if progress.answerPast(save, deliver) {
-			recordBarrierList(ctx, barrierSave, listNone, 0)
 			continue
 		}
 		view, err := m.listCollection(ctx, clusterID, progress, barrierSave, saveResourceVersion, save)

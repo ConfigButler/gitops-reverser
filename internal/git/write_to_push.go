@@ -12,7 +12,7 @@ import (
 	"github.com/ConfigButler/gitops-reverser/internal/telemetry"
 )
 
-// The start label of git_write_to_push_seconds: what a change is measured from.
+// The start label of git_write_to_push_duration_seconds: what a change is measured from.
 const (
 	// writeStartAccepted is the API server's stage timestamp of the request a strong match linked.
 	writeStartAccepted = "accepted"
@@ -20,12 +20,12 @@ const (
 	writeStartWatched = "watched"
 )
 
-// recordWritesToPush observes, for every object the just-pushed commits changed, how long its change
-// took to reach the remote (telemetry.GitWriteToPushSeconds). It reads the pending writes as they
-// stand after the push, as publishCommitsForPush does: a write a replay rebuilt to nothing, or
+// recordWritesToPush observes, for every object the just-pushed commits changed, how long its write
+// took to reach the remote (telemetry.GitWriteToPushDurationSeconds). It reads the pending writes as
+// they stand after the push, as publishCommitsForPush does: a write a replay rebuilt to nothing, or
 // refused, put nothing on the remote.
 func (w *BranchWorker) recordWritesToPush(ctx context.Context, pendingWrites []PendingWrite) {
-	if telemetry.GitWriteToPushSeconds == nil {
+	if telemetry.GitWriteToPushDurationSeconds == nil {
 		return
 	}
 	pushed := w.now()
@@ -41,7 +41,7 @@ func (w *BranchWorker) recordWritesToPush(ctx context.Context, pendingWrites []P
 			if from == "" {
 				continue
 			}
-			telemetry.GitWriteToPushSeconds.Record(ctx, max(pushed.Sub(start), 0).Seconds(),
+			telemetry.GitWriteToPushDurationSeconds.Record(ctx, max(pushed.Sub(start), 0).Seconds(),
 				metric.WithAttributes(
 					attribute.String("gittarget_namespace", event.GitTargetNamespace),
 					attribute.String("gittarget_name", event.GitTargetName),

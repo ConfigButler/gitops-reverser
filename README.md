@@ -55,9 +55,10 @@ What sets it apart:
   [attribution](docs/spec/attribution.md#authorship-is-established-never-asserted).
 - **A commit can say why.** Changes are grouped into commit windows, and a `CommitRequest` lets the
   person making a change explain **why** it was necessary. See [commit windows](#commit-windows).
-- **A commit says what it holds.** Each commit ends with Git trailers that name the API requests
-  behind the objects it writes, by audit ID, and the save that closed it, so anyone with the
-  repository can trace a change back to its request. See [commit trailers](docs/commit-messages.md#commit-trailers).
+- **A commit says what it holds.** With the default templates, a commit ends with Git trailers that
+  name the API requests behind the objects it writes, by audit ID, and the save that closed it, so
+  anyone with the repository can trace a change back to its request. A commit no request is
+  linked to, such as a resync's, has none. See [commit trailers](docs/commit-messages.md#commit-trailers).
 
 ## How it works
 
