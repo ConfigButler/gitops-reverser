@@ -12,6 +12,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ConfigButler/gitops-reverser/api/v1alpha3"
+	"github.com/ConfigButler/gitops-reverser/internal/retention"
 )
 
 // sweepPageSize is how many CommitWindows the sweep reads per list request, so its memory is bounded
@@ -97,23 +98,18 @@ func (w *Writer) holds(key types.NamespacedName, id string) bool {
 }
 
 // expire deletes window once its delete-after time has passed. No annotation, or one that is not an
-// RFC 3339 time, keeps it.
+// RFC 3339 time, keeps it (retention.Read).
 func (w *Writer) expire(ctx context.Context, window *v1alpha3.CommitWindow, now time.Time) error {
-	value, ok := window.Annotations[v1alpha3.DeleteAfterAnnotation]
-	if !ok {
-		return nil
-	}
-	deleteAfter, parsed := parseDeleteAfter(value)
-	if !parsed {
+	expiry := retention.Read(window)
+	if expiry.Invalid() {
 		w.log.V(1).Info("CommitWindow delete-after annotation is not an RFC 3339 time; keeping it",
-			"commitWindow", client.ObjectKeyFromObject(window).String(), "value", value)
+			"commitWindow", client.ObjectKeyFromObject(window).String(), "value", expiry.Value)
+	}
+	if expiry.Kept() || expiry.Remaining(now) > 0 {
 		return nil
 	}
-	if now.Before(deleteAfter) {
-		return nil
-	}
-	rv := window.ResourceVersion
-	return w.client.Delete(ctx, window, client.Preconditions{ResourceVersion: &rv})
+	_, err := retention.Delete(ctx, w.client, window)
+	return err
 }
 
 // interrupt marks window Interrupted. Its delete-after time is stamped first, as the writer stamps a
@@ -139,10 +135,4 @@ func (w *Writer) interrupt(ctx context.Context, window *v1alpha3.CommitWindow, n
 	w.log.Info("Marked a CommitWindow Interrupted: its outcome was never recorded",
 		"commitWindow", client.ObjectKeyFromObject(window).String())
 	return nil
-}
-
-// parseDeleteAfter reads the annotation's RFC 3339 time, reporting false for anything else.
-func parseDeleteAfter(value string) (time.Time, bool) {
-	t, err := time.Parse(time.RFC3339, value)
-	return t, err == nil
 }

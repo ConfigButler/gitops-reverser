@@ -65,8 +65,10 @@ type commitRequestStore interface {
 	updateStatus(ctx context.Context, cr *configbutleraiv1alpha3.CommitRequest) error
 	// annotate sets one annotation, conditional on cr.ResourceVersion.
 	annotate(ctx context.Context, cr *configbutleraiv1alpha3.CommitRequest, key, value string) error
-	// remove deletes the request, conditional on its UID and resourceVersion.
-	remove(ctx context.Context, cr *configbutleraiv1alpha3.CommitRequest) error
+	// remove deletes the request, conditional on its UID and resourceVersion (retention.Preconditions),
+	// and reports whether it did. A request already gone, or one this path may not delete, is not an
+	// error; a conflict is returned as it is.
+	remove(ctx context.Context, cr *configbutleraiv1alpha3.CommitRequest) (bool, error)
 }
 
 // commitRequestPath is one way of picking a CommitRequest up.

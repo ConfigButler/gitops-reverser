@@ -123,6 +123,10 @@ slow API server never holds a commit back.
 
 Records are deleted 48 hours after their outcome, as finished `CommitRequest`s are, with the same
 `configbutler.ai/delete-after` annotation: one mechanism for both, and one way to keep a record.
+The two share [`internal/retention`](../../internal/retention/retention.go): reading the annotation,
+writing it, and the delete conditional on the version judged. Which objects are done, and when to
+look again, stay with each kind's owner. A cleanup loop shared by both kinds would be a second writer
+on objects their owners already write.
 
 ## Around it
 

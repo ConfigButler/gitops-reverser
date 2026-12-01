@@ -12,6 +12,7 @@ import (
 
 	configbutleraiv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 	"github.com/ConfigButler/gitops-reverser/internal/git"
+	"github.com/ConfigButler/gitops-reverser/internal/retention"
 )
 
 // commitRequestRequeueNow is the next step of a request whose write conflicted: it reads the request
@@ -219,10 +220,10 @@ func (c *commitRequestCore) stampDeleteAfter(
 	if !p.deletes || c.ttl <= 0 {
 		return
 	}
-	deleteAfter := time.Now().Add(c.ttl).UTC().Format(time.RFC3339)
+	deleteAfter := retention.Value(time.Now(), c.ttl)
 	current := cr
 	for attempt := 1; attempt <= commitRequestStatusAttempts; attempt++ {
-		if _, set := current.Annotations[CommitRequestDeleteAfterAnnotation]; set {
+		if retention.Stamped(current) {
 			return
 		}
 		err := p.store.annotate(ctx, current, CommitRequestDeleteAfterAnnotation, deleteAfter)
@@ -257,37 +258,32 @@ func (c *commitRequestCore) expireFinished(
 	if !expires(p, cr) {
 		return 0, nil
 	}
-	value := cr.Annotations[CommitRequestDeleteAfterAnnotation]
-	deleteAfter, parsed := parseDeleteAfter(value)
-	if !parsed {
-		// Kept rather than guessed at: an annotation a person mistyped is not consent to delete.
+	expiry := retention.Read(cr)
+	if expiry.Invalid() {
 		p.log.Info("CommitRequest delete-after annotation is not an RFC 3339 time; keeping the request",
-			"name", client.ObjectKeyFromObject(cr), "value", value)
+			"name", client.ObjectKeyFromObject(cr), "value", expiry.Value)
+	}
+	if expiry.Kept() {
 		return 0, nil
 	}
-	if remaining := time.Until(deleteAfter); remaining > 0 {
+	if remaining := expiry.Remaining(time.Now()); remaining > 0 {
 		return remaining, nil
 	}
-	if err := p.store.remove(ctx, cr); err != nil {
-		if apierrors.IsConflict(err) {
-			return commitRequestRequeueNow, nil
-		}
-		return 0, client.IgnoreNotFound(err)
+	deleted, err := p.store.remove(ctx, cr)
+	switch {
+	case apierrors.IsConflict(err):
+		return commitRequestRequeueNow, nil
+	case err != nil:
+		return 0, err
+	case deleted:
+		p.log.Info("Deleted finished CommitRequest past its delete-after time",
+			"name", client.ObjectKeyFromObject(cr), "deleteAfter", expiry.Value)
 	}
-	p.log.Info("Deleted finished CommitRequest past its delete-after time",
-		"name", client.ObjectKeyFromObject(cr), "deleteAfter", value)
 	return 0, nil
 }
 
 // expires reports whether path p may delete cr at all: a path that deletes finished requests, and a
 // request that carries a delete-after annotation and is not already being deleted.
 func expires(p commitRequestPath, cr *configbutleraiv1alpha3.CommitRequest) bool {
-	_, ok := cr.Annotations[CommitRequestDeleteAfterAnnotation]
-	return p.deletes && ok && cr.DeletionTimestamp.IsZero()
-}
-
-// parseDeleteAfter reads the annotation's RFC 3339 time, reporting false for anything else.
-func parseDeleteAfter(value string) (time.Time, bool) {
-	t, err := time.Parse(time.RFC3339, value)
-	return t, err == nil
+	return p.deletes && retention.Stamped(cr) && cr.DeletionTimestamp.IsZero()
 }

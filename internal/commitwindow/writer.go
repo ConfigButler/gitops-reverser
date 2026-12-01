@@ -25,6 +25,7 @@ import (
 
 	"github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 	"github.com/ConfigButler/gitops-reverser/internal/git"
+	"github.com/ConfigButler/gitops-reverser/internal/retention"
 	"github.com/ConfigButler/gitops-reverser/internal/telemetry"
 )
 
@@ -33,7 +34,7 @@ import (
 
 const (
 	// DefaultTTL is how long a CommitWindow is kept once its outcome is recorded.
-	DefaultTTL = 48 * time.Hour
+	DefaultTTL = retention.DefaultTTL
 	// DefaultMaxUnwritten is how many windows the writer holds before it gives up the oldest that
 	// ended: memory grows with windows, never with updates.
 	DefaultMaxUnwritten = 1000
@@ -460,7 +461,7 @@ func (w *Writer) create(ctx context.Context, j job) (*v1alpha3.CommitWindow, err
 	}
 	window.Spec.GitTargetRef.Name = r.gitTarget
 	if j.terminal && w.TTL > 0 {
-		window.Annotations[v1alpha3.DeleteAfterAnnotation] = w.deleteAfter(j.endedAt)
+		retention.Stamp(window, w.endedAt(j.endedAt), w.TTL)
 	}
 	err := w.client.Create(ctx, window)
 	switch {
@@ -563,14 +564,11 @@ func (w *Writer) stampDeleteAfter(
 func (w *Writer) stampOnce(
 	ctx context.Context, current *v1alpha3.CommitWindow, endedAt time.Time,
 ) (*v1alpha3.CommitWindow, error) {
-	if _, set := current.Annotations[v1alpha3.DeleteAfterAnnotation]; set {
+	if retention.Stamped(current) {
 		return current, nil
 	}
 	next := current.DeepCopy()
-	if next.Annotations == nil {
-		next.Annotations = map[string]string{}
-	}
-	next.Annotations[v1alpha3.DeleteAfterAnnotation] = w.deleteAfter(endedAt)
+	retention.Stamp(next, w.endedAt(endedAt), w.TTL)
 	err := w.client.Patch(ctx, next, client.MergeFromWithOptions(current, client.MergeFromWithOptimisticLock{}))
 	switch {
 	case err == nil:
@@ -584,12 +582,13 @@ func (w *Writer) stampOnce(
 	}
 }
 
-// deleteAfter is the delete-after time of a window that ended at endedAt.
-func (w *Writer) deleteAfter(endedAt time.Time) string {
+// endedAt is when a window that ended at endedAt did, for its delete-after time: now, when that is not
+// known.
+func (w *Writer) endedAt(endedAt time.Time) time.Time {
 	if endedAt.IsZero() {
-		endedAt = w.now()
+		return w.now()
 	}
-	return endedAt.Add(w.TTL).UTC().Format(time.RFC3339)
+	return endedAt
 }
 
 // countWrite counts one record write by outcome.
