@@ -252,9 +252,10 @@ watches the windows of its key and ends the change with a save. The lifecycle (o
 windows, which one a save finishes) is in
 [changes, windows and saves](commit-window-use-cases.md#changes-windows-and-saves).
 
-## Breaking changes
+## API changes
 
-Small, and all at once; [UPGRADING.md](../UPGRADING.md) gets one entry per item.
+All additive: no manifest changes, and a cluster without the new CRD keeps committing, with no
+records.
 
 - **Go type.** `CommitWindow`, the timers under `GitTarget.spec.commit.window`, is renamed
   `CommitWindowTimers`; the name goes to the new kind. The YAML stays as it is.
@@ -274,9 +275,8 @@ Small, and all at once; [UPGRADING.md](../UPGRADING.md) gets one entry per item.
 4. **Keep it out of the mirror** in `resource_policy.go`.
 5. **Document it:** the kind and the read rule in [configuration.md](../configuration.md), the word
    in [definitions.md](../definitions.md), the writer's metric in
-   [interpreting-metrics.md](../interpreting-metrics.md), a "CommitWindow (record)" section in
-   [status-conditions-guide.md](../spec/status-conditions-guide.md), and the entries in
-   [UPGRADING.md](../UPGRADING.md).
+   [interpreting-metrics.md](../interpreting-metrics.md), and a "CommitWindow (record)" section in
+   [status-conditions-guide.md](../spec/status-conditions-guide.md).
 
 ## Tests
 

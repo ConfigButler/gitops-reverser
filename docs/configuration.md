@@ -3564,7 +3564,8 @@ request the credential may not delete stays in place; the message says so, and t
 GitOps Reverser writes a `CommitWindow` for every commit window it opens, in the namespace of the
 window's `GitTarget` and owned by it. The record shows what the window collected, why it closed, and
 how it ended, including when it ended without a commit, which Git keeps no trace of. Nobody creates
-or edits one: the operator writes it, and nothing reads it back.
+or edits one: the operator writes it, and nothing reads it back. Its CRD ships in the release's
+`crds.yaml`; until it is applied, no record is written, and commits are unaffected.
 
 `kubectl get commitwindows -n shop` reads as the target's recent commit activity:
 
