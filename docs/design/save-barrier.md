@@ -242,10 +242,10 @@ mark then means nothing: the barrier waits for a write it did not need to, bound
 limit, or for none. Where that type's counter is ahead of the save's, the shortcut lets the save
 through at once. Neither breaks the save; the order is then what it was before the barrier.
 
-The e2e suite saves on such a collection: the wardle sample API server, which keeps flunders in an
-etcd of its own, refuses the list at the save's version at once ("required revision is a future
-revision"). The spec checks that each save still holds the flunder edit made before it, and that
-its barrier waited ([`aggregated_save_barrier_e2e_test.go`](../../test/e2e/aggregated_save_barrier_e2e_test.go)).
+The e2e suite saves beside such a collection: the wardle sample API server, which keeps flunders in
+an etcd of its own, refuses the list at the save's version at once ("required revision is a future
+revision"). The spec mirrors Deployments and flunders, and checks that each save still holds the
+Deployment edit made before it, and that its barrier waited ([`aggregated_save_barrier_e2e_test.go`](../../test/e2e/aggregated_save_barrier_e2e_test.go)).
 
 ### A2. A list at another type's version is the collection at that moment
 

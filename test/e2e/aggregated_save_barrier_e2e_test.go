@@ -11,12 +11,16 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-// A save on a GitTarget that mirrors flunders, which the wardle sample API server keeps in an etcd
-// of its own. Its resourceVersions count on their own, so the save's barrier cannot list flunders at
-// the save's resourceVersion: the API server refuses it (docs/design/save-barrier.md#assumptions,
-// A1 and A2). The barrier falls back to the list as the collection is now, remembers the refusal,
-// and must still wait, not time out, and still order the edit made before the save ahead of it.
-var _ = Describe("Save Request on an aggregated API", Label("aggregated-api", "commit-request"), Ordered, func() {
+// A save on a GitTarget that mirrors Deployments and flunders. The wardle sample API server keeps
+// flunders in an etcd of its own, so their resourceVersions count on their own, and the save's
+// barrier cannot list flunders at the save's resourceVersion: the API server refuses it
+// (docs/design/save-barrier.md#assumptions, A1 and A2). The barrier must fall back to the list as the
+// collection is now, remember the refusal, and still wait, not fail or time out, while it orders the
+// Deployment edit made before each save ahead of it.
+//
+// The saves are of Deployment edits: a flunder write is not credited to the person who files the
+// save (an aggregated API's audit event names no object), so a window it opened is not theirs.
+var _ = Describe("Save Request beside an aggregated API", Label("aggregated-api", "commit-request"), Ordered, func() {
 	const basePath = "e2e/aggregated-save"
 
 	var (
@@ -40,55 +44,58 @@ var _ = Describe("Save Request on an aggregated API", Label("aggregated-api", "c
 		createReadyGitProvider(provider, ns, repo.GitSecretHTTP, repo.RepoURLHTTP)
 		// A long window: only a save can produce a commit here.
 		createValidatedGitTargetWithCommitWindow(target, ns, provider, basePath, "300s")
-		Expect(applyFromTemplate("test/e2e/templates/aggregated-api/watchrule-flunder.tmpl", struct {
-			Name          string
-			Namespace     string
-			GitTargetName string
-		}{Name: watchRule, Namespace: ns, GitTargetName: target}, ns)).To(Succeed())
+		_, err = kubectlRunWithStdin(ns, fmt.Sprintf(`apiVersion: configbutler.ai/v1alpha3
+kind: WatchRule
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  gitTargetRef:
+    name: %s
+  rules:
+  - apiGroups: ["apps"]
+    apiVersions: ["v1"]
+    resources: ["deployments"]
+  - apiGroups: ["wardle.example.com"]
+    apiVersions: ["v1alpha1"]
+    resources: ["flunders"]
+`, watchRule, ns, target), "apply", "-f", "-")
+		Expect(err).NotTo(HaveOccurred())
 		verifyResourceStatus("watchrule", watchRule, ns, "True", "Succeeded", "")
 		waitForStreamsRunning(target, ns)
 	})
 
 	AfterAll(func() {
-		_, _ = kubectlRunInNamespace(ns, "delete", "flunders", "--all", "--ignore-not-found=true")
 		cleanupPipeline(ns, provider, target, watchRule)
 		cleanupNamespace(ns)
 	})
 
-	It("orders a flunder edit made just before each save ahead of it, through the barrier's fallback", func() {
+	It("orders the edit made just before each save ahead of it, through the flunder list's fallback", func() {
 		seed := GinkgoRandomSeed()
-		name := fmt.Sprintf("saved-flunder-%d", seed)
-		path := fmt.Sprintf("%s/%s/wardle.example.com/flunders/%s.yaml", basePath, ns, name)
-		applyFlunder := func(reference string) {
-			_, err := kubectlRunWithStdin(ns, fmt.Sprintf(`apiVersion: wardle.example.com/v1alpha1
-kind: Flunder
-metadata:
-  name: %s
-  namespace: %s
-spec:
-  reference: %s
-`, name, ns, reference), "apply", "-f", "-")
-			Expect(err).NotTo(HaveOccurred())
-		}
+		name := fmt.Sprintf("beside-flunders-%d", seed)
+		path := fmt.Sprintf("%s/%s/apps/deployments/%s.yaml", basePath, ns, name)
 		diagnostics := func() string { return recentCommitDiagnostics(repo.CheckoutDir, basePath) }
 
-		By("committing the flunder with a first save")
-		applyFlunder("first")
+		By("committing a Deployment with a first save")
+		applyScaleTestDeployment(ns, name, 0)
 		first := fmt.Sprintf("aggregated-first-%d", seed)
-		applyCommitRequest(ns, first, target, "add a flunder")
+		applyCommitRequest(ns, first, target, "add a deployment beside the flunders")
 		var baseSHA string
 		Eventually(func(g Gomega) {
 			baseSHA = expectCommitRequestCommitted(g, ns, first, diagnostics())
 		}, 2*time.Minute, 2*time.Second).Should(Succeed())
+		expectSaveBarrierWaited(ns, first)
 
-		// The first save learns the refusal; the second takes the remembered fallback at once.
+		// The first save's barrier learned the refusal; these take the remembered fallback at once.
 		var lastSHA string
 		for round := 1; round <= 2; round++ {
-			By(fmt.Sprintf("round %d: editing the flunder and saving at once", round))
-			reference := fmt.Sprintf("edited-%d", round)
-			applyFlunder(reference)
+			By(fmt.Sprintf("round %d: editing the Deployment and saving at once", round))
+			edit := fmt.Sprintf("edited-%d", round)
+			_, err := kubectlRunInNamespace(ns, "annotate", "--overwrite", "deployment", name,
+				"e2e.configbutler.ai/edit="+edit)
+			Expect(err).NotTo(HaveOccurred())
 			save := fmt.Sprintf("aggregated-save-%d-%d", round, seed)
-			applyZeroWindowSave(ns, save, target, fmt.Sprintf("edit the flunder, round %d", round))
+			applyZeroWindowSave(ns, save, target, fmt.Sprintf("edit the deployment, round %d", round))
 
 			var sha string
 			Eventually(func(g Gomega) {
@@ -104,7 +111,7 @@ spec:
 			Expect(strings.Split(strings.TrimSpace(changes), "\n")).To(ConsistOf("M\t"+path), diagnostics())
 			content, err := gitRun(repo.CheckoutDir, "show", sha+":"+path)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(content).To(ContainSubstring("reference: "+reference),
+			Expect(content).To(ContainSubstring("e2e.configbutler.ai/edit: "+edit),
 				"the save's commit must hold the edit made before it")
 			lastSHA = sha
 		}
