@@ -234,6 +234,8 @@ func (w *Writer) writeDue(ctx context.Context) time.Time {
 		if ctx.Err() != nil {
 			return time.Time{}
 		}
+		// Cut here rather than under mu: serializing a large window must not hold up RecordWindow.
+		fitStatus(&j.status)
 		current, err := w.write(ctx, j)
 		if retryAt := w.settle(j, current, err); !retryAt.IsZero() && (next.IsZero() || retryAt.Before(next)) {
 			next = retryAt

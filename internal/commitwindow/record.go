@@ -164,8 +164,8 @@ func holdsRequest(requests []v1alpha3.CommitWindowObjectRequest, request v1alpha
 	return false
 }
 
-// snapshot is the record's status as it is written: a copy, with its counts, and its lists cut to fit
-// maxObjectBytes.
+// snapshot is the record's status as it is written: a copy, with its counts. The caller cuts its lists
+// to fit (fitStatus), outside the writer's lock.
 func (r *record) snapshot() v1alpha3.CommitWindowStatus {
 	status := *r.status.DeepCopy()
 	status.ObjectCount = int32(len(r.objects))   //nolint:gosec // bounded by the worker's memory
@@ -174,7 +174,6 @@ func (r *record) snapshot() v1alpha3.CommitWindowStatus {
 	for i, object := range r.objects {
 		status.Objects[i] = *object.DeepCopy()
 	}
-	fitStatus(&status)
 	return status
 }
 

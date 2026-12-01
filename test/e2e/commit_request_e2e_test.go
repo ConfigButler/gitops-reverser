@@ -112,6 +112,24 @@ var _ = Describe("Save Request", Label("commit-request", "audit-consumer"), Orde
 				recentCommitDiagnostics(repo.CheckoutDir, basePath))
 		}, 2*time.Minute, 3*time.Second).Should(Succeed())
 
+		By("verifying the save and its CommitWindow name each other, with the commit")
+		Eventually(func(g Gomega) {
+			windowName := commitRequestField(g, testNs, commitRequestName, "{.status.commitWindow.name}")
+			g.Expect(windowName).NotTo(BeEmpty(), "a request that attached names its window")
+			g.Expect(commitRequestField(g, testNs, commitRequestName, "{.status.commitWindow.namespace}")).
+				To(Equal(testNs), "the window lives in its GitTarget's namespace")
+			window := commitWindowNamed(g, testNs, windowName)
+			g.Expect(window.Status.CommitRequest).NotTo(BeNil(), "the window names the request back")
+			g.Expect(window.Status.CommitRequest.Name).To(Equal(commitRequestName))
+			g.Expect(window.Status.CommitRequest.UID).To(Equal(
+				commitRequestField(g, testNs, commitRequestName, "{.metadata.uid}")))
+			g.Expect(window.Status.Outcome).To(Equal("Committed"))
+			g.Expect(window.Status.Commit).To(Equal(reportedSHA))
+			g.Expect(window.Status.CloseReason).To(Equal("MaxDuration"),
+				"the request's own maxDuration closed the window it attached to")
+			g.Expect(window.objectNames()).To(ContainElement(deployName))
+		}, time.Minute, 2*time.Second).Should(Succeed())
+
 		if !configuredAuthorModeEnabled() {
 			// The round trip admission used to stand in for: the request's author comes from its own
 			// audit event, and it is the author of the edit's window, which it saved.

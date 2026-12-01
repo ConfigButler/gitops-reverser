@@ -395,6 +395,7 @@ func TestFitStatus_CutsListsAndKeepsCounts(t *testing.T) {
 		r.apply(wrote("big", time.Now(), write))
 	}
 	status := r.snapshot()
+	fitStatus(&status)
 	assert.LessOrEqual(t, statusSize(&status), maxStatusBytes)
 	require.NotNil(t, status.Truncated)
 	assert.True(t, status.Truncated.Requests)
@@ -407,6 +408,7 @@ func TestFitStatus_CutsListsAndKeepsCounts(t *testing.T) {
 	small := newRecord(opened("small", time.Now(), configMapWrite("web", "a1")), 2)
 	small.apply(wrote("small", time.Now(), configMapWrite("web", "a1")))
 	fitted := small.snapshot()
+	fitStatus(&fitted)
 	assert.Nil(t, fitted.Truncated, "a record that fits is not cut")
 }
 
