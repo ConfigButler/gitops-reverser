@@ -4,13 +4,14 @@ package watch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
 	"sync"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8stypes "k8s.io/apimachinery/pkg/types"
 
 	"github.com/ConfigButler/gitops-reverser/internal/types"
@@ -32,6 +33,12 @@ import (
 // though: an object it holds, taken no later than the list, that the list no longer shows was
 // deleted, or left the selection, and the stream will hand that removal on. The barrier waits for
 // those removals too (streamProgress.await).
+//
+// A barrier reads only each object's UID and resourceVersion, so it lists metadata only. A save's
+// barrier lists the collection as it stood at the save's own resourceVersion (save_barrier.go). A
+// collection that refuses either list gets the plain one, in full, as it is now; a refusal that is
+// the collection's own, not the moment's, is remembered for the stream's life, so later barriers do
+// not pay for it again.
 //
 // resourceVersions are compared as numbers. The Kubernetes API leaves them opaque, and a source
 // whose resourceVersions do not parse as one fails the barrier, so its window closes after its grace
@@ -58,6 +65,12 @@ type streamProgress struct {
 	leaving   map[k8stypes.UID]uint64
 	snapshots uint64
 	waiting   []progressWaiter
+	// exactRefused and metadataRefused are the barrier lists this collection refused once, by an
+	// answer of the API server's, not of the moment: a type served by another API server or another
+	// etcd, whose resourceVersions the save's mean nothing to, or one served without metadata-only
+	// lists.
+	exactRefused    bool
+	metadataRefused bool
 }
 
 // progressWaiter is one barrier waiting for a stream to reach mark, and to have handed the worker
@@ -199,6 +212,19 @@ func (p *streamProgress) await(view collectionView, deliver func()) {
 	p.mu.Unlock()
 }
 
+// answerPast answers deliver at once when the stream has handled a version at or past ceiling, and
+// no snapshot's removals are still unsettled: a watch hands on one collection in order, so every write
+// and removal up to ceiling is on the worker's queue already, and a list would show nothing more.
+func (p *streamProgress) answerPast(ceiling uint64, deliver func()) bool {
+	p.mu.Lock()
+	past := p.seen >= ceiling && len(p.leaving) == 0
+	p.mu.Unlock()
+	if past {
+		deliver()
+	}
+	return past
+}
+
 // parseVersion is rv as a number, or zero when it is not one.
 func parseVersion(rv string) uint64 {
 	n, err := strconv.ParseUint(rv, 10, 64)
@@ -262,7 +288,7 @@ func (m *Manager) ApplyBarrier(ctx context.Context, gitDest types.ResourceRefere
 	streams := m.runningStreams(gitDest)
 	clusterID := m.clusterIDForGitTarget(gitDest)
 	for _, progress := range streams {
-		view, err := m.listCollection(ctx, clusterID, progress.key, math.MaxUint64)
+		view, err := m.listCollection(ctx, clusterID, progress, "", math.MaxUint64)
 		if err != nil {
 			return 0, fmt.Errorf("mark %s for %s: %w", progress.key.Collection().String(), gitDest.String(), err)
 		}
@@ -294,29 +320,196 @@ type collectionView struct {
 	uids map[k8stypes.UID]struct{}
 }
 
-// listCollection lists a stream's collection now, for a barrier whose writes are those not past
-// ceiling.
+// listWay is one way a barrier lists a stream's collection: at a resourceVersion, exactly, or as
+// it is now when at is empty; and metadata only, or in full.
+type listWay struct {
+	at       string
+	metadata bool
+}
+
+// barrierLists is every list a barrier at at tries, in order, leaving out what this collection
+// refused before: exactly at at and metadata only first, and last as it is now and in full, the list
+// any collection serves.
+func (p *streamProgress) barrierLists(at string) []listWay {
+	p.mu.Lock()
+	exact := at != "" && !p.exactRefused
+	metadata := !p.metadataRefused
+	p.mu.Unlock()
+	var lists []listWay
+	if exact && metadata {
+		lists = append(lists, listWay{at: at, metadata: true})
+	}
+	if exact && !metadata {
+		lists = append(lists, listWay{at: at})
+	}
+	if metadata {
+		lists = append(lists, listWay{metadata: true})
+	}
+	return append(lists, listWay{})
+}
+
+// failedList is a barrier list that failed, and its error.
+type failedList struct {
+	list listWay
+	err  error
+}
+
+// listRefusals is which barrier lists a collection refuses.
+type listRefusals struct {
+	exact    bool
+	metadata bool
+}
+
+// learn remembers what the collection refused, from the lists that failed before served did, and
+// returns what it learned now.
+func (p *streamProgress) learn(served listWay, failed []failedList) listRefusals {
+	refused := refusals(served, failed)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	learned := listRefusals{
+		exact:    refused.exact && !p.exactRefused,
+		metadata: refused.metadata && !p.metadataRefused,
+	}
+	p.exactRefused = p.exactRefused || refused.exact
+	p.metadataRefused = p.metadataRefused || refused.metadata
+	return learned
+}
+
+// refusals is what the lists that failed before served did say the collection refuses. A list at a
+// resourceVersion is refused when the same kind of list, made now, then served: unless its error is
+// the moment's, an expired resourceVersion, or no answer of the API server's at all. A metadata-only
+// list is refused when the full one made now then served.
+func refusals(served listWay, failed []failedList) listRefusals {
+	var refused listRefusals
+	for _, f := range failed {
+		if f.list.at != "" && served.at == "" && f.list.metadata == served.metadata && refusedByServer(f.err) {
+			refused.exact = true
+		}
+		if f.list.metadata && !served.metadata && f.list.at == "" {
+			refused.metadata = true
+		}
+	}
+	return refused
+}
+
+// refusedByServer reports whether err is the API server's answer about the collection, not about the
+// moment: any status but an expired resourceVersion.
+func refusedByServer(err error) bool {
+	var status apierrors.APIStatus
+	return errors.As(err, &status) && !apierrors.IsResourceExpired(err) && !apierrors.IsGone(err)
+}
+
+// listCollection lists a stream's collection for a barrier whose writes are those not past ceiling:
+// as it stood at at, or as it is now when at is empty. A list the collection does not serve falls
+// back to the next of barrierLists, the last of which is the plain one.
 func (m *Manager) listCollection(
-	ctx context.Context, clusterID string, key targetWatchKey, ceiling uint64,
+	ctx context.Context, clusterID string, progress *streamProgress, at string, ceiling uint64,
+) (collectionView, error) {
+	var failed []failedList
+	for _, list := range progress.barrierLists(at) {
+		view, err := m.listCollectionAs(ctx, clusterID, progress.key, list, ceiling)
+		if err == nil {
+			if learned := progress.learn(list, failed); learned.exact || learned.metadata {
+				m.Log.Info("a barrier's list of this collection falls back for the stream's life",
+					"collection", progress.key.Collection().String(),
+					"exactRefused", learned.exact, "metadataRefused", learned.metadata,
+					"reason", failed[0].err.Error())
+			}
+			return view, nil
+		}
+		if ctx.Err() != nil {
+			return collectionView{}, err
+		}
+		failed = append(failed, failedList{list: list, err: err})
+	}
+	return collectionView{}, failed[len(failed)-1].err
+}
+
+// listCollectionAs lists a stream's collection the one way list says, page by page.
+func (m *Manager) listCollectionAs(
+	ctx context.Context, clusterID string, key targetWatchKey, list listWay, ceiling uint64,
 ) (collectionView, error) {
 	var view collectionView
 	opts := metav1.ListOptions{Limit: barrierListPage}
-	for {
-		list, err := m.openTargetList(ctx, clusterID, key, opts)
+	if list.at != "" {
+		opts.ResourceVersion = list.at
+		opts.ResourceVersionMatch = metav1.ResourceVersionMatchExact
+	}
+	for first := true; ; first = false {
+		page, err := m.listBarrierPage(ctx, clusterID, key, opts, list.metadata)
 		if err != nil {
 			return collectionView{}, err
 		}
-		if opts.Continue == "" {
-			view.start(list.GetResourceVersion())
+		if first {
+			view.start(page.resourceVersion)
 		}
-		if err := view.add(list.Items, ceiling); err != nil {
+		if err := view.add(page.items, ceiling); err != nil {
 			return collectionView{}, err
 		}
-		if list.GetContinue() == "" {
+		if page.next == "" {
 			return view, nil
 		}
-		opts.Continue = list.GetContinue()
+		// A continued page is at its list's resourceVersion already, and the API server refuses one
+		// given beside the token.
+		opts.Continue = page.next
+		opts.ResourceVersion = ""
+		opts.ResourceVersionMatch = ""
 	}
+}
+
+// barrierPage is one page of a barrier's list.
+type barrierPage struct {
+	resourceVersion string
+	next            string
+	items           []metav1.Object
+}
+
+// listBarrierPage lists one page, metadata only or in full.
+func (m *Manager) listBarrierPage(
+	ctx context.Context, clusterID string, key targetWatchKey, opts metav1.ListOptions, metadataOnly bool,
+) (barrierPage, error) {
+	if metadataOnly {
+		list, err := m.openTargetMetadataList(ctx, clusterID, key, opts)
+		if err != nil {
+			return barrierPage{}, err
+		}
+		page := barrierPage{resourceVersion: list.GetResourceVersion(), next: list.GetContinue()}
+		for i := range list.Items {
+			page.items = append(page.items, &list.Items[i])
+		}
+		return page, nil
+	}
+	list, err := m.openTargetList(ctx, clusterID, key, opts)
+	if err != nil {
+		return barrierPage{}, err
+	}
+	page := barrierPage{resourceVersion: list.GetResourceVersion(), next: list.GetContinue()}
+	for i := range list.Items {
+		page.items = append(page.items, &list.Items[i])
+	}
+	return page, nil
+}
+
+// openTargetMetadataList lists a stream's collection as PartialObjectMetadata.
+func (m *Manager) openTargetMetadataList(
+	ctx context.Context, clusterID string, key targetWatchKey, opts metav1.ListOptions,
+) (*metav1.PartialObjectMetadataList, error) {
+	opts = key.listOptions(opts)
+	if m.targetWatchMetadataList != nil {
+		return m.targetWatchMetadataList(ctx, key.GVR, key.Namespace, opts)
+	}
+	if m.targetWatchList != nil {
+		return nil, errNoMetadataClient
+	}
+	mc, err := m.clusterMetadataClient(ctx, clusterID)
+	if err != nil {
+		return nil, err
+	}
+	resource := mc.Resource(key.GVR)
+	if key.Namespace != "" {
+		return resource.Namespace(key.Namespace).List(ctx, opts)
+	}
+	return resource.List(ctx, opts)
 }
 
 // start places the view at the list's resourceVersion, which every page of one list shares. One that
@@ -331,18 +524,18 @@ func (v *collectionView) start(listResourceVersion string) {
 }
 
 // add folds one page's objects into the view.
-func (v *collectionView) add(items []unstructured.Unstructured, ceiling uint64) error {
-	for i := range items {
-		rv := items[i].GetResourceVersion()
+func (v *collectionView) add(items []metav1.Object, ceiling uint64) error {
+	for _, item := range items {
+		rv := item.GetResourceVersion()
 		n, err := strconv.ParseUint(rv, 10, 64)
 		if err != nil {
-			return fmt.Errorf("resourceVersion %q of %s is not a number", rv, items[i].GetName())
+			return fmt.Errorf("resourceVersion %q of %s is not a number", rv, item.GetName())
 		}
 		if n <= ceiling {
 			v.mark = max(v.mark, n)
 		}
 		if v.uids != nil {
-			v.uids[items[i].GetUID()] = struct{}{}
+			v.uids[item.GetUID()] = struct{}{}
 		}
 	}
 	return nil

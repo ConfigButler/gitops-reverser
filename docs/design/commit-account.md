@@ -295,13 +295,13 @@ guarantee it, in either direction:
   of objects Git holds, and saves right after them, gets the deletes in the save's commit. An object
   created and deleted before the save, both before the stream handled either, was never held, so
   nothing waits for it; Git never held it, and the two events leave Git as it was.
-  An object written before the save and again after it shows only its later version to the
-  barrier's list, so its earlier write can arrive after the attach too; the commit holds the later
-  state only if that write reaches the worker before the window closes.
+  An object written before the save and again after it is waited for at its earlier write: the
+  barrier lists each collection as it stood at the save's `resourceVersion`. A collection that
+  refuses that list is listed as it is now, and there the earlier write can arrive after the attach
+  ([assumptions](save-barrier.md#assumptions)).
 - **A save can hold a later write**: a write accepted after the save, that reaches the worker before
-  the save attaches, joins the save's window. The barrier never waits for a later edit or create: it
-  marks each stream at the newest write not past the save. It does wait for a deletion made after
-  the save and before its list, since a removal has no version to compare with the save's.
+  the save attaches, joins the save's window. The barrier never waits for a later write, a deletion
+  included: the list at the save still shows an object deleted after it.
 
 **The save says when it did not wait.** When the barrier timed out, or could not be established,
 the request's `Ready` message says so, and keeps saying it through its final status: "attached before

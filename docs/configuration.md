@@ -3122,16 +3122,15 @@ window at once. The wait improves the order; it does not guarantee it, in either
 - A save can miss an earlier write: when the wait reaches its 10 seconds, its list calls included;
   when it cannot be established, because it compares `resourceVersion`s as numbers, which Kubernetes
   does not promise, or a list fails. The request then attaches without it, and its timers bound
-  the rest. A deletion made just before the save is waited for like any other write. An object
-  written before the save and again after it can also arrive after the attach; the save's commit
-  holds its later state only if that write reaches the worker before the window closes.
+  the rest. A deletion made just before the save is waited for like any other write, and so is the
+  earlier write of an object written before the save and again after it: the wait lists each
+  collection as it stood when the API server accepted the save. A collection that refuses that
+  list, such as one served by another API server, is listed as it is now; there, the earlier write
+  of an object written again can arrive after the attach, and a deletion made after the save but
+  before the list is waited for.
 - A save can hold a later write: one accepted after the save that reaches the worker before the
-  save attaches joins its window. The wait never holds the save for a later edit or create, so the
-  edits made after filing a save are still there for it to collect. It can hold it for a deletion
-  made after the save but before the wait listed the collection: a removal carries no version to
-  compare with the save's, so the wait cannot tell it from one made before. With `attach: Next`,
-  such a deletion then reaches the worker before the request and is in the window `Next` closes.
-  A deletion made once the request's `Ready` reason is `WaitingForWindow` is never waited for.
+  save attaches joins its window. The wait itself never holds the save for a later write, a
+  deletion included, so the edits made after filing a save are still there for it to collect.
 - An object created and deleted before the save, both before its watch stream had handled either,
   is in no list and was never held, so nothing waits for it. Git never held it either, and the two
   events cancel out: they leave Git as it was, at most a commit later.

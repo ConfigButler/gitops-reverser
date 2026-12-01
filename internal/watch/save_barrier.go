@@ -17,25 +17,28 @@ import (
 // waits for every running stream of its GitTarget to have handled every write accepted before the
 // save: then each of those writes is on the worker's queue, ahead of the save's attach.
 //
-// The mark of a stream is the newest write its collection holds that is not past the save: a list
-// shows each object at its newest version, and an object written before the save shows that write
-// unless it was written again since. A stream blocked in an audit wait has not handled its event
-// yet, so it holds the save, which is the point. A write after the save never holds it: the person
-// who files a save and then makes the edits it is for must not have those edits committed before
-// the save attaches, which a mark at the save itself did whenever the collection was quiet until
-// then, because only the later edit could carry the stream past it.
+// The barrier lists each stream's collection as it stood at the save's own resourceVersion: the API
+// server's revision when it accepted the save. That list shows each object at its newest write NOT
+// PAST the save, and the newest of those is the stream's mark. A write after the save is not in it,
+// so it never holds the save: the person who files a save and then makes the edits it is for must not
+// have those edits committed before the save attaches. An object written before the save and again
+// after it shows its earlier write, which the save waits for. A stream blocked in an audit wait has
+// not handled its event yet, so it holds the save, which is the point.
 //
 // A deletion just before the save is in no list, so the mark does not cover it; the removals the
-// stream still holds do (streamProgress.await). A deletion just after the save, before the list, is
-// waited for too: a removal carries no version to compare with the save's.
+// stream still holds do (streamProgress.await). A deletion after the save is still in the list, and
+// is not waited for.
 //
-// The barrier rests on things Kubernetes does not promise: that resourceVersions of one API server
-// are comparable as numbers across types, and that an object written again after the save was not
-// also written before it, whose earlier version the list no longer shows. Where the first fails the
-// barrier fails, and the save attaches without it. The second can let an earlier write reach the
-// worker after the attach, where it joins the save's window if one is open; the save's commit holds
-// the object's later state only if that write too reaches the worker before the window closes. The
-// save's own timers bound every case.
+// A stream that has already handled a version at or past the save's, with no snapshot's removals
+// still unsettled, has handed on everything before the save, and answers without a list.
+//
+// The barrier rests on something Kubernetes does not promise: that resourceVersions of one API server
+// are comparable as numbers across types, so the save's, a CommitRequest's, places it among a
+// Deployment's writes (docs/design/save-barrier.md#assumptions). A collection that refuses the list
+// at the save's resourceVersion, such as one served by another API server, is listed as it is now,
+// with every object past the save left out of the mark: the earlier write of an object written again
+// since can then reach the worker after the attach. Where the barrier cannot be placed at all, the
+// save attaches without it. The save's own timers bound every case.
 
 // SaveBarrier marks every running stream of gitDest at the write a save, whose resourceVersion is
 // saveResourceVersion, must not overtake, has each call deliver once it has handled that write, and
@@ -50,7 +53,10 @@ func (m *Manager) SaveBarrier(
 	streams := m.runningStreams(gitDest)
 	clusterID := m.clusterIDForGitTarget(gitDest)
 	for _, progress := range streams {
-		view, err := m.listCollection(ctx, clusterID, progress.key, save)
+		if progress.answerPast(save, deliver) {
+			continue
+		}
+		view, err := m.listCollection(ctx, clusterID, progress, saveResourceVersion, save)
 		if err != nil {
 			return 0, fmt.Errorf("mark %s for %s: %w", progress.key.Collection().String(), gitDest.String(), err)
 		}

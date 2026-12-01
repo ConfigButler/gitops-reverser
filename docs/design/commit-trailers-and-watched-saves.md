@@ -207,9 +207,12 @@ every write the API server accepted before the request (`commitRequestCore.await
 so once it answers, every write it handled is on the worker's queue ahead of anything sent after.
 
 - **The mark.** Per stream, the newest write its collection holds that is not past the request's
-  own `resourceVersion`. A stream that has handled it has every earlier write on the queue, and a
-  write after the save never holds it. The first version marked at the save itself, which a stream
-  quiet since before the save could pass only by handling a later write: a person who filed a save
+  own `resourceVersion`. The barrier lists the collection as it stood at that `resourceVersion`
+  (`resourceVersionMatch=Exact`), metadata only, so the list shows nothing after the save. A stream
+  that has handled the mark has every earlier write on the queue, and a write after the save never
+  holds it. A stream that has already handled a version past the save answers without a list. The
+  first version marked at the save itself, which a stream quiet since before the save could pass
+  only by handling a later write: a person who filed a save
   and then made the edit it was for had that edit queued, and with a short window committed alone,
   before the save attached. The source-cluster e2e caught it on every run.
 - **The audit wait is inside it.** A stream blocked waiting for an event's audit fact has not handled
@@ -218,8 +221,8 @@ so once it answers, every write it handled is on the worker's queue ahead of any
   holds from it, though: every object whose create or update the worker took, and whose removal it
   has not, by UID, with the `resourceVersion` it was taken at (`streamProgress.held`, written where
   the stream's change filter records what the worker took, and replaced by an accepted snapshot). An
-  object the stream holds, taken no later than the list's own `resourceVersion`, that the list does
-  not show was deleted, or left the collection's selection, before the list. The request waits until
+  object the stream holds, taken no later than the list's own `resourceVersion` (the save's), that
+  the list does not show was deleted, or left the collection's selection, before the save. The request waits until
   the stream has handed the worker each of those removals too (`streamProgress.await`). An object
   taken after the list is no removal: the list could not have shown it. A recreate under the same
   name has a new UID, so the save waits for the old one's removal, which comes first. A delete held
@@ -239,13 +242,12 @@ so once it answers, every write it handled is on the worker's queue ahead of any
 
 ### What it does not cover
 
-- **An object written before the save and again after it.** The list shows only its later version,
-  so no mark covers the earlier write, and it can reach the worker after the save attached. It joins
-  the save's window when one is open. The commit writes the later state only if that write reaches
-  the worker before the window closes; otherwise the later state goes into a later commit.
-- **A deletion just after the save, before the list.** A removal carries no version to compare with
-  the save's, so the barrier waits for it too: it reaches the worker before the save, and joins the
-  save's window only when one is still open.
+- **A collection that refuses the list at the save.** The barrier lists each collection as it
+  stood at the save's `resourceVersion`, so an object written again after the save shows its earlier
+  write, and an object deleted after the save is still listed. A collection that refuses that list,
+  such as one served by another API server, is listed as it is now, and both gaps return for it: the
+  earlier write can reach the worker after the save attached, and a deletion after the save but
+  before the list is waited for ([how the save barrier works](save-barrier.md#assumptions)).
 - **The assumption itself.** Kubernetes leaves `resourceVersion`s opaque; comparing them as numbers
   is what every etcd-backed API server allows in practice, not a promise. That is A2's own status:
   likely enough to build on, with timers as the bound. A list whose own `resourceVersion` is not a

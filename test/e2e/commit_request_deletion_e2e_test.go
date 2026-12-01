@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -57,20 +58,7 @@ var _ = Describe("Save Request after a deletion", Label("commit-request", "audit
 		Expect(err).NotTo(HaveOccurred())
 		save := fmt.Sprintf("save-with-deletion-%d", seed)
 		message := "remove a deployment and edit another"
-		_, err = kubectlRunWithStdin(p.ns, fmt.Sprintf(`apiVersion: configbutler.ai/v1alpha3
-kind: CommitRequest
-metadata:
-  name: %s
-spec:
-  gitTargetRef:
-    name: %s
-  message: %q
-  window:
-    attach: CurrentOrNext
-    attachTimeout: "10s"
-    maxDuration: "0s"
-`, save, p.gitTarget, message), "apply", "-f", "-")
-		Expect(err).NotTo(HaveOccurred())
+		applyZeroWindowSave(p.ns, save, p.gitTarget, message)
 
 		var reportedSHA string
 		Eventually(func(g Gomega) {
@@ -100,5 +88,90 @@ spec:
 		if !configuredAuthorModeEnabled() {
 			expectEveryRecordStrong(Default, p.repo.CheckoutDir, reportedSHA)
 		}
+		expectSaveBarrierWaited(p.ns, save)
+	})
+
+	// The barrier lists each collection as it stood at the save's resourceVersion, so an object
+	// written before the save and again right after it shows the earlier write, and the save waits
+	// for it. A list made now shows only the later write, past the save, and no mark covers the
+	// earlier one: when the stream had not handled it yet, the save attached first and, with
+	// maxDuration: "0s", its commit lacked the edit. Three rounds, because the old order lost only
+	// when the stream lagged the save.
+	It("commits the write made just before the save of an object written again right after it", func() {
+		seed := GinkgoRandomSeed()
+		twice := fmt.Sprintf("twice-%d", seed)
+		path := fmt.Sprintf("%s/%s/apps/deployments/%s.yaml", basePath, p.ns, twice)
+
+		By("committing the Deployment with a first save")
+		applyScaleTestDeployment(p.ns, twice, 0)
+		first := fmt.Sprintf("twice-first-%d", seed)
+		applyCommitRequest(p.ns, first, p.gitTarget, "add the deployment written twice")
+		Eventually(func(g Gomega) {
+			expectCommitRequestCommitted(g, p.ns, first, recentCommitDiagnostics(p.repo.CheckoutDir, basePath))
+		}, 2*time.Minute, 2*time.Second).Should(Succeed())
+
+		for round := 1; round <= 3; round++ {
+			By(fmt.Sprintf("round %d: editing, saving, and editing the same Deployment again at once", round))
+			before := fmt.Sprintf("before-%d", round)
+			after := fmt.Sprintf("after-%d", round)
+			_, err := kubectlRunInNamespace(p.ns, "annotate", "--overwrite", "deployment", twice,
+				"e2e.configbutler.ai/edit="+before)
+			Expect(err).NotTo(HaveOccurred())
+			save := fmt.Sprintf("twice-save-%d-%d", round, seed)
+			applyZeroWindowSave(p.ns, save, p.gitTarget, "save round "+strconv.Itoa(round))
+			_, err = kubectlRunInNamespace(p.ns, "annotate", "--overwrite", "deployment", twice,
+				"e2e.configbutler.ai/edit="+after)
+			Expect(err).NotTo(HaveOccurred())
+
+			var sha string
+			Eventually(func(g Gomega) {
+				sha = expectCommitRequestCommitted(g, p.ns, save, recentCommitDiagnostics(p.repo.CheckoutDir, basePath))
+			}, 2*time.Minute, 2*time.Second).Should(Succeed())
+
+			By(fmt.Sprintf("round %d: verifying the save's commit holds the edit made before it", round))
+			Eventually(func(g Gomega) { pullLatestRepoState(g, p.repo.CheckoutDir) },
+				30*time.Second, time.Second).Should(Succeed())
+			changes, err := gitRun(p.repo.CheckoutDir, "diff-tree", "-r", "--name-status", "--no-commit-id", sha)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(strings.Split(strings.TrimSpace(changes), "\n")).To(ConsistOf("M\t"+path),
+				"the save's commit must hold the edit made before it\n%s",
+				recentCommitDiagnostics(p.repo.CheckoutDir, basePath))
+			content, err := gitRun(p.repo.CheckoutDir, "show", sha+":"+path)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(content).To(Or(
+				ContainSubstring("e2e.configbutler.ai/edit: "+before),
+				ContainSubstring("e2e.configbutler.ai/edit: "+after),
+			), "the committed Deployment must carry this round's edit, the one before the save at least")
+			expectSaveBarrierWaited(p.ns, save)
+		}
 	})
 })
+
+// applyZeroWindowSave files a save that ends its window the moment it attaches: whatever reached the
+// branch worker after the attach is not in its commit.
+func applyZeroWindowSave(namespace, name, gitTarget, message string) {
+	_, err := kubectlRunWithStdin(namespace, fmt.Sprintf(`apiVersion: configbutler.ai/v1alpha3
+kind: CommitRequest
+metadata:
+  name: %s
+spec:
+  gitTargetRef:
+    name: %s
+  message: %q
+  window:
+    attach: CurrentOrNext
+    attachTimeout: "10s"
+    maxDuration: "0s"
+`, name, gitTarget, message), "apply", "-f", "-")
+	Expect(err).NotTo(HaveOccurred())
+}
+
+// expectSaveBarrierWaited asserts that the save's barrier waited for every stream: a barrier that
+// timed out, or could not be placed, says so on the request's Ready message.
+func expectSaveBarrierWaited(namespace, name string) {
+	outcome := readCommitRequestOutcome(Default, namespace, name)
+	Expect(outcome.Message).NotTo(ContainSubstring("attached before every watch stream"),
+		"the save's barrier timed out\n%s", outcome)
+	Expect(outcome.Message).NotTo(ContainSubstring("attached without waiting"),
+		"the save's barrier could not be placed\n%s", outcome)
+}
