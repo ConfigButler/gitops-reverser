@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8stypes "k8s.io/apimachinery/pkg/types"
 
+	"github.com/ConfigButler/gitops-reverser/internal/telemetry"
 	"github.com/ConfigButler/gitops-reverser/internal/types"
 )
 
@@ -419,4 +420,25 @@ func TestSaveBarrier_AnExactListPastItsBoundFallsBackWithinTheLimit(t *testing.T
 	saveBarrier(t, manager, gitDest, "31")
 	require.Len(t, history.calls, 1)
 	assert.Empty(t, history.calls[0].ResourceVersionMatch, "the timed-out list is remembered as refused")
+}
+
+// Each stream's list is recorded by how it was served: no list for a stream past the save, at the
+// save's resourceVersion, and as the collection is now once that list was refused.
+func TestBarrierList_RecordsHowEachListWasServed(t *testing.T) {
+	reader, err := telemetry.InitTestExporter()
+	require.NoError(t, err)
+	history := &collectionHistory{now: 40, writes: []historyWrite{{uid: "a", rv: 12}}}
+	manager, progress, gitDest := historyStream(t, history, "20")
+
+	saveBarrier(t, manager, gitDest, "30")
+	history.refuseExact = apierrors.NewTimeoutError("Too large resource version", 1)
+	saveBarrier(t, manager, gitDest, "31")
+	progress.advance("35")
+	saveBarrier(t, manager, gitDest, "32")
+
+	for list, want := range map[string]uint64{"at_save": 1, "now": 1, "none": 1} {
+		count, _ := telemetry.CollectHistogramCount(reader, "gitopsreverser_barrier_list_duration_seconds",
+			map[string]string{"barrier": "save", "list": list})
+		assert.Equal(t, want, count, list)
+	}
 }

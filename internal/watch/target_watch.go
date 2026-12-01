@@ -1175,9 +1175,10 @@ func (m *Manager) routeLiveTargetWatchEvent(
 	// handleTargetWatchSessionEvent instead — so the ordinary case of a freshly started watch
 	// reported no occupancy at all. A stream is single-threaded, so time spent in this function is
 	// time nothing else on that stream is being read, which is the whole signal.
+	taken := time.Now()
 	defer func(started time.Time) {
 		recordWatchEventHandling(ctx, m.clusterIDForGitTarget(gitDest), stream.key.GVR, started)
-	}(time.Now())
+	}(taken)
 
 	rv := targetWatchEventResourceVersion(ev)
 
@@ -1218,6 +1219,7 @@ func (m *Manager) routeLiveTargetWatchEvent(
 		}
 		op := operationForLiveTargetWatchEvent(ev.Type, u)
 		event := targetWatchGitEvent(stream.key.GVR, u, op)
+		event.WatchedAt = taken
 		// Stamp the producing collection and stream incarnation before the event leaves the stream.
 		// It is the only place both are known: an object does not name the collection that delivered
 		// it (all namespaces or one, which selector), so downstream it cannot be recovered.

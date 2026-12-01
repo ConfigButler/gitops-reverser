@@ -10,11 +10,14 @@ import (
 	"sync/atomic"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	configbutleraiv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
+	"github.com/ConfigButler/gitops-reverser/internal/telemetry"
 	itypes "github.com/ConfigButler/gitops-reverser/internal/types"
 )
 
@@ -113,10 +116,12 @@ func (c *commitRequestCore) awaitEarlierWrites(
 		if errors.Is(bounded.Err(), context.DeadlineExceeded) {
 			p.log.Info("CommitRequest attaches before every watch stream reached it", "name", name,
 				"reason", err.Error(), "waited", limit.String())
+			recordSaveBarrier(ctx, barrierTimedOut, start)
 			return barrierResult{end: barrierTimedOut, limit: limit}
 		}
 		p.log.Info("CommitRequest attaches without waiting for the writes before it", "name", name,
 			"reason", err.Error())
+		recordSaveBarrier(ctx, barrierNotEstablished, start)
 		return barrierResult{end: barrierNotEstablished, reason: err.Error()}
 	}
 	for answered.Load() < int64(streams) {
@@ -128,12 +133,35 @@ func (c *commitRequestCore) awaitEarlierWrites(
 			}
 			p.log.Info("CommitRequest attaches before every watch stream reached it", "name", name,
 				"streams", streams, "answered", answered.Load(), "waited", limit.String())
+			recordSaveBarrier(ctx, barrierTimedOut, start)
 			return barrierResult{end: barrierTimedOut, limit: limit}
 		}
 	}
 	p.log.V(1).Info("CommitRequest waited for the writes before it", "name", name,
 		"streams", streams, "waited", time.Since(start).String())
+	recordSaveBarrier(ctx, barrierWaited, start)
 	return barrierResult{end: barrierWaited}
+}
+
+// recordSaveBarrier observes how long a barrier that started at start held its request, by how it
+// ended. A skipped barrier took no time worth counting and records nothing.
+func recordSaveBarrier(ctx context.Context, end barrierEnd, start time.Time) {
+	if telemetry.CommitRequestBarrierDurationSeconds == nil {
+		return
+	}
+	outcome := ""
+	switch end {
+	case barrierWaited:
+		outcome = "waited"
+	case barrierTimedOut:
+		outcome = "timed_out"
+	case barrierNotEstablished:
+		outcome = "not_established"
+	case barrierSkipped:
+		return
+	}
+	telemetry.CommitRequestBarrierDurationSeconds.Record(ctx, time.Since(start).Seconds(),
+		metric.WithAttributes(attribute.String("outcome", outcome)))
 }
 
 // barrierNotes holds the barrier note of each request claimed, by path, name and UID, until the

@@ -92,7 +92,7 @@ func (l *branchWorkerEventLoop) decide(pendingWrite PendingWrite) {
 		l.w.setCommitRequestPhase(*id, PhaseWaitingForPush)
 		// Bound to its write from here on: see pendingCommitRequest.attached.
 		if pcr := l.pendingCRs[*id]; pcr != nil {
-			pcr.attached = true
+			pcr.boundTo(pendingWrite.decidedAt)
 		}
 	}
 }

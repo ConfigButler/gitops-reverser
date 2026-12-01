@@ -116,6 +116,14 @@ spec:
 			lastSHA = sha
 		}
 
+		By("verifying the refused flunder lists were timed as lists of the collection as it is now")
+		ensurePrometheusClient()
+		waitForMetric(
+			`sum(gitopsreverser_barrier_list_duration_seconds_count{barrier="save",list="now"}) or vector(0)`,
+			func(v float64) bool { return v >= 3 },
+			"each save's flunder list fell back to the list as the collection is now",
+		)
+
 		By("verifying nothing commits after the saves")
 		Consistently(func(g Gomega) {
 			pullLatestRepoState(g, repo.CheckoutDir)

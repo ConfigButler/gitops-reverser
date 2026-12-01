@@ -184,6 +184,8 @@ type CommitRequestReconciler struct {
 	// notes are the barrier notes of the requests claimed here, shared by every core built: the step
 	// that writes a request's outcome is rarely the one that claimed it.
 	notes barrierNotes
+	// timings holds when each request was first seen and its attach first sent (requestTimings).
+	timings requestTimings
 }
 
 // CommitRequestDeleteAfterAnnotation carries the RFC 3339 time after which a finished CommitRequest is
@@ -207,6 +209,7 @@ func (r *CommitRequestReconciler) core() *commitRequestCore {
 	return &commitRequestCore{
 		reader: r.Client, finalizer: r.Finalizer, authors: r.Authors, streams: r.streams, ttl: r.TTL,
 		wakeFallback: r.Wakes.fallback(), inFlight: r.InFlight, barrier: r.Barrier, notes: &r.notes,
+		timings: &r.timings,
 	}
 }
 

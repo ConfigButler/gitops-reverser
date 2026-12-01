@@ -208,6 +208,7 @@ boundary, the commit, the push. Background:
 | `git_writes_dropped_total` | counter | `gitbranch_namespace`, `gitbranch_name`, `provider_namespace`, `provider_name`, `reason` | A live event the branch worker dropped because its `GitTarget`'s render fidelity was not established. `reason` is `render_fidelity_diverged`: a rendered value does not match the live object, and every write is dropped until a fresh replay measures the folder clean. Or it is `render_fidelity_pending`: a collection of the `GitTarget` has not finished its replay, which closes every collection of that target until it does. A live event that meets a pending gate is held, not dropped, and committed with its author once the gate opens; it is counted here only when the hold gives up, 10 minutes after the first one was held or once the branch holds more than its retained-byte budget, and the worker then asks for a fresh snapshot, which commits the current state as the operator (a deletion comes back only under prune mode `Always`). Nothing replays a dropped write, so each one is an edit missing from Git until the object changes again or its collection replays. The worker logs the first drop under each gate status at Info, naming the collections the gate waits for, and each hold, release and give-up at Info. |
 | `git_commit_windows_total` | counter | `gittarget_namespace`, `gittarget_name`, `close_reason`, `timer_source` | One per closed commit window, whether or not it then produced a commit. `close_reason` is `idle_timeout` / `max_duration` / `attach_next` / `path_conflict` / `unproven_footprint` / `other_target` / `single_window` / `footprint_fallback` (a commit changed a file outside its window's footprint, so the worker holds one window at a time from then on, and closes all but the newest of the windows open) / `buffer_limit` / `resync_before_apply` / `foreign_commit` (a Git host said the branch may have moved, so the window is published now) / `apply_due` (an apply came due for an applier on the branch, so the window's edits are published before the apply is sent) / `shutdown`; `timer_source` is `target` or `commit_request`. See [tuning commit windows](#tuning-commit-windows). |
 | `git_commit_window_duration_seconds` | histogram | `gittarget_namespace`, `gittarget_name` | How long each window collected: from the write that opened it to the start of its finalize. Its count equals `git_commit_windows_total` summed over `close_reason` and `timer_source`. |
+| `git_write_to_push_seconds` | histogram | `gittarget_namespace`, `gittarget_name`, `start` | For each object a pushed commit changed, how long its change took to reach the remote: an edit to a pushed commit. `start` is `accepted` (the API server's stage timestamp of the request a strong attribution match linked: watch and audit delivery are inside, and a clock skew between the API server and this process shifts it) or `watched` (when the watch stream took the event, for a change with no strong match, which is every change with attribution off). An object changed several times in a window is measured from its first change. Snapshots and resyncs record nothing. |
 | `git_commit_windows_open` | gauge | `gitbranch_namespace`, `gitbranch_name`, `provider_namespace`, `provider_name` | Commit windows the branch worker holds open. Above 1 means authors are collecting side by side, one window each, because their files are proven not to overlap. A branch that only ever reads 0 or 1 while several people edit it gets no concurrency: their writes are in shared files, kustomize folders, or another layout the worker cannot prove independent. Read at scrape time. |
 | `git_commit_windows_single` | gauge | `gitbranch_namespace`, `gitbranch_name`, `provider_namespace`, `provider_name` | 1 once the branch worker has fallen back to one commit window at a time, after a commit would have changed a file outside its window's footprint (a bug: the worker refused the commit and asked for a resync). It stays 1 until the worker restarts. The worker logs the refused paths at Error (`SingleWindowFallback`). Read at scrape time. |
 | `git_queue_depth` | gauge | `gitbranch_namespace`, `gitbranch_name`, `provider_namespace`, `provider_name` | Pending + in-flight + committed-but-unpushed. Read at scrape time. |
@@ -219,6 +220,10 @@ boundary, the commit, the push. Background:
 | `git_materialization_failures_total` | counter | `gitbranch_namespace`, `gitbranch_name`, `provider_namespace`, `provider_name`, `reason` | Attempts to commit decided writes that stopped before any push: `reason` is `unreachable` or `parent_unavailable`. Nothing is lost; the writes wait for the retry. A failure `git_pushes_total` cannot see, because no push cycle started. |
 | `git_branch_targets` | gauge | `gitbranch_namespace`, `gitbranch_name`, `gittarget_namespace`, `gittarget_name`, `source_cluster` | Always 1. The **join** between the GitTarget-labeled half of the pipeline and the GitBranch-labeled half: the `GitTarget`'s `spec.gitBranchRef`. Published per configured GitTarget, whether or not its GitBranch exists or its worker runs. |
 | `commit_requests_total` | counter | `outcome`, `gittarget_namespace`, `gittarget_name` | One per `CommitRequest` terminal **decision**. `outcome` is `committed` / `no_window` / `window_mismatch` / `already_present` / `save_in_progress` (refused: an earlier save of the same author on the target was in progress) / `author_unresolved` (no audit event named the request's creator, on a cluster that sends them) / `failed`. Requests served on a source cluster count here too. A target that never resolved publishes the empty pair. See the counting note below. |
+| `commit_request_duration_seconds` | histogram | `outcome` | A `CommitRequest` from when this process first saw it to the outcome the controller decided: for `committed`, after its commit reached the remote, which is what a client waiting on `Ready` sees. `outcome` is `commit_requests_total`'s, observed at the same site. The API server's delivery of the request to the watch is not inside; a request served across a restart is measured from the restart. See [how long until a change is in Git](#how-long-until-a-change-is-in-git). |
+| `commit_request_stage_duration_seconds` | histogram | `stage` | A committed save split into its stages, which add up to its `commit_request_duration_seconds`: `claim` (its own audit fact, the save barrier, the claim), `attach` (the worker's queue and the wait for a window), `window` (attached until its window closed), `publish` (the commit, the push cooldown and the push) and `report` (the controller's poll). A save another process saw part of splits nothing. |
+| `commit_request_barrier_duration_seconds` | histogram | `outcome` | How long a save's barrier held the request before its claim: its lists and its wait for the watch streams ([how the save barrier works](design/save-barrier.md)). `outcome` is `waited`, `timed_out` (the 10-second limit; the request attached without it and says so on `Ready`) or `not_established` (a list failed). Part of the `claim` stage. |
+| `barrier_list_duration_seconds` | histogram | `barrier`, `list` | One stream's list for a barrier. `barrier` is `save` or `apply`. `list` is `none` (a save whose stream was already past it, observed as zero), `at_save` (metadata only, at the save's resourceVersion), `now` (metadata only, as the collection is now: every apply barrier, and a save whose collection refused the list at its version), `at_save_full` or `now_full` (the collection refused metadata-only lists). The duration includes the refused attempts. |
 | `placements_total` | counter | `source`, `disposition`, `gittarget_namespace`, `gittarget_name`, `group`, `version`, `resource` | One per new document at a resolved path. |
 | `placement_refusals_total` | counter | `reason`, `gittarget_namespace`, `gittarget_name`, `group`, `version`, `resource` | One per new resource the writer declined. Every increment is a resource **absent** from the mirror. |
 | `placement_kustomization_entries_total` | counter | `outcome`, `gittarget_namespace`, `gittarget_name` | `added` / `no_change` / `failed`. |
@@ -791,6 +796,80 @@ the cluster and a scoped/full resync applies. This is not the steady-state delet
 ```promql
 sum by (group, version, resource) (
   rate(gitopsreverser_git_documents_total{outcome="deleted_sweep"}[1h]))
+```
+
+### How long until a change is in Git?
+
+Two questions, two families. **An edit:** how long from the API server accepting it to the commit
+that holds it reaching the remote. **A save:** how long a client waits for its `CommitRequest` to
+report the commit, and where that time goes.
+
+**Edit to push, per GitTarget:**
+
+```promql
+histogram_quantile(0.95, sum by (le, gittarget_namespace, gittarget_name, start) (
+  rate(gitopsreverser_git_write_to_push_seconds_bucket[1h])
+))
+```
+
+Read `start="accepted"` where author attribution runs: it starts at the API server's own time for
+the request, so the watch, the audit wait, the commit window, the commit and the push are all
+inside. `start="watched"` starts later, when the watch stream took the event, and leaves out the
+watch's delivery and any wait behind an earlier event of the same stream. For isolated edits the
+p95 sits a little above the target's `idleTimeout`: the window is most of it. A p95 far above
+`git_commit_window_duration_seconds`'s is time spent outside the window: read
+`git_push_duration_seconds`, `git_queue_depth`, and `attribution_resolution_wait_seconds`.
+
+**Save to committed, as the client sees it:**
+
+```promql
+histogram_quantile(0.95, sum by (le) (
+  rate(gitopsreverser_commit_request_duration_seconds_bucket{outcome="committed"}[1h])
+))
+```
+
+**Where a committed save's time goes**, as the mean of each stage:
+
+```promql
+sum by (stage) (rate(gitopsreverser_commit_request_stage_duration_seconds_sum[1h]))
+  /
+sum by (stage) (rate(gitopsreverser_commit_request_stage_duration_seconds_count[1h]))
+```
+
+A healthy save filed after its writes with `maxDuration: "0s"` spends most of its time in `claim`,
+which holds its own audit fact's wait and the save barrier, and in `publish`. A long `attach` is a
+save filed before its window opened (`attach: Next`, or a write still on its way). `window` is the
+request's own timers. A `report` well above a second is the controller polling slowly.
+
+**The save barrier**, by how it ended:
+
+```promql
+histogram_quantile(0.95, sum by (le, outcome) (
+  rate(gitopsreverser_commit_request_barrier_duration_seconds_bucket[1h])
+))
+```
+
+`waited` is the healthy outcome; its p95 is the price of the order. Any `timed_out` rate is a stream
+that did not catch up within 10 seconds: a stopped stream, a long audit wait, or a slow list. Its
+saves attached without the barrier and say so on `Ready`. `not_established` is a list that failed.
+
+**The barrier's lists**, by how they were served:
+
+```promql
+sum by (list) (rate(gitopsreverser_barrier_list_duration_seconds_count{barrier="save"}[1h]))
+```
+
+`none` is a stream that was already past the save and needed no list. `at_save` is the list the
+barrier asks for. A steady `now` share is collections that refuse a list at the save's
+resourceVersion, such as an aggregated API server's: their saves have the weaker guarantees of
+[a refused list](design/save-barrier.md#what-it-does-not-promise), and the controller logs each
+such collection once. `_full` lists are collections served without metadata-only lists. The p95 of
+`at_save` is what one list costs:
+
+```promql
+histogram_quantile(0.95, sum by (le, list) (
+  rate(gitopsreverser_barrier_list_duration_seconds_bucket{barrier="save"}[1h])
+))
 ```
 
 ### New-file placement
@@ -1454,9 +1533,9 @@ Listed so a missing panel is never read as a healthy zero. The plan for them is
 - **A relevance-filter breakdown beyond the ingest census.** `watch_events_total{outcome}` names
   where an event stopped; it does not attribute an `unchanged` to sanitization versus a genuine
   no-op diff.
-- **CommitRequest timing.** `commit_requests_total` counts how saves end; how long a save waited
-  to attach (including the waits that ran out), how long it took end to end, and whether a
-  `no_window` save was recorded in an empty commit are not emitted yet.
+- **Whether a `no_window` save was recorded in an empty commit.** `commit_requests_total` counts
+  how saves end, and the [timing histograms](#how-long-until-a-change-is-in-git) how long they took;
+  the empty commit a `CommitEmpty` save records is on the request's status only.
 - **The reference dashboard and alert rules.** The queries in this document are the specification
   they are written from; the JSON and the rule files are not shipped yet.
 

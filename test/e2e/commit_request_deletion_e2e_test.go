@@ -89,6 +89,9 @@ var _ = Describe("Save Request after a deletion", Label("commit-request", "audit
 			expectEveryRecordStrong(Default, p.repo.CheckoutDir, reportedSHA)
 		}
 		expectSaveBarrierWaited(p.ns, save)
+
+		By("verifying the timing metrics recorded the saves and every change they pushed")
+		expectSaveTimingMetrics(p.ns, p.gitTarget, 4)
 	})
 
 	// The barrier lists each collection as it stood at the save's resourceVersion, so an object
@@ -174,4 +177,45 @@ func expectSaveBarrierWaited(namespace, name string) {
 		"the save's barrier timed out\n%s", outcome)
 	Expect(outcome.Message).NotTo(ContainSubstring("attached without waiting"),
 		"the save's barrier could not be placed\n%s", outcome)
+}
+
+// expectSaveTimingMetrics asserts what the timing metrics recorded for a GitTarget whose saves pushed
+// changes (docs/interpreting-metrics.md, "How long until a change is in Git?"). The edit-to-push
+// histogram carries the GitTarget, so its count is this spec's alone: every change, measured from the
+// API server's own time when attribution linked it strongly. The save histograms carry no GitTarget
+// and are shared with every spec, so for them it asserts only that a committed save was split into
+// its stages and that a barrier waited.
+func expectSaveTimingMetrics(namespace, gitTarget string, changes int) {
+	GinkgoHelper()
+	ensurePrometheusClient()
+	start := `start=~".+"`
+	if !configuredAuthorModeEnabled() {
+		start = `start="accepted"`
+	}
+	waitForMetric(
+		fmt.Sprintf(`sum(gitopsreverser_git_write_to_push_seconds_count{gittarget_namespace=%q,`+
+			`gittarget_name=%q,%s}) or vector(0)`, namespace, gitTarget, start),
+		func(v float64) bool { return v == float64(changes) },
+		fmt.Sprintf("%d changes timed from edit to push (%s)", changes, start),
+	)
+	for _, stage := range []string{"claim", "attach", "window", "publish", "report"} {
+		waitForMetric(
+			fmt.Sprintf(
+				`sum(gitopsreverser_commit_request_stage_duration_seconds_count{stage=%q}) or vector(0)`,
+				stage,
+			),
+			func(v float64) bool { return v >= 1 },
+			"a committed save's "+stage+" stage was timed",
+		)
+	}
+	waitForMetric(
+		`sum(gitopsreverser_commit_request_duration_seconds_count{outcome="committed"}) or vector(0)`,
+		func(v float64) bool { return v >= 1 },
+		"a committed save was timed end to end",
+	)
+	waitForMetric(
+		`sum(gitopsreverser_commit_request_barrier_duration_seconds_count{outcome="waited"}) or vector(0)`,
+		func(v float64) bool { return v >= 1 },
+		"a save barrier that waited was timed",
+	)
 }

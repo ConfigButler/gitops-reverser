@@ -667,8 +667,36 @@ func registerHistograms() error {
 	watchHandlingBuckets := []float64{0.0005, 0.001, 0.005, 0.025, 0.1, 0.5, 1, 3, 10, 30}
 	// watchReplayBuckets span a replay of a handful of objects through a full walk of a busy type.
 	watchReplayBuckets := []float64{0.05, 0.1, 0.5, 1, 5, 15, 30, 60, 300}
+	// barrierBuckets span a stream already past the save (no list) through a list of a large
+	// collection, with a bucket 10% above the 2-second bound on a list at the save's resourceVersion
+	// and above the barrier's 10-second limit, so a bound that ran out reads at that bound.
+	barrierBuckets := []float64{0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 2.2, 5, 10, 11}
+	// commitRequestBuckets span a save that attached to an open window with maxDuration "0s" (well
+	// under a second) through the defaults (a 2s window, a 10s barrier limit) and a save's 5m
+	// ceiling, on to one held while its remote was unreachable.
+	commitRequestBuckets := []float64{0.1, 0.25, 0.5, 1, 2, 2.5, 5, 10, 15, 30, 60, 120, 300, 330, 600, 1800}
+	// writeToPushBuckets span an edit saved at once through a target's default windows (5s idle,
+	// 1m maximum) plus a push, on to the 24h a GitTarget may set. Unlike commitWindowBuckets there is
+	// no bucket 10% above each timer: the delivery before the window and the push after it add a
+	// variable amount.
+	writeToPushBuckets := []float64{
+		0.5, 1, 2, 2.5, 5, 6, 7.5, 10, 15, 30, 60, 75, 90, 120, 300, 600, 1800, 3600, 14400, 86400,
+	}
 	hists := []hSpec{
 		{"gitopsreverser_git_push_duration_seconds", &GitPushDurationSeconds, gitPushBuckets},
+		{
+			"gitopsreverser_commit_request_barrier_duration_seconds",
+			&CommitRequestBarrierDurationSeconds,
+			barrierBuckets,
+		},
+		{"gitopsreverser_barrier_list_duration_seconds", &BarrierListDurationSeconds, barrierBuckets},
+		{"gitopsreverser_commit_request_duration_seconds", &CommitRequestDurationSeconds, commitRequestBuckets},
+		{
+			"gitopsreverser_commit_request_stage_duration_seconds",
+			&CommitRequestStageDurationSeconds,
+			commitRequestBuckets,
+		},
+		{"gitopsreverser_git_write_to_push_seconds", &GitWriteToPushSeconds, writeToPushBuckets},
 		{
 			"gitopsreverser_git_commit_window_duration_seconds",
 			&GitCommitWindowDurationSeconds,

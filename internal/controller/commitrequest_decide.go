@@ -88,6 +88,7 @@ func (c *commitRequestCore) decide(
 	}
 	if afterClaim {
 		recordCommitRequestOutcome(ctx, o.metricOutcome(), target)
+		c.recordCommitRequestTiming(ctx, p, cr, o)
 	}
 	current, written, err := c.writeOutcome(ctx, p, cr, o, afterClaim)
 	if err != nil || !written {
@@ -100,6 +101,7 @@ func (c *commitRequestCore) decide(
 	c.inFlight.forget(p, client.ObjectKeyFromObject(current))
 	if !afterClaim {
 		recordCommitRequestOutcome(ctx, o.metricOutcome(), target)
+		c.recordCommitRequestTiming(ctx, p, cr, o)
 	}
 	c.stampDeleteAfter(ctx, p, current)
 	readyReason, readyMessage := commitRequestReadyReason(current)

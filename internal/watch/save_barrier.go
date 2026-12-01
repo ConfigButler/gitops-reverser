@@ -54,9 +54,10 @@ func (m *Manager) SaveBarrier(
 	clusterID := m.clusterIDForGitTarget(gitDest)
 	for _, progress := range streams {
 		if progress.answerPast(save, deliver) {
+			recordBarrierList(ctx, barrierSave, listNone, 0)
 			continue
 		}
-		view, err := m.listCollection(ctx, clusterID, progress, saveResourceVersion, save)
+		view, err := m.listCollection(ctx, clusterID, progress, barrierSave, saveResourceVersion, save)
 		if err != nil {
 			return 0, fmt.Errorf("mark %s for %s: %w", progress.key.Collection().String(), gitDest.String(), err)
 		}

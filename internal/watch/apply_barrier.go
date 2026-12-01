@@ -11,10 +11,13 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8stypes "k8s.io/apimachinery/pkg/types"
 
+	"github.com/ConfigButler/gitops-reverser/internal/telemetry"
 	"github.com/ConfigButler/gitops-reverser/internal/types"
 )
 
@@ -296,7 +299,7 @@ func (m *Manager) ApplyBarrier(ctx context.Context, gitDest types.ResourceRefere
 	streams := m.runningStreams(gitDest)
 	clusterID := m.clusterIDForGitTarget(gitDest)
 	for _, progress := range streams {
-		view, err := m.listCollection(ctx, clusterID, progress, "", math.MaxUint64)
+		view, err := m.listCollection(ctx, clusterID, progress, barrierApply, "", math.MaxUint64)
 		if err != nil {
 			return 0, fmt.Errorf("mark %s for %s: %w", progress.key.Collection().String(), gitDest.String(), err)
 		}
@@ -416,12 +419,14 @@ func refusedByServer(err error) bool {
 // as it stood at at, or as it is now when at is empty. A list the collection does not serve falls
 // back to the next of barrierLists, the last of which is the plain one.
 func (m *Manager) listCollection(
-	ctx context.Context, clusterID string, progress *streamProgress, at string, ceiling uint64,
+	ctx context.Context, clusterID string, progress *streamProgress, barrier, at string, ceiling uint64,
 ) (collectionView, error) {
+	started := time.Now()
 	var failed []failedList
 	for _, list := range progress.barrierLists(at) {
 		view, timedOut, err := m.listCollectionWithin(ctx, clusterID, progress.key, list, ceiling)
 		if err == nil {
+			recordBarrierList(ctx, barrier, list.label(), time.Since(started))
 			if learned := progress.learn(list, failed); learned.exact || learned.metadata {
 				m.Log.Info("a barrier's list of this collection falls back for the stream's life",
 					"collection", progress.key.Collection().String(),
@@ -436,6 +441,36 @@ func (m *Manager) listCollection(
 		failed = append(failed, failedList{list: list, err: err, timedOut: timedOut})
 	}
 	return collectionView{}, failed[len(failed)-1].err
+}
+
+// The barrier label of barrier_list_duration_seconds: which barrier listed.
+const (
+	barrierSave  = "save"
+	barrierApply = "apply"
+)
+
+// listNone is the list label of a stream that answered a save without a list.
+const listNone = "none"
+
+// label is how barrier_list_duration_seconds names the way a list was served.
+func (l listWay) label() string {
+	label := "now"
+	if l.at != "" {
+		label = "at_save"
+	}
+	if !l.metadata {
+		label += "_full"
+	}
+	return label
+}
+
+// recordBarrierList observes one stream's list for a barrier: how long it took, by how it was served.
+func recordBarrierList(ctx context.Context, barrier, list string, took time.Duration) {
+	if telemetry.BarrierListDurationSeconds == nil {
+		return
+	}
+	telemetry.BarrierListDurationSeconds.Record(ctx, took.Seconds(), metric.WithAttributes(
+		attribute.String("barrier", barrier), attribute.String("list", list)))
 }
 
 // listCollectionWithin lists the collection the one way list says, a list at a resourceVersion

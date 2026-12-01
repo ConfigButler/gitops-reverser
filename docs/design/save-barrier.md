@@ -315,3 +315,9 @@ The timers stay, as the bound for when an assumption fails.
 The cost is one metadata-only list per stream per save, none for a stream already past the save,
 and one per stream per apply window: a `GitTarget` that watches five quiet collections lists five
 times for each save, reading names and versions only.
+
+Both costs are measured: `commit_request_barrier_duration_seconds` times each barrier by how it
+ended, and `barrier_list_duration_seconds` times each stream's list by how it was served, `none`
+for a stream already past the save. A save's whole time, and its `claim` stage that holds the
+barrier, are `commit_request_duration_seconds` and `commit_request_stage_duration_seconds`
+([how long until a change is in Git](../interpreting-metrics.md#how-long-until-a-change-is-in-git)).
