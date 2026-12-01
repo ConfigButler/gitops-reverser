@@ -16,6 +16,7 @@ import (
 	"text/template"
 
 	gogit "github.com/go-git/go-git/v6"
+	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/format/index"
 )
 
@@ -221,9 +222,10 @@ func discardUncommittedBootstrapIn(worktree *gogit.Worktree, base string, option
 	if !options.Enabled {
 		return nil
 	}
+	// On an unborn branch HEAD holds nothing, so every bootstrap file staged is taken back.
 	tree, err := headTree(worktree.Filesystem().Root())
-	if err != nil {
-		return nil //nolint:nilerr // an unborn branch: nothing to compare against, as before
+	if err != nil && !errors.Is(err, plumbing.ErrReferenceNotFound) {
+		return fmt.Errorf("read HEAD to take back the bootstrap files: %w", err)
 	}
 	entries, err := fs.ReadDir(bootstrapTemplateFS, bootstrapTemplateDir)
 	if err != nil {
@@ -235,8 +237,10 @@ func discardUncommittedBootstrapIn(worktree *gogit.Worktree, base string, option
 			continue
 		}
 		gitPath := path.Join(base, entry.Name())
-		if _, err := tree.File(gitPath); err == nil {
-			continue
+		if tree != nil {
+			if _, err := tree.File(gitPath); err == nil {
+				continue
+			}
 		}
 		if err := discardStagedAddition(worktree, gitPath); err != nil {
 			return err

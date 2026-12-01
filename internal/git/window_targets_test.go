@@ -474,3 +474,25 @@ func TestWindowTargets_AnOverlayEditLandsAfterTheBaseEditItReads(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(rendered), "image: ghcr.io/example/podinfo:6.3.0", "bob's last overlay edit stands")
 }
+
+// On an unborn branch HEAD holds nothing, so a write that changes nothing takes back every bootstrap
+// file it staged. A resync of an empty GitTarget made before the branch's first commit used to leave
+// them staged, and the first commit, another GitTarget's, carried them.
+func TestWindowTargets_DiscardUncommittedBootstrapOnAnUnbornBranch(t *testing.T) {
+	worktree := newWorktreeForTest(t)
+	root := worktree.Filesystem().Root()
+	repo, err := gogit.PlainOpen(root)
+	require.NoError(t, err)
+	options := pathBootstrapOptions{Enabled: true}
+	require.NoError(t, ensureBootstrapTemplateInPath(repo, "team-c", options))
+	staged, err := stagedPaths(worktree)
+	require.NoError(t, err)
+	require.NotEmpty(t, staged)
+
+	require.NoError(t, discardUncommittedBootstrapIn(worktree, "team-c", options))
+
+	staged, err = stagedPaths(worktree)
+	require.NoError(t, err)
+	assert.Empty(t, staged)
+	assert.NoDirExists(t, filepath.Join(root, "team-c"))
+}

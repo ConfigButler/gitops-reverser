@@ -238,6 +238,7 @@ var _ = Describe("Concurrent Targets: an overlay and its base", Label("concurren
 		repo = SetupRepo(resolveE2EContext(), baseNs, fmt.Sprintf("e2e-concurrent-overlay-%d", seed))
 		_, err := kubectlRunInNamespace(baseNs, "apply", "-f", repo.SecretsYAML)
 		Expect(err).NotTo(HaveOccurred(), "failed to apply git secrets to namespace")
+		configureRepoOriginWithCredentials(repo, baseNs)
 
 		By("seeding a base and an overlay that reads it, without their bootstrap files")
 		pushFileFromOutside(repo, path.Join(basePath, "kustomization.yaml"),
