@@ -53,7 +53,10 @@ type Expiry struct {
 	// Value is the annotation as written, or empty when there is none.
 	Value string
 	set   bool
-	at    time.Time
+	// parsed is whether Value is an RFC 3339 time, at. Tracked on its own: "0001-01-01T00:00:00Z" is
+	// one, and parses to the zero time.
+	parsed bool
+	at     time.Time
 }
 
 // Read reads obj's delete-after annotation.
@@ -62,7 +65,7 @@ func Read(obj metav1.Object) Expiry {
 	expiry := Expiry{Value: value, set: set}
 	if set {
 		if at, err := time.Parse(time.RFC3339, value); err == nil {
-			expiry.at = at
+			expiry.at, expiry.parsed = at, true
 		}
 	}
 	return expiry
@@ -70,11 +73,11 @@ func Read(obj metav1.Object) Expiry {
 
 // Kept reports whether the annotation keeps the object for good: it has none, or one that is not an
 // RFC 3339 time. A value somebody mistyped is not consent to delete.
-func (e Expiry) Kept() bool { return e.at.IsZero() }
+func (e Expiry) Kept() bool { return !e.parsed }
 
 // Invalid reports whether the object carries a value that is not an RFC 3339 time, which keeps it:
 // worth a log line, since somebody may have meant a time.
-func (e Expiry) Invalid() bool { return e.set && e.at.IsZero() }
+func (e Expiry) Invalid() bool { return e.set && !e.parsed }
 
 // Remaining is how long after now the object may be deleted; zero or less once it may. Only
 // meaningful when the object is not Kept.

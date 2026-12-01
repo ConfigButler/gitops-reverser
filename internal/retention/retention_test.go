@@ -46,6 +46,8 @@ func TestRead_KeepsWhatItCannotRead(t *testing.T) {
 		{name: "in the future", value: ptr("2026-12-01T11:00:00Z"), remaining: time.Hour},
 		{name: "exactly now", value: ptr("2026-12-01T10:00:00Z")},
 		{name: "in the past", value: ptr("2026-12-01T09:00:00Z"), remaining: -time.Hour},
+		// The zero time is a time, long past: it deletes, never keeps.
+		{name: "the zero time", value: ptr("0001-01-01T00:00:00Z"), remaining: time.Time{}.Sub(now)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
