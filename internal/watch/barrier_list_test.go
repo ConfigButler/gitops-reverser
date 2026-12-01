@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -38,7 +39,9 @@ type collectionHistory struct {
 	writes []historyWrite
 	now    uint64
 	// refuseExact and refuseMetadata are what the API server answers a list at a resourceVersion,
-	// or a metadata-only list, instead of serving it.
+	// or a metadata-only list, instead of serving it. hangExact holds a list at a resourceVersion
+	// until it is canceled, as one the storage has not reached does for about 43 seconds.
+	hangExact      bool
 	refuseExact    error
 	refuseMetadata error
 	calls          []metav1.ListOptions
@@ -70,10 +73,10 @@ func (h *collectionHistory) page(opts metav1.ListOptions) (string, []historyWrit
 	revision, offset := h.now, 0
 	switch {
 	case opts.Continue != "":
-		if opts.ResourceVersion != "" {
-			return "", nil, "", apierrors.NewBadRequest(
-				"specifying resource version is not allowed when using continue",
-			)
+		// Measured: the token carries the list's resourceVersion, and the API server refuses either
+		// field beside it.
+		if opts.ResourceVersion != "" || opts.ResourceVersionMatch != "" {
+			return "", nil, "", apierrors.NewBadRequest("resourceVersionMatch is forbidden when continue is provided")
 		}
 		r, o, err := parseContinue(opts.Continue)
 		if err != nil {
@@ -117,9 +120,14 @@ func parseContinue(token string) (uint64, int, error) {
 }
 
 func (h *collectionHistory) metadataList(
-	_ context.Context, _ schema.GroupVersionResource, _ string, opts metav1.ListOptions,
+	ctx context.Context, _ schema.GroupVersionResource, _ string, opts metav1.ListOptions,
 ) (*metav1.PartialObjectMetadataList, error) {
 	h.metadataCalls.Add(1)
+	if h.hangExact && opts.ResourceVersionMatch == metav1.ResourceVersionMatchExact {
+		h.calls = append(h.calls, opts)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	if h.refuseMetadata != nil {
 		return nil, h.refuseMetadata
 	}
@@ -388,4 +396,27 @@ func TestApplyBarrier_ListsMetadataAsTheCollectionIsNow(t *testing.T) {
 
 	progress.advance("35")
 	assert.Equal(t, int32(1), delivered.Load())
+}
+
+// A list at a resourceVersion the collection's storage has not reached, such as a type kept in
+// another etcd, fails only after about 43 seconds, past the barrier's limit. The barrier bounds it,
+// lists the collection as it is now within its limit, and does not ask again.
+func TestSaveBarrier_AnExactListPastItsBoundFallsBackWithinTheLimit(t *testing.T) {
+	history := &collectionHistory{
+		now: 40, writes: []historyWrite{{uid: "a", rv: 12}}, hangExact: true,
+	}
+	manager, _, gitDest := historyStream(t, history, "20")
+	manager.exactListTimeout = 20 * time.Millisecond
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var delivered atomic.Int32
+	_, err := manager.SaveBarrier(ctx, gitDest, "30", func() { delivered.Add(1) })
+	require.NoError(t, err)
+	assert.Equal(t, int32(1), delivered.Load())
+
+	history.calls = nil
+	saveBarrier(t, manager, gitDest, "31")
+	require.Len(t, history.calls, 1)
+	assert.Empty(t, history.calls[0].ResourceVersionMatch, "the timed-out list is remembered as refused")
 }

@@ -8,7 +8,10 @@ these versions" (see
 [the design](../../../docs/spec/mutation-capture-lab-design.md#validating-new-kubernetes-versions)).
 
 The lab runs on its own cluster, created on the k3s image below unless
-`LAB_K3S_IMAGE` names another. `task lab-corpus-update` writes the three rows of
+`LAB_K3S_IMAGE` names another. It is one k3s server without `--cluster-init`, so its
+datastore is kine on sqlite, not etcd; kine keeps etcd's single revision counter.
+`list/positions-across-types/` was also captured on the same image with embedded
+etcd, and came out identical. `task lab-corpus-update` writes the three rows of
 the table; `task lab-capture` fails when the cluster serves another version than
 the one recorded here.
 

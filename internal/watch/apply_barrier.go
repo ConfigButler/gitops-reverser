@@ -9,6 +9,7 @@ import (
 	"math"
 	"strconv"
 	"sync"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -46,6 +47,13 @@ import (
 
 // barrierListPage is the page size of the list a barrier takes of a stream's collection.
 const barrierListPage = 500
+
+// exactListTimeout bounds one list at a resourceVersion. A healthy one takes a fraction of a second;
+// one at a resourceVersion the collection's storage has not reached, such as a type kept in another
+// etcd, waits for it and fails "Too large resource version" only after about 43 seconds
+// (test/mutationlab/corpus/list/positions-across-types), past the barrier's own limit. Past this
+// bound the barrier lists the collection as it is now, and remembers the refusal.
+const exactListTimeout = 2 * time.Second
 
 // streamProgress is how far one running target stream has got: the newest resourceVersion it has
 // handled, an event or a bookmark; the objects the branch worker holds from it; and the barriers
@@ -352,6 +360,9 @@ func (p *streamProgress) barrierLists(at string) []listWay {
 type failedList struct {
 	list listWay
 	err  error
+	// timedOut is a list at a resourceVersion that ran past exactListTimeout while the barrier had
+	// time left: the collection's storage did not reach the resourceVersion.
+	timedOut bool
 }
 
 // listRefusals is which barrier lists a collection refuses.
@@ -376,13 +387,15 @@ func (p *streamProgress) learn(served listWay, failed []failedList) listRefusals
 }
 
 // refusals is what the lists that failed before served did say the collection refuses. A list at a
-// resourceVersion is refused when the same kind of list, made now, then served: unless its error is
-// the moment's, an expired resourceVersion, or no answer of the API server's at all. A metadata-only
+// resourceVersion is refused when the same kind of list, made now, then served, and it either ran
+// past exactListTimeout or failed with the API server's answer: not the moment's, an expired
+// resourceVersion, and not a dropped connection, which is no answer at all. A metadata-only
 // list is refused when the full one made now then served.
 func refusals(served listWay, failed []failedList) listRefusals {
 	var refused listRefusals
 	for _, f := range failed {
-		if f.list.at != "" && served.at == "" && f.list.metadata == served.metadata && refusedByServer(f.err) {
+		refusedExact := f.timedOut || refusedByServer(f.err)
+		if f.list.at != "" && served.at == "" && f.list.metadata == served.metadata && refusedExact {
 			refused.exact = true
 		}
 		if f.list.metadata && !served.metadata && f.list.at == "" {
@@ -407,7 +420,7 @@ func (m *Manager) listCollection(
 ) (collectionView, error) {
 	var failed []failedList
 	for _, list := range progress.barrierLists(at) {
-		view, err := m.listCollectionAs(ctx, clusterID, progress.key, list, ceiling)
+		view, timedOut, err := m.listCollectionWithin(ctx, clusterID, progress.key, list, ceiling)
 		if err == nil {
 			if learned := progress.learn(list, failed); learned.exact || learned.metadata {
 				m.Log.Info("a barrier's list of this collection falls back for the stream's life",
@@ -420,9 +433,29 @@ func (m *Manager) listCollection(
 		if ctx.Err() != nil {
 			return collectionView{}, err
 		}
-		failed = append(failed, failedList{list: list, err: err})
+		failed = append(failed, failedList{list: list, err: err, timedOut: timedOut})
 	}
 	return collectionView{}, failed[len(failed)-1].err
+}
+
+// listCollectionWithin lists the collection the one way list says, a list at a resourceVersion
+// within exactListTimeout, and reports whether that bound, not the barrier's, ended it.
+func (m *Manager) listCollectionWithin(
+	ctx context.Context, clusterID string, key targetWatchKey, list listWay, ceiling uint64,
+) (collectionView, bool, error) {
+	if list.at == "" {
+		view, err := m.listCollectionAs(ctx, clusterID, key, list, ceiling)
+		return view, false, err
+	}
+	timeout := m.exactListTimeout
+	if timeout == 0 {
+		timeout = exactListTimeout
+	}
+	bounded, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	view, err := m.listCollectionAs(bounded, clusterID, key, list, ceiling)
+	timedOut := err != nil && ctx.Err() == nil && errors.Is(bounded.Err(), context.DeadlineExceeded)
+	return view, timedOut, err
 }
 
 // listCollectionAs lists a stream's collection the one way list says, page by page.

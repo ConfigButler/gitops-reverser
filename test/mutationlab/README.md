@@ -50,6 +50,14 @@ gap (see [Capturing Intent, Not State](../../docs/spec/mutation-capture-lab-desi
 | 18 | `generateName` create | `configmap_scenarios_test.go` · `TestGenerateNameCreate` | `configmap/generate-name-create/` | watch, audit (`objectRef` has **no name**, response body **does**), admission — the control for rows 15a/15b |
 | 17 | Bookmark | `watch_transport_test.go` · `TestWatchBookmark` | `configmap/watch-bookmark/` | watch BOOKMARK with resourceVersion |
 | 19 | Label-selector membership | `selector_membership_test.go` · `TestSelectorMembership` | `configmap/selector-membership/` | selected watch (`watch.selected-*`, `team=a`) beside the unfiltered watch, audit and admission, three actors: a relabel out is selected DELETED carrying the **previous** labels at the write's resourceVersion (unfiltered MODIFIED); re-entry is ADDED with the same uid; an immediate delete's audit response is a `Status` naming the uid with **no** resourceVersion; a finalizer-held DELETED comes one resourceVersion **after** the delete and the finalizer patch; a relabel out followed by another actor's delete of the same uid leaves **one** selected DELETED (the exit) and a uid-only `Status` fact that did not cause it |
+| 20 | List positions across types | `list_positions_test.go` · `TestListPositionsAcrossTypes` | `list/positions-across-types/` | no recorder: the driver's own writes and lists, as `measured.yaml` with resourceVersions numbered by rank — writes to ConfigMaps, Secrets and a CRD share **one** increasing counter; a plain list's own resourceVersion is the cluster revision; a ConfigMap list at a **custom resource's** resourceVersion with `resourceVersionMatch=Exact` is the collection as it stood at that write (later edit unseen, later delete still listed, later create absent), pages included (a `continue` page must **not** repeat `resourceVersion`/`resourceVersionMatch`); a metadata-only list matches the full one; an Exact list at a future resourceVersion fails `504 Timeout` after ~43 s |
+
+Row 20 is not a catalog row either, and it records nothing through the lab: it measures what the
+[save barrier](../../docs/design/save-barrier.md) relies on about resourceVersions and lists, which
+the API contract leaves opaque. It needs only a kube context, so it can be pointed at any cluster:
+`LAB_KUBECONTEXT=<ctx> go test -tags mutationlab_e2e ./test/mutationlab/e2e/ -run TestListPositionsAcrossTypes`.
+Its golden file came out byte-identical on k3s v1.37.1 with kine (sqlite), the lab's datastore, and
+with embedded etcd (`--cluster-init`).
 
 Row 8a is not a catalog row: it extends row 8 to the case the catalog could not express, because
 row 8 drives both phases with one identity. A finalized deletion in production has TWO actors — a

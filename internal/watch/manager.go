@@ -110,6 +110,9 @@ type Manager struct {
 		namespace string,
 		opts metav1.ListOptions,
 	) (*metav1.PartialObjectMetadataList, error)
+	// exactListTimeout overrides how long a barrier's list at a resourceVersion may take before the
+	// barrier lists as the collection is now (the const of that name when zero).
+	exactListTimeout time.Duration
 
 	// SourceClusters resolves a GitTarget's source cluster — a KubeProvider's namespace/name — into
 	// a rest.Config, reading the kubeconfig Secret the provider names from its own namespace. It is
