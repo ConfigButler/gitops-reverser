@@ -49,8 +49,10 @@ now, under its generated message, and registers to finish the next one a write o
   the operator writes a `CommitWindow` ([why, and what was considered](decision-commitrequest-and-commitwindow.md)).
 - **No restarts**, as everywhere in commit windows for now
   ([commit-window-use-cases.md](commit-window-use-cases.md)).
-- **Every window gets a record, with no switch.** A save no window reached (`CommitEmpty`) gets
-  none, and neither do resyncs, snapshots, reconcile and bootstrap commits: they have no window.
+- **Every window gets a record, with no switch.** A record is best effort: a window the writer
+  gave up before its record was first created, while the API server was away, has none. A save no
+  window reached (`CommitEmpty`) gets none, and neither do resyncs, snapshots, reconcile and
+  bootstrap commits: they have no window.
 - **No count cap for now.** Retention bounds the records.
 
 ## What it is not
@@ -113,7 +115,8 @@ slow API server never holds a commit back.
 - **A record is bound to the `GitTarget` that opened its window.** The worker reads the target's UID
   with its timers. A record waiting to be created again belongs to the target that opened its
   window, never to a target recreated under the same name since, which would otherwise own a window
-  from before it existed.
+  from before it existed. When that read fails, the window carries no UID, and the record goes to
+  whichever `GitTarget` holds the name when it is created, as before.
 - **Memory grows with windows, never with updates.** The writer holds the latest state per window,
   so a burst of writes is one API write. Past a limit it gives up the oldest windows that ended,
   and counts each, because an unbounded backlog behind a dead API server would cost the operator
@@ -121,7 +124,8 @@ slow API server never holds a commit back.
 
 ## Retention
 
-Records are deleted 48 hours after their outcome, as finished `CommitRequest`s are, with the same
+Records are deleted `--commit-window-ttl` after their outcome (48 hours by default, and `0` keeps
+them), as finished `CommitRequest`s are after `--commit-request-ttl`, with the same
 `configbutler.ai/delete-after` annotation: one mechanism for both, and one way to keep a record.
 The two share [`internal/retention`](../../internal/retention/retention.go): reading the annotation,
 writing it, and the delete conditional on the version judged. Which objects are done, and when to

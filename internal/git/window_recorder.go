@@ -53,8 +53,9 @@ type WindowUpdate struct {
 	Namespace string
 	GitTarget string
 	// GitTargetUID is the UID of the GitTarget the window opened under, set on WindowOpened; empty
-	// when the worker could not read the GitTarget. A GitTarget recreated under the same name has
-	// another UID, and never owns this window's record.
+	// when the worker could not read the GitTarget. When it is set, a GitTarget recreated under the
+	// same name has another UID, and never owns this window's record; when it is empty, whichever
+	// GitTarget holds the name when the record is created owns it.
 	GitTargetUID string
 	// At is when the worker decided, on its clock.
 	At time.Time

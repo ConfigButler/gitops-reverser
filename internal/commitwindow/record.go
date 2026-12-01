@@ -25,7 +25,8 @@ type record struct {
 	id        string
 	gitTarget string
 	// gitTargetUID is the UID of the GitTarget the window opened under, or empty when the worker
-	// could not read it: the record is owned by that GitTarget, never by one recreated in its name.
+	// could not read it. When set, the record is owned by that GitTarget, never by one recreated in
+	// its name; when empty, by whichever GitTarget holds the name when the record is created.
 	gitTargetUID string
 
 	status v1alpha3.CommitWindowStatus

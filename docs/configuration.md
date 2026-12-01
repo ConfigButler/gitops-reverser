@@ -3621,7 +3621,8 @@ record once that time has passed. Remove or edit the annotation to keep one reco
 deletion. The period comes from `--commit-window-ttl` (Helm: `controllerManager.commitWindowTTL`,
 default `48h`); `0` writes no annotation, so new records are kept. A record still collecting is
 never deleted, and deleting a `GitTarget` deletes its records. A `GitTarget` recreated under the
-same name owns none of the earlier one's records, not even one still waiting to be written.
+same name owns none of the earlier one's records, not even one still waiting to be written,
+provided GitOps Reverser could read the earlier `GitTarget` when the window opened.
 
 ### Reading the records
 
