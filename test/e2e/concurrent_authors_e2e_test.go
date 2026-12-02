@@ -256,7 +256,9 @@ var _ = Describe("Concurrent Authors", Label("concurrent-authors", "commit-reque
 
 			By("alice opens a window, alone")
 			alice.create(p.ns, name)
-			expectOpenWindows(p.ns, 1)
+			// Her window's own record, not the open-windows gauge: a scrape can still show the window
+			// of the spec before, and a spec patched before her window opens is the spec it opens under.
+			window := openWindowRecordFor(p.ns, name)
 
 			By("the GitTarget's spec changes")
 			maxDuration, err := kubectlRunInNamespace(p.ns, "get", "gittarget", p.gitTarget,
@@ -267,27 +269,21 @@ var _ = Describe("Concurrent Authors", Label("concurrent-authors", "commit-reque
 				restore = fmt.Sprintf(`{"spec":{"commit":{"window":{"maxDuration":%q}}}}`, previous)
 			}
 			DeferCleanup(func() {
-				_, err := kubectlRunInNamespace(p.ns, "patch", "gittarget", p.gitTarget, "--type=merge", "-p", restore)
-				Expect(err).NotTo(HaveOccurred())
+				// Best effort: when the spec fails, AfterAll may have deleted the GitTarget already.
+				_, _ = kubectlRunInNamespace(p.ns, "patch", "gittarget", p.gitTarget, "--type=merge", "-p", restore)
 			})
 			_, err = kubectlRunInNamespace(p.ns, "patch", "gittarget", p.gitTarget, "--type=merge",
 				"-p", `{"spec":{"commit":{"window":{"maxDuration":"121s"}}}}`)
 			Expect(err).NotTo(HaveOccurred())
 
 			By("alice's window closes at once, with her write, and is recorded as TargetChanged")
-			expectOpenWindows(p.ns, 0)
+			expectWindowClosedWith(p.ns, window, "TargetChanged")
 			Eventually(func(g Gomega) {
 				pullLatestRepoState(g, p.repo.CheckoutDir)
 				diagnostics := recentCommitDiagnostics(p.repo.CheckoutDir, basePath)
 				commits := commitsOldestFirst(g, p.repo.CheckoutDir, base)
 				g.Expect(commits).To(HaveLen(1), "alice's window, closed by the spec change\n%s", diagnostics)
 				g.Expect(changedFiles(g, p.repo.CheckoutDir, commits[0])).To(Equal([]string{file}))
-			}, time.Minute, 2*time.Second).Should(Succeed())
-			Eventually(func(g Gomega) {
-				reasons, err := kubectlRunInNamespace(p.ns, "get", "commitwindows",
-					"-o", "jsonpath={range .items[*]}{.status.closeReason}{\"\\n\"}{end}")
-				g.Expect(err).NotTo(HaveOccurred())
-				g.Expect(nonEmptyTrimmedLines(reasons)).To(ContainElement("TargetChanged"))
 			}, time.Minute, 2*time.Second).Should(Succeed())
 		})
 
@@ -569,6 +565,40 @@ func expectOpenWindows(namespace string, n int) {
 		func(v float64) bool { return v == float64(n) },
 		fmt.Sprintf("%d commit windows open side by side", n),
 	)
+}
+
+// openWindowRecordFor waits for the open CommitWindow that a write of the object name opened, and
+// returns the record's name. Unlike the open-windows gauge, it names one window: a scrape can still
+// show a window that has closed.
+func openWindowRecordFor(namespace, name string) string {
+	GinkgoHelper()
+	var record string
+	Eventually(func(g Gomega) {
+		out, err := kubectlRunInNamespace(namespace, "get", "commitwindows", "-o", fmt.Sprintf(
+			`jsonpath={range .items[?(@.status.openedBy.name=="%s")]}{.metadata.name} {.status.closeReason}{"\n"}{end}`,
+			name))
+		g.Expect(err).NotTo(HaveOccurred())
+		var open []string
+		for _, line := range nonEmptyTrimmedLines(out) {
+			if fields := strings.Fields(line); len(fields) == 1 {
+				open = append(open, fields[0])
+			}
+		}
+		g.Expect(open).To(HaveLen(1), "one open window opened by %s", name)
+		record = open[0]
+	}, time.Minute, time.Second).Should(Succeed())
+	return record
+}
+
+// expectWindowClosedWith waits for the CommitWindow record to report reason as why it closed.
+func expectWindowClosedWith(namespace, record, reason string) {
+	GinkgoHelper()
+	Eventually(func(g Gomega) {
+		out, err := kubectlRunInNamespace(namespace, "get", "commitwindow", record,
+			"-o", "jsonpath={.status.closeReason}")
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(strings.TrimSpace(out)).To(Equal(reason), "why CommitWindow %s closed", record)
+	}, time.Minute, time.Second).Should(Succeed())
 }
 
 // pulledHead pulls the checkout and returns its HEAD.

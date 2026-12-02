@@ -226,34 +226,30 @@ var _ = Describe("Concurrent Targets", Label("concurrent-authors", "commit-reque
 			restored := false
 			DeferCleanup(func() {
 				if !restored {
-					patchSecretRef(strings.TrimSpace(secretRef))
+					// Best effort: when the spec fails, AfterAll may have deleted the GitTarget already.
+					_, _ = kubectlRunInNamespace(ns, "patch", "gittarget", targets["b"], "--type=merge", "-p",
+						fmt.Sprintf(`{"spec":{"encryption":{"secretRef":{"name":%q}}}}`, strings.TrimSpace(secretRef)))
 				}
 			})
 
 			By("alice opens a window in team-a and bob one in team-b")
 			alice.createIn(ns, payments, "a")
 			bob.createIn(ns, ledger, "b")
-			expectOpenWindows(ns, 2)
+			aliceWindow, bobWindow := openWindowRecordFor(ns, payments), openWindowRecordFor(ns, ledger)
 
 			By("team-b's encryption is pointed at a Secret that does not exist, and the change is refused")
 			patchSecretRef(fmt.Sprintf("missing-%d", seed))
 			verifyResourceCondition("gittarget", targets["b"], ns, "EncryptionConfigured", "False", "MissingSecret", "")
 
 			By("bob's window closes with TargetChanged, and alice's stays open")
-			expectOpenWindows(ns, 1)
-			Eventually(func(g Gomega) {
-				reasons, err := kubectlRunInNamespace(ns, "get", "commitwindows", "-o", fmt.Sprintf(
-					`jsonpath={range .items[?(@.spec.gitTargetRef.name=="%s")]}{.status.closeReason}{"\n"}{end}`,
-					targets["b"]))
-				g.Expect(err).NotTo(HaveOccurred())
-				g.Expect(nonEmptyTrimmedLines(reasons)).To(ContainElement("TargetChanged"))
-			}, time.Minute, 2*time.Second).Should(Succeed())
+			expectWindowClosedWith(ns, bobWindow, "TargetChanged")
+			Expect(openWindowRecordFor(ns, payments)).To(Equal(aliceWindow), "alice's window is still open")
 
 			By("the change is put back, and alice's save commits her file alone")
 			patchSecretRef(strings.TrimSpace(secretRef))
 			restored = true
 			verifyResourceCondition("gittarget", targets["b"], ns, "EncryptionConfigured", "True", "", "")
-			expectOpenWindows(ns, 1)
+			Expect(openWindowRecordFor(ns, payments)).To(Equal(aliceWindow), "alice's window is still open")
 			alice.save(ns, "save-payments", targets["a"])
 			aliceSHA := awaitSave(pipeline("a"), "save-payments")
 			Eventually(func(g Gomega) {
