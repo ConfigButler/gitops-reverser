@@ -58,29 +58,37 @@ func (s *commitWindows) changeKeyForMessage(e Event) string {
 	return ChangeKeyFromMessage(e.Message)
 }
 
-// prepareMessageWrite decides, before the write is admitted anywhere, which window a write that
-// carries a message saves. A write that names no key is given one (changeKeyForMessage). A window has
-// one message, so a window that already saves another, the operator's filed save or a person's
-// request, closes first (message_changed): the second message's content must not commit under the
-// first's message, nor the first's under the second's. The write is then keyed again, since the
-// window that held its object is gone.
-func (l *branchWorkerEventLoop) prepareMessageWrite(event *Event) {
-	if event.Message == "" || event.Attribution != AttributionResolved {
-		return
+// keyMessageWrite gives a write that carries a message, and names no key, the key it is saved under
+// (changeKeyForMessage), and reports whether it did: such a write is keyed again if the window it
+// adopted closes for saving another message.
+func (l *branchWorkerEventLoop) keyMessageWrite(event *Event) bool {
+	if event.Message == "" || event.ChangeKey != "" || event.Attribution != AttributionResolved {
+		return false
 	}
-	derived := event.ChangeKey == ""
-	if derived {
-		event.ChangeKey = l.windows.changeKeyForMessage(*event)
+	event.ChangeKey = l.windows.changeKeyForMessage(*event)
+	return true
+}
+
+// closeForAnotherMessage closes the window the write would join when it saves another message: a
+// window has one message, so the second message's content must not commit under the first's message,
+// nor the first's under the second's (message_changed). A write keyed by keyMessageWrite is keyed
+// again, since the window that held its object is gone. It reports whether it closed one.
+//
+// admitWrite calls it after every proof, like every other close before a write.
+func (l *branchWorkerEventLoop) closeForAnotherMessage(event *Event, rekey bool) bool {
+	if event.Message == "" || event.Attribution != AttributionResolved {
+		return false
 	}
 	window := l.windows.forWrite(*event)
 	if window == nil || !window.savesAnotherMessage(event.Message) {
-		return
+		return false
 	}
 	l.closeBeforeWrite(window, *event, windowFinalizeReasonMessageChanged,
 		"the write carries another commit message than the one the window saves")
-	if derived {
+	if rekey {
 		event.ChangeKey = l.windows.changeKeyForMessage(*event)
 	}
+	return true
 }
 
 // savesAnotherMessage reports whether the window saves a message other than message: one a write
@@ -103,8 +111,8 @@ func (l *branchWorkerEventLoop) fileCarriedSave(window *openWindow, event Event)
 	if event.Message == "" || event.Attribution != AttributionResolved {
 		return
 	}
-	// prepareMessageWrite closed a window that saves another message before the write joined it, so
-	// a window here saves this message already, or none.
+	// admitWrite closed a window that saves another message before the write joined it, so a window
+	// here saves this message already, or none.
 	if window.carriedMessage != "" || window.pendingCR != nil {
 		return
 	}

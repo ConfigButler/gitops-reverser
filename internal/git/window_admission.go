@@ -46,30 +46,40 @@ const (
 )
 
 // admitWrite closes every open window the write cannot be admitted beside, and returns the footprint
-// the window it then joins or opens takes: nil for a window that has never had company.
-func (l *branchWorkerEventLoop) admitWrite(event Event) *footprint {
-	own := l.windows.forWrite(event)
+// the window it then joins or opens takes: nil for a window that has never had company. A window that
+// saves another message than the write carries is one of them (save_filing.go); rekey gives the write
+// its key again once that window closed.
+func (l *branchWorkerEventLoop) admitWrite(event *Event, rekey bool) *footprint {
+	own := l.windows.forWrite(*event)
 	others := l.windows.others(own)
 	if len(others) == 0 {
-		return l.extendedFootprint(own, event)
+		if l.closeForAnotherMessage(event, rekey) {
+			own = l.windows.forWrite(*event)
+		}
+		return l.extendedFootprint(own, *event)
 	}
 	if l.singleWindow {
 		for _, other := range others {
-			l.closeBeforeWrite(other, event, windowFinalizeReasonSingleWindow, "the worker holds one window at a time")
+			l.closeBeforeWrite(other, *event, windowFinalizeReasonSingleWindow, "the worker holds one window at a time")
 		}
-		return l.extendedFootprint(own, event)
+		if l.closeForAnotherMessage(event, rekey) {
+			own = l.windows.forWrite(*event)
+		}
+		return l.extendedFootprint(own, *event)
 	}
 
 	// Every proof first, while the checkout still holds every decided write: closing a window below
-	// decides another.
-	write := l.proveEvents(event.GitTargetName, event.GitTargetNamespace, []Event{event})
+	// decides another. Closing the window of another message before the proof made the write's
+	// footprint unknown, and closed every other author's window as unproven.
+	write := l.proveEvents(event.GitTargetName, event.GitTargetNamespace, []Event{*event})
 	l.reproveOpenWindows()
 	l.closeConflictingWindows()
+	l.closeForAnotherMessage(event, rekey)
 
-	own = l.windows.forWrite(event)
+	own = l.windows.forWrite(*event)
 	for _, other := range l.windows.others(own) {
 		if reason, overlap := overlapCloseReason(*other.footprint, write); overlap {
-			l.closeBeforeWrite(other, event, reason,
+			l.closeBeforeWrite(other, *event, reason,
 				"the write's footprint "+write.String()+" overlaps the window's "+other.footprint.String())
 		}
 	}

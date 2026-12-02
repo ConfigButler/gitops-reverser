@@ -1422,11 +1422,12 @@ func (l *branchWorkerEventLoop) handleLiveEvents(request *WriteRequest) {
 // finalizing it as identity, the byte cap or a zero window require.
 func (l *branchWorkerEventLoop) appendLiveEvent(event Event) {
 	{
-		// A write that carries a message is saved under the key it is given here, and a window that
-		// saves another message closes before it (save_filing.go), before anything decides its window.
-		l.prepareMessageWrite(&event)
-		// Closes the windows the write cannot sit beside first (window_admission.go).
-		proven := l.admitWrite(event)
+		// A write that carries a message is saved under the key it is given here, before anything
+		// decides its window (save_filing.go).
+		rekey := l.keyMessageWrite(&event)
+		// Closes the windows the write cannot sit beside first, a window of another message among
+		// them (window_admission.go).
+		proven := l.admitWrite(&event, rekey)
 
 		window := l.windows.forWrite(event)
 		opened := false

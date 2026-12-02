@@ -253,3 +253,21 @@ func TestSaveFiling_ARequestBoundToAClosedWindowEndsAtOnce(t *testing.T) {
 		assert.Nil(t, w.pendingCR, "the later window is not the request's")
 	}
 }
+
+// Another message closes only its own window. The close comes after the write's proof, like every
+// close before a write: closing it first left the checkout without the decided write, so the write's
+// footprint was unknown, and another author's window beside it closed as unproven.
+func TestSaveFiling_AnotherMessageLeavesAnotherAuthorsWindowOpen(t *testing.T) {
+	f, filer := newFilingFixture(t, "filing-beside-bob")
+	f.writeWindow(carrying(attributedEcho("x", "x2"), "first", MessageFromCommitMessage))
+	bob := attributedEcho("z", "z2")
+	bob.UserInfo.Username = "bob"
+	f.writeWindow(bob)
+	require.Equal(t, []string{"alice", "bob"}, authorsOf(f.loop.windows.all()), "side by side")
+
+	f.writeWindow(carrying(attributedEcho("x", "x3"), "second", MessageFromCommitMessage))
+	open := f.loop.windows.all()
+	require.Equal(t, []string{"bob", "alice"}, authorsOf(open), "bob's window stays open")
+	assert.Equal(t, "second", open[1].carriedMessage)
+	require.Len(t, filer.filed, 2)
+}
