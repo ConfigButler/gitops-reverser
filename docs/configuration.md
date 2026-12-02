@@ -3472,20 +3472,27 @@ Which change a message saves:
   still open.
 - Otherwise the message keys a window of its own, `msg-` and 16 hex digits of its SHA-256, so a
   folder applied with one message on every manifest is one change and one commit.
-- A window has one message. A later write with the same message is part of the same save. A write
-  with another message, or one into a window a person's request saves, closes that window first
-  (close reason `MessageChanged`): each message commits the content written with it, and a
-  person's request whose window closed this way says so in its `Ready` message.
+- A window has one message, and each message commits the content written with it. A later write
+  with the same message is part of the same save. A write with another message closes the window
+  first (close reason `MessageChanged`), and so does a write with a message into a window a
+  person's request saves without one. A person's request whose window closed this way says so in
+  its `Ready` message.
+- A window a message opened is that message's save. A person's `CommitRequest` for the same author
+  and key is refused `SaveInProgress` while it is open; one that was already waiting for a window
+  waits for the next.
 
 The message rides the window from the write that carried it: whatever closes the window, the commit
-carries the message. The `CommitRequest` is bound to that one window. If the window closed before
-the request reached it, as when another author's write touched the same file, the request ends
-`NoWindow` and says the window committed its message without it; it never takes a later window.
+carries the message. The `CommitRequest` is bound to that one window and never takes a later one.
+If the window closed before the request reached it, as when another author's write touched the same
+file, the request takes the outcome of that window's commit, and its `Ready` message says the window
+closed first. That commit may not have a `Commit-Request` line for it.
 
 A message save collects for 2 seconds after its request attaches, like a `CommitRequest` with the
-default window. `kubectl apply` of a folder fits easily; a slower apply, or manifests applied one by
-one over minutes, is two commits under the same message. To save a change that takes longer, name it
-with `configbutler.ai/change-key` and no message on each write, then create a
+default window. The request attaches once the operator has created it, usually well under a second
+after the first write, and the window is held open for it for up to 5 seconds. Writes with the same
+message that arrive after the window closed start another window: an apply slower than that, or
+manifests applied one by one, is several commits under the same message. To save a change that
+takes longer, name it with `configbutler.ai/change-key` and no message on each write, then create a
 [`CommitRequest`](#commitrequest) with that `spec.changeKey` when you are done.
 
 `kubernetes.io/change-cause` is the fallback: when a write sets no `configbutler.ai/commit-message`,
@@ -3520,8 +3527,10 @@ Limits, all from reading the write, not the object:
   `kubectl patch` typed, nor from a ReplicaSet, which the Deployment controller copies it onto.
 - **`kubectl rollout undo` restores an earlier message.** The Deployment controller copies the
   annotations onto each ReplicaSet, and the undo copies the old ReplicaSet's back, so the rollback
-  commits under the reason of the revision it restores. Annotate the undo with a reason of its own
-  for a better subject.
+  commits under the reason of the revision it restores. A later annotation cannot replace that
+  subject: a second message closes the rollback's window, and only a `change-cause` change commits,
+  as a commit of its own. To give a rollback its own reason, roll back by applying the earlier
+  manifest with a `configbutler.ai/commit-message` of its own.
 
 #### The change policy
 

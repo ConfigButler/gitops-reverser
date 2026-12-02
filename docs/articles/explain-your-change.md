@@ -4,8 +4,8 @@ A commit can say who changed your cluster and what changed. Only the person who 
 say why, and GitOps Reverser asks them where they make it.
 
 GitOps Reverser turns writes to the Kubernetes API into commits. The author comes from the audit
-log and the diff comes from the object, so both are exact. The reason is the part a machine cannot
-work out, and without it the history fills up with subjects like `chore: sync 1 resource`.
+log and the diff comes from the object, so a machine can work both out. The reason is the part a
+machine cannot, and without it the history fills up with subjects like `chore: sync 1 resource`.
 
 ## Before and after
 
@@ -134,13 +134,16 @@ meant.
   annotations onto each ReplicaSet, and the undo copies the old ReplicaSet's back. The annotation
   changed, so the rollback commits under the reason of the revision it restores. The content and
   the author are right. Telling an undo apart would mean recognizing one kubectl command, which is
-  what this design avoids. Annotate the undo with its own reason to get a better subject.
-- Grouping depends on timing. A message save closes about 2 seconds after the write that carried
-  it. `kubectl apply` of a folder fits easily; a slower apply becomes two commits under the same
-  message. A `kubectl annotate` that explains a change only joins it while the change is still
-  open; once it is committed, the explanation cannot reach back into that commit. For a change that
-  takes longer, name it with `configbutler.ai/change-key` on each write and save it with a
-  `CommitRequest` when you are done.
+  what this design avoids. A later annotation cannot fix the subject either: the reason has to come
+  with the write. To roll back with a reason of its own, apply the earlier manifest with its own
+  `commit-message`.
+- Grouping depends on timing. A message save closes about 2 seconds after its `CommitRequest`
+  attaches, which is usually well under a second after the first write. Writes with the same
+  message after that start another window, so an apply slower than that becomes several commits
+  under the same message. A `kubectl annotate` that explains a change only joins it while the
+  change is still open; once it is committed, the explanation cannot reach back into that commit.
+  For a change that takes longer, name it with `configbutler.ai/change-key` on each write and save
+  it with a `CommitRequest` when you are done.
 - The value is not checked for truth. A sentence copied from another manifest is still set or
   changed by that write, so it is the message.
 - A delete sends no object, so it carries no annotation.

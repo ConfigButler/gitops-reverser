@@ -176,16 +176,16 @@ var _ = Describe("Change carriers", Label("change-carriers", "commit-request", "
 			expectMessageFrom(p.ns, save, "change-cause")
 		})
 
-		It("saves an edit under a commit-message annotation added right after it, over a change-cause", func() {
+		// The annotation alone changes nothing Git holds: this is the write a no-op filter would drop
+		// before attribution read it, so it must carry no other change.
+		It("saves an edit under a commit-message annotation added right after it, alone", func() {
 			name := fmt.Sprintf("cart-api-%d", GinkgoRandomSeed())
 			message := fmt.Sprintf("scale the cart for the sale (SHOP-%d)", GinkgoRandomSeed()%10000)
-			cause := "scale the cart"
 			base := created(name)
 
-			By("alice scales, then says why with our annotation, which Git never holds, and kubectl's")
+			By("alice scales, then says why with our annotation, which Git never holds")
 			alice.kubectl(p.ns, "", "scale", "deployment/"+name, "--replicas=1")
-			alice.kubectl(p.ns, "", "annotate", "deployment/"+name, "configbutler.ai/commit-message="+message,
-				"kubernetes.io/change-cause="+cause)
+			alice.kubectl(p.ns, "", "annotate", "deployment/"+name, "configbutler.ai/commit-message="+message)
 
 			save := filedSave(p.ns, message)
 			sha := awaitSave(p, save)
@@ -197,10 +197,8 @@ var _ = Describe("Change carriers", Label("change-carriers", "commit-request", "
 				content := fileAt(g, p.repo.CheckoutDir, sha, file(name))
 				g.Expect(content).To(ContainSubstring("replicas: 1"), "the scale is what the message saved")
 				g.Expect(content).NotTo(ContainSubstring("configbutler.ai/"))
-				g.Expect(content).To(ContainSubstring("kubernetes.io/change-cause: " + cause))
 			}, time.Minute, 2*time.Second).Should(Succeed())
 			expectMessageFrom(p.ns, save, "commit-message")
-			Expect(filedSavesOf(Default, p.ns, cause)).To(BeEmpty(), "commit-message wins: one save, not two")
 
 			By("a later edit that leaves the message on the object is not saved with it again")
 			before := pulledHead(p.repo.CheckoutDir)
@@ -216,6 +214,31 @@ var _ = Describe("Change carriers", Label("change-carriers", "commit-request", "
 				g.Expect(commitsSince(g, p.repo.CheckoutDir, before)).To(ConsistOf(labelSHA))
 				relabel.expectCommit(g, p.repo.CheckoutDir, labelSHA, file(name))
 			}, time.Minute, 2*time.Second).Should(Succeed())
+		})
+
+		It("saves a write that sets both messages under commit-message, and keeps change-cause in Git", func() {
+			name := fmt.Sprintf("cart-web-%d", GinkgoRandomSeed())
+			message := fmt.Sprintf("explain the cart web (SHOP-%d)", GinkgoRandomSeed()%10000)
+			cause := "annotate the cart web"
+			base := created(name)
+
+			By("alice sets our annotation and kubectl's in one write")
+			alice.kubectl(p.ns, "", "annotate", "deployment/"+name, "configbutler.ai/commit-message="+message,
+				"kubernetes.io/change-cause="+cause)
+
+			save := filedSave(p.ns, message)
+			sha := awaitSave(p, save)
+			Eventually(func(g Gomega) {
+				pullLatestRepoState(g, p.repo.CheckoutDir)
+				g.Expect(commitsSince(g, p.repo.CheckoutDir, base)).To(ConsistOf(sha))
+				saved := author{user: alice.user, message: message}
+				saved.expectCommit(g, p.repo.CheckoutDir, sha, file(name))
+				content := fileAt(g, p.repo.CheckoutDir, sha, file(name))
+				g.Expect(content).NotTo(ContainSubstring("configbutler.ai/"))
+				g.Expect(content).To(ContainSubstring("kubernetes.io/change-cause: " + cause))
+			}, time.Minute, 2*time.Second).Should(Succeed())
+			expectMessageFrom(p.ns, save, "commit-message")
+			Expect(filedSavesOf(Default, p.ns, cause)).To(BeEmpty(), "commit-message wins: one save, not two")
 		})
 
 		It("groups writes by a change-key annotation, and a header key wins over it", func() {

@@ -350,7 +350,8 @@ bi-directional setup would apply it back.
 A write that carries a message is the write followed at once by a `CommitRequest` of its author,
 naming its key and its message, with the default window: `attach: CurrentOrNext`, `maxDuration`
 2s. The save enters the branch queue right after the write that carried it, so it is in exact queue
-order, with no barrier and no attach wait.
+order, with no barrier and no attach wait. (As built, the request is created through the API and
+the window is held for it instead: see [As built](#as-built).)
 
 Which window it saves, for a message without a key from `Audit-ID` or a key annotation:
 
@@ -367,7 +368,8 @@ Within one window there is at most one message:
 | --- | --- |
 | A later write of the change carries the same message | It joins the window; no second save |
 | A write of the change carries a different message (only possible with an explicit key) | The window closes first (close reason `MessageChanged`), and the write opens the next window of the key with its own save |
-| A person files a `CommitRequest` for a key whose window holds an annotation save | Refused `SaveInProgress`, as a second save is today |
+| A person files a `CommitRequest` for a key whose window holds an annotation save | Refused `SaveInProgress`, as a second save is today, whether or not the filed request has attached yet |
+| A person's `CommitRequest` was waiting for a window when an annotated write opened one | It keeps waiting, for the next window; the annotated write's window is its own save's |
 | An annotated write's key has a window that a filed `CommitRequest` already saves | The window closes (`MessageChanged`), and the annotated write opens the next one |
 
 ### The `CommitRequest` it creates
@@ -494,11 +496,15 @@ The four parts landed in one pull request, with these departures from the text a
 
 - **The `CommitRequest` is created through the API, and the worker holds the window for it.** The
   worker hands the save to a filer, which creates the object off the worker's queue; the
-  `CommitRequest` reconciler serves it from its watch. Exact queue order is kept by holding the window
-  open, with no idle close, for 5s (the request's default `attachTimeout`) from the write that
-  carried the message, so a short `GitTarget` timer cannot close it first. The request's own timers
-  take over when it attaches; a request that never arrives leaves the window to close there, under
-  the generated message.
+  `CommitRequest` reconciler serves it from its watch, so the queue order is no longer exact. What
+  keeps the save with its write is the window: it is held open, with no idle close, for 5s (the
+  request's default `attachTimeout`) from the write that carried the message, so a short
+  `GitTarget` timer cannot close it first, and it is reserved for the filed request. No other
+  request attaches to it, and a person's request of the same author and key is refused
+  `SaveInProgress`, as if the filed one had attached already. The request's own timers take over
+  when it attaches; a request that never arrives leaves the window to close there, under the
+  message the write carried, with no `Commit-Request` line. The hold shows on the `CommitWindow`
+  record with source `CommitRequest`.
 - **The trust is in the controller, not the worker.** `FiledSaves` remembers each request the
   operator filed, by name while the create is in flight and then by UID. Only a request found there
   with the same UID is served as the write's save: author from the write, no creator lookup, no
@@ -509,8 +515,14 @@ The four parts landed in one pull request, with these departures from the text a
   after the close.
 - **The message rides the window from the write that carried it**, and the filed request is bound
   to that window by name (`AttachCommitRequest.Window`). A window that closes before its request
-  arrives commits the message without the `Commit-Request` line; the request then ends `NoWindow`
-  at once and says why, instead of waiting for, or taking, a later window of the same change.
+  arrives commits the message, usually without the `Commit-Request` line. The request takes that
+  window's outcome instead of waiting for, or taking, a later window of the same change: it rides
+  the window's write while that is pending, takes how it ended once it has (`Committed`,
+  `AlreadyPresent`, or a failure), and ends `NoWindow` only when the worker no longer remembers the
+  window, as after a restart. Its `Ready` message says the window closed first.
+- **A write's message wins over a waiting request.** The save is filed when the write opens or
+  joins its window, before a waiting request is attached to it, so a window never commits one
+  message's content under another message.
 - **The no-op filter hashes our two annotations**, from the raw object, beside the content Git
   holds: an update that only sets one of them is not dropped before attribution reads it.
 - **A message the policy let through but the rules refuse** is dropped where the watch reads the
