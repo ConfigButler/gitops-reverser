@@ -319,6 +319,15 @@ attribution:
   # with no annotation is rejected (counted and logged) and never credited to a fallback.
   # See docs/configuration.md.
   auditRouteAnnotationKey: ""
+  # A write names its change and its commit message with the configbutler.ai/change-key and
+  # configbutler.ai/commit-message annotations, and kubectl's kubernetes.io/change-cause says why it
+  # made it. The change.configbutler.ai ValidatingAdmissionPolicy copies a value into the write's
+  # audit event when that write set it, and denies a bad key or message. It does nothing to a write
+  # that carries none of the three annotations. This installs it on this cluster; every other
+  # cluster a KubeProvider mirrors needs the release's change-policy.yaml applied.
+  # See docs/configuration.md.
+  changePolicy:
+    enabled: true
 
 # The source cluster a GitTarget mirrors FROM is a KubeProvider, which every GitTarget names
 # explicitly (spec.kubeProviderRef, with a namespace when it is not the GitTarget's own). The

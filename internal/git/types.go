@@ -112,7 +112,8 @@ const (
 		"{{if .Namespace}} in {{.Namespace}}{{end}}" +
 		"{{if .ResourceVersion}} (last resourceVersion: {{.ResourceVersion}}){{end}}"
 	// DefaultLiveCommitMessageTemplate describes retained input resources.
-	DefaultLiveCommitMessageTemplate = "chore: sync {{.Count}} resource{{if ne .Count 1}}s{{end}}\n\n" +
+	DefaultLiveCommitMessageTemplate = "chore: sync {{.Count}} resource{{if ne .Count 1}}s{{end}}" +
+		"{{with .ChangeKey}} in change {{.}}{{end}}\n\n" +
 		"{{range .Resources -}}" +
 		"- [{{.Operation}}] {{.APIVersion}}/{{.Resource}}/{{.Namespace}}/{{.Name}}\n" +
 		"{{end -}}" +
@@ -346,6 +347,9 @@ type PendingWrite struct {
 	Kind          PendingWriteKind
 	Events        []Event
 	CommitMessage string
+	// CommitMessageFrom is where CommitMessage came from, when the operator filed the save for a
+	// write that carried it; empty for a request a person filed and for every generated message.
+	CommitMessageFrom MessageSource
 	// ChangeKey is the change the write commits: its window's key, or the key of the CommitRequest an
 	// empty commit records. Empty for every other write.
 	ChangeKey          string
@@ -785,10 +789,19 @@ type Event struct {
 	// the only assignment outside tests.
 	Attribution AttributionOutcome
 
-	// ChangeKey is the change the write belongs to, from the Audit-ID of the request attribution
-	// matched it to (ChangeKeyFromAuditID); empty for a keyless write, and whenever no request was
-	// matched. Stamped by attachAuthor with the author.
+	// ChangeKey is the change the write belongs to: from the Audit-ID of the request attribution
+	// matched it to (the GitTarget's spec.commit.changeKey pattern), or else from the
+	// configbutler.ai/change-key annotation that request set; empty for a keyless write, and whenever
+	// no request was matched. Stamped by attachAuthor with the author.
 	ChangeKey string
+
+	// Message is the commit message the write carried: the configbutler.ai/commit-message or
+	// kubernetes.io/change-cause annotation its request set (docs/design/change-carriers.md). A
+	// write that carries one is a save: the worker files the CommitRequest its author would have
+	// filed right after it. Empty for every other write.
+	Message string
+	// MessageFrom is where Message came from; empty when Message is.
+	MessageFrom MessageSource
 
 	// Path is the POSIX-like relative path prefix for this event's files.
 	// This comes from the GitTarget that claimed this event.
@@ -1036,6 +1049,10 @@ type LiveCommitMessageData struct {
 	// ResourceRef's own comment gives about the placement vocabulary: a reader should not have to
 	// learn two vocabularies to describe one commit. One sample builder then serves both renders.
 	RequestMessage string
+	// RequestMessageFrom is where RequestMessage came from, for a save the operator filed for a write
+	// that carried its message: "commit-message", "change-cause" or "recorded-command". Empty for a
+	// CommitRequest a person filed. The default framing puts "chore: " before a recorded command.
+	RequestMessageFrom string
 	// CommitRequest names the save attached to the commit's window, whether or not it set the
 	// message; every field is empty when no save is attached.
 	CommitRequest CommitRequestRef

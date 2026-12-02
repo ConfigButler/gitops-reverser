@@ -203,6 +203,14 @@ func main() {
 	commitWindowWriter.TTL = cfg.commitWindowTTL
 	fatalIfErr(mgr.Add(commitWindowWriter), "unable to add CommitWindow writer to manager")
 	workerManager.SetWindowRecorder(commitWindowWriter)
+	// A write that carries a commit message is a save: its worker hands it over, and the filer
+	// creates its CommitRequest, off the worker's queue. The CommitRequest reconciler serves the
+	// requests it remembers as the write's save (docs/design/change-carriers.md).
+	filedSaves := &controller.FiledSaves{}
+	saveFiler := controller.NewSaveFiler(mgr.GetClient(), filedSaves,
+		ctrl.Log.WithName("commitrequests").WithName("filer"))
+	fatalIfErr(mgr.Add(saveFiler), "unable to add the save filer to manager")
+	workerManager.SetSaveFiler(saveFiler)
 
 	// WatchRule controller (with WatchManager reference for dynamic reconciliation)
 	fatalIfErr((&controller.WatchRuleReconciler{
@@ -446,6 +454,7 @@ func main() {
 		Wakes:       commitRequestWakes,
 		InFlight:    commitRequestsInFlight,
 		Barrier:     watchMgr.SaveBarrier,
+		Filed:       filedSaves,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "CommitRequest")
 		os.Exit(1)

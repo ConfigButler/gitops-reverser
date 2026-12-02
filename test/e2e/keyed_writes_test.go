@@ -28,6 +28,13 @@ type keyedWriter struct {
 
 // newKeyedWriter is user's client for the change key.
 func newKeyedWriter(user, key string) keyedWriter {
+	return newAuditIDWriter(user, key, func(n int64) string { return fmt.Sprintf("chg-%s.%d", key, n) })
+}
+
+// newAuditIDWriter is user's client that sends every request under the Audit-ID auditID gives the
+// n-th request: the shape a client that already structures its audit IDs sends, which a GitTarget's
+// spec.commit.changeKey.fromAuditID reads key from.
+func newAuditIDWriter(user, key string, auditID func(n int64) string) keyedWriter {
 	loadingRules := clientcmd.NewDefaultClientConfigLoadingRules()
 	overrides := &clientcmd.ConfigOverrides{}
 	if ctx := kubectlContext(); ctx != "" {
@@ -40,7 +47,7 @@ func newKeyedWriter(user, key string) keyedWriter {
 	config.Wrap(func(next http.RoundTripper) http.RoundTripper {
 		return roundTripperFunc(func(req *http.Request) (*http.Response, error) {
 			req = req.Clone(req.Context())
-			req.Header.Set("Audit-Id", fmt.Sprintf("chg-%s.%d", key, requests.Add(1)))
+			req.Header.Set("Audit-Id", auditID(requests.Add(1)))
 			return next.RoundTrip(req)
 		})
 	})

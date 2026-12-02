@@ -102,6 +102,7 @@ rules:
   resources:
   - commitrequests
   verbs:
+  - create
   - delete
   - get
   - list

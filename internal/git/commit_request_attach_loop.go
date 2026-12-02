@@ -216,6 +216,7 @@ func (l *branchWorkerEventLoop) handleAttachCommitRequest(req *AttachCommitReque
 		gitTargetNamespace: req.GitTargetNamespace,
 		changeKey:          req.ChangeKey,
 		message:            req.Message,
+		messageFrom:        req.MessageFrom,
 		seq:                l.crSeq,
 		attachDeadline:     l.w.now().Add(req.AttachTimeout),
 		idleTimeout:        req.IdleTimeout,
@@ -380,6 +381,7 @@ func (l *branchWorkerEventLoop) attachWaitingCommitRequests() {
 func (l *branchWorkerEventLoop) attachToWindow(window *openWindow, pcr *pendingCommitRequest) {
 	now := l.w.now()
 	window.pendingMessage = pcr.message
+	window.pendingMessageFrom = pcr.messageFrom
 	id := pcr.id
 	window.pendingCR = &id
 	pcr.attached = true
@@ -496,9 +498,10 @@ func (w *BranchWorker) buildEmptyCommitWrite(
 	}
 	id := pcr.id
 	return &PendingWrite{
-		Kind:          PendingWriteEmptyCommit,
-		CommitMessage: pcr.message,
-		ChangeKey:     pcr.changeKey,
+		Kind:              PendingWriteEmptyCommit,
+		CommitMessage:     pcr.message,
+		CommitMessageFrom: pcr.messageFrom,
+		ChangeKey:         pcr.changeKey,
 		CommitConfig: ResolveCommitConfig(provider.Spec.Commit).
 			WithTargetMessage(metadata.CommitMessage),
 		Signer:             signer,

@@ -1260,6 +1260,7 @@ tasks:
       - charts/gitops-reverser/templates/**
       - charts/gitops-reverser/crds/*.yaml
       - charts/gitops-reverser/config/role.yaml
+      - charts/gitops-reverser/config/change-policy.yaml
       - test/e2e/helm-values-suite-grants.yaml
     generates:
       - '{{.CS}}/{{.NAMESPACE}}/helm/install.yaml'

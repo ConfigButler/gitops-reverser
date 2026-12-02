@@ -126,6 +126,9 @@ type commitRequestCore struct {
 	// timings holds, per request, when it was first seen and its attach first sent, for the timing
 	// recorded with its outcome. It outlives the core, as notes does. Nil holds none.
 	timings *requestTimings
+	// filed remembers the requests the operator filed for writes that carried their message
+	// (filed_saves.go). It outlives the core, as notes does. Nil holds none.
+	filed *FiledSaves
 }
 
 // serve takes one step for the request key on path p, and says how soon to take the next. Zero means
@@ -139,6 +142,9 @@ func (c *commitRequestCore) serve(
 			c.inFlight.forget(p, key)
 			c.notes.forget(p, key)
 			c.timings.forget(p, key)
+			if p.controlCluster() {
+				c.filed.forgetGone(key)
+			}
 		}
 		return 0, client.IgnoreNotFound(err)
 	}
@@ -204,6 +210,9 @@ func (c *commitRequestCore) serveOpen(
 			return c.drive(ctx, p, cr, nil, nil)
 		}
 		return c.awaitGitTarget(ctx, p, cr, targetKey)
+	}
+	if after, served, err := c.serveFiled(ctx, p, cr, target); served {
+		return after, err
 	}
 	provider, owner, refusal, err := c.owns(ctx, p, cr, target)
 	if err != nil {
@@ -415,6 +424,57 @@ func (c *commitRequestCore) claim(
 	return c.drive(ctx, p, cr, target, provider)
 }
 
+// serveFiled takes the step of a request the operator filed for a write that carried its message, on
+// the control cluster; served is false for any other request.
+func (c *commitRequestCore) serveFiled(
+	ctx context.Context, p commitRequestPath, cr *configbutleraiv1alpha3.CommitRequest,
+	target *configbutleraiv1alpha3.GitTarget,
+) (time.Duration, bool, error) {
+	if !p.controlCluster() {
+		return 0, false, nil
+	}
+	switch state, save := c.filed.lookup(cr); state {
+	case filingInFlight:
+		// The watch may deliver the request before its create returned the UID that says whose it
+		// is. Until then it is neither claimed as filed nor looked up as a person's.
+		return filedSavePendingRecheck, true, nil
+	case filed:
+		if commitRequestClaimed(cr) {
+			after, err := c.drive(ctx, p, cr, target, nil)
+			return after, true, err
+		}
+		after, err := c.claimFiled(ctx, p, cr, target, save)
+		return after, true, err
+	case notFiled:
+	}
+	return 0, false, nil
+}
+
+// claimFiled claims a request the operator filed for a write that carried its message
+// (docs/design/change-carriers.md). The write is the request, so it is decided by the write:
+//
+//   - The author is the write's, not the creator's: the operator created the object.
+//   - No grant is asked: the write reached the GitTarget through its WatchRules, which admitted it, and
+//     the request is in the GitTarget's own namespace whichever cluster the writes came from.
+//   - No barrier: the worker filed it once the write was in its window, so nothing accepted before it
+//     is still on its way.
+func (c *commitRequestCore) claimFiled(
+	ctx context.Context, p commitRequestPath, cr *configbutleraiv1alpha3.CommitRequest,
+	target *configbutleraiv1alpha3.GitTarget, save filedSave,
+) (time.Duration, error) {
+	if err := git.ValidateLiteralCommitMessage(cr.Spec.Message); err != nil {
+		return c.decide(ctx, p, cr, commitRequestOutcome{err: err, fallbackTarget: true}, false)
+	}
+	claimed, err := c.writeClaim(ctx, p, cr, save.author, string(target.UID))
+	if err != nil || !claimed {
+		return commitRequestRequeueNow, err
+	}
+	p.log.Info("CommitRequest claimed for the write that carried its message", "name", client.ObjectKeyFromObject(cr),
+		"gitTarget", client.ObjectKeyFromObject(target), "author", save.author.Username,
+		"messageFrom", string(save.messageFrom))
+	return c.drive(ctx, p, cr, target, nil)
+}
+
 // creator is the request's author, found from its audit fact on the route of the GitTarget's
 // KubeProvider, as a watched write's author is, and within the same grace. The wait runs whenever
 // attribution is on. refused reports a request no fact names on a provider that has received audit
@@ -539,6 +599,7 @@ func (c *commitRequestCore) attachFor(cr *configbutleraiv1alpha3.CommitRequest) 
 		GitTargetUID:       cr.Status.GitTargetUID,
 		ChangeKey:          cr.Spec.ChangeKey,
 		Message:            cr.Spec.Message,
+		MessageFrom:        c.filed.messageFrom(cr),
 		Attach:             window.attach,
 		AttachTimeout:      window.attachTimeout,
 		IdleTimeout:        window.idleTimeout,

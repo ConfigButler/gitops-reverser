@@ -345,6 +345,16 @@
         "auditRouteAnnotationKey": {
           "type": "string",
           "description": "Audit-event annotation naming the audit route each event belongs to. A KubeProvider joins a route through spec.attribution.auditRoute, which defaults to <namespace>.<name>. Empty (default) keeps audit routes named (/audit-webhook/<audit-route>); set it only for one shared audit stream carrying several logical clusters, which enables the bare /audit-webhook endpoint."
+        },
+        "changePolicy": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "description": "Install the change.configbutler.ai ValidatingAdmissionPolicy, which copies a write's configbutler.ai/change-key, configbutler.ai/commit-message and kubernetes.io/change-cause into its audit event when that write set them, and denies a bad key or message."
+            }
+          }
         }
       }
     },

@@ -1,8 +1,10 @@
 # Design: naming a change on the write, and saving it with an annotation
 
-Status: **proposal, not built.** Raised on 2026-12-02, after keyed saves (#504) and the
-request-count fix that stopped trusting audit IDs to be unique (#512). It changes nothing for a
-client that sends no key, sets no annotation, and keeps the default templates.
+Status: **built** (#513), with the departures in [as built](#as-built). Raised on 2026-12-02, after
+keyed saves (#504) and the request-count fix that stopped trusting audit IDs to be unique (#512). It
+changes nothing for a client that sends no key and sets no annotation; the default live subject now
+names a change key when there is one. The user guide is
+[naming a change on the write](../configuration.md#naming-a-change-on-the-write).
 
 A write names its change in one way today: its `Audit-ID` header, in the fixed shape
 `chg-<key>.<n>` ([saving one change of several](../configuration.md#saving-one-change-of-several)).
@@ -506,6 +508,32 @@ Each changes [configuration.md](../configuration.md#saving-one-change-of-several
   whatever the binary or a symlink is called; the `--record=` flag is always there.
 - **A wider key syntax**, so a pattern can capture any text. The key is a label value and typed into
   `CommitRequest.spec.changeKey`; a pattern can capture a narrower part.
+
+## As built
+
+The four parts landed in one pull request, with these departures from the text above:
+
+- **The `CommitRequest` is created through the API, and the worker holds the window for it.** The
+  worker hands the save to a filer, which creates the object off the worker's queue; the
+  `CommitRequest` reconciler serves it from its watch. Exact queue order is kept by holding the window
+  open, with no idle close, for 5s (the request's default `attachTimeout`) from the write that
+  carried the message, so a short `GitTarget` timer cannot close it first. The request's own timers
+  take over when it attaches; a request that never arrives leaves the window to close there, under
+  the generated message.
+- **The trust is in the controller, not the worker.** `FiledSaves` remembers each request the
+  operator filed, by name while the create is in flight and then by UID. Only a request found there
+  with the same UID is served as the write's save: author from the write, no creator lookup, no
+  barrier, no grant asked. While a create of a name is in flight, a request of that name waits.
+- **No `MessageChanged` close.** A window has one message: a later write with another message is not
+  saved with it, and is logged. A close reason would have widened the `CommitWindow` close enum and
+  the `close_reason` label for a case only an explicit key with two messages reaches.
+- **A message the policy let through but the rules refuse** is dropped where the watch reads the
+  fact, not counted at the receiver.
+- **The policy** is `config/policy/change-policy.yaml`. The chart installs it with attribution on
+  (`attribution.changePolicy.enabled`), and the release ships it as `dist/change-policy.yaml` for
+  other source clusters. Its message check also refuses control characters, as `spec.message` does.
+- **Part 0 shrank to a note**: `kubernetes.io/change-cause` is not read from a Secret, and stays in
+  its file like any other annotation.
 
 ## Open questions
 

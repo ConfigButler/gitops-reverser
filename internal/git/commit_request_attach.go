@@ -192,6 +192,9 @@ type AttachCommitRequest struct {
 	// Message is the verbatim commit message to attach to the window. Empty keeps
 	// the generated grouped-commit message.
 	Message string
+	// MessageFrom is where Message came from, for a request the operator filed for a write that
+	// carried its message (docs/design/change-carriers.md); empty for a request a person filed.
+	MessageFrom MessageSource
 	// Attach selects the window: the author's current one or the next, or only the next.
 	Attach v1alpha3.AttachPolicy
 	// AttachTimeout bounds the wait for a window, counted from the worker's registration.
@@ -231,8 +234,9 @@ type pendingCommitRequest struct {
 	gitTargetName      string
 	gitTargetNamespace string
 	// changeKey is the change the request finishes; empty for the author's keyless window.
-	changeKey string
-	message   string
+	changeKey   string
+	message     string
+	messageFrom MessageSource
 	// seq is the registration order: competing requests attach first come, first served.
 	seq uint64
 	// attachDeadline is registration + attachTimeout, stamped once on first registration

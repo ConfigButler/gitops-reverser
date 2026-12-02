@@ -29,7 +29,7 @@ spec:
   commit:
     message:
       liveTemplate: |-
-        chore: sync {{.Count}} resource{{if ne .Count 1}}s{{end}}
+        chore: sync {{.Count}} resource{{if ne .Count 1}}s{{end}}{{with .ChangeKey}} in change {{.}}{{end}}
 
         {{range .Resources -}}
         - [{{.Operation}}] {{.APIVersion}}/{{.Resource}}/{{.Namespace}}/{{.Name}}
@@ -42,7 +42,7 @@ spec:
 | Template | Fields |
 |---|---|
 | `liveTemplate` | `Author`, `GitTarget`, `Count`, `Operations`, `Resources`, and the `LabelValues` / `LabelValue` accessors |
-| `requestTemplate` | the same fields, plus `RequestMessage` |
+| `requestTemplate` | the same fields, plus `RequestMessage` and `RequestMessageFrom` |
 | Both | the account: `Trailers`, `Requests`, `Account` and `CommitRequest` (see [template fields](#template-fields)) |
 | Each `Resources` entry | `Operation`, `Group`, `Version`, `Resource`, `Kind`, `Namespace`, `Name`, `APIVersion`, `ResourceVersion`, `Generation`, `Labels`, and the `Label` accessor |
 | `reconcileTemplate` | `Count`, `GitTarget`, `Group`, `Version`, `Resource`, `APIVersion`, `Namespace`, `ResourceVersion` |
@@ -59,6 +59,20 @@ empty there: a window carrying a save request's message renders `requestTemplate
 configured and the literal message when one is not, so `liveTemplate` only ever runs for windows
 that have no request message. Do not reach for `{{if .RequestMessage}}` inside `liveTemplate`;
 it never fires.
+
+`RequestMessageFrom` says where the message came from when it was
+[named on the write](configuration.md#naming-a-change-on-the-write): `commit-message`,
+`change-cause`, or `recorded-command` for a command line kubectl's `--record` wrote. It is empty for
+a `CommitRequest` a person filed. Without a `requestTemplate`, a recorded command is committed as
+`chore: <command>`, and every other message as written. A template frames it its own way:
+
+```yaml
+requestTemplate: |-
+  {{if eq .RequestMessageFrom "recorded-command"}}ops: {{end}}{{.RequestMessage}}
+  {{with .Trailers}}
+
+  {{.}}{{end}}
+```
 
 `Author` is the raw window username and is empty when no actor is named. It does not use an OIDC
 display name or the `attribution-unresolved` Git author sentinel. The sentinel appears only in the

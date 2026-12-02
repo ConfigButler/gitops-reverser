@@ -152,7 +152,9 @@ type BranchWorker struct {
 	// windowRecorder keeps a CommitWindow record of each window the loop decides about
 	// (window_recorder.go); nil records nothing.
 	windowRecorder WindowRecorder
-	inbox          applyInbox
+	// saveFiler creates the CommitRequest of a save a write carried (save_filing.go); nil files none.
+	saveFiler SaveFiler
+	inbox     applyInbox
 	// applyWake wakes the loop to service the appliers without queueing a work item: an attempt
 	// reported back.
 	applyWake chan struct{}
@@ -1414,6 +1416,9 @@ func (l *branchWorkerEventLoop) handleLiveEvents(request *WriteRequest) {
 // finalizing it as identity, the byte cap or a zero window require.
 func (l *branchWorkerEventLoop) appendLiveEvent(event Event) {
 	{
+		// A write that carries a message and names no key is saved under the key it is given here
+		// (save_filing.go), before anything decides its window.
+		l.keyMessageWrite(&event)
 		// Closes the windows the write cannot sit beside first (window_admission.go).
 		proven := l.admitWrite(event)
 
@@ -1472,6 +1477,8 @@ func (l *branchWorkerEventLoop) appendLiveEvent(event Event) {
 				return // the attached request's maxDuration: 0s closed it already
 			}
 		}
+		// Before the timers are looked at: a save the write carried holds its window open.
+		l.fileCarriedSave(window, event)
 
 		if l.totalRetainedBytes() >= l.w.branchBufferMaxBytes {
 			// Memory-pressure trip: drain immediately, ignoring the commit
@@ -1734,6 +1741,7 @@ func (l *branchWorkerEventLoop) finalizeWindow(window *openWindow, reason window
 		return
 	}
 	pendingWrite.CommitMessage = effectiveMessage
+	pendingWrite.CommitMessageFrom = window.pendingMessageFrom
 	pendingWrite.ChangeKey = window.ChangeKey
 	pendingCR, proceed := l.gateBuiltWindow(window, pendingCR, pendingWrite.Target(), reason)
 	if !proceed {

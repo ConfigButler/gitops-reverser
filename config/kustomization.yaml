@@ -10,6 +10,7 @@ resources:
 - deployment.yaml
 - certs
 - kubeprovider-local.yaml
+- policy
 images:
 - name: gitops-reverser
   newName: gitops-reverser

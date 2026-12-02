@@ -62,6 +62,8 @@ type Manager struct {
 	RuleStore *rulestore.RuleStore
 	// EventRouter dispatches per-type reconciles/sweeps and field-patch events to branch workers.
 	EventRouter *EventRouter
+	// changeKeys caches each GitTarget's compiled change-key pattern (change_key_pattern.go).
+	changeKeys changeKeyMatchers
 	// AuthorResolver optionally names the commit author for a live watch event by
 	// joining the audit attribution index (RV/UID match, bounded grace window). Nil
 	// is configured-author mode (no audit/Redis): every event commits as the committer.

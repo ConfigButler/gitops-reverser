@@ -30,5 +30,10 @@ func validateCommitConfig(target *configbutleraiv1alpha3.GitTarget) (bool, strin
 	if err := gitpkg.ValidateCommitConfig(config); err != nil {
 		return false, fmt.Sprintf("invalid spec.commit.message: %v", err)
 	}
+	if key := target.Spec.Commit.ChangeKey; key != nil {
+		if _, err := gitpkg.CompileChangeKeyPattern(key.FromAuditID); err != nil {
+			return false, fmt.Sprintf("invalid spec.commit.changeKey.fromAuditID: %v", err)
+		}
+	}
 	return true, ""
 }
