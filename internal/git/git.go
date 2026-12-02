@@ -675,20 +675,24 @@ func manifestIdentity(obj *unstructured.Unstructured) (manifestedit.Identity, bo
 	return id, true
 }
 
-// removeFileFromWorktree deletes a file from disk and stages the removal in git.
+// removeFileFromWorktree deletes a file from disk and stages the removal in git. A path through a
+// symlink is refused before anything is removed: the file it names may be outside the checkout.
 func removeFileFromWorktree(
 	logger logr.Logger,
 	filePath, fullPath string,
 	worktree *git.Worktree,
-) (bool, error) {
+) error {
+	if err := refuseSymlinkIn(worktree.Filesystem().Root(), filePath); err != nil {
+		return fmt.Errorf("failed to delete file %s: %w", filePath, err)
+	}
 	if err := os.Remove(fullPath); err != nil {
-		return false, fmt.Errorf("failed to delete file %s: %w", filePath, err)
+		return fmt.Errorf("failed to delete file %s: %w", filePath, err)
 	}
 	if _, err := worktree.Remove(filePath); err != nil {
-		return false, fmt.Errorf("failed to remove file %s from git: %w", filePath, err)
+		return fmt.Errorf("failed to remove file %s from git: %w", filePath, err)
 	}
 	logger.Info("Deleted file from repository", "file", filePath)
-	return true, nil
+	return nil
 }
 
 func manifestsAreSemanticallyEqual(existingContent, desiredContent []byte) bool {
