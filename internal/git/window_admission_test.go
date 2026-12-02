@@ -129,9 +129,10 @@ func TestWindowAdmission_ARequestWhoseWindowAnotherWriteClosedIsToldWhy(t *testi
 			want:  WindowClosedEarlyUnprovenFootprint,
 		},
 		{
+			// Alone: a spec change closes a window whether or not another is open beside it. Carol's,
+			// opened under the new spec, stays open.
 			name: "the window's GitTarget changes",
 			other: func(f *echoFixture) {
-				f.writeBy("bob", "z", "z2") // company: alice's window is proven beside bob's
 				bumpGitTarget(f, echoTarget, func(*configv1alpha3.GitTarget) {})
 				f.writeBy("carol", "q", "q3")
 			},
@@ -210,8 +211,8 @@ func bootstrapTeamB(f *echoFixture) {
 	f.loop.defaultWindow = window
 }
 
-// bumpGitTarget changes the spec of the fixture's GitTarget name, and raises its generation as the API
-// server would.
+// bumpGitTarget changes the spec of the fixture's GitTarget name, raises its generation as the API
+// server would, and hands the loop the TargetChange the GitTarget reconcile then sends.
 func bumpGitTarget(f *echoFixture, name string, change func(*configv1alpha3.GitTarget)) {
 	f.t.Helper()
 	var target configv1alpha3.GitTarget
@@ -219,6 +220,14 @@ func bumpGitTarget(f *echoFixture, name string, change func(*configv1alpha3.GitT
 	change(&target)
 	target.Generation++
 	require.NoError(f.t, f.worker.Client.Update(f.worker.ctx, &target))
+	f.loop.handleQueueItem(WorkItem{TargetChange: targetChangeOf(&target)})
+}
+
+// targetChangeOf is the TargetChange the GitTarget reconcile sends for target's current spec.
+func targetChangeOf(target *configv1alpha3.GitTarget) *TargetChange {
+	ref := itypes.NewResourceReference(target.Name, target.Namespace)
+	ref.UID = string(target.UID)
+	return &TargetChange{Target: ref, Generation: target.Generation}
 }
 
 // teamBEvent is an update by author of a ConfigMap of GitTarget team-b.

@@ -245,6 +245,52 @@ var _ = Describe("Concurrent Authors", Label("concurrent-authors", "commit-reque
 			)
 		})
 
+		// A GitTarget spec change is an event on the branch worker's queue: it closes the target's
+		// windows opened under the old spec, alone or not. Before, it was checked only when a write was
+		// admitted beside another window, so a window alone kept collecting across the change.
+		It("closes a window alone when its GitTarget's spec changes", func() {
+			alice := author{user: "alice"}
+			name := fmt.Sprintf("spec-change-%d", GinkgoRandomSeed())
+			file := path.Join(basePath, p.ns, "apps/deployments", name+".yaml")
+			base := pulledHead(p.repo.CheckoutDir)
+
+			By("alice opens a window, alone")
+			alice.create(p.ns, name)
+			expectOpenWindows(p.ns, 1)
+
+			By("the GitTarget's spec changes")
+			maxDuration, err := kubectlRunInNamespace(p.ns, "get", "gittarget", p.gitTarget,
+				"-o", "jsonpath={.spec.commit.window.maxDuration}")
+			Expect(err).NotTo(HaveOccurred())
+			restore := `{"spec":{"commit":{"window":{"maxDuration":null}}}}`
+			if previous := strings.TrimSpace(maxDuration); previous != "" {
+				restore = fmt.Sprintf(`{"spec":{"commit":{"window":{"maxDuration":%q}}}}`, previous)
+			}
+			DeferCleanup(func() {
+				_, err := kubectlRunInNamespace(p.ns, "patch", "gittarget", p.gitTarget, "--type=merge", "-p", restore)
+				Expect(err).NotTo(HaveOccurred())
+			})
+			_, err = kubectlRunInNamespace(p.ns, "patch", "gittarget", p.gitTarget, "--type=merge",
+				"-p", `{"spec":{"commit":{"window":{"maxDuration":"121s"}}}}`)
+			Expect(err).NotTo(HaveOccurred())
+
+			By("alice's window closes at once, with her write, and is recorded as TargetChanged")
+			expectOpenWindows(p.ns, 0)
+			Eventually(func(g Gomega) {
+				pullLatestRepoState(g, p.repo.CheckoutDir)
+				diagnostics := recentCommitDiagnostics(p.repo.CheckoutDir, basePath)
+				commits := commitsOldestFirst(g, p.repo.CheckoutDir, base)
+				g.Expect(commits).To(HaveLen(1), "alice's window, closed by the spec change\n%s", diagnostics)
+				g.Expect(changedFiles(g, p.repo.CheckoutDir, commits[0])).To(Equal([]string{file}))
+			}, time.Minute, 2*time.Second).Should(Succeed())
+			Eventually(func(g Gomega) {
+				reasons, err := kubectlRunInNamespace(p.ns, "get", "commitwindows",
+					"-o", "jsonpath={range .items[*]}{.status.closeReason}{\"\\n\"}{end}")
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(nonEmptyTrimmedLines(reasons)).To(ContainElement("TargetChanged"))
+			}, time.Minute, 2*time.Second).Should(Succeed())
+		})
+
 		// Keyed saves (docs/future/commit-window-use-cases.md, "Saving: a change key on every write"): one
 		// person with two changes open at once, as in two tabs. Every write carries its change's key in
 		// its Audit-ID, so the worker holds a window per key, and each save names its key: two commits,

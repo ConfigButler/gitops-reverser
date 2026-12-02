@@ -26,7 +26,7 @@ belongs to, and a save finishes that change, and only that change.
 | One owner for the records | Every change to a record is made from one loop; a record is bound to the UID of the `GitTarget` that opened its window; CommitRequests and CommitWindows share `internal/retention` | #503 |
 | Two decisions | A commit stays within one `GitTarget`; `CommitRequest` and `CommitWindow` stay two kinds, and clients never create a `CommitWindow` | [decision-commit-windows-per-gittarget.md](decision-commit-windows-per-gittarget.md), [decision-commitrequest-and-commitwindow.md](decision-commitrequest-and-commitwindow.md) |
 | Keyed writes and keyed saves | A write names its change in its `Audit-ID` (`chg-<key>.<n>`); windows are keyed by `GitTarget`, author and change key; `CommitRequest.spec.changeKey` finishes one change; `status.earlierCommitWindows`, `CommitWindow.status.changeKey` and its label, and a `Change` trailer report it | [saving one change of several](../configuration.md#saving-one-change-of-several) |
-| [G3](#g3-windows-of-different-gittargets-side-by-side): windows of different `GitTarget`s side by side | A write of another `GitTarget` closes no window by itself (`other_target` is gone); an unknown footprint is bounded by its folder; a `GitTarget` spec change closes that target's proven windows (`target_changed`) | [concurrent-author-windows.md](../design/concurrent-author-windows.md#an-unknown-footprint-is-bounded-by-its-folder) |
+| [G3](#g3-windows-of-different-gittargets-side-by-side): windows of different `GitTarget`s side by side | A write of another `GitTarget` closes no window by itself (`other_target` is gone); an unknown footprint is bounded by its folder; a `GitTarget` spec change closes that target's windows (`target_changed`) | [concurrent-author-windows.md](../design/concurrent-author-windows.md#an-unknown-footprint-is-bounded-by-its-folder) |
 
 How G3 answered what its design left open:
 
@@ -42,8 +42,9 @@ How G3 answered what its design left open:
 - **`OtherTarget` stays accepted in the `CommitWindow` enum** for one release: during an upgrade the
   new CRD is applied while the previous controller still writes it. Nothing writes it now.
 - **The close on a configuration change** is a new reason, `target_changed`. It fires on any
-  generation change of the `GitTarget`, not only `spec.path`, encryption or placement: every proof
-  is tied to the generation already, and a spec change while a window is open is rare.
+  generation change of the `GitTarget`, not only `spec.path`, encryption or placement, and on every
+  window of that `GitTarget`, alone or not: the change is an event on the worker's queue, sent by the
+  `GitTarget` reconcile, rather than a check made when a write is admitted beside another window.
 - **Nested folders:** the worker does not rely on the GitTarget controller refusing them; the
   overlap compares folders, so a nested pair overlaps and stays serial until the later target is
   refused.

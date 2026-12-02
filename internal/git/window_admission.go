@@ -22,22 +22,24 @@ import (
 //     path_conflict.
 //
 // Before a write is admitted beside others, every open window is proven against the current revision
-// (FootprintReproved); windows whose new proofs overlap close first, with path_conflict when they share
-// a proven path and unproven_footprint when a proof is unknown. A window proven under an older
-// generation of its GitTarget closes before that, with target_changed: a spec change can move the
-// folder, or change what a write there may touch, and no proof of the old one says anything.
+// (FootprintReproved), its GitTarget's current spec included; windows whose new proofs overlap close
+// first, with path_conflict when they share a proven path and unproven_footprint when a proof is
+// unknown. Admission never closes a window for a spec change of its GitTarget: that change is an event
+// of its own, and closes every window of the GitTarget opened under the old spec (target_change.go).
 //
 // The decisions have names in the log lines, and the reference model reads them: WindowOpened,
-// WriteJoinedWindow, FootprintReproved, WindowClosed (with its reason), FootprintChecked and
-// FootprintCheckSkipped (a commit checked against its window's footprint, with its hash, or not, its
-// proof being of another tree), and SingleWindowFallback, which is about the worker rather than a
-// window. They name diagnostics, not a journal.
+// WriteJoinedWindow, FootprintReproved, WindowClosed (with its reason), TargetChanged (a window closed
+// for a new spec of its GitTarget), FootprintChecked and FootprintCheckSkipped (a commit checked
+// against its window's footprint, with its hash, or not, its proof being of another tree), and
+// SingleWindowFallback, which is about the worker rather than a window. They name diagnostics, not a
+// journal.
 
 const (
 	decisionWindowOpened          = "WindowOpened"
 	decisionWriteJoinedWindow     = "WriteJoinedWindow"
 	decisionFootprintReproved     = "FootprintReproved"
 	decisionWindowClosed          = "WindowClosed"
+	decisionTargetChanged         = "TargetChanged"
 	decisionFootprintChecked      = "FootprintChecked"
 	decisionFootprintCheckSkipped = "FootprintCheckSkipped"
 	decisionSingleWindowFallback  = "SingleWindowFallback"
@@ -61,11 +63,7 @@ func (l *branchWorkerEventLoop) admitWrite(event Event) *footprint {
 	// Every proof first, while the checkout still holds every decided write: closing a window below
 	// decides another.
 	write := l.proveEvents(event.GitTargetName, event.GitTargetNamespace, []Event{event})
-	changed := l.reproveOpenWindows()
-	for _, window := range changed {
-		l.closeBeforeWrite(window, event, windowFinalizeReasonTargetChanged,
-			"the window's GitTarget changed since its footprint was proven")
-	}
+	l.reproveOpenWindows()
 	l.closeConflictingWindows()
 
 	own = l.windows.forWrite(event)
@@ -98,29 +96,15 @@ func (l *branchWorkerEventLoop) extendedFootprint(own *openWindow, event Event) 
 }
 
 // reproveOpenWindows proves every open window again whose footprint is not proven against its
-// GitTarget's current revision, and returns, without proving them, the windows proven under an older
-// generation of their GitTarget: they close with target_changed.
-func (l *branchWorkerEventLoop) reproveOpenWindows() []*openWindow {
-	var changed []*openWindow
+// GitTarget's current revision: the checkout, and the GitTarget's current spec.
+func (l *branchWorkerEventLoop) reproveOpenWindows() {
 	for _, window := range l.windows.all() {
 		rev, ok := l.currentRevision(window.GitTarget, window.GitTargetNamespace)
-		switch {
-		case window.footprint == nil:
-		case ok && window.footprint.revision == rev:
-			continue
-		case ok && targetChangedSince(*window.footprint, rev):
-			changed = append(changed, window)
+		if window.footprint != nil && ok && window.footprint.revision == rev {
 			continue
 		}
 		l.reprove(window, rev)
 	}
-	return changed
-}
-
-// targetChangedSince reports whether f was proven under another generation of its GitTarget than
-// rev's. A footprint proven while the GitTarget could not be read names no generation.
-func targetChangedSince(f footprint, rev footprintRevision) bool {
-	return f.revision.read && f.revision.generation != rev.generation
 }
 
 // reprove proves window's footprint again, from every write it holds.

@@ -174,8 +174,9 @@ Rules:
   beside finalizes first, oldest first.
 - A write of another `GitTarget` finalizes no window by itself: two targets of a
   branch never share a folder.
-- A window proven under an older generation of its `GitTarget` finalizes before
-  the next write is admitted (`target_changed`).
+- A `GitTarget` spec change is an event on the worker's queue: every open window
+  of that `GitTarget` opened under the old spec finalizes when it arrives, alone
+  or beside others (`target_changed`).
 - A window's commit stays within its `GitTarget`; the check before the commit
   refuses one that changes a file outside its footprint, or outside its folder.
 - A worker that refused a commit outside its window's footprint holds one window

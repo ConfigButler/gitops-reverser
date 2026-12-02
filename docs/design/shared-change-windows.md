@@ -127,8 +127,8 @@ is the behavior `Exclusive` already has for every change.
 - **A keyed write under another key** that overlaps a shared window closes it, as two changes of
   one author do today.
 - **The grouping a window opened under is part of its key.** Changing `spec.commit.grouping` is a
-  generation change of the `GitTarget`, so windows proven under the old generation close at the next
-  write (`target_changed`), and no window ever mixes the two modes.
+  generation change of the `GitTarget`, so its windows opened under the old generation close when
+  the change reaches the worker (`target_changed`), and no window ever mixes the two modes.
 
 ### How a shared change is saved
 

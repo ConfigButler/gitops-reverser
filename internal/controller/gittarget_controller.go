@@ -243,6 +243,7 @@ func (r *GitTargetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	// rather than run here — the reconcile must not block on a network round trip, and the work
 	// belongs on the one goroutine allowed to touch the repository.
 	r.requestRemoteRefresh(&target)
+	r.noteSpecToWorker(&target)
 
 	// One read of the source KubeProvider serves everything below it: the audit route captured on
 	// Declare and the KubeProviderReady projection. Reading it twice invited the two to disagree.
@@ -875,6 +876,23 @@ func (r *GitTargetReconciler) requestRemoteRefresh(target *configbutleraiv1alpha
 		Path:   target.Spec.Path,
 		MaxAge: r.GitRefreshInterval,
 	})
+}
+
+// noteSpecToWorker tells the GitTarget's branch worker which spec of it is current. A spec change is an
+// event on the worker's FIFO: it closes the GitTarget's commit windows opened under the old spec, and
+// a window alone closes as surely as one beside others. The worker sends each spec once, so this pass,
+// like every reconcile, costs a map read when nothing changed, and resends one the queue dropped.
+func (r *GitTargetReconciler) noteSpecToWorker(target *configbutleraiv1alpha3.GitTarget) {
+	if r.WorkerManager == nil {
+		return
+	}
+	worker, exists := r.WorkerManager.WorkerForTarget(target)
+	if !exists || worker == nil {
+		return
+	}
+	ref := types.NewResourceReference(target.Name, target.Namespace)
+	ref.UID = string(target.UID)
+	worker.NoteGitTargetSpec(ref, target.Generation)
 }
 
 // ensureEventStream wires this GitTarget to the branch worker for the repository its GitProvider

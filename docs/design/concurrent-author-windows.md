@@ -210,11 +210,12 @@ recomputes every open window's footprint against the new index **before** the ne
 admitted beside others. A footprint that now overlaps another window's closes the windows involved,
 oldest first, with `path_conflict`, or `unproven_footprint` when an unknown one is involved.
 
-A `GitTarget` generation change is different: a new `spec.path`, encryption or placement can move
-the folder, or change what a write there may touch, so no proof of the old spec says anything. The
-target's open windows that were proven close first, with `target_changed`, before the next write is
-admitted. The other targets' windows stay open. A window never proven (it had no company) is proven
-afresh instead.
+A `GitTarget` spec change is not decided at admission: it is an event of its own. The `GitTarget`
+reconcile sends the worker each new spec (generation and UID) onto the same queue as the writes, and
+the worker closes every open window of that `GitTarget` that opened under another spec, with
+`target_changed`, whether or not another window is open beside it. Writes queued before the change
+still join the old window; writes after it open a new one. The other targets' windows stay open.
+Admission only proves the windows again against the new spec, like any other revision change.
 
 A last check runs at materialization, **before the commit**: every path the write's commit would
 change must be inside the window's footprint, or inside its folder for a footprint unknown there.
@@ -242,7 +243,7 @@ unrelated push split a save that is protected today.
 | `buffer_limit` | every window | none |
 | `path_conflict` | the windows whose footprint the new write overlaps | none |
 | `footprint_fallback` | every window but the newest, when a commit outside its footprint makes the worker hold one window at a time | none |
-| `target_changed` | the windows of a `GitTarget` whose spec changed since they were proven, before the next write is admitted | none |
+| `target_changed` | every window of a `GitTarget` opened under an older spec, when its reconcile reports the new one | none |
 | `unproven_footprint` | a window whose footprint, or the write's, cannot be proven, and reaches the other's files | none |
 | `single_window` | every other window, once the worker holds one window at a time | none |
 | `idle_timeout`, `max_duration`, `attach_next` | that window only | none |
