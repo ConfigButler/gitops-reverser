@@ -658,8 +658,12 @@ picture toward `max_duration`.
 - `unproven_footprint` means another author, or another attribution state, wrote where the worker
   cannot prove the files apart: a file with other documents, a kustomize folder, a placement
   template, an encrypted type. The write, or the window, may touch the other's file, so the window
-  committed first. Such a write still stays inside its GitTarget's folder, so it closes no window of
-  another GitTarget, unless the folder reads files outside `spec.path`.
+  committed first. Such a write usually stays inside its GitTarget's folder, and then closes no
+  window of another GitTarget. Its footprint reaches every folder, and can close another
+  GitTarget's window, when the folder reads files outside `spec.path`, the GitTarget cannot be read
+  or resolved, the repository is not checked out, the folder cannot be scanned, or the write was
+  proven while the checkout did not hold every decided write and nothing proved the folder since
+  the last reset or spec change.
 - `target_changed` means the window's GitTarget's spec changed while it was open: any change of its
   generation, a new `spec.path`, encryption or placement among them. The window closes as soon as
   the GitTarget's reconcile reports the new spec, whether or not another window is open.

@@ -3238,7 +3238,11 @@ things split it:
   file the branch worker cannot prove apart from your window's files, closes yours early, with the
   request's message, and your later writes commit under the generated message. So does a change of
   the `GitTarget`'s spec while your window is open. A write of another `GitTarget` on the same
-  branch does not: two `GitTarget`s of a branch never share a folder.
+  branch usually does not, since two `GitTarget`s of a branch never share a folder. It still can
+  when either folder reads files outside its `spec.path` (a kustomize overlay over another
+  `GitTarget`'s base), or when the branch worker cannot tell where a write lands at all: its
+  `GitTarget` cannot be read, its folder cannot be scanned, or the checkout does not hold every
+  decided write yet. A resync of another `GitTarget` closes yours in the same cases.
 
 The request then ends `Committed` with the writes its window held.
 

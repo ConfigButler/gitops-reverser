@@ -1555,7 +1555,9 @@ accumulate in commit windows, one per `(GitTarget, author, change key)`, several
 
 - a write joins the open window of its GitTarget, author and change key, or opens one;
 - a write closes another window first only when the two may change one file (`path_conflict`,
-  `unproven_footprint`); a write of another GitTarget, whose folder is its own, closes none by itself;
+  `unproven_footprint`); a write of another GitTarget, whose folder is its own, closes none by itself
+  unless a footprint reaches outside its folder (a folder that reads files outside `spec.path`, or a
+  write the worker cannot place at all);
 - repeated writes to the same Git path inside a window use last write wins.
 
 The window finalizes when its `idleTimeout` passes with no new matching event, its `maxDuration` runs

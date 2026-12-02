@@ -500,7 +500,9 @@ index, with its cost under [what it costs](#what-it-costs).
 
 1. Do windows of different `GitTarget`s on one branch stay open side by side later? **Answered
    (G3):** yes. A commit stays within one `GitTarget`, and an unknown footprint is bounded by its
-   folder, so another target's write closes no window by itself.
+   folder, so another target's write closes no window by itself, unless a footprint reaches outside
+   its folder for one of the causes in
+   [an unknown footprint is bounded by its folder](#an-unknown-footprint-is-bounded-by-its-folder).
 2. Is a cap on open windows needed beyond the byte cap, such as one per `GitTarget`?
 3. When a save's own window is closed early by `path_conflict`, it commits with the save's message
    and less than the person meant to save. Is that acceptable, or should the save report it?
