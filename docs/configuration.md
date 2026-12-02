@@ -1466,10 +1466,13 @@ editing them affects windows that open afterward, never one already running. A
 for that window.
 
 A branch worker holds a window per target, author and change key, side by side, while it can prove
-their writes change different files. Windows of different targets on one branch can, since two
-targets never share a folder. Within one target, a write is proven when its object is alone in its
-own file, at the built-in path or where its document already lives, with no kustomization governing
-it and no `placement.byType` or `placement.default` template for a new one. Anything it cannot
+their writes change different files. Windows of different targets on one branch usually can, since
+two targets never share a folder; not when either folder reads files outside its `spec.path`, as an
+overlay reads another target's base, or when the worker cannot tell where a write lands (see
+[saving a folder with `kubectl apply`](#saving-a-folder-with-kubectl-apply)). Within one target, a
+write is proven when its object is alone in its own file, at the built-in path or where its
+document already lives, with no kustomization governing it and no `placement.byType` or
+`placement.default` template for a new one. Anything it cannot
 prove stays serial, one window at a time within its target: an object in a file with other
 documents, anything under a kustomization or with `useKustomize` on, a new document placed by a
 template, an encrypted type. Such a write, and a write to a file another author's open window holds,

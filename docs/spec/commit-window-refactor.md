@@ -172,8 +172,10 @@ Rules:
   cannot be proven overlaps every file of its target's folder, and every file of
   the branch when its cause reaches outside the folder. Every window it cannot sit
   beside finalizes first, oldest first.
-- A write of another `GitTarget` finalizes no window by itself: two targets of a
-  branch never share a folder.
+- A write of another `GitTarget` finalizes no window by itself while both
+  footprints stay inside their folders: two targets of a branch never share a
+  folder. A folder that reads files outside `spec.path` (an overlay over another
+  target's base) reaches every window, and so does a write that cannot be placed.
 - A `GitTarget` spec change is an event on the worker's queue: every open window
   of that `GitTarget` opened under the old spec finalizes when it arrives, alone
   or beside others (`target_changed`).

@@ -28,8 +28,8 @@ import (
 // unknown footprint still knows its GitTarget's folder: every file a GitTarget's commit changes is
 // inside it (the write plan refuses a write that escapes spec.path, and the bootstrap files land
 // in it), so it overlaps whatever is inside that folder and nothing outside it. Two GitTargets of
-// one branch never nest, so their windows stay open side by side whatever their footprints. Only a
-// cause that reaches outside the folder, such as a folder that reads files outside spec.path, or a
+// one branch never nest, so their windows stay open side by side while both footprints stay inside
+// their folders. A cause that reaches outside the folder, such as a folder that reads files outside spec.path, or a
 // GitTarget that cannot be read at all, makes a footprint unknown everywhere, overlapping every
 // other. A write is proven when all of these hold, on the checkout the next commit is planned on:
 //
