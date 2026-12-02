@@ -68,6 +68,8 @@ Use these where your setup needs them:
 - **Group changes and explain why:** [the commit window demo](demo/commit-window.md) collects two
   edits and saves them as one commit with a `CommitRequest`. [Commit messages](commit-messages.md)
   covers the templates.
+- **Say why on the write itself:** [explain your change where you make it](articles/explain-your-change.md)
+  shows the `configbutler.ai/commit-message` annotation, and why kubectl's `change-cause` works too.
 - **Choose what to mirror:** [installing apps as KRM](installing-apps-as-krm.md) shows that a Flux
   `HelmRelease`, an Argo CD `Application`, or a KRO instance mirrors and edits like any other
   resource.
