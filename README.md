@@ -53,8 +53,12 @@ What sets it apart:
   a commit names the identity the API server authenticated, and no field lets anyone type a name in.
   It needs kube-apiserver flags, so managed control planes that hide them cannot use it. See
   [attribution](docs/spec/attribution.md#authorship-is-established-never-asserted).
-- **A commit can say why.** Changes are grouped into commit windows, and a `CommitRequest` lets the
-  person making a change explain **why** it was necessary. See [commit windows](#commit-windows).
+- **A commit can say why.** The person making a change can explain **why** where they make it: with
+  audit attribution on, a write that sets `configbutler.ai/commit-message` commits under that
+  sentence, and kubectl's `kubernetes.io/change-cause` works too. See
+  [explain your change where you make it](docs/articles/explain-your-change.md). For a change
+  spread over many writes, a `CommitRequest` saves the [commit window](#commit-windows) with its
+  message.
 - **A commit says what it holds.** With the default templates, a commit ends with Git trailers that
   name the save that closed it and, with author attribution on, the API requests behind the
   objects it writes, by audit ID, so anyone with the repository can trace a change back to its
@@ -99,7 +103,8 @@ renders: the operator cannot tell authored resources from generated ones. See
 
 Changes for the same target and author share a commit window, and each window becomes one commit.
 When a window closes is yours to tune: its timers are set per `GitTarget`, and a `CommitRequest` can
-bring its own timers along with the commit message.
+bring its own timers along with the commit message. A write that sets a commit message closes its
+window too, under that message.
 
 ![Kubernetes resource changes flow through GitOps Reverser's commit window into Git](docs/images/commit-window.excalidraw.svg)
 

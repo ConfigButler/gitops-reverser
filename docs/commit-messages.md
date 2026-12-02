@@ -20,6 +20,11 @@ message only on some branch passes validation and falls back at commit time.
 | Live window of any size | `liveTemplate` |
 | Atomic snapshot or resync | `reconcileTemplate` |
 
+A save request is a `CommitRequest`. You can write one yourself, or let a write carry its message
+in `configbutler.ai/commit-message` or `kubernetes.io/change-cause` and the operator files one for
+it, as described in [naming a change on the write](configuration.md#naming-a-change-on-the-write).
+Both kinds go through the same rows above.
+
 The default live template produces a Conventional Commits subject, one retained entry per body
 line, and the [trailers](#commit-trailers) after a blank line. A template that leaves out
 `.Trailers` writes no trailers:

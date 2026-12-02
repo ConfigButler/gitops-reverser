@@ -265,4 +265,5 @@ With `save-long.yaml` the first line is `feat(demo): save long running`. Either 
 | Services, Deployments, Pods, ReplicaSets | No |
 
 Without the request, the window closes on its own five seconds after the last change, and the
-built-in live template writes the message instead.
+built-in live template writes the message instead. With audit attribution on, the message can also
+ride on the write itself: see [explain your change where you make it](../articles/explain-your-change.md).
