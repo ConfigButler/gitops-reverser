@@ -756,7 +756,7 @@ tasks:
           IMG: '{{.DEV_IMG}}'
 
   dist-install:
-    desc: Generate the split installer bundle (dist/crds.yaml + dist/install.yaml) from the Helm chart
+    desc: Generate the installer bundle (dist/crds.yaml, dist/install.yaml, and the source-cluster files) from the Helm chart
     deps:
       - helm-sync
     sources:
@@ -767,6 +767,7 @@ tasks:
       - charts/gitops-reverser/values.yaml
       - charts/gitops-reverser/templates/**
       - charts/gitops-reverser/crds/*.yaml
+      - config/policy/change-policy.yaml
       - exclude: api/**/*_test.go
       - exclude: internal/**/*_test.go
       - exclude: cmd/**/*_test.go
@@ -776,6 +777,7 @@ tasks:
     generates:
       - dist/crds.yaml
       - dist/commitrequest-crd.yaml
+      - dist/change-policy.yaml
       - dist/install.yaml
     cmds:
       - |
