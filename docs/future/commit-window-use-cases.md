@@ -15,6 +15,9 @@ today's behavior falls short, and whether "author" is the only thing a window sh
 Checked on 2026-12-02. The aim is windows a client can target: a write says which change it
 belongs to, and a save finishes that change, and only that change.
 
+Everything in the table below is on `main` and not yet released: v0.59.0 is the latest release, and
+release PR #502 (0.60.0) carries #501 through #508 together.
+
 ### Built
 
 | Step | What it gives | Where |
@@ -84,16 +87,31 @@ How the keyed step answered what the design left open:
 
 ### Next
 
-The plan, in order. Each step is a PR of its own unless it says otherwise. G3 is merged (#505,
-2026-12-02), with #504 before it; the shared-change-windows proposal and this page are in #507.
+The plan, in order. Each step is a PR of its own unless it says otherwise. The G3 stack is on
+`main` (#504, #505, #508, 2026-12-02), and so are this roadmap and the shared-change-windows
+proposal (#507). Before step 1, release 0.60.0 (#502), so the keyed saves and G3 reach the
+clients that asked for them and step 2 measures a released build. Two defects a review found on
+2026-12-02 are fixed in #510, stacked on this roadmap's PR. Both are older than the G3 stack, so
+they do not hold the release back; they ship in whichever release follows their merge:
+
+- **The checkout boundary.** A symlinked directory above `spec.path`, or on the way to a file a
+  kustomization reads, let the operator read and write outside the checkout; Git refused to stage
+  such a write only after the bytes were written. Every read, write, bootstrap and delete through
+  a plain path now refuses a path through a symlink, and a `GitTarget` under one is refused as a
+  foreign symlink.
+- **The ciphertext cache.** Every version of a `Secret` stayed cached for the worker's lifetime.
+  The cache now keeps the last version per object, forgets a deleted object, and stays within a
+  byte budget.
 
 1. **Settle how far cross-target concurrency reaches**
    ([below](#open-decision-how-far-cross-target-concurrency-reaches)). #505 shipped the folder
    scope; the proposal is to keep it, and step 2 can reopen it.
 2. **Measure before the next gap.** Where people work at the same time (the k8s-trail room,
-   gitops-api's editor). `git_commit_windows_total` has the GitTarget, close reason and timer source
-   only, which cannot say whether a close crossed GitTargets or which layout caused it. Collect it
-   one of two ways, decided when this step starts:
+   gitops-api's editor): how often a change splits into several windows, how long a save waits
+   for its commit, and how much concurrency crosses GitTargets. `git_commit_windows_total` has the
+   GitTarget, close reason and timer source only, which cannot say whether a close crossed
+   GitTargets or which layout caused it. Collect that one of two ways, decided when this step
+   starts:
    - **From the decision logs:** the close lines name the closed window's GitTarget and the write
      that closed it; joined with each GitTarget's reported layout (`status`), they give closes by
      cause, layout and whether they crossed targets.
@@ -114,18 +132,25 @@ The plan, in order. Each step is a PR of its own unless it says otherwise. G3 is
    ([how windows find overlap](#how-windows-find-overlap)). Compare candidate trees and rendered
    intent with execution in queue order. Read dependencies trigger revalidation; a clean Git
    merge alone proves too little. Replace proof rules only for cases the spike demonstrates,
-   with measured costs. Use those results to choose the next G1 or G2 increment.
+   with measured costs. Use those results to choose the next G1 or G2 increment. Planning without
+   touching the live checkout is also where the planner can be split into parts reused by the
+   worker, which keeps its one owner of the branch.
 4. **Shared change windows**, once a client asks for them
-   ([shared-change-windows.md](../design/shared-change-windows.md)). The proposal has three open
-   details to settle first: a safe `Co-authored-by` name when the username is the fallback, what
-   the trailers claim to list, and one rule for keyless writes in a shared window.
+   ([shared-change-windows.md](../design/shared-change-windows.md)). The proposal states one rule
+   for keyless writes now (a participant's keyless write of an object the window holds joins it;
+   nothing else keyless shares) and that per-object credit lasts only as long as the record. Still
+   to settle before building: a safe `Co-authored-by` name when the username is the fallback, what
+   the trailers claim to list, whether the default template prints per-object credit, and a test
+   per transition (participant checks, `attach: Next`, a grouping change with windows open).
 
 Later, and on its own: the annotation carrier (gitops-api ask #48), a `ValidatingAdmissionPolicy`
 that copies a key or reason into the write's audit annotations, for clients that can't set headers.
 
 Not on this plan:
 
-- restarts, crash recovery and HA ([A1](#a1-gitops-reverser-does-not-restart), G5);
+- restarts, crash recovery and HA ([A1](#a1-gitops-reverser-does-not-restart), G5). The 2026-12-02
+  review asked to bring crash tests at the publication boundaries, and a recovery contract for
+  saves, forward. Durable queues stay off the agenda for now, for reasons outside this page;
 - precision below one object (G4);
 - a commit across `GitTarget`s ([statement 3](#3-one-queue-per-branch-a-commit-stays-within-one-gittarget));
 - declared windows: clients never create a `CommitWindow`.
@@ -871,7 +896,8 @@ and G2 from the results, keeping unsupported layouts conservative.
 
 ### G3: windows of different GitTargets side by side
 
-**Built on #505.** See [Where this stands](#where-this-stands) for how the build answered it, and
+**Built (#505), on `main`, shipping in 0.60.0.** See [Where this stands](#where-this-stands) for
+how the build answered it, and
 [the open decision](#open-decision-how-far-cross-target-concurrency-reaches) for how far it reaches.
 
 Two people who each edited a different `GitTarget` of one branch split each other, because any write

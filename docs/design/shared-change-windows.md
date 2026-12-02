@@ -66,7 +66,9 @@ spec:
 - **`Exclusive`** (the default) is today's behavior: a window per `GitTarget`, author and change
   key.
 - **`SharedChanges`**: a **keyed** write joins the open window of its `GitTarget` and change key,
-  whoever opened it. Keyless writes stay exclusive, one window per author, as today.
+  whoever opened it. A keyless write never opens or finds a shared window by key: it goes to its
+  author's keyless window, as today, with one exception ([how writes join](#how-writes-join)): a
+  participant's keyless write of an object the shared window already holds joins it.
 
 Two things stay in every window's key, in both modes:
 
@@ -174,9 +176,14 @@ is the behavior `Exclusive` already has for every change.
 
 - `status.coAuthors`: the co-authors, in the commit's order, each as `CommitWindowAuthor`.
 - `status.objects[].requests[].username`: who made each request. On a shared window, "who changed
-  which object" lives here; the commit names people, not their objects. Together with the
-  `Audit-ID-*` trailers, which already list every request, nothing about per-object credit is lost.
-  It moves from the commit's author field to the record and the trailers.
+  which object" lives here; the commit names people, not their objects.
+
+Per-object credit is therefore weaker than on an exclusive window, and only as durable as the
+record. A record's request lists are cut first when its status outgrows its size limit
+(`status.truncated`), and the record is deleted when its retention ends (48 hours by default). The
+`Audit-ID-*` trailers stay in Git, but they name requests, not people: once the record is gone,
+Git holds who took part (the author and co-authors) and not who changed which object. Keeping that
+in Git needs the template data of [open question 3](#open-questions).
 
 ## Why a mode, and not a list of dimensions
 
@@ -219,7 +226,8 @@ Checked against [commit-window-use-cases.md](../future/commit-window-use-cases.m
 
 ## What this is not
 
-- **Not keyless sharing.** Two people's keyless writes never share a window, in any mode.
+- **Not keyless sharing.** A keyless write never opens or finds a shared window. The one keyless
+  write a shared window takes is a participant's, of an object the window already holds.
 - **Not across `GitTarget`s,** and so never across clusters, where one username need not be one
   person.
 - **Not a lock or an access rule on keys.** A key stays a name; this changes who it matches.
@@ -246,8 +254,11 @@ Checked against [commit-window-use-cases.md](../future/commit-window-use-cases.m
   both get a `SharedChanges` clause. [configuration.md](../configuration.md#saving-one-change-of-several)
   gets the mode and the security paragraph above.
 - Tests: a two-author shared profile in the reference model, on its own rng so existing profiles
-  replay unchanged; unit tests for the participant check, the appended trailers with a template that
-  omits `.Trailers`, and the mode flip; one e2e spec with two users saving one change.
+  replay unchanged; unit tests for the appended trailers with a template that omits `.Trailers`;
+  one e2e spec with two users saving one change. Transitions each get a test of their own: a
+  participant's and a non-participant's save, keyless write and keyed write under another key, in
+  each window state; `attach: Next` binding before and after a second participant joins; and the
+  grouping flipped in both directions while windows are open.
 
 ## Alternatives
 
@@ -276,7 +287,8 @@ Checked against [commit-window-use-cases.md](../future/commit-window-use-cases.m
 2. **A save of a co-author's message.** Should the request template see who saved
    (`.CommitRequest.Author`) when that is not the commit's author, so a team can print "saved by"?
 3. **Per-object credit in templates.** `.Resources[].Requests` could carry the username, so a
-   template can list "cm/b by Bob". Cheap, and useful for the generated message; not needed for
-   correctness.
+   template can list "cm/b by Bob". Cheap, and the only way per-object credit outlives the record
+   (see [what the record says](#what-the-record-says)); should the default template print it on a
+   shared window?
 4. **A cap on co-authors.** No cap is proposed, as for trailers; the window's byte budget bounds the
    requests, and so the people.
