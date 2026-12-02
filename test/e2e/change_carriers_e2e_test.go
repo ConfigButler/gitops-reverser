@@ -340,7 +340,7 @@ var _ = Describe("Change carriers", Label("change-carriers", "commit-request", "
 
 			seed := GinkgoRandomSeed()
 			key := fmt.Sprintf("cart-limits-%d", seed)
-			name := fmt.Sprintf("cart-%d", seed)
+			name := fmt.Sprintf("basket-%d", seed) // "save-cart-<seed>" is the change-key spec's save
 			base := pulledHead(p.repo.CheckoutDir)
 			tab := newAuditIDWriter(alice.user, key, func(n int64) string { return fmt.Sprintf("edit/%s/%d", key, n) })
 			tab.create(p.ns, name)
