@@ -58,37 +58,61 @@ func (s *commitWindows) changeKeyForMessage(e Event) string {
 	return ChangeKeyFromMessage(e.Message)
 }
 
-// keyMessageWrite gives a write that carries a message, and names no key, the key it is saved under.
-func (l *branchWorkerEventLoop) keyMessageWrite(event *Event) {
-	if event.Message == "" || event.ChangeKey != "" || event.Attribution != AttributionResolved {
+// prepareMessageWrite decides, before the write is admitted anywhere, which window a write that
+// carries a message saves. A write that names no key is given one (changeKeyForMessage). A window has
+// one message, so a window that already saves another, the operator's filed save or a person's
+// request, closes first (message_changed): the second message's content must not commit under the
+// first's message, nor the first's under the second's. The write is then keyed again, since the
+// window that held its object is gone.
+func (l *branchWorkerEventLoop) prepareMessageWrite(event *Event) {
+	if event.Message == "" || event.Attribution != AttributionResolved {
 		return
 	}
-	event.ChangeKey = l.windows.changeKeyForMessage(*event)
+	derived := event.ChangeKey == ""
+	if derived {
+		event.ChangeKey = l.windows.changeKeyForMessage(*event)
+	}
+	window := l.windows.forWrite(*event)
+	if window == nil || !window.savesAnotherMessage(event.Message) {
+		return
+	}
+	l.closeBeforeWrite(window, *event, windowFinalizeReasonMessageChanged,
+		"the write carries another commit message than the one the window saves")
+	if derived {
+		event.ChangeKey = l.windows.changeKeyForMessage(*event)
+	}
+}
+
+// savesAnotherMessage reports whether the window saves a message other than message: one a write
+// carried, or one a request attached to it set. A request with no message saves under the generated
+// one, which is another message too.
+func (w *openWindow) savesAnotherMessage(message string) bool {
+	switch {
+	case w.carriedMessage != "":
+		return w.carriedMessage != message
+	case w.pendingCR != nil:
+		return w.pendingMessage != message
+	default:
+		return false
+	}
 }
 
 // fileCarriedSave files the save a write in window carried, at most once per window: a later write
-// with the same message is part of the same save, and one with another message is not saved with it.
-// A window a person's CommitRequest already saves is theirs: the carried message gives way to it.
+// with the same message is part of the same save.
 func (l *branchWorkerEventLoop) fileCarriedSave(window *openWindow, event Event) {
 	if event.Message == "" || event.Attribution != AttributionResolved {
 		return
 	}
-	switch {
-	case window.carriedMessage == event.Message:
-		return
-	case window.carriedMessage != "":
-		l.w.Log.Info("A write carried another message than its window's save; it is not saved with it",
-			"window", window.seq, "branch", l.w.Branch, "changeKey", window.ChangeKey,
-			"resource", event.Identifier.String(), "messageFrom", string(event.MessageFrom))
-		return
-	case window.pendingCR != nil:
-		l.w.Log.Info("A write carried a message for a window a CommitRequest already saves; the request's "+
-			"message is kept", "window", window.seq, "branch", l.w.Branch,
-			"request", window.pendingCR.Namespace+"/"+window.pendingCR.Name,
-			"resource", event.Identifier.String())
+	// prepareMessageWrite closed a window that saves another message before the write joined it, so
+	// a window here saves this message already, or none.
+	if window.carriedMessage != "" || window.pendingCR != nil {
 		return
 	}
+	// The message rides the window from here: whatever closes it, even a write of another author
+	// before the request attaches, it commits with the message its author wrote.
 	window.carriedMessage = event.Message
+	window.pendingMessage, window.pendingMessageFrom = event.Message, event.MessageFrom
+	l.windows.charge(window, attachCharge(event.Message))
 	if l.w.saveFiler == nil {
 		return
 	}
@@ -115,4 +139,58 @@ func (l *branchWorkerEventLoop) fileCarriedSave(window *openWindow, event Event)
 		MessageFrom:        event.MessageFrom,
 		AuditID:            auditID,
 	})
+}
+
+// maxFiledWindowsClosed bounds the windows remembered as closed before their filed request attached.
+const maxFiledWindowsClosed = 256
+
+// filedWindowsClosed is the windows a save was filed for that closed before their request attached,
+// by name, with why: the newest maxFiledWindowsClosed.
+type filedWindowsClosed struct {
+	reasons map[string]windowFinalizeReason
+	order   []string
+}
+
+// rememberFiledWindowClosed remembers a window that closes with a filed save its request has not
+// reached yet.
+func (l *branchWorkerEventLoop) rememberFiledWindowClosed(window *openWindow, reason windowFinalizeReason) {
+	if window.carriedMessage == "" || window.pendingCR != nil || window.name == "" {
+		return
+	}
+	closed := &l.filedClosed
+	if closed.reasons == nil {
+		closed.reasons = map[string]windowFinalizeReason{}
+	}
+	if len(closed.order) >= maxFiledWindowsClosed {
+		delete(closed.reasons, closed.order[0])
+		closed.order = closed.order[1:]
+	}
+	closed.reasons[window.name] = reason
+	closed.order = append(closed.order, window.name)
+}
+
+// resolveFiledForClosedWindow resolves a request bound to a window that is no longer open, at once:
+// it may attach to no other. Its window committed the message without it, under the generated
+// trailers, and the request says so, with why the window closed.
+func (l *branchWorkerEventLoop) resolveFiledForClosedWindow(pcr *pendingCommitRequest) bool {
+	if pcr.boundWindow == "" {
+		return false
+	}
+	for _, w := range l.windows.all() {
+		if w.name == pcr.boundWindow {
+			return false
+		}
+	}
+	reason := l.filedClosed.reasons[pcr.boundWindow]
+	result := FinalizeResult{
+		Branch: l.w.Branch, Outcome: FinalizeNoOpenWindow, FiledWindowClosed: true,
+		Window: &WindowName{Name: pcr.boundWindow, Namespace: pcr.gitTargetNamespace},
+	}
+	if reason != "" {
+		result.WindowClosedEarly = reason.metricLabel()
+	}
+	l.w.recordCommitRequestOutcome(pcr.id, result)
+	l.w.Log.Info("A filed save's window closed before its request attached; the window committed its message "+
+		"without it", "request", pcr.id.Namespace+"/"+pcr.id.Name, "window", pcr.boundWindow, "reason", string(reason))
+	return true
 }

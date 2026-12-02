@@ -194,6 +194,151 @@ var _ = Describe("Change carriers", Label("change-carriers", "commit-request", "
 			expectMessageFrom(p.ns, save, "change-cause")
 		})
 
+		It("saves an edit under a commit-message annotation added right after it", func() {
+			name := fmt.Sprintf("cart-api-%d", GinkgoRandomSeed())
+			message := fmt.Sprintf("scale the cart for the sale (SHOP-%d)", GinkgoRandomSeed()%10000)
+			base := created(name)
+
+			By("alice scales, then says why with our annotation, which Git never holds")
+			alice.kubectl(p.ns, "", "scale", "deployment/"+name, "--replicas=1")
+			alice.kubectl(p.ns, "", "annotate", "deployment/"+name, "configbutler.ai/commit-message="+message)
+
+			save := filedSave(p.ns, message)
+			sha := awaitSave(p, save)
+			Eventually(func(g Gomega) {
+				pullLatestRepoState(g, p.repo.CheckoutDir)
+				g.Expect(commitsSince(g, p.repo.CheckoutDir, base)).To(ConsistOf(sha))
+				saved := author{user: alice.user, message: message}
+				saved.expectCommit(g, p.repo.CheckoutDir, sha, file(name))
+				content := fileAt(g, p.repo.CheckoutDir, sha, file(name))
+				g.Expect(content).To(ContainSubstring("replicas: 1"), "the scale is what the message saved")
+				g.Expect(content).NotTo(ContainSubstring("configbutler.ai/"))
+			}, time.Minute, 2*time.Second).Should(Succeed())
+			expectMessageFrom(p.ns, save, "commit-message")
+
+			By("a later edit that leaves the message on the object is not saved with it again")
+			before := pulledHead(p.repo.CheckoutDir)
+			alice.label(p.ns, name, "tier=web")
+			Consistently(func(g Gomega) {
+				g.Expect(filedSavesOf(g, p.ns, message)).To(ConsistOf(save), "no second save of the old message")
+			}, 10*time.Second, 2*time.Second).Should(Succeed())
+			relabel := author{user: alice.user, message: "chore: label the cart tier"}
+			relabel.save(p.ns, "save-label-"+name, p.gitTarget)
+			labelSHA := awaitSave(p, "save-label-"+name)
+			Eventually(func(g Gomega) {
+				pullLatestRepoState(g, p.repo.CheckoutDir)
+				g.Expect(commitsSince(g, p.repo.CheckoutDir, before)).To(ConsistOf(labelSHA))
+				relabel.expectCommit(g, p.repo.CheckoutDir, labelSHA, file(name))
+			}, time.Minute, 2*time.Second).Should(Succeed())
+		})
+
+		It("groups writes by a change-key annotation, and a header key wins over it", func() {
+			seed := GinkgoRandomSeed()
+			key, other := fmt.Sprintf("cart-%d", seed), fmt.Sprintf("tab-%d", seed)
+			grouped := []string{fmt.Sprintf("cart-a-%d", seed), fmt.Sprintf("cart-b-%d", seed)}
+			headed := fmt.Sprintf("cart-h-%d", seed)
+			base := pulledHead(p.repo.CheckoutDir)
+
+			By("alice applies two manifests that name one change, with no message")
+			alice.kubectl(p.ns, annotatedDeployment(p.ns, grouped[0], "configbutler.ai/change-key", key)+"---\n"+
+				annotatedDeployment(p.ns, grouped[1], "configbutler.ai/change-key", key), "apply", "-f", "-")
+			By("a client that sends chg-<key> headers writes an object whose annotation names another key")
+			newKeyedWriter(alice.user, other).createAnnotated(p.ns, headed,
+				map[string]string{"configbutler.ai/change-key": key})
+
+			grouping := author{user: alice.user, message: "feat: the cart"}
+			heading := author{user: alice.user, message: "feat: the tab"}
+			for _, save := range []struct {
+				who author
+				key string
+			}{{grouping, key}, {heading, other}} {
+				manifest := keyedCommitRequestManifest(p.ns, "save-"+save.key, p.gitTarget,
+					save.who.message, save.key, "8s")
+				save.who.kubectl(p.ns, manifest, "create", "-f", "-")
+			}
+			keySHA, otherSHA := awaitSave(p, "save-"+key), awaitSave(p, "save-"+other)
+			Eventually(func(g Gomega) {
+				pullLatestRepoState(g, p.repo.CheckoutDir)
+				g.Expect(commitsSince(g, p.repo.CheckoutDir, base)).To(ConsistOf(keySHA, otherSHA))
+				grouping.expectCommit(g, p.repo.CheckoutDir, keySHA, file(grouped[0]), file(grouped[1]))
+				heading.expectCommit(g, p.repo.CheckoutDir, otherSHA, file(headed))
+				g.Expect(commitTrailerValues(g, p.repo.CheckoutDir, keySHA, "Change")).To(ConsistOf(key))
+				g.Expect(commitTrailerValues(g, p.repo.CheckoutDir, otherSHA, "Change")).To(ConsistOf(other),
+					"the header's key, not the annotation's")
+			}, time.Minute, 2*time.Second).Should(Succeed())
+		})
+
+		It("gives each message the content written with it, while another author works alongside", func() {
+			seed := GinkgoRandomSeed()
+			name, bobs := fmt.Sprintf("pricing-%d", seed), fmt.Sprintf("bobs-queue-%d", seed)
+			first := fmt.Sprintf("feat: add pricing (SHOP-%d)", seed%10000)
+			second := fmt.Sprintf("fix: pricing image (SHOP-%d)", seed%10000+1)
+			base := pulledHead(p.repo.CheckoutDir)
+
+			By("alice applies pricing with one message, bob creates his queue, alice changes pricing with another")
+			alice.kubectl(p.ns, annotatedDeployment(p.ns, name, "configbutler.ai/commit-message", first),
+				"apply", "-f", "-")
+			bob := author{user: "bob", message: "feat: bob's queue"}
+			bob.create(p.ns, bobs)
+			changed := strings.Replace(annotatedDeployment(p.ns, name, "configbutler.ai/commit-message", second),
+				"pause:3.10", "pause:3.9", 1)
+			alice.kubectl(p.ns, changed, "apply", "-f", "-")
+			bob.save(p.ns, "save-"+bobs, p.gitTarget)
+
+			secondSave := filedSave(p.ns, second)
+			awaitSave(p, secondSave)
+			bobSHA := awaitSave(p, "save-"+bobs)
+			Eventually(func(g Gomega) {
+				pullLatestRepoState(g, p.repo.CheckoutDir)
+				diagnostics := recentCommitDiagnostics(p.repo.CheckoutDir, basePath)
+				commits := commitsSince(g, p.repo.CheckoutDir, base)
+				g.Expect(commits).To(HaveLen(3), "one commit per message, and bob's\n%s", diagnostics)
+				bySubject := map[string]string{}
+				for _, sha := range commits {
+					bySubject[commitSubject(g, p.repo.CheckoutDir, sha)] = sha
+				}
+				g.Expect(bySubject).To(HaveKey(first))
+				g.Expect(bySubject).To(HaveKey(second))
+				g.Expect(fileAt(g, p.repo.CheckoutDir, bySubject[first], file(name))).To(
+					ContainSubstring("pause:3.10"), "the first message's commit holds the first content")
+				g.Expect(fileAt(g, p.repo.CheckoutDir, bySubject[second], file(name))).To(
+					ContainSubstring("pause:3.9"), "the second message's commit holds the second")
+				g.Expect(changedFiles(g, p.repo.CheckoutDir, bySubject[first])).To(Equal([]string{file(name)}))
+				g.Expect(changedFiles(g, p.repo.CheckoutDir, bySubject[second])).To(Equal([]string{file(name)}))
+				bob.expectCommit(g, p.repo.CheckoutDir, bobSHA, file(bobs))
+			}, time.Minute, 2*time.Second).Should(Succeed())
+
+			By("the first message's request says how it ended: committed, or its window closed first")
+			firstSave := filedSave(p.ns, first)
+			Eventually(func(g Gomega) {
+				outcome := readCommitRequestOutcome(g, p.ns, firstSave)
+				g.Expect(outcome.Reason).To(BeElementOf(commitRequestReasonCommitted, "NoWindow"), "%s", outcome)
+			}, time.Minute, 2*time.Second).Should(Succeed())
+		})
+
+		It("splits an apply slower than the save's two seconds into two commits under one message", func() {
+			seed := GinkgoRandomSeed()
+			early, late := fmt.Sprintf("slow-a-%d", seed), fmt.Sprintf("slow-b-%d", seed)
+			message := fmt.Sprintf("feat: a slow rollout (SHOP-%d)", seed%10000)
+			base := pulledHead(p.repo.CheckoutDir)
+
+			alice.kubectl(p.ns, annotatedDeployment(p.ns, early, "configbutler.ai/commit-message", message),
+				"apply", "-f", "-")
+			awaitSave(p, filedSave(p.ns, message))
+			By("the second manifest arrives after the first save committed")
+			alice.kubectl(p.ns, annotatedDeployment(p.ns, late, "configbutler.ai/commit-message", message),
+				"apply", "-f", "-")
+			Eventually(func(g Gomega) {
+				pullLatestRepoState(g, p.repo.CheckoutDir)
+				commits := commitsSince(g, p.repo.CheckoutDir, base)
+				g.Expect(commits).To(HaveLen(2), "%s", recentCommitDiagnostics(p.repo.CheckoutDir, basePath))
+				for _, sha := range commits {
+					g.Expect(commitSubject(g, p.repo.CheckoutDir, sha)).To(Equal(message))
+					g.Expect(changedFiles(g, p.repo.CheckoutDir, sha)).To(HaveLen(1))
+				}
+			}, 2*time.Minute, 2*time.Second).Should(Succeed())
+		})
+
 		It("reads a client's Audit-ID by the GitTarget's pattern, and names the change in the subject", func() {
 			By("a pattern without its one capture group is refused")
 			patchChangeKeyPattern(p.ns, p.gitTarget, `edit/.+`)
@@ -244,20 +389,26 @@ func filedSave(namespace, message string) string {
 	GinkgoHelper()
 	var name string
 	Eventually(func(g Gomega) {
-		out, err := kubectlRunInNamespace(namespace, "get", "commitrequests", "-o",
-			`jsonpath={range .items[?(@.metadata.annotations.configbutler\.ai/message-from)]}`+
-				`{.metadata.name}{"\t"}{.spec.message}{"\n"}{end}`)
-		g.Expect(err).NotTo(HaveOccurred())
-		var found []string
-		for _, line := range nonEmptyTrimmedLines(out) {
-			if n, m, ok := strings.Cut(line, "\t"); ok && m == message {
-				found = append(found, n)
-			}
-		}
+		found := filedSavesOf(g, namespace, message)
 		g.Expect(found).To(HaveLen(1), "one CommitRequest filed for %q", message)
 		name = found[0]
 	}, time.Minute, time.Second).Should(Succeed())
 	return name
+}
+
+// filedSavesOf lists the CommitRequests GitOps Reverser filed for writes that carried message.
+func filedSavesOf(g Gomega, namespace, message string) []string {
+	out, err := kubectlRunInNamespace(namespace, "get", "commitrequests", "-o",
+		`jsonpath={range .items[?(@.metadata.annotations.configbutler\.ai/message-from)]}`+
+			`{.metadata.name}{"\t"}{.spec.message}{"\n"}{end}`)
+	g.Expect(err).NotTo(HaveOccurred())
+	var found []string
+	for _, line := range nonEmptyTrimmedLines(out) {
+		if n, m, ok := strings.Cut(line, "\t"); ok && m == message {
+			found = append(found, n)
+		}
+	}
+	return found
 }
 
 // changeCause is the kubernetes.io/change-cause the Deployment carries now.

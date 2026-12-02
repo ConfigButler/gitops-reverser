@@ -468,6 +468,9 @@ const (
 	// windowFinalizeReasonSingleWindow closes a window before a write of another author once the worker
 	// holds one window at a time, after a footprint fallback.
 	windowFinalizeReasonSingleWindow windowFinalizeReason = "single-window"
+	// windowFinalizeReasonMessageChanged closes a window that saves one message before a write that
+	// carries another (save_filing.go): a window has one message, so that write starts the next.
+	windowFinalizeReasonMessageChanged windowFinalizeReason = "message-changed"
 )
 
 // closedEarly reports whether a window closed for this reason was cut short by a write outside it, by
@@ -476,7 +479,7 @@ const (
 func (r windowFinalizeReason) closedEarly() bool {
 	switch r {
 	case windowFinalizeReasonPathConflict, windowFinalizeReasonTargetChanged, windowFinalizeReasonUnprovenFootprint,
-		windowFinalizeReasonSingleWindow, windowFinalizeReasonFootprintFallback:
+		windowFinalizeReasonSingleWindow, windowFinalizeReasonFootprintFallback, windowFinalizeReasonMessageChanged:
 		return true
 	case windowFinalizeReasonUnspecified, windowFinalizeReasonIdleTimeout, windowFinalizeReasonMaxDuration,
 		windowFinalizeReasonAttachNext, windowFinalizeReasonResyncBeforeApply, windowFinalizeReasonBufferLimit,
@@ -1152,6 +1155,9 @@ type branchWorkerEventLoop struct {
 	// window opens (then it attaches to it) or its attach deadline passes.
 	// Loop-goroutine only.
 	pendingCRs map[commitRequestID]*pendingCommitRequest
+	// filedClosed remembers the windows a save was filed for that closed before its request attached
+	// (save_filing.go), so the request reports it rather than waiting.
+	filedClosed filedWindowsClosed
 	// savedCatchUps is the CommitRequests, by GitTarget, whose pushed commit asked their applier to
 	// catch up at once (catchUp: AfterPush), with that commit, until the appliers are next listed
 	// (takeReasons, save_apply.go).
@@ -1416,9 +1422,9 @@ func (l *branchWorkerEventLoop) handleLiveEvents(request *WriteRequest) {
 // finalizing it as identity, the byte cap or a zero window require.
 func (l *branchWorkerEventLoop) appendLiveEvent(event Event) {
 	{
-		// A write that carries a message and names no key is saved under the key it is given here
-		// (save_filing.go), before anything decides its window.
-		l.keyMessageWrite(&event)
+		// A write that carries a message is saved under the key it is given here, and a window that
+		// saves another message closes before it (save_filing.go), before anything decides its window.
+		l.prepareMessageWrite(&event)
 		// Closes the windows the write cannot sit beside first (window_admission.go).
 		proven := l.admitWrite(event)
 
@@ -1691,6 +1697,7 @@ func (l *branchWorkerEventLoop) finalizeWindow(window *openWindow, reason window
 	l.w.recordWindowClosed(window, reason)
 	l.recordWindowClosed(window, reason)
 	l.closeChangeWindow(window)
+	l.rememberFiledWindowClosed(window, reason)
 	events := window.orderedEvents()
 	windowAuthor := window.Author
 	targetName, targetNamespace := window.GitTarget, window.GitTargetNamespace
@@ -3145,7 +3152,7 @@ func (r windowFinalizeReason) metricLabel() string {
 		windowFinalizeReasonBufferLimit, windowFinalizeReasonResyncBeforeApply, windowFinalizeReasonShutdown,
 		windowFinalizeReasonForeignCommit, windowFinalizeReasonApplyDue, windowFinalizeReasonPathConflict,
 		windowFinalizeReasonFootprintFallback, windowFinalizeReasonTargetChanged, windowFinalizeReasonUnprovenFootprint,
-		windowFinalizeReasonSingleWindow, windowFinalizeReasonUnspecified:
+		windowFinalizeReasonSingleWindow, windowFinalizeReasonMessageChanged, windowFinalizeReasonUnspecified:
 		return strings.ReplaceAll(string(r), "-", "_")
 	default:
 		return "unspecified"

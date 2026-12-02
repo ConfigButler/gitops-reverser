@@ -255,7 +255,7 @@ var (
 	// GitCommitWindowsTotal counts closed commit windows, labelled by {gittarget_namespace,
 	// gittarget_name, close_reason, timer_source}. close_reason says what ended the window
 	// (idle_timeout, max_duration, attach_next, path_conflict, unproven_footprint, other_target,
-	// single_window, footprint_fallback, buffer_limit, resync_before_apply, shutdown, foreign_commit
+	// single_window, footprint_fallback, message_changed, buffer_limit, resync_before_apply, shutdown, foreign_commit
 	// for a Git host's push notice, apply_due for the flush before an apply); timer_source says whose timers were in effect: the GitTarget's,
 	// or a CommitRequest's that attached and replaced them. Every window is counted exactly once, at
 	// the start of its finalize, so a window that then produces no diff or fails to commit is counted

@@ -49,6 +49,7 @@ func TestCommitRequestCore_AFiledRequestIsTheWritesSave(t *testing.T) {
 	assert.Equal(t, alice, attach.Author)
 	assert.Equal(t, git.AttributionResolved, attach.Attribution)
 	assert.Equal(t, git.MessageFromRecordedCommand, attach.MessageFrom)
+	assert.Equal(t, cr.Name, attach.Window, "bound to the window it was filed for, which it is named after")
 	stored := fetchCommitRequest(t, c, cr.Name)
 	require.NotNil(t, stored.Status.Author)
 	assert.Equal(t, "alice", stored.Status.Author.Username)
@@ -77,6 +78,7 @@ func TestCommitRequestCore_AForgedFiledRequestIsAnOrdinaryOne(t *testing.T) {
 	require.Len(t, f.calls, 1)
 	assert.Equal(t, janeUser, f.calls[0].Author, "the creator, as for any request")
 	assert.Empty(t, f.calls[0].MessageFrom)
+	assert.Empty(t, f.calls[0].Window, "an ordinary request takes any window of its author and key")
 }
 
 // While the operator's create of a name is in flight, a request of that name waits: it may be the
@@ -143,4 +145,23 @@ func TestSaveFiler_CreatesTheRequestAndRemembersIt(t *testing.T) {
 	filer.create(context.Background(), taken)
 	state, _ = saves.lookup(person)
 	assert.Equal(t, notFiled, state, "a person's request of the name stays theirs")
+}
+
+// A filed save whose window closed before it arrived says so: the window committed its message.
+func TestCommitRequestCore_AFiledSaveWhoseWindowClosedSaysSo(t *testing.T) {
+	cr := newCommitRequest("shop-main-20261202-101500-a")
+	c := newCommitRequestClient(t, nil, cr)
+	saves := &FiledSaves{}
+	filedFor(saves, cr, git.MessageFromCommitMessage)
+	f := &fakeFinalizer{resolved: true, result: git.FinalizeResult{
+		Outcome: git.FinalizeNoOpenWindow, Branch: "main", FiledWindowClosed: true,
+		WindowClosedEarly: git.WindowClosedEarlyPathConflict,
+	}}
+	serveStep(t, &commitRequestCore{reader: c, finalizer: f, filed: saves}, controlPath(c), cr.Name)
+
+	ready := commitRequestReady(t, c, cr.Name)
+	require.NotNil(t, ready)
+	assert.Equal(t, crReasonNoWindow, ready.Reason)
+	assert.Contains(t, ready.Message, "committed the message without naming this request")
+	assert.Contains(t, ready.Message, "another author's write")
 }

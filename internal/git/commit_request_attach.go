@@ -119,6 +119,9 @@ type FinalizeResult struct {
 	// Window names the CommitWindow record of the window the request attached to, whatever happened
 	// to it afterwards. Nil when the request never attached to a window.
 	Window *WindowName
+	// FiledWindowClosed is set for a request the operator filed whose window closed before the
+	// request reached it: the window committed the message without the request.
+	FiledWindowClosed bool
 	// EarlierWindows names, oldest first, the windows of the request's change that closed before the
 	// request finished it: the change split, and they committed without its message. Only a request
 	// with a change key has any; at most maxEarlierWindowsPerChange, the newest.
@@ -151,6 +154,7 @@ const (
 	WindowClosedEarlyTargetChanged     = "target_changed"
 	WindowClosedEarlySingleWindow      = "single_window"
 	WindowClosedEarlyFootprintFallback = "footprint_fallback"
+	WindowClosedEarlyMessageChanged    = "message_changed"
 )
 
 // AttachCommitRequest is the "attach this CommitRequest to the author's window, with its
@@ -195,6 +199,10 @@ type AttachCommitRequest struct {
 	// MessageFrom is where Message came from, for a request the operator filed for a write that
 	// carried its message (docs/design/change-carriers.md); empty for a request a person filed.
 	MessageFrom MessageSource
+	// Window binds a request the operator filed to the window it was filed for, by its CommitWindow
+	// name: it attaches to that window or to none, never to a later window of the same change.
+	// Empty for a request a person filed.
+	Window string
 	// Attach selects the window: the author's current one or the next, or only the next.
 	Attach v1alpha3.AttachPolicy
 	// AttachTimeout bounds the wait for a window, counted from the worker's registration.
@@ -237,6 +245,9 @@ type pendingCommitRequest struct {
 	changeKey   string
 	message     string
 	messageFrom MessageSource
+	// boundWindow is the one window the request may attach to (AttachCommitRequest.Window); empty for
+	// any window of its author and key.
+	boundWindow string
 	// seq is the registration order: competing requests attach first come, first served.
 	seq uint64
 	// attachDeadline is registration + attachTimeout, stamped once on first registration
@@ -337,6 +348,9 @@ func (p *pendingCommitRequest) expiryOutcome() FinalizeOutcome {
 // would let one author's request finalize another's window. Comparing both costs nothing and
 // keeps "bob never attaches to alice's window" true regardless of what the outcomes say.
 func (p *pendingCommitRequest) matchesWindow(w *openWindow) bool {
+	if p.boundWindow != "" && w.name != p.boundWindow {
+		return false
+	}
 	return p.sameAuthorAs(w) && p.changeKey == w.ChangeKey
 }
 

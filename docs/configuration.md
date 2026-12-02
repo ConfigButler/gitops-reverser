@@ -3472,9 +3472,21 @@ Which change a message saves:
   follows the change it explains: either is one commit, as long as the window is still open.
 - Otherwise the message keys a window of its own, `msg-` and 16 hex digits of its SHA-256, so a
   folder applied with one message on every manifest is one change and one commit.
-- A window has one message. A later write with the same message is part of the same save; one with
-  another message is not saved with it, and a window a person's request already saves keeps that
-  request's message.
+- A window has one message. A later write with the same message is part of the same save. A write
+  with another message, or one into a window a person's request saves, closes that window first
+  (close reason `MessageChanged`): each message commits the content written with it, and a
+  person's request whose window closed this way says so in its `Ready` message.
+
+The message rides the window from the write that carried it: whatever closes the window, the commit
+carries the message. The `CommitRequest` is bound to that one window. If the window closed before
+the request reached it, as when another author's write touched the same file, the request ends
+`NoWindow` and says the window committed its message without it; it never takes a later window.
+
+A message save collects for 2 seconds after its request attaches, like a `CommitRequest` with the
+default window. `kubectl apply` of a folder fits easily; a slower apply, or manifests applied one by
+one over minutes, is two commits under the same message. To save a change that takes longer, name it
+with `configbutler.ai/change-key` and no message on each write, then create a
+[`CommitRequest`](#commitrequest) with that `spec.changeKey` when you are done.
 
 kubectl fills `kubernetes.io/change-cause` in two ways, and both are read:
 

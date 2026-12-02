@@ -600,6 +600,7 @@ func (c *commitRequestCore) attachFor(cr *configbutleraiv1alpha3.CommitRequest) 
 		ChangeKey:          cr.Spec.ChangeKey,
 		Message:            cr.Spec.Message,
 		MessageFrom:        c.filed.messageFrom(cr),
+		Window:             c.filed.window(cr),
 		Attach:             window.attach,
 		AttachTimeout:      window.attachTimeout,
 		IdleTimeout:        window.idleTimeout,

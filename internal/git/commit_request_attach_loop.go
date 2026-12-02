@@ -217,12 +217,16 @@ func (l *branchWorkerEventLoop) handleAttachCommitRequest(req *AttachCommitReque
 		changeKey:          req.ChangeKey,
 		message:            req.Message,
 		messageFrom:        req.MessageFrom,
+		boundWindow:        req.Window,
 		seq:                l.crSeq,
 		attachDeadline:     l.w.now().Add(req.AttachTimeout),
 		idleTimeout:        req.IdleTimeout,
 		maxDuration:        req.MaxDuration,
 		commitEmpty:        req.CommitEmpty,
 		catchUpNow:         req.CatchUpNow,
+	}
+	if l.resolveFiledForClosedWindow(pcr) {
+		return
 	}
 	if earlier := l.saveInProgress(pcr, req.Attach); earlier != nil {
 		l.w.recordCommitRequestOutcome(id, FinalizeResult{Branch: l.w.Branch, Outcome: FinalizeSaveInProgress})
@@ -380,13 +384,17 @@ func (l *branchWorkerEventLoop) attachWaitingCommitRequests() {
 // from now on, so it moves into the window's charge.
 func (l *branchWorkerEventLoop) attachToWindow(window *openWindow, pcr *pendingCommitRequest) {
 	now := l.w.now()
+	// A window a save was filed for holds that save's message, and its charge, already.
+	carried := window.pendingCR == nil && window.carriedMessage != "" && window.pendingMessage == pcr.message
 	window.pendingMessage = pcr.message
 	window.pendingMessageFrom = pcr.messageFrom
 	id := pcr.id
 	window.pendingCR = &id
 	pcr.attached = true
 	pcr.attachedAt = now
-	l.windows.charge(window, attachCharge(pcr.message))
+	if !carried {
+		l.windows.charge(window, attachCharge(pcr.message))
+	}
 	timers := windowTimers{noIdle: pcr.idleTimeout == nil, maxAt: now.Add(pcr.maxDuration)}
 	if pcr.idleTimeout != nil {
 		timers.idle = *pcr.idleTimeout

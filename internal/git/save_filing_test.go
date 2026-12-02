@@ -95,21 +95,73 @@ func TestSaveFiling_AMessageForAnotherObjectKeysItsOwnWindow(t *testing.T) {
 	assert.Equal(t, open[1].name, filer.filed[0].Window)
 }
 
-// A key the write named wins over a derived one, and a second message in the window is not filed.
-func TestSaveFiling_AnExplicitKeyAndOneMessagePerWindow(t *testing.T) {
+// A key the write named wins over a derived one. A window has one message: a write of the same key
+// with another message closes the window first, so each message commits the content written with it.
+func TestSaveFiling_AnotherMessageClosesTheWindowFirst(t *testing.T) {
 	f, filer := newFilingFixture(t, "filing-explicit-key")
 	first := carrying(attributedEcho("x", "x2"), "first", MessageFromCommitMessage)
 	first.ChangeKey = "checkout-limits"
-	second := carrying(attributedEcho("z", "z2"), "second", MessageFromCommitMessage)
+	second := carrying(attributedEcho("x", "x3"), "second", MessageFromCommitMessage)
 	second.ChangeKey = "checkout-limits"
 	f.writeWindow(first)
+	firstWindow := f.loop.windows.all()[0].name
 	f.writeWindow(second)
 
 	open := f.loop.windows.all()
-	require.Len(t, open, 1)
+	require.Len(t, open, 1, "the first message's window closed before the second write joined anything")
 	assert.Equal(t, "checkout-limits", open[0].ChangeKey)
-	require.Len(t, filer.filed, 1, "the window's first message is its save")
-	assert.Equal(t, "first", filer.filed[0].Message)
+	assert.NotEqual(t, firstWindow, open[0].name)
+	require.Len(t, filer.filed, 2, "one save per message")
+	assert.Equal(t, []string{"first", "second"}, []string{filer.filed[0].Message, filer.filed[1].Message})
+
+	f.loop.endWake(0)
+	f.loop.pushPending()
+	message := gitIn(t, f.worker.repoPath(), "log", "-1", "--format=%B")
+	assert.True(t, strings.HasPrefix(message, "first\n"),
+		"the first message's commit is the first write's\n%s", message)
+	assert.Equal(t, echoDocument("x", "x2"), f.onMain(echoFile("x")), "and holds the first content, not the second")
+}
+
+// Two quick edits of one object with different messages, and no key, are two commits: the second
+// message must not adopt the window that holds the object under the first.
+func TestSaveFiling_TwoMessagesOnOneObjectAreTwoCommits(t *testing.T) {
+	f, filer := newFilingFixture(t, "filing-two-messages")
+	f.writeWindow(carrying(attributedEcho("x", "x2"), "scale for the peak", MessageFromChangeCause))
+	f.writeWindow(carrying(attributedEcho("x", "x3"), "scale back", MessageFromChangeCause))
+
+	require.Len(t, filer.filed, 2)
+	assert.Equal(t, ChangeKeyFromMessage("scale for the peak"), filer.filed[0].ChangeKey)
+	assert.Equal(t, ChangeKeyFromMessage("scale back"), filer.filed[1].ChangeKey)
+	open := f.loop.windows.all()
+	require.Len(t, open, 1)
+	assert.Equal(t, "scale back", open[0].carriedMessage)
+
+	f.loop.finalizeOpenWindowWithReason(windowFinalizeReasonShutdown)
+	f.loop.endWake(0)
+	f.loop.pushPending()
+	log := gitIn(t, f.worker.repoPath(), "log", "-2", "--format=%s")
+	assert.Equal(t, "scale back\nscale for the peak", strings.TrimSpace(log))
+	assert.Equal(t, echoDocument("x", "x3"), f.onMain(echoFile("x")))
+}
+
+// A person's save without a message is another message too: a write that carries one closes that
+// window first, and the person's request is told why.
+func TestSaveFiling_AMessageClosesAPersonsWindowFirst(t *testing.T) {
+	f, filer := newFilingFixture(t, "filing-persons-window")
+	f.writeWindow(attributedEcho("x", "x2"))
+	save := attachReq("alice", time.Hour)
+	save.Attribution = AttributionResolved
+	serviceAttach(f.loop, save)
+	require.NotNil(t, f.loop.windows.all()[0].pendingCR)
+
+	f.writeWindow(carrying(attributedEcho("x", "x3"), "why", MessageFromCommitMessage))
+	f.loop.endWake(0)
+	f.loop.pushPending()
+	result, ok := outcome(t, f.worker)
+	require.True(t, ok)
+	assert.Equal(t, FinalizeCommitted, result.Outcome)
+	assert.Equal(t, WindowClosedEarlyMessageChanged, result.WindowClosedEarly)
+	require.Len(t, filer.filed, 1)
 }
 
 // A write nobody was found for files nothing: a save needs its author.
@@ -131,6 +183,7 @@ func TestSaveFiling_ARecordedCommandCommitsAsChore(t *testing.T) {
 	save := attachReq("alice", time.Hour)
 	save.Attribution = AttributionResolved
 	save.ChangeKey, save.Message, save.MessageFrom = filing.ChangeKey, filing.Message, filing.MessageFrom
+	save.Window = filing.Window
 	serviceAttach(f.loop, save)
 	require.NotNil(t, f.loop.windows.all()[0].pendingCR, "the filed request attached to its window")
 
@@ -164,4 +217,39 @@ func TestSaveFiling_ARequestTemplateReadsWhereTheMessageCameFrom(t *testing.T) {
 	data.CommitMessage = "scale for the peak"
 	message, _ = data.framedRequestMessage()
 	assert.Equal(t, "scale for the peak", message)
+}
+
+// The message rides the window from the write that carried it: a write of another author that closes
+// the window before the request attaches still commits it with that message. The request, bound to
+// that window, never takes a later window of the same change: it ends at once, and says so.
+func TestSaveFiling_ARequestBoundToAClosedWindowEndsAtOnce(t *testing.T) {
+	f, filer := newFilingFixture(t, "filing-bound")
+	f.loop.singleWindow = true // another author's write closes the window
+	f.writeWindow(carrying(attributedEcho("x", "x2"), "why", MessageFromCommitMessage))
+	require.Len(t, filer.filed, 1)
+	filing := filer.filed[0]
+	bob := attributedEcho("z", "z2")
+	bob.UserInfo.Username = "bob"
+	f.writeWindow(bob)
+	f.loop.endWake(0)
+	f.loop.pushPending()
+	assert.True(t, strings.HasPrefix(gitIn(t, f.worker.repoPath(), "log", "-1", "--skip=0", "--format=%B",
+		"--", echoFile("x")), "why\n"), "the window committed its message without the request")
+
+	// A later window of the same change opens before the request arrives.
+	f.writeWindow(carrying(attributedEcho("x", "x3"), "why", MessageFromCommitMessage))
+
+	save := attachReq("alice", time.Hour)
+	save.Attribution = AttributionResolved
+	save.ChangeKey, save.Message, save.MessageFrom = filing.ChangeKey, filing.Message, filing.MessageFrom
+	save.Window = filing.Window
+	serviceAttach(f.loop, save)
+	result, ok := outcome(t, f.worker)
+	require.True(t, ok, "resolved at once")
+	assert.Equal(t, FinalizeNoOpenWindow, result.Outcome)
+	assert.True(t, result.FiledWindowClosed)
+	assert.Equal(t, WindowClosedEarlySingleWindow, result.WindowClosedEarly)
+	for _, w := range f.loop.windows.all() {
+		assert.Nil(t, w.pendingCR, "the later window is not the request's")
+	}
 }

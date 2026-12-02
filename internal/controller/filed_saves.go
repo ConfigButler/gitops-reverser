@@ -91,6 +91,15 @@ func (f *FiledSaves) lookup(cr *configbutleraiv1alpha3.CommitRequest) (filedStat
 	}
 }
 
+// window is the window a request the operator filed was filed for, which it is named after; empty for
+// any other request.
+func (f *FiledSaves) window(cr *configbutleraiv1alpha3.CommitRequest) string {
+	if state, _ := f.lookup(cr); state != filed {
+		return ""
+	}
+	return cr.Name
+}
+
 // messageFrom is where the message of a request the operator filed came from; empty for any other.
 func (f *FiledSaves) messageFrom(cr *configbutleraiv1alpha3.CommitRequest) git.MessageSource {
 	state, entry := f.lookup(cr)

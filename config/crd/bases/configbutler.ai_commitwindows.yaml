@@ -156,6 +156,7 @@ spec:
                 - TargetChanged
                 - SingleWindow
                 - FootprintFallback
+                - MessageChanged
                 - BufferLimit
                 - ResyncBeforeApply
                 - ForeignCommit

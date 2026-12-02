@@ -524,9 +524,16 @@ The four parts landed in one pull request, with these departures from the text a
   operator filed, by name while the create is in flight and then by UID. Only a request found there
   with the same UID is served as the write's save: author from the write, no creator lookup, no
   barrier, no grant asked. While a create of a name is in flight, a request of that name waits.
-- **No `MessageChanged` close.** A window has one message: a later write with another message is not
-  saved with it, and is logged. A close reason would have widened the `CommitWindow` close enum and
-  the `close_reason` label for a case only an explicit key with two messages reaches.
+- **`MessageChanged` closes before the write is admitted**, for any window that saves another
+  message: a filed save's, or a person's request's, with or without a message of its own. The adopt
+  rule would otherwise put a second message's content under the first's. The write is keyed again
+  after the close.
+- **The message rides the window from the write that carried it**, and the filed request is bound
+  to that window by name (`AttachCommitRequest.Window`). A window that closes before its request
+  arrives commits the message without the `Commit-Request` line; the request then ends `NoWindow`
+  at once and says why, instead of waiting for, or taking, a later window of the same change.
+- **The no-op filter hashes our two annotations**, from the raw object, beside the content Git
+  holds: an update that only sets one of them is not dropped before attribution reads it.
 - **A message the policy let through but the rules refuse** is dropped where the watch reads the
   fact, not counted at the receiver.
 - **The policy** is `config/policy/change-policy.yaml`. The chart installs it with attribution on

@@ -278,7 +278,7 @@ type CommitWindowRequestRef struct {
 }
 
 // CommitWindowCloseReason is why a window closed.
-// +kubebuilder:validation:Enum=IdleTimeout;MaxDuration;AttachNext;PathConflict;UnprovenFootprint;TargetChanged;SingleWindow;FootprintFallback;BufferLimit;ResyncBeforeApply;ForeignCommit;ApplyDue;Shutdown
+// +kubebuilder:validation:Enum=IdleTimeout;MaxDuration;AttachNext;PathConflict;UnprovenFootprint;TargetChanged;SingleWindow;FootprintFallback;MessageChanged;BufferLimit;ResyncBeforeApply;ForeignCommit;ApplyDue;Shutdown
 type CommitWindowCloseReason string
 
 const (
@@ -302,6 +302,9 @@ const (
 	// CommitWindowCloseFootprintFallback means the branch fell back to one window
 	// at a time.
 	CommitWindowCloseFootprintFallback CommitWindowCloseReason = "FootprintFallback"
+	// CommitWindowCloseMessageChanged means a write carried another commit
+	// message than the one the window saves.
+	CommitWindowCloseMessageChanged CommitWindowCloseReason = "MessageChanged"
 	// CommitWindowCloseBufferLimit means the branch held as much as it may.
 	CommitWindowCloseBufferLimit CommitWindowCloseReason = "BufferLimit"
 	// CommitWindowCloseResyncBeforeApply means a resync of the GitTarget.

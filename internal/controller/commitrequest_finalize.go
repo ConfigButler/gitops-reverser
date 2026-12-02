@@ -130,6 +130,19 @@ func recordCommitRequestOutcome(ctx context.Context, outcome string, target comm
 const noWindowMessage = "no matching commit window was there to attach to before attachTimeout ran out; " +
 	"nothing was pending to save"
 
+// noWindowMessageFor is the prose for a NoOpenWindow outcome.
+func noWindowMessageFor(result git.FinalizeResult) string {
+	if result.FiledWindowClosed {
+		return filedWindowClosedMessage
+	}
+	return noWindowMessage
+}
+
+// filedWindowClosedMessage is the prose for a request GitOps Reverser filed for a write that carried
+// its message, whose window closed before the request reached it.
+const filedWindowClosedMessage = "the window this save was filed for closed before the request reached it; " +
+	"the window committed the message without naming this request"
+
 // alreadyPresentMessage is the prose for an AlreadyPresent outcome: the finalized
 // window produced no diff.
 const alreadyPresentMessage = "the change already matches the remote, so no commit was made"
@@ -248,8 +261,9 @@ func applyFinalizeResultToStatus(
 			"the commit was pushed to the remote repository")
 		setCommitRequestCondition(cr, ConditionTypeReady, metav1.ConditionTrue, crReasonCommitted, committedMsg)
 	case git.FinalizeNoOpenWindow:
-		// Benign: the attach timeout ran out with nothing pending to save.
-		resolveNothingToCommit(cr, result, crReasonNoWindow, noWindowMessage)
+		// Benign: the attach timeout ran out with nothing pending to save, or the window a save was
+		// filed for closed first, and committed its message without the request.
+		resolveNothingToCommit(cr, result, crReasonNoWindow, noWindowMessageFor(result))
 	case git.FinalizeWindowMismatch:
 		// The author-bound refusal: deliberately not a failure — the foreign
 		// window stays open for its own author — but the reason is surfaced.
@@ -288,6 +302,8 @@ func windowClosedEarlyNote(closedEarly string) string {
 		return "another author wrote while the branch worker holds one window at a time"
 	case git.WindowClosedEarlyFootprintFallback:
 		return "the branch worker fell back to one window at a time"
+	case git.WindowClosedEarlyMessageChanged:
+		return "a write of the same change carried another commit message"
 	default:
 		return ""
 	}

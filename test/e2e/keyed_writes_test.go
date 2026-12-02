@@ -62,10 +62,15 @@ func (f roundTripperFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 
 // create creates a zero-replica Deployment, as deploymentManifest renders one.
 func (w keyedWriter) create(namespace, name string) {
+	w.createAnnotated(namespace, name, nil)
+}
+
+// createAnnotated is create with annotations on the Deployment.
+func (w keyedWriter) createAnnotated(namespace, name string, annotations map[string]string) {
 	labels := map[string]string{"app.kubernetes.io/name": name}
 	replicas := int32(0)
 	_, err := w.clients.AppsV1().Deployments(namespace).Create(context.Background(), &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Annotations: annotations},
 		Spec: appsv1.DeploymentSpec{
 			Replicas: &replicas,
 			Selector: &metav1.LabelSelector{MatchLabels: labels},

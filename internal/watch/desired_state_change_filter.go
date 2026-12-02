@@ -63,7 +63,7 @@ func (f *desiredStateChangeFilter) check(
 		change.remove = true
 		return change, false
 	}
-	change.hash, change.hashed = desiredStateHash(event.Object)
+	change.hash, change.hashed = desiredStateHash(event.Object, u)
 	if f == nil || !change.hashed || change.uid == "" {
 		return change, false
 	}
@@ -98,18 +98,35 @@ func (f *desiredStateChangeFilter) adopt(baselines map[k8stypes.UID]string) {
 	f.baselines = baselines
 }
 
-// desiredStateHash hashes a sanitized object, the content Git holds for it. ok=false means it cannot
-// be hashed (nil, or a marshal error).
-func desiredStateHash(obj *unstructured.Unstructured) (string, bool) {
+// desiredStateHash hashes a sanitized object, the content Git holds for it, with the change
+// annotations of the raw object it came from. ok=false means it cannot be hashed (nil, or a marshal
+// error).
+//
+// Sanitize keeps configbutler.ai/change-key and configbutler.ai/commit-message out of Git, but a
+// write that only sets one of them is not a no-op: "scale, then annotate with my reason" saves the
+// scale (docs/design/change-carriers.md). Hashing their raw values keeps such a write from being
+// dropped here, before attribution could read the message it carries.
+func desiredStateHash(obj, raw *unstructured.Unstructured) (string, bool) {
 	if obj == nil {
 		return "", false
 	}
-	raw, err := json.Marshal(obj)
+	content, err := json.Marshal(obj)
 	if err != nil {
 		return "", false
 	}
-	sum := sha256.Sum256(raw)
-	return string(sum[:]), true
+	h := sha256.New()
+	h.Write(content)
+	if raw != nil {
+		annotations := raw.GetAnnotations()
+		for _, key := range []string{git.ChangeKeyAnnotation, git.CommitMessageAnnotation} {
+			value, set := annotations[key]
+			h.Write([]byte{0})
+			if set {
+				h.Write([]byte(key + "=" + value))
+			}
+		}
+	}
+	return string(h.Sum(nil)), true
 }
 
 // replaySnapshot is one session's snapshot as it is gathered: the desired set the resync carries,
@@ -152,7 +169,7 @@ func (r *replaySnapshot) add(gvr schema.GroupVersionResource, u *unstructured.Un
 	if r.baselines == nil {
 		r.baselines = map[k8stypes.UID]string{}
 	}
-	if hash, hashed := desiredStateHash(desired.Object); hashed && u.GetUID() != "" {
+	if hash, hashed := desiredStateHash(desired.Object, u); hashed && u.GetUID() != "" {
 		r.baselines[u.GetUID()] = hash
 	}
 	if u.GetUID() != "" {
