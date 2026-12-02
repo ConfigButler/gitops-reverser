@@ -278,7 +278,7 @@ type CommitWindowRequestRef struct {
 }
 
 // CommitWindowCloseReason is why a window closed.
-// +kubebuilder:validation:Enum=IdleTimeout;MaxDuration;AttachNext;PathConflict;UnprovenFootprint;TargetChanged;OtherTarget;SingleWindow;FootprintFallback;BufferLimit;ResyncBeforeApply;ForeignCommit;ApplyDue;Shutdown
+// +kubebuilder:validation:Enum=IdleTimeout;MaxDuration;AttachNext;PathConflict;UnprovenFootprint;TargetChanged;SingleWindow;FootprintFallback;BufferLimit;ResyncBeforeApply;ForeignCommit;ApplyDue;Shutdown
 type CommitWindowCloseReason string
 
 const (
@@ -296,14 +296,6 @@ const (
 	// CommitWindowCloseTargetChanged means its GitTarget's spec changed while
 	// it was open.
 	CommitWindowCloseTargetChanged CommitWindowCloseReason = "TargetChanged"
-
-	// OtherTarget stays in the enum for upgrades only: during a rollout the
-	// new CRD is applied while the previous controller still runs, and that
-	// one writes it. Nothing writes it now; drop it a release later.
-
-	// CommitWindowCloseOtherTarget means a write of another GitTarget on the
-	// branch, as releases up to 0.59 closed windows. Not written any more.
-	CommitWindowCloseOtherTarget CommitWindowCloseReason = "OtherTarget"
 	// CommitWindowCloseSingleWindow means another author wrote while the branch
 	// holds one window at a time.
 	CommitWindowCloseSingleWindow CommitWindowCloseReason = "SingleWindow"
@@ -441,8 +433,6 @@ type CommitWindowStatus struct {
 	// - "PathConflict", "UnprovenFootprint", "SingleWindow",
 	//   "FootprintFallback": a write outside the window closed it early.
 	// - "TargetChanged": its GitTarget's spec changed while it was open.
-	// - "OtherTarget": a write of another GitTarget, written only by releases
-	//   up to 0.59.
 	// - "BufferLimit", "ResyncBeforeApply", "ForeignCommit", "ApplyDue",
 	//   "Shutdown": the branch closed every window it held.
 	// +optional

@@ -143,8 +143,6 @@ spec:
                   - "PathConflict", "UnprovenFootprint", "SingleWindow",
                     "FootprintFallback": a write outside the window closed it early.
                   - "TargetChanged": its GitTarget's spec changed while it was open.
-                  - "OtherTarget": a write of another GitTarget, written only by releases
-                    up to 0.59.
                   - "BufferLimit", "ResyncBeforeApply", "ForeignCommit", "ApplyDue",
                     "Shutdown": the branch closed every window it held.
                 enum:
@@ -154,7 +152,6 @@ spec:
                 - PathConflict
                 - UnprovenFootprint
                 - TargetChanged
-                - OtherTarget
                 - SingleWindow
                 - FootprintFallback
                 - BufferLimit
