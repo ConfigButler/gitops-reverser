@@ -1540,6 +1540,10 @@ func (wb *writeBatch) removeDocument(
 	target deleteTarget,
 	outcome string,
 ) (bool, error) {
+	// Its ciphertext can never be reused: an object created again under the name has another UID.
+	if wb.writer != nil {
+		wb.writer.forgetEncrypted(identifier)
+	}
 	if !wb.rendersInBatch(target.filePath, target.id.Kind, target.id.Name) {
 		// Already out of the render, whoever's $patch: delete did it. There is nothing to remove.
 		return false, nil
@@ -1748,7 +1752,7 @@ func (wb *writeBatch) flush(ctx context.Context, worktree *gogit.Worktree, root,
 		fullPath := filepath.Join(root, base, rel)
 		switch {
 		case buf.deleted():
-			if _, err := removeFileFromWorktree(logger, worktreePath, fullPath, worktree); err != nil {
+			if err := removeFileFromWorktree(logger, worktreePath, fullPath, worktree); err != nil {
 				return changed, err
 			}
 			changed = true
@@ -1910,6 +1914,11 @@ func (wb *writeBatch) fanInPrecondition() error {
 // it here, where the set of directories this write created is still known, than to carry that set
 // across the reset boundary.
 func writeAndStageFile(worktree *gogit.Worktree, worktreePath, fullPath string, content []byte) error {
+	// Before any directory is made: a symlinked directory on the way would put the bytes outside
+	// the checkout, and Git refuses to stage them only after they were written.
+	if err := refuseSymlinkIn(worktree.Filesystem().Root(), worktreePath); err != nil {
+		return wrapPathErr("write file", worktreePath, err)
+	}
 	created, err := mkdirAllTrackingCreated(filepath.Dir(fullPath))
 	if err != nil {
 		return wrapPathErr("create directory for", worktreePath, err)
@@ -1987,7 +1996,8 @@ func removeCreatedDirs(created []string) {
 //
 // A missing base directory yields an empty scan. Unlike the analyzer scan, a mid-walk read error
 // is FATAL: planning against a partial view would re-create an unreadable managed file it skipped
-// and churn the mirror. Symlinks are never followed.
+// and churn the mirror. Symlinks under absBase are never followed; the caller checks the
+// directories above it (scanRenderScope).
 func scanWorktreeSubtree(absBase string) (manifestanalyzer.FolderScan, error) {
 	ignore, ignoreIssues := loadWorktreeGitTargetIgnore(absBase)
 	scan := manifestanalyzer.FolderScan{Ignore: ignore, IgnoreIssues: ignoreIssues}

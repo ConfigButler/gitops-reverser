@@ -94,6 +94,9 @@ func bootstrapTargetDirectory(worktree *gogit.Worktree, targetPath string) (stri
 		return root, nil
 	}
 
+	if err := refuseSymlinkIn(root, filepath.ToSlash(targetPath)); err != nil {
+		return "", fmt.Errorf("failed to create bootstrap target path %s: %w", targetPath, err)
+	}
 	targetDir := filepath.Join(root, targetPath)
 	if err := os.MkdirAll(targetDir, 0750); err != nil {
 		return "", fmt.Errorf("failed to create bootstrap target path %s: %w", targetPath, err)
@@ -121,6 +124,12 @@ func stageBootstrapTemplateEntry(
 		return err
 	}
 
+	// The folder was checked; the file itself may be a symlink, dangling or not, that a write
+	// would follow out of the checkout.
+	rel := path.Join(filepath.ToSlash(targetPath), entryName)
+	if err := refuseSymlinkIn(worktree.Filesystem().Root(), rel); err != nil {
+		return fmt.Errorf("failed to write bootstrap file %s: %w", entryName, err)
+	}
 	destinationPath := filepath.Join(targetDir, entryName)
 	if err := writeBootstrapFileIfMissing(destinationPath, entryName, content); err != nil {
 		return err

@@ -56,6 +56,11 @@ type renderScopeResult struct {
 // whole set relative to their common ancestor. A subtree that reads no out-of-scope file
 // returns the plain scan unchanged.
 func scanRenderScope(root, base string) (renderScopeResult, error) {
+	// The walk below follows a symlink in any directory ABOVE spec.path, so the folder itself is
+	// checked first; a symlink under spec.path is refused by the scan.
+	if err := refuseSymlinkIn(root, base); err != nil {
+		return renderScopeResult{}, symlinkRefusal(base, err)
+	}
 	absBase := filepath.Join(root, filepath.FromSlash(base))
 	specScan, err := scanWorktreeSubtree(absBase)
 	if err != nil {
@@ -193,6 +198,10 @@ func reachableTargets(root, base, dir string, content []byte) (reachableSplit, e
 				"kustomization in %q references %q which escapes the repository root; refusing to read outside it",
 				dir, entry)
 		}
+		if err := refuseSymlinkIn(root, target); err != nil {
+			return reachableSplit{}, fmt.Errorf(
+				"kustomization in %q references %q: %w; refusing to read through it", dir, entry, err)
+		}
 		switch {
 		case isDir(root, target):
 			out.dirs = append(out.dirs, target) // a directory base: follow its own graph
@@ -245,14 +254,17 @@ func kustContentOrDisk(root, dir string, cache map[string][]byte) ([]byte, bool)
 }
 
 // kustomizationFiles returns the worktree-relative path of every recognized kustomization
-// file (kustomization.yaml and/or kustomization.yml) a directory holds as a REGULAR file — a
-// symlink is skipped, so a base reference can never leave the tree through one. Both are
+// file (kustomization.yaml and/or kustomization.yml) a directory holds as a REGULAR file, reached
+// through no symlink (refuseSymlinkIn), so a base reference can never leave the tree. Both are
 // returned when both exist: real kustomize refuses that directory, and importing both lets the
 // render reach the same verdict rather than masking it.
 func kustomizationFiles(root, dir string) []string {
 	var out []string
 	for _, name := range []string{"kustomization.yaml", "kustomization.yml"} {
 		rel := cleanSlash(path.Join(dir, name))
+		if refuseSymlinkIn(root, rel) != nil {
+			continue
+		}
 		if info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(rel))); err == nil && info.Mode().IsRegular() {
 			out = append(out, rel)
 		}
@@ -262,9 +274,9 @@ func kustomizationFiles(root, dir string) []string {
 
 // readKustomization reads a directory's kustomization file from disk, for following an
 // out-of-scope base's own `../` references. It goes through the same guarded reader as every
-// other referenced file (readFileBytes: Lstat + regular-file), so a symlinked kustomization is
-// never followed outside the worktree. ok is false when the directory holds no readable
-// regular kustomization.
+// other referenced file (readFileBytes: no symlink on the way, a regular file), so a symlinked
+// kustomization is never followed outside the worktree. ok is false when the directory holds no
+// readable regular kustomization.
 func readKustomization(root, dir string) ([]byte, bool) {
 	for _, name := range []string{"kustomization.yaml", "kustomization.yml"} {
 		if content, ok := readFileBytes(root, cleanSlash(path.Join(dir, name))); ok {
@@ -274,10 +286,13 @@ func readKustomization(root, dir string) ([]byte, bool) {
 	return nil, false
 }
 
-// readFileBytes reads a worktree-relative file from disk, never following a symlink out of the
-// tree (Lstat guards the type). ok is false when the path is missing, a symlink, or a
-// directory.
+// readFileBytes reads a worktree-relative file from disk, never through a symlink, in the path
+// or at its end (refuseSymlinkIn). ok is false when the path is missing, goes through a symlink,
+// or is a directory.
 func readFileBytes(root, rel string) ([]byte, bool) {
+	if refuseSymlinkIn(root, rel) != nil {
+		return nil, false
+	}
 	full := filepath.Join(root, filepath.FromSlash(rel))
 	info, err := os.Lstat(full)
 	if err != nil || !info.Mode().IsRegular() {
@@ -290,10 +305,13 @@ func readFileBytes(root, rel string) ([]byte, bool) {
 	return content, true
 }
 
-// isDir reports whether a worktree-relative slash path is a directory. A symlink is never
-// treated as a directory (Lstat, not Stat), so a base reference can never leave the tree
+// isDir reports whether a worktree-relative slash path is a directory. A path through a symlink
+// is never treated as a directory (refuseSymlinkIn), so a base reference can never leave the tree
 // through one.
 func isDir(root, rel string) bool {
+	if refuseSymlinkIn(root, rel) != nil {
+		return false
+	}
 	info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(rel)))
 	return err == nil && info.IsDir()
 }

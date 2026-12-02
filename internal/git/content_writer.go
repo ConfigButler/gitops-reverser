@@ -38,22 +38,107 @@ type contentWriter struct {
 	// repo/path/key boundaries (e.g. different GitTargets or rotated identities).
 	encryptionScope string
 
-	mu             sync.RWMutex
-	encryptedCache map[string][]byte
-	markers        map[string]sensitiveMarker
+	mu sync.RWMutex
+	// encrypted is the ciphertext cache. It has no lock of its own: mu guards it.
+	encrypted *ciphertextCache
 }
+
+// maxCiphertextCacheBytes bounds the ciphertext a branch worker keeps for reuse. A Secret's
+// ciphertext is at most a few MiB, and the cache only saves a sops run for an object encrypted
+// again at the same version (a replay, a resync, a retried commit), so a small budget loses
+// little.
+const maxCiphertextCacheBytes = 16 << 20
+
+// ciphertextCache keeps, per scoped identity, the ciphertext of the last version encrypted: a
+// hit needs the same marker (UID, resourceVersion, generation) and the same plaintext digest, so
+// an earlier version of the object can never be reused and keeping it would only cost memory.
+// Storing a new version replaces the old one; the total stays within maxBytes, evicting the least
+// recently used identity first; a deleted object's entry is forgotten.
+type ciphertextCache struct {
+	maxBytes int
+	bytes    int
+	clock    uint64 // advanced on every use; an entry's lastUse orders eviction
+	entries  map[string]*ciphertextEntry
+}
+
+type ciphertextEntry struct {
+	marker     sensitiveMarker
+	digest     [sha256.Size]byte
+	ciphertext []byte
+	lastUse    uint64
+}
+
+func newCiphertextCache(maxBytes int) *ciphertextCache {
+	return &ciphertextCache{maxBytes: maxBytes, entries: map[string]*ciphertextEntry{}}
+}
+
+// get returns a copy of the ciphertext stored for key, when it was made for this marker and
+// digest, and marks it recently used.
+func (c *ciphertextCache) get(key string, marker sensitiveMarker, digest [sha256.Size]byte) ([]byte, bool) {
+	entry, ok := c.entries[key]
+	if !ok || entry.marker != marker || entry.digest != digest {
+		return nil, false
+	}
+	c.clock++
+	entry.lastUse = c.clock
+	return append([]byte(nil), entry.ciphertext...), true
+}
+
+// put stores a copy of ciphertext as key's only entry, then evicts until the budget holds. A
+// ciphertext larger than the whole budget is not stored, and drops the entry it would replace.
+func (c *ciphertextCache) put(key string, marker sensitiveMarker, digest [sha256.Size]byte, ciphertext []byte) {
+	c.forget(key)
+	if len(ciphertext) > c.maxBytes {
+		return
+	}
+	c.clock++
+	c.entries[key] = &ciphertextEntry{
+		marker: marker, digest: digest, ciphertext: append([]byte(nil), ciphertext...), lastUse: c.clock,
+	}
+	c.bytes += len(ciphertext)
+	for c.bytes > c.maxBytes {
+		c.forget(c.leastRecentlyUsed())
+	}
+}
+
+// leastRecentlyUsed returns the key of the entry used longest ago. A scan: eviction is rare, and
+// the cache holds one entry per sensitive object.
+func (c *ciphertextCache) leastRecentlyUsed() string {
+	oldest, oldestUse := "", uint64(0)
+	for key, entry := range c.entries {
+		if oldest == "" || entry.lastUse < oldestUse {
+			oldest, oldestUse = key, entry.lastUse
+		}
+	}
+	return oldest
+}
+
+// forget drops key's entry, if any.
+func (c *ciphertextCache) forget(key string) {
+	entry, ok := c.entries[key]
+	if !ok {
+		return
+	}
+	delete(c.entries, key)
+	c.bytes -= len(entry.ciphertext)
+}
+
+// len and size report what the cache holds, for tests.
+func (c *ciphertextCache) len() int  { return len(c.entries) }
+func (c *ciphertextCache) size() int { return c.bytes }
 
 type eventContentWriter interface {
 	buildContentForWrite(ctx context.Context, target placementTarget, event Event) ([]byte, error)
 	filePathForIdentifier(id types.ResourceIdentifier) string
 	isSensitiveIdentifier(id types.ResourceIdentifier) bool
+	// forgetEncrypted drops what is cached for a sensitive object that is being deleted.
+	forgetEncrypted(id types.ResourceIdentifier)
 }
 
 func newContentWriter(sensitiveResources types.SensitiveResourcePolicy) *contentWriter {
 	return &contentWriter{
 		sensitiveResources: sensitiveResources,
-		encryptedCache:     make(map[string][]byte),
-		markers:            make(map[string]sensitiveMarker),
+		encrypted:          newCiphertextCache(maxCiphertextCacheBytes),
 	}
 }
 
@@ -90,11 +175,30 @@ func (w *contentWriter) isSensitiveIdentifier(id types.ResourceIdentifier) bool 
 	return w.sensitiveResources.IsSensitive(id.Group, id.Resource)
 }
 
+// forgetEncrypted drops the cached ciphertext of a deleted object under the current encryption
+// scope. Under another scope it ages out of the budget; it can never be reused, since a new
+// object of that name has another UID.
+func (w *contentWriter) forgetEncrypted(id types.ResourceIdentifier) {
+	if !w.isSensitiveIdentifier(id) {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.encrypted.forget(scopedIdentityKey(w.encryptionScope, id.Key()))
+}
+
+// scopedIdentityKey is the cache key of one identity under one encryption scope.
+func scopedIdentityKey(scope, identityKey string) string {
+	if strings.TrimSpace(scope) == "" {
+		return identityKey
+	}
+	return fmt.Sprintf("%s:%s", scope, identityKey)
+}
+
 func (w *contentWriter) encryptSensitiveContent(
 	ctx context.Context, target placementTarget, event Event, plain []byte,
 ) ([]byte, error) {
 	meta := buildResourceMeta(event)
-	identityKey := meta.Identifier.Key()
 	digest := sha256.Sum256(plain)
 	currentMarker := sensitiveMarker{
 		UID:             meta.UID,
@@ -107,17 +211,13 @@ func (w *contentWriter) encryptSensitiveContent(
 	scope := w.encryptionScope
 	w.mu.RUnlock()
 
-	scopedIdentityKey := identityKey
-	if strings.TrimSpace(scope) != "" {
-		scopedIdentityKey = fmt.Sprintf("%s:%s", scope, identityKey)
-	}
+	key := scopedIdentityKey(scope, meta.Identifier.Key())
 
-	cacheKey := fmt.Sprintf("%s:%x", scopedIdentityKey, digest)
-
-	w.mu.RLock()
-	cached, ok := w.cachedEncryptedContent(ctx, target, scopedIdentityKey, cacheKey, currentMarker)
-	w.mu.RUnlock()
+	w.mu.Lock()
+	cached, ok := w.encrypted.get(key, currentMarker, digest)
+	w.mu.Unlock()
 	if ok {
+		recordSecretEncryption(ctx, target, secretEncryptionCached)
 		return cached, nil
 	}
 
@@ -133,29 +233,10 @@ func (w *contentWriter) encryptSensitiveContent(
 	recordSecretEncryption(ctx, target, secretEncryptionEncrypted)
 
 	w.mu.Lock()
-	w.encryptedCache[cacheKey] = append([]byte(nil), encrypted...)
-	w.markers[scopedIdentityKey] = currentMarker
+	w.encrypted.put(key, currentMarker, digest, encrypted)
 	w.mu.Unlock()
 
 	return encrypted, nil
-}
-
-func (w *contentWriter) cachedEncryptedContent(
-	ctx context.Context,
-	target placementTarget,
-	identityKey, cacheKey string,
-	currentMarker sensitiveMarker,
-) ([]byte, bool) {
-	lastMarker, markerExists := w.markers[identityKey]
-	if !markerExists || lastMarker != currentMarker {
-		return nil, false
-	}
-	cached, ok := w.encryptedCache[cacheKey]
-	if !ok {
-		return nil, false
-	}
-	recordSecretEncryption(ctx, target, secretEncryptionCached)
-	return append([]byte(nil), cached...), true
 }
 
 func buildResourceMeta(event Event) resourceMeta {
