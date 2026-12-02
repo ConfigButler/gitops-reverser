@@ -211,11 +211,16 @@ admitted beside others. A footprint that now overlaps another window's closes th
 oldest first, with `path_conflict`, or `unproven_footprint` when an unknown one is involved.
 
 A `GitTarget` spec change is not decided at admission: it is an event of its own. The `GitTarget`
-reconcile sends the worker each new spec (generation and UID) onto the same queue as the writes, and
-the worker closes every open window of that `GitTarget` that opened under another spec, with
-`target_changed`, whether or not another window is open beside it. Writes queued before the change
-still join the old window; writes after it open a new one. The other targets' windows stay open.
-Admission only proves the windows again against the new spec, like any other revision change.
+reconcile sends the worker each new spec (generation and UID) onto the same queue as the writes,
+before any of its gates can stop it, and the worker closes every open window of that `GitTarget`
+that opened under another spec, with `target_changed`, whether or not another window is open beside
+it. Writes queued before the change still join the closing window; writes after it open a new one.
+The other targets' windows stay open. Admission only proves the windows again against the new spec,
+like any other revision change.
+
+The change ends collection; it does not snapshot configuration. The closed window is committed
+under the `GitTarget`'s configuration when its commit is planned, the new one, refusals and
+suspension included, as every window is. A new object's file follows the new placement.
 
 A last check runs at materialization, **before the commit**: every path the write's commit would
 change must be inside the window's footprint, or inside its folder for a footprint unknown there.

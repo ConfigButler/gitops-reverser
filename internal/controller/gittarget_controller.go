@@ -172,6 +172,11 @@ func (r *GitTargetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return r.handleFetchError(ctx, err, log, req.NamespacedName)
 	}
 
+	// Before any gate can return: a spec change that fails a gate still ends the collection of the
+	// windows opened under the old spec. It only closes windows, so a failing gate is no reason to
+	// hold it back; writes stay behind the gates below.
+	r.noteSpecToWorker(&target)
+
 	st := beginStatus(r.Client, r.Recorder, &target)
 	gitPathWasRefused := conditionIsFalse(target.Status.Conditions, GitTargetConditionGitPathAccepted)
 	publication := r.branchPublication(&target)
@@ -243,6 +248,8 @@ func (r *GitTargetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	// rather than run here — the reconcile must not block on a network round trip, and the work
 	// belongs on the one goroutine allowed to touch the repository.
 	r.requestRemoteRefresh(&target)
+	// Again once wired: a worker this reconcile created had no spec to note above. The worker sends
+	// each spec once, so this is a map read when the first call reached it.
 	r.noteSpecToWorker(&target)
 
 	// One read of the source KubeProvider serves everything below it: the audit route captured on
@@ -882,6 +889,9 @@ func (r *GitTargetReconciler) requestRemoteRefresh(target *configbutleraiv1alpha
 // event on the worker's FIFO: it closes the GitTarget's commit windows opened under the old spec, and
 // a window alone closes as surely as one beside others. The worker sends each spec once, so this pass,
 // like every reconcile, costs a map read when nothing changed, and resends one the queue dropped.
+//
+// The worker is found by spec.gitBranchRef, which is immutable, so a reconcile whose gates fail still
+// reaches the worker the target's windows are on. A target with no worker yet has no window to close.
 func (r *GitTargetReconciler) noteSpecToWorker(target *configbutleraiv1alpha3.GitTarget) {
 	if r.WorkerManager == nil {
 		return

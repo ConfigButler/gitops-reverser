@@ -7,12 +7,16 @@ import (
 )
 
 // A GitTarget's spec change is an event on its branch worker's FIFO, like a write. The GitTarget
-// reconcile sends one for every spec it has not sent before (NoteGitTargetSpec), and the loop closes
-// every open window of that GitTarget that opened under another spec, with target_changed, whether or
-// not another window is open beside it. A window commits under the spec in force when it opened, as
-// near as the FIFO can tell: writes queued before the change still join it, writes after it open a
-// window of their own. Admission never asks about a GitTarget's generation: a write is admitted on
-// overlap alone (window_admission.go).
+// reconcile sends one for every spec it has not sent before (NoteGitTargetSpec), before any of its
+// gates can return, and the loop closes every open window of that GitTarget that opened under another
+// spec, with target_changed, whether or not another window is open beside it. Writes queued before
+// the change still join the closing window; writes after it open a window of their own.
+//
+// The change ends collection, nothing more. The closed window is committed like any other: under
+// the GitTarget's configuration when its commit is planned, the new one, with its refusal and
+// suspension rules. Nothing snapshots the configuration a window opened under, except its timers.
+// Admission never asks about a GitTarget's generation: a write is admitted on overlap alone
+// (window_admission.go).
 
 // TargetChange tells a branch worker which spec of a GitTarget it serves is current.
 type TargetChange struct {

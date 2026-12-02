@@ -202,6 +202,66 @@ var _ = Describe("Concurrent Targets", Label("concurrent-authors", "commit-reque
 			}, time.Minute, 2*time.Second).Should(Succeed())
 			expectNotClosedEarly(ns, "save-catalog", "save-creds", "save-catalog-search")
 		})
+
+		// A GitTarget spec change ends the collection of that target's windows even when the GitTarget
+		// reconcile refuses the change at a gate: here team-b's encryption names a Secret that does not
+		// exist, so EncryptionConfigured is False. Bob's window, alone in team-b, closes with
+		// TargetChanged; alice's window in team-a stays open, and her save commits once the change is
+		// put back. How bob's closed window is committed is the finalization's business, under the
+		// configuration it then finds; this spec asks only where the collection ended.
+		It("closes a GitTarget's window on a refused spec change, and keeps another target's open", func() {
+			seed := GinkgoRandomSeed()
+			alice := author{user: "alice", message: "feat: add the payments api"}
+			bob := author{user: "bob"}
+			payments, ledger := fmt.Sprintf("payments-%d", seed), fmt.Sprintf("ledger-%d", seed)
+			patchSecretRef := func(name string) {
+				GinkgoHelper()
+				_, err := kubectlRunInNamespace(ns, "patch", "gittarget", targets["b"], "--type=merge",
+					"-p", fmt.Sprintf(`{"spec":{"encryption":{"secretRef":{"name":%q}}}}`, name))
+				Expect(err).NotTo(HaveOccurred())
+			}
+			secretRef, err := kubectlRunInNamespace(ns, "get", "gittarget", targets["b"],
+				"-o", "jsonpath={.spec.encryption.secretRef.name}")
+			Expect(err).NotTo(HaveOccurred())
+			restored := false
+			DeferCleanup(func() {
+				if !restored {
+					patchSecretRef(strings.TrimSpace(secretRef))
+				}
+			})
+
+			By("alice opens a window in team-a and bob one in team-b")
+			alice.createIn(ns, payments, "a")
+			bob.createIn(ns, ledger, "b")
+			expectOpenWindows(ns, 2)
+
+			By("team-b's encryption is pointed at a Secret that does not exist, and the change is refused")
+			patchSecretRef(fmt.Sprintf("missing-%d", seed))
+			verifyResourceCondition("gittarget", targets["b"], ns, "EncryptionConfigured", "False", "MissingSecret", "")
+
+			By("bob's window closes with TargetChanged, and alice's stays open")
+			expectOpenWindows(ns, 1)
+			Eventually(func(g Gomega) {
+				reasons, err := kubectlRunInNamespace(ns, "get", "commitwindows", "-o", fmt.Sprintf(
+					`jsonpath={range .items[?(@.spec.gitTargetRef.name=="%s")]}{.status.closeReason}{"\n"}{end}`,
+					targets["b"]))
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(nonEmptyTrimmedLines(reasons)).To(ContainElement("TargetChanged"))
+			}, time.Minute, 2*time.Second).Should(Succeed())
+
+			By("the change is put back, and alice's save commits her file alone")
+			patchSecretRef(strings.TrimSpace(secretRef))
+			restored = true
+			verifyResourceCondition("gittarget", targets["b"], ns, "EncryptionConfigured", "True", "", "")
+			expectOpenWindows(ns, 1)
+			alice.save(ns, "save-payments", targets["a"])
+			aliceSHA := awaitSave(pipeline("a"), "save-payments")
+			Eventually(func(g Gomega) {
+				pullLatestRepoState(g, repo.CheckoutDir)
+				alice.expectCommit(g, repo.CheckoutDir, aliceSHA, file("a", payments))
+			}, time.Minute, 2*time.Second).Should(Succeed())
+			expectNotClosedEarly(ns, "save-payments")
+		})
 	})
 
 // Concurrent Targets: an overlay and its base. A GitTarget whose folder reads files outside its

@@ -769,10 +769,9 @@ func TestFootprint_OverlapUnionAndOutside(t *testing.T) {
 	assert.Equal(t, "unproven", footprintString(nil))
 }
 
-// TestWindowAdmission_AGitTargetChangeClosesItsWindows pins the generation in a footprint's revision:
-// a window proven under an older spec of its GitTarget closes before the next write is admitted
-// beside it, with target_changed, whatever the new spec proves. With the generation left out, the
-// index of the old spec was reused, and the windows stayed open side by side.
+// TestWindowAdmission_AGitTargetChangeClosesItsWindows: a spec change closes every window of the
+// GitTarget opened under the old spec, side by side or not, with target_changed, and carol's write
+// after it opens a window of its own under the new spec.
 func TestWindowAdmission_AGitTargetChangeClosesItsWindows(t *testing.T) {
 	f := newAdmissionFixture(t, "admission-generation", nil)
 	reader := captureInfo(f.worker)
@@ -796,26 +795,6 @@ func TestWindowAdmission_AGitTargetChangeClosesItsWindows(t *testing.T) {
 	result, ok := outcome(t, f.worker)
 	require.True(t, ok)
 	assert.Equal(t, WindowClosedEarlyTargetChanged, result.WindowClosedEarly)
-}
-
-// TestWindowAdmission_APathChangeClosesOnlyThatTargetsWindows: team-b moves to another folder while
-// alice's window in the echo target and bob's in team-b are open. The next write closes bob's window,
-// proven of the old folder, and leaves alice's open.
-func TestWindowAdmission_APathChangeClosesOnlyThatTargetsWindows(t *testing.T) {
-	f := newAdmissionFixture(t, "admission-path-change", nil)
-	reader := captureInfo(f.worker)
-	bootstrapTeamB(f)
-	f.writeBy("alice", "x", "x2")
-	f.writeWindow(teamBEvent("bob", "b2"))
-	require.Equal(t, []string{"alice", "bob"}, authorsOf(f.loop.windows.all()))
-
-	bumpGitTarget(f, "team-b", func(target *configv1alpha3.GitTarget) { target.Spec.Path = "team-b-moved" })
-	f.writeBy("alice", "x", "x3")
-
-	assert.Equal(t, []string{"alice"}, authorsOf(f.loop.windows.all()), "only team-b's window closes")
-	assert.Len(t, reader.matching(`"msg"="Finalizing open commit window" "reason"="target-changed" `+
-		`"windowAuthor"="bob"`), 1)
-	assert.Empty(t, reader.matching(`"reason"="target-changed" "windowAuthor"="alice"`))
 }
 
 // TestWindowAdmission_AResetProvesTheOpenWindowsAgain pins the resets in a footprint's revision. A push

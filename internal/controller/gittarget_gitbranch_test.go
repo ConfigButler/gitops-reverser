@@ -128,6 +128,44 @@ func TestReconcile_ATargetOnAHeldGitBranchInAnotherNamespaceIsWired(t *testing.T
 	assert.Equal(t, "main", worker.Branch)
 }
 
+// TestReconcile_ARejectedSpecChangeStillReachesTheWorker: a spec change that fails a gate still ends
+// the collection of the windows opened under the old spec. The reconcile notes the new spec to the
+// worker before any gate can return, so the worker has it although EncryptionConfigured is False.
+func TestReconcile_ARejectedSpecChangeStillReachesTheWorker(t *testing.T) {
+	f := newDestinationFixture(t)
+	f.workers.Claims().Observe(git.BranchKeyFor(gitBranchTestURL, "main"), git.BranchClaimant{
+		GitBranch: ctrlclient.ObjectKeyFromObject(f.branch),
+		UID:       f.branch.UID,
+		Created:   f.branch.CreationTimestamp.Time,
+	}, true)
+	_, wiredTarget := f.reconcile(t)
+	worker, wired := f.workers.WorkerForTarget(wiredTarget)
+	require.True(t, wired)
+	ref := types.NewResourceReference(wiredTarget.Name, wiredTarget.Namespace)
+	ref.UID = string(wiredTarget.UID)
+	require.False(t, worker.NoteGitTargetSpec(ref, wiredTarget.Generation),
+		"precondition: the passing reconcile noted the spec it saw")
+
+	wiredTarget.Spec.Encryption = &configbutleraiv1alpha3.EncryptionSpec{
+		Provider:  "sops",
+		SecretRef: meta.LocalObjectReference{Name: "no-such-secret"},
+		Age: &configbutleraiv1alpha3.AgeEncryptionSpec{
+			Enabled:    true,
+			Recipients: configbutleraiv1alpha3.AgeRecipientsSpec{ExtractFromSecret: true},
+		},
+	}
+	wiredTarget.Generation++
+	require.NoError(t, f.client.Update(context.Background(), wiredTarget))
+
+	_, got := f.reconcile(t)
+
+	encryption := apimeta.FindStatusCondition(got.Status.Conditions, GitTargetConditionEncryptionConfigured)
+	require.NotNil(t, encryption)
+	require.Equal(t, metav1.ConditionFalse, encryption.Status, "precondition: the change is refused at a gate")
+	assert.False(t, worker.NoteGitTargetSpec(ref, got.Generation),
+		"the refused reconcile noted the new spec before its gate returned")
+}
+
 // TestReconcile_AGitBranchThatDoesNotAdmitTheNamespace: who may write through a GitBranch is decided
 // by the GitBranch's spec.allowedGitTargets, against the TARGET's namespace. [] survives the update
 // as [], so it admits nobody instead of reading back as the omitted, same-namespace default.

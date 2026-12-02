@@ -4,6 +4,7 @@ package git
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -53,7 +54,41 @@ func TestTargetChange_ClosesTheWindowsOpenedUnderAnotherSpec(t *testing.T) {
 	assert.Empty(t, f.loop.windows.all(), "a GitTarget created again is another spec")
 }
 
-// A spec change closes only its own GitTarget's windows.
+// A spec change ends collection; it does not snapshot configuration. Alice creates an object, with a
+// save attached, and the GitTarget's placement then bundles new documents into one file: the window
+// closes with target_changed, and its commit is planned under the placement in force when it is
+// planned, the new one. The object lands in the bundling file, and the save is told why its window
+// closed early.
+func TestTargetChange_TheClosedWindowCommitsUnderTheCurrentPlacement(t *testing.T) {
+	f := newAdmissionFixture(t, "target-change-placement", nil)
+	f.loop.pushPending() // the bootstrap write
+	base := gitIn(t, f.repoDir, "rev-parse", "main")
+	create := echoEvent("fresh", "v1")
+	create.Operation = string(itypes.OperationCreate)
+	f.writeWindow(create)
+	serviceAttach(f.loop, attachReq("alice", time.Hour))
+	require.Len(t, f.loop.windows.all(), 1)
+	require.NotNil(t, f.loop.windows.all()[0].pendingCR, "the save is attached to alice's window")
+
+	bumpGitTarget(f, echoTarget, func(target *configv1alpha3.GitTarget) {
+		target.Spec.Placement = &configv1alpha3.GitTargetPlacementSpec{Default: "{namespace}/all.yaml"}
+	})
+	require.Empty(t, f.loop.windows.all(), "the placement change closes alice's window")
+	f.loop.pushPending()
+
+	result, ok := outcome(t, f.worker)
+	require.True(t, ok, "the save is resolved once its commit is pushed")
+	require.NoError(t, result.Err)
+	assert.Equal(t, FinalizeCommitted, result.Outcome)
+	assert.Equal(t, WindowClosedEarlyTargetChanged, result.WindowClosedEarly)
+	assert.Equal(t, []string{echoTarget + "/default/all.yaml"}, f.changedSince(base),
+		"the new object follows the placement in force when its commit was planned")
+	assert.Contains(t, f.onMain(echoTarget+"/default/all.yaml"), "name: fresh")
+	assert.Empty(t, f.onMain(echoFile("fresh")), "nothing at the built-in path the old placement gave")
+}
+
+// A spec change closes only its own GitTarget's windows. The change is one the API accepts: spec.path
+// is immutable, so a placement change stands in for any change of the spec.
 func TestTargetChange_LeavesOtherGitTargetsWindowsOpen(t *testing.T) {
 	f := newAdmissionFixture(t, "target-change-others", nil)
 	bootstrapTeamB(f)
@@ -61,8 +96,10 @@ func TestTargetChange_LeavesOtherGitTargetsWindowsOpen(t *testing.T) {
 	f.writeWindow(teamBEvent("bob", "b2"))
 	require.Equal(t, []string{"alice", "bob"}, authorsOf(f.loop.windows.all()))
 
-	bumpGitTarget(f, "team-b", func(target *configv1alpha3.GitTarget) { target.Spec.Path = "team-b-moved" })
-	assert.Equal(t, []string{"alice"}, authorsOf(f.loop.windows.all()))
+	bumpGitTarget(f, "team-b", func(target *configv1alpha3.GitTarget) {
+		target.Spec.Placement = &configv1alpha3.GitTargetPlacementSpec{Default: "{namespace}/all.yaml"}
+	})
+	assert.Equal(t, []string{"alice"}, authorsOf(f.loop.windows.all()), "only team-b's window closes")
 }
 
 // The reconcile sends its GitTarget's spec on every pass; the worker queues each spec once, and one the
