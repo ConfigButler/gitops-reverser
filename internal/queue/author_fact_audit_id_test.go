@@ -43,3 +43,31 @@ func TestAuthorFactFromEvent_KeepsAClientChosenAuditIDVerbatim(t *testing.T) {
 		})
 	}
 }
+
+// The change.configbutler.ai policy's audit annotations reach the fact, and survive the stream: a
+// write's key, its message and kubectl's change-cause (docs/design/change-carriers.md). An event the
+// policy annotated nothing on carries none.
+func TestAuthorFactFromEvent_CarriesTheChangeAnnotations(t *testing.T) {
+	event := mutationEvent("patch", "uid-7", "101", "alice")
+	event.Annotations = map[string]string{
+		ChangeKeyAuditAnnotation:        "checkout-limits",
+		CommitMessageAuditAnnotation:    "scale checkout for the peak",
+		ChangeCauseAuditAnnotation:      "kubectl scale deploy/checkout --replicas=6 --record=true",
+		"authorization.k8s.io/decision": "allow",
+	}
+	fact, _, ok := AuthorFactFromEvent(t.Context(), event, 0)
+	require.True(t, ok)
+	raw, err := json.Marshal(fact)
+	require.NoError(t, err)
+	var stored AuthorFact
+	require.NoError(t, json.Unmarshal(raw, &stored))
+	require.Equal(t, "checkout-limits", stored.ChangeKey)
+	require.Equal(t, "scale checkout for the peak", stored.CommitMessage)
+	require.Equal(t, "kubectl scale deploy/checkout --replicas=6 --record=true", stored.ChangeCause)
+
+	plain, _, ok := AuthorFactFromEvent(t.Context(), mutationEvent("patch", "uid-7", "102", "alice"), 0)
+	require.True(t, ok)
+	raw, err = json.Marshal(plain)
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "change", "a fact without them costs nothing on the wire")
+}

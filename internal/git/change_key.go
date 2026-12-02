@@ -3,6 +3,7 @@
 package git
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 )
@@ -49,6 +50,50 @@ func ChangeKeyFromAuditID(auditID string) string {
 		return ""
 	}
 	return key
+}
+
+// changeKeyPatternMaxLength bounds spec.commit.changeKey.fromAuditID, as the schema does.
+const changeKeyPatternMaxLength = 512
+
+// ChangeKeyMatcher reads the change key from an Audit-ID by a GitTarget's pattern. The zero value,
+// and a nil one, read it by the built-in rule (ChangeKeyFromAuditID).
+type ChangeKeyMatcher struct {
+	re *regexp.Regexp
+}
+
+// CompileChangeKeyPattern compiles spec.commit.changeKey.fromAuditID. The pattern must match the
+// whole Audit-ID, so it is anchored at both ends, and it must have exactly one capture group, the
+// key. Go's regexp is RE2: matching is linear in the length of the ID, whatever the pattern, so a
+// pattern a tenant writes cannot stall the worker. An empty pattern is the built-in rule.
+func CompileChangeKeyPattern(pattern string) (*ChangeKeyMatcher, error) {
+	if pattern == "" {
+		return &ChangeKeyMatcher{}, nil
+	}
+	if len(pattern) > changeKeyPatternMaxLength {
+		return nil, fmt.Errorf("longer than %d characters", changeKeyPatternMaxLength)
+	}
+	re, err := regexp.Compile(`^(?:` + pattern + `)$`)
+	if err != nil {
+		return nil, err
+	}
+	if groups := re.NumSubexp(); groups != 1 {
+		return nil, fmt.Errorf("has %d capture groups; it needs exactly one, the change key "+
+			"(write other groups as (?:...))", groups)
+	}
+	return &ChangeKeyMatcher{re: re}, nil
+}
+
+// KeyFrom is the change key auditID carries, or "" when it carries none: when the pattern does not
+// match the whole ID, or the captured text is not a change key.
+func (m *ChangeKeyMatcher) KeyFrom(auditID string) string {
+	if m == nil || m.re == nil {
+		return ChangeKeyFromAuditID(auditID)
+	}
+	match := m.re.FindStringSubmatch(auditID)
+	if match == nil || !ValidChangeKey(match[1]) {
+		return ""
+	}
+	return match[1]
 }
 
 // maxEarlierWindowsPerChange bounds the earlier windows a change remembers, and a CommitRequest lists

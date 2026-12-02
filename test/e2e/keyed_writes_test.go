@@ -28,6 +28,13 @@ type keyedWriter struct {
 
 // newKeyedWriter is user's client for the change key.
 func newKeyedWriter(user, key string) keyedWriter {
+	return newAuditIDWriter(user, key, func(n int64) string { return fmt.Sprintf("chg-%s.%d", key, n) })
+}
+
+// newAuditIDWriter is user's client that sends every request under the Audit-ID auditID gives the
+// n-th request: the shape a client that already structures its audit IDs sends, which a GitTarget's
+// spec.commit.changeKey.fromAuditID reads key from.
+func newAuditIDWriter(user, key string, auditID func(n int64) string) keyedWriter {
 	loadingRules := clientcmd.NewDefaultClientConfigLoadingRules()
 	overrides := &clientcmd.ConfigOverrides{}
 	if ctx := kubectlContext(); ctx != "" {
@@ -40,7 +47,7 @@ func newKeyedWriter(user, key string) keyedWriter {
 	config.Wrap(func(next http.RoundTripper) http.RoundTripper {
 		return roundTripperFunc(func(req *http.Request) (*http.Response, error) {
 			req = req.Clone(req.Context())
-			req.Header.Set("Audit-Id", fmt.Sprintf("chg-%s.%d", key, requests.Add(1)))
+			req.Header.Set("Audit-Id", auditID(requests.Add(1)))
 			return next.RoundTrip(req)
 		})
 	})
@@ -55,10 +62,15 @@ func (f roundTripperFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 
 // create creates a zero-replica Deployment, as deploymentManifest renders one.
 func (w keyedWriter) create(namespace, name string) {
+	w.createAnnotated(namespace, name, nil)
+}
+
+// createAnnotated is create with annotations on the Deployment.
+func (w keyedWriter) createAnnotated(namespace, name string, annotations map[string]string) {
 	labels := map[string]string{"app.kubernetes.io/name": name}
 	replicas := int32(0)
 	_, err := w.clients.AppsV1().Deployments(namespace).Create(context.Background(), &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Annotations: annotations},
 		Spec: appsv1.DeploymentSpec{
 			Replicas: &replicas,
 			Selector: &metav1.LabelSelector{MatchLabels: labels},

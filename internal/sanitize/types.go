@@ -121,6 +121,13 @@ func isOperationalAnnotation(key string) bool {
 	case "argocd.argoproj.io/tracking-id", "argocd.argoproj.io/installation-id", "kcp.io/cluster",
 		"config.kubernetes.io/origin", "alpha.config.kubernetes.io/transformations":
 		return true
+	// A write names its change and its commit message with these (docs/design/change-carriers.md).
+	// They say something about one write, not about the object: in the file the message would sit
+	// beside the commit that already carries it, and a bi-directional setup would apply it back.
+	// kubernetes.io/change-cause is not among them: it is Kubernetes' own, rollout history reads it,
+	// and people keep it in manifests on purpose.
+	case "configbutler.ai/change-key", "configbutler.ai/commit-message":
+		return true
 	}
 
 	return strings.HasPrefix(key, "kubectl.kubernetes.io/") ||

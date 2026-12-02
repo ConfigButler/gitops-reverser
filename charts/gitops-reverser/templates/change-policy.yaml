@@ -1,0 +1,7 @@
+{{- if and .Values.attribution.enabled .Values.attribution.changePolicy.enabled -}}
+{{- $policy := .Files.Get "config/change-policy.yaml" -}}
+{{- if eq $policy "" -}}
+{{- fail "charts/gitops-reverser/config/change-policy.yaml is missing. Run `task helm-sync` to copy it from config/policy before templating/installing." -}}
+{{- end -}}
+{{ $policy }}
+{{- end }}

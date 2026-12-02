@@ -112,7 +112,8 @@ const (
 		"{{if .Namespace}} in {{.Namespace}}{{end}}" +
 		"{{if .ResourceVersion}} (last resourceVersion: {{.ResourceVersion}}){{end}}"
 	// DefaultLiveCommitMessageTemplate describes retained input resources.
-	DefaultLiveCommitMessageTemplate = "chore: sync {{.Count}} resource{{if ne .Count 1}}s{{end}}\n\n" +
+	DefaultLiveCommitMessageTemplate = "chore: sync {{.Count}} resource{{if ne .Count 1}}s{{end}}" +
+		"{{with .ChangeKey}} in change {{.}}{{end}}\n\n" +
 		"{{range .Resources -}}" +
 		"- [{{.Operation}}] {{.APIVersion}}/{{.Resource}}/{{.Namespace}}/{{.Name}}\n" +
 		"{{end -}}" +
@@ -785,10 +786,19 @@ type Event struct {
 	// the only assignment outside tests.
 	Attribution AttributionOutcome
 
-	// ChangeKey is the change the write belongs to, from the Audit-ID of the request attribution
-	// matched it to (ChangeKeyFromAuditID); empty for a keyless write, and whenever no request was
-	// matched. Stamped by attachAuthor with the author.
+	// ChangeKey is the change the write belongs to: from the Audit-ID of the request attribution
+	// matched it to (the GitTarget's spec.commit.changeKey pattern), or else from the
+	// configbutler.ai/change-key annotation that request set; empty for a keyless write, and whenever
+	// no request was matched. Stamped by attachAuthor with the author.
 	ChangeKey string
+
+	// Message is the commit message the write carried: the configbutler.ai/commit-message or
+	// kubernetes.io/change-cause annotation its request set (docs/design/change-carriers.md). A
+	// write that carries one is a save: the worker files the CommitRequest its author would have
+	// filed right after it. Empty for every other write.
+	Message string
+	// MessageFrom is where Message came from; empty when Message is.
+	MessageFrom MessageSource
 
 	// Path is the POSIX-like relative path prefix for this event's files.
 	// This comes from the GitTarget that claimed this event.

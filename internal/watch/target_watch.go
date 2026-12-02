@@ -1237,7 +1237,7 @@ func (m *Manager) routeLiveTargetWatchEvent(
 				"resource", event.Identifier.String())
 			return rv, nil
 		}
-		m.attachAuthor(ctx, &event, stream.key.GVR, u)
+		m.attachAuthor(ctx, &event, stream.key.GVR, u, gitDest)
 		// The gate re-checks after attribution, which waits on the audit grace: a stream retired or
 		// cancelled while an event was waiting for its author must not enqueue on the way out.
 		var routeErr error
@@ -1296,6 +1296,7 @@ func (m *Manager) attachAuthor(
 	event *git.Event,
 	gvr schema.GroupVersionResource,
 	u *unstructured.Unstructured,
+	gitDest types.ResourceReference,
 ) {
 	// A nil resolver is configured-author mode: nothing is attempted, and the event's zero
 	// Attribution is already AttributionNotAttempted — the constant is the empty string so that
@@ -1342,8 +1343,10 @@ func (m *Manager) attachAuthor(
 	if outcome == git.AttributionResolved {
 		event.UserInfo = userInfo
 		// The change the write belongs to travels in the matched request's Audit-ID, as the author
-		// does in its fact: any match names it, and no match names none.
-		event.ChangeKey = git.ChangeKeyFromAuditID(match.Fact.AuditID)
+		// does in its fact: any match names it, and no match names none. The GitTarget's pattern
+		// reads it; an Audit-ID without one leaves the annotation's key, if the write set one.
+		event.ChangeKey = m.changeKeyMatcher(ctx, gitDest).KeyFrom(match.Fact.AuditID)
+		carryChangeAnnotations(event, match)
 	}
 	tier := git.RequestMatch(match.Result)
 	switch {
@@ -1353,6 +1356,20 @@ func (m *Manager) attachAuthor(
 		tier = git.MatchAbsent
 	}
 	event.Requests = []git.ObservedRequest{observedRequest(event, u, tier, match.Fact)}
+}
+
+// carryChangeAnnotations takes what the matched request said about its change in its annotations:
+// a key, when its Audit-ID named none, and a message (docs/design/change-carriers.md). Only a fact of
+// this very version carries them. A fact found any other way, such as a removal's /last pointer, is an
+// earlier request's, and its message was saved with that request already.
+func carryChangeAnnotations(event *git.Event, match queue.AuthorResolution) {
+	if tier := git.RequestMatch(match.Result); tier != git.MatchUIDVersion && tier != git.MatchVersionOnly {
+		return
+	}
+	if event.ChangeKey == "" && git.ValidChangeKey(match.Fact.ChangeKey) {
+		event.ChangeKey = match.Fact.ChangeKey
+	}
+	event.Message, event.MessageFrom = git.MessageCarried(match.Fact.CommitMessage, match.Fact.ChangeCause)
 }
 
 // observedRequest is the record of the request attribution linked to the version u the event

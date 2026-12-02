@@ -459,6 +459,7 @@ jobs:
           path: |
             dist/crds.yaml
             dist/commitrequest-crd.yaml
+            dist/change-policy.yaml
             dist/install.yaml
             gitops-reverser.tgz
           if-no-files-found: error

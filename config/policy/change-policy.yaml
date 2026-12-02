@@ -1,0 +1,109 @@
+# A write names its change and its commit message with two annotations, and kubectl's own
+# kubernetes.io/change-cause says why it made it (docs/design/change-carriers.md). GitOps Reverser
+# sees one watch event per version and cannot tell which request set an annotation; admission can,
+# because it has oldObject. So this policy copies a value into the write's audit event only when that
+# write set or changed it, as the audit annotations change.configbutler.ai/key, /message and
+# /change-cause, where the author already is. A client cannot set an audit annotation.
+#
+# Install it on every cluster GitOps Reverser mirrors: the Helm chart installs it on its own cluster
+# (changePolicy.enabled), and the release ships it as change-policy.yaml for the others. It does
+# nothing to a write that carries none of the three annotations.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: change.configbutler.ai
+spec:
+  # A broken policy never blocks a write.
+  failurePolicy: Ignore
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["*"]
+        apiVersions: ["*"]
+        resources: ["*"]
+        operations: ["CREATE", "UPDATE"]
+  matchConditions:
+    - name: names-a-change
+      expression: >-
+        has(object.metadata.annotations) &&
+        ('configbutler.ai/change-key' in object.metadata.annotations ||
+         'configbutler.ai/commit-message' in object.metadata.annotations ||
+         'kubernetes.io/change-cause' in object.metadata.annotations)
+  variables:
+    - name: new
+      expression: object.metadata.annotations
+    - name: old
+      expression: >-
+        oldObject != null && has(oldObject.metadata.annotations)
+          ? oldObject.metadata.annotations : {}
+    # Set or changed by this write: the annotations stay on the object, and a later, unrelated
+    # write must not carry the old key and message.
+    - name: keySet
+      expression: >-
+        'configbutler.ai/change-key' in variables.new &&
+        (!('configbutler.ai/change-key' in variables.old) ||
+         variables.old['configbutler.ai/change-key'] != variables.new['configbutler.ai/change-key'])
+    - name: messageSet
+      expression: >-
+        'configbutler.ai/commit-message' in variables.new &&
+        (!('configbutler.ai/commit-message' in variables.old) ||
+         variables.old['configbutler.ai/commit-message'] != variables.new['configbutler.ai/commit-message'])
+    # kubectl's, never read from a Secret, where --record can hold a value a patch set, nor from a
+    # ReplicaSet, which the Deployment controller copies it onto.
+    - name: causeSet
+      expression: >-
+        !(request.resource.group == '' && request.resource.resource == 'secrets') &&
+        !(request.resource.group == 'apps' && request.resource.resource == 'replicasets') &&
+        'kubernetes.io/change-cause' in variables.new &&
+        (!('kubernetes.io/change-cause' in variables.old) ||
+         variables.old['kubernetes.io/change-cause'] != variables.new['kubernetes.io/change-cause'])
+    # The rules of CommitRequest.spec.message: at most 1024 characters, not blank (Unicode spaces
+    # count as blank, as in the CRD), no ASCII control
+    # character but newline, no line that starts with a trailer key GitOps Reverser writes, and no
+    # scissors line.
+    - name: messageOK
+      expression: >-
+        !variables.messageSet || (
+        size(variables.new['configbutler.ai/commit-message']) <= 1024 &&
+        variables.new['configbutler.ai/commit-message'].matches('[^\\s\\x{0085}\\x{00A0}\\x{1680}\\x{2000}-\\x{200A}\\x{2028}\\x{2029}\\x{202F}\\x{205F}\\x{3000}]') &&
+        !variables.new['configbutler.ai/commit-message'].matches('[\\x00-\\x09\\x0b-\\x1f\\x7f]') &&
+        !variables.new['configbutler.ai/commit-message'].matches('(?im)^(audit-[a-z0-9-]+|commit-request|change) *:') &&
+        !variables.new['configbutler.ai/commit-message'].contains('------------------------ >8 ------------------------'))
+    # The same rules for kubectl's, checked rather than enforced: it is kubectl's annotation, so a
+    # value that breaks them is not copied and the write goes through.
+    - name: causeUsable
+      expression: >-
+        variables.causeSet &&
+        size(variables.new['kubernetes.io/change-cause']) <= 1024 &&
+        variables.new['kubernetes.io/change-cause'].matches('[^\\s\\x{0085}\\x{00A0}\\x{1680}\\x{2000}-\\x{200A}\\x{2028}\\x{2029}\\x{202F}\\x{205F}\\x{3000}]') &&
+        !variables.new['kubernetes.io/change-cause'].matches('[\\x00-\\x09\\x0b-\\x1f\\x7f]') &&
+        !variables.new['kubernetes.io/change-cause'].matches('(?im)^(audit-[a-z0-9-]+|commit-request|change) *:') &&
+        !variables.new['kubernetes.io/change-cause'].contains('------------------------ >8 ------------------------')
+  validations:
+    - expression: >-
+        !variables.keySet || (
+        size(variables.new['configbutler.ai/change-key']) <= 63 &&
+        variables.new['configbutler.ai/change-key'].matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'))
+      message: >-
+        configbutler.ai/change-key must be a DNS label of at most 63 characters: lowercase letters,
+        digits and '-', starting and ending with a letter or digit
+    - expression: variables.messageOK
+      message: >-
+        configbutler.ai/commit-message must have at most 1024 characters and one that is not
+        whitespace, no control character but newline, no line starting with an Audit- key,
+        Commit-Request or Change followed by a colon, and no scissors line
+  auditAnnotations:
+    # An empty value is left out of the audit event.
+    - key: key
+      valueExpression: "string(variables.keySet ? variables.new['configbutler.ai/change-key'] : '')"
+    - key: message
+      valueExpression: "string(variables.messageSet && variables.messageOK ? variables.new['configbutler.ai/commit-message'] : '')"
+    - key: change-cause
+      valueExpression: "string(variables.causeUsable ? variables.new['kubernetes.io/change-cause'] : '')"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: change.configbutler.ai
+spec:
+  policyName: change.configbutler.ai
+  validationActions: ["Deny"]

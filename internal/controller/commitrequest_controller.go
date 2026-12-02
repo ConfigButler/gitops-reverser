@@ -179,6 +179,9 @@ type CommitRequestReconciler struct {
 	// Barrier holds a request back until the watch has queued every write accepted before it, so a
 	// save filed after its writes attaches after them. Nil attaches without waiting.
 	Barrier SaveBarrierFunc
+	// Filed remembers the requests the operator filed for writes that carried their message, which
+	// are served as the write's save (filed_saves.go). Nil serves every request as a person's.
+	Filed *FiledSaves
 
 	streamsOnce sync.Once
 	streams     *commitRequestStreams
@@ -195,7 +198,7 @@ type CommitRequestReconciler struct {
 // before this annotation existed carries none and is never deleted.
 const CommitRequestDeleteAfterAnnotation = configbutleraiv1alpha3.DeleteAfterAnnotation
 
-// +kubebuilder:rbac:groups=configbutler.ai,resources=commitrequests,verbs=get;list;watch;patch;delete
+// +kubebuilder:rbac:groups=configbutler.ai,resources=commitrequests,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=configbutler.ai,resources=commitrequests/status,verbs=get;update;patch
 
 // Reconcile takes one step of a CommitRequest on the control cluster.
@@ -210,7 +213,7 @@ func (r *CommitRequestReconciler) core() *commitRequestCore {
 	return &commitRequestCore{
 		reader: r.Client, finalizer: r.Finalizer, authors: r.Authors, streams: r.streams, ttl: r.TTL,
 		wakeFallback: r.Wakes.fallback(), inFlight: r.InFlight, barrier: r.Barrier, notes: &r.notes,
-		timings: &r.timings,
+		timings: &r.timings, filed: r.Filed,
 	}
 }
 

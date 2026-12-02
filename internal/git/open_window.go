@@ -46,6 +46,10 @@ type openWindow struct {
 	// Once set, whichever path finalizes the window uses it instead of the
 	// generated grouped-commit message, so an early cut-off still carries intent.
 	pendingMessage string
+	// carriedMessage is the message a write in this window carried, for which the worker filed a
+	// save (docs/design/change-carriers.md): at most one per window. A later write of the window
+	// that carries the same message files nothing; one carrying another is not saved with it.
+	carriedMessage string
 	// pendingCR identifies the CommitRequest attached to this window; at most one. On
 	// finalize its outcome is resolved (Committed once the carrying write pushes).
 	pendingCR *commitRequestID

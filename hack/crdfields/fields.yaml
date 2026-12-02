@@ -159,6 +159,13 @@ kinds:
       - path: commit.message
         default: the built-in templates
         doc: How commits are phrased. See [commit messages](commit-messages.md)
+      - path: commit.changeKey
+        skip: a block; its one field is listed below
+      - path: commit.changeKey.fromAuditID
+        default: "`chg-<key>.<n>`"
+        doc: >-
+          A regular expression whose one capture group reads the change key from a write's
+          `Audit-ID`. See [reading the key from your own audit IDs](#reading-the-key-from-your-own-audit-ids)
       - path: allowedCommitRequests
         doc: >-
           The `CommitRequest`s that may save this target's windows: `consumerNamespaces` on the

@@ -344,7 +344,8 @@ func (p PendingWrite) framedRequestMessage() (string, messageResolution) {
 	if err != nil {
 		log.Log.Error(err, "requestTemplate failed to render; committing the CommitRequest message verbatim",
 			"gitTarget", p.Target().Namespace+"/"+p.Target().Name)
-		return withTrailers(p.CommitMessage, p.liveMessageData().Trailers()), messageResolutionRequestFallback
+		return withTrailers(p.CommitMessage, p.liveMessageData().Trailers()),
+			messageResolutionRequestFallback
 	}
 	return framed, messageResolutionRequestTemplate
 }

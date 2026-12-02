@@ -314,6 +314,20 @@ spec:
                   last write or 1m after it opened, and the built-in message templates are
                   used.
                 properties:
+                  changeKey:
+                    description: ChangeKey sets how a write's Audit-ID names the change
+                      it belongs to.
+                    properties:
+                      fromAuditID:
+                        description: |-
+                          FromAuditID is a regular expression in Go's RE2 syntax with exactly
+                          one capture group, the change key. It must match the whole Audit-ID.
+                          The captured text must be a DNS label of at most 63 characters, or
+                          the write has no key. Omitted, the built-in 'chg-([^.]+)\..+'.
+                        maxLength: 512
+                        minLength: 1
+                        type: string
+                    type: object
                   message:
                     description: |-
                       Message sets the commit message templates. A template left empty uses the
@@ -346,9 +360,11 @@ spec:
                           - Account: the Observed, Strong, Weak and Unattributed record counts,
                             and AllObservedStrong, true when every record is strong.
                           - CommitRequest: the Namespace, Name and UID of that CommitRequest.
+                          - ChangeKey: the change key the writes carried, or empty.
 
-                          The built-in template ends with the trailer block after a blank line. A
-                          custom template has trailers only where it renders .Trailers.
+                          The built-in template names the change key in its subject, and ends
+                          with the trailer block after a blank line. A custom template has
+                          trailers only where it renders .Trailers.
 
                           Each resource has Operation, Group, Version, Resource, Kind, Namespace,
                           Name, APIVersion, ResourceVersion, Generation, Labels and Requests, its

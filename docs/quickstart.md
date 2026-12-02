@@ -154,6 +154,8 @@ To tear the demo down: `helm uninstall gitops-reverser -n gitops-reverser` and
 Enable audit attribution to use the Kubernetes actor as the Git author while keeping the
 committer unchanged. The [attribution setup guide](attribution-setup-guide.md) covers receiver
 configuration, API server delivery, and verification. It requires control over kube-apiserver settings.
+Attribution also lets a write say why it was made: see
+[explain your change where you make it](articles/explain-your-change.md).
 
 The audit ingress serves TLS with certificates cert-manager mints, so install cert-manager first,
 and wait until it is healthy *before* you enable attribution: the controller mounts the audit

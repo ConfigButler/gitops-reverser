@@ -106,6 +106,18 @@ func (s *commitWindows) forRequest(p *pendingCommitRequest) *openWindow {
 	return nil
 }
 
+// ofChange returns the open window of the request's change: its GitTarget, author and change key,
+// whichever request it is reserved for. It is the window a request that asks for the Next window
+// closes; forRequest is the one it may attach to.
+func (s *commitWindows) ofChange(p *pendingCommitRequest) *openWindow {
+	for _, w := range s.windows {
+		if p.sameAuthorAs(w) && p.changeKey == w.ChangeKey {
+			return w
+		}
+	}
+	return nil
+}
+
 // foreignTo returns the oldest open window of another author on the request's GitTarget, while none
 // the request may attach to is open, or nil. A window of the request's own author stands in no other
 // author's way, whatever its change key, and a window of another GitTarget never holds the request's

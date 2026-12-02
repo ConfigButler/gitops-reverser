@@ -180,7 +180,27 @@ type AuthorFact struct {
 	// truncated, aggregated, or metadata-only response — and when the set was larger than the cap,
 	// in which case the join falls back to scope matching, which is already correct.
 	UIDs []string `json:"uids,omitempty"`
+
+	// ChangeKey, CommitMessage and ChangeCause are what the write said about its change, copied into
+	// the audit event by the change.configbutler.ai ValidatingAdmissionPolicy only when this write
+	// set or changed the annotation (docs/design/change-carriers.md). They are evidence about the
+	// request, as AuditID is, so they travel with the fact that names its author. A client cannot
+	// set an audit annotation, which is what makes them worth reading.
+	//
+	// ChangeKey is configbutler.ai/change-key; CommitMessage is configbutler.ai/commit-message;
+	// ChangeCause is kubectl's kubernetes.io/change-cause.
+	ChangeKey     string `json:"changeKey,omitempty"`
+	CommitMessage string `json:"commitMessage,omitempty"`
+	ChangeCause   string `json:"changeCause,omitempty"`
 }
+
+// The audit annotations the change.configbutler.ai ValidatingAdmissionPolicy writes: an admission
+// policy's audit annotation is recorded as "<policy name>/<key>".
+const (
+	ChangeKeyAuditAnnotation     = "change.configbutler.ai/key"
+	CommitMessageAuditAnnotation = "change.configbutler.ai/message"
+	ChangeCauseAuditAnnotation   = "change.configbutler.ai/change-cause"
+)
 
 // errFactWithoutAuthor is what an entry violating the fact contract decodes to.
 var errFactWithoutAuthor = errors.New("attribution fact carries no author")
@@ -296,6 +316,9 @@ func AuthorFactFromEvent(
 	if !event.StageTimestamp.IsZero() {
 		fact.StageTimestamp = event.StageTimestamp.UTC().Format(time.RFC3339Nano)
 	}
+	fact.ChangeKey = event.Annotations[ChangeKeyAuditAnnotation]
+	fact.CommitMessage = event.Annotations[CommitMessageAuditAnnotation]
+	fact.ChangeCause = event.Annotations[ChangeCauseAuditAnnotation]
 	if collection {
 		describeCollection(ctx, &fact, event, uidCap)
 	}

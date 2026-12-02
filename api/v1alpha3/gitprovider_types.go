@@ -227,9 +227,11 @@ type CommitMessageSpec struct {
 	// - Account: the Observed, Strong, Weak and Unattributed record counts,
 	//   and AllObservedStrong, true when every record is strong.
 	// - CommitRequest: the Namespace, Name and UID of that CommitRequest.
+	// - ChangeKey: the change key the writes carried, or empty.
 	//
-	// The built-in template ends with the trailer block after a blank line. A
-	// custom template has trailers only where it renders .Trailers.
+	// The built-in template names the change key in its subject, and ends
+	// with the trailer block after a blank line. A custom template has
+	// trailers only where it renders .Trailers.
 	//
 	// Each resource has Operation, Group, Version, Resource, Kind, Namespace,
 	// Name, APIVersion, ResourceVersion, Generation, Labels and Requests, its

@@ -305,6 +305,19 @@ func TestCleanAnnotations(t *testing.T) {
 			},
 		},
 		{
+			// A write's change key and commit message describe that write, not the object; kubectl's
+			// change-cause is Kubernetes' own and stays.
+			name: "remove the change annotations, keep kubectl's change-cause",
+			input: map[string]string{
+				"configbutler.ai/change-key":     "checkout-limits",
+				"configbutler.ai/commit-message": "scale checkout for the peak",
+				"kubernetes.io/change-cause":     "scale checkout for the peak",
+			},
+			expected: map[string]string{
+				"kubernetes.io/change-cause": "scale checkout for the peak",
+			},
+		},
+		{
 			// The exact-key set exists precisely so these survive. A blanket
 			// `argocd.argoproj.io/` prefix strip would silently drop a user's sync
 			// ordering and hook declarations.

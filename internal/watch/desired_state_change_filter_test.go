@@ -145,6 +145,14 @@ func TestDesiredStateChangeFilter_ComparesWhatGitHolds(t *testing.T) {
 		"a retained annotation": func(o *unstructured.Unstructured) {
 			o.SetAnnotations(map[string]string{"note": "edited"})
 		},
+		// Kept out of Git, but a write that sets one says something about the change: it must reach
+		// attribution, which reads its message (docs/design/change-carriers.md).
+		"a commit message set": func(o *unstructured.Unstructured) {
+			o.SetAnnotations(map[string]string{"note": "kept", "configbutler.ai/commit-message": "scale for the peak"})
+		},
+		"a change key set": func(o *unstructured.Unstructured) {
+			o.SetAnnotations(map[string]string{"note": "kept", "configbutler.ai/change-key": "checkout-limits"})
+		},
 	}
 	for name, mutate := range changes {
 		t.Run(name+" routes", func(t *testing.T) {
@@ -172,6 +180,16 @@ func TestDesiredStateChangeFilter_ComparesWhatGitHolds(t *testing.T) {
 			})
 		},
 	}
+	t.Run("a commit message left as it was is unchanged", func(t *testing.T) {
+		f := newDesiredStateChangeFilter()
+		annotated := base()
+		annotated.SetAnnotations(map[string]string{"note": "kept", "configbutler.ai/commit-message": "why"})
+		require.True(t, offer(f, annotated, string(types.OperationCreate)))
+		again := base()
+		again.SetAnnotations(map[string]string{"note": "kept", "configbutler.ai/commit-message": "why"})
+		again.Object["status"] = map[string]interface{}{"phase": "Ready"}
+		assert.False(t, offer(f, again, update))
+	})
 	for name, mutate := range noOps {
 		t.Run(name+" is unchanged", func(t *testing.T) {
 			f := newDesiredStateChangeFilter()

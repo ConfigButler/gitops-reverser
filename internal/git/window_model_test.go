@@ -1005,7 +1005,7 @@ func (m *windowModel) close(w *modelWindow, reason windowFinalizeReason) {
 		p.message = withTrailers(w.save.message, modelTrailers(changes, w.key, w.save))
 		p.charge -= pendingWriteOverheadBytes
 	} else {
-		p.message = withTrailers(generatedMessage(changes), modelTrailers(changes, w.key, nil))
+		p.message = withTrailers(generatedMessage(changes, w.key), modelTrailers(changes, w.key, nil))
 	}
 	m.decide(p)
 }
@@ -1101,13 +1101,17 @@ func modelAccount(changes []modelEdit) modelCommitAccount {
 	return a
 }
 
-func generatedMessage(changes []modelEdit) string {
+func generatedMessage(changes []modelEdit, key string) string {
 	var b strings.Builder
 	plural := "s"
 	if len(changes) == 1 {
 		plural = ""
 	}
-	fmt.Fprintf(&b, "chore: sync %d resource%s\n\n", len(changes), plural)
+	fmt.Fprintf(&b, "chore: sync %d resource%s", len(changes), plural)
+	if key != "" {
+		fmt.Fprintf(&b, " in change %s", key)
+	}
+	b.WriteString("\n\n")
 	for _, edit := range changes {
 		fmt.Fprintf(&b, "- [%s] v1/configmaps/default/%s\n", edit.op, edit.obj)
 	}

@@ -208,6 +208,9 @@ type WorkerManager struct {
 	// windowRecorder keeps a CommitWindow record of every worker's commit windows. Set once at
 	// startup (SetWindowRecorder); nil in the CLI and in tests, which records nothing.
 	windowRecorder WindowRecorder
+	// saveFiler creates the CommitRequest of a save a write carried. Set once at startup
+	// (SetSaveFiler); nil in the CLI and in tests, which file none.
+	saveFiler SaveFiler
 
 	// applierAdmitted is the dispatcher's own check of whether a GitTarget may ask its applier claim's
 	// applier (authz.ApplierAdmitted), so a worker never flushes or holds an applier for a GitTarget
@@ -384,6 +387,14 @@ func (m *WorkerManager) SetWindowRecorder(recorder WindowRecorder) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.windowRecorder = recorder
+}
+
+// SetSaveFiler injects what creates the CommitRequest of a save a write carried
+// (docs/design/change-carriers.md). Called once at startup before any worker is created.
+func (m *WorkerManager) SetSaveFiler(filer SaveFiler) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.saveFiler = filer
 }
 
 // recordRemoteObservation is the delivery point for one branch's confirmed observation. Every
@@ -570,6 +581,7 @@ func (m *WorkerManager) startWorkerLocked(key BranchKey, req WorkerRequest, gitB
 	worker.applyRequester = m.applyRequester
 	worker.claimStatus = m.claimStatus
 	worker.windowRecorder = m.windowRecorder
+	worker.saveFiler = m.saveFiler
 	worker.initialSnapshots = m.initialSnapshots
 	worker.resyncRecheck = m.resyncRecheck
 	worker.applyBarrier = m.applyBarrier

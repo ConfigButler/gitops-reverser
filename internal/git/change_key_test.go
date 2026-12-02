@@ -52,6 +52,60 @@ func TestChangeKeyFromAuditID(t *testing.T) {
 	}
 }
 
+// defaultChangeKeyFromAuditID is the pattern a GitTarget without spec.commit.changeKey.fromAuditID
+// reads its keys with: ChangeKeyFromAuditID's rule, written as a pattern.
+const defaultChangeKeyFromAuditID = `chg-([^.]+)\..+`
+
+// The built-in pattern reads every case of ChangeKeyFromAuditID the way the built-in rule does, so a
+// GitTarget that spells the default out keeps its behavior.
+func TestChangeKeyMatcher_DefaultPatternIsTheBuiltInRule(t *testing.T) {
+	spelled, err := CompileChangeKeyPattern(defaultChangeKeyFromAuditID)
+	require.NoError(t, err)
+	builtIn, err := CompileChangeKeyPattern("")
+	require.NoError(t, err)
+	long := strings.Repeat("a", ChangeKeyMaxLength)
+	for _, id := range []string{
+		"chg-edit-1.1", "chg-a.b.c", "chg-0.x", "chg-" + long + ".1", "chg-tab-7.2f1c6c6e-6b5e",
+		"", "2f1c6c6e-6b5e-4c8e-9f0a-1b2c3d4e5f60", "trace-abc.1", "req.chg-edit.1", "chg-", "chg-.1",
+		"chg-x", "chg-x.", "CHG-x.1", "chg-X.1", "chg-x_y.1", "chg--x.1", "chg-x-.1", "chg-" + long + "a.1",
+	} {
+		assert.Equal(t, ChangeKeyFromAuditID(id), spelled.KeyFrom(id), "%q", id)
+		assert.Equal(t, ChangeKeyFromAuditID(id), builtIn.KeyFrom(id), "%q", id)
+	}
+	var none *ChangeKeyMatcher
+	assert.Equal(t, "edit-1", none.KeyFrom("chg-edit-1.1"), "a nil matcher is the built-in rule")
+}
+
+// A custom pattern matches the whole ID, captures the key in its one group, and leaves a write
+// keyless when the capture is not a change key.
+func TestChangeKeyMatcher_CustomPattern(t *testing.T) {
+	m, err := CompileChangeKeyPattern(`edit/([a-z0-9-]+)/.+`)
+	require.NoError(t, err)
+	assert.Equal(t, "checkout-limits", m.KeyFrom("edit/checkout-limits/2f1c6c6e"))
+	assert.Empty(t, m.KeyFrom("x-edit/checkout-limits/2f1c"), "the whole ID must match")
+	assert.Empty(t, m.KeyFrom("edit/checkout-limits/"), "the rest must not be empty")
+	assert.Empty(t, m.KeyFrom("chg-checkout.1"), "the built-in shape is not read beside a custom one")
+
+	named, err := CompileChangeKeyPattern(`(?:tab|win)-(?P<key>[^/]+)/\d+`)
+	require.NoError(t, err)
+	assert.Equal(t, "draft-7", named.KeyFrom("tab-draft-7/12"), "a named group is the key; (?:) groups do not count")
+	assert.Empty(t, named.KeyFrom("tab-Draft_7/12"), "a capture that is not a DNS label leaves the write keyless")
+}
+
+func TestCompileChangeKeyPattern_Refusals(t *testing.T) {
+	for pattern, want := range map[string]string{
+		`edit/.+`:                "0 capture groups",
+		`(edit)/([a-z]+)`:        "2 capture groups",
+		`edit/([a-z]+`:           "missing closing )",
+		`(a)\1`:                  "invalid escape",
+		strings.Repeat("a", 513): "longer than 512",
+	} {
+		_, err := CompileChangeKeyPattern(pattern)
+		require.Error(t, err, pattern)
+		assert.Contains(t, err.Error(), want, pattern)
+	}
+}
+
 // The schema of CommitRequest.spec.changeKey is the syntax the worker parses from an Audit-ID, so a
 // request can name every key a write can carry, and no other.
 func TestChangeKeyPattern_IsTheCRDRule(t *testing.T) {

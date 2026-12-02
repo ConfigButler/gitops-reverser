@@ -258,6 +258,22 @@ type GitTargetCommitSpec struct {
 	// built-in one.
 	// +optional
 	Message *CommitMessageSpec `json:"message,omitempty"`
+
+	// ChangeKey sets how a write's Audit-ID names the change it belongs to.
+	// +optional
+	ChangeKey *ChangeKeySpec `json:"changeKey,omitempty"`
+}
+
+// ChangeKeySpec sets how a write's Audit-ID header names its change key.
+type ChangeKeySpec struct {
+	// FromAuditID is a regular expression in Go's RE2 syntax with exactly
+	// one capture group, the change key. It must match the whole Audit-ID.
+	// The captured text must be a DNS label of at most 63 characters, or
+	// the write has no key. Omitted, the built-in 'chg-([^.]+)\..+'.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=512
+	FromAuditID string `json:"fromAuditID,omitempty"`
 }
 
 // CommitWindowTimers holds the two timers that close a GitTarget's commit

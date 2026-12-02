@@ -156,6 +156,7 @@ spec:
                 - TargetChanged
                 - SingleWindow
                 - FootprintFallback
+                - MessageChanged
                 - BufferLimit
                 - ResyncBeforeApply
                 - ForeignCommit
@@ -463,6 +464,8 @@ spec:
                         description: |-
                           Source is where the value came from: the GitTarget's spec.commit.window,
                           the attached CommitRequest's spec.window, or the built-in default.
+                          "CommitRequest" also marks the 5s hold of a window a write's message
+                          opened, until the CommitRequest GitOps Reverser files for it attaches.
                         enum:
                         - GitTarget
                         - CommitRequest
@@ -486,6 +489,8 @@ spec:
                         description: |-
                           Source is where the value came from: the GitTarget's spec.commit.window,
                           the attached CommitRequest's spec.window, or the built-in default.
+                          "CommitRequest" also marks the 5s hold of a window a write's message
+                          opened, until the CommitRequest GitOps Reverser files for it attaches.
                         enum:
                         - GitTarget
                         - CommitRequest

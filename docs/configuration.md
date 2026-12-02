@@ -119,6 +119,7 @@ The destination fields are immutable: to move a target, delete it and create a n
 | `commit.window.idleTimeout` | `5s` | Close a commit window after this much silence. `0s` commits every write on its own. See [the commit window](#the-commit-window-speccommitwindow) |
 | `commit.window.maxDuration` | `1m` | Close a commit window this long after it opened, however much keeps arriving |
 | `commit.message` | the built-in templates | How commits are phrased. See [commit messages](commit-messages.md) |
+| `commit.changeKey.fromAuditID` | `chg-<key>.<n>` | A regular expression whose one capture group reads the change key from a write's `Audit-ID`. See [reading the key from your own audit IDs](#reading-the-key-from-your-own-audit-ids) |
 | `allowedCommitRequests` | `[{"consumerNamespaces":{"from":"Same"}}]` | The `CommitRequest`s that may save this target's windows: `consumerNamespaces` on the cluster GitOps Reverser runs in, `sourceNamespaces` on the one it mirrors. See [who may save](#who-may-save-specallowedcommitrequests) |
 | `placement.byType` | the built-in path | Per-type path templates for new documents. See [where new resources are written](#where-new-resources-are-written-specplacement) |
 | `placement.default` | the built-in path | Catch-all path template for types with no `byType` entry |
@@ -3364,9 +3365,11 @@ then points at one request. GitOps Reverser itself never trusts an audit ID to b
 a request to the object version the API server answered with, and counts two requests that share an
 ID as two. kube-apiserver takes a client's `Audit-ID`
 header as the request's audit ID, so a client that sets its own headers (a browser app, a script, an
-agent through client-go's transport) can send it; `kubectl` cannot. Only that exact shape carries a
-key: the API server's own UUIDs, and any other ID a client sends, carry none, so nothing changes for
-a client that sends no `chg-` IDs.
+agent through client-go's transport) can send it; `kubectl` cannot, and names a change with an
+annotation instead ([naming a change on the write](#naming-a-change-on-the-write)). Only that exact
+shape carries a key, unless the `GitTarget` [reads another](#reading-the-key-from-your-own-audit-ids):
+the API server's own UUIDs, and any other ID a client sends, carry none, so nothing changes for a
+client that sends no `chg-` IDs.
 
 The key reaches GitOps Reverser with the write's author, from the same audit event, so a write whose
 author was not found carries no key either. Then:
@@ -3402,6 +3405,156 @@ and its [record](#commit-window-records) carries the key. A `CommitRequest` on a
 there, schema revision 5 or later. An older CRD drops `spec.changeKey` without an error unless the
 request is sent with strict field validation, as `kubectl` sends it by default, so a client that
 sends keys sets `fieldValidation=Strict` on the create.
+
+### Reading the key from your own audit IDs
+
+A client that already structures its audit IDs keeps its shape: the `GitTarget` names it with a
+regular expression whose one capture group is the key.
+
+```yaml
+apiVersion: configbutler.ai/v1alpha3
+kind: GitTarget
+spec:
+  commit:
+    changeKey:
+      fromAuditID: 'edit/([a-z0-9-]+)/.+'   # a browser app's edit/<key>/<request>
+```
+
+- The pattern is Go's RE2 syntax, and must match the whole `Audit-ID`.
+- It has exactly one capture group, the key. Write any other group as `(?:...)`; a named group is
+  fine.
+- The captured text must be a change key, or the write is keyless.
+- Omitted, the built-in shape above applies. A pattern replaces it: an ID in the built-in shape is
+  then keyless unless the pattern matches it too.
+- RE2 matches in time linear in the ID's length, whatever the pattern, so no pattern can stall the
+  worker.
+- A pattern that does not compile, or has no group or several, sets `Validated=False` with reason
+  `InvalidConfig`, naming the field.
+
+### Naming a change on the write
+
+A client that cannot set headers, `kubectl` and Helm among them, names its change on the object
+itself, and can say why it made it in the same write:
+
+| Annotation | Means |
+| --- | --- |
+| `configbutler.ai/change-key` | The write belongs to this change: a change key, as above |
+| `configbutler.ai/commit-message` | Save the change with this message: the rules of `spec.message` |
+| `kubernetes.io/change-cause` | kubectl's own, which `kubectl rollout history` shows: the message when the write sets no `configbutler.ai/commit-message` |
+
+```yaml
+metadata:
+  annotations:
+    configbutler.ai/commit-message: scale checkout to 6 for the peak (INC-4211)
+spec:
+  replicas: 6
+```
+
+```text
+$ kubectl apply -f checkout/
+$ git log -1 --format='%an  %s'
+Alice Jansen  scale checkout to 6 for the peak (INC-4211)
+```
+
+A message on the write is a save. GitOps Reverser creates the `CommitRequest` its author would have
+filed right after it, in the `GitTarget`'s namespace, named after the window, with the defaults
+(`attach: CurrentOrNext`, `maxDuration: 2s`). It is a request like any other: it has a status, an
+outcome and a `Commit-Request` trailer, and `configbutler.ai/message-from` says where its message
+came from. Its author is the write's, and no grant in `spec.allowedCommitRequests` is asked: the
+write was admitted already. A person's request with the same annotations is an ordinary request.
+
+Which change a message saves:
+
+- A key the write names, by `Audit-ID` or by `configbutler.ai/change-key`, picks the window. The
+  header wins over the annotation.
+- Otherwise, a window of the author that already holds the object. A `kubectl annotate` that says
+  why, right after the change it explains, is one commit with that change, as long as the window is
+  still open.
+- Otherwise the message keys a window of its own, `msg-` and 16 hex digits of its SHA-256, so a
+  folder applied with one message on every manifest is one change and one commit.
+- A window has one message, and each message commits the content written with it. A later write
+  with the same message is part of the same save. A write with another message closes the window
+  first (close reason `MessageChanged`), and so does a write with a message into a window a
+  person's request saves without one. A person's request whose window closed this way says so in
+  its `Ready` message.
+- A window a message opened is that message's save. A person's `CommitRequest` for the same author
+  and key is refused `SaveInProgress` while it is open, unless it asks for `attach: Next`, which
+  closes the window under its message; one that was already waiting for a window waits for the
+  next.
+
+The message rides the window from the write that carried it: whatever closes the window, the commit
+carries the message. The `CommitRequest` is bound to that one window and never takes a later one.
+If the window closed before the request reached it, as when another author's write touched the same
+file, the request takes the outcome of that window's commit, and its `Ready` message says the window
+closed first. That commit may not have a `Commit-Request` line for it.
+
+A message save collects for 2 seconds after its request attaches, like a `CommitRequest` with the
+default window. The request attaches once the operator has created it, and the window is held open
+for it for up to 5 seconds from the first write. Writes with the same
+message that arrive after the window closed start another window: an apply slower than that, or
+manifests applied one by one, is several commits under the same message. To save a change that
+takes longer, name it with `configbutler.ai/change-key` and no message on each write, then create a
+[`CommitRequest`](#commitrequest) with that `spec.changeKey` when you are done.
+
+`kubernetes.io/change-cause` is the fallback: when a write sets no `configbutler.ai/commit-message`,
+a change-cause it set or changed is the message, read as the text it holds. Set it with
+`kubectl annotate deployment/checkout kubernetes.io/change-cause="..."`, or in a manifest.
+
+kubectl's deprecated `--record` flag, still accepted by kubectl 1.37, writes its command line into
+the same annotation. Nothing in GitOps Reverser knows the flag, so the command line is the commit's
+subject, as written:
+
+```text
+$ kubectl set image deployment/checkout app=shop:1.4.2 --record
+Flag --record has been deprecated, --record will be removed in the future
+$ git log -1 --format='%s'
+kubectl set image deployment/checkout app=shop:1.4.2 --record=true
+```
+
+`configbutler.ai/commit-message` wins when a write sets both. Our two annotations are kept out of
+Git: they describe the write, not the object. `kubernetes.io/change-cause` stays in the file, as
+Kubernetes' own annotation that people keep in manifests on purpose.
+
+Limits, all from reading the write, not the object:
+
+- **Only a write that set or changed a value carries it.** Applying the same file again carries no
+  key and no message; a new change needs a new message or key. A delete carries no object, and so no
+  annotation.
+- **A message that comes after the window closed** saves nothing of ours, since our annotations
+  change nothing in Git. A late `kubernetes.io/change-cause` is a commit of its own, holding the
+  annotation line.
+- **The values stay on the live object**, where kubectl and Helm put them.
+- `kubernetes.io/change-cause` is not read from a Secret, where `--record` keeps the values a
+  `kubectl patch` typed, nor from a ReplicaSet, which the Deployment controller copies it onto.
+- **`kubectl rollout undo` restores an earlier message.** The Deployment controller copies the
+  annotations onto each ReplicaSet, and the undo copies the old ReplicaSet's back, so the rollback
+  commits under the reason of the revision it restores. A later annotation cannot replace that
+  subject: a second message closes the rollback's window, and only a `change-cause` change commits,
+  as a commit of its own. To give a rollback its own reason, roll back by applying the earlier
+  manifest with a `configbutler.ai/commit-message` of its own.
+
+#### The change policy
+
+The annotations reach GitOps Reverser through the `change.configbutler.ai`
+`ValidatingAdmissionPolicy`. GitOps Reverser sees one watch event per version and cannot tell which
+request set an annotation; admission can, because it sees the object before and after. The policy
+copies a value into the write's audit event, beside its author, only when that write set or changed
+it, and denies a bad key or `configbutler.ai/commit-message` with a message that says why:
+
+```text
+$ kubectl apply -f checkout.yaml
+The deployments "checkout" is invalid: : ValidatingAdmissionPolicy 'change.configbutler.ai' with
+binding 'change.configbutler.ai' denied request: configbutler.ai/change-key must be a DNS label ...
+```
+
+A bad `kubernetes.io/change-cause` is kubectl's, so it is not copied, and the write goes through. The
+policy does nothing to a write that carries none of the three annotations, and a broken policy never
+blocks a write (`failurePolicy: Ignore`).
+
+- **The cluster GitOps Reverser runs in:** the Helm chart installs it with attribution on
+  (`attribution.changePolicy.enabled`, on by default).
+- **Every other cluster a `KubeProvider` mirrors:** apply the release's `change-policy.yaml` there.
+  GitOps Reverser never writes to a source cluster outside its applier.
 
 ### When there is nothing to commit
 

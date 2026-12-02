@@ -68,6 +68,27 @@ func TestValidateCommitConfig(t *testing.T) {
 			},
 			saysA: "{{.ResourceVersion}}",
 		},
+		{
+			name: "a change-key pattern with one group",
+			spec: &configbutleraiv1alpha3.GitTargetCommitSpec{
+				ChangeKey: &configbutleraiv1alpha3.ChangeKeySpec{FromAuditID: `edit/([a-z0-9-]+)/.+`},
+			},
+			ok: true,
+		},
+		{
+			name: "a change-key pattern without a group",
+			spec: &configbutleraiv1alpha3.GitTargetCommitSpec{
+				ChangeKey: &configbutleraiv1alpha3.ChangeKeySpec{FromAuditID: `edit/.+`},
+			},
+			saysA: "spec.commit.changeKey.fromAuditID: has 0 capture groups",
+		},
+		{
+			name: "a change-key pattern that does not compile",
+			spec: &configbutleraiv1alpha3.GitTargetCommitSpec{
+				ChangeKey: &configbutleraiv1alpha3.ChangeKeySpec{FromAuditID: `edit/([a-z]+`},
+			},
+			saysA: "spec.commit.changeKey.fromAuditID",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			target := &configbutleraiv1alpha3.GitTarget{}

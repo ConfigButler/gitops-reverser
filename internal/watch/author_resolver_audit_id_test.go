@@ -14,6 +14,7 @@ import (
 
 	"github.com/ConfigButler/gitops-reverser/internal/git"
 	"github.com/ConfigButler/gitops-reverser/internal/queue"
+	"github.com/ConfigButler/gitops-reverser/internal/types"
 )
 
 // TestAuthorResolver_TheMatchedFactCarriesTheClientsAuditID pins the seam the commit account
@@ -101,7 +102,7 @@ func TestAttachAuthor_RecordsTheRequestItLinked(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			m := &Manager{AuthorResolver: tc.resolver}
 			event := git.Event{Operation: "UPDATE", SourceCluster: "default/local"}
-			m.attachAuthor(context.Background(), &event, configmapsResolverGVR, object)
+			m.attachAuthor(context.Background(), &event, configmapsResolverGVR, object, types.ResourceReference{})
 
 			want := tc.want
 			want.Retained, want.UID, want.ResourceVersion, want.Source = true, "uid-1", "101", "default/local"
@@ -142,7 +143,7 @@ func TestAttachAuthor_TheMatchedAuditIDGivesTheChangeKey(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			m := &Manager{AuthorResolver: tc.resolver}
 			event := git.Event{Operation: tc.operation, SourceCluster: "default/local"}
-			m.attachAuthor(context.Background(), &event, configmapsResolverGVR, object)
+			m.attachAuthor(context.Background(), &event, configmapsResolverGVR, object, types.ResourceReference{})
 			assert.Equal(t, tc.want, event.ChangeKey)
 		})
 	}
@@ -208,7 +209,7 @@ func TestAttachAuthor_ANoOpPatchLinksPreciselyWithoutMakingTheVersion(t *testing
 	object.SetResourceVersion("101")
 	m := &Manager{AuthorResolver: onRoute{resolver, indexTestRoute}}
 	event := git.Event{Operation: "UPDATE"}
-	m.attachAuthor(context.Background(), &event, configmapsResolverGVR, object)
+	m.attachAuthor(context.Background(), &event, configmapsResolverGVR, object, types.ResourceReference{})
 
 	require.Len(t, event.Requests, 1)
 	record := event.Requests[0]

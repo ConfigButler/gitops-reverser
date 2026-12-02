@@ -216,6 +216,7 @@ func (l *branchWorkerEventLoop) handleAttachCommitRequest(req *AttachCommitReque
 		gitTargetNamespace: req.GitTargetNamespace,
 		changeKey:          req.ChangeKey,
 		message:            req.Message,
+		boundWindow:        req.Window,
 		seq:                l.crSeq,
 		attachDeadline:     l.w.now().Add(req.AttachTimeout),
 		idleTimeout:        req.IdleTimeout,
@@ -223,11 +224,14 @@ func (l *branchWorkerEventLoop) handleAttachCommitRequest(req *AttachCommitReque
 		commitEmpty:        req.CommitEmpty,
 		catchUpNow:         req.CatchUpNow,
 	}
-	if earlier := l.saveInProgress(pcr, req.Attach); earlier != nil {
+	if l.followClosedWindow(pcr) {
+		return
+	}
+	if earlier := l.saveInProgress(pcr, req.Attach); earlier != "" {
 		l.w.recordCommitRequestOutcome(id, FinalizeResult{Branch: l.w.Branch, Outcome: FinalizeSaveInProgress})
 		l.w.Log.Info("CommitRequest refused: an earlier save of the same author and change key on the GitTarget "+
 			"is in progress",
-			"request", id.Namespace+"/"+id.Name, "earlier", earlier.id.Namespace+"/"+earlier.id.Name,
+			"request", id.Namespace+"/"+id.Name, "earlier", earlier,
 			"author", req.Author.Username, "changeKey", req.ChangeKey,
 			"target", req.GitTargetNamespace+"/"+req.GitTargetName)
 		return
@@ -249,15 +253,18 @@ func (l *branchWorkerEventLoop) handleAttachCommitRequest(req *AttachCommitReque
 		// CommitEmpty, record an empty commit while another author's work is in flight.
 		pcr.sawForeignWindow = true
 	}
-	window := l.windows.forRequest(pcr)
-	if window == nil {
+	if req.Attach == v1alpha3.AttachNext {
+		// Start clean: close the author's window of the change under whatever message it already
+		// carries, including one another request attached or a write's message filed a save for, and
+		// wait for a write to open the next. The registration above is what makes this happen once
+		// per request.
+		if window := l.windows.ofChange(pcr); window != nil {
+			l.finalizeWindow(window, windowFinalizeReasonAttachNext)
+		}
 		return
 	}
-	if req.Attach == v1alpha3.AttachNext {
-		// Start clean: close the author's window under whatever message it already carries,
-		// including one another request attached, and wait for a write to open the next. The
-		// registration above is what makes this happen once per request.
-		l.finalizeWindow(window, windowFinalizeReasonAttachNext)
+	window := l.windows.forRequest(pcr)
+	if window == nil {
 		return
 	}
 	if window.pendingCR == nil {
@@ -267,28 +274,41 @@ func (l *branchWorkerEventLoop) handleAttachCommitRequest(req *AttachCommitReque
 	}
 }
 
-// saveInProgress returns the earlier request a newly registered one would race for one window, or nil.
-// That is one of the same author and change key on the same GitTarget (sameSaver) that is still
-// waiting for a window, or that is collecting an open window. A request that asks for the Next window
-// does not race one that is collecting: it closes that window under the earlier request's message
-// first. A request already waiting for its push holds no window, so it races nothing.
-func (l *branchWorkerEventLoop) saveInProgress(
-	pcr *pendingCommitRequest, attach v1alpha3.AttachPolicy,
-) *pendingCommitRequest {
+// saveInProgress names the earlier save a newly registered request would race for one window, or
+// returns "". That is a request of the same author and change key on the same GitTarget (sameSaver)
+// that is still waiting for a window, or that is collecting an open window, or a save a write's message
+// filed for an open window whose request has not attached yet (awaitsFiledRequest): that window is
+// taken as surely as one a request is attached to. A request that asks for the Next window does not
+// race one that is collecting: it closes that window under the earlier save's message first. A request
+// already waiting for its push holds no window, so it races nothing, and neither does a filed request:
+// only its own window is open to it.
+func (l *branchWorkerEventLoop) saveInProgress(pcr *pendingCommitRequest, attach v1alpha3.AttachPolicy) string {
+	if pcr.boundWindow != "" {
+		return ""
+	}
 	now := l.w.now()
 	for _, earlier := range l.pendingCRs {
 		if !earlier.sameSaver(pcr) {
 			continue
 		}
 		if earlier.waiting(now) {
-			return earlier
+			return earlier.id.Namespace + "/" + earlier.id.Name
 		}
 		collecting := earlier.attached && l.windows.carrying(earlier.id) != nil
 		if collecting && attach != v1alpha3.AttachNext {
-			return earlier
+			return earlier.id.Namespace + "/" + earlier.id.Name
 		}
 	}
-	return nil
+	if attach == v1alpha3.AttachNext {
+		return ""
+	}
+	for _, window := range l.windows.all() {
+		if window.awaitsFiledRequest() && pcr.sameAuthorAs(window) && pcr.changeKey == window.ChangeKey {
+			// The filed request is named after its window.
+			return window.GitTargetNamespace + "/" + window.name
+		}
+	}
+	return ""
 }
 
 // serviceCommitRequests runs after every loop wake: note foreign windows, resolve waiting requests
@@ -379,12 +399,16 @@ func (l *branchWorkerEventLoop) attachWaitingCommitRequests() {
 // from now on, so it moves into the window's charge.
 func (l *branchWorkerEventLoop) attachToWindow(window *openWindow, pcr *pendingCommitRequest) {
 	now := l.w.now()
+	// A window a save was filed for holds that save's message, and its charge, already.
+	carried := window.pendingCR == nil && window.carriedMessage != "" && window.pendingMessage == pcr.message
 	window.pendingMessage = pcr.message
 	id := pcr.id
 	window.pendingCR = &id
 	pcr.attached = true
 	pcr.attachedAt = now
-	l.windows.charge(window, attachCharge(pcr.message))
+	if !carried {
+		l.windows.charge(window, attachCharge(pcr.message))
+	}
 	timers := windowTimers{noIdle: pcr.idleTimeout == nil, maxAt: now.Add(pcr.maxDuration)}
 	if pcr.idleTimeout != nil {
 		timers.idle = *pcr.idleTimeout
@@ -551,6 +575,7 @@ func (l *branchWorkerEventLoop) resolveCommitRequest(id commitRequestID, result 
 			result.Window = &WindowName{Name: pcr.window, Namespace: pcr.gitTargetNamespace}
 		}
 		result.EarlierWindows = pcr.earlierWindows
+		result.FiledWindowClosed = pcr.closedBeforeAttach
 	}
 	result.Timing.ResolvedAt = l.w.now()
 	l.w.recordCommitRequestOutcome(id, result)

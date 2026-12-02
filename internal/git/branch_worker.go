@@ -152,7 +152,9 @@ type BranchWorker struct {
 	// windowRecorder keeps a CommitWindow record of each window the loop decides about
 	// (window_recorder.go); nil records nothing.
 	windowRecorder WindowRecorder
-	inbox          applyInbox
+	// saveFiler creates the CommitRequest of a save a write carried (save_filing.go); nil files none.
+	saveFiler SaveFiler
+	inbox     applyInbox
 	// applyWake wakes the loop to service the appliers without queueing a work item: an attempt
 	// reported back.
 	applyWake chan struct{}
@@ -466,6 +468,9 @@ const (
 	// windowFinalizeReasonSingleWindow closes a window before a write of another author once the worker
 	// holds one window at a time, after a footprint fallback.
 	windowFinalizeReasonSingleWindow windowFinalizeReason = "single-window"
+	// windowFinalizeReasonMessageChanged closes a window that saves one message before a write that
+	// carries another (save_filing.go): a window has one message, so that write starts the next.
+	windowFinalizeReasonMessageChanged windowFinalizeReason = "message-changed"
 )
 
 // closedEarly reports whether a window closed for this reason was cut short by a write outside it, by
@@ -474,7 +479,7 @@ const (
 func (r windowFinalizeReason) closedEarly() bool {
 	switch r {
 	case windowFinalizeReasonPathConflict, windowFinalizeReasonTargetChanged, windowFinalizeReasonUnprovenFootprint,
-		windowFinalizeReasonSingleWindow, windowFinalizeReasonFootprintFallback:
+		windowFinalizeReasonSingleWindow, windowFinalizeReasonFootprintFallback, windowFinalizeReasonMessageChanged:
 		return true
 	case windowFinalizeReasonUnspecified, windowFinalizeReasonIdleTimeout, windowFinalizeReasonMaxDuration,
 		windowFinalizeReasonAttachNext, windowFinalizeReasonResyncBeforeApply, windowFinalizeReasonBufferLimit,
@@ -1150,6 +1155,9 @@ type branchWorkerEventLoop struct {
 	// window opens (then it attaches to it) or its attach deadline passes.
 	// Loop-goroutine only.
 	pendingCRs map[commitRequestID]*pendingCommitRequest
+	// filedClosed remembers the windows a save was filed for that closed before its request attached,
+	// and how their writes ended (save_filing.go), so the request takes that outcome rather than waiting.
+	filedClosed filedWindowsClosed
 	// savedCatchUps is the CommitRequests, by GitTarget, whose pushed commit asked their applier to
 	// catch up at once (catchUp: AfterPush), with that commit, until the appliers are next listed
 	// (takeReasons, save_apply.go).
@@ -1414,8 +1422,12 @@ func (l *branchWorkerEventLoop) handleLiveEvents(request *WriteRequest) {
 // finalizing it as identity, the byte cap or a zero window require.
 func (l *branchWorkerEventLoop) appendLiveEvent(event Event) {
 	{
-		// Closes the windows the write cannot sit beside first (window_admission.go).
-		proven := l.admitWrite(event)
+		// A write that carries a message is saved under the key it is given here, before anything
+		// decides its window (save_filing.go).
+		rekey := l.keyMessageWrite(&event)
+		// Closes the windows the write cannot sit beside first, a window of another message among
+		// them (window_admission.go).
+		proven := l.admitWrite(&event, rekey)
 
 		window := l.windows.forWrite(event)
 		opened := false
@@ -1458,6 +1470,11 @@ func (l *branchWorkerEventLoop) appendLiveEvent(event Event) {
 		}
 		window.lastWriteAt = l.w.now()
 		l.windows.charge(window, eventRetainedCharge(&stored))
+		// Before the timers are looked at, and before the write is recorded with them, a save the write
+		// carried holds its window open; and before a waiting request is attached, so the window keeps
+		// the message written with its content: a window a save was filed for is that save's
+		// request's (awaitsFiledRequest).
+		l.fileCarriedSave(window, event)
 		l.recordWindowWrite(window, event, opened)
 
 		if opened {
@@ -1684,6 +1701,7 @@ func (l *branchWorkerEventLoop) finalizeWindow(window *openWindow, reason window
 	l.w.recordWindowClosed(window, reason)
 	l.recordWindowClosed(window, reason)
 	l.closeChangeWindow(window)
+	l.rememberFiledWindowClosed(window, reason)
 	events := window.orderedEvents()
 	windowAuthor := window.Author
 	targetName, targetNamespace := window.GitTarget, window.GitTargetNamespace
@@ -1742,7 +1760,7 @@ func (l *branchWorkerEventLoop) finalizeWindow(window *openWindow, reason window
 	ref := window.ref()
 	if pendingWrite.Target().Suspend {
 		// A suspended target still writes, so its scan stays fresh, but it commits nothing.
-		l.w.recordWindowEnded(ref, configv1alpha3.CommitWindowOutcomeDropped, "the GitTarget is suspended")
+		l.recordWindowEnded(ref, configv1alpha3.CommitWindowOutcomeDropped, "the GitTarget is suspended")
 	} else {
 		pendingWrite.window = ref
 	}
@@ -1775,6 +1793,11 @@ func (l *branchWorkerEventLoop) closeChangeWindow(window *openWindow) {
 			l.finishChange(pcr)
 			return
 		}
+	}
+	if window.awaitsFiledRequest() && window.name != "" {
+		// A save finishes the change here, though its request has not arrived: what closed before it is
+		// kept for that request (rememberFiledWindowClosed), and a later window of the key is not.
+		return
 	}
 	l.changes.closed(window)
 }
@@ -1832,7 +1855,7 @@ func (l *branchWorkerEventLoop) gateBuiltWindow(
 // attached CommitRequest as Failed so the controller does not poll forever.
 func (l *branchWorkerEventLoop) dropWindow(window *openWindow, pendingCR *commitRequestID, cause error) {
 	l.windows.remove(window)
-	l.w.recordWindowEnded(window.ref(), configv1alpha3.CommitWindowOutcomeDropped, cause.Error())
+	l.recordWindowEnded(window.ref(), configv1alpha3.CommitWindowOutcomeDropped, cause.Error())
 	if pendingCR != nil {
 		l.resolveCommitRequest(*pendingCR, FinalizeResult{Branch: l.w.Branch, Err: cause})
 	}
@@ -3137,7 +3160,7 @@ func (r windowFinalizeReason) metricLabel() string {
 		windowFinalizeReasonBufferLimit, windowFinalizeReasonResyncBeforeApply, windowFinalizeReasonShutdown,
 		windowFinalizeReasonForeignCommit, windowFinalizeReasonApplyDue, windowFinalizeReasonPathConflict,
 		windowFinalizeReasonFootprintFallback, windowFinalizeReasonTargetChanged, windowFinalizeReasonUnprovenFootprint,
-		windowFinalizeReasonSingleWindow, windowFinalizeReasonUnspecified:
+		windowFinalizeReasonSingleWindow, windowFinalizeReasonMessageChanged, windowFinalizeReasonUnspecified:
 		return strings.ReplaceAll(string(r), "-", "_")
 	default:
 		return "unspecified"
@@ -3158,7 +3181,7 @@ func (w *BranchWorker) recordWindowClosed(window *openWindow, reason windowFinal
 	}
 	if telemetry.GitCommitWindowsTotal != nil {
 		source := windowTimerSourceTarget
-		if window.pendingCR != nil {
+		if window.pendingCR != nil || window.awaitsFiledRequest() {
 			source = windowTimerSourceCommitRequest
 		}
 		telemetry.GitCommitWindowsTotal.Add(ctx, 1, metric.WithAttributes(append(target,

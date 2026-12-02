@@ -7,6 +7,31 @@ guidance that the changelog's breaking-change entries link to.
 We are pre-1.0, so breaking changes bump the **minor** version (release-please is configured with
 `bump-minor-pre-major`) rather than the major. Read the relevant entry before upgrading across it.
 
+## Annotations name a change and save it
+
+With attribution on, the Helm chart installs the `change.configbutler.ai` `ValidatingAdmissionPolicy`
+(`attribution.changePolicy.enabled`, on by default), and so does `config/`. It changes what some
+writes do
+([naming a change on the write](configuration.md#naming-a-change-on-the-write)):
+
+- **A write that sets or changes `kubernetes.io/change-cause` is a save.** `kubectl annotate` of a
+  change-cause, a manifest that sets one, or kubectl's deprecated `--record` now commits the
+  author's change under that text, through a `CommitRequest` GitOps Reverser creates, where it used
+  to wait for the window's timers and a generated message. The commit closes about 2 seconds after
+  the request GitOps Reverser files for the write attaches. To keep the old behavior, set
+  `attribution.changePolicy.enabled: false`, or delete the policy.
+- **A bad `configbutler.ai/change-key` or `configbutler.ai/commit-message` is refused** by the API
+  server, with a message that says why. Neither annotation meant anything before, so only an object
+  that already carries one with a value that breaks the rules is affected, and only when a write
+  changes that value.
+- **The operator creates `CommitRequest`s** in a `GitTarget`'s namespace: its role gains `create` on
+  `commitrequests`.
+- **A source cluster** needs the release's `change-policy.yaml` applied for its writes to carry
+  annotations; without it nothing changes there.
+
+The default `liveTemplate` subject now names a keyed change: `chore: sync 1 resource in change
+<key>`. A keyless commit's subject is as before.
+
 ## Commit messages end with trailers
 
 A commit's message ends with its [trailers](commit-messages.md#commit-trailers) after a blank line:
