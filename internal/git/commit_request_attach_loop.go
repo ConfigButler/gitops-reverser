@@ -216,7 +216,6 @@ func (l *branchWorkerEventLoop) handleAttachCommitRequest(req *AttachCommitReque
 		gitTargetNamespace: req.GitTargetNamespace,
 		changeKey:          req.ChangeKey,
 		message:            req.Message,
-		messageFrom:        req.MessageFrom,
 		boundWindow:        req.Window,
 		seq:                l.crSeq,
 		attachDeadline:     l.w.now().Add(req.AttachTimeout),
@@ -387,7 +386,6 @@ func (l *branchWorkerEventLoop) attachToWindow(window *openWindow, pcr *pendingC
 	// A window a save was filed for holds that save's message, and its charge, already.
 	carried := window.pendingCR == nil && window.carriedMessage != "" && window.pendingMessage == pcr.message
 	window.pendingMessage = pcr.message
-	window.pendingMessageFrom = pcr.messageFrom
 	id := pcr.id
 	window.pendingCR = &id
 	pcr.attached = true
@@ -506,10 +504,9 @@ func (w *BranchWorker) buildEmptyCommitWrite(
 	}
 	id := pcr.id
 	return &PendingWrite{
-		Kind:              PendingWriteEmptyCommit,
-		CommitMessage:     pcr.message,
-		CommitMessageFrom: pcr.messageFrom,
-		ChangeKey:         pcr.changeKey,
+		Kind:          PendingWriteEmptyCommit,
+		CommitMessage: pcr.message,
+		ChangeKey:     pcr.changeKey,
 		CommitConfig: ResolveCommitConfig(provider.Spec.Commit).
 			WithTargetMessage(metadata.CommitMessage),
 		Signer:             signer,

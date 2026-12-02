@@ -347,9 +347,6 @@ type PendingWrite struct {
 	Kind          PendingWriteKind
 	Events        []Event
 	CommitMessage string
-	// CommitMessageFrom is where CommitMessage came from, when the operator filed the save for a
-	// write that carried it; empty for a request a person filed and for every generated message.
-	CommitMessageFrom MessageSource
 	// ChangeKey is the change the write commits: its window's key, or the key of the CommitRequest an
 	// empty commit records. Empty for every other write.
 	ChangeKey          string
@@ -1049,10 +1046,6 @@ type LiveCommitMessageData struct {
 	// ResourceRef's own comment gives about the placement vocabulary: a reader should not have to
 	// learn two vocabularies to describe one commit. One sample builder then serves both renders.
 	RequestMessage string
-	// RequestMessageFrom is where RequestMessage came from, for a save the operator filed for a write
-	// that carried its message: "commit-message", "change-cause" or "recorded-command". Empty for a
-	// CommitRequest a person filed. The default framing puts "chore: " before a recorded command.
-	RequestMessageFrom string
 	// CommitRequest names the save attached to the commit's window, whether or not it set the
 	// message; every field is empty when no save is attached.
 	CommitRequest CommitRequestRef

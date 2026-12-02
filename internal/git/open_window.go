@@ -46,8 +46,6 @@ type openWindow struct {
 	// Once set, whichever path finalizes the window uses it instead of the
 	// generated grouped-commit message, so an early cut-off still carries intent.
 	pendingMessage string
-	// pendingMessageFrom is where pendingMessage came from (AttachCommitRequest.MessageFrom).
-	pendingMessageFrom MessageSource
 	// carriedMessage is the message a write in this window carried, for which the worker filed a
 	// save (docs/design/change-carriers.md): at most one per window. A later write of the window
 	// that carries the same message files nothing; one carrying another is not saved with it.

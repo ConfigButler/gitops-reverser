@@ -68,7 +68,6 @@ func (p PendingWrite) liveMessageData() LiveCommitMessageData {
 	data := buildLiveCommitMessageData(p.Author(), p.Target().Name, p.CommitMessage,
 		unchangedNotRetained(p.Events, p.changedBy))
 	data.ChangeKey = p.ChangeKey
-	data.RequestMessageFrom = string(p.CommitMessageFrom)
 	if p.CommitRequest != nil {
 		data.CommitRequest = CommitRequestRef{
 			Namespace: p.CommitRequest.Namespace, Name: p.CommitRequest.Name, UID: p.CommitRequest.UID,

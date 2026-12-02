@@ -263,12 +263,9 @@ type CommitMessageSpec struct {
 
 	// RequestTemplate is the Go template that frames a CommitRequest's message. It
 	// is used only for a commit whose CommitRequest supplied a message, and gets
-	// liveTemplate's fields plus RequestMessage, the message as written, and
-	// RequestMessageFrom: "commit-message", "change-cause" or
-	// "recorded-command" for a save a write's annotation carried, empty
-	// otherwise. Template syntax inside the message stays literal. Omitted, the
-	// message is committed as written, with "chore: " before a recorded
-	// command, then the trailer block after a blank line. A template that
+	// liveTemplate's fields plus RequestMessage, the message as written; template
+	// syntax inside the message stays literal. Omitted, the message is committed
+	// as written, then the trailer block after a blank line. A template that
 	// never renders RequestMessage is rejected, and one that fails at commit
 	// time commits the message as written, then the trailer block.
 	// +optional

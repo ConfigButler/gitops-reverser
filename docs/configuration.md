@@ -3440,7 +3440,7 @@ itself, and can say why it made it in the same write:
 | --- | --- |
 | `configbutler.ai/change-key` | The write belongs to this change: a change key, as above |
 | `configbutler.ai/commit-message` | Save the change with this message: the rules of `spec.message` |
-| `kubernetes.io/change-cause` | kubectl's own, which `kubectl rollout history` shows: read as a message |
+| `kubernetes.io/change-cause` | kubectl's own, which `kubectl rollout history` shows: the message when the write sets no `configbutler.ai/commit-message` |
 
 ```yaml
 metadata:
@@ -3467,9 +3467,9 @@ Which change a message saves:
 
 - A key the write names, by `Audit-ID` or by `configbutler.ai/change-key`, picks the window. The
   header wins over the annotation.
-- Otherwise, a window of the author that already holds the object. `kubectl scale --record` writes
-  the scale, then the annotation in a second request, and `kubectl annotate` of a change-cause
-  follows the change it explains: either is one commit, as long as the window is still open.
+- Otherwise, a window of the author that already holds the object. A `kubectl annotate` that says
+  why, right after the change it explains, is one commit with that change, as long as the window is
+  still open.
 - Otherwise the message keys a window of its own, `msg-` and 16 hex digits of its SHA-256, so a
   folder applied with one message on every manifest is one change and one commit.
 - A window has one message. A later write with the same message is part of the same save. A write
@@ -3488,23 +3488,20 @@ one over minutes, is two commits under the same message. To save a change that t
 with `configbutler.ai/change-key` and no message on each write, then create a
 [`CommitRequest`](#commitrequest) with that `spec.changeKey` when you are done.
 
-kubectl fills `kubernetes.io/change-cause` in two ways, and both are read:
+`kubernetes.io/change-cause` is the fallback: when a write sets no `configbutler.ai/commit-message`,
+a change-cause it set or changed is the message, read as the text it holds. Set it with
+`kubectl annotate deployment/checkout kubernetes.io/change-cause="..."`, or in a manifest.
 
-- **The documented way:** `kubectl annotate deployment/checkout kubernetes.io/change-cause="..."`,
-  or the annotation in a manifest. The value is a sentence, and it is the commit's subject.
-- **The deprecated `--record` flag**, still accepted by kubectl 1.37. kubectl writes its command
-  line, and the default message frames it as housekeeping:
+kubectl's deprecated `--record` flag, still accepted by kubectl 1.37, writes its command line into
+the same annotation. Nothing in GitOps Reverser knows the flag, so the command line is the commit's
+subject, as written:
 
-  ```text
-  $ kubectl set image deployment/checkout app=shop:1.4.2 --record
-  Flag --record has been deprecated, --record will be removed in the future
-  $ git log -1 --format='%s'
-  chore: kubectl set image deployment/checkout app=shop:1.4.2 --record=true
-  ```
-
-  A recorded value is told apart by its own `--record=` flag, which kubectl always lists. A
-  `requestTemplate` decides the framing itself, through `.RequestMessageFrom`
-  ([commit messages](commit-messages.md)).
+```text
+$ kubectl set image deployment/checkout app=shop:1.4.2 --record
+Flag --record has been deprecated, --record will be removed in the future
+$ git log -1 --format='%s'
+kubectl set image deployment/checkout app=shop:1.4.2 --record=true
+```
 
 `configbutler.ai/commit-message` wins when a write sets both. Our two annotations are kept out of
 Git: they describe the write, not the object. `kubernetes.io/change-cause` stays in the file, as
@@ -3521,6 +3518,10 @@ Limits, all from reading the write, not the object:
 - **The values stay on the live object**, where kubectl and Helm put them.
 - `kubernetes.io/change-cause` is not read from a Secret, where `--record` keeps the values a
   `kubectl patch` typed, nor from a ReplicaSet, which the Deployment controller copies it onto.
+- **`kubectl rollout undo` restores an earlier message.** The Deployment controller copies the
+  annotations onto each ReplicaSet, and the undo copies the old ReplicaSet's back, so the rollback
+  commits under the reason of the revision it restores. Annotate the undo with a reason of its own
+  for a better subject.
 
 #### The change policy
 

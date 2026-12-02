@@ -292,10 +292,9 @@ func (p PendingWrite) commitMetadata() (string, *gogit.CommitOptions, messageRes
 	case messageResolutionPreRendered:
 		message = p.CommitMessage
 	case messageResolutionRequest:
-		// No requestTemplate: the message as written, then the trailers, as the default framing. A
-		// command line kubectl recorded is framed as housekeeping (frameMessage).
+		// No requestTemplate: the message as written, then the trailers, as the default framing.
 		if err = ValidateLiteralCommitMessage(p.CommitMessage); err == nil {
-			message = withTrailers(frameMessage(p.CommitMessage, p.CommitMessageFrom), p.liveMessageData().Trailers())
+			message = withTrailers(p.CommitMessage, p.liveMessageData().Trailers())
 		}
 	case messageResolutionRequestTemplate:
 		// Validated on THIS arm too, not just the verbatim one. The literal reaches Git either
@@ -345,7 +344,7 @@ func (p PendingWrite) framedRequestMessage() (string, messageResolution) {
 	if err != nil {
 		log.Log.Error(err, "requestTemplate failed to render; committing the CommitRequest message verbatim",
 			"gitTarget", p.Target().Namespace+"/"+p.Target().Name)
-		return withTrailers(frameMessage(p.CommitMessage, p.CommitMessageFrom), p.liveMessageData().Trailers()),
+		return withTrailers(p.CommitMessage, p.liveMessageData().Trailers()),
 			messageResolutionRequestFallback
 	}
 	return framed, messageResolutionRequestTemplate

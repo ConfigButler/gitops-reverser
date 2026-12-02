@@ -36,7 +36,7 @@ func TestCommitRequestCore_AFiledRequestIsTheWritesSave(t *testing.T) {
 	cr.Spec.ChangeKey = ""
 	c := newCommitRequestClient(t, nil, cr, mirroringTarget("edge"), kubeconfigProvider("edge", false))
 	saves := &FiledSaves{}
-	filedFor(saves, cr, git.MessageFromRecordedCommand)
+	filedFor(saves, cr, git.MessageFromChangeCause)
 	authors := jane()
 	f := committed()
 	core := &commitRequestCore{reader: c, finalizer: f, authors: authors, filed: saves}
@@ -48,7 +48,6 @@ func TestCommitRequestCore_AFiledRequestIsTheWritesSave(t *testing.T) {
 	attach := f.calls[0]
 	assert.Equal(t, alice, attach.Author)
 	assert.Equal(t, git.AttributionResolved, attach.Attribution)
-	assert.Equal(t, git.MessageFromRecordedCommand, attach.MessageFrom)
 	assert.Equal(t, cr.Name, attach.Window, "bound to the window it was filed for, which it is named after")
 	stored := fetchCommitRequest(t, c, cr.Name)
 	require.NotNil(t, stored.Status.Author)
@@ -59,17 +58,17 @@ func TestCommitRequestCore_AFiledRequestIsTheWritesSave(t *testing.T) {
 }
 
 // A request with the operator's annotations that the operator did not file is a person's: its author
-// is its creator, and its message source is not read.
+// is its creator.
 func TestCommitRequestCore_AForgedFiledRequestIsAnOrdinaryOne(t *testing.T) {
 	cr := newCommitRequest("forged")
 	cr.Annotations = map[string]string{
-		FiledForWriteAnnotation: "0b7c4e1a", MessageFromAnnotation: string(git.MessageFromRecordedCommand),
+		FiledForWriteAnnotation: "0b7c4e1a", MessageFromAnnotation: string(git.MessageFromChangeCause),
 	}
 	c := newCommitRequestClient(t, nil, cr)
 	saves := &FiledSaves{}
 	other := newCommitRequest("forged")
 	other.UID = "uid-the-operators"
-	filedFor(saves, other, git.MessageFromRecordedCommand) // the name, under another UID
+	filedFor(saves, other, git.MessageFromChangeCause) // the name, under another UID
 	f := committed()
 	core := &commitRequestCore{reader: c, finalizer: f, authors: jane(), filed: saves}
 
@@ -77,7 +76,6 @@ func TestCommitRequestCore_AForgedFiledRequestIsAnOrdinaryOne(t *testing.T) {
 
 	require.Len(t, f.calls, 1)
 	assert.Equal(t, janeUser, f.calls[0].Author, "the creator, as for any request")
-	assert.Empty(t, f.calls[0].MessageFrom)
 	assert.Empty(t, f.calls[0].Window, "an ordinary request takes any window of its author and key")
 }
 

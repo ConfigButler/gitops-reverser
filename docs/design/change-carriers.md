@@ -21,13 +21,12 @@ This page proposes four parts, each its own pull request:
    one capture group is the key. Omitted, it is today's `chg-<key>.<n>`.
 2. **Two object annotations**, `configbutler.ai/change-key` and `configbutler.ai/commit-message`,
    that a `ValidatingAdmissionPolicy` copies into the write's audit event, only when that write set
-   or changed them. The same policy reads kubectl's `kubernetes.io/change-cause`, in both the way
-   kubectl documents today and the deprecated `--record` flag, as a message.
+   or changed them. The same policy reads kubectl's `kubernetes.io/change-cause` as the message when
+   the write sets no `configbutler.ai/commit-message`.
 3. **A message on the write is a save.** A write that carries a message is the write plus the
    `CommitRequest` its author would have filed right after it. GitOps Reverser creates that
    `CommitRequest`, so the save has the same status, outcome and trailers as one a person filed.
-4. **The default messages**: the change key in the subject, and a `chore:` prefix on a command line
-   kubectl recorded.
+4. **The default message names the change key** in its subject.
 
 ## What a user does
 
@@ -63,22 +62,18 @@ shop-main-20261202-101500-a  True    Committed   9f2e1ab
 A folder applied with the same message on every manifest is one change and one commit. A key
 annotation alone groups writes without a message, as a header key does today.
 
-The same engineer, with what kubectl already offers:
+The same engineer, with what kubectl already offers, says why right after the change:
 
 ```text
-$ kubectl set image deploy/checkout app=shop:1.4.2 --record
-Flag --record has been deprecated, --record will be removed in the future
-$ git log -1 --format='%s'
-chore: kubectl set image deploy/checkout app=shop:1.4.2 --record=true
-
 $ kubectl scale deploy/checkout --replicas=6
 $ kubectl annotate deploy/checkout kubernetes.io/change-cause="scale for the peak (INC-4211)"
 $ git log -1 --format='%s'
 scale for the peak (INC-4211)
 ```
 
-The second pair is one commit when the annotation comes while the scale's window is still open
-([part 3](#the-rule)), and two otherwise.
+The pair is one commit when the annotation comes while the scale's window is still open
+([part 3](#the-rule)), and two otherwise. kubectl's deprecated `--record` writes the same annotation,
+with the command line as its value, and so commits under the command line as written.
 
 ## Part 1: a pattern for the key in `Audit-ID`
 
@@ -147,7 +142,8 @@ force one shape on every team that writes to a cluster.
 ### kubectl's own: `kubernetes.io/change-cause`
 
 `kubectl rollout history` shows this annotation in its `CHANGE-CAUSE` column, and kubectl fills it
-in two ways. Both are read as a message:
+in two ways. GitOps Reverser reads the annotation, not the way it was filled: its value is the
+message, as written.
 
 | Way | In kubectl | The value | The write that carries it |
 | --- | --- | --- | --- |
@@ -160,11 +156,8 @@ and every command that takes `RecordFlags`), the value's shape from cli-runtime 
 
 How GitOps Reverser treats it:
 
-- **A recorded command is told apart by its own flag.** kubectl records only when `--record` is
-  true, and lists every flag the command was given, so a recorded value always holds a
-  `--record=` flag. A sentence a person typed does not. The program's file name is no use for
-  this: it is `oc` for OpenShift's client and whatever a symlink is called. A recorded command
-  gets a `chore:` prefix in the default message ([part 4](#a-recorded-command)).
+- **It is text.** A sentence a person typed and a command line `--record` wrote are read the same
+  way. Nothing recognizes the flag ([rejected](#rejected)).
 - **`configbutler.ai/commit-message` wins** when one write sets both.
 - **It stays in Git.** It is Kubernetes' own annotation, `rollout history` reads it, and people
   keep it in manifests on purpose. So a `kubectl annotate` that comes
@@ -342,6 +335,13 @@ bi-directional setup would apply it back.
   `kubernetes.io/change-cause` it is a commit of its own, holding the annotation line.
 - **The values stay on the live object.** Removing them would need a mutating webhook, which this
   project dropped in 0.55.0.
+- **`kubectl rollout undo` restores an earlier reason.** The Deployment controller copies a
+  Deployment's annotations, ours and kubectl's, onto each ReplicaSet, and the undo patches the old
+  ReplicaSet's annotations back (kubectl skips only revision bookkeeping and last-applied). The
+  annotation changed, so the policy copies it, and the rollback commits under the reason of the
+  revision it restores. This is accepted: the content and author are right, and telling an undo
+  apart would mean recognizing one kubectl command. A unit test runs the policy on it
+  (`TestChangePolicy_RolloutUndoCarriesTheReasonOfTheRevisionItRestores`).
 
 ## Part 3: a message on the write is a save
 
@@ -385,7 +385,7 @@ metadata:
     configbutler.ai/change-key: msg-3f2a9c41d07be815
   annotations:
     configbutler.ai/filed-for-write: 0b7c4e1a-...   # the audit ID of the write that carried it
-    configbutler.ai/message-from: commit-message    # change-cause, or recorded-command
+    configbutler.ai/message-from: commit-message    # or change-cause
   ownerReferences:
     - kind: GitTarget                      # as a CommitWindow is owned
 spec:
@@ -435,7 +435,7 @@ already.
   two writers would project the same `CommitRequest` status and drift apart.
 - **The object exists while the save is open**, so a client can watch it, as with a filed save.
 
-## Part 4: the default messages
+## Part 4: the default message
 
 ### The change key
 
@@ -458,39 +458,13 @@ trailer.
 The vocabulary is fixed by [definitions.md](../definitions.md): the key is the **change key**, and a
 window is keyed by `GitTarget`, author and change key. The template field stays `.ChangeKey`.
 
-### A recorded command
-
-A command line is what happened, not why, so the default message frames it as housekeeping, the
-way the default live subject does:
-
-```text
-chore: kubectl scale deploy/checkout --replicas=6 --record=true
-```
-
-The `CommitRequest` keeps the value as kubectl wrote it in `spec.message`, with
-`configbutler.ai/message-from: recorded-command`, so the object stays a receipt of what the write
-carried. The framing is done when the message is rendered:
-
-- **Without a `requestTemplate`**, the subject is `chore:`, a space, and the command line. A sentence, from
-  either annotation, is the subject as typed.
-- **With a `requestTemplate`**, the template decides. It gets `.RequestMessageFrom`:
-  `commit-message`, `change-cause`, `recorded-command`, or empty for a `CommitRequest` a person
-  filed. The default is the same as
-
-  ```text
-  {{if eq .RequestMessageFrom "recorded-command"}}chore: {{end}}{{.RequestMessage}}
-  ```
-
-The message rules hold for the value, so the framed subject can be 7 characters over 1024. The
-commit has no length limit, and cutting the command would cut what it records.
-
 ## Build order
 
 | PR | Contents | Proof |
 | --- | --- | --- |
 | 1 | `spec.commit.changeKey.fromAuditID`, the default template subject, the CRD doc fix | The `ChangeKeyFromAuditID` cases run through the default pattern; a refused pattern; two `GitTarget`s with different patterns over one write; the keyed e2e specs pass unchanged, plus one with a custom pattern |
 | 2 | The policy in the chart and as a file, the fact fields, precedence, sanitize | Unit tests for the receiver and precedence; e2e: `kubectl apply` with a key annotation is one window, a second apply that leaves it alone is keyless, a bad key is denied, a `change-cause` on a Secret reaches no event |
-| 3 | A message on the write is a save, and its `CommitRequest`; `.RequestMessageFrom` and the `chore:` framing | Unit tests for the framing with and without a `requestTemplate`; e2e: a folder applied with one message is one commit with that message and one `CommitRequest` `Committed`; `kubectl set image --record` and `kubectl scale --record` are one commit each with `chore:` and the command line as subject; `kubectl annotate` of `change-cause` right after a scale is one commit; a forged `filed-for-write` annotation is served as an ordinary request |
+| 3 | A message on the write is a save, and its `CommitRequest` | Unit tests run the policy's CEL; e2e: a folder applied with one message is one commit with that message and one `CommitRequest` `Committed`; `kubectl annotate` of `change-cause` right after a scale is one commit; both annotations on one write save under `configbutler.ai/commit-message`; a message left on the object is not saved again; `kubectl scale --record` is one commit under its command line; a forged `filed-for-write` annotation is served as an ordinary request |
 
 Each changes [configuration.md](../configuration.md#saving-one-change-of-several) and
 [commit-messages.md](../commit-messages.md) as it lands.
@@ -504,8 +478,13 @@ Each changes [configuration.md](../configuration.md#saving-one-change-of-several
   certificate, dropped in 0.55.0, for the cosmetic gain of a cleaner live object.
 - **The message as a filed `CommitRequest` served like any other.** Its creation audit event names
   the operator, so the author would be wrong, and it would lose queue order.
-- **Telling a recorded command by the program's name**, `kubectl` at the start. The name is
-  whatever the binary or a symlink is called; the `--record=` flag is always there.
+- **Telling a recorded command apart, and framing it as `chore: <command>`.** Built first, then
+  dropped on 2026-12-02. A command line says what happened, not why, so a `chore:` prefix looked
+  right. But the only signal is the shape of a value a deprecated flag writes (a `--record=` flag
+  among the arguments), and recognizing it meant a third message source, a template field
+  (`.RequestMessageFrom`) and framing code, all to promote a flag kubectl is removing. The
+  annotation is the interface: whatever fills it, GitOps Reverser reads its text. `--record` keeps
+  working because it writes that annotation, not because anything knows it.
 - **A wider key syntax**, so a pattern can capture any text. The key is a label value and typed into
   `CommitRequest.spec.changeKey`; a pattern can capture a narrower part.
 

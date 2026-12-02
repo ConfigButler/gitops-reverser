@@ -18,9 +18,10 @@ import (
 //
 //   - configbutler.ai/commit-message in a manifest: kubectl apply of a folder is one commit, under that
 //     message, with no CommitRequest written by hand. GitOps Reverser files the CommitRequest itself.
-//   - kubectl's own kubernetes.io/change-cause, both ways kubectl fills it: the deprecated --record,
-//     whose command line commits as "chore: <command>", and kubectl annotate after a change.
-//   - kubectl scale --record, which writes the scale and the annotation in two requests: one commit.
+//   - kubectl's own kubernetes.io/change-cause, set by kubectl annotate after a change, as the
+//     fallback when the write sets no configbutler.ai/commit-message.
+//   - Compatibility: the deprecated kubectl scale --record fills change-cause with its command line,
+//     in a second request after the scale. The same change-cause path commits it, as written.
 //   - A bad key or message is refused at the terminal, by the change.configbutler.ai policy.
 //   - A GitTarget's spec.commit.changeKey.fromAuditID reads a client's own Audit-ID shape, and the
 //     default subject names the change.
@@ -121,58 +122,6 @@ var _ = Describe("Change carriers", Label("change-carriers", "commit-request", "
 			Expect(err).To(HaveOccurred(), "nothing was created")
 		})
 
-		It("commits kubectl set image --record as chore, with the command kubectl recorded", func() {
-			name := fmt.Sprintf("storefront-%d", GinkgoRandomSeed())
-			base := created(name)
-
-			By("alice changes the image with the deprecated --record flag")
-			alice.kubectl(p.ns, "", "set", "image", "deployment/"+name, "pause=registry.k8s.io/pause:3.9", "--record")
-
-			By("kubectl recorded the command in kubernetes.io/change-cause")
-			cause := changeCause(p.ns, name)
-			Expect(cause).To(HavePrefix("kubectl set image deployment/" + name + " pause=registry.k8s.io/pause:3.9"))
-			Expect(cause).To(ContainSubstring("--record=true"))
-
-			save := filedSave(p.ns, cause)
-			sha := awaitSave(p, save)
-			Eventually(func(g Gomega) {
-				pullLatestRepoState(g, p.repo.CheckoutDir)
-				g.Expect(commitsSince(g, p.repo.CheckoutDir, base)).To(ConsistOf(sha))
-				g.Expect(commitSubject(g, p.repo.CheckoutDir, sha)).To(Equal("chore: "+cause),
-					"a recorded command is housekeeping")
-				g.Expect(changedFiles(g, p.repo.CheckoutDir, sha)).To(Equal([]string{file(name)}))
-				content := fileAt(g, p.repo.CheckoutDir, sha, file(name))
-				g.Expect(content).To(ContainSubstring("image: registry.k8s.io/pause:3.9"))
-				g.Expect(content).To(ContainSubstring("kubernetes.io/change-cause"),
-					"kubectl's own annotation stays in Git: rollout history reads it")
-			}, time.Minute, 2*time.Second).Should(Succeed())
-			expectMessageFrom(p.ns, save, "recorded-command")
-		})
-
-		It("commits kubectl scale --record, two requests, as one commit", func() {
-			name := fmt.Sprintf("worker-%d", GinkgoRandomSeed())
-			base := created(name)
-
-			By("alice scales with --record: kubectl writes the scale, then the annotation in a second request")
-			alice.kubectl(p.ns, "", "scale", "deployment/"+name, "--replicas=1", "--record")
-			cause := changeCause(p.ns, name)
-			Expect(cause).To(HavePrefix("kubectl scale deployment/" + name))
-
-			save := filedSave(p.ns, cause)
-			sha := awaitSave(p, save)
-			Eventually(func(g Gomega) {
-				pullLatestRepoState(g, p.repo.CheckoutDir)
-				g.Expect(commitsSince(g, p.repo.CheckoutDir, base)).To(ConsistOf(sha),
-					"the scale and its annotation are one change\n%s",
-					recentCommitDiagnostics(p.repo.CheckoutDir, basePath))
-				g.Expect(commitSubject(g, p.repo.CheckoutDir, sha)).To(Equal("chore: " + cause))
-				g.Expect(fileAt(g, p.repo.CheckoutDir, sha, file(name))).To(ContainSubstring("replicas: 1"),
-					"the scale is in the commit its annotation saved")
-				g.Expect(commitTrailerValues(g, p.repo.CheckoutDir, sha, "Change")).To(BeEmpty(),
-					"it saved alice's keyless window, the one holding the scale")
-			}, time.Minute, 2*time.Second).Should(Succeed())
-		})
-
 		It("saves a change under the sentence kubectl annotate gives it right after", func() {
 			name := fmt.Sprintf("queue-%d", GinkgoRandomSeed())
 			sentence := fmt.Sprintf("scale the queue for the peak (INC-%d)", GinkgoRandomSeed()%10000)
@@ -189,19 +138,54 @@ var _ = Describe("Change carriers", Label("change-carriers", "commit-request", "
 				g.Expect(commitsSince(g, p.repo.CheckoutDir, base)).To(ConsistOf(sha))
 				saved := author{user: alice.user, message: sentence}
 				saved.expectCommit(g, p.repo.CheckoutDir, sha, file(name))
-				g.Expect(fileAt(g, p.repo.CheckoutDir, sha, file(name))).To(ContainSubstring("replicas: 1"))
+				content := fileAt(g, p.repo.CheckoutDir, sha, file(name))
+				g.Expect(content).To(ContainSubstring("replicas: 1"))
+				g.Expect(content).To(ContainSubstring("kubernetes.io/change-cause"),
+					"kubectl's own annotation stays in Git: rollout history reads it")
 			}, time.Minute, 2*time.Second).Should(Succeed())
 			expectMessageFrom(p.ns, save, "change-cause")
 		})
 
-		It("saves an edit under a commit-message annotation added right after it", func() {
-			name := fmt.Sprintf("cart-api-%d", GinkgoRandomSeed())
-			message := fmt.Sprintf("scale the cart for the sale (SHOP-%d)", GinkgoRandomSeed()%10000)
+		// Compatibility, not a workflow to recommend: --record is deprecated, and nothing in GitOps
+		// Reverser knows it. It shows that an existing client's change-cause, a command line written in
+		// a second request after the scale, is read like any other. Delete this spec once kubectl drops
+		// the flag.
+		It("commits the deprecated kubectl scale --record, two requests, as one commit under its command line", func() {
+			name := fmt.Sprintf("worker-%d", GinkgoRandomSeed())
 			base := created(name)
 
-			By("alice scales, then says why with our annotation, which Git never holds")
+			By("alice scales with --record: kubectl writes the scale, then the annotation in a second request")
+			alice.kubectl(p.ns, "", "scale", "deployment/"+name, "--replicas=1", "--record")
+			cause := changeCause(p.ns, name)
+			Expect(cause).To(HavePrefix("kubectl scale deployment/" + name))
+
+			save := filedSave(p.ns, cause)
+			sha := awaitSave(p, save)
+			Eventually(func(g Gomega) {
+				pullLatestRepoState(g, p.repo.CheckoutDir)
+				g.Expect(commitsSince(g, p.repo.CheckoutDir, base)).To(ConsistOf(sha),
+					"the scale and its annotation are one change\n%s",
+					recentCommitDiagnostics(p.repo.CheckoutDir, basePath))
+				g.Expect(commitSubject(g, p.repo.CheckoutDir, sha)).To(Equal(cause),
+					"change-cause is read as written: no framing of its own")
+				g.Expect(fileAt(g, p.repo.CheckoutDir, sha, file(name))).To(ContainSubstring("replicas: 1"),
+					"the scale is in the commit its annotation saved")
+				g.Expect(commitTrailerValues(g, p.repo.CheckoutDir, sha, "Change")).To(BeEmpty(),
+					"it saved alice's keyless window, the one holding the scale")
+			}, time.Minute, 2*time.Second).Should(Succeed())
+			expectMessageFrom(p.ns, save, "change-cause")
+		})
+
+		It("saves an edit under a commit-message annotation added right after it, over a change-cause", func() {
+			name := fmt.Sprintf("cart-api-%d", GinkgoRandomSeed())
+			message := fmt.Sprintf("scale the cart for the sale (SHOP-%d)", GinkgoRandomSeed()%10000)
+			cause := "scale the cart"
+			base := created(name)
+
+			By("alice scales, then says why with our annotation, which Git never holds, and kubectl's")
 			alice.kubectl(p.ns, "", "scale", "deployment/"+name, "--replicas=1")
-			alice.kubectl(p.ns, "", "annotate", "deployment/"+name, "configbutler.ai/commit-message="+message)
+			alice.kubectl(p.ns, "", "annotate", "deployment/"+name, "configbutler.ai/commit-message="+message,
+				"kubernetes.io/change-cause="+cause)
 
 			save := filedSave(p.ns, message)
 			sha := awaitSave(p, save)
@@ -213,8 +197,10 @@ var _ = Describe("Change carriers", Label("change-carriers", "commit-request", "
 				content := fileAt(g, p.repo.CheckoutDir, sha, file(name))
 				g.Expect(content).To(ContainSubstring("replicas: 1"), "the scale is what the message saved")
 				g.Expect(content).NotTo(ContainSubstring("configbutler.ai/"))
+				g.Expect(content).To(ContainSubstring("kubernetes.io/change-cause: " + cause))
 			}, time.Minute, 2*time.Second).Should(Succeed())
 			expectMessageFrom(p.ns, save, "commit-message")
+			Expect(filedSavesOf(Default, p.ns, cause)).To(BeEmpty(), "commit-message wins: one save, not two")
 
 			By("a later edit that leaves the message on the object is not saved with it again")
 			before := pulledHead(p.repo.CheckoutDir)

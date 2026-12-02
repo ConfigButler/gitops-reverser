@@ -119,7 +119,7 @@ func (l *branchWorkerEventLoop) fileCarriedSave(window *openWindow, event Event)
 	// The message rides the window from here: whatever closes it, even a write of another author
 	// before the request attaches, it commits with the message its author wrote.
 	window.carriedMessage = event.Message
-	window.pendingMessage, window.pendingMessageFrom = event.Message, event.MessageFrom
+	window.pendingMessage = event.Message
 	l.windows.charge(window, attachCharge(event.Message))
 	if l.w.saveFiler == nil {
 		return

@@ -1749,7 +1749,6 @@ func (l *branchWorkerEventLoop) finalizeWindow(window *openWindow, reason window
 		return
 	}
 	pendingWrite.CommitMessage = effectiveMessage
-	pendingWrite.CommitMessageFrom = window.pendingMessageFrom
 	pendingWrite.ChangeKey = window.ChangeKey
 	pendingCR, proceed := l.gateBuiltWindow(window, pendingCR, pendingWrite.Target(), reason)
 	if !proceed {

@@ -29,7 +29,7 @@ const (
 	// a pointer for a reader; the core never trusts it (FiledSaves).
 	FiledForWriteAnnotation = "configbutler.ai/filed-for-write"
 	// MessageFromAnnotation is where the message of a request the operator filed came from:
-	// commit-message, change-cause or recorded-command.
+	// commit-message or change-cause. It is a record for a reader; nothing frames the message by it.
 	MessageFromAnnotation = "configbutler.ai/message-from"
 	// filedSaveQueue bounds the saves waiting to be created. A full queue drops a save: its window
 	// closes on its own after its hold, under the generated message, and the drop is logged.
@@ -98,15 +98,6 @@ func (f *FiledSaves) window(cr *configbutleraiv1alpha3.CommitRequest) string {
 		return ""
 	}
 	return cr.Name
-}
-
-// messageFrom is where the message of a request the operator filed came from; empty for any other.
-func (f *FiledSaves) messageFrom(cr *configbutleraiv1alpha3.CommitRequest) git.MessageSource {
-	state, entry := f.lookup(cr)
-	if state != filed {
-		return ""
-	}
-	return entry.messageFrom
 }
 
 func (f *FiledSaves) begin(key types.NamespacedName, entry *filedSave) bool {

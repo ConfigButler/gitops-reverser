@@ -196,9 +196,6 @@ type AttachCommitRequest struct {
 	// Message is the verbatim commit message to attach to the window. Empty keeps
 	// the generated grouped-commit message.
 	Message string
-	// MessageFrom is where Message came from, for a request the operator filed for a write that
-	// carried its message (docs/design/change-carriers.md); empty for a request a person filed.
-	MessageFrom MessageSource
 	// Window binds a request the operator filed to the window it was filed for, by its CommitWindow
 	// name: it attaches to that window or to none, never to a later window of the same change.
 	// Empty for a request a person filed.
@@ -242,9 +239,8 @@ type pendingCommitRequest struct {
 	gitTargetName      string
 	gitTargetNamespace string
 	// changeKey is the change the request finishes; empty for the author's keyless window.
-	changeKey   string
-	message     string
-	messageFrom MessageSource
+	changeKey string
+	message   string
 	// boundWindow is the one window the request may attach to (AttachCommitRequest.Window); empty for
 	// any window of its author and key.
 	boundWindow string

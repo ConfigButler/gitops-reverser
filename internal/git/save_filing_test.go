@@ -71,14 +71,14 @@ func TestSaveFiling_AMessageAdoptsTheWindowHoldingItsObject(t *testing.T) {
 	f, filer := newFilingFixture(t, "filing-adopt")
 	f.writeWindow(attributedEcho("x", "x2")) // the scale: no annotation
 	command := "kubectl scale deploy/checkout --replicas=6 --record=true"
-	f.writeWindow(carrying(attributedEcho("x", "x3"), command, MessageFromRecordedCommand))
+	f.writeWindow(carrying(attributedEcho("x", "x3"), command, MessageFromChangeCause))
 
 	open := f.loop.windows.all()
 	require.Len(t, open, 1, "the annotation's write joined the scale's window")
 	assert.Empty(t, open[0].ChangeKey, "the author's keyless window is the change")
 	require.Len(t, filer.filed, 1)
 	assert.Empty(t, filer.filed[0].ChangeKey, "the save names the keyless window")
-	assert.Equal(t, MessageFromRecordedCommand, filer.filed[0].MessageFrom)
+	assert.Equal(t, MessageFromChangeCause, filer.filed[0].MessageFrom)
 }
 
 // A message for an object no window of its author holds does not sweep the author's other writes
@@ -171,18 +171,18 @@ func TestSaveFiling_AnUnattributedWriteFilesNothing(t *testing.T) {
 	assert.Empty(t, filer.filed)
 }
 
-// The request the operator files for a recorded command commits it framed as housekeeping, with the
-// change key in neither the subject nor anywhere but the trailer.
-func TestSaveFiling_ARecordedCommandCommitsAsChore(t *testing.T) {
-	f, filer := newFilingFixture(t, "filing-chore")
+// The request the operator files commits its message as written, a command line kubectl's --record
+// put in change-cause included, with the change key in the trailer and nowhere else.
+func TestSaveFiling_AFiledMessageCommitsAsWritten(t *testing.T) {
+	f, filer := newFilingFixture(t, "filing-as-written")
 	command := "kubectl set image deploy/checkout app=shop:1.4.2 --record=true"
-	f.writeWindow(carrying(attributedEcho("x", "x2"), command, MessageFromRecordedCommand))
+	f.writeWindow(carrying(attributedEcho("x", "x2"), command, MessageFromChangeCause))
 	require.Len(t, filer.filed, 1)
 	filing := filer.filed[0]
 
 	save := attachReq("alice", time.Hour)
 	save.Attribution = AttributionResolved
-	save.ChangeKey, save.Message, save.MessageFrom = filing.ChangeKey, filing.Message, filing.MessageFrom
+	save.ChangeKey, save.Message = filing.ChangeKey, filing.Message
 	save.Window = filing.Window
 	serviceAttach(f.loop, save)
 	require.NotNil(t, f.loop.windows.all()[0].pendingCR, "the filed request attached to its window")
@@ -195,28 +195,9 @@ func TestSaveFiling_ARecordedCommandCommitsAsChore(t *testing.T) {
 	require.NoError(t, result.Err)
 	assert.Equal(t, FinalizeCommitted, result.Outcome)
 	message := gitIn(t, f.worker.repoPath(), "log", "-1", "--format=%B")
-	assert.True(t, strings.HasPrefix(message, "chore: "+command+"\n"), message)
+	assert.True(t, strings.HasPrefix(message, command+"\n"), message)
 	assert.Contains(t, message, "Change: "+filing.ChangeKey)
 	assert.Contains(t, message, "Commit-Request: default/"+crName)
-}
-
-// A requestTemplate decides the framing itself, through .RequestMessageFrom.
-func TestSaveFiling_ARequestTemplateReadsWhereTheMessageCameFrom(t *testing.T) {
-	data := PendingWrite{
-		Kind: PendingWriteCommit, CommitMessage: "kubectl scale deploy/x --replicas=2 --record=true",
-		CommitMessageFrom: MessageFromRecordedCommand,
-		CommitConfig: CommitConfig{Message: CommitMessageConfig{
-			RequestTemplate: `{{if eq .RequestMessageFrom "recorded-command"}}ops: {{end}}{{.RequestMessage}}`,
-		}},
-	}
-	message, resolution := data.framedRequestMessage()
-	assert.Equal(t, messageResolutionRequestTemplate, resolution)
-	assert.Equal(t, "ops: kubectl scale deploy/x --replicas=2 --record=true", message)
-
-	data.CommitMessageFrom = MessageFromCommitMessage
-	data.CommitMessage = "scale for the peak"
-	message, _ = data.framedRequestMessage()
-	assert.Equal(t, "scale for the peak", message)
 }
 
 // The message rides the window from the write that carried it: a write of another author that closes
@@ -241,7 +222,7 @@ func TestSaveFiling_ARequestBoundToAClosedWindowEndsAtOnce(t *testing.T) {
 
 	save := attachReq("alice", time.Hour)
 	save.Attribution = AttributionResolved
-	save.ChangeKey, save.Message, save.MessageFrom = filing.ChangeKey, filing.Message, filing.MessageFrom
+	save.ChangeKey, save.Message = filing.ChangeKey, filing.Message
 	save.Window = filing.Window
 	serviceAttach(f.loop, save)
 	result, ok := outcome(t, f.worker)

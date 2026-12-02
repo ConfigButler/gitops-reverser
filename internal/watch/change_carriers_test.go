@@ -86,9 +86,9 @@ func TestAttachAuthor_ChangeCarriers(t *testing.T) {
 			CommitMessage: "ours", ChangeCause: "kubectl's"}), "", "ours", git.MessageFromCommitMessage},
 		{"a sentence in change-cause", "", strong(queue.AuthorFact{AuditID: "uuid",
 			ChangeCause: "scale for the peak"}), "", "scale for the peak", git.MessageFromChangeCause},
-		{"a recorded command", "", strong(queue.AuthorFact{AuditID: "uuid",
+		{"a command line --record wrote is read as written", "", strong(queue.AuthorFact{AuditID: "uuid",
 			ChangeCause: "kubectl scale deploy/x --replicas=6 --record=true"}), "",
-			"kubectl scale deploy/x --replicas=6 --record=true", git.MessageFromRecordedCommand},
+			"kubectl scale deploy/x --replicas=6 --record=true", git.MessageFromChangeCause},
 		{"a weak match carries no annotation", "", weak(queue.AuthorFact{AuditID: "uuid",
 			ChangeKey: "checkout-limits", CommitMessage: "an earlier request's"}), "", "", ""},
 	} {
