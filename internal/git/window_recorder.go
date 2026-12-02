@@ -294,9 +294,11 @@ func (l *branchWorkerEventLoop) recordPushedWindows() {
 		}
 		pendingWrite.window = nil
 		if pendingWrite.CommitSHA.IsZero() {
-			l.w.recordWindowEnded(ref, configv1alpha3.CommitWindowOutcomeNoChange, "")
+			l.recordWindowEnded(ref, configv1alpha3.CommitWindowOutcomeNoChange, "")
 			continue
 		}
+		l.filedClosed.noteEnded(ref, windowEndResult(configv1alpha3.CommitWindowOutcomeCommitted, "",
+			pendingWrite.CommitSHA.String()))
 		l.w.recordWindow(WindowUpdate{Kind: WindowEnded, Name: ref.name, ID: ref.id, Namespace: ref.namespace,
 			GitTarget: ref.gitTarget, Outcome: configv1alpha3.CommitWindowOutcomeCommitted,
 			Commit: pendingWrite.CommitSHA.String(), Retained: retainedVersions(pendingWrite)})
@@ -321,7 +323,7 @@ func (l *branchWorkerEventLoop) interruptUnpushedWindows() {
 	for i := range l.pendingWrites {
 		if ref := l.pendingWrites[i].window; ref != nil {
 			l.pendingWrites[i].window = nil
-			l.w.recordWindowEnded(ref, configv1alpha3.CommitWindowOutcomeInterrupted,
+			l.recordWindowEnded(ref, configv1alpha3.CommitWindowOutcomeInterrupted,
 				"GitOps Reverser stopped before the commit was pushed")
 		}
 	}

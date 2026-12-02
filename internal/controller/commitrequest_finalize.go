@@ -133,15 +133,21 @@ const noWindowMessage = "no matching commit window was there to attach to before
 // noWindowMessageFor is the prose for a NoOpenWindow outcome.
 func noWindowMessageFor(result git.FinalizeResult) string {
 	if result.FiledWindowClosed {
-		return filedWindowClosedMessage
+		return filedWindowForgottenMessage
 	}
 	return noWindowMessage
 }
 
-// filedWindowClosedMessage is the prose for a request GitOps Reverser filed for a write that carried
-// its message, whose window closed before the request reached it.
-const filedWindowClosedMessage = "the window this save was filed for closed before the request reached it; " +
-	"the window committed the message without naming this request"
+// filedWindowForgottenMessage is the prose for a request GitOps Reverser filed for a write that carried
+// its message, whose window had closed before the request reached it, when the branch worker no
+// longer knows how that window's write ended (it restarted, or the window is long gone).
+const filedWindowForgottenMessage = "the window this save was filed for closed before the request reached it, " +
+	"and how its write ended is no longer known; status.commitWindow names its CommitWindow record"
+
+// filedWindowClosedNote is appended to the outcome of a request GitOps Reverser filed whose window
+// closed before the request reached it: the request took that window's outcome.
+const filedWindowClosedNote = "; the window this save was filed for closed before the request reached it, " +
+	"so its commit may not name this request"
 
 // alreadyPresentMessage is the prose for an AlreadyPresent outcome: the finalized
 // window produced no diff.
@@ -262,7 +268,7 @@ func applyFinalizeResultToStatus(
 		setCommitRequestCondition(cr, ConditionTypeReady, metav1.ConditionTrue, crReasonCommitted, committedMsg)
 	case git.FinalizeNoOpenWindow:
 		// Benign: the attach timeout ran out with nothing pending to save, or the window a save was
-		// filed for closed first, and committed its message without the request.
+		// filed for closed first, and the worker no longer knows how it ended.
 		resolveNothingToCommit(cr, result, crReasonNoWindow, noWindowMessageFor(result))
 	case git.FinalizeWindowMismatch:
 		// The author-bound refusal: deliberately not a failure — the foreign
@@ -280,6 +286,16 @@ func applyFinalizeResultToStatus(
 		// rejection; fail it so it is not silently hidden.
 		failCommitRequest(cr, crReasonUnexpectedOutcome, "unexpected finalize outcome: "+string(result.Outcome))
 		return
+	}
+	appendWindowNotes(cr, result)
+}
+
+// appendWindowNotes adds to a settled request's message what happened to its window that its outcome
+// does not say: that a filed save's window closed before the request reached it, and why a window
+// closed early.
+func appendWindowNotes(cr *configv1alpha3.CommitRequest, result git.FinalizeResult) {
+	if result.FiledWindowClosed && result.Outcome != git.FinalizeNoOpenWindow {
+		appendCommitRequestMessage(cr, filedWindowClosedNote, ConditionTypeReady, ConditionTypeReconciling)
 	}
 	if note := windowClosedEarlyNote(result.WindowClosedEarly); note != "" {
 		appendCommitRequestMessage(cr, "; the window closed early, because "+note+

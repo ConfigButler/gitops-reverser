@@ -340,7 +340,7 @@ func (l *branchWorkerEventLoop) settleCommitted(i int) {
 		l.settleResyncApplied(i)
 	case !pendingWrite.retained():
 		l.removeAt(i)
-		l.w.recordWindowEnded(pendingWrite.window, configv1alpha3.CommitWindowOutcomeNoChange, "")
+		l.recordWindowEnded(pendingWrite.window, configv1alpha3.CommitWindowOutcomeNoChange, "")
 	}
 }
 
@@ -454,7 +454,7 @@ func (l *branchWorkerEventLoop) settleFailedChange(pendingWrite PendingWrite, er
 	if isRefusal || violation != nil {
 		outcome = configv1alpha3.CommitWindowOutcomeRefused
 	}
-	l.w.recordWindowEnded(pendingWrite.window, outcome, err.Error())
+	l.recordWindowEnded(pendingWrite.window, outcome, err.Error())
 	if isRefusal {
 		l.w.recordCommitFailure(commitFailureRefused)
 		l.reapplyForRefusal(name, namespace, err.Error(), refused,

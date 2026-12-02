@@ -79,7 +79,8 @@ type CommitWindowTimerSource string
 const (
 	// CommitWindowTimerSourceGitTarget is the GitTarget's spec.commit.window.
 	CommitWindowTimerSourceGitTarget CommitWindowTimerSource = "GitTarget"
-	// CommitWindowTimerSourceCommitRequest is the attached CommitRequest's spec.window.
+	// CommitWindowTimerSourceCommitRequest is the attached CommitRequest's spec.window, or the
+	// hold for a CommitRequest GitOps Reverser filed to attach.
 	CommitWindowTimerSourceCommitRequest CommitWindowTimerSource = "CommitRequest"
 	// CommitWindowTimerSourceDefault is the built-in default.
 	CommitWindowTimerSourceDefault CommitWindowTimerSource = "Default"
@@ -95,6 +96,8 @@ type CommitWindowTimer struct {
 
 	// Source is where the value came from: the GitTarget's spec.commit.window,
 	// the attached CommitRequest's spec.window, or the built-in default.
+	// "CommitRequest" also marks the 5s hold of a window a write's message
+	// opened, until the CommitRequest GitOps Reverser files for it attaches.
 	// +required
 	Source CommitWindowTimerSource `json:"source"`
 }

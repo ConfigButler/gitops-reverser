@@ -145,21 +145,42 @@ func TestSaveFiler_CreatesTheRequestAndRemembersIt(t *testing.T) {
 	assert.Equal(t, notFiled, state, "a person's request of the name stays theirs")
 }
 
-// A filed save whose window closed before it arrived says so: the window committed its message.
+// A filed save whose window closed before it arrived takes that window's outcome, and says the window
+// closed first.
 func TestCommitRequestCore_AFiledSaveWhoseWindowClosedSaysSo(t *testing.T) {
-	cr := newCommitRequest("shop-main-20261202-101500-a")
-	c := newCommitRequestClient(t, nil, cr)
-	saves := &FiledSaves{}
-	filedFor(saves, cr, git.MessageFromCommitMessage)
-	f := &fakeFinalizer{resolved: true, result: git.FinalizeResult{
-		Outcome: git.FinalizeNoOpenWindow, Branch: "main", FiledWindowClosed: true,
-		WindowClosedEarly: git.WindowClosedEarlyPathConflict,
-	}}
-	serveStep(t, &commitRequestCore{reader: c, finalizer: f, filed: saves}, controlPath(c), cr.Name)
+	cases := map[string]struct {
+		result     git.FinalizeResult
+		wantReason string
+		wantText   string
+	}{
+		"its window committed": {
+			result: git.FinalizeResult{Outcome: git.FinalizeCommitted, Commit: "abc123", Branch: "main",
+				FiledWindowClosed: true, WindowClosedEarly: git.WindowClosedEarlyPathConflict},
+			wantReason: crReasonCommitted,
+			wantText:   "its commit may not name this request",
+		},
+		"how its window ended is not known": {
+			result: git.FinalizeResult{Outcome: git.FinalizeNoOpenWindow, Branch: "main",
+				FiledWindowClosed: true, WindowClosedEarly: git.WindowClosedEarlyPathConflict},
+			wantReason: crReasonNoWindow,
+			wantText:   "how its write ended is no longer known",
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			cr := newCommitRequest("shop-main-20261202-101500-a")
+			c := newCommitRequestClient(t, nil, cr)
+			saves := &FiledSaves{}
+			filedFor(saves, cr, git.MessageFromCommitMessage)
+			f := &fakeFinalizer{resolved: true, result: tc.result}
+			serveStep(t, &commitRequestCore{reader: c, finalizer: f, filed: saves}, controlPath(c), cr.Name)
 
-	ready := commitRequestReady(t, c, cr.Name)
-	require.NotNil(t, ready)
-	assert.Equal(t, crReasonNoWindow, ready.Reason)
-	assert.Contains(t, ready.Message, "committed the message without naming this request")
-	assert.Contains(t, ready.Message, "another author's write")
+			ready := commitRequestReady(t, c, cr.Name)
+			require.NotNil(t, ready)
+			assert.Equal(t, tc.wantReason, ready.Reason)
+			assert.Contains(t, ready.Message, tc.wantText)
+			assert.Contains(t, ready.Message, "closed before the request reached it")
+			assert.Contains(t, ready.Message, "another author's write")
+		})
+	}
 }

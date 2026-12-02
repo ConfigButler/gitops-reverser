@@ -9,6 +9,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
+	itypes "github.com/ConfigButler/gitops-reverser/internal/types"
 )
 
 // recordingFiler remembers each save the worker filed.
@@ -62,6 +66,25 @@ func TestSaveFiling_OneMessageIsOneSave(t *testing.T) {
 	}, filing)
 	assert.True(t, window.timers.noIdle, "held open for the request, whatever the GitTarget's idle timeout")
 	assert.WithinDuration(t, before.Add(saveFilingHold), window.timers.maxAt, time.Second)
+	assert.Equal(t, WindowTimersRecord{
+		NoIdle: true, IdleSource: configv1alpha3.CommitWindowTimerSourceCommitRequest,
+		Max: saveFilingHold, MaxSource: configv1alpha3.CommitWindowTimerSourceCommitRequest,
+	}, window.timerSources, "the record shows the hold, not the GitTarget's timers")
+}
+
+// A message without a key adopts the author's window that holds its object. When another close takes
+// that window first, a path conflict say, the message keys a window of its own, so the author's other
+// writes stay out of its commit.
+func TestSaveFiling_AMessageWhoseAdoptedWindowClosedKeysItsOwn(t *testing.T) {
+	f, _ := newFilingFixture(t, "filing-adopted-closed")
+	f.writeWindow(attributedEcho("x", "x2"))
+	event := carrying(attributedEcho("x", "x3"), "why", MessageFromChangeCause)
+	require.True(t, f.loop.keyMessageWrite(&event))
+	require.Empty(t, event.ChangeKey, "it adopts the keyless window holding x")
+	f.closeNow(f.loop.windows.only())
+
+	f.loop.closeForAnotherMessage(&event, true)
+	assert.Equal(t, ChangeKeyFromMessage("why"), event.ChangeKey)
 }
 
 // A message without a key saves the author's window that already holds the object: kubectl scale
@@ -200,39 +223,194 @@ func TestSaveFiling_AFiledMessageCommitsAsWritten(t *testing.T) {
 	assert.Contains(t, message, "Commit-Request: default/"+crName)
 }
 
+// filedRequest is the CommitRequest the operator files for filing, named after its window.
+func filedRequest(filing SaveFiling) *AttachCommitRequest {
+	save := attachReq("alice", time.Hour)
+	save.Name, save.UID = filing.Window, "uid-"+filing.Window
+	save.Attribution = AttributionResolved
+	save.ChangeKey, save.Message, save.Window = filing.ChangeKey, filing.Message, filing.Window
+	return save
+}
+
+func filedOutcome(t *testing.T, w *BranchWorker, save *AttachCommitRequest) (FinalizeResult, bool) {
+	t.Helper()
+	return w.LookupCommitRequestOutcome(save.Namespace, save.Name, save.UID)
+}
+
 // The message rides the window from the write that carried it: a write of another author that closes
 // the window before the request attaches still commits it with that message. The request, bound to
-// that window, never takes a later window of the same change: it ends at once, and says so.
-func TestSaveFiling_ARequestBoundToAClosedWindowEndsAtOnce(t *testing.T) {
+// that window, never takes a later window of the same change: it takes the outcome of its own.
+func TestSaveFiling_ARequestBoundToAPushedWindowTakesItsCommit(t *testing.T) {
 	f, filer := newFilingFixture(t, "filing-bound")
 	f.loop.singleWindow = true // another author's write closes the window
 	f.writeWindow(carrying(attributedEcho("x", "x2"), "why", MessageFromCommitMessage))
 	require.Len(t, filer.filed, 1)
-	filing := filer.filed[0]
 	bob := attributedEcho("z", "z2")
 	bob.UserInfo.Username = "bob"
 	f.writeWindow(bob)
 	f.loop.endWake(0)
 	f.loop.pushPending()
-	assert.True(t, strings.HasPrefix(gitIn(t, f.worker.repoPath(), "log", "-1", "--skip=0", "--format=%B",
-		"--", echoFile("x")), "why\n"), "the window committed its message without the request")
+	commit := strings.TrimSpace(gitIn(t, f.worker.repoPath(), "log", "-1", "--format=%H", "--", echoFile("x")))
+	assert.True(t, strings.HasPrefix(gitIn(t, f.worker.repoPath(), "log", "-1", "--format=%B", commit), "why\n"),
+		"the window committed its message without the request")
 
 	// A later window of the same change opens before the request arrives.
 	f.writeWindow(carrying(attributedEcho("x", "x3"), "why", MessageFromCommitMessage))
 
-	save := attachReq("alice", time.Hour)
-	save.Attribution = AttributionResolved
-	save.ChangeKey, save.Message = filing.ChangeKey, filing.Message
-	save.Window = filing.Window
+	save := filedRequest(filer.filed[0])
 	serviceAttach(f.loop, save)
-	result, ok := outcome(t, f.worker)
+	result, ok := filedOutcome(t, f.worker, save)
 	require.True(t, ok, "resolved at once")
-	assert.Equal(t, FinalizeNoOpenWindow, result.Outcome)
+	require.NoError(t, result.Err)
+	assert.Equal(t, FinalizeCommitted, result.Outcome)
+	assert.Equal(t, commit, result.Commit, "the commit of its own window, not a later one")
 	assert.True(t, result.FiledWindowClosed)
 	assert.Equal(t, WindowClosedEarlySingleWindow, result.WindowClosedEarly)
+	require.NotNil(t, result.Window)
+	assert.Equal(t, save.Window, result.Window.Name)
 	for _, w := range f.loop.windows.all() {
 		assert.Nil(t, w.pendingCR, "the later window is not the request's")
 	}
+}
+
+// A window closed before its request arrived, whose commit has not reached the remote yet: the request
+// waits for that push, and is told nothing about a commit until the remote has it.
+func TestSaveFiling_ARequestBoundToAWindowAwaitingItsPushWaitsForIt(t *testing.T) {
+	f, filer := newFilingFixture(t, "filing-bound-pending")
+	f.writeWindow(carrying(attributedEcho("x", "x2"), "why", MessageFromCommitMessage))
+	require.Len(t, filer.filed, 1)
+	f.loop.finalizeOpenWindowWithReason(windowFinalizeReasonShutdown)
+	f.loop.endWake(0) // committed locally; holdPushes keeps it from the remote
+
+	save := filedRequest(filer.filed[0])
+	serviceAttach(f.loop, save)
+	_, resolved := filedOutcome(t, f.worker, save)
+	require.False(t, resolved, "the window's write has not been pushed")
+	assert.Equal(t, PhaseWaitingForPush, f.worker.LookupCommitRequestPhase(save.Namespace, save.Name, save.UID))
+
+	f.loop.pushPending()
+	result, ok := filedOutcome(t, f.worker, save)
+	require.True(t, ok)
+	require.NoError(t, result.Err)
+	assert.Equal(t, FinalizeCommitted, result.Outcome)
+	assert.Equal(t, strings.TrimSpace(gitIn(t, f.repoDir, "rev-parse", "main")), result.Commit)
+	assert.True(t, result.FiledWindowClosed)
+}
+
+// A window closed before its request arrived whose write was dropped: the request fails with why,
+// and never reports a commit that was not made.
+func TestSaveFiling_ARequestBoundToADroppedWindowFails(t *testing.T) {
+	f, filer := newFilingFixture(t, "filing-bound-dropped")
+	f.writeWindow(carrying(attributedEcho("x", "x2"), "why", MessageFromCommitMessage))
+	require.Len(t, filer.filed, 1)
+	// Render fidelity closes after the write was admitted: the window's write is dropped at close.
+	gate := NewRenderFidelityGate()
+	scope := ResyncScopeFor(schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}, "default")
+	gate.Reconcile(itypes.NewResourceReference(echoTarget, "default"),
+		[]itypes.CollectionKey{scope.Collection}, []itypes.CollectionKey{scope.Collection})
+	f.worker.renderFidelityGate = gate
+	f.loop.finalizeOpenWindowWithReason(windowFinalizeReasonShutdown)
+	f.loop.endWake(0)
+
+	save := filedRequest(filer.filed[0])
+	serviceAttach(f.loop, save)
+	result, ok := filedOutcome(t, f.worker, save)
+	require.True(t, ok)
+	require.Error(t, result.Err)
+	assert.Contains(t, result.Err.Error(), "Dropped")
+	assert.Empty(t, result.Commit)
+}
+
+// A window closed before its request arrived whose write changed nothing: AlreadyPresent, as for a
+// request that had attached.
+func TestSaveFiling_ARequestBoundToAWindowWithNoChangeIsAlreadyPresent(t *testing.T) {
+	f, filer := newFilingFixture(t, "filing-bound-nochange")
+	f.writeWindow(carrying(attributedEcho("x", "x1"), "why", MessageFromCommitMessage)) // main holds x1
+	require.Len(t, filer.filed, 1)
+	f.loop.finalizeOpenWindowWithReason(windowFinalizeReasonShutdown)
+	f.loop.endWake(0)
+
+	save := filedRequest(filer.filed[0])
+	serviceAttach(f.loop, save)
+	result, ok := filedOutcome(t, f.worker, save)
+	require.True(t, ok)
+	require.NoError(t, result.Err)
+	assert.Equal(t, FinalizeAlreadyPresent, result.Outcome)
+}
+
+// A request bound to a window this worker never knew, as after a restart, ends at once: it says the
+// window closed before it, and claims nothing about what the window committed.
+func TestSaveFiling_ARequestBoundToAnUnknownWindowEndsAtOnce(t *testing.T) {
+	f, _ := newFilingFixture(t, "filing-bound-unknown")
+	save := filedRequest(SaveFiling{Window: "team-a-gone", Message: "why", ChangeKey: ChangeKeyFromMessage("why")})
+	serviceAttach(f.loop, save)
+	result, ok := filedOutcome(t, f.worker, save)
+	require.True(t, ok)
+	assert.Equal(t, FinalizeNoOpenWindow, result.Outcome)
+	assert.True(t, result.FiledWindowClosed)
+	assert.Empty(t, result.Commit)
+}
+
+// A person's save of the same change, made while the request a write's message filed is still being
+// created, is refused: the window is that save's, and its message is the one the write carried,
+// whichever request reaches the worker first.
+func TestSaveFiling_AManualSaveCannotTakeAFiledWindow(t *testing.T) {
+	f, filer := newFilingFixture(t, "filing-manual-race")
+	write := carrying(attributedEcho("x", "x2"), "the annotation's message", MessageFromCommitMessage)
+	write.ChangeKey = "checkout-limits"
+	f.writeWindow(write)
+	require.Len(t, filer.filed, 1)
+
+	manual := attachReq("alice", time.Hour)
+	manual.Attribution = AttributionResolved
+	manual.ChangeKey, manual.Message = "checkout-limits", "the person's message"
+	serviceAttach(f.loop, manual)
+	result, ok := outcome(t, f.worker)
+	require.True(t, ok)
+	assert.Equal(t, FinalizeSaveInProgress, result.Outcome)
+	window := f.loop.windows.only()
+	require.NotNil(t, window)
+	assert.Nil(t, window.pendingCR)
+	assert.Equal(t, "the annotation's message", window.pendingMessage)
+
+	save := filedRequest(filer.filed[0])
+	serviceAttach(f.loop, save)
+	require.NotNil(t, window.pendingCR, "the filed request attaches")
+	assert.Equal(t, save.Name, window.pendingCR.Name)
+	f.loop.finalizeOpenWindowWithReason(windowFinalizeReasonShutdown)
+	f.loop.endWake(0)
+	f.loop.pushPending()
+	filed, ok := filedOutcome(t, f.worker, save)
+	require.True(t, ok)
+	assert.Equal(t, FinalizeCommitted, filed.Outcome)
+	assert.True(t, strings.HasPrefix(gitIn(t, f.worker.repoPath(), "log", "-1", "--format=%B"),
+		"the annotation's message\n"))
+}
+
+// A person's save already waiting when a write's message files a save does not take that window
+// either: it waits for the next window of its change, and the filed request attaches.
+func TestSaveFiling_AWaitingManualSaveLeavesAFiledWindowAlone(t *testing.T) {
+	f, filer := newFilingFixture(t, "filing-manual-waiting")
+	manual := attachReq("alice", time.Hour)
+	manual.Attribution = AttributionResolved
+	manual.ChangeKey, manual.Message = "checkout-limits", "the person's message"
+	serviceAttach(f.loop, manual)
+
+	write := carrying(attributedEcho("x", "x2"), "the annotation's message", MessageFromCommitMessage)
+	write.ChangeKey = "checkout-limits"
+	f.writeWindow(write)
+	f.loop.endWake(0)
+	require.Len(t, filer.filed, 1)
+	window := f.loop.windows.only()
+	require.NotNil(t, window)
+	assert.Nil(t, window.pendingCR, "the waiting request did not take the filed window")
+	_, resolved := outcome(t, f.worker)
+	assert.False(t, resolved, "it still waits")
+
+	save := filedRequest(filer.filed[0])
+	serviceAttach(f.loop, save)
+	require.NotNil(t, window.pendingCR)
+	assert.Equal(t, save.Name, window.pendingCR.Name)
 }
 
 // Another message closes only its own window. The close comes after the write's proof, like every

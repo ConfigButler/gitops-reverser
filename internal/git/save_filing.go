@@ -2,7 +2,12 @@
 
 package git
 
-import "time"
+import (
+	"fmt"
+	"time"
+
+	v1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
+)
 
 // A write that carries a commit message is a save (docs/design/change-carriers.md): the write, and the
 // CommitRequest its author would have filed right after it. The worker decides which window the save
@@ -13,7 +18,8 @@ import "time"
 // saveFilingHold is how long a window a save was filed for stays open, whatever its own timers say,
 // for the CommitRequest to attach: a CommitRequest's default attachTimeout. The attach replaces the
 // window's timers with the request's own; a request that never arrives (its creation failed) leaves
-// the window to close here, committed under the generated message.
+// the window to close here, committed under the message the write carried, with no Commit-Request
+// trailer.
 const saveFilingHold = 5 * time.Second
 
 // SaveFiling is a save a write carried.
@@ -72,7 +78,8 @@ func (l *branchWorkerEventLoop) keyMessageWrite(event *Event) bool {
 // closeForAnotherMessage closes the window the write would join when it saves another message: a
 // window has one message, so the second message's content must not commit under the first's message,
 // nor the first's under the second's (message_changed). A write keyed by keyMessageWrite is keyed
-// again, since the window that held its object is gone. It reports whether it closed one.
+// again once the window that held its object is gone, whichever close took it: this one, or one
+// admitWrite made before. It reports whether it closed one.
 //
 // admitWrite calls it after every proof, like every other close before a write.
 func (l *branchWorkerEventLoop) closeForAnotherMessage(event *Event, rekey bool) bool {
@@ -80,7 +87,15 @@ func (l *branchWorkerEventLoop) closeForAnotherMessage(event *Event, rekey bool)
 		return false
 	}
 	window := l.windows.forWrite(*event)
-	if window == nil || !window.savesAnotherMessage(event.Message) {
+	if window == nil {
+		if rekey {
+			// The window the write adopted closed for another reason, a path conflict say: the
+			// message keys a window of its own, and the author's other writes stay out of it.
+			event.ChangeKey = l.windows.changeKeyForMessage(*event)
+		}
+		return false
+	}
+	if !window.savesAnotherMessage(event.Message) {
 		return false
 	}
 	l.closeBeforeWrite(window, *event, windowFinalizeReasonMessageChanged,
@@ -105,6 +120,12 @@ func (w *openWindow) savesAnotherMessage(message string) bool {
 	}
 }
 
+// awaitsFiledRequest reports whether a write's message filed a save for the window whose request has
+// not attached yet. Such a window is that request's: no other request attaches to it
+// (pendingCommitRequest.matchesWindow), and a request of the same author and key is refused
+// (saveInProgress), as it would be were the filed request already attached.
+func (w *openWindow) awaitsFiledRequest() bool { return w.carriedMessage != "" && w.pendingCR == nil }
+
 // fileCarriedSave files the save a write in window carried, at most once per window: a later write
 // with the same message is part of the same save.
 func (l *branchWorkerEventLoop) fileCarriedSave(window *openWindow, event Event) {
@@ -127,6 +148,10 @@ func (l *branchWorkerEventLoop) fileCarriedSave(window *openWindow, event Event)
 	// Held open for the request to attach: its own timers take over when it does.
 	now := l.w.now()
 	window.timers = windowTimers{noIdle: true, maxAt: now.Add(saveFilingHold)}
+	window.timerSources = WindowTimersRecord{
+		NoIdle: true, IdleSource: v1alpha3.CommitWindowTimerSourceCommitRequest,
+		Max: saveFilingHold, MaxSource: v1alpha3.CommitWindowTimerSourceCommitRequest,
+	}
 	window.lastWriteAt = now
 	var auditID string
 	if len(event.Requests) > 0 {
@@ -152,35 +177,81 @@ func (l *branchWorkerEventLoop) fileCarriedSave(window *openWindow, event Event)
 // maxFiledWindowsClosed bounds the windows remembered as closed before their filed request attached.
 const maxFiledWindowsClosed = 256
 
+// filedWindowClosed is a window a save was filed for that closed before its request attached: why it
+// closed, and, once its write has ended, how.
+type filedWindowClosed struct {
+	reason windowFinalizeReason
+	// ended is the outcome the window's write ended with, as a request riding it would have been
+	// resolved; nil while the write is pending.
+	ended *FinalizeResult
+}
+
 // filedWindowsClosed is the windows a save was filed for that closed before their request attached,
-// by name, with why: the newest maxFiledWindowsClosed.
+// by name: the newest maxFiledWindowsClosed.
 type filedWindowsClosed struct {
-	reasons map[string]windowFinalizeReason
+	windows map[string]*filedWindowClosed
 	order   []string
 }
 
 // rememberFiledWindowClosed remembers a window that closes with a filed save its request has not
 // reached yet.
 func (l *branchWorkerEventLoop) rememberFiledWindowClosed(window *openWindow, reason windowFinalizeReason) {
-	if window.carriedMessage == "" || window.pendingCR != nil || window.name == "" {
+	if !window.awaitsFiledRequest() || window.name == "" {
 		return
 	}
 	closed := &l.filedClosed
-	if closed.reasons == nil {
-		closed.reasons = map[string]windowFinalizeReason{}
+	if closed.windows == nil {
+		closed.windows = map[string]*filedWindowClosed{}
 	}
 	if len(closed.order) >= maxFiledWindowsClosed {
-		delete(closed.reasons, closed.order[0])
+		delete(closed.windows, closed.order[0])
 		closed.order = closed.order[1:]
 	}
-	closed.reasons[window.name] = reason
+	closed.windows[window.name] = &filedWindowClosed{reason: reason}
 	closed.order = append(closed.order, window.name)
 }
 
-// resolveFiledForClosedWindow resolves a request bound to a window that is no longer open, at once:
-// it may attach to no other. Its window committed the message without it, under the generated
-// trailers, and the request says so, with why the window closed.
-func (l *branchWorkerEventLoop) resolveFiledForClosedWindow(pcr *pendingCommitRequest) bool {
+// noteEnded keeps how the write of a remembered window ended.
+func (c *filedWindowsClosed) noteEnded(ref *windowRef, result FinalizeResult) {
+	if ref == nil {
+		return
+	}
+	if closed := c.windows[ref.name]; closed != nil {
+		closed.ended = &result
+	}
+}
+
+// recordWindowEnded reports how the write of the window ref ended (BranchWorker.recordWindowEnded),
+// and keeps it for a save filed for that window whose request has not arrived yet.
+func (l *branchWorkerEventLoop) recordWindowEnded(
+	ref *windowRef, outcome v1alpha3.CommitWindowOutcome, message string,
+) {
+	l.w.recordWindowEnded(ref, outcome, message)
+	l.filedClosed.noteEnded(ref, windowEndResult(outcome, message, ""))
+}
+
+// windowEndResult is how a request riding a window's write would have been resolved, for the outcome
+// the write ended with.
+func windowEndResult(outcome v1alpha3.CommitWindowOutcome, message, commit string) FinalizeResult {
+	switch outcome {
+	case v1alpha3.CommitWindowOutcomeCommitted:
+		return FinalizeResult{Outcome: FinalizeCommitted, Commit: commit}
+	case v1alpha3.CommitWindowOutcomeNoChange:
+		return FinalizeResult{Outcome: FinalizeAlreadyPresent}
+	case v1alpha3.CommitWindowOutcomeDropped, v1alpha3.CommitWindowOutcomeRefused,
+		v1alpha3.CommitWindowOutcomeInterrupted:
+		return FinalizeResult{Err: fmt.Errorf("the window this save was filed for ended %s: %s", outcome, message)}
+	default:
+		return FinalizeResult{Err: fmt.Errorf("the window this save was filed for ended %s: %s", outcome, message)}
+	}
+}
+
+// followClosedWindow settles a request a save was filed for, whose window closed before the request
+// reached it. The window closed under the message its write carried, so the request takes the window's
+// outcome, and never another window: it rides the window's write while that is pending, takes how the
+// write ended once it has, and ends as NoOpenWindow when the worker no longer remembers the window.
+// It reports whether the request's window had closed.
+func (l *branchWorkerEventLoop) followClosedWindow(pcr *pendingCommitRequest) bool {
 	if pcr.boundWindow == "" {
 		return false
 	}
@@ -189,16 +260,49 @@ func (l *branchWorkerEventLoop) resolveFiledForClosedWindow(pcr *pendingCommitRe
 			return false
 		}
 	}
-	reason := l.filedClosed.reasons[pcr.boundWindow]
-	result := FinalizeResult{
-		Branch: l.w.Branch, Outcome: FinalizeNoOpenWindow, FiledWindowClosed: true,
-		Window: &WindowName{Name: pcr.boundWindow, Namespace: pcr.gitTargetNamespace},
+	closed := l.filedClosed.windows[pcr.boundWindow]
+	pcr.window = pcr.boundWindow
+	pcr.closedBeforeAttach = true
+	if closed != nil && closed.reason.closedEarly() {
+		pcr.closedEarlyBy = closed.reason
 	}
-	if reason != "" {
-		result.WindowClosedEarly = reason.metricLabel()
+	// Registered, and settled by the write from here on: it waits for nothing else.
+	pcr.attached = true
+	l.pendingCRs[pcr.id] = pcr
+	if pendingWrite := l.pendingWriteOfWindow(pcr.boundWindow); pendingWrite != nil {
+		id := pcr.id
+		l.carryRequestOnWrite(pendingWrite, &id)
+		l.w.setCommitRequestPhase(id, PhaseWaitingForPush)
+		l.w.Log.Info("A filed save's window closed before its request attached; the request rides its write",
+			"request", id.Namespace+"/"+id.Name, "window", pcr.boundWindow, "reason", string(closed.reasonOrEmpty()))
+		return true
 	}
-	l.w.recordCommitRequestOutcome(pcr.id, result)
-	l.w.Log.Info("A filed save's window closed before its request attached; the window committed its message "+
-		"without it", "request", pcr.id.Namespace+"/"+pcr.id.Name, "window", pcr.boundWindow, "reason", string(reason))
+	result := FinalizeResult{Outcome: FinalizeNoOpenWindow}
+	if closed != nil && closed.ended != nil {
+		result = *closed.ended
+	}
+	l.w.Log.Info("A filed save's window ended before its request attached; the request takes its outcome",
+		"request", pcr.id.Namespace+"/"+pcr.id.Name, "window", pcr.boundWindow,
+		"reason", string(closed.reasonOrEmpty()), "known", closed != nil && closed.ended != nil)
+	l.resolveCommitRequest(pcr.id, result)
 	return true
+}
+
+// reasonOrEmpty is why the window closed; empty for a window no longer remembered.
+func (c *filedWindowClosed) reasonOrEmpty() windowFinalizeReason {
+	if c == nil {
+		return ""
+	}
+	return c.reason
+}
+
+// pendingWriteOfWindow is the pending write of the window named name that no request rides, or nil.
+func (l *branchWorkerEventLoop) pendingWriteOfWindow(name string) *PendingWrite {
+	for i := range l.pendingWrites {
+		pendingWrite := &l.pendingWrites[i]
+		if pendingWrite.window != nil && pendingWrite.window.name == name && pendingWrite.CommitRequest == nil {
+			return pendingWrite
+		}
+	}
+	return nil
 }

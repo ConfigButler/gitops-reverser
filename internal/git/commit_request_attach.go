@@ -120,7 +120,9 @@ type FinalizeResult struct {
 	// to it afterwards. Nil when the request never attached to a window.
 	Window *WindowName
 	// FiledWindowClosed is set for a request the operator filed whose window closed before the
-	// request reached it: the window committed the message without the request.
+	// request reached it. The window's write carried the message the save was filed for; the request
+	// takes that write's outcome, and its commit may not name the request. An Outcome of NoOpenWindow
+	// with it set means the worker no longer remembered how that write ended.
 	FiledWindowClosed bool
 	// EarlierWindows names, oldest first, the windows of the request's change that closed before the
 	// request finished it: the change split, and they committed without its message. Only a request
@@ -284,6 +286,9 @@ type pendingCommitRequest struct {
 	closedEarlyBy windowFinalizeReason
 	// window is the record name of the window the request attached to; empty until it attaches.
 	window string
+	// closedBeforeAttach is set for a filed request whose window closed before it reached it: it
+	// rides, or takes the outcome of, that window's write (followClosedWindow).
+	closedBeforeAttach bool
 	// attachedAt and closedAt are when the request was attached and when its window began to
 	// finalize (CommitRequestTiming). Zero until then.
 	attachedAt time.Time
@@ -344,7 +349,9 @@ func (p *pendingCommitRequest) expiryOutcome() FinalizeOutcome {
 // would let one author's request finalize another's window. Comparing both costs nothing and
 // keeps "bob never attaches to alice's window" true regardless of what the outcomes say.
 func (p *pendingCommitRequest) matchesWindow(w *openWindow) bool {
-	if p.boundWindow != "" && w.name != p.boundWindow {
+	// A request bound to a window takes that one only, and a window a write's message filed a save
+	// for is that save's request's only.
+	if (p.boundWindow != "" || w.awaitsFiledRequest()) && w.name != p.boundWindow {
 		return false
 	}
 	return p.sameAuthorAs(w) && p.changeKey == w.ChangeKey

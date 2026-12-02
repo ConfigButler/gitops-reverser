@@ -1155,8 +1155,8 @@ type branchWorkerEventLoop struct {
 	// window opens (then it attaches to it) or its attach deadline passes.
 	// Loop-goroutine only.
 	pendingCRs map[commitRequestID]*pendingCommitRequest
-	// filedClosed remembers the windows a save was filed for that closed before its request attached
-	// (save_filing.go), so the request reports it rather than waiting.
+	// filedClosed remembers the windows a save was filed for that closed before its request attached,
+	// and how their writes ended (save_filing.go), so the request takes that outcome rather than waiting.
 	filedClosed filedWindowsClosed
 	// savedCatchUps is the CommitRequests, by GitTarget, whose pushed commit asked their applier to
 	// catch up at once (catchUp: AfterPush), with that commit, until the appliers are next listed
@@ -1470,6 +1470,11 @@ func (l *branchWorkerEventLoop) appendLiveEvent(event Event) {
 		}
 		window.lastWriteAt = l.w.now()
 		l.windows.charge(window, eventRetainedCharge(&stored))
+		// Before the timers are looked at, and before the write is recorded with them, a save the write
+		// carried holds its window open; and before a waiting request is attached, so the window keeps
+		// the message written with its content: a window a save was filed for is that save's
+		// request's (awaitsFiledRequest).
+		l.fileCarriedSave(window, event)
 		l.recordWindowWrite(window, event, opened)
 
 		if opened {
@@ -1484,8 +1489,6 @@ func (l *branchWorkerEventLoop) appendLiveEvent(event Event) {
 				return // the attached request's maxDuration: 0s closed it already
 			}
 		}
-		// Before the timers are looked at: a save the write carried holds its window open.
-		l.fileCarriedSave(window, event)
 
 		if l.totalRetainedBytes() >= l.w.branchBufferMaxBytes {
 			// Memory-pressure trip: drain immediately, ignoring the commit
@@ -1757,7 +1760,7 @@ func (l *branchWorkerEventLoop) finalizeWindow(window *openWindow, reason window
 	ref := window.ref()
 	if pendingWrite.Target().Suspend {
 		// A suspended target still writes, so its scan stays fresh, but it commits nothing.
-		l.w.recordWindowEnded(ref, configv1alpha3.CommitWindowOutcomeDropped, "the GitTarget is suspended")
+		l.recordWindowEnded(ref, configv1alpha3.CommitWindowOutcomeDropped, "the GitTarget is suspended")
 	} else {
 		pendingWrite.window = ref
 	}
@@ -1847,7 +1850,7 @@ func (l *branchWorkerEventLoop) gateBuiltWindow(
 // attached CommitRequest as Failed so the controller does not poll forever.
 func (l *branchWorkerEventLoop) dropWindow(window *openWindow, pendingCR *commitRequestID, cause error) {
 	l.windows.remove(window)
-	l.w.recordWindowEnded(window.ref(), configv1alpha3.CommitWindowOutcomeDropped, cause.Error())
+	l.recordWindowEnded(window.ref(), configv1alpha3.CommitWindowOutcomeDropped, cause.Error())
 	if pendingCR != nil {
 		l.resolveCommitRequest(*pendingCR, FinalizeResult{Branch: l.w.Branch, Err: cause})
 	}
@@ -3173,7 +3176,7 @@ func (w *BranchWorker) recordWindowClosed(window *openWindow, reason windowFinal
 	}
 	if telemetry.GitCommitWindowsTotal != nil {
 		source := windowTimerSourceTarget
-		if window.pendingCR != nil {
+		if window.pendingCR != nil || window.awaitsFiledRequest() {
 			source = windowTimerSourceCommitRequest
 		}
 		telemetry.GitCommitWindowsTotal.Add(ctx, 1, metric.WithAttributes(append(target,

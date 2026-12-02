@@ -32,7 +32,8 @@ const (
 	// commit-message or change-cause. It is a record for a reader; nothing frames the message by it.
 	MessageFromAnnotation = "configbutler.ai/message-from"
 	// filedSaveQueue bounds the saves waiting to be created. A full queue drops a save: its window
-	// closes on its own after its hold, under the generated message, and the drop is logged.
+	// closes on its own after its hold, under the write's message with no Commit-Request trailer, and
+	// the drop is logged.
 	filedSaveQueue = 256
 	// filedSaveCreateTimeout bounds one create.
 	filedSaveCreateTimeout = 10 * time.Second
@@ -197,8 +198,11 @@ func (s *SaveFiler) create(ctx context.Context, filing git.SaveFiling) {
 			log.Error(err, "A CommitRequest of the window's name exists already; the write's message is not saved")
 			return
 		}
+		// A create that failed late may still have made the object. It is then served as a request the
+		// operator made, and refused for want of a grant: the core never takes an object's annotations
+		// for proof that it was filed. The window commits the write's message either way.
 		log.Error(err, "Could not create the CommitRequest of a save a write carried; its window commits "+
-			"under the generated message")
+			"the write's message without it")
 		return
 	}
 	s.saves.created(key, cr.UID)
