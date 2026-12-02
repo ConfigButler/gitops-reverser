@@ -709,7 +709,7 @@ Following the ConfigMap edit:
 4. **Route + window.** The event flows into the
    [GitTargetEventStream](../internal/reconcile/git_target_event_stream.go), and the
    [BranchWorker](../internal/git/branch_worker.go) appends it to the open commit window for
-   `(author, GitTarget)`.
+   `(GitTarget, author, change key)`.
 5. **Commit + push.** When the window closes (5s of silence, a `CommitRequest`, a buffer limit, or a
    write to one of its files by another author, which closes it first), the
    manifest aware writer patches `team-a/.../app-config.yaml` in place, commits as the resolved author,
@@ -1550,10 +1550,14 @@ no branch worker exists at all, including before any `GitTarget` has been create
 - **Worker manager**: [internal/git/worker_manager.go](../internal/git/worker_manager.go)
 
 `BranchWorker` owns a local clone and a single FIFO event loop for its repository branch. Events
-accumulate in one open commit window, which accepts only one `(author, GitTarget)` pair at a time:
+accumulate in commit windows, one per `(GitTarget, author, change key)`, several open side by side
+([concurrent-author-windows.md](design/concurrent-author-windows.md)):
 
-- same author + same GitTarget: append to the window;
-- different author or GitTarget: finalize the current window first;
+- a write joins the open window of its GitTarget, author and change key, or opens one;
+- a write closes another window first only when the two may change one file (`path_conflict`,
+  `unproven_footprint`); a write of another GitTarget, whose folder is its own, closes none by itself
+  unless a footprint reaches outside its folder (a folder that reads files outside `spec.path`, or a
+  write the worker cannot place at all);
 - repeated writes to the same Git path inside a window use last write wins.
 
 The window finalizes when its `idleTimeout` passes with no new matching event, its `maxDuration` runs

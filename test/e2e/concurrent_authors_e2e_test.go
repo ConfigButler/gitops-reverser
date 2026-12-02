@@ -24,8 +24,9 @@ import (
 // first Deployment was committed alone under a generated message, and her save carried only what
 // she wrote after bob. Both the quiet wait and the commit contents below would catch that.
 //
-// The branch is seeded first: a second window opens beside the first only once the folder's
-// bootstrap files are committed, so on an empty repository the first save would be serial anyway.
+// The branch is seeded in BeforeAll, so each spec runs on its own: a second window opens beside the
+// first only once the folder's bootstrap files are committed, so on an empty repository the first
+// save would be serial anyway.
 //
 // Not Serial: the spec owns its namespace and Gitea repository.
 var _ = Describe("Concurrent Authors", Label("concurrent-authors", "commit-request", "audit-consumer"), Ordered,
@@ -38,6 +39,15 @@ var _ = Describe("Concurrent Authors", Label("concurrent-authors", "commit-reque
 
 		BeforeAll(func() {
 			p = setupWindowedDeploymentPipeline("concurrent-authors", basePath, commitWindow)
+
+			By("seeding the branch, so the folder's bootstrap files are committed")
+			var bundle strings.Builder
+			bundle.WriteString(commitRequestManifest(p.ns, "save-seed", p.gitTarget, "chore: seed", "8s"))
+			bundle.WriteString("---\n")
+			bundle.WriteString(deploymentManifest(p.ns, fmt.Sprintf("seed-%d", GinkgoRandomSeed())))
+			_, err := kubectlRunWithStdin(p.ns, bundle.String(), "apply", "-f", "-")
+			Expect(err).NotTo(HaveOccurred())
+			awaitSave(p, "save-seed")
 		})
 
 		AfterAll(func() {
@@ -57,19 +67,7 @@ var _ = Describe("Concurrent Authors", Label("concurrent-authors", "commit-reque
 				return path.Join(basePath, p.ns, "apps/deployments", name+".yaml")
 			}
 
-			By("seeding the branch, so the folder's bootstrap files are committed")
-			seedName := fmt.Sprintf("seed-%d", seed)
-			var bundle strings.Builder
-			bundle.WriteString(commitRequestManifest(p.ns, "save-seed", p.gitTarget, "chore: seed", "8s"))
-			bundle.WriteString("---\n")
-			bundle.WriteString(deploymentManifest(p.ns, seedName))
-			_, err := kubectlRunWithStdin(p.ns, bundle.String(), "apply", "-f", "-")
-			Expect(err).NotTo(HaveOccurred())
-			var seedSHA string
-			Eventually(func(g Gomega) {
-				seedSHA = expectCommitRequestCommitted(g, p.ns, "save-seed",
-					recentCommitDiagnostics(p.repo.CheckoutDir, basePath))
-			}, 2*time.Minute, 2*time.Second).Should(Succeed())
+			seedSHA := pulledHead(p.repo.CheckoutDir)
 
 			By("alice and bob each start work, interleaved")
 			alice.create(p.ns, aliceAPI)
@@ -247,6 +245,114 @@ var _ = Describe("Concurrent Authors", Label("concurrent-authors", "commit-reque
 			)
 		})
 
+		// A GitTarget spec change is an event on the branch worker's queue: it closes the target's
+		// windows opened under the old spec, alone or not. Before, it was checked only when a write was
+		// admitted beside another window, so a window alone kept collecting across the change.
+		It("closes a window alone when its GitTarget's spec changes", func() {
+			alice := author{user: "alice"}
+			name := fmt.Sprintf("spec-change-%d", GinkgoRandomSeed())
+			file := path.Join(basePath, p.ns, "apps/deployments", name+".yaml")
+			base := pulledHead(p.repo.CheckoutDir)
+
+			By("alice opens a window, alone")
+			alice.create(p.ns, name)
+			// Her window's own record, not the open-windows gauge: a scrape can still show the window
+			// of the spec before, and a spec patched before her window opens is the spec it opens under.
+			window := openWindowRecordFor(p.ns, name)
+
+			By("the GitTarget's spec changes")
+			maxDuration, err := kubectlRunInNamespace(p.ns, "get", "gittarget", p.gitTarget,
+				"-o", "jsonpath={.spec.commit.window.maxDuration}")
+			Expect(err).NotTo(HaveOccurred())
+			restore := `{"spec":{"commit":{"window":{"maxDuration":null}}}}`
+			if previous := strings.TrimSpace(maxDuration); previous != "" {
+				restore = fmt.Sprintf(`{"spec":{"commit":{"window":{"maxDuration":%q}}}}`, previous)
+			}
+			DeferCleanup(func() {
+				// Best effort: when the spec fails, AfterAll may have deleted the GitTarget already.
+				_, _ = kubectlRunInNamespace(p.ns, "patch", "gittarget", p.gitTarget, "--type=merge", "-p", restore)
+			})
+			_, err = kubectlRunInNamespace(p.ns, "patch", "gittarget", p.gitTarget, "--type=merge",
+				"-p", `{"spec":{"commit":{"window":{"maxDuration":"121s"}}}}`)
+			Expect(err).NotTo(HaveOccurred())
+
+			By("alice's window closes at once, with her write, and is recorded as TargetChanged")
+			expectWindowClosedWith(p.ns, window, "TargetChanged")
+			Eventually(func(g Gomega) {
+				pullLatestRepoState(g, p.repo.CheckoutDir)
+				diagnostics := recentCommitDiagnostics(p.repo.CheckoutDir, basePath)
+				commits := commitsOldestFirst(g, p.repo.CheckoutDir, base)
+				g.Expect(commits).To(HaveLen(1), "alice's window, closed by the spec change\n%s", diagnostics)
+				g.Expect(changedFiles(g, p.repo.CheckoutDir, commits[0])).To(Equal([]string{file}))
+			}, time.Minute, 2*time.Second).Should(Succeed())
+		})
+
+		// Delete and recreate across two authors: alice edits a Deployment, bob deletes it, and alice
+		// creates it again under the same name. The object's UID changes, its file does not, so the
+		// three writes stay serial: bob's delete closes alice's window first, and alice's create closes
+		// bob's. Git holds alice's edit, then bob's removal, then alice's new object, each credited to
+		// whoever made it, and ends with alice's object.
+		It("keeps a delete and a recreate of one name serial across two authors", func() {
+			seed := GinkgoRandomSeed()
+			alice := author{user: "alice", message: "feat: bring the gateway back"}
+			bob := author{user: "bob"}
+			seeder := author{user: "seeder", message: "chore: add the gateway"}
+			name := fmt.Sprintf("gateway-%d", seed)
+			file := path.Join(basePath, p.ns, "apps/deployments", name+".yaml")
+			uidOf := func() string {
+				GinkgoHelper()
+				out, err := kubectlRunInNamespace(p.ns, "get", "deployment", name, "-o", "jsonpath={.metadata.uid}")
+				Expect(err).NotTo(HaveOccurred())
+				return strings.TrimSpace(out)
+			}
+
+			By("the Deployment is in Git")
+			seeder.create(p.ns, name)
+			seeder.save(p.ns, "save-gateway-seed", p.gitTarget)
+			awaitSave(p, "save-gateway-seed")
+			base := pulledHead(p.repo.CheckoutDir)
+			firstUID := uidOf()
+
+			By("alice edits it, bob deletes it, and alice creates it again")
+			alice.label(p.ns, name, "edited-by=alice")
+			expectOpenWindows(p.ns, 1)
+			bob.kubectl(p.ns, "", "delete", "deployment", name, "--wait=true")
+			Eventually(func() bool {
+				_, err := kubectlRunInNamespace(p.ns, "get", "deployment", name)
+				return err != nil
+			}, 30*time.Second, time.Second).Should(BeTrue(), "the Deployment is gone before it is created again")
+			alice.kubectl(p.ns, teamDeploymentManifest(p.ns, name, "recreated"), "create", "-f", "-")
+			secondUID := uidOf()
+			Expect(secondUID).NotTo(Equal(firstUID), "the recreated Deployment is another object")
+			alice.save(p.ns, "save-gateway", p.gitTarget)
+			aliceSHA := awaitSave(p, "save-gateway")
+
+			By("three commits, in order: alice's edit, bob's removal, alice's new object")
+			Eventually(func(g Gomega) {
+				pullLatestRepoState(g, p.repo.CheckoutDir)
+				diagnostics := recentCommitDiagnostics(p.repo.CheckoutDir, basePath)
+				commits := commitsOldestFirst(g, p.repo.CheckoutDir, base)
+				g.Expect(commits).To(HaveLen(3), "alice's edit, bob's delete, alice's recreate\n%s", diagnostics)
+				g.Expect(commits[2]).To(Equal(aliceSHA), "alice's save is the last\n%s", diagnostics)
+				var authors []string
+				for _, sha := range commits {
+					out, err := gitRun(p.repo.CheckoutDir, "show", "-s", "--format=%an", sha)
+					g.Expect(err).NotTo(HaveOccurred())
+					authors = append(authors, strings.TrimSpace(out))
+					g.Expect(changedFiles(g, p.repo.CheckoutDir, sha)).To(Equal([]string{file}),
+						"each commit changes the Deployment's file alone\n%s", diagnostics)
+				}
+				g.Expect(authors).To(Equal([]string{"alice", "bob", "alice"}), "%s", diagnostics)
+
+				g.Expect(fileAt(g, p.repo.CheckoutDir, commits[0], file)).To(ContainSubstring("edited-by: alice"))
+				_, err := gitRun(p.repo.CheckoutDir, "cat-file", "-e", commits[1]+":"+file)
+				g.Expect(err).To(HaveOccurred(), "bob's commit removes the file")
+				final := fileAt(g, p.repo.CheckoutDir, "HEAD", file)
+				g.Expect(final).To(ContainSubstring("team: recreated"), "Git ends with alice's new object")
+				g.Expect(final).NotTo(ContainSubstring("edited-by: alice"), "not the object bob deleted")
+			}, time.Minute, 2*time.Second).Should(Succeed())
+		})
+
 		// Keyed saves (docs/future/commit-window-use-cases.md, "Saving: a change key on every write"): one
 		// person with two changes open at once, as in two tabs. Every write carries its change's key in
 		// its Audit-ID, so the worker holds a window per key, and each save names its key: two commits,
@@ -326,6 +432,117 @@ var _ = Describe("Concurrent Authors", Label("concurrent-authors", "commit-reque
 				}, time.Minute, 2*time.Second).Should(Succeed())
 			}
 		})
+
+		// A keyed change through its whole life: another author's edit splits it (path_conflict), the
+		// save of the rest lists the split-off window as an earlier window of the change, and is made
+		// while Git refuses pushes, so it waits and publishes once Git is back. Then the key is used
+		// again for a new change, whose save lists no earlier window.
+		It("splits a keyed change, saves the rest through an outage, and starts the key afresh", func() {
+			seed := GinkgoRandomSeed()
+			key := fmt.Sprintf("release-%d", seed)
+			alice, bob := author{user: "alice"}, author{user: "bob", message: "fix: own the catalog"}
+			tab := newKeyedWriter(alice.user, key)
+			catalog, search, reviews := fmt.Sprintf("kcatalog-%d", seed), fmt.Sprintf("ksearch-%d", seed),
+				fmt.Sprintf("kreviews-%d", seed)
+			file := func(name string) string {
+				return path.Join(basePath, p.ns, "apps/deployments", name+".yaml")
+			}
+			base := pulledHead(p.repo.CheckoutDir)
+
+			By("alice starts the change; bob edits its Deployment, which splits it off and commits it")
+			tab.create(p.ns, catalog)
+			expectOpenWindows(p.ns, 1)
+			bob.label(p.ns, catalog, "owner=bob")
+			var splitSHA string
+			Eventually(func(g Gomega) {
+				pullLatestRepoState(g, p.repo.CheckoutDir)
+				commits := commitsSince(g, p.repo.CheckoutDir, base)
+				g.Expect(commits).To(HaveLen(1), "the split-off window is committed and pushed\n%s",
+					recentCommitDiagnostics(p.repo.CheckoutDir, basePath))
+				splitSHA = commits[0]
+			}, time.Minute, 2*time.Second).Should(Succeed())
+
+			By("alice goes on with the change, and Git starts refusing every push")
+			tab.create(p.ns, search)
+			expectOpenWindows(p.ns, 2)
+			ensurePrometheusClient()
+			failedPushes := fmt.Sprintf(
+				`sum(gitopsreverser_git_pushes_total{gitbranch_namespace=%q,gitbranch_name=%q,outcome="failed"})`+
+					` or vector(0)`, p.ns, gitBranchName(p.gitProvider, "main"))
+			failedBefore, err := queryPrometheus(failedPushes)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = kubectlRunInNamespace(p.ns, "patch", "secret", p.repo.GitSecretHTTP, "--type=merge",
+				"-p", `{"stringData":{"password":"refused-during-the-outage"}}`)
+			Expect(err).NotTo(HaveOccurred())
+			DeferCleanup(func() { _, _ = kubectlRunInNamespace(p.ns, "apply", "-f", p.repo.SecretsYAML) })
+
+			By("alice saves the change; it waits for Git rather than giving up")
+			const message = "feat: release the search"
+			alice.kubectl(p.ns, keyedCommitRequestManifest(p.ns, "save-release", p.gitTarget, message, key, "8s"),
+				"create", "-f", "-")
+			Consistently(func(g Gomega) {
+				outcome := readCommitRequestOutcome(g, p.ns, "save-release")
+				g.Expect(outcome.isTerminal()).To(BeFalse(), "the save ended during the outage: %s", outcome)
+			}, 25*time.Second, 3*time.Second).Should(Succeed())
+			// The outage is real only once a push has failed: without one, the save may simply not
+			// have been pushed yet, and the restore below would prove nothing.
+			waitForMetric(failedPushes, func(v float64) bool { return v > failedBefore },
+				"a push failed during the outage")
+
+			By("Git takes pushes again, and the save is published")
+			_, err = kubectlRunInNamespace(p.ns, "apply", "-f", p.repo.SecretsYAML)
+			Expect(err).NotTo(HaveOccurred())
+			releaseSHA := awaitSave(p, "save-release")
+
+			By("the save is the rest of the change, and names the split-off window as an earlier one")
+			Eventually(func(g Gomega) {
+				pullLatestRepoState(g, p.repo.CheckoutDir)
+				author{user: alice.user, message: message}.expectCommit(g, p.repo.CheckoutDir, releaseSHA, file(search))
+				g.Expect(commitTrailerValues(g, p.repo.CheckoutDir, releaseSHA, "Change")).To(Equal([]string{key}))
+				g.Expect(changedFiles(g, p.repo.CheckoutDir, splitSHA)).To(Equal([]string{file(catalog)}))
+				g.Expect(commitTrailerValues(g, p.repo.CheckoutDir, splitSHA, "Change")).To(Equal([]string{key}),
+					"the split-off window is the change's too")
+				expectEveryRecordStrong(g, p.repo.CheckoutDir, releaseSHA)
+			}, time.Minute, 2*time.Second).Should(Succeed())
+			Eventually(func(g Gomega) {
+				earlier, err := kubectlRunInNamespace(p.ns, "get", "commitrequest", "save-release",
+					"-o", "jsonpath={range .status.earlierCommitWindows[*]}{.name}{\"\\n\"}{end}")
+				g.Expect(err).NotTo(HaveOccurred())
+				names := nonEmptyTrimmedLines(earlier)
+				g.Expect(names).To(HaveLen(1), "one earlier window of the change")
+				reason, err := kubectlRunInNamespace(p.ns, "get", "commitwindow", names[0],
+					"-o", "jsonpath={.status.closeReason} {.status.changeKey}")
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(strings.TrimSpace(reason)).To(Equal("PathConflict " + key))
+			}, time.Minute, 2*time.Second).Should(Succeed())
+
+			By("the key is used again: a new change, whose save lists no earlier window")
+			tab.create(p.ns, reviews)
+			const again = "feat: release the reviews"
+			alice.kubectl(p.ns, keyedCommitRequestManifest(p.ns, "save-release-again", p.gitTarget, again, key, "5s"),
+				"create", "-f", "-")
+			againSHA := awaitSave(p, "save-release-again")
+			Eventually(func(g Gomega) {
+				pullLatestRepoState(g, p.repo.CheckoutDir)
+				author{user: alice.user, message: again}.expectCommit(g, p.repo.CheckoutDir, againSHA, file(reviews))
+				g.Expect(commitTrailerValues(g, p.repo.CheckoutDir, againSHA, "Change")).To(Equal([]string{key}))
+				earlier, err := kubectlRunInNamespace(p.ns, "get", "commitrequest", "save-release-again",
+					"-o", "jsonpath={.status.earlierCommitWindows}")
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(strings.TrimSpace(earlier)).To(BeEmpty())
+			}, time.Minute, 2*time.Second).Should(Succeed())
+
+			By("bob saves his edit")
+			bob.save(p.ns, "save-own-catalog", p.gitTarget)
+			bobSHA := awaitSave(p, "save-own-catalog")
+			Eventually(func(g Gomega) {
+				pullLatestRepoState(g, p.repo.CheckoutDir)
+				bob.expectCommit(g, p.repo.CheckoutDir, bobSHA, file(catalog))
+				g.Expect(commitsOldestFirst(g, p.repo.CheckoutDir, base)).To(
+					Equal([]string{splitSHA, releaseSHA, againSHA, bobSHA}), "close order\n%s",
+					recentCommitDiagnostics(p.repo.CheckoutDir, basePath))
+			}, time.Minute, 2*time.Second).Should(Succeed())
+		})
 	})
 
 // awaitSave waits for the named CommitRequest to be committed and pushed, and returns its commit.
@@ -348,6 +565,40 @@ func expectOpenWindows(namespace string, n int) {
 		func(v float64) bool { return v == float64(n) },
 		fmt.Sprintf("%d commit windows open side by side", n),
 	)
+}
+
+// openWindowRecordFor waits for the open CommitWindow that a write of the object name opened, and
+// returns the record's name. Unlike the open-windows gauge, it names one window: a scrape can still
+// show a window that has closed.
+func openWindowRecordFor(namespace, name string) string {
+	GinkgoHelper()
+	var record string
+	Eventually(func(g Gomega) {
+		out, err := kubectlRunInNamespace(namespace, "get", "commitwindows", "-o", fmt.Sprintf(
+			`jsonpath={range .items[?(@.status.openedBy.name=="%s")]}{.metadata.name} {.status.closeReason}{"\n"}{end}`,
+			name))
+		g.Expect(err).NotTo(HaveOccurred())
+		var open []string
+		for _, line := range nonEmptyTrimmedLines(out) {
+			if fields := strings.Fields(line); len(fields) == 1 {
+				open = append(open, fields[0])
+			}
+		}
+		g.Expect(open).To(HaveLen(1), "one open window opened by %s", name)
+		record = open[0]
+	}, time.Minute, time.Second).Should(Succeed())
+	return record
+}
+
+// expectWindowClosedWith waits for the CommitWindow record to report reason as why it closed.
+func expectWindowClosedWith(namespace, record, reason string) {
+	GinkgoHelper()
+	Eventually(func(g Gomega) {
+		out, err := kubectlRunInNamespace(namespace, "get", "commitwindow", record,
+			"-o", "jsonpath={.status.closeReason}")
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(strings.TrimSpace(out)).To(Equal(reason), "why CommitWindow %s closed", record)
+	}, time.Minute, time.Second).Should(Succeed())
 }
 
 // pulledHead pulls the checkout and returns its HEAD.

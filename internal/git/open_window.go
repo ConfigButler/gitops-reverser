@@ -55,9 +55,11 @@ type openWindow struct {
 	// ever meet: the writer never takes a record with another id for this window's.
 	name string
 	id   string
-	// gitTargetUID is the UID of the GitTarget the window opened under, read with its timers; empty
-	// when the GitTarget could not be read.
-	gitTargetUID string
+	// gitTargetUID and gitTargetGeneration are the spec of the GitTarget the window opened under,
+	// read with its timers; empty and zero when the GitTarget could not be read. A TargetChange
+	// naming another spec closes the window (handleTargetChange).
+	gitTargetUID        string
+	gitTargetGeneration int64
 	// timerSources is the timers in force as the window's record shows them: each value and where
 	// it came from.
 	timerSources WindowTimersRecord

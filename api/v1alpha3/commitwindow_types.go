@@ -278,7 +278,7 @@ type CommitWindowRequestRef struct {
 }
 
 // CommitWindowCloseReason is why a window closed.
-// +kubebuilder:validation:Enum=IdleTimeout;MaxDuration;AttachNext;PathConflict;UnprovenFootprint;OtherTarget;SingleWindow;FootprintFallback;BufferLimit;ResyncBeforeApply;ForeignCommit;ApplyDue;Shutdown
+// +kubebuilder:validation:Enum=IdleTimeout;MaxDuration;AttachNext;PathConflict;UnprovenFootprint;TargetChanged;SingleWindow;FootprintFallback;BufferLimit;ResyncBeforeApply;ForeignCommit;ApplyDue;Shutdown
 type CommitWindowCloseReason string
 
 const (
@@ -293,8 +293,9 @@ const (
 	// CommitWindowCloseUnprovenFootprint means its files could not be told apart
 	// from another author's write.
 	CommitWindowCloseUnprovenFootprint CommitWindowCloseReason = "UnprovenFootprint"
-	// CommitWindowCloseOtherTarget means a write of another GitTarget on the branch.
-	CommitWindowCloseOtherTarget CommitWindowCloseReason = "OtherTarget"
+	// CommitWindowCloseTargetChanged means its GitTarget's spec changed while
+	// it was open.
+	CommitWindowCloseTargetChanged CommitWindowCloseReason = "TargetChanged"
 	// CommitWindowCloseSingleWindow means another author wrote while the branch
 	// holds one window at a time.
 	CommitWindowCloseSingleWindow CommitWindowCloseReason = "SingleWindow"
@@ -429,10 +430,13 @@ type CommitWindowStatus struct {
 	//
 	// - "IdleTimeout", "MaxDuration": its timers ran out.
 	// - "AttachNext": a CommitRequest asked for the next window.
-	// - "PathConflict", "UnprovenFootprint", "OtherTarget", "SingleWindow",
+	// - "PathConflict", "UnprovenFootprint", "SingleWindow",
 	//   "FootprintFallback": a write outside the window closed it early.
-	// - "BufferLimit", "ResyncBeforeApply", "ForeignCommit", "ApplyDue",
-	//   "Shutdown": the branch closed every window it held.
+	// - "TargetChanged": its GitTarget's spec changed while it was open.
+	// - "ResyncBeforeApply": a resync of its GitTarget, or of another one
+	//   whose folder could not be proven apart from its window.
+	// - "BufferLimit", "ForeignCommit", "ApplyDue", "Shutdown": the branch
+	//   closed every window it held.
 	// +optional
 	CloseReason CommitWindowCloseReason `json:"closeReason,omitempty"`
 

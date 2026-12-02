@@ -140,17 +140,20 @@ spec:
 
                   - "IdleTimeout", "MaxDuration": its timers ran out.
                   - "AttachNext": a CommitRequest asked for the next window.
-                  - "PathConflict", "UnprovenFootprint", "OtherTarget", "SingleWindow",
+                  - "PathConflict", "UnprovenFootprint", "SingleWindow",
                     "FootprintFallback": a write outside the window closed it early.
-                  - "BufferLimit", "ResyncBeforeApply", "ForeignCommit", "ApplyDue",
-                    "Shutdown": the branch closed every window it held.
+                  - "TargetChanged": its GitTarget's spec changed while it was open.
+                  - "ResyncBeforeApply": a resync of its GitTarget, or of another one
+                    whose folder could not be proven apart from its window.
+                  - "BufferLimit", "ForeignCommit", "ApplyDue", "Shutdown": the branch
+                    closed every window it held.
                 enum:
                 - IdleTimeout
                 - MaxDuration
                 - AttachNext
                 - PathConflict
                 - UnprovenFootprint
-                - OtherTarget
+                - TargetChanged
                 - SingleWindow
                 - FootprintFallback
                 - BufferLimit

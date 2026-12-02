@@ -26,6 +26,32 @@ belongs to, and a save finishes that change, and only that change.
 | One owner for the records | Every change to a record is made from one loop; a record is bound to the UID of the `GitTarget` that opened its window; CommitRequests and CommitWindows share `internal/retention` | #503 |
 | Two decisions | A commit stays within one `GitTarget`; `CommitRequest` and `CommitWindow` stay two kinds, and clients never create a `CommitWindow` | [decision-commit-windows-per-gittarget.md](decision-commit-windows-per-gittarget.md), [decision-commitrequest-and-commitwindow.md](decision-commitrequest-and-commitwindow.md) |
 | Keyed writes and keyed saves | A write names its change in its `Audit-ID` (`chg-<key>.<n>`); windows are keyed by `GitTarget`, author and change key; `CommitRequest.spec.changeKey` finishes one change; `status.earlierCommitWindows`, `CommitWindow.status.changeKey` and its label, and a `Change` trailer report it | [saving one change of several](../configuration.md#saving-one-change-of-several) |
+| [G3](#g3-windows-of-different-gittargets-side-by-side): windows of different `GitTarget`s side by side | A write of another `GitTarget` closes no window by itself (`other_target` is gone); an unknown footprint is bounded by its folder; a `GitTarget` spec change closes that target's windows (`target_changed`) | [concurrent-author-windows.md](../design/concurrent-author-windows.md#an-unknown-footprint-is-bounded-by-its-folder) |
+
+How G3 answered what its design left open:
+
+- **Which unknown causes stay global:** a folder that reads files outside `spec.path` (a base, or a
+  `configMapGenerator` input), a `GitTarget` that cannot be read or resolved, a repository not
+  checked out, a folder that cannot be scanned, and a proof made while the checkout lags with no
+  current index of the folder. Every other cause is bounded by the folder; the table is in
+  [concurrent-author-windows.md](../design/concurrent-author-windows.md#an-unknown-footprint-is-bounded-by-its-folder).
+- **A folder that reads files outside `spec.path`** is unknown everywhere whatever else makes its
+  writes unknown: the read outside is decided first. A review found the first build deciding
+  placement settings and missing bootstrap files before it, which let an overlay collect beside the
+  base it reads and lose its last edit.
+- **`OtherTarget` stays accepted in the `CommitWindow` enum** for one release: during an upgrade the
+  new CRD is applied while the previous controller still writes it. Nothing writes it now.
+- **The close on a configuration change** is a new reason, `target_changed`. It fires on any
+  generation change of the `GitTarget`, not only `spec.path`, encryption or placement, and on every
+  window of that `GitTarget`, alone or not: the change is an event on the worker's queue, sent by the
+  `GitTarget` reconcile, rather than a check made when a write is admitted beside another window.
+- **Nested folders:** the worker does not rely on the GitTarget controller refusing them; the
+  overlap compares folders, so a nested pair overlaps and stays serial until the later target is
+  refused.
+- **A save that finds only another `GitTarget`'s window** ends `NoWindow`, not `WindowMismatch`: that
+  window never holds the save's edits.
+- **Found on the way:** a write that changes nothing left its folder's bootstrap files staged, and
+  the next commit, possibly another `GitTarget`'s, carried them. Such a write now takes them back.
 
 How the keyed step answered what the design left open:
 
@@ -50,8 +76,6 @@ that copies a key or reason into the write's audit annotations, for clients that
 
 - **Two writes with one key and different messages.** The client team will take the simplest rule
   ([open questions](#open-questions), 2).
-- **[G3](#g3-windows-of-different-gittargets-side-by-side):** let windows of different `GitTarget`s
-  stay open side by side. It needs footprints scoped to a target's folder; independent of keys.
 - **The rows in [still to settle](#still-to-settle)**, most of them about keys: a late save, a key
   that keeps going after a forced close, a key annotation that outlives its request, many keys open
   under a slow push.
@@ -205,11 +229,11 @@ targets' writes. This was decided on 2026-12-01
 targets, and since each `GitTarget` watches one cluster, such windows would also cross clusters,
 where one username need not be one person.
 
-Windows of different `GitTarget`s do not have to close each other, though. Today a write of another
-target closes every open window (`other_target`). That rule is not about ordering: two `GitTarget`s
-on one branch never write the same or nested folders (the controller refuses the later one), so
-their footprints are disjoint by construction, and their windows could stay open side by side, each
-committing within its own target. [G3](#g3-windows-of-different-gittargets-side-by-side) carries that work.
+Windows of different `GitTarget`s do not have to close each other, though, and since
+[G3](#g3-windows-of-different-gittargets-side-by-side) they don't: two `GitTarget`s on one branch
+never write the same or nested folders (the controller refuses the later one), so their footprints
+are disjoint by construction, and their windows stay open side by side, each committing within its
+own target.
 
 ## What a commit window is for
 
@@ -287,7 +311,7 @@ concurrent windows stage 3 (0.58.0). Rows marked with a gap link to [the gaps](#
 | Edit, then save with a message | One commit, their message | One commit, their message |
 | Save first, then edit (`attach: Next`) | One commit, their message | One commit, their message |
 | Two saves in a row on one target | Two commits, two messages | The second save fails with `SaveInProgress` while the first collects; the client creates it again once the first resolves |
-| One save covering objects in two `GitTarget`s on one branch | Two commits, one per target: a commit stays within one `GitTarget` ([statement 3](#3-one-queue-per-branch-a-commit-stays-within-one-gittarget)) | Two commits: a save names one target, and a write of another target closes the window (`other_target`) |
+| One save covering objects in two `GitTarget`s on one branch | Two commits, one per target: a commit stays within one `GitTarget` ([statement 3](#3-one-queue-per-branch-a-commit-stays-within-one-gittarget)) | Two commits: a save names one target, and each target's writes collect in a window of their own |
 | A slow apply of 500 objects | One commit | Splits at `maxDuration` (default `1m`) or the buffer limit |
 | The operator is redeployed while a save collects | The save lands whole | A clean shutdown closes the window early (`shutdown`) and pushes it with the save's message, when it finishes within its 10s grace period; edits after that are not in the save |
 | The operator crashes while a save collects | The save still lands | Out of scope for now. The window and the save's message are lost. [G5](#g5-a-crash-loses-the-open-window) |
@@ -300,7 +324,7 @@ concurrent windows stage 3 (0.58.0). Rows marked with a gap link to [the gaps](#
 | Three people, as above, saving in the reverse order they started | One commit each, in close order | One commit each, in close order |
 | Two people, different objects **in one file** (a multi-document file, or a `placement.default` such as `all.yaml`) | One commit each | Serial: the second write closes the first window (`unproven_footprint`). [G1](#g1-different-objects-in-one-file) |
 | Two people, different objects under a kustomization | One commit each | Serial (`unproven_footprint`). [G2](#g2-kustomize-layouts) |
-| Two people, each in a different `GitTarget` of one branch | One commit each | Serial: a write of another target closes every open window (`other_target`). [G3](#g3-windows-of-different-gittargets-side-by-side) |
+| Two people, each in a different `GitTarget` of one branch | One commit each | One commit each: their windows stay open side by side ([G3](#g3-windows-of-different-gittargets-side-by-side)) |
 | Two people, one object, different fields | Arguable: one commit each, or a split with an honest report | The second write closes the first window (`path_conflict`); the first save reports that it closed early. [G4](#g4-one-object-different-fields) |
 | Two people, one object, one field | The later write wins in Git, as in the cluster | Same, by `path_conflict` |
 | A controller writes an object with no audit fact, while a person edits | The person's commit stays theirs | The unattributed write gets a window of its own and sits beside the person's when footprints allow |
@@ -666,8 +690,10 @@ over.
 
 ### G3: windows of different GitTargets side by side
 
-Two people who each edit a different `GitTarget` of one branch split each other, because any write
-of another target closes every open window (`other_target`). A commit stays within one target
+**Built.** See [Where this stands](#where-this-stands) for how the build answered it.
+
+Two people who each edited a different `GitTarget` of one branch split each other, because any write
+of another target closed every open window (`other_target`). A commit stays within one target
 ([statement 3](#3-one-queue-per-branch-a-commit-stays-within-one-gittarget)), but the folders of two
 targets on one branch never overlap, so their windows could stay open side by side, each committing
 within its own target.

@@ -14,10 +14,10 @@ one commit, which is most of what the cooldown was invented to do. Is the cooldo
 place, and would removing it simplify the worker?
 
 **The short answer.** One window closing on its own idle timer is already spaced past the cooldown
-(§2). The cooldown batches the commits that land close together anyway: windows closed early (a
-write of another `GitTarget`, an overlapping or unproven footprint, the buffer limit,
-`idleTimeout: 0s`), and windows open side by side whose idle timers run out within seconds of each
-other (§3). Removing the success wait would remove `lastPushAt`, `pushTimer` and their scheduling
+(§2). The cooldown batches the commits that land close together anyway: windows closed early (an
+overlapping or unproven footprint, a changed `GitTarget`, the buffer limit, `idleTimeout: 0s`), and
+windows open side by side, of one `GitTarget` or of several, whose idle timers run out within
+seconds of each other (§3). Removing the success wait would remove `lastPushAt`, `pushTimer` and their scheduling
 branch; the retry timer and the retained-write machinery stay. Whether that is worth the extra
 publications is the measured decision in §9.
 
@@ -59,7 +59,7 @@ Plain writes keep it.
 
 ## 2. One window closing on its own timer is already spaced
 
-A window is per `(author, GitTarget)` and closes after `spec.commit.window.idleTimeout` of silence
+A window is per `(GitTarget, author, change key)` and closes after `spec.commit.window.idleTimeout` of silence
 (default `5s`, `DefaultCommitWindow`) or at `maxDuration` (default `1m`). With no early closure, a
 writer's next window opens only after the previous commit, so its idle deadline already falls
 outside the cooldown:
@@ -100,7 +100,7 @@ when it cannot sit beside them:
 
 | Source | Close reason |
 | --- | --- |
-| A write of another `GitTarget` on the same branch (per-target encryption and bootstrap stay serial) | `other-target` |
+| A change of the window's `GitTarget` spec, seen when the next write arrives | `target-changed` |
 | A write, or an open window, whose footprint cannot be proven | `unproven-footprint` |
 | A worker that fell back to one window at a time | `single-window`, after `footprint-fallback` |
 | Overlapping footprints | `path-conflict` |
@@ -108,30 +108,9 @@ when it cannot sit beside them:
 | `commit.window.idleTimeout: 0s` | every event commits on arrival |
 | Resync snapshots and the empty commits of saves no window reached | they commit outside the windows |
 
-Several `GitTarget`s sharing a branch is the multi-tenant shape, and there every switch between
-targets is a close:
-
-```mermaid
-sequenceDiagram
-    participant E as Events
-    participant W as Windows
-    participant P as Push
-
-    Note over E,P: Targets A and B on one branch<br/>idle 5s, cooldown 5s, previous push finished at t=0
-
-    E->>W: t=1 edit for A
-    Note over W: window opens for A
-    E->>W: t=2 edit for B
-    Note over W: another GitTarget: A's window<br/>closes NOW, not at t=6
-    W->>P: commit 1 at t=2
-    Note over P: cooldown active, timer armed for t=5
-    E->>W: t=3 edit for A
-    W->>P: commit 2 at t=3
-    E->>W: t=4 edit for B
-    W->>P: commit 3 at t=4
-    P->>P: t=5: one push carries all three
-    Note over E,P: 2 requests. Without the cooldown: 6
-```
+Several `GitTarget`s sharing a branch is the multi-tenant shape. Since G3 a write of another
+`GitTarget` closes no window by itself: the targets' folders share no file, so their windows stay
+open side by side and close on their own timers, which is the next case.
 
 **Side-by-side windows closing together.** Concurrent windows add a case of their own. Three
 authors who stop editing at about the same time have three idle deadlines a second or two apart, so

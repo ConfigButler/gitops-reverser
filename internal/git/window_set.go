@@ -12,8 +12,8 @@ import (
 // commitWindows is the set of commit windows a branch worker holds open, and what they are charged.
 // Every path that reads a window says which one it means, or all of them.
 //
-// Several windows may be open side by side, one per author and change key on the GitTarget, while their footprints
-// are proven not to overlap (footprint.go, docs/design/concurrent-author-windows.md). A write that
+// Several windows may be open side by side, one per GitTarget, author and change key, while their
+// footprints are proven not to overlap (footprint.go, docs/design/concurrent-author-windows.md). A write that
 // cannot be admitted beside a window closes that window first (blocking). Windows that one trigger
 // closes close oldest first, by the sequence number each took when it opened, never by map order or
 // by time.
@@ -106,15 +106,16 @@ func (s *commitWindows) forRequest(p *pendingCommitRequest) *openWindow {
 	return nil
 }
 
-// foreignTo returns the oldest open window of another author or GitTarget, while none the request may
-// attach to is open, or nil. A window of the request's own author stands in no other author's way,
-// whatever its change key.
+// foreignTo returns the oldest open window of another author on the request's GitTarget, while none
+// the request may attach to is open, or nil. A window of the request's own author stands in no other
+// author's way, whatever its change key, and a window of another GitTarget never holds the request's
+// edits: it commits within its own folder.
 func (s *commitWindows) foreignTo(p *pendingCommitRequest) *openWindow {
 	if s.forRequest(p) != nil {
 		return nil
 	}
 	for _, w := range s.windows {
-		if !p.sameAuthorAs(w) {
+		if w.GitTarget == p.gitTargetName && w.GitTargetNamespace == p.gitTargetNamespace && !p.sameAuthorAs(w) {
 			return w
 		}
 	}

@@ -98,14 +98,16 @@ retained nor pushed. A save (a write carrying a `CommitRequest`) is always
 retained, and the push decides its outcome.
 
 Per-event writes are processed as a stream. Each open window contains only one
-author and one target. The branch worker keeps several open side by side, one per
-author of a target, while it can prove their footprints (the files their commits
-will change) do not overlap; anything it cannot prove stays serial
+target, one author and one change key. The branch worker keeps several open side
+by side, of one target or of several, while their footprints (the files their
+commits will change) do not overlap. A footprint it cannot prove is unknown inside
+its target's folder, so it stays serial with the windows of that folder and sits
+beside the windows of other targets
 ([concurrent-author-windows.md](../design/concurrent-author-windows.md)). A
 window finalizes on its idle timeout or its maximum duration, and immediately when
-a write cannot sit beside it (another target, an unproven write, a write to a file
-it holds), on the byte cap, an `attach: Next` request, a resync, shutdown, an
-apply coming due, or a Git host's push notice. Windows that one trigger closes
+a write cannot sit beside it (an unproven write in its folder, a write to a file it
+holds), when its target's spec changed since it was proven, on the byte cap, an
+`attach: Next` request, a resync, shutdown, an apply coming due, or a Git host's push notice. Windows that one trigger closes
 close oldest first. An apply coming due
 closes the window so its edits are published before the apply request is sent
 ([the flush](../design/apply-trigger.md#flush-then-apply), `close_reason="apply_due"`).
@@ -164,14 +166,24 @@ It appends to or finalizes the open window on event arrival.
 
 Rules:
 
-- A write joins the open window of its author and `GitTarget`.
+- A write joins the open window of its `GitTarget`, author and change key.
 - Otherwise it opens a window of its own. It may open beside the windows already
-  open only when each footprint, its own included, is proven and none overlaps.
-  Every window it cannot sit beside finalizes first, oldest first.
-- A write of another `GitTarget` finalizes every open window.
+  open when no footprint, its own included, overlaps another. A footprint that
+  cannot be proven overlaps every file of its target's folder, and every file of
+  the branch when its cause reaches outside the folder. Every window it cannot sit
+  beside finalizes first, oldest first.
+- A write of another `GitTarget` finalizes no window by itself while both
+  footprints stay inside their folders: two targets of a branch never share a
+  folder. A folder that reads files outside `spec.path` (an overlay over another
+  target's base) reaches every window, and so does a write that cannot be placed.
+- A `GitTarget` spec change is an event on the worker's queue: every open window
+  of that `GitTarget` opened under the old spec finalizes when it arrives, alone
+  or beside others (`target_changed`).
+- A window's commit stays within its `GitTarget`; the check before the commit
+  refuses one that changes a file outside its footprint, or outside its folder.
 - A worker that refused a commit outside its window's footprint holds one window
   at a time until it restarts.
-- Same-author, same-target edits of the same path stay in the same window.
+- Same-target, same-author, same-key edits of the same path stay in the same window.
 - Within a window, the latest event for a path wins.
 - First-seen path order is preserved for commit message resource ordering.
 

@@ -1465,15 +1465,20 @@ editing them affects windows that open afterward, never one already running. A
 [`CommitRequest`](#the-request-window-specwindow) that attaches to a window replaces both timers
 for that window.
 
-A branch worker holds a window per author of one target, side by side, while it can prove their
-writes change different files: each object alone in its own file, at the built-in path or where its
+A branch worker holds a window per target, author and change key, side by side, while it can prove
+their writes change different files. Windows of different targets on one branch usually can, since
+two targets never share a folder; not when either folder reads files outside its `spec.path`, as an
+overlay reads another target's base, or when the worker cannot tell where a write lands (see
+[saving a folder with `kubectl apply`](#saving-a-folder-with-kubectl-apply)). Within one target, a
+write is proven when its object is alone in its own file, at the built-in path or where its
 document already lives, with no kustomization governing it and no `placement.byType` or
-`placement.default` template for a new one. Anything it cannot prove stays serial, one window at a
-time: an object in a file with other documents, anything under a kustomization or with
-`useKustomize` on, a new document placed by a template, an encrypted type. Such a write, a write to
-a file another author's open window holds, and a write of another target close the windows it
-cannot sit beside first, so those still split a burst. **Commits land in the order their windows
-close**, not the order their first writes arrived: with Alice's window open since 10:00 and Bob's
+`placement.default` template for a new one. Anything it cannot
+prove stays serial, one window at a time within its target: an object in a file with other
+documents, anything under a kustomization or with `useKustomize` on, a new document placed by a
+template, an encrypted type. Such a write, and a write to a file another author's open window holds,
+close the windows of that target it cannot sit beside first, so those still split a burst. A folder
+that reads files outside `spec.path` stays serial with every target on the branch. **Commits land in
+the order their windows close**, not the order their first writes arrived: with Alice's window open since 10:00 and Bob's
 since 10:01, Bob's commit can come first. No file ever goes back in time, but `git log` is no
 longer one timeline of edits.
 
@@ -3232,9 +3237,15 @@ things split it:
   A write after the close commits on its own, under the generated message. For such a folder, give
   the request a longer window, `spec.window.maxDuration: "10s"` for example, or rolling collection
   (see [the request window](#the-request-window-specwindow)); the commit lands that much later.
-- **Other writes on the branch.** A write for another `GitTarget` on the same branch, or by another
-  author to a file the branch worker cannot prove apart from your window's files, closes yours
-  early, with the request's message, and your later writes commit under the generated message.
+- **Other writes on the branch.** A write by another author to a file your window holds, or to a
+  file the branch worker cannot prove apart from your window's files, closes yours early, with the
+  request's message, and your later writes commit under the generated message. So does a change of
+  the `GitTarget`'s spec while your window is open. A write of another `GitTarget` on the same
+  branch usually does not, since two `GitTarget`s of a branch never share a folder. It still can
+  when either folder reads files outside its `spec.path` (a kustomize overlay over another
+  `GitTarget`'s base), or when the branch worker cannot tell where a write lands at all: its
+  `GitTarget` cannot be read, its folder cannot be scanned, or the checkout does not hold every
+  decided write yet. A resync of another `GitTarget` closes yours in the same cases.
 
 The request then ends `Committed` with the writes its window held.
 
@@ -3449,9 +3460,8 @@ request produced a pushed commit:
   its message, before it opens one of its own. When a write outside a request's window closes it
   that way, the request still ends as its outcome says, and its `Ready` message adds why the window
   closed early: another author's write, or a write of another change key, touched a file it held,
-  the two could not be proven apart, a
-  write of another `GitTarget` on the branch arrived, or the branch worker holds one window at a
-  time. The author's edits after that are not part of the save. `git_commit_windows_total` counts
+  the two could not be proven apart, the `GitTarget`'s spec changed, or the branch worker holds one
+  window at a time. The author's edits after that are not part of the save. `git_commit_windows_total` counts
   these closes by `close_reason`, with `timer_source="commit_request"` for a save's window.
 
   `SaveInProgress` is decided when the branch worker registers the request, which is after its

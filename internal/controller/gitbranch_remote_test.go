@@ -362,6 +362,17 @@ func TestRequestRemoteRefresh_DoesNothingWithoutADataPlane(t *testing.T) {
 	}, "and a target whose branch has no worker yet has nothing to refresh either")
 }
 
+// TestNoteSpecToWorker_DoesNothingWithoutADataPlane: a reconcile with no worker manager, or a target
+// whose branch has no worker yet, has no window to close and nothing to send.
+func TestNoteSpecToWorker_DoesNothingWithoutADataPlane(t *testing.T) {
+	target := &configbutleraiv1alpha3.GitTarget{ObjectMeta: metav1.ObjectMeta{Name: "checkout", Namespace: "shop"}}
+
+	assert.NotPanics(t, func() { (&GitTargetReconciler{}).noteSpecToWorker(target) })
+
+	workers := git.NewWorkerManager(nil, logr.Discard(), git.BranchWorkerLimits{}, types.SensitiveResourcePolicy{})
+	assert.NotPanics(t, func() { (&GitTargetReconciler{WorkerManager: workers}).noteSpecToWorker(target) })
+}
+
 // TestPublishRemote_TheRemovalReachesTheAPIAsADelete. Clearing a Go pointer is only half of
 // removing a field: the status write is a JSON merge patch computed against the object as read, so
 // the fix works only if a field that was there and is now nil is emitted as an explicit null.

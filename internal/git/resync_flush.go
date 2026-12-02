@@ -22,8 +22,10 @@ import (
 	itypes "github.com/ConfigButler/gitops-reverser/internal/types"
 )
 
-// applyResync decides one revision-pinned resync in order on the worker goroutine. Any open live
-// window is finalized first so arrival order is preserved; the resync is then decided like every
+// applyResync decides one revision-pinned resync in order on the worker goroutine. The open windows it
+// must land after are finalized first so arrival order is preserved: every window of its GitTarget,
+// and every window of another GitTarget not proven apart from its folder (closeWindowsBeforeResync).
+// The resync is then decided like every
 // other write, and its caller answered when its commit is made or fails (settleResyncApplied,
 // settleFailed), or as soon as the remote holds it back
 // (replyToDeferredResyncs). A resync that commits nothing stops being pending at once, so it never
@@ -47,8 +49,8 @@ func (l *branchWorkerEventLoop) applyResync(req *ResyncRequest) {
 		"gitTarget", req.GitTargetNamespace+"/"+req.GitTargetName,
 		"openWindow", l.windows.anyOpen(),
 		"pendingWrites", len(l.pendingWrites))
-	// A resync force-finalizes every open window to preserve arrival order before its mark-and-sweep.
-	l.finalizeOpenWindowWithReason(windowFinalizeReasonResyncBeforeApply)
+	// Before its mark-and-sweep, so arrival order is preserved.
+	l.closeWindowsBeforeResync(req.GitTargetName, req.GitTargetNamespace)
 
 	pendingWrite, err := l.w.buildResyncPendingWrite(l.w.ctx, req, &ResyncStats{})
 	if err != nil {
@@ -192,7 +194,8 @@ func (w *BranchWorker) executeResyncPendingWrite(
 		return 0, err
 	}
 	if !anyChanges && (!createsFolder || !pendingWrite.resyncActions.bootstrap) {
-		return 0, nil
+		// As for a live write: bootstrap files left staged would ride another GitTarget's commit.
+		return 0, discardUncommittedBootstrapIn(worktree, base, target.BootstrapOptions)
 	}
 	if err := commitResync(ctx, worktree, target, pendingWrite, stats); err != nil {
 		return 0, err

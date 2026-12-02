@@ -282,9 +282,8 @@ func windowClosedEarlyNote(closedEarly string) string {
 		return "another author's write, or a write of another change key, touched a file it held"
 	case git.WindowClosedEarlyUnprovenFootprint:
 		return "another author wrote while the files of that write, or of this window, could not be proven apart"
-	case git.WindowClosedEarlyOtherTarget:
-		return "a write of another GitTarget on the same branch arrived, and GitTargets on one branch " +
-			"commit one at a time"
+	case git.WindowClosedEarlyTargetChanged:
+		return "the GitTarget's spec changed while it was open"
 	case git.WindowClosedEarlySingleWindow:
 		return "another author wrote while the branch worker holds one window at a time"
 	case git.WindowClosedEarlyFootprintFallback:

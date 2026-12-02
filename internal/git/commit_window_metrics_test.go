@@ -116,7 +116,7 @@ func TestCommitWindowMetrics_EveryCloseReasonHasItsLabel(t *testing.T) {
 		windowFinalizeReasonApplyDue:          "apply_due",
 		windowFinalizeReasonPathConflict:      "path_conflict",
 		windowFinalizeReasonFootprintFallback: "footprint_fallback",
-		windowFinalizeReasonOtherTarget:       "other_target",
+		windowFinalizeReasonTargetChanged:     "target_changed",
 		windowFinalizeReasonUnprovenFootprint: "unproven_footprint",
 		windowFinalizeReasonSingleWindow:      "single_window",
 		windowFinalizeReasonUnspecified:       "unspecified",
