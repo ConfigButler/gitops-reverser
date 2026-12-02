@@ -77,6 +77,7 @@ func newRecord(update git.WindowUpdate, seq uint64) *record {
 	r.status.Author = &v1alpha3.CommitWindowAuthor{
 		Username: update.Author, Attribution: attribution(update.Attribution),
 	}
+	r.status.ChangeKey = update.ChangeKey
 	r.status.OpenedAt = &openedAt
 	if write := update.Write; write != nil {
 		r.status.OpenedBy = &v1alpha3.CommitWindowObjectRef{

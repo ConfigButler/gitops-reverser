@@ -278,13 +278,15 @@ func modelKeepRequests(held, own []ObservedRequest) []ObservedRequest {
 
 type modelSave struct {
 	name, author, message string
-	seq                   int
-	next                  bool
-	deadline              time.Time
-	idle                  *time.Duration
-	maxDuration           time.Duration
-	attached              bool
-	sawForeign            bool
+	// key is the change the save finishes; empty for the author's keyless window.
+	key         string
+	seq         int
+	next        bool
+	deadline    time.Time
+	idle        *time.Duration
+	maxDuration time.Duration
+	attached    bool
+	sawForeign  bool
 }
 
 // modelOutcome is how a save settled: with an outcome, or failed.
@@ -294,8 +296,10 @@ type modelOutcome struct {
 }
 
 type modelWindow struct {
-	seq         int
-	author      string
+	seq    int
+	author string
+	// key is the change the window collects; empty for the author's keyless window.
+	key         string
 	objs        []string
 	latest      map[string]modelEdit
 	save        *modelSave
@@ -377,6 +381,8 @@ type windowModel struct {
 	surprise string
 	// reach counts the situations the search must reach (reachFloors).
 	reach map[string]int
+	// closedKeys is the changes, by author and key, a window of which closed.
+	closedKeys map[string]bool
 	// applied is what the last apply put on the cluster, and withheld the values of applier writes kept
 	// out of Git, by object.
 	applied, withheld map[string]string
@@ -419,6 +425,12 @@ const (
 	reachRestart      = "a restart mid-run"
 	reachOverdue      = "an input handled while a timer is overdue"
 	reachStaleApply   = "an applier write over a newer edit, withheld"
+
+	// The situations the keyed search must reach.
+	reachTwoKeysOneAuthor = "one author with two change keys open at once"
+	reachKeylessJoins     = "a keyless write that joins a keyed change"
+	reachKeyReused        = "a change key written again after its window closed"
+	reachOneKeyTwoAuthors = "one change key open under two authors"
 )
 
 func (m *windowModel) reached(what string) { m.reach[what]++ }
@@ -432,6 +444,7 @@ func newWindowModel(now time.Time, tree modelTree) *windowModel {
 		remote: tree.clone(), known: tree.clone(), cluster: maps.Clone(tree.values),
 		history: map[string][]string{}, outcomes: map[string]modelOutcome{}, given: map[string]bool{},
 		landed: map[string]int{}, reach: map[string]int{}, withheld: map[string]string{},
+		closedKeys: map[string]bool{},
 	}
 	for obj, value := range tree.values {
 		m.history[obj] = []string{value}
@@ -458,7 +471,7 @@ func (m *windowModel) describeWindows() string {
 		}
 		at, reason := w.closeAt()
 		out = append(out, fmt.Sprintf("#%d %s objs=%d save=%q closes in %s (%s) charge %d footprint %s", w.seq,
-			w.author, len(w.objs), saved, at.Sub(m.now), reason, w.charge, w.footprint))
+			modelWho(w.author, w.key), len(w.objs), saved, at.Sub(m.now), reason, w.charge, w.footprint))
 	}
 	if len(out) == 0 {
 		return "none"
@@ -466,13 +479,40 @@ func (m *windowModel) describeWindows() string {
 	return strings.Join(out, "; ")
 }
 
-func (m *windowModel) windowOf(author string) *modelWindow {
+// modelWho is a window's author, and its change key when it has one.
+func modelWho(author, key string) string {
+	if key == "" {
+		return author
+	}
+	return author + "/" + key
+}
+
+// windowOf is the open window of author's change key.
+func (m *windowModel) windowOf(author, key string) *modelWindow {
 	for _, w := range m.windows {
-		if w.author == author {
+		if w.author == author && w.key == key {
 			return w
 		}
 	}
 	return nil
+}
+
+// windowForWrite is the open window a write of obj by author with key joins: the window of its key or,
+// for a keyless write, one of its author's keyed windows that holds obj.
+func (m *windowModel) windowForWrite(author, key, obj string) *modelWindow {
+	if key == "" {
+		for _, w := range m.windows {
+			if _, holds := w.latest[obj]; w.author == author && w.key != "" && holds {
+				return w
+			}
+		}
+	}
+	return m.windowOf(author, key)
+}
+
+// othersAuthor reports whether a window of another author than s's is open.
+func (m *windowModel) othersAuthor(s *modelSave) bool {
+	return slices.ContainsFunc(m.windows, func(w *modelWindow) bool { return w.author != s.author })
 }
 
 func (m *windowModel) isOpen(w *modelWindow) bool { return slices.Contains(m.windows, w) }
@@ -540,8 +580,8 @@ func (m *windowModel) proveCommit(w *modelWindow) modelFootprint {
 
 // admit closes the windows a write of obj by author cannot sit beside, and returns the footprint its
 // window takes.
-func (m *windowModel) admit(author, obj string) *modelFootprint {
-	own := m.windowOf(author)
+func (m *windowModel) admit(author, key, obj string) *modelFootprint {
+	own := m.windowForWrite(author, key, obj)
 	if len(m.others(own)) == 0 {
 		if own == nil || own.footprint == nil {
 			return nil
@@ -552,7 +592,7 @@ func (m *windowModel) admit(author, obj string) *modelFootprint {
 	}
 	write := m.prove(obj)
 	m.reprove()
-	own = m.windowOf(author)
+	own = m.windowForWrite(author, key, obj)
 	for _, other := range m.others(own) {
 		switch {
 		case write.unknown || other.footprint.unknown:
@@ -598,20 +638,21 @@ func (m *windowModel) reprove() {
 }
 
 // write is appendLiveEvent's rules for one accepted write.
-func (m *windowModel) write(author string, edit modelEdit, pressure bool) {
+func (m *windowModel) write(author, key string, edit modelEdit, pressure bool) {
 	m.editSeq++
 	edit.seq = m.editSeq
 	m.cluster[edit.obj] = edit.value
 	if edit.value != "" {
 		m.history[edit.obj] = append(m.history[edit.obj], edit.value)
 	}
-	footprint := m.admit(author, edit.obj)
-	w := m.windowOf(author)
+	footprint := m.admit(author, key, edit.obj)
+	w := m.windowForWrite(author, key, edit.obj)
 	opened := w == nil
+	m.noteKeyed(author, key, w)
 	if opened {
 		m.seq++
 		w = &modelWindow{
-			seq: m.seq, author: author, latest: map[string]modelEdit{},
+			seq: m.seq, author: author, key: key, latest: map[string]modelEdit{},
 			idle: modelIdle, maxAt: m.now.Add(modelMax),
 		}
 		m.windows = append(m.windows, w)
@@ -643,10 +684,33 @@ func (m *windowModel) write(author string, edit modelEdit, pressure bool) {
 	m.closeOrArm()
 }
 
-// register is handleAttachCommitRequest's rules for a save.
-func (m *windowModel) register(s *modelSave, attachTimeout time.Duration) {
+// noteKeyed counts the keyed situations a write by author with key reaches, w being the window it
+// joins, or nil when it opens one.
+func (m *windowModel) noteKeyed(author, key string, w *modelWindow) {
+	switch {
+	case key == "" && w != nil && w.key != "":
+		m.reached(reachKeylessJoins)
+	case key == "" || w != nil:
+		return
+	}
+	if m.closedKeys[modelWho(author, key)] {
+		m.reached(reachKeyReused)
+	}
+	for _, other := range m.windows {
+		switch {
+		case other.author == author && other.key != "" && other.key != key:
+			m.reached(reachTwoKeysOneAuthor)
+		case other.author != author && other.key == key:
+			m.reached(reachOneKeyTwoAuthors)
+		}
+	}
+}
+
+// inProgress reports whether an earlier save of s's author and key waits for a window, or collects one
+// s, which does not ask for the next, would race it for.
+func (m *windowModel) inProgress(s *modelSave) bool {
 	for _, earlier := range m.saves {
-		if earlier.author != s.author {
+		if earlier.author != s.author || earlier.key != s.key {
 			continue
 		}
 		collecting := false
@@ -654,9 +718,17 @@ func (m *windowModel) register(s *modelSave, attachTimeout time.Duration) {
 			collecting = collecting || (earlier.attached && w.save == earlier)
 		}
 		if m.waiting(earlier) || (collecting && !s.next) {
-			m.outcomes[s.name] = modelOutcome{outcome: FinalizeSaveInProgress}
-			return
+			return true
 		}
+	}
+	return false
+}
+
+// register is handleAttachCommitRequest's rules for a save.
+func (m *windowModel) register(s *modelSave, attachTimeout time.Duration) {
+	if m.inProgress(s) {
+		m.outcomes[s.name] = modelOutcome{outcome: FinalizeSaveInProgress}
+		return
 	}
 	m.saveSeq++
 	s.seq = m.saveSeq
@@ -665,9 +737,9 @@ func (m *windowModel) register(s *modelSave, attachTimeout time.Duration) {
 	if len(m.windows) == 0 {
 		return
 	}
-	own := m.windowOf(s.author)
+	own := m.windowOf(s.author, s.key)
 	if own == nil {
-		s.sawForeign = true
+		s.sawForeign = m.othersAuthor(s)
 		return
 	}
 	if s.next {
@@ -707,7 +779,7 @@ func (m *windowModel) closeAll(reason windowFinalizeReason) {
 
 func (m *windowModel) noteForeign() {
 	for _, s := range m.saves {
-		if m.waiting(s) && len(m.windows) > 0 && m.windowOf(s.author) == nil {
+		if m.waiting(s) && m.windowOf(s.author, s.key) == nil && m.othersAuthor(s) {
 			s.sawForeign = true
 		}
 	}
@@ -720,7 +792,7 @@ func (m *windowModel) attachWaiting() {
 		}
 		var first *modelSave
 		for _, s := range m.saves {
-			if m.waiting(s) && s.author == w.author && (first == nil || s.seq < first.seq) {
+			if m.waiting(s) && s.author == w.author && s.key == w.key && (first == nil || s.seq < first.seq) {
 				first = s
 			}
 		}
@@ -762,6 +834,9 @@ func (m *windowModel) close(w *modelWindow, reason windowFinalizeReason) {
 	}
 	m.windows = slices.DeleteFunc(m.windows, func(o *modelWindow) bool { return o == w })
 	m.closes = append(m.closes, fmt.Sprintf("%s %s #%d", reason, w.author, w.seq))
+	if w.key != "" {
+		m.closedKeys[modelWho(w.author, w.key)] = true
+	}
 	var footprint *modelFootprint
 	if w.footprint != nil {
 		if f := m.proveCommit(w); !f.unknown {
@@ -781,10 +856,10 @@ func (m *windowModel) close(w *modelWindow, reason windowFinalizeReason) {
 	p := modelPending{save: w.save, author: w.author, changes: changes, footprint: footprint, charge: w.charge,
 		changesTree: changesTree}
 	if w.save != nil {
-		p.message = withTrailers(w.save.message, modelTrailers(changes, w.save))
+		p.message = withTrailers(w.save.message, modelTrailers(changes, w.key, w.save))
 		p.charge -= pendingWriteOverheadBytes
 	} else {
-		p.message = withTrailers(generatedMessage(changes), modelTrailers(changes, nil))
+		p.message = withTrailers(generatedMessage(changes), modelTrailers(changes, w.key, nil))
 	}
 	m.decide(p)
 }
@@ -807,10 +882,11 @@ func (m *windowModel) pendingCharge() int64 {
 // modelTrailers is the trailer block the model expects on a commit of changes: an Audit-ID-Strong line
 // for each new audit ID and match of an exact, deletion or delete-only latest match, then an
 // Audit-ID-Weak line for each of a weak one, in the order of the changes and, within one, of its
-// records; the strong, weak and unattributed records counted; then the save's Commit-Request line.
+// records; the strong, weak and unattributed records counted; the window's Change line; then the save's
+// Commit-Request line.
 // Written out here rather than through LiveCommitMessageData.Trailers, so the model checks the
 // worker's.
-func modelTrailers(changes []modelEdit, save *modelSave) string {
+func modelTrailers(changes []modelEdit, key string, save *modelSave) string {
 	a := modelAccount(changes)
 	var lines []string
 	for _, named := range a.strongIDs {
@@ -822,6 +898,9 @@ func modelTrailers(changes []modelEdit, save *modelSave) string {
 	if a.strong+a.weak+a.unattributed > 0 {
 		lines = append(lines, fmt.Sprintf("Audit-Strong-Count: %d", a.strong),
 			fmt.Sprintf("Audit-Weak-Count: %d", a.weak), fmt.Sprintf("Audit-Unattributed-Count: %d", a.unattributed))
+	}
+	if key != "" {
+		lines = append(lines, "Change: "+key)
 	}
 	if save != nil {
 		lines = append(lines, "Commit-Request: default/"+save.name+" uid-"+save.name)
@@ -1198,7 +1277,10 @@ type windowModelRun struct {
 	// observed is the last record each object's write carried, which a no-op write may deliver again.
 	observed map[string]ObservedRequest
 	// tiers draws the records, apart from rng, so drawing them leaves the run's steps as they were.
-	tiers     *rand.Rand
+	tiers *rand.Rand
+	// keys draws the change keys of a keyed profile's writes and saves, apart from rng, so a keyless
+	// run draws exactly what it drew before keys existed.
+	keys      *rand.Rand
 	t         *testing.T
 	seed      int64
 	f         *echoFixture
@@ -1451,16 +1533,32 @@ func (r *windowModelRun) freshValue(obj string) string {
 	return obj + "v" + strconv.Itoa(r.values)
 }
 
-func (r *windowModelRun) event(author, obj, value string) Event {
+func (r *windowModelRun) event(author, key, obj, value string) Event {
 	if value == "" {
 		event := configMapTargetEvent(obj, author, echoTarget)
 		event.Operation = "DELETE"
 		event.Object = nil
+		event.ChangeKey = key
 		return event
 	}
 	event := echoEvent(obj, value)
 	event.UserInfo.Username = author
+	event.ChangeKey = key
 	return event
+}
+
+// modelKeys are the change keys a keyed profile draws from; "" is keyless.
+var modelKeys = []string{"", "a", "b"}
+
+// key draws a change key: always "" for a profile that draws none.
+func (r *windowModelRun) key() string {
+	if !r.profile.keyed {
+		return ""
+	}
+	if r.keys == nil {
+		r.keys = rand.New(rand.NewSource(r.seed + 1))
+	}
+	return modelKeys[r.keys.Intn(len(modelKeys))]
 }
 
 // windowModelProfile weighs the inputs a run draws. own is the percentage of writes an author makes of
@@ -1473,6 +1571,8 @@ type windowModelProfile struct {
 	merge   int
 	clock   time.Duration
 	weights map[modelStep]int
+	// keyed draws a change key for every write and save.
+	keyed bool
 }
 
 type modelStep string
@@ -1509,6 +1609,13 @@ var (
 			stepWrite: 46, stepPressure: 3, stepAdvance: 14, stepOverdue: 4, stepSave: 9, stepForeign: 5,
 			stepApply: 5, stepResync: 3, stepOutage: 9, stepRestart: 2, stepStale: 3,
 		}}
+	// keyedProfile is the concurrent one with change keys on writes and saves, and more saves, so one
+	// author's changes stay open side by side and saves finish them.
+	keyedProfile = windowModelProfile{name: "keyed", own: 80, merge: 25, clock: 15 * time.Second, keyed: true,
+		weights: map[modelStep]int{
+			stepWrite: 44, stepPressure: 2, stepAdvance: 14, stepOverdue: 3, stepSave: 16, stepForeign: 5,
+			stepApply: 4, stepResync: 3, stepOutage: 6, stepRestart: 1, stepStale: 2,
+		}}
 	// outageProfile is the concurrent one with short clock steps, so windows stay open across the
 	// cooldown and the retries, and with pushes from outside that restructure the folder under them.
 	outageProfile = windowModelProfile{name: "outage", own: 95, merge: 50, clock: 8 * time.Second,
@@ -1524,9 +1631,14 @@ var (
 func (r *windowModelRun) write(pressure bool) {
 	who := r.rng.Intn(len(modelAuthors))
 	author := modelAuthors[who]
+	key := r.key()
 	obj := modelObjects[r.rng.Intn(len(modelObjects))]
 	if r.rng.Intn(100) < r.profile.own {
 		obj = modelObjects[who]
+		if key == "b" {
+			// An author's second change mostly edits a file of its own too, so both stay open.
+			obj = modelObjects[(who+1)%len(modelAuthors)]
+		}
 	}
 	current := r.m.cluster[obj]
 	value, kind := r.freshValue(obj), "write"
@@ -1543,7 +1655,7 @@ func (r *windowModelRun) write(pressure bool) {
 		// the withheld-field record: the model does not make one.
 		value, kind = r.freshValue(obj), "write"
 	}
-	r.writeAs(author, obj, value, kind, pressure)
+	r.writeAs(author, key, obj, value, kind, pressure)
 }
 
 // modelTiers are the attribution tiers a write's record is drawn from.
@@ -1577,13 +1689,17 @@ func (r *windowModelRun) record(obj, kind string) ObservedRequest {
 }
 
 // writeAs is the live write of obj to value by author.
-func (r *windowModelRun) writeAs(author, obj, value, kind string, pressure bool) {
-	event := r.event(author, obj, value)
+func (r *windowModelRun) writeAs(author, key, obj, value, kind string, pressure bool) {
+	event := r.event(author, key, obj, value)
 	bare := eventRetainedCharge(&event)
 	record := r.record(obj, kind)
 	event.Requests = []ObservedRequest{record}
-	r.notef("%s %s %s=%q pressure=%v audit=%q tier=%s rv=%s", author, kind, obj, value, pressure, record.AuditID,
-		record.Match, record.ResourceVersion)
+	if record.Match == MatchAbsent {
+		// No request matched, so none named a change: the write is keyless, as attachAuthor makes it.
+		key, event.ChangeKey = "", ""
+	}
+	r.notef("%s %s %s=%q pressure=%v audit=%q tier=%s rv=%s", modelWho(author, key), kind, obj, value, pressure,
+		record.AuditID, record.Match, record.ResourceVersion)
 	edit := modelEdit{obj: obj, value: value, op: event.Operation, bare: bare, requests: event.Requests}
 	item := WorkItem{Request: &WriteRequest{Events: []Event{event}}}
 	if pressure {
@@ -1595,7 +1711,7 @@ func (r *windowModelRun) writeAs(author, obj, value, kind string, pressure bool)
 		r.f.loop.dispatch(item)
 	}
 	r.f.loop.endWake(0)
-	r.m.write(author, edit, pressure)
+	r.m.write(author, key, edit, pressure)
 	r.applied(r.m.endWake())
 }
 
@@ -1609,6 +1725,7 @@ func (r *windowModelRun) save() {
 		Message: fmt.Sprintf("feat: %s by %s", name, author),
 		Attach:  configv1alpha3.AttachCurrentOrNext,
 	}
+	req.ChangeKey = r.key()
 	if r.rng.Intn(4) == 0 {
 		req.Attach = configv1alpha3.AttachNext
 	}
@@ -1623,10 +1740,10 @@ func (r *windowModelRun) save() {
 // register sends the save req, which names the run's next save.
 func (r *windowModelRun) register(req *AttachCommitRequest) {
 	name, author := req.Name, req.Author.Username
-	r.notef("%s registers %s attach=%s attachTimeout=%s maxDuration=%s idle=%v", author, name, req.Attach,
-		req.AttachTimeout, req.MaxDuration, req.IdleTimeout)
-	s := &modelSave{name: name, author: author, message: req.Message, next: req.Attach == configv1alpha3.AttachNext,
-		idle: req.IdleTimeout, maxDuration: req.MaxDuration}
+	r.notef("%s registers %s attach=%s attachTimeout=%s maxDuration=%s idle=%v", modelWho(author, req.ChangeKey),
+		name, req.Attach, req.AttachTimeout, req.MaxDuration, req.IdleTimeout)
+	s := &modelSave{name: name, author: author, key: req.ChangeKey, message: req.Message,
+		next: req.Attach == configv1alpha3.AttachNext, idle: req.IdleTimeout, maxDuration: req.MaxDuration}
 	r.wake(&WorkItem{Attach: req}, func() { r.m.register(s, req.AttachTimeout) })
 }
 
@@ -1679,7 +1796,7 @@ func (r *windowModelRun) merge(into, obj string) {
 // overlapping, and closes them. It needs x and w each alone in its file, and a recent push, so the
 // cooldown holds the push the hint makes; a run starts it with neither.
 func (r *windowModelRun) restructure() {
-	r.writeAs("alice", "x", r.freshValue("x"), "write", false)
+	r.writeAs("alice", "", "x", r.freshValue("x"), "write", false)
 	r.advance(modelIdle + time.Second) // alice's window closes, and its push is made at once
 	r.check("restructure: a push")
 	r.saves++
@@ -1690,15 +1807,15 @@ func (r *windowModelRun) restructure() {
 		MaxDuration: 40 * time.Second,
 	})
 	r.check("restructure: a save waits")
-	r.writeAs("bob", "z", r.freshValue("z"), "write", false)
+	r.writeAs("bob", "", "z", r.freshValue("z"), "write", false)
 	r.merge("x", "w") // the hint closes bob's window, and the cooldown holds its push
 	r.check("restructure: a push from outside")
-	r.writeAs("alice", "x", r.freshValue("x"), "write", false)
-	r.writeAs("bob", "w", r.freshValue("w"), "write", false)
+	r.writeAs("alice", "", "x", r.freshValue("x"), "write", false)
+	r.writeAs("bob", "", "w", r.freshValue("w"), "write", false)
 	r.check("restructure: two windows")
 	r.advance(modelCooldown) // the push replays onto the move; carol's save holds the apply
 	r.check("restructure: the replay")
-	r.writeAs("carol", "z", r.freshValue("z"), "write", false)
+	r.writeAs("carol", "", "z", r.freshValue("z"), "write", false)
 }
 
 // apply makes an apply due for the folder's applier (a Repair).
@@ -1746,7 +1863,7 @@ func (r *windowModelRun) staleApply() {
 		return
 	}
 	r.check("apply")
-	r.writeAs(modelAuthors[who], obj, r.freshValue(obj), "write", false)
+	r.writeAs(modelAuthors[who], "", obj, r.freshValue(obj), "write", false)
 	r.check("write")
 	stale := r.m.applied[obj]
 	r.notef("the applier writes %s=%q late, over the edit", obj, stale)
@@ -2037,7 +2154,7 @@ func (r *windowModelRun) workerWindows() string {
 		}
 		at, reason := w.closeAt()
 		out = append(out, fmt.Sprintf("#%d %s objs=%d save=%q closes in %s (%s) charge %d footprint %s", w.seq,
-			w.Author, len(w.pathOrder), saved, at.Sub(r.m.now), reason, w.bytes, footprint))
+			modelWho(w.Author, w.ChangeKey), len(w.pathOrder), saved, at.Sub(r.m.now), reason, w.bytes, footprint))
 	}
 	if len(out) == 0 {
 		return "none"
@@ -2432,6 +2549,47 @@ var reachFloors = []string{
 	reachShutdown, reachFlush, reachHint, reachAttachNext, reachReproof, reachPathConflict, reachFailedPush,
 	reachCooldown, reachRetryWait, reachDeferred, reachReplay, reachPressure, reachApplyWaits, reachRestart,
 	reachOverdue, reachStaleApply,
+}
+
+// keyedReachFloors are the situations the keyed search must reach across its seeds.
+var keyedReachFloors = []string{
+	reachTwoKeysOneAuthor, reachKeylessJoins, reachKeyReused, reachOneKeyTwoAuthors, reachPathConflict,
+}
+
+// TestWindowModel_KeyedChangesFollowTheReferenceModel runs the keyed profile through a worker and the
+// model: writes and saves carry change keys, so one author has several changes open, keyless writes
+// join a change that holds their object, keys are written again after their window closed, and two
+// authors use one key. Every check of the keyless search applies.
+func TestWindowModel_KeyedChangesFollowTheReferenceModel(t *testing.T) {
+	const defaultSeeds = 12
+	seeds, steps := envInt("WINDOW_MODEL_SEEDS", defaultSeeds), envInt("WINDOW_MODEL_STEPS", 60)
+	if testing.Short() {
+		seeds = 2
+	}
+	first := int64(1)
+	if seed := envInt("WINDOW_MODEL_SEED", 0); seed > 0 {
+		first, seeds = int64(seed), 1
+	}
+	reach := map[string]int{}
+	for seed := first; seed < first+int64(seeds); seed++ {
+		t.Run("seed-"+strconv.FormatInt(seed, 10), func(t *testing.T) {
+			run := newWindowModelRun(t, seed)
+			run.profile = keyedProfile
+			run.run(steps)
+			for what, n := range run.m.reach {
+				reach[what] += n
+			}
+		})
+	}
+	for _, what := range keyedReachFloors {
+		t.Logf("reached %d times: %s", reach[what], what)
+	}
+	if t.Failed() || seeds < defaultSeeds || steps < 60 {
+		return
+	}
+	for _, what := range keyedReachFloors {
+		assert.Positive(t, reach[what], "the keyed search never reached %s", what)
+	}
 }
 
 // TestWindowModel_TheWorkerFollowsTheReferenceModel runs random input sequences through a worker and

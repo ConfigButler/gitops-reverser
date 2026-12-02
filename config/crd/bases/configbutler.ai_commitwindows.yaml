@@ -126,6 +126,14 @@ spec:
               branch:
                 description: Branch is the branch the window commits to.
                 type: string
+              changeKey:
+                description: |-
+                  ChangeKey is the change the window collects: the key its author's
+                  writes carried in their Audit-ID header. One change may have several
+                  windows, when one closed before its author was done; the
+                  configbutler.ai/change-key label selects them. Omitted for a window of
+                  writes sent without a key.
+                type: string
               closeReason:
                 description: |-
                   CloseReason is why the window closed:

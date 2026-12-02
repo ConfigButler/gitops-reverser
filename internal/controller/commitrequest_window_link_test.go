@@ -55,3 +55,42 @@ func TestApplyFinalizeResultToStatus_NamesTheWindowItAttachedTo(t *testing.T) {
 		})
 	}
 }
+
+// A keyed request whose change split lists the earlier windows of its change, beside the one it
+// attached to, and one that never attached lists them too; a keyless one lists none.
+func TestApplyFinalizeResultToStatus_ListsTheEarlierWindowsOfItsChange(t *testing.T) {
+	earlier := []git.WindowName{
+		{Name: "shop-apps-1aaaa", Namespace: "shop"},
+		{Name: "shop-apps-2bbbb", Namespace: "shop"},
+	}
+	want := []configv1alpha3.CommitWindowReference{
+		{Name: "shop-apps-1aaaa", Namespace: "shop"}, {Name: "shop-apps-2bbbb", Namespace: "shop"},
+	}
+
+	cr := &configv1alpha3.CommitRequest{}
+	applyFinalizeResultToStatus(cr, git.FinalizeResult{Outcome: git.FinalizeCommitted, Commit: "abc",
+		Window: &git.WindowName{Name: "shop-apps-3cccc", Namespace: "shop"}, EarlierWindows: earlier}, nil)
+	assert.Equal(t, want, cr.Status.EarlierCommitWindows)
+	require.NotNil(t, cr.Status.CommitWindow)
+	assert.Equal(t, "shop-apps-3cccc", cr.Status.CommitWindow.Name)
+
+	cr = &configv1alpha3.CommitRequest{}
+	applyFinalizeResultToStatus(cr, git.FinalizeResult{Outcome: git.FinalizeNoOpenWindow, EarlierWindows: earlier}, nil)
+	assert.Equal(t, want, cr.Status.EarlierCommitWindows)
+	assert.Nil(t, cr.Status.CommitWindow)
+
+	cr = &configv1alpha3.CommitRequest{}
+	applyFinalizeResultToStatus(cr, git.FinalizeResult{Outcome: git.FinalizeCommitted, Commit: "abc"}, nil)
+	assert.Empty(t, cr.Status.EarlierCommitWindows)
+}
+
+// The attach carries the request's change key to the worker.
+func TestAttachFor_CarriesTheChangeKey(t *testing.T) {
+	cr := &configv1alpha3.CommitRequest{}
+	cr.Namespace, cr.Name = "shop", "save"
+	cr.Spec.GitTargetRef.Name = "apps"
+	cr.Spec.ChangeKey = "edit-1"
+	assert.Equal(t, "edit-1", (&commitRequestCore{}).attachFor(cr).ChangeKey)
+	cr.Spec.ChangeKey = ""
+	assert.Empty(t, (&commitRequestCore{}).attachFor(cr).ChangeKey)
+}

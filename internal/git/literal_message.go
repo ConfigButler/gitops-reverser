@@ -11,11 +11,11 @@ import (
 
 // generatedTrailerKeyPattern matches a line that git reads as one of the trailers a commit's account
 // ends with (commit_trailers.go): any key that starts with Audit-, the prefix the account reserves,
-// or Commit-Request, in any case, with optional spaces before the colon, as git matches a trailer
+// Commit-Request or Change, in any case, with optional spaces before the colon, as git matches a trailer
 // key. The CEL rule on
 // CommitRequest.spec.message is the same pattern; TestGeneratedTrailerKeyPattern_IsTheCRDRule keeps
 // the two equal.
-const generatedTrailerKeyPattern = `(?im)^(audit-[a-z0-9-]+|commit-request) *:`
+const generatedTrailerKeyPattern = `(?im)^(audit-[a-z0-9-]+|commit-request|change) *:`
 
 var generatedTrailerKey = regexp.MustCompile(generatedTrailerKeyPattern)
 
@@ -47,8 +47,8 @@ func ValidateLiteralCommitMessage(message string) error {
 	// A save's message precedes the generated block, so a line of its own with one of these keys is a
 	// trailer a reader could take for the account's.
 	if generatedTrailerKey.MatchString(message) {
-		return errors.New("commit message must not contain a line starting with an Audit- key or " +
-			"Commit-Request followed by a colon: GitOps Reverser writes those trailers itself")
+		return errors.New("commit message must not contain a line starting with an Audit- key, " +
+			"Commit-Request or Change followed by a colon: GitOps Reverser writes those trailers itself")
 	}
 	if strings.Contains(message, scissorsMark) {
 		return errors.New("commit message must not contain git's scissors line, " + scissorsMark +

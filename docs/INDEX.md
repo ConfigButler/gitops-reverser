@@ -216,9 +216,11 @@ grouping strategies nothing else covers.
 statements commit windows answer to (every commit explainable from the branch queue, which leads;
 the API as source of truth; one queue per branch, with each commit within one `GitTarget`), the
 personas, what each situation should commit, and the gaps, with what the first statement means for
-`CommitRequest`. [`idea-commit-window-records.md`](future/idea-commit-window-records.md) makes
-windows visible: a `CommitWindow` record per window, linked both ways with the `CommitRequest`
-that finished it, and where each commit-window concept lives.
+`CommitRequest`. Its "where this stands" section lists what is built toward keyed saves (the commit
+account, the save barrier, `CommitWindow` records, and keyed writes and saves themselves) and what
+is next: the annotation carrier (#48). [`idea-commit-window-records.md`](future/idea-commit-window-records.md)
+(**built** in #501) makes windows visible: a `CommitWindow` record per window, linked both ways with
+the `CommitRequest` that finished it, and where each commit-window concept lives.
 [`decision-commit-windows-per-gittarget.md`](future/decision-commit-windows-per-gittarget.md)
 records why a commit never spans `GitTarget`s (decided 2026-12-01), and
 [`decision-commitrequest-and-commitwindow.md`](future/decision-commitrequest-and-commitwindow.md)

@@ -18,6 +18,10 @@ type openWindow struct {
 	// right when comparing against a CommitRequest, which a different subsystem attributes;
 	// see pendingCommitRequest.matchesWindow.
 	Attribution AttributionOutcome
+	// ChangeKey is the change the window collects: the key of the write that opened it, or empty for
+	// the author's keyless window. With the author and the GitTarget it keys the window, so one author
+	// may have a window per key open at once.
+	ChangeKey string
 	// GitTarget is the target this window is bound to. Each finalized commit
 	// covers exactly one target so per-target encryption and bootstrap
 	// configuration apply unambiguously.
@@ -109,6 +113,7 @@ func newOpenWindow(e Event, writer eventContentWriter) *openWindow {
 	return &openWindow{
 		Author:             e.UserInfo.Username,
 		Attribution:        e.Attribution,
+		ChangeKey:          e.ChangeKey,
 		GitTarget:          e.GitTargetName,
 		GitTargetNamespace: e.GitTargetNamespace,
 		pathToEvent:        make(map[string]Event),
@@ -116,7 +121,15 @@ func newOpenWindow(e Event, writer eventContentWriter) *openWindow {
 	}
 }
 
+// canAppend reports whether the write e belongs in the window: the same author, attribution, GitTarget
+// and change key.
 func (w *openWindow) canAppend(e Event) bool {
+	return w.sameAuthor(e) && e.ChangeKey == w.ChangeKey
+}
+
+// sameAuthor reports whether the write e is of the window's author, attribution and GitTarget,
+// whatever its change key.
+func (w *openWindow) sameAuthor(e Event) bool {
 	if w == nil {
 		return false
 	}
@@ -124,6 +137,12 @@ func (w *openWindow) canAppend(e Event) bool {
 		e.UserInfo.Username == w.Author &&
 		e.GitTargetName == w.GitTarget &&
 		e.GitTargetNamespace == w.GitTargetNamespace
+}
+
+// holds reports whether the window holds a write of the object e writes.
+func (w *openWindow) holds(e Event) bool {
+	_, ok := w.pathToEvent[windowPathKey(e, w.writer)]
+	return ok
 }
 
 // add records an event in the window. If the path was already present the event replaces the

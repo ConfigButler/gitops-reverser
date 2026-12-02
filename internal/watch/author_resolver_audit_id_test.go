@@ -41,6 +41,7 @@ func TestAuthorResolver_TheMatchedFactCarriesTheClientsAuditID(t *testing.T) {
 	assert.Equal(t, "alice", ui.Username)
 	assert.Equal(t, queue.AttributionUIDVersion, match.Result, "the resolver hands the tier on")
 	assert.Equal(t, clientAuditID, match.Fact.AuditID, "and the matched fact, with the client's audit ID")
+	assert.Equal(t, "7f3a", git.ChangeKeyFromAuditID(match.Fact.AuditID), "which carries the change key")
 	assert.Equal(t, "update", match.Fact.Verb)
 	assert.Equal(t, "2026-11-30T10:00:00Z", match.Fact.StageTimestamp)
 }
@@ -105,6 +106,44 @@ func TestAttachAuthor_RecordsTheRequestItLinked(t *testing.T) {
 			want := tc.want
 			want.Retained, want.UID, want.ResourceVersion, want.Source = true, "uid-1", "101", "default/local"
 			assert.Equal(t, []git.ObservedRequest{want}, event.Requests)
+		})
+	}
+}
+
+// attachAuthor puts the change key the matched request's Audit-ID carries on the event, whatever the
+// match's strength, a removal's included; no match, a keyless ID and attribution off give no key.
+func TestAttachAuthor_TheMatchedAuditIDGivesTheChangeKey(t *testing.T) {
+	object := &unstructured.Unstructured{}
+	object.SetName("a")
+	object.SetNamespace("team-a")
+	object.SetUID("uid-1")
+	object.SetResourceVersion("101")
+	keyed := queue.AuthorFact{Author: "alice", Verb: "patch", AuditID: "chg-edit-1.7"}
+	keyless := queue.AuthorFact{Author: "alice", Verb: "patch", AuditID: "2f1c6c6e-6b5e-4c8e-9f0a-1b2c3d4e5f60"}
+
+	for _, tc := range []struct {
+		name      string
+		resolver  AuthorResolver
+		operation string
+		want      string
+	}{
+		{"strong", fixedAuthors{git.AttributionResolved,
+			queue.AuthorResolution{Fact: keyed, Result: queue.AttributionUIDVersion}}, "UPDATE", "edit-1"},
+		{"weak", fixedAuthors{git.AttributionResolved,
+			queue.AuthorResolution{Fact: keyed, Result: queue.AttributionNameOnly}}, "UPDATE", "edit-1"},
+		{"removal", fixedAuthors{git.AttributionResolved,
+			queue.AuthorResolution{Fact: keyed, Result: queue.AttributionDeleteUID}}, "DELETE", "edit-1"},
+		{"keyless audit ID", fixedAuthors{git.AttributionResolved,
+			queue.AuthorResolution{Fact: keyless, Result: queue.AttributionUIDVersion}}, "UPDATE", ""},
+		{"no match", fixedAuthors{git.AttributionUnresolved,
+			queue.AuthorResolution{Result: queue.AttributionAbsent}}, "UPDATE", ""},
+		{"attribution off", nil, "UPDATE", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &Manager{AuthorResolver: tc.resolver}
+			event := git.Event{Operation: tc.operation, SourceCluster: "default/local"}
+			m.attachAuthor(context.Background(), &event, configmapsResolverGVR, object)
+			assert.Equal(t, tc.want, event.ChangeKey)
 		})
 	}
 }

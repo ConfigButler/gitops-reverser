@@ -60,10 +60,11 @@ type WindowUpdate struct {
 	// At is when the worker decided, on its clock.
 	At time.Time
 
-	// Branch, Author and Attribution are set on WindowOpened.
+	// Branch, Author, Attribution and ChangeKey are set on WindowOpened.
 	Branch      string
 	Author      string
 	Attribution AttributionOutcome
+	ChangeKey   string
 
 	// Timers are the timers in force, set on WindowOpened, WindowWrite and WindowAttached.
 	Timers *WindowTimersRecord
@@ -249,6 +250,7 @@ func (l *branchWorkerEventLoop) recordWindowWrite(window *openWindow, e Event, o
 	update.Write = windowWrite(e, windowPathKey(e, window.writer))
 	if opened {
 		update.Branch, update.Author, update.Attribution = l.w.Branch, window.Author, window.Attribution
+		update.ChangeKey = window.ChangeKey
 		update.GitTargetUID = window.gitTargetUID
 	}
 	l.w.recordWindow(update)

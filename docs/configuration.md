@@ -179,6 +179,7 @@ The references are immutable: to hold another `Application`, delete the applier 
 |---|---|---|
 | `gitTargetRef` | **required** | The target whose commit window the request attaches to: in this namespace, or `namespace` names another, whose `allowedCommitRequests` must admit this one. On a source cluster `namespace` is required. See [where a request is created](#where-a-request-is-created) |
 | `message` | the target's templates | Commit message, committed verbatim unless `requestTemplate` frames it |
+| `changeKey` | the author's keyless window | The change to save: the request attaches only to the author's window of writes whose `Audit-ID` carried this key. See [saving one change of several](#saving-one-change-of-several) |
 | `window.attach` | `CurrentOrNext` | Which window to attach to: the author's current or next one, or only the next. See [the request window](#the-request-window-specwindow) |
 | `window.attachTimeout` | `5s` | How long to wait for a window to attach to |
 | `window.idleTimeout` | no idle close | Close the attached window after this much silence |
@@ -3008,6 +3009,8 @@ The important fields are:
 - `spec.gitTargetRef`: the target whose window to attach to, by `name`, in the request's own
   namespace unless `namespace` names another; see [who may save](#who-may-save-specallowedcommitrequests)
 - `spec.message`: optional literal commit message, preserved verbatim
+- `spec.changeKey`: the change to save, when its author has several open; see
+  [saving one change of several](#saving-one-change-of-several)
 - `spec.window`: which window to attach to and when it closes; see
   [the request window](#the-request-window-specwindow)
 - `spec.whenNothingToCommit`: what to do when the request ends with nothing to commit; see
@@ -3043,8 +3046,8 @@ characters, including tab, carriage return, and DEL, are rejected, as is whitesp
 Accepted surrounding spaces are preserved. The commit ends with
 [trailers](commit-messages.md#commit-trailers) that GitOps Reverser writes itself, so two more
 things are rejected. One is a line that starts with a key beginning with `Audit-`, or with
-`Commit-Request`, followed by a colon, in any case and with spaces allowed before the colon: a
-reader could take it for a trailer. The other is git's scissors line, which hides every trailer
+`Commit-Request` or `Change`, followed by a colon, in any case and with spaces allowed before the
+colon: a reader could take it for a trailer. The other is git's scissors line, which hides every trailer
 after it:
 
 ```text
@@ -3326,10 +3329,65 @@ by nobody.
 
 ### What a save holds
 
-A commit window holds one author's edits to one `GitTarget`, wherever that `GitTarget` mirrors them.
-An admitted request therefore saves its creator's whole window, edits outside the request's own
-namespace included: a grant in `allowedCommitRequests` authorizes exactly that. The request's
-namespace decides only whether a grant admits it.
+A commit window holds one author's edits to one `GitTarget`, wherever that `GitTarget` mirrors them,
+under one [change key](#saving-one-change-of-several) or none. An admitted request therefore saves
+its creator's whole window, edits outside the request's own namespace included: a grant in
+`allowedCommitRequests` authorizes exactly that. The request's namespace decides only whether a
+grant admits it.
+
+### Saving one change of several
+
+One person can have two changes open at once: two browser tabs, two tasks, an agent and its
+human. Without more, their writes share one window, and one save commits both under one message. A
+change key keeps them apart. Each write of a change sends the key in its `Audit-ID` header, and the
+save names it in `spec.changeKey`:
+
+```text
+Audit-ID: chg-<key>.<n>
+```
+
+`<key>` is the change key: lowercase letters, digits and `-`, starting and ending with a letter or
+digit, at most 63 characters. `<n>` is anything non-empty, different for every request, because
+audit consumers pair the stages of one request by its ID. kube-apiserver takes a client's `Audit-ID`
+header as the request's audit ID, so a client that sets its own headers (a browser app, a script, an
+agent through client-go's transport) can send it; `kubectl` cannot. Only that exact shape carries a
+key: the API server's own UUIDs, and any other ID a client sends, carry none, so nothing changes for
+a client that sends no `chg-` IDs.
+
+The key reaches GitOps Reverser with the write's author, from the same audit event, so a write whose
+author was not found carries no key either. Then:
+
+- A commit window is kept per `GitTarget`, author and change key. A write joins the window of its
+  author and key, or opens one; two keys of one author are two windows, side by side while their
+  files are proven not to overlap, as two authors' windows are.
+- A write without a key, by the change's author, of an object the change already holds joins the
+  change: its content is in the object's version anyway, and the trailers name it. Any other write
+  without a key joins the author's keyless window, as before.
+- A write of the author under one key, of an object another of their changes holds, closes that
+  change's window first, as another author's write does (`PathConflict`).
+- A request with `spec.changeKey` attaches only to a window of its author and that key, and with
+  `attach: Next`, to the next one. A request without it attaches only to the author's keyless
+  window. `SaveInProgress` is per author and key, so two saves of one author with different keys
+  run side by side.
+- Matching is author plus key. A key someone else sends is their own change: nobody can join, hold
+  up or save another person's change by copying its key.
+- The timers stay. A change's window still closes on its idle and maximum timers, and a flush or a
+  conflicting write closes it too.
+
+Anything that closes a change's window before its author saves splits the change: the next write
+with the key opens a new window, and the save finishes that one. The commit of the earlier window
+carries the generated message, and the save's `status.earlierCommitWindows` names it, with up to the
+10 newest such windows, so the split is visible. Once a request has finished a change, the key
+written again starts a new change: a key is a name, not a lock. A request that finds no window of
+its key waits its `attachTimeout` and ends `NoWindow`, with the windows of its key that closed
+listed too.
+
+Every commit of a keyed change ends with a `Change: <key>` [trailer](commit-messages.md#commit-trailers),
+and its [record](#commit-window-records) carries the key. A `CommitRequest` on a
+[source cluster](#serving-the-commitrequests-of-a-source-cluster) needs the CRD of this release
+there, schema revision 5 or later. An older CRD drops `spec.changeKey` without an error unless the
+request is sent with strict field validation, as `kubectl` sends it by default, so a client that
+sends keys sets `fieldValidation=Strict` on the create.
 
 ### When there is nothing to commit
 
@@ -3348,7 +3406,7 @@ reason, without changing Git.
 | The writes already matched Git | no commit, `AlreadyPresent` | empty commit, `AlreadyPresent` |
 | No eligible window before `attachTimeout` | no commit, `NoWindow` | empty commit, `NoWindow` |
 | Only another author's window was open | no commit, `WindowMismatch` | no commit, `WindowMismatch` |
-| An earlier save of the same author on the `GitTarget` was still in progress | `SaveInProgress`, at once | `SaveInProgress`, at once |
+| An earlier save of the same author and change key on the `GitTarget` was still in progress | `SaveInProgress`, at once | `SaveInProgress`, at once |
 | The target is suspended, or its render fidelity is not established | `FinalizeFailed`, the cause | `FinalizeFailed`, the cause |
 | The commit or the empty commit failed | `FinalizeFailed` | `FinalizeFailed` |
 | The push failed | `WaitingForPush`, with the cause, until a push lands; `FinalizeFailed` if the worker stops first | the same |
@@ -3380,8 +3438,8 @@ request produced a pushed commit:
   the wrong cluster; `GitTargetNotFound` when the `GitTarget` did not exist within `attachTimeout`;
   `SaveInProgress`; or `FinalizeFailed`.
 
-  `SaveInProgress` means an earlier request of the same author on the same `GitTarget` was still
-  waiting for a commit window, or collecting one, when this one arrived. A window carries one
+  `SaveInProgress` means an earlier request of the same author and change key on the same
+  `GitTarget` was still waiting for a commit window, or collecting one, when this one arrived. A window carries one
   message, so the two would race for it and one message would be lost without a word; the later
   request is refused at once instead. Save again with a new request once the earlier one is `Ready`.
   A request for the `Next` window is not refused by one that is collecting: it closes that window
@@ -3390,7 +3448,8 @@ request produced a pushed commit:
   are proven not to overlap, and otherwise a write by another author closes the open window, and
   its message, before it opens one of its own. When a write outside a request's window closes it
   that way, the request still ends as its outcome says, and its `Ready` message adds why the window
-  closed early: another author's write touched a file it held, the two could not be proven apart, a
+  closed early: another author's write, or a write of another change key, touched a file it held,
+  the two could not be proven apart, a
   write of another `GitTarget` on the branch arrived, or the branch worker holds one window at a
   time. The author's edits after that are not part of the save. `git_commit_windows_total` counts
   these closes by `close_reason`, with `timer_source="commit_request"` for a save's window.
@@ -3580,6 +3639,9 @@ shop-apps-q4w9z   flux-controller                              2                
 
 - `author`, `openedAt`, `openedBy`: who made the writes, and the write that opened the window, with
   its audit ID.
+- `changeKey`: the [change](#saving-one-change-of-several) the window collects, omitted for a
+  keyless window. The label `configbutler.ai/change-key` carries it too, so a client watches the
+  windows of its key with `-l configbutler.ai/change-key=<key>`; a change that split has several.
 - `timers`: the idle timeout and maximum duration in force, each with its source (`GitTarget`,
   `CommitRequest` or `Default`), and `closesAt`. An attached `CommitRequest` replaces both timers.
 - `writeCount`, `objectCount`, `requestCount`, and `objects`: each object written, with the

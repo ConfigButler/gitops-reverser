@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package e2e
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"sync/atomic"
+
+	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
+)
+
+// keyedWriter writes as one person, impersonated like author's kubectl, with every request sent
+// under the change key: an Audit-ID header of "chg-<key>.<n>", n counting the requests. kubectl
+// cannot set that header; a client such as a browser app or an agent does, and kube-apiserver takes
+// the value as the request's audit ID.
+type keyedWriter struct {
+	key     string
+	clients *kubernetes.Clientset
+}
+
+// newKeyedWriter is user's client for the change key.
+func newKeyedWriter(user, key string) keyedWriter {
+	loadingRules := clientcmd.NewDefaultClientConfigLoadingRules()
+	overrides := &clientcmd.ConfigOverrides{}
+	if ctx := kubectlContext(); ctx != "" {
+		overrides.CurrentContext = ctx
+	}
+	config, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(loadingRules, overrides).ClientConfig()
+	Expect(err).NotTo(HaveOccurred(), "load kubeconfig")
+	config.Impersonate = rest.ImpersonationConfig{UserName: user, Groups: []string{"system:masters"}}
+	var requests atomic.Int64
+	config.Wrap(func(next http.RoundTripper) http.RoundTripper {
+		return roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			req = req.Clone(req.Context())
+			req.Header.Set("Audit-Id", fmt.Sprintf("chg-%s.%d", key, requests.Add(1)))
+			return next.RoundTrip(req)
+		})
+	})
+	clients, err := kubernetes.NewForConfig(config)
+	Expect(err).NotTo(HaveOccurred(), "build the keyed client")
+	return keyedWriter{key: key, clients: clients}
+}
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+// create creates a zero-replica Deployment, as deploymentManifest renders one.
+func (w keyedWriter) create(namespace, name string) {
+	labels := map[string]string{"app.kubernetes.io/name": name}
+	replicas := int32(0)
+	_, err := w.clients.AppsV1().Deployments(namespace).Create(context.Background(), &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: &replicas,
+			Selector: &metav1.LabelSelector{MatchLabels: labels},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: labels},
+				Spec: corev1.PodSpec{Containers: []corev1.Container{{
+					Name: "pause", Image: "registry.k8s.io/pause:3.10",
+				}}},
+			},
+		},
+	}, metav1.CreateOptions{})
+	Expect(err).NotTo(HaveOccurred(), "create Deployment %s under change key %s", name, w.key)
+}
+
+// keyedCommitRequestManifest is commitRequestManifest with spec.changeKey.
+func keyedCommitRequestManifest(namespace, name, gitTargetName, message, key, window string) string {
+	return commitRequestManifest(namespace, name, gitTargetName, message, window) +
+		fmt.Sprintf("  changeKey: %q\n", key)
+}

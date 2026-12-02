@@ -60,7 +60,7 @@ spec:
           spec is immutable, and status.commit reports the commit once it is on the
           remote.
 
-          Schema revision 4, compatible from revision 2.
+          Schema revision 5, compatible from revision 5.
         properties:
           apiVersion:
             description: |-
@@ -99,6 +99,26 @@ spec:
                 - AsDefinedOnClaim
                 - AfterPush
                 type: string
+              changeKey:
+                description: |-
+                  ChangeKey names the change this request saves: the request attaches
+                  only to a window of its author that collects writes sent with this key,
+                  and two requests of one author with different keys run side by side. A
+                  write carries the key in its Audit-ID header, as "chg-<key>.<n>" with
+                  <n> different for every request. Omitted, the request attaches to the
+                  author's window of writes sent without a key.
+
+                  A key is a name, not a lock: written again after its request ended, it
+                  opens a new window. A key someone else sends is their own change.
+
+                  Lowercase letters, digits and "-", starting and ending with a letter or
+                  digit, at most 63 characters. A source cluster needs this CRD at schema
+                  revision 5 or later; send the request with strict field validation, so
+                  an older CRD refuses the field instead of dropping it.
+                maxLength: 63
+                minLength: 1
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                type: string
               gitTargetRef:
                 description: |-
                   GitTargetRef names the GitTarget whose commit window this request
@@ -133,9 +153,9 @@ spec:
                   characters are rejected.
 
                   A line may not start with a key that begins with Audit-, or with
-                  Commit-Request, followed by a colon, in any case: the commit ends with
-                  those trailers, and GitOps Reverser writes them itself. Nor may it
-                  hold git's scissors line, which hides every trailer after it.
+                  Commit-Request or Change, followed by a colon, in any case: the commit
+                  ends with those trailers, and GitOps Reverser writes them itself. Nor
+                  may it hold git's scissors line, which hides every trailer after it.
                 maxLength: 1024
                 minLength: 1
                 pattern: ^[^\x00-\x09\x0B-\x1F\x7F]*$
@@ -144,9 +164,9 @@ spec:
                 - message: message must contain a non-whitespace character
                   rule: self.matches(r'[^\s\x{0085}\x{00A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}]')
                 - message: 'message must not contain a line starting with an Audit-
-                    key or Commit-Request followed by a colon: GitOps Reverser writes
-                    those trailers itself'
-                  rule: '!self.matches(r''(?im)^(audit-[a-z0-9-]+|commit-request)
+                    key, Commit-Request or Change followed by a colon: GitOps Reverser
+                    writes those trailers itself'
+                  rule: '!self.matches(r''(?im)^(audit-[a-z0-9-]+|commit-request|change)
                     *:'')'
                 - message: 'message must not contain git''s scissors line: git reads
                     no trailer after it'
@@ -246,7 +266,8 @@ spec:
                 == has(oldSelf.whenNothingToCommit) && (!has(self.whenNothingToCommit)
                 || self.whenNothingToCommit == oldSelf.whenNothingToCommit) && has(self.catchUp)
                 == has(oldSelf.catchUp) && (!has(self.catchUp) || self.catchUp ==
-                oldSelf.catchUp)
+                oldSelf.catchUp) && has(self.changeKey) == has(oldSelf.changeKey)
+                && (!has(self.changeKey) || self.changeKey == oldSelf.changeKey)
             - message: 'whenNothingToCommit: CommitEmpty requires spec.message, because
                 a message is all an empty commit records'
               rule: '!has(self.whenNothingToCommit) || self.whenNothingToCommit !=
@@ -400,6 +421,31 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              earlierCommitWindows:
+                description: |-
+                  EarlierCommitWindows names, oldest first, the windows of this request's
+                  change that closed before the request ended: the change split, and they
+                  committed without spec.message. A window closes early on its own
+                  timers, or when another change wrote an object it held. Only a request
+                  with spec.changeKey lists any, at most the 10 newest. Set once the
+                  request ends.
+                items:
+                  description: CommitWindowReference names a CommitWindow.
+                  properties:
+                    name:
+                      description: Name is the CommitWindow's name.
+                      type: string
+                    namespace:
+                      description: 'Namespace is the CommitWindow''s namespace: its
+                        GitTarget''s.'
+                      type: string
+                  required:
+                  - name
+                  - namespace
+                  type: object
+                maxItems: 10
+                type: array
+                x-kubernetes-list-type: atomic
               gitTargetUID:
                 description: |-
                   GitTargetUID is the UID of the GitTarget whose spec.allowedCommitRequests

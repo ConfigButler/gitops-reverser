@@ -219,6 +219,12 @@ func applyFinalizeResultToStatus(
 			Name: result.Window.Name, Namespace: result.Window.Namespace,
 		}
 	}
+	// A keyed change that split names the windows that closed before the request ended it.
+	cr.Status.EarlierCommitWindows = nil
+	for _, earlier := range result.EarlierWindows {
+		cr.Status.EarlierCommitWindows = append(cr.Status.EarlierCommitWindows,
+			configv1alpha3.CommitWindowReference{Name: earlier.Name, Namespace: earlier.Namespace})
+	}
 
 	if finalizeErr != nil {
 		reason := crReasonFinalizeFailed
@@ -273,7 +279,7 @@ func applyFinalizeResultToStatus(
 func windowClosedEarlyNote(closedEarly string) string {
 	switch closedEarly {
 	case git.WindowClosedEarlyPathConflict:
-		return "another author's write touched a file it held"
+		return "another author's write, or a write of another change key, touched a file it held"
 	case git.WindowClosedEarlyUnprovenFootprint:
 		return "another author wrote while the files of that write, or of this window, could not be proven apart"
 	case git.WindowClosedEarlyOtherTarget:

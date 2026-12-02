@@ -537,6 +537,7 @@ func (c *commitRequestCore) attachFor(cr *configbutleraiv1alpha3.CommitRequest) 
 		GitTargetName:      key.Name,
 		GitTargetNamespace: key.Namespace,
 		GitTargetUID:       cr.Status.GitTargetUID,
+		ChangeKey:          cr.Spec.ChangeKey,
 		Message:            cr.Spec.Message,
 		Attach:             window.attach,
 		AttachTimeout:      window.attachTimeout,

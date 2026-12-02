@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package git
+
+import (
+	"regexp"
+	"strings"
+)
+
+// A change key names the change a write belongs to (docs/future/commit-window-use-cases.md, "Saving: a
+// change key on every write"). A write carries it in its Audit-ID header, as "chg-<key>.<n>", and the
+// window of its author and key collects it; a CommitRequest names the key in spec.changeKey and
+// finishes that window, and only that one. Keys are chosen by clients and unbounded in number, so a
+// key is never a metric label.
+
+const (
+	// ChangeKeyAuditIDPrefix starts every Audit-ID that carries a change key. A fixed prefix keeps a
+	// client that already sends structured audit IDs from getting a key by accident.
+	ChangeKeyAuditIDPrefix = "chg-"
+	// ChangeKeyAuditIDSeparator ends the key inside an Audit-ID: what follows it is the client's own,
+	// different for every request, since audit consumers pair a request's stages by its ID.
+	ChangeKeyAuditIDSeparator = "."
+	// ChangeKeyMaxLength is the longest change key: a DNS label's length, so a key is also a valid
+	// label value.
+	ChangeKeyMaxLength = 63
+	// ChangeKeyPattern is the syntax of a change key: a DNS label, lowercase letters, digits and "-",
+	// starting and ending with a letter or digit. The schema of CommitRequest.spec.changeKey is the same
+	// pattern; TestChangeKeyPattern_IsTheCRDRule keeps the two equal.
+	ChangeKeyPattern = `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+)
+
+var changeKeySyntax = regexp.MustCompile(ChangeKeyPattern)
+
+// ValidChangeKey reports whether key is a change key.
+func ValidChangeKey(key string) bool {
+	return len(key) <= ChangeKeyMaxLength && changeKeySyntax.MatchString(key)
+}
+
+// ChangeKeyFromAuditID is the change key an Audit-ID carries, or "" when it carries none. Only the
+// exact shape "chg-<key>.<n>", with a valid key and a non-empty <n>, carries one: a server-made UUID,
+// a client's own tracing ID and every near miss are keyless.
+func ChangeKeyFromAuditID(auditID string) string {
+	rest, ok := strings.CutPrefix(auditID, ChangeKeyAuditIDPrefix)
+	if !ok {
+		return ""
+	}
+	key, suffix, ok := strings.Cut(rest, ChangeKeyAuditIDSeparator)
+	if !ok || suffix == "" || !ValidChangeKey(key) {
+		return ""
+	}
+	return key
+}
+
+// maxEarlierWindowsPerChange bounds the earlier windows a change remembers, and a CommitRequest lists
+// (CommitRequest.status.earlierCommitWindows): the newest are kept.
+const maxEarlierWindowsPerChange = 10
+
+// maxRememberedChanges bounds how many changes the worker remembers the closed windows of: past it,
+// the change whose window closed longest ago is forgotten first.
+const maxRememberedChanges = 256
+
+// changeID is a change: its key, written by one author to one GitTarget. Two authors who use one key
+// have two changes, and so does one key used in two GitTargets.
+type changeID struct {
+	gitTargetName      string
+	gitTargetNamespace string
+	author             string
+	namesActor         bool
+	key                string
+}
+
+// changeOf is the change a window collects, by the comparison a CommitRequest matches it with.
+func changeOf(w *openWindow) changeID {
+	return changeID{
+		gitTargetName: w.GitTarget, gitTargetNamespace: w.GitTargetNamespace, author: w.Author,
+		namesActor: w.Attribution.NamesActor(), key: w.ChangeKey,
+	}
+}
+
+// change is the change a request finishes.
+func (p *pendingCommitRequest) change() changeID {
+	return changeID{
+		gitTargetName: p.gitTargetName, gitTargetNamespace: p.gitTargetNamespace, author: p.author.Username,
+		namesActor: p.attribution.NamesActor(), key: p.changeKey,
+	}
+}
+
+// changeHistory is the windows of each keyed change that closed before a save finished it: what
+// splits a change, when anything closes its window before the person is done. A save that finishes the
+// change lists them, so the split is visible, and forgets them: a key used again after that starts a
+// new change in all but name. It is bounded per change and in changes.
+type changeHistory struct {
+	changes map[changeID]*closedWindows
+	seq     uint64
+}
+
+// closedWindows is the windows of one change that closed, oldest first, and when the last one did, in
+// the order of every change's closes.
+type closedWindows struct {
+	windows []WindowName
+	seq     uint64
+}
+
+// closed remembers window, which just closed, as a window of its change. A keyless window is no
+// change's.
+func (h *changeHistory) closed(window *openWindow) {
+	if window.ChangeKey == "" || window.name == "" {
+		return
+	}
+	if h.changes == nil {
+		h.changes = map[changeID]*closedWindows{}
+	}
+	id := changeOf(window)
+	entry := h.changes[id]
+	if entry == nil {
+		if len(h.changes) >= maxRememberedChanges {
+			h.forgetOldest()
+		}
+		entry = &closedWindows{}
+		h.changes[id] = entry
+	}
+	h.seq++
+	entry.seq = h.seq
+	entry.windows = append(entry.windows, WindowName{Name: window.name, Namespace: window.GitTargetNamespace})
+	if over := len(entry.windows) - maxEarlierWindowsPerChange; over > 0 {
+		entry.windows = append([]WindowName(nil), entry.windows[over:]...)
+	}
+}
+
+// forgetOldest forgets the change whose window closed longest ago.
+func (h *changeHistory) forgetOldest() {
+	var oldest changeID
+	var oldestSeq uint64
+	for id, entry := range h.changes {
+		if oldestSeq == 0 || entry.seq < oldestSeq {
+			oldest, oldestSeq = id, entry.seq
+		}
+	}
+	delete(h.changes, oldest)
+}
+
+// earlier is the windows of change that closed, oldest first, except the one named except.
+func (h *changeHistory) earlier(change changeID, except string) []WindowName {
+	entry := h.changes[change]
+	if entry == nil {
+		return nil
+	}
+	var out []WindowName
+	for _, window := range entry.windows {
+		if window.Name != except {
+			out = append(out, window)
+		}
+	}
+	return out
+}
+
+// finished forgets change: a save finished it.
+func (h *changeHistory) finished(change changeID) {
+	delete(h.changes, change)
+}

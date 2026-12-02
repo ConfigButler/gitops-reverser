@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	k8stypes "k8s.io/apimachinery/pkg/types"
+
+	"github.com/ConfigButler/gitops-reverser/internal/git"
 )
 
 // These tests pin what step 0 of docs/design/commit-trailers-and-watched-saves.md builds on: the
@@ -17,12 +19,12 @@ import (
 
 // TestAuthorFactFromEvent_KeepsAClientChosenAuditIDVerbatim feeds a structured, client-chosen ID
 // (a change key plus a per-request suffix) and requires it on the fact byte for byte: no
-// normalization, no lower-casing, no UUID check.
+// normalization, no lower-casing, no UUID check. Only the chg-<key>.<n> shape carries a change key.
 func TestAuthorFactFromEvent_KeepsAClientChosenAuditIDVerbatim(t *testing.T) {
-	for _, id := range []string{
-		"0b7c9a2e-5c0f-4c8e-9a51-6d1f3e2b7a10", // the API server's own shape
-		"chg-7f3a.2",                           // a change key and a per-request suffix
-		"tenant-acme/save-7f3a:3",              // slashes and colons a client may use
+	for id, key := range map[string]string{
+		"0b7c9a2e-5c0f-4c8e-9a51-6d1f3e2b7a10": "",     // the API server's own shape
+		"chg-7f3a.2":                           "7f3a", // a change key and a per-request suffix
+		"tenant-acme/save-7f3a:3":              "",     // slashes and colons a client may use
 	} {
 		t.Run(id, func(t *testing.T) {
 			event := mutationEvent("update", "uid-7", "101", "bob")
@@ -37,6 +39,7 @@ func TestAuthorFactFromEvent_KeepsAClientChosenAuditIDVerbatim(t *testing.T) {
 			var stored AuthorFact
 			require.NoError(t, json.Unmarshal(raw, &stored))
 			require.Equal(t, id, stored.AuditID, "the ID survives the stream encoding")
+			require.Equal(t, key, git.ChangeKeyFromAuditID(stored.AuditID), "and the change key it carries")
 		})
 	}
 }

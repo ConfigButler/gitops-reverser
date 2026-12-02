@@ -24,7 +24,7 @@ Each concept has one home, and a new field goes where its concept lives:
 
 | Concept | Lives in | Answers |
 |---|---|---|
-| A write, and the change it belongs to | The API request, with its change key (later) | What changed, and as part of which change |
+| A write, and the change it belongs to | The API request, with its change key | What changed, and as part of which change |
 | How windows usually close and read | `GitTarget.spec.commit`: timers and message templates | The defaults for every window of the target |
 | The end of a change | `CommitRequest`: a save | When and how to finish, and the message |
 | What the worker did with a window | `CommitWindow`: a record | What it collected, why it closed, what it published |
@@ -145,11 +145,16 @@ on objects their owners already write.
   `GitTarget` that wants it uses templates without the `Audit-ID-*` lines, as custom templates
   already can.
 
-## Next: keyed writes and keyed saves
+## Keyed writes and keyed saves
 
-After the records: a write carries a change key (in `Audit-ID`), windows are keyed by `GitTarget`,
-author, attribution outcome and key, and a `CommitRequest` names the key it finishes in
-`spec.changeKey`. Each window of a key is a `CommitWindow` with `status.changeKey`, so a frontend
-watches the windows of its key and ends the change with a save. The lifecycle (one change, several
-windows, which one a save finishes) is in
+Built. The records were the first step: they give a change that splits into several windows
+something to show. A write carries a change key (in `Audit-ID`, as `chg-<key>.<n>`), windows are
+keyed by `GitTarget`, author and key, and a `CommitRequest` names the key it finishes in
+`spec.changeKey`. Each window of a key is a `CommitWindow` with `status.changeKey` and the label
+`configbutler.ai/change-key`, so a frontend watches the windows of its key and ends the change with
+a save. Nothing about the record's shape changes beyond that field: it still only reports.
+
+What is built, what that step holds, and what is open is in
+[where this stands](commit-window-use-cases.md#where-this-stands). The lifecycle (one change,
+several windows, which one a save finishes) is in
 [changes, windows and saves](commit-window-use-cases.md#changes-windows-and-saves).

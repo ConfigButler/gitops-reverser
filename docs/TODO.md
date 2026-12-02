@@ -75,6 +75,12 @@ green in CI on PR #476.
 
 Their argument for each is in [gitops-api-open-asks.md](future/gitops-api-open-asks.md).
 
+- [x] **Keyed writes and keyed saves** (replaces #45): a change key in a write's `Audit-ID`
+  (`chg-<key>.<n>`), windows keyed by it as well, `CommitRequest.spec.changeKey`,
+  `CommitWindow.status.changeKey`, and a `Change` trailer.
+  [Saving one change of several](configuration.md#saving-one-change-of-several).
+- [ ] **#48**: a key or reason on the write through an annotation a `ValidatingAdmissionPolicy`
+  copies into the audit event, for clients that can't set headers. After keyed writes.
 - [ ] **#34**: an e2e with an in-cluster applier and a remote source cluster, provoking one apply
   window collision.
 - [ ] **#10**: consider the namespace when placement follows siblings. Cosmetic.
@@ -101,6 +107,10 @@ Their argument for each is in [gitops-api-open-asks.md](future/gitops-api-open-a
 
 ## Branch worker and CommitRequests
 
+- [ ] **Windows of different `GitTarget`s side by side** (G3): stop closing every window on a write
+  of another target (`other_target`). Needs footprints scoped to a target's folder, bootstrap files
+  inside it, and a close on a target's configuration change.
+  [G3](future/commit-window-use-cases.md#g3-windows-of-different-gittargets-side-by-side).
 - [ ] **Measure the footprint index** on realistic repositories and commit rates before widening the
   layouts it proves. It is rebuilt whenever its revision changes, every local commit included; a
   review measured a rebuild at about 3.5 ms and 3.9 MB allocated for 100 small manifests, and 33 ms
