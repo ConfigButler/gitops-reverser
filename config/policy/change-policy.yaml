@@ -56,14 +56,15 @@ spec:
         'kubernetes.io/change-cause' in variables.new &&
         (!('kubernetes.io/change-cause' in variables.old) ||
          variables.old['kubernetes.io/change-cause'] != variables.new['kubernetes.io/change-cause'])
-    # The rules of CommitRequest.spec.message: at most 1024 characters, not blank, no ASCII control
+    # The rules of CommitRequest.spec.message: at most 1024 characters, not blank (Unicode spaces
+    # count as blank, as in the CRD), no ASCII control
     # character but newline, no line that starts with a trailer key GitOps Reverser writes, and no
     # scissors line.
     - name: messageOK
       expression: >-
         !variables.messageSet || (
         size(variables.new['configbutler.ai/commit-message']) <= 1024 &&
-        variables.new['configbutler.ai/commit-message'].matches('\\S') &&
+        variables.new['configbutler.ai/commit-message'].matches('[^\\s\\x{0085}\\x{00A0}\\x{1680}\\x{2000}-\\x{200A}\\x{2028}\\x{2029}\\x{202F}\\x{205F}\\x{3000}]') &&
         !variables.new['configbutler.ai/commit-message'].matches('[\\x00-\\x09\\x0b-\\x1f\\x7f]') &&
         !variables.new['configbutler.ai/commit-message'].matches('(?im)^(audit-[a-z0-9-]+|commit-request|change) *:') &&
         !variables.new['configbutler.ai/commit-message'].contains('------------------------ >8 ------------------------'))
@@ -73,7 +74,7 @@ spec:
       expression: >-
         variables.causeSet &&
         size(variables.new['kubernetes.io/change-cause']) <= 1024 &&
-        variables.new['kubernetes.io/change-cause'].matches('\\S') &&
+        variables.new['kubernetes.io/change-cause'].matches('[^\\s\\x{0085}\\x{00A0}\\x{1680}\\x{2000}-\\x{200A}\\x{2028}\\x{2029}\\x{202F}\\x{205F}\\x{3000}]') &&
         !variables.new['kubernetes.io/change-cause'].matches('[\\x00-\\x09\\x0b-\\x1f\\x7f]') &&
         !variables.new['kubernetes.io/change-cause'].matches('(?im)^(audit-[a-z0-9-]+|commit-request|change) *:') &&
         !variables.new['kubernetes.io/change-cause'].contains('------------------------ >8 ------------------------')

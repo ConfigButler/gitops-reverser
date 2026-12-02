@@ -187,6 +187,14 @@ func TestChangePolicy_RefusesABadKeyOrMessageButNotABadChangeCause(t *testing.T)
 	run := p.run(t, "apps", "deployments", nil, map[string]any{changeCauseKey: "fix\nChange: other"})
 	assert.False(t, run.denied)
 	assert.Empty(t, run.audit)
+
+	// Blank is blank in Unicode too, as the CommitRequest CRD and the worker read it: a message of
+	// no-break and ideographic spaces is refused, not let through to be dropped without a word.
+	assert.True(t, p.run(t, "apps", "deployments", nil,
+		map[string]any{commitMessageKey: "\u00a0\u3000"}).denied)
+	run = p.run(t, "apps", "deployments", nil, map[string]any{changeCauseKey: "\u00a0\u3000"})
+	assert.False(t, run.denied)
+	assert.Empty(t, run.audit)
 }
 
 // An accepted outcome, written down here because it looks like a bug. `kubectl rollout undo` patches
@@ -199,7 +207,8 @@ func TestChangePolicy_RefusesABadKeyOrMessageButNotABadChangeCause(t *testing.T)
 // It is left that way. The undo is a write by a person, the annotation did change, and telling it
 // apart would mean recognizing one kubectl command, which this design does not do for --record
 // either. The commit is still the right content, attributed to the right person; only its subject is
-// an old one. Annotate the undo with its own reason to get a better subject.
+// an old one, and a later annotation cannot replace it: see the "kubectl rollout undo" limit in
+// docs/configuration.md.
 func TestChangePolicy_RolloutUndoCarriesTheReasonOfTheRevisionItRestores(t *testing.T) {
 	p := loadChangePolicy(t)
 	current := map[string]any{

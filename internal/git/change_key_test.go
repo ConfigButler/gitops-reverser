@@ -52,10 +52,14 @@ func TestChangeKeyFromAuditID(t *testing.T) {
 	}
 }
 
+// defaultChangeKeyFromAuditID is the pattern a GitTarget without spec.commit.changeKey.fromAuditID
+// reads its keys with: ChangeKeyFromAuditID's rule, written as a pattern.
+const defaultChangeKeyFromAuditID = `chg-([^.]+)\..+`
+
 // The built-in pattern reads every case of ChangeKeyFromAuditID the way the built-in rule does, so a
 // GitTarget that spells the default out keeps its behavior.
 func TestChangeKeyMatcher_DefaultPatternIsTheBuiltInRule(t *testing.T) {
-	spelled, err := CompileChangeKeyPattern(DefaultChangeKeyFromAuditID)
+	spelled, err := CompileChangeKeyPattern(defaultChangeKeyFromAuditID)
 	require.NoError(t, err)
 	builtIn, err := CompileChangeKeyPattern("")
 	require.NoError(t, err)

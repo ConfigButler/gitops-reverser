@@ -52,10 +52,6 @@ func ChangeKeyFromAuditID(auditID string) string {
 	return key
 }
 
-// DefaultChangeKeyFromAuditID is the pattern a GitTarget without spec.commit.changeKey.fromAuditID
-// reads its keys with: ChangeKeyFromAuditID's rule, written as a pattern.
-const DefaultChangeKeyFromAuditID = `chg-([^.]+)\..+`
-
 // changeKeyPatternMaxLength bounds spec.commit.changeKey.fromAuditID, as the schema does.
 const changeKeyPatternMaxLength = 512
 

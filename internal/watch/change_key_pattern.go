@@ -6,6 +6,7 @@ import (
 	"context"
 	"sync"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
@@ -35,18 +36,21 @@ func (m *Manager) changeKeyMatcher(ctx context.Context, gitDest types.ResourceRe
 	}
 	var target configv1alpha3.GitTarget
 	key := client.ObjectKey{Namespace: gitDest.Namespace, Name: gitDest.Name}
-	if err := m.Client.Get(ctx, key, &target); err != nil {
+	err := m.Client.Get(ctx, key, &target)
+	if err != nil && !apierrors.IsNotFound(err) {
 		return nil
 	}
 	pattern := ""
-	if target.Spec.Commit != nil && target.Spec.Commit.ChangeKey != nil {
+	if err == nil && target.Spec.Commit != nil && target.Spec.Commit.ChangeKey != nil {
 		pattern = target.Spec.Commit.ChangeKey.FromAuditID
-	}
-	if pattern == "" {
-		return nil
 	}
 	m.changeKeys.mu.Lock()
 	defer m.changeKeys.mu.Unlock()
+	if pattern == "" {
+		// Gone, or no pattern any more: forget what was compiled for it.
+		delete(m.changeKeys.byGitTarget, gitDest.Key())
+		return nil
+	}
 	if cached, ok := m.changeKeys.byGitTarget[gitDest.Key()]; ok && cached.pattern == pattern {
 		return cached.matcher
 	}
