@@ -291,6 +291,72 @@ var _ = Describe("Concurrent Authors", Label("concurrent-authors", "commit-reque
 			}, time.Minute, 2*time.Second).Should(Succeed())
 		})
 
+		// Delete and recreate across two authors: alice edits a Deployment, bob deletes it, and alice
+		// creates it again under the same name. The object's UID changes, its file does not, so the
+		// three writes stay serial: bob's delete closes alice's window first, and alice's create closes
+		// bob's. Git holds alice's edit, then bob's removal, then alice's new object, each credited to
+		// whoever made it, and ends with alice's object.
+		It("keeps a delete and a recreate of one name serial across two authors", func() {
+			seed := GinkgoRandomSeed()
+			alice := author{user: "alice", message: "feat: bring the gateway back"}
+			bob := author{user: "bob"}
+			seeder := author{user: "seeder", message: "chore: add the gateway"}
+			name := fmt.Sprintf("gateway-%d", seed)
+			file := path.Join(basePath, p.ns, "apps/deployments", name+".yaml")
+			uidOf := func() string {
+				GinkgoHelper()
+				out, err := kubectlRunInNamespace(p.ns, "get", "deployment", name, "-o", "jsonpath={.metadata.uid}")
+				Expect(err).NotTo(HaveOccurred())
+				return strings.TrimSpace(out)
+			}
+
+			By("the Deployment is in Git")
+			seeder.create(p.ns, name)
+			seeder.save(p.ns, "save-gateway-seed", p.gitTarget)
+			awaitSave(p, "save-gateway-seed")
+			base := pulledHead(p.repo.CheckoutDir)
+			firstUID := uidOf()
+
+			By("alice edits it, bob deletes it, and alice creates it again")
+			alice.label(p.ns, name, "edited-by=alice")
+			expectOpenWindows(p.ns, 1)
+			bob.kubectl(p.ns, "", "delete", "deployment", name, "--wait=true")
+			Eventually(func() bool {
+				_, err := kubectlRunInNamespace(p.ns, "get", "deployment", name)
+				return err != nil
+			}, 30*time.Second, time.Second).Should(BeTrue(), "the Deployment is gone before it is created again")
+			alice.kubectl(p.ns, teamDeploymentManifest(p.ns, name, "recreated"), "create", "-f", "-")
+			secondUID := uidOf()
+			Expect(secondUID).NotTo(Equal(firstUID), "the recreated Deployment is another object")
+			alice.save(p.ns, "save-gateway", p.gitTarget)
+			aliceSHA := awaitSave(p, "save-gateway")
+
+			By("three commits, in order: alice's edit, bob's removal, alice's new object")
+			Eventually(func(g Gomega) {
+				pullLatestRepoState(g, p.repo.CheckoutDir)
+				diagnostics := recentCommitDiagnostics(p.repo.CheckoutDir, basePath)
+				commits := commitsOldestFirst(g, p.repo.CheckoutDir, base)
+				g.Expect(commits).To(HaveLen(3), "alice's edit, bob's delete, alice's recreate\n%s", diagnostics)
+				g.Expect(commits[2]).To(Equal(aliceSHA), "alice's save is the last\n%s", diagnostics)
+				var authors []string
+				for _, sha := range commits {
+					out, err := gitRun(p.repo.CheckoutDir, "show", "-s", "--format=%an", sha)
+					g.Expect(err).NotTo(HaveOccurred())
+					authors = append(authors, strings.TrimSpace(out))
+					g.Expect(changedFiles(g, p.repo.CheckoutDir, sha)).To(Equal([]string{file}),
+						"each commit changes the Deployment's file alone\n%s", diagnostics)
+				}
+				g.Expect(authors).To(Equal([]string{"alice", "bob", "alice"}), "%s", diagnostics)
+
+				g.Expect(fileAt(g, p.repo.CheckoutDir, commits[0], file)).To(ContainSubstring("edited-by: alice"))
+				_, err := gitRun(p.repo.CheckoutDir, "cat-file", "-e", commits[1]+":"+file)
+				g.Expect(err).To(HaveOccurred(), "bob's commit removes the file")
+				final := fileAt(g, p.repo.CheckoutDir, "HEAD", file)
+				g.Expect(final).To(ContainSubstring("team: recreated"), "Git ends with alice's new object")
+				g.Expect(final).NotTo(ContainSubstring("edited-by: alice"), "not the object bob deleted")
+			}, time.Minute, 2*time.Second).Should(Succeed())
+		})
+
 		// Keyed saves (docs/future/commit-window-use-cases.md, "Saving: a change key on every write"): one
 		// person with two changes open at once, as in two tabs. Every write carries its change's key in
 		// its Audit-ID, so the worker holds a window per key, and each save names its key: two commits,
@@ -403,7 +469,13 @@ var _ = Describe("Concurrent Authors", Label("concurrent-authors", "commit-reque
 			By("alice goes on with the change, and Git starts refusing every push")
 			tab.create(p.ns, search)
 			expectOpenWindows(p.ns, 2)
-			_, err := kubectlRunInNamespace(p.ns, "patch", "secret", p.repo.GitSecretHTTP, "--type=merge",
+			ensurePrometheusClient()
+			failedPushes := fmt.Sprintf(
+				`sum(gitopsreverser_git_pushes_total{gitbranch_namespace=%q,gitbranch_name=%q,outcome="failed"})`+
+					` or vector(0)`, p.ns, gitBranchName(p.gitProvider, "main"))
+			failedBefore, err := queryPrometheus(failedPushes)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = kubectlRunInNamespace(p.ns, "patch", "secret", p.repo.GitSecretHTTP, "--type=merge",
 				"-p", `{"stringData":{"password":"refused-during-the-outage"}}`)
 			Expect(err).NotTo(HaveOccurred())
 			DeferCleanup(func() { _, _ = kubectlRunInNamespace(p.ns, "apply", "-f", p.repo.SecretsYAML) })
@@ -416,6 +488,10 @@ var _ = Describe("Concurrent Authors", Label("concurrent-authors", "commit-reque
 				outcome := readCommitRequestOutcome(g, p.ns, "save-release")
 				g.Expect(outcome.isTerminal()).To(BeFalse(), "the save ended during the outage: %s", outcome)
 			}, 25*time.Second, 3*time.Second).Should(Succeed())
+			// The outage is real only once a push has failed: without one, the save may simply not
+			// have been pushed yet, and the restore below would prove nothing.
+			waitForMetric(failedPushes, func(v float64) bool { return v > failedBefore },
+				"a push failed during the outage")
 
 			By("Git takes pushes again, and the save is published")
 			_, err = kubectlRunInNamespace(p.ns, "apply", "-f", p.repo.SecretsYAML)
