@@ -253,15 +253,18 @@ func (l *branchWorkerEventLoop) handleAttachCommitRequest(req *AttachCommitReque
 		// CommitEmpty, record an empty commit while another author's work is in flight.
 		pcr.sawForeignWindow = true
 	}
-	window := l.windows.forRequest(pcr)
-	if window == nil {
+	if req.Attach == v1alpha3.AttachNext {
+		// Start clean: close the author's window of the change under whatever message it already
+		// carries, including one another request attached or a write's message filed a save for, and
+		// wait for a write to open the next. The registration above is what makes this happen once
+		// per request.
+		if window := l.windows.ofChange(pcr); window != nil {
+			l.finalizeWindow(window, windowFinalizeReasonAttachNext)
+		}
 		return
 	}
-	if req.Attach == v1alpha3.AttachNext {
-		// Start clean: close the author's window under whatever message it already carries,
-		// including one another request attached, and wait for a write to open the next. The
-		// registration above is what makes this happen once per request.
-		l.finalizeWindow(window, windowFinalizeReasonAttachNext)
+	window := l.windows.forRequest(pcr)
+	if window == nil {
 		return
 	}
 	if window.pendingCR == nil {

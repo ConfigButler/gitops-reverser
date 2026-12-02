@@ -430,3 +430,81 @@ func TestSaveFiling_AnotherMessageLeavesAnotherAuthorsWindowOpen(t *testing.T) {
 	assert.Equal(t, "second", open[1].carriedMessage)
 	require.Len(t, filer.filed, 2)
 }
+
+// A person's request for the Next window closes the window a write's message filed a save for, whether
+// the filed request has attached yet or not: the reservation decides who may attach, not what Next
+// closes. The window commits the write's message, and the filed request takes that window's outcome.
+func TestSaveFiling_NextClosesAFiledWindow(t *testing.T) {
+	for name, attachFirst := range map[string]bool{"before the filed request": false, "after it": true} {
+		t.Run(name, func(t *testing.T) {
+			f, filer := newFilingFixture(t, "filing-next")
+			write := carrying(attributedEcho("x", "x2"), "the annotation's message", MessageFromCommitMessage)
+			write.ChangeKey = "checkout-limits"
+			f.writeWindow(write)
+			require.Len(t, filer.filed, 1)
+			filed := f.loop.windows.only()
+			save := filedRequest(filer.filed[0])
+			if attachFirst {
+				serviceAttach(f.loop, save)
+				require.NotNil(t, filed.pendingCR)
+			}
+
+			next := attachReq("alice", time.Hour)
+			next.Attribution = AttributionResolved
+			next.ChangeKey, next.Message = "checkout-limits", "the next change"
+			next.Attach = configv1alpha3.AttachNext
+			serviceAttach(f.loop, next)
+			assert.Empty(t, f.loop.windows.all(), "Next closed the filed window")
+			_, refused := outcome(t, f.worker)
+			assert.False(t, refused, "Next waits for the next window")
+
+			if !attachFirst {
+				serviceAttach(f.loop, save)
+			}
+			f.loop.endWake(0)
+			f.loop.pushPending()
+			result, ok := filedOutcome(t, f.worker, save)
+			require.True(t, ok)
+			require.NoError(t, result.Err)
+			assert.Equal(t, FinalizeCommitted, result.Outcome)
+			assert.True(t, strings.HasPrefix(gitIn(t, f.worker.repoPath(), "log", "-1", "--format=%B"),
+				"the annotation's message\n"))
+		})
+	}
+}
+
+// Two windows of one key that both close before their filed requests arrive: each save finished the
+// change when its window closed. The first request lists only what closed before its own window, never
+// the second window, and the second lists nothing, since the first save finished the change before it.
+func TestSaveFiling_ALateRequestReportsTheHistoryOfItsOwnClose(t *testing.T) {
+	f, filer := newFilingFixture(t, "filing-late-history")
+	split := attributedEcho("z", "z2")
+	split.ChangeKey = "checkout-limits"
+	f.writeWindow(split)
+	splitWindow := f.loop.windows.only().name
+	f.closeNow(f.loop.windows.only()) // the change splits: no save finished it
+
+	first := carrying(attributedEcho("x", "x2"), "first", MessageFromCommitMessage)
+	first.ChangeKey = "checkout-limits"
+	f.writeWindow(first)
+	second := carrying(attributedEcho("x", "x3"), "second", MessageFromCommitMessage)
+	second.ChangeKey = "checkout-limits"
+	f.writeWindow(second) // closes the first's window: another message
+	f.loop.finalizeOpenWindowWithReason(windowFinalizeReasonShutdown)
+	f.loop.endWake(0)
+	require.Len(t, filer.filed, 2)
+
+	firstSave, secondSave := filedRequest(filer.filed[0]), filedRequest(filer.filed[1])
+	secondSave.UID = "uid-second"
+	serviceAttach(f.loop, firstSave)
+	serviceAttach(f.loop, secondSave)
+	f.loop.pushPending()
+
+	firstResult, ok := filedOutcome(t, f.worker, firstSave)
+	require.True(t, ok)
+	assert.Equal(t, []WindowName{{Name: splitWindow, Namespace: "default"}}, firstResult.EarlierWindows)
+	secondResult, ok := filedOutcome(t, f.worker, secondSave)
+	require.True(t, ok)
+	assert.Empty(t, secondResult.EarlierWindows, "the first save finished the change before the second window")
+	assert.Empty(t, f.loop.changes.changes, "nothing of the change is left for a later request")
+}

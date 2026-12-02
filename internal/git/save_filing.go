@@ -181,6 +181,9 @@ const maxFiledWindowsClosed = 256
 // closed, and, once its write has ended, how.
 type filedWindowClosed struct {
 	reason windowFinalizeReason
+	// earlier is the windows of the change that closed before this one: the save finished the change
+	// when its window closed, and its request lists them whenever it arrives.
+	earlier []WindowName
 	// ended is the outcome the window's write ended with, as a request riding it would have been
 	// resolved; nil while the write is pending.
 	ended *FinalizeResult
@@ -207,7 +210,13 @@ func (l *branchWorkerEventLoop) rememberFiledWindowClosed(window *openWindow, re
 		delete(closed.windows, closed.order[0])
 		closed.order = closed.order[1:]
 	}
-	closed.windows[window.name] = &filedWindowClosed{reason: reason}
+	entry := &filedWindowClosed{reason: reason}
+	if window.ChangeKey != "" {
+		change := changeOf(window)
+		entry.earlier = l.changes.earlier(change, window.name)
+		l.changes.finished(change)
+	}
+	closed.windows[window.name] = entry
 	closed.order = append(closed.order, window.name)
 }
 
@@ -263,6 +272,12 @@ func (l *branchWorkerEventLoop) followClosedWindow(pcr *pendingCommitRequest) bo
 	closed := l.filedClosed.windows[pcr.boundWindow]
 	pcr.window = pcr.boundWindow
 	pcr.closedBeforeAttach = true
+	// Its change finished when its window closed: it reports what closed before that, never what
+	// closed since.
+	pcr.finishedChange = true
+	if closed != nil {
+		pcr.earlierWindows = closed.earlier
+	}
 	if closed != nil && closed.reason.closedEarly() {
 		pcr.closedEarlyBy = closed.reason
 	}

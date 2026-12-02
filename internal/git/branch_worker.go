@@ -1794,6 +1794,11 @@ func (l *branchWorkerEventLoop) closeChangeWindow(window *openWindow) {
 			return
 		}
 	}
+	if window.awaitsFiledRequest() && window.name != "" {
+		// A save finishes the change here, though its request has not arrived: what closed before it is
+		// kept for that request (rememberFiledWindowClosed), and a later window of the key is not.
+		return
+	}
 	l.changes.closed(window)
 }
 
