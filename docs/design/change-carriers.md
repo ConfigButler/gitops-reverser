@@ -10,15 +10,19 @@ That leaves out two kinds of clients:
 
 - **A client that already structures its audit IDs** has to switch to our shape to get a key.
 - **A client that cannot set headers**, `kubectl` and Helm among them, has no way to name a change
-  or say why it made one.
+  or say why it made one. `kubectl` has had its own answer since 2016, the
+  `kubernetes.io/change-cause` annotation, and GitOps Reverser ignores it.
 
-This page proposes four parts, each its own pull request:
+This page proposes five parts, each its own pull request:
 
+0. **Keep `kubernetes.io/change-cause` off Secrets in Git**, a fix that stands on its own: with
+   kubectl's `--record`, it can hold a secret value in clear text.
 1. **A pattern for the change key in `Audit-ID`**, set per `GitTarget`: a regular expression whose
    one capture group is the key. Omitted, it is today's `chg-<key>.<n>`.
 2. **Two object annotations**, `configbutler.ai/change-key` and `configbutler.ai/commit-message`,
    that a `ValidatingAdmissionPolicy` copies into the write's audit event, only when that write set
-   or changed them.
+   or changed them. The same policy reads kubectl's `kubernetes.io/change-cause`, in both the way
+   kubectl documents today and the deprecated `--record` flag, as a message.
 3. **A message on the write is a save.** A write that carries a message is the write plus the
    `CommitRequest` its author would have filed right after it. GitOps Reverser creates that
    `CommitRequest`, so the save has the same status, outcome and trailers as one a person filed.
@@ -57,6 +61,41 @@ shop-main-20261202-101500-a  True    Committed   9f2e1ab
 
 A folder applied with the same message on every manifest is one change and one commit. A key
 annotation alone groups writes without a message, as a header key does today.
+
+The same engineer, with what kubectl already offers:
+
+```text
+$ kubectl set image deploy/checkout app=shop:1.4.2 --record
+Flag --record has been deprecated, --record will be removed in the future
+$ git log -1 --format='%s'
+kubectl set image deploy/checkout app=shop:1.4.2 --record=true
+
+$ kubectl scale deploy/checkout --replicas=6
+$ kubectl annotate deploy/checkout kubernetes.io/change-cause="scale for the peak (INC-4211)"
+$ git log -1 --format='%s'
+scale for the peak (INC-4211)
+```
+
+The second pair is one commit when the annotation comes while the scale's window is still open
+([part 3](#the-rule)), and two otherwise.
+
+## Part 0: `kubernetes.io/change-cause` on a Secret
+
+`--record` writes the whole command line into `kubernetes.io/change-cause`, arguments and flag
+values included, with nothing masked (`parseCommandArguments` in `k8s.io/cli-runtime`
+`genericclioptions/record_flags.go`). So
+
+```bash
+kubectl patch secret db --record -p '{"stringData":{"password":"s3cret"}}'
+```
+
+leaves the password in an annotation of the Secret. `internal/sanitize` keeps the annotation, and
+the bootstrapped `.sops.yaml` encrypts only `data` and `stringData`, so the Secret's file in Git
+holds the password in clear text. This is read from the code, not yet reproduced.
+
+The fix: `internal/sanitize` drops `kubernetes.io/change-cause` from every object written as a
+sensitive resource. It does not wait for the rest of this page, and the policy below never copies
+the annotation from a Secret either.
 
 ## Part 1: a pattern for the key in `Audit-ID`
 
@@ -122,6 +161,36 @@ force one shape on every team that writes to a cluster.
 | `configbutler.ai/change-key` | The write belongs to this change | A change key |
 | `configbutler.ai/commit-message` | Save the change with this message | The rules of `CommitRequest.spec.message`: at most 1024 characters, not only whitespace, no trailer keys, no scissors line |
 
+### kubectl's own: `kubernetes.io/change-cause`
+
+`kubectl rollout history` shows this annotation in its `CHANGE-CAUSE` column, and kubectl fills it
+in two ways. Both are read as a message:
+
+| Way | In kubectl | The value | The write that carries it |
+| --- | --- | --- | --- |
+| **Documented**: `kubectl annotate ... kubernetes.io/change-cause="..."`, or the annotation in a manifest | Current; the Deployment guide describes it for rollout history | A sentence a person typed | The change's own write, from a manifest; a write of its own, from `kubectl annotate` |
+| **Deprecated**: `--record` | Deprecated since v1.22, still there in v1.37.2, with a warning on every use | The command line: the program's file name, the arguments, then each flag as `--name=value` | The change's own write for `apply`, `create -f`, `edit`, `patch`, `replace`, `label`, `annotate`, `expose`, `run`, `autoscale` and `set image`, `resources`, `selector` and `serviceaccount`. `scale` writes the `scale` subresource first, then a second merge patch that sets the annotation |
+
+The command list and the two writes of `scale` are read from kubectl v0.36.4 (`pkg/cmd/scale/scale.go`
+and every command that takes `RecordFlags`).
+
+How GitOps Reverser treats it:
+
+- **The two ways are not told apart.** A recorded command line is a fair message for the change it
+  made, and telling it from a sentence would mean guessing the program's file name, which is `oc`
+  for OpenShift's client and whatever a symlink is called.
+- **`configbutler.ai/commit-message` wins** when one write sets both.
+- **It stays in Git**, except on a Secret (part 0). It is Kubernetes' own annotation, `rollout
+  history` reads it, and people keep it in manifests on purpose. So a `kubectl annotate` that comes
+  after the change's window closed still changes the file, and commits that line under its own
+  sentence. Our two annotations are kept out of Git.
+- **Not from a ReplicaSet.** The Deployment controller copies the annotation onto each ReplicaSet
+  it makes. That write is the controller's, not a person's, so it would file a save for the
+  controller.
+- **It never denies a write.** It is kubectl's annotation, so a value that breaks the message rules
+  (over 1024 characters, a line starting with a trailer key) is not copied, and the write goes
+  through as it does today.
+
 ### The policy
 
 GitOps Reverser sees one watch event per version and cannot tell which request set an annotation.
@@ -148,7 +217,8 @@ spec:
       expression: >-
         has(object.metadata.annotations) &&
         ('configbutler.ai/change-key' in object.metadata.annotations ||
-         'configbutler.ai/commit-message' in object.metadata.annotations)
+         'configbutler.ai/commit-message' in object.metadata.annotations ||
+         'kubernetes.io/change-cause' in object.metadata.annotations)
   variables:
     - name: new
       expression: object.metadata.annotations
@@ -166,6 +236,20 @@ spec:
         'configbutler.ai/commit-message' in variables.new &&
         (!('configbutler.ai/commit-message' in variables.old) ||
          variables.old['configbutler.ai/commit-message'] != variables.new['configbutler.ai/commit-message'])
+    - name: causeSet               # kubectl's; never from a Secret or a ReplicaSet
+      expression: >-
+        !(request.resource.group == '' && request.resource.resource == 'secrets') &&
+        !(request.resource.group == 'apps' && request.resource.resource == 'replicasets') &&
+        'kubernetes.io/change-cause' in variables.new &&
+        (!('kubernetes.io/change-cause' in variables.old) ||
+         variables.old['kubernetes.io/change-cause'] != variables.new['kubernetes.io/change-cause'])
+    - name: causeUsable            # the message rules, checked instead of enforced
+      expression: >-
+        variables.causeSet &&
+        size(variables.new['kubernetes.io/change-cause']) <= 1024 &&
+        variables.new['kubernetes.io/change-cause'].matches('\\S') &&
+        !variables.new['kubernetes.io/change-cause'].matches('(?im)^(audit-[a-z0-9-]+|commit-request|change) *:') &&
+        !variables.new['kubernetes.io/change-cause'].contains('------------------------ >8 ------------------------')
   validations:
     - expression: >-
         !variables.keySet ||
@@ -184,6 +268,8 @@ spec:
       valueExpression: "string(variables.keySet ? variables.new['configbutler.ai/change-key'] : '')"
     - key: message
       valueExpression: "string(variables.messageSet ? variables.new['configbutler.ai/commit-message'] : '')"
+    - key: change-cause
+      valueExpression: "string(variables.causeUsable ? variables.new['kubernetes.io/change-cause'] : '')"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -198,20 +284,21 @@ What it decides, and why:
 
 - **Only a write that set or changed a value carries it.** The annotations stay on the object, so
   without the comparison a later, unrelated edit would carry the old key and message.
-- **A bad value denies the write**, with a message that says why. The person who typed it can fix
+- **A bad value of our annotations denies the write**, with a message that says why. The person who typed it can fix
   it, and the alternative is a message that silently never reaches Git. Policy errors still let the
   write through (`failurePolicy: Ignore`).
 - The message check is the CRD's `spec.message` rule, so a message the policy lets through is one
   the `CommitRequest` of part 3 accepts.
 - Only the key's syntax is checked here. A `GitTarget`'s pattern (part 1) applies to `Audit-ID`
   only: an annotation names its key directly.
-- Secrets are not excluded: the annotation value is what a person typed as a message, and the
-  Secret's data never reaches the audit event.
+- Our annotations are read from Secrets too: their value is what a person typed as a message, and
+  the Secret's data never reaches the audit event. `kubernetes.io/change-cause` is not, because
+  `--record` puts command lines in it (part 0).
 
 ### Where the policy comes from
 
 - **The operator's own cluster:** the Helm chart installs it, behind a value, on by default. It
-  does nothing to a write that carries neither annotation.
+  does nothing to a write that carries none of the three annotations.
 - **Every other source cluster:** the platform team applies the same two objects. The operator never
   writes to a source cluster outside its applier, the same rule that keeps it from installing the
   `CommitRequest` CRD there. The manifest ships as a file, and the attribution setup guide links it.
@@ -220,20 +307,24 @@ What it decides, and why:
 
 ### On the fact
 
-The audit receiver reads two keys from the event's `annotations`,
-`change.configbutler.ai/key` and `change.configbutler.ai/message`, onto two new fields of the
-attribution fact (`changeKey`, `commitMessage`, both `omitempty`, so a fact without them costs
-nothing). It refuses a value that breaks the rules above, and counts the refusal, because a policy
-edited by hand can let one through.
+The audit receiver reads three keys from the event's `annotations`,
+`change.configbutler.ai/key`, `change.configbutler.ai/message` and
+`change.configbutler.ai/change-cause`, onto three new fields of the attribution fact (`changeKey`,
+`commitMessage`, `changeCause`, all `omitempty`, so a fact without them costs nothing). The two
+messages stay apart so the save can say where its message came from. It refuses a value that breaks
+the rules above, and counts the refusal, because a policy edited by hand can let one through.
 
 ### Precedence
 
-| The write carries | Its change key | Its message |
-| --- | --- | --- |
-| A key in `Audit-ID` (the pattern of part 1) | That key, whatever the annotations say | The message annotation, if set |
-| A key annotation | That key | The message annotation, if set |
-| A message annotation only | `msg-` and the first 16 hex digits of the message's SHA-256 | That message |
-| Nothing | None: today's rules | None |
+The message is `configbutler.ai/commit-message` when the write set it, and otherwise
+`kubernetes.io/change-cause` when the write set it. The key:
+
+| The write carries | Its change key |
+| --- | --- |
+| A key in `Audit-ID` (the pattern of part 1) | That key, whatever the annotations say |
+| A key annotation | That key |
+| A message only | See [part 3](#the-rule): the author's open keyless window when it holds the object, or else `msg-` and the first 16 hex digits of the message's SHA-256 |
+| Nothing | None: today's rules |
 
 The header wins because it belongs to one request, and a program set it; an annotation can come
 from a template that was copied. A message without a key derives its key from its text, so writes
@@ -254,8 +345,12 @@ bi-directional setup would apply it back.
   header.
 - **The same value again is no signal.** Applying the same file twice gives the second apply no key
   and no message, because nothing changed. A new change needs a new message or key.
-- **A command that changes no annotation**, such as `kubectl scale` or `kubectl set image`, cannot
-  carry one. It needs a `CommitRequest` filed by hand, as today.
+- **A command that sets no annotation**, such as `kubectl scale` without `--record`, carries no
+  message. A `kubectl annotate` right after it saves the change ([part 3](#the-rule)); a filed
+  `CommitRequest` still works, as today.
+- **A sentence after the window closed** is history for our annotations: they are kept out of Git,
+  so the write changes nothing and its save ends `AlreadyPresent`. For
+  `kubernetes.io/change-cause` it is a commit of its own, holding the annotation line.
 - **The values stay on the live object.** Removing them would need a mutating webhook, which this
   project dropped in 0.55.0.
 
@@ -267,6 +362,15 @@ A write that carries a message is the write followed at once by a `CommitRequest
 naming its key and its message, with the default window: `attach: CurrentOrNext`, `maxDuration`
 2s. The save enters the branch queue right after the write that carried it, so it is in exact queue
 order, with no barrier and no attach wait.
+
+Which window it saves, for a message without a key from `Audit-ID` or a key annotation:
+
+- **The author's open keyless window, when that window already holds the object.** This is what
+  makes the two writes of `kubectl scale --record` one commit, and `kubectl annotate` right after a
+  change save that change. It is the rule that a keyless write joins the change holding its object,
+  read the other way round.
+- **Otherwise a window of its own, keyed by the message**, so writes with the same sentence are one
+  change and the author's other writes stay out.
 
 Within one window there is at most one message:
 
@@ -292,6 +396,7 @@ metadata:
     configbutler.ai/change-key: msg-3f2a9c41d07be815
   annotations:
     configbutler.ai/filed-for-write: 0b7c4e1a-...   # the audit ID of the write that carried it
+    configbutler.ai/message-from: commit-message    # or kubernetes.io/change-cause
   ownerReferences:
     - kind: GitTarget                      # as a CommitWindow is owned
 spec:
@@ -366,9 +471,10 @@ window is keyed by `GitTarget`, author and change key. The template field stays 
 
 | PR | Contents | Proof |
 | --- | --- | --- |
+| 0 | Drop `kubernetes.io/change-cause` from sensitive resources in Git | A unit test on sanitize, and the e2e Secret spec with the annotation set |
 | 1 | `spec.commit.changeKey.fromAuditID`, the default template subject, the CRD doc fix | The `ChangeKeyFromAuditID` cases run through the default pattern; a refused pattern; two `GitTarget`s with different patterns over one write; the keyed e2e specs pass unchanged, plus one with a custom pattern |
-| 2 | The policy in the chart and as a file, the fact fields, precedence, sanitize | Unit tests for the receiver and precedence; e2e: `kubectl apply` with a key annotation is one window, a second apply that leaves it alone is keyless, a bad key is denied |
-| 3 | A message on the write is a save, and its `CommitRequest` | e2e: a folder applied with one message is one commit with that message and one `CommitRequest` `Committed`; a forged `filed-for-write` annotation is served as an ordinary request |
+| 2 | The policy in the chart and as a file, the fact fields, precedence, sanitize | Unit tests for the receiver and precedence; e2e: `kubectl apply` with a key annotation is one window, a second apply that leaves it alone is keyless, a bad key is denied, a `change-cause` on a Secret reaches no event |
+| 3 | A message on the write is a save, and its `CommitRequest` | e2e: a folder applied with one message is one commit with that message and one `CommitRequest` `Committed`; `kubectl set image --record` and `kubectl scale --record` are one commit each with the command line as message; `kubectl annotate` of `change-cause` right after a scale is one commit; a forged `filed-for-write` annotation is served as an ordinary request |
 
 Each changes [configuration.md](../configuration.md#saving-one-change-of-several) and
 [commit-messages.md](../commit-messages.md) as it lands.
@@ -389,9 +495,9 @@ Each changes [configuration.md](../configuration.md#saving-one-change-of-several
 
 1. **The annotation names.** `configbutler.ai/commit-message` says what it does; a client team's
    brief used `configbutler.ai/reason`, which says what the person means.
-2. **`kubernetes.io/change-cause` as a fallback message**, skipping values that start with
-   `kubectl` and a space (those are command lines from `--record`). The Deployment controller copies it onto
-   ReplicaSets, which are rarely mirrored.
+2. **A recorded command line as the subject.** It is the message as kubectl wrote it. Should the
+   default `requestTemplate` frame a `--record` value, for example as `chore: <command>`? Telling
+   it apart from a sentence is a guess (see [kubectl's own](#kubectls-own-kubernetesiochange-cause)).
 3. **An annotation save's timer.** `maxDuration` 2s from the first annotated write covers one
    `kubectl apply` of a folder. A slower apply splits into two commits with the same message.
    Should an annotation save use the `GitTarget`'s idle timeout instead?
