@@ -203,7 +203,9 @@ var _ = Describe("Change carriers", Label("change-carriers", "commit-request", "
 			By("the browser app's shape, edit/<key>/<request>, is read with one")
 			patchChangeKeyPattern(p.ns, p.gitTarget, `edit/([a-z0-9-]+)/.+`)
 			verifyResourceCondition("gittarget", p.gitTarget, p.ns, "Validated", "True", "", "")
-			DeferCleanup(func() { patchChangeKeyPattern(p.ns, p.gitTarget, "") })
+			// The refused spec may have stopped the GitTarget's streams: a write before they run again
+			// would be folded into their replay instead of being a live, keyed write.
+			waitForStreamsRunning(p.gitTarget, p.ns)
 
 			seed := GinkgoRandomSeed()
 			key := fmt.Sprintf("cart-limits-%d", seed)
@@ -222,6 +224,10 @@ var _ = Describe("Change carriers", Label("change-carriers", "commit-request", "
 				g.Expect(commitTrailerValues(g, p.repo.CheckoutDir, sha, "Change")).To(ConsistOf(key))
 				g.Expect(changedFiles(g, p.repo.CheckoutDir, sha)).To(Equal([]string{file(name)}))
 			}, time.Minute, 2*time.Second).Should(Succeed())
+
+			// Not a DeferCleanup: in an Ordered container the last spec's cleanup runs after AfterAll
+			// deleted the GitTarget.
+			patchChangeKeyPattern(p.ns, p.gitTarget, "")
 		})
 	})
 
