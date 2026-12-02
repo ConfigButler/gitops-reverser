@@ -32,14 +32,14 @@ task test-e2e  # Must pass end-to-end tests
 
 ### When to push
 
-Push once `task lint` and `task test` pass. Do not hold a push for `task test-e2e`: CI runs the
-e2e legs on the pushed branch, so waiting locally first only adds the wait. Keep the local e2e run
-going (or read the CI legs) and fix forward if it fails. The PR is not ready until e2e is green
-somewhere.
+Commit and push as soon as `task lint` and `task test` pass, in one step. Do not hold a push for
+`task test-e2e`, and do not leave commits local: CI takes about half an hour, so every commit that
+waits locally costs a full CI cycle later. CI runs the e2e legs on the pushed branch, and a green
+GitHub run is the goal. Keep the local e2e run going as an early warning (or read the CI legs) and
+fix forward if it fails. The PR is not ready until e2e is green.
 
-Wait for a local e2e pass **before** pushing only for a high-risk, large change: the Git write
-path (`internal/git/`), watch/stream plumbing, the release or CI workflows, or a change big
-enough that a red branch would cost reviewers real time.
+There is no exception for risk or size: a change to the Git write path (`internal/git/`),
+watch/stream plumbing or the release and CI workflows is pushed the same way.
 
 `task lint` also runs `actionlint` on every workflow under `.github/workflows/` (via the
 `lint-actions` task) and `hadolint` on the Dockerfiles (via `lint-dockerfiles`), so a
@@ -193,7 +193,7 @@ describes behavior you also changed in code/config during the same task.
 5. `task lint` - Run golangci-lint (**MANDATORY**)
 6. `task test` - Run unit tests (**MANDATORY**)
 7. `task test-e2e` - Run e2e tests (**MANDATORY**, but see [When to push](#when-to-push): it
-   gates the PR being ready, not the push)
+   gates the PR being ready, never the push)
 
 ## FAILURE HANDLING
 
