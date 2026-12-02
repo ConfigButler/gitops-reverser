@@ -36,7 +36,7 @@ the default uses a configured Git identity.
 
 Use it to:
 
-- **Let people change the cluster without learning Git.** A GUI, a CI job, or an MCP agent works
+- **Do maintenance without a Git round trip each time.** A GUI, a CI job, or an MCP agent works
   through the Kubernetes API, under its RBAC and admission control, and the change still lands in
   Git with the rest of your history.
 - **Bring an existing cluster into Git.** A new target commits the selected resources already in the

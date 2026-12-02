@@ -39,9 +39,9 @@ so the save has a status, an outcome, and a `Commit-Request` trailer, like one a
 
 ## Why the reason belongs on the write
 
-GitOps Reverser exists so that people can change a cluster without learning Git: through `kubectl`,
-a GUI, a CI job, or an agent. That removes the one moment in a GitOps workflow where people
-traditionally explain themselves, which is writing the commit message.
+GitOps Reverser exists so that not every piece of maintenance has to go through Git: people change
+the cluster with `kubectl`, a GUI, a CI job, or an agent, and the commit follows. That skips the one
+moment in a GitOps workflow where people explain themselves, which is writing the commit message.
 
 The reason does not go away. It is in the head of the person making the change, at the moment they
 make it. An hour later it is a guess, and in the incident review it is an archaeology project. The
@@ -51,21 +51,7 @@ is the object's own metadata.
 So the annotation travels with the write, and a write that carries a message is a save: the change
 it belongs to commits under that message, right away.
 
-## A recorded command is not a reason
-
-Kubernetes has an older answer to this question. `kubernetes.io/change-cause` is the annotation that
-`kubectl rollout history` shows in its `CHANGE-CAUSE` column, and the Deployment guide still tells
-you to set it:
-
-```bash
-kubectl annotate deployment/checkout kubernetes.io/change-cause="scale for the peak (INC-4211)"
-```
-
-For years, though, the usual way to fill it was kubectl's `--record` flag, which writes the command
-line that made the change. That records what happened. The diff already says what happened. "Scale
-for the peak (INC-4211)" says why, and it points at the incident, which the command never could.
-
-## One annotation, whoever writes it
+## Two annotations
 
 GitOps Reverser reads two annotations:
 
@@ -78,13 +64,22 @@ GitOps Reverser reads two annotations:
 commit message rules at admission, so a bad one is refused at the terminal with a reason, and it is
 kept out of Git, because it describes the write and not the object.
 
-`kubernetes.io/change-cause` is there because people already use it. It sits in manifests, in
-runbooks, and in muscle memory, and supporting it costs one line of precedence. It stays in Git,
-since `rollout history` reads it.
+`kubernetes.io/change-cause` is Kubernetes' own, and it is current: `kubectl rollout history` shows
+it in its `CHANGE-CAUSE` column, and the
+[Deployment guide](https://kubernetes.io/docs/concepts/workloads/controllers/deployment/#checking-rollout-history-of-a-deployment)
+tells you to set it. GitOps Reverser commits the write under that sentence:
 
-`--record` was deprecated in kubectl 1.22 and kubectl 1.37 still accepts it, with a warning. It
-writes `kubernetes.io/change-cause`, so it works, and nothing in GitOps Reverser knows the flag
-exists:
+```bash
+kubectl annotate deployment/checkout kubernetes.io/change-cause="scale for the peak (INC-4211)"
+```
+
+It stays in Git with the rest of the manifest, because it belongs to the object.
+
+What kubectl deprecated is the `--record` flag, which filled that annotation with the command line
+that made the change
+([deprecated in kubectl 1.22](https://github.com/kubernetes/kubernetes/pull/102873); kubectl 1.37
+still accepts it, with a warning). It writes the same annotation, so it works here too, and the
+command line becomes the subject:
 
 ```console
 $ kubectl set image deployment/checkout app=shop:1.4.2 --record
@@ -93,22 +88,8 @@ $ git log -1 --format='%s'
 kubectl set image deployment/checkout app=shop:1.4.2 --record=true
 ```
 
-The subject is the command line, as kubectl wrote it. That is a fair outcome for a flag on its way
-out: the commit is correct and searchable, and the better subject is one annotation away.
-
-## Why `--record` gets no special case
-
-A recorded command can be told apart from a sentence: kubectl lists every flag it was given, so the
-text ends in `--record=true`. GitOps Reverser could use that to commit it as housekeeping, under
-`chore: kubectl set image ...`.
-
-It does not, because the only sign is the shape of the text a deprecated flag writes. Acting on it
-takes a third kind of message, a template field to tell it apart, and code to frame it, all to
-dress up the output of a flag kubectl is removing. Each of those would outlive the flag.
-
-So the interface stays one rule: whatever fills the annotation, its value is the message.
-`--record` works because it writes that annotation, and when kubectl drops the flag, nothing here
-changes.
+The diff already shows what the command did. A sentence of your own says why, and can name the
+incident, so set the annotation yourself.
 
 ## Only the write that sets it
 
@@ -132,8 +113,7 @@ meant.
 - `kubectl rollout undo` restores an old reason. The Deployment controller copies the
   annotations onto each ReplicaSet, and the undo copies the old ReplicaSet's back. The annotation
   changed, so the rollback commits under the reason of the revision it restores. The content and
-  the author are right. Telling an undo apart would mean recognizing one kubectl command, which is
-  what this design avoids. A later annotation cannot fix the subject either: the reason has to come
+  the author are right, and a later annotation cannot change the subject: the reason has to come
   with the write. To roll back with a reason of its own, apply the earlier manifest with its own
   `commit-message`.
 - Grouping depends on timing. A message save closes about 2 seconds after its `CommitRequest`
