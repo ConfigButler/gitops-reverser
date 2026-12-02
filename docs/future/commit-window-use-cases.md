@@ -12,7 +12,7 @@ today's behavior falls short, and whether "author" is the only thing a window sh
 
 ## Where this stands
 
-Checked on 2026-12-01. The aim is windows a client can target: a write says which change it
+Checked on 2026-12-02. The aim is windows a client can target: a write says which change it
 belongs to, and a save finishes that change, and only that change.
 
 ### Built
@@ -26,7 +26,7 @@ belongs to, and a save finishes that change, and only that change.
 | One owner for the records | Every change to a record is made from one loop; a record is bound to the UID of the `GitTarget` that opened its window; CommitRequests and CommitWindows share `internal/retention` | #503 |
 | Two decisions | A commit stays within one `GitTarget`; `CommitRequest` and `CommitWindow` stay two kinds, and clients never create a `CommitWindow` | [decision-commit-windows-per-gittarget.md](decision-commit-windows-per-gittarget.md), [decision-commitrequest-and-commitwindow.md](decision-commitrequest-and-commitwindow.md) |
 | Keyed writes and keyed saves | A write names its change in its `Audit-ID` (`chg-<key>.<n>`); windows are keyed by `GitTarget`, author and change key; `CommitRequest.spec.changeKey` finishes one change; `status.earlierCommitWindows`, `CommitWindow.status.changeKey` and its label, and a `Change` trailer report it | [saving one change of several](../configuration.md#saving-one-change-of-several) |
-| [G3](#g3-windows-of-different-gittargets-side-by-side): windows of different `GitTarget`s side by side | A write of another `GitTarget` closes no window by itself (`other_target` is gone); an unknown footprint is bounded by its folder; a `GitTarget` spec change closes that target's windows (`target_changed`) | [concurrent-author-windows.md](../design/concurrent-author-windows.md#an-unknown-footprint-is-bounded-by-its-folder) |
+| [G3](#g3-windows-of-different-gittargets-side-by-side): windows of different `GitTarget`s side by side | A write of another `GitTarget` closes no window by itself (`other_target` is gone); an unknown footprint is bounded by its folder; a `GitTarget` spec change is an event on the branch queue, and closes that target's windows opened under the old spec, alone or not (`target_changed`); a resync closes its own target's windows, and another target's only when the proofs cannot keep them apart | #505, [concurrent-author-windows.md](../design/concurrent-author-windows.md#an-unknown-footprint-is-bounded-by-its-folder) |
 
 How G3 answered what its design left open:
 
@@ -39,12 +39,27 @@ How G3 answered what its design left open:
   writes unknown: the read outside is decided first. A review found the first build deciding
   placement settings and missing bootstrap files before it, which let an overlay collect beside the
   base it reads and lose its last edit.
-- **`OtherTarget` stays accepted in the `CommitWindow` enum** for one release: during an upgrade the
-  new CRD is applied while the previous controller still writes it. Nothing writes it now.
+- **`OtherTarget` is gone from the `CommitWindow` enum.** v0.59.0, the latest release, had no
+  `CommitWindow` kind, so no stored record holds the value.
 - **The close on a configuration change** is a new reason, `target_changed`. It fires on any
-  generation change of the `GitTarget`, not only `spec.path`, encryption or placement, and on every
-  window of that `GitTarget`, alone or not: the change is an event on the worker's queue, sent by the
-  `GitTarget` reconcile, rather than a check made when a write is admitted beside another window.
+  generation change of the `GitTarget` (placement, encryption; `spec.path` and `spec.gitBranchRef`
+  are immutable) and on a `GitTarget` created again under the same name, on every window of that
+  `GitTarget`, alone or not. The change is an event on the worker's queue, sent by the `GitTarget`
+  reconcile before any of its gates can return, so a change a gate refuses still ends collection.
+  It snapshots nothing: the closed window is committed under the configuration in force when its
+  commit is planned, with the existing refusal and suspension rules.
+- **A resync closes every window of its own `GitTarget`**, whatever the author or change key. A
+  window of another `GitTarget` stays open only when the existing proofs, made against the current
+  revision, keep it apart from the resync's whole folder in both directions: an overlay's resync
+  and its base's window close each other either way. With no current proof (a lagging checkout,
+  the single-window fallback, an unreadable `GitTarget`), every window of the branch closes.
+- **A proof names its `GitTarget` by UID and generation.** A `GitTarget` deleted and created again
+  under its name starts again at the same generation, with another spec; a proof of the old one is
+  never used for the new one (the cached index, window reproofs, the lagging-checkout fallback and
+  the check before a commit). Review found the generation alone let a recreated overlay keep its
+  base's window open and lose its intent.
+- **The promise is qualified where it is made:** another `GitTarget`'s write closes no window while
+  both footprints stay inside their folders.
 - **Nested folders:** the worker does not rely on the GitTarget controller refusing them; the
   overlap compares folders, so a nested pair overlaps and stays serial until the later target is
   refused.
@@ -69,8 +84,79 @@ How the keyed step answered what the design left open:
 
 ### Next
 
+The plan, in order. Each step is a PR of its own unless it says otherwise. G3 is merged (#505,
+2026-12-02), with #504 before it; the shared-change-windows proposal and this page are in #507.
+
+1. **Settle how far cross-target concurrency reaches**
+   ([below](#open-decision-how-far-cross-target-concurrency-reaches)). #505 shipped the folder
+   scope; the proposal is to keep it, and step 2 can reopen it.
+2. **Measure before the next gap.** Where people work at the same time (the k8s-trail room,
+   gitops-api's editor). `git_commit_windows_total` has the GitTarget, close reason and timer source
+   only, which cannot say whether a close crossed GitTargets or which layout caused it. Collect it
+   one of two ways, decided when this step starts:
+   - **From the decision logs:** the close lines name the closed window's GitTarget and the write
+     that closed it; joined with each GitTarget's reported layout (`status`), they give closes by
+     cause, layout and whether they crossed targets.
+   - **Bounded instrumentation:** a `crossed_target` label (`true`/`false`) on the close counter, and
+     a counter of windows that closed while another GitTarget's window was open, which is the
+     concurrency the folder scope gives.
+
+   Count the benefit as well as the closes: closes alone do not show what making unknown footprints
+   branch-wide would cost. These numbers set scope and performance; they do not establish
+   correctness. Then read them:
+   - `unproven_footprint` is high: inspect the causes and layouts to choose cases for step 3;
+   - `path_conflict` is high on single objects: people edit the same objects, which is G4, not
+     aimed for;
+   - `foreign_commit` is high: G6, the apply hold;
+   - `resync_before_apply` is high: distinguish expected closes within a target from the
+     conservative branch-wide fallback before considering finer resync admission.
+3. **Spike independence using planned output**
+   ([how windows find overlap](#how-windows-find-overlap)). Compare candidate trees and rendered
+   intent with execution in queue order. Read dependencies trigger revalidation; a clean Git
+   merge alone proves too little. Replace proof rules only for cases the spike demonstrates,
+   with measured costs. Use those results to choose the next G1 or G2 increment.
+4. **Shared change windows**, once a client asks for them
+   ([shared-change-windows.md](../design/shared-change-windows.md)). The proposal has three open
+   details to settle first: a safe `Co-authored-by` name when the username is the fallback, what
+   the trailers claim to list, and one rule for keyless writes in a shared window.
+
 Later, and on its own: the annotation carrier (gitops-api ask #48), a `ValidatingAdmissionPolicy`
 that copies a key or reason into the write's audit annotations, for clients that can't set headers.
+
+Not on this plan:
+
+- restarts, crash recovery and HA ([A1](#a1-gitops-reverser-does-not-restart), G5);
+- precision below one object (G4);
+- a commit across `GitTarget`s ([statement 3](#3-one-queue-per-branch-a-commit-stays-within-one-gittarget));
+- declared windows: clients never create a `CommitWindow`.
+
+### Open decision: how far cross-target concurrency reaches
+
+As built in #505, windows of different `GitTarget`s stay open side by side whenever their footprints stay inside
+their folders, including when a footprint is unknown inside its folder: a kustomize folder, a
+placement template, an encrypted type, a missing bootstrap file. The alternative is to keep
+concurrency for proven plain writes only, and give every unproven write a window exclusive across
+the branch.
+
+| | Folder-scoped (#505) | Plain only |
+| --- | --- | --- |
+| Two kustomize `GitTarget`s on one branch | A window each | Serial |
+| A `Secret` edit in an encrypted `GitTarget` beside another target's window | A window each | Serial |
+| Plain manifests in two `GitTarget`s | A window each | A window each |
+| What it rests on | Folders never nest, every commit stays in its folder (checked before each commit), and every read outside the folder is found | Only the proof rules of a plain file |
+| Code | `folder`, `everywhere`, the global-cause classification, the unplanned-index rule | Unknown always means everywhere |
+
+The risk the folder scope adds is a read it misses: a commit inside its folder whose content was
+planned against another folder's stale files, which the check before the commit cannot see. The
+reads are bounded by construction: the writer accepts only the kustomization fields it models,
+and of those only `resources`, `patches` and `configMapGenerator` read files, which
+`scanRenderScope` follows; any other field refuses the folder. What the folder scope also needs is
+proofs that are as rigorous about which `GitTarget` they are of: the recreation bug fixed on #505
+was a stale proof that stayed proven, which making unknown footprints branch-wide would not have
+caught.
+
+The folder scope is what merged in #505. Proposed: keep it. Step 2's measurements of closes and of the
+concurrency gained can reopen it.
 
 ### Open
 
@@ -187,7 +273,7 @@ Today a window decision also reads inputs that are not queue entries:
 | Input outside the queue | Where it is read | As a queue entry |
 | --- | --- | --- |
 | The clock | window timers and the attach deadline (`w.now()`, injectable but not recorded) | `DeadlineFired` for an idle, max-duration or attach deadline, with the window it is for |
-| `GitTarget` configuration | timers snapshotted at window open; generation read for every proof | a configuration change with its effective point in the queue |
+| `GitTarget` configuration | timers snapshotted at window open; UID and generation read for every proof; the current configuration read when a commit is planned | partly built (#505): a spec change is a `TargetChange` entry that ends the collection of the windows opened under the old spec; proofs and finalization still read the configuration |
 | The checkout's tree | the footprint proof reads files and the placement index | derived: the tree follows from earlier commits and recorded remote observations, so the proof is a function of the queue up to that point |
 | Remote Git | push results, fetches, replays onto a foreign commit | the observation or result, recorded as the entry that caused the next decision |
 | Write gates | render fidelity read from a shared gate | the gate state the decision used |
@@ -231,9 +317,10 @@ where one username need not be one person.
 
 Windows of different `GitTarget`s do not have to close each other, though, and since
 [G3](#g3-windows-of-different-gittargets-side-by-side) they don't: two `GitTarget`s on one branch
-never write the same or nested folders (the controller refuses the later one), so their footprints
-are disjoint by construction, and their windows stay open side by side, each committing within its
-own target.
+never write the same or nested folders (the controller refuses the later one), so their windows
+stay open side by side, each committing within its own target, while both footprints stay inside
+their folders. Separate write folders do not make two targets independent when one reads the
+other's files, as an overlay reads its base: such a folder's footprint reaches every window.
 
 ## What a commit window is for
 
@@ -299,7 +386,7 @@ branch".
 ## Which situations should give which commits
 
 "Expected" is what each persona above would call right. "Today" is the behavior on `main` after
-concurrent windows stage 3 (0.58.0). Rows marked with a gap link to [the gaps](#the-gaps).
+G3 (#505). Rows marked with a gap link to [the gaps](#the-gaps).
 
 ### One person
 
@@ -324,7 +411,7 @@ concurrent windows stage 3 (0.58.0). Rows marked with a gap link to [the gaps](#
 | Three people, as above, saving in the reverse order they started | One commit each, in close order | One commit each, in close order |
 | Two people, different objects **in one file** (a multi-document file, or a `placement.default` such as `all.yaml`) | One commit each | Serial: the second write closes the first window (`unproven_footprint`). [G1](#g1-different-objects-in-one-file) |
 | Two people, different objects under a kustomization | One commit each | Serial (`unproven_footprint`). [G2](#g2-kustomize-layouts) |
-| Two people, each in a different `GitTarget` of one branch | One commit each | One commit each: their windows stay open side by side ([G3](#g3-windows-of-different-gittargets-side-by-side)) |
+| Two people, each in a different `GitTarget` of one branch | One commit each | One commit each: their windows stay open side by side ([G3](#g3-windows-of-different-gittargets-side-by-side)), unless one folder reads the other's files (an overlay and its base), or a write cannot be placed; then serial |
 | Two people, one object, different fields | Arguable: one commit each, or a split with an honest report | The second write closes the first window (`path_conflict`); the first save reports that it closed early. [G4](#g4-one-object-different-fields) |
 | Two people, one object, one field | The later write wins in Git, as in the cluster | Same, by `path_conflict` |
 | A controller writes an object with no audit fact, while a person edits | The person's commit stays theirs | The unattributed write gets a window of its own and sits beside the person's when footprints allow |
@@ -567,8 +654,8 @@ decides whether and how to include them. As built ([commit-account.md](../design
 the block holds an `Audit-ID-Strong` line per request a strong match links to an object the commit
 writes and an `Audit-ID-Weak` line per request a weak match links, each with its match, a record
 count per strength and for the unattributed, and a `Commit-Request`
-line with the request's UID when a save is attached, with no cap. A `Change` line with the key
-is still to come. They make the account above readable by anyone with the repository, long after the
+line with the request's UID when a save is attached, with no cap, and a `Change` line with the
+change key (#504). They make the account above readable by anyone with the repository, long after the
 facts expire.
 
 ### The asks, checked against the design
@@ -613,10 +700,9 @@ Much of that shape exists already; the table says what stays and what moves.
 | `Committed`, with branch and commit | Polled by the controller from an outcome the worker keeps 15 minutes (`commitRequestOutcomeTTL`) | A recorded decision, made once the push result is an entry; status is projected from it and retried from it, never decided again |
 | A redelivered request (relist, restart, #490 and #495) | The controller serves a finished request from the delivered object, so it does not ask the worker again | The command's UID finds its recorded decision; the same answer comes back however often it is delivered |
 
-Four implications reach the API. The second and third hold as built, the fourth is built, and the
-first is the next step:
+Four implications reach the API, and all four hold as built:
 
-1. **A save names a change key.** Statement 1 makes the arrival-order problem reproducible, not
+1. **A save names a change key** (#504). Statement 1 makes the arrival-order problem reproducible, not
    solved, while saves attach by time. With a key on every write
    ([saving: a change key on every write](#saving-a-change-key-on-every-write)), the key settles
    which change a write belongs to. Arrival order still decides which window of that change the
@@ -633,6 +719,99 @@ first is the next step:
 What does not change: a save still only attaches, and never opens a window
 ([commit-timing-surface.md](../design/commit-timing-surface.md)). Opening a window on a save would
 make a window without writes, and the history would hold a decision nothing in the cluster caused.
+
+## How windows find overlap
+
+Windows may stay open side by side when their commit order preserves the result of processing
+accepted intents in queue order. The current footprint rules prove a conservative subset of that
+independence. Resyncs, configuration changes, capacity limits, and shutdown also close windows;
+those boundaries do not need a more precise overlap test to be useful.
+
+### Today: a prediction, proven where it is cheap
+
+At arrival, a write gets a footprint: the files it may change
+([internal/git/footprint.go](../../internal/git/footprint.go)). Rules prove it only where that is
+cheap and certain: the document is alone in its file, no kustomization governs it, no placement
+template, the bootstrap files are in place, a whole object of a type that is not encrypted.
+Everywhere else the footprint is unknown, and covers the whole `GitTarget` folder, or the whole
+branch when the folder reads files outside `spec.path`. Before the commit, a check compares the
+files the commit changes with the footprint; a commit outside it makes the worker fall back to one
+window at a time.
+
+This costs two things. Every layout that should become concurrent needs a proof of its own (G1,
+G2). And each proof is a second copy of what the write plan decides, which can drift from it: the
+check before the commit is there for that drift.
+
+### Proposed spike: compare planned output and preserve intent
+
+Use the existing planner to construct candidate trees on an isolated base revision, including
+bootstrap files, creates, deletes, generator edits, and kustomization entries. The write batch
+holds edits in memory before `flush`
+([internal/git/plan_flush.go](../../internal/git/plan_flush.go)), but planning without side effects
+still needs a tested boundary: preconditions run inside `flush`, and bootstrap staging happens
+outside the batch. A candidate must pass the same checks as a committed write.
+
+Keep the accepted intents alongside the candidate, including an intent that currently produces no
+diff. The question is whether closing windows in a different order preserves the result of
+processing those intents in queue order. Two independently planned patches merging cleanly is
+only one check of that result.
+
+The base/overlay regression in #505 shows why:
+
+1. Git's base image is `6.3`; alice has an open window changing it to `6.5`.
+2. Bob's later overlay edit asks for `6.3`. Against the old base, that can produce no diff.
+3. If bob's empty candidate finishes first and alice's base commit lands after it, the overlay
+   renders `6.5`. Git sees no conflicting patch, but bob's later intent was lost.
+
+Planning bob's intent after alice's change must preserve his requested `6.3` in the overlay. Keep
+this case in the spike, alongside a read whose changed input leaves the relevant result unchanged.
+
+### Reads trigger revalidation
+
+Reading a file does not by itself prove a conflict. When another window changes an input, replan
+and check the relevant rendered result. If the windows still preserve their intents and the
+ordered result, the read need not force a close. Unknown dependencies keep the conservative
+fallback.
+
+`scanRenderScope` provides a starting point for tracking inputs. Its `renderBase` is the common
+ancestor used to express paths, not a precise set of dependencies. Treating every file under that
+ancestor as a conflicting read would keep independent writes in one folder serial, and can cover
+the entire repository for sibling base and overlay folders. The spike must establish which inputs
+matter, including missing files and directory membership when those affect placement.
+
+Use these checks together:
+
+| Observation | What it establishes |
+| --- | --- |
+| Candidate trees merge cleanly | Git can combine their file changes |
+| A changed input is read by another candidate | That candidate needs revalidation |
+| Replanning and rendering preserve intents and the ordered result | Evidence the tested windows are independent |
+| Two writes target the same object | Keep today's serialization policy, including delete and recreate |
+| Planning or dependency tracking is incomplete | Keep the conservative close |
+
+Candidate trees are enough for the merge experiment; publishing commits is unnecessary. Git's
+`merge-tree` command can check a merge with an explicit base tree without changing the worktree or
+index. Its answer cannot replace the planner's render checks or the intents absent from a diff.
+
+### What the spike must establish
+
+1. **Isolation and parity.** Planning and validation leave the live worktree, index, and published
+   status untouched. Include bootstrap and encryption behavior, and ensure the eventual commit
+   follows the same plan and checks.
+2. **The ordered reference result.** Extend the model with kustomize and multi-document fixtures.
+   Compare final rendered state and attribution as well as file changes. Include an empty diff
+   that later needs a patch, harmless input changes, shared-file edits, and delete/recreate.
+   Keep precision below one object out of scope.
+3. **Invalidation.** Define when plans become stale: own commits, fetched trees, resets, target
+   configuration, and any resolved configuration outside the target's generation. Revalidate
+   before a stale candidate can be used to admit or commit a window.
+4. **Cost.** Measure planning per write and revalidation across open windows on large folders and
+   busy branches. Identify safe cache keys, and account for encryption randomness when comparing
+   results. Folder scans alone must not become the permanent conflict test.
+
+The deliverable is evidence and a bounded implementation proposal. It does not promise to replace
+all of `footprint.go` or solve most of G2. Keep the final commit footprint check as a safeguard.
+Implement the cases the spike proves independently; leave unsupported cases conservative.
 
 ## The gaps
 
@@ -684,19 +863,22 @@ Encrypted types are unaffected: they never share a file.
 Anything under a kustomization stays serial, because a new file registers in a
 `kustomization.yaml`, a generator input can feed several objects, and a patch can target a
 document. The render oracle already guards the content; what is missing is a proof of
-independence at arrival. Updates of a document in a plain resource file under a kustomization, with
-no patch naming it, are the cheap first case. After G1, because the same per-document check carries
-over.
+independence at arrival. The planned-output spike
+([how windows find overlap](#how-windows-find-overlap)) tests which layouts can become concurrent.
+Two independent resource edits under one kustomization are an initial case; base/overlay edits
+must also preserve the later intent when it initially produces no diff. Choose the order of G1
+and G2 from the results, keeping unsupported layouts conservative.
 
 ### G3: windows of different GitTargets side by side
 
-**Built.** See [Where this stands](#where-this-stands) for how the build answered it.
+**Built on #505.** See [Where this stands](#where-this-stands) for how the build answered it, and
+[the open decision](#open-decision-how-far-cross-target-concurrency-reaches) for how far it reaches.
 
 Two people who each edited a different `GitTarget` of one branch split each other, because any write
 of another target closed every open window (`other_target`). A commit stays within one target
 ([statement 3](#3-one-queue-per-branch-a-commit-stays-within-one-gittarget)), but the folders of two
 targets on one branch never overlap, so their windows could stay open side by side, each committing
-within its own target.
+within its own target, as long as neither folder reads the other's files.
 
 Dropping `other_target` alone is not enough. A window whose footprint is unknown (a kustomize
 layout, a file several objects share) overlaps every other window by the current rule
@@ -709,12 +891,15 @@ targets would stay serial. The work is a proof that target folders are enough:
 - **Every file a commit writes is inside its target's folder.** That includes the bootstrap files
   and the encryption configuration a target's first commit adds. A file outside the folder makes
   the footprint unknown everywhere again.
-- **A change to a `GitTarget`'s configuration** (its path, its encryption, its placement) closes
-  that target's windows first, so no window proves independence from a folder that moved.
+- **A change to a `GitTarget`'s configuration** closes its collection windows when the queue
+  handles the notification. Finalization resolves current configuration. The API makes the path
+  immutable; recreation under the same name changes the UID, which is part of every proof's revision
+  and closes the old `GitTarget`'s windows too.
 - **Tests:** two authors in two targets on one branch commit side by side, with kustomize and
   shared-file layouts in each target; a target's first commit, with its bootstrap files, beside
-  another target's open window; a path change of one target while the other's window is open; the
-  reference model with two targets.
+  another target's open window; a mutable configuration change while another target's window is
+  open; conservative resync closes in both base/overlay directions; the reference model with two
+  targets.
 
 It can start where the authors differ, the case above. One person's edits in two targets stay two
 commits either way: that is the decision, not a gap
@@ -769,7 +954,9 @@ worth its latency.
      so write-then-save with `CurrentOrNext` holds a staged delete too.
 3. Which of the inputs outside the queue moves in first? Saves as watched entries are the one A2
    needs. Deadlines are the cheapest and remove the most reads of the clock; configuration changes
-   need an effective point the event model has not fixed yet.
+   need an effective point. #505 gave spec changes one for collection: a `TargetChange` entry,
+   sent before the reconcile's gates, ends the old spec's windows at its place in the queue; what a
+   commit is planned under is still read when it is planned.
 4. For G1, is document order inside a shared file allowed to follow close order, or must a create
    keep arrival order?
 5. When the grouping question moves up to branches (review-first flows), does the same key (author,
