@@ -3358,8 +3358,11 @@ Audit-ID: chg-<key>.<n>
 ```
 
 `<key>` is the change key: lowercase letters, digits and `-`, starting and ending with a letter or
-digit, at most 63 characters. `<n>` is anything non-empty, different for every request, because
-audit consumers pair the stages of one request by its ID. kube-apiserver takes a client's `Audit-ID`
+digit, at most 63 characters. `<n>` is anything non-empty, and should differ for every request,
+because audit consumers pair the stages of one request by its ID, and a trailer that names an ID
+then points at one request. GitOps Reverser itself never trusts an audit ID to be unique: it links
+a request to the object version the API server answered with, and counts two requests that share an
+ID as two. kube-apiserver takes a client's `Audit-ID`
 header as the request's audit ID, so a client that sets its own headers (a browser app, a script, an
 agent through client-go's transport) can send it; `kubectl` cannot. Only that exact shape carries a
 key: the API server's own UUIDs, and any other ID a client sends, carry none, so nothing changes for

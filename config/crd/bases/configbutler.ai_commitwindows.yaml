@@ -435,7 +435,8 @@ spec:
                 type: string
               requestCount:
                 description: |-
-                  RequestCount is how many distinct audit IDs the window's writes carry.
+                  RequestCount is how many distinct requests the window's writes were
+                  linked to. Two requests that send one Audit-ID count as two.
                   Exact, even when requests are left out of status.objects.
                 format: int32
                 type: integer
