@@ -2051,7 +2051,13 @@ func scanWorktreeSubtree(absBase string) (manifestanalyzer.FolderScan, error) {
 // loadWorktreeGitTargetIgnore reads and parses the one honoured .gittargetignore at the
 // subtree root. A missing file is the common case and yields a nil matcher with no issues.
 func loadWorktreeGitTargetIgnore(absBase string) (*manifestanalyzer.IgnoreMatcher, []manifestanalyzer.AcceptanceIssue) {
-	content, err := os.ReadFile(filepath.Join(absBase, manifestanalyzer.GitTargetIgnoreFileName))
+	path := filepath.Join(absBase, manifestanalyzer.GitTargetIgnoreFileName)
+	// Only a regular file is read: a symlinked ignore file is never followed (checkout_boundary.go),
+	// and the walk refuses it as a foreign symlink. The directories above absBase are the caller's.
+	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+		return nil, nil
+	}
+	content, err := os.ReadFile(path)
 	if err != nil {
 		return nil, nil
 	}

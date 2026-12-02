@@ -142,3 +142,23 @@ func TestBootstrap_RefusesAPathThroughASymlink(t *testing.T) {
 	_, statErr = os.Stat(filepath.Join(outside, "planted"))
 	require.ErrorIs(t, statErr, os.ErrNotExist, "a dangling link must not be written through")
 }
+
+// A .gittargetignore that is a symlink is not read: its target may be anywhere the process can reach.
+// The folder scan refuses the link itself as a foreign symlink.
+func TestLoadWorktreeGitTargetIgnore_DoesNotFollowASymlink(t *testing.T) {
+	outside := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(outside, "ignore"), []byte("*.yaml\n"), 0o600))
+	base := t.TempDir()
+	require.NoError(t, os.Symlink(filepath.Join(outside, "ignore"),
+		filepath.Join(base, manifestanalyzer.GitTargetIgnoreFileName)))
+
+	matcher, issues := loadWorktreeGitTargetIgnore(base)
+	assert.Nil(t, matcher, "the link's target was not read")
+	assert.Empty(t, issues)
+
+	require.NoError(t, os.Remove(filepath.Join(base, manifestanalyzer.GitTargetIgnoreFileName)))
+	require.NoError(t, os.WriteFile(filepath.Join(base, manifestanalyzer.GitTargetIgnoreFileName),
+		[]byte("*.yaml\n"), 0o600))
+	matcher, _ = loadWorktreeGitTargetIgnore(base)
+	assert.NotNil(t, matcher, "a regular ignore file is read")
+}
