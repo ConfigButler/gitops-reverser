@@ -91,7 +91,8 @@ The plan, in order. Each step is a PR of its own unless it says otherwise. The G
 `main` (#504, #505, #508, 2026-12-02), and so are this roadmap and the shared-change-windows
 proposal (#507). Before step 1, release 0.60.0 (#502), so the keyed saves and G3 reach the
 clients that asked for them and step 2 measures a released build. Two defects a review found on
-2026-12-02 are fixed first, in the PR stacked on this roadmap's; both are older than the G3 stack:
+2026-12-02 are fixed in #510, stacked on this roadmap's PR. Both are older than the G3 stack, so
+they do not hold the release back; they ship in whichever release follows their merge:
 
 - **The checkout boundary.** A symlinked directory above `spec.path`, or on the way to a file a
   kustomization reads, let the operator read and write outside the checkout; Git refused to stage
