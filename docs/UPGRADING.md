@@ -18,9 +18,8 @@ writes do
   change-cause, a manifest that sets one, or kubectl's deprecated `--record` now commits the
   author's change under that text, through a `CommitRequest` GitOps Reverser creates, where it used
   to wait for the window's timers and a generated message. The commit closes about 2 seconds after
-  the request GitOps Reverser files for the write attaches, usually well under a second after the
-  write. To keep the old behavior, set `attribution.changePolicy.enabled: false`, or delete the
-  policy.
+  the request GitOps Reverser files for the write attaches. To keep the old behavior, set
+  `attribution.changePolicy.enabled: false`, or delete the policy.
 - **A bad `configbutler.ai/change-key` or `configbutler.ai/commit-message` is refused** by the API
   server, with a message that says why. Neither annotation meant anything before, so only an object
   that already carries one with a value that breaks the rules is affected, and only when a write

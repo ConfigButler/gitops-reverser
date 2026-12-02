@@ -3478,8 +3478,9 @@ Which change a message saves:
   person's request saves without one. A person's request whose window closed this way says so in
   its `Ready` message.
 - A window a message opened is that message's save. A person's `CommitRequest` for the same author
-  and key is refused `SaveInProgress` while it is open; one that was already waiting for a window
-  waits for the next.
+  and key is refused `SaveInProgress` while it is open, unless it asks for `attach: Next`, which
+  closes the window under its message; one that was already waiting for a window waits for the
+  next.
 
 The message rides the window from the write that carried it: whatever closes the window, the commit
 carries the message. The `CommitRequest` is bound to that one window and never takes a later one.
@@ -3488,8 +3489,8 @@ file, the request takes the outcome of that window's commit, and its `Ready` mes
 closed first. That commit may not have a `Commit-Request` line for it.
 
 A message save collects for 2 seconds after its request attaches, like a `CommitRequest` with the
-default window. The request attaches once the operator has created it, usually well under a second
-after the first write, and the window is held open for it for up to 5 seconds. Writes with the same
+default window. The request attaches once the operator has created it, and the window is held open
+for it for up to 5 seconds from the first write. Writes with the same
 message that arrive after the window closed start another window: an apply slower than that, or
 manifests applied one by one, is several commits under the same message. To save a change that
 takes longer, name it with `configbutler.ai/change-key` and no message on each write, then create a

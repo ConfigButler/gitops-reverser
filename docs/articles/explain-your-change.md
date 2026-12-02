@@ -1,136 +1,116 @@
 # Explain your change where you make it
 
-A commit can say who changed your cluster and what changed. Only the person who made the change can
-say why, and GitOps Reverser asks them where they make it.
+A useful change history records the reason alongside the diff. When a tool changes an object through
+the Kubernetes API, it can send that reason with the change. GitOps Reverser uses the supplied
+explanation as the commit message, so someone investigating later can understand what the change was
+meant to achieve.
 
-GitOps Reverser turns writes to the Kubernetes API into commits. The author comes from the audit
-log and the diff comes from the object, so a machine can work both out. The reason is the part a
-machine cannot, and without it the history fills up with subjects like `chore: sync 1 resource`.
+## A reason field in a portal
 
-## Before and after
+Picture a self-service portal your platform team runs. An application team uses it to change their
+service's settings, and the form has a field next to the save button: *Reason*. GitOps Reverser does
+not ship that portal; it is the kind of tool that integrates with it.
 
-An engineer on call scales the checkout for a traffic peak:
-
-```console
-$ kubectl scale deployment/checkout --replicas=6
-$ git log -1 --format='%an  %s'
-Alice Jansen  chore: sync 1 resource
-```
-
-The commit is correct, and it tells the next reader nothing they could not see in the diff. The
-same change, with one annotation in the manifest:
+When someone saves, the portal writes the setting and the reason in one request:
 
 ```yaml
+apiVersion: v1
+kind: ConfigMap
 metadata:
+  name: checkout-settings
+  namespace: shop
   annotations:
-    configbutler.ai/commit-message: scale checkout to 6 for the peak (INC-4211)
-spec:
-  replicas: 6
+    configbutler.ai/commit-message: Raise the checkout cache for the spring sale (CHG-1043)
+data:
+  cacheSize: 512Mi
 ```
 
+GitOps Reverser turns the write into a commit. The diff holds the new `cacheSize`, the subject is the
+reason, and the author is whoever made the request:
+
 ```console
-$ kubectl apply -f checkout.yaml
 $ git log -1 --format='%an  %s'
-Alice Jansen  scale checkout to 6 for the peak (INC-4211)
+alice  Raise the checkout cache for the spring sale (CHG-1043)
 ```
 
-No `CommitRequest` written by hand and no second step. GitOps Reverser files the request itself,
-so the save has a status, an outcome, and a `Commit-Request` trailer, like one a person filed.
+If the portal writes as the person, with Kubernetes impersonation, the commit is theirs. If it writes
+as its own service account, the commit is the portal's, and the reason still says why.
 
-## Why the reason belongs on the write
+The same annotation works from anywhere that writes to the API: a CI job that names the pipeline run
+and the ticket, an agent that states its task, or a person with `kubectl apply`. Without it, the
+commit gets a generated subject such as `chore: sync 1 resource`, which tells the next reader nothing
+the diff does not.
 
-GitOps Reverser exists so that not every piece of maintenance has to go through Git: people change
-the cluster with `kubectl`, a GUI, a CI job, or an agent, and the commit follows. That skips the one
-moment in a GitOps workflow where people explain themselves, which is writing the commit message.
+## Why the reason travels with the write
 
-The reason does not go away. It is in the head of the person making the change, at the moment they
-make it. An hour later it is a guess, and in the incident review it is an archaeology project. The
-only good time to ask is during the write, and the only channel every Kubernetes client already has
-is the object's own metadata.
+GitOps Reverser exists so that not every piece of maintenance has to go through Git: people and tools
+change the cluster through the Kubernetes API, and the commit follows. That skips the one moment in a
+GitOps workflow where a change is explained, which is writing the commit message.
 
-So the annotation travels with the write, and a write that carries a message is a save: the change
-it belongs to commits under that message, right away.
+The reason is known where the change is made: in the portal form, in the pipeline's ticket, in the
+person's head. An hour later it is a guess. The one channel every Kubernetes client already has for
+sending it along is the object's own metadata, so that is where it goes, in the same request as the
+change.
 
-## Two annotations
+## What GitOps Reverser does with it
 
-GitOps Reverser reads two annotations:
+**It uses what it is given.** The message is the annotation's text, as written. GitOps Reverser does
+not infer a reason from a command line, a field name or the shape of a diff. When nothing is supplied,
+the commit has a generated subject.
 
-| Annotation | Role |
-| --- | --- |
-| `configbutler.ai/commit-message` | The message, when a write sets or changes it |
-| `kubernetes.io/change-cause` | The fallback, when the write sets no `configbutler.ai/commit-message` |
+**It reads only the write that sets it.** Annotations stay on the object. If GitOps Reverser read
+them from the object, the next unrelated edit would commit under yesterday's reason. So it reads
+them at admission: a `ValidatingAdmissionPolicy` that ships with GitOps Reverser sees the object
+before and after each write, and passes a message on only when that write set or changed it.
+Applying the same manifest again carries no message, and a new change needs a new sentence.
 
-`configbutler.ai/commit-message` is the one to use. It says what it does, it is checked against the
-commit message rules at admission, so a bad one is refused at the terminal with a reason, and it is
-kept out of Git, because it describes the write and not the object.
+**A bad message is refused at the source.** The same policy checks the message against the commit
+message rules, so the tool that sent it gets a refusal with a reason, at the moment it can still fix
+it.
 
-`kubernetes.io/change-cause` is Kubernetes' own, and it is current: `kubectl rollout history` shows
-it in its `CHANGE-CAUSE` column, and the
+**A message is a save.** Supplying a reason also asks for the change to be committed. GitOps Reverser
+files the `CommitRequest` for it, so the save has a status, an outcome and a `Commit-Request`
+trailer, like one a person filed. The annotation itself stays out of Git: it describes the write, not
+the object.
+
+## Grouping depends on timing
+
+GitOps Reverser builds commits from the audit log, after the writes are made. Writes of one author
+that carry the same message, close together, become one commit. A slow operation can become several
+commits under the same message, and an explanation sent after its change was committed cannot reach
+back into that commit.
+
+For a change that takes longer, give each write a change key with `configbutler.ai/change-key`, and
+file a `CommitRequest` for that key when you are done. The whole change is then one commit, however
+long it took.
+
+## Existing tools benefit too
+
+Kubernetes already has an annotation for this. `kubernetes.io/change-cause` is what
+`kubectl rollout history` shows, and the
 [Deployment guide](https://kubernetes.io/docs/concepts/workloads/controllers/deployment/#checking-rollout-history-of-a-deployment)
-tells you to set it. GitOps Reverser commits the write under that sentence:
+tells you to set it. GitOps Reverser reads it as the message when a write sets no
+`configbutler.ai/commit-message`.
 
-```bash
-kubectl annotate deployment/checkout kubernetes.io/change-cause="scale for the peak (INC-4211)"
-```
-
-It stays in Git with the rest of the manifest, because it belongs to the object.
-
-What kubectl deprecated is the `--record` flag, which filled that annotation with the command line
-that made the change
-([deprecated in kubectl 1.22](https://github.com/kubernetes/kubernetes/pull/102873); kubectl 1.37
-still accepts it, with a warning). It writes the same annotation, so it works here too, and the
-command line becomes the subject:
-
-```console
-$ kubectl set image deployment/checkout app=shop:1.4.2 --record
-Flag --record has been deprecated, --record will be removed in the future
-$ git log -1 --format='%s'
-kubectl set image deployment/checkout app=shop:1.4.2 --record=true
-```
-
-The diff already shows what the command did. A sentence of your own says why, and can name the
-incident, so set the annotation yourself.
-
-## Only the write that sets it
-
-Annotations stay on the object. If GitOps Reverser read them from the object, the next unrelated
-edit would commit under yesterday's reason.
-
-So it reads them at admission. A `ValidatingAdmissionPolicy` that ships with GitOps Reverser sees
-the object before and after each write, and copies an annotation into that write's audit event only
-when the write set or changed it. Applying the same manifest again carries no message. A new change
-needs a new sentence.
-
-The policy also leaves out values that should not become commit messages: `change-cause` is never
-read from a Secret, where `--record` keeps flag values as typed, nor from a ReplicaSet, where the
-Deployment controller copies it.
+Because GitOps Reverser reads a shared annotation instead of integrating with particular commands,
+whatever already fills it works without changes: a runbook step that annotates, a pipeline that sets
+it, and even kubectl's `--record` flag,
+[deprecated since kubectl 1.22](https://github.com/kubernetes/kubernetes/pull/102873), which writes
+its command line there. `configbutler.ai/commit-message` is the better choice for new tools: it is
+checked at admission, and it stays out of Git.
 
 ## Limits
 
-GitOps Reverser reads what a write did. A few cases show where that differs from what the person
-meant.
-
-- `kubectl rollout undo` restores an old reason. The Deployment controller copies the
-  annotations onto each ReplicaSet, and the undo copies the old ReplicaSet's back. The annotation
-  changed, so the rollback commits under the reason of the revision it restores. The content and
-  the author are right, and a later annotation cannot change the subject: the reason has to come
-  with the write. To roll back with a reason of its own, apply the earlier manifest with its own
-  `commit-message`.
-- Grouping depends on timing. A message save closes about 2 seconds after its `CommitRequest`
-  attaches, which is usually well under a second after the first write. Writes with the same
-  message after that start another window, so an apply slower than that becomes several commits
-  under the same message. A `kubectl annotate` that explains a change only joins it while the
-  change is still open; once it is committed, the explanation cannot reach back into that commit.
-  For a change that takes longer, name it with `configbutler.ai/change-key` on each write and save
-  it with a `CommitRequest` when you are done.
-- The value is not checked for truth. A sentence copied from another manifest is still set or
-  changed by that write, so it is the message.
 - A delete sends no object, so it carries no annotation.
-- The values stay on the live object. Removing them would take a mutating webhook on every write,
-  which GitOps Reverser does not run.
+- The text is not checked for truth. A sentence copied from another manifest is still set by that
+  write, so it is the message.
+- The values stay on the live object, where the tool put them.
+- Some kubectl commands write annotations of their own; `kubectl rollout undo`, for one, restores an
+  earlier reason. The [configuration guide](../configuration.md#naming-a-change-on-the-write) lists
+  these cases.
 
 ## Try it
 
-The annotations work with the change policy installed, which the Helm chart does when attribution is
-on. The [configuration guide](../configuration.md#naming-a-change-on-the-write) has the rules for
+The annotations work once the change policy is installed, which the Helm chart does when attribution
+is on. The [configuration guide](../configuration.md#naming-a-change-on-the-write) has the rules for
 which change a message saves, the policy itself, and how to name a change with a key.

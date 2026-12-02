@@ -501,7 +501,10 @@ The four parts landed in one pull request, with these departures from the text a
   request's default `attachTimeout`) from the write that carried the message, so a short
   `GitTarget` timer cannot close it first, and it is reserved for the filed request. No other
   request attaches to it, and a person's request of the same author and key is refused
-  `SaveInProgress`, as if the filed one had attached already. The request's own timers take over
+  `SaveInProgress`, as if the filed one had attached already; one that asks for `attach: Next`
+  closes it, as it would close any window of its change. A filed window that closes before its
+  request arrives finishes its change there: its request lists the windows that closed before it,
+  never ones that closed later. The request's own timers take over
   when it attaches; a request that never arrives leaves the window to close there, under the
   message the write carried, with no `Commit-Request` line. The hold shows on the `CommitWindow`
   record with source `CommitRequest`.
