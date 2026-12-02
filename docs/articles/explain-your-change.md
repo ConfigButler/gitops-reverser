@@ -96,20 +96,19 @@ kubectl set image deployment/checkout app=shop:1.4.2 --record=true
 The subject is the command line, as kubectl wrote it. That is a fair outcome for a flag on its way
 out: the commit is correct and searchable, and the better subject is one annotation away.
 
-## Why there is no special case for `--record`
+## Why `--record` gets no special case
 
-The first version of this feature did recognize a recorded command. A command line is housekeeping,
-so it committed as `chore: kubectl set image ...`, and a commit template could tell the three
-sources apart.
+A recorded command can be told apart from a sentence: kubectl lists every flag it was given, so the
+text ends in `--record=true`. GitOps Reverser could use that to commit it as housekeeping, under
+`chore: kubectl set image ...`.
 
-It worked, and it was removed before release. The only way to recognize a recorded command is the
-shape of the text a deprecated flag writes: a `--record=` flag among the arguments. Supporting that
-meant a third message source, a template field for it, and framing code, all to dress up the output
-of a flag kubectl is removing. Every one of those pieces would outlive the flag.
+It does not, because the only sign is the shape of the text a deprecated flag writes. Acting on it
+takes a third kind of message, a template field to tell it apart, and code to frame it, all to
+dress up the output of a flag kubectl is removing. Each of those would outlive the flag.
 
-Reading the annotation as text keeps the interface to one rule: whatever fills the annotation, its
-value is the message. `--record` keeps working because it writes that annotation. When kubectl drops
-the flag, nothing here changes.
+So the interface stays one rule: whatever fills the annotation, its value is the message.
+`--record` works because it writes that annotation, and when kubectl drops the flag, nothing here
+changes.
 
 ## Only the write that sets it
 
