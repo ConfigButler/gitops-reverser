@@ -78,10 +78,13 @@ func unknownIn(folder, why string, rev footprintRevision) footprint {
 }
 
 // footprintRevision is what a footprint is proven against: the checkout, named by how many resets
-// and own commits the worker has made, and the generation of the window's GitTarget.
+// and own commits the worker has made, and the spec of the window's GitTarget, named by its UID and
+// generation. The UID is part of it because a GitTarget deleted and created again under its name
+// starts again at the same generation, with another spec: a proof of the old one says nothing.
 type footprintRevision struct {
 	resets     uint64
 	commits    uint64
+	uid        string
 	generation int64
 	// read says the GitTarget could be read, so generation is its own.
 	read bool
@@ -190,7 +193,12 @@ func folderString(folder string) string {
 
 // String is the revision for a log line.
 func (r footprintRevision) String() string {
-	return fmt.Sprintf("resets=%d commits=%d generation=%d", r.resets, r.commits, r.generation)
+	return fmt.Sprintf("resets=%d commits=%d uid=%s generation=%d", r.resets, r.commits, r.uid, r.generation)
+}
+
+// sameSpec reports whether r and other are of one spec of one GitTarget: one UID and one generation.
+func (r footprintRevision) sameSpec(other footprintRevision) bool {
+	return r.uid == other.uid && r.generation == other.generation
 }
 
 // footprintString is a window's footprint for a log line: "unproven" for a window that never had
@@ -232,6 +240,7 @@ func (l *branchWorkerEventLoop) currentRevision(name, namespace string) (footpri
 	return footprintRevision{
 		resets:     l.w.checkoutResets.Load(),
 		commits:    l.w.checkoutCommits.Load(),
+		uid:        string(target.UID),
 		generation: target.Generation,
 		read:       true,
 	}, true
@@ -275,14 +284,15 @@ func (l *branchWorkerEventLoop) proveOn(name, namespace string, events []Event, 
 }
 
 // unplannedFootprint is the footprint of a write proven while the checkout is not the tree its
-// commit is planned on: unknown, inside the folder when the GitTarget's last index, at this
-// generation and with no reset since, found that the folder reaches nothing outside spec.path. The
+// commit is planned on: unknown, inside the folder when the GitTarget's last index, of this spec
+// (UID and generation) and with no reset since, found that the folder reaches nothing outside
+// spec.path. The
 // commits in between are the worker's own, which write inside their folders and add no reference
 // out of one; only a reset, or a change of the GitTarget, can make a folder reach outside.
 func (l *branchWorkerEventLoop) unplannedFootprint(target itypes.ResourceReference, rev footprintRevision) footprint {
 	const why = "the checkout does not hold every decided write yet"
 	ix := l.footprints[target]
-	if ix == nil || ix.everywhere || ix.revision.resets != rev.resets || ix.revision.generation != rev.generation {
+	if ix == nil || ix.everywhere || ix.revision.resets != rev.resets || !ix.revision.sameSpec(rev) {
 		return unknownEverywhere(why, rev)
 	}
 	return unknownIn(ix.base, why, rev)
@@ -661,7 +671,8 @@ func (w *BranchWorker) logFootprintChecked(
 // provenOnCheckout reports whether rev is the revision the checkout is at now.
 func (w *BranchWorker) provenOnCheckout(target ResolvedTargetMetadata, rev footprintRevision) bool {
 	current, err := w.getGitTarget(w.ctx, target.Name, target.Namespace)
-	return err == nil && current.Generation == rev.generation && w.checkoutResets.Load() == rev.resets &&
+	return err == nil && string(current.UID) == rev.uid && current.Generation == rev.generation &&
+		w.checkoutResets.Load() == rev.resets &&
 		w.checkoutCommits.Load() == rev.commits
 }
 
