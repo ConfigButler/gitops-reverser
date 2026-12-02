@@ -399,7 +399,8 @@ type CommitWindowStatus struct {
 	// +optional
 	ObjectCount int32 `json:"objectCount,omitempty"`
 
-	// RequestCount is how many distinct audit IDs the window's writes carry.
+	// RequestCount is how many distinct requests the window's writes were
+	// linked to. Two requests that send one Audit-ID count as two.
 	// Exact, even when requests are left out of status.objects.
 	// +optional
 	RequestCount int32 `json:"requestCount,omitempty"`

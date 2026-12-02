@@ -33,8 +33,8 @@ type record struct {
 	// objects are the window's objects in the order they were first written; index finds one by key.
 	objects []*v1alpha3.CommitWindowObject
 	index   map[git.WindowObjectKey]int
-	// auditIDs are the distinct audit IDs the window's writes carry.
-	auditIDs map[string]bool
+	// requests are the distinct requests the window's writes were linked to.
+	requests map[requestIdentity]bool
 	// endedAt is when the window's outcome was decided: the delete-after time runs from it.
 	endedAt time.Time
 
@@ -69,7 +69,7 @@ func newRecord(update git.WindowUpdate, seq uint64) *record {
 		gitTarget:    update.GitTarget,
 		gitTargetUID: update.GitTargetUID,
 		index:        map[git.WindowObjectKey]int{},
-		auditIDs:     map[string]bool{},
+		requests:     map[requestIdentity]bool{},
 		seq:          seq,
 	}
 	openedAt := metav1.NewTime(update.At)
@@ -161,9 +161,18 @@ func (r *record) addWrite(write *git.WindowWriteRecord) {
 			object.Requests = append(object.Requests, request)
 		}
 		if observed.AuditID != "" {
-			r.auditIDs[observed.AuditID] = true
+			r.requests[requestIdentity{auditID: observed.AuditID, completed: observed.StageTimestamp}] = true
 		}
 	}
+}
+
+// requestIdentity is one API request, as its audit event names it. A client may send its own
+// Audit-ID, so two requests can share one; the time the API server completed the request is the
+// server's own, so two requests that share an ID are still two. One request that changed several
+// objects, a delete of a collection, is one.
+type requestIdentity struct {
+	auditID   string
+	completed string
 }
 
 // holdsRequest reports whether requests holds the same request on the same version.
@@ -181,7 +190,7 @@ func holdsRequest(requests []v1alpha3.CommitWindowObjectRequest, request v1alpha
 func (r *record) snapshot() v1alpha3.CommitWindowStatus {
 	status := *r.status.DeepCopy()
 	status.ObjectCount = int32(len(r.objects))   //nolint:gosec // bounded by the worker's memory
-	status.RequestCount = int32(len(r.auditIDs)) //nolint:gosec // bounded by the worker's memory
+	status.RequestCount = int32(len(r.requests)) //nolint:gosec // bounded by the worker's memory
 	status.Objects = make([]v1alpha3.CommitWindowObject, len(r.objects))
 	for i, object := range r.objects {
 		status.Objects[i] = *object.DeepCopy()

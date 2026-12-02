@@ -141,3 +141,24 @@ func TestBoundedMessage_CutsALongReason(t *testing.T) {
 	assert.True(t, utf8.ValidString(cut))
 	assert.True(t, strings.HasSuffix(cut, "…"))
 }
+
+// A client may send its own Audit-ID, so two requests can share one: they are still counted as two,
+// told apart by when the API server completed each. One request that changed several objects, a
+// delete of a collection, is counted once.
+func TestRecord_RequestCountDoesNotTrustTheAuditID(t *testing.T) {
+	at := time.Now()
+	stamped := func(name, auditID, completed string) *git.WindowWriteRecord {
+		write := configMapWrite(name, auditID)
+		write.Requests[0].StageTimestamp = completed
+		return write
+	}
+	r := newRecord(opened("shared", at, nil), 1)
+	r.apply(opened("shared", at, stamped("web", "chg-demo.1", "2026-12-02T10:00:00.000001Z")))
+	r.apply(wrote("shared", at, stamped("db", "chg-demo.1", "2026-12-02T10:00:00.000002Z")))
+	assert.Equal(t, int32(2), r.snapshot().RequestCount, "one Audit-ID sent twice is two requests")
+
+	for _, name := range []string{"a", "b", "c"} {
+		r.apply(wrote("shared", at, stamped(name, "collection-delete", "2026-12-02T10:00:01.000000Z")))
+	}
+	assert.Equal(t, int32(3), r.snapshot().RequestCount, "a request that changed three objects is one")
+}
