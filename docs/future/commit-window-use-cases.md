@@ -15,6 +15,9 @@ today's behavior falls short, and whether "author" is the only thing a window sh
 Checked on 2026-12-02. The aim is windows a client can target: a write says which change it
 belongs to, and a save finishes that change, and only that change.
 
+Everything in the table below is on `main` and not yet released: v0.59.0 is the latest release, and
+release PR #502 (0.60.0) carries #501 through #508 together.
+
 ### Built
 
 | Step | What it gives | Where |
@@ -84,8 +87,10 @@ How the keyed step answered what the design left open:
 
 ### Next
 
-The plan, in order. Each step is a PR of its own unless it says otherwise. G3 is merged (#505,
-2026-12-02), with #504 before it; the shared-change-windows proposal and this page are in #507.
+The plan, in order. Each step is a PR of its own unless it says otherwise. The G3 stack is on
+`main` (#504, #505, #508, 2026-12-02), and so are this roadmap and the shared-change-windows
+proposal (#507). Before step 1: release 0.60.0 (#502), so the keyed saves and G3 reach the
+clients that asked for them, and the measurements in step 2 come from a released build.
 
 1. **Settle how far cross-target concurrency reaches**
    ([below](#open-decision-how-far-cross-target-concurrency-reaches)). #505 shipped the folder
@@ -871,7 +876,8 @@ and G2 from the results, keeping unsupported layouts conservative.
 
 ### G3: windows of different GitTargets side by side
 
-**Built on #505.** See [Where this stands](#where-this-stands) for how the build answered it, and
+**Built (#505), on `main`, shipping in 0.60.0.** See [Where this stands](#where-this-stands) for
+how the build answered it, and
 [the open decision](#open-decision-how-far-cross-target-concurrency-reaches) for how far it reaches.
 
 Two people who each edited a different `GitTarget` of one branch split each other, because any write
