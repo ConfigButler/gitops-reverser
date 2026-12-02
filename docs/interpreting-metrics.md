@@ -674,8 +674,10 @@ picture toward `max_duration`.
   to stay within it. Writes committed but not yet pushed count toward that budget, so this reads
   as "the branch is holding too much", not as a measurement of pod memory. See
   [sizing the branch worker queue](#sizing-the-branch-worker-queue-against-git_queue_refusals_total).
-- `resync_before_apply` closes the window so a resync can apply after it; `shutdown` is the worker
-  stopping.
+- `resync_before_apply` closes the window so a resync can apply after it: every window of the
+  resynced GitTarget, and a window of another GitTarget when its folder could not be proven apart
+  from the resynced one (an overlay and its base, a folder that reads files outside `spec.path`, a
+  checkout that does not yet hold every decided write). `shutdown` is the worker stopping.
 - `apply_due` closes the window because an apply came due for an applier on the branch: its edits
   are published at once, ahead of the push cooldown, so the apply includes them. A window a
   `CommitRequest` holds is never closed this way; the apply waits for the save. Its share follows the

@@ -433,8 +433,10 @@ type CommitWindowStatus struct {
 	// - "PathConflict", "UnprovenFootprint", "SingleWindow",
 	//   "FootprintFallback": a write outside the window closed it early.
 	// - "TargetChanged": its GitTarget's spec changed while it was open.
-	// - "BufferLimit", "ResyncBeforeApply", "ForeignCommit", "ApplyDue",
-	//   "Shutdown": the branch closed every window it held.
+	// - "ResyncBeforeApply": a resync of its GitTarget, or of another one
+	//   whose folder could not be proven apart from its window.
+	// - "BufferLimit", "ForeignCommit", "ApplyDue", "Shutdown": the branch
+	//   closed every window it held.
 	// +optional
 	CloseReason CommitWindowCloseReason `json:"closeReason,omitempty"`
 

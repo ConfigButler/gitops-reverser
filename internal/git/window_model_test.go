@@ -529,6 +529,7 @@ const (
 	reachFirstCommitBeside = "a GitTarget's first commit decided beside the other's window"
 	reachUnplannedInFolder = "a write proven before the checkout holds every decided write, inside its folder"
 	reachUnplannedAnywhere = "a write proven before the checkout holds every decided write, everywhere"
+	reachResyncBeside      = "a resync of one GitTarget that leaves the other's window open"
 )
 
 func (m *windowModel) reached(what string) { m.reach[what]++ }
@@ -971,6 +972,8 @@ func (m *windowModel) resolve(s *modelSave, outcome FinalizeOutcome) {
 // on the checkout it commits on.
 func (m *windowModel) close(w *modelWindow, reason windowFinalizeReason) {
 	m.noteClose(w, reason)
+	// Read before w leaves the open windows: a first commit beside the other GitTarget's window.
+	firstBeside := !m.bootstrapLocal[w.target] && m.targetsOpen()
 	m.windows = slices.DeleteFunc(m.windows, func(o *modelWindow) bool { return o == w })
 	m.closes = append(m.closes, fmt.Sprintf("%s %s #%d", reason, modelIn(w.target, w.author, ""), w.seq))
 	if w.key != "" {
@@ -990,6 +993,10 @@ func (m *windowModel) close(w *modelWindow, reason windowFinalizeReason) {
 			changesTree = changesTree || edit.value != m.known.values[obj]
 			m.known.set(obj, edit.value)
 		}
+	}
+	// Only a window that changes the tree makes a first commit: one that changes nothing publishes none.
+	if firstBeside && changesTree {
+		m.reached(reachFirstCommitBeside)
 	}
 	// The write keeps the window's charge, less the save's own item: its message is the write's.
 	p := modelPending{save: w.save, target: w.target, author: w.author, changes: changes, footprint: footprint,
@@ -1013,9 +1020,6 @@ func (m *windowModel) noteClose(w *modelWindow, reason windowFinalizeReason) {
 		}
 	case reason == windowFinalizeReasonAttachNext && m.several():
 		m.reached(reachAttachNext)
-	}
-	if !m.bootstrapLocal[w.target] && m.targetsOpen() {
-		m.reached(reachFirstCommitBeside)
 	}
 }
 
@@ -1402,7 +1406,7 @@ func (m *windowModel) serviceAppliers() bool {
 // is, charged what its snapshot is. prune.mode is onEvent, so nothing is swept. An object it adds is
 // adopted once it is committed: an apply is due.
 func (m *windowModel) resync(charge int64) {
-	m.closeAll(windowFinalizeReasonResyncBeforeApply)
+	m.closeBeforeResync(echoTarget)
 	p := modelPending{target: echoTarget, author: DefaultCommitterName, resync: true, charge: charge}
 	for _, obj := range modelObjects {
 		value := m.cluster[obj]
@@ -1417,6 +1421,38 @@ func (m *windowModel) resync(charge int64) {
 		p.changesTree = true
 	}
 	m.decide(p)
+}
+
+// closeBeforeResync closes, oldest first, the windows a resync of target lands after: every window of
+// target, whoever's and whatever its key, and every window of the other GitTarget unless the checkout
+// holds every decided write and that window, proven again, stays apart from target's folder. No
+// folder of the model reads outside its own, so the resynced folder's footprint is unknown inside it.
+func (m *windowModel) closeBeforeResync(target string) {
+	apart := map[*modelWindow]bool{}
+	var others []*modelWindow
+	for _, w := range m.windows {
+		if w.target != target {
+			others = append(others, w)
+		}
+	}
+	if len(others) > 0 && m.holdsDecided() {
+		m.indexed[target] = true // the worker indexes the resynced folder to bound its footprint
+		resync := modelFootprint{unknown: true, folder: target}
+		for _, w := range others {
+			if w.footprint == nil || w.proofRev != m.revision {
+				f := m.proveWindow(w)
+				w.footprint, w.proofRev = &f, m.revision
+			}
+			apart[w] = !resync.overlaps(*w.footprint)
+		}
+	}
+	for _, w := range slices.Clone(m.windows) {
+		if apart[w] {
+			m.reached(reachResyncBeside)
+			continue
+		}
+		m.close(w, windowFinalizeReasonResyncBeforeApply)
+	}
 }
 
 // restart is a new worker after a shutdown: a checkout cloned from Git, so it knows what Git holds, and
@@ -2828,7 +2864,7 @@ var keyedReachFloors = []string{
 // targetsReachFloors are the situations the two-target search must reach across its seeds.
 var targetsReachFloors = []string{
 	reachTwoTargets, reachConflictInTarget, reachUnknownBeside, reachFirstCommitBeside, reachPathConflict,
-	reachShutdown, reachFlush, reachUnplannedInFolder, reachUnplannedAnywhere,
+	reachShutdown, reachFlush, reachUnplannedInFolder, reachUnplannedAnywhere, reachResyncBeside,
 }
 
 // TestWindowModel_TwoGitTargetsFollowTheReferenceModel runs the two-target profile through a worker and

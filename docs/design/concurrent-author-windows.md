@@ -243,7 +243,7 @@ unrelated push split a save that is protected today.
 | --- | --- | --- |
 | `foreign_commit` (`closeWindowForPushHint`) | every window **without** an attached `CommitRequest` | a window carrying a request stays open for its save |
 | `apply_due` (`flushed`) | every window, when the flush begins and takes the flush mark | the flush does not begin while any request is registered (`writeBusy`) |
-| `resync_before_apply` | every window | none (as today) |
+| `resync_before_apply` | every window of the resynced `GitTarget`; a window of another `GitTarget` only when the proofs cannot keep it apart from the resynced folder, in either direction; every window when no proof is current | none |
 | `shutdown` | every window | none |
 | `buffer_limit` | every window | none |
 | `path_conflict` | the windows whose footprint the new write overlaps | none |

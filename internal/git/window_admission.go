@@ -97,14 +97,74 @@ func (l *branchWorkerEventLoop) extendedFootprint(own *openWindow, event Event) 
 
 // reproveOpenWindows proves every open window again whose footprint is not proven against its
 // GitTarget's current revision: the checkout, and the GitTarget's current spec.
-func (l *branchWorkerEventLoop) reproveOpenWindows() {
-	for _, window := range l.windows.all() {
+func (l *branchWorkerEventLoop) reproveOpenWindows() { l.reproveWindows(l.windows.all()) }
+
+// reproveWindows proves each of windows again whose footprint is not proven against its GitTarget's
+// current revision.
+func (l *branchWorkerEventLoop) reproveWindows(windows []*openWindow) {
+	for _, window := range windows {
 		rev, ok := l.currentRevision(window.GitTarget, window.GitTargetNamespace)
 		if window.footprint != nil && ok && window.footprint.revision == rev {
 			continue
 		}
 		l.reprove(window, rev)
 	}
+}
+
+// closeWindowsBeforeResync closes, oldest first, the open windows a resync of the GitTarget must land
+// after, with resync_before_apply: every window of the GitTarget, whatever its author or change key,
+// and every window of another GitTarget the proofs cannot keep apart from the resync's whole folder
+// (windowsApartFromResync). When nothing can be proven, that is every window of the branch.
+func (l *branchWorkerEventLoop) closeWindowsBeforeResync(name, namespace string) {
+	apart := l.windowsApartFromResync(name, namespace)
+	if len(apart) > 0 {
+		l.w.Log.Info("A resync leaves the windows of other GitTargets its folder is proven apart from open",
+			"branch", l.w.Branch,
+			"gitTarget", namespace+"/"+name,
+			"openBeside", len(apart))
+	}
+	for _, window := range l.windows.all() {
+		if !apart[window] {
+			l.finalizeWindow(window, windowFinalizeReasonResyncBeforeApply)
+		}
+	}
+}
+
+// windowsApartFromResync returns the open windows of other GitTargets that a resync of the GitTarget
+// cannot reach, in either direction. A resync may change any file of its folder, so it is the
+// folder's unknown footprint; it reaches a window that may change a file of the folder, and a window
+// that reads one, which an overlay over the folder does: its footprint is unknown everywhere. A
+// resync whose folder reads files outside spec.path, or whose GitTarget cannot be resolved or
+// scanned, reaches everything. Every proof is made, against the current revision, before any window
+// closes, as at admission. Nothing is kept apart while the worker holds one window at a time, or
+// while the checkout is not the tree the resync is planned on: no proof is current then.
+func (l *branchWorkerEventLoop) windowsApartFromResync(name, namespace string) map[*openWindow]bool {
+	var others []*openWindow
+	for _, window := range l.windows.all() {
+		if window.GitTarget != name || window.GitTargetNamespace != namespace {
+			others = append(others, window)
+		}
+	}
+	if len(others) == 0 || l.singleWindow || !l.checkoutCurrent() || l.w.worktreeDirty() {
+		return nil
+	}
+	rev, ok := l.currentRevision(name, namespace)
+	if !ok {
+		return nil
+	}
+	ix := l.footprintIndexFor(itypes.NewResourceReference(name, namespace), rev, nil)
+	if ix.everywhere {
+		return nil
+	}
+	resync := unknownIn(ix.base, "a resync of the folder", rev)
+	l.reproveWindows(others)
+	apart := map[*openWindow]bool{}
+	for _, window := range others {
+		if window.footprint != nil && !resync.overlaps(*window.footprint) {
+			apart[window] = true
+		}
+	}
+	return apart
 }
 
 // reprove proves window's footprint again, from every write it holds.
