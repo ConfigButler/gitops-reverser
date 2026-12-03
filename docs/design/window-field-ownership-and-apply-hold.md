@@ -281,7 +281,9 @@ Two close triggers fire when commits arrive in Git:
   the window and publishing is what discovers the move: the push is rejected, the worker fetches,
   replays its writes onto the foreign commit, and an apply becomes due. Without the close, the push
   would be found only when the window closed on its own timers. A window carrying a
-  `CommitRequest` is left open.
+  `CommitRequest` is left open. The close runs on every branch, including one whose `GitTarget`s
+  name no applier claim, where no apply waits for it: it checks only that an apply requester is
+  set, and `cmd/main.go` always sets one.
 - **`apply_due`** (`branchWorkerEventLoop.flushed`) is the flush
   ([S1 in applier-echoes.md](applier-echoes.md#s1-flush-then-apply)). It closes the window, takes
   the flush mark, and publishes every write up to the mark, so the apply includes them. An edit
@@ -361,6 +363,13 @@ files the commit did not touch. Against the last applied revision, because after
 failed apply, or several pushes, the applier applies everything since then. A tip that does not
 descend from the last applied revision (a force push) counts as overlapping. No API calls and no
 extra permissions.
+
+The planned-output spike built the comparison: `manifestanalyzer.RenderedView` is what a tree
+deploys, object by object, and the spike's tests plan an open window over the tree before and after
+an incoming commit
+([first results](../future/commit-window-use-cases.md#first-results-2026-12-03)). They show that
+Git never needs a window closed for an incoming commit; only the apply does
+([G6](../future/commit-window-use-cases.md#g6-incoming-commits-split-windows)).
 
 **As a server-side apply dry-run (later, only if the in-process check is too coarse on lists):**
 apply the changed objects with `dryRun=All`, as the applier's field manager, without force. The API

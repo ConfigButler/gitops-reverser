@@ -124,6 +124,7 @@ These need `otherAuthors: Join`. The commit's author is the first writer, the ot
 | U28 | A Git push arrives while a person edits, no save attached | Their change stays one commit, and the push applies | The push hint closes the window (`foreign_commit`), so their change can split ([G6](#g6-incoming-commits-split-windows)) |
 | U29 | The same, with a save attached | Their save stays one commit | The window carrying the save stays open |
 | U30 | An apply is due while people edit | The apply goes out promptly, without undoing their edits | The flush closes every window and publishes; a later edit the apply would undo is withheld and repaired |
+| U34 | A developer pushes to one team's folder while a person edits another team's folder | The person's window stays open | The push hint closes every window on the branch, and so does the flush when the push makes an apply due ([G6](#g6-incoming-commits-split-windows)) |
 | U31 | A reader reverts one person's commit in Git | The cluster loses that change only | With file-disjoint windows the revert touches only that person's files, so it applies cleanly and the applier applies it |
 | U32 | A reader checks out a commit between two concurrent ones | A state the cluster ran | Not always: see [the trade](#the-trade-concurrency-makes) |
 | U33 | A reader bisects a target's history, or reads `git log` as what happened in order | Commits in the order the writes came | With `concurrency: Serial`: one window collects at a time, so unrelated work arriving as Alice, Bob, Alice commits in that order. Writes within a window are still combined, and the order is the one GitOps Reverser saw (A2). The default, `Concurrent`, commits in close order |
@@ -712,6 +713,76 @@ The deliverable is evidence and a bounded implementation proposal. It does not p
 all of `footprint.go` or solve most of G2. Keep the final commit footprint check as a safeguard.
 Implement the cases the spike proves independently; leave unsupported cases conservative.
 
+### First results (2026-12-03)
+
+The spike plans a candidate with the code a commit is planned by: `planBatch`, split out of
+`planEventsToWorktree`, and `writeBatch.preconditions`, the checks `flush` runs before it writes
+([internal/git/planned_candidate.go](../../internal/git/planned_candidate.go)). The tree is copied
+into a scratch directory, planned there, and never flushed, so the checkout is not touched; a test
+checks that a candidate leaves the bytes the worktree flush leaves, and refuses what it refuses.
+`manifestanalyzer.RenderedView` is what a tree deploys, object by object, so two trees compare
+whatever their bytes and document order.
+
+For two windows A and B over one base, the tests
+([internal/git/planned_output_spike_test.go](../../internal/git/planned_output_spike_test.go))
+plan each alone, each over the tree the other leaves, and every write in queue order, one commit per
+write. A pair is **independent** when each window commits the same change, object by object, in
+both orders, and both orders deploy what the queue order deploys.
+
+| Layout | Today | Read set says | Git merge | Same change both orders | Deploys as queued | Bytes agree | Verdict |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Plain files, two `GitTarget`s | apart | apart | nothing shared | yes | yes | yes | independent |
+| Two files under one kustomization (G2) | serial | overlap | nothing shared | yes | yes | yes | independent |
+| Two documents of one file (G1) | serial | overlap | clean | yes | yes | yes | independent |
+| Base and overlay; the overlay pins the field the base changes | serial | overlap | nothing shared | yes | yes | yes | independent |
+| Base and overlay; the overlay's write relies on the base's old value (#505) | serial | overlap | nothing shared | no: after the base, the overlay pins `6.3.0` | no | no | dependent |
+| Two creates under one kustomization | serial | overlap | conflict in `kustomization.yaml` | yes | yes | no: `resources:` follow close order | independent |
+
+What this establishes:
+
+- **Replanning finds what a merge misses.** In the #505 case nothing is shared and Git merges
+  cleanly, but the overlay's window commits nothing before the base change and pins `6.3.0` after
+  it. Planned after the base, it commits what the queue order commits.
+- **A read set alone keeps too much serial.** In every kustomize case each plan reads the other's
+  files, because the scan reads the whole render scope. Only replanning tells the two cases apart.
+- **Merging candidates is the wrong tool.** Two creates under one kustomization conflict in Git,
+  and are independent: the planner appends each entry to the tree it is given. Replan, never merge.
+- **Bytes may follow close order.** Two creates deploy the same objects in either order, and their
+  `resources:` entries come out in close order. That answers open question 3 for kustomize entries,
+  if the answer is accepted: only what is deployed must follow the queue.
+
+**Cost**, one candidate on a 16-core devcontainer, one write to one `ConfigMap`:
+
+| Files in the folder | Plain files | Under one kustomization |
+| --- | --- | --- |
+| 10 | 0.9 ms | 4.7 ms |
+| 100 | 5.8 ms | 34 ms |
+| 1000 | 53 ms | 830 ms |
+
+The scratch copy is 15 ms of the 53 ms at 1000 files. The kustomize cost is the oracle, which
+builds every render root twice. A pair check plans six candidates (each window alone, each over
+the other, and two writes in queue order): about 0.2 s per pair in a 100-resource kustomize folder,
+or 70 ms with each window's plan alone cached, on the worker's one loop. Too much to run on every
+write unconditionally.
+
+Not established yet:
+
+- **Invalidation** (item 3): when a cached candidate goes stale, and a cache key for it (the
+  render scope's tree, the window's events, the target's generation).
+- **The reference model** (item 2): the tests are fixtures, not the randomized model, which still
+  runs one file per object and no kustomize.
+- **Parity at the edges** (item 1): bootstrap files, encrypted types (their bytes differ on every
+  write), delete and recreate, placement templates and generator inputs are not in the spike.
+- **A candidate read from the Git tree** instead of a scratch copy.
+
+**Proposal, bounded:** keep the footprint rules as the fast path. Where they close a window with
+`unproven_footprint` and both windows are in one render scope, check the pair as above: plan the
+new write's window over the other window's tree and the reverse, and compare with each window's
+plan alone. Check again on every write to either window, and close as today when a check fails or
+cannot be made. Cache each window's plan alone by the render scope's tree. Keep the check before
+the commit. Start with G2's two-files case and G1's two-documents case, which step 4 should show
+are common, and leave the rest conservative.
+
 ## The gaps
 
 Ranked by how often a persona above would hit them, most often first.
@@ -757,6 +828,10 @@ either putting an older value over a newer one, the same argument that makes dif
 
 Encrypted types are unaffected: they never share a file.
 
+The planned-output spike found two windows that write different documents of one file
+independent, and Git merges them cleanly ([first results](#first-results-2026-12-03)). Replanning
+is an alternative to the document-level footprint above, at a cost per check.
+
 ### G2: kustomize layouts
 
 Anything under a kustomization stays serial, because a new file registers in a
@@ -765,12 +840,14 @@ document. The render oracle already guards the content; what is missing is a pro
 independence at arrival. The planned-output spike
 ([how windows find overlap](#how-windows-find-overlap)) tests which layouts can become concurrent.
 Two independent resource edits under one kustomization are an initial case; base/overlay edits
-must also preserve the later intent when it initially produces no diff. Choose the order of G1
-and G2 from the results, keeping unsupported layouts conservative.
+must also preserve the later intent when it initially produces no diff. The first results found
+both: two resource edits under one kustomization are independent, and the base/overlay case with no
+diff is caught ([first results](#first-results-2026-12-03)). Choose the order of G1 and G2 from step
+4's `unproven_footprint` causes, keeping unsupported layouts conservative.
 
 ### G3: windows of different GitTargets side by side
 
-**Built (#505), on `main`, shipping in 0.60.0.** See [Where this stands](#where-this-stands) for
+**Built (#505), released in 0.60.0.** See [Where this stands](#where-this-stands) for
 how the build answered it, and
 [the decision](#decided-the-folder-scope-stays) for how far it reaches.
 
@@ -824,18 +901,63 @@ runs past it, drops them. The fix is the journal statement 1 points to, which th
 
 ### G6: incoming commits split windows
 
-A Git push closes every window without a save attached. The apply hold (part 2 of
-[window-field-ownership-and-apply-hold.md](../design/window-field-ownership-and-apply-hold.md)) is
-the proposal; `git_commit_windows_total` with `close_reason="foreign_commit"` says whether it is
-worth its latency.
+A commit pushed by someone else should close only the windows it concerns. Today it can close every
+window on the branch.
+
+**What closes windows today.** Two triggers, both in
+[internal/git/applier_claim.go](../../internal/git/applier_claim.go):
+
+- **`foreign_commit`**: a push notice from the Git host closes every open window a `CommitRequest`
+  does not hold, so the publication finds the move now (`closeWindowForPushHint`). It runs on every
+  branch, applier or not: `cmd/main.go` always sets the apply requester, the only thing the close
+  checks.
+- **`apply_due`**: when an apply is due, `ForeignCommit` included, the flush closes every window on
+  the branch (`flushed`), so the apply cannot revert an edit that is live and not yet in Git.
+
+**Git never needs the close.** A closed window is planned over whatever the branch holds when it
+is published, and a rejected push replays it onto the move. The spike planned windows over the
+tree before and after a push:
+
+| The push changes | Replan needed | Window commits the same change |
+| --- | --- | --- |
+| Another `GitTarget`'s folder | no: it reads nothing the push changed | yes |
+| Another file of the window's kustomize folder | yes | yes |
+| The base, where the window's overlay pins the field | yes | yes |
+| The base, where the window's write relies on its old value | yes | no: after the push, the window pins its own value in the overlay |
+| The object the window holds | yes | the same object: the window's commit puts the live value back |
+
+The last two change what the window commits, and both come out as statement 2 asks: the commit
+holds what the cluster runs, wherever the push left the branch. Neither is a reason to close.
+
+**The apply is what needs the close.** An applier applies its whole folder, so an apply of the new
+tip puts back every object an open window changed under it, whether or not the push touched it.
+That decides which windows a push concerns:
+
+1. **A branch with no applier: none.** Nothing is applied, so the push-notice close only moves a
+   publication forward. Skip it when no `GitTarget` on the branch names an applier claim. This
+   needs no spike.
+2. **A window no due applier applies: none.** Today the flush closes every window on the branch.
+   Scoping it to the windows under the due appliers needs each applier's path (a Flux
+   `Kustomization`'s `spec.path`, an Argo CD `Application`'s source path), which the operator does
+   not read: the `GitTarget`s that name an applier do not bound what it applies. An applier whose
+   path is unknown keeps today's whole-branch flush.
+3. **An applier whose render the push does not change.** `ForeignCommit` asks every applier on the
+   branch. With the incoming commit fetched (part 2's busy-branch fetch) and each applier's path
+   known, compare what its folder deploys before and after the push (`RenderedView`, as the spike
+   does): an applier whose render did not change needs no apply, and its windows need no flush.
+4. **Under an applier the push concerns:** a window holding an object the push changed closes now;
+   the others hold the apply, with its own deadline, until they close (part 2 of
+   [window-field-ownership-and-apply-hold.md](../design/window-field-ownership-and-apply-hold.md)).
+
+`git_commit_windows_total` with `close_reason="foreign_commit"` and `"apply_due"` says how much each
+step is worth; step 1 is worth doing whatever they show.
 
 ## Where this stands
 
-Checked on 2026-12-03. The aim is windows a client can target: a write says which change it
-belongs to, and a save finishes that change, and only that change.
+Checked on 2026-12-03, after 0.60.0 was released. The aim is windows a client can target: a write
+says which change it belongs to, and a save finishes that change, and only that change.
 
-Everything in the table below is on `main` and not yet released, except the last three rows, whose
-PRs are open: v0.59.0 is the latest release, and release PR #502 (0.60.0) carries #501 through #513.
+Everything in the table below shipped in 0.60.0 (#502, which carries #501 through #517).
 
 ### Built
 
@@ -851,9 +973,10 @@ PRs are open: v0.59.0 is the latest release, and release PR #502 (0.60.0) carrie
 | [G3](#g3-windows-of-different-gittargets-side-by-side): windows of different `GitTarget`s side by side | A write of another `GitTarget` closes no window by itself (`other_target` is gone); an unknown footprint is bounded by its folder; a `GitTarget` spec change is an event on the branch queue, and closes that target's windows opened under the old spec, alone or not (`target_changed`); a resync closes its own target's windows, and another target's only when the proofs cannot keep them apart | #505, [concurrent-author-windows.md](../design/concurrent-author-windows.md#an-unknown-footprint-is-bounded-by-its-folder) |
 | Request counts that do not trust the audit ID | A client may send any `Audit-ID`, so `CommitWindow.status.requestCount` counts a request by its audit ID and the time the API server completed it | #512 |
 | A change named and saved on the write | A key from the `configbutler.ai/change-key` annotation or a target's own `Audit-ID` pattern; a reason in `configbutler.ai/commit-message` or `kubernetes.io/change-cause` makes the write a save, through a `CommitRequest` the operator creates and times as any other; the `change.configbutler.ai` policy refuses a bad key or message at the terminal | #513, [change-carriers.md](../design/change-carriers.md#as-built) |
-| Shared windows | `spec.commit.window.otherAuthors: Join`: people share a window; the first writer authors the commit, the others are `Co-authored-by` lines no template can drop, at most eight people per commit; window timers capped at `5m`. Who joins is narrowed by the [`Join` plan](../design/join-related-work.md) | #514 (open), [shared-change-windows.md](../design/shared-change-windows.md#as-built) |
-| One window per person | A key names the window it lands in, and a different key closes it (`ChangeKeyChanged`); a save without a key saves what its author has open; a save overtaken by a write's message is refused at once | #515 (open), [commit-window-grouping.md](../design/commit-window-grouping.md#as-built) |
-| Related work only, and `Serial` | Under `Join`, another person's write joins only by the window's key or an object it holds; a person moves between windows (`JoinedAnotherWindow`); `concurrency: Serial` collects one window at a time | #517 (open), [join-related-work.md](../design/join-related-work.md) |
+| Shared windows | `spec.commit.window.otherAuthors: Join`: people share a window; the first writer authors the commit, the others are `Co-authored-by` lines no template can drop, at most eight people per commit; window timers capped at `5m`. Who joins is narrowed by the [`Join` plan](../design/join-related-work.md) | #514, [shared-change-windows.md](../design/shared-change-windows.md#as-built) |
+| One window per person | A key names the window it lands in, and a different key closes it (`ChangeKeyChanged`); a save without a key saves what its author has open; a save overtaken by a write's message is refused at once | #515, [commit-window-grouping.md](../design/commit-window-grouping.md#as-built) |
+| Related work only, and `Serial` | Under `Join`, another person's write joins only by the window's key or an object it holds; a person moves between windows (`JoinedAnotherWindow`); `concurrency: Serial` collects one window at a time | #517, [join-related-work.md](../design/join-related-work.md) |
+| The checkout boundary and the ciphertext cache | No read, write, bootstrap or delete goes through a symlink in the checkout, and a `GitTarget` under one is refused; the `Secret` ciphertext cache keeps the last version per object, within a byte budget | #510 |
 
 How G3 answered what its design left open:
 
@@ -911,35 +1034,15 @@ How the keyed step answered what the design left open:
 
 ### Next
 
-The plan, in order. Each step is a PR of its own unless it says otherwise. The G3 stack, change
-carriers and the request count are on `main` (#504 to #513), and shared windows (#514) are about
-to merge. Release 0.60.0 (#502) waits for steps 2 and 3 (both decided and built 2026-12-03): they
-change how keys and people meet windows, so the clients that asked for keyed saves
-and shared windows get the rules they keep from their first release, and step 4 measures that
-release. Two older defects a review found on 2026-12-02 are fixed on `main`
-(#510) and ship in 0.60.0:
-
-- **The checkout boundary.** A symlinked directory above `spec.path`, or on the way to a file a
-  kustomization reads, let the operator read and write outside the checkout; Git refused to stage
-  such a write only after the bytes were written. Every read, write, bootstrap and delete through
-  a plain path now refuses a path through a symlink, and a `GitTarget` under one is refused as a
-  foreign symlink.
-- **The ciphertext cache.** Every version of a `Secret` stayed cached for the worker's lifetime.
-  The cache now keeps the last version per object, forgets a deleted object, and stays within a
-  byte budget.
+The plan, in order. Each step is a PR of its own unless it says otherwise. Steps 1 to 3 are done
+and released in 0.60.0, so step 4 measures the release clients now run.
 
 1. **Cross-target concurrency: decided, the folder scope stays**
    ([below](#decided-the-folder-scope-stays)), as #505 shipped it.
-2. **One open window per person: built in #515**, stacked on #514
-   ([as built](../design/commit-window-grouping.md#as-built)): tests that pin how a save created from
-   an annotation is timed (S10 to S12), the fix for a save overtaken by a write, the one-window rule
-   with close reason `ChangeKeyChanged`, a record that follows the key its window takes, S1 to S9 as
-   tests, and the docs.
-3. **`Join` joins related work only: built in #517**, stacked on #515
-   ([the change](../design/join-related-work.md)): another person's write joins a window when it
-   shares the window's key or an object the window holds, and never because it was written in the
-   same `GitTarget` (U19, U20, U22 to U26). With it, `concurrency: Serial` for a target whose commits
-   keep the order of the writes (U33).
+2. **One open window per person: released in 0.60.0** (#515,
+   [as built](../design/commit-window-grouping.md#as-built)).
+3. **`Join` joins related work only, and `concurrency: Serial`: released in 0.60.0** (#517,
+   [the change](../design/join-related-work.md)).
 4. **Measure before the next gap**, on 0.60.0, which has steps 2 and 3: the close reason it reads below
    exists only from there. Where people work at the same time (the k8s-trail room, the
    settings editor): how often a change splits into several windows, and how long a save waits for
@@ -962,13 +1065,15 @@ release. Two older defects a review found on 2026-12-02 are fixed on `main`
    - `foreign_commit` is high: G6, the apply hold;
    - `resync_before_apply` is high: distinguish expected closes within a target from the
      conservative branch-wide fallback before considering finer resync admission.
-5. **Spike independence using planned output**
-   ([how windows find overlap](#how-windows-find-overlap)). Compare candidate trees and rendered
-   intent with execution in queue order. Read dependencies trigger revalidation; a clean Git
-   merge alone proves too little. Replace proof rules only for cases the spike demonstrates,
-   with measured costs. Use those results to choose the next G1 or G2 increment. Planning without
-   touching the live checkout is also where the planner can be split into parts reused by the
-   worker, which keeps its one owner of the branch.
+5. **Spike independence using planned output: started 2026-12-03**
+   ([first results](#first-results-2026-12-03)). Candidates are planned by the commit's own code
+   over a scratch copy of the tree, and six layouts and five incoming commits are checked against
+   the queue order. Next in the spike: invalidation, the reference model, and a candidate read
+   from the Git tree instead of a copy. Replace proof rules only for cases the spike demonstrates,
+   with measured costs, and let step 4's `unproven_footprint` causes choose between G1 and G2.
+6. **Incoming commits ([G6](#g6-incoming-commits-split-windows))**, after step 5's first results:
+   a push closes no window on a branch with no applier, then the apply hold of part 2 with the
+   overlap computed from the rendered diff.
 
 Not on this plan:
 
