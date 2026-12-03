@@ -5,6 +5,36 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.60.0](https://github.com/ConfigButler/gitops-reverser/compare/v0.59.0...v0.60.0) (2026-12-03)
+
+
+### ⚠ BREAKING CHANGES
+
+* **gittarget:** share commit windows between people, and cap window timers at five minutes ([#514](https://github.com/ConfigButler/gitops-reverser/issues/514))
+
+### Features
+
+* **api:** record every commit window as a CommitWindow ([5a97c79](https://github.com/ConfigButler/gitops-reverser/commit/5a97c79b70040e61d579363a4cf0d9b6efc1924f))
+* **commitrequest:** keyed writes and keyed saves, one commit per change ([#504](https://github.com/ConfigButler/gitops-reverser/issues/504)) ([7904986](https://github.com/ConfigButler/gitops-reverser/commit/7904986d54f04f69cb64751c3fa1f2fb4917bbcf))
+* **commitrequest:** name a change on the write, and save it with an annotation ([#513](https://github.com/ConfigButler/gitops-reverser/issues/513)) ([97e9e25](https://github.com/ConfigButler/gitops-reverser/commit/97e9e25504e93f9b8a2d9a6230beceb9ece5ed56))
+* **commitwindow:** join related work only, and add concurrency: Serial ([#517](https://github.com/ConfigButler/gitops-reverser/issues/517)) ([75c9bc8](https://github.com/ConfigButler/gitops-reverser/commit/75c9bc86c1a6c05df4935db00fa3b0af9a51d29f))
+* **commitwindow:** keep windows of different GitTargets open side by side ([#505](https://github.com/ConfigButler/gitops-reverser/issues/505)) ([2937c49](https://github.com/ConfigButler/gitops-reverser/commit/2937c4992cbc7701fa961a74ad6f48e911bc666a))
+* **commitwindow:** one open window per group ([#515](https://github.com/ConfigButler/gitops-reverser/issues/515)) ([f5aa38d](https://github.com/ConfigButler/gitops-reverser/commit/f5aa38d04bdb23e519bfee37e88eaaadfd05b1e4))
+* **gittarget:** share commit windows between people, and cap window timers at five minutes ([#514](https://github.com/ConfigButler/gitops-reverser/issues/514)) ([449a12f](https://github.com/ConfigButler/gitops-reverser/commit/449a12f2eff3f25e6189ecab1bd4d86a2bb3e792))
+
+
+### Bug Fixes
+
+* **commitwindow:** count requests without trusting the audit ID ([#512](https://github.com/ConfigButler/gitops-reverser/issues/512)) ([3c42338](https://github.com/ConfigButler/gitops-reverser/commit/3c42338369d0f3db0da68b2265aac3c6abaf8baf))
+* **git:** never go through a symlink in the checkout, and bound the ciphertext cache ([#510](https://github.com/ConfigButler/gitops-reverser/issues/510)) ([c79941c](https://github.com/ConfigButler/gitops-reverser/commit/c79941c899ff1416cefd649d45447373f93c7be6))
+
+
+### Documentation
+
+* **agents:** push once lint and unit pass, whatever the risk of the change ([#508](https://github.com/ConfigButler/gitops-reverser/issues/508)) ([a332d3c](https://github.com/ConfigButler/gitops-reverser/commit/a332d3ccb0c2ff83c09b6dc8c671f91a3d4ac2b6))
+* **commitwindow:** bring the roadmap up to date after the G3 stack merged ([#509](https://github.com/ConfigButler/gitops-reverser/issues/509)) ([8dda5fd](https://github.com/ConfigButler/gitops-reverser/commit/8dda5fdd5841eb8e8fec6cd18df6748738d148e2))
+* **commitwindow:** roadmap after G3, and propose shared change windows ([#507](https://github.com/ConfigButler/gitops-reverser/issues/507)) ([cf954ee](https://github.com/ConfigButler/gitops-reverser/commit/cf954ee7d7a77a0007e9a1aa6797d509e58bea1e))
+
 ## [0.59.0](https://github.com/ConfigButler/gitops-reverser/compare/v0.58.0...v0.59.0) (2026-12-01)
 
 
