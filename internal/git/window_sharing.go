@@ -24,6 +24,12 @@ import (
 // Only resolved authors share. A write whose author was not found has no name to credit, and keeps a
 // window of its own, as in every GitTarget.
 
+// maxWindowAuthors is how many people one commit names: its author and up to seven co-authors. A write
+// of one more person closes a full shared window first (windowFinalizeReasonAuthorLimit), and opens the
+// next window of its change key with that person as its author. The bound keeps what a window, its
+// record and the change history keep of people small, without cutting anyone from a commit.
+const maxWindowAuthors = 8
+
 // trailerCoAuthoredBy credits a co-author of a shared window: the key GitHub and GitLab read.
 const trailerCoAuthoredBy = "Co-authored-by"
 
@@ -72,6 +78,12 @@ func (w *openWindow) coAuthorCharge(user UserInfo) int64 {
 		return userInfoCharge(w.authorInfo) + userInfoCharge(user)
 	}
 	return userInfoCharge(user)
+}
+
+// fullFor reports whether the write e would make one person too many in the window: a shared window that
+// names maxWindowAuthors already, of which e's author is not one.
+func (w *openWindow) fullFor(e Event) bool {
+	return w.shared && 1+len(w.coAuthors) >= maxWindowAuthors && !w.participates(e.UserInfo.Username)
 }
 
 // participates reports whether username wrote in the window: its author, or one of its co-authors.

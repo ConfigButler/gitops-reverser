@@ -1530,6 +1530,10 @@ The person is then no longer part of a window's key:
   the first writer. A save from someone who wrote nothing in it is refused (`WindowMismatch`), as a
   save of another person's window is, and while one participant's save holds the window another's
   is refused (`SaveInProgress`): the window carries one message.
+- A commit names at most eight people: its author and seven co-authors. A ninth person's write
+  closes the window first (close reason `AuthorLimit`) and opens the next window of its key, with
+  them as its author; a save of the first window is told it closed early. Anyone already in the
+  window keeps writing in it.
 - Only writes whose author is known share. A write attribution named nobody for keeps a window of its
   own, and so does every write of a target without audit attribution. A controller's service account
   that writes into the target is a person like any other, and can be a co-author.
@@ -3856,10 +3860,9 @@ shop-apps-q4w9z   flux-controller                              2                
 
 - `author`, `openedAt`, `openedBy`: who made the writes, and the write that opened the window, with
   its audit ID.
-- `coAuthors`, `coAuthorCount`: in a [shared window](#sharing-windows-speccommitgrouping), the
-  other people who wrote in it, in the order they joined; each request in `objects` then names who
-  made it in `username`. The list is cut from the last to join when the record would outgrow its
-  limit, before any object is; the count stays exact.
+- `coAuthors`: in a [shared window](#sharing-windows-speccommitgrouping), the other people who
+  wrote in it, at most seven, in the order they joined; each request in `objects` then names who
+  made it in `username`.
 - `changeKey`: the [change](#saving-one-change-of-several) the window collects, omitted for a
   keyless window. The label `configbutler.ai/change-key` carries it too, so a client watches the
   windows of its key with `-l configbutler.ai/change-key=<key>`; a change that split has several.

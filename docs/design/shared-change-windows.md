@@ -324,7 +324,11 @@ an annotation. The departures from the text above:
 - **`attach: Next` binds to the next window of the key that its author opens or joins.** The
   participant check runs when the request would attach, so a save made before its author's first
   write waits, and attaches the moment that write joins the window.
-- **No cap on co-authors.** The window's byte budget bounds them, as it bounds requests.
+- **A commit names at most eight people**: its author and seven co-authors. A ninth person's write
+  closes the window first (close reason `AuthorLimit`) and opens the next window of its key, with
+  them as its author. Eight is already more than a change has in practice, and the bound keeps what
+  the window, its record and the change history keep of people small, without leaving anyone out
+  of a commit they wrote in.
 
 The security paragraph above predates change carriers. `kubectl` can send a key now, with
 `kubectl annotate` of `configbutler.ai/change-key`, and in a `Shared` target anyone who can write

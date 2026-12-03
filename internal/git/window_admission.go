@@ -53,7 +53,7 @@ func (l *branchWorkerEventLoop) admitWrite(event *Event, rekey bool) *footprint 
 	own := l.windows.forWrite(*event)
 	others := l.windows.others(own)
 	if len(others) == 0 {
-		if l.closeForAnotherMessage(event, rekey) {
+		if l.closeBeforeJoining(event, rekey) {
 			own = l.windows.forWrite(*event)
 		}
 		return l.extendedFootprint(own, *event)
@@ -62,7 +62,7 @@ func (l *branchWorkerEventLoop) admitWrite(event *Event, rekey bool) *footprint 
 		for _, other := range others {
 			l.closeBeforeWrite(other, *event, windowFinalizeReasonSingleWindow, "the worker holds one window at a time")
 		}
-		if l.closeForAnotherMessage(event, rekey) {
+		if l.closeBeforeJoining(event, rekey) {
 			own = l.windows.forWrite(*event)
 		}
 		return l.extendedFootprint(own, *event)
@@ -74,7 +74,7 @@ func (l *branchWorkerEventLoop) admitWrite(event *Event, rekey bool) *footprint 
 	write := l.proveEvents(event.GitTargetName, event.GitTargetNamespace, []Event{*event})
 	l.reproveOpenWindows()
 	l.closeConflictingWindows()
-	l.closeForAnotherMessage(event, rekey)
+	l.closeBeforeJoining(event, rekey)
 
 	own = l.windows.forWrite(*event)
 	for _, other := range l.windows.others(own) {

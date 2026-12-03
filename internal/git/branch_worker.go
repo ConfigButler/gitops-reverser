@@ -472,6 +472,9 @@ const (
 	// windowFinalizeReasonMessageChanged closes a window that saves one message before a write that
 	// carries another (save_filing.go): a window has one message, so that write starts the next.
 	windowFinalizeReasonMessageChanged windowFinalizeReason = "message-changed"
+	// windowFinalizeReasonAuthorLimit closes a shared window that names as many people as a commit may
+	// (maxWindowAuthors) before the write of one more (window_sharing.go): that write starts the next.
+	windowFinalizeReasonAuthorLimit windowFinalizeReason = "author-limit"
 )
 
 // closedEarly reports whether a window closed for this reason was cut short by a write outside it, by
@@ -480,7 +483,8 @@ const (
 func (r windowFinalizeReason) closedEarly() bool {
 	switch r {
 	case windowFinalizeReasonPathConflict, windowFinalizeReasonTargetChanged, windowFinalizeReasonUnprovenFootprint,
-		windowFinalizeReasonSingleWindow, windowFinalizeReasonFootprintFallback, windowFinalizeReasonMessageChanged:
+		windowFinalizeReasonSingleWindow, windowFinalizeReasonFootprintFallback, windowFinalizeReasonMessageChanged,
+		windowFinalizeReasonAuthorLimit:
 		return true
 	case windowFinalizeReasonUnspecified, windowFinalizeReasonIdleTimeout, windowFinalizeReasonMaxDuration,
 		windowFinalizeReasonAttachNext, windowFinalizeReasonResyncBeforeApply, windowFinalizeReasonBufferLimit,
@@ -3181,7 +3185,8 @@ func (r windowFinalizeReason) metricLabel() string {
 		windowFinalizeReasonBufferLimit, windowFinalizeReasonResyncBeforeApply, windowFinalizeReasonShutdown,
 		windowFinalizeReasonForeignCommit, windowFinalizeReasonApplyDue, windowFinalizeReasonPathConflict,
 		windowFinalizeReasonFootprintFallback, windowFinalizeReasonTargetChanged, windowFinalizeReasonUnprovenFootprint,
-		windowFinalizeReasonSingleWindow, windowFinalizeReasonMessageChanged, windowFinalizeReasonUnspecified:
+		windowFinalizeReasonSingleWindow, windowFinalizeReasonMessageChanged, windowFinalizeReasonAuthorLimit,
+		windowFinalizeReasonUnspecified:
 		return strings.ReplaceAll(string(r), "-", "_")
 	default:
 		return "unspecified"

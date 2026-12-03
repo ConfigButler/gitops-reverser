@@ -185,6 +185,7 @@ var closeReasons = map[windowFinalizeReason]configv1alpha3.CommitWindowCloseReas
 	windowFinalizeReasonSingleWindow:      configv1alpha3.CommitWindowCloseSingleWindow,
 	windowFinalizeReasonFootprintFallback: configv1alpha3.CommitWindowCloseFootprintFallback,
 	windowFinalizeReasonMessageChanged:    configv1alpha3.CommitWindowCloseMessageChanged,
+	windowFinalizeReasonAuthorLimit:       configv1alpha3.CommitWindowCloseAuthorLimit,
 	windowFinalizeReasonBufferLimit:       configv1alpha3.CommitWindowCloseBufferLimit,
 	windowFinalizeReasonResyncBeforeApply: configv1alpha3.CommitWindowCloseResyncBeforeApply,
 	windowFinalizeReasonForeignCommit:     configv1alpha3.CommitWindowCloseForeignCommit,

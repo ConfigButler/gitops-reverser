@@ -82,7 +82,7 @@ func TestSaveFiling_AMessageWhoseAdoptedWindowClosedSavesTheNextOne(t *testing.T
 	require.Empty(t, event.ChangeKey, "it adopts the keyless window holding x")
 	f.closeNow(f.loop.windows.only())
 
-	f.loop.closeForAnotherMessage(&event, true)
+	f.loop.closeBeforeJoining(&event, true)
 	assert.Empty(t, event.ChangeKey)
 	f.writeWindow(event)
 	assert.Equal(t, "why", f.loop.windows.only().carriedMessage, "the window the write opened saves it")

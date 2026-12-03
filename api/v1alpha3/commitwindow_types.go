@@ -269,11 +269,6 @@ type CommitWindowTruncation struct {
 	// Requests is true when requests were left out of status.objects.
 	// +optional
 	Requests bool `json:"requests,omitempty"`
-
-	// CoAuthors is true when status.coAuthors holds fewer people than
-	// status.coAuthorCount.
-	// +optional
-	CoAuthors bool `json:"coAuthors,omitempty"`
 }
 
 // CommitWindowRequestRef names the CommitRequest that attached to a window.
@@ -292,7 +287,7 @@ type CommitWindowRequestRef struct {
 }
 
 // CommitWindowCloseReason is why a window closed.
-// +kubebuilder:validation:Enum=IdleTimeout;MaxDuration;AttachNext;PathConflict;UnprovenFootprint;TargetChanged;SingleWindow;FootprintFallback;MessageChanged;BufferLimit;ResyncBeforeApply;ForeignCommit;ApplyDue;Shutdown
+// +kubebuilder:validation:Enum=IdleTimeout;MaxDuration;AttachNext;PathConflict;UnprovenFootprint;TargetChanged;SingleWindow;FootprintFallback;MessageChanged;AuthorLimit;BufferLimit;ResyncBeforeApply;ForeignCommit;ApplyDue;Shutdown
 type CommitWindowCloseReason string
 
 const (
@@ -319,6 +314,9 @@ const (
 	// CommitWindowCloseMessageChanged means a write carried another commit
 	// message than the one the window saves.
 	CommitWindowCloseMessageChanged CommitWindowCloseReason = "MessageChanged"
+	// CommitWindowCloseAuthorLimit means a ninth person wrote in a shared
+	// window, which names at most eight.
+	CommitWindowCloseAuthorLimit CommitWindowCloseReason = "AuthorLimit"
 	// CommitWindowCloseBufferLimit means the branch held as much as it may.
 	CommitWindowCloseBufferLimit CommitWindowCloseReason = "BufferLimit"
 	// CommitWindowCloseResyncBeforeApply means a resync of the GitTarget.
@@ -389,10 +387,10 @@ type CommitWindowStatus struct {
 	// CoAuthors are the other people who wrote in the window, in the order of
 	// their first write, when its GitTarget shares windows
 	// (spec.commit.grouping "Shared"). The commit names each in a
-	// Co-authored-by trailer. Omitted when status.author made every write.
-	// Cut from the last to keep the CommitWindow within its size limit;
-	// status.truncated says so.
+	// Co-authored-by trailer, at most seven. Omitted when status.author made
+	// every write.
 	// +optional
+	// +kubebuilder:validation:MaxItems=7
 	// +listType=atomic
 	CoAuthors []CommitWindowAuthor `json:"coAuthors,omitempty"`
 
@@ -432,11 +430,6 @@ type CommitWindowStatus struct {
 	// Exact, even when requests are left out of status.objects.
 	// +optional
 	RequestCount int32 `json:"requestCount,omitempty"`
-
-	// CoAuthorCount is how many co-authors the window has. Exact, even when
-	// status.coAuthors is cut.
-	// +optional
-	CoAuthorCount int32 `json:"coAuthorCount,omitempty"`
 
 	// Objects are the objects the window's writes changed, in the order they
 	// were first written. Cut to keep the CommitWindow within its size

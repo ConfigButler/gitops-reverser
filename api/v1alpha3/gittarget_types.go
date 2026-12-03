@@ -279,7 +279,9 @@ type GitTargetCommitSpec struct {
 	//   without a key to an object a keyed window holds joins that window.
 	//   The first writer is the commit's author, and everyone else who wrote
 	//   in it gets a Co-authored-by trailer. Any of them can save the
-	//   window; a save from someone who wrote nothing in it is refused.
+	//   window; a save from someone who wrote nothing in it is refused. A
+	//   commit names at most eight people: a ninth person's write closes the
+	//   window first, and opens the next one with that person as author.
 	//
 	// Omitted, "PerAuthor". Only writes whose author is known share a window.
 	// Changing it closes the windows already open.

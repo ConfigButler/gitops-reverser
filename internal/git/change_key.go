@@ -155,11 +155,6 @@ type changeHistory struct {
 	seq     uint64
 }
 
-// maxParticipantsPerClosedWindow bounds the people remembered of one closed shared window, its author
-// first. A save of someone past the bound that reaches no window lists none of the change's earlier
-// windows; the window's commit and record still credit them.
-const maxParticipantsPerClosedWindow = 32
-
 // closedWindows is the windows of one change that closed, oldest first, and when the last one did, in
 // the order of every change's closes.
 type closedWindows struct {
@@ -168,8 +163,9 @@ type closedWindows struct {
 }
 
 // closedWindow is one closed window of a change, and the people who wrote in it when it was shared: a
-// save of theirs that reaches no window finishes the shared change (sharedChangeOf). They are
-// forgotten with the window, so what a change remembers is bounded by its windows.
+// save of theirs that reaches no window finishes the shared change (sharedChangeOf). They are at most
+// maxWindowAuthors, and are forgotten with the window, so what a change remembers is bounded by its
+// windows.
 type closedWindow struct {
 	name         WindowName
 	participants []string
@@ -199,9 +195,6 @@ func (h *changeHistory) closed(window *openWindow) {
 	if window.shared {
 		closed.participants = append(closed.participants, window.Author)
 		for _, user := range window.coAuthors {
-			if len(closed.participants) == maxParticipantsPerClosedWindow {
-				break
-			}
 			closed.participants = append(closed.participants, user.Username)
 		}
 	}

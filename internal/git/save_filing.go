@@ -76,17 +76,18 @@ func (l *branchWorkerEventLoop) keyMessageWrite(event *Event) bool {
 	return true
 }
 
-// closeForAnotherMessage closes the window the write would join when it saves another message: a
-// window has one message, so the second message's content must not commit under the first's message,
-// nor the first's under the second's (message_changed). A write keyed by keyMessageWrite is keyed
-// again once the window that held its object is gone, whichever close took it: this one, or one
-// admitWrite made before. Keyed again, it may land in another window that saves another message, the
-// author's keyless window say, which closes too: the check runs on every window the write would join,
-// until it joins one that saves its message, or none. It reports whether it closed one.
+// closeBeforeJoining closes the window the write would join when it may not: when the window saves
+// another message than the write carries, since a window has one message and each message commits the
+// content written with it (message_changed), and when the write's author would be one person too many
+// in a shared window (author_limit, window_sharing.go). A write keyed by keyMessageWrite is keyed
+// again once the window that held its object is gone, whichever close took it: one here, or one
+// admitWrite made before. Keyed again, it may land in another window it may not join, the author's
+// keyless window say, which closes too: the check runs on every window the write would join, until it
+// may join one, or none is left. It reports whether it closed one.
 //
 // admitWrite calls it after every proof, like every other close before a write.
-func (l *branchWorkerEventLoop) closeForAnotherMessage(event *Event, rekey bool) bool {
-	if event.Message == "" || event.Attribution != AttributionResolved {
+func (l *branchWorkerEventLoop) closeBeforeJoining(event *Event, rekey bool) bool {
+	if event.Attribution != AttributionResolved {
 		return false
 	}
 	closed := false
@@ -97,12 +98,20 @@ func (l *branchWorkerEventLoop) closeForAnotherMessage(event *Event, rekey bool)
 			event.ChangeKey = l.windows.changeKeyForMessage(*event)
 		}
 		window := l.windows.forWrite(*event)
-		if window == nil || !window.savesAnotherMessage(event.Message) {
+		if window == nil {
 			return closed
 		}
 		// Each turn closes a window, so the loop ends.
-		l.closeBeforeWrite(window, *event, windowFinalizeReasonMessageChanged,
-			"the write carries another commit message than the one the window saves")
+		switch {
+		case event.Message != "" && window.savesAnotherMessage(event.Message):
+			l.closeBeforeWrite(window, *event, windowFinalizeReasonMessageChanged,
+				"the write carries another commit message than the one the window saves")
+		case window.fullFor(*event):
+			l.closeBeforeWrite(window, *event, windowFinalizeReasonAuthorLimit,
+				"the write's author would be one person more than a commit names")
+		default:
+			return closed
+		}
 		closed = true
 	}
 }

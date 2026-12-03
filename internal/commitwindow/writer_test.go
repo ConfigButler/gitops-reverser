@@ -828,28 +828,3 @@ func TestWriter_RecordsWhoWroteInASharedWindow(t *testing.T) {
 		assert.Equal(t, "jane", status.Author.Username)
 	}
 }
-
-// A shared window's co-authors are cut too, from the last to join, before any object: the count stays
-// exact and status.truncated says so.
-func TestFitStatus_CutsCoAuthorsBeforeObjects(t *testing.T) {
-	open := opened("crowd", time.Now(), configMapWrite("web", "a1"))
-	open.Shared = true
-	r := newRecord(open, 1)
-	r.apply(open)
-	for i := range 6000 {
-		joined := wrote("crowd", time.Now(), configMapWrite("web", "a"+itoa(i+2)))
-		joined.CoAuthor = "person-" + strings.Repeat("p", 60) + itoa(i)
-		r.apply(joined)
-	}
-	status := r.snapshot()
-	fitStatus(&status)
-
-	assert.LessOrEqual(t, statusSize(&status), maxStatusBytes)
-	require.NotNil(t, status.Truncated)
-	assert.True(t, status.Truncated.CoAuthors)
-	assert.False(t, status.Truncated.Objects, "the object stays")
-	assert.Equal(t, int32(6000), status.CoAuthorCount, "the count stays exact")
-	assert.Less(t, len(status.CoAuthors), 6000)
-	assert.Equal(t, "person-"+strings.Repeat("p", 60)+"0", status.CoAuthors[0].Username, "the first to join stay")
-	assert.Len(t, status.Objects, 1)
-}

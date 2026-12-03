@@ -374,8 +374,8 @@ func TestSaveFiling_AMessageNeverJoinsAWindowThatSavesAnother(t *testing.T) {
 	require.Len(t, filer.filed, 3, "one save per message")
 }
 
-// What a change remembers of the people in its closed shared windows goes with those windows, and is
-// bounded per window: a key reused by ever new people does not grow it.
+// What a change remembers of the people in its closed shared windows goes with those windows: a key
+// reused by ever new people does not grow it.
 func TestChangeHistory_ParticipantsAreForgottenWithTheirWindows(t *testing.T) {
 	var history changeHistory
 	for i := range 3 * maxEarlierWindowsPerChange {
@@ -383,11 +383,9 @@ func TestChangeHistory_ParticipantsAreForgottenWithTheirWindows(t *testing.T) {
 			name: "w" + strconv.Itoa(i), GitTarget: echoTarget, GitTargetNamespace: "default",
 			ChangeKey: "checkout-limits", shared: true, Author: "author-" + strconv.Itoa(i),
 		}
-		for j := range 2 * maxParticipantsPerClosedWindow {
-			window.coAuthors = append(
-				window.coAuthors,
-				UserInfo{Username: "co-" + strconv.Itoa(i) + "-" + strconv.Itoa(j)},
-			)
+		for j := range maxWindowAuthors - 1 {
+			window.coAuthors = append(window.coAuthors,
+				UserInfo{Username: "co-" + strconv.Itoa(i) + "-" + strconv.Itoa(j)})
 		}
 		history.closed(window)
 	}
@@ -400,7 +398,7 @@ func TestChangeHistory_ParticipantsAreForgottenWithTheirWindows(t *testing.T) {
 			remembered += len(window.participants)
 		}
 	}
-	assert.Equal(t, maxEarlierWindowsPerChange*maxParticipantsPerClosedWindow, remembered)
+	assert.Equal(t, maxEarlierWindowsPerChange*maxWindowAuthors, remembered)
 
 	save := func(author string) *pendingCommitRequest {
 		return &pendingCommitRequest{
@@ -412,8 +410,60 @@ func TestChangeHistory_ParticipantsAreForgottenWithTheirWindows(t *testing.T) {
 	assert.True(t, history.sharedChangeOf(save("author-"+last)))
 	assert.True(t, history.sharedChangeOf(save("co-"+last+"-0")))
 	assert.False(t, history.sharedChangeOf(save("author-0")), "forgotten with its window")
-	assert.False(t, history.sharedChangeOf(save("co-"+last+"-"+strconv.Itoa(maxParticipantsPerClosedWindow))),
-		"past the bound")
+}
+
+// people is n writers' names: person-1 to person-n.
+func people(n int) []string {
+	var names []string
+	for i := 1; i <= n; i++ {
+		names = append(names, "person-"+strconv.Itoa(i))
+	}
+	return names
+}
+
+// A commit names at most eight people. The ninth person's write closes the full window first, with
+// AuthorLimit, and opens the next window of the same key with them as its author; anyone already in
+// the window keeps writing in it.
+func TestWindowSharing_ANinthPersonStartsTheNextWindow(t *testing.T) {
+	f := newSharingFixture(t, "sharing-author-limit")
+	reader := captureInfo(f.worker)
+	eight := people(maxWindowAuthors)
+
+	for _, person := range eight {
+		f.writeAs(person, "checkout-limits", "x", person)
+	}
+	f.writeAs(eight[3], "checkout-limits", "z", "z2") // a participant writes on
+	full := f.loop.windows.only()
+	require.NotNil(t, full)
+	assert.Len(t, full.coAuthors, maxWindowAuthors-1)
+
+	f.writeAs("person-9", "checkout-limits", "x", "x9")
+	next := f.loop.windows.only()
+	require.NotNil(t, next)
+	assert.NotSame(t, full, next, "the full window closed")
+	assert.Equal(t, "person-9", next.Author)
+	assert.Equal(t, "checkout-limits", next.ChangeKey, "the same change")
+	assert.Empty(t, next.coAuthors)
+	assert.Len(t, reader.matching(`"msg"="Finalizing open commit window" "reason"="author-limit"`), 1)
+
+	closed := f.loop.pendingWrites[len(f.loop.pendingWrites)-1]
+	assert.Equal(t, "person-1", closed.Author())
+	assert.Len(t, closed.CoAuthors, maxWindowAuthors-1, "the closed commit names all eight")
+}
+
+// A save attached to a window an AuthorLimit closed is told why its window closed early.
+func TestWindowSharing_ASaveOfAFullWindowIsToldItClosedEarly(t *testing.T) {
+	f := newSharingFixture(t, "sharing-author-limit-save")
+	for _, person := range people(maxWindowAuthors) {
+		f.writeAs(person, "", "x", person)
+	}
+	serviceAttach(f.loop, sharedReq("save-1", "person-1", ""))
+	f.writeAs("person-9", "", "z", "z9")
+	f.loop.pushPending()
+
+	result := keyedOutcome(t, f.worker, "save-1")
+	assert.Equal(t, FinalizeCommitted, result.Outcome)
+	assert.Equal(t, WindowClosedEarlyAuthorLimit, result.WindowClosedEarly)
 }
 
 // A window pays for what it keeps of the people who write in it: each request record's username, and

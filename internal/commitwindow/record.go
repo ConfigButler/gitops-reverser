@@ -200,9 +200,8 @@ func holdsRequest(requests []v1alpha3.CommitWindowObjectRequest, request v1alpha
 // to fit (fitStatus), outside the writer's lock.
 func (r *record) snapshot() v1alpha3.CommitWindowStatus {
 	status := *r.status.DeepCopy()
-	status.ObjectCount = int32(len(r.objects))          //nolint:gosec // bounded by the worker's memory
-	status.RequestCount = int32(len(r.requests))        //nolint:gosec // bounded by the worker's memory
-	status.CoAuthorCount = int32(len(status.CoAuthors)) //nolint:gosec // bounded by the worker's memory
+	status.ObjectCount = int32(len(r.objects))   //nolint:gosec // bounded by the worker's memory
+	status.RequestCount = int32(len(r.requests)) //nolint:gosec // bounded by the worker's memory
 	status.Objects = make([]v1alpha3.CommitWindowObject, len(r.objects))
 	for i, object := range r.objects {
 		status.Objects[i] = *object.DeepCopy()

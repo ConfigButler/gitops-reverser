@@ -320,6 +320,8 @@ func windowClosedEarlyNote(closedEarly string) string {
 		return "the branch worker fell back to one window at a time"
 	case git.WindowClosedEarlyMessageChanged:
 		return "a write of the same change carried another commit message"
+	case git.WindowClosedEarlyAuthorLimit:
+		return "a ninth person wrote in it, and a commit names at most eight"
 	default:
 		return ""
 	}

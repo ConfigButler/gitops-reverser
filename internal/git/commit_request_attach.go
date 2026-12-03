@@ -157,6 +157,7 @@ const (
 	WindowClosedEarlySingleWindow      = "single_window"
 	WindowClosedEarlyFootprintFallback = "footprint_fallback"
 	WindowClosedEarlyMessageChanged    = "message_changed"
+	WindowClosedEarlyAuthorLimit       = "author_limit"
 )
 
 // AttachCommitRequest is the "attach this CommitRequest to the author's window, with its
