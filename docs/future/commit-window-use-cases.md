@@ -149,8 +149,11 @@ Not on this plan:
   review asked to bring crash tests at the publication boundaries, and a recovery contract for
   saves, forward. Durable queues stay off the agenda for now, for reasons outside this page;
 - precision below one object (G4);
-- a commit across `GitTarget`s ([statement 3](#3-one-queue-per-branch-a-commit-stays-within-one-gittarget));
-- declared windows: clients never create a `CommitWindow`.
+- a commit across `GitTarget`s ([statement 3](#3-one-queue-per-branch-a-commit-stays-within-one-gittarget)).
+
+Rejected (2026-12-03): declared or editable windows. A `CommitRequest` is the only kind a client
+writes, and a `CommitWindow` stays a record the operator writes
+([why](decision-commitrequest-and-commitwindow.md#declared-windows-rejected)).
 
 ### Open decision: how far cross-target concurrency reaches
 

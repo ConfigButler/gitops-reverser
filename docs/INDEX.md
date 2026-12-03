@@ -227,7 +227,8 @@ the `CommitRequest` that finished it, and where each commit-window concept lives
 [`decision-commit-windows-per-gittarget.md`](future/decision-commit-windows-per-gittarget.md)
 records why a commit never spans `GitTarget`s (decided 2026-12-01), and
 [`decision-commitrequest-and-commitwindow.md`](future/decision-commitrequest-and-commitwindow.md)
-why `CommitRequest` and `CommitWindow` stay two kinds, and why the window keeps its name.
+why `CommitRequest` and `CommitWindow` stay two kinds, why clients never declare or edit a window,
+and why the window keeps its name.
 [`ha-gittarget-distribution-plan.md`](future/ha-gittarget-distribution-plan.md) owns the durable
 journal, publication recovery, outage retention, and persistence/HA rollout. The branch worker
 event model owns execution semantics and the Git operation-deadline fix; its publication retry

@@ -407,3 +407,6 @@ serve.
   (U3), on the footprint rules of [concurrent author windows](concurrent-author-windows.md).
 - **Not a lock.** A key is still a name. A key used again later starts a new change in all but name.
 - **Not below one object.** Fields of one object still go to one window.
+- **Not a way to declare or edit a window.** A client acts on a window only through a save; a
+  `CommitWindow` stays a record the operator writes
+  ([decision](../future/decision-commitrequest-and-commitwindow.md#declared-windows-rejected)).
