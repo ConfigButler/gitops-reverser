@@ -388,30 +388,86 @@ func TestSaveFiling_AManualSaveCannotTakeAFiledWindow(t *testing.T) {
 		"the annotation's message\n"))
 }
 
-// A person's save already waiting when a write's message files a save does not take that window
-// either: it waits for the next window of its change, and the filed request attaches.
-func TestSaveFiling_AWaitingManualSaveLeavesAFiledWindowAlone(t *testing.T) {
-	f, filer := newFilingFixture(t, "filing-manual-waiting")
-	manual := attachReq("alice", time.Hour)
+// A person's save already waiting for its change when a write's message opens that change's window and
+// files a save for it: the write's own message wins, so the person's save can no longer have the window.
+// It is refused at once with SaveInProgress, as it would be had it been made after the write, and the
+// log names the save that took its place. Left waiting, it found no window of its own, ran out its
+// attachTimeout and ended NoOpenWindow; with whenNothingToCommit: CommitEmpty it then recorded its
+// message in an empty commit beside the commit of the real edits, a history that claims a change that
+// never happened under that message.
+func TestSaveFiling_AWriteMessageRefusesTheWaitingSaveItOvertakes(t *testing.T) {
+	f, filer := newFilingFixture(t, "filing-overtaken")
+	clock := useTestClock(f.worker)
+	reader := captureInfo(f.worker)
+	manual := attachReq("alice", 5*time.Second)
 	manual.Attribution = AttributionResolved
 	manual.ChangeKey, manual.Message = "checkout-limits", "the person's message"
+	manual.CommitEmpty = true
 	serviceAttach(f.loop, manual)
+	_, resolved := outcome(t, f.worker)
+	require.False(t, resolved, "precondition: the person's save waits for a window")
 
 	write := carrying(attributedEcho("x", "x2"), "the annotation's message", MessageFromCommitMessage)
 	write.ChangeKey = "checkout-limits"
 	f.writeWindow(write)
-	f.loop.endWake(0)
 	require.Len(t, filer.filed, 1)
 	window := f.loop.windows.only()
 	require.NotNil(t, window)
-	assert.Nil(t, window.pendingCR, "the waiting request did not take the filed window")
-	_, resolved := outcome(t, f.worker)
-	assert.False(t, resolved, "it still waits")
 
+	result, resolved := outcome(t, f.worker)
+	require.True(t, resolved, "refused at the write, not left to run out its attachTimeout")
+	assert.Equal(t, FinalizeSaveInProgress, result.Outcome)
+	assert.Nil(t, result.Window, "it attached to no window")
+	assert.Empty(t, result.EarlierWindows, "it finished no change")
+	assert.NotContains(t, f.loop.pendingCRs, manual.id(), "nothing of it is left to expire")
+	assert.Len(t, reader.matching(`"msg"="CommitRequest refused: a write's commit message filed a save for `+
+		`the window it waited for" "request"="default/save" "earlier"="default/`+window.name+`"`), 1,
+		"the log names the save that took the window")
+	assert.Nil(t, window.pendingCR)
+	assert.True(t, window.awaitsFiledRequest(), "the window stays reserved for the save the write filed")
+
+	clock.advance(10 * time.Second) // past the person's attachTimeout: nothing of theirs comes due
+	timerWake(f.loop)
 	save := filedRequest(filer.filed[0])
 	serviceAttach(f.loop, save)
-	require.NotNil(t, window.pendingCR)
+	require.NotNil(t, window.pendingCR, "the filed request attaches")
 	assert.Equal(t, save.Name, window.pendingCR.Name)
+	f.loop.finalizeOpenWindowWithReason(windowFinalizeReasonShutdown)
+	f.loop.endWake(0)
+	f.loop.pushPending()
+
+	filed, ok := filedOutcome(t, f.worker, save)
+	require.True(t, ok)
+	require.NoError(t, filed.Err)
+	assert.Equal(t, FinalizeCommitted, filed.Outcome)
+	assert.True(t, strings.HasPrefix(gitIn(t, f.repoDir, "log", "-1", "--format=%B", "main"),
+		"the annotation's message\n"), "the edits commit under the write's message")
+	assert.NotContains(t, gitIn(t, f.repoDir, "log", "--format=%B", "main"), "the person's message",
+		"and no empty commit records the refused save's message")
+}
+
+// A write's message refuses only the waiting saves that would have taken its window: another author's
+// save, and the same author's save of another change, keep waiting for windows of their own.
+func TestSaveFiling_AWriteMessageLeavesSavesOfOtherWindowsWaiting(t *testing.T) {
+	f, filer := newFilingFixture(t, "filing-overtaken-others")
+	bobs := keyedReq("bob-save", "bob", "checkout-limits")
+	bobs.Attribution = AttributionResolved
+	otherKey := keyedReq("other-key", "alice", "pricing")
+	otherKey.Attribution = AttributionResolved
+	serviceAttach(f.loop, bobs)
+	serviceAttach(f.loop, otherKey)
+
+	write := carrying(attributedEcho("x", "x2"), "the annotation's message", MessageFromCommitMessage)
+	write.ChangeKey = "checkout-limits"
+	f.writeWindow(write)
+	require.Len(t, filer.filed, 1)
+
+	for _, req := range []*AttachCommitRequest{bobs, otherKey} {
+		_, resolved := f.worker.LookupCommitRequestOutcome(req.Namespace, req.Name, req.UID)
+		assert.False(t, resolved, "%s still waits", req.Name)
+		assert.Contains(t, f.loop.pendingCRs, req.id(), req.Name)
+	}
+	assert.Nil(t, f.loop.windows.only().pendingCR)
 }
 
 // Another message closes only its own window. The close comes after the write's proof, like every

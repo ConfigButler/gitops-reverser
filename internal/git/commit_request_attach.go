@@ -359,6 +359,12 @@ func (p *pendingCommitRequest) matchesWindow(w *openWindow) bool {
 	if (p.boundWindow != "" || w.awaitsFiledRequest()) && w.name != p.boundWindow {
 		return false
 	}
+	return p.wouldSave(w)
+}
+
+// wouldSave reports whether the request may save the window by its GitTarget, author and change key,
+// whichever request the window is reserved for: the window it would attach to, were it not taken.
+func (p *pendingCommitRequest) wouldSave(w *openWindow) bool {
 	return p.saves(w) && p.changeKey == w.ChangeKey
 }
 

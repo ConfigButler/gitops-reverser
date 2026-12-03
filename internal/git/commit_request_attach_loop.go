@@ -311,7 +311,7 @@ func (l *branchWorkerEventLoop) saveInProgress(pcr *pendingCommitRequest, attach
 // or another participant's save of a shared window, which carries one message. "" when there is none.
 func (s *commitWindows) savedBefore(pcr *pendingCommitRequest) string {
 	for _, window := range s.windows {
-		if !pcr.saves(window) || pcr.changeKey != window.ChangeKey {
+		if !pcr.wouldSave(window) {
 			continue
 		}
 		if window.awaitsFiledRequest() {
@@ -576,8 +576,9 @@ func (l *branchWorkerEventLoop) resolveCommitRequest(id commitRequestID, result 
 		result.Branch = l.w.Branch
 	}
 	pcr := l.pendingCRs[id]
-	if pcr != nil && result.Err == nil {
+	if pcr != nil && result.Err == nil && result.Outcome != FinalizeSaveInProgress {
 		// A request that ends without a window, or before its window closed, finishes its change here.
+		// A refused one saved nothing, and leaves the change to the save that took its place.
 		l.finishChange(pcr)
 	}
 	if pcr != nil && pcr.closedEarlyBy != "" {

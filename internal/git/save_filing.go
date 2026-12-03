@@ -148,6 +148,7 @@ func (l *branchWorkerEventLoop) fileCarriedSave(window *openWindow, event Event)
 	window.carriedMessage = event.Message
 	window.pendingMessage = event.Message
 	l.windows.charge(window, attachCharge(event.Message))
+	l.refuseOvertakenSaves(window)
 	if l.w.saveFiler == nil {
 		return
 	}
@@ -170,6 +171,26 @@ func (l *branchWorkerEventLoop) fileCarriedSave(window *openWindow, event Event)
 		MessageFrom:        event.MessageFrom,
 		AuditID:            auditID,
 	})
+}
+
+// refuseOvertakenSaves refuses, with SaveInProgress, every waiting request that would have attached to
+// window, which a write's message just reserved for the save it filed. The write's own message wins
+// (docs/design/change-carriers.md), so such a request can no longer have this window; left waiting, it
+// would find no window of its own, end NoOpenWindow, and with whenNothingToCommit: CommitEmpty record
+// its message in an empty commit beside the real edits. It is refused at once instead, as it would have
+// been, naming the same save, had it been registered after the write.
+func (l *branchWorkerEventLoop) refuseOvertakenSaves(window *openWindow) {
+	now := l.w.now()
+	filed := window.GitTargetNamespace + "/" + window.name
+	for _, pcr := range l.pendingCRs {
+		if pcr.boundWindow != "" || !pcr.waiting(now) || !pcr.wouldSave(window) {
+			continue
+		}
+		l.w.Log.Info("CommitRequest refused: a write's commit message filed a save for the window it waited for",
+			"request", pcr.id.Namespace+"/"+pcr.id.Name, "earlier", filed,
+			"author", pcr.author.Username, "changeKey", pcr.changeKey)
+		l.resolveCommitRequest(pcr.id, FinalizeResult{Outcome: FinalizeSaveInProgress})
+	}
 }
 
 // maxFiledWindowsClosed bounds the windows remembered as closed before their filed request attached.
