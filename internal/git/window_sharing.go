@@ -145,11 +145,23 @@ func withCoAuthors(message string, coAuthors []UserInfo) string {
 	if body == "" {
 		return lines + end
 	}
-	paragraphs := strings.Split(body, "\n\n")
-	if len(paragraphs) > 1 && isTrailerParagraph(paragraphs[len(paragraphs)-1]) {
+	if last, ok := lastParagraph(body); ok && isTrailerParagraph(last) {
 		return body + "\n" + lines + end
 	}
 	return body + "\n\n" + lines + end
+}
+
+// lastParagraph returns what follows the last blank line of body, and false when body has no blank
+// line. A blank line is empty or holds only spaces and tabs, and a run of them separates paragraphs as
+// one does, as git reads them.
+func lastParagraph(body string) (string, bool) {
+	lines := strings.Split(body, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if strings.TrimSpace(lines[i]) == "" {
+			return strings.Join(lines[i+1:], "\n"), true
+		}
+	}
+	return "", false
 }
 
 // isTrailerParagraph reports whether paragraph is a block of trailers, as git reads one: it opens with a

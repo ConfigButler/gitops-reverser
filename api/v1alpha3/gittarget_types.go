@@ -249,9 +249,9 @@ type GitTargetCommitSpec struct {
 	// Window sets when this GitTarget's commit windows close, and whether other
 	// people's writes join them. A window opens on an author's first write and
 	// collects that author's writes until idleTimeout passes without one, or
-	// maxDuration after it opened, whichever comes first. A change applies to
-	// windows opened afterward. A CommitRequest attached to a window replaces
-	// both timers for that window.
+	// maxDuration after it opened, whichever comes first. A change to the
+	// timers applies to windows opened afterward. A CommitRequest attached to
+	// a window replaces both timers for that window.
 	// +optional
 	Window *CommitWindowSettings `json:"window,omitempty"`
 
@@ -321,15 +321,16 @@ type CommitWindowSettings struct {
 	//
 	// - "Separate": into a window of their own, so each commit has one
 	//   author. The open window stays open beside it while the two provably
-	//   touch different files, and closes first otherwise. A kustomize
-	//   folder, a file of several objects or a placement template proves
-	//   nothing, so there people's windows close one another.
-	// - "Join": into the open window of its change key, or the one without
-	//   a key. The first writer is the commit's author, and everyone after
-	//   gets a Co-authored-by trailer. Any of them can save the window; a
-	//   save from someone who wrote nothing in it is refused. A commit names
-	//   at most eight people: a ninth person's write closes the window
-	//   first, and opens the next one with that person as author.
+	//   touch different files, and closes first otherwise: in a kustomize
+	//   folder, a file of several objects or a placement template, people's
+	//   windows close one another.
+	// - "Join": into the open window of its change key, or of none. A write
+	//   without a key to an object a keyed window holds joins that window.
+	//   The first writer is the commit's author; everyone after gets a
+	//   Co-authored-by trailer. Any of them can save the window; a save from
+	//   someone who wrote nothing in it is refused. A commit names at most
+	//   eight people: a ninth person's write closes the window and opens
+	//   the next.
 	//
 	// Omitted, "Separate". Only writes whose author is known join. Changing
 	// it closes the windows already open.

@@ -394,7 +394,8 @@ metadata:
     - kind: GitTarget                      # as a CommitWindow is owned
 spec:
   gitTargetRef: {name: shop-main}
-  message: scale checkout to 6 for the peak (INC-4211)   # changeKey when the write named or adopted one
+  message: scale checkout to 6 for the peak (INC-4211)
+  # changeKey: checkout-limits             # only when the write named a key, or joined a keyed window
 ```
 
 From then on the ordinary `CommitRequest` machinery serves it: status, `Ready` reasons, the link to
