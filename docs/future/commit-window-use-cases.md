@@ -109,9 +109,13 @@ they do not hold the release back; they ship in whichever release follows their 
    settings editor): how often a change splits into several windows, and how long a save waits for
    its commit. This needs no new metrics or labels:
    - **Splits:** the close reason `change_key_changed` (`ChangeKeyChanged` on the record), which the
-     [one-window rule](../design/commit-window-grouping.md#build-plan) adds, counts how often one
-     person's keys interleave: the evidence for whether concurrent runs under one identity (U6) ever
-     need support. Late saves show as `outcome="no_window"` on `commit_requests_total`.
+     [one-window rule](../design/commit-window-grouping.md#build-plan) adds, counts key transitions.
+     That is a signal to investigate, not a count of splits: one change followed by the next before
+     the first one's timer ran out closes the same way, and so do two people's keys under `Join`. A
+     real split shows in the records or the logs as one author's `A`, `B`, `A` under `Separate`, which
+     is the evidence for whether concurrent runs under one identity (U6) ever need support.
+     `outcome="no_window"` on `commit_requests_total` is a signal in the same way: it counts late
+     saves, and saves that never had a write.
    - **Save wait:** `commit_request_duration_seconds` and the stage durations.
    - **Anything else** is read ad hoc from the decision logs.
 
@@ -477,7 +481,9 @@ note in [configuration.md](../configuration.md).
 
 ### Still to settle
 
-Situations a design has to answer before it is built. Each row names the decision it tests.
+Research questions for later work, not prerequisites of the
+[grouping build](../design/commit-window-grouping.md#build-plan), whose own cases are its sequences.
+Each row names the decision it tests.
 
 | Situation | Decision it tests |
 | --- | --- |
@@ -487,14 +493,14 @@ Situations a design has to answer before it is built. Each row names the decisio
 
 ## What else could a window group by
 
-The [grouping proposal](../design/commit-window-grouping.md) recommends one open window per
-**commit group** (one author on one target, or everyone where authors share), so a change key starts
-the group's next window instead of opening a second one, and `window.otherAuthors` as the policy.
+The [grouping decision](../design/commit-window-grouping.md) gives each **commit group** (one
+author on one target, or everyone where authors share) one open window, so a change key starts the
+group's next window instead of opening a second one, with `window.otherAuthors` as the policy.
 Namespace and label grouping would bring back several windows per author, so they wait for a use
-case strong enough to need that; templates are outside the proposal.
-[Shorter timing defaults](../design/commit-window-timing-defaults.md) are a separate
-decision. The comparison below keeps the earlier reasoning;
-[shared windows](../design/shared-change-windows.md#as-built) already revise its single-author restriction.
+case strong enough to need that; it adds no template.
+[Timing defaults](../design/commit-window-timing-defaults.md) are a separate decision. The
+comparison below keeps the earlier reasoning; [shared windows](../design/shared-change-windows.md#as-built)
+already revise its single-author restriction.
 
 Today a window is keyed by **(`GitTarget`, author, change key)**; this section was written when it was
 **(`GitTarget`, author)**, and the change key is the finer key it arrived at. The author is whoever the audit fact named,
@@ -558,8 +564,8 @@ give:
    made after the save can still be in, when it reached the queue before the save did
    ([A2](#a2-the-branch-queue-sees-inputs-in-the-order-the-api-server-accepted-them)).
 2. **A boundary:** writes that belong to another change, or to none, stay out of the commit, unless
-   they changed an object the change holds. The [grouping proposal](../design/commit-window-grouping.md#rules)
-   would narrow this to writes of another change: an author's keyless writes join their open window.
+   they changed an object the change holds. The [grouping decision](../design/commit-window-grouping.md#rules)
+   narrows this, once built, to writes of another change: an author's keyless writes join their open window.
 3. **A message that belongs to the change**, not to whatever window happened to be open.
 4. **An account:** every commit says which writes it holds (the trailers below), so a write that
    missed its change is visible instead of silent.

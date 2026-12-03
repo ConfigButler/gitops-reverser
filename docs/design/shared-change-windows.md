@@ -183,10 +183,10 @@ in Git needs the template data of [question 3](#questions-answered).
 
 ## Why a mode, and not a list of dimensions
 
-The [grouping proposal](commit-window-grouping.md) recommends replacing this author policy before release
-with `window.otherAuthors: Separate | Join`, beside the timers, and one open window per group.
-It defers namespace and object-label dimensions, and leaves templates outside the proposal.
-The mode below describes this feature's original scope.
+The [grouping decision](commit-window-grouping.md) put this author policy beside the timers before
+release, as `window.otherAuthors: Separate | Join`, and gives each group one open window. It defers
+namespace and object-label dimensions, and adds no template. The mode below describes this
+feature's original scope.
 
 The first sketch was `grouping.by: [author, changeKey]`, with author as one option among others.
 Only one combination is new: dropping `author` while keeping the key. Dropping both groups everyone

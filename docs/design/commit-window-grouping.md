@@ -15,8 +15,8 @@ The decision, in three parts:
 3. **`spec.commit.window.otherAuthors: Separate | Join`**, beside the timers, in place of the
    scalar `grouping: PerAuthor | Shared` before it reaches a release.
 
-Namespace and label grouping stay deferred, and [shorter timing defaults](commit-window-timing-defaults.md)
-are a separate proposal. This narrows the [grouping discussion](../future/commit-window-use-cases.md#what-else-could-a-window-group-by)
+Namespace and label grouping stay deferred, and [timing defaults](commit-window-timing-defaults.md)
+are decided separately (the target's `maxDuration` stays `1m`). This narrows the [grouping discussion](../future/commit-window-use-cases.md#what-else-could-a-window-group-by)
 and builds on [shared windows](shared-change-windows.md#as-built).
 
 ## Use cases
@@ -49,8 +49,9 @@ right and only the grouping is worse, which is the kind of cost
 how a change is cut into commits, never what Git converges to. An identity per run avoids the split
 under `Separate`, but it is a workaround, not an equivalent: a service account names the actor
 correctly, a key would name the run, and under `Join` separate identities share a window anyway.
-The API already carries the key on writes and on saves, so supporting U6 later would be an opt-in
-change to the worker, not to the API.
+Writes and saves already carry the key, so a later U6 would have its input. It would still need a
+way to opt into different grouping, which is a new setting, and the multi-window save contract
+deferred below.
 
 ## Today: a change key opens a window of its own
 
@@ -88,7 +89,7 @@ it, and is fixed under either model ([below](#fix-either-way-a-save-overtaken-by
 The deferred "keyless save over several windows" (below) also exists only because of this. It
 would need several commits per save, and `status.commit` holds one.
 
-## Proposal: one open window per group
+## One open window per group
 
 ### Groups
 
@@ -151,8 +152,11 @@ lets a save check that it finishes the change it means.
   non-participant's `Next` closes nothing, so it cannot cut other people's commit; its first write
   then joins the window they are in, earlier work included ([S7](#sequences)). A clean start is
   guaranteed under `Separate` only.
-- **Saves take turns per person, and attach one per window** (`SaveInProgress`), as today:
-  - A person's second save is refused while their first waits.
+- **Saves take turns per person and key, and attach one per window** (`SaveInProgress`), as today:
+  - A person's second save of the same key is refused while their first waits. A save without a key
+    takes turns with every save of that person, since it saves whatever they have open. Two saves
+    with different keys wait side by side: each attaches only to a window of its own key
+    ([S9](#sequences)).
   - While their first collects, a second `CurrentOrNext` save is refused, and a second `Next` save
     closes the window under the first save's message, then waits for its own.
   - A window that already carries a participant's save refuses another participant's
@@ -160,7 +164,8 @@ lets a save check that it finishes the change it means.
   - A waiting save holds no window, so a non-participant's waiting save in a shared target blocks
     nobody. A save that committed and waits for its push holds nothing either.
 
-  Under `Separate` a group is one person, so this is the timing design's per-author rule.
+  Under `Separate` a group is one person, so this is the timing design's per-author rule, split by
+  key as keyed saves (#504) already split it.
 
 The timing design says "the author's window" throughout. Under this rule that is true again, read as
 "the group's window". It needs one amendment, for shared windows ([below](#shared-windows-a-save-acts-for-everyone-in-the-window)).
@@ -178,10 +183,10 @@ clock starts at the attach, as the [timing design](commit-timing-surface.md#cloc
 | S3 | Write key `A`; write key `B`; save `A` | `B` closes `A`'s window (`ChangeKeyChanged`), which commits under the generated message. The save waits for a window of `A`, ends `NoWindow` and lists that window. With `CommitEmpty`, an empty commit with its message follows `A`'s commit | `A` closes at `B`'s write, not on its idle timer; the save ends 5s after it was registered |
 | S4 | Write key `A`; keyless save | The save attaches to `A`'s window and finishes change `A`, earlier windows included | Closes 2s after the attach |
 | S5 | Keyless window open; save `A` filed; write key `A` | The window takes key `A`; the save attaches at that write, with the earlier keyless writes in it | Only if the write comes within the save's 5s `attachTimeout` |
-| S6 | Write with a commit message (a save is filed for it); write key `A` | The window takes key `A`; the filed save keeps it and commits under the write's message, with `Change: A` | The filed save collects on the target's timers ([change carriers](change-carriers.md#questions-answered)) |
+| S6 | Write with a commit message (a save is filed for it); write key `A` | The window takes key `A`; the filed save keeps it and commits under the write's message, with `Change: A` | As for any `CommitRequest`: the target's timers until the filed request attaches, its own from then on ([change carriers](change-carriers.md#questions-answered)) |
 | S7 | `Join`: Alice's window open; Bob saves with `Next`; Bob writes | Bob's `Next` closes nothing. His write joins Alice's window and his save attaches to it, with her earlier work | Bob's timers replace the target's from his attach, so a window Alice opened 59s earlier closes at 61s, past the target's 1m |
 | S8 | `Join`: Bob's save waits; Alice saves | Alice's save attaches. Bob's attaches only to a window that carries no save, and a window he was not in was open, so it ends `WindowMismatch` | Bob's save ends 5s after it was registered |
-| S9 | Two tabs of one person save at the same moment, keys `A` and `B` | If each tab's save follows its own write, each commit gets its message: `B`'s write closes `A`'s window under `A`'s save. If both writes come first, `A`'s save ends as in S3 | The editor files each save right after its write, so the second order needs both clicks in the same moment |
+| S9 | Two tabs of one person, keys `A` and `B`; their deliveries overlap: write `A`, write `B`, save `A`, save `B` | `B`'s write closes `A`'s window, which commits under the generated message. Save `A` waits for another window of `A` and ends `NoWindow`, listing that window. Save `B` attaches to `B`'s window, since saves with different keys do not take turns, and `B` commits under its message. If each save follows its own write instead, both commits get their messages | Save `A` ends 5s after it was registered. The editor files each save right after its write, so this order needs a later write to overtake a save across streams, which the [save barrier](../future/commit-window-use-cases.md#a2-the-branch-queue-sees-inputs-in-the-order-the-api-server-accepted-them) does not prevent |
 
 ### Decided: a key names the window it lands in
 
@@ -254,7 +259,8 @@ windows of one group goes, rather than being kept for a case that can no longer 
   save attaches to and the one `attach: Next` closes can no longer differ. `matchesWindow` keeps the
   participant check and compares a key only when the save names one.
 - **Refusing a second save.** Two checks, kept apart. A person's saves take turns: `sameSaver`
-  compares `GitTarget`, attribution class and the requesting author, whatever the key. A window
+  compares `GitTarget`, attribution class, the requesting author and the key, where a save without a
+  key matches every key. That is today's check, plus the keyless case. A window
   takes one save: `savedBefore` checks the window the save would attach to, including its
   reservation for a save a write filed, and loses its key match. Neither compares groups, so under
   `Join` Bob's waiting save never blocks Alice ([S8](#sequences)).
@@ -396,8 +402,9 @@ and that `CommitRequest.spec.window` refuses `otherAuthors`.
 
 1. **In #514, before it merges (built):** `window.otherAuthors: Separate | Join` replaces the
    `grouping` field, with today's sharing behavior, and `CommitWindowTimers` is now
-   `CommitWindowSettings`. No behavior changes, so the field never reaches a release in its old
-   shape.
+   `CommitWindowSettings`, so the field never reaches a release in its old shape. A save created
+   from an annotation now has a `CommitRequest`'s timing, without the 5s hold
+   ([change carriers](change-carriers.md#questions-answered)).
 2. **The next pull request:** first the fix for [a save overtaken by a write](#fix-either-way-a-save-overtaken-by-a-write),
    then the one-window rule with the [simplification](#how-this-simplifies-the-worker), the
    [record and history work](#decided-a-key-names-the-window-it-lands-in) for naming a window, and
