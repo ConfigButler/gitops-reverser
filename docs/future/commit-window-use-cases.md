@@ -479,10 +479,10 @@ Situations a design has to answer before it is built. Each row names the decisio
 ## What else could a window group by
 
 The future proposal [commit window grouping](../design/commit-window-grouping.md) revisits this
-section's namespace and application-label options, and limits collection to short bursts. It
-also considers per-write templates and object hashes. The comparison below keeps the earlier
-reasoning; [shared windows](../design/shared-change-windows.md#as-built) already revise its
-single-author restriction. The proposal keeps explicit change keys and the mandatory target boundary.
+section's namespace and application-label options, and limits collection to short bursts. The
+comparison below keeps the earlier reasoning;
+[shared windows](../design/shared-change-windows.md#as-built) already revise its single-author
+restriction. The proposal keeps explicit change keys and the mandatory target boundary.
 
 Today a window is keyed by **(`GitTarget`, author, change key)**; this section was written when it was
 **(`GitTarget`, author)**, and the change key is the finer key it arrived at. The author is whoever the audit fact named,
