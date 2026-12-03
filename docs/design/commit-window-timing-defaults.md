@@ -1,18 +1,20 @@
 # Shorter commit window defaults
 
-Status: **five-minute ceiling implemented; shorter default remains a proposal.** Independent of the
+Status: **five-minute ceiling implemented; the target's `maxDuration` default stays `1m` (decided
+2026-12-03).** Independent of the
 [grouping API shape](commit-window-grouping.md). The
 [timing contract](commit-timing-surface.md#clock-rules) remains the reference.
 
-Prefer commits within a few seconds for interactive editing. Evaluate a shorter automatic maximum
-within a five-minute ceiling, preserving the save's own collection period.
+Interactive editing prefers commits within a few seconds. A shorter automatic maximum was
+considered, and the default stays `1m` for now; an interactive target sets a shorter one itself
+([guidance](#guidance-now)).
 
 ## Proposed scope
 
 | Setting | Current | Proposed direction |
 | --- | --- | --- |
 | Target idle timeout | Default `5s` | Keep `5s`; recommend `2s` to `5s` for interactive work |
-| Target maximum duration | Default `1m` | Evaluate a `15s` default |
+| Target maximum duration | Default `1m` | Stays `1m` for now (decided 2026-12-03) |
 | Every target and request timer ceiling | `5m` | Keep `5m` |
 | Attached save | Default maximum `2s`, ceiling `5m`; replaces target timers | Keep existing defaults, limits, and replacement semantics |
 
@@ -43,6 +45,8 @@ changes, and lost in-memory work on restart. Short windows reduce that exposure 
 isolation. Collection deadlines also cannot guarantee push completion during remote failures.
 
 ## Before changing the default
+
+The default stays `1m` for now. If a later release revisits it:
 
 Measure interactive write bursts and controller traffic, commit volume, collection age, and
 publication delay. Compare `15s` with `1m`, including delayed audit attribution and saves that

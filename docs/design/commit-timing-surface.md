@@ -288,8 +288,9 @@ Tests:
 
 ## Open questions
 
-- **Is one minute the right target `maxDuration`?** It needs a look at real write bursts; the
-  decision that matters is that it is finite.
+- **Is one minute the right target `maxDuration`?** Answered on 2026-12-03: it stays `1m` for now
+  ([timing defaults](commit-window-timing-defaults.md)). The decision that matters is that it is
+  finite.
 
 ## Migration
 
