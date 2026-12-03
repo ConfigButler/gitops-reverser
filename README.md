@@ -104,7 +104,8 @@ renders: the operator cannot tell authored resources from generated ones. See
 Changes for the same target and author share a commit window, and each window becomes one commit.
 When a window closes is yours to tune: its timers are set per `GitTarget`, and a `CommitRequest` can
 bring its own timers along with the commit message. A write that sets a commit message closes its
-window too, under that message.
+window too, under that message. Every target and save timer is capped at five minutes; use a few
+seconds for interactive edits.
 
 ![Kubernetes resource changes flow through GitOps Reverser's commit window into Git](docs/images/commit-window.excalidraw.svg)
 

@@ -1491,7 +1491,7 @@ the open windows early. Push cooldown is independent: a zero timer does not prom
 remote push. See the
 [complete applier claim rules](spec/commit-window-refactor.md).
 
-Both values are **Go duration strings with a mandatory unit**, at most `24h`, checked by the API
+Both values are **Go duration strings with a mandatory unit**, at most `5m`, checked by the API
 server: `"750ms"`, `"1.5m"` and `"1m30s"` are accepted, while `"30"`, `".5s"`, `"5 seconds"` and
 `"-1s"` are refused at admission with the field named. Nothing downstream re-checks them, because a
 malformed value can no longer be stored.

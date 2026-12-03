@@ -1,11 +1,11 @@
 # Shorter commit window defaults
 
-Status: **proposal; no timing changes are implemented here.** This is independent of the
-[grouping API shape](commit-window-grouping.md). The existing
+Status: **five-minute ceiling implemented; shorter default remains a proposal.** Independent of the
+[grouping API shape](commit-window-grouping.md). The
 [timing contract](commit-timing-surface.md#clock-rules) remains the reference.
 
 Prefer commits within a few seconds for interactive editing. Evaluate a shorter automatic maximum
-while preserving explicit longer batching and the save's own collection period.
+within a five-minute ceiling, preserving the save's own collection period.
 
 ## Proposed scope
 
@@ -13,12 +13,16 @@ while preserving explicit longer batching and the save's own collection period.
 | --- | --- | --- |
 | Target idle timeout | Default `5s` | Keep `5s`; recommend `2s` to `5s` for interactive work |
 | Target maximum duration | Default `1m` | Evaluate a `15s` default |
-| Target duration ceiling | `24h` | Keep `24h` |
+| Every target and request timer ceiling | `5m` | Keep `5m` |
 | Attached save | Default maximum `2s`, ceiling `5m`; replaces target timers | Keep existing defaults, limits, and replacement semantics |
 
-A lower default bounds continuous automatic activity sooner. It does not force installations that
-batch noisy controllers over minutes to change their explicit settings. A lower ceiling needs
-separate evidence and a migration case; this proposal does not introduce a `60s` ceiling.
+Every target and request timer is capped at five minutes. Commit windows collect short bursts;
+all-day collection is outside their purpose. This tightens the target's former `24h` ceiling;
+[upgrade guidance](../UPGRADING.md#commit-window-timers-are-capped-at-five-minutes) covers existing
+settings. The idle and maximum defaults remain unchanged pending the separate evaluation below.
+
+A lower automatic default would bound continuous activity sooner. Explicit settings can still
+collect longer bursts within the five-minute ceiling.
 
 A save's maximum starts at attachment. With a target maximum of `15s`, a save attaching at second
 14 with a `40s` maximum can collect until second 54, subject to its own idle timer and other close

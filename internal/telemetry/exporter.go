@@ -663,7 +663,7 @@ func registerHistograms() error {
 	// contended one that replays, and on to a remote that is timing out.
 	gitPushBuckets := []float64{0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60}
 	// commitWindowBuckets span a window closed by a zero timer through the defaults (a request's 2s,
-	// a target's 5s idle and 1m maximum) and a save's 5m ceiling, on to the 24h a GitTarget may set.
+	// a target's 5s idle and 1m maximum) and the shared 5m ceiling, on to delayed closes.
 	// A window closes just after its deadline, never on it, so each of those timers has a bucket 10%
 	// above it: without one, a healthy 5s window lands in (5, 10] and histogram_quantile, which
 	// interpolates across the bucket, reads its p95 as nearly 10s.
@@ -684,7 +684,7 @@ func registerHistograms() error {
 	// ceiling, on to one held while its remote was unreachable.
 	commitRequestBuckets := []float64{0.1, 0.25, 0.5, 1, 2, 2.5, 5, 10, 15, 30, 60, 120, 300, 330, 600, 1800}
 	// writeToPushBuckets span an edit saved at once through a target's default windows (5s idle,
-	// 1m maximum) plus a push, on to the 24h a GitTarget may set. Unlike commitWindowBuckets there is
+	// 1m maximum) plus a push, on to prolonged remote outages. Unlike commitWindowBuckets there is
 	// no bucket 10% above each timer: the delivery before the window and the push after it add a
 	// variable amount.
 	writeToPushBuckets := []float64{

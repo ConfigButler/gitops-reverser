@@ -75,8 +75,8 @@ These are decided.
 
 | Field | Meaning | Default | Bound |
 |---|---|---|---|
-| `idleTimeout` | close after this much silence; each write restarts it | `5s` | `24h` |
-| `maxDuration` | close this long after the window opened, whatever arrives | `1m` | `24h` |
+| `idleTimeout` | close after this much silence; each write restarts it | `5s` | `5m` |
+| `maxDuration` | close this long after the window opened, whatever arrives | `1m` | `5m` |
 
 The finite `maxDuration` default is a product choice: continuous activity should not postpone a
 commit until memory pressure forces one. One minute is a starting value to validate, not a

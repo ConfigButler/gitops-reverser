@@ -324,23 +324,23 @@ type ChangeKeySpec struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.idleTimeout) || !has(self.maxDuration) || duration(self.idleTimeout) <= duration(self.maxDuration)",message="spec.commit.window.idleTimeout must not exceed maxDuration"
 type CommitWindowTimers struct {
 	// IdleTimeout closes the window this long after its last write, as a Go
-	// duration ("5s", "750ms"). "0s" makes one commit per write. At most "24h".
+	// duration ("5s", "750ms"). "0s" makes one commit per write. At most "5m".
 	// Defaults to "5s".
 	// +optional
 	// +kubebuilder:validation:Type=string
 	// +kubebuilder:validation:Pattern="^([0-9]+(\\.[0-9]+)?(ns|us|µs|μs|ms|s|m|h))+$"
 	// +kubebuilder:default="5s"
-	// +kubebuilder:validation:XValidation:rule="duration(self) <= duration('24h')",message="spec.commit.window.idleTimeout must be a Go duration of at most 24h"
+	// +kubebuilder:validation:XValidation:rule="duration(self) <= duration('5m')",message="spec.commit.window.idleTimeout must be a Go duration of at most 5m"
 	IdleTimeout *metav1.Duration `json:"idleTimeout,omitempty"`
 
 	// MaxDuration closes the window this long after it opened, however many writes
 	// keep arriving, as a Go duration ("1m", "90s"). "0s" closes it right after
-	// the write that opened it. At most "24h". Defaults to "1m".
+	// the write that opened it. At most "5m". Defaults to "1m".
 	// +optional
 	// +kubebuilder:validation:Type=string
 	// +kubebuilder:validation:Pattern="^([0-9]+(\\.[0-9]+)?(ns|us|µs|μs|ms|s|m|h))+$"
 	// +kubebuilder:default="1m"
-	// +kubebuilder:validation:XValidation:rule="duration(self) <= duration('24h')",message="spec.commit.window.maxDuration must be a Go duration of at most 24h"
+	// +kubebuilder:validation:XValidation:rule="duration(self) <= duration('5m')",message="spec.commit.window.maxDuration must be a Go duration of at most 5m"
 	MaxDuration *metav1.Duration `json:"maxDuration,omitempty"`
 }
 
