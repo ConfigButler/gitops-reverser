@@ -480,7 +480,7 @@ Situations a design has to answer before it is built. Each row names the decisio
 
 The [grouping proposal](../design/commit-window-grouping.md) recommends one open window per
 **commit group** (one author on one target, or everyone where authors share), so a change key starts
-the group's next window instead of opening a second one, and `grouping.otherAuthors` as the policy.
+the group's next window instead of opening a second one, and `window.otherAuthors` as the policy.
 Namespace and label grouping would bring back several windows per author, so they wait for a use
 case strong enough to need that; templates are outside the proposal.
 [Shorter timing defaults](../design/commit-window-timing-defaults.md) are a separate

@@ -10,8 +10,8 @@ Recommendation, in three parts:
    write with another key starts the group's next window, and a write without a key never does.
 2. **A save finishes its group's window.** A save without a key saves whatever its author has open,
    so "save my work" means what it says again.
-3. **`spec.commit.grouping.otherAuthors: Separate | Join`**, an object, before the scalar
-   `grouping: PerAuthor | Shared` reaches a release.
+3. **`spec.commit.window.otherAuthors: Separate | Join`**, beside the timers, in place of the
+   scalar `grouping: PerAuthor | Shared` before it reaches a release.
 
 Namespace and label grouping stay deferred, and [shorter timing defaults](commit-window-timing-defaults.md)
 are a separate proposal. This narrows the [grouping discussion](../future/commit-window-use-cases.md#what-else-could-a-window-group-by)
@@ -186,26 +186,73 @@ all three to [definitions.md](../definitions.md). "Contributor" is a forge's wor
 | --- | --- |
 | `grouping: PerAuthor \| Shared` (the branch) | Clear, but a scalar: adding a field later is a breaking change from a string to an object, which the `window` field already went through once |
 | `grouping.authors: PerAuthor \| Shared` | An object, but `authors: PerAuthor` repeats itself |
+| `grouping.otherAuthors: Separate \| Join` | Right words, but with namespace and label grouping deferred, `grouping` is an object for one field |
 | `whenAnotherAuthorWrites: …` | Follows `whenNothingToCommit`, but there is no single consequence to name: the other person may already have a window, or a path conflict may close one |
-| `window.otherAuthors: Separate \| Join` | Good words, wrong block (below) |
-| **`grouping.otherAuthors: Separate \| Join`** | **Recommended** |
+| `window.coAuthors: Separate \| Join` | The word people see in Git, but a co-author is by definition someone who wrote in another person's window, so `coAuthors: Separate` contradicts itself. And `CommitWindow.status.coAuthors` is already the list of those people |
+| **`window.otherAuthors: Separate \| Join`** | **Recommended** |
 
 `otherAuthors` names who the setting is about, relative to the author, who is the one fixed person in
 a window. `Join` is the verb the docs already use for a write entering a window. `Separate` is true
-of the other person's write whether they write a file of their own or one the window holds. A likely
-third value fits without strain: `JoinNamedChanges`, sharing only keyed changes, the original scope of
+of the other person's write in every layout ([below](#what-separate-promises)). A likely third value
+fits without strain: `JoinNamedChanges`, sharing only keyed changes, the original scope of
 [shared windows](shared-change-windows.md).
 
-**Not under `window`.** The [timing design](commit-timing-surface.md#principles) gives the `window`
-block one meaning on both kinds: when a window closes. A save may never change who joins, so
-`CommitRequest.spec.window` could never take this field, and the two blocks would differ.
+**Under `window`.** The `GitTarget` block then describes the whole window: who writes in it, and
+when it closes. The two kinds' `window` blocks already differ: `CommitRequest.spec.window` has
+`attach` and `attachTimeout`, which a target has no use for. The
+[timing design](commit-timing-surface.md#principles) promises only that the two collection timers
+mean the same on both kinds. A save may never change who joins (principle 6), so `otherAuthors`
+stays target-only, as `attach` stays request-only. The Go type `CommitWindowTimers` no longer names
+what it holds: rename it, for instance to `CommitWindowSettings`. That is a Go rename, not an API
+change.
+
+### What `Separate` promises
+
+`Separate` promises that another person's write never enters your window. It does not promise that
+your window stays open, and it does not close it either. Whether it closes depends on whether their
+write could overlap yours, which the footprint rules of
+[concurrent author windows](concurrent-author-windows.md) decide, not this setting:
+
+| The other person writes… | Your window |
+| --- | --- |
+| An object in a file of its own, in a plain folder | Stays open beside theirs |
+| An object your window holds | Closes first (`PathConflict`) |
+| Into a file of several objects, a kustomize folder, or a placement template | Closes first (`UnprovenFootprint`): overlap cannot be ruled out |
+
+So with one object per file, people work side by side. In a kustomize repository, many real ones
+included, `Separate` in practice means one person at a time. A name that said "close" would be wrong
+in the first case, and one that said "side by side" in the second; `Separate` names what holds in
+both. The consequence goes in the field's doc comment and the user docs, with where it shows: each
+closed window's `CommitWindow` record carries its close reason, and a save whose window was cut short
+says "the window closed early, because …" in its `Ready` message.
+
+A draft doc comment, within the 76-character width `kubectl explain` prints whole:
+
+```go
+// OtherAuthors decides where another person's write goes while a
+// window is open:
+//
+// - "Separate": into a window of their own, so each commit has one
+//   author. The open window stays open beside it while the two
+//   provably touch different files, and closes first otherwise. A
+//   kustomize folder, a file of several objects or a placement
+//   template proves nothing, so there people's windows close one
+//   another.
+// - "Join": into the open window. The first writer is the commit's
+//   author; everyone after gets a Co-authored-by trailer.
+//
+// Omitted, "Separate". Only writes whose author is known join.
+```
+
+It names the trade a team is choosing between: in a kustomize repository, `Separate` gives commits
+of one author that cut each other short, and `Join` gives one commit with co-authors.
 
 Other names stay:
 
 | Concept | Name | Meaning |
 | --- | --- | --- |
 | Client-supplied name | `changeKey` | Names a change on writes, saves and commit messages |
-| Grouping policy | `spec.commit.grouping` | How the target groups writes into windows |
+| Author policy | `spec.commit.window.otherAuthors` | Whether other people's writes join an open window |
 | Resolved identity | Commit group; internal `CommitGroup` | What a window was cut for, on every window |
 | One collection | The window's ID and its `CommitWindow` | One short-lived instance of a group |
 
@@ -218,12 +265,15 @@ collection.
 ```yaml
 spec:
   commit:
-    grouping:
-      otherAuthors: Join     # omitted, or an empty grouping: Separate
+    window:
+      idleTimeout: 5s
+      maxDuration: 1m
+      otherAuthors: Join     # omitted: Separate
 ```
 
-The scalar exists only on the #514 branch, so this replaces it with no upgrade procedure. Test that
-an omitted `grouping`, `{}`, and both values behave as described.
+The scalar `grouping` exists only on the #514 branch, so this replaces it with no upgrade procedure.
+Test that an omitted `window`, `{}`, a block with only timers, and both values behave as described,
+and that `CommitRequest.spec.window` refuses `otherAuthors`.
 
 ## Deferred: namespace and label grouping
 

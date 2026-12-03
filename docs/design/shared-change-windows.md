@@ -183,8 +183,8 @@ in Git needs the template data of [open question 3](#open-questions).
 
 ## Why a mode, and not a list of dimensions
 
-The [grouping proposal](commit-window-grouping.md) recommends wrapping this author policy in an
-object before release, as `grouping.otherAuthors: Separate | Join`, and one open window per group.
+The [grouping proposal](commit-window-grouping.md) recommends replacing this author policy before release
+with `window.otherAuthors: Separate | Join`, beside the timers, and one open window per group.
 It defers namespace and object-label dimensions, and leaves templates outside the proposal.
 The mode below describes this feature's original scope.
 
