@@ -281,9 +281,9 @@ Two close triggers fire when commits arrive in Git:
   the window and publishing is what discovers the move: the push is rejected, the worker fetches,
   replays its writes onto the foreign commit, and an apply becomes due. Without the close, the push
   would be found only when the window closed on its own timers. A window carrying a
-  `CommitRequest` is left open. The close runs on every branch, including one whose `GitTarget`s
-  name no applier claim, where no apply waits for it: it checks only that an apply requester is
-  set, and `cmd/main.go` always sets one.
+  `CommitRequest` is left open. Only a branch where a `GitTarget` names an applier claim closes
+  (#519): elsewhere no apply waits for the close, and Git takes the replay whenever the window
+  publishes.
 - **`apply_due`** (`branchWorkerEventLoop.flushed`) is the flush
   ([S1 in applier-echoes.md](applier-echoes.md#s1-flush-then-apply)). It closes the window, takes
   the flush mark, and publishes every write up to the mark, so the apply includes them. An edit

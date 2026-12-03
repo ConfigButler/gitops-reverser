@@ -908,9 +908,9 @@ window on the branch.
 [internal/git/applier_claim.go](../../internal/git/applier_claim.go):
 
 - **`foreign_commit`**: a push notice from the Git host closes every open window a `CommitRequest`
-  does not hold, so the publication finds the move now (`closeWindowForPushHint`). It runs on every
-  branch, applier or not: `cmd/main.go` always sets the apply requester, the only thing the close
-  checks.
+  does not hold, so the publication finds the move now (`closeWindowForPushHint`). Until #519 it
+  ran on every branch, applier or not: `cmd/main.go` always sets the apply requester, the only
+  thing the close checked.
 - **`apply_due`**: when an apply is due, `ForeignCommit` included, the flush closes every window on
   the branch (`flushed`), so the apply cannot revert an edit that is live and not yet in Git.
 
@@ -935,7 +935,7 @@ That decides which windows a push concerns:
 
 1. **A branch with no applier: none.** Nothing is applied, so the push-notice close only moves a
    publication forward. Skip it when no `GitTarget` on the branch names an applier claim. This
-   needs no spike.
+   needs no spike, and is built in #519.
 2. **A window no due applier applies: none.** Today the flush closes every window on the branch.
    Scoping it to the windows under the due appliers needs each applier's path (a Flux
    `Kustomization`'s `spec.path`, an Argo CD `Application`'s source path), which the operator does
@@ -1072,8 +1072,8 @@ and released in 0.60.0, so step 4 measures the release clients now run.
    from the Git tree instead of a copy. Replace proof rules only for cases the spike demonstrates,
    with measured costs, and let step 4's `unproven_footprint` causes choose between G1 and G2.
 6. **Incoming commits ([G6](#g6-incoming-commits-split-windows))**, after step 5's first results:
-   a push closes no window on a branch with no applier, then the apply hold of part 2 with the
-   overlap computed from the rendered diff.
+   a push closes no window on a branch with no applier (#519), then the apply hold of part 2 with
+   the overlap computed from the rendered diff.
 
 Not on this plan:
 
