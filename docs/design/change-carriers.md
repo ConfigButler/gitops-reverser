@@ -309,9 +309,8 @@ The message is `configbutler.ai/commit-message` when the write set it, and other
 | Nothing | None: today's rules |
 
 The header wins because it belongs to one request, and a program set it; an annotation can come
-from a template that was copied. A message without a key derives its key from its text, so writes
-with the same sentence are one change and a stray write of the same person is not swept in. A key
-and a message reach the queue only for a write whose author was found, as the header key does
+from a template that was copied. A message without a key names no key of its own: it saves the
+window it joins (part 3). A key and a message reach the queue only for a write whose author was found, as the header key does
 today.
 
 ### Out of Git
@@ -355,12 +354,15 @@ the window is held for it instead: see [As built](#as-built).)
 
 Which window it saves, for a message without a key from `Audit-ID` or a key annotation:
 
-- **The author's open keyless window, when that window already holds the object.** This is what
+- **An open window the write may join that already holds the object**, keyed or not. This is what
   makes the two writes of `kubectl scale --record` one commit, and `kubectl annotate` right after a
   change save that change. It is the rule that a keyless write joins the change holding its object,
   read the other way round.
-- **Otherwise the author's keyless window**, with whatever they wrote in it without a key, as
-  `git commit` takes what was staged. The first build keyed such a window by the message
+- **Otherwise the keyless window the write joins or opens**, with whatever was written in it without
+  a key, as `git commit` takes what was staged.
+
+A window the write may join is one of its author's, or, with `grouping: Shared`, any resolved
+writer's on the same `GitTarget`. The first build keyed such a window by the message
   (`msg-` and 16 hex digits of its SHA-256); that is gone, see [as built](#as-built).
 
 Within one window there is at most one message:
