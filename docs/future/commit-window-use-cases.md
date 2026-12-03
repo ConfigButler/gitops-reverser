@@ -549,7 +549,8 @@ give:
    made after the save can still be in, when it reached the queue before the save did
    ([A2](#a2-the-branch-queue-sees-inputs-in-the-order-the-api-server-accepted-them)).
 2. **A boundary:** writes that belong to another change, or to none, stay out of the commit, unless
-   they changed an object the change holds.
+   they changed an object the change holds. The [grouping proposal](../design/commit-window-grouping.md#rules)
+   would narrow this to writes of another change: an author's keyless writes join their open window.
 3. **A message that belongs to the change**, not to whatever window happened to be open.
 4. **An account:** every commit says which writes it holds (the trailers below), so a write that
    missed its change is visible instead of silent.
