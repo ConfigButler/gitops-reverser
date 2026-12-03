@@ -1,10 +1,11 @@
 # Commit window grouping
 
-Status: **decided**, in two parts. One open window per person is **built** in
-[PR #515](https://github.com/ConfigButler/gitops-reverser/pull/515) (decided 2026-12-03). Who joins
-another person's window under `otherAuthors: Join` is **narrowed** by the
-[`Join` plan](join-related-work.md), stacked on #515 and not built yet. Release 0.60.0 waits for
-both. [As built](#as-built) lists where #515's code departs from the text.
+Status: **built**, in two parts, decided 2026-12-03. One open window per person is built in
+[PR #515](https://github.com/ConfigButler/gitops-reverser/pull/515). Who joins another person's
+window under `otherAuthors: Join`, and `concurrency: Serial`, are built in
+[PR #517](https://github.com/ConfigButler/gitops-reverser/pull/517), stacked on it
+([the `Join` change](join-related-work.md)). Release 0.60.0 waits for both. [As built](#as-built)
+lists where the code departs from the text.
 
 This page answers one question for a person writing to the cluster: **whose commit does my write
 end up in?** It starts from the use cases in the
@@ -31,13 +32,16 @@ The use cases this page serves, and what each person expects:
 | U22 | A pair builds one change, both sending its key | One commit naming both |
 | U23 | A reviewer fixes a value in a colleague's open change | One commit, the reviewer a co-author |
 | U26 | Two people edit one object under two different keys | Two changes, two commits |
+| U33 | A reader bisects a target's history | Commits in the order the writes came, at the cost of splitting a person's change |
 
 Two needs pull against each other. U13 and U19 want people kept apart: a commit is what a reader
 reverts, and someone else's work in your commit means a revert of yours undoes theirs. U22 and U23
 want people together, because they chose to work on one change. The setting
 `spec.commit.window.otherAuthors` lets a `GitTarget` choose. The default, `Separate`, keeps people
 apart. `Join` brings people together only when their writes are related in a way they can see: the
-same change key, or the same object.
+same change key, or the same object. A third need, U33, is about order rather than people:
+`spec.commit.window.concurrency: Serial` collects one window at a time
+([below](#one-window-at-a-time)).
 
 One situation stays out of scope: automation that runs several jobs at once under one identity
 (U8). It needs one person to hold several open windows, which the rules below give up for
@@ -79,20 +83,29 @@ Under `Join`, another person's write joins your window when it is related to it:
 | --- | --- |
 | The same change key | It joins, whatever object it touches (U22) |
 | The same object, and the keys agree (equal, or one of them has none) | It joins. A key it carries names your window if it has none (U23) |
-| The same object, under a different key | No join: your window closes first (`PathConflict`) (U26) |
+| The same object, under a different key | No join: your window closes first, `PathConflict` where the files are proven, `UnprovenFootprint` where they are not (U26) |
 | Different objects, proven apart | No join: a window each, side by side (U19, U20) |
 | Different objects that cannot be proven apart (a kustomize folder, a shared file) | No join: your window closes first (`UnprovenFootprint`) (U15, U16) |
 
-Three rules make the table predictable:
+Four rules make the table predictable:
 
 - **A key decides before an object does.** A write whose key matches one window and whose object
-  another window holds joins the window of its key, and the other window closes for the overlap.
-- **The layout never makes anyone a co-author.** It decides whether two unrelated windows may stay
-  open side by side, as it does under `Separate`, and nothing more. Someone moving an app into a
-  kustomize folder changes how often windows close, never who ends up in whose commit.
+  another window holds joins the window of its key, and the other window closes for the overlap
+  ([J11](#sequences)).
+- **The layout never establishes a relationship that lets someone join; it can close a window
+  before someone joins it.** Where the files cannot be proven apart, unrelated windows close each
+  other, as under `Separate`, and nobody becomes a co-author for it. That can change who ends up
+  together: Alice writes `x`, Carol the unrelated `z`, then Bob `x`. In plain files Alice's window
+  survives Carol's write and Bob joins it; in a kustomize folder Carol's write closes it first, and
+  Bob opens his own.
 - **A person is in one window at a time.** When a write takes its author into someone else's
-  window, the author's own open window closes first (`JoinedAnotherWindow`). Until the joined window
-  closes, their keyless writes go there, as a person's keyless writes always go to their one window.
+  window, the window they were in closes first (`JoinedAnotherWindow`), for everyone in it (J7, J10).
+  Until the joined window closes, their keyless writes go there, as a person's keyless writes always
+  go to their one window, unless they write an object another window holds, which takes them there.
+- **A refused join leaves the writer where they were.** The window a write would join is checked
+  before anything moves. When it refuses the write (another message, or a ninth person), it closes,
+  and the write goes to the window its author is in, which stays open when its own rules allow (J12,
+  J13).
 
 A write whose author was not found never joins anyone, under either setting.
 
@@ -157,8 +170,11 @@ the defaults: the target's `idleTimeout: 5s` and `maxDuration: 1m`, and a save's
 
 ### Several people, `otherAuthors: Join`
 
-Rows S7 and S8 exist on #515; S7 changes with the `Join` plan, since an unrelated write no longer
-joins. Rows J1 to J9 are new with it. J1, J2 and J8 are the three findings that started the plan.
+Rows S7 and S8 exist on #515; S7 was rewritten in #517, since an unrelated write no longer joins. Rows
+J1 to J13 are new with it, in
+[commit_window_join_sequences_test.go](../../internal/git/commit_window_join_sequences_test.go). J1, J2
+and J8 are the three findings that started the change; J10 to J13 came from its review. Every object
+is in a file of its own, so footprints are proven, except in J6.
 
 | # | Sequence | Outcome | Timing |
 | --- | --- | --- | --- |
@@ -168,11 +184,15 @@ joins. Rows J1 to J9 are new with it. J1, J2 and J8 are the three findings that 
 | J2 | Alice (key `a`, object `x`) and Dave (key `b`, object `z`) alternate six writes | Two windows side by side; two commits, one per key. No `ChangeKeyChanged` | Each closes 5s after its own last write |
 | J3 | Alice writes `x` with key `k`; Bob writes `z` with key `k`; Alice saves `k` | One window: author Alice, Bob a co-author. One commit of both, under Alice's message | Closes 2s after the attach |
 | J4 | Alice writes `x`, no key; Bob writes `x`, no key | One window, Bob a co-author; one commit | Closes 5s after Bob's write |
-| J5 | Alice writes `x` with key `a`; Bob writes `x` with key `b` | No join: Alice's window closes first (`PathConflict`), and Bob's opens under `b`. Two commits | Alice's closes at Bob's write |
-| J6 | In a kustomize folder: Alice writes `x`; Carol writes the unrelated `z` | No join: Alice's window closes first (`UnprovenFootprint`), as under `Separate`. Two commits | Alice's closes at Carol's write |
+| J5 | Alice writes `x` with key `a`; Bob writes `x` with key `b` | No join: Alice's window closes first (`PathConflict` here, with `x` in a file of its own; `UnprovenFootprint` in a kustomize folder), and Bob's opens under `b`. Two commits | Alice's closes at Bob's write |
+| J6 | Where writes cannot be proven apart (a kustomize folder, a shared file; the test uses a placement template): Alice writes `x`; Carol writes the unrelated `z` | No join: Alice's window closes first (`UnprovenFootprint`), as under `Separate`. Two commits | Alice's closes at Carol's write |
 | J7 | Bob's window holds `y`, no key; Alice's window has key `k` and holds `x`; Bob writes `z` with key `k` | Bob's window closes first (`JoinedAnotherWindow`) and commits `y`. Bob joins Alice's window: one commit of `x` and `z`, Bob a co-author | Bob's window closes at his write |
 | J8 | Bob's save waits; Alice writes `x` with a commit message (a save is filed for it); Bob writes `x` | Bob joins the window, which is reserved for the save Alice's write filed. His save is refused at once with `SaveInProgress`, naming it | At Bob's write. #515 left it waiting, to end `WindowMismatch` |
-| J9 | Alice's window holds `o3`; Bob applies `o1`, `o2`, `o3`, `o4` without a key | `o1` and `o2` open Bob's window. `o3` takes Bob into Alice's window, which closes his (`JoinedAnotherWindow`, a commit of `o1` and `o2`). `o4` follows him there. Two commits | The price of joining by object: an apply that touches someone's open change is split where it reaches it |
+| J9 | Alice's window holds `o3`; Bob applies `o1`, `o2`, `o3`, `o4` without a key | `o1` and `o2` open Bob's window. `o3` takes Bob into Alice's window, which closes his (`JoinedAnotherWindow`, a commit of `o1` and `o2`). `o4` follows him there. Two commits | An apply that touches someone's open change is split where it reaches it |
+| J10 | Alice and Bob share a window holding `x`; Carol's window holds `y`; Bob writes `y`, no key | The object decides before the window Bob is in: the shared window closes (`JoinedAnotherWindow`) and commits for Alice and Bob, and Bob joins Carol's. Two commits, each with Bob a co-author | At Bob's write |
+| J11 | Alice's window has key `k` and holds `x`; Carol's holds `z`; Bob writes `z` with key `k` | The key decides first: Bob joins Alice's window, and Carol's closes for the overlap (`PathConflict`). Two commits: Carol's `z`, then Alice's `x` and Bob's `z` | Carol's closes at Bob's write |
+| J12 | Alice's window holds `x` and saves message "Alice's change"; Bob's holds `y` and saves "Bob's change"; Bob writes `x` with "Bob's change" | Alice's window refuses the join and closes (`MessageChanged`); Bob's window stays open and takes the write. Two commits, Bob's holding `x` and `y` under his message | At Bob's write |
+| J13 | Eight people share a window holding `x`; a ninth person's window holds `y`; they write `x` | The full window refuses them and closes (`AuthorLimit`); their own window stays open and takes the write. Two commits | At the ninth person's write |
 
 ## What it gives up
 
@@ -185,8 +205,37 @@ joins. Rows J1 to J9 are new with it. J1, J2 and J8 are the three findings that 
 - **Two tabs of one person (U7)** are cut where their writes interleave (S9).
 - **Under `Join`, an apply that reaches someone's open change is split there** (J9). Joining by
   object follows each write, and an apply is many writes.
-- **Under `Join`, a room that wants one commit across unrelated objects needs a key** (U24). Writing
-  at the same time in the same target is not taken as working together.
+- **Under `Join`, people editing unrelated objects at the same time get a commit each** (U24).
+  Writing at the same time in the same target is not taken as working together. People who want one
+  commit across objects send one change key; a team that wants a history of its own uses a
+  `GitTarget` of its own.
+- **Under `Serial`, a person's change splits wherever someone else writes** (U33). That is the trade
+  it makes for keeping the order of the writes.
+
+## One window at a time
+
+`spec.commit.window.concurrency` decides whether a target's windows may collect side by side
+(U33). Concurrent windows keep a person's change in one commit while others write, and commit in
+close order: unrelated work arriving as Alice₁, Bob₁, Alice₂ commits as Bob₁, then Alice₁ and Alice₂
+together. A reader who bisects, or who reads `git log` as what happened in order, wants Alice₁, Bob₁,
+Alice₂.
+
+| Setting | Meaning |
+| --- | --- |
+| `Concurrent` (default) | Windows of people whose writes can be told apart collect side by side, and each commits when it closes |
+| `Serial` | One window of the target collects at a time. A write that needs another window closes the open one first (`Serial`) |
+
+`otherAuthors` stays independent: it decides whether a write may join the open window, and under
+`Serial` a write that joins closes nothing. The contract is narrow: **`Serial` keeps concurrent
+windows from reordering this target's observed writes into separate commits; writes within a window
+may still be combined.** The order is the one the worker saw, which across watch streams need not be
+the API server's ([A2](../future/commit-window-use-cases.md#a2-the-branch-queue-sees-inputs-in-the-order-the-api-server-accepted-them)).
+Other targets on the branch keep their own setting. A commit per write is `idleTimeout: 0s`, a
+separate choice; a record of every request is the API server's audit log.
+
+It is an enum and not a number. A first sketch had `maxOpenWindows`, with 1 for this and 0 for a
+commit per write. A number reads as a resource limit, a bound of 3 or 8 names no history anyone can
+rely on, and 0 mixed a batching choice into an ordering one.
 
 ## What `Separate` promises
 
@@ -224,7 +273,8 @@ single consequence to name.
 closes. A save may never change who joins (principle 6), so `otherAuthors` is target-only, as
 `attach` is request-only.
 
-A doc comment for the narrowed `Join`, within the 76-character width `kubectl explain` prints whole:
+The doc comment as built, within the 76-character width `kubectl explain` prints whole (the
+`concurrency` field beside it is in [gittarget_types.go](../../api/v1alpha3/gittarget_types.go)):
 
 ```go
 // OtherAuthors decides whether another person's write may join an open
@@ -239,8 +289,8 @@ A doc comment for the narrowed `Join`, within the 76-character width `kubectl ex
 //   change key, or writes an object the window holds under no other
 //   key. An unrelated write behaves as under "Separate". The first
 //   writer is the commit's author, everyone after gets a Co-authored-by
-//   trailer, and any of them can save the window. A commit names at
-//   most eight people.
+//   trailer, and any of them can save the window. A person is in one
+//   window at a time, and a commit names at most eight people.
 //
 // Omitted, "Separate". Only writes whose author is known join. Changing
 // it closes the windows already open.
@@ -255,10 +305,13 @@ S9 as tests. The reference model follows the rule and agrees with the worker ove
 keyed and two-target profiles. Departures from the text:
 
 - **Under `Join`, #515 made the whole `GitTarget` one group:** one window for everyone, which any
-  write without a key joined. That is the behavior J1 and J2 show, and the [`Join` plan](join-related-work.md)
-  replaces it with the relationship table above.
-- **The group is what `admits` compared.** A write's window is found by its `GitTarget` by name and
-  namespace, its attribution outcome and its author. There is no structured group type and no
+  write without a key joined. That is the behavior J1 and J2 show. #517 replaced it with the
+  relationship table above ([the `Join` change](join-related-work.md)): `forWrite` looks for the
+  window of the write's key, then one holding its object, then the window its author is in, and
+  `closeBeforeJoining` checks the destination's refusals before it moves anyone.
+- **There is no group type.** A write's own window is found by its `GitTarget` by name and
+  namespace, its attribution outcome and its author (`ownedBy`), or by participation in a shared
+  window. There is no structured group type and no
   matching on the target's UID: a recreated `GitTarget` is a spec change, which closes the old
   target's windows anyway (`TargetChanged`).
 - **One check before joining, in a fixed order.** `closeBeforeJoining` looks at the one window:
@@ -284,9 +337,10 @@ removes the first two, and the third is fixed under either model.
 ## Build plan
 
 1. **#515 (built):** one window per person, as above.
-2. **The [`Join` plan](join-related-work.md):** the overtaken-save fix for a new participant (J8),
-   then joining by key and by object with `JoinedAnotherWindow`, the sequences J1 to J9 and S7
-   rewritten, a `Join` profile in the reference model, and the user docs.
+2. **#517 (built), [the `Join` change](join-related-work.md):** the overtaken-save fix for a new
+   participant (J8), joining by key and by object with `JoinedAnotherWindow`, `concurrency: Serial`,
+   the sequences J1 to J13 and S7 rewritten, a randomized test of the three invariants, and the user
+   docs.
 
 ## Deferred: namespace and label grouping
 

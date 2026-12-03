@@ -1,8 +1,8 @@
 # Design: shared changes, one commit with co-authors
 
 Status: **built** in #514 as `spec.commit.window.otherAuthors: Join`, with the departures in
-[as built](#as-built). Who may join a window is set by the [grouping page](commit-window-grouping.md#other-peoples-writes):
-the [`Join` plan](join-related-work.md) narrows it to related work and is not built yet. This page
+[as built](#as-built). Who may join a window is set by the [grouping page](commit-window-grouping.md#other-peoples-writes),
+narrowed to related work in #517 ([the `Join` change](join-related-work.md)). This page
 covers what happens once people share a window: whom the commit credits, who may save it, and what
 Git and the record say. The user guide is [sharing windows](../configuration.md#sharing-windows-speccommitwindowotherauthors).
 
@@ -15,7 +15,7 @@ Some changes are made by more than one person, and they want one commit for it. 
 | --- | --- | --- |
 | U22 | A pair builds one change in a browser editor, both sending its change key | One commit naming both, under the message of whoever saves |
 | U23 | A reviewer fixes a value in a colleague's open change | One commit, the reviewer a co-author |
-| U24 | A room edits the same few objects (k8s-trail) | A commit per burst, naming everyone who touched those objects |
+| U24 | A workshop audience edits a handful of shared objects from their phones (k8s-trail) | A commit per burst on an object, naming everyone who changed it |
 | U25 | An agent and the person driving it, under two identities | One commit naming both |
 | U27 | Nine people write in one change | A commit names at most eight |
 
@@ -48,8 +48,9 @@ sequenceDiagram
 
 The [grouping page](commit-window-grouping.md#other-peoples-writes) has the rules. In short, under
 `Join` another person's write joins a window when it carries the window's change key, or writes an
-object the window holds under no other key. An unrelated write never joins, whatever the
-repository layout, and a write whose author was not found never joins anyone.
+object the window holds under no other key. An unrelated write never joins: the repository layout
+never establishes a relationship, though a layout that cannot prove writes apart can close a window
+before someone joins it. A write whose author was not found never joins anyone.
 
 `Separate` stays the default. A team turns sharing on per `GitTarget`, where people edit the same
 objects together.
@@ -130,6 +131,9 @@ Under `Join`, two things let someone into a window:
 - **Writing an object it holds.** Anyone who can write that object joins the window, unless they
   send another key.
 
+A team that needs a history of its own, apart from other people's commits, uses a `GitTarget` of its
+own.
+
 The consequences, and why they are acceptable as an opt-in:
 
 - **Joining is visible.** The joiner is a co-author in Git and in the record, and their requests
@@ -198,6 +202,5 @@ change with an annotation. Departures from the first proposal, which this page n
   when the request would attach, so a save made before its author's first write waits, and attaches
   the moment that write joins the window.
 - **Who joins moved twice.** #514 shared keyless writes target-wide and kept keyed changes apart;
-  #515 made the whole target one window. Both are replaced by the relationship rules of the
-  [grouping page](commit-window-grouping.md#other-peoples-writes), which the
-  [`Join` plan](join-related-work.md) builds.
+  #515 made the whole target one window. #517 replaced both with the relationship rules of the
+  [grouping page](commit-window-grouping.md#other-peoples-writes) ([the `Join` change](join-related-work.md)).

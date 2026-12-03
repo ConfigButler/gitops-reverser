@@ -158,6 +158,8 @@ const (
 	WindowClosedEarlyFootprintFallback = "footprint_fallback"
 	WindowClosedEarlyMessageChanged    = "message_changed"
 	WindowClosedEarlyChangeKeyChanged  = "change_key_changed"
+	WindowClosedEarlyJoinedAnother     = "joined_another_window"
+	WindowClosedEarlySerial            = "serial"
 	WindowClosedEarlyAuthorLimit       = "author_limit"
 )
 

@@ -159,8 +159,14 @@ kinds:
       - path: commit.window.otherAuthors
         default: "`Separate`"
         doc: >-
-          `Join` lets other people's writes join an open window: one commit, the first writer its
-          author, the others `Co-authored-by`. See [sharing windows](#sharing-windows-speccommitwindowotherauthors)
+          `Join` lets another person's write join an open window it is related to, by its change key or
+          an object the window holds: one commit, the first writer its author, the others
+          `Co-authored-by`. See [sharing windows](#sharing-windows-speccommitwindowotherauthors)
+      - path: commit.window.concurrency
+        default: "`Concurrent`"
+        doc: >-
+          `Serial` collects one window at a time, so commits keep the order the writes arrived in. See
+          [one window at a time](#one-window-at-a-time-speccommitwindowconcurrency)
       - path: commit.message
         default: the built-in templates
         doc: How commits are phrased. See [commit messages](commit-messages.md)

@@ -46,9 +46,9 @@ type SaveFiler interface {
 	FileSave(filing SaveFiling)
 }
 
-// closeBeforeJoining closes the window the write would join when it may not, and reports whether it
-// did. A group has one open window, so there is one window to check, and once it closed the write opens
-// the next:
+// closeBeforeJoining closes the window the write would join when it may not, and the window its author
+// is in when the write takes them into another one, and reports whether it closed any. The window the
+// write would join (forWrite) is closed first when:
 //
 //   - the write names another change key than the window's (change_key_changed): a window takes the first
 //     key written in it, and two keys never share one;
@@ -57,28 +57,50 @@ type SaveFiler interface {
 //   - the write's author would be one person too many in a shared window (author_limit,
 //     window_sharing.go).
 //
+// Once that window closed, the write may be related to no other window, and its author's own window is
+// the next to check, so the check runs again; each turn closes a window, so it ends. A person is in one
+// window: when the window the write joins is another person's, the author's own window closes first
+// (joined_another_window).
+//
 // A keyless write never closes a window for its key, and a keyed write into a window without a key names
 // it (appendLiveEvent). admitWrite calls it after every proof, like every other close before a write.
 func (l *branchWorkerEventLoop) closeBeforeJoining(event Event) bool {
-	window := l.windows.forWrite(event)
-	if window == nil {
-		return false
+	closed := false
+	for {
+		window := l.windows.forWrite(event)
+		if window == nil {
+			return closed
+		}
+		reason, why := joinRefusal(window, event)
+		if reason == "" {
+			break
+		}
+		l.closeBeforeWrite(window, event, reason, why)
+		closed = true
 	}
+	destination := l.windows.forWrite(event)
+	if own := l.windows.ownWindow(event); own != nil && own != destination {
+		l.closeBeforeWrite(own, event, windowFinalizeReasonJoinedAnotherWindow,
+			"the write takes its author into another person's window, by its change key or its object")
+		closed = true
+	}
+	return closed
+}
+
+// joinRefusal is the reason the write may not join window, and why, or "" when it may.
+func joinRefusal(window *openWindow, event Event) (windowFinalizeReason, string) {
 	resolved := event.Attribution == AttributionResolved
 	switch {
 	case event.ChangeKey != "" && window.ChangeKey != "" && event.ChangeKey != window.ChangeKey:
-		l.closeBeforeWrite(window, event, windowFinalizeReasonChangeKeyChanged,
-			"the write names change key "+event.ChangeKey+", the window "+window.ChangeKey)
+		return windowFinalizeReasonChangeKeyChanged,
+			"the write names change key " + event.ChangeKey + ", the window " + window.ChangeKey
 	case resolved && event.Message != "" && window.savesAnotherMessage(event.Message):
-		l.closeBeforeWrite(window, event, windowFinalizeReasonMessageChanged,
-			"the write carries another commit message than the one the window saves")
+		return windowFinalizeReasonMessageChanged,
+			"the write carries another commit message than the one the window saves"
 	case resolved && window.fullFor(event):
-		l.closeBeforeWrite(window, event, windowFinalizeReasonAuthorLimit,
-			"the write's author would be one person more than a commit names")
-	default:
-		return false
+		return windowFinalizeReasonAuthorLimit, "the write's author would be one person more than a commit names"
 	}
-	return true
+	return "", ""
 }
 
 // savesAnotherMessage reports whether the window saves a message other than message: one a write

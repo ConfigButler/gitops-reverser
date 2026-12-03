@@ -63,9 +63,9 @@ same few kinds, often the same file.
 
 Each row is a situation one of the personas above is in, and what they should find in Git
 afterwards. "Expected" is what that persona would call right. "Behavior" is what the 0.60.0
-candidate does: `main` with shared windows (#514), one window per person (#515) and the
-[`Join` plan](../design/join-related-work.md). Rows the `Join` plan changes say what #515 did
-instead. A gap links to [the gaps](#the-gaps).
+candidate does: `main` with shared windows (#514), one window per person (#515) and
+[related work only, with `concurrency`](../design/join-related-work.md) (#517). Rows #517 changed
+say what #515 did instead. A gap links to [the gaps](#the-gaps).
 
 The numbers are stable. Design pages cite them, and a new situation gets the next free number in
 its section.
@@ -112,7 +112,7 @@ These need `otherAuthors: Join`. The commit's author is the first writer, the ot
 | --- | --- | --- | --- |
 | U22 | A pair builds one change in a browser editor, both sending its change key, on different objects | One commit naming both, under the message of whoever saves | The same key joins, whatever object it touches |
 | U23 | A reviewer fixes a value in a colleague's open change, on an object the change holds | One commit, the reviewer a co-author | The same object joins. Under `Separate`, U18 instead |
-| U24 | A room edits the same few objects (k8s-trail) | A commit per burst, naming everyone who touched those objects | Writes to an object someone's window holds join it. A room that wants one commit across unrelated objects gives its writes one key (U22) |
+| U24 | A workshop audience edits a handful of shared objects from their phones at the same time (the k8s-trail demo) | A commit per burst on an object, naming everyone who changed it | Writes to an object someone's window holds join it, so each object's burst is one commit naming its editors. Unrelated objects get a commit each; people who want one commit across objects send one key (U22), and a group that wants a history of its own uses a `GitTarget` of its own |
 | U25 | An agent and the person driving it, under two identities, on one change | One commit naming both | As U22, by sending the change's key |
 | U26 | Two people edit one object under two different keys | Two changes, never one commit | The second write closes the first window (`path_conflict`) |
 | U27 | Nine people write in one change | A commit names at most eight | A ninth person's write closes the window (`author_limit`) and starts the next |
@@ -126,6 +126,7 @@ These need `otherAuthors: Join`. The commit's author is the first writer, the ot
 | U30 | An apply is due while people edit | The apply goes out promptly, without undoing their edits | The flush closes every window and publishes; a later edit the apply would undo is withheld and repaired |
 | U31 | A reader reverts one person's commit in Git | The cluster loses that change only | With file-disjoint windows the revert touches only that person's files, so it applies cleanly and the applier applies it |
 | U32 | A reader checks out a commit between two concurrent ones | A state the cluster ran | Not always: see [the trade](#the-trade-concurrency-makes) |
+| U33 | A reader bisects a target's history, or reads `git log` as what happened in order | Commits in the order the writes came | With `concurrency: Serial`: one window collects at a time, so unrelated work arriving as Alice, Bob, Alice commits in that order. Writes within a window are still combined, and the order is the one GitOps Reverser saw (A2). The default, `Concurrent`, commits in close order |
 
 ### The trade concurrency makes
 
@@ -140,7 +141,9 @@ together. Only a [change key](#saving-a-change-key-on-every-write) separates tho
 
 For the personas above, the second property is the one they ask for: readers revert and audit far
 more often than they bisect, and nobody can read a person's intent out of a timeline that slices it
-wherever someone else typed. The design pages say this for field ownership (problem F3 in
+wherever someone else typed. So it is the default, and a target that bisects asks for the other with
+`concurrency: Serial` (U33), which slices a person's change wherever someone else writes. The design
+pages say this for field ownership (problem F3 in
 [window-field-ownership-and-apply-hold.md](../design/window-field-ownership-and-apply-hold.md)); it
 is already true at the file level, and the user-facing docs should say so next to the close-order
 note in [configuration.md](../configuration.md).
@@ -830,7 +833,7 @@ worth its latency.
 Checked on 2026-12-03. The aim is windows a client can target: a write says which change it
 belongs to, and a save finishes that change, and only that change.
 
-Everything in the table below is on `main` and not yet released, except the last two rows, whose
+Everything in the table below is on `main` and not yet released, except the last three rows, whose
 PRs are open: v0.59.0 is the latest release, and release PR #502 (0.60.0) carries #501 through #513.
 
 ### Built
@@ -849,6 +852,7 @@ PRs are open: v0.59.0 is the latest release, and release PR #502 (0.60.0) carrie
 | A change named and saved on the write | A key from the `configbutler.ai/change-key` annotation or a target's own `Audit-ID` pattern; a reason in `configbutler.ai/commit-message` or `kubernetes.io/change-cause` makes the write a save, through a `CommitRequest` the operator creates and times as any other; the `change.configbutler.ai` policy refuses a bad key or message at the terminal | #513, [change-carriers.md](../design/change-carriers.md#as-built) |
 | Shared windows | `spec.commit.window.otherAuthors: Join`: people share a window; the first writer authors the commit, the others are `Co-authored-by` lines no template can drop, at most eight people per commit; window timers capped at `5m`. Who joins is narrowed by the [`Join` plan](../design/join-related-work.md) | #514 (open), [shared-change-windows.md](../design/shared-change-windows.md#as-built) |
 | One window per person | A key names the window it lands in, and a different key closes it (`ChangeKeyChanged`); a save without a key saves what its author has open; a save overtaken by a write's message is refused at once | #515 (open), [commit-window-grouping.md](../design/commit-window-grouping.md#as-built) |
+| Related work only, and `Serial` | Under `Join`, another person's write joins only by the window's key or an object it holds; a person moves between windows (`JoinedAnotherWindow`); `concurrency: Serial` collects one window at a time | #517 (open), [join-related-work.md](../design/join-related-work.md) |
 
 How G3 answered what its design left open:
 
@@ -908,8 +912,8 @@ How the keyed step answered what the design left open:
 
 The plan, in order. Each step is a PR of its own unless it says otherwise. The G3 stack, change
 carriers and the request count are on `main` (#504 to #513), and shared windows (#514) are about
-to merge. Release 0.60.0 (#502) waits for steps 2 and 3 (step 2 decided 2026-12-03, step 3
-proposed): they change how keys and people meet windows, so the clients that asked for keyed saves
+to merge. Release 0.60.0 (#502) waits for steps 2 and 3 (both decided and built 2026-12-03): they
+change how keys and people meet windows, so the clients that asked for keyed saves
 and shared windows get the rules they keep from their first release, and step 4 measures that
 release. Two older defects a review found on 2026-12-02 are fixed on `main`
 (#510) and ship in 0.60.0:
@@ -930,9 +934,11 @@ release. Two older defects a review found on 2026-12-02 are fixed on `main`
    an annotation is timed (S10 to S12), the fix for a save overtaken by a write, the one-window rule
    with close reason `ChangeKeyChanged`, a record that follows the key its window takes, S1 to S9 as
    tests, and the docs.
-3. **`Join` joins related work only**, stacked on #515 ([the plan](../design/join-related-work.md)):
-   another person's write joins a window when it shares the window's key or an object the window
-   holds, and never because it was written in the same `GitTarget` (U19, U20, U22 to U26).
+3. **`Join` joins related work only: built in #517**, stacked on #515
+   ([the change](../design/join-related-work.md)): another person's write joins a window when it
+   shares the window's key or an object the window holds, and never because it was written in the
+   same `GitTarget` (U19, U20, U22 to U26). With it, `concurrency: Serial` for a target whose commits
+   keep the order of the writes (U33).
 4. **Measure before the next gap**, on 0.60.0, which has steps 2 and 3: the close reason it reads below
    exists only from there. Where people work at the same time (the k8s-trail room, the
    settings editor): how often a change splits into several windows, and how long a save waits for
@@ -1026,9 +1032,8 @@ targets is planned.
 
 ## Open questions
 
-1. Is the trade in [the trade concurrency makes](#the-trade-concurrency-makes) the right default for
-   every `GitTarget`, or does a repository that bisects need a way to ask for one timeline (a single
-   window per branch)?
+1. `concurrency: Serial` gives a target one timeline (U33). Does a repository that bisects across
+   several targets need it per branch as well?
 2. Which of the inputs outside the queue moves in first? Saves as watched entries are the one A2
    needs. Deadlines are the cheapest and remove the most reads of the clock; configuration changes
    need an effective point. #505 gave spec changes one for collection: a `TargetChange` entry,

@@ -179,11 +179,14 @@ Only a write opens one; nothing else does. It closes on
 its `idleTimeout` of silence or its `maxDuration` after opening, whichever comes first, or earlier
 for a flush, unless a `CommitRequest` holds it. Windows do not merge across authors, which is why
 attribution can be per-commit, unless the target shares windows (`spec.commit.window.otherAuthors: Join`):
-then a window takes every named author's writes, and the commit credits the others as co-authors.
+then another person's write related to a window joins it, and the commit credits them as a
+co-author. With `spec.commit.window.concurrency: Serial` a target collects one window at a time.
 
-**Commit group.** Whose writes share a commit window: one author on one `GitTarget`, or everyone
-whose author is known on a `GitTarget` that shares windows. A group has at most one open window.
-`CommitGroup` in prose and design; never a metric label.
+**Join (a window).** What a write does when it lands in an open window rather than opening one. A
+person's own writes join the window they are in. Under `otherAuthors: Join`, another person's write
+joins a window it is related to: it carries the window's change key, or writes an object the window
+holds under no other key. Writing in the same `GitTarget`, or in a layout that cannot prove two
+writes apart, is no relation. A person is in one window at a time.
 
 **Author (of a window).** The window's first writer, fixed when it opens, and the author of its
 commit.
@@ -196,8 +199,8 @@ after the rendered message, in the order of their first write, so no template ca
 someone who wrote nothing in the window is refused (`WindowMismatch`).
 
 **Change.** What a person meant to save as one, named by its change key: one author's writes to one
-`GitTarget` under one key, or everyone's when the target shares windows. Logical: the branch worker
-holds no object for it. One change can take several commit windows, when one closes before the
+`GitTarget` under one key, and, when the target shares windows, the writes of others who joined it.
+Logical: the branch worker holds no object for it. One change can take several commit windows, when one closes before the
 person is done (the change splits), and a save finishes it. Not "session" or "transaction", which
 promise isolation a change does not have.
 

@@ -10,10 +10,13 @@ import (
 )
 
 // A GitTarget whose writers share windows (spec.commit.window.otherAuthors "Join",
-// docs/design/shared-change-windows.md) keys its windows by GitTarget and change key alone: every
-// resolved author's writes of one key share its window, and writes without a key share the window
-// without one. A write without a key of an object a keyed window holds joins that window, whoever
-// wrote the object, as it joins its own author's keyed window in a GitTarget of one author per window.
+// docs/design/commit-window-grouping.md, "Other people's writes") lets another person's write join a
+// window when it is related to it: it carries the window's change key, or it writes an object the window
+// holds under a key that agrees with the window's (equal, or one of them has none). A key decides before
+// an object does. An unrelated write never joins, whatever the repository layout: it opens a window of
+// its own, beside the others while the footprints allow (footprint.go). A person is in at most one
+// window; a write that takes them into another person's window closes their own first
+// (windowFinalizeReasonJoinedAnotherWindow).
 //
 // The window's first writer is its commit's author, fixed when it opens. Everyone else who wrote in it
 // is a co-author, in the order of their first write: the operator appends a Co-authored-by trailer for
@@ -33,19 +36,40 @@ const maxWindowAuthors = 8
 // trailerCoAuthoredBy credits a co-author of a shared window: the key GitHub and GitLab read.
 const trailerCoAuthoredBy = "Co-authored-by"
 
-// admits reports whether the write e may be collected by the window, whatever its change key: a write of
-// the window's author, attribution and GitTarget, or, for a shared window, of any resolved author of
-// its GitTarget.
-func (w *openWindow) admits(e Event) bool {
+// ownedBy reports whether the window is the one the author of the write e is in: of e's author,
+// attribution and GitTarget, or, for a shared window, one e's resolved author wrote in. A person has at
+// most one such window per GitTarget.
+func (w *openWindow) ownedBy(e Event) bool {
 	if w == nil {
 		return false
 	}
 	if !w.shared {
 		return w.sameAuthor(e)
 	}
-	return e.Attribution == AttributionResolved &&
-		e.GitTargetName == w.GitTarget &&
-		e.GitTargetNamespace == w.GitTargetNamespace
+	return w.sharesWith(e) && w.participates(e.UserInfo.Username)
+}
+
+// sharesWith reports whether the write e may join the window as another person's write: the window is
+// shared, and e is of a resolved author on its GitTarget. Whether e is related to the window is
+// sameKey's and sameObject's to say.
+func (w *openWindow) sharesWith(e Event) bool {
+	return w != nil && w.shared && e.Attribution == AttributionResolved &&
+		e.GitTargetName == w.GitTarget && e.GitTargetNamespace == w.GitTargetNamespace
+}
+
+// sameKey reports whether the write e names the change key of the shared window, whoever wrote in it.
+// Two shared windows of one GitTarget never have the same key, since a write of that key joins the
+// window that has it.
+func (w *openWindow) sameKey(e Event) bool {
+	return e.ChangeKey != "" && w.sharesWith(e) && w.ChangeKey == e.ChangeKey
+}
+
+// sameObject reports whether the write e writes an object the shared window holds, under a key that
+// agrees with the window's: the same key, or no key on one of them. A different key is another change,
+// and the overlap closes the window instead (path_conflict).
+func (w *openWindow) sameObject(e Event) bool {
+	return w.sharesWith(e) && w.holds(e) &&
+		(e.ChangeKey == "" || w.ChangeKey == "" || e.ChangeKey == w.ChangeKey)
 }
 
 // userInfoOverheadBytes is what keeping one identity costs beyond its strings.

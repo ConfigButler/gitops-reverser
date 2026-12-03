@@ -162,6 +162,8 @@ spec:
                 - MessageChanged
                 - ChangeKeyChanged
                 - AuthorLimit
+                - JoinedAnotherWindow
+                - Serial
                 - BufferLimit
                 - ResyncBeforeApply
                 - ForeignCommit

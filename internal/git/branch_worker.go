@@ -477,8 +477,15 @@ const (
 	windowFinalizeReasonAuthorLimit windowFinalizeReason = "author-limit"
 	// windowFinalizeReasonChangeKeyChanged closes a window of one change key before a write that names
 	// another (closeBeforeJoining): a window takes the first key written in it, and two keys never share
-	// a window, so that write starts its group's next window.
+	// a window, so that write starts its author's next window.
 	windowFinalizeReasonChangeKeyChanged windowFinalizeReason = "change-key-changed"
+	// windowFinalizeReasonJoinedAnotherWindow closes the window a person is in before their write joins
+	// another person's window, by its change key or an object it holds (closeBeforeJoining): a person is
+	// in one window at a time.
+	windowFinalizeReasonJoinedAnotherWindow windowFinalizeReason = "joined-another-window"
+	// windowFinalizeReasonSerial closes the open window of a GitTarget that collects one window at a time
+	// before a write that needs another (window_serial.go).
+	windowFinalizeReasonSerial windowFinalizeReason = "serial"
 )
 
 // closedEarly reports whether a window closed for this reason was cut short by a write outside it, by
@@ -488,7 +495,8 @@ func (r windowFinalizeReason) closedEarly() bool {
 	switch r {
 	case windowFinalizeReasonPathConflict, windowFinalizeReasonTargetChanged, windowFinalizeReasonUnprovenFootprint,
 		windowFinalizeReasonSingleWindow, windowFinalizeReasonFootprintFallback, windowFinalizeReasonMessageChanged,
-		windowFinalizeReasonAuthorLimit, windowFinalizeReasonChangeKeyChanged:
+		windowFinalizeReasonAuthorLimit, windowFinalizeReasonChangeKeyChanged, windowFinalizeReasonJoinedAnotherWindow,
+		windowFinalizeReasonSerial:
 		return true
 	case windowFinalizeReasonUnspecified, windowFinalizeReasonIdleTimeout, windowFinalizeReasonMaxDuration,
 		windowFinalizeReasonAttachNext, windowFinalizeReasonResyncBeforeApply, windowFinalizeReasonBufferLimit,
@@ -1243,13 +1251,16 @@ type branchWorkerEventLoop struct {
 }
 
 // commitWindowDefaults are a GitTarget's commit window settings: its timers, the defaults when it
-// declares none, and whether its writers share windows.
+// declares none, whether its writers share windows, and whether its windows collect one at a time.
 type commitWindowDefaults struct {
 	idleTimeout time.Duration
 	maxDuration time.Duration
-	// shared is spec.commit.window.otherAuthors "Join": a window of the GitTarget takes every resolved author's
-	// writes of its change key (window_sharing.go).
+	// shared is spec.commit.window.otherAuthors "Join": another person's write related to a window of the
+	// GitTarget joins it (window_sharing.go).
 	shared bool
+	// serial is spec.commit.window.concurrency "Serial": one window of the GitTarget collects at a time
+	// (window_serial.go).
+	serial bool
 }
 
 func newBranchWorkerEventLoop(w *BranchWorker, defaultIdleTimeout time.Duration) *branchWorkerEventLoop {
@@ -1460,6 +1471,7 @@ func (l *branchWorkerEventLoop) appendLiveEvent(event Event) {
 			// Snapshotted with the timers: a change of the setting is a new generation of the GitTarget,
 			// which closes this window (handleTargetChange), so no window mixes the two modes.
 			window.shared = timers.shared && event.Attribution == AttributionResolved
+			window.serial = timers.serial
 			window.timers = windowTimers{
 				idle:  timers.idleTimeout,
 				maxAt: l.w.now().Add(timers.maxDuration),
@@ -1519,13 +1531,14 @@ func (l *branchWorkerEventLoop) appendLiveEvent(event Event) {
 // request would miss the write it was waiting for — or, waiting on another author, never see the window
 // that refuses it. A new co-author of a shared window may save it now, and a window just named may be
 // saved under its key: a request waiting for it attaches the same way. One that a window reserved for a
-// filed save would have taken is refused instead.
+// filed save would have taken is refused instead, whether the write named the window or made the
+// request's author one of its participants.
 func (l *branchWorkerEventLoop) attachAfterWrite(window *openWindow, opened, joined, named bool) bool {
 	switch {
 	case opened:
 		l.noteForeignWindow()
 	case (joined || named) && window.pendingCR == nil:
-		if named && window.awaitsFiledRequest() {
+		if window.awaitsFiledRequest() {
 			l.refuseOvertakenSaves(window)
 		}
 	default:
@@ -3214,7 +3227,8 @@ func (r windowFinalizeReason) metricLabel() string {
 		windowFinalizeReasonForeignCommit, windowFinalizeReasonApplyDue, windowFinalizeReasonPathConflict,
 		windowFinalizeReasonFootprintFallback, windowFinalizeReasonTargetChanged, windowFinalizeReasonUnprovenFootprint,
 		windowFinalizeReasonSingleWindow, windowFinalizeReasonMessageChanged, windowFinalizeReasonAuthorLimit,
-		windowFinalizeReasonChangeKeyChanged, windowFinalizeReasonUnspecified:
+		windowFinalizeReasonChangeKeyChanged, windowFinalizeReasonJoinedAnotherWindow, windowFinalizeReasonSerial,
+		windowFinalizeReasonUnspecified:
 		return strings.ReplaceAll(string(r), "-", "_")
 	default:
 		return "unspecified"
@@ -3342,6 +3356,7 @@ func (w *BranchWorker) commitWindowWithSources(
 	spec := targetSpec{uid: string(target.UID), generation: target.Generation}
 	resolved := fallback
 	resolved.shared = target.SharedWindows()
+	resolved.serial = target.SerialWindows()
 	if target.Spec.Commit == nil || target.Spec.Commit.Window == nil {
 		return resolved, sources, spec
 	}

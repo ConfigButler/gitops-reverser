@@ -1550,8 +1550,8 @@ no branch worker exists at all, including before any `GitTarget` has been create
 - **Worker manager**: [internal/git/worker_manager.go](../internal/git/worker_manager.go)
 
 `BranchWorker` owns a local clone and a single FIFO event loop for its repository branch. Events
-accumulate in commit windows, one per commit group, `(GitTarget, author)` or `(GitTarget)` where
-people share windows, several open side by side
+accumulate in commit windows, one per person and `GitTarget`, shared by related work where people
+share windows, several open side by side unless the target collects one at a time
 ([concurrent-author-windows.md](design/concurrent-author-windows.md),
 [commit-window-grouping.md](design/commit-window-grouping.md)):
 

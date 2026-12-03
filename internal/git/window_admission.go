@@ -9,10 +9,10 @@ import (
 // This file is how a live write is admitted to the open commit windows: which windows it joins,
 // opens beside, or closes first. See docs/design/concurrent-author-windows.md.
 //
-// A write joins the open window of its commit group (its author, attribution and GitTarget, or its
-// GitTarget where writers share windows), or opens one; a write of another change key than that window's
-// closes it first. Windows of other groups and GitTargets stay open beside it while no footprint
-// overlaps (footprint.go): a window closes for another write only when the two may change one file.
+// A write joins the open window its author is in, or, where writers share windows, another person's
+// window it is related to by its change key or an object (window_sharing.go), or opens one; a write of
+// another change key than that window's closes it first. Windows of other people and GitTargets stay
+// open beside it while no footprint overlaps (footprint.go): a window closes for another write only when the two may change one file.
 // Otherwise the windows it cannot sit beside close first, oldest first, so their commits land before
 // its own:
 //
@@ -29,8 +29,9 @@ import (
 // of its own, and closes every window of the GitTarget opened under the old spec (target_change.go).
 //
 // The decisions have names in the log lines, and the reference model reads them: WindowOpened,
-// WriteJoinedWindow, WindowNamed (a window took the change key of its first keyed write), FootprintReproved, WindowClosed (with its reason), TargetChanged (a window closed
-// for a new spec of its GitTarget), FootprintChecked and FootprintCheckSkipped (a commit checked
+// WriteJoinedWindow, WindowNamed (a window took the change key of its first keyed write),
+// FootprintReproved, WindowClosed (with its reason), TargetChanged (a window closed for a new spec of
+// its GitTarget), FootprintChecked and FootprintCheckSkipped (a commit checked
 // against its window's footprint, with its hash, or not, its proof being of another tree), and
 // SingleWindowFallback, which is about the worker rather than a window. They name diagnostics, not a
 // journal.
@@ -48,10 +49,22 @@ const (
 )
 
 // admitWrite closes every open window the write cannot be admitted beside, and returns the footprint
-// the window it then joins or opens takes: nil for a window that has never had company. Its own group's
-// window is one of them when the write may not join it: another key, another message, or one person too
-// many (closeBeforeJoining).
+// the window it then joins or opens takes: nil for a window that has never had company. The window it
+// would join is one of them when the write may not join it: another key, another message, or one person
+// too many; and so is the window its author is in when the write takes them into another person's
+// (closeBeforeJoining). A write that opens a window in a GitTarget that collects one window at a time
+// closes that GitTarget's open window first (closeForSerial).
 func (l *branchWorkerEventLoop) admitWrite(event Event) *footprint {
+	proven := l.admitBeside(event)
+	if l.windows.forWrite(event) == nil {
+		l.closeForSerial(event)
+	}
+	return proven
+}
+
+// admitBeside is admitWrite before the GitTarget's concurrency: it closes every window the write
+// cannot sit beside, and returns the footprint of the window it joins or opens.
+func (l *branchWorkerEventLoop) admitBeside(event Event) *footprint {
 	own := l.windows.forWrite(event)
 	others := l.windows.others(own)
 	if len(others) == 0 {

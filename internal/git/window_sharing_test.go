@@ -14,8 +14,8 @@ import (
 	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 )
 
-// The tests here pin window_sharing.go: spec.commit.window.otherAuthors "Join" takes the person out of a
-// window's key, so people who write in one GitTarget share its windows, keyed or not.
+// The tests here pin window_sharing.go: under spec.commit.window.otherAuthors "Join", another person's
+// write joins a window it is related to, by its change key or an object the window holds.
 
 // newSharingFixture is newAdmissionFixture with its GitTarget's writers sharing windows.
 func newSharingFixture(t *testing.T, slug string) *echoFixture {
@@ -112,35 +112,24 @@ func TestWindowSharing_PerAuthorKeepsAWindowPerPerson(t *testing.T) {
 	assert.Empty(t, closed.CoAuthors)
 }
 
-// A shared target has one open window. Writes of its key join it whoever writes them, a keyless write
-// joins it whatever object it touches, and a write of another key closes it for everyone
-// (ChangeKeyChanged): its writer authors the next window.
+// In a shared target a change key is one change, whoever writes it: a write of its key joins its window
+// whatever object it touches. Unrelated writes stay out: a keyless write of an object no window holds
+// opens its author's own window, and so does a write of another key. Each stays open beside the change,
+// their files being proven apart.
 func TestWindowSharing_AKeyIsOneChangeWhoeverWritesIt(t *testing.T) {
 	f := newSharingFixture(t, "sharing-keyed")
-	recorder := &recordingRecorder{}
-	f.worker.windowRecorder = recorder
 
 	f.writeAs("alice", "checkout-limits", "x", "x2")
 	f.writeAs("bob", "checkout-limits", "z", "z2")
-	f.writeAs("carol", "", "w", "w3")
 	window := f.loop.windows.only()
-	require.NotNil(t, window, "carol's keyless write joined the shared window")
-	assert.Equal(t, "checkout-limits", window.ChangeKey)
-	assert.Equal(t, []string{"bob", "carol"}, coAuthorsOf(window), "in the order of their first write")
+	require.NotNil(t, window, "bob's write of the key joined alice's window")
+	assert.Equal(t, []string{"bob"}, coAuthorsOf(window))
 
-	f.writeAs("dave", "rollout", "q", "q3")
-	assert.Equal(t, []string{"dave/rollout"}, keysOf(f.loop.windows.all()), "another key starts the next window")
-	assert.Empty(t, coAuthorsOf(f.loop.windows.only()))
-	var closed []configv1alpha3.CommitWindowCloseReason
-	for _, update := range recorder.of(window.name) {
-		if update.Kind == WindowClosed {
-			closed = append(closed, update.CloseReason)
-		}
-	}
-	assert.Equal(t, []configv1alpha3.CommitWindowCloseReason{configv1alpha3.CommitWindowCloseChangeKeyChanged}, closed)
-	pendingWrite := f.loop.pendingWrites[len(f.loop.pendingWrites)-1]
-	assert.Equal(t, "alice", pendingWrite.Author(), "the closed window keeps its author")
-	assert.Equal(t, "checkout-limits", pendingWrite.ChangeKey)
+	f.writeAs("carol", "", "q", "q3")
+	f.writeAs("dave", "rollout", "w", "w3")
+	assert.Equal(t, []string{"alice/checkout-limits", "carol/", "dave/rollout"}, keysOf(f.loop.windows.all()),
+		"unrelated writes open windows of their own, beside the change")
+	assert.Equal(t, []string{"bob"}, coAuthorsOf(window), "and join nobody")
 }
 
 // Only a resolved author shares: a write nobody was named for has no one to credit, and keeps a window
@@ -167,7 +156,7 @@ func TestWindowSharing_ACoAuthorSavesTheSharedWindow(t *testing.T) {
 	f := newSharingFixture(t, "sharing-co-author-saves")
 
 	f.writeAs("alice", "", "x", "x2")
-	f.writeAs("bob", "", "z", "z2")
+	f.writeAs("bob", "", "x", "x3")
 	serviceAttach(f.loop, sharedReq("save-bob", "bob", ""))
 	window := f.loop.windows.only()
 	require.NotNil(t, window.pendingCR, "bob's save attached")
@@ -207,7 +196,7 @@ func TestWindowSharing_AWaitingSaveAttachesWhenItsAuthorJoins(t *testing.T) {
 	serviceAttach(f.loop, sharedReq("save-carol", "carol", ""))
 	require.Nil(t, f.loop.windows.only().pendingCR)
 
-	f.writeAs("carol", "", "z", "z2")
+	f.writeAs("carol", "", "x", "x-carol") // the object alice's window holds: carol joins it
 	window := f.loop.windows.only()
 	require.NotNil(t, window.pendingCR)
 	assert.Equal(t, "save-carol", window.pendingCR.Name)
@@ -256,7 +245,7 @@ func TestWindowSharing_AMessageOnACoAuthorsWriteSavesTheSharedWindow(t *testing.
 	})
 
 	f.writeAs("alice", "", "x", "x2")
-	annotated := carrying(attributedEcho("z", "z2"), "add z for the peak", MessageFromCommitMessage)
+	annotated := carrying(attributedEcho("x", "x3"), "raise x for the peak", MessageFromCommitMessage)
 	annotated.UserInfo.Username = "bob"
 	f.writeWindow(annotated)
 
@@ -274,7 +263,7 @@ func TestWindowSharing_ChangingTheSettingClosesTheOpenWindows(t *testing.T) {
 	f := newSharingFixture(t, "sharing-flip")
 
 	f.writeAs("alice", "", "x", "x2")
-	f.writeAs("bob", "", "z", "z2")
+	f.writeAs("bob", "", "x", "x3")
 	require.True(t, f.loop.windows.only().shared)
 
 	bumpGitTarget(f, echoTarget, func(target *configv1alpha3.GitTarget) {
@@ -285,7 +274,7 @@ func TestWindowSharing_ChangingTheSettingClosesTheOpenWindows(t *testing.T) {
 	assert.Equal(t, []UserInfo{{Username: "bob"}}, closed.CoAuthors,
 		"the closed window keeps the credit it collected")
 
-	f.writeAs("alice", "", "x", "x3")
+	f.writeAs("alice", "", "x", "x4")
 	f.writeAs("bob", "", "q", "q3")
 	open := f.loop.windows.all()
 	require.Len(t, open, 2, "a window per person again")
@@ -505,7 +494,7 @@ func TestWindowSharing_ASaveOfAFullWindowIsToldItClosedEarly(t *testing.T) {
 		f.writeAs(person, "", "x", person)
 	}
 	serviceAttach(f.loop, sharedReq("save-1", "person-1", ""))
-	f.writeAs("person-9", "", "z", "z9")
+	f.writeAs("person-9", "", "x", "x9")
 	f.loop.pushPending()
 
 	result := keyedOutcome(t, f.worker, "save-1")
