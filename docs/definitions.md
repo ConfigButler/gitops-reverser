@@ -176,7 +176,7 @@ the parent branch is not followed.
 change key or none, over before it commits. Only a write opens one; nothing else does. It closes on
 its `idleTimeout` of silence or its `maxDuration` after opening, whichever comes first, or earlier
 for a flush, unless a `CommitRequest` holds it. Windows do not merge across authors, which is why
-attribution can be per-commit, unless the target shares windows (`spec.commit.grouping: Shared`):
+attribution can be per-commit, unless the target shares windows (`spec.commit.window.otherAuthors: Join`):
 then a window takes every named author's writes, and the commit credits the others as co-authors.
 
 **Co-author.** A person who wrote in a shared commit window and did not open it. The window's first

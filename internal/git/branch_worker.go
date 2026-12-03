@@ -1243,7 +1243,7 @@ type branchWorkerEventLoop struct {
 type commitWindowDefaults struct {
 	idleTimeout time.Duration
 	maxDuration time.Duration
-	// shared is spec.commit.grouping "Shared": a window of the GitTarget takes every resolved author's
+	// shared is spec.commit.window.otherAuthors "Join": a window of the GitTarget takes every resolved author's
 	// writes of its change key (window_sharing.go).
 	shared bool
 }

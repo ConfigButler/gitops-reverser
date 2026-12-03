@@ -394,9 +394,10 @@ and that `CommitRequest.spec.window` refuses `otherAuthors`.
 
 ## Build plan
 
-1. **In #514, before it merges:** `window.otherAuthors: Separate | Join` replaces the `grouping`
-   field, with today's sharing behavior, and `CommitWindowTimers` gets its new name. No behavior
-   changes, so the field never reaches a release in its old shape.
+1. **In #514, before it merges (built):** `window.otherAuthors: Separate | Join` replaces the
+   `grouping` field, with today's sharing behavior, and `CommitWindowTimers` is now
+   `CommitWindowSettings`. No behavior changes, so the field never reaches a release in its old
+   shape.
 2. **The next pull request:** first the fix for [a save overtaken by a write](#fix-either-way-a-save-overtaken-by-a-write),
    then the one-window rule with the [simplification](#how-this-simplifies-the-worker), the
    [record and history work](#decided-a-key-names-the-window-it-lands-in) for naming a window, and

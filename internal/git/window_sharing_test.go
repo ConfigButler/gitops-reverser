@@ -14,7 +14,7 @@ import (
 	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 )
 
-// The tests here pin window_sharing.go: spec.commit.grouping "Shared" takes the person out of a
+// The tests here pin window_sharing.go: spec.commit.window.otherAuthors "Join" takes the person out of a
 // window's key, so people who write in one GitTarget share its windows, keyed or not.
 
 // newSharingFixture is newAdmissionFixture with its GitTarget's writers sharing windows.
@@ -22,9 +22,16 @@ func newSharingFixture(t *testing.T, slug string) *echoFixture {
 	t.Helper()
 	f := newAdmissionFixture(t, slug, nil)
 	bumpGitTarget(f, echoTarget, func(target *configv1alpha3.GitTarget) {
-		target.Spec.Commit = &configv1alpha3.GitTargetCommitSpec{Grouping: configv1alpha3.CommitGroupingShared}
+		target.Spec.Commit = sharedCommit()
 	})
 	return f
+}
+
+// sharedCommit is a GitTarget commit spec whose writers share windows.
+func sharedCommit() *configv1alpha3.GitTargetCommitSpec {
+	return &configv1alpha3.GitTargetCommitSpec{
+		Window: &configv1alpha3.CommitWindowSettings{OtherAuthors: configv1alpha3.OtherAuthorsJoin},
+	}
 }
 
 // writeAs is author's write of the ConfigMap name to value under key, attributed to them, as the watch
@@ -231,7 +238,7 @@ func TestWindowSharing_AttachNextClosesTheSharedWindowOfItsChange(t *testing.T) 
 func TestWindowSharing_AMessageOnACoAuthorsWriteSavesTheSharedWindow(t *testing.T) {
 	f, filer := newFilingFixture(t, "sharing-message")
 	bumpGitTarget(f, echoTarget, func(target *configv1alpha3.GitTarget) {
-		target.Spec.Commit = &configv1alpha3.GitTargetCommitSpec{Grouping: configv1alpha3.CommitGroupingShared}
+		target.Spec.Commit = sharedCommit()
 	})
 
 	f.writeAs("alice", "", "x", "x2")
@@ -257,7 +264,7 @@ func TestWindowSharing_ChangingTheSettingClosesTheOpenWindows(t *testing.T) {
 	require.True(t, f.loop.windows.only().shared)
 
 	bumpGitTarget(f, echoTarget, func(target *configv1alpha3.GitTarget) {
-		target.Spec.Commit.Grouping = configv1alpha3.CommitGroupingPerAuthor
+		target.Spec.Commit.Window.OtherAuthors = configv1alpha3.OtherAuthorsSeparate
 	})
 	assert.Empty(t, f.loop.windows.all())
 	closed := f.loop.pendingWrites[len(f.loop.pendingWrites)-1]

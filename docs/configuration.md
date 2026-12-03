@@ -118,8 +118,8 @@ The destination fields are immutable: to move a target, delete it and create a n
 | `kubeProviderRef` | **required** | The `KubeProvider` to mirror from: its own namespace, or `namespace` names another. Its `allowedGitTargets` must admit this namespace |
 | `commit.window.idleTimeout` | `5s` | Close a commit window after this much silence. `0s` commits every write on its own. See [the commit window](#the-commit-window-speccommitwindow) |
 | `commit.window.maxDuration` | `1m` | Close a commit window this long after it opened, however much keeps arriving |
+| `commit.window.otherAuthors` | `Separate` | `Join` lets other people's writes join an open window: one commit, the first writer its author, the others `Co-authored-by`. See [sharing windows](#sharing-windows-speccommitwindowotherauthors) |
 | `commit.message` | the built-in templates | How commits are phrased. See [commit messages](commit-messages.md) |
-| `commit.grouping` | `PerAuthor` | `Shared` lets people share commit windows: one commit, the first writer its author, the others `Co-authored-by`. See [sharing windows](#sharing-windows-speccommitgrouping) |
 | `commit.changeKey.fromAuditID` | `chg-<key>.<n>` | A regular expression whose one capture group reads the change key from a write's `Audit-ID`. See [reading the key from your own audit IDs](#reading-the-key-from-your-own-audit-ids) |
 | `allowedCommitRequests` | `[{"consumerNamespaces":{"from":"Same"}}]` | The `CommitRequest`s that may save this target's windows: `consumerNamespaces` on the cluster GitOps Reverser runs in, `sourceNamespaces` on the one it mirrors. See [who may save](#who-may-save-specallowedcommitrequests) |
 | `placement.byType` | the built-in path | Per-type path templates for new documents. See [where new resources are written](#where-new-resources-are-written-specplacement) |
@@ -1454,7 +1454,7 @@ and interpret its [conditions](#commitrequest).
 #### The commit window (`spec.commit.window`)
 
 A commit window collects one author's writes to this target and commits them together, or
-everyone's when the target [shares windows](#sharing-windows-speccommitgrouping). **Only writes
+everyone's when the target [shares windows](#sharing-windows-speccommitwindowotherauthors). **Only writes
 open a window**: an author's first write opens it, and nothing else does. It closes on two timers,
 whichever comes first:
 
@@ -1501,18 +1501,22 @@ allows, so that every accepted value survives being read and written back by a c
 is re-serialized as `"500µs"`, and a value that cannot be rewritten is one no controller could
 ever update.
 
-#### Sharing windows (`spec.commit.grouping`)
+#### Sharing windows (`spec.commit.window.otherAuthors`)
 
-By default every person's writes have windows of their own (`grouping: PerAuthor`). When Bob edits
-a ConfigMap that Alice's open window holds, Alice's window closes first and commits what she had,
-then Bob's opens: two commits, each with one author. That is right when each person's commit should
-be theirs alone. When people work on one thing together, a pair in a browser UI or a reviewer
-fixing a value before it is saved, set `grouping: Shared`:
+By default every person's writes have windows of their own (`otherAuthors: Separate`): another
+person's write never enters your window. Whether your window stays open beside theirs depends on
+whether the two can touch the same file. When Bob edits a ConfigMap that Alice's open window holds,
+Alice's window closes first and commits what she had, then Bob's opens: two commits, each with one
+author. A kustomize folder, a file of several objects or a placement template cannot prove the
+files apart, so there people's windows close one another. That is right when each person's commit
+should be theirs alone. When people work on one thing together, a pair in a browser UI or a
+reviewer fixing a value before it is saved, set `otherAuthors: Join`:
 
 ```yaml
 spec:
   commit:
-    grouping: Shared
+    window:
+      otherAuthors: Join
 ```
 
 The person is then no longer part of a window's key:
@@ -1546,7 +1550,7 @@ Templates read the same per request, as `.Requests[].Username`.
 Sharing is an opt-in for a reason: anyone who can write to the target's objects can join an open
 window, and with a key, anyone who sends it, by `Audit-ID` or by `kubectl annotate`. Joining is
 always visible, since the joiner is a co-author, and it never takes the author's credit. Keep
-`PerAuthor` where a person's commit must stay theirs.
+`Separate` where a person's commit must stay theirs.
 
 #### Commit message templates
 
@@ -3391,7 +3395,7 @@ by nobody.
 ### What a save holds
 
 A commit window holds one author's edits to one `GitTarget`, or everyone's in a target that
-[shares windows](#sharing-windows-speccommitgrouping), wherever that `GitTarget` mirrors them,
+[shares windows](#sharing-windows-speccommitwindowotherauthors), wherever that `GitTarget` mirrors them,
 under one [change key](#saving-one-change-of-several) or none. An admitted request therefore saves
 its creator's whole window, edits outside the request's own namespace included: a grant in
 `allowedCommitRequests` authorizes exactly that. The request's namespace decides only whether a
@@ -3438,7 +3442,7 @@ author was not found carries no key either. Then:
   run side by side.
 - Matching is author plus key. A key someone else sends is their own change: nobody can join, hold
   up or save another person's change by copying its key. A target that
-  [shares windows](#sharing-windows-speccommitgrouping) matches by key alone: that is how people
+  [shares windows](#sharing-windows-speccommitwindowotherauthors) matches by key alone: that is how people
   join a change on purpose.
 - The timers stay. A change's window still closes on its idle and maximum timers, and a flush or a
   conflicting write closes it too.
@@ -3860,7 +3864,7 @@ shop-apps-q4w9z   flux-controller                              2                
 
 - `author`, `openedAt`, `openedBy`: who made the writes, and the write that opened the window, with
   its audit ID.
-- `coAuthors`: in a [shared window](#sharing-windows-speccommitgrouping), the other people who
+- `coAuthors`: in a [shared window](#sharing-windows-speccommitwindowotherauthors), the other people who
   wrote in it, at most seven, in the order they joined; each request in `objects` then names who
   made it in `username`.
 - `changeKey`: the [change](#saving-one-change-of-several) the window collects, omitted for a

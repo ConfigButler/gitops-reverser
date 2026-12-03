@@ -305,7 +305,7 @@ The message is `configbutler.ai/commit-message` when the write set it, and other
 | --- | --- |
 | A key in `Audit-ID` (the pattern of part 1) | That key, whatever the annotations say |
 | A key annotation | That key |
-| A message only | See [part 3](#the-rule): the key of an open window the write may join that holds the object, or else none: the keyless window it joins. A window it may join is its author's, or with `grouping: Shared` any resolved writer's on the same `GitTarget` |
+| A message only | See [part 3](#the-rule): the key of an open window the write may join that holds the object, or else none: the keyless window it joins. A window it may join is its author's, or with `otherAuthors: Join` any resolved writer's on the same `GitTarget` |
 | Nothing | None: today's rules |
 
 The header wins because it belongs to one request, and a program set it; an annotation can come
@@ -361,7 +361,7 @@ Which window it saves, for a message without a key from `Audit-ID` or a key anno
 - **Otherwise the keyless window the write joins or opens**, with whatever was written in it without
   a key, as `git commit` takes what was staged.
 
-A window the write may join is one of its author's, or, with `grouping: Shared`, any resolved
+A window the write may join is one of its author's, or, with `otherAuthors: Join`, any resolved
 writer's on the same `GitTarget`. The first build keyed such a window by the message
   (`msg-` and 16 hex digits of its SHA-256); that is gone, see [as built](#as-built).
 
@@ -494,7 +494,7 @@ Each changes [configuration.md](../configuration.md#saving-one-change-of-several
 The four parts landed in one pull request, with these departures from the text above:
 
 - **No key is made up for a message** (changed with [shared change windows](shared-change-windows.md)).
-  A message-only write saves the keyless window it joins (its author's, or with `grouping: Shared`
+  A message-only write saves the keyless window it joins (its author's, or with `otherAuthors: Join`
   the target's one) when no window it may join holds its object, instead of a window keyed
   `msg-<hash>`. Keyed again after its adopted window closed, it is checked against the window it
   lands in too, which closes first when it saves another message. A derived key was a name nobody chose, and under shared

@@ -201,7 +201,7 @@ type CommitWindowObjectRequest struct {
 	ResourceVersion string `json:"resourceVersion,omitempty"`
 
 	// Username is who made the request, when the window's GitTarget shares
-	// windows (spec.commit.grouping "Shared"). Omitted on a window of one
+	// windows (spec.commit.window.otherAuthors "Join"). Omitted on a window of one
 	// author, where status.author made every request.
 	// +optional
 	Username string `json:"username,omitempty"`
@@ -386,7 +386,7 @@ type CommitWindowStatus struct {
 
 	// CoAuthors are the other people who wrote in the window, in the order of
 	// their first write, when its GitTarget shares windows
-	// (spec.commit.grouping "Shared"). The commit names each in a
+	// (spec.commit.window.otherAuthors "Join"). The commit names each in a
 	// Co-authored-by trailer, at most seven. Omitted when status.author made
 	// every write.
 	// +optional

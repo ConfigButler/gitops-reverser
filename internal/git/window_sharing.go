@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-// A GitTarget whose writers share windows (spec.commit.grouping "Shared",
+// A GitTarget whose writers share windows (spec.commit.window.otherAuthors "Join",
 // docs/design/shared-change-windows.md) keys its windows by GitTarget and change key alone: every
 // resolved author's writes of one key share its window, and writes without a key share the window
 // without one. A write without a key of an object a keyed window holds joins that window, whoever

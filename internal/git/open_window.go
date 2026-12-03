@@ -13,8 +13,9 @@ type openWindow struct {
 	Author string
 	// authorInfo is the first writer's whole identity, which the commit is signed with.
 	authorInfo UserInfo
-	// shared is set for a window of a GitTarget whose writers share windows (spec.commit.grouping
-	// "Shared"), taken when it opened; never for a window whose author is not resolved.
+	// shared is set for a window of a GitTarget whose writers share windows
+	// (spec.commit.window.otherAuthors "Join"), taken when it opened; never for a window whose author
+	// is not resolved.
 	shared bool
 	// coAuthors are the other resolved authors who wrote in a shared window, in the order of their first
 	// write. Empty for every other window.

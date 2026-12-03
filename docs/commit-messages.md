@@ -163,7 +163,7 @@ as the write that made it.
 | `Audit-Unattributed-Count` | Commit | How many records have no request |
 | `Change` | Commit of a keyed change | The [change key](configuration.md#saving-one-change-of-several) the commit's writes carried in their `Audit-ID`, or that the save of an empty commit named |
 | `Commit-Request` | Save attached to the commit's window, or the save of an empty commit no window reached in time, with a message of its own or not | `<namespace>/<name> <uid>`; a name can be reused, a UID cannot |
-| `Co-authored-by` | Person who wrote in a [shared window](configuration.md#sharing-windows-speccommitgrouping) and did not open it, in the order of their first write | `<name> <email>`, built as the commit's author is |
+| `Co-authored-by` | Person who wrote in a [shared window](configuration.md#sharing-windows-speccommitwindowotherauthors) and did not open it, in the order of their first write | `<name> <email>`, built as the commit's author is |
 
 - **IDs and counts measure different things.** An ID line names a request once, however many
   objects it touched. A count counts records: one per object and version, so one collection delete

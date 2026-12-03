@@ -129,7 +129,7 @@ they do not hold the release back; they ship in whichever release follows their 
    with measured costs. Use those results to choose the next G1 or G2 increment. Planning without
    touching the live checkout is also where the planner can be split into parts reused by the
    worker, which keeps its one owner of the branch.
-4. **Shared change windows**: built, with `spec.commit.grouping: Shared`
+4. **Shared change windows**: built, with `spec.commit.window.otherAuthors: Join`
    ([shared-change-windows.md](../design/shared-change-windows.md#as-built)). Keyless writes share
    too, so two people editing one object get one commit; the first writer authors it, and the others
    are `Co-authored-by` lines no template can drop.

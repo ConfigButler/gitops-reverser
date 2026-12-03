@@ -1,10 +1,10 @@
 # Design: shared changes, one commit with co-authors
 
-Status: **built**, with the departures in [as built](#as-built): the values are `PerAuthor` and
-`Shared`, and keyless writes share too. Raised on 2026-12-01, after keyed saves (#504) and windows
-of different `GitTarget`s side by side (#505). It builds on both, and changes no rule of
-[concurrent-author-windows.md](concurrent-author-windows.md) for a `GitTarget` that does not turn it
-on. The user guide is [sharing windows](../configuration.md#sharing-windows-speccommitgrouping).
+Status: **built**, with the departures in [as built](#as-built): the setting is
+`spec.commit.window.otherAuthors: Separate | Join`, and keyless writes share too. Raised on
+2026-12-01, after keyed saves (#504) and windows of different `GitTarget`s side by side (#505). It
+builds on both, and changes no rule of [concurrent-author-windows.md](concurrent-author-windows.md)
+for a `GitTarget` that does not turn it on. The user guide is [sharing windows](../configuration.md#sharing-windows-speccommitwindowotherauthors).
 
 A commit window holds one author's writes today. This page proposes a `GitTarget` setting that lets
 several people work on **one change** and get **one commit**: the person who opened the window is
@@ -296,8 +296,10 @@ Checked against [commit-window-use-cases.md](../future/commit-window-use-cases.m
 Built after [change carriers](change-carriers.md) (#513), which let any client name a change with
 an annotation. The departures from the text above:
 
-- **The values are `PerAuthor` (the default) and `Shared`.** `Exclusive` suggested a lock, and
-  `SharedChanges` that only keyed changes share, which is no longer true.
+- **The setting is `spec.commit.window.otherAuthors: Separate | Join`**, beside the timers, with
+  `Separate` the default. `Exclusive` suggested a lock, and `SharedChanges` that only keyed changes
+  share, which is no longer true. The branch first built it as `spec.commit.grouping: PerAuthor |
+  Shared`; it moved before any release ([why](commit-window-grouping.md#names)).
 - **Keyless writes share too.** In a `Shared` target, writes without a key share one window, whoever
   makes them, as one person's writes always have: two people editing one ConfigMap get one commit,
   with no key to agree on first. This reverses "not keyless sharing" and takes up alternative 4 for

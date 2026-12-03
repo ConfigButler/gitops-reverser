@@ -673,7 +673,7 @@ picture toward `max_duration`.
   ([naming a change on the write](configuration.md#naming-a-change-on-the-write)), so the window
   committed under its own message before the write started the next.
 - `author_limit` means a ninth person wrote in a
-  [shared window](configuration.md#sharing-windows-speccommitgrouping), which names at most eight,
+  [shared window](configuration.md#sharing-windows-speccommitwindowotherauthors), which names at most eight,
   so the window committed before that person's write started the next.
 
   These split commits by interleaving rather than by time, and no timer changes that. With

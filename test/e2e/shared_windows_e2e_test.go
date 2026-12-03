@@ -12,7 +12,7 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-// Shared windows (spec.commit.grouping "Shared", docs/configuration.md#sharing-windows-speccommitgrouping):
+// Shared windows (spec.commit.window.otherAuthors "Join", docs/configuration.md#sharing-windows-speccommitwindowotherauthors):
 // two people editing one Deployment with kubectl, as themselves and with no change key, get one commit.
 // The first writer authors it, the other is a Co-authored-by line, and the one who saves gives it its
 // message.
@@ -34,7 +34,7 @@ var _ = Describe("Shared windows", Label("shared-windows", "commit-request", "au
 
 		By("letting people share the GitTarget's commit windows")
 		_, err := kubectlRunInNamespace(p.ns, "patch", "gittarget", p.gitTarget, "--type=merge",
-			"-p", `{"spec":{"commit":{"grouping":"Shared"}}}`)
+			"-p", `{"spec":{"commit":{"window":{"otherAuthors":"Join"}}}}`)
 		Expect(err).NotTo(HaveOccurred())
 		Eventually(func(g Gomega) {
 			out, err := kubectlRunInNamespace(p.ns, "get", "gittarget", p.gitTarget, "-o",

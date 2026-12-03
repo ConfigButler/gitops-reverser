@@ -246,13 +246,14 @@ type GitTargetCommitSpec struct {
 	// overflows time.ParseDuration — and one stored value that no typed client can decode breaks
 	// GET and LIST for the whole kind, taking the GitTarget informer down with it.
 
-	// Window sets when this GitTarget's commit windows close. A window opens on an
-	// author's first write and collects that author's writes until idleTimeout
-	// passes without one, or maxDuration after it opened, whichever comes first. A
-	// change applies to windows opened afterward. A CommitRequest attached to a
-	// window replaces both timers for that window.
+	// Window sets when this GitTarget's commit windows close, and whether other
+	// people's writes join them. A window opens on an author's first write and
+	// collects that author's writes until idleTimeout passes without one, or
+	// maxDuration after it opened, whichever comes first. A change applies to
+	// windows opened afterward. A CommitRequest attached to a window replaces
+	// both timers for that window.
 	// +optional
-	Window *CommitWindowTimers `json:"window,omitempty"`
+	Window *CommitWindowSettings `json:"window,omitempty"`
 
 	// Message sets the commit message templates. A template left empty uses the
 	// built-in one.
@@ -262,48 +263,13 @@ type GitTargetCommitSpec struct {
 	// ChangeKey sets how a write's Audit-ID names the change it belongs to.
 	// +optional
 	ChangeKey *ChangeKeySpec `json:"changeKey,omitempty"`
-
-	// One window per change, whoever writes it, is the whole of the shared mode: author and
-	// co-authors follow from the order of the writes, so a commit stays explainable from the queue.
-	// A mode rather than a list of grouping dimensions, because dropping the author is the only
-	// choice that merges people; every other dimension only splits windows. See
-	// docs/design/shared-change-windows.md.
-
-	// Grouping decides whose writes share a commit window:
-	//
-	// - "PerAuthor": each person's writes have windows of their own. A write
-	//   to an object another person's open window holds closes that window
-	//   first, so each commit has one author.
-	// - "Shared": people share windows. Writes with one change key share its
-	//   window, and writes without a key share one window too; a write
-	//   without a key to an object a keyed window holds joins that window.
-	//   The first writer is the commit's author, and everyone else who wrote
-	//   in it gets a Co-authored-by trailer. Any of them can save the
-	//   window; a save from someone who wrote nothing in it is refused. A
-	//   commit names at most eight people: a ninth person's write closes the
-	//   window first, and opens the next one with that person as author.
-	//
-	// Omitted, "PerAuthor". Only writes whose author is known share a window.
-	// Changing it closes the windows already open.
-	// +optional
-	Grouping CommitGrouping `json:"grouping,omitempty"`
 }
 
-// CommitGrouping decides whose writes share a commit window.
-// +kubebuilder:validation:Enum=PerAuthor;Shared
-type CommitGrouping string
-
-const (
-	// CommitGroupingPerAuthor gives each author windows of their own.
-	CommitGroupingPerAuthor CommitGrouping = "PerAuthor"
-	// CommitGroupingShared lets several authors write in one window.
-	CommitGroupingShared CommitGrouping = "Shared"
-)
-
 // SharedWindows reports whether the GitTarget's writers share commit windows
-// (spec.commit.grouping "Shared").
+// (spec.commit.window.otherAuthors "Join").
 func (g *GitTarget) SharedWindows() bool {
-	return g != nil && g.Spec.Commit != nil && g.Spec.Commit.Grouping == CommitGroupingShared
+	return g != nil && g.Spec.Commit != nil && g.Spec.Commit.Window != nil &&
+		g.Spec.Commit.Window.OtherAuthors == OtherAuthorsJoin
 }
 
 // ChangeKeySpec sets how a write's Audit-ID header names its change key.
@@ -318,11 +284,11 @@ type ChangeKeySpec struct {
 	FromAuditID string `json:"fromAuditID,omitempty"`
 }
 
-// CommitWindowTimers holds the two timers that close a GitTarget's commit
-// windows. A change to them applies to windows that open afterward; a window
-// already open keeps the timers it opened with.
+// CommitWindowSettings sets when a GitTarget's commit windows close, and who
+// writes in them. A change to the timers applies to windows that open
+// afterward; a window already open keeps the timers it opened with.
 // +kubebuilder:validation:XValidation:rule="!has(self.idleTimeout) || !has(self.maxDuration) || duration(self.idleTimeout) <= duration(self.maxDuration)",message="spec.commit.window.idleTimeout must not exceed maxDuration"
-type CommitWindowTimers struct {
+type CommitWindowSettings struct {
 	// IdleTimeout closes the window this long after its last write, as a Go
 	// duration ("5s", "750ms"). "0s" makes one commit per write. At most "5m".
 	// Defaults to "5s".
@@ -342,7 +308,46 @@ type CommitWindowTimers struct {
 	// +kubebuilder:default="1m"
 	// +kubebuilder:validation:XValidation:rule="duration(self) <= duration('5m')",message="spec.commit.window.maxDuration must be a Go duration of at most 5m"
 	MaxDuration *metav1.Duration `json:"maxDuration,omitempty"`
+
+	// One window per change, whoever writes it, is the whole of the shared mode: author and
+	// co-authors follow from the order of the writes, so a commit stays explainable from the queue.
+	// A mode rather than a list of grouping dimensions, because dropping the author is the only
+	// choice that merges people; every other dimension only splits windows. The field sits with the
+	// timers because together they describe the window; a CommitRequest's window never takes it, as
+	// a save never changes who joins. See docs/design/commit-window-grouping.md.
+
+	// OtherAuthors decides where another person's write goes while a window
+	// is open:
+	//
+	// - "Separate": into a window of their own, so each commit has one
+	//   author. The open window stays open beside it while the two provably
+	//   touch different files, and closes first otherwise. A kustomize
+	//   folder, a file of several objects or a placement template proves
+	//   nothing, so there people's windows close one another.
+	// - "Join": into the open window of its change key, or the one without
+	//   a key. The first writer is the commit's author, and everyone after
+	//   gets a Co-authored-by trailer. Any of them can save the window; a
+	//   save from someone who wrote nothing in it is refused. A commit names
+	//   at most eight people: a ninth person's write closes the window
+	//   first, and opens the next one with that person as author.
+	//
+	// Omitted, "Separate". Only writes whose author is known join. Changing
+	// it closes the windows already open.
+	// +optional
+	OtherAuthors OtherAuthorsPolicy `json:"otherAuthors,omitempty"`
 }
+
+// OtherAuthorsPolicy decides whether other people's writes join an open
+// commit window.
+// +kubebuilder:validation:Enum=Separate;Join
+type OtherAuthorsPolicy string
+
+const (
+	// OtherAuthorsSeparate gives each author windows of their own.
+	OtherAuthorsSeparate OtherAuthorsPolicy = "Separate"
+	// OtherAuthorsJoin lets other people's writes join an open window.
+	OtherAuthorsJoin OtherAuthorsPolicy = "Join"
+)
 
 // GitTargetPlacementSpec declares where NEW resources are written when no
 // document for their identity exists yet in Git — one exact-type map plus a
