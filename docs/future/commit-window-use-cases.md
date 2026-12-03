@@ -482,7 +482,9 @@ The future proposal [commit window grouping](../design/commit-window-grouping.md
 section's namespace and application-label options, and limits collection to short bursts. The
 comparison below keeps the earlier reasoning;
 [shared windows](../design/shared-change-windows.md#as-built) already revise its single-author
-restriction. The proposal keeps explicit change keys and the mandatory target boundary.
+restriction. The proposal gives every window a resolved **commit group**, while retaining an
+optional client-supplied `changeKey` for named changes. It compares naming options, keeps the target
+and author policy outside templates, and limits automatic inputs to namespaces and object labels.
 
 Today a window is keyed by **(`GitTarget`, author, change key)**; this section was written when it was
 **(`GitTarget`, author)**, and the change key is the finer key it arrived at. The author is whoever the audit fact named,
