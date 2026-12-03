@@ -3856,6 +3856,10 @@ shop-apps-q4w9z   flux-controller                              2                
 
 - `author`, `openedAt`, `openedBy`: who made the writes, and the write that opened the window, with
   its audit ID.
+- `coAuthors`, `coAuthorCount`: in a [shared window](#sharing-windows-speccommitgrouping), the
+  other people who wrote in it, in the order they joined; each request in `objects` then names who
+  made it in `username`. The list is cut from the last to join when the record would outgrow its
+  limit, before any object is; the count stays exact.
 - `changeKey`: the [change](#saving-one-change-of-several) the window collects, omitted for a
   keyless window. The label `configbutler.ai/change-key` carries it too, so a client watches the
   windows of its key with `-l configbutler.ai/change-key=<key>`; a change that split has several.

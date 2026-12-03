@@ -5,6 +5,7 @@ package git
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -154,14 +155,24 @@ type changeHistory struct {
 	seq     uint64
 }
 
+// maxParticipantsPerClosedWindow bounds the people remembered of one closed shared window, its author
+// first. A save of someone past the bound that reaches no window lists none of the change's earlier
+// windows; the window's commit and record still credit them.
+const maxParticipantsPerClosedWindow = 32
+
 // closedWindows is the windows of one change that closed, oldest first, and when the last one did, in
 // the order of every change's closes.
 type closedWindows struct {
-	windows []WindowName
+	windows []closedWindow
 	seq     uint64
-	// participants are the people who wrote in the shared windows of the change: a save of theirs that
-	// reaches no window finishes the shared change (sharedChangeOf). Nil for a change of one author.
-	participants map[string]bool
+}
+
+// closedWindow is one closed window of a change, and the people who wrote in it when it was shared: a
+// save of theirs that reaches no window finishes the shared change (sharedChangeOf). They are
+// forgotten with the window, so what a change remembers is bounded by its windows.
+type closedWindow struct {
+	name         WindowName
+	participants []string
 }
 
 // closed remembers window, which just closed, as a window of its change. A keyless window is no
@@ -184,18 +195,19 @@ func (h *changeHistory) closed(window *openWindow) {
 	}
 	h.seq++
 	entry.seq = h.seq
-	entry.windows = append(entry.windows, WindowName{Name: window.name, Namespace: window.GitTargetNamespace})
+	closed := closedWindow{name: WindowName{Name: window.name, Namespace: window.GitTargetNamespace}}
 	if window.shared {
-		if entry.participants == nil {
-			entry.participants = map[string]bool{}
-		}
-		entry.participants[window.Author] = true
+		closed.participants = append(closed.participants, window.Author)
 		for _, user := range window.coAuthors {
-			entry.participants[user.Username] = true
+			if len(closed.participants) == maxParticipantsPerClosedWindow {
+				break
+			}
+			closed.participants = append(closed.participants, user.Username)
 		}
 	}
+	entry.windows = append(entry.windows, closed)
 	if over := len(entry.windows) - maxEarlierWindowsPerChange; over > 0 {
-		entry.windows = append([]WindowName(nil), entry.windows[over:]...)
+		entry.windows = append([]closedWindow(nil), entry.windows[over:]...)
 	}
 }
 
@@ -219,8 +231,8 @@ func (h *changeHistory) earlier(change changeID, except string) []WindowName {
 	}
 	var out []WindowName
 	for _, window := range entry.windows {
-		if window.Name != except {
-			out = append(out, window)
+		if window.name.Name != except {
+			out = append(out, window.name)
 		}
 	}
 	return out
@@ -238,7 +250,15 @@ func (h *changeHistory) sharedChangeOf(p *pendingCommitRequest) bool {
 		key: p.changeKey,
 	}
 	entry := h.changes[shared]
-	return entry != nil && entry.participants[p.author.Username]
+	if entry == nil {
+		return false
+	}
+	for _, window := range entry.windows {
+		if slices.Contains(window.participants, p.author.Username) {
+			return true
+		}
+	}
+	return false
 }
 
 // finished forgets change: a save finished it.

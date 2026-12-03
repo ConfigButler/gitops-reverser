@@ -42,6 +42,38 @@ func (w *openWindow) admits(e Event) bool {
 		e.GitTargetNamespace == w.GitTargetNamespace
 }
 
+// userInfoOverheadBytes is what keeping one identity costs beyond its strings.
+const userInfoOverheadBytes = 64
+
+// userInfoCharge is what keeping an identity costs against the retained-byte budget.
+func userInfoCharge(user UserInfo) int64 {
+	return userInfoOverheadBytes + int64(len(user.Username)+len(user.UID)+len(user.DisplayName)+len(user.Email))
+}
+
+// identitiesCharge is what a window, or the write it closed into, pays for keeping its author's and
+// co-authors' identities: nothing while one person wrote it, since their identity is the one its
+// writes carry. Once someone else writes, a later write can replace every write of the author, and
+// the identities may be all that is left of them, so all of them are paid for from then on.
+func identitiesCharge(author UserInfo, coAuthors []UserInfo) int64 {
+	if len(coAuthors) == 0 {
+		return 0
+	}
+	charge := userInfoCharge(author)
+	for _, user := range coAuthors {
+		charge += userInfoCharge(user)
+	}
+	return charge
+}
+
+// coAuthorCharge is what the window's charge grows by for user, the co-author noteWriter just added:
+// their identity, and with the first co-author the author's too (identitiesCharge).
+func (w *openWindow) coAuthorCharge(user UserInfo) int64 {
+	if len(w.coAuthors) == 1 {
+		return userInfoCharge(w.authorInfo) + userInfoCharge(user)
+	}
+	return userInfoCharge(user)
+}
+
 // participates reports whether username wrote in the window: its author, or one of its co-authors.
 func (w *openWindow) participates(username string) bool {
 	if username == w.Author {

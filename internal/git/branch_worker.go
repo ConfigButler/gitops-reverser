@@ -1479,6 +1479,9 @@ func (l *branchWorkerEventLoop) appendLiveEvent(event Event) {
 		window.lastWriteAt = l.w.now()
 		l.windows.charge(window, eventRetainedCharge(&stored))
 		joined := window.noteWriter(event)
+		if joined {
+			l.windows.charge(window, window.coAuthorCharge(event.UserInfo))
+		}
 		// Before the timers are looked at, and before the write is recorded with them, a save the write
 		// carried holds its window open; and before a waiting request is attached, so the window keeps
 		// the message written with its content: a window a save was filed for is that save's

@@ -269,6 +269,11 @@ type CommitWindowTruncation struct {
 	// Requests is true when requests were left out of status.objects.
 	// +optional
 	Requests bool `json:"requests,omitempty"`
+
+	// CoAuthors is true when status.coAuthors holds fewer people than
+	// status.coAuthorCount.
+	// +optional
+	CoAuthors bool `json:"coAuthors,omitempty"`
 }
 
 // CommitWindowRequestRef names the CommitRequest that attached to a window.
@@ -385,6 +390,8 @@ type CommitWindowStatus struct {
 	// their first write, when its GitTarget shares windows
 	// (spec.commit.grouping "Shared"). The commit names each in a
 	// Co-authored-by trailer. Omitted when status.author made every write.
+	// Cut from the last to keep the CommitWindow within its size limit;
+	// status.truncated says so.
 	// +optional
 	// +listType=atomic
 	CoAuthors []CommitWindowAuthor `json:"coAuthors,omitempty"`
@@ -425,6 +432,11 @@ type CommitWindowStatus struct {
 	// Exact, even when requests are left out of status.objects.
 	// +optional
 	RequestCount int32 `json:"requestCount,omitempty"`
+
+	// CoAuthorCount is how many co-authors the window has. Exact, even when
+	// status.coAuthors is cut.
+	// +optional
+	CoAuthorCount int32 `json:"coAuthorCount,omitempty"`
 
 	// Objects are the objects the window's writes changed, in the order they
 	// were first written. Cut to keep the CommitWindow within its size

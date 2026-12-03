@@ -3,6 +3,7 @@
 package git
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -371,4 +372,73 @@ func TestSaveFiling_AMessageNeverJoinsAWindowThatSavesAnother(t *testing.T) {
 	assert.Equal(t, "third reason", window.carriedMessage)
 	assert.Empty(t, window.ChangeKey)
 	require.Len(t, filer.filed, 3, "one save per message")
+}
+
+// What a change remembers of the people in its closed shared windows goes with those windows, and is
+// bounded per window: a key reused by ever new people does not grow it.
+func TestChangeHistory_ParticipantsAreForgottenWithTheirWindows(t *testing.T) {
+	var history changeHistory
+	for i := range 3 * maxEarlierWindowsPerChange {
+		window := &openWindow{
+			name: "w" + strconv.Itoa(i), GitTarget: echoTarget, GitTargetNamespace: "default",
+			ChangeKey: "checkout-limits", shared: true, Author: "author-" + strconv.Itoa(i),
+		}
+		for j := range 2 * maxParticipantsPerClosedWindow {
+			window.coAuthors = append(
+				window.coAuthors,
+				UserInfo{Username: "co-" + strconv.Itoa(i) + "-" + strconv.Itoa(j)},
+			)
+		}
+		history.closed(window)
+	}
+
+	require.Len(t, history.changes, 1)
+	var remembered int
+	for _, entry := range history.changes {
+		require.Len(t, entry.windows, maxEarlierWindowsPerChange)
+		for _, window := range entry.windows {
+			remembered += len(window.participants)
+		}
+	}
+	assert.Equal(t, maxEarlierWindowsPerChange*maxParticipantsPerClosedWindow, remembered)
+
+	save := func(author string) *pendingCommitRequest {
+		return &pendingCommitRequest{
+			author: UserInfo{Username: author}, attribution: AttributionResolved,
+			gitTargetName: echoTarget, gitTargetNamespace: "default", changeKey: "checkout-limits",
+		}
+	}
+	last := strconv.Itoa(3*maxEarlierWindowsPerChange - 1)
+	assert.True(t, history.sharedChangeOf(save("author-"+last)))
+	assert.True(t, history.sharedChangeOf(save("co-"+last+"-0")))
+	assert.False(t, history.sharedChangeOf(save("author-0")), "forgotten with its window")
+	assert.False(t, history.sharedChangeOf(save("co-"+last+"-"+strconv.Itoa(maxParticipantsPerClosedWindow))),
+		"past the bound")
+}
+
+// A window pays for what it keeps of the people who write in it: each request record's username, and
+// the identity of its author and of each co-author.
+func TestWindowSharing_WhoWroteIsCharged(t *testing.T) {
+	plain := []ObservedRequest{{AuditID: "a"}}
+	named := []ObservedRequest{{AuditID: "a", Username: strings.Repeat("u", 10_000)}}
+	assert.Equal(t, int64(10_000), observedRequestsCharge(named)-observedRequestsCharge(plain))
+
+	f := newSharingFixture(t, "sharing-charged")
+	f.writeAs("alice", "", "x", "x2")
+	window := f.loop.windows.only()
+	before := window.bytes
+	long := strings.Repeat("b", 10_000)
+	f.writeAs(long, "", "x", "x3") // replaces alice's event of x: what is left of alice is her identity
+	stored := window.pathToEvent[windowPathKey(attributedEcho("x", "x3"), window.writer)]
+	replaced := attributedEcho("x", "x2")
+	replaced.Requests[0].Username = "alice"
+	identities := userInfoCharge(UserInfo{Username: "alice"}) + userInfoCharge(UserInfo{Username: long})
+	assert.Equal(t, identities, identitiesCharge(window.authorInfo, window.coAuthors))
+	assert.Equal(t, eventRetainedCharge(&stored)-eventRetainedCharge(&replaced)+identities, window.bytes-before)
+	assert.Equal(t, f.loop.windows.bytes(), window.bytes)
+
+	f.closeNow(window)
+	closed := f.loop.pendingWrites[len(f.loop.pendingWrites)-1]
+	assert.Equal(t, retainedCharge(&PendingWrite{ByteSize: closed.ByteSize, CommitMessage: closed.CommitMessage,
+		Events: closed.Events})+identities, closed.charge, "the decided write keeps paying for them")
 }

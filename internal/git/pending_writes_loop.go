@@ -75,7 +75,8 @@ const pendingWriteOverheadBytes = 1024
 // rendering changes.
 func retainedCharge(pendingWrite *PendingWrite) int64 {
 	items := int64(max(len(pendingWrite.Events), 1))
-	return pendingWrite.ByteSize + int64(len(pendingWrite.CommitMessage)) + items*pendingWriteOverheadBytes
+	return pendingWrite.ByteSize + int64(len(pendingWrite.CommitMessage)) + items*pendingWriteOverheadBytes +
+		identitiesCharge(pendingWrite.WindowAuthor, pendingWrite.CoAuthors)
 }
 
 // decide appends a write the loop has decided to make to the pending writes, and charges what

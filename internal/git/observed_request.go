@@ -149,7 +149,7 @@ func observedRequestsCharge(records []ObservedRequest) int64 {
 	var charge int64
 	for _, r := range records {
 		charge += observedRequestOverheadBytes + int64(len(r.AuditID)+len(r.Verb)+len(r.ResourceVersion)+
-			len(r.StageTimestamp)+len(r.UID)+len(r.Source))
+			len(r.StageTimestamp)+len(r.UID)+len(r.Source)+len(r.Username))
 	}
 	return charge
 }
