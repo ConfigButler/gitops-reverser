@@ -116,7 +116,7 @@ The destination fields are immutable: to move a target, delete it and create a n
 | `gitBranchRef` | **required** | The `GitBranch` this target writes: its own namespace, or `namespace` names another. Its `allowedGitTargets` must admit this namespace |
 | `path` | **required** | Folder within the repository. `.` targets the root; empty is rejected |
 | `kubeProviderRef` | **required** | The `KubeProvider` to mirror from: its own namespace, or `namespace` names another. Its `allowedGitTargets` must admit this namespace |
-| `commit.window.idleTimeout` | `5s` | Close a commit window after this much silence. `0s` commits every write on its own. See [the commit window](#the-commit-window-speccommitwindow) |
+| `commit.window.idleTimeout` | `5s` | Close a commit window after this much silence. `0s` closes it after each write, unless a save attached to it brings its own timers. See [the commit window](#the-commit-window-speccommitwindow) |
 | `commit.window.maxDuration` | `1m` | Close a commit window this long after it opened, however much keeps arriving |
 | `commit.window.otherAuthors` | `Separate` | `Join` lets another person's write join an open window it is related to, by its change key or an object the window holds: one commit, the first writer its author, the others `Co-authored-by`. See [sharing windows](#sharing-windows-speccommitwindowotherauthors) |
 | `commit.window.concurrency` | `Concurrent` | `Serial` collects one window at a time, so commits keep the order the writes arrived in. See [one window at a time](#one-window-at-a-time-speccommitwindowconcurrency) |
@@ -1461,7 +1461,8 @@ open a window**: an author's first write opens it, and nothing else does. It clo
 whichever comes first:
 
 - `idleTimeout` closes it after this much silence. Every write it collects restarts it. The
-  default is `5s`; `0s` commits every write on its own.
+  default is `5s`; `0s` closes the window right after each write, so every write is its own
+  commit, unless a save attached to the window brings its own timers.
 - `maxDuration` closes it this long after it opened, however much keeps arriving, so continuous
   activity cannot postpone a commit indefinitely. The default is `1m`.
 
@@ -1522,7 +1523,8 @@ spec:
       otherAuthors: Join
 ```
 
-Another person's write then joins your window when it is related to it, and only then:
+Another person's write then joins your window when it is related to it, and only then. This decides
+how someone who is not in your window enters it; someone already in it keeps writing in it:
 
 | Their write | Your window |
 | --- | --- |
@@ -1584,15 +1586,17 @@ spec:
       concurrency: Serial
 ```
 
-One window of the target collects at a time. A write that needs another window, someone else's, or
-the same person's under another change key, closes the open one first (close reason `Serial`), so
-the same work commits as Alice, Bob, Alice. A write that joins the open window closes nothing:
-the same person's writes, and under `otherAuthors: Join` a related write.
+One window of the target collects at a time. A write that needs a window of its own, someone else's
+unrelated write, closes the open one first (close reason `Serial`), so the same work commits as
+Alice, Bob, Alice. A write that joins the open window closes nothing: the same person's writes, and
+under `otherAuthors: Join` a related write. The same person's write under another change key closes
+their window as in any target (`ChangeKeyChanged`).
 
 `Serial` keeps the order in which GitOps Reverser saw this target's writes, and no more:
 
-- Writes within one window are still combined: five edits by one person can be one commit. For a
-  commit per write, set `idleTimeout: 0s`.
+- Writes within one window are still combined: five edits by one person can be one commit.
+  `idleTimeout: 0s` closes the window after each write, unless a save attached to it brings its
+  own timers.
 - Across watch streams the API server's own order is not guaranteed, so two writes of different
   types made moments apart can arrive in either order.
 - It orders this target's commits. Other targets on the branch keep their own setting.

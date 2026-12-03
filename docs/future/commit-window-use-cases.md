@@ -130,8 +130,9 @@ These need `otherAuthors: Join`. The commit's author is the first writer, the ot
 
 ### The trade concurrency makes
 
-Concurrent windows give up one property to get another. Before them, history was one timeline:
-every commit's tree was a state the cluster had run, and `git bisect` walked through real states.
+Concurrent windows give up one property to get another. Before them, one window collected at a
+time, so the commits followed the order in which the writes arrived, and `git bisect` walked them
+in that order.
 With a window per person, every commit is one change and nobody else's, so `git revert` of it
 touches no one else's work, but a tree between two concurrent commits can be a mix the cluster
 never held. With Alice's window open since 10:00 and Bob's closing first, Bob's commit holds Alice's

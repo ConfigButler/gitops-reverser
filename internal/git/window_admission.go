@@ -48,39 +48,34 @@ const (
 	decisionSingleWindowFallback  = "SingleWindowFallback"
 )
 
-// admitWrite closes every open window the write cannot be admitted beside, and returns the footprint
-// the window it then joins or opens takes: nil for a window that has never had company. The window it
-// would join is one of them when the write may not join it: another key, another message, or one person
-// too many; and so is the window its author is in when the write takes them into another person's
-// (closeBeforeJoining). A write that opens a window in a GitTarget that collects one window at a time
-// closes that GitTarget's open window first (closeForSerial).
-func (l *branchWorkerEventLoop) admitWrite(event Event) *footprint {
-	proven := l.admitBeside(event)
-	if l.windows.forWrite(event) == nil {
+// admitWrite closes every open window the write cannot be admitted beside, and returns the window the
+// write joins, or nil when it opens one, with the footprint that window then takes: nil for a window
+// that has never had company. The window it would join is one of them when the write may not join it:
+// another key, another message, or one person too many; and so is the window its author is in when the
+// write takes them into another person's (closeBeforeJoining). A write that opens a window in a
+// GitTarget that collects one window at a time closes that GitTarget's open window first
+// (closeForSerial). The destination is decided once, here: a refused join is not looked up again.
+func (l *branchWorkerEventLoop) admitWrite(event Event) (*openWindow, *footprint) {
+	destination, proven := l.admitBeside(event)
+	if destination == nil {
 		l.closeForSerial(event)
 	}
-	return proven
+	return destination, proven
 }
 
 // admitBeside is admitWrite before the GitTarget's concurrency: it closes every window the write
-// cannot sit beside, and returns the footprint of the window it joins or opens.
-func (l *branchWorkerEventLoop) admitBeside(event Event) *footprint {
-	own := l.windows.forWrite(event)
-	others := l.windows.others(own)
-	if len(others) == 0 {
-		if l.closeBeforeJoining(event) {
-			own = l.windows.forWrite(event)
-		}
-		return l.extendedFootprint(own, event)
+// cannot sit beside, and returns the window it joins and that window's footprint.
+func (l *branchWorkerEventLoop) admitBeside(event Event) (*openWindow, *footprint) {
+	if len(l.windows.others(l.windows.forWrite(event))) == 0 {
+		destination := l.closeBeforeJoining(event)
+		return destination, l.extendedFootprint(destination, event)
 	}
 	if l.singleWindow {
-		for _, other := range others {
+		for _, other := range l.windows.others(l.windows.forWrite(event)) {
 			l.closeBeforeWrite(other, event, windowFinalizeReasonSingleWindow, "the worker holds one window at a time")
 		}
-		if l.closeBeforeJoining(event) {
-			own = l.windows.forWrite(event)
-		}
-		return l.extendedFootprint(own, event)
+		destination := l.closeBeforeJoining(event)
+		return destination, l.extendedFootprint(destination, event)
 	}
 
 	// Every proof first, while the checkout still holds every decided write: closing a window below
@@ -89,20 +84,19 @@ func (l *branchWorkerEventLoop) admitBeside(event Event) *footprint {
 	write := l.proveEvents(event.GitTargetName, event.GitTargetNamespace, []Event{event})
 	l.reproveOpenWindows()
 	l.closeConflictingWindows()
-	l.closeBeforeJoining(event)
+	destination := l.closeBeforeJoining(event)
 
-	own = l.windows.forWrite(event)
-	for _, other := range l.windows.others(own) {
+	for _, other := range l.windows.others(destination) {
 		if reason, overlap := overlapCloseReason(*other.footprint, write); overlap {
 			l.closeBeforeWrite(other, event, reason,
 				"the write's footprint "+write.String()+" overlaps the window's "+other.footprint.String())
 		}
 	}
-	if own == nil {
-		return &write
+	if destination == nil {
+		return nil, &write
 	}
-	joined := own.footprint.union(write)
-	return &joined
+	joined := destination.footprint.union(write)
+	return destination, &joined
 }
 
 // extendedFootprint is the footprint own takes with the write, while no other window is open: a

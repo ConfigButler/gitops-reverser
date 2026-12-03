@@ -104,8 +104,9 @@ Four rules make the table predictable:
   go to their one window, unless they write an object another window holds, which takes them there.
 - **A refused join leaves the writer where they were.** The window a write would join is checked
   before anything moves. When it refuses the write (another message, or a ninth person), it closes,
-  and the write goes to the window its author is in, which stays open when its own rules allow (J12,
-  J13).
+  and the write goes to the window its author is in, which stays open when its own rules allow. It is
+  never sent on to another person's window, even one that holds its object: that window closes for
+  the overlap instead (J12 to J14).
 
 A write whose author was not found never joins anyone, under either setting.
 
@@ -173,7 +174,7 @@ the defaults: the target's `idleTimeout: 5s` and `maxDuration: 1m`, and a save's
 Rows S7 and S8 exist on #515; S7 was rewritten in #517, since an unrelated write no longer joins. Rows
 J1 to J13 are new with it, in
 [commit_window_join_sequences_test.go](../../internal/git/commit_window_join_sequences_test.go). J1, J2
-and J8 are the three findings that started the change; J10 to J13 came from its review. Every object
+and J8 are the three findings that started the change; J10 to J14 came from its reviews. Every object
 is in a file of its own, so footprints are proven, except in J6.
 
 | # | Sequence | Outcome | Timing |
@@ -187,12 +188,13 @@ is in a file of its own, so footprints are proven, except in J6.
 | J5 | Alice writes `x` with key `a`; Bob writes `x` with key `b` | No join: Alice's window closes first (`PathConflict` here, with `x` in a file of its own; `UnprovenFootprint` in a kustomize folder), and Bob's opens under `b`. Two commits | Alice's closes at Bob's write |
 | J6 | Where writes cannot be proven apart (a kustomize folder, a shared file; the test uses a placement template): Alice writes `x`; Carol writes the unrelated `z` | No join: Alice's window closes first (`UnprovenFootprint`), as under `Separate`. Two commits | Alice's closes at Carol's write |
 | J7 | Bob's window holds `y`, no key; Alice's window has key `k` and holds `x`; Bob writes `z` with key `k` | Bob's window closes first (`JoinedAnotherWindow`) and commits `y`. Bob joins Alice's window: one commit of `x` and `z`, Bob a co-author | Bob's window closes at his write |
-| J8 | Bob's save waits; Alice writes `x` with a commit message (a save is filed for it); Bob writes `x` | Bob joins the window, which is reserved for the save Alice's write filed. His save is refused at once with `SaveInProgress`, naming it | At Bob's write. #515 left it waiting, to end `WindowMismatch` |
+| J8 | Bob's save waits; Alice writes `x` with a commit message (a save is filed for it); Bob writes `x`, before or after Alice's filed request attaches | Bob joins the window, which carries the save Alice's write filed. His save is refused at once with `SaveInProgress`, naming it. The window commits under Alice's message, Bob a co-author | At Bob's write, in either order. #515 left it waiting, to end `WindowMismatch` |
 | J9 | Alice's window holds `o3`; Bob applies `o1`, `o2`, `o3`, `o4` without a key | `o1` and `o2` open Bob's window. `o3` takes Bob into Alice's window, which closes his (`JoinedAnotherWindow`, a commit of `o1` and `o2`). `o4` follows him there. Two commits | An apply that touches someone's open change is split where it reaches it |
 | J10 | Alice and Bob share a window holding `x`; Carol's window holds `y`; Bob writes `y`, no key | The object decides before the window Bob is in: the shared window closes (`JoinedAnotherWindow`) and commits for Alice and Bob, and Bob joins Carol's. Two commits, each with Bob a co-author | At Bob's write |
 | J11 | Alice's window has key `k` and holds `x`; Carol's holds `z`; Bob writes `z` with key `k` | The key decides first: Bob joins Alice's window, and Carol's closes for the overlap (`PathConflict`). Two commits: Carol's `z`, then Alice's `x` and Bob's `z` | Carol's closes at Bob's write |
 | J12 | Alice's window holds `x` and saves message "Alice's change"; Bob's holds `y` and saves "Bob's change"; Bob writes `x` with "Bob's change" | Alice's window refuses the join and closes (`MessageChanged`); Bob's window stays open and takes the write. Two commits, Bob's holding `x` and `y` under his message | At Bob's write |
 | J13 | Eight people share a window holding `x`; a ninth person's window holds `y`; they write `x` | The full window refuses them and closes (`AuthorLimit`); their own window stays open and takes the write. Two commits | At the ninth person's write |
+| J14 | Alice's window has key `k` and saves "Alice's change"; Carol's holds `z`; Bob's saves "Bob's change"; Bob writes `z` with key `k` and "Bob's change" | Alice's window refuses and closes (`MessageChanged`). The write is not sent on to Carol's window: it goes to Bob's own, which takes key `k`, and Carol's closes for the overlap (`PathConflict`) | At Bob's write |
 
 ## What it gives up
 
@@ -230,8 +232,9 @@ Alice₂.
 windows from reordering this target's observed writes into separate commits; writes within a window
 may still be combined.** The order is the one the worker saw, which across watch streams need not be
 the API server's ([A2](../future/commit-window-use-cases.md#a2-the-branch-queue-sees-inputs-in-the-order-the-api-server-accepted-them)).
-Other targets on the branch keep their own setting. A commit per write is `idleTimeout: 0s`, a
-separate choice; a record of every request is the API server's audit log.
+Other targets on the branch keep their own setting. `idleTimeout: 0s`, a separate choice, closes a
+window after each write, unless a save attached to it brings its own timers; a record of every
+request is the API server's audit log.
 
 It is an enum and not a number. A first sketch had `maxOpenWindows`, with 1 for this and 0 for a
 commit per write. A number reads as a resource limit, a bound of 3 or 8 names no history anyone can
@@ -339,8 +342,8 @@ removes the first two, and the third is fixed under either model.
 1. **#515 (built):** one window per person, as above.
 2. **#517 (built), [the `Join` change](join-related-work.md):** the overtaken-save fix for a new
    participant (J8), joining by key and by object with `JoinedAnotherWindow`, `concurrency: Serial`,
-   the sequences J1 to J13 and S7 rewritten, a randomized test of the three invariants, and the user
-   docs.
+   the sequences J1 to J14 and S7 rewritten, randomized tests of the three invariants and of the
+   content that reaches Git, and the user docs.
 
 ## Deferred: namespace and label grouping
 

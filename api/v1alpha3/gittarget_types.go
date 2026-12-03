@@ -297,8 +297,9 @@ type ChangeKeySpec struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.idleTimeout) || !has(self.maxDuration) || duration(self.idleTimeout) <= duration(self.maxDuration)",message="spec.commit.window.idleTimeout must not exceed maxDuration"
 type CommitWindowSettings struct {
 	// IdleTimeout closes the window this long after its last write, as a Go
-	// duration ("5s", "750ms"). "0s" makes one commit per write. At most "5m".
-	// Defaults to "5s".
+	// duration ("5s", "750ms"). "0s" closes it right after each write,
+	// unless a CommitRequest attached to it brings its own timers. At most
+	// "5m". Defaults to "5s".
 	// +optional
 	// +kubebuilder:validation:Type=string
 	// +kubebuilder:validation:Pattern="^([0-9]+(\\.[0-9]+)?(ns|us|µs|μs|ms|s|m|h))+$"

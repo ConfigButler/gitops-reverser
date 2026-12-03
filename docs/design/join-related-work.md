@@ -79,7 +79,13 @@ there. Membership ends when the window closes.
 **A refused join leaves the writer where they were.** The window a write would join is checked
 before anything moves. When it refuses the write (another commit message, `MessageChanged`, or a
 ninth person, `AuthorLimit`), it closes, and the write goes to the window its author is in, which
-stays open when its own key and message rules allow (J12, J13).
+stays open when its own key and message rules allow (J12, J13). It is never sent on to another
+person's window, even one that holds its object; that window closes for the overlap instead (J14).
+The first build looked the write's window up again after the refusal, and moved the writer into the
+window holding its object, closing their own: a second review found it with three windows open.
+
+**Joining decides how someone enters a window.** Someone already in a window keeps writing in it,
+related or not, until they write the key or an object of another window (J9, J10).
 
 Unchanged:
 
@@ -114,20 +120,23 @@ Admission runs after the footprint proofs, as every close before a write does:
 
 ```text
 admit(write):
-  loop:                                                     # each turn closes a window, so it ends
-    d := forWrite(write)
-    if d refuses the write: close d                         # ChangeKeyChanged, MessageChanged, AuthorLimit
-    else: break
-  if the author is in a window other than d: close it      # JoinedAnotherWindow
+  own := the window the author is in
+  d := forWrite(write)
+  if d is another person's:
+    if d refuses the write: close d; d := own              # MessageChanged, AuthorLimit
+    else: close own; join d                                 # JoinedAnotherWindow
+  if d is own and refuses the write: close it; d := none   # ChangeKeyChanged, MessageChanged
   close every other window the write overlaps              # PathConflict, UnprovenFootprint
   if d is none and the target is Serial: close its window  # Serial
   join d, or open a window
 ```
 
-The refusal is checked before the move, so a refused join closes nothing of the writer's. A write
-that joins someone else's window, or names a window, may make a waiting save match it. When that
-window is reserved for a save a write filed, the waiting save is refused with `SaveInProgress` at
-once, whether the write named the window or made the save's author a participant (J8).
+The destination is decided once and handed to the write: a refused join is not looked up again, so
+it closes nothing of the writer's and sends them nowhere else. A write that joins someone else's
+window, or names a window, may make a waiting save match it. When that window already carries a save
+(one a write's message filed for it, or a request attached to it), the waiting save is refused with
+`SaveInProgress` at once, whether the write named the window or made the save's author a
+participant, and whichever came first (J8).
 
 ## One window at a time: `concurrency: Serial`
 
@@ -160,8 +169,9 @@ It does not promise more:
 
 - The order is the one the worker saw. Across watch streams the API server's own order is not
   guaranteed ([A2](../future/commit-window-use-cases.md#a2-the-branch-queue-sees-inputs-in-the-order-the-api-server-accepted-them)).
-- Batching still collapses intermediate edits: five changes by one person can be one commit. A
-  commit per write is `idleTimeout: 0s`, a separate choice, so `Serial` has no "zero" value.
+- Batching still collapses intermediate edits: five changes by one person can be one commit.
+  `idleTimeout: 0s`, a separate choice, closes a window after each write, unless a save attached to
+  it brings its own timers. So `Serial` has no "zero" value.
 - It orders one target. Other targets on the branch keep their own setting.
 - A record of every API request is the API server's
   [audit log](https://kubernetes.io/docs/tasks/debug/debug-cluster/audit/).
@@ -179,8 +189,8 @@ between one person's windows, which #515 removed, stays removed.
 | Finding a write's window | `forWrite`, the group lookup | `forWrite`: key (`sameKey`), then object (`sameObject`), then `ownWindow` |
 | Same object | `holds`, used only by tests since #515 | `holds` again, through `sameObject` |
 | Moving a person | Not possible | `closeBeforeJoining` closes the author's own window after the destination accepted the write, `JoinedAnotherWindow` |
-| `closeBeforeJoining` | Checks the group's window: key, message, eight people | `joinRefusal` checks the destination with the same three cases in the same order; a refused destination closes and the next one is checked |
-| Overtaken saves | Refused when a write's message reserves a window, or a keyed write names it | Also when a write adds a participant to a reserved window |
+| `closeBeforeJoining` | Checks the group's window: key, message, eight people | Returns the destination. `joinRefusal` checks it with the same three cases in the same order; a refused destination closes, and only the author's own window is checked next |
+| Overtaken saves | Refused when a write's message reserves a window, or a keyed write names it | Also when a write adds a participant, and when the window's filed request has attached already |
 | One window at a time | Only the worker's own fallback, branch-wide | `concurrency: Serial` per target, [window_serial.go](../../internal/git/window_serial.go) |
 | Saves | `wouldSave`, `saves`, `ofSaver`, `forRequest`, `foreignTo` | Unchanged: they already look at the window the saver is in |
 | Change history | Shared changes keyed by target and key | Unchanged: invariant 2 makes target and key one change |
@@ -194,17 +204,20 @@ relationship needs, and it lives in `forWrite` and `closeBeforeJoining`, with on
 - **The sequences** of the [grouping page](commit-window-grouping.md#sequences), one test per row on
   the default timers: S7 rewritten (Bob writes the object Alice's window holds), and J1 to J13 in
   [commit_window_join_sequences_test.go](../../internal/git/commit_window_join_sequences_test.go).
-  J1, J2 and J8 are the three findings; J10 to J13 came from the second review (a move out of a
-  shared window, a key against an object, and the two refused joins).
-- **`Serial`**: the Alice, Bob, Alice order under both settings, and that a write which joins the
-  open window closes nothing.
+  J1, J2 and J8 are the three findings; J10 to J14 came from the reviews (a move out of a shared
+  window, a key against an object, the refused joins, and a refused join with a third window open).
+  J8 covers both delivery orders: the write that joins before, and after, the filed request attaches.
+- **`Serial`**: the Alice, Bob, Alice order under both settings, that a write which joins the open
+  window closes nothing, and that it closes nothing of another `GitTarget` on the branch.
+- **Content**: random writes in a `Join` target, drained, leave main holding the last value written
+  to each object, checked against a plain map of the writes.
 - **Invariants**: a randomized test drives four people, two keys and five objects through the worker
   under `Join`, and checks the three invariants after every write, plus that each write lands in the
   window its author is then in. The plan first asked for a `Join` profile in the reference model;
   the model has no shared windows, and reproducing their whole machinery there would double the code
   it checks, so the invariants are checked against the worker itself.
-- Disabling each rule fails its tests: the participant refusal (J8), the move (J7, J10, invariants),
-  the key lookup (J3, J11, invariants) and `Serial` (both `Serial` tests).
+- Disabling each rule fails its tests: the participant refusal (J8, both orders), the move (J7, J10,
+  invariants), the key lookup (J3, J11, invariants), the refused-join fallback (J14) and `Serial`.
 - **Existing tests** in [window_sharing_test.go](../../internal/git/window_sharing_test.go) that had
   a second person write an unrelated object now have them write the shared one.
 - **e2e**: [shared_windows_e2e_test.go](../../test/e2e/shared_windows_e2e_test.go) gains a spec in

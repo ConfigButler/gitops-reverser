@@ -225,20 +225,43 @@ func TestSequence_J7_JoiningAnotherWindowClosesYourOwn(t *testing.T) {
 	assert.Equal(t, []string{echoFile("x"), echoFile("z")}, commits[1].files)
 }
 
-// J8: a waiting save whose author joins a window reserved for a save a write filed is refused at once,
-// naming it, as one registered after the reservation is.
+// J8: a waiting save whose author joins a window that already carries a save is refused at once, as one
+// registered after that save is, whichever came first: the write's message reserving the window, or the
+// request it filed attaching to it. The window commits under the write's message.
 func TestSequence_J8_ASaveOvertakenWhenItsAuthorJoinsIsRefusedAtOnce(t *testing.T) {
-	s := newJoinSequence(t, "seq-j8")
+	for name, attachFirst := range map[string]bool{
+		"the filed request has not attached yet": false,
+		"the filed request attached first":       true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newJoinSequence(t, "seq-j8")
 
-	bobs := s.save("bob-save", "bob", "")
-	s.at(time.Second)
-	s.carryingAs("alice", "x", "x2", seqMessage)
-	require.Len(t, s.filer.filed, 1, "alice's write filed a save, which reserves the window")
-	assert.True(t, s.waiting(bobs))
-	s.at(2 * time.Second)
-	s.writeAs("bob", "", "x", "x3")
-	assert.Equal(t, []string{"bob"}, coAuthorsOf(s.open()))
-	assert.Equal(t, FinalizeSaveInProgress, s.result(bobs).Outcome, "refused at bob's write")
+			bobs := s.save("bob-save", "bob", "")
+			s.at(time.Second)
+			s.carryingAs("alice", "x", "x2", seqMessage)
+			require.Len(t, s.filer.filed, 1, "alice's write filed a save, which reserves the window")
+			var alices *AttachCommitRequest
+			if attachFirst {
+				alices = s.arrive(s.filer.filed[0])
+				require.NotNil(t, s.open().pendingCR, "alice's request attached")
+			}
+			assert.True(t, s.waiting(bobs))
+			s.at(2 * time.Second)
+			s.writeAs("bob", "", "x", "x3")
+			assert.Equal(t, []string{"bob"}, coAuthorsOf(s.open()))
+			assert.Equal(t, FinalizeSaveInProgress, s.result(bobs).Outcome, "refused at bob's write")
+			if alices == nil {
+				alices = s.arrive(s.filer.filed[0])
+			}
+			s.at(5 * time.Second)
+
+			commits := s.published()
+			require.Len(t, commits, 1)
+			assert.Equal(t, seqMessage, commits[0].subject(), "the window commits under the write's message")
+			assert.Equal(t, []string{"bob <bob@noreply.cluster.local>"}, commits[0].trailer("Co-authored-by"))
+			assert.Equal(t, FinalizeCommitted, s.result(alices).Outcome)
+		})
+	}
 }
 
 // J9: an apply that reaches an object of someone's open change is split there: what came before is the
@@ -365,6 +388,35 @@ func TestSequence_J13_AFullWindowKeepsTheNinthPersonWhereTheyWere(t *testing.T) 
 	assert.ElementsMatch(t, []string{echoFile("x"), echoFile("y")}, commits[1].files)
 }
 
+// J14: a refused join is not sent on to another window. Bob's write names the key of Alice's window, which
+// saves another message, and writes the object Carol's window holds: Alice's refuses and closes, and the
+// write goes to Bob's own window, not Carol's. Carol's closes for the overlap, and Bob's keeps his work.
+func TestSequence_J14_ARefusedJoinIsNotSentOnToAnotherWindow(t *testing.T) {
+	s := newJoinSequence(t, "seq-j14")
+	write := func(author, key, object, value, message string) {
+		event := carrying(attributedEcho(object, value), message, MessageFromCommitMessage)
+		event.UserInfo.Username = author
+		event.Requests[0].Username = author
+		event.ChangeKey = key
+		s.writeWindow(event)
+	}
+
+	write("alice", "k", "x", "x2", "Alice's change")
+	alices := s.windowOf("alice")
+	s.writeAs("carol", "", "z", "z2")
+	carols := s.windowOf("carol")
+	write("bob", "", "q", "q3", "Bob's change")
+	bobs := s.windowOf("bob")
+	s.at(time.Second)
+	write("bob", "k", "z", "z3", "Bob's change")
+
+	assert.Equal(t, configv1alpha3.CommitWindowCloseMessageChanged, s.closeReasonOf(alices))
+	assert.Equal(t, configv1alpha3.CommitWindowClosePathConflict, s.closeReasonOf(carols))
+	assert.Same(t, bobs, s.open(), "bob stays where he was")
+	assert.Equal(t, "k", bobs.ChangeKey, "his write names his window")
+	assert.Empty(t, bobs.coAuthors)
+}
+
 // serialCommit is a GitTarget commit spec that collects one window at a time.
 func serialCommit(otherAuthors configv1alpha3.OtherAuthorsPolicy) *configv1alpha3.GitTargetCommitSpec {
 	return &configv1alpha3.GitTargetCommitSpec{Window: &configv1alpha3.CommitWindowSettings{
@@ -424,6 +476,49 @@ func TestSequence_SerialClosesOnlyForAnotherWindow(t *testing.T) {
 	s.writeAs("carol", "", "q", "q3")
 	assert.Equal(t, configv1alpha3.CommitWindowCloseSerial, s.closeReasonOf(window))
 	assert.Equal(t, "carol", s.open().Author)
+}
+
+// Serial orders one GitTarget's commits: a write of that target closes its open window, and leaves the
+// window of another GitTarget on the branch open.
+func TestSequence_SerialIsPerTarget(t *testing.T) {
+	f := newAdmissionFixture(t, "seq-serial-targets", nil)
+	bootstrapTeamB(f)
+	bumpGitTarget(f, echoTarget, func(target *configv1alpha3.GitTarget) { target.Spec.Commit = serialCommit("") })
+
+	f.writeAs("alice", "", "x", "x2")
+	f.writeWindow(teamBEvent("bob", "b2"))
+	require.ElementsMatch(t, []string{"alice", "bob"}, authorsOf(f.loop.windows.all()),
+		"another target's write closes nothing for a serial one")
+	f.writeAs("carol", "", "z", "z2")
+	assert.ElementsMatch(t, []string{"bob", "carol"}, authorsOf(f.loop.windows.all()),
+		"a write of the serial target closed its own window, and only that")
+}
+
+// Under Join, every write reaches Git: whatever order people write in, and whoever's window each write
+// joins or closes, once the windows are drained main holds the last value written to each object. The
+// expectation is a plain map of the writes, independent of how windows are shared.
+func TestSequence_JoinWritesConvergeOnTheLastValue(t *testing.T) {
+	people := []string{"alice", "bob", "carol", "dave"}
+	keys := []string{"", "", "a", "b"}
+	objects := []string{"x", "z", "q", "y", "w"}
+	for seed := range uint64(6) {
+		t.Run(strconv.FormatUint(seed, 10), func(t *testing.T) {
+			s := newJoinSequence(t, fmt.Sprintf("seq-join-converge-%d", seed))
+			rng := rand.New(rand.NewPCG(seed, seed+1))
+			last := map[string]string{}
+			for step := range 60 {
+				object := objects[rng.IntN(len(objects))]
+				value := fmt.Sprintf("%s-%d", object, step)
+				s.writeAs(people[rng.IntN(len(people))], keys[rng.IntN(len(keys))], object, value)
+				last[object] = value
+			}
+			s.at(time.Minute)
+			s.published()
+			for object, value := range last {
+				assert.YAMLEq(t, echoDocument(object, value), s.onMain(echoFile(object)), object)
+			}
+		})
+	}
 }
 
 // Under Join, whatever order people write in, three things hold after every write: a person is in at

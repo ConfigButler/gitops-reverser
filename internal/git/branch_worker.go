@@ -1448,9 +1448,7 @@ func (l *branchWorkerEventLoop) appendLiveEvent(event Event) {
 	{
 		// Closes the windows the write cannot sit beside first, its own group's window among them when
 		// it names another key or carries another message (window_admission.go).
-		proven := l.admitWrite(event)
-
-		window := l.windows.forWrite(event)
+		window, proven := l.admitWrite(event)
 		opened, named := false, false
 		if window == nil {
 			window = l.windows.open(event, l.w.contentWriter, l.w.now())
@@ -1530,16 +1528,20 @@ func (l *branchWorkerEventLoop) appendLiveEvent(event Event) {
 // 0s, or a write that trips the cap, the window would otherwise close in this very step, and a waiting
 // request would miss the write it was waiting for — or, waiting on another author, never see the window
 // that refuses it. A new co-author of a shared window may save it now, and a window just named may be
-// saved under its key: a request waiting for it attaches the same way. One that a window reserved for a
-// filed save would have taken is refused instead, whether the write named the window or made the
-// request's author one of its participants.
+// saved under its key: a request waiting for it attaches the same way. One that the window would have
+// taken, had it not carried a save already (a request attached to it, or one a write's message filed
+// for it), is refused instead, whether the write named the window or made the request's author one of
+// its participants, and whichever came first, the save or the write.
 func (l *branchWorkerEventLoop) attachAfterWrite(window *openWindow, opened, joined, named bool) bool {
 	switch {
 	case opened:
 		l.noteForeignWindow()
-	case (joined || named) && window.pendingCR == nil:
-		if window.awaitsFiledRequest() {
+	case joined || named:
+		if window.awaitsFiledRequest() || window.pendingCR != nil {
 			l.refuseOvertakenSaves(window)
+		}
+		if window.pendingCR != nil {
+			return true // the window is taken: no waiting request can attach to it
 		}
 	default:
 		return true

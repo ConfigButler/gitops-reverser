@@ -48,9 +48,11 @@ sequenceDiagram
 
 The [grouping page](commit-window-grouping.md#other-peoples-writes) has the rules. In short, under
 `Join` another person's write joins a window when it carries the window's change key, or writes an
-object the window holds under no other key. An unrelated write never joins: the repository layout
-never establishes a relationship, though a layout that cannot prove writes apart can close a window
-before someone joins it. A write whose author was not found never joins anyone.
+object the window holds under no other key. Someone who is not in the window never enters it by an
+unrelated write: the repository layout never establishes a relationship, though a layout that cannot
+prove writes apart can close a window before someone joins it. Someone already in the window keeps
+writing in it, related or not, until they write the object or the key of another window ([J9,
+J10](commit-window-grouping.md#sequences)). A write whose author was not found never joins anyone.
 
 `Separate` stays the default. A team turns sharing on per `GitTarget`, where people edit the same
 objects together.
