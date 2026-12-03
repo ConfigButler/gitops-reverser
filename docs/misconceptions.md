@@ -64,6 +64,8 @@ Two habits caused more of these than any single gap in knowledge. They are liste
 - **Closing the commit window on a push notice is about latency.** It is discovery. With a window
   open the worker reads nothing from the remote first, so publishing is how a busy branch learns
   that the branch moved at all ([concurrent-author-windows.md](design/concurrent-author-windows.md)).
+  It is discovery for the apply, though: on a branch where no GitTarget names an applier, nothing
+  applies the push, and the windows stay open.
 - **kustomize-controller's `lastAttemptedRevision` means the apply has happened.** It is written
   before the build, about 0.8 seconds early per 200 objects. An artifact holding the commit, or a
   five-minute timer, proves nothing either. *Cost:* the apply window closed early. *Fixed:* applies

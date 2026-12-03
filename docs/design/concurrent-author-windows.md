@@ -241,7 +241,7 @@ unrelated push split a save that is protected today.
 
 | Trigger | Which windows close | Exception that stays |
 | --- | --- | --- |
-| `foreign_commit` (`closeWindowForPushHint`) | every window **without** an attached `CommitRequest` | a window carrying a request stays open for its save |
+| `foreign_commit` (`closeWindowForPushHint`) | every window **without** an attached `CommitRequest`, on a branch where a `GitTarget` names an applier | a window carrying a request stays open for its save; a branch with no applier closes nothing |
 | `apply_due` (`flushed`) | every window, when the flush begins and takes the flush mark | the flush does not begin while any request is registered (`writeBusy`) |
 | `resync_before_apply` | every window of the resynced `GitTarget`; a window of another `GitTarget` only when the proofs cannot keep it apart from the resynced folder, in either direction; every window when no proof is current | none |
 | `shutdown` | every window | none |
@@ -259,7 +259,10 @@ Why the first two exist matters for every later change to them:
   window open the worker reads nothing from the remote first (the refresher skips a busy branch,
   `noteBusyPushNotice`). Closing the windows and publishing is what discovers the move: the push is
   rejected, the worker fetches and replays onto the foreign commit, and an apply becomes due. Without
-  the close, the push would be found only when a window closed on its own timers.
+  the close, the push would be found only when a window closed on its own timers. That matters only
+  for the apply: Git takes the replay whenever the window publishes, and its commit still says what
+  the cluster runs. So a branch where no `GitTarget` names an applier keeps its windows open on a
+  push notice, and a push to one folder does not split the commits of people editing in others.
 - **`apply_due` is the flush** ([S1 in applier-echoes.md](applier-echoes.md#s1-flush-then-apply)).
   It closes the windows, takes the flush mark, and publishes every write up to the mark. An edit
   decided after the mark does not hold the apply back: the applier's apply window records it, so an

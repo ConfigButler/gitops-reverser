@@ -363,6 +363,7 @@ func TestServiceAppliers_NoRequesterSwitchesTheClaimOff(t *testing.T) {
 func TestCloseWindowForPushHint_PublishesTheOpenWindowNow(t *testing.T) {
 	worker, _, _ := setupCommitPushSplitWorker(t)
 	createPlainGitTarget(t, worker, "team-a", "team-a")
+	nameTestApplier(t, worker, "team-a", "apps")
 	worker.applyRequester = &recordingRequester{}
 	loop := newBranchWorkerEventLoop(worker, time.Hour)
 	t.Cleanup(loop.stopTimers)
@@ -384,6 +385,7 @@ func TestCloseWindowForPushHint_PublishesTheOpenWindowNow(t *testing.T) {
 func TestCloseWindowForPushHint_LeavesASavesWindowToTheSave(t *testing.T) {
 	worker, _, _ := setupCommitPushSplitWorker(t)
 	createPlainGitTarget(t, worker, "team-a", "team-a")
+	nameTestApplier(t, worker, "team-a", "apps")
 	worker.applyRequester = &recordingRequester{}
 	loop := newBranchWorkerEventLoop(worker, time.Hour)
 	t.Cleanup(loop.stopTimers)
@@ -400,6 +402,52 @@ func TestCloseWindowForPushHint_LeavesASavesWindowToTheSave(t *testing.T) {
 
 	assert.NotNil(t, loop.windows.only(), "the save's window is still open")
 	assert.Empty(t, loop.pendingWrites)
+}
+
+// TestCloseWindowForPushHint_KeepsWindowsOpenWithoutAnApplier: no GitTarget on the branch names an
+// applier, so nothing applies the push over the window's edits, and Git does not need the window
+// closed: it publishes when its own timers say, and its push, rejected, finds the move then. A push
+// to one folder does not split the commits of the people editing in others.
+func TestCloseWindowForPushHint_KeepsWindowsOpenWithoutAnApplier(t *testing.T) {
+	worker, _, _ := setupCommitPushSplitWorker(t)
+	createPlainGitTarget(t, worker, "team-a", "team-a")
+	worker.applyRequester = &recordingRequester{}
+	loop := newBranchWorkerEventLoop(worker, time.Hour)
+	t.Cleanup(loop.stopTimers)
+
+	loop.handleQueueItem(WorkItem{Request: &WriteRequest{
+		Events: []Event{configMapTargetEvent("edited", "alice", "team-a")},
+	}})
+	require.NotNil(t, loop.windows.only(), "an hour-long window is still open")
+
+	loop.handleRefreshRequest(&RefreshRequest{PushNotice: true})
+	loop.closeWindowForPushHint()
+
+	assert.NotNil(t, loop.windows.only(), "the window is still open")
+	assert.Empty(t, loop.pendingWrites)
+	assert.False(t, loop.pushHinted, "the hint is spent, not kept for a later wake")
+
+	// Once a GitTarget on the branch names an applier, the next hint closes the window: the apply
+	// the push brings would revert its edits.
+	nameTestApplier(t, worker, "team-a", "apps")
+	loop.handleRefreshRequest(&RefreshRequest{PushNotice: true})
+	loop.closeWindowForPushHint()
+
+	assert.Nil(t, loop.windows.only())
+	assert.Len(t, loop.pendingWrites, 1)
+}
+
+// nameTestApplier makes the GitTarget name, in default, name the applier claim applier, and creates
+// the claim. The worker is given the GitBranch the target writes through, which the split worker's
+// fixture leaves unset.
+func nameTestApplier(t *testing.T, worker *BranchWorker, name, applier string) {
+	t.Helper()
+	worker.GitBranch = testGitBranch(worker.GitProviderRef, "default", worker.Branch)
+	target := &configv1alpha3.GitTarget{}
+	require.NoError(t, worker.Client.Get(worker.ctx, client.ObjectKey{Name: name, Namespace: "default"}, target))
+	target.Spec.ApplierClaimRef = testApplier(applier)
+	require.NoError(t, worker.Client.Update(worker.ctx, target))
+	createTestClaim(t, worker.Client, target)
 }
 
 // applierLedgerFixture is a real Git server, a GitTarget naming an applier, and an event loop whose
