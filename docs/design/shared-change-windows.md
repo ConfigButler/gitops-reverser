@@ -183,6 +183,11 @@ in Git needs the template data of [open question 3](#open-questions).
 
 ## Why a mode, and not a list of dimensions
 
+The future [grouping proposal](commit-window-grouping.md) extends this discussion with an object
+containing the author policy and optional namespace and object-label partitions. It keeps collection
+short and evaluates templates as a possible later extension. The mode below describes this feature's
+original scope.
+
 The first sketch was `grouping.by: [author, changeKey]`, with author as one option among others.
 Only one combination is new: dropping `author` while keeping the key. Dropping both groups everyone
 by time alone, which is the merge alternative 3 rejected. Keeping `author` and dropping the key
