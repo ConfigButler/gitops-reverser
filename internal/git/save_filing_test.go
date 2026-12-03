@@ -69,27 +69,39 @@ func TestSaveFiling_OneMessageIsOneSave(t *testing.T) {
 	assert.NotEqual(t, configv1alpha3.CommitWindowTimerSourceCommitRequest, window.timerSources.MaxSource)
 }
 
-// A message without a key adopts the author's window that holds its object. When another close takes
-// that window first, a path conflict say, the message saves the window without a key that the write
-// opens next.
-func TestSaveFiling_AMessageWhoseAdoptedWindowClosedSavesTheNextOne(t *testing.T) {
-	f, _ := newFilingFixture(t, "filing-adopted-closed")
-	f.writeWindow(attributedEcho("x", "x2"))
-	event := carrying(attributedEcho("x", "x3"), "why", MessageFromChangeCause)
-	require.True(t, f.loop.keyMessageWrite(&event))
-	require.Empty(t, event.ChangeKey, "it adopts the keyless window holding x")
-	f.closeNow(f.loop.windows.only())
+// A message without a key saves the author's one open window, whatever its key: the window is the
+// change, so the filed save names its key, and the commit carries the message with that change's
+// trailer. Nothing is chosen by the object the write touches: the other object joins the change too.
+func TestSaveFiling_AMessageWithoutAKeySavesTheKeyedWindowItJoins(t *testing.T) {
+	f, filer := newFilingFixture(t, "filing-keyed-window")
+	keyed := attributedEcho("x", "x2")
+	keyed.ChangeKey = "checkout-limits"
+	f.writeWindow(keyed)
+	f.writeWindow(carrying(attributedEcho("z", "z2"), "why", MessageFromCommitMessage))
 
-	f.loop.closeBeforeJoining(&event, true)
-	assert.Empty(t, event.ChangeKey)
-	f.writeWindow(event)
-	assert.Equal(t, "why", f.loop.windows.only().carriedMessage, "the window the write opened saves it")
+	window := f.loop.windows.only()
+	require.NotNil(t, window, "one window: the keyless write joined the keyed one")
+	assert.Equal(t, "checkout-limits", window.ChangeKey)
+	assert.True(t, window.holds(attributedEcho("z", "z2")))
+	require.Len(t, filer.filed, 1)
+	assert.Equal(t, "checkout-limits", filer.filed[0].ChangeKey, "the save names the window's change")
+	assert.Equal(t, window.name, filer.filed[0].Window)
+
+	save := filedRequest(filer.filed[0])
+	serviceAttach(f.loop, save)
+	f.closeNow(window)
+	f.loop.pushPending()
+	message := gitIn(t, f.repoDir, "log", "-1", "--format=%B", "main")
+	assert.True(t, strings.HasPrefix(message, "why\n"), message)
+	assert.Contains(t, message, "\nChange: checkout-limits\n")
+	assert.Equal(t, echoDocument("x", "x2"), f.onMain(echoFile("x")))
+	assert.Equal(t, echoDocument("z", "z2"), f.onMain(echoFile("z")))
 }
 
-// A message without a key saves the author's window that already holds the object: kubectl scale
-// --record writes the scale, then the annotation in a second request, and kubectl annotate of a
+// A message without a key saves the author's open window, which holds the change it explains: kubectl
+// scale --record writes the scale, then the annotation in a second request, and kubectl annotate of a
 // change-cause follows the change it explains. Both are one commit.
-func TestSaveFiling_AMessageAdoptsTheWindowHoldingItsObject(t *testing.T) {
+func TestSaveFiling_AMessageSavesTheWindowOfTheChangeItExplains(t *testing.T) {
 	f, filer := newFilingFixture(t, "filing-adopt")
 	f.writeWindow(attributedEcho("x", "x2")) // the scale: no annotation
 	command := "kubectl scale deploy/checkout --replicas=6 --record=true"
@@ -120,8 +132,7 @@ func TestSaveFiling_AMessageSavesTheAuthorsKeylessWindow(t *testing.T) {
 	assert.Empty(t, filer.filed[0].ChangeKey)
 }
 
-// A key the write named wins over a derived one. A window has one message: a write of the same key
-// with another message closes the window first, so each message commits the content written with it.
+// A window has one message: a write of the same key with another message closes the window first, so each message commits the content written with it.
 func TestSaveFiling_AnotherMessageClosesTheWindowFirst(t *testing.T) {
 	f, filer := newFilingFixture(t, "filing-explicit-key")
 	first := carrying(attributedEcho("x", "x2"), "first", MessageFromCommitMessage)

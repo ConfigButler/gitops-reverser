@@ -49,16 +49,16 @@ func TestResyncWindows_ClosesItsGitTargetsWindowsAndKeepsAnIndependentSibling(t 
 	bootstrapTeamB(f)
 	reader := captureInfo(f.worker)
 	f.writeBy("alice", "x", "x2")
-	f.writeKeyed("alice", "limits", "z", "z2")
+	f.writeKeyed("carol", "limits", "z", "z2")
 	f.writeBy("bob", "q", "q3")
 	f.writeWindow(teamBEvent("dave", "b2"))
-	require.Equal(t, []string{"alice", "alice", "bob", "dave"}, authorsOf(f.loop.windows.all()))
+	require.Equal(t, []string{"alice", "carol", "bob", "dave"}, authorsOf(f.loop.windows.all()))
 
 	result := resyncOf(f, echoTarget, echoDesired("x", "x9"), echoDesired("z", "z2"), echoDesired("q", "q3"))
 	require.NoError(t, result.Err)
 
 	assert.Equal(t, []string{"dave"}, authorsOf(f.loop.windows.all()), "dave's window in team-b stays open")
-	assert.Equal(t, []string{"alice", "alice", "bob"}, closedForResync(reader),
+	assert.Equal(t, []string{"alice", "carol", "bob"}, closedForResync(reader),
 		"every window of team-a closed for the resync, oldest first")
 	assert.Len(t, reader.matching(`"msg"="A resync leaves the windows of other GitTargets`), 1)
 

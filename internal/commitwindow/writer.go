@@ -403,6 +403,13 @@ func (w *Writer) writeSteps(ctx context.Context, j job) (*v1alpha3.CommitWindow,
 	if err := final(current, j.status.Outcome); err != nil {
 		return current, err
 	}
+	if current.Labels[v1alpha3.CommitWindowChangeKeyLabel] != j.status.ChangeKey {
+		labeled, err := w.labelChangeKey(ctx, current, j.r.id, j.status.ChangeKey)
+		if err != nil {
+			return labeled, err
+		}
+		current = labeled
+	}
 	if j.terminal {
 		stamped, err := w.stampDeleteAfter(ctx, current, j.r.id, j.status.Outcome, j.endedAt)
 		if err != nil {
@@ -531,6 +538,41 @@ func (w *Writer) writeStatus(
 		current = fresh
 	}
 	return nil, fmt.Errorf("write the status of %s: it kept changing under the write", key)
+}
+
+// labelChangeKey sets the change-key label of a CommitWindow whose window took a key after its record was
+// created, so a client that selects its change's records by the label finds it. The patch is conditional
+// on current's resourceVersion; a conflict reads the record again, and one that took an outcome meanwhile
+// is final (see final).
+func (w *Writer) labelChangeKey(
+	ctx context.Context, current *v1alpha3.CommitWindow, id, key string,
+) (*v1alpha3.CommitWindow, error) {
+	k := client.ObjectKeyFromObject(current)
+	for range maxConflicts {
+		next := current.DeepCopy()
+		if next.Labels == nil {
+			next.Labels = map[string]string{}
+		}
+		next.Labels[v1alpha3.CommitWindowChangeKeyLabel] = key
+		err := w.client.Patch(ctx, next, client.MergeFromWithOptions(current, client.MergeFromWithOptimisticLock{}))
+		switch {
+		case err == nil:
+			return next, nil
+		case apierrors.IsNotFound(err):
+			return nil, errGone
+		case !apierrors.IsConflict(err):
+			return nil, fmt.Errorf("label the change key of %s: %w", k, err)
+		}
+		fresh, err := w.reread(ctx, k, id)
+		if err != nil {
+			return nil, err
+		}
+		current = fresh
+		if current.Status.Outcome != "" || current.Labels[v1alpha3.CommitWindowChangeKeyLabel] == key {
+			return current, nil
+		}
+	}
+	return nil, fmt.Errorf("label the change key of %s: it kept changing under the write", k)
 }
 
 // stampDeleteAfter writes the delete-after time onto a CommitWindow that ended, unless it carries one

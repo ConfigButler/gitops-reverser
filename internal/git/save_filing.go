@@ -9,8 +9,9 @@ import (
 )
 
 // A write that carries a commit message is a save (docs/design/change-carriers.md): the write, and the
-// CommitRequest its author would have filed right after it. The worker decides which window the save
-// is for and hands the save to a SaveFiler, which creates the CommitRequest on the control cluster.
+// CommitRequest its author would have filed right after it. The save is for the window the write joins
+// or opens, its author's one open window, whatever that window's key, as git commit takes what was
+// staged. The worker hands the save to a SaveFiler, which creates the CommitRequest on the control cluster.
 // From there the ordinary CommitRequest machinery serves it, so the save has the status, outcome,
 // trailers and timing of one a person filed: the window keeps its GitTarget's timers until the request
 // attaches, and the request's own timers replace them from then on. A window that closes before its
@@ -45,71 +46,39 @@ type SaveFiler interface {
 	FileSave(filing SaveFiling)
 }
 
-// changeKeyForMessage is the change key a write that carries a message, and names no key of its own,
-// is saved under. A window the write may join that already holds the object is the change the message
-// is about: `kubectl scale --record` writes the scale first and the annotation in a second request, and
-// `kubectl annotate` of a change-cause follows the change it explains. That window's key is taken,
-// keyless or not. Otherwise the write is keyless, and the message saves the window without a key it
-// joins or opens: whatever its author has been writing without a key, as a commit takes what was
-// staged.
-func (s *commitWindows) changeKeyForMessage(e Event) string {
-	for _, w := range s.windows {
-		if w.admits(e) && w.holds(e) {
-			return w.ChangeKey
-		}
-	}
-	return ""
-}
-
-// keyMessageWrite gives a write that carries a message, and names no key, the key it is saved under
-// (changeKeyForMessage), and reports whether it did: such a write is keyed again if the window it
-// adopted closes for saving another message.
-func (l *branchWorkerEventLoop) keyMessageWrite(event *Event) bool {
-	if event.Message == "" || event.ChangeKey != "" || event.Attribution != AttributionResolved {
-		return false
-	}
-	event.ChangeKey = l.windows.changeKeyForMessage(*event)
-	return true
-}
-
-// closeBeforeJoining closes the window the write would join when it may not: when the window saves
-// another message than the write carries, since a window has one message and each message commits the
-// content written with it (message_changed), and when the write's author would be one person too many
-// in a shared window (author_limit, window_sharing.go). A write keyed by keyMessageWrite is keyed
-// again once the window that held its object is gone, whichever close took it: one here, or one
-// admitWrite made before. Keyed again, it may land in another window it may not join, the author's
-// keyless window say, which closes too: the check runs on every window the write would join, until it
-// may join one, or none is left. It reports whether it closed one.
+// closeBeforeJoining closes the window the write would join when it may not, and reports whether it
+// did. A group has one open window, so there is one window to check, and once it closed the write opens
+// the next:
 //
-// admitWrite calls it after every proof, like every other close before a write.
-func (l *branchWorkerEventLoop) closeBeforeJoining(event *Event, rekey bool) bool {
-	if event.Attribution != AttributionResolved {
+//   - the write names another change key than the window's (change_key_changed): a window takes the first
+//     key written in it, and two keys never share one;
+//   - the write carries another message than the one the window saves (message_changed): a window has one
+//     message, and each message commits the content written with it;
+//   - the write's author would be one person too many in a shared window (author_limit,
+//     window_sharing.go).
+//
+// A keyless write never closes a window for its key, and a keyed write into a window without a key names
+// it (appendLiveEvent). admitWrite calls it after every proof, like every other close before a write.
+func (l *branchWorkerEventLoop) closeBeforeJoining(event Event) bool {
+	window := l.windows.forWrite(event)
+	if window == nil {
 		return false
 	}
-	closed := false
-	for {
-		if rekey {
-			// The window the write adopted may have closed for another reason, a path conflict say: the
-			// message then saves the window without a key, unless another window holds the object.
-			event.ChangeKey = l.windows.changeKeyForMessage(*event)
-		}
-		window := l.windows.forWrite(*event)
-		if window == nil {
-			return closed
-		}
-		// Each turn closes a window, so the loop ends.
-		switch {
-		case event.Message != "" && window.savesAnotherMessage(event.Message):
-			l.closeBeforeWrite(window, *event, windowFinalizeReasonMessageChanged,
-				"the write carries another commit message than the one the window saves")
-		case window.fullFor(*event):
-			l.closeBeforeWrite(window, *event, windowFinalizeReasonAuthorLimit,
-				"the write's author would be one person more than a commit names")
-		default:
-			return closed
-		}
-		closed = true
+	resolved := event.Attribution == AttributionResolved
+	switch {
+	case event.ChangeKey != "" && window.ChangeKey != "" && event.ChangeKey != window.ChangeKey:
+		l.closeBeforeWrite(window, event, windowFinalizeReasonChangeKeyChanged,
+			"the write names change key "+event.ChangeKey+", the window "+window.ChangeKey)
+	case resolved && event.Message != "" && window.savesAnotherMessage(event.Message):
+		l.closeBeforeWrite(window, event, windowFinalizeReasonMessageChanged,
+			"the write carries another commit message than the one the window saves")
+	case resolved && window.fullFor(event):
+		l.closeBeforeWrite(window, event, windowFinalizeReasonAuthorLimit,
+			"the write's author would be one person more than a commit names")
+	default:
+		return false
 	}
+	return true
 }
 
 // savesAnotherMessage reports whether the window saves a message other than message: one a write

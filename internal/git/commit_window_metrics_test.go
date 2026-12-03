@@ -121,6 +121,7 @@ func TestCommitWindowMetrics_EveryCloseReasonHasItsLabel(t *testing.T) {
 		windowFinalizeReasonSingleWindow:      "single_window",
 		windowFinalizeReasonMessageChanged:    "message_changed",
 		windowFinalizeReasonAuthorLimit:       "author_limit",
+		windowFinalizeReasonChangeKeyChanged:  "change_key_changed",
 		windowFinalizeReasonUnspecified:       "unspecified",
 		windowFinalizeReason("made-up"):       "unspecified",
 	} {

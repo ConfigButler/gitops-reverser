@@ -158,6 +158,7 @@ spec:
                 - SingleWindow
                 - FootprintFallback
                 - MessageChanged
+                - ChangeKeyChanged
                 - AuthorLimit
                 - BufferLimit
                 - ResyncBeforeApply

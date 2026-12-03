@@ -282,7 +282,7 @@ func TestWindowRecorder_EveryCloseReasonMaps(t *testing.T) {
 		windowFinalizeReasonForeignCommit, windowFinalizeReasonApplyDue, windowFinalizeReasonPathConflict,
 		windowFinalizeReasonFootprintFallback, windowFinalizeReasonTargetChanged,
 		windowFinalizeReasonUnprovenFootprint, windowFinalizeReasonSingleWindow, windowFinalizeReasonMessageChanged,
-		windowFinalizeReasonAuthorLimit,
+		windowFinalizeReasonAuthorLimit, windowFinalizeReasonChangeKeyChanged,
 	}
 	enum := map[configv1alpha3.CommitWindowCloseReason]bool{
 		configv1alpha3.CommitWindowCloseIdleTimeout: true, configv1alpha3.CommitWindowCloseMaxDuration: true,
@@ -292,7 +292,7 @@ func TestWindowRecorder_EveryCloseReasonMaps(t *testing.T) {
 		configv1alpha3.CommitWindowCloseBufferLimit: true, configv1alpha3.CommitWindowCloseResyncBeforeApply: true,
 		configv1alpha3.CommitWindowCloseForeignCommit: true, configv1alpha3.CommitWindowCloseApplyDue: true,
 		configv1alpha3.CommitWindowCloseShutdown: true, configv1alpha3.CommitWindowCloseMessageChanged: true,
-		configv1alpha3.CommitWindowCloseAuthorLimit: true,
+		configv1alpha3.CommitWindowCloseAuthorLimit: true, configv1alpha3.CommitWindowCloseChangeKeyChanged: true,
 	}
 	seen := make(map[configv1alpha3.CommitWindowCloseReason]windowFinalizeReason, len(reasons))
 	for _, reason := range reasons {

@@ -9,8 +9,9 @@ import (
 // This file is how a live write is admitted to the open commit windows: which windows it joins,
 // opens beside, or closes first. See docs/design/concurrent-author-windows.md.
 //
-// A write joins the open window of its author, attribution, GitTarget and change key, or opens one.
-// Windows of other authors, change keys and GitTargets stay open beside it while no footprint
+// A write joins the open window of its commit group (its author, attribution and GitTarget, or its
+// GitTarget where writers share windows), or opens one; a write of another change key than that window's
+// closes it first. Windows of other groups and GitTargets stay open beside it while no footprint
 // overlaps (footprint.go): a window closes for another write only when the two may change one file.
 // Otherwise the windows it cannot sit beside close first, oldest first, so their commits land before
 // its own:
@@ -28,7 +29,7 @@ import (
 // of its own, and closes every window of the GitTarget opened under the old spec (target_change.go).
 //
 // The decisions have names in the log lines, and the reference model reads them: WindowOpened,
-// WriteJoinedWindow, FootprintReproved, WindowClosed (with its reason), TargetChanged (a window closed
+// WriteJoinedWindow, WindowNamed (a window took the change key of its first keyed write), FootprintReproved, WindowClosed (with its reason), TargetChanged (a window closed
 // for a new spec of its GitTarget), FootprintChecked and FootprintCheckSkipped (a commit checked
 // against its window's footprint, with its hash, or not, its proof being of another tree), and
 // SingleWindowFallback, which is about the worker rather than a window. They name diagnostics, not a
@@ -37,6 +38,7 @@ import (
 const (
 	decisionWindowOpened          = "WindowOpened"
 	decisionWriteJoinedWindow     = "WriteJoinedWindow"
+	decisionWindowNamed           = "WindowNamed"
 	decisionFootprintReproved     = "FootprintReproved"
 	decisionWindowClosed          = "WindowClosed"
 	decisionTargetChanged         = "TargetChanged"
@@ -46,40 +48,40 @@ const (
 )
 
 // admitWrite closes every open window the write cannot be admitted beside, and returns the footprint
-// the window it then joins or opens takes: nil for a window that has never had company. A window that
-// saves another message than the write carries is one of them (save_filing.go); rekey gives the write
-// its key again once that window closed.
-func (l *branchWorkerEventLoop) admitWrite(event *Event, rekey bool) *footprint {
-	own := l.windows.forWrite(*event)
+// the window it then joins or opens takes: nil for a window that has never had company. Its own group's
+// window is one of them when the write may not join it: another key, another message, or one person too
+// many (closeBeforeJoining).
+func (l *branchWorkerEventLoop) admitWrite(event Event) *footprint {
+	own := l.windows.forWrite(event)
 	others := l.windows.others(own)
 	if len(others) == 0 {
-		if l.closeBeforeJoining(event, rekey) {
-			own = l.windows.forWrite(*event)
+		if l.closeBeforeJoining(event) {
+			own = l.windows.forWrite(event)
 		}
-		return l.extendedFootprint(own, *event)
+		return l.extendedFootprint(own, event)
 	}
 	if l.singleWindow {
 		for _, other := range others {
-			l.closeBeforeWrite(other, *event, windowFinalizeReasonSingleWindow, "the worker holds one window at a time")
+			l.closeBeforeWrite(other, event, windowFinalizeReasonSingleWindow, "the worker holds one window at a time")
 		}
-		if l.closeBeforeJoining(event, rekey) {
-			own = l.windows.forWrite(*event)
+		if l.closeBeforeJoining(event) {
+			own = l.windows.forWrite(event)
 		}
-		return l.extendedFootprint(own, *event)
+		return l.extendedFootprint(own, event)
 	}
 
 	// Every proof first, while the checkout still holds every decided write: closing a window below
 	// decides another. Closing the window of another message before the proof made the write's
 	// footprint unknown, and closed every other author's window as unproven.
-	write := l.proveEvents(event.GitTargetName, event.GitTargetNamespace, []Event{*event})
+	write := l.proveEvents(event.GitTargetName, event.GitTargetNamespace, []Event{event})
 	l.reproveOpenWindows()
 	l.closeConflictingWindows()
-	l.closeBeforeJoining(event, rekey)
+	l.closeBeforeJoining(event)
 
-	own = l.windows.forWrite(*event)
+	own = l.windows.forWrite(event)
 	for _, other := range l.windows.others(own) {
 		if reason, overlap := overlapCloseReason(*other.footprint, write); overlap {
-			l.closeBeforeWrite(other, *event, reason,
+			l.closeBeforeWrite(other, event, reason,
 				"the write's footprint "+write.String()+" overlaps the window's "+other.footprint.String())
 		}
 	}

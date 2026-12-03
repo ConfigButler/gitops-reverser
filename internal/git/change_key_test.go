@@ -181,77 +181,115 @@ func (f *echoFixture) closeNow(window *openWindow) {
 	f.loop.endWake(0)
 }
 
-// One author with two changes open at once, on different objects: two windows, two saves that run side
-// by side, and two commits, each with its own message and Change trailer.
-func TestKeyedSaves_OneAuthorTwoChangesTwoCommits(t *testing.T) {
-	f := newAdmissionFixture(t, "keyed-two-changes", nil)
+// closeReasonsOf is the close reason each window's record shows, in the order the windows closed.
+func closeReasonsOf(recorder *recordingRecorder) []configv1alpha3.CommitWindowCloseReason {
+	var reasons []configv1alpha3.CommitWindowCloseReason
+	for _, update := range recorder.updates {
+		if update.Kind == WindowClosed {
+			reasons = append(reasons, update.CloseReason)
+		}
+	}
+	return reasons
+}
+
+// An author has one open window. A write of another key closes it first (ChangeKeyChanged), under the
+// message of the save attached to it, and opens the author's next window under the new key; the save is
+// told its window closed early. Two changes are two commits, each with its message and Change trailer.
+func TestKeyedWrites_AnotherKeyClosesTheAuthorsWindowFirst(t *testing.T) {
+	f := newAdmissionFixture(t, "keyed-another-key", nil)
+	recorder := &recordingRecorder{}
+	f.worker.windowRecorder = recorder
 
 	f.writeKeyed("alice", "a", "x", "x2")
+	serviceAttach(f.loop, keyedReq("save-a", "alice", "a"))
 	f.writeKeyed("alice", "b", "z", "z2")
-	f.writeKeyed("alice", "a", "x", "x3")
-	require.Equal(t, []string{"alice/a", "alice/b"}, keysOf(f.loop.windows.all()))
+	require.Equal(t, []string{"alice/b"}, keysOf(f.loop.windows.all()), "one window: b's")
+	assert.Equal(t, []configv1alpha3.CommitWindowCloseReason{configv1alpha3.CommitWindowCloseChangeKeyChanged},
+		closeReasonsOf(recorder))
 
 	serviceAttach(f.loop, keyedReq("save-b", "alice", "b"))
-	serviceAttach(f.loop, keyedReq("save-a", "alice", "a"))
-	open := f.loop.windows.all()
-	require.Len(t, open, 2, "two saves of one author with different keys both attach")
-	require.NotNil(t, open[0].pendingCR)
-	require.NotNil(t, open[1].pendingCR)
-	assert.Equal(t, "save-a", open[0].pendingCR.Name)
-	assert.Equal(t, "save-b", open[1].pendingCR.Name)
-
-	f.closeNow(open[1])
-	f.closeNow(open[0])
+	f.closeNow(f.loop.windows.only())
 	f.loop.pushPending()
 
-	assert.Equal(t, FinalizeCommitted, keyedOutcome(t, f.worker, "save-a").Outcome)
-	assert.Equal(t, FinalizeCommitted, keyedOutcome(t, f.worker, "save-b").Outcome)
+	a := keyedOutcome(t, f.worker, "save-a")
+	assert.Equal(t, FinalizeCommitted, a.Outcome)
+	assert.Equal(t, WindowClosedEarlyChangeKeyChanged, a.WindowClosedEarly, "a's save is told why it closed")
+	b := keyedOutcome(t, f.worker, "save-b")
+	assert.Equal(t, FinalizeCommitted, b.Outcome)
+	assert.Empty(t, b.WindowClosedEarly)
 	messages := strings.Split(gitIn(t, f.repoDir, "log", "--reverse", "--format=%B%x00", "-2", "main"), "\x00")
 	require.GreaterOrEqual(t, len(messages), 2)
-	assert.Contains(t, messages[0], "save save-b")
-	assert.Contains(t, messages[0], "Change: b")
-	assert.NotContains(t, messages[0], "Change: a")
-	assert.Contains(t, messages[1], "save save-a")
-	assert.Contains(t, messages[1], "Change: a")
-	assert.Equal(t, echoDocument("x", "x3"), f.onMain(echoFile("x")))
+	assert.True(t, strings.HasPrefix(messages[0], "save save-a\n"), messages[0])
+	assert.Contains(t, messages[0], "Change: a")
+	assert.NotContains(t, messages[0], "Change: b")
+	assert.True(t, strings.HasPrefix(strings.TrimLeft(messages[1], "\n"), "save save-b\n"), messages[1])
+	assert.Contains(t, messages[1], "Change: b")
+	assert.Equal(t, echoDocument("x", "x2"), f.onMain(echoFile("x")))
 	assert.Equal(t, echoDocument("z", "z2"), f.onMain(echoFile("z")))
 }
 
-// A keyless write by the change's author to an object the change holds joins the change; a keyless
-// write of another object joins the author's keyless window, as it always did.
-func TestKeyedWrites_AKeylessWriteToAnObjectTheChangeHoldsJoinsIt(t *testing.T) {
+// A keyless write joins its author's open window, whatever its key and whatever object it writes: the
+// key names the window, it does not keep the author's other writes out. Another author's write of an
+// object the window holds never joins it: under otherAuthors "Separate" it closes it (path_conflict).
+func TestKeyedWrites_AKeylessWriteJoinsTheOpenChange(t *testing.T) {
 	f := newAdmissionFixture(t, "keyed-keyless-joins", nil)
 
 	f.writeKeyed("alice", "a", "x", "x2")
 	f.writeBy("alice", "x", "x3")
-	open := f.loop.windows.all()
-	require.Equal(t, []string{"alice/a"}, keysOf(open))
-	assert.Len(t, open[0].pathOrder, 1)
-
 	f.writeBy("alice", "z", "z2")
-	assert.Equal(t, []string{"alice/a", "alice/"}, keysOf(f.loop.windows.all()))
+	open := f.loop.windows.only()
+	require.NotNil(t, open, "one window for all three writes")
+	assert.Equal(t, "a", open.ChangeKey)
+	assert.Len(t, open.pathOrder, 2)
+	assert.True(t, open.holds(echoEvent("x", "x3")) && open.holds(echoEvent("z", "z2")), "x and z are in it")
 
-	// Another author's keyless write of an object the change holds is a write of another author.
 	f.writeBy("bob", "x", "x4")
-	assert.Equal(t, []string{"alice/", "bob/"}, keysOf(f.loop.windows.all()))
+	assert.Equal(t, []string{"bob/"}, keysOf(f.loop.windows.all()))
+	closed := f.loop.pendingWrites[len(f.loop.pendingWrites)-1]
+	assert.Equal(t, "alice", closed.Author())
+	assert.Equal(t, "a", closed.ChangeKey, "alice's change committed with both her writes")
 }
 
-// The author writing, under another key, an object a change of theirs holds closes that change's
-// window first, with path_conflict, as another author's write does; a save of that change is told why.
-func TestKeyedWrites_AnotherKeyOnAnObjectTheChangeHoldsClosesItFirst(t *testing.T) {
-	f := newAdmissionFixture(t, "keyed-path-conflict", nil)
-	reader := captureInfo(f.worker)
+// A save with a key takes only a window of that key: one that finds its author's window under another
+// key waits, and ends NoOpenWindow, since that window stands in no other author's way. A save without a
+// key takes the author's window whatever its key, and finishes that window's change: it lists the
+// change's earlier windows, as a save of the key would. The keyless window the keyed write named is that
+// change's window.
+func TestKeyedSaves_AKeylessSaveFinishesTheChangeOfTheWindowItTakes(t *testing.T) {
+	f := newAdmissionFixture(t, "keyed-own-key", nil)
 
-	f.writeKeyed("alice", "a", "x", "x2")
+	f.writeKeyed("alice", "b", "q", "q4")
+	earlier := f.loop.windows.only()
+	f.closeNow(earlier) // the change splits: no save finished it
+
+	f.writeBy("alice", "x", "x2")
+	f.writeKeyed("alice", "b", "z", "z2")
+	window := f.loop.windows.only()
+	require.NotNil(t, window)
+	require.Equal(t, "b", window.ChangeKey, "the keyed write named the keyless window")
+
 	serviceAttach(f.loop, keyedReq("save-a", "alice", "a"))
-	f.writeKeyed("alice", "b", "x", "x3")
+	assert.Nil(t, window.pendingCR, "the save of key a takes no window of b")
+	f.expireKeyed("save-a")
+	a := keyedOutcome(t, f.worker, "save-a")
+	assert.Equal(t, FinalizeNoOpenWindow, a.Outcome, "her own window under another key is no mismatch")
+	assert.Empty(t, a.EarlierWindows, "change a has no windows")
 
-	assert.Equal(t, []string{"alice/b"}, keysOf(f.loop.windows.all()))
-	assert.Len(t, reader.matching(`"msg"="Finalizing open commit window" "reason"="path-conflict"`), 1)
+	serviceAttach(f.loop, keyedReq("save-keyless", "alice", ""))
+	require.NotNil(t, window.pendingCR)
+	assert.Equal(t, "save-keyless", window.pendingCR.Name)
+	f.closeNow(window)
 	f.loop.pushPending()
-	result := keyedOutcome(t, f.worker, "save-a")
+
+	result := keyedOutcome(t, f.worker, "save-keyless")
 	assert.Equal(t, FinalizeCommitted, result.Outcome)
-	assert.Equal(t, WindowClosedEarlyPathConflict, result.WindowClosedEarly)
+	assert.Equal(t, []WindowName{{Name: earlier.name, Namespace: "default"}}, result.EarlierWindows,
+		"it finished change b")
+	message := gitIn(t, f.repoDir, "log", "-1", "--format=%B", "main")
+	assert.True(t, strings.HasPrefix(message, "save save-keyless\n"), message)
+	assert.Contains(t, message, "\nChange: b\n")
+	assert.Equal(t, echoDocument("x", "x2"), f.onMain(echoFile("x")), "with the keyless write before the key")
+	assert.Empty(t, f.loop.changes.changes, "and change b is forgotten")
 }
 
 // Matching is author plus key: one key used by two authors is two changes, and a save attaches only to
@@ -271,31 +309,6 @@ func TestKeyedSaves_OneKeyUnderTwoAuthorsIsTwoChanges(t *testing.T) {
 	require.NotNil(t, open[1].pendingCR)
 	assert.Equal(t, "bob-save", open[1].pendingCR.Name)
 	assert.Nil(t, open[0].pendingCR)
-}
-
-// A save names one change: a keyed save never takes the author's keyless window, nor a keyless save a
-// keyed one. A keyed save that finds only the author's other windows ends NoOpenWindow: those windows
-// stand in no other author's way.
-func TestKeyedSaves_ASaveTakesOnlyTheWindowOfItsKey(t *testing.T) {
-	f := newAdmissionFixture(t, "keyed-own-key", nil)
-
-	f.writeBy("alice", "x", "x2")
-	f.writeKeyed("alice", "b", "z", "z2")
-	serviceAttach(f.loop, keyedReq("save-a", "alice", "a"))
-	for _, w := range f.loop.windows.all() {
-		assert.Nil(t, w.pendingCR, "the save of key a takes neither window")
-	}
-	id := commitRequestID{Namespace: "default", Name: "save-a", UID: "uid-save-a"}
-	f.loop.pendingCRs[id].attachDeadline = time.Now().Add(-time.Millisecond)
-	f.loop.serviceCommitRequests()
-	assert.Equal(t, FinalizeNoOpenWindow, keyedOutcome(t, f.worker, "save-a").Outcome)
-
-	serviceAttach(f.loop, keyedReq("save-keyless", "alice", ""))
-	open := f.loop.windows.all()
-	require.Equal(t, []string{"alice/", "alice/b"}, keysOf(open))
-	require.NotNil(t, open[0].pendingCR)
-	assert.Equal(t, "save-keyless", open[0].pendingCR.Name)
-	assert.Nil(t, open[1].pendingCR)
 }
 
 // One save at a time per author and key: a second save of the same key is refused while the first

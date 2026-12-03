@@ -248,24 +248,21 @@ var _ = Describe("Change carriers", Label("change-carriers", "commit-request", "
 			headed := fmt.Sprintf("cart-h-%d", seed)
 			base := pulledHead(p.repo.CheckoutDir)
 
-			By("alice applies two manifests that name one change, with no message")
+			By("alice applies two manifests that name one change, with no message, and saves it")
 			alice.kubectl(p.ns, annotatedDeployment(p.ns, grouped[0], "configbutler.ai/change-key", key)+"---\n"+
 				annotatedDeployment(p.ns, grouped[1], "configbutler.ai/change-key", key), "apply", "-f", "-")
+			grouping := author{user: alice.user, message: "feat: the cart"}
+			saveKey := keyedCommitRequestManifest(p.ns, "save-"+key, p.gitTarget, grouping.message, key, "8s")
+			grouping.kubectl(p.ns, saveKey, "create", "-f", "-")
+			keySHA := awaitSave(p, "save-"+key)
+
 			By("a client that sends chg-<key> headers writes an object whose annotation names another key")
 			newKeyedWriter(alice.user, other).createAnnotated(p.ns, headed,
 				map[string]string{"configbutler.ai/change-key": key})
-
-			grouping := author{user: alice.user, message: "feat: the cart"}
 			heading := author{user: alice.user, message: "feat: the tab"}
-			for _, save := range []struct {
-				who author
-				key string
-			}{{grouping, key}, {heading, other}} {
-				manifest := keyedCommitRequestManifest(p.ns, "save-"+save.key, p.gitTarget,
-					save.who.message, save.key, "8s")
-				save.who.kubectl(p.ns, manifest, "create", "-f", "-")
-			}
-			keySHA, otherSHA := awaitSave(p, "save-"+key), awaitSave(p, "save-"+other)
+			saveOther := keyedCommitRequestManifest(p.ns, "save-"+other, p.gitTarget, heading.message, other, "8s")
+			heading.kubectl(p.ns, saveOther, "create", "-f", "-")
+			otherSHA := awaitSave(p, "save-"+other)
 			Eventually(func(g Gomega) {
 				pullLatestRepoState(g, p.repo.CheckoutDir)
 				g.Expect(commitsSince(g, p.repo.CheckoutDir, base)).To(ConsistOf(keySHA, otherSHA))

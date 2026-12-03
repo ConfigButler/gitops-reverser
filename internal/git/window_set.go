@@ -12,8 +12,12 @@ import (
 // commitWindows is the set of commit windows a branch worker holds open, and what they are charged.
 // Every path that reads a window says which one it means, or all of them.
 //
-// Several windows may be open side by side, one per GitTarget, author and change key (one per GitTarget
-// and change key where writers share windows, window_sharing.go), while their
+// Several windows may be open side by side, one per commit group, while their footprints are proven not
+// to overlap. A commit group is a GitTarget, an attribution outcome and an author, or, where writers
+// share windows (window_sharing.go), a GitTarget and everyone whose author is known. A group has at most
+// one open window, whatever change keys its writes carry: a write of another key than its window's
+// closes that window first (closeBeforeJoining), and the next one opens. See
+// docs/design/commit-window-grouping.md. Windows of different groups stay open side by side while their
 // footprints are proven not to overlap (footprint.go, docs/design/concurrent-author-windows.md). A write that
 // cannot be admitted beside a window closes that window first (blocking). Windows that one trigger
 // closes close oldest first, by the sequence number each took when it opened, never by map order or
@@ -67,20 +71,13 @@ func (s *commitWindows) open(e Event, writer eventContentWriter, now time.Time) 
 	return w
 }
 
-// forWrite returns the open window the write e joins, or nil when it must open one: the window of its
-// author and change key, or, in a GitTarget whose writers share windows, of its change key alone
-// (window_sharing.go). A keyless write of an object a keyed window it may join holds joins that window
-// instead: its content is in the object's version anyway, and the trailers account for it.
+// forWrite returns the open window of the write e's commit group, which it joins, or nil when it must
+// open one: its author's window on its GitTarget, or, in a GitTarget whose writers share windows, the
+// GitTarget's (admits). Its change key never chooses the window, only whether that window closes before
+// the write joins (closeBeforeJoining).
 func (s *commitWindows) forWrite(e Event) *openWindow {
-	if e.ChangeKey == "" {
-		for _, w := range s.windows {
-			if w.ChangeKey != "" && w.admits(e) && w.holds(e) {
-				return w
-			}
-		}
-	}
 	for _, w := range s.windows {
-		if w.canAppend(e) {
+		if w.admits(e) {
 			return w
 		}
 	}
@@ -108,12 +105,13 @@ func (s *commitWindows) forRequest(p *pendingCommitRequest) *openWindow {
 	return nil
 }
 
-// ofChange returns the open window of the request's change: its GitTarget, author and change key, or a
-// shared window of the key its author wrote in, whichever request it is reserved for. It is the window
-// a request that asks for the Next window closes; forRequest is the one it may attach to.
-func (s *commitWindows) ofChange(p *pendingCommitRequest) *openWindow {
+// ofSaver returns the open window the request's author may save, whatever its change key and whichever
+// request it is reserved for: their window on the request's GitTarget, or a shared window they wrote in.
+// It is the window a request that asks for the Next window closes; forRequest is the one it may attach
+// to.
+func (s *commitWindows) ofSaver(p *pendingCommitRequest) *openWindow {
 	for _, w := range s.windows {
-		if p.saves(w) && p.changeKey == w.ChangeKey {
+		if p.saves(w) {
 			return w
 		}
 	}
@@ -122,7 +120,8 @@ func (s *commitWindows) ofChange(p *pendingCommitRequest) *openWindow {
 
 // foreignTo returns the oldest open window of another author on the request's GitTarget, while none
 // the request may attach to is open, or nil. A window of the request's own author, or a shared one it
-// wrote in, stands in no other author's way, whatever its change key, and a window of another GitTarget
+// wrote in, stands in no other author's way, whatever its change key: a keyed save that finds its
+// author's window under another key ends with no matching open window. A window of another GitTarget
 // never holds the request's edits: it commits within its own folder.
 func (s *commitWindows) foreignTo(p *pendingCommitRequest) *openWindow {
 	if s.forRequest(p) != nil {

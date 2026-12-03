@@ -59,8 +59,9 @@ import (
 // back (injectOutage): a failed push keeps every write for the retry, which backs off from 10s to 5m.
 //
 // The two-target profile adds GitTarget team-b to the branch, with b1, b2 and b3 each alone in its own
-// file at the built-in path and no kustomization, so a create there is proven too. Windows are keyed
-// by GitTarget, author and change key; an unknown footprint is unknown inside its GitTarget's folder,
+// file at the built-in path and no kustomization, so a create there is proven too. An author has one
+// window per GitTarget, whatever the change keys of their writes: a write of another key closes it first,
+// and a keyed write names a window without a key. An unknown footprint is unknown inside its GitTarget's folder,
 // so windows of the two targets stay open side by side whatever their footprints, and a write of one
 // target never closes the other's windows by itself. A proof made while the checkout does not hold
 // every decided write is unknown inside the folder only when the target was proven on a planned tree
@@ -517,7 +518,8 @@ const (
 	reachStaleApply   = "an applier write over a newer edit, withheld"
 
 	// The situations the keyed search must reach.
-	reachTwoKeysOneAuthor = "one author with two change keys open at once"
+	reachKeyChanged       = "a keyed write that closes its author's window of another key first"
+	reachKeyNamed         = "a keyed write that names its author's keyless window"
 	reachKeylessJoins     = "a keyless write that joins a keyed change"
 	reachKeyReused        = "a change key written again after its window closed"
 	reachOneKeyTwoAuthors = "one change key open under two authors"
@@ -591,28 +593,39 @@ func modelWho(author, key string) string {
 	return author + "/" + key
 }
 
-// windowOf is the open window of author's change key in target.
-func (m *windowModel) windowOf(target, author, key string) *modelWindow {
+// windowOf is author's one open window in target, whatever its change key: their commit group's.
+func (m *windowModel) windowOf(target, author string) *modelWindow {
 	for _, w := range m.windows {
-		if w.target == target && w.author == author && w.key == key {
+		if w.target == target && w.author == author {
 			return w
 		}
 	}
 	return nil
 }
 
-// windowForWrite is the open window a write of obj by author with key joins: the window of its key in
-// obj's GitTarget or, for a keyless write, one of its author's keyed windows there that holds obj.
-func (m *windowModel) windowForWrite(author, key, obj string) *modelWindow {
-	target := modelTargetOf(obj)
-	if key == "" {
-		for _, w := range m.windows {
-			if _, holds := w.latest[obj]; w.target == target && w.author == author && w.key != "" && holds {
-				return w
-			}
-		}
+// windowForWrite is the open window a write of obj by author joins: their window in obj's GitTarget,
+// whatever the write's key.
+func (m *windowModel) windowForWrite(author, obj string) *modelWindow {
+	return m.windowOf(modelTargetOf(obj), author)
+}
+
+// saveWindow is the open window s may save: its author's window in its GitTarget, when s names no key
+// or the window has s's key.
+func (m *windowModel) saveWindow(s *modelSave) *modelWindow {
+	w := m.windowOf(s.target, s.author)
+	if w == nil || (s.key != "" && s.key != w.key) {
+		return nil
 	}
-	return m.windowOf(target, author, key)
+	return w
+}
+
+// closeForKey closes own before a write of key when own has another key: a window takes the first key
+// written in it, and two keys never share one.
+func (m *windowModel) closeForKey(own *modelWindow, key string) {
+	if own != nil && key != "" && own.key != "" && own.key != key {
+		m.reached(reachKeyChanged)
+		m.close(own, windowFinalizeReasonChangeKeyChanged)
+	}
 }
 
 // othersAuthor reports whether a window of another author than s's is open in s's GitTarget: a window
@@ -714,8 +727,10 @@ func (m *windowModel) proveCommit(w *modelWindow) modelFootprint {
 // footprint its window takes. Only an overlap closes a window: a write of the other GitTarget is no
 // reason by itself.
 func (m *windowModel) admit(author, key, obj, value string) *modelFootprint {
-	own := m.windowForWrite(author, key, obj)
+	own := m.windowForWrite(author, obj)
 	if len(m.others(own)) == 0 {
+		m.closeForKey(own, key)
+		own = m.windowForWrite(author, obj)
 		if own == nil || own.footprint == nil {
 			return nil
 		}
@@ -729,7 +744,8 @@ func (m *windowModel) admit(author, key, obj, value string) *modelFootprint {
 	}
 	write := m.prove(obj, value)
 	m.reprove()
-	own = m.windowForWrite(author, key, obj)
+	m.closeForKey(m.windowForWrite(author, obj), key)
+	own = m.windowForWrite(author, obj)
 	for _, other := range m.others(own) {
 		switch {
 		case !write.overlaps(*other.footprint):
@@ -787,9 +803,15 @@ func (m *windowModel) write(author, key string, edit modelEdit, pressure bool) {
 		m.history[edit.obj] = append(m.history[edit.obj], edit.value)
 	}
 	footprint := m.admit(author, key, edit.obj, edit.value)
-	w := m.windowForWrite(author, key, edit.obj)
+	w := m.windowForWrite(author, edit.obj)
 	opened := w == nil
 	m.noteKeyed(author, key, w)
+	named := !opened && key != "" && w.key == ""
+	if named {
+		// A window takes the first key written in it.
+		m.reached(reachKeyNamed)
+		w.key = key
+	}
 	if opened {
 		m.seq++
 		w = &modelWindow{
@@ -811,12 +833,8 @@ func (m *windowModel) write(author, key string, edit modelEdit, pressure bool) {
 	w.latest[edit.obj] = edit
 	w.charge += edit.charge()
 	w.lastWriteAt = m.now
-	if opened {
-		m.noteForeign()
-		m.attachWaiting()
-		if !m.isOpen(w) {
-			return
-		}
+	if !m.attachAfterWrite(w, opened, named) {
+		return
 	}
 	if pressure {
 		if m.several() {
@@ -826,6 +844,21 @@ func (m *windowModel) write(author, key string, edit modelEdit, pressure bool) {
 		return
 	}
 	m.closeOrArm()
+}
+
+// attachAfterWrite attaches the waiting saves the write gave w to, a window it opened or named, and
+// reports whether w is still open.
+func (m *windowModel) attachAfterWrite(w *modelWindow, opened, named bool) bool {
+	switch {
+	case opened:
+		m.noteForeign()
+	case named && w.save == nil:
+		// A save waiting for the key attaches to the window it just named.
+	default:
+		return true
+	}
+	m.attachWaiting()
+	return m.isOpen(w)
 }
 
 // noteKeyed counts the keyed situations a write by author with key reaches, w being the window it
@@ -841,20 +874,19 @@ func (m *windowModel) noteKeyed(author, key string, w *modelWindow) {
 		m.reached(reachKeyReused)
 	}
 	for _, other := range m.windows {
-		switch {
-		case other.author == author && other.key != "" && other.key != key:
-			m.reached(reachTwoKeysOneAuthor)
-		case other.author != author && other.key == key:
+		if other.author != author && other.key == key {
 			m.reached(reachOneKeyTwoAuthors)
 		}
 	}
 }
 
-// inProgress reports whether an earlier save of s's author and key waits for a window, or collects one
-// s, which does not ask for the next, would race it for.
+// inProgress reports whether an earlier save of s's author, and of its key or none, waits for a window,
+// or collects one s, which does not ask for the next, would race it for. A save without a key takes turns
+// with every save of its author.
 func (m *windowModel) inProgress(s *modelSave) bool {
 	for _, earlier := range m.saves {
-		if earlier.target != s.target || earlier.author != s.author || earlier.key != s.key {
+		if earlier.target != s.target || earlier.author != s.author ||
+			(earlier.key != "" && s.key != "" && earlier.key != s.key) {
 			continue
 		}
 		collecting := false
@@ -881,16 +913,18 @@ func (m *windowModel) register(s *modelSave, attachTimeout time.Duration) {
 	if len(m.windows) == 0 {
 		return
 	}
-	own := m.windowOf(s.target, s.author, s.key)
+	own := m.saveWindow(s)
 	if own == nil {
 		s.sawForeign = m.othersAuthor(s)
-		return
 	}
 	if s.next {
-		m.close(own, windowFinalizeReasonAttachNext)
+		// Next closes the author's window, whatever its key.
+		if group := m.windowOf(s.target, s.author); group != nil {
+			m.close(group, windowFinalizeReasonAttachNext)
+		}
 		return
 	}
-	if own.save == nil {
+	if own != nil && own.save == nil {
 		m.attach(own, s)
 	}
 }
@@ -923,7 +957,7 @@ func (m *windowModel) closeAll(reason windowFinalizeReason) {
 
 func (m *windowModel) noteForeign() {
 	for _, s := range m.saves {
-		if m.waiting(s) && m.windowOf(s.target, s.author, s.key) == nil && m.othersAuthor(s) {
+		if m.waiting(s) && m.saveWindow(s) == nil && m.othersAuthor(s) {
 			s.sawForeign = true
 		}
 	}
@@ -936,7 +970,7 @@ func (m *windowModel) attachWaiting() {
 		}
 		var first *modelSave
 		for _, s := range m.saves {
-			if m.waiting(s) && s.target == w.target && s.author == w.author && s.key == w.key &&
+			if m.waiting(s) && s.target == w.target && s.author == w.author && (s.key == "" || s.key == w.key) &&
 				(first == nil || s.seq < first.seq) {
 				first = s
 			}
@@ -1879,7 +1913,8 @@ var (
 			stepApply: 5, stepResync: 3, stepOutage: 9, stepRestart: 2, stepStale: 3,
 		}}
 	// keyedProfile is the concurrent one with change keys on writes and saves, and more saves, so one
-	// author's changes stay open side by side and saves finish them.
+	// author's keys interleave and cut their window, keyless writes join a keyed change, keyed writes
+	// name a keyless window, and saves finish changes.
 	keyedProfile = windowModelProfile{name: "keyed", own: 80, merge: 25, clock: 15 * time.Second, keyed: true,
 		weights: map[modelStep]int{
 			stepWrite: 44, stepPressure: 2, stepAdvance: 14, stepOverdue: 3, stepSave: 16, stepForeign: 5,
@@ -1914,7 +1949,7 @@ func (r *windowModelRun) write(pressure bool) {
 	if r.rng.Intn(100) < r.profile.own {
 		obj = modelObjects[who]
 		if key == "b" {
-			// An author's second change mostly edits a file of its own too, so both stay open.
+			// An author's second change mostly edits another file, so it is its key that closes the window.
 			obj = modelObjects[(who+1)%len(modelAuthors)]
 		}
 	}
@@ -2862,7 +2897,7 @@ var reachFloors = []string{
 
 // keyedReachFloors are the situations the keyed search must reach across its seeds.
 var keyedReachFloors = []string{
-	reachTwoKeysOneAuthor, reachKeylessJoins, reachKeyReused, reachOneKeyTwoAuthors, reachPathConflict,
+	reachKeyChanged, reachKeyNamed, reachKeylessJoins, reachKeyReused, reachOneKeyTwoAuthors, reachPathConflict,
 }
 
 // targetsReachFloors are the situations the two-target search must reach across its seeds.
