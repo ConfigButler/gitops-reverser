@@ -22,9 +22,13 @@ kubectl get gittargets -A -o custom-columns='NAMESPACE:.metadata.namespace,NAME:
 ```
 
 Reduce values above five minutes in both the live targets and their Git manifests or Helm values,
-keeping `idleTimeout <= maxDuration`. Use a few seconds for interactive editing. Let existing
-windows close before upgrading. The CRD rejects new values above the ceiling; installing it does
-not rewrite stored targets or clamp running windows. Existing values must be migrated explicitly.
+keeping `idleTimeout <= maxDuration`. Use a few seconds for interactive editing. The CRD refuses a
+value above the ceiling from then on, so a manifest that still carries one fails to apply.
+
+A stored target is not rewritten, and the controller keeps using a larger value it holds until you
+lower it. An API server that ratchets CRD validation (Kubernetes 1.30 and later) still accepts an
+update that leaves the field in place; an older one rejects every write to the target but a status
+update until the value is lowered.
 
 ## Annotations name a change and save it
 
