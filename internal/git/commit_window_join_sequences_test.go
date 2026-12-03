@@ -233,42 +233,50 @@ func TestSequence_J7_JoiningAnotherWindowClosesYourOwn(t *testing.T) {
 
 // J8: a waiting save whose author joins a window that already carries a save is refused at once, as one
 // registered after that save is, whichever came first: the write's message reserving the window, or the
-// request it filed attaching to it. The window commits under the write's message.
+// request it filed attaching to it. A keyed save is refused the same way when its author's write of the
+// key joins the keyless window and names it. The window commits under the write's message.
 func TestSequence_J8_ASaveOvertakenWhenItsAuthorJoinsIsRefusedAtOnce(t *testing.T) {
-	for name, attachFirst := range map[string]bool{
-		"the filed request has not attached yet": false,
-		"the filed request attached first":       true,
-	} {
-		t.Run(name, func(t *testing.T) {
-			s := newJoinSequence(t, "seq-j8")
-
-			bobs := s.save("bob-save", "bob", "")
-			s.at(time.Second)
-			s.carryingAs("alice", "x", "x2", seqMessage)
-			require.Len(t, s.filer.filed, 1, "alice's write filed a save, which reserves the window")
-			var alices *AttachCommitRequest
-			if attachFirst {
-				alices = s.arrive(s.filer.filed[0])
-				require.NotNil(t, s.open().pendingCR, "alice's request attached")
-			}
-			assert.True(t, s.waiting(bobs))
-			s.at(2 * time.Second)
-			s.writeAs("bob", "", "x", "x3")
-			assert.Equal(t, []string{"bob"}, coAuthorsOf(s.open()))
-			assert.Equal(t, FinalizeSaveInProgress, s.result(bobs).Outcome, "refused at bob's write")
-			if alices == nil {
-				alices = s.arrive(s.filer.filed[0])
-			}
-			s.at(5 * time.Second)
-
-			commits := s.published()
-			require.Len(t, commits, 1)
-			assert.Equal(t, seqMessage, commits[0].subject(), "the window commits under the write's message")
-			assert.Equal(t, []string{"bob <bob@noreply.cluster.local>"}, commits[0].trailer("Co-authored-by"))
-			assert.YAMLEq(t, echoDocument("x", "x3"), s.documentIn(commits[0], "x"), "bob's value, written last")
-			assert.Equal(t, FinalizeCommitted, s.result(alices).Outcome)
-		})
+	for _, key := range []string{"", "a"} {
+		for name, attachFirst := range map[string]bool{
+			"the filed request has not attached yet": false,
+			"the filed request attached first":       true,
+		} {
+			t.Run(fmt.Sprintf("key %q, %s", key, name), func(t *testing.T) {
+				testOvertakenSaveOnJoin(t, key, attachFirst)
+			})
+		}
 	}
+}
+
+func testOvertakenSaveOnJoin(t *testing.T, key string, attachFirst bool) {
+	s := newJoinSequence(t, "seq-j8")
+
+	bobs := s.save("bob-save", "bob", key)
+	s.at(time.Second)
+	s.carryingAs("alice", "x", "x2", seqMessage)
+	require.Len(t, s.filer.filed, 1, "alice's write filed a save, which reserves the window")
+	var alices *AttachCommitRequest
+	if attachFirst {
+		alices = s.arrive(s.filer.filed[0])
+		require.NotNil(t, s.open().pendingCR, "alice's request attached")
+	}
+	assert.True(t, s.waiting(bobs))
+	s.at(2 * time.Second)
+	s.writeAs("bob", key, "x", "x3")
+	assert.Equal(t, []string{"bob"}, coAuthorsOf(s.open()))
+	assert.Equal(t, key, s.open().ChangeKey)
+	assert.Equal(t, FinalizeSaveInProgress, s.result(bobs).Outcome, "refused at bob's write")
+	if alices == nil {
+		alices = s.arrive(s.filer.filed[0])
+	}
+	s.at(5 * time.Second)
+
+	commits := s.published()
+	require.Len(t, commits, 1)
+	assert.Equal(t, seqMessage, commits[0].subject(), "the window commits under the write's message")
+	assert.Equal(t, []string{"bob <bob@noreply.cluster.local>"}, commits[0].trailer("Co-authored-by"))
+	assert.YAMLEq(t, echoDocument("x", "x3"), s.documentIn(commits[0], "x"), "bob's value, written last")
+	assert.Equal(t, FinalizeCommitted, s.result(alices).Outcome)
 }
 
 // J9: an apply that reaches an object of someone's open change is split there: what came before is the

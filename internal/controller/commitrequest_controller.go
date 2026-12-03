@@ -47,10 +47,14 @@ type CommitRequestFinalizer interface {
 	LookupCommitRequestApply(ctx context.Context, attach git.AttachCommitRequest) (git.SaveApply, bool, error)
 }
 
+// saveInProgressMessage explains the one-message refusal: an earlier save of the same author and a
+// matching key (or none), or another save already on the window this one waited for.
+const saveInProgressMessage = "another save held what this one needed: an earlier save of the same author " +
+	"on this GitTarget, of the same change key or where either has none, or a save already on the commit " +
+	"window this one waited for; a window carries one message, so save again once it resolved"
+
 // windowMismatchMessage explains the author-bound refusal: an open window
 // existed but was not this requester's, so it was deliberately left alone.
-const saveInProgressMessage = "an earlier save of the same author on this GitTarget was still waiting for " +
-	"or collecting a commit window, which carries one message; save again once it resolved"
 
 const windowMismatchMessage = "the open commit window belongs to a different author on this GitTarget; " +
 	"nothing was committed for this request"

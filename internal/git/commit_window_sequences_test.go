@@ -147,10 +147,12 @@ func (s *sequenceFixture) closed(name string) (configv1alpha3.CommitWindowCloseR
 	return "", time.Time{}
 }
 
-// seqCommit is a commit on main: its hash, author, message, and the documents it changed.
+// seqCommit is a commit on main: its hash, author, message, the documents of the target's namespace it
+// changed, and every path it changed.
 type seqCommit struct {
 	sha, author, message string
 	files                []string
+	allFiles             []string
 }
 
 // subject is the first line of the commit's message.
@@ -178,6 +180,7 @@ func (s *sequenceFixture) published() []seqCommit {
 			message: gitIn(s.t, s.repoDir, "log", "-1", "--format=%B", sha)}
 		for _, file := range splitLines(gitIn(s.t, s.repoDir, "diff-tree", "--no-commit-id", "--name-only", "-r",
 			sha)) {
+			commit.allFiles = append(commit.allFiles, file)
 			if strings.HasPrefix(file, echoTarget+"/default/") {
 				commit.files = append(commit.files, file)
 			}
@@ -317,7 +320,7 @@ func TestSequence_S3_AnotherKeyClosesTheWindowAndALateSaveFindsNone(t *testing.T
 			}
 			require.Len(t, commits, 3)
 			assert.Equal(t, "save save-a", commits[2].subject(), "the message is recorded after a's commit")
-			assert.Empty(t, commits[2].files, "in an empty commit")
+			assert.Empty(t, commits[2].allFiles, "in an empty commit")
 			assert.Equal(t, []string{"a"}, commits[2].trailer("Change"))
 			assert.Equal(t, commits[2].sha, result.Commit)
 		})

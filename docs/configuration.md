@@ -3696,7 +3696,8 @@ reason, without changing Git.
 | The writes already matched Git | no commit, `AlreadyPresent` | empty commit, `AlreadyPresent` |
 | No eligible window before `attachTimeout` | no commit, `NoWindow` | empty commit, `NoWindow` |
 | Only another author's window was open | no commit, `WindowMismatch` | no commit, `WindowMismatch` |
-| An earlier save of the same author on the `GitTarget`, of the same change key or without one, was still in progress | `SaveInProgress`, at once | `SaveInProgress`, at once |
+| An earlier save of the same author on the `GitTarget` was still in progress, and the two saves have the same change key or either has none | `SaveInProgress`, at once | `SaveInProgress`, at once |
+| The window this save waited for already carries another save: one attached to it, or one a write's message filed | `SaveInProgress`, at once | `SaveInProgress`, at once |
 | The target is suspended, or its render fidelity is not established | `FinalizeFailed`, the cause | `FinalizeFailed`, the cause |
 | The commit or the empty commit failed | `FinalizeFailed` | `FinalizeFailed` |
 | The push failed | `WaitingForPush`, with the cause, until a push lands; `FinalizeFailed` if the worker stops first | the same |
@@ -3728,11 +3729,13 @@ request produced a pushed commit:
   the wrong cluster; `GitTargetNotFound` when the `GitTarget` did not exist within `attachTimeout`;
   `SaveInProgress`; or `FinalizeFailed`.
 
-  `SaveInProgress` means an earlier request of the same author on the same `GitTarget`, of the same
-  change key or of none, was still waiting for a commit window, or collecting one, when this one
-  arrived, or that a save a write's message filed took the window this one waited for. A window carries one
-  message, so the two would race for it and one message would be lost without a word; the later
-  request is refused at once instead. Save again with a new request once the earlier one is `Ready`.
+  `SaveInProgress` means an earlier request of the same author on the same `GitTarget` was still
+  waiting for a commit window, or collecting one, when this one arrived, and the two have the same
+  change key or either has none (a save without a key takes turns with all of its author's saves);
+  or that the window this one waited for already carries another save, one attached to it or one a
+  write's message filed. A window carries one message, so the two would race for it and one message
+  would be lost without a word; the later request is refused at once instead. Save again with a new
+  request once the earlier one is `Ready`.
   A request for the `Next` window is not refused by one that is collecting: it closes that window
   under the earlier request's message first. Saves by different authors do not race for a
   message: each author's writes collect in a window of their own, side by side while their files
