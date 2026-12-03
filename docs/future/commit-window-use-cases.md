@@ -103,25 +103,19 @@ they do not hold the release back; they ship in whichever release follows their 
   The cache now keeps the last version per object, forgets a deleted object, and stays within a
   byte budget.
 
-1. **Settle how far cross-target concurrency reaches**
-   ([below](#open-decision-how-far-cross-target-concurrency-reaches)). #505 shipped the folder
-   scope; the proposal is to keep it, and step 2 can reopen it.
-2. **Measure before the next gap.** Where people work at the same time (the k8s-trail room,
-   gitops-api's editor): how often a change splits into several windows, how long a save waits
-   for its commit, and how much concurrency crosses GitTargets. `git_commit_windows_total` has the
-   GitTarget, close reason and timer source only, which cannot say whether a close crossed
-   GitTargets or which layout caused it. Collect that one of two ways, decided when this step
-   starts:
-   - **From the decision logs:** the close lines name the closed window's GitTarget and the write
-     that closed it; joined with each GitTarget's reported layout (`status`), they give closes by
-     cause, layout and whether they crossed targets.
-   - **Bounded instrumentation:** a `crossed_target` label (`true`/`false`) on the close counter, and
-     a counter of windows that closed while another GitTarget's window was open, which is the
-     concurrency the folder scope gives.
+1. **Cross-target concurrency: decided, the folder scope stays**
+   ([below](#decided-the-folder-scope-stays)), as #505 shipped it.
+2. **Measure before the next gap.** Where people work at the same time (the k8s-trail room, the
+   settings editor): how often a change splits into several windows, and how long a save waits for
+   its commit. This needs no new metrics or labels:
+   - **Splits:** the close reason `change_key_changed` (`ChangeKeyChanged` on the record), which the
+     [one-window rule](../design/commit-window-grouping.md#build-plan) adds, counts how often one
+     person's keys interleave: the evidence for whether concurrent runs under one identity (U6) ever
+     need support. Late saves show as `outcome="no_window"` on `commit_requests_total`.
+   - **Save wait:** `commit_request_duration_seconds` and the stage durations.
+   - **Anything else** is read ad hoc from the decision logs.
 
-   Count the benefit as well as the closes: closes alone do not show what making unknown footprints
-   branch-wide would cost. These numbers set scope and performance; they do not establish
-   correctness. Then read them:
+   These numbers set scope and performance; they do not establish correctness. Then read them:
    - `unproven_footprint` is high: inspect the causes and layouts to choose cases for step 3;
    - `path_conflict` is high on single objects: people edit the same objects, which is G4, not
      aimed for;
@@ -155,7 +149,7 @@ Rejected (2026-12-03): declared or editable windows. A `CommitRequest` is the on
 writes, and a `CommitWindow` stays a record the operator writes
 ([why](decision-commitrequest-and-commitwindow.md#declared-windows-rejected)).
 
-### Open decision: how far cross-target concurrency reaches
+### Decided: the folder scope stays
 
 As built in #505, windows of different `GitTarget`s stay open side by side whenever their footprints stay inside
 their folders, including when a footprint is unknown inside its folder: a kustomize folder, a
@@ -180,8 +174,20 @@ proofs that are as rigorous about which `GitTarget` they are of: the recreation 
 was a stale proof that stayed proven, which making unknown footprints branch-wide would not have
 caught.
 
-The folder scope is what merged in #505. Proposed: keep it. Step 2's measurements of closes and of the
-concurrency gained can reopen it.
+Decided on 2026-12-03: the folder scope stays, as merged in #505.
+
+- **It protects the layout where concurrency matters most.** A platform team's repository is often
+  one branch with a folder per team, many of them kustomize. Plain only would make every kustomize
+  `GitTarget` serial across the branch, so one team's edit would close another team's window.
+- **Counts cannot decide it.** Its risk is a missed read, which shows in no close counter. What
+  guards against it is construction (the modeled kustomization fields, `scanRenderScope`, the check
+  that every commit stays in its folder) and tests.
+- **The places we measure would mislead.** A room or an editor with one `GitTarget` per branch shows
+  almost no concurrency across targets, and would argue for removing what a shared repository
+  needs.
+
+It is reopened by a correctness finding, a missed read, not by counts. So no metric for crossing
+targets is planned.
 
 ### Open
 
@@ -908,7 +914,7 @@ and G2 from the results, keeping unsupported layouts conservative.
 
 **Built (#505), on `main`, shipping in 0.60.0.** See [Where this stands](#where-this-stands) for
 how the build answered it, and
-[the open decision](#open-decision-how-far-cross-target-concurrency-reaches) for how far it reaches.
+[the decision](#decided-the-folder-scope-stays) for how far it reaches.
 
 Two people who each edited a different `GitTarget` of one branch split each other, because any write
 of another target closed every open window (`other_target`). A commit stays within one target
