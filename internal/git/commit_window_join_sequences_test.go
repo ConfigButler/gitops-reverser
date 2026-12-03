@@ -52,6 +52,12 @@ func (s *sequenceFixture) windowOf(author string) *openWindow {
 	return nil
 }
 
+// documentIn is the document of the ConfigMap object as the commit left it.
+func (s *sequenceFixture) documentIn(commit seqCommit, object string) string {
+	s.t.Helper()
+	return gitIn(s.t, s.repoDir, "show", commit.sha+":"+echoFile(object)) + "\n"
+}
+
 // closeReasonOf is the close reason the window's record shows, "" while it is open.
 func (s *sequenceFixture) closeReasonOf(w *openWindow) configv1alpha3.CommitWindowCloseReason {
 	for _, update := range s.recorder.of(w.name) {
@@ -259,6 +265,7 @@ func TestSequence_J8_ASaveOvertakenWhenItsAuthorJoinsIsRefusedAtOnce(t *testing.
 			require.Len(t, commits, 1)
 			assert.Equal(t, seqMessage, commits[0].subject(), "the window commits under the write's message")
 			assert.Equal(t, []string{"bob <bob@noreply.cluster.local>"}, commits[0].trailer("Co-authored-by"))
+			assert.YAMLEq(t, echoDocument("x", "x3"), s.documentIn(commits[0], "x"), "bob's value, written last")
 			assert.Equal(t, FinalizeCommitted, s.result(alices).Outcome)
 		})
 	}
@@ -390,7 +397,8 @@ func TestSequence_J13_AFullWindowKeepsTheNinthPersonWhereTheyWere(t *testing.T) 
 
 // J14: a refused join is not sent on to another window. Bob's write names the key of Alice's window, which
 // saves another message, and writes the object Carol's window holds: Alice's refuses and closes, and the
-// write goes to Bob's own window, not Carol's. Carol's closes for the overlap, and Bob's keeps his work.
+// write goes to Bob's own window, not Carol's. Carol's closes for the overlap, and Bob's commits his
+// earlier work with the incoming edit, under his message.
 func TestSequence_J14_ARefusedJoinIsNotSentOnToAnotherWindow(t *testing.T) {
 	s := newJoinSequence(t, "seq-j14")
 	write := func(author, key, object, value, message string) {
@@ -415,6 +423,22 @@ func TestSequence_J14_ARefusedJoinIsNotSentOnToAnotherWindow(t *testing.T) {
 	assert.Same(t, bobs, s.open(), "bob stays where he was")
 	assert.Equal(t, "k", bobs.ChangeKey, "his write names his window")
 	assert.Empty(t, bobs.coAuthors)
+	s.at(10 * time.Second)
+
+	commits := s.published()
+	require.Len(t, commits, 3)
+	assert.Equal(t, "alice", commits[0].author)
+	assert.Equal(t, "Alice's change", commits[0].subject())
+	assert.Equal(t, []string{echoFile("x")}, commits[0].files)
+	assert.Equal(t, "carol", commits[1].author)
+	assert.YAMLEq(t, echoDocument("z", "z2"), s.documentIn(commits[1], "z"))
+	assert.Equal(t, "bob", commits[2].author)
+	assert.Equal(t, "Bob's change", commits[2].subject())
+	assert.Empty(t, commits[2].trailer("Co-authored-by"))
+	assert.ElementsMatch(t, []string{echoFile("q"), echoFile("z")}, commits[2].files,
+		"his earlier work and the incoming edit")
+	assert.YAMLEq(t, echoDocument("q", "q3"), s.documentIn(commits[2], "q"))
+	assert.YAMLEq(t, echoDocument("z", "z3"), s.documentIn(commits[2], "z"))
 }
 
 // serialCommit is a GitTarget commit spec that collects one window at a time.

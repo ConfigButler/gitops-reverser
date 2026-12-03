@@ -13,8 +13,10 @@ import (
 // docs/design/commit-window-grouping.md, "Other people's writes") lets another person's write join a
 // window when it is related to it: it carries the window's change key, or it writes an object the window
 // holds under a key that agrees with the window's (equal, or one of them has none). A key decides before
-// an object does. An unrelated write never joins, whatever the repository layout: it opens a window of
-// its own, beside the others while the footprints allow (footprint.go). A person is in at most one
+// an object does. Those rules decide how someone who is not in a window enters it; someone already in it
+// keeps writing in it (ownedBy), whatever they write next. An unrelated write of someone in no window
+// never joins one, whatever the repository layout: it opens a window of its own, beside the others while
+// the footprints allow (footprint.go). A person is in at most one
 // window; a write that takes them into another person's window closes their own first
 // (windowFinalizeReasonJoinedAnotherWindow).
 //

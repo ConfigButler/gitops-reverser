@@ -1466,8 +1466,10 @@ whichever comes first:
 - `maxDuration` closes it this long after it opened, however much keeps arriving, so continuous
   activity cannot postpone a commit indefinitely. The default is `1m`.
 
-`idleTimeout` may not exceed `maxDuration`. A window takes the target's timers when it opens, so
-editing them affects windows that open afterward, never one already running. A
+`idleTimeout` may not exceed `maxDuration`. A window takes the target's timers when it opens, and
+an edit never moves its deadlines: when the worker processes a change to the GitTarget's spec, any
+of it, the target's open windows close first (close reason `TargetChanged`) and commit what they
+have, and the windows that open afterward take the new timers. A
 [`CommitRequest`](#the-request-window-specwindow) that attaches to a window replaces both timers
 for that window.
 
