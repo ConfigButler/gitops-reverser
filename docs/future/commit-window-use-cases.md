@@ -12,11 +12,11 @@ today's behavior falls short, and whether "author" is the only thing a window sh
 
 ## Where this stands
 
-Checked on 2026-12-02. The aim is windows a client can target: a write says which change it
+Checked on 2026-12-03. The aim is windows a client can target: a write says which change it
 belongs to, and a save finishes that change, and only that change.
 
-Everything in the table below is on `main` and not yet released: v0.59.0 is the latest release, and
-release PR #502 (0.60.0) carries #501 through #508 together.
+Everything in the table below is on `main` and not yet released, except the last row, whose PR is
+open: v0.59.0 is the latest release, and release PR #502 (0.60.0) carries #501 through #513.
 
 ### Built
 
@@ -30,6 +30,9 @@ release PR #502 (0.60.0) carries #501 through #508 together.
 | Two decisions | A commit stays within one `GitTarget`; `CommitRequest` and `CommitWindow` stay two kinds, and clients never create a `CommitWindow` | [decision-commit-windows-per-gittarget.md](decision-commit-windows-per-gittarget.md), [decision-commitrequest-and-commitwindow.md](decision-commitrequest-and-commitwindow.md) |
 | Keyed writes and keyed saves | A write names its change in its `Audit-ID` (`chg-<key>.<n>`); windows are keyed by `GitTarget`, author and change key; `CommitRequest.spec.changeKey` finishes one change; `status.earlierCommitWindows`, `CommitWindow.status.changeKey` and its label, and a `Change` trailer report it | [saving one change of several](../configuration.md#saving-one-change-of-several) |
 | [G3](#g3-windows-of-different-gittargets-side-by-side): windows of different `GitTarget`s side by side | A write of another `GitTarget` closes no window by itself (`other_target` is gone); an unknown footprint is bounded by its folder; a `GitTarget` spec change is an event on the branch queue, and closes that target's windows opened under the old spec, alone or not (`target_changed`); a resync closes its own target's windows, and another target's only when the proofs cannot keep them apart | #505, [concurrent-author-windows.md](../design/concurrent-author-windows.md#an-unknown-footprint-is-bounded-by-its-folder) |
+| Request counts that do not trust the audit ID | A client may send any `Audit-ID`, so `CommitWindow.status.requestCount` counts a request by its audit ID and the time the API server completed it | #512 |
+| A change named and saved on the write | A key from the `configbutler.ai/change-key` annotation or a target's own `Audit-ID` pattern; a reason in `configbutler.ai/commit-message` or `kubernetes.io/change-cause` makes the write a save, through a `CommitRequest` the operator creates and times as any other; the `change.configbutler.ai` policy refuses a bad key or message at the terminal | #513, [change-carriers.md](../design/change-carriers.md#as-built) |
+| Shared windows | `spec.commit.window.otherAuthors: Join`: people writing in one `GitTarget` share its windows; the first writer authors the commit, the others are `Co-authored-by` lines no template can drop, at most eight people per commit; window timers capped at `5m` | #514 (open), [shared-change-windows.md](../design/shared-change-windows.md#as-built) |
 
 How G3 answered what its design left open:
 
@@ -87,12 +90,12 @@ How the keyed step answered what the design left open:
 
 ### Next
 
-The plan, in order. Each step is a PR of its own unless it says otherwise. The G3 stack is on
-`main` (#504, #505, #508, 2026-12-02), and so are this roadmap and the shared-change-windows
-proposal (#507). Before step 1, release 0.60.0 (#502), so the keyed saves and G3 reach the
-clients that asked for them and step 2 measures a released build. Two defects a review found on
-2026-12-02 are fixed in #510, stacked on this roadmap's PR. Both are older than the G3 stack, so
-they do not hold the release back; they ship in whichever release follows their merge:
+The plan, in order. Each step is a PR of its own unless it says otherwise. The G3 stack, change
+carriers and the request count are on `main` (#504 to #513), and shared windows (#514) are about
+to merge. Release 0.60.0 (#502) once #514 merges, so keyed saves, change carriers and shared
+windows reach the clients that asked for them. Step 2 changes how keys meet windows, so it ships in
+the release after, and step 3 measures that release. Two older defects a review found on 2026-12-02
+are fixed on `main` (#510) and ship in 0.60.0:
 
 - **The checkout boundary.** A symlinked directory above `spec.path`, or on the way to a file a
   kustomization reads, let the operator read and write outside the checkout; Git refused to stage
@@ -105,7 +108,12 @@ they do not hold the release back; they ship in whichever release follows their 
 
 1. **Cross-target concurrency: decided, the folder scope stays**
    ([below](#decided-the-folder-scope-stays)), as #505 shipped it.
-2. **Measure before the next gap.** Where people work at the same time (the k8s-trail room, the
+2. **One open window per group**, as the [grouping decision](../design/commit-window-grouping.md#build-plan)
+   lays out its build, stacked on #514: tests that pin how a save created from an annotation is
+   timed (S10 to S12), the fix for a save overtaken by a write, then the one-window rule, a record
+   that follows the key its window takes, S1 to S9 as tests, and the docs.
+3. **Measure before the next gap**, on a release that has step 2: the close reason it reads below
+   exists only from there. Where people work at the same time (the k8s-trail room, the
    settings editor): how often a change splits into several windows, and how long a save waits for
    its commit. This needs no new metrics or labels:
    - **Splits:** the close reason `change_key_changed` (`ChangeKeyChanged` on the record), which the
@@ -120,26 +128,19 @@ they do not hold the release back; they ship in whichever release follows their 
    - **Anything else** is read ad hoc from the decision logs.
 
    These numbers set scope and performance; they do not establish correctness. Then read them:
-   - `unproven_footprint` is high: inspect the causes and layouts to choose cases for step 3;
+   - `unproven_footprint` is high: inspect the causes and layouts to choose cases for step 4;
    - `path_conflict` is high on single objects: people edit the same objects, which is G4, not
      aimed for;
    - `foreign_commit` is high: G6, the apply hold;
    - `resync_before_apply` is high: distinguish expected closes within a target from the
      conservative branch-wide fallback before considering finer resync admission.
-3. **Spike independence using planned output**
+4. **Spike independence using planned output**
    ([how windows find overlap](#how-windows-find-overlap)). Compare candidate trees and rendered
    intent with execution in queue order. Read dependencies trigger revalidation; a clean Git
    merge alone proves too little. Replace proof rules only for cases the spike demonstrates,
    with measured costs. Use those results to choose the next G1 or G2 increment. Planning without
    touching the live checkout is also where the planner can be split into parts reused by the
    worker, which keeps its one owner of the branch.
-4. **Shared change windows**: built, with `spec.commit.window.otherAuthors: Join`
-   ([shared-change-windows.md](../design/shared-change-windows.md#as-built)). Keyless writes share
-   too, so two people editing one object get one commit; the first writer authors it, and the others
-   are `Co-authored-by` lines no template can drop.
-
-Later, and on its own: the annotation carrier (gitops-api ask #48), a `ValidatingAdmissionPolicy`
-that copies a key or reason into the write's audit annotations, for clients that can't set headers.
 
 Not on this plan:
 

@@ -552,7 +552,12 @@ The four parts landed in one pull request, with these departures from the text a
 2. **An annotation save's timing: a `CommitRequest`'s.** The save created from an annotation is a
    real `CommitRequest` in everything, timing included: the window keeps its `GitTarget`'s timers
    until the request attaches, and the request's defaults replace them from then on, as they do for
-   a request a person filed. One behavior to learn, rather than two. The cost: an apply slower than
+   a request a person filed. One behavior to learn, rather than two. Filing restarts no deadline
+   and holds nothing: a window opened at 0s that takes an annotated write at 59.9s still closes at
+   the target's `1m` if the request has not attached by then, under the write's message, and the
+   request takes that commit. On a target with `idleTimeout: 0s`, each annotated write is a commit
+   and a request of its own. The [grouping sequences](commit-window-grouping.md#sequences) S10 to S12
+   are these cases. The cost: an apply slower than
    the request's `maxDuration` after its attach can split into two commits with the same message.
    An annotation that keeps the window's own timing can come later if someone needs it. Decided and
    built on 2026-12-03, which also removed the first build's 5s hold.
