@@ -6,8 +6,9 @@ Status: **proposal.** Today's behavior is built on the branch in
 Recommendation, in three parts:
 
 1. **One open window per group.** A group is one author on one `GitTarget` (or, where authors
-   share windows, everyone on it). A change key no longer opens a second window beside the first. A
-   write with another key starts the group's next window, and a write without a key never does.
+   share windows, everyone on it). A change key no longer opens a second window beside the first:
+   it names the window it lands in, and only a write with a *different* key starts the group's
+   next window.
 2. **A save finishes its group's window.** A save without a key saves whatever its author has open,
    so "save my work" means what it says again.
 3. **`spec.commit.window.otherAuthors: Separate | Join`**, beside the timers, in place of the
@@ -103,27 +104,27 @@ name and namespace.
 - **A write without a key joins its group's open window, whatever key that window has.** That is
   the default today for a person who sends no key. It replaces the held-object rule, which only
   existed to choose between two windows of one author.
-- **A write with a key joins the window when the window has that key.** With another key, or when
-  the window has none, the window closes first (new close reason `ChangeKeyChanged`, as
-  `MessageChanged` does for a carried message). The write then opens the group's next window under
-  its key.
+- **A write with a key names a window that has none, and joins one that has the same key.** With
+  another key, the window closes first (new close reason `ChangeKeyChanged`, as `MessageChanged`
+  does for a carried message), and the write opens the group's next window under its key
+  ([decided below](#decided-a-key-names-the-window-it-lands-in)).
 - **Every other close keeps its meaning**: the timers, `PathConflict`, `AuthorLimit` (a ninth person
   in a shared window), the flush and the buffer limit.
 
-A key now marks where a change starts. From there until another key or the window's end, the author's
-writes belong to it. It still names the change in the message, the `Change:` trailer and the
-`CommitWindow` record. It still links the windows of one change across closes
-(`status.earlierCommitWindows`), and it still lets a save check that it finishes the change it means.
-A key no longer keeps two of one author's changes open at once.
+In one sentence: **a window takes the first key that lands in it, and two keys never share a
+window.** A key still names the change in the message, the `Change:` trailer and the `CommitWindow`
+record. It still links the windows of one change across closes (`status.earlierCommitWindows`), and
+it still lets a save check that it finishes the change it means. A key no longer keeps two of one
+author's changes open at once.
 
 ### Saves
 
 - **A save without a key saves its group's open window**, whatever that window's key. This is
   "save my work".
-- **A save with a key saves the group's window only when the window has that key.** Otherwise it
-  waits for a window of that key, as it waits today when none is open. It ends `NoWindow` if none
-  comes. With `CommitEmpty` the empty commit then records a change that really saw no writes,
-  because the open window belongs to another change.
+- **A save with a key saves the group's window once the window has that key**, which includes a
+  keyless window that a write then names. Until then it waits, as it waits today when no window is
+  open, and it ends `NoWindow` if none comes. With `CommitEmpty` the empty commit then records a
+  change that really saw no writes, because the open window belongs to another change.
 - **`attach: Next` closes the group's open window, whatever its key**, and waits for the next.
 - **One save per group at a time** (`SaveInProgress`), as the
   [timing design](commit-timing-surface.md#attach-currentornext-or-next) already states per author.
@@ -131,9 +132,36 @@ A key no longer keeps two of one author's changes open at once.
 The timing design says "the author's window" throughout. Under this rule that is true again, read as
 "the group's window". It needs one amendment, for shared windows ([below](#shared-windows-a-save-acts-for-everyone-in-the-window)).
 
-### What it gives up, and what it removes
+### Decided: a key names the window it lands in
 
-Given up:
+A keyed write that reaches a window without a key gives it that key, rather than closing it. Decided
+on 2026-12-03. Naming a change after it started feels odd at first, but five things settle it:
+
+1. **One `kubectl apply` mixes keyed and keyless writes.** The `configbutler.ai/change-key`
+   annotation gives a write a key only when that write sets or changes it
+   ([change carriers](change-carriers.md)). Re-apply a folder after adding the annotation to two
+   manifests, and only those two writes carry it. kubectl sends its writes in the order it reads the
+   files. Closing would make the commits depend on that order: a keyless write first splits the apply
+   into two commits, one under the generated message, and another file order gives one. Adopting
+   gives one commit in every order.
+2. **Closing enforces only half a boundary.** Keyless writes after the key join the named change
+   anyway (the second rule). Excluding only the ones before it buys little, and exact membership was
+   never on offer: a commit holds whole objects, and the `Audit-ID` trailers list every write it
+   holds either way.
+3. **Naming later is what a save already does.** A `CurrentOrNext` save attaches to a window that
+   already holds writes, and names it. A key mid-window is the same act, made by a write. Git works
+   the same way: the message is written last.
+4. **A clean start has its own tool.** A client that must not take earlier edits files its save with
+   `attach: Next` and its key before it writes. That closes whatever is open, so starting clean stays
+   explicit.
+5. **A waiting save attaches sooner.** A keyed save filed before a mixed-order apply attaches as soon
+   as the window takes its key, instead of to the second half of a split.
+
+The cost: the author's keyless edits from earlier in that window join the named change and carry its
+`Change:` trailer. `maxDuration` bounds how far back that reaches (one minute by default), and it is
+the same person's work, or, in a window others joined, the shared work `Join` asks for.
+
+### What it gives up
 
 - **U6**: one identity running several changes at once. They are cut where they interleave, and a
   keyed save carries its message on its last window only; its earlier windows take the generated
@@ -141,10 +169,34 @@ Given up:
 - **Two named changes at once in a shared target.** In a shared target a new key closes everyone's
   window. No use case combines sharing with several keys.
 
-Removed from the worker: the held-object rule in `forWrite`; the split between the window a save
-attaches to (`forRequest`) and the one `Next` closes (`ofChange`); `foreignTo`'s case for an author's
-own other-key windows; and the per-key `sameSaver` and `savedBefore` matches. The change history
-stays.
+### How this simplifies the worker
+
+Today the worker asks "which of this author's windows?" in several places, each with its own answer.
+Under the rule there is one question with one answer: **the group's open window, or none.** A write,
+a save, `attach: Next` and a message carried on a write all find their window by that one lookup, and
+then decide only whether to join it or close it first. Every piece of code that chooses between two
+windows of one group goes, rather than being kept for a case that can no longer happen:
+
+- **Finding a write's window.** [`forWrite`](../../internal/git/window_set.go) loses the held-object
+  pass, which sent a keyless write to a keyed window holding its object, and becomes the group
+  lookup. Keys no longer decide where a write goes, only whether the window closes first.
+- **Keying a carried message.** `changeKeyForMessage` and the `rekey` path through
+  `keyMessageWrite` and `closeBeforeJoining` ([save_filing.go](../../internal/git/save_filing.go))
+  go. They picked which of the author's windows a message was about, and picked again after each
+  close. `closeBeforeJoining` stops being a loop: it checks the one window (another message, another
+  key, a ninth person), closes it or not, and the write opens the next.
+- **Finding a save's window.** `forRequest` and `ofChange` become the one lookup, so the window a
+  save attaches to and the one `attach: Next` closes can no longer differ. `matchesWindow` keeps the
+  participant check and compares a key only when the save names one.
+- **Refusing a second save.** `sameSaver` compares groups instead of changes, and `savedBefore` loses
+  its key match: one save per group at a time.
+- **Telling a mismatch from no window.** `foreignTo` loses the case for an author's own windows under
+  other keys, and the second defect above cannot be reached.
+
+What stays: the footprint proofs and closes between groups (U3), the eight-person limit, the
+reservation of a window for a save a write filed, and the change history that lists a key's earlier
+windows. The keyed reference-model test changes with the rule: it generates interleaved keys of one
+author today, which now cut windows instead of running side by side.
 
 ## Fix either way: a save overtaken by a write
 
@@ -291,9 +343,3 @@ serve.
   (U3), on the footprint rules of [concurrent author windows](concurrent-author-windows.md).
 - **Not a lock.** A key is still a name. A key used again later starts a new change in all but name.
 - **Not below one object.** Fields of one object still go to one window.
-
-## Open question
-
-- **A keyed write into a keyless window: close, or adopt the key?** This page closes it, so a named
-  change holds only what came after it was named. Adopting the key would keep one commit, and would
-  move the author's earlier, unnamed writes into the named change.
