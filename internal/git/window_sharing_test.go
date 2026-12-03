@@ -422,8 +422,9 @@ func people(n int) []string {
 }
 
 // A commit names at most eight people. The ninth person's write closes the full window first, with
-// AuthorLimit, and opens the next window of the same key with them as its author; anyone already in
-// the window keeps writing in it.
+// AuthorLimit, and opens the next window of the same key with them as its author. The split is one
+// moment in the queue: until it, the eight keep writing in the full window; after it, every write of
+// the key, theirs too, goes to the next one.
 func TestWindowSharing_ANinthPersonStartsTheNextWindow(t *testing.T) {
 	f := newSharingFixture(t, "sharing-author-limit")
 	reader := captureInfo(f.worker)
@@ -449,6 +450,14 @@ func TestWindowSharing_ANinthPersonStartsTheNextWindow(t *testing.T) {
 	closed := f.loop.pendingWrites[len(f.loop.pendingWrites)-1]
 	assert.Equal(t, "person-1", closed.Author())
 	assert.Len(t, closed.CoAuthors, maxWindowAuthors-1, "the closed commit names all eight")
+
+	// From the split on, every write of the key goes to the next window, the first eight's too: the
+	// closed one takes nothing more.
+	pending := len(f.loop.pendingWrites)
+	f.writeAs("person-1", "checkout-limits", "z", "z3")
+	assert.Same(t, next, f.loop.windows.only(), "person-1 joined the next window")
+	assert.Equal(t, []string{"person-1"}, coAuthorsOf(next))
+	assert.Len(t, f.loop.pendingWrites, pending, "nothing else closed")
 }
 
 // A save attached to a window an AuthorLimit closed is told why its window closed early.
