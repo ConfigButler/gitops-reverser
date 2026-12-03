@@ -249,9 +249,9 @@ type GitTargetCommitSpec struct {
 	// Window sets when this GitTarget's commit windows close, and whether other
 	// people's writes join them. A window opens on an author's first write and
 	// collects that author's writes until idleTimeout passes without one, or
-	// maxDuration after it opened, whichever comes first. A change applies to
-	// windows opened afterward. A CommitRequest attached to a window replaces
-	// both timers for that window.
+	// maxDuration after it opened, whichever comes first. A change to the
+	// timers applies to windows opened afterward. A CommitRequest attached to
+	// a window replaces both timers for that window.
 	// +optional
 	Window *CommitWindowSettings `json:"window,omitempty"`
 
