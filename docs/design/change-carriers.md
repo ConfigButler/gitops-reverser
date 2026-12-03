@@ -370,7 +370,7 @@ Within one window there is at most one message:
 | Situation | Result |
 | --- | --- |
 | A later write of the change carries the same message | It joins the window; no second save |
-| A write of the change carries a different message (only possible with an explicit key) | The window closes first (close reason `MessageChanged`), and the write opens the next window of the key with its own save |
+| A write of the change carries a different message, keyed or not | The window closes first (close reason `MessageChanged`), and the write opens the next window, of its key or keyless, with its own save |
 | A person files a `CommitRequest` for a key whose window holds an annotation save | Refused `SaveInProgress`, as a second save is today, whether or not the filed request has attached yet |
 | A person's `CommitRequest` was waiting for a window when an annotated write opened one | It keeps waiting, for the next window; the annotated write's window is its own save's |
 | An annotated write's key has a window that a filed `CommitRequest` already saves | The window closes (`MessageChanged`), and the annotated write opens the next one |

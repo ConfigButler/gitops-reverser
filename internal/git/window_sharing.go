@@ -127,8 +127,9 @@ func coAuthorLines(users []UserInfo) []string {
 	return lines
 }
 
-// trailerLine matches a line git reads as a trailer: a key of letters, digits and "-", then a colon.
-var trailerLine = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*:`)
+// trailerLine matches a line git reads as a trailer: a key of letters, digits and "-", then a colon,
+// with spaces or tabs allowed before it.
+var trailerLine = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*[ \t]*:`)
 
 // withCoAuthors appends a Co-authored-by line for each of coAuthors to the rendered message. Git and the
 // forges read trailers from the message's last paragraph alone, so the lines join that paragraph when it
