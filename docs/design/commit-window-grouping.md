@@ -27,14 +27,19 @@ windows on one `GitTarget` at once.
 | --- | --- | --- | --- |
 | U1 | A person runs `kubectl apply`, then files a save (the README example) | One commit with their message | No |
 | U2 | A person saves from a settings editor, with a reason; they have a second tab open | One commit per save. The client that does this already shows `SaveInProgress` for the second tab, and accepts it | No: the editor saves one change at a time |
-| U3 | Several people edit different files at once ([concurrent author windows](concurrent-author-windows.md), built) | One commit each | No: one window per person |
+| U3 | Two people edit unrelated custom resources at the same time ([concurrent author windows](concurrent-author-windows.md), built) | A commit each, under their own name, that can be reverted on its own | No: a group per person (`otherAuthors: Separate`) |
 | U4 | A room edits the same few objects ([k8s-trail](https://github.com/ConfigButler/k8s-trail)) | One commit naming everyone | No: one shared window |
 | U5 | A person puts the reason on the write: `configbutler.ai/commit-message` or `kubernetes.io/change-cause` ([change carriers](change-carriers.md)) | The commit says why, with no separate save | No |
 | U6 | Automation runs several jobs at once under one service account | One commit per run | **Yes** |
 
-Only U6 needs it, and no client has asked for it. The client that asked for change keys asked for
-*membership*: a way to say which writes belong to a save. It did not ask to keep two of one person's
-changes open side by side.
+U3 and U4 pull in opposite directions, which is why `otherAuthors` is a setting. With `Join`, the
+two people of U3 share one window, and their unrelated edits become one commit that cannot be
+reverted for one of them alone. So `Separate` is the default, and `Join` is for a target where people
+edit the same objects together.
+
+Only U6 needs one author to hold two windows, and no client has asked for it. The client that asked
+for change keys asked for *membership*: a way to say which writes belong to a save. It did not ask to
+keep two of one person's changes open side by side.
 
 U6 has a better answer than a key: one identity per run. A commit's author should name the actor
 that made the change, and a run that shares its identity with other runs makes the author line
