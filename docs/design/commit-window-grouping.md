@@ -1,8 +1,8 @@
 # Commit window grouping
 
-Status: **decided 2026-12-03; not built.** Today's behavior is on the branch in
-[PR #514](https://github.com/ConfigButler/gitops-reverser/pull/514); the [build plan](#build-plan)
-says what lands where.
+Status: **built** in [PR #515](https://github.com/ConfigButler/gitops-reverser/pull/515), which is
+stacked on #514 and ships in 0.60.0; the release waits for it. Decided 2026-12-03. [As built](#as-built) lists
+where the code departs from the text.
 
 The decision, in three parts:
 
@@ -53,10 +53,11 @@ Writes and saves already carry the key, so a later U6 would have its input. It w
 way to opt into different grouping, which is a new setting, and the multi-window save contract
 deferred below.
 
-## Today: a change key opens a window of its own
+## Before: a change key opened a window of its own
 
-A window is keyed by `GitTarget`, author and change key, or, with `grouping: Shared`, by `GitTarget`
-and change key ([window_set.go](../../internal/git/window_set.go)). So one author has several open
+This section describes #514, before the one-window rule. A window was keyed by `GitTarget`, author and
+change key, or, with `grouping: Shared`, by `GitTarget` and change key
+([window_set.go](../../internal/git/window_set.go)). So one author has several open
 windows on one target exactly when they use several keys. A key comes from the `Audit-ID` header
 (`chg-<key>.<n>`, or a `GitTarget`'s own pattern) or from the `configbutler.ai/change-key`
 annotation. Carriers are described in [naming a change on the write](../configuration.md#naming-a-change-on-the-write).
@@ -403,12 +404,12 @@ and that `CommitRequest.spec.window` refuses `otherAuthors`.
 
 ## Build plan
 
-1. **In #514, before it merges (built):** `window.otherAuthors: Separate | Join` replaces the
+1. **In #514 (built):** `window.otherAuthors: Separate | Join` replaces the
    `grouping` field, with today's sharing behavior, and `CommitWindowTimers` is now
    `CommitWindowSettings`, so the field never reaches a release in its old shape. A save created
    from an annotation now has a `CommitRequest`'s timing, without the 5s hold
    ([change carriers](change-carriers.md#questions-answered)).
-2. **The next pull request**, stacked on #514, in this order:
+2. **#515 (built)**, stacked on #514, in this order:
    1. **Pin the timing of a save created from an annotation**, as #514 built it:
       [S10 to S12](#sequences) as tests (an attach that comes later than the write, a `maxDuration`
       that runs out before the attach, a zero idle timer). They test code that exists today, so they
@@ -430,6 +431,39 @@ and that `CommitRequest.spec.window` refuses `otherAuthors`.
 Co-authors need no template work: the operator appends a `Co-authored-by` line after every template,
 default or custom, whenever a window has them, so a team trying `Join` sees them with no
 configuration ([commit messages](../commit-messages.md)).
+
+## As built
+
+Pull request #515 built step 2 in the order above. The sequences are tests in
+[commit_window_sequences_test.go](../../internal/git/commit_window_sequences_test.go), one per row, on
+the default timers and a clock the test steps; S10 to S12 passed against #514 unchanged. The
+reference model follows the rule, with new reach floors for a key that closes its author's window and
+a keyed write that names a keyless one, and agrees with the worker over 150 seeds of the keyed and
+two-target profiles. Departures from the text:
+
+- **The group is what `admits` already compared.** A write's group is its `GitTarget` by name and
+  namespace, its attribution outcome and its author, or its `GitTarget` and a known author where
+  writers share windows. There is no structured `CommitGroup` type and no matching on the target's
+  UID: a recreated `GitTarget` is a spec change, which closes the old target's windows anyway
+  (`TargetChanged`). `forWrite` is the group lookup, and `canAppend`, which routed by key, is gone.
+- **One check before joining, in a fixed order.** `closeBeforeJoining` looks at the group's one
+  window: another key closes it first (`ChangeKeyChanged`), then another message (`MessageChanged`),
+  then one person too many (`AuthorLimit`). The re-keying loop and `changeKeyForMessage` are gone.
+- **One predicate for the window a save would take** (`wouldSave`): its author's window, or a shared
+  one they wrote in, with no key or the save's key. It decides attaching, `SaveInProgress` at
+  registration (`savedBefore`), and the refusal of a waiting save that a write's message overtakes.
+  So a keyed save keeps waiting while a keyless window is reserved for a filed save, and is refused
+  only if a write then names that window with its key (S6).
+- **`attach: Next` closes the author's window whatever its key** (`ofSaver`, which replaced
+  `ofChange`).
+- **A refused save finishes no change.** A request that ends `SaveInProgress` leaves the change's
+  history to the save that took its place.
+- **The record follows the key** through the `WindowWrite` update of the write that named the window.
+  The record writer patches the `configbutler.ai/change-key` label of a record created before that,
+  conditional on its resourceVersion.
+- **The e2e specs that held two keys of one person open** now assert the rule: the
+  concurrent-authors spec names a window with its first key and closes it at another, and the
+  change-carriers spec saves its annotated change before the header write of another key.
 
 ## Deferred: namespace and label grouping
 

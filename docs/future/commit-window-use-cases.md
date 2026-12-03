@@ -108,10 +108,11 @@ and step 3 measures that release. Two older defects a review found on 2026-12-02
 
 1. **Cross-target concurrency: decided, the folder scope stays**
    ([below](#decided-the-folder-scope-stays)), as #505 shipped it.
-2. **One open window per group**, as the [grouping decision](../design/commit-window-grouping.md#build-plan)
-   lays out its build, stacked on #514: tests that pin how a save created from an annotation is
-   timed (S10 to S12), the fix for a save overtaken by a write, then the one-window rule, a record
-   that follows the key its window takes, S1 to S9 as tests, and the docs.
+2. **One open window per group: built in #515**, stacked on #514
+   ([as built](../design/commit-window-grouping.md#as-built)): tests that pin how a save created from
+   an annotation is timed (S10 to S12), the fix for a save overtaken by a write, the one-window rule
+   with close reason `ChangeKeyChanged`, a record that follows the key its window takes, S1 to S9 as
+   tests, and the docs.
 3. **Measure before the next gap**, on 0.60.0, which has step 2: the close reason it reads below
    exists only from there. Where people work at the same time (the k8s-trail room, the
    settings editor): how often a change splits into several windows, and how long a save waits for
@@ -564,16 +565,19 @@ give:
    write of the change before it is in, and no idle timer guesses when the person is done. A write
    made after the save can still be in, when it reached the queue before the save did
    ([A2](#a2-the-branch-queue-sees-inputs-in-the-order-the-api-server-accepted-them)).
-2. **A boundary:** writes that belong to another change, or to none, stay out of the commit, unless
-   they changed an object the change holds. The [grouping decision](../design/commit-window-grouping.md#rules)
-   narrows this, once built, to writes of another change: an author's keyless writes join their open window.
+2. **A boundary:** writes that belong to another change stay out of the commit, unless they changed
+   an object the change holds. Writes that belong to none do not: an author's keyless writes join
+   their open window, whatever its key ([grouping](../design/commit-window-grouping.md#rules), built in
+   #515).
 3. **A message that belongs to the change**, not to whatever window happened to be open.
 4. **An account:** every commit says which writes it holds (the trailers below), so a write that
    missed its change is visible instead of silent.
 
 Order alone covers the common case, one person who writes and then saves: the save is the end of
-their window. The change key is for what order cannot separate: two changes of one author open at
-once (two tabs, two tasks), and a reason given on the write itself.
+their window. The change key names the change, so a save can check that it finishes the change it
+means, and a reason can be given on the write itself. Two changes of one author open at once (two
+tabs, two tasks) are cut where their keys interleave: one window per person
+([grouping](../design/commit-window-grouping.md#what-it-gives-up)).
 
 ### Time-based windows already serve most situations
 
@@ -674,8 +678,8 @@ The header is the reliable carrier; the annotation is the one that works with ev
 
 | Situation | Rule | Why |
 | --- | --- | --- |
-| The change's author writes an object the change holds, without the key | The write joins the change (decided 2026-11-30) | Its content is in the object's version anyway; the trailers list it |
-| The author writes, under another key, an object this change holds | The earlier change closes first (`path_conflict`), and the save reports the split | Two changes of one author on one object are two people for ordering purposes |
+| The change's author writes without the key, any object | The write joins the change (decided 2026-11-30 for an object the change holds, for any object since #515) | A person has one open window; the trailers list the write |
+| The author writes under another key, any object | The change's window closes first (`ChangeKeyChanged`, since #515; `path_conflict` before, and only for an object it held), and the save reports the split | A window takes one key |
 | Another author writes an object the change holds | As today: `path_conflict`, reported on the save | Unchanged |
 | A write with the key arrives after its change closed | It opens a new window with the same key, and commits without the save's message | It came after the save in the queue (A2), so it is not part of it; the key is not a lock |
 | Two writes with one key carry different messages | The window closes first (`MessageChanged`), and the second write opens the next | One window commits one message |
@@ -689,7 +693,7 @@ the queue, or its window closed before it came:
 | --- | --- | --- |
 | The write's audit event was dropped, or came after the grace window | It arrives with no author and no key, and lands in the unattributed window | Its audit ID is in no commit's trailers; the commit counts it in `Audit-Unattributed-Count` |
 | A list of the type skipped the version | The later version arrives, under the later writer | The trailers name the later write |
-| The client sent no key (a `kubectl delete`, a forgotten header) | It joins the author's keyless window, or the change, when it touches an object the change holds | Trailers |
+| The client sent no key (a `kubectl delete`, a forgotten header) | It joins the author's open window, keyed or not | Trailers |
 | The key arrived, but the window closed before the next write: idle or maximum timer, `path_conflict`, an apply's flush, the buffer limit | The change splits: the next write opens a new window of the same key | Two `CommitWindow`s with one key, and the save names the one it closed ([changes, windows and saves](#changes-windows-and-saves)) |
 
 A no-op write needs nothing: it changes no file, so there is nothing to group.

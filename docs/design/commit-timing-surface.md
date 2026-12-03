@@ -63,7 +63,9 @@ These are decided.
    collection timers mean the same thing on both kinds.
 5. **Choices are enums.** A boolean that later needs a third state is a breaking change, and an enum
    value names the behavior it selects (Kubernetes API conventions).
-6. **A save never widens what it may take.** It finalizes its own submitter's work and nobody else's.
+6. **A save never widens which windows match.** It finalizes only a window its submitter wrote in,
+   and in a shared window that is everyone's work
+   ([amended](commit-window-grouping.md#shared-windows-a-save-acts-for-everyone-in-the-window)).
    No setting here changes which windows match.
 7. **Settings are snapshotted.** A window takes the target's timers when it opens; a save takes its
    own when the worker first registers it. Editing a `GitTarget` never moves a deadline already

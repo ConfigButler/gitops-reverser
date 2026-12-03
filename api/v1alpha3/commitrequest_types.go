@@ -59,14 +59,16 @@ type CommitRequestSpec struct {
 	Message string `json:"message,omitempty"`
 
 	// ChangeKey names the change this request saves: the request attaches
-	// only to a window of its author that collects writes sent with this key,
-	// and two requests of one author with different keys run side by side. A
-	// write carries the key in its Audit-ID header, as "chg-<key>.<n>" with
-	// <n> different for every request. Omitted, the request attaches to the
-	// author's window of writes sent without a key.
+	// only to its author's window once a write named that window with this
+	// key. A write carries the key in its Audit-ID header, as
+	// "chg-<key>.<n>" with <n> different for every request, or in the
+	// configbutler.ai/change-key annotation. Omitted, the request saves its
+	// author's open window, whatever its key.
 	//
-	// A key is a name, not a lock: written again after its request ended, it
-	// opens a new window. A key someone else sends is their own change.
+	// Two requests of one author with different keys wait side by side; one
+	// without a key takes turns with all of them. A key is a name, not a
+	// lock: written again after its request ended, it opens a new window. A
+	// key someone else sends is their own change.
 	//
 	// Lowercase letters, digits and "-", starting and ending with a letter or
 	// digit, at most 63 characters. A source cluster needs this CRD at schema
@@ -364,7 +366,7 @@ type CommitRequestStatus struct {
 // spec is immutable, and status.commit reports the commit once it is on the
 // remote.
 //
-// Schema revision 5, compatible from revision 5.
+// Schema revision 6, compatible from revision 5.
 type CommitRequest struct {
 	metav1.TypeMeta `json:",inline"`
 
@@ -406,7 +408,7 @@ func (s *CommitRequest) GitTargetKey() types.NamespacedName {
 // schema this operator was built with, and the oldest revision it can serve: the last line of the
 // kind's description.
 const (
-	CommitRequestSchemaRevision = 5
+	CommitRequestSchemaRevision = 6
 	CommitRequestSchemaFloor    = 5
 )
 

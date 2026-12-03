@@ -328,6 +328,12 @@ an annotation. The departures from the text above:
   them as its author. Eight is already more than a change has in practice, and the bound keeps what
   the window, its record and the change history keep of people small, without leaving anyone out
   of a commit they wrote in.
+- **A shared target has one open window** (#515, the
+  [grouping build](commit-window-grouping.md#build-plan)). Keys no longer split a shared target into
+  windows side by side: the window takes the first key written in it, a keyless write joins it
+  whatever object it touches, and a write of another key closes it for everyone and opens the next.
+  The bullets above that speak of a key's window, or of a keyless write joining the keyed window
+  that holds its object, describe #514.
 
 The security paragraph above predates change carriers. `kubectl` can send a key now, with
 `kubectl annotate` of `configbutler.ai/change-key`, and in a `Shared` target anyone who can write

@@ -181,7 +181,7 @@ The references are immutable: to hold another `Application`, delete the applier 
 |---|---|---|
 | `gitTargetRef` | **required** | The target whose commit window the request attaches to: in this namespace, or `namespace` names another, whose `allowedCommitRequests` must admit this one. On a source cluster `namespace` is required. See [where a request is created](#where-a-request-is-created) |
 | `message` | the target's templates | Commit message, committed verbatim unless `requestTemplate` frames it |
-| `changeKey` | the author's keyless window | The change to save: the request attaches only to the author's window of writes whose `Audit-ID` carried this key. See [saving one change of several](#saving-one-change-of-several) |
+| `changeKey` | the author's open window, whatever its key | The change to save: the request attaches only to the author's window once a write named it with this key. See [saving one change of several](#saving-one-change-of-several) |
 | `window.attach` | `CurrentOrNext` | Which window to attach to: the author's current or next one, or only the next. See [the request window](#the-request-window-specwindow) |
 | `window.attachTimeout` | `5s` | How long to wait for a window to attach to |
 | `window.idleTimeout` | no idle close | Close the attached window after this much silence |
@@ -1468,7 +1468,8 @@ editing them affects windows that open afterward, never one already running. A
 [`CommitRequest`](#the-request-window-specwindow) that attaches to a window replaces both timers
 for that window.
 
-A branch worker holds a window per target, author and change key, side by side, while it can prove
+A branch worker holds one window per target and author (one per target where people
+[share windows](#sharing-windows-speccommitwindowotherauthors)), side by side, while it can prove
 their writes change different files. Windows of different targets on one branch usually can, since
 two targets never share a folder; not when either folder reads files outside its `spec.path`, as an
 overlay reads another target's base, or when the worker cannot tell where a write lands (see
@@ -1521,10 +1522,9 @@ spec:
 
 The person is then no longer part of a window's key:
 
-- Writes without a [change key](#saving-one-change-of-several) share one window, whoever makes
-  them, as one person's writes always have. Writes with one key share that key's window.
-- A write without a key to an object a keyed window holds joins that window. A write under another
-  key is another change, and overlapping it closes the window first, as it does for one person.
+- The target has one open window, and every named person's writes join it, as one person's
+  writes do. A [change key](#saving-one-change-of-several) names it as it does a person's window, and
+  a write of another key closes it first, for everyone, and opens the next.
 - The first writer is the commit's author. Everyone else who wrote in the window is a co-author, in
   the order of their first write: GitOps Reverser appends a `Co-authored-by: <name> <email>` line
   for each after the rendered message, so a template cannot leave them out. Name and email come
@@ -1535,8 +1535,8 @@ The person is then no longer part of a window's key:
   save of another person's window is, and while one participant's save holds the window another's
   is refused (`SaveInProgress`): the window carries one message.
 - A commit names at most eight people: its author and seven co-authors. A ninth person's write
-  closes the window first (close reason `AuthorLimit`) and opens the next window of its key, with
-  them as its author; a save of the first window is told it closed early. Anyone already in the
+  closes the window first (close reason `AuthorLimit`) and opens the next window, with them as its
+  author; a save of the first window is told it closed early. Anyone already in the
   window keeps writing in it.
 - Only writes whose author is known share. A write attribution named nobody for keeps a window of its
   own, and so does every write of a target without audit attribution. A controller's service account
@@ -3068,7 +3068,7 @@ The important fields are:
 - `spec.gitTargetRef`: the target whose window to attach to, by `name`, in the request's own
   namespace unless `namespace` names another; see [who may save](#who-may-save-specallowedcommitrequests)
 - `spec.message`: optional literal commit message, preserved verbatim
-- `spec.changeKey`: the change to save, when its author has several open; see
+- `spec.changeKey`: the change to save: the request attaches only once its window has this key; see
   [saving one change of several](#saving-one-change-of-several)
 - `spec.window`: which window to attach to and when it closes; see
   [the request window](#the-request-window-specwindow)
@@ -3403,10 +3403,10 @@ grant admits it.
 
 ### Saving one change of several
 
-One person can have two changes open at once: two browser tabs, two tasks, an agent and its
-human. Without more, their writes share one window, and one save commits both under one message. A
-change key keeps them apart. Each write of a change sends the key in its `Audit-ID` header, and the
-save names it in `spec.changeKey`:
+A save without a key commits whatever its author has open, as `git commit` takes what was staged.
+A client that saves on a person's behalf, a settings editor or an agent, needs to know the commit
+holds the change it means: a change key names it. Each write of a change sends the key in its
+`Audit-ID` header, and the save names it in `spec.changeKey`:
 
 ```text
 Audit-ID: chg-<key>.<n>
@@ -3426,26 +3426,33 @@ the API server's own UUIDs, and any other ID a client sends, carry none, so noth
 client that sends no `chg-` IDs.
 
 The key reaches GitOps Reverser with the write's author, from the same audit event, so a write whose
-author was not found carries no key either. Then:
+author was not found carries no key either. A person has one open window per `GitTarget`, and a key
+names it:
 
-- A commit window is kept per `GitTarget`, author and change key. A write joins the window of its
-  author and key, or opens one; two keys of one author are two windows, side by side while their
-  files are proven not to overlap, as two authors' windows are.
-- A write without a key, by the change's author, of an object the change already holds joins the
-  change: its content is in the object's version anyway, and the trailers name it. Any other write
-  without a key joins the author's keyless window, as before.
-- A write of the author under one key, of an object another of their changes holds, closes that
-  change's window first, as another author's write does (`PathConflict`).
-- A request with `spec.changeKey` attaches only to a window of its author and that key, and with
-  `attach: Next`, to the next one. A request without it attaches only to the author's keyless
-  window. `SaveInProgress` is per author and key, so two saves of one author with different keys
-  run side by side.
-- Matching is author plus key. A key someone else sends is their own change: nobody can join, hold
-  up or save another person's change by copying its key. A target that
-  [shares windows](#sharing-windows-speccommitwindowotherauthors) matches by key alone: that is how people
-  join a change on purpose.
-- The timers stay. A change's window still closes on its idle and maximum timers, and a flush or a
-  conflicting write closes it too.
+- **A window takes the first key written in it.** A keyed write opens a window under its key, or
+  names the open window that has none. One `kubectl apply` of a folder where only some manifests
+  carry the key is one window, whatever order kubectl sends them in.
+- **A write without a key joins the open window**, whatever its key. Writes of the same person in
+  the same minute, from another terminal say, become part of the change.
+- **A write of another key closes the window first** (close reason `ChangeKeyChanged`), and opens
+  the next window under its key. A save attached to the closed window still commits it, and its
+  `Ready` message says the window closed early.
+- **A request with `spec.changeKey` attaches to the author's window once that window has the key**:
+  at once when it has, or when a write names it, within the request's `attachTimeout`. With
+  `attach: Next` it closes the open window, whatever its key, and waits for the next.
+- **A request without `spec.changeKey` saves the open window**, whatever its key, and finishes that
+  window's change.
+- **A person's saves take turns per key** (`SaveInProgress`). A save without a key takes turns with
+  all of them. Two saves with different keys wait side by side, each for a window of its key.
+- **Matching is author plus key.** A key someone else sends is their own change: nobody can join,
+  hold up or save another person's change by copying its key. A target that
+  [shares windows](#sharing-windows-speccommitwindowotherauthors) has one window for everyone.
+- **The timers stay.** A change's window still closes on its idle and maximum timers, and a flush or
+  a conflicting write of another person closes it too.
+
+So one person runs one change at a time: a client that interleaves two keys of one person, two
+browser tabs saving at once say, gets a window cut at each switch. Under one identity, concurrent
+runs that need a commit each are not supported; give each run an identity of its own.
 
 Anything that closes a change's window before its author saves splits the change: the next write
 with the key opens a new window, and the save finishes that one. The commit of the earlier window
@@ -3453,7 +3460,8 @@ carries the generated message, and the save's `status.earlierCommitWindows` name
 10 newest such windows, so the split is visible. Once a request has finished a change, the key
 written again starts a new change: a key is a name, not a lock. A request that finds no window of
 its key waits its `attachTimeout` and ends `NoWindow`, with the windows of its key that closed
-listed too.
+listed too. Its author's window under another key is no mismatch: `NoWindow` here means no matching
+open window, not that the change saw no writes.
 
 Every commit of a keyed change ends with a `Change: <key>` [trailer](commit-messages.md#commit-trailers),
 and its [record](#commit-window-records) carries the key. A `CommitRequest` on a
@@ -3522,26 +3530,23 @@ write was admitted already. A person's request with the same annotations is an o
 
 Which change a message saves:
 
-- A key the write names, by `Audit-ID` or by `configbutler.ai/change-key`, picks the window. The
-  header wins over the annotation.
-- Otherwise, a window of the author that already holds the object, or, in a target that shares
-  windows, any window that does. A `kubectl annotate` that says
-  why, right after the change it explains, is one commit with that change, as long as the window is
-  still open.
-- Otherwise the author's window without a key: the message saves what they wrote without a key, as
-  `git commit` takes what was staged, so a folder applied with one message on every manifest is one
-  commit, when the apply ends within the request's `maxDuration` of its attach. A slower apply
-  becomes two commits with the same message. No key is made up for a message. To keep a change
-  apart from your other writes, name it with `configbutler.ai/change-key`.
+- The author's open window, the one the write joins or opens, whatever its key: the message saves
+  what they have open, as `git commit` takes what was staged. A `kubectl annotate` that says why,
+  right after the change it explains, is one commit with that change, as long as the window is still
+  open. A folder applied with one message on every manifest is one commit, when the apply ends
+  within the request's `maxDuration` of its attach; a slower apply becomes two commits with the same
+  message.
+- A key the write names, by `Audit-ID` or by `configbutler.ai/change-key`, names the window, as any
+  keyed write does. The header wins over the annotation. No key is made up for a message.
 - A window has one message, and each message commits the content written with it. A later write
   with the same message is part of the same save. A write with another message closes the window
   first (close reason `MessageChanged`), and so does a write with a message into a window a
   person's request saves without one. A person's request whose window closed this way says so in
   its `Ready` message.
-- A window a message opened is that message's save. A person's `CommitRequest` for the same author
-  (or, in a shared window, anyone's) and key is refused `SaveInProgress` while it is open, unless
-  it asks for `attach: Next`, which closes the window under its message; one that was already
-  waiting for a window waits for the next.
+- A window a message opened is that message's save. A person's `CommitRequest` that would save it
+  (the same author, or in a shared window anyone who wrote in it, and its key or none) is refused
+  `SaveInProgress` while it is open, unless it asks for `attach: Next`, which closes the window under
+  its message. One that was already waiting for that window is refused the same way, at once.
 
 The message rides the window from the write that carried it: whatever closes the window, the commit
 carries the message. The `CommitRequest` is bound to that one window and never takes a later one.
@@ -3550,8 +3555,8 @@ file, the request takes the outcome of that window's commit, and its `Ready` mes
 closed first. That commit may not have a `Commit-Request` line for it.
 
 A message save collects for 2 seconds after its request attaches, like a `CommitRequest` with the
-default window. The request attaches once the operator has created it, and the window is held open
-for it for up to 5 seconds from the first write. Writes with the same
+default window. The request attaches once the operator has created it; until then the window runs
+on the `GitTarget`'s timers, and nothing holds it open for the request. Writes with the same
 message that arrive after the window closed start another window: an apply slower than that, or
 manifests applied one by one, is several commits under the same message. To save a change that
 takes longer, name it with `configbutler.ai/change-key` and no message on each write, then create a
@@ -3634,7 +3639,7 @@ reason, without changing Git.
 | The writes already matched Git | no commit, `AlreadyPresent` | empty commit, `AlreadyPresent` |
 | No eligible window before `attachTimeout` | no commit, `NoWindow` | empty commit, `NoWindow` |
 | Only another author's window was open | no commit, `WindowMismatch` | no commit, `WindowMismatch` |
-| An earlier save of the same author and change key on the `GitTarget` was still in progress | `SaveInProgress`, at once | `SaveInProgress`, at once |
+| An earlier save of the same author on the `GitTarget`, of the same change key or without one, was still in progress | `SaveInProgress`, at once | `SaveInProgress`, at once |
 | The target is suspended, or its render fidelity is not established | `FinalizeFailed`, the cause | `FinalizeFailed`, the cause |
 | The commit or the empty commit failed | `FinalizeFailed` | `FinalizeFailed` |
 | The push failed | `WaitingForPush`, with the cause, until a push lands; `FinalizeFailed` if the worker stops first | the same |
@@ -3666,8 +3671,9 @@ request produced a pushed commit:
   the wrong cluster; `GitTargetNotFound` when the `GitTarget` did not exist within `attachTimeout`;
   `SaveInProgress`; or `FinalizeFailed`.
 
-  `SaveInProgress` means an earlier request of the same author and change key on the same
-  `GitTarget` was still waiting for a commit window, or collecting one, when this one arrived. A window carries one
+  `SaveInProgress` means an earlier request of the same author on the same `GitTarget`, of the same
+  change key or of none, was still waiting for a commit window, or collecting one, when this one
+  arrived, or that a save a write's message filed took the window this one waited for. A window carries one
   message, so the two would race for it and one message would be lost without a word; the later
   request is refused at once instead. Save again with a new request once the earlier one is `Ready`.
   A request for the `Next` window is not refused by one that is collecting: it closes that window
@@ -3676,7 +3682,7 @@ request produced a pushed commit:
   are proven not to overlap, and otherwise a write by another author closes the open window, and
   its message, before it opens one of its own. When a write outside a request's window closes it
   that way, the request still ends as its outcome says, and its `Ready` message adds why the window
-  closed early: another author's write, or a write of another change key, touched a file it held,
+  closed early: another author's write touched a file it held, a write named another change key,
   the two could not be proven apart, the `GitTarget`'s spec changed, or the branch worker holds one
   window at a time. The author's edits after that are not part of the save. `git_commit_windows_total` counts
   these closes by `close_reason`, with `timer_source="commit_request"` for a save's window.
@@ -3870,7 +3876,8 @@ shop-apps-q4w9z   flux-controller                              2                
   wrote in it, at most seven, in the order they joined; each request in `objects` then names who
   made it in `username`.
 - `changeKey`: the [change](#saving-one-change-of-several) the window collects, omitted for a
-  keyless window. The label `configbutler.ai/change-key` carries it too, so a client watches the
+  keyless window; a window takes the key of its first keyed write, so a record can gain it after it
+  was created. The label `configbutler.ai/change-key` carries it too, so a client watches the
   windows of its key with `-l configbutler.ai/change-key=<key>`; a change that split has several.
 - `timers`: the idle timeout and maximum duration in force, each with its source (`GitTarget`,
   `CommitRequest` or `Default`), and `closesAt`. An attached `CommitRequest` replaces both timers.

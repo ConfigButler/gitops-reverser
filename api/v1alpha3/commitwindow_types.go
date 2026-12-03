@@ -397,11 +397,13 @@ type CommitWindowStatus struct {
 	// +listType=atomic
 	CoAuthors []CommitWindowAuthor `json:"coAuthors,omitempty"`
 
-	// ChangeKey is the change the window collects: the key its author's
-	// writes carried in their Audit-ID header. One change may have several
-	// windows, when one closed before its author was done; the
-	// configbutler.ai/change-key label selects them. Omitted for a window of
-	// writes sent without a key.
+	// ChangeKey is the change the window collects: the first key a write in
+	// it carried, in its Audit-ID header or its configbutler.ai/change-key
+	// annotation. A window opened without one takes it at its first keyed
+	// write, and a write of another key closes it first. One change may have
+	// several windows, when one closed before its author was done; the
+	// configbutler.ai/change-key label selects them. Omitted while no write
+	// named a key.
 	// +optional
 	ChangeKey string `json:"changeKey,omitempty"`
 
