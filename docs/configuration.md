@@ -3514,8 +3514,9 @@ Alice Jansen  scale checkout to 6 for the peak (INC-4211)
 
 A message on the write is a save. GitOps Reverser creates the `CommitRequest` its author would have
 filed right after it, in the `GitTarget`'s namespace, named after the window, with the defaults
-(`attach: CurrentOrNext`, `maxDuration: 2s`). It is a request like any other: it has a status, an
-outcome and a `Commit-Request` trailer, and `configbutler.ai/message-from` says where its message
+(`attach: CurrentOrNext`, `maxDuration: 2s`). It is a request like any other, timing included: the
+window runs on the `GitTarget`'s timers until the request attaches, and on the request's from then
+on. It has a status, an outcome and a `Commit-Request` trailer, and `configbutler.ai/message-from` says where its message
 came from. Its author is the write's, and no grant in `spec.allowedCommitRequests` is asked: the
 write was admitted already. A person's request with the same annotations is an ordinary request.
 
@@ -3529,8 +3530,9 @@ Which change a message saves:
   still open.
 - Otherwise the author's window without a key: the message saves what they wrote without a key, as
   `git commit` takes what was staged, so a folder applied with one message on every manifest is one
-  commit. No key is made up for a message. To keep a change apart from your other writes, name it
-  with `configbutler.ai/change-key`.
+  commit, when the apply ends within the request's `maxDuration` of its attach. A slower apply
+  becomes two commits with the same message. No key is made up for a message. To keep a change
+  apart from your other writes, name it with `configbutler.ai/change-key`.
 - A window has one message, and each message commits the content written with it. A later write
   with the same message is part of the same save. A write with another message closes the window
   first (close reason `MessageChanged`), and so does a write with a message into a window a

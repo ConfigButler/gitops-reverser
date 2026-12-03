@@ -59,7 +59,8 @@ NAME                         READY   REASON      COMMIT
 shop-main-20261202-101500-a  True    Committed   9f2e1ab
 ```
 
-A folder applied with the same message on every manifest is one change and one commit. A key
+A folder applied with the same message on every manifest is one change and one commit, when the
+apply ends within the created request's `maxDuration` of its attach. A key
 annotation alone groups writes without a message, as a header key does today.
 
 The same engineer, with what kubectl already offers, says why right after the change:
@@ -500,20 +501,22 @@ The four parts landed in one pull request, with these departures from the text a
   lands in too, which closes first when it saves another message. A derived key was a name nobody chose, and under shared
   windows two people who typed the same sentence would have joined one change. A person keeps a
   change apart with `configbutler.ai/change-key`.
-- **The `CommitRequest` is created through the API, and the worker holds the window for it.** The
+- **The `CommitRequest` is created through the API, and the window is reserved for it.** The
   worker hands the save to a filer, which creates the object off the worker's queue; the
   `CommitRequest` reconciler serves it from its watch, so the queue order is no longer exact. What
-  keeps the save with its write is the window: it is held open, with no idle close, for 5s (the
-  request's default `attachTimeout`) from the write that carried the message, so a short
-  `GitTarget` timer cannot close it first, and it is reserved for the filed request. No other
+  keeps the save with its write is the window, reserved for the filed request. No other
   request attaches to it, and a person's request of the same author and key is refused
   `SaveInProgress`, as if the filed one had attached already; one that asks for `attach: Next`
   closes it, as it would close any window of its change. A filed window that closes before its
   request arrives finishes its change there: its request lists the windows that closed before it,
-  never ones that closed later. The request's own timers take over
-  when it attaches; a request that never arrives leaves the window to close there, under the
-  message the write carried, with no `Commit-Request` line. The hold shows on the `CommitWindow`
-  record with source `CommitRequest`.
+  never ones that closed later. A request that never arrives leaves the window to close there,
+  under the message the write carried, with no `Commit-Request` line.
+- **Its timing is a `CommitRequest`'s** (2026-12-03). The window runs on its `GitTarget`'s timers
+  until the request attaches, and the request's own timers (the defaults: `maxDuration: 2s` from the
+  attach, no idle close) replace them from then on, exactly as for a request a person filed. The
+  first build held the window open for 5s, with no idle close, until the request attached; that
+  hold is gone. A window that closes before the request attaches, on a short `GitTarget` timer say,
+  still commits under the write's message, and the request takes that window's outcome.
 - **The trust is in the controller, not the worker.** `FiledSaves` remembers each request the
   operator filed, by name while the create is in flight and then by UID. Only a request found there
   with the same UID is served as the write's save: author from the write, no creator lookup, no
@@ -546,11 +549,13 @@ The four parts landed in one pull request, with these departures from the text a
 
 1. **The annotation names:** `configbutler.ai/commit-message`, as built. It says what the
    annotation does.
-2. **An annotation save's timer:** the target's own. A filed request takes the `GitTarget`'s
-   `idleTimeout` and `maxDuration` instead of the request default of a fixed 2s, so a slow
-   `kubectl apply` of a folder stays one commit, and an annotated write closes as an unannotated one
-   would. An annotation explains a write; it is not a "commit now" the way a person's save is.
-   Decided on 2026-12-03, built with the [grouping](commit-window-grouping.md#build-plan) change.
+2. **An annotation save's timing: a `CommitRequest`'s.** The save created from an annotation is a
+   real `CommitRequest` in everything, timing included: the window keeps its `GitTarget`'s timers
+   until the request attaches, and the request's defaults replace them from then on, as they do for
+   a request a person filed. One behavior to learn, rather than two. The cost: an apply slower than
+   the request's `maxDuration` after its attach can split into two commits with the same message.
+   An annotation that keeps the window's own timing can come later if someone needs it. Decided and
+   built on 2026-12-03, which also removed the first build's 5s hold.
 3. **The policy is on by default in the chart** (`attribution.changePolicy.enabled: true`), as built.
 4. **No `Commit-Window` trailer for now.** The record is deleted after 48 hours, so the trailer
    would outlive what it names, and nothing reads it yet.

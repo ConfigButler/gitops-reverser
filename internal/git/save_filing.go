@@ -4,23 +4,19 @@ package git
 
 import (
 	"fmt"
-	"time"
 
 	v1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 )
 
 // A write that carries a commit message is a save (docs/design/change-carriers.md): the write, and the
 // CommitRequest its author would have filed right after it. The worker decides which window the save
-// is for, holds that window open, and hands the save to a SaveFiler, which creates the CommitRequest
-// on the control cluster. From there the ordinary CommitRequest machinery serves it, so the save has
-// the status, outcome and trailers of one a person filed.
-
-// saveFilingHold is how long a window a save was filed for stays open, whatever its own timers say,
-// for the CommitRequest to attach: a CommitRequest's default attachTimeout. The attach replaces the
-// window's timers with the request's own; a request that never arrives (its creation failed) leaves
-// the window to close here, committed under the message the write carried, with no Commit-Request
-// trailer.
-const saveFilingHold = 5 * time.Second
+// is for and hands the save to a SaveFiler, which creates the CommitRequest on the control cluster.
+// From there the ordinary CommitRequest machinery serves it, so the save has the status, outcome,
+// trailers and timing of one a person filed: the window keeps its GitTarget's timers until the request
+// attaches, and the request's own timers replace them from then on. A window that closes before its
+// request attaches still commits under the message the write carried, and the request takes that
+// window's outcome (followClosedWindow); a request that never arrives (its creation failed) leaves it
+// with no Commit-Request trailer.
 
 // SaveFiling is a save a write carried.
 type SaveFiling struct {
@@ -155,14 +151,6 @@ func (l *branchWorkerEventLoop) fileCarriedSave(window *openWindow, event Event)
 	if l.w.saveFiler == nil {
 		return
 	}
-	// Held open for the request to attach: its own timers take over when it does.
-	now := l.w.now()
-	window.timers = windowTimers{noIdle: true, maxAt: now.Add(saveFilingHold)}
-	window.timerSources = WindowTimersRecord{
-		NoIdle: true, IdleSource: v1alpha3.CommitWindowTimerSourceCommitRequest,
-		Max: saveFilingHold, MaxSource: v1alpha3.CommitWindowTimerSourceCommitRequest,
-	}
-	window.lastWriteAt = now
 	var auditID string
 	if len(event.Requests) > 0 {
 		auditID = event.Requests[0].AuditID

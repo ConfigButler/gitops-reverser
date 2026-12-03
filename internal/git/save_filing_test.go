@@ -43,13 +43,13 @@ func newFilingFixture(t *testing.T, slug string) (*echoFixture, *recordingFiler)
 }
 
 // A folder applied with one message is one change: the first write opens its author's window without
-// a key and files one save, held open for the request to attach; the next write with the same message
-// joins that window and files nothing more. No key is made up for the message.
+// a key and files one save; the next write with the same message joins that window and files nothing
+// more. No key is made up for the message. Filing changes no timer: the window runs on its GitTarget's
+// timers until the request attaches, as it would for a request a person filed.
 func TestSaveFiling_OneMessageIsOneSave(t *testing.T) {
 	f, filer := newFilingFixture(t, "filing-one-message")
 	message := "scale checkout to 6 for the peak (INC-4211)"
 	f.writeWindow(carrying(attributedEcho("x", "x2"), message, MessageFromCommitMessage))
-	before := f.loop.w.now()
 	f.writeWindow(carrying(attributedEcho("z", "z2"), message, MessageFromCommitMessage))
 
 	open := f.loop.windows.all()
@@ -63,12 +63,10 @@ func TestSaveFiling_OneMessageIsOneSave(t *testing.T) {
 		Window: window.name, Author: UserInfo{Username: "alice"}, ChangeKey: window.ChangeKey,
 		Message: message, MessageFrom: MessageFromCommitMessage, AuditID: "audit-x-x2",
 	}, filing)
-	assert.True(t, window.timers.noIdle, "held open for the request, whatever the GitTarget's idle timeout")
-	assert.WithinDuration(t, before.Add(saveFilingHold), window.timers.maxAt, time.Second)
-	assert.Equal(t, WindowTimersRecord{
-		NoIdle: true, IdleSource: configv1alpha3.CommitWindowTimerSourceCommitRequest,
-		Max: saveFilingHold, MaxSource: configv1alpha3.CommitWindowTimerSourceCommitRequest,
-	}, window.timerSources, "the record shows the hold, not the GitTarget's timers")
+	assert.False(t, window.timers.noIdle, "no hold: the GitTarget's idle timeout still runs")
+	assert.NotEqual(t, configv1alpha3.CommitWindowTimerSourceCommitRequest, window.timerSources.IdleSource,
+		"the window keeps its GitTarget's timers until the request attaches")
+	assert.NotEqual(t, configv1alpha3.CommitWindowTimerSourceCommitRequest, window.timerSources.MaxSource)
 }
 
 // A message without a key adopts the author's window that holds its object. When another close takes
