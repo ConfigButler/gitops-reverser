@@ -327,16 +327,29 @@ var _ = Describe("Concurrent Targets: an overlay and its base", Label("concurren
 		)
 		Expect(err).NotTo(HaveOccurred())
 
-		By("creating one GitBranch shared with the overlay's namespace, and a GitTarget in each")
+		By("creating one GitBranch shared with the overlay's namespace, and the base's GitTarget")
 		createReadyGitProvider(provider, baseNs, repo.GitSecretHTTP, repo.RepoURLHTTP)
 		applySharedGitBranch(branch, baseNs, provider, "main", overlayNs)
 		applyWindowedGitTarget(baseTarget, baseNs, branch, baseNs, basePath, commitWindow,
 			"  serializeNamespace: false\n")
+		applyDeploymentWatchRule(baseNs, baseRule, baseTarget)
+		waitForStreamsRunning(baseTarget, baseNs)
+
+		// The base's first resync writes the live Deployment, server defaults included, over the seeded
+		// one, and its bootstrap files with it. Until it has, the overlay renders a Deployment that differs
+		// from its live one in the base's file, and the overlay's first resync is refused (a write there
+		// leaves its spec.path) and retried on a backoff, which can land in the middle of the spec and
+		// close alice's window (resync_before_apply). So the overlay starts only after the base's resync.
+		By("waiting for the base's first resync to reach Git")
+		Eventually(func(g Gomega) {
+			pullLatestRepoState(g, repo.CheckoutDir)
+			fileAt(g, repo.CheckoutDir, "HEAD", path.Join(basePath, ".gittargetignore"))
+		}, 2*time.Minute, 2*time.Second).Should(Succeed())
+
+		By("creating the overlay's GitTarget")
 		applyWindowedGitTarget(overlayTarget, overlayNs, branch, baseNs, overlayPath, commitWindow,
 			"  placement:\n    useKustomize: true\n")
-		applyDeploymentWatchRule(baseNs, baseRule, baseTarget)
 		applyDeploymentWatchRule(overlayNs, overlayRule, overlayTarget)
-		waitForStreamsRunning(baseTarget, baseNs)
 		waitForStreamsRunning(overlayTarget, overlayNs)
 	})
 

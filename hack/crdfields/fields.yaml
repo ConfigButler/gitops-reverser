@@ -152,15 +152,22 @@ kinds:
         skip: a block; its fields are listed below
       - path: commit.window.idleTimeout
         doc: >-
-          Close a commit window after this much silence. `0s` commits every write on its own. See
+          Close a commit window after this much silence. `0s` closes it after each write, unless a save
+          attached to it brings its own timers. See
           [the commit window](#the-commit-window-speccommitwindow)
       - path: commit.window.maxDuration
         doc: Close a commit window this long after it opened, however much keeps arriving
       - path: commit.window.otherAuthors
         default: "`Separate`"
         doc: >-
-          `Join` lets other people's writes join an open window: one commit, the first writer its
-          author, the others `Co-authored-by`. See [sharing windows](#sharing-windows-speccommitwindowotherauthors)
+          `Join` lets another person's write join an open window it is related to, by its change key or
+          an object the window holds: one commit, the first writer its author, the others
+          `Co-authored-by`. See [sharing windows](#sharing-windows-speccommitwindowotherauthors)
+      - path: commit.window.concurrency
+        default: "`Concurrent`"
+        doc: >-
+          `Serial` collects one window at a time, so commits keep the order the writes arrived in. See
+          [one window at a time](#one-window-at-a-time-speccommitwindowconcurrency)
       - path: commit.message
         default: the built-in templates
         doc: How commits are phrased. See [commit messages](commit-messages.md)

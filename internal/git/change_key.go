@@ -12,9 +12,11 @@ import (
 // A change key names the change a write belongs to (docs/future/commit-window-use-cases.md, "Saving: a
 // change key on every write"). A write carries it in its Audit-ID header, as "chg-<key>.<n>", and names
 // the window it lands in: its author's open window takes the first key written in it, and a write of
-// another key closes that window first (docs/design/commit-window-grouping.md). A CommitRequest names
-// the key in spec.changeKey and finishes the window of that key, and only that one. Keys are chosen by clients and unbounded in number, so a
-// key is never a metric label.
+// another key closes that window first (docs/design/commit-window-grouping.md). A CommitRequest that
+// names a key in spec.changeKey needs a window of that key, and finishes that change only. One without a
+// key saves the window its author has open, whatever its key, and finishes the change of the window it
+// attached to, if that window took a key (finishChange). Keys are chosen by clients and unbounded in
+// number, so a key is never a metric label.
 
 const (
 	// ChangeKeyAuditIDPrefix starts every Audit-ID that carries a change key. A fixed prefix keeps a

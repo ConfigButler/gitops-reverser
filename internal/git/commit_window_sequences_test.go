@@ -147,10 +147,12 @@ func (s *sequenceFixture) closed(name string) (configv1alpha3.CommitWindowCloseR
 	return "", time.Time{}
 }
 
-// seqCommit is a commit on main: its hash, author, message, and the documents it changed.
+// seqCommit is a commit on main: its hash, author, message, the documents of the target's namespace it
+// changed, and every path it changed.
 type seqCommit struct {
 	sha, author, message string
 	files                []string
+	allFiles             []string
 }
 
 // subject is the first line of the commit's message.
@@ -178,6 +180,7 @@ func (s *sequenceFixture) published() []seqCommit {
 			message: gitIn(s.t, s.repoDir, "log", "-1", "--format=%B", sha)}
 		for _, file := range splitLines(gitIn(s.t, s.repoDir, "diff-tree", "--no-commit-id", "--name-only", "-r",
 			sha)) {
+			commit.allFiles = append(commit.allFiles, file)
 			if strings.HasPrefix(file, echoTarget+"/default/") {
 				commit.files = append(commit.files, file)
 			}
@@ -317,7 +320,7 @@ func TestSequence_S3_AnotherKeyClosesTheWindowAndALateSaveFindsNone(t *testing.T
 			}
 			require.Len(t, commits, 3)
 			assert.Equal(t, "save save-a", commits[2].subject(), "the message is recorded after a's commit")
-			assert.Empty(t, commits[2].files, "in an empty commit")
+			assert.Empty(t, commits[2].allFiles, "in an empty commit")
 			assert.Equal(t, []string{"a"}, commits[2].trailer("Change"))
 			assert.Equal(t, commits[2].sha, result.Commit)
 		})
@@ -444,8 +447,8 @@ func TestSequence_S6_AFiledSaveKeepsItsWindowWhenAWriteNamesIt(t *testing.T) {
 }
 
 // S7: in a shared target (otherAuthors "Join"), a non-participant's Next closes nothing, so it cannot cut
-// other people's commit. Bob's first write then joins Alice's window, earlier work included, and his
-// save attaches to it. His save's timers replace the target's from the attach: a window Alice opened
+// other people's commit. Bob's first write, of the object Alice's window holds, then joins it, earlier
+// work included, and his save attaches to it. His save's timers replace the target's from the attach: a window Alice opened
 // 59s earlier closes at 61s, past the target's 1m.
 func TestSequence_S7_ANonParticipantsNextClosesNothingInAJoinedWindow(t *testing.T) {
 	s := newSequenceFixture(t, "seq-s7")
@@ -463,8 +466,8 @@ func TestSequence_S7_ANonParticipantsNextClosesNothingInAJoinedWindow(t *testing
 	assert.True(t, s.waiting(next))
 
 	s.at(59 * time.Second)
-	s.writeAs("bob", "", "z", "z2")
-	assert.Same(t, window, s.open(), "bob's write joined alice's window")
+	s.writeAs("bob", "", "x", "x-bob")
+	assert.Same(t, window, s.open(), "bob's write of x joined alice's window")
 	require.NotNil(t, window.pendingCR, "and his save attached to it")
 	assert.Equal(t, next.Name, window.pendingCR.Name)
 	s.at(seqTargetMax + time.Second - time.Millisecond)
@@ -478,7 +481,7 @@ func TestSequence_S7_ANonParticipantsNextClosesNothingInAJoinedWindow(t *testing
 	assert.Equal(t, "alice", commits[0].author, "the first writer authors the commit")
 	assert.Equal(t, "save bob-next", commits[0].subject())
 	assert.Equal(t, []string{"bob <bob@noreply.cluster.local>"}, commits[0].trailer("Co-authored-by"))
-	assert.Equal(t, []string{echoFile("x"), echoFile("z")}, commits[0].files, "with alice's earlier work")
+	assert.Equal(t, []string{echoFile("x")}, commits[0].files, "with alice's earlier work")
 }
 
 // S8: in a shared target, a waiting save holds no window. Bob's save, made before he wrote anything,

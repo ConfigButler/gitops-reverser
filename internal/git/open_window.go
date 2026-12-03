@@ -17,6 +17,9 @@ type openWindow struct {
 	// (spec.commit.window.otherAuthors "Join"), taken when it opened; never for a window whose author
 	// is not resolved.
 	shared bool
+	// serial is set for a window of a GitTarget that collects one window at a time, snapshotted with the
+	// timers: a change of the setting is a new generation of the GitTarget, which closes this window.
+	serial bool
 	// coAuthors are the other resolved authors who wrote in a shared window, in the order of their first
 	// write. Empty for every other window.
 	coAuthors []UserInfo

@@ -409,16 +409,37 @@ spec:
                       Window sets when this GitTarget's commit windows close, and whether other
                       people's writes join them. A window opens on an author's first write and
                       collects that author's writes until idleTimeout passes without one, or
-                      maxDuration after it opened, whichever comes first. A change to the
-                      timers applies to windows opened afterward. A CommitRequest attached to
-                      a window replaces both timers for that window.
+                      maxDuration after it opened, whichever comes first. A window keeps the
+                      timers it opened with: a change to this GitTarget's spec closes its open
+                      windows (TargetChanged), and the windows that open afterward take the new
+                      timers. A CommitRequest attached to a window replaces both timers for
+                      that window.
                     properties:
+                      concurrency:
+                        description: |-
+                          Concurrency decides whether the GitTarget's windows may collect side
+                          by side:
+
+                          - "Concurrent": windows of people whose writes can be told apart
+                            collect side by side, and each commits when it closes, so a
+                            person's change stays one commit while others write.
+                          - "Serial": one window collects at a time. A write that needs another
+                            window closes the open one first, so the commits keep the order the
+                            writes arrived in. Writes within one window are still combined.
+
+                          Omitted, "Concurrent". It orders this GitTarget's commits only, not
+                          the branch's. Changing it closes the windows already open.
+                        enum:
+                        - Concurrent
+                        - Serial
+                        type: string
                       idleTimeout:
                         default: 5s
                         description: |-
                           IdleTimeout closes the window this long after its last write, as a Go
-                          duration ("5s", "750ms"). "0s" makes one commit per write. At most "5m".
-                          Defaults to "5s".
+                          duration ("5s", "750ms"). "0s" closes it right after each write,
+                          unless a CommitRequest attached to it brings its own timers. At most
+                          "5m". Defaults to "5s".
                         pattern: ^([0-9]+(\.[0-9]+)?(ns|us|µs|μs|ms|s|m|h))+$
                         type: string
                         x-kubernetes-validations:
@@ -439,21 +460,20 @@ spec:
                           rule: duration(self) <= duration('5m')
                       otherAuthors:
                         description: |-
-                          OtherAuthors decides where another person's write goes while a window
-                          is open:
+                          OtherAuthors decides whether another person's write may join an open
+                          window:
 
-                          - "Separate": into a window of their own, so each commit has one
-                            author. The open window stays open beside it while the two provably
-                            touch different files, and closes first otherwise: in a kustomize
-                            folder, a file of several objects or a placement template, people's
+                          - "Separate": never. Each commit has one author. The open window stays
+                            open beside theirs while the two provably touch different files,
+                            and closes first otherwise. A kustomize folder, a file of several
+                            objects or a placement template proves nothing, so there people's
                             windows close one another.
-                          - "Join": into the open window of its change key, or of none. A write
-                            without a key to an object a keyed window holds joins that window.
-                            The first writer is the commit's author; everyone after gets a
-                            Co-authored-by trailer. Any of them can save the window; a save from
-                            someone who wrote nothing in it is refused. A commit names at most
-                            eight people: a ninth person's write closes the window and opens
-                            the next.
+                          - "Join": when it is related to the window: it carries the window's
+                            change key, or writes an object the window holds under no other
+                            key. An unrelated write behaves as under "Separate". The first
+                            writer is the commit's author, everyone after gets a Co-authored-by
+                            trailer, and any of them can save the window. A person is in one
+                            window at a time, and a commit names at most eight people.
 
                           Omitted, "Separate". Only writes whose author is known join. Changing
                           it closes the windows already open.

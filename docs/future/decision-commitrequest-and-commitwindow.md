@@ -85,8 +85,9 @@ change key, its own timers, and later perhaps an editable message, to say which 
 change. Clients never create or edit a `CommitWindow`:
 
 1. **Its last job is gone.** Under the [grouping decision](../design/commit-window-grouping.md), a
-   group has one open window. The one thing a declaration added was keeping one author's change
-   apart from their other work, which is the use case that decision leaves out of scope (U6). A save
+   person has one open window. The one thing a declaration added was keeping one person's change
+   apart from their other work, which is the use case that decision leaves out of scope
+   ([U8](commit-window-use-cases.md#one-person)). A save
    with `attach: Next` and a `changeKey` declares everything else.
 2. **Two kinds writing to one window need precedence.** An editable message or timers on the window
    would compete with the attached `CommitRequest`: which wins, and what happens when one changes

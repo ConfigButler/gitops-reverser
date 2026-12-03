@@ -456,7 +456,7 @@ description in the CRD does not list it; that gets fixed in the same change. The
 stays. A save with a message replaces the subject anyway.
 
 The vocabulary is fixed by [definitions.md](../definitions.md): the key is the **change key**, and it
-names the window of its commit group it lands in. The template field stays `.ChangeKey`.
+names the window it lands in. The template field stays `.ChangeKey`.
 
 ## Build order
 

@@ -9,12 +9,12 @@ import (
 // This file is how a live write is admitted to the open commit windows: which windows it joins,
 // opens beside, or closes first. See docs/design/concurrent-author-windows.md.
 //
-// A write joins the open window of its commit group (its author, attribution and GitTarget, or its
-// GitTarget where writers share windows), or opens one; a write of another change key than that window's
-// closes it first. Windows of other groups and GitTargets stay open beside it while no footprint
-// overlaps (footprint.go): a window closes for another write only when the two may change one file.
-// Otherwise the windows it cannot sit beside close first, oldest first, so their commits land before
-// its own:
+// A write joins the open window its author is in, or, where writers share windows, another person's
+// window it is related to by its change key or an object (window_sharing.go), or opens one; a write of
+// another change key than that window's closes it first. Windows of other people and GitTargets stay
+// open beside it while no footprint overlaps (footprint.go): a window closes for another write only when
+// the two may change one file. Otherwise the windows it cannot sit beside close first, oldest first, so
+// their commits land before its own:
 //
 //   - every other window, with close reason single_window, once the worker fell back to one window;
 //   - a window whose footprint, or the write's, cannot be proven and reaches the other's files, with
@@ -29,8 +29,9 @@ import (
 // of its own, and closes every window of the GitTarget opened under the old spec (target_change.go).
 //
 // The decisions have names in the log lines, and the reference model reads them: WindowOpened,
-// WriteJoinedWindow, WindowNamed (a window took the change key of its first keyed write), FootprintReproved, WindowClosed (with its reason), TargetChanged (a window closed
-// for a new spec of its GitTarget), FootprintChecked and FootprintCheckSkipped (a commit checked
+// WriteJoinedWindow, WindowNamed (a window took the change key of its first keyed write),
+// FootprintReproved, WindowClosed (with its reason), TargetChanged (a window closed for a new spec of
+// its GitTarget), FootprintChecked and FootprintCheckSkipped (a commit checked
 // against its window's footprint, with its hash, or not, its proof being of another tree), and
 // SingleWindowFallback, which is about the worker rather than a window. They name diagnostics, not a
 // journal.
@@ -47,27 +48,34 @@ const (
 	decisionSingleWindowFallback  = "SingleWindowFallback"
 )
 
-// admitWrite closes every open window the write cannot be admitted beside, and returns the footprint
-// the window it then joins or opens takes: nil for a window that has never had company. Its own group's
-// window is one of them when the write may not join it: another key, another message, or one person too
-// many (closeBeforeJoining).
-func (l *branchWorkerEventLoop) admitWrite(event Event) *footprint {
-	own := l.windows.forWrite(event)
-	others := l.windows.others(own)
-	if len(others) == 0 {
-		if l.closeBeforeJoining(event) {
-			own = l.windows.forWrite(event)
-		}
-		return l.extendedFootprint(own, event)
+// admitWrite closes every open window the write cannot be admitted beside, and returns the window the
+// write joins, or nil when it opens one, with the footprint that window then takes: nil for a window
+// that has never had company. The window it would join is one of them when the write may not join it:
+// another key, another message, or one person too many; and so is the window its author is in when the
+// write takes them into another person's (closeBeforeJoining). A write that opens a window in a
+// GitTarget that collects one window at a time closes that GitTarget's open window first
+// (closeForSerial). The destination is decided once, here: a refused join is not looked up again.
+func (l *branchWorkerEventLoop) admitWrite(event Event) (*openWindow, *footprint) {
+	destination, proven := l.admitBeside(event)
+	if destination == nil {
+		l.closeForSerial(event)
+	}
+	return destination, proven
+}
+
+// admitBeside is admitWrite before the GitTarget's concurrency: it closes every window the write
+// cannot sit beside, and returns the window it joins and that window's footprint.
+func (l *branchWorkerEventLoop) admitBeside(event Event) (*openWindow, *footprint) {
+	if len(l.windows.others(l.windows.forWrite(event))) == 0 {
+		destination := l.closeBeforeJoining(event)
+		return destination, l.extendedFootprint(destination, event)
 	}
 	if l.singleWindow {
-		for _, other := range others {
+		for _, other := range l.windows.others(l.windows.forWrite(event)) {
 			l.closeBeforeWrite(other, event, windowFinalizeReasonSingleWindow, "the worker holds one window at a time")
 		}
-		if l.closeBeforeJoining(event) {
-			own = l.windows.forWrite(event)
-		}
-		return l.extendedFootprint(own, event)
+		destination := l.closeBeforeJoining(event)
+		return destination, l.extendedFootprint(destination, event)
 	}
 
 	// Every proof first, while the checkout still holds every decided write: closing a window below
@@ -76,20 +84,19 @@ func (l *branchWorkerEventLoop) admitWrite(event Event) *footprint {
 	write := l.proveEvents(event.GitTargetName, event.GitTargetNamespace, []Event{event})
 	l.reproveOpenWindows()
 	l.closeConflictingWindows()
-	l.closeBeforeJoining(event)
+	destination := l.closeBeforeJoining(event)
 
-	own = l.windows.forWrite(event)
-	for _, other := range l.windows.others(own) {
+	for _, other := range l.windows.others(destination) {
 		if reason, overlap := overlapCloseReason(*other.footprint, write); overlap {
 			l.closeBeforeWrite(other, event, reason,
 				"the write's footprint "+write.String()+" overlaps the window's "+other.footprint.String())
 		}
 	}
-	if own == nil {
-		return &write
+	if destination == nil {
+		return nil, &write
 	}
-	joined := own.footprint.union(write)
-	return &joined
+	joined := destination.footprint.union(write)
+	return destination, &joined
 }
 
 // extendedFootprint is the footprint own takes with the write, while no other window is open: a

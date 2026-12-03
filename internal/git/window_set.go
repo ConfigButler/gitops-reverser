@@ -12,16 +12,16 @@ import (
 // commitWindows is the set of commit windows a branch worker holds open, and what they are charged.
 // Every path that reads a window says which one it means, or all of them.
 //
-// Several windows may be open side by side, one per commit group, while their footprints are proven not
-// to overlap. A commit group is a GitTarget, an attribution outcome and an author, or, where writers
-// share windows (window_sharing.go), a GitTarget and everyone whose author is known. A group has at most
-// one open window, whatever change keys its writes carry: a write of another key than its window's
-// closes that window first (closeBeforeJoining), and the next one opens. See
-// docs/design/commit-window-grouping.md. Windows of different groups stay open side by side while their
-// footprints are proven not to overlap (footprint.go, docs/design/concurrent-author-windows.md). A write that
-// cannot be admitted beside a window closes that window first (blocking). Windows that one trigger
-// closes close oldest first, by the sequence number each took when it opened, never by map order or
-// by time.
+// Several windows may be open side by side while their footprints are proven not to overlap
+// (footprint.go, docs/design/concurrent-author-windows.md). A person is in at most one open window per
+// GitTarget, whatever change keys their writes carry: a write of another key than their window's closes
+// that window first (closeBeforeJoining), and the next one opens. Where writers share windows
+// (window_sharing.go), another person's write joins a window it is related to, by its change key or an
+// object the window holds, and the windows of unrelated people stay apart. A GitTarget may also collect
+// one window at a time (spec.commit.window.concurrency "Serial"). See
+// docs/design/commit-window-grouping.md. A write that cannot be admitted beside a window closes that
+// window first (blocking). Windows that one trigger closes close oldest first, by the sequence number
+// each took when it opened, never by map order or by time.
 type commitWindows struct {
 	// windows are the open windows, in the order they opened.
 	windows []*openWindow
@@ -71,17 +71,45 @@ func (s *commitWindows) open(e Event, writer eventContentWriter, now time.Time) 
 	return w
 }
 
-// forWrite returns the open window of the write e's commit group, which it joins, or nil when it must
-// open one: its author's window on its GitTarget, or, in a GitTarget whose writers share windows, the
-// GitTarget's (admits). Its change key never chooses the window, only whether that window closes before
-// the write joins (closeBeforeJoining).
+// forWrite returns the open window the write e joins, or nil when it must open one. Where writers share
+// windows, that is the window of its change key, then a window that holds its object under a key that
+// agrees, then the window its author is in; otherwise the window its author is in (ownWindow). Its
+// change key never takes it to another window of its own author: it decides only whether that window
+// closes before the write joins (closeBeforeJoining).
 func (s *commitWindows) forWrite(e Event) *openWindow {
 	for _, w := range s.windows {
-		if w.admits(e) {
+		if w.sameKey(e) {
+			return w
+		}
+	}
+	for _, w := range s.windows {
+		if w.sameObject(e) {
+			return w
+		}
+	}
+	return s.ownWindow(e)
+}
+
+// ownWindow returns the open window the author of the write e is in on its GitTarget, or nil: the
+// window of e's author, or a shared window they wrote in.
+func (s *commitWindows) ownWindow(e Event) *openWindow {
+	for _, w := range s.windows {
+		if w.ownedBy(e) {
 			return w
 		}
 	}
 	return nil
+}
+
+// ofTarget returns the open windows of the GitTarget, oldest first.
+func (s *commitWindows) ofTarget(name, namespace string) []*openWindow {
+	var out []*openWindow
+	for _, w := range s.windows {
+		if w.GitTarget == name && w.GitTargetNamespace == namespace {
+			out = append(out, w)
+		}
+	}
+	return out
 }
 
 // others returns the open windows other than w, oldest first.

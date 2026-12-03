@@ -15,7 +15,7 @@ import (
 // Shared windows (spec.commit.window.otherAuthors "Join", docs/configuration.md#sharing-windows-speccommitwindowotherauthors):
 // two people editing one Deployment with kubectl, as themselves and with no change key, get one commit.
 // The first writer authors it, the other is a Co-authored-by line, and the one who saves gives it its
-// message.
+// message. Two people creating unrelated Deployments get a commit each: only related work joins.
 //
 // Not Serial: the spec owns its namespace and Gitea repository.
 var _ = Describe("Shared windows", Label("shared-windows", "commit-request", "audit-consumer"), Ordered, func() {
@@ -105,6 +105,41 @@ var _ = Describe("Shared windows", Label("shared-windows", "commit-request", "au
 			people, requests, _ := strings.Cut(out, "|")
 			g.Expect(strings.TrimSpace(people)).To(Equal("alice bob"))
 			g.Expect(strings.Fields(requests)).To(ContainElements("alice", "bob"))
+		}, time.Minute, 2*time.Second).Should(Succeed())
+	})
+
+	It("keeps another person's unrelated edit out of the window, and out of its commit", func() {
+		seed := GinkgoRandomSeed()
+		orders, billing := fmt.Sprintf("orders-%d", seed), fmt.Sprintf("billing-%d", seed)
+		aliceAgain := author{
+			user: alice.user, message: fmt.Sprintf("feat(shop): add the orders api (SHOP-%d)", seed%10000),
+		}
+		carol := author{
+			user: "carol", message: fmt.Sprintf("feat(billing): add the billing api (BILL-%d)", seed%10000),
+		}
+		base := pulledHead(p.repo.CheckoutDir)
+
+		By("alice and carol each create an unrelated Deployment while both windows are open")
+		aliceAgain.create(p.ns, orders)
+		carol.create(p.ns, billing)
+
+		By("each saves their own work")
+		aliceAgain.save(p.ns, "save-"+orders, p.gitTarget)
+		carol.save(p.ns, "save-"+billing, p.gitTarget)
+		alices := awaitSave(p, "save-"+orders)
+		carols := awaitSave(p, "save-"+billing)
+
+		Eventually(func(g Gomega) {
+			pullLatestRepoState(g, p.repo.CheckoutDir)
+			diagnostics := recentCommitDiagnostics(p.repo.CheckoutDir, basePath)
+			g.Expect(commitsSince(g, p.repo.CheckoutDir, base)).
+				To(ConsistOf(alices, carols), "a commit each\n%s", diagnostics)
+			aliceAgain.expectCommit(g, p.repo.CheckoutDir, alices, file(orders))
+			carol.expectCommit(g, p.repo.CheckoutDir, carols, file(billing))
+			for _, sha := range []string{alices, carols} {
+				g.Expect(commitTrailerValues(g, p.repo.CheckoutDir, sha, "Co-authored-by")).To(BeEmpty(),
+					"nobody joined %s\n%s", sha[:8], diagnostics)
+			}
 		}, time.Minute, 2*time.Second).Should(Succeed())
 	})
 })

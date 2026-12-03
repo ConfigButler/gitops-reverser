@@ -249,9 +249,11 @@ type GitTargetCommitSpec struct {
 	// Window sets when this GitTarget's commit windows close, and whether other
 	// people's writes join them. A window opens on an author's first write and
 	// collects that author's writes until idleTimeout passes without one, or
-	// maxDuration after it opened, whichever comes first. A change to the
-	// timers applies to windows opened afterward. A CommitRequest attached to
-	// a window replaces both timers for that window.
+	// maxDuration after it opened, whichever comes first. A window keeps the
+	// timers it opened with: a change to this GitTarget's spec closes its open
+	// windows (TargetChanged), and the windows that open afterward take the new
+	// timers. A CommitRequest attached to a window replaces both timers for
+	// that window.
 	// +optional
 	Window *CommitWindowSettings `json:"window,omitempty"`
 
@@ -272,6 +274,13 @@ func (g *GitTarget) SharedWindows() bool {
 		g.Spec.Commit.Window.OtherAuthors == OtherAuthorsJoin
 }
 
+// SerialWindows reports whether the GitTarget collects one commit window at a
+// time (spec.commit.window.concurrency "Serial").
+func (g *GitTarget) SerialWindows() bool {
+	return g != nil && g.Spec.Commit != nil && g.Spec.Commit.Window != nil &&
+		g.Spec.Commit.Window.Concurrency == WindowConcurrencySerial
+}
+
 // ChangeKeySpec sets how a write's Audit-ID header names its change key.
 type ChangeKeySpec struct {
 	// FromAuditID is a regular expression in Go's RE2 syntax with exactly
@@ -290,8 +299,9 @@ type ChangeKeySpec struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.idleTimeout) || !has(self.maxDuration) || duration(self.idleTimeout) <= duration(self.maxDuration)",message="spec.commit.window.idleTimeout must not exceed maxDuration"
 type CommitWindowSettings struct {
 	// IdleTimeout closes the window this long after its last write, as a Go
-	// duration ("5s", "750ms"). "0s" makes one commit per write. At most "5m".
-	// Defaults to "5s".
+	// duration ("5s", "750ms"). "0s" closes it right after each write,
+	// unless a CommitRequest attached to it brings its own timers. At most
+	// "5m". Defaults to "5s".
 	// +optional
 	// +kubebuilder:validation:Type=string
 	// +kubebuilder:validation:Pattern="^([0-9]+(\\.[0-9]+)?(ns|us|µs|μs|ms|s|m|h))+$"
@@ -309,34 +319,69 @@ type CommitWindowSettings struct {
 	// +kubebuilder:validation:XValidation:rule="duration(self) <= duration('5m')",message="spec.commit.window.maxDuration must be a Go duration of at most 5m"
 	MaxDuration *metav1.Duration `json:"maxDuration,omitempty"`
 
-	// One window per change, whoever writes it, is the whole of the shared mode: author and
+	// Sharing follows a relationship the people can see, the same change key or the same object, and
+	// never the GitTarget alone or a layout that cannot prove two writes apart: a commit is what a
+	// reader reverts, and an unrelated person's work in it cannot be reverted alone. Author and
 	// co-authors follow from the order of the writes, so a commit stays explainable from the queue.
-	// A mode rather than a list of grouping dimensions, because dropping the author is the only
-	// choice that merges people; every other dimension only splits windows. The field sits with the
-	// timers because together they describe the window; a CommitRequest's window never takes it, as
-	// a save never changes who joins. See docs/design/commit-window-grouping.md.
+	// The field sits with the timers because together they describe the window; a CommitRequest's
+	// window never takes it, as a save never changes who joins. See
+	// docs/design/commit-window-grouping.md.
 
-	// OtherAuthors decides where another person's write goes while a window
-	// is open:
+	// OtherAuthors decides whether another person's write may join an open
+	// window:
 	//
-	// - "Separate": into a window of their own, so each commit has one
-	//   author. The open window stays open beside it while the two provably
-	//   touch different files, and closes first otherwise: in a kustomize
-	//   folder, a file of several objects or a placement template, people's
+	// - "Separate": never. Each commit has one author. The open window stays
+	//   open beside theirs while the two provably touch different files,
+	//   and closes first otherwise. A kustomize folder, a file of several
+	//   objects or a placement template proves nothing, so there people's
 	//   windows close one another.
-	// - "Join": into the open window of its change key, or of none. A write
-	//   without a key to an object a keyed window holds joins that window.
-	//   The first writer is the commit's author; everyone after gets a
-	//   Co-authored-by trailer. Any of them can save the window; a save from
-	//   someone who wrote nothing in it is refused. A commit names at most
-	//   eight people: a ninth person's write closes the window and opens
-	//   the next.
+	// - "Join": when it is related to the window: it carries the window's
+	//   change key, or writes an object the window holds under no other
+	//   key. An unrelated write behaves as under "Separate". The first
+	//   writer is the commit's author, everyone after gets a Co-authored-by
+	//   trailer, and any of them can save the window. A person is in one
+	//   window at a time, and a commit names at most eight people.
 	//
 	// Omitted, "Separate". Only writes whose author is known join. Changing
 	// it closes the windows already open.
 	// +optional
 	OtherAuthors OtherAuthorsPolicy `json:"otherAuthors,omitempty"`
+
+	// Concurrent windows trade the order of the writes for commits that each hold one change: Alice,
+	// then Bob, then Alice again, unrelated, commit as Bob, then both of Alice's. Serial keeps the
+	// order instead. It promises no more than that: the order is the one the worker saw (across watch
+	// streams the API server's own order is not guaranteed), writes within a window are still combined,
+	// and other GitTargets on the branch keep their own setting. Recording every request is the API
+	// server's audit log, not this. A policy rather than a number, because a bound above one names no
+	// history anyone can rely on. See docs/design/commit-window-grouping.md.
+
+	// Concurrency decides whether the GitTarget's windows may collect side
+	// by side:
+	//
+	// - "Concurrent": windows of people whose writes can be told apart
+	//   collect side by side, and each commits when it closes, so a
+	//   person's change stays one commit while others write.
+	// - "Serial": one window collects at a time. A write that needs another
+	//   window closes the open one first, so the commits keep the order the
+	//   writes arrived in. Writes within one window are still combined.
+	//
+	// Omitted, "Concurrent". It orders this GitTarget's commits only, not
+	// the branch's. Changing it closes the windows already open.
+	// +optional
+	Concurrency WindowConcurrency `json:"concurrency,omitempty"`
 }
+
+// WindowConcurrency decides whether a GitTarget's commit windows may collect
+// side by side.
+// +kubebuilder:validation:Enum=Concurrent;Serial
+type WindowConcurrency string
+
+const (
+	// WindowConcurrencyConcurrent lets windows collect side by side.
+	WindowConcurrencyConcurrent WindowConcurrency = "Concurrent"
+	// WindowConcurrencySerial collects one window at a time.
+	WindowConcurrencySerial WindowConcurrency = "Serial"
+)
 
 // OtherAuthorsPolicy decides whether other people's writes join an open
 // commit window.

@@ -287,7 +287,7 @@ type CommitWindowRequestRef struct {
 }
 
 // CommitWindowCloseReason is why a window closed.
-// +kubebuilder:validation:Enum=IdleTimeout;MaxDuration;AttachNext;PathConflict;UnprovenFootprint;TargetChanged;SingleWindow;FootprintFallback;MessageChanged;ChangeKeyChanged;AuthorLimit;BufferLimit;ResyncBeforeApply;ForeignCommit;ApplyDue;Shutdown
+// +kubebuilder:validation:Enum=IdleTimeout;MaxDuration;AttachNext;PathConflict;UnprovenFootprint;TargetChanged;SingleWindow;FootprintFallback;MessageChanged;ChangeKeyChanged;AuthorLimit;JoinedAnotherWindow;Serial;BufferLimit;ResyncBeforeApply;ForeignCommit;ApplyDue;Shutdown
 type CommitWindowCloseReason string
 
 const (
@@ -320,6 +320,13 @@ const (
 	// CommitWindowCloseAuthorLimit means a ninth person wrote in a shared
 	// window, which names at most eight.
 	CommitWindowCloseAuthorLimit CommitWindowCloseReason = "AuthorLimit"
+	// CommitWindowCloseJoinedAnotherWindow means a person in the window wrote
+	// into another person's window, by its change key or an object it holds,
+	// and a person is in one window at a time.
+	CommitWindowCloseJoinedAnotherWindow CommitWindowCloseReason = "JoinedAnotherWindow"
+	// CommitWindowCloseSerial means a write needed another window while its
+	// GitTarget collects one window at a time.
+	CommitWindowCloseSerial CommitWindowCloseReason = "Serial"
 	// CommitWindowCloseBufferLimit means the branch held as much as it may.
 	CommitWindowCloseBufferLimit CommitWindowCloseReason = "BufferLimit"
 	// CommitWindowCloseResyncBeforeApply means a resync of the GitTarget.

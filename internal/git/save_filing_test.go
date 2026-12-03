@@ -431,8 +431,8 @@ func TestSaveFiling_AWriteMessageRefusesTheWaitingSaveItOvertakes(t *testing.T) 
 	assert.Nil(t, result.Window, "it attached to no window")
 	assert.Empty(t, result.EarlierWindows, "it finished no change")
 	assert.NotContains(t, f.loop.pendingCRs, manual.id(), "nothing of it is left to expire")
-	assert.Len(t, reader.matching(`"msg"="CommitRequest refused: a write's commit message filed a save for `+
-		`the window it waited for" "request"="default/save" "earlier"="default/`+window.name+`"`), 1,
+	assert.Len(t, reader.matching(`"msg"="CommitRequest refused: the window it waited for carries another save" `+
+		`"request"="default/save" "earlier"="default/`+window.name+`"`), 1,
 		"the log names the save that took the window")
 	assert.Nil(t, window.pendingCR)
 	assert.True(t, window.awaitsFiledRequest(), "the window stays reserved for the save the write filed")

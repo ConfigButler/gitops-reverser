@@ -322,6 +322,10 @@ func windowClosedEarlyNote(closedEarly string) string {
 		return "a write of the same change carried another commit message"
 	case git.WindowClosedEarlyChangeKeyChanged:
 		return "a write named another change key"
+	case git.WindowClosedEarlyJoinedAnother:
+		return "someone in it wrote into another person's change, and a person is in one window at a time"
+	case git.WindowClosedEarlySerial:
+		return "its GitTarget collects one window at a time, and a write needed another"
 	case git.WindowClosedEarlyAuthorLimit:
 		return "a ninth person wrote in it, and a commit names at most eight"
 	default:
