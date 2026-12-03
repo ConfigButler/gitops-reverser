@@ -163,6 +163,7 @@ as the write that made it.
 | `Audit-Unattributed-Count` | Commit | How many records have no request |
 | `Change` | Commit of a keyed change | The [change key](configuration.md#saving-one-change-of-several) the commit's writes carried in their `Audit-ID`, or that the save of an empty commit named |
 | `Commit-Request` | Save attached to the commit's window, or the save of an empty commit no window reached in time, with a message of its own or not | `<namespace>/<name> <uid>`; a name can be reused, a UID cannot |
+| `Co-authored-by` | Person who wrote in a [shared window](configuration.md#sharing-windows-speccommitgrouping) and did not open it, in the order of their first write | `<name> <email>`, built as the commit's author is |
 
 - **IDs and counts measure different things.** An ID line names a request once, however many
   objects it touched. A count counts records: one per object and version, so one collection delete
@@ -183,6 +184,11 @@ as the write that made it.
   resync commit has no block: no request is linked to it.
 - **Nothing caps the lines.** A window holds as many records as its retained-byte budget allows, so a
   large apply makes a long message.
+- **`Co-authored-by` is not template data.** GitOps Reverser appends those lines after the rendered
+  message, whatever the template prints: in its last trailer block when it ends with one, as a block
+  of their own otherwise. A template cannot drop a co-author. A save's message may hold a
+  `Co-authored-by` line of its own, as a person crediting a pair by hand does; it stays where they
+  typed it.
 
 **What the account claims, and what it does not.** A link is evidence of association, not proof
 that the request produced the version. The account never proves it is complete, and a missing ID
@@ -241,6 +247,7 @@ records with one audit ID. Each record has:
 | `.Verb`, `.StageTimestamp` | The linked request's verb, and when the API server completed it |
 | `.ResourceVersion`, `.UID` | The observed version and the resource's UID |
 | `.Source` | The `KubeProvider` the write was watched through |
+| `.Username` | Who made the request, as attribution named them; empty when it named nobody. In a shared window, who changed which object |
 
 `.Account` is computed from the records each time, so a template's own rendering and the block
 cannot disagree.

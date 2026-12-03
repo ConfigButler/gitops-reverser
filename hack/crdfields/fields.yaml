@@ -159,6 +159,11 @@ kinds:
       - path: commit.message
         default: the built-in templates
         doc: How commits are phrased. See [commit messages](commit-messages.md)
+      - path: commit.grouping
+        default: "`PerAuthor`"
+        doc: >-
+          `Shared` lets people share commit windows: one commit, the first writer its author, the
+          others `Co-authored-by`. See [sharing windows](#sharing-windows-speccommitgrouping)
       - path: commit.changeKey
         skip: a block; its one field is listed below
       - path: commit.changeKey.fromAuditID

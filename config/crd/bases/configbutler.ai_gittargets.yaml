@@ -328,6 +328,26 @@ spec:
                         minLength: 1
                         type: string
                     type: object
+                  grouping:
+                    description: |-
+                      Grouping decides whose writes share a commit window:
+
+                      - "PerAuthor": each person's writes have windows of their own. A write
+                        to an object another person's open window holds closes that window
+                        first, so each commit has one author.
+                      - "Shared": people share windows. Writes with one change key share its
+                        window, and writes without a key share one window too; a write
+                        without a key to an object a keyed window holds joins that window.
+                        The first writer is the commit's author, and everyone else who wrote
+                        in it gets a Co-authored-by trailer. Any of them can save the
+                        window; a save from someone who wrote nothing in it is refused.
+
+                      Omitted, "PerAuthor". Only writes whose author is known share a window.
+                      Changing it closes the windows already open.
+                    enum:
+                    - PerAuthor
+                    - Shared
+                    type: string
                   message:
                     description: |-
                       Message sets the commit message templates. A template left empty uses the

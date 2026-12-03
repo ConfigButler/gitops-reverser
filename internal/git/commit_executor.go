@@ -319,6 +319,9 @@ func (p PendingWrite) commitMetadata() (string, *gogit.CommitOptions, messageRes
 	if err != nil {
 		return "", nil, messageResolutionUnsupported, err
 	}
+	// After every template: a shared window's co-authors are the operator's to credit, not the
+	// template's to leave out (window_sharing.go).
+	message = withCoAuthors(message, p.CoAuthors)
 	log.Log.V(1).Info("Selected commit message", "source", resolution.label())
 	return message, commitOptionsFor(p, p.CommitConfig, p.Signer, time.Now()), resolution, nil
 }

@@ -1,14 +1,10 @@
 # Design: shared changes, one commit with co-authors
 
-Status: **proposal, not built.** Raised on 2026-12-01, after keyed saves (#504) and windows of
-different `GitTarget`s side by side (#505). It builds on both, and changes no rule of
+Status: **built**, with the departures in [as built](#as-built): the values are `PerAuthor` and
+`Shared`, and keyless writes share too. Raised on 2026-12-01, after keyed saves (#504) and windows
+of different `GitTarget`s side by side (#505). It builds on both, and changes no rule of
 [concurrent-author-windows.md](concurrent-author-windows.md) for a `GitTarget` that does not turn it
-on.
-
-Implementation waits for a client that needs shared authorship. The
-[roadmap](../future/commit-window-use-cases.md#next) places it after #505. The planned-output overlap
-spike is a separate track: shared changes can use the existing conservative footprint and resync
-rules.
+on. The user guide is [sharing windows](../configuration.md#sharing-windows-speccommitgrouping).
 
 A commit window holds one author's writes today. This page proposes a `GitTarget` setting that lets
 several people work on **one change** and get **one commit**: the person who opened the window is
@@ -292,3 +288,40 @@ Checked against [commit-window-use-cases.md](../future/commit-window-use-cases.m
    shared window?
 4. **A cap on co-authors.** No cap is proposed, as for trailers; the window's byte budget bounds the
    requests, and so the people.
+
+## As built
+
+Built after [change carriers](change-carriers.md) (#513), which let any client name a change with
+an annotation. The departures from the text above:
+
+- **The values are `PerAuthor` (the default) and `Shared`.** `Exclusive` suggested a lock, and
+  `SharedChanges` that only keyed changes share, which is no longer true.
+- **Keyless writes share too.** In a `Shared` target, writes without a key share one window, whoever
+  makes them, as one person's writes always have: two people editing one ConfigMap get one commit,
+  with no key to agree on first. This reverses "not keyless sharing" and takes up alternative 4 for
+  a target that opts in. The rule is simpler to state: `Shared` takes the person out of the window's
+  key, and nothing else changes. Keys still split: a keyed change is its own window, and a write
+  under another key that overlaps it closes it first.
+- **A keyless write of an object a keyed window holds joins it, whoever makes it,** not only a
+  participant's. With keyless writes shared, the participant check would only send a newcomer's
+  write to the shared keyless window, overlapping the keyed one and closing it.
+- **No key is made up for a message.** The first build of change carriers keyed a message-only write
+  `msg-<hash of the sentence>`. Under sharing, two people who typed the same sentence would have
+  become one change's co-authors. A message-only write now saves the window without a key it joins,
+  in either mode. One message per window stays: a co-author's write with another message closes the
+  window first (`MessageChanged`). People share a change by sharing its key, or its window, not by
+  annotating.
+- **A save's message may carry `Co-authored-by`.** People type that line to credit a pair by hand.
+  The operator's lines are appended whatever the message says, so refusing it protected nothing.
+- **No `.CoAuthors` template field.** The trailers are automatic. Per-object credit is template data
+  through each request record's `.Username`, which the default template does not print; the record
+  shows it as `status.objects[].requests[].username`.
+- **`attach: Next` binds to the next window of the key that its author opens or joins.** The
+  participant check runs when the request would attach, so a save made before its author's first
+  write waits, and attaches the moment that write joins the window.
+- **No cap on co-authors.** The window's byte budget bounds them, as it bounds requests.
+
+The security paragraph above predates change carriers. `kubectl` can send a key now, with
+`kubectl annotate` of `configbutler.ai/change-key`, and in a `Shared` target anyone who can write
+to its objects joins its keyless window without one. It is still opt-in per `GitTarget`, and joining
+is still visible.

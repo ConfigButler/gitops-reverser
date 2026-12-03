@@ -278,7 +278,8 @@ func (l *branchWorkerEventLoop) handleAttachCommitRequest(req *AttachCommitReque
 // returns "". That is a request of the same author and change key on the same GitTarget (sameSaver)
 // that is still waiting for a window, or that is collecting an open window, or a save a write's message
 // filed for an open window whose request has not attached yet (awaitsFiledRequest): that window is
-// taken as surely as one a request is attached to. A request that asks for the Next window does not
+// taken as surely as one a request is attached to. A shared window the request may save is taken by
+// any participant's save (window_sharing.go). A request that asks for the Next window does not
 // race one that is collecting: it closes that window under the earlier save's message first. A request
 // already waiting for its push holds no window, so it races nothing, and neither does a filed request:
 // only its own window is open to it.
@@ -302,10 +303,22 @@ func (l *branchWorkerEventLoop) saveInProgress(pcr *pendingCommitRequest, attach
 	if attach == v1alpha3.AttachNext {
 		return ""
 	}
-	for _, window := range l.windows.all() {
-		if window.awaitsFiledRequest() && pcr.sameAuthorAs(window) && pcr.changeKey == window.ChangeKey {
-			// The filed request is named after its window.
+	return l.windows.savedBefore(pcr)
+}
+
+// savedBefore names the save that already holds an open window of the request's change, which no
+// pending request of its own author does: a save a write's message filed, named after its window,
+// or another participant's save of a shared window, which carries one message. "" when there is none.
+func (s *commitWindows) savedBefore(pcr *pendingCommitRequest) string {
+	for _, window := range s.windows {
+		if !pcr.saves(window) || pcr.changeKey != window.ChangeKey {
+			continue
+		}
+		if window.awaitsFiledRequest() {
 			return window.GitTargetNamespace + "/" + window.name
+		}
+		if window.shared && window.pendingCR != nil {
+			return window.pendingCR.Namespace + "/" + window.pendingCR.Name
 		}
 	}
 	return ""
@@ -406,6 +419,7 @@ func (l *branchWorkerEventLoop) attachToWindow(window *openWindow, pcr *pendingC
 	window.pendingCR = &id
 	pcr.attached = true
 	pcr.attachedAt = now
+	pcr.sharedChange = window.shared
 	if !carried {
 		l.windows.charge(window, attachCharge(pcr.message))
 	}

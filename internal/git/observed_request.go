@@ -78,6 +78,9 @@ type ObservedRequest struct {
 	UID string
 	// Source is the KubeProvider (namespace/name) the write was watched through.
 	Source string
+	// Username is who made the request, as attribution named them; empty when it named nobody. In a
+	// window several people share, it says who changed which object (window_sharing.go).
+	Username string
 }
 
 // Strength is the strength of the record's match. A match this build does not know is weak, so it is

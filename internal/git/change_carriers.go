@@ -2,11 +2,6 @@
 
 package git
 
-import (
-	"crypto/sha256"
-	"encoding/hex"
-)
-
 // A write names its change and says why it made it in its object's annotations, copied into its
 // audit event by the change.configbutler.ai ValidatingAdmissionPolicy (docs/design/change-carriers.md).
 // This file holds what the worker and the watch agree on about them.
@@ -33,9 +28,6 @@ const (
 	MessageFromChangeCause MessageSource = "change-cause"
 )
 
-// changeKeyFromMessagePrefix starts the change key derived from a message (ChangeKeyFromMessage).
-const changeKeyFromMessagePrefix = "msg-"
-
 // MessageCarried is the message a write carried, and where it came from: configbutler.ai/commit-message
 // when the write set it, else kubernetes.io/change-cause. A message that breaks the rules of
 // CommitRequest.spec.message is not carried: the policy checks them, but a policy edited by hand can
@@ -48,12 +40,4 @@ func MessageCarried(commitMessage, changeCause string) (string, MessageSource) {
 		return changeCause, MessageFromChangeCause
 	}
 	return "", ""
-}
-
-// ChangeKeyFromMessage is the change key of a message that names no key of its own: "msg-" and the
-// first 16 hex digits of the message's SHA-256. Writes with the same sentence are one change, and a
-// stray write of the same person, carrying no message, is not swept in.
-func ChangeKeyFromMessage(message string) string {
-	sum := sha256.Sum256([]byte(message))
-	return changeKeyFromMessagePrefix + hex.EncodeToString(sum[:])[:16]
 }

@@ -773,6 +773,11 @@ func (in *CommitWindowStatus) DeepCopyInto(out *CommitWindowStatus) {
 		*out = new(CommitWindowAuthor)
 		**out = **in
 	}
+	if in.CoAuthors != nil {
+		in, out := &in.CoAuthors, &out.CoAuthors
+		*out = make([]CommitWindowAuthor, len(*in))
+		copy(*out, *in)
+	}
 	if in.OpenedAt != nil {
 		in, out := &in.OpenedAt, &out.OpenedAt
 		*out = (*in).DeepCopy()

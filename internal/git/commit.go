@@ -208,7 +208,7 @@ func sampleResourceVersion(operation string) string {
 func sampleRequests(operation string) []ObservedRequest {
 	record := ObservedRequest{
 		Verb: "update", UID: "00000000-0000-0000-0000-000000000001", Source: "default/example-provider",
-		StageTimestamp: "2026-01-01T00:00:00.000000Z", Retained: true,
+		StageTimestamp: "2026-01-01T00:00:00.000000Z", Retained: true, Username: "jane",
 	}
 	switch operation {
 	case "CREATE":
@@ -223,7 +223,7 @@ func sampleRequests(operation string) []ObservedRequest {
 			"sample-audit-id-3", MatchDeleteUID, sampleResourceVersion(operation), "delete"
 		return []ObservedRequest{record}
 	default:
-		record.Match, record.Verb, record.StageTimestamp = MatchAbsent, "", ""
+		record.Match, record.Verb, record.StageTimestamp, record.Username = MatchAbsent, "", "", ""
 		return []ObservedRequest{record}
 	}
 }

@@ -50,18 +50,19 @@ type SaveFiler interface {
 }
 
 // changeKeyForMessage is the change key a write that carries a message, and names no key of its own,
-// is saved under. A window of its author that already holds the object is the change the message is
-// about: `kubectl scale --record` writes the scale first and the annotation in a second request, and
+// is saved under. A window the write may join that already holds the object is the change the message
+// is about: `kubectl scale --record` writes the scale first and the annotation in a second request, and
 // `kubectl annotate` of a change-cause follows the change it explains. That window's key is taken,
-// keyless or not. Otherwise the message keys a window of its own, so writes with the same sentence are
-// one change and the author's other writes stay out.
+// keyless or not. Otherwise the write is keyless, and the message saves the window without a key it
+// joins or opens: whatever its author has been writing without a key, as a commit takes what was
+// staged.
 func (s *commitWindows) changeKeyForMessage(e Event) string {
 	for _, w := range s.windows {
-		if w.sameAuthor(e) && w.holds(e) {
+		if w.admits(e) && w.holds(e) {
 			return w.ChangeKey
 		}
 	}
-	return ChangeKeyFromMessage(e.Message)
+	return ""
 }
 
 // keyMessageWrite gives a write that carries a message, and names no key, the key it is saved under
@@ -90,7 +91,7 @@ func (l *branchWorkerEventLoop) closeForAnotherMessage(event *Event, rekey bool)
 	if window == nil {
 		if rekey {
 			// The window the write adopted closed for another reason, a path conflict say: the
-			// message keys a window of its own, and the author's other writes stay out of it.
+			// message saves the window without a key, unless another window holds the object.
 			event.ChangeKey = l.windows.changeKeyForMessage(*event)
 		}
 		return false

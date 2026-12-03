@@ -106,6 +106,9 @@ func TestAttachAuthor_RecordsTheRequestItLinked(t *testing.T) {
 
 			want := tc.want
 			want.Retained, want.UID, want.ResourceVersion, want.Source = true, "uid-1", "101", "default/local"
+			if tc.resolver != nil && tc.want.Match != git.MatchAbsent {
+				want.Username = "alice" // who attribution named
+			}
 			assert.Equal(t, []git.ObservedRequest{want}, event.Requests)
 		})
 	}

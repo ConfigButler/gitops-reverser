@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1233,10 +1234,14 @@ type branchWorkerEventLoop struct {
 	holdTimer      *time.Timer
 }
 
-// commitWindowDefaults are a GitTarget's commit window timers when it declares none.
+// commitWindowDefaults are a GitTarget's commit window settings: its timers, the defaults when it
+// declares none, and whether its writers share windows.
 type commitWindowDefaults struct {
 	idleTimeout time.Duration
 	maxDuration time.Duration
+	// shared is spec.commit.grouping "Shared": a window of the GitTarget takes every resolved author's
+	// writes of its change key (window_sharing.go).
+	shared bool
 }
 
 func newBranchWorkerEventLoop(w *BranchWorker, defaultIdleTimeout time.Duration) *branchWorkerEventLoop {
@@ -1447,6 +1452,9 @@ func (l *branchWorkerEventLoop) appendLiveEvent(event Event) {
 			timers, sources, spec := l.w.commitWindowWithSources(
 				l.w.ctx, event.GitTargetName, event.GitTargetNamespace, l.defaultWindow)
 			window.gitTargetUID, window.gitTargetGeneration = spec.uid, spec.generation
+			// Snapshotted with the timers: a change of the setting is a new generation of the GitTarget,
+			// which closes this window (handleTargetChange), so no window mixes the two modes.
+			window.shared = timers.shared && event.Attribution == AttributionResolved
 			window.timers = windowTimers{
 				idle:  timers.idleTimeout,
 				maxAt: l.w.now().Add(timers.maxDuration),
@@ -1470,12 +1478,13 @@ func (l *branchWorkerEventLoop) appendLiveEvent(event Event) {
 		}
 		window.lastWriteAt = l.w.now()
 		l.windows.charge(window, eventRetainedCharge(&stored))
+		joined := window.noteWriter(event)
 		// Before the timers are looked at, and before the write is recorded with them, a save the write
 		// carried holds its window open; and before a waiting request is attached, so the window keeps
 		// the message written with its content: a window a save was filed for is that save's
 		// request's (awaitsFiledRequest).
 		l.fileCarriedSave(window, event)
-		l.recordWindowWrite(window, event, opened)
+		l.recordWindowWrite(window, event, opened, joined)
 
 		if opened {
 			// A waiting CommitRequest gets the new window BEFORE anything can close it: before the
@@ -1487,6 +1496,13 @@ func (l *branchWorkerEventLoop) appendLiveEvent(event Event) {
 			l.attachWaitingCommitRequests()
 			if !l.windows.isOpen(window) {
 				return // the attached request's maxDuration: 0s closed it already
+			}
+		} else if joined && window.pendingCR == nil {
+			// A new co-author of a shared window may save it now: a request of theirs waiting for the
+			// window attaches before anything can close it, as it would to a window they opened.
+			l.attachWaitingCommitRequests()
+			if !l.windows.isOpen(window) {
+				return
 			}
 		}
 
@@ -1753,6 +1769,8 @@ func (l *branchWorkerEventLoop) finalizeWindow(window *openWindow, reason window
 	}
 	pendingWrite.CommitMessage = effectiveMessage
 	pendingWrite.ChangeKey = window.ChangeKey
+	pendingWrite.WindowAuthor = window.authorInfo
+	pendingWrite.CoAuthors = slices.Clone(window.coAuthors)
 	pendingCR, proceed := l.gateBuiltWindow(window, pendingCR, pendingWrite.Target(), reason)
 	if !proceed {
 		return
@@ -3287,6 +3305,7 @@ func (w *BranchWorker) commitWindowWithSources(
 	}
 	spec := targetSpec{uid: string(target.UID), generation: target.Generation}
 	resolved := fallback
+	resolved.shared = target.SharedWindows()
 	if target.Spec.Commit == nil || target.Spec.Commit.Window == nil {
 		return resolved, sources, spec
 	}

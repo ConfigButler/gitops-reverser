@@ -28,6 +28,8 @@ type record struct {
 	// could not read it. When set, the record is owned by that GitTarget, never by one recreated in
 	// its name; when empty, by whichever GitTarget holds the name when the record is created.
 	gitTargetUID string
+	// shared is set for a window several people may write in: each request names who made it.
+	shared bool
 
 	status v1alpha3.CommitWindowStatus
 	// objects are the window's objects in the order they were first written; index finds one by key.
@@ -68,6 +70,7 @@ func newRecord(update git.WindowUpdate, seq uint64) *record {
 		id:           update.ID,
 		gitTarget:    update.GitTarget,
 		gitTargetUID: update.GitTargetUID,
+		shared:       update.Shared,
 		index:        map[git.WindowObjectKey]int{},
 		requests:     map[requestIdentity]bool{},
 		seq:          seq,
@@ -98,6 +101,11 @@ func (r *record) apply(update git.WindowUpdate) {
 	case git.WindowOpened, git.WindowWrite:
 		if update.Write != nil {
 			r.addWrite(update.Write)
+		}
+		if update.CoAuthor != "" {
+			r.status.CoAuthors = append(r.status.CoAuthors, v1alpha3.CommitWindowAuthor{
+				Username: update.CoAuthor, Attribution: v1alpha3.CommitWindowAttributionResolved,
+			})
 		}
 	case git.WindowAttached:
 		if req := update.Request; req != nil {
@@ -156,6 +164,9 @@ func (r *record) addWrite(write *git.WindowWriteRecord) {
 		request := v1alpha3.CommitWindowObjectRequest{
 			AuditID: observed.AuditID, Match: string(observed.Match), Strength: strength(observed.Strength()),
 			ResourceVersion: observed.ResourceVersion,
+		}
+		if r.shared {
+			request.Username = observed.Username
 		}
 		if !holdsRequest(object.Requests, request) {
 			object.Requests = append(object.Requests, request)

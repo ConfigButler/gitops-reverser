@@ -12,7 +12,8 @@ import (
 // commitWindows is the set of commit windows a branch worker holds open, and what they are charged.
 // Every path that reads a window says which one it means, or all of them.
 //
-// Several windows may be open side by side, one per GitTarget, author and change key, while their
+// Several windows may be open side by side, one per GitTarget, author and change key (one per GitTarget
+// and change key where writers share windows, window_sharing.go), while their
 // footprints are proven not to overlap (footprint.go, docs/design/concurrent-author-windows.md). A write that
 // cannot be admitted beside a window closes that window first (blocking). Windows that one trigger
 // closes close oldest first, by the sequence number each took when it opened, never by map order or
@@ -67,12 +68,13 @@ func (s *commitWindows) open(e Event, writer eventContentWriter, now time.Time) 
 }
 
 // forWrite returns the open window the write e joins, or nil when it must open one: the window of its
-// author and change key. A keyless write of an object one of its author's keyed windows holds joins
-// that window instead: its content is in the object's version anyway, and the trailers account for it.
+// author and change key, or, in a GitTarget whose writers share windows, of its change key alone
+// (window_sharing.go). A keyless write of an object a keyed window it may join holds joins that window
+// instead: its content is in the object's version anyway, and the trailers account for it.
 func (s *commitWindows) forWrite(e Event) *openWindow {
 	if e.ChangeKey == "" {
 		for _, w := range s.windows {
-			if w.ChangeKey != "" && w.sameAuthor(e) && w.holds(e) {
+			if w.ChangeKey != "" && w.admits(e) && w.holds(e) {
 				return w
 			}
 		}
@@ -106,12 +108,12 @@ func (s *commitWindows) forRequest(p *pendingCommitRequest) *openWindow {
 	return nil
 }
 
-// ofChange returns the open window of the request's change: its GitTarget, author and change key,
-// whichever request it is reserved for. It is the window a request that asks for the Next window
-// closes; forRequest is the one it may attach to.
+// ofChange returns the open window of the request's change: its GitTarget, author and change key, or a
+// shared window of the key its author wrote in, whichever request it is reserved for. It is the window
+// a request that asks for the Next window closes; forRequest is the one it may attach to.
 func (s *commitWindows) ofChange(p *pendingCommitRequest) *openWindow {
 	for _, w := range s.windows {
-		if p.sameAuthorAs(w) && p.changeKey == w.ChangeKey {
+		if p.saves(w) && p.changeKey == w.ChangeKey {
 			return w
 		}
 	}
@@ -119,15 +121,15 @@ func (s *commitWindows) ofChange(p *pendingCommitRequest) *openWindow {
 }
 
 // foreignTo returns the oldest open window of another author on the request's GitTarget, while none
-// the request may attach to is open, or nil. A window of the request's own author stands in no other
-// author's way, whatever its change key, and a window of another GitTarget never holds the request's
-// edits: it commits within its own folder.
+// the request may attach to is open, or nil. A window of the request's own author, or a shared one it
+// wrote in, stands in no other author's way, whatever its change key, and a window of another GitTarget
+// never holds the request's edits: it commits within its own folder.
 func (s *commitWindows) foreignTo(p *pendingCommitRequest) *openWindow {
 	if s.forRequest(p) != nil {
 		return nil
 	}
 	for _, w := range s.windows {
-		if w.GitTarget == p.gitTargetName && w.GitTargetNamespace == p.gitTargetNamespace && !p.sameAuthorAs(w) {
+		if w.GitTarget == p.gitTargetName && w.GitTargetNamespace == p.gitTargetNamespace && !p.saves(w) {
 			return w
 		}
 	}

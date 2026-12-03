@@ -105,25 +105,40 @@ const maxEarlierWindowsPerChange = 10
 const maxRememberedChanges = 256
 
 // changeID is a change: its key, written by one author to one GitTarget. Two authors who use one key
-// have two changes, and so does one key used in two GitTargets.
+// have two changes, and so does one key used in two GitTargets. Where writers share windows, a change
+// is its key in its GitTarget, whoever writes it: shared is set and author is empty.
 type changeID struct {
 	gitTargetName      string
 	gitTargetNamespace string
 	author             string
 	namesActor         bool
+	shared             bool
 	key                string
 }
 
 // changeOf is the change a window collects, by the comparison a CommitRequest matches it with.
 func changeOf(w *openWindow) changeID {
+	if w.shared {
+		return changeID{
+			gitTargetName: w.GitTarget, gitTargetNamespace: w.GitTargetNamespace, namesActor: true, shared: true,
+			key: w.ChangeKey,
+		}
+	}
 	return changeID{
 		gitTargetName: w.GitTarget, gitTargetNamespace: w.GitTargetNamespace, author: w.Author,
 		namesActor: w.Attribution.NamesActor(), key: w.ChangeKey,
 	}
 }
 
-// change is the change a request finishes.
+// change is the change a request finishes: the shared change of its key once it attached to a shared
+// window, its author's otherwise.
 func (p *pendingCommitRequest) change() changeID {
+	if p.sharedChange {
+		return changeID{
+			gitTargetName: p.gitTargetName, gitTargetNamespace: p.gitTargetNamespace, namesActor: true,
+			shared: true, key: p.changeKey,
+		}
+	}
 	return changeID{
 		gitTargetName: p.gitTargetName, gitTargetNamespace: p.gitTargetNamespace, author: p.author.Username,
 		namesActor: p.attribution.NamesActor(), key: p.changeKey,

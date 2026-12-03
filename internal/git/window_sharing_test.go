@@ -1,0 +1,318 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package git
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
+)
+
+// The tests here pin window_sharing.go: spec.commit.grouping "Shared" takes the person out of a
+// window's key, so people who write in one GitTarget share its windows, keyed or not.
+
+// newSharingFixture is newAdmissionFixture with its GitTarget's writers sharing windows.
+func newSharingFixture(t *testing.T, slug string) *echoFixture {
+	t.Helper()
+	f := newAdmissionFixture(t, slug, nil)
+	bumpGitTarget(f, echoTarget, func(target *configv1alpha3.GitTarget) {
+		target.Spec.Commit = &configv1alpha3.GitTargetCommitSpec{Grouping: configv1alpha3.CommitGroupingShared}
+	})
+	return f
+}
+
+// writeAs is author's write of the ConfigMap name to value under key, attributed to them, as the watch
+// hands it over: the request it was linked to names them too.
+func (f *echoFixture) writeAs(author, key, name, value string) {
+	event := attributedEcho(name, value)
+	event.UserInfo.Username = author
+	event.ChangeKey = key
+	event.Requests[0].Username = author
+	f.writeWindow(event)
+}
+
+// sharedReq is name's save of key by author, attributed to them, that waits and collects for an hour.
+func sharedReq(name, author, key string) *AttachCommitRequest {
+	req := keyedReq(name, author, key)
+	req.Attribution = AttributionResolved
+	return req
+}
+
+func coAuthorsOf(w *openWindow) []string {
+	var names []string
+	for _, user := range w.coAuthors {
+		names = append(names, user.Username)
+	}
+	return names
+}
+
+// lastCommit is the author line and message of the worker's last commit, before it is pushed.
+func (f *echoFixture) lastCommit() (string, string) {
+	f.t.Helper()
+	out := gitIn(f.t, f.worker.repoPath(), "log", "-1", "--format=%an <%ae>%n%B")
+	authorLine, message, _ := strings.Cut(out, "\n")
+	return authorLine, message
+}
+
+// Two people editing one ConfigMap, neither with a key, get one window and one commit: the first
+// writer is its author, the other a co-author, and the object holds the last write.
+func TestWindowSharing_TwoPeopleEditingOneObjectShareAWindow(t *testing.T) {
+	f := newSharingFixture(t, "sharing-one-object")
+
+	f.writeAs("alice", "", "x", "x2")
+	f.writeAs("bob", "", "x", "x3")
+	f.writeAs("alice", "", "x", "x4")
+	f.writeAs("bob", "", "z", "z2")
+
+	window := f.loop.windows.only()
+	require.NotNil(t, window, "one window for both")
+	assert.True(t, window.shared)
+	assert.Equal(t, "alice", window.Author, "the first writer")
+	assert.Equal(t, []string{"bob"}, coAuthorsOf(window), "each other person once")
+
+	f.closeNow(window)
+	authorLine, message := f.lastCommit()
+	assert.Equal(t, "alice <alice@noreply.cluster.local>", authorLine)
+	assert.True(t, strings.HasSuffix(strings.TrimSpace(message),
+		"Audit-Unattributed-Count: 0\nCo-authored-by: bob <bob@noreply.cluster.local>"),
+		"the co-author ends the trailer block\n%s", message)
+	f.loop.pushPending()
+	assert.Equal(t, echoDocument("x", "x4"), f.onMain(echoFile("x")))
+	assert.Equal(t, echoDocument("z", "z2"), f.onMain(echoFile("z")))
+}
+
+// Without the setting, nothing changes: a write of another person to an object a window holds closes
+// that window first, and each commit has one author.
+func TestWindowSharing_PerAuthorKeepsAWindowPerPerson(t *testing.T) {
+	f := newAdmissionFixture(t, "sharing-per-author", nil)
+
+	f.writeAs("alice", "", "x", "x2")
+	f.writeAs("bob", "", "x", "x3")
+
+	window := f.loop.windows.only()
+	require.NotNil(t, window)
+	assert.False(t, window.shared)
+	assert.Equal(t, "bob", window.Author, "alice's window closed for bob's write (path_conflict)")
+	assert.Empty(t, window.coAuthors)
+	closed := f.loop.pendingWrites[len(f.loop.pendingWrites)-1]
+	assert.Equal(t, "alice", closed.Author())
+	assert.Empty(t, closed.CoAuthors)
+}
+
+// A key still splits: writes of one key share its window whoever writes them, a write without a key of
+// an object the keyed window holds joins it, and another key is another window.
+func TestWindowSharing_AKeyIsOneChangeWhoeverWritesIt(t *testing.T) {
+	f := newSharingFixture(t, "sharing-keyed")
+
+	f.writeAs("alice", "checkout-limits", "x", "x2")
+	f.writeAs("bob", "checkout-limits", "z", "z2")
+	f.writeAs("carol", "", "x", "x3")
+	require.Len(t, f.loop.windows.all(), 1, "carol's keyless write of x joined the change that holds x")
+	window := f.loop.windows.only()
+	assert.Equal(t, "checkout-limits", window.ChangeKey)
+	assert.Equal(t, []string{"bob", "carol"}, coAuthorsOf(window), "in the order of their first write")
+
+	f.writeAs("dave", "rollout", "q", "q3")
+	assert.Equal(t, []string{"alice/checkout-limits", "dave/rollout"}, keysOf(f.loop.windows.all()))
+}
+
+// Only a resolved author shares: a write nobody was named for has no one to credit, and keeps a window
+// of its own.
+func TestWindowSharing_AnUnresolvedWriteKeepsAWindowOfItsOwn(t *testing.T) {
+	f := newSharingFixture(t, "sharing-unresolved")
+
+	f.writeAs("alice", "", "x", "x2")
+	unresolved := echoEvent("z", "z2")
+	unresolved.UserInfo.Username = ""
+	unresolved.Attribution = AttributionUnresolved
+	f.writeWindow(unresolved)
+
+	open := f.loop.windows.all()
+	require.Len(t, open, 2)
+	assert.True(t, open[0].shared)
+	assert.False(t, open[1].shared, "an unresolved window never shares")
+	assert.Empty(t, open[0].coAuthors)
+}
+
+// Anyone who wrote in the window may save it: the save's message is the commit's, the author stays
+// the first writer, and the saver is credited only as the co-author they already were.
+func TestWindowSharing_ACoAuthorSavesTheSharedWindow(t *testing.T) {
+	f := newSharingFixture(t, "sharing-co-author-saves")
+
+	f.writeAs("alice", "", "x", "x2")
+	f.writeAs("bob", "", "z", "z2")
+	serviceAttach(f.loop, sharedReq("save-bob", "bob", ""))
+	window := f.loop.windows.only()
+	require.NotNil(t, window.pendingCR, "bob's save attached")
+
+	f.closeNow(window)
+	f.loop.pushPending()
+	assert.Equal(t, FinalizeCommitted, keyedOutcome(t, f.worker, "save-bob").Outcome)
+	out := gitIn(t, f.repoDir, "log", "-1", "--format=%an%n%B", "main")
+	assert.True(t, strings.HasPrefix(out, "alice\nsave save-bob\n"), out)
+	assert.Equal(t, 1, strings.Count(out, "Co-authored-by:"), out)
+	assert.Contains(t, out, "Co-authored-by: bob <bob@noreply.cluster.local>")
+}
+
+// A save from someone who wrote nothing in the window would put their message on other people's
+// commit: it does not attach, and ends WindowMismatch, as a save of another person's window does.
+func TestWindowSharing_ASaveFromSomeoneWhoWroteNothingIsRefused(t *testing.T) {
+	f := newSharingFixture(t, "sharing-non-participant")
+
+	f.writeAs("alice", "", "x", "x2")
+	serviceAttach(f.loop, sharedReq("save-carol", "carol", ""))
+	window := f.loop.windows.only()
+	require.NotNil(t, window)
+	assert.Nil(t, window.pendingCR, "carol wrote nothing in it")
+
+	f.loop.pendingCRs[commitRequestID{Namespace: "default", Name: "save-carol", UID: "uid-save-carol"}].
+		attachDeadline = time.Now().Add(-time.Millisecond)
+	f.loop.endWake(0)
+	assert.Equal(t, FinalizeWindowMismatch, keyedOutcome(t, f.worker, "save-carol").Outcome)
+}
+
+// A save made before its author's first write waits; the write makes them a co-author, and the save
+// attaches at once, before anything can close the window.
+func TestWindowSharing_AWaitingSaveAttachesWhenItsAuthorJoins(t *testing.T) {
+	f := newSharingFixture(t, "sharing-waiting-save")
+
+	f.writeAs("alice", "", "x", "x2")
+	serviceAttach(f.loop, sharedReq("save-carol", "carol", ""))
+	require.Nil(t, f.loop.windows.only().pendingCR)
+
+	f.writeAs("carol", "", "z", "z2")
+	window := f.loop.windows.only()
+	require.NotNil(t, window.pendingCR)
+	assert.Equal(t, "save-carol", window.pendingCR.Name)
+	assert.Equal(t, []string{"carol"}, coAuthorsOf(window))
+}
+
+// The window carries one message: while one participant's save holds it, another's is refused, as a
+// person's second save of their own change is.
+func TestWindowSharing_ASecondSaveOfTheSharedWindowIsSaveInProgress(t *testing.T) {
+	f := newSharingFixture(t, "sharing-second-save")
+
+	f.writeAs("alice", "checkout-limits", "x", "x2")
+	f.writeAs("bob", "checkout-limits", "z", "z2")
+	serviceAttach(f.loop, sharedReq("save-alice", "alice", "checkout-limits"))
+	serviceAttach(f.loop, sharedReq("save-bob", "bob", "checkout-limits"))
+
+	assert.Equal(t, "save-alice", f.loop.windows.only().pendingCR.Name)
+	assert.Equal(t, FinalizeSaveInProgress, keyedOutcome(t, f.worker, "save-bob").Outcome)
+}
+
+// attach: Next from a participant closes the shared window of the change under what it holds, and
+// attaches to the next window of the key, which is the change again.
+func TestWindowSharing_AttachNextClosesTheSharedWindowOfItsChange(t *testing.T) {
+	f := newSharingFixture(t, "sharing-attach-next")
+
+	f.writeAs("alice", "checkout-limits", "x", "x2")
+	f.writeAs("bob", "checkout-limits", "z", "z2")
+	next := sharedReq("save-bob", "bob", "checkout-limits")
+	next.Attach = configv1alpha3.AttachNext
+	serviceAttach(f.loop, next)
+	assert.Empty(t, f.loop.windows.all(), "bob's Next closed the window he wrote in")
+
+	f.writeAs("bob", "checkout-limits", "x", "x3")
+	window := f.loop.windows.only()
+	require.NotNil(t, window.pendingCR)
+	assert.Equal(t, "save-bob", window.pendingCR.Name)
+	assert.Equal(t, "bob", window.Author, "the next window's first writer")
+}
+
+// A message carried on a write saves the shared window the write joins, with everyone's writes in it:
+// a co-author's annotation is the change's message.
+func TestWindowSharing_AMessageOnACoAuthorsWriteSavesTheSharedWindow(t *testing.T) {
+	f, filer := newFilingFixture(t, "sharing-message")
+	bumpGitTarget(f, echoTarget, func(target *configv1alpha3.GitTarget) {
+		target.Spec.Commit = &configv1alpha3.GitTargetCommitSpec{Grouping: configv1alpha3.CommitGroupingShared}
+	})
+
+	f.writeAs("alice", "", "x", "x2")
+	annotated := carrying(attributedEcho("z", "z2"), "add z for the peak", MessageFromCommitMessage)
+	annotated.UserInfo.Username = "bob"
+	f.writeWindow(annotated)
+
+	window := f.loop.windows.only()
+	require.NotNil(t, window, "bob's annotated write joined alice's window")
+	require.Len(t, filer.filed, 1)
+	assert.Equal(t, window.name, filer.filed[0].Window)
+	assert.Equal(t, "bob", filer.filed[0].Author.Username)
+	assert.Empty(t, filer.filed[0].ChangeKey)
+}
+
+// The setting is taken when a window opens. Changing it is a new spec of the GitTarget, which closes
+// the windows opened under the old one, so no window ever mixes the two.
+func TestWindowSharing_ChangingTheSettingClosesTheOpenWindows(t *testing.T) {
+	f := newSharingFixture(t, "sharing-flip")
+
+	f.writeAs("alice", "", "x", "x2")
+	f.writeAs("bob", "", "z", "z2")
+	require.True(t, f.loop.windows.only().shared)
+
+	bumpGitTarget(f, echoTarget, func(target *configv1alpha3.GitTarget) {
+		target.Spec.Commit.Grouping = configv1alpha3.CommitGroupingPerAuthor
+	})
+	assert.Empty(t, f.loop.windows.all())
+	closed := f.loop.pendingWrites[len(f.loop.pendingWrites)-1]
+	assert.Equal(t, []UserInfo{{Username: "bob"}}, closed.CoAuthors,
+		"the closed window keeps the credit it collected")
+
+	f.writeAs("alice", "", "x", "x3")
+	f.writeAs("bob", "", "q", "q3")
+	open := f.loop.windows.all()
+	require.Len(t, open, 2, "a window per person again")
+	assert.False(t, open[0].shared)
+}
+
+// The co-authors are appended after the rendered message, whatever the template prints: in its last
+// trailer block when it ends with one, as a block of their own otherwise. The message is kept byte for
+// byte before them.
+func TestWithCoAuthors(t *testing.T) {
+	bob := UserInfo{Username: "bob"}
+	carol := UserInfo{Username: "carol", DisplayName: "Carol Jones", Email: "carol@example.com"}
+	for _, tc := range []struct {
+		name, message, want string
+		coAuthors           []UserInfo
+	}{
+		{"no co-authors leaves the message alone", "fix\n", "fix\n", nil},
+		{"a subject alone gets a block of its own", "fix the limits\n", "fix the limits\n\n" +
+			"Co-authored-by: bob <bob@noreply.cluster.local>\n", []UserInfo{bob}},
+		{"a trailer block is joined", "fix\n\nChange: checkout\nAudit-Strong-Count: 1\n",
+			"fix\n\nChange: checkout\nAudit-Strong-Count: 1\n" +
+				"Co-authored-by: bob <bob@noreply.cluster.local>\n" +
+				"Co-authored-by: Carol Jones <carol@example.com>\n", []UserInfo{bob, carol}},
+		{"a last paragraph of prose is not a trailer block", "fix\n\nsee: the ticket\nand more\n",
+			"fix\n\nsee: the ticket\nand more\n\nCo-authored-by: bob <bob@noreply.cluster.local>\n",
+			[]UserInfo{bob}},
+		{"a one-paragraph message that looks like a trailer is a subject", "Fix: limits",
+			"Fix: limits\n\nCo-authored-by: bob <bob@noreply.cluster.local>", []UserInfo{bob}},
+		{"an empty message is the lines alone", "", "Co-authored-by: bob <bob@noreply.cluster.local>",
+			[]UserInfo{bob}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, withCoAuthors(tc.message, tc.coAuthors))
+		})
+	}
+}
+
+// A template that prints no trailers still credits the co-authors: the operator appends them after it.
+func TestWindowSharing_ATemplateCannotLeaveTheCoAuthorsOut(t *testing.T) {
+	config := ResolveCommitConfig(nil)
+	config.Message.LiveTemplate = "{{.Author}} changed {{.Count}}"
+	write := PendingWrite{
+		Kind:         PendingWriteCommit,
+		Events:       []Event{makeEvent("api")},
+		WindowAuthor: UserInfo{Username: "alice"},
+		CoAuthors:    []UserInfo{{Username: "bob"}},
+		CommitConfig: config,
+	}
+	message, _, _, err := write.commitMetadata()
+	require.NoError(t, err)
+	assert.Equal(t, "alice changed 1\n\nCo-authored-by: bob <bob@noreply.cluster.local>", message)
+}

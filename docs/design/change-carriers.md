@@ -305,7 +305,7 @@ The message is `configbutler.ai/commit-message` when the write set it, and other
 | --- | --- |
 | A key in `Audit-ID` (the pattern of part 1) | That key, whatever the annotations say |
 | A key annotation | That key |
-| A message only | See [part 3](#the-rule): the author's open keyless window when it holds the object, or else `msg-` and the first 16 hex digits of the message's SHA-256 |
+| A message only | See [part 3](#the-rule): the author's open window that holds the object, or else none: the author's keyless window |
 | Nothing | None: today's rules |
 
 The header wins because it belongs to one request, and a program set it; an annotation can come
@@ -359,8 +359,9 @@ Which window it saves, for a message without a key from `Audit-ID` or a key anno
   makes the two writes of `kubectl scale --record` one commit, and `kubectl annotate` right after a
   change save that change. It is the rule that a keyless write joins the change holding its object,
   read the other way round.
-- **Otherwise a window of its own, keyed by the message**, so writes with the same sentence are one
-  change and the author's other writes stay out.
+- **Otherwise the author's keyless window**, with whatever they wrote in it without a key, as
+  `git commit` takes what was staged. The first build keyed such a window by the message
+  (`msg-` and 16 hex digits of its SHA-256); that is gone, see [as built](#as-built).
 
 Within one window there is at most one message:
 
@@ -383,8 +384,6 @@ kind: CommitRequest
 metadata:
   name: shop-main-20261202-101500-a        # the window's CommitWindow name
   namespace: team-shop
-  labels:
-    configbutler.ai/change-key: msg-3f2a9c41d07be815
   annotations:
     configbutler.ai/filed-for-write: 0b7c4e1a-...   # the audit ID of the write that carried it
     configbutler.ai/message-from: commit-message    # or change-cause
@@ -392,8 +391,7 @@ metadata:
     - kind: GitTarget                      # as a CommitWindow is owned
 spec:
   gitTargetRef: {name: shop-main}
-  changeKey: msg-3f2a9c41d07be815
-  message: scale checkout to 6 for the peak (INC-4211)
+  message: scale checkout to 6 for the peak (INC-4211)   # changeKey only when the write named one
 ```
 
 From then on the ordinary `CommitRequest` machinery serves it: status, `Ready` reasons, the link to
@@ -454,8 +452,7 @@ chore: sync 3 resources in change checkout-limits
 `.ChangeKey` is template data already (#504) and documented in
 [commit-messages.md](../commit-messages.md#template-fields), but `liveTemplate`'s field
 description in the CRD does not list it; that gets fixed in the same change. The `Change` trailer
-stays. A save with a message replaces the subject anyway, so derived `msg-` keys appear only in the
-trailer.
+stays. A save with a message replaces the subject anyway.
 
 The vocabulary is fixed by [definitions.md](../definitions.md): the key is the **change key**, and a
 window is keyed by `GitTarget`, author and change key. The template field stays `.ChangeKey`.
@@ -494,6 +491,11 @@ Each changes [configuration.md](../configuration.md#saving-one-change-of-several
 
 The four parts landed in one pull request, with these departures from the text above:
 
+- **No key is made up for a message** (changed with [shared change windows](shared-change-windows.md)).
+  A message-only write that no open window holds the object of saves its author's keyless window,
+  instead of a window keyed `msg-<hash>`. A derived key was a name nobody chose, and under shared
+  windows two people who typed the same sentence would have joined one change. A person keeps a
+  change apart with `configbutler.ai/change-key`.
 - **The `CommitRequest` is created through the API, and the worker holds the window for it.** The
   worker hands the save to a filer, which creates the object off the worker's queue; the
   `CommitRequest` reconciler serves it from its watch, so the queue order is no longer exact. What

@@ -199,6 +199,12 @@ type CommitWindowObjectRequest struct {
 	// ResourceVersion is the version of the object the request produced.
 	// +optional
 	ResourceVersion string `json:"resourceVersion,omitempty"`
+
+	// Username is who made the request, when the window's GitTarget shares
+	// windows (spec.commit.grouping "Shared"). Omitted on a window of one
+	// author, where status.author made every request.
+	// +optional
+	Username string `json:"username,omitempty"`
 }
 
 // CommitWindowObject is one Kubernetes object the window's writes changed.
@@ -370,9 +376,18 @@ type CommitWindowStatus struct {
 	Branch string `json:"branch,omitempty"`
 
 	// Author is who made the window's writes, established from the audit
-	// event of the write that opened it.
+	// event of the write that opened it. In a shared window it is the first
+	// writer, and status.coAuthors are the others.
 	// +optional
 	Author *CommitWindowAuthor `json:"author,omitempty"`
+
+	// CoAuthors are the other people who wrote in the window, in the order of
+	// their first write, when its GitTarget shares windows
+	// (spec.commit.grouping "Shared"). The commit names each in a
+	// Co-authored-by trailer. Omitted when status.author made every write.
+	// +optional
+	// +listType=atomic
+	CoAuthors []CommitWindowAuthor `json:"coAuthors,omitempty"`
 
 	// ChangeKey is the change the window collects: the key its author's
 	// writes carried in their Audit-ID header. One change may have several

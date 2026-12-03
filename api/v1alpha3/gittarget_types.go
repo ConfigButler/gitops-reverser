@@ -262,6 +262,46 @@ type GitTargetCommitSpec struct {
 	// ChangeKey sets how a write's Audit-ID names the change it belongs to.
 	// +optional
 	ChangeKey *ChangeKeySpec `json:"changeKey,omitempty"`
+
+	// One window per change, whoever writes it, is the whole of the shared mode: author and
+	// co-authors follow from the order of the writes, so a commit stays explainable from the queue.
+	// A mode rather than a list of grouping dimensions, because dropping the author is the only
+	// choice that merges people; every other dimension only splits windows. See
+	// docs/design/shared-change-windows.md.
+
+	// Grouping decides whose writes share a commit window:
+	//
+	// - "PerAuthor": each person's writes have windows of their own. A write
+	//   to an object another person's open window holds closes that window
+	//   first, so each commit has one author.
+	// - "Shared": people share windows. Writes with one change key share its
+	//   window, and writes without a key share one window too; a write
+	//   without a key to an object a keyed window holds joins that window.
+	//   The first writer is the commit's author, and everyone else who wrote
+	//   in it gets a Co-authored-by trailer. Any of them can save the
+	//   window; a save from someone who wrote nothing in it is refused.
+	//
+	// Omitted, "PerAuthor". Only writes whose author is known share a window.
+	// Changing it closes the windows already open.
+	// +optional
+	Grouping CommitGrouping `json:"grouping,omitempty"`
+}
+
+// CommitGrouping decides whose writes share a commit window.
+// +kubebuilder:validation:Enum=PerAuthor;Shared
+type CommitGrouping string
+
+const (
+	// CommitGroupingPerAuthor gives each author windows of their own.
+	CommitGroupingPerAuthor CommitGrouping = "PerAuthor"
+	// CommitGroupingShared lets several authors write in one window.
+	CommitGroupingShared CommitGrouping = "Shared"
+)
+
+// SharedWindows reports whether the GitTarget's writers share commit windows
+// (spec.commit.grouping "Shared").
+func (g *GitTarget) SharedWindows() bool {
+	return g != nil && g.Spec.Commit != nil && g.Spec.Commit.Grouping == CommitGroupingShared
 }
 
 // ChangeKeySpec sets how a write's Audit-ID header names its change key.

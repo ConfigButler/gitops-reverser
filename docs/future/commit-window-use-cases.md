@@ -135,13 +135,10 @@ they do not hold the release back; they ship in whichever release follows their 
    with measured costs. Use those results to choose the next G1 or G2 increment. Planning without
    touching the live checkout is also where the planner can be split into parts reused by the
    worker, which keeps its one owner of the branch.
-4. **Shared change windows**, once a client asks for them
-   ([shared-change-windows.md](../design/shared-change-windows.md)). The proposal states one rule
-   for keyless writes now (a participant's keyless write of an object the window holds joins it;
-   nothing else keyless shares) and that per-object credit lasts only as long as the record. Still
-   to settle before building: a safe `Co-authored-by` name when the username is the fallback, what
-   the trailers claim to list, whether the default template prints per-object credit, and a test
-   per transition (participant checks, `attach: Next`, a grouping change with windows open).
+4. **Shared change windows**: built, with `spec.commit.grouping: Shared`
+   ([shared-change-windows.md](../design/shared-change-windows.md#as-built)). Keyless writes share
+   too, so two people editing one object get one commit; the first writer authors it, and the others
+   are `Co-authored-by` lines no template can drop.
 
 Later, and on its own: the annotation carrier (gitops-api ask #48), a `ValidatingAdmissionPolicy`
 that copies a key or reason into the write's audit annotations, for clients that can't set headers.

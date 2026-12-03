@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package git
+
+import (
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// A GitTarget whose writers share windows (spec.commit.grouping "Shared",
+// docs/design/shared-change-windows.md) keys its windows by GitTarget and change key alone: every
+// resolved author's writes of one key share its window, and writes without a key share the window
+// without one. A write without a key of an object a keyed window holds joins that window, whoever
+// wrote the object, as it joins its own author's keyed window in a GitTarget of one author per window.
+//
+// The window's first writer is its commit's author, fixed when it opens. Everyone else who wrote in it
+// is a co-author, in the order of their first write: the operator appends a Co-authored-by trailer for
+// each after the rendered message, so no template can leave them out. Any participant can save the
+// window; a save from someone who wrote nothing in it is refused, as a save of another author's window
+// is.
+//
+// Only resolved authors share. A write whose author was not found has no name to credit, and keeps a
+// window of its own, as in every GitTarget.
+
+// trailerCoAuthoredBy credits a co-author of a shared window: the key GitHub and GitLab read.
+const trailerCoAuthoredBy = "Co-authored-by"
+
+// admits reports whether the write e may be collected by the window, whatever its change key: a write of
+// the window's author, attribution and GitTarget, or, for a shared window, of any resolved author of
+// its GitTarget.
+func (w *openWindow) admits(e Event) bool {
+	if w == nil {
+		return false
+	}
+	if !w.shared {
+		return w.sameAuthor(e)
+	}
+	return e.Attribution == AttributionResolved &&
+		e.GitTargetName == w.GitTarget &&
+		e.GitTargetNamespace == w.GitTargetNamespace
+}
+
+// participates reports whether username wrote in the window: its author, or one of its co-authors.
+func (w *openWindow) participates(username string) bool {
+	if username == w.Author {
+		return true
+	}
+	return slices.ContainsFunc(w.coAuthors, func(u UserInfo) bool { return u.Username == username })
+}
+
+// noteWriter records the author of the write e, which the window just collected, and reports whether
+// they are a new co-author.
+func (w *openWindow) noteWriter(e Event) bool {
+	if !w.shared || w.participates(e.UserInfo.Username) {
+		return false
+	}
+	w.coAuthors = append(w.coAuthors, e.UserInfo)
+	return true
+}
+
+// saves reports whether the request's author may save the window, whatever its change key: the window
+// is of the request's GitTarget, and of its author, or, for a shared window, the author wrote in it.
+func (p *pendingCommitRequest) saves(w *openWindow) bool {
+	if p == nil || w == nil {
+		return false
+	}
+	if !w.shared {
+		return p.sameAuthorAs(w)
+	}
+	return p.gitTargetName == w.GitTarget && p.gitTargetNamespace == w.GitTargetNamespace &&
+		p.attribution.NamesActor() && w.participates(p.author.Username)
+}
+
+// coAuthorLines is a Co-authored-by line for each of users, signed the way the commit's author is
+// (authorName, authorEmail), in their order.
+func coAuthorLines(users []UserInfo) []string {
+	lines := make([]string, 0, len(users))
+	for _, user := range users {
+		lines = append(lines, fmt.Sprintf("%s: %s <%s>", trailerCoAuthoredBy, authorName(user), authorEmail(user)))
+	}
+	return lines
+}
+
+// trailerLine matches a line git reads as a trailer: a key of letters, digits and "-", then a colon.
+var trailerLine = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*:`)
+
+// withCoAuthors appends a Co-authored-by line for each of coAuthors to the rendered message. Git and the
+// forges read trailers from the message's last paragraph alone, so the lines join that paragraph when
+// every line of it is a trailer, and form a paragraph of their own otherwise. The message is kept byte
+// for byte before them, and its final line breaks after them.
+func withCoAuthors(message string, coAuthors []UserInfo) string {
+	if len(coAuthors) == 0 {
+		return message
+	}
+	lines := strings.Join(coAuthorLines(coAuthors), "\n")
+	body := strings.TrimRight(message, "\n")
+	end := message[len(body):]
+	if body == "" {
+		return lines + end
+	}
+	paragraphs := strings.Split(body, "\n\n")
+	last := strings.Split(paragraphs[len(paragraphs)-1], "\n")
+	trailers := len(paragraphs) > 1 && !slices.ContainsFunc(last, func(line string) bool {
+		return !trailerLine.MatchString(line)
+	})
+	if trailers {
+		return body + "\n" + lines + end
+	}
+	return body + "\n\n" + lines + end
+}

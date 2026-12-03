@@ -65,6 +65,12 @@ type WindowUpdate struct {
 	Author      string
 	Attribution AttributionOutcome
 	ChangeKey   string
+	// Shared is set on WindowOpened for a window several people may write in (window_sharing.go): its
+	// record names who made each request.
+	Shared bool
+	// CoAuthor is the person whose write just joined a shared window for the first time (WindowWrite):
+	// the window's next co-author.
+	CoAuthor string
 
 	// Timers are the timers in force, set on WindowOpened, WindowWrite and WindowAttached.
 	Timers *WindowTimersRecord
@@ -240,8 +246,9 @@ func windowTimersRecord(window *openWindow) *WindowTimersRecord {
 	return &record
 }
 
-// recordWindowWrite reports the write e, which opened window or joined it.
-func (l *branchWorkerEventLoop) recordWindowWrite(window *openWindow, e Event, opened bool) {
+// recordWindowWrite reports the write e, which opened window or joined it; coAuthor says it made its
+// author a co-author of the shared window.
+func (l *branchWorkerEventLoop) recordWindowWrite(window *openWindow, e Event, opened, coAuthor bool) {
 	kind := WindowWrite
 	if opened {
 		kind = WindowOpened
@@ -253,6 +260,10 @@ func (l *branchWorkerEventLoop) recordWindowWrite(window *openWindow, e Event, o
 		update.Branch, update.Author, update.Attribution = l.w.Branch, window.Author, window.Attribution
 		update.ChangeKey = window.ChangeKey
 		update.GitTargetUID = window.gitTargetUID
+		update.Shared = window.shared
+	}
+	if coAuthor {
+		update.CoAuthor = e.UserInfo.Username
 	}
 	l.w.recordWindow(update)
 }
