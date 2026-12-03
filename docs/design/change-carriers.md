@@ -542,13 +542,15 @@ The four parts landed in one pull request, with these departures from the text a
 - **Part 0 shrank to a note**: `kubernetes.io/change-cause` is not read from a Secret, and stays in
   its file like any other annotation.
 
-## Open questions
+## Questions, answered
 
-1. **The annotation names.** `configbutler.ai/commit-message` says what it does; a client team's
-   brief used `configbutler.ai/reason`, which says what the person means.
-2. **An annotation save's timer.** `maxDuration` 2s from the first annotated write covers one
-   `kubectl apply` of a folder. A slower apply splits into two commits with the same message.
-   Should an annotation save use the `GitTarget`'s idle timeout instead?
-3. **The policy on by default in the chart**, or opt-in.
-4. **The `CommitWindow`'s name in the template and a `Commit-Window` trailer**, so a commit points
-   at its record. The record is deleted after 48 hours, so the trailer would outlive what it names.
+1. **The annotation names:** `configbutler.ai/commit-message`, as built. It says what the
+   annotation does.
+2. **An annotation save's timer:** the target's own. A filed request takes the `GitTarget`'s
+   `idleTimeout` and `maxDuration` instead of the request default of a fixed 2s, so a slow
+   `kubectl apply` of a folder stays one commit, and an annotated write closes as an unannotated one
+   would. An annotation explains a write; it is not a "commit now" the way a person's save is.
+   Decided on 2026-12-03, built with the [grouping](commit-window-grouping.md#build-plan) change.
+3. **The policy is on by default in the chart** (`attribution.changePolicy.enabled: true`), as built.
+4. **No `Commit-Window` trailer for now.** The record is deleted after 48 hours, so the trailer
+   would outlive what it names, and nothing reads it yet.

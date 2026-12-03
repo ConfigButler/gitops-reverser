@@ -97,9 +97,9 @@ change. Clients never create or edit a `CommitWindow`:
 4. **It is the shape the API has followed throughout**: a `CommitRequest` finishes a change, the
    writes and the target's defaults decide grouping, and a `CommitWindow` only reports.
 
-The cost: a message cannot change while the window collects. A client that changes its mind withdraws
-its request and files another, since the spec is immutable. The design as considered is in this
-page's history, from #501.
+The cost: a message cannot change while the window collects. The message is fixed when the request
+is created. Clients keep editable drafts locally and submit the final message with the save. The
+design as considered is in this page's history, from #501.
 
 ## And the names?
 

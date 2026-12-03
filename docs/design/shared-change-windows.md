@@ -147,7 +147,7 @@ is the behavior `Exclusive` already has for every change.
   it, the second save is refused while the first holds the window, which is the honest answer: the
   window carries one message.
 - **`attach: Next`** binds to the next shared window of the key. The participant check runs when
-  the request would attach; see [open questions](#open-questions).
+  the request would attach; see [questions, answered](#questions-answered).
 
 ### What the commit says
 
@@ -179,7 +179,7 @@ record. A record's request lists are cut first when its status outgrows its size
 (`status.truncated`), and the record is deleted when its retention ends (48 hours by default). The
 `Audit-ID-*` trailers stay in Git, but they name requests, not people: once the record is gone,
 Git holds who took part (the author and co-authors) and not who changed which object. Keeping that
-in Git needs the template data of [open question 3](#open-questions).
+in Git needs the template data of [question 3](#questions-answered).
 
 ## Why a mode, and not a list of dimensions
 
@@ -279,20 +279,17 @@ Checked against [commit-window-use-cases.md](../future/commit-window-use-cases.m
    reader groups them. That is today. It leaves the save without a window to finish and the message
    on neither commit.
 
-## Open questions
+## Questions, answered
 
-1. **`attach: Next` on a shared key.** Should the request bind to the next window of the key that
-   its author opens or joins, or to the next window of the key whoever opens it, with the
-   participant check when it closes? The first is simpler to explain; the second lets a lead save a
-   change a colleague is about to start.
-2. **A save of a co-author's message.** Should the request template see who saved
-   (`.CommitRequest.Author`) when that is not the commit's author, so a team can print "saved by"?
-3. **Per-object credit in templates.** `.Resources[].Requests` could carry the username, so a
-   template can list "cm/b by Bob". Cheap, and the only way per-object credit outlives the record
-   (see [what the record says](#what-the-record-says)); should the default template print it on a
-   shared window?
-4. **A cap on co-authors.** No cap is proposed, as for trailers; the window's byte budget bounds the
-   requests, and so the people.
+1. **`attach: Next` on a shared key** binds to the next window its author opens or joins (as
+   built). A save from someone who has not written in a window closes nothing
+   ([grouping, S7](commit-window-grouping.md#sequences)).
+2. **"Saved by" in templates:** not now. Nobody has asked, and the request record names the saver.
+3. **Per-object credit in templates:** the data is there (`.Resources[].Requests[].Username`), and the
+   default template does not print it. Co-authors need no template: the operator appends a
+   `Co-authored-by` line after every template whenever a window has them, so they show with no
+   configuration.
+4. **A cap on co-authors:** a commit names at most eight people (as built).
 
 ## As built
 
