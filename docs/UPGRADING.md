@@ -964,8 +964,8 @@ A commit made before the target was suspended is still pushed, and its request r
 What behaves differently:
 
 - **A target's window now closes after at most `1m`**, even under continuous activity. Before, only
-  the memory limit ended a window that kept receiving writes. Set `maxDuration` up to `5m` for longer
-  batching; `idleTimeout` may not exceed it.
+  the memory limit ended a window that kept receiving writes. Set `maxDuration` up to `24h` to keep
+  the old behavior; `idleTimeout` may not exceed it.
 - **A request's timers replace the target's** for the window it attaches to, shorter or longer. The
   target's silence timer no longer cuts a request's collection short.
 - **A request whose wait ran out never takes a later window.** Before, an overdue request could still
@@ -1005,7 +1005,7 @@ then collects for the `2s` default. In order:
    --all` once in-flight saves have resolved.
 3. **Upgrade** the chart: new CRDs and new controller together.
 4. **Restore the timing** on the targets noted in step 1, as `commit.window.idleTimeout`. A value
-   over `1m` also needs `commit.window.maxDuration` raised to at least that value (at most `5m`),
+   over `1m` also needs `commit.window.maxDuration` raised to at least that value (at most `24h`),
    or admission refuses it. Update anything that creates `CommitRequest`s to set `window` instead of
    `closeDelay`. Update the Git-managed manifests or chart values before resuming their
    reconciler, then confirm the restored object has the new `window` block.
