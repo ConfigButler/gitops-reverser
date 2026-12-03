@@ -310,8 +310,8 @@ The message is `configbutler.ai/commit-message` when the write set it, and other
 
 The header wins because it belongs to one request, and a program set it; an annotation can come
 from a template that was copied. A message without a key names no key of its own: it saves the
-window it joins (part 3). A key and a message reach the queue only for a write whose author was found, as the header key does
-today.
+window it joins (part 3). A key and a message reach the queue only for a write whose author was
+found, as the header key does today.
 
 ### Out of Git
 
