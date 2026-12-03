@@ -92,10 +92,10 @@ How the keyed step answered what the design left open:
 
 The plan, in order. Each step is a PR of its own unless it says otherwise. The G3 stack, change
 carriers and the request count are on `main` (#504 to #513), and shared windows (#514) are about
-to merge. Release 0.60.0 (#502) once #514 merges, so keyed saves, change carriers and shared
-windows reach the clients that asked for them. Step 2 changes how keys meet windows, so it ships in
-the release after, and step 3 measures that release. Two older defects a review found on 2026-12-02
-are fixed on `main` (#510) and ship in 0.60.0:
+to merge. Release 0.60.0 (#502) waits for step 2 (decided 2026-12-03): step 2 changes how keys meet
+windows, so the clients that asked for keyed saves get the one-window rule from their first release,
+and step 3 measures that release. Two older defects a review found on 2026-12-02 are fixed on `main`
+(#510) and ship in 0.60.0:
 
 - **The checkout boundary.** A symlinked directory above `spec.path`, or on the way to a file a
   kustomization reads, let the operator read and write outside the checkout; Git refused to stage
@@ -112,7 +112,7 @@ are fixed on `main` (#510) and ship in 0.60.0:
    lays out its build, stacked on #514: tests that pin how a save created from an annotation is
    timed (S10 to S12), the fix for a save overtaken by a write, then the one-window rule, a record
    that follows the key its window takes, S1 to S9 as tests, and the docs.
-3. **Measure before the next gap**, on a release that has step 2: the close reason it reads below
+3. **Measure before the next gap**, on 0.60.0, which has step 2: the close reason it reads below
    exists only from there. Where people work at the same time (the k8s-trail room, the
    settings editor): how often a change splits into several windows, and how long a save waits for
    its commit. This needs no new metrics or labels:
