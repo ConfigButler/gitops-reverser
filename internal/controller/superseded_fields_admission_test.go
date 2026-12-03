@@ -90,7 +90,7 @@ var _ = Describe("Superseded source-scope fields", func() {
 				GitBranchRef:    meta.NamespacedObjectReference{Name: gitBranchNameForTest("any-provider", "main")},
 				Path:            "clusters/prod",
 				Commit: &configbutleraiv1alpha3.GitTargetCommitSpec{
-					Window: &configbutleraiv1alpha3.CommitWindowTimers{
+					Window: &configbutleraiv1alpha3.CommitWindowSettings{
 						IdleTimeout: &metav1.Duration{Duration: 30 * time.Second},
 					},
 					Message: &configbutleraiv1alpha3.CommitMessageSpec{

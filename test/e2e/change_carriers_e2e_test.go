@@ -94,7 +94,7 @@ var _ = Describe("Change carriers", Label("change-carriers", "commit-request", "
 				g.Expect(commitTrailerValues(g, p.repo.CheckoutDir, sha, "Commit-Request")).
 					To(ConsistOf(HavePrefix(p.ns+"/"+save+" ")), "the commit names the request GitOps Reverser filed")
 				g.Expect(commitTrailerValues(g, p.repo.CheckoutDir, sha, "Change")).
-					To(ConsistOf(HavePrefix("msg-")), "the message keyed its change")
+					To(BeEmpty(), "a message names no change: none is made up for it")
 				g.Expect(fileAt(g, p.repo.CheckoutDir, sha, file(api))).NotTo(ContainSubstring("configbutler.ai/"),
 					"the annotation is about the write, not the object: it stays out of Git")
 			}, time.Minute, 2*time.Second).Should(Succeed())

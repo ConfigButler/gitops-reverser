@@ -4,23 +4,19 @@ package git
 
 import (
 	"fmt"
-	"time"
 
 	v1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 )
 
 // A write that carries a commit message is a save (docs/design/change-carriers.md): the write, and the
 // CommitRequest its author would have filed right after it. The worker decides which window the save
-// is for, holds that window open, and hands the save to a SaveFiler, which creates the CommitRequest
-// on the control cluster. From there the ordinary CommitRequest machinery serves it, so the save has
-// the status, outcome and trailers of one a person filed.
-
-// saveFilingHold is how long a window a save was filed for stays open, whatever its own timers say,
-// for the CommitRequest to attach: a CommitRequest's default attachTimeout. The attach replaces the
-// window's timers with the request's own; a request that never arrives (its creation failed) leaves
-// the window to close here, committed under the message the write carried, with no Commit-Request
-// trailer.
-const saveFilingHold = 5 * time.Second
+// is for and hands the save to a SaveFiler, which creates the CommitRequest on the control cluster.
+// From there the ordinary CommitRequest machinery serves it, so the save has the status, outcome,
+// trailers and timing of one a person filed: the window keeps its GitTarget's timers until the request
+// attaches, and the request's own timers replace them from then on. A window that closes before its
+// request attaches still commits under the message the write carried, and the request takes that
+// window's outcome (followClosedWindow); a request that never arrives (its creation failed) leaves it
+// with no Commit-Request trailer.
 
 // SaveFiling is a save a write carried.
 type SaveFiling struct {
@@ -50,18 +46,19 @@ type SaveFiler interface {
 }
 
 // changeKeyForMessage is the change key a write that carries a message, and names no key of its own,
-// is saved under. A window of its author that already holds the object is the change the message is
-// about: `kubectl scale --record` writes the scale first and the annotation in a second request, and
+// is saved under. A window the write may join that already holds the object is the change the message
+// is about: `kubectl scale --record` writes the scale first and the annotation in a second request, and
 // `kubectl annotate` of a change-cause follows the change it explains. That window's key is taken,
-// keyless or not. Otherwise the message keys a window of its own, so writes with the same sentence are
-// one change and the author's other writes stay out.
+// keyless or not. Otherwise the write is keyless, and the message saves the window without a key it
+// joins or opens: whatever its author has been writing without a key, as a commit takes what was
+// staged.
 func (s *commitWindows) changeKeyForMessage(e Event) string {
 	for _, w := range s.windows {
-		if w.sameAuthor(e) && w.holds(e) {
+		if w.admits(e) && w.holds(e) {
 			return w.ChangeKey
 		}
 	}
-	return ChangeKeyFromMessage(e.Message)
+	return ""
 }
 
 // keyMessageWrite gives a write that carries a message, and names no key, the key it is saved under
@@ -75,35 +72,44 @@ func (l *branchWorkerEventLoop) keyMessageWrite(event *Event) bool {
 	return true
 }
 
-// closeForAnotherMessage closes the window the write would join when it saves another message: a
-// window has one message, so the second message's content must not commit under the first's message,
-// nor the first's under the second's (message_changed). A write keyed by keyMessageWrite is keyed
-// again once the window that held its object is gone, whichever close took it: this one, or one
-// admitWrite made before. It reports whether it closed one.
+// closeBeforeJoining closes the window the write would join when it may not: when the window saves
+// another message than the write carries, since a window has one message and each message commits the
+// content written with it (message_changed), and when the write's author would be one person too many
+// in a shared window (author_limit, window_sharing.go). A write keyed by keyMessageWrite is keyed
+// again once the window that held its object is gone, whichever close took it: one here, or one
+// admitWrite made before. Keyed again, it may land in another window it may not join, the author's
+// keyless window say, which closes too: the check runs on every window the write would join, until it
+// may join one, or none is left. It reports whether it closed one.
 //
 // admitWrite calls it after every proof, like every other close before a write.
-func (l *branchWorkerEventLoop) closeForAnotherMessage(event *Event, rekey bool) bool {
-	if event.Message == "" || event.Attribution != AttributionResolved {
+func (l *branchWorkerEventLoop) closeBeforeJoining(event *Event, rekey bool) bool {
+	if event.Attribution != AttributionResolved {
 		return false
 	}
-	window := l.windows.forWrite(*event)
-	if window == nil {
+	closed := false
+	for {
 		if rekey {
-			// The window the write adopted closed for another reason, a path conflict say: the
-			// message keys a window of its own, and the author's other writes stay out of it.
+			// The window the write adopted may have closed for another reason, a path conflict say: the
+			// message then saves the window without a key, unless another window holds the object.
 			event.ChangeKey = l.windows.changeKeyForMessage(*event)
 		}
-		return false
+		window := l.windows.forWrite(*event)
+		if window == nil {
+			return closed
+		}
+		// Each turn closes a window, so the loop ends.
+		switch {
+		case event.Message != "" && window.savesAnotherMessage(event.Message):
+			l.closeBeforeWrite(window, *event, windowFinalizeReasonMessageChanged,
+				"the write carries another commit message than the one the window saves")
+		case window.fullFor(*event):
+			l.closeBeforeWrite(window, *event, windowFinalizeReasonAuthorLimit,
+				"the write's author would be one person more than a commit names")
+		default:
+			return closed
+		}
+		closed = true
 	}
-	if !window.savesAnotherMessage(event.Message) {
-		return false
-	}
-	l.closeBeforeWrite(window, *event, windowFinalizeReasonMessageChanged,
-		"the write carries another commit message than the one the window saves")
-	if rekey {
-		event.ChangeKey = l.windows.changeKeyForMessage(*event)
-	}
-	return true
 }
 
 // savesAnotherMessage reports whether the window saves a message other than message: one a write
@@ -145,14 +151,6 @@ func (l *branchWorkerEventLoop) fileCarriedSave(window *openWindow, event Event)
 	if l.w.saveFiler == nil {
 		return
 	}
-	// Held open for the request to attach: its own timers take over when it does.
-	now := l.w.now()
-	window.timers = windowTimers{noIdle: true, maxAt: now.Add(saveFilingHold)}
-	window.timerSources = WindowTimersRecord{
-		NoIdle: true, IdleSource: v1alpha3.CommitWindowTimerSourceCommitRequest,
-		Max: saveFilingHold, MaxSource: v1alpha3.CommitWindowTimerSourceCommitRequest,
-	}
-	window.lastWriteAt = now
 	var auditID string
 	if len(event.Requests) > 0 {
 		auditID = event.Requests[0].AuditID

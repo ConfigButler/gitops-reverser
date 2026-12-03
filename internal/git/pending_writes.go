@@ -253,6 +253,9 @@ func (p PendingWrite) AuthorUserInfo() UserInfo {
 	if p.Kind == PendingWriteEmptyCommit {
 		return p.RequestAuthor
 	}
+	if p.WindowAuthor.Username != "" {
+		return p.WindowAuthor
+	}
 	if len(p.Events) == 0 {
 		return UserInfo{}
 	}

@@ -27,7 +27,7 @@ func TestCommitWindowFor_DefaultsAndParsing(t *testing.T) {
 	require.NoError(t, configv1alpha3.AddToScheme(scheme))
 
 	d := func(v time.Duration) *metav1.Duration { return &metav1.Duration{Duration: v} }
-	target := func(name string, window *configv1alpha3.CommitWindowTimers) *configv1alpha3.GitTarget {
+	target := func(name string, window *configv1alpha3.CommitWindowSettings) *configv1alpha3.GitTarget {
 		spec := configv1alpha3.GitTargetSpec{
 			GitBranchRef: meta.NamespacedObjectReference{Name: testGitBranchName("p", "main")},
 			Path:         "clusters/prod",
@@ -43,9 +43,9 @@ func TestCommitWindowFor_DefaultsAndParsing(t *testing.T) {
 
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
 		target("unset", nil),
-		target("empty", &configv1alpha3.CommitWindowTimers{}),
-		target("quarter", &configv1alpha3.CommitWindowTimers{IdleTimeout: d(250 * time.Millisecond)}),
-		target("both", &configv1alpha3.CommitWindowTimers{IdleTimeout: d(0), MaxDuration: d(10 * time.Second)}),
+		target("empty", &configv1alpha3.CommitWindowSettings{}),
+		target("quarter", &configv1alpha3.CommitWindowSettings{IdleTimeout: d(250 * time.Millisecond)}),
+		target("both", &configv1alpha3.CommitWindowSettings{IdleTimeout: d(0), MaxDuration: d(10 * time.Second)}),
 	).Build()
 	w := NewBranchWorker(c, logr.Discard(), "p", "ns", "main", RepoIdentity{}, nil, BranchWorkerLimits{})
 	ctx := t.Context()

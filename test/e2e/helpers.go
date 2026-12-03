@@ -192,10 +192,9 @@ func getBaseFolder() string {
 // where the whole suite used to set it once per provider.
 const e2eCommitWindow = "0s"
 
-// e2eCommitMaxDuration keeps a spec's windows from being closed by maxDuration: every spec that
-// sets a long idleTimeout does so to rule out a timer as the cause of a commit, and a 1m default
-// cap would be exactly such a timer.
-const e2eCommitMaxDuration = "24h"
+// e2eCommitMaxDuration uses the five-minute ceiling so specs with a long idleTimeout can
+// exercise non-timer closes without the one-minute default ending collection first.
+const e2eCommitMaxDuration = "5m"
 
 // e2eSchemaDefaultWindow asks for a GitTarget with no spec.commit.window at all, so the schema's
 // defaults apply: what a user who tunes nothing gets.

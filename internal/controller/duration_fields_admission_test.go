@@ -44,7 +44,7 @@ var _ = Describe("Duration fields", func() {
 	// newTarget sets idleTimeout under a maxDuration raised to its own bound, so the shape tables
 	// below test the duration alone and not the idleTimeout <= maxDuration rule.
 	newTarget := func(name string, idle any) *unstructured.Unstructured {
-		return newTargetWindow(name, map[string]any{"idleTimeout": idle, "maxDuration": "24h"})
+		return newTargetWindow(name, map[string]any{"idleTimeout": idle, "maxDuration": "5m"})
 	}
 
 	DescribeTable("reject anything that is not a Go duration",
@@ -65,7 +65,7 @@ var _ = Describe("Duration fields", func() {
 		// breaking the GET and LIST the GitTarget informer runs on, for the whole kind. The CEL
 		// bound is what refuses it, and that is the bound's real job.
 		Entry("a duration too large for int64 nanoseconds", "window-overflow", "999999999h"),
-		Entry("past the bound, but parseable", "window-too-long", "25h"),
+		Entry("past the bound, but parseable", "window-too-long", "5m1ns"),
 	)
 
 	DescribeTable("accept every Go duration spelling the pattern admits",
@@ -91,7 +91,19 @@ var _ = Describe("Duration fields", func() {
 		Entry("microseconds, as Go spells them", "window-micros", "500µs", 500*time.Microsecond),
 		Entry("microseconds, as Go parses them", "window-us", "500us", 500*time.Microsecond),
 		Entry("nanoseconds", "window-ns", "10ns", 10*time.Nanosecond),
-		Entry("at the bound", "window-at-bound", "24h", 24*time.Hour),
+		Entry("at the bound", "window-at-bound", "5m", 5*time.Minute),
+	)
+
+	DescribeTable("reject target maximum durations above five minutes",
+		func(name, duration string) {
+			err := k8sClient.Create(context.Background(), newTargetWindow(name,
+				map[string]any{"maxDuration": duration}))
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("spec.commit.window.maxDuration"))
+		},
+		Entry("one nanosecond over", "target-max-over", "5m1ns"),
+		Entry("equivalent seconds over", "target-max-seconds-over", "300.000000001s"),
+		Entry("the former ceiling", "target-max-former-bound", "24h"),
 	)
 
 	// The property that makes this API usable from a typed client at all: what the pattern
@@ -237,9 +249,12 @@ var _ = Describe("Duration fields", func() {
 			Expect(err.Error()).To(ContainSubstring(message))
 		},
 		Entry("a maxDuration past its bound", "window-max-too-long",
-			map[string]any{"window": map[string]any{"maxDuration": "10m"}}, "maxDuration must not exceed 5m"),
+			map[string]any{"window": map[string]any{"maxDuration": "5m1ns"}}, "maxDuration must not exceed 5m"),
 		Entry("an attachTimeout past its bound", "window-attach-too-long",
-			map[string]any{"window": map[string]any{"attachTimeout": "6m"}}, "attachTimeout must not exceed 5m"),
+			map[string]any{"window": map[string]any{"attachTimeout": "5m1ns"}}, "attachTimeout must not exceed 5m"),
+		Entry("an idleTimeout past its bound", "request-idle-too-long",
+			map[string]any{"window": map[string]any{"idleTimeout": "5m1ns", "maxDuration": "5m"}},
+			"idleTimeout must not exceed 5m"),
 		Entry("an idleTimeout past maxDuration", "window-idle-past-max",
 			map[string]any{"window": map[string]any{"idleTimeout": "5s"}}, "idleTimeout must not exceed maxDuration"),
 		Entry("Next with no time to wait", "window-next-zero",
@@ -255,7 +270,9 @@ var _ = Describe("Duration fields", func() {
 		ctx := context.Background()
 		for name, spec := range map[string]map[string]any{
 			"window-rolling": {"window": map[string]any{"idleTimeout": "1s", "maxDuration": "10s"}},
-			"window-bounds":  {"window": map[string]any{"attachTimeout": "5m", "maxDuration": "5m"}},
+			"window-bounds": {"window": map[string]any{
+				"attachTimeout": "5m", "idleTimeout": "5m", "maxDuration": "5m",
+			}},
 			"window-next":    {"window": map[string]any{"attach": "Next", "attachTimeout": "10s"}},
 			"empty-recorded": {"whenNothingToCommit": "CommitEmpty", "message": "save"},
 		} {

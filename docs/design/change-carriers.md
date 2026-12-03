@@ -59,7 +59,8 @@ NAME                         READY   REASON      COMMIT
 shop-main-20261202-101500-a  True    Committed   9f2e1ab
 ```
 
-A folder applied with the same message on every manifest is one change and one commit. A key
+A folder applied with the same message on every manifest is one change and one commit, when the
+apply ends within the created request's `maxDuration` of its attach. A key
 annotation alone groups writes without a message, as a header key does today.
 
 The same engineer, with what kubectl already offers, says why right after the change:
@@ -305,14 +306,13 @@ The message is `configbutler.ai/commit-message` when the write set it, and other
 | --- | --- |
 | A key in `Audit-ID` (the pattern of part 1) | That key, whatever the annotations say |
 | A key annotation | That key |
-| A message only | See [part 3](#the-rule): the author's open keyless window when it holds the object, or else `msg-` and the first 16 hex digits of the message's SHA-256 |
+| A message only | See [part 3](#the-rule): the key of an open window the write may join that holds the object, or else none: the keyless window it joins. A window it may join is its author's, or with `otherAuthors: Join` any resolved writer's on the same `GitTarget` |
 | Nothing | None: today's rules |
 
 The header wins because it belongs to one request, and a program set it; an annotation can come
-from a template that was copied. A message without a key derives its key from its text, so writes
-with the same sentence are one change and a stray write of the same person is not swept in. A key
-and a message reach the queue only for a write whose author was found, as the header key does
-today.
+from a template that was copied. A message without a key names no key of its own: it saves the
+window it joins (part 3). A key and a message reach the queue only for a write whose author was
+found, as the header key does today.
 
 ### Out of Git
 
@@ -355,19 +355,23 @@ the window is held for it instead: see [As built](#as-built).)
 
 Which window it saves, for a message without a key from `Audit-ID` or a key annotation:
 
-- **The author's open keyless window, when that window already holds the object.** This is what
+- **An open window the write may join that already holds the object**, keyed or not. This is what
   makes the two writes of `kubectl scale --record` one commit, and `kubectl annotate` right after a
   change save that change. It is the rule that a keyless write joins the change holding its object,
   read the other way round.
-- **Otherwise a window of its own, keyed by the message**, so writes with the same sentence are one
-  change and the author's other writes stay out.
+- **Otherwise the keyless window the write joins or opens**, with whatever was written in it without
+  a key, as `git commit` takes what was staged.
+
+A window the write may join is one of its author's, or, with `otherAuthors: Join`, any resolved
+writer's on the same `GitTarget`. The first build keyed such a window by the message
+  (`msg-` and 16 hex digits of its SHA-256); that is gone, see [as built](#as-built).
 
 Within one window there is at most one message:
 
 | Situation | Result |
 | --- | --- |
 | A later write of the change carries the same message | It joins the window; no second save |
-| A write of the change carries a different message (only possible with an explicit key) | The window closes first (close reason `MessageChanged`), and the write opens the next window of the key with its own save |
+| A write of the change carries a different message, keyed or not | The window closes first (close reason `MessageChanged`), and the write opens the next window, of its key or keyless, with its own save |
 | A person files a `CommitRequest` for a key whose window holds an annotation save | Refused `SaveInProgress`, as a second save is today, whether or not the filed request has attached yet |
 | A person's `CommitRequest` was waiting for a window when an annotated write opened one | It keeps waiting, for the next window; the annotated write's window is its own save's |
 | An annotated write's key has a window that a filed `CommitRequest` already saves | The window closes (`MessageChanged`), and the annotated write opens the next one |
@@ -383,8 +387,6 @@ kind: CommitRequest
 metadata:
   name: shop-main-20261202-101500-a        # the window's CommitWindow name
   namespace: team-shop
-  labels:
-    configbutler.ai/change-key: msg-3f2a9c41d07be815
   annotations:
     configbutler.ai/filed-for-write: 0b7c4e1a-...   # the audit ID of the write that carried it
     configbutler.ai/message-from: commit-message    # or change-cause
@@ -392,8 +394,8 @@ metadata:
     - kind: GitTarget                      # as a CommitWindow is owned
 spec:
   gitTargetRef: {name: shop-main}
-  changeKey: msg-3f2a9c41d07be815
   message: scale checkout to 6 for the peak (INC-4211)
+  # changeKey: checkout-limits             # only when the write named a key, or joined a keyed window
 ```
 
 From then on the ordinary `CommitRequest` machinery serves it: status, `Ready` reasons, the link to
@@ -454,8 +456,7 @@ chore: sync 3 resources in change checkout-limits
 `.ChangeKey` is template data already (#504) and documented in
 [commit-messages.md](../commit-messages.md#template-fields), but `liveTemplate`'s field
 description in the CRD does not list it; that gets fixed in the same change. The `Change` trailer
-stays. A save with a message replaces the subject anyway, so derived `msg-` keys appear only in the
-trailer.
+stays. A save with a message replaces the subject anyway.
 
 The vocabulary is fixed by [definitions.md](../definitions.md): the key is the **change key**, and a
 window is keyed by `GitTarget`, author and change key. The template field stays `.ChangeKey`.
@@ -494,20 +495,29 @@ Each changes [configuration.md](../configuration.md#saving-one-change-of-several
 
 The four parts landed in one pull request, with these departures from the text above:
 
-- **The `CommitRequest` is created through the API, and the worker holds the window for it.** The
+- **No key is made up for a message** (changed with [shared change windows](shared-change-windows.md)).
+  A message-only write saves the keyless window it joins (its author's, or with `otherAuthors: Join`
+  the target's one) when no window it may join holds its object, instead of a window keyed
+  `msg-<hash>`. Keyed again after its adopted window closed, it is checked against the window it
+  lands in too, which closes first when it saves another message. A derived key was a name nobody chose, and under shared
+  windows two people who typed the same sentence would have joined one change. A person keeps a
+  change apart with `configbutler.ai/change-key`.
+- **The `CommitRequest` is created through the API, and the window is reserved for it.** The
   worker hands the save to a filer, which creates the object off the worker's queue; the
   `CommitRequest` reconciler serves it from its watch, so the queue order is no longer exact. What
-  keeps the save with its write is the window: it is held open, with no idle close, for 5s (the
-  request's default `attachTimeout`) from the write that carried the message, so a short
-  `GitTarget` timer cannot close it first, and it is reserved for the filed request. No other
+  keeps the save with its write is the window, reserved for the filed request. No other
   request attaches to it, and a person's request of the same author and key is refused
   `SaveInProgress`, as if the filed one had attached already; one that asks for `attach: Next`
   closes it, as it would close any window of its change. A filed window that closes before its
   request arrives finishes its change there: its request lists the windows that closed before it,
-  never ones that closed later. The request's own timers take over
-  when it attaches; a request that never arrives leaves the window to close there, under the
-  message the write carried, with no `Commit-Request` line. The hold shows on the `CommitWindow`
-  record with source `CommitRequest`.
+  never ones that closed later. A request that never arrives leaves the window to close there,
+  under the message the write carried, with no `Commit-Request` line.
+- **Its timing is a `CommitRequest`'s** (2026-12-03). The window runs on its `GitTarget`'s timers
+  until the request attaches, and the request's own timers (the defaults: `maxDuration: 2s` from the
+  attach, no idle close) replace them from then on, exactly as for a request a person filed. The
+  first build held the window open for 5s, with no idle close, until the request attached; that
+  hold is gone. A window that closes before the request attaches, on a short `GitTarget` timer say,
+  still commits under the write's message, and the request takes that window's outcome.
 - **The trust is in the controller, not the worker.** `FiledSaves` remembers each request the
   operator filed, by name while the create is in flight and then by UID. Only a request found there
   with the same UID is served as the write's save: author from the write, no creator lookup, no
@@ -536,13 +546,17 @@ The four parts landed in one pull request, with these departures from the text a
 - **Part 0 shrank to a note**: `kubernetes.io/change-cause` is not read from a Secret, and stays in
   its file like any other annotation.
 
-## Open questions
+## Questions, answered
 
-1. **The annotation names.** `configbutler.ai/commit-message` says what it does; a client team's
-   brief used `configbutler.ai/reason`, which says what the person means.
-2. **An annotation save's timer.** `maxDuration` 2s from the first annotated write covers one
-   `kubectl apply` of a folder. A slower apply splits into two commits with the same message.
-   Should an annotation save use the `GitTarget`'s idle timeout instead?
-3. **The policy on by default in the chart**, or opt-in.
-4. **The `CommitWindow`'s name in the template and a `Commit-Window` trailer**, so a commit points
-   at its record. The record is deleted after 48 hours, so the trailer would outlive what it names.
+1. **The annotation names:** `configbutler.ai/commit-message`, as built. It says what the
+   annotation does.
+2. **An annotation save's timing: a `CommitRequest`'s.** The save created from an annotation is a
+   real `CommitRequest` in everything, timing included: the window keeps its `GitTarget`'s timers
+   until the request attaches, and the request's defaults replace them from then on, as they do for
+   a request a person filed. One behavior to learn, rather than two. The cost: an apply slower than
+   the request's `maxDuration` after its attach can split into two commits with the same message.
+   An annotation that keeps the window's own timing can come later if someone needs it. Decided and
+   built on 2026-12-03, which also removed the first build's 5s hold.
+3. **The policy is on by default in the chart** (`attribution.changePolicy.enabled: true`), as built.
+4. **No `Commit-Window` trailer for now.** The record is deleted after 48 hours, so the trailer
+   would outlive what it names, and nothing reads it yet.

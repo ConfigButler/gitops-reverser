@@ -32,12 +32,3 @@ func TestMessageCarried(t *testing.T) {
 		})
 	}
 }
-
-// A message's key is a change key, the same for the same sentence, and another for another.
-func TestChangeKeyFromMessage(t *testing.T) {
-	key := ChangeKeyFromMessage("scale for the peak")
-	assert.True(t, ValidChangeKey(key), key)
-	assert.Len(t, key, len("msg-")+16)
-	assert.Equal(t, key, ChangeKeyFromMessage("scale for the peak"))
-	assert.NotEqual(t, key, ChangeKeyFromMessage("scale for the peak."))
-}

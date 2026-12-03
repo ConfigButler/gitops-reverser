@@ -1,14 +1,10 @@
 # Design: shared changes, one commit with co-authors
 
-Status: **proposal, not built.** Raised on 2026-12-01, after keyed saves (#504) and windows of
-different `GitTarget`s side by side (#505). It builds on both, and changes no rule of
-[concurrent-author-windows.md](concurrent-author-windows.md) for a `GitTarget` that does not turn it
-on.
-
-Implementation waits for a client that needs shared authorship. The
-[roadmap](../future/commit-window-use-cases.md#next) places it after #505. The planned-output overlap
-spike is a separate track: shared changes can use the existing conservative footprint and resync
-rules.
+Status: **built**, with the departures in [as built](#as-built): the setting is
+`spec.commit.window.otherAuthors: Separate | Join`, and keyless writes share too. Raised on
+2026-12-01, after keyed saves (#504) and windows of different `GitTarget`s side by side (#505). It
+builds on both, and changes no rule of [concurrent-author-windows.md](concurrent-author-windows.md)
+for a `GitTarget` that does not turn it on. The user guide is [sharing windows](../configuration.md#sharing-windows-speccommitwindowotherauthors).
 
 A commit window holds one author's writes today. This page proposes a `GitTarget` setting that lets
 several people work on **one change** and get **one commit**: the person who opened the window is
@@ -151,7 +147,7 @@ is the behavior `Exclusive` already has for every change.
   it, the second save is refused while the first holds the window, which is the honest answer: the
   window carries one message.
 - **`attach: Next`** binds to the next shared window of the key. The participant check runs when
-  the request would attach; see [open questions](#open-questions).
+  the request would attach; see [questions, answered](#questions-answered).
 
 ### What the commit says
 
@@ -183,9 +179,14 @@ record. A record's request lists are cut first when its status outgrows its size
 (`status.truncated`), and the record is deleted when its retention ends (48 hours by default). The
 `Audit-ID-*` trailers stay in Git, but they name requests, not people: once the record is gone,
 Git holds who took part (the author and co-authors) and not who changed which object. Keeping that
-in Git needs the template data of [open question 3](#open-questions).
+in Git needs the template data of [question 3](#questions-answered).
 
 ## Why a mode, and not a list of dimensions
+
+The [grouping decision](commit-window-grouping.md) put this author policy beside the timers before
+release, as `window.otherAuthors: Separate | Join`, and gives each group one open window. It defers
+namespace and object-label dimensions, and adds no template. The mode below describes this
+feature's original scope.
 
 The first sketch was `grouping.by: [author, changeKey]`, with author as one option among others.
 Only one combination is new: dropping `author` while keeping the key. Dropping both groups everyone
@@ -278,17 +279,57 @@ Checked against [commit-window-use-cases.md](../future/commit-window-use-cases.m
    reader groups them. That is today. It leaves the save without a window to finish and the message
    on neither commit.
 
-## Open questions
+## Questions, answered
 
-1. **`attach: Next` on a shared key.** Should the request bind to the next window of the key that
-   its author opens or joins, or to the next window of the key whoever opens it, with the
-   participant check when it closes? The first is simpler to explain; the second lets a lead save a
-   change a colleague is about to start.
-2. **A save of a co-author's message.** Should the request template see who saved
-   (`.CommitRequest.Author`) when that is not the commit's author, so a team can print "saved by"?
-3. **Per-object credit in templates.** `.Resources[].Requests` could carry the username, so a
-   template can list "cm/b by Bob". Cheap, and the only way per-object credit outlives the record
-   (see [what the record says](#what-the-record-says)); should the default template print it on a
-   shared window?
-4. **A cap on co-authors.** No cap is proposed, as for trailers; the window's byte budget bounds the
-   requests, and so the people.
+1. **`attach: Next` on a shared key** binds to the next window its author opens or joins (as
+   built). A save from someone who has not written in a window closes nothing
+   ([grouping, S7](commit-window-grouping.md#sequences)).
+2. **"Saved by" in templates:** not now. Nobody has asked, and the request record names the saver.
+3. **Per-object credit in templates:** the data is there (`.Resources[].Requests[].Username`), and the
+   default template does not print it. Co-authors need no template: the operator appends a
+   `Co-authored-by` line after every template whenever a window has them, so they show with no
+   configuration.
+4. **A cap on co-authors:** a commit names at most eight people (as built).
+
+## As built
+
+Built after [change carriers](change-carriers.md) (#513), which let any client name a change with
+an annotation. The departures from the text above:
+
+- **The setting is `spec.commit.window.otherAuthors: Separate | Join`**, beside the timers, with
+  `Separate` the default. `Exclusive` suggested a lock, and `SharedChanges` that only keyed changes
+  share, which is no longer true. The branch first built it as `spec.commit.grouping: PerAuthor |
+  Shared`; it moved before any release ([why](commit-window-grouping.md#names)).
+- **Keyless writes share too.** In a `Shared` target, writes without a key share one window, whoever
+  makes them, as one person's writes always have: two people editing one ConfigMap get one commit,
+  with no key to agree on first. This reverses "not keyless sharing" and takes up alternative 4 for
+  a target that opts in. The rule is simpler to state: `Shared` takes the person out of the window's
+  key, and nothing else changes. Keys still split: a keyed change is its own window, and a write
+  under another key that overlaps it closes it first.
+- **A keyless write of an object a keyed window holds joins it, whoever makes it,** not only a
+  participant's. With keyless writes shared, the participant check would only send a newcomer's
+  write to the shared keyless window, overlapping the keyed one and closing it.
+- **No key is made up for a message.** The first build of change carriers keyed a message-only write
+  `msg-<hash of the sentence>`. Under sharing, two people who typed the same sentence would have
+  become one change's co-authors. A message-only write now saves the window without a key it joins,
+  in either mode. One message per window stays: a co-author's write with another message closes the
+  window first (`MessageChanged`). People share a change by sharing its key, or its window, not by
+  annotating.
+- **A save's message may carry `Co-authored-by`.** People type that line to credit a pair by hand.
+  The operator's lines are appended whatever the message says, so refusing it protected nothing.
+- **No `.CoAuthors` template field.** The trailers are automatic. Per-object credit is template data
+  through each request record's `.Username`, which the default template does not print; the record
+  shows it as `status.objects[].requests[].username`.
+- **`attach: Next` binds to the next window of the key that its author opens or joins.** The
+  participant check runs when the request would attach, so a save made before its author's first
+  write waits, and attaches the moment that write joins the window.
+- **A commit names at most eight people**: its author and seven co-authors. A ninth person's write
+  closes the window first (close reason `AuthorLimit`) and opens the next window of its key, with
+  them as its author. Eight is already more than a change has in practice, and the bound keeps what
+  the window, its record and the change history keep of people small, without leaving anyone out
+  of a commit they wrote in.
+
+The security paragraph above predates change carriers. `kubectl` can send a key now, with
+`kubectl annotate` of `configbutler.ai/change-key`, and in a `Shared` target anyone who can write
+to its objects joins its keyless window without one. It is still opt-in per `GitTarget`, and joining
+is still visible.

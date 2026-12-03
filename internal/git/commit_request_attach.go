@@ -157,6 +157,7 @@ const (
 	WindowClosedEarlySingleWindow      = "single_window"
 	WindowClosedEarlyFootprintFallback = "footprint_fallback"
 	WindowClosedEarlyMessageChanged    = "message_changed"
+	WindowClosedEarlyAuthorLimit       = "author_limit"
 )
 
 // AttachCommitRequest is the "attach this CommitRequest to the author's window, with its
@@ -286,6 +287,9 @@ type pendingCommitRequest struct {
 	closedEarlyBy windowFinalizeReason
 	// window is the record name of the window the request attached to; empty until it attaches.
 	window string
+	// sharedChange is set once the request attached to a shared window: it finishes the change of its
+	// key, whoever wrote it (change).
+	sharedChange bool
 	// closedBeforeAttach is set for a filed request whose window closed before it reached it: it
 	// rides, or takes the outcome of, that window's write (followClosedWindow).
 	closedBeforeAttach bool
@@ -328,7 +332,8 @@ func (p *pendingCommitRequest) expiryOutcome() FinalizeOutcome {
 }
 
 // matchesWindow reports whether the request identifies the given open window, by GitTarget, by
-// author and by change key. A request without a key matches only the author's keyless window.
+// author and by change key. A request without a key matches only the author's keyless window. A shared
+// window takes the request of any author who wrote in it (saves).
 //
 // The two attribution outcomes compared here are produced by DIFFERENT, INDEPENDENTLY
 // CONFIGURED subsystems: the window's comes from mirrored-resource attribution
@@ -354,7 +359,7 @@ func (p *pendingCommitRequest) matchesWindow(w *openWindow) bool {
 	if (p.boundWindow != "" || w.awaitsFiledRequest()) && w.name != p.boundWindow {
 		return false
 	}
-	return p.sameAuthorAs(w) && p.changeKey == w.ChangeKey
+	return p.saves(w) && p.changeKey == w.ChangeKey
 }
 
 // sameAuthorAs reports whether the window is of the request's GitTarget and author, whatever its

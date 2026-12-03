@@ -5,11 +5,21 @@ package git
 import "time"
 
 // openWindow is one live commit-shaped event window of a branch worker (commitWindows). It accepts
-// only events with the same author and target; repeated writes to the same Git path are
-// last-write-wins while preserving first-seen path order.
+// only events with the same author and target, or, in a shared window, of any resolved author of its
+// target (window_sharing.go); repeated writes to the same Git path are last-write-wins while preserving
+// first-seen path order.
 type openWindow struct {
-	// Author is event.UserInfo.Username verbatim.
+	// Author is event.UserInfo.Username verbatim: the window's first writer, and its commit's author.
 	Author string
+	// authorInfo is the first writer's whole identity, which the commit is signed with.
+	authorInfo UserInfo
+	// shared is set for a window of a GitTarget whose writers share windows
+	// (spec.commit.window.otherAuthors "Join"), taken when it opened; never for a window whose author
+	// is not resolved.
+	shared bool
+	// coAuthors are the other resolved authors who wrote in a shared window, in the order of their first
+	// write. Empty for every other window.
+	coAuthors []UserInfo
 	// Attribution is the window's attribution outcome, taken from its first event. It pairs
 	// with Author for coalescing: two events share a window only when BOTH the outcome and the
 	// author agree, so an unresolved event never coalesces with a resolved one that happens
@@ -118,6 +128,7 @@ const groupedCommitOperationKinds = 3
 func newOpenWindow(e Event, writer eventContentWriter) *openWindow {
 	return &openWindow{
 		Author:             e.UserInfo.Username,
+		authorInfo:         e.UserInfo,
 		Attribution:        e.Attribution,
 		ChangeKey:          e.ChangeKey,
 		GitTarget:          e.GitTargetName,
@@ -127,10 +138,10 @@ func newOpenWindow(e Event, writer eventContentWriter) *openWindow {
 	}
 }
 
-// canAppend reports whether the write e belongs in the window: the same author, attribution, GitTarget
-// and change key.
+// canAppend reports whether the write e belongs in the window: the same author (admits), attribution,
+// GitTarget and change key.
 func (w *openWindow) canAppend(e Event) bool {
-	return w.sameAuthor(e) && e.ChangeKey == w.ChangeKey
+	return w.admits(e) && e.ChangeKey == w.ChangeKey
 }
 
 // sameAuthor reports whether the write e is of the window's author, attribution and GitTarget,

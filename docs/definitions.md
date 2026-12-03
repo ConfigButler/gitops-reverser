@@ -176,16 +176,24 @@ the parent branch is not followed.
 change key or none, over before it commits. Only a write opens one; nothing else does. It closes on
 its `idleTimeout` of silence or its `maxDuration` after opening, whichever comes first, or earlier
 for a flush, unless a `CommitRequest` holds it. Windows do not merge across authors, which is why
-attribution can be per-commit.
+attribution can be per-commit, unless the target shares windows (`spec.commit.window.otherAuthors: Join`):
+then a window takes every named author's writes, and the commit credits the others as co-authors.
+
+**Co-author.** A person who wrote in a shared commit window and did not open it. The window's first
+writer is the commit's author; each co-author is a `Co-authored-by` trailer the operator appends
+after the rendered message, in the order of their first write, so no template can leave them out.
 
 **Change.** What a person meant to save as one, named by its change key: one author's writes to one
-`GitTarget` under one key. Logical: the branch worker holds no object for it. One change can take
-several commit windows, when one closes before the person is done (the change splits), and a save
-finishes it. Not "session" or "transaction", which promise isolation a change does not have.
+`GitTarget` under one key, or everyone's when the target shares windows. Logical: the branch worker
+holds no object for it. One change can take several commit windows, when one closes before the
+person is done (the change splits), and a save finishes it. Not "session" or "transaction", which
+promise isolation a change does not have.
 
 **Change key.** The name a client gives a change: a DNS label it sends in each write's `Audit-ID`
-header as `chg-<key>.<n>`, and in `CommitRequest.spec.changeKey`. A name, not a lock: matched with
-the author, never alone, and free to use again once a save finished the change. `ChangeKey` in Go,
+header as `chg-<key>.<n>`, in its `configbutler.ai/change-key` annotation, and in
+`CommitRequest.spec.changeKey`. A name, not a lock: matched with the author, never alone, unless the
+target shares windows, and free to use again once a save finished the change. GitOps Reverser never
+makes one up: a write that names none is keyless. `ChangeKey` in Go,
 `changeKey` in the API, the `Change` trailer in Git. Never a metric label.
 
 **CommitWindow (record).** The operator's record of one commit window: what it collected, why it

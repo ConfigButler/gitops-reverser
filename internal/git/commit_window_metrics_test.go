@@ -120,6 +120,7 @@ func TestCommitWindowMetrics_EveryCloseReasonHasItsLabel(t *testing.T) {
 		windowFinalizeReasonUnprovenFootprint: "unproven_footprint",
 		windowFinalizeReasonSingleWindow:      "single_window",
 		windowFinalizeReasonMessageChanged:    "message_changed",
+		windowFinalizeReasonAuthorLimit:       "author_limit",
 		windowFinalizeReasonUnspecified:       "unspecified",
 		windowFinalizeReason("made-up"):       "unspecified",
 	} {

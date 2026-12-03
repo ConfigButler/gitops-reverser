@@ -75,8 +75,8 @@ These are decided.
 
 | Field | Meaning | Default | Bound |
 |---|---|---|---|
-| `idleTimeout` | close after this much silence; each write restarts it | `5s` | `24h` |
-| `maxDuration` | close this long after the window opened, whatever arrives | `1m` | `24h` |
+| `idleTimeout` | close after this much silence; each write restarts it | `5s` | `5m` |
+| `maxDuration` | close this long after the window opened, whatever arrives | `1m` | `5m` |
 
 The finite `maxDuration` default is a product choice: continuous activity should not postpone a
 commit until memory pressure forces one. One minute is a starting value to validate, not a
@@ -288,8 +288,9 @@ Tests:
 
 ## Open questions
 
-- **Is one minute the right target `maxDuration`?** It needs a look at real write bursts; the
-  decision that matters is that it is finite.
+- **Is one minute the right target `maxDuration`?** Answered on 2026-12-03: it stays `1m` for now
+  ([timing defaults](commit-window-timing-defaults.md)). The decision that matters is that it is
+  finite.
 
 ## Migration
 

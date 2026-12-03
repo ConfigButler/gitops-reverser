@@ -42,21 +42,20 @@ func newFilingFixture(t *testing.T, slug string) (*echoFixture, *recordingFiler)
 	return f, filer
 }
 
-// A folder applied with one message is one change: the first write opens a window keyed by the
-// message and files one save, held open for the request to attach; the next write with the same
-// message joins that window and files nothing more.
+// A folder applied with one message is one change: the first write opens its author's window without
+// a key and files one save; the next write with the same message joins that window and files nothing
+// more. No key is made up for the message. Filing changes no timer: the window runs on its GitTarget's
+// timers until the request attaches, as it would for a request a person filed.
 func TestSaveFiling_OneMessageIsOneSave(t *testing.T) {
 	f, filer := newFilingFixture(t, "filing-one-message")
 	message := "scale checkout to 6 for the peak (INC-4211)"
 	f.writeWindow(carrying(attributedEcho("x", "x2"), message, MessageFromCommitMessage))
-	before := f.loop.w.now()
 	f.writeWindow(carrying(attributedEcho("z", "z2"), message, MessageFromCommitMessage))
 
 	open := f.loop.windows.all()
 	require.Len(t, open, 1, "one change, one window")
 	window := open[0]
-	assert.Equal(t, ChangeKeyFromMessage(message), window.ChangeKey)
-	assert.True(t, strings.HasPrefix(window.ChangeKey, "msg-"))
+	assert.Empty(t, window.ChangeKey, "a message names no change of its own")
 	require.Len(t, filer.filed, 1, "one save per window")
 	filing := filer.filed[0]
 	assert.Equal(t, SaveFiling{
@@ -64,18 +63,16 @@ func TestSaveFiling_OneMessageIsOneSave(t *testing.T) {
 		Window: window.name, Author: UserInfo{Username: "alice"}, ChangeKey: window.ChangeKey,
 		Message: message, MessageFrom: MessageFromCommitMessage, AuditID: "audit-x-x2",
 	}, filing)
-	assert.True(t, window.timers.noIdle, "held open for the request, whatever the GitTarget's idle timeout")
-	assert.WithinDuration(t, before.Add(saveFilingHold), window.timers.maxAt, time.Second)
-	assert.Equal(t, WindowTimersRecord{
-		NoIdle: true, IdleSource: configv1alpha3.CommitWindowTimerSourceCommitRequest,
-		Max: saveFilingHold, MaxSource: configv1alpha3.CommitWindowTimerSourceCommitRequest,
-	}, window.timerSources, "the record shows the hold, not the GitTarget's timers")
+	assert.False(t, window.timers.noIdle, "no hold: the GitTarget's idle timeout still runs")
+	assert.NotEqual(t, configv1alpha3.CommitWindowTimerSourceCommitRequest, window.timerSources.IdleSource,
+		"the window keeps its GitTarget's timers until the request attaches")
+	assert.NotEqual(t, configv1alpha3.CommitWindowTimerSourceCommitRequest, window.timerSources.MaxSource)
 }
 
 // A message without a key adopts the author's window that holds its object. When another close takes
-// that window first, a path conflict say, the message keys a window of its own, so the author's other
-// writes stay out of its commit.
-func TestSaveFiling_AMessageWhoseAdoptedWindowClosedKeysItsOwn(t *testing.T) {
+// that window first, a path conflict say, the message saves the window without a key that the write
+// opens next.
+func TestSaveFiling_AMessageWhoseAdoptedWindowClosedSavesTheNextOne(t *testing.T) {
 	f, _ := newFilingFixture(t, "filing-adopted-closed")
 	f.writeWindow(attributedEcho("x", "x2"))
 	event := carrying(attributedEcho("x", "x3"), "why", MessageFromChangeCause)
@@ -83,8 +80,10 @@ func TestSaveFiling_AMessageWhoseAdoptedWindowClosedKeysItsOwn(t *testing.T) {
 	require.Empty(t, event.ChangeKey, "it adopts the keyless window holding x")
 	f.closeNow(f.loop.windows.only())
 
-	f.loop.closeForAnotherMessage(&event, true)
-	assert.Equal(t, ChangeKeyFromMessage("why"), event.ChangeKey)
+	f.loop.closeBeforeJoining(&event, true)
+	assert.Empty(t, event.ChangeKey)
+	f.writeWindow(event)
+	assert.Equal(t, "why", f.loop.windows.only().carriedMessage, "the window the write opened saves it")
 }
 
 // A message without a key saves the author's window that already holds the object: kubectl scale
@@ -104,18 +103,21 @@ func TestSaveFiling_AMessageAdoptsTheWindowHoldingItsObject(t *testing.T) {
 	assert.Equal(t, MessageFromChangeCause, filer.filed[0].MessageFrom)
 }
 
-// A message for an object no window of its author holds does not sweep the author's other writes
-// in: it keys a window of its own.
-func TestSaveFiling_AMessageForAnotherObjectKeysItsOwnWindow(t *testing.T) {
-	f, filer := newFilingFixture(t, "filing-own-window")
+// A message for an object no window holds saves its author's window without a key, with everything
+// they wrote in it: as git commit takes what was staged. A key is how a person keeps one change apart
+// from their other writes.
+func TestSaveFiling_AMessageSavesTheAuthorsKeylessWindow(t *testing.T) {
+	f, filer := newFilingFixture(t, "filing-keyless-window")
 	f.writeWindow(attributedEcho("x", "x2"))
 	f.writeWindow(carrying(attributedEcho("z", "z2"), "add z", MessageFromChangeCause))
 
-	open := f.loop.windows.all()
-	require.Len(t, open, 2)
-	assert.Equal(t, []string{"", ChangeKeyFromMessage("add z")}, []string{open[0].ChangeKey, open[1].ChangeKey})
+	window := f.loop.windows.only()
+	assert.Empty(t, window.ChangeKey)
+	assert.True(t, window.holds(attributedEcho("x", "x2")) && window.holds(attributedEcho("z", "z2")),
+		"the earlier write is part of the save")
 	require.Len(t, filer.filed, 1)
-	assert.Equal(t, open[1].name, filer.filed[0].Window)
+	assert.Equal(t, window.name, filer.filed[0].Window)
+	assert.Empty(t, filer.filed[0].ChangeKey)
 }
 
 // A key the write named wins over a derived one. A window has one message: a write of the same key
@@ -153,8 +155,7 @@ func TestSaveFiling_TwoMessagesOnOneObjectAreTwoCommits(t *testing.T) {
 	f.writeWindow(carrying(attributedEcho("x", "x3"), "scale back", MessageFromChangeCause))
 
 	require.Len(t, filer.filed, 2)
-	assert.Equal(t, ChangeKeyFromMessage("scale for the peak"), filer.filed[0].ChangeKey)
-	assert.Equal(t, ChangeKeyFromMessage("scale back"), filer.filed[1].ChangeKey)
+	assert.Equal(t, []string{"", ""}, []string{filer.filed[0].ChangeKey, filer.filed[1].ChangeKey})
 	open := f.loop.windows.all()
 	require.Len(t, open, 1)
 	assert.Equal(t, "scale back", open[0].carriedMessage)
@@ -219,7 +220,7 @@ func TestSaveFiling_AFiledMessageCommitsAsWritten(t *testing.T) {
 	assert.Equal(t, FinalizeCommitted, result.Outcome)
 	message := gitIn(t, f.worker.repoPath(), "log", "-1", "--format=%B")
 	assert.True(t, strings.HasPrefix(message, command+"\n"), message)
-	assert.Contains(t, message, "Change: "+filing.ChangeKey)
+	assert.NotContains(t, message, "Change:", "a message names no change: the commit has no key to name")
 	assert.Contains(t, message, "Commit-Request: default/"+crName)
 }
 
@@ -342,7 +343,7 @@ func TestSaveFiling_ARequestBoundToAWindowWithNoChangeIsAlreadyPresent(t *testin
 // window closed before it, and claims nothing about what the window committed.
 func TestSaveFiling_ARequestBoundToAnUnknownWindowEndsAtOnce(t *testing.T) {
 	f, _ := newFilingFixture(t, "filing-bound-unknown")
-	save := filedRequest(SaveFiling{Window: "team-a-gone", Message: "why", ChangeKey: ChangeKeyFromMessage("why")})
+	save := filedRequest(SaveFiling{Window: "team-a-gone", Message: "why"})
 	serviceAttach(f.loop, save)
 	result, ok := filedOutcome(t, f.worker, save)
 	require.True(t, ok)

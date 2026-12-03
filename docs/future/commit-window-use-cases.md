@@ -103,25 +103,23 @@ they do not hold the release back; they ship in whichever release follows their 
   The cache now keeps the last version per object, forgets a deleted object, and stays within a
   byte budget.
 
-1. **Settle how far cross-target concurrency reaches**
-   ([below](#open-decision-how-far-cross-target-concurrency-reaches)). #505 shipped the folder
-   scope; the proposal is to keep it, and step 2 can reopen it.
-2. **Measure before the next gap.** Where people work at the same time (the k8s-trail room,
-   gitops-api's editor): how often a change splits into several windows, how long a save waits
-   for its commit, and how much concurrency crosses GitTargets. `git_commit_windows_total` has the
-   GitTarget, close reason and timer source only, which cannot say whether a close crossed
-   GitTargets or which layout caused it. Collect that one of two ways, decided when this step
-   starts:
-   - **From the decision logs:** the close lines name the closed window's GitTarget and the write
-     that closed it; joined with each GitTarget's reported layout (`status`), they give closes by
-     cause, layout and whether they crossed targets.
-   - **Bounded instrumentation:** a `crossed_target` label (`true`/`false`) on the close counter, and
-     a counter of windows that closed while another GitTarget's window was open, which is the
-     concurrency the folder scope gives.
+1. **Cross-target concurrency: decided, the folder scope stays**
+   ([below](#decided-the-folder-scope-stays)), as #505 shipped it.
+2. **Measure before the next gap.** Where people work at the same time (the k8s-trail room, the
+   settings editor): how often a change splits into several windows, and how long a save waits for
+   its commit. This needs no new metrics or labels:
+   - **Splits:** the close reason `change_key_changed` (`ChangeKeyChanged` on the record), which the
+     [one-window rule](../design/commit-window-grouping.md#build-plan) adds, counts key transitions.
+     That is a signal to investigate, not a count of splits: one change followed by the next before
+     the first one's timer ran out closes the same way, and so do two people's keys under `Join`. A
+     real split shows in the records or the logs as one author's `A`, `B`, `A` under `Separate`, which
+     is the evidence for whether concurrent runs under one identity (U6) ever need support.
+     `outcome="no_window"` on `commit_requests_total` is a signal in the same way: it counts late
+     saves, and saves that never had a write.
+   - **Save wait:** `commit_request_duration_seconds` and the stage durations.
+   - **Anything else** is read ad hoc from the decision logs.
 
-   Count the benefit as well as the closes: closes alone do not show what making unknown footprints
-   branch-wide would cost. These numbers set scope and performance; they do not establish
-   correctness. Then read them:
+   These numbers set scope and performance; they do not establish correctness. Then read them:
    - `unproven_footprint` is high: inspect the causes and layouts to choose cases for step 3;
    - `path_conflict` is high on single objects: people edit the same objects, which is G4, not
      aimed for;
@@ -135,13 +133,10 @@ they do not hold the release back; they ship in whichever release follows their 
    with measured costs. Use those results to choose the next G1 or G2 increment. Planning without
    touching the live checkout is also where the planner can be split into parts reused by the
    worker, which keeps its one owner of the branch.
-4. **Shared change windows**, once a client asks for them
-   ([shared-change-windows.md](../design/shared-change-windows.md)). The proposal states one rule
-   for keyless writes now (a participant's keyless write of an object the window holds joins it;
-   nothing else keyless shares) and that per-object credit lasts only as long as the record. Still
-   to settle before building: a safe `Co-authored-by` name when the username is the fallback, what
-   the trailers claim to list, whether the default template prints per-object credit, and a test
-   per transition (participant checks, `attach: Next`, a grouping change with windows open).
+4. **Shared change windows**: built, with `spec.commit.window.otherAuthors: Join`
+   ([shared-change-windows.md](../design/shared-change-windows.md#as-built)). Keyless writes share
+   too, so two people editing one object get one commit; the first writer authors it, and the others
+   are `Co-authored-by` lines no template can drop.
 
 Later, and on its own: the annotation carrier (gitops-api ask #48), a `ValidatingAdmissionPolicy`
 that copies a key or reason into the write's audit annotations, for clients that can't set headers.
@@ -152,10 +147,13 @@ Not on this plan:
   review asked to bring crash tests at the publication boundaries, and a recovery contract for
   saves, forward. Durable queues stay off the agenda for now, for reasons outside this page;
 - precision below one object (G4);
-- a commit across `GitTarget`s ([statement 3](#3-one-queue-per-branch-a-commit-stays-within-one-gittarget));
-- declared windows: clients never create a `CommitWindow`.
+- a commit across `GitTarget`s ([statement 3](#3-one-queue-per-branch-a-commit-stays-within-one-gittarget)).
 
-### Open decision: how far cross-target concurrency reaches
+Rejected (2026-12-03): declared or editable windows. A `CommitRequest` is the only kind a client
+writes, and a `CommitWindow` stays a record the operator writes
+([why](decision-commitrequest-and-commitwindow.md#declared-windows-rejected)).
+
+### Decided: the folder scope stays
 
 As built in #505, windows of different `GitTarget`s stay open side by side whenever their footprints stay inside
 their folders, including when a footprint is unknown inside its folder: a kustomize folder, a
@@ -180,16 +178,29 @@ proofs that are as rigorous about which `GitTarget` they are of: the recreation 
 was a stale proof that stayed proven, which making unknown footprints branch-wide would not have
 caught.
 
-The folder scope is what merged in #505. Proposed: keep it. Step 2's measurements of closes and of the
-concurrency gained can reopen it.
+Decided on 2026-12-03: the folder scope stays, as merged in #505.
+
+- **It protects the layout where concurrency matters most.** A platform team's repository is often
+  one branch with a folder per team, many of them kustomize. Plain only would make every kustomize
+  `GitTarget` serial across the branch, so one team's edit would close another team's window.
+- **Counts cannot decide it.** Its risk is a missed read, which shows in no close counter. What
+  guards against it is construction (the modeled kustomization fields, `scanRenderScope`, the check
+  that every commit stays in its folder) and tests.
+- **The places we measure would mislead.** A room or an editor with one `GitTarget` per branch shows
+  almost no concurrency across targets, and would argue for removing what a shared repository
+  needs.
+
+It is reopened by a correctness finding, a missed read, not by counts. So no metric for crossing
+targets is planned.
 
 ### Open
 
-- **Two writes with one key and different messages.** The client team will take the simplest rule
-  ([open questions](#open-questions), 2).
-- **The rows in [still to settle](#still-to-settle)**, most of them about keys: a late save, a key
-  that keeps going after a forced close, a key annotation that outlives its request, many keys open
-  under a slow push.
+- **The rows in [still to settle](#still-to-settle).** Settled since: two writes with one key and
+  different messages (the second closes the window, `MessageChanged`); a late save (it ends with no
+  matching open window and lists the closed ones); a key that keeps going after a forced close (a
+  new window of the same key); a key annotation that outlives its request (the policy copies it only
+  when the write sets or changes it). The [grouping decision](../design/commit-window-grouping.md)
+  settles how keys and windows meet.
 
 ## Assumptions
 
@@ -470,16 +481,26 @@ note in [configuration.md](../configuration.md).
 
 ### Still to settle
 
-Situations a design has to answer before it is built. Each row names the decision it tests.
+Research questions for later work, not prerequisites of the
+[grouping build](../design/commit-window-grouping.md#build-plan), whose own cases are its sequences.
+Each row names the decision it tests.
 
 | Situation | Decision it tests |
 | --- | --- |
-| A key annotation stays on an object through a later, unrelated edit | Whether object metadata can carry per-request intent ([how a key travels](#how-a-key-travels)) |
 | The push succeeds, but the `CommitWindow` or `CommitRequest` status write fails | Commit success against diagnostic completeness: the record ends `Interrupted`, the commit stands |
 | Two objects in separate files, one depending on the other (a Deployment and its `ConfigMap`) | Content independence against a usable intermediate state: separate files are not separate changes |
 | Many keys open while the push or status writes are slow | Memory bounds, fairness between keys, and behavior under overload |
 
 ## What else could a window group by
+
+The [grouping decision](../design/commit-window-grouping.md) gives each **commit group** (one
+author on one target, or everyone where authors share) one open window, so a change key starts the
+group's next window instead of opening a second one, with `window.otherAuthors` as the policy.
+Namespace and label grouping would bring back several windows per author, so they wait for a use
+case strong enough to need that; it adds no template.
+[Timing defaults](../design/commit-window-timing-defaults.md) are a separate decision. The
+comparison below keeps the earlier reasoning; [shared windows](../design/shared-change-windows.md#as-built)
+already revise its single-author restriction.
 
 Today a window is keyed by **(`GitTarget`, author, change key)**; this section was written when it was
 **(`GitTarget`, author)**, and the change key is the finer key it arrived at. The author is whoever the audit fact named,
@@ -543,7 +564,8 @@ give:
    made after the save can still be in, when it reached the queue before the save did
    ([A2](#a2-the-branch-queue-sees-inputs-in-the-order-the-api-server-accepted-them)).
 2. **A boundary:** writes that belong to another change, or to none, stay out of the commit, unless
-   they changed an object the change holds.
+   they changed an object the change holds. The [grouping decision](../design/commit-window-grouping.md#rules)
+   narrows this, once built, to writes of another change: an author's keyless writes join their open window.
 3. **A message that belongs to the change**, not to whatever window happened to be open.
 4. **An account:** every commit says which writes it holds (the trailers below), so a write that
    missed its change is visible instead of silent.
@@ -655,7 +677,7 @@ The header is the reliable carrier; the annotation is the one that works with ev
 | The author writes, under another key, an object this change holds | The earlier change closes first (`path_conflict`), and the save reports the split | Two changes of one author on one object are two people for ordering purposes |
 | Another author writes an object the change holds | As today: `path_conflict`, reported on the save | Unchanged |
 | A write with the key arrives after its change closed | It opens a new window with the same key, and commits without the save's message | It came after the save in the queue (A2), so it is not part of it; the key is not a lock |
-| Two writes with one key carry different messages | Open question | The sentence-as-key carrier avoids it by construction |
+| Two writes with one key carry different messages | The window closes first (`MessageChanged`), and the second write opens the next | One window commits one message |
 
 ### How a keyed write can still miss its change
 
@@ -898,7 +920,7 @@ and G2 from the results, keeping unsupported layouts conservative.
 
 **Built (#505), on `main`, shipping in 0.60.0.** See [Where this stands](#where-this-stands) for
 how the build answered it, and
-[the open decision](#open-decision-how-far-cross-target-concurrency-reaches) for how far it reaches.
+[the decision](#decided-the-folder-scope-stays) for how far it reaches.
 
 Two people who each edited a different `GitTarget` of one branch split each other, because any write
 of another target closed every open window (`other_target`). A commit stays within one target
@@ -960,31 +982,13 @@ worth its latency.
 1. Is the trade in [the trade concurrency makes](#the-trade-concurrency-makes) the right default for
    every `GitTarget`, or does a repository that bisects need a way to ask for one timeline (a single
    window per branch)?
-2. For the change key: when two writes of one key carry different messages, which wins, or does
-   the change split? Does a keyless save keep `attach: Next` for clients
-   that file the save before writing, or do those clients need a key? What syntax does a key take
-   inside `Audit-ID`?
-
-   A client team that runs an editor answered all three (2026-11-30):
-   - **Syntax: a fixed prefix and a separator**, such as `chg-<key>.<n>`, the shape the tests
-     already use. The prefix is what matters: a client that already sends structured audit IDs, as
-     their probe does, would otherwise get a key by accident.
-   - **Different messages: the simplest rule will do.** Their messages come from the save, and with
-     a reason on the write (#48) the sentence is the key, so two messages under one key do not
-     arise for them.
-   - **A keyless save keeps `attach: Next`**, at least for a save that includes a delete: until
-     the barrier covered a deletion just before the save, filing the save first, and deleting once
-     the request's `Ready` reason was `WaitingForWindow`, was the only order that held it. The
-     barrier now covers it
-     ([commit-trailers-and-watched-saves.md](../design/commit-trailers-and-watched-saves.md#the-barrier)),
-     so write-then-save with `CurrentOrNext` holds a staged delete too.
-3. Which of the inputs outside the queue moves in first? Saves as watched entries are the one A2
+2. Which of the inputs outside the queue moves in first? Saves as watched entries are the one A2
    needs. Deadlines are the cheapest and remove the most reads of the clock; configuration changes
    need an effective point. #505 gave spec changes one for collection: a `TargetChange` entry,
    sent before the reconcile's gates, ends the old spec's windows at its place in the queue; what a
    commit is planned under is still read when it is planned.
-4. For G1, is document order inside a shared file allowed to follow close order, or must a create
+3. For G1, is document order inside a shared file allowed to follow close order, or must a create
    keep arrival order?
-5. When the grouping question moves up to branches (review-first flows), does the same key (author,
+4. When the grouping question moves up to branches (review-first flows), does the same key (author,
    or change set) decide the branch, or something the cluster declares, such as the namespace of a
    test environment?

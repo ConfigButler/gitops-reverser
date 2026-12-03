@@ -1374,8 +1374,8 @@ func carryChangeAnnotations(event *git.Event, match queue.AuthorResolution) {
 
 // observedRequest is the record of the request attribution linked to the version u the event
 // observed (docs/design/commit-account.md): the tier and the matched fact's audit ID, verb and stage
-// timestamp, with the version's UID and resourceVersion and the KubeProvider it was watched through.
-// It is retained: a window marks it otherwise once a later observation replaces it.
+// timestamp, with the version's UID and resourceVersion, the KubeProvider it was watched through, and
+// the author attribution named. It is retained: a window marks it otherwise once a later observation replaces it.
 func observedRequest(
 	event *git.Event, u *unstructured.Unstructured, tier git.RequestMatch, fact queue.AuthorFact,
 ) git.ObservedRequest {
@@ -1388,6 +1388,7 @@ func observedRequest(
 		StageTimestamp:  fact.StageTimestamp,
 		UID:             string(u.GetUID()),
 		Source:          event.SourceCluster,
+		Username:        event.UserInfo.Username,
 	}
 }
 

@@ -199,6 +199,12 @@ type CommitWindowObjectRequest struct {
 	// ResourceVersion is the version of the object the request produced.
 	// +optional
 	ResourceVersion string `json:"resourceVersion,omitempty"`
+
+	// Username is who made the request, when the window's GitTarget shares
+	// windows (spec.commit.window.otherAuthors "Join"). Omitted on a window of one
+	// author, where status.author made every request.
+	// +optional
+	Username string `json:"username,omitempty"`
 }
 
 // CommitWindowObject is one Kubernetes object the window's writes changed.
@@ -281,7 +287,7 @@ type CommitWindowRequestRef struct {
 }
 
 // CommitWindowCloseReason is why a window closed.
-// +kubebuilder:validation:Enum=IdleTimeout;MaxDuration;AttachNext;PathConflict;UnprovenFootprint;TargetChanged;SingleWindow;FootprintFallback;MessageChanged;BufferLimit;ResyncBeforeApply;ForeignCommit;ApplyDue;Shutdown
+// +kubebuilder:validation:Enum=IdleTimeout;MaxDuration;AttachNext;PathConflict;UnprovenFootprint;TargetChanged;SingleWindow;FootprintFallback;MessageChanged;AuthorLimit;BufferLimit;ResyncBeforeApply;ForeignCommit;ApplyDue;Shutdown
 type CommitWindowCloseReason string
 
 const (
@@ -308,6 +314,9 @@ const (
 	// CommitWindowCloseMessageChanged means a write carried another commit
 	// message than the one the window saves.
 	CommitWindowCloseMessageChanged CommitWindowCloseReason = "MessageChanged"
+	// CommitWindowCloseAuthorLimit means a ninth person wrote in a shared
+	// window, which names at most eight.
+	CommitWindowCloseAuthorLimit CommitWindowCloseReason = "AuthorLimit"
 	// CommitWindowCloseBufferLimit means the branch held as much as it may.
 	CommitWindowCloseBufferLimit CommitWindowCloseReason = "BufferLimit"
 	// CommitWindowCloseResyncBeforeApply means a resync of the GitTarget.
@@ -370,9 +379,20 @@ type CommitWindowStatus struct {
 	Branch string `json:"branch,omitempty"`
 
 	// Author is who made the window's writes, established from the audit
-	// event of the write that opened it.
+	// event of the write that opened it. In a shared window it is the first
+	// writer, and status.coAuthors are the others.
 	// +optional
 	Author *CommitWindowAuthor `json:"author,omitempty"`
+
+	// CoAuthors are the other people who wrote in the window, in the order of
+	// their first write, when its GitTarget shares windows
+	// (spec.commit.window.otherAuthors "Join"). The commit names each in a
+	// Co-authored-by trailer, at most seven. Omitted when status.author made
+	// every write.
+	// +optional
+	// +kubebuilder:validation:MaxItems=7
+	// +listType=atomic
+	CoAuthors []CommitWindowAuthor `json:"coAuthors,omitempty"`
 
 	// ChangeKey is the change the window collects: the key its author's
 	// writes carried in their Audit-ID header. One change may have several

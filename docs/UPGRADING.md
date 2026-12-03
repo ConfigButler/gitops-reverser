@@ -7,6 +7,29 @@ guidance that the changelog's breaking-change entries link to.
 We are pre-1.0, so breaking changes bump the **minor** version (release-please is configured with
 `bump-minor-pre-major`) rather than the major. Read the relevant entry before upgrading across it.
 
+## Commit window timers are capped at five minutes
+
+`GitTarget.spec.commit.window.idleTimeout` and `maxDuration` accept at most `5m`, down from
+`24h`. All three `CommitRequest.spec.window` timers already have the same `5m` ceiling. Defaults
+remain `5s` idle and `1m` maximum on targets, and `5s` attach and `2s` maximum on requests.
+A save still replaces the target's timers when it attaches; each limit applies to its own timer,
+not to the total time from the first write through a successful push.
+
+Before upgrading, inspect target settings:
+
+```bash
+kubectl get gittargets -A -o custom-columns='NAMESPACE:.metadata.namespace,NAME:.metadata.name,IDLE:.spec.commit.window.idleTimeout,MAX:.spec.commit.window.maxDuration'
+```
+
+Reduce values above five minutes in both the live targets and their Git manifests or Helm values,
+keeping `idleTimeout <= maxDuration`. Use a few seconds for interactive editing. The CRD refuses a
+value above the ceiling from then on, so a manifest that still carries one fails to apply.
+
+A stored target is not rewritten, and the controller keeps using a larger value it holds until you
+lower it. An API server that ratchets CRD validation (Kubernetes 1.30 and later) still accepts an
+update that leaves the field in place; an older one rejects every write to the target but a status
+update until the value is lowered.
+
 ## Annotations name a change and save it
 
 With attribution on, the Helm chart installs the `change.configbutler.ai` `ValidatingAdmissionPolicy`

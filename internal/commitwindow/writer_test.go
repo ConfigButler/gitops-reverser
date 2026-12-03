@@ -781,3 +781,50 @@ func itoa(i int) string {
 	}
 	return string(b)
 }
+
+// A shared window's record names its co-authors, in the order they joined, and who made each request;
+// a window of one person names neither, since its author made every request.
+func TestWriter_RecordsWhoWroteInASharedWindow(t *testing.T) {
+	by := func(write *git.WindowWriteRecord, user string) *git.WindowWriteRecord {
+		write.Requests[0].Username = user
+		return write
+	}
+	for _, shared := range []bool{true, false} {
+		w, c, clock := newTestWriter(t, interceptor.Funcs{})
+		name := testTarget + "-shared"
+		if !shared {
+			name = testTarget + "-alone"
+		}
+		start := clock.Now()
+		open := opened(name, start, by(configMapWrite("web", "a1"), "jane"))
+		open.Shared = shared
+		w.RecordWindow(open)
+		if shared {
+			joined := wrote(name, start, by(configMapWrite("web", "a2"), "bob"))
+			joined.CoAuthor = "bob"
+			w.RecordWindow(joined)
+			w.RecordWindow(wrote(name, start, by(configMapWrite("api", "a3"), "bob")))
+		} else {
+			w.RecordWindow(wrote(name, start, by(configMapWrite("web", "a2"), "jane")))
+		}
+		w.writeDue(context.Background())
+
+		status := get(t, c, name).Status
+		var users []string
+		for _, object := range status.Objects {
+			for _, request := range object.Requests {
+				users = append(users, request.Username)
+			}
+		}
+		if shared {
+			assert.Equal(t, []v1alpha3.CommitWindowAuthor{
+				{Username: "bob", Attribution: v1alpha3.CommitWindowAttributionResolved},
+			}, status.CoAuthors)
+			assert.Equal(t, []string{"jane", "bob", "bob"}, users)
+		} else {
+			assert.Empty(t, status.CoAuthors)
+			assert.Equal(t, []string{"", ""}, users)
+		}
+		assert.Equal(t, "jane", status.Author.Username)
+	}
+}

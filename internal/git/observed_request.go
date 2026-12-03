@@ -78,6 +78,9 @@ type ObservedRequest struct {
 	UID string
 	// Source is the KubeProvider (namespace/name) the write was watched through.
 	Source string
+	// Username is who made the request, as attribution named them; empty when it named nobody. In a
+	// window several people share, it says who changed which object (window_sharing.go).
+	Username string
 }
 
 // Strength is the strength of the record's match. A match this build does not know is weak, so it is
@@ -146,7 +149,7 @@ func observedRequestsCharge(records []ObservedRequest) int64 {
 	var charge int64
 	for _, r := range records {
 		charge += observedRequestOverheadBytes + int64(len(r.AuditID)+len(r.Verb)+len(r.ResourceVersion)+
-			len(r.StageTimestamp)+len(r.UID)+len(r.Source))
+			len(r.StageTimestamp)+len(r.UID)+len(r.Source)+len(r.Username))
 	}
 	return charge
 }

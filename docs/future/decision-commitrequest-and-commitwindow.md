@@ -1,6 +1,7 @@
 # Decision: CommitRequest and CommitWindow stay two kinds
 
-Status: **considered 2026-12-01; both kinds stay.** With a `CommitWindow` per commit window
+Status: **decided.** Both kinds stay (2026-12-01), and `CommitRequest` is the only kind a client
+writes: declared and editable windows are rejected (2026-12-03). With a `CommitWindow` per commit window
 ([idea-commit-window-records.md](idea-commit-window-records.md)), the two kinds looked close enough
 to merge: drop `CommitRequest`, and give `CommitWindow` a message a frontend can edit. This page
 records why that was weighed and set aside, the declared windows that were considered on the way,
@@ -15,7 +16,7 @@ and what the names should be.
 - One kind instead of two, and a frontend that edits the message in place.
 
 The overlap is there. Both reference a `GitTarget`, both carry window timers, both report an outcome
-and a commit, and a declared `CommitWindow` ([below](#declared-windows-as-considered)) with a
+and a commit, and a declared `CommitWindow` ([below](#declared-windows-rejected)) with a
 message would do almost everything a `CommitRequest` does.
 
 ## Why both stay
@@ -72,54 +73,33 @@ the operator writes; nothing new on source clusters; and no ordering problem for
 - **`CommitRequest` gains `spec.changeKey`** with keyed saves, and stays the only kind a client
   writes. A `CommitRequest` is the signal that finishes a change, with a message
   ([where each concept lives](idea-commit-window-records.md#where-each-concept-lives)).
-- **Declared `CommitWindow`s are not needed** for the frontend case above; the design is kept
-  [below](#declared-windows-as-considered) until a case needs it.
+- **Declared `CommitWindow`s are rejected** ([below](#declared-windows-rejected)): clients never
+  create or edit one.
 - **`CommitWindow` stays read-only for users**: an operator-written record, whose spec is only its
   `gitTargetRef`.
 
-## What would reopen it
+## Declared windows: rejected
 
-A case where the message has to change while the window collects, and someone other than the
-person writing it must see that change before the commit: for example, a shared "change in
-progress" view that several people or tools read. Then an editable message has a reader, and earns
-its cost. Short of that, it is state the frontend can keep itself.
+Decided on 2026-12-03. A declared `CommitWindow` was a client creating the window up front, with a
+change key, its own timers, and later perhaps an editable message, to say which writes belong to its
+change. Clients never create or edit a `CommitWindow`:
 
-## Declared windows, as considered
+1. **Its last job is gone.** Under the [grouping decision](../design/commit-window-grouping.md), a
+   group has one open window. The one thing a declaration added was keeping one author's change
+   apart from their other work, which is the use case that decision leaves out of scope (U6). A save
+   with `attach: Next` and a `changeKey` declares everything else.
+2. **Two kinds writing to one window need precedence.** An editable message or timers on the window
+   would compete with the attached `CommitRequest`: which wins, and what happens when one changes
+   while the other is attached. With one kind to write, that question does not exist.
+3. **The case that would have reopened it is served by reading.** A shared "change in progress" view
+   that several people see before the commit matters most in a shared window. The record already
+   gives it: `CommitWindow.status` names the attached `CommitRequest`, which holds the message.
+4. **It is the shape the API has followed throughout**: a `CommitRequest` finishes a change, the
+   writes and the target's defaults decide grouping, and a `CommitWindow` only reports.
 
-Before the change key settled the frontend case, a client could create a `CommitWindow` up front
-to say which writes belong to its change. The design, kept for when a case needs it:
-
-- **A declaration registers intent and opens no collection.** Only a write opens a window, so "a
-  request never opens a window" keeps holding. The first write with its key, by its author, on its
-  `GitTarget`, starts collection, and the window from then on is the declared object.
-- **It selects by change key only** (`spec.selection.changeKey`). A selector by namespace or
-  resource type would absorb unrelated work of the same author; it would come only for a case that
-  shows it is needed.
-- **No round trip.** The write carries the key, so the client need not wait for the declaration:
-  a write that reaches the worker first opens a keyed window, and the declaration binds to it.
-- **Its author** comes from the audit event of its create (tier `create_uid`), and it only takes
-  that author's writes. One open declaration per author and key; a second is refused.
-- **It closes like a keyed window:** on its timers, or when a `CommitRequest` naming its key
-  attaches. It may set `spec.window`, its own timers.
-- **Admission follows the saves:** a `GitTarget` that admits a client's `CommitRequest`s admits its
-  declarations.
-
-It would have changed the record too:
-
-- **A spec of its own, written by clients.** `selection` and `window`, immutable, and an `origin`
-  (`Implicit` or `Declared`) in status, decided from who created the object.
-- **Timer layers.** `CommitWindow.spec.window` over `GitTarget.spec.commit.window` over the
-  built-in defaults, per field, which needs the timer type's `+kubebuilder:default` markers moved
-  into the operator: a default on the type applies wherever it is used, so a declared window would
-  never inherit its target's timers.
-- **Source clusters.** A frontend works on the source cluster, so declarations would be created
-  there, as `CommitRequest`s are, and the operator would update objects in tenants' namespaces.
-- **Ends of its own.** A declaration whose writes never come ends on its own maximum; a key that
-  keeps getting writes after the declared window closed opens new windows, which are ordinary
-  records.
-
-What it was not, either: cross-author, across `GitTarget`s, a transaction (writes are live before
-any commit), or a replacement for implicit windows.
+The cost: a message cannot change while the window collects. The message is fixed when the request
+is created. Clients keep editable drafts locally and submit the final message with the save. The
+design as considered is in this page's history, from #501.
 
 ## And the names?
 

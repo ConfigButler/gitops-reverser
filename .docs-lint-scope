@@ -48,5 +48,6 @@ docs/sops-age-guide.md
 docs/commit-signing.md
 docs/commit-messages.md
 docs/articles/explain-your-change.md
+docs/articles/sign-in-as-yourself.md
 docs/definitions.md
 charts/gitops-reverser/README.md

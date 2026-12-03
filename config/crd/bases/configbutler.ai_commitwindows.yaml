@@ -101,7 +101,8 @@ spec:
               author:
                 description: |-
                   Author is who made the window's writes, established from the audit
-                  event of the write that opened it.
+                  event of the write that opened it. In a shared window it is the first
+                  writer, and status.coAuthors are the others.
                 properties:
                   attribution:
                     description: |-
@@ -157,6 +158,7 @@ spec:
                 - SingleWindow
                 - FootprintFallback
                 - MessageChanged
+                - AuthorLimit
                 - BufferLimit
                 - ResyncBeforeApply
                 - ForeignCommit
@@ -167,6 +169,40 @@ spec:
                 description: ClosedAt is when the window stopped collecting writes.
                 format: date-time
                 type: string
+              coAuthors:
+                description: |-
+                  CoAuthors are the other people who wrote in the window, in the order of
+                  their first write, when its GitTarget shares windows
+                  (spec.commit.window.otherAuthors "Join"). The commit names each in a
+                  Co-authored-by trailer, at most seven. Omitted when status.author made
+                  every write.
+                items:
+                  description: CommitWindowAuthor is who made the writes a window
+                    collects.
+                  properties:
+                    attribution:
+                      description: |-
+                        Attribution is how the author was established:
+
+                        - "Resolved": an audit event named the author.
+                        - "Unresolved": no audit event named one.
+                        - "NotAttempted": author attribution is off.
+                      enum:
+                      - Resolved
+                      - Unresolved
+                      - NotAttempted
+                      type: string
+                    username:
+                      description: |-
+                        Username is the Kubernetes username of the writes' author. Empty when
+                        no audit event named one.
+                      type: string
+                  required:
+                  - attribution
+                  type: object
+                maxItems: 7
+                type: array
+                x-kubernetes-list-type: atomic
               commit:
                 description: Commit is the hash of the window's commit. Set once it
                   is pushed.
@@ -346,6 +382,12 @@ spec:
                             - Strong
                             - Weak
                             - None
+                            type: string
+                          username:
+                            description: |-
+                              Username is who made the request, when the window's GitTarget shares
+                              windows (spec.commit.window.otherAuthors "Join"). Omitted on a window of one
+                              author, where status.author made every request.
                             type: string
                         type: object
                       type: array

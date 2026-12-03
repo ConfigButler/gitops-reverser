@@ -386,6 +386,13 @@ type PendingWrite struct {
 	// CommitRequest attached to it asked for whenNothingToCommit: CommitEmpty. A suspended target
 	// still writes nothing.
 	AllowEmpty bool
+	// WindowAuthor is the author of the window the write closed: its first writer. It authors the
+	// commit, whoever wrote the version of each object the commit holds; zero for every other write.
+	WindowAuthor UserInfo
+	// CoAuthors are the other people who wrote in a shared window, in the order of their first write:
+	// each is a Co-authored-by trailer the operator appends after the rendered message
+	// (window_sharing.go). Empty for every other write.
+	CoAuthors []UserInfo
 	// RequestAuthor and RequestAttribution author a PendingWriteEmptyCommit, which has no
 	// events to take an author from: they are the request submitter's, matched the same way a
 	// window's author is.

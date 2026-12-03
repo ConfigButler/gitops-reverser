@@ -5,6 +5,7 @@ package git
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -105,25 +106,40 @@ const maxEarlierWindowsPerChange = 10
 const maxRememberedChanges = 256
 
 // changeID is a change: its key, written by one author to one GitTarget. Two authors who use one key
-// have two changes, and so does one key used in two GitTargets.
+// have two changes, and so does one key used in two GitTargets. Where writers share windows, a change
+// is its key in its GitTarget, whoever writes it: shared is set and author is empty.
 type changeID struct {
 	gitTargetName      string
 	gitTargetNamespace string
 	author             string
 	namesActor         bool
+	shared             bool
 	key                string
 }
 
 // changeOf is the change a window collects, by the comparison a CommitRequest matches it with.
 func changeOf(w *openWindow) changeID {
+	if w.shared {
+		return changeID{
+			gitTargetName: w.GitTarget, gitTargetNamespace: w.GitTargetNamespace, namesActor: true, shared: true,
+			key: w.ChangeKey,
+		}
+	}
 	return changeID{
 		gitTargetName: w.GitTarget, gitTargetNamespace: w.GitTargetNamespace, author: w.Author,
 		namesActor: w.Attribution.NamesActor(), key: w.ChangeKey,
 	}
 }
 
-// change is the change a request finishes.
+// change is the change a request finishes: the shared change of its key once it attached to a shared
+// window, or once sharedChangeOf found its author wrote in one that closed; its author's otherwise.
 func (p *pendingCommitRequest) change() changeID {
+	if p.sharedChange {
+		return changeID{
+			gitTargetName: p.gitTargetName, gitTargetNamespace: p.gitTargetNamespace, namesActor: true,
+			shared: true, key: p.changeKey,
+		}
+	}
 	return changeID{
 		gitTargetName: p.gitTargetName, gitTargetNamespace: p.gitTargetNamespace, author: p.author.Username,
 		namesActor: p.attribution.NamesActor(), key: p.changeKey,
@@ -142,8 +158,17 @@ type changeHistory struct {
 // closedWindows is the windows of one change that closed, oldest first, and when the last one did, in
 // the order of every change's closes.
 type closedWindows struct {
-	windows []WindowName
+	windows []closedWindow
 	seq     uint64
+}
+
+// closedWindow is one closed window of a change, and the people who wrote in it when it was shared: a
+// save of theirs that reaches no window finishes the shared change (sharedChangeOf). They are at most
+// maxWindowAuthors, and are forgotten with the window, so what a change remembers is bounded by its
+// windows.
+type closedWindow struct {
+	name         WindowName
+	participants []string
 }
 
 // closed remembers window, which just closed, as a window of its change. A keyless window is no
@@ -166,9 +191,16 @@ func (h *changeHistory) closed(window *openWindow) {
 	}
 	h.seq++
 	entry.seq = h.seq
-	entry.windows = append(entry.windows, WindowName{Name: window.name, Namespace: window.GitTargetNamespace})
+	closed := closedWindow{name: WindowName{Name: window.name, Namespace: window.GitTargetNamespace}}
+	if window.shared {
+		closed.participants = append(closed.participants, window.Author)
+		for _, user := range window.coAuthors {
+			closed.participants = append(closed.participants, user.Username)
+		}
+	}
+	entry.windows = append(entry.windows, closed)
 	if over := len(entry.windows) - maxEarlierWindowsPerChange; over > 0 {
-		entry.windows = append([]WindowName(nil), entry.windows[over:]...)
+		entry.windows = append([]closedWindow(nil), entry.windows[over:]...)
 	}
 }
 
@@ -192,11 +224,34 @@ func (h *changeHistory) earlier(change changeID, except string) []WindowName {
 	}
 	var out []WindowName
 	for _, window := range entry.windows {
-		if window.Name != except {
-			out = append(out, window)
+		if window.name.Name != except {
+			out = append(out, window.name)
 		}
 	}
 	return out
+}
+
+// sharedChangeOf reports whether the request, which attached to no window, saves the shared change of
+// its key: a shared window of the key closed, and its author wrote in it. A save of someone who wrote
+// nothing in the change leaves the change to its participants, as it would not attach to its window.
+func (h *changeHistory) sharedChangeOf(p *pendingCommitRequest) bool {
+	if !p.attribution.NamesActor() {
+		return false
+	}
+	shared := changeID{
+		gitTargetName: p.gitTargetName, gitTargetNamespace: p.gitTargetNamespace, namesActor: true, shared: true,
+		key: p.changeKey,
+	}
+	entry := h.changes[shared]
+	if entry == nil {
+		return false
+	}
+	for _, window := range entry.windows {
+		if slices.Contains(window.participants, p.author.Username) {
+			return true
+		}
+	}
+	return false
 }
 
 // finished forgets change: a save finished it.
