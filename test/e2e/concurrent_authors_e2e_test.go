@@ -353,11 +353,13 @@ var _ = Describe("Concurrent Authors", Label("concurrent-authors", "commit-reque
 			}, time.Minute, 2*time.Second).Should(Succeed())
 		})
 
-		// Keyed saves (docs/future/commit-window-use-cases.md, "Saving: a change key on every write"): one
-		// person with two changes open at once, as in two tabs. Every write carries its change's key in
-		// its Audit-ID, so the worker holds a window per key, and each save names its key: two commits,
-		// each with its own message, its own files and a Change trailer, and a CommitWindow per change.
-		It("gives one person two changes open at once, saved under their keys, one commit each", func() {
+		// One window per person (docs/design/commit-window-grouping.md): a change key names the window it
+		// lands in. Alice's keyless create opens her window, her first keyed write names it, and a write
+		// of another key closes it first (ChangeKeyChanged) and opens her next window. The first change
+		// commits under the generated message, with its Change trailer and both its writes; her save of
+		// the second commits that under its message. Each CommitWindow carries its key in its status and
+		// its label, the first one's set after its record was created.
+		It("names a person's window with its first key, and starts the next window at another key", func() {
 			seed := GinkgoRandomSeed()
 			keyA, keyB := fmt.Sprintf("tab-a-%d", seed), fmt.Sprintf("tab-b-%d", seed)
 			alice := author{user: "alice"}
@@ -368,69 +370,74 @@ var _ = Describe("Concurrent Authors", Label("concurrent-authors", "commit-reque
 			file := func(name string) string {
 				return path.Join(basePath, p.ns, "apps/deployments", name+".yaml")
 			}
+			keyOf := func(g Gomega, record string) string {
+				out, err := kubectlRunInNamespace(p.ns, "get", "commitwindow", record, "-o",
+					`jsonpath={.status.changeKey} {.metadata.labels.configbutler\.ai/change-key}`)
+				g.Expect(err).NotTo(HaveOccurred())
+				return strings.TrimSpace(out)
+			}
 			base := pulledHead(p.repo.CheckoutDir)
 
-			By("alice works in two tabs at once, each sending its change key")
-			tabA.create(p.ns, catalog)
-			tabB.create(p.ns, reviews)
+			By("alice creates the catalog with no key, then the search in tab a: one window, named by tab a")
+			alice.create(p.ns, catalog)
+			recordA := openWindowRecordFor(p.ns, catalog)
 			tabA.create(p.ns, search)
+			Eventually(func(g Gomega) {
+				g.Expect(keyOf(g, recordA)).To(Equal(keyA+" "+keyA), "the record takes the key, status and label")
+			}, time.Minute, time.Second).Should(Succeed())
+			expectOpenWindows(p.ns, 1)
 
-			By("the branch worker holds a window per change, and commits nothing")
-			expectOpenWindows(p.ns, 2)
-			Consistently(func(g Gomega) {
-				pullLatestRepoState(g, p.repo.CheckoutDir)
-				g.Expect(headOf(g, p.repo.CheckoutDir)).To(Equal(base),
-					"a window closed before its change was saved\n%s",
-					recentCommitDiagnostics(p.repo.CheckoutDir, basePath))
-			}, 6*time.Second, 2*time.Second).Should(Succeed())
+			By("tab b creates the reviews: another key closes alice's window first")
+			tabB.create(p.ns, reviews)
+			expectWindowClosedWith(p.ns, recordA, "ChangeKeyChanged")
 
-			By("alice saves each change under its key, with its own message")
-			const messageA, messageB = "feat: add the catalog and search", "feat: add reviews"
+			By("alice saves tab b's change under its key")
+			const messageB = "feat: add reviews"
 			alice.kubectl(p.ns, keyedCommitRequestManifest(p.ns, "save-tab-b", p.gitTarget, messageB, keyB, "8s"),
 				"create", "-f", "-")
-			alice.kubectl(p.ns, keyedCommitRequestManifest(p.ns, "save-tab-a", p.gitTarget, messageA, keyA, "8s"),
-				"create", "-f", "-")
 			shaB := awaitSave(p, "save-tab-b")
-			shaA := awaitSave(p, "save-tab-a")
 
-			By("each change is one commit: its message, its files, its Change trailer")
+			By("tab a's change committed under the generated message, tab b's under alice's")
 			Eventually(func(g Gomega) {
 				pullLatestRepoState(g, p.repo.CheckoutDir)
 				diagnostics := recentCommitDiagnostics(p.repo.CheckoutDir, basePath)
-				g.Expect(commitsSince(g, p.repo.CheckoutDir, base)).To(ConsistOf(shaA, shaB),
-					"exactly the two saves were committed\n%s", diagnostics)
-				author{user: alice.user, message: messageA}.expectCommit(g, p.repo.CheckoutDir, shaA,
-					file(catalog), file(search))
-				author{user: alice.user, message: messageB}.expectCommit(g, p.repo.CheckoutDir, shaB, file(reviews))
+				commits := commitsOldestFirst(g, p.repo.CheckoutDir, base)
+				g.Expect(commits).To(HaveLen(2), "tab a's window and tab b's save\n%s", diagnostics)
+				g.Expect(commits[1]).To(Equal(shaB), "tab a's window closed first\n%s", diagnostics)
+				shaA := commits[0]
+				g.Expect(changedFiles(g, p.repo.CheckoutDir, shaA)).To(ConsistOf(file(catalog), file(search)),
+					"the keyless create is part of the change its window was named for")
 				g.Expect(commitTrailerValues(g, p.repo.CheckoutDir, shaA, "Change")).To(Equal([]string{keyA}))
+				g.Expect(commitSubject(g, p.repo.CheckoutDir, shaA)).NotTo(Equal(messageB))
+				author{user: alice.user, message: messageB}.expectCommit(g, p.repo.CheckoutDir, shaB, file(reviews))
 				g.Expect(commitTrailerValues(g, p.repo.CheckoutDir, shaB, "Change")).To(Equal([]string{keyB}))
-				g.Expect(commitTrailerValues(g, p.repo.CheckoutDir, shaA, "Audit-ID-Strong")).
-					To(HaveEach(HavePrefix("chg-"+keyA+".")), "every write of the change is named by its own ID")
+				g.Expect(commitTrailerValues(g, p.repo.CheckoutDir, shaB, "Audit-ID-Strong")).
+					To(HaveEach(HavePrefix("chg-"+keyB+".")), "every write of the change is named by its own ID")
 				for _, sha := range []string{shaA, shaB} {
 					expectEveryRecordStrong(g, p.repo.CheckoutDir, sha)
 				}
 			}, time.Minute, 2*time.Second).Should(Succeed())
 
-			By("each change has one CommitWindow, selected by its key and named by its save")
-			for save, key := range map[string]string{"save-tab-a": keyA, "save-tab-b": keyB} {
-				Eventually(func(g Gomega) {
-					windows, err := kubectlRunInNamespace(
-						p.ns,
-						"get",
-						"commitwindows",
-						"-l",
-						"configbutler.ai/change-key="+key,
-						"-o",
-						"jsonpath={range .items[*]}{.metadata.name} {.status.changeKey} {.status.outcome}{\"\\n\"}{end}",
-					)
-					g.Expect(err).NotTo(HaveOccurred())
-					named, err := kubectlRunInNamespace(p.ns, "get", "commitrequest", save,
-						"-o", "jsonpath={.status.commitWindow.name}")
-					g.Expect(err).NotTo(HaveOccurred())
-					g.Expect(nonEmptyTrimmedLines(windows)).To(Equal([]string{named + " " + key + " Committed"}),
-						"the change's one window, committed, is the one its save names")
-				}, time.Minute, 2*time.Second).Should(Succeed())
-			}
+			By("each change has one CommitWindow, selected by its key")
+			Eventually(func(g Gomega) {
+				windows, err := kubectlRunInNamespace(p.ns, "get", "commitwindows",
+					"-l", "configbutler.ai/change-key="+keyA, "-o",
+					"jsonpath={range .items[*]}{.metadata.name} {.status.closeReason} {.status.outcome}{\"\\n\"}{end}")
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(nonEmptyTrimmedLines(windows)).To(Equal([]string{recordA + " ChangeKeyChanged Committed"}),
+					"tab a's one window, labeled after it was created")
+			}, time.Minute, 2*time.Second).Should(Succeed())
+			Eventually(func(g Gomega) {
+				windows, err := kubectlRunInNamespace(p.ns, "get", "commitwindows",
+					"-l", "configbutler.ai/change-key="+keyB, "-o",
+					"jsonpath={range .items[*]}{.metadata.name} {.status.outcome}{\"\\n\"}{end}")
+				g.Expect(err).NotTo(HaveOccurred())
+				named, err := kubectlRunInNamespace(p.ns, "get", "commitrequest", "save-tab-b",
+					"-o", "jsonpath={.status.commitWindow.name}")
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(nonEmptyTrimmedLines(windows)).To(Equal([]string{named + " Committed"}),
+					"tab b's one window, committed, is the one its save names")
+			}, time.Minute, 2*time.Second).Should(Succeed())
 		})
 
 		// A keyed change through its whole life: another author's edit splits it (path_conflict), the

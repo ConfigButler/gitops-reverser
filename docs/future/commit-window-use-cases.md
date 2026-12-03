@@ -12,11 +12,11 @@ today's behavior falls short, and whether "author" is the only thing a window sh
 
 ## Where this stands
 
-Checked on 2026-12-02. The aim is windows a client can target: a write says which change it
+Checked on 2026-12-03. The aim is windows a client can target: a write says which change it
 belongs to, and a save finishes that change, and only that change.
 
-Everything in the table below is on `main` and not yet released: v0.59.0 is the latest release, and
-release PR #502 (0.60.0) carries #501 through #508 together.
+Everything in the table below is on `main` and not yet released, except the last row, whose PR is
+open: v0.59.0 is the latest release, and release PR #502 (0.60.0) carries #501 through #513.
 
 ### Built
 
@@ -30,6 +30,9 @@ release PR #502 (0.60.0) carries #501 through #508 together.
 | Two decisions | A commit stays within one `GitTarget`; `CommitRequest` and `CommitWindow` stay two kinds, and clients never create a `CommitWindow` | [decision-commit-windows-per-gittarget.md](decision-commit-windows-per-gittarget.md), [decision-commitrequest-and-commitwindow.md](decision-commitrequest-and-commitwindow.md) |
 | Keyed writes and keyed saves | A write names its change in its `Audit-ID` (`chg-<key>.<n>`); windows are keyed by `GitTarget`, author and change key; `CommitRequest.spec.changeKey` finishes one change; `status.earlierCommitWindows`, `CommitWindow.status.changeKey` and its label, and a `Change` trailer report it | [saving one change of several](../configuration.md#saving-one-change-of-several) |
 | [G3](#g3-windows-of-different-gittargets-side-by-side): windows of different `GitTarget`s side by side | A write of another `GitTarget` closes no window by itself (`other_target` is gone); an unknown footprint is bounded by its folder; a `GitTarget` spec change is an event on the branch queue, and closes that target's windows opened under the old spec, alone or not (`target_changed`); a resync closes its own target's windows, and another target's only when the proofs cannot keep them apart | #505, [concurrent-author-windows.md](../design/concurrent-author-windows.md#an-unknown-footprint-is-bounded-by-its-folder) |
+| Request counts that do not trust the audit ID | A client may send any `Audit-ID`, so `CommitWindow.status.requestCount` counts a request by its audit ID and the time the API server completed it | #512 |
+| A change named and saved on the write | A key from the `configbutler.ai/change-key` annotation or a target's own `Audit-ID` pattern; a reason in `configbutler.ai/commit-message` or `kubernetes.io/change-cause` makes the write a save, through a `CommitRequest` the operator creates and times as any other; the `change.configbutler.ai` policy refuses a bad key or message at the terminal | #513, [change-carriers.md](../design/change-carriers.md#as-built) |
+| Shared windows | `spec.commit.window.otherAuthors: Join`: people writing in one `GitTarget` share its windows; the first writer authors the commit, the others are `Co-authored-by` lines no template can drop, at most eight people per commit; window timers capped at `5m` | #514 (open), [shared-change-windows.md](../design/shared-change-windows.md#as-built) |
 
 How G3 answered what its design left open:
 
@@ -87,12 +90,12 @@ How the keyed step answered what the design left open:
 
 ### Next
 
-The plan, in order. Each step is a PR of its own unless it says otherwise. The G3 stack is on
-`main` (#504, #505, #508, 2026-12-02), and so are this roadmap and the shared-change-windows
-proposal (#507). Before step 1, release 0.60.0 (#502), so the keyed saves and G3 reach the
-clients that asked for them and step 2 measures a released build. Two defects a review found on
-2026-12-02 are fixed in #510, stacked on this roadmap's PR. Both are older than the G3 stack, so
-they do not hold the release back; they ship in whichever release follows their merge:
+The plan, in order. Each step is a PR of its own unless it says otherwise. The G3 stack, change
+carriers and the request count are on `main` (#504 to #513), and shared windows (#514) are about
+to merge. Release 0.60.0 (#502) waits for step 2 (decided 2026-12-03): step 2 changes how keys meet
+windows, so the clients that asked for keyed saves get the one-window rule from their first release,
+and step 3 measures that release. Two older defects a review found on 2026-12-02 are fixed on `main`
+(#510) and ship in 0.60.0:
 
 - **The checkout boundary.** A symlinked directory above `spec.path`, or on the way to a file a
   kustomization reads, let the operator read and write outside the checkout; Git refused to stage
@@ -105,7 +108,13 @@ they do not hold the release back; they ship in whichever release follows their 
 
 1. **Cross-target concurrency: decided, the folder scope stays**
    ([below](#decided-the-folder-scope-stays)), as #505 shipped it.
-2. **Measure before the next gap.** Where people work at the same time (the k8s-trail room, the
+2. **One open window per group: built in #515**, stacked on #514
+   ([as built](../design/commit-window-grouping.md#as-built)): tests that pin how a save created from
+   an annotation is timed (S10 to S12), the fix for a save overtaken by a write, the one-window rule
+   with close reason `ChangeKeyChanged`, a record that follows the key its window takes, S1 to S9 as
+   tests, and the docs.
+3. **Measure before the next gap**, on 0.60.0, which has step 2: the close reason it reads below
+   exists only from there. Where people work at the same time (the k8s-trail room, the
    settings editor): how often a change splits into several windows, and how long a save waits for
    its commit. This needs no new metrics or labels:
    - **Splits:** the close reason `change_key_changed` (`ChangeKeyChanged` on the record), which the
@@ -120,26 +129,19 @@ they do not hold the release back; they ship in whichever release follows their 
    - **Anything else** is read ad hoc from the decision logs.
 
    These numbers set scope and performance; they do not establish correctness. Then read them:
-   - `unproven_footprint` is high: inspect the causes and layouts to choose cases for step 3;
+   - `unproven_footprint` is high: inspect the causes and layouts to choose cases for step 4;
    - `path_conflict` is high on single objects: people edit the same objects, which is G4, not
      aimed for;
    - `foreign_commit` is high: G6, the apply hold;
    - `resync_before_apply` is high: distinguish expected closes within a target from the
      conservative branch-wide fallback before considering finer resync admission.
-3. **Spike independence using planned output**
+4. **Spike independence using planned output**
    ([how windows find overlap](#how-windows-find-overlap)). Compare candidate trees and rendered
    intent with execution in queue order. Read dependencies trigger revalidation; a clean Git
    merge alone proves too little. Replace proof rules only for cases the spike demonstrates,
    with measured costs. Use those results to choose the next G1 or G2 increment. Planning without
    touching the live checkout is also where the planner can be split into parts reused by the
    worker, which keeps its one owner of the branch.
-4. **Shared change windows**: built, with `spec.commit.window.otherAuthors: Join`
-   ([shared-change-windows.md](../design/shared-change-windows.md#as-built)). Keyless writes share
-   too, so two people editing one object get one commit; the first writer authors it, and the others
-   are `Co-authored-by` lines no template can drop.
-
-Later, and on its own: the annotation carrier (gitops-api ask #48), a `ValidatingAdmissionPolicy`
-that copies a key or reason into the write's audit annotations, for clients that can't set headers.
 
 Not on this plan:
 
@@ -563,16 +565,19 @@ give:
    write of the change before it is in, and no idle timer guesses when the person is done. A write
    made after the save can still be in, when it reached the queue before the save did
    ([A2](#a2-the-branch-queue-sees-inputs-in-the-order-the-api-server-accepted-them)).
-2. **A boundary:** writes that belong to another change, or to none, stay out of the commit, unless
-   they changed an object the change holds. The [grouping decision](../design/commit-window-grouping.md#rules)
-   narrows this, once built, to writes of another change: an author's keyless writes join their open window.
+2. **A boundary:** writes that belong to another change stay out of the commit, unless they changed
+   an object the change holds. Writes that belong to none do not: an author's keyless writes join
+   their open window, whatever its key ([grouping](../design/commit-window-grouping.md#rules), built in
+   #515).
 3. **A message that belongs to the change**, not to whatever window happened to be open.
 4. **An account:** every commit says which writes it holds (the trailers below), so a write that
    missed its change is visible instead of silent.
 
 Order alone covers the common case, one person who writes and then saves: the save is the end of
-their window. The change key is for what order cannot separate: two changes of one author open at
-once (two tabs, two tasks), and a reason given on the write itself.
+their window. The change key names the change, so a save can check that it finishes the change it
+means, and a reason can be given on the write itself. Two changes of one author open at once (two
+tabs, two tasks) are cut where their keys interleave: one window per person
+([grouping](../design/commit-window-grouping.md#what-it-gives-up)).
 
 ### Time-based windows already serve most situations
 
@@ -673,8 +678,8 @@ The header is the reliable carrier; the annotation is the one that works with ev
 
 | Situation | Rule | Why |
 | --- | --- | --- |
-| The change's author writes an object the change holds, without the key | The write joins the change (decided 2026-11-30) | Its content is in the object's version anyway; the trailers list it |
-| The author writes, under another key, an object this change holds | The earlier change closes first (`path_conflict`), and the save reports the split | Two changes of one author on one object are two people for ordering purposes |
+| The change's author writes without the key, any object | The write joins the change (decided 2026-11-30 for an object the change holds, for any object since #515) | A person has one open window; the trailers list the write |
+| The author writes under another key, any object | The change's window closes first (`ChangeKeyChanged`, since #515; `path_conflict` before, and only for an object it held), and the save reports the split | A window takes one key |
 | Another author writes an object the change holds | As today: `path_conflict`, reported on the save | Unchanged |
 | A write with the key arrives after its change closed | It opens a new window with the same key, and commits without the save's message | It came after the save in the queue (A2), so it is not part of it; the key is not a lock |
 | Two writes with one key carry different messages | The window closes first (`MessageChanged`), and the second write opens the next | One window commits one message |
@@ -688,7 +693,7 @@ the queue, or its window closed before it came:
 | --- | --- | --- |
 | The write's audit event was dropped, or came after the grace window | It arrives with no author and no key, and lands in the unattributed window | Its audit ID is in no commit's trailers; the commit counts it in `Audit-Unattributed-Count` |
 | A list of the type skipped the version | The later version arrives, under the later writer | The trailers name the later write |
-| The client sent no key (a `kubectl delete`, a forgotten header) | It joins the author's keyless window, or the change, when it touches an object the change holds | Trailers |
+| The client sent no key (a `kubectl delete`, a forgotten header) | It joins the author's open window, keyed or not | Trailers |
 | The key arrived, but the window closed before the next write: idle or maximum timer, `path_conflict`, an apply's flush, the buffer limit | The change splits: the next write opens a new window of the same key | Two `CommitWindow`s with one key, and the save names the one it closed ([changes, windows and saves](#changes-windows-and-saves)) |
 
 A no-op write needs nothing: it changes no file, so there is nothing to group.

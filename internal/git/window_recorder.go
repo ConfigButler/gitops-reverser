@@ -60,7 +60,8 @@ type WindowUpdate struct {
 	// At is when the worker decided, on its clock.
 	At time.Time
 
-	// Branch, Author, Attribution and ChangeKey are set on WindowOpened.
+	// Branch, Author and Attribution are set on WindowOpened. ChangeKey is set on WindowOpened, and on the
+	// WindowWrite whose write gave a window without a key its key.
 	Branch      string
 	Author      string
 	Attribution AttributionOutcome
@@ -185,6 +186,7 @@ var closeReasons = map[windowFinalizeReason]configv1alpha3.CommitWindowCloseReas
 	windowFinalizeReasonSingleWindow:      configv1alpha3.CommitWindowCloseSingleWindow,
 	windowFinalizeReasonFootprintFallback: configv1alpha3.CommitWindowCloseFootprintFallback,
 	windowFinalizeReasonMessageChanged:    configv1alpha3.CommitWindowCloseMessageChanged,
+	windowFinalizeReasonChangeKeyChanged:  configv1alpha3.CommitWindowCloseChangeKeyChanged,
 	windowFinalizeReasonAuthorLimit:       configv1alpha3.CommitWindowCloseAuthorLimit,
 	windowFinalizeReasonBufferLimit:       configv1alpha3.CommitWindowCloseBufferLimit,
 	windowFinalizeReasonResyncBeforeApply: configv1alpha3.CommitWindowCloseResyncBeforeApply,
@@ -248,8 +250,8 @@ func windowTimersRecord(window *openWindow) *WindowTimersRecord {
 }
 
 // recordWindowWrite reports the write e, which opened window or joined it; coAuthor says it made its
-// author a co-author of the shared window.
-func (l *branchWorkerEventLoop) recordWindowWrite(window *openWindow, e Event, opened, coAuthor bool) {
+// author a co-author of the shared window, and named that it gave the window its change key.
+func (l *branchWorkerEventLoop) recordWindowWrite(window *openWindow, e Event, opened, coAuthor, named bool) {
 	kind := WindowWrite
 	if opened {
 		kind = WindowOpened
@@ -265,6 +267,9 @@ func (l *branchWorkerEventLoop) recordWindowWrite(window *openWindow, e Event, o
 	}
 	if coAuthor {
 		update.CoAuthor = e.UserInfo.Username
+	}
+	if named {
+		update.ChangeKey = window.ChangeKey
 	}
 	l.w.recordWindow(update)
 }

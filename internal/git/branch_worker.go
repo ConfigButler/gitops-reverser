@@ -475,6 +475,10 @@ const (
 	// windowFinalizeReasonAuthorLimit closes a shared window that names as many people as a commit may
 	// (maxWindowAuthors) before the write of one more (window_sharing.go): that write starts the next.
 	windowFinalizeReasonAuthorLimit windowFinalizeReason = "author-limit"
+	// windowFinalizeReasonChangeKeyChanged closes a window of one change key before a write that names
+	// another (closeBeforeJoining): a window takes the first key written in it, and two keys never share
+	// a window, so that write starts its group's next window.
+	windowFinalizeReasonChangeKeyChanged windowFinalizeReason = "change-key-changed"
 )
 
 // closedEarly reports whether a window closed for this reason was cut short by a write outside it, by
@@ -484,7 +488,7 @@ func (r windowFinalizeReason) closedEarly() bool {
 	switch r {
 	case windowFinalizeReasonPathConflict, windowFinalizeReasonTargetChanged, windowFinalizeReasonUnprovenFootprint,
 		windowFinalizeReasonSingleWindow, windowFinalizeReasonFootprintFallback, windowFinalizeReasonMessageChanged,
-		windowFinalizeReasonAuthorLimit:
+		windowFinalizeReasonAuthorLimit, windowFinalizeReasonChangeKeyChanged:
 		return true
 	case windowFinalizeReasonUnspecified, windowFinalizeReasonIdleTimeout, windowFinalizeReasonMaxDuration,
 		windowFinalizeReasonAttachNext, windowFinalizeReasonResyncBeforeApply, windowFinalizeReasonBufferLimit,
@@ -1431,15 +1435,12 @@ func (l *branchWorkerEventLoop) handleLiveEvents(request *WriteRequest) {
 // finalizing it as identity, the byte cap or a zero window require.
 func (l *branchWorkerEventLoop) appendLiveEvent(event Event) {
 	{
-		// A write that carries a message is saved under the key it is given here, before anything
-		// decides its window (save_filing.go).
-		rekey := l.keyMessageWrite(&event)
-		// Closes the windows the write cannot sit beside first, a window of another message among
-		// them (window_admission.go).
-		proven := l.admitWrite(&event, rekey)
+		// Closes the windows the write cannot sit beside first, its own group's window among them when
+		// it names another key or carries another message (window_admission.go).
+		proven := l.admitWrite(event)
 
 		window := l.windows.forWrite(event)
-		opened := false
+		opened, named := false, false
 		if window == nil {
 			window = l.windows.open(event, l.w.contentWriter, l.w.now())
 			l.w.Log.Info("Opening commit window",
@@ -1472,6 +1473,7 @@ func (l *branchWorkerEventLoop) appendLiveEvent(event Event) {
 				"resource", event.Identifier.String(),
 				"footprint", footprintString(proven),
 				"decision", decisionWriteJoinedWindow)
+			named = l.nameWindow(window, event)
 		}
 		window.footprint = proven
 		// The window keeps one event per path, so a replaced one stops being charged, and the one it
@@ -1491,26 +1493,10 @@ func (l *branchWorkerEventLoop) appendLiveEvent(event Event) {
 		// the message written with its content: a window a save was filed for is that save's
 		// request's (awaitsFiledRequest).
 		l.fileCarriedSave(window, event)
-		l.recordWindowWrite(window, event, opened, joined)
+		l.recordWindowWrite(window, event, opened, joined, named)
 
-		if opened {
-			// A waiting CommitRequest gets the new window BEFORE anything can close it: before the
-			// target's timers are applied, and before a buffer-limit flush. With idleTimeout or
-			// maxDuration at 0s, or a write that trips the cap, the window would otherwise close in
-			// this very step, and a waiting request would miss the write it was waiting for — or,
-			// waiting on another author, never see the window that refuses it.
-			l.noteForeignWindow()
-			l.attachWaitingCommitRequests()
-			if !l.windows.isOpen(window) {
-				return // the attached request's maxDuration: 0s closed it already
-			}
-		} else if joined && window.pendingCR == nil {
-			// A new co-author of a shared window may save it now: a request of theirs waiting for the
-			// window attaches before anything can close it, as it would to a window they opened.
-			l.attachWaitingCommitRequests()
-			if !l.windows.isOpen(window) {
-				return
-			}
+		if !l.attachAfterWrite(window, opened, joined, named) {
+			return // the attached request's maxDuration: 0s closed it already
 		}
 
 		if l.totalRetainedBytes() >= l.w.branchBufferMaxBytes {
@@ -1524,6 +1510,48 @@ func (l *branchWorkerEventLoop) appendLiveEvent(event Event) {
 		}
 		l.closeOrArmWindow()
 	}
+}
+
+// attachAfterWrite attaches the waiting requests a write just gave a window to, and reports whether the
+// window is still open. A waiting CommitRequest gets a new window BEFORE anything can close it: before
+// the target's timers are applied, and before a buffer-limit flush. With idleTimeout or maxDuration at
+// 0s, or a write that trips the cap, the window would otherwise close in this very step, and a waiting
+// request would miss the write it was waiting for — or, waiting on another author, never see the window
+// that refuses it. A new co-author of a shared window may save it now, and a window just named may be
+// saved under its key: a request waiting for it attaches the same way. One that a window reserved for a
+// filed save would have taken is refused instead.
+func (l *branchWorkerEventLoop) attachAfterWrite(window *openWindow, opened, joined, named bool) bool {
+	switch {
+	case opened:
+		l.noteForeignWindow()
+	case (joined || named) && window.pendingCR == nil:
+		if named && window.awaitsFiledRequest() {
+			l.refuseOvertakenSaves(window)
+		}
+	default:
+		return true
+	}
+	l.attachWaitingCommitRequests()
+	return l.windows.isOpen(window)
+}
+
+// nameWindow gives window, which has no change key, the key of event, which joins it and names one,
+// and reports whether it did. A window takes the first key written in it: kubectl sends the writes of
+// one apply in file order, keyed and keyless mixed, and the apply stays one window whatever the order.
+// The window's earlier keyless writes become part of the change. A save attached to the window, or
+// filed for it, keeps it, and finishes the change of its key (finishChange).
+func (l *branchWorkerEventLoop) nameWindow(window *openWindow, event Event) bool {
+	if event.ChangeKey == "" || window.ChangeKey != "" {
+		return false
+	}
+	window.ChangeKey = event.ChangeKey
+	l.w.Log.Info("Commit window takes the change key its first keyed write names",
+		"window", window.seq,
+		"branch", l.w.Branch,
+		"changeKey", event.ChangeKey,
+		"resource", event.Identifier.String(),
+		"decision", decisionWindowNamed)
+	return true
 }
 
 // mirrors reports whether a live event reaches the commit window now. It does not for an object
@@ -1815,7 +1843,7 @@ func (l *branchWorkerEventLoop) closeChangeWindow(window *openWindow) {
 	}
 	if window.pendingCR != nil {
 		if pcr := l.pendingCRs[*window.pendingCR]; pcr != nil {
-			l.finishChange(pcr)
+			l.finishChange(pcr, window.ChangeKey)
 			return
 		}
 	}
@@ -3186,7 +3214,7 @@ func (r windowFinalizeReason) metricLabel() string {
 		windowFinalizeReasonForeignCommit, windowFinalizeReasonApplyDue, windowFinalizeReasonPathConflict,
 		windowFinalizeReasonFootprintFallback, windowFinalizeReasonTargetChanged, windowFinalizeReasonUnprovenFootprint,
 		windowFinalizeReasonSingleWindow, windowFinalizeReasonMessageChanged, windowFinalizeReasonAuthorLimit,
-		windowFinalizeReasonUnspecified:
+		windowFinalizeReasonChangeKeyChanged, windowFinalizeReasonUnspecified:
 		return strings.ReplaceAll(string(r), "-", "_")
 	default:
 		return "unspecified"

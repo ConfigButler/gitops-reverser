@@ -321,10 +321,10 @@ kinds:
         default: the target's templates
         doc: Commit message, committed verbatim unless `requestTemplate` frames it
       - path: changeKey
-        default: the author's keyless window
+        default: the author's open window, whatever its key
         doc: >-
-          The change to save: the request attaches only to the author's window of writes whose
-          `Audit-ID` carried this key. See [saving one change of several](#saving-one-change-of-several)
+          The change to save: the request attaches only to the author's window once a write named it
+          with this key. See [saving one change of several](#saving-one-change-of-several)
       - path: window.attach
         doc: >-
           Which window to attach to: the author's current or next one, or only the next. See

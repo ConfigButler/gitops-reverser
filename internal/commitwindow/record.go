@@ -102,6 +102,10 @@ func (r *record) apply(update git.WindowUpdate) {
 		if update.Write != nil {
 			r.addWrite(update.Write)
 		}
+		if update.ChangeKey != "" {
+			// A window without a key takes the key of its first keyed write.
+			r.status.ChangeKey = update.ChangeKey
+		}
 		if update.CoAuthor != "" {
 			r.status.CoAuthors = append(r.status.CoAuthors, v1alpha3.CommitWindowAuthor{
 				Username: update.CoAuthor, Attribution: v1alpha3.CommitWindowAttributionResolved,

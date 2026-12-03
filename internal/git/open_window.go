@@ -23,14 +23,14 @@ type openWindow struct {
 	// Attribution is the window's attribution outcome, taken from its first event. It pairs
 	// with Author for coalescing: two events share a window only when BOTH the outcome and the
 	// author agree, so an unresolved event never coalesces with a resolved one that happens
-	// to carry an empty username. Exact enum equality is right HERE — canAppend compares two
+	// to carry an empty username. Exact enum equality is right HERE — admits compares two
 	// events from the same watch pipeline, so the outcomes are directly comparable. It is not
 	// right when comparing against a CommitRequest, which a different subsystem attributes;
 	// see pendingCommitRequest.matchesWindow.
 	Attribution AttributionOutcome
-	// ChangeKey is the change the window collects: the key of the write that opened it, or empty for
-	// the author's keyless window. With the author and the GitTarget it keys the window, so one author
-	// may have a window per key open at once.
+	// ChangeKey is the change the window collects: the first key written in it, by the write that opened
+	// it or by a later one that named it (a keyless window takes the key of its first keyed write).
+	// Empty while no write named one. It names the window; it never chooses which window a write joins.
 	ChangeKey string
 	// GitTarget is the target this window is bound to. Each finalized commit
 	// covers exactly one target so per-target encryption and bootstrap
@@ -136,12 +136,6 @@ func newOpenWindow(e Event, writer eventContentWriter) *openWindow {
 		pathToEvent:        make(map[string]Event),
 		writer:             writer,
 	}
-}
-
-// canAppend reports whether the write e belongs in the window: the same author (admits), attribution,
-// GitTarget and change key.
-func (w *openWindow) canAppend(e Event) bool {
-	return w.admits(e) && e.ChangeKey == w.ChangeKey
 }
 
 // sameAuthor reports whether the write e is of the window's author, attribution and GitTarget,

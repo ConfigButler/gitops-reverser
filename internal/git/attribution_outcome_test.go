@@ -136,23 +136,23 @@ func TestAuthorKind_SentinelUsernameIsNeverCountedAsAUser(t *testing.T) {
 // Window coalescing is keyed on (outcome, author): two unresolved events belong together
 // exactly as they did when both carried an empty username, and an unresolved event must never
 // join a resolved one.
-func TestOpenWindow_CanAppendMatchesOnOutcomeAndAuthor(t *testing.T) {
+func TestOpenWindow_AdmitsMatchesOnOutcomeAndAuthor(t *testing.T) {
 	unresolved := attributedEvent("", AttributionUnresolved)
 	window := newOpenWindow(unresolved, nil)
 
-	assert.True(t, window.canAppend(attributedEvent("", AttributionUnresolved)),
+	assert.True(t, window.admits(attributedEvent("", AttributionUnresolved)),
 		"two unresolved events share one window")
-	assert.False(t, window.canAppend(attributedEvent("jane@acme.com", AttributionResolved)),
+	assert.False(t, window.admits(attributedEvent("jane@acme.com", AttributionResolved)),
 		"a named actor must not be folded into an unresolved window")
-	assert.False(t, window.canAppend(attributedEvent("", AttributionNotAttempted)),
+	assert.False(t, window.admits(attributedEvent("", AttributionNotAttempted)),
 		"configured-author writes must not be folded into an unresolved window")
 }
 
 func TestOpenWindow_ResolvedWindowsStillSplitByAuthor(t *testing.T) {
 	window := newOpenWindow(attributedEvent("jane@acme.com", AttributionResolved), nil)
 
-	assert.True(t, window.canAppend(attributedEvent("jane@acme.com", AttributionResolved)))
-	assert.False(t, window.canAppend(attributedEvent("bob@acme.com", AttributionResolved)))
+	assert.True(t, window.admits(attributedEvent("jane@acme.com", AttributionResolved)))
+	assert.False(t, window.admits(attributedEvent("bob@acme.com", AttributionResolved)))
 }
 
 // THE REGRESSION THIS DESIGN EXISTS TO AVOID.

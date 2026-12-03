@@ -254,11 +254,11 @@ func (l *branchWorkerEventLoop) handleAttachCommitRequest(req *AttachCommitReque
 		pcr.sawForeignWindow = true
 	}
 	if req.Attach == v1alpha3.AttachNext {
-		// Start clean: close the author's window of the change under whatever message it already
-		// carries, including one another request attached or a write's message filed a save for, and
-		// wait for a write to open the next. The registration above is what makes this happen once
-		// per request.
-		if window := l.windows.ofChange(pcr); window != nil {
+		// Start clean: close the author's open window, whatever its key, under whatever message it
+		// already carries, including one another request attached or a write's message filed a save
+		// for, and wait for a write to open the next. In a shared window only a participant's Next
+		// closes it. The registration above is what makes this happen once per request.
+		if window := l.windows.ofSaver(pcr); window != nil {
 			l.finalizeWindow(window, windowFinalizeReasonAttachNext)
 		}
 		return
@@ -275,7 +275,7 @@ func (l *branchWorkerEventLoop) handleAttachCommitRequest(req *AttachCommitReque
 }
 
 // saveInProgress names the earlier save a newly registered request would race for one window, or
-// returns "". That is a request of the same author and change key on the same GitTarget (sameSaver)
+// returns "". That is a request of the same person, and of the same change key or none (sameSaver),
 // that is still waiting for a window, or that is collecting an open window, or a save a write's message
 // filed for an open window whose request has not attached yet (awaitsFiledRequest): that window is
 // taken as surely as one a request is attached to. A shared window the request may save is taken by
@@ -311,7 +311,7 @@ func (l *branchWorkerEventLoop) saveInProgress(pcr *pendingCommitRequest, attach
 // or another participant's save of a shared window, which carries one message. "" when there is none.
 func (s *commitWindows) savedBefore(pcr *pendingCommitRequest) string {
 	for _, window := range s.windows {
-		if !pcr.saves(window) || pcr.changeKey != window.ChangeKey {
+		if !pcr.wouldSave(window) {
 			continue
 		}
 		if window.awaitsFiledRequest() {
@@ -503,7 +503,7 @@ func (l *branchWorkerEventLoop) decideEmptyCommit(pcr *pendingCommitRequest) (bo
 	// The save ends its keyed change here, where its empty commit is decided, as a save attached to a
 	// window ends it where the window closes: a window of the key that closes while the empty commit
 	// waits for its push is the next change's, never this one's.
-	l.finishChange(pcr)
+	l.finishChange(pcr, pcr.changeKey)
 	// An empty commit that fails for good resolves the request itself, so either way the request
 	// is no longer the caller's to resolve.
 	l.decide(*pendingWrite)
@@ -576,9 +576,10 @@ func (l *branchWorkerEventLoop) resolveCommitRequest(id commitRequestID, result 
 		result.Branch = l.w.Branch
 	}
 	pcr := l.pendingCRs[id]
-	if pcr != nil && result.Err == nil {
+	if pcr != nil && result.Err == nil && result.Outcome != FinalizeSaveInProgress {
 		// A request that ends without a window, or before its window closed, finishes its change here.
-		l.finishChange(pcr)
+		// A refused one saved nothing, and leaves the change to the save that took its place.
+		l.finishChange(pcr, pcr.changeKey)
 	}
 	if pcr != nil && pcr.closedEarlyBy != "" {
 		result.WindowClosedEarly = pcr.closedEarlyBy.metricLabel()
@@ -606,20 +607,22 @@ func (l *branchWorkerEventLoop) resolveCommitRequest(id commitRequestID, result 
 		"err", result.Err)
 }
 
-// finishChange ends the request's keyed change: the request takes the windows of the change that
-// closed before it, and the change is forgotten, so a later write of the key starts a new one. It runs
-// once per request, when the request is bound to its write (its window closes, or its empty commit is
+// finishChange ends the request's change of key: the request takes the windows of the change that
+// closed before it, and the change is forgotten, so a later write of the key starts a new one. key is
+// the key of the window the request attached to, as that window has it when it closes, which a request
+// without a key of its own takes too; for a request that attached to no window, its own. It runs once
+// per request, when the request is bound to its write (its window closes, or its empty commit is
 // decided) or, for a request that ends without either, when it resolves.
-func (l *branchWorkerEventLoop) finishChange(pcr *pendingCommitRequest) {
-	if pcr.changeKey == "" || pcr.finishedChange {
+func (l *branchWorkerEventLoop) finishChange(pcr *pendingCommitRequest, key string) {
+	if key == "" || pcr.finishedChange {
 		return
 	}
 	pcr.finishedChange = true
 	if !pcr.attached && l.changes.sharedChangeOf(pcr) {
 		pcr.sharedChange = true
 	}
-	pcr.earlierWindows = l.changes.earlier(pcr.change(), pcr.window)
-	l.changes.finished(pcr.change())
+	pcr.earlierWindows = l.changes.earlier(pcr.change(key), pcr.window)
+	l.changes.finished(pcr.change(key))
 }
 
 // rearmAttachTimer arms the timer for the earliest attach deadline among waiting requests, so a

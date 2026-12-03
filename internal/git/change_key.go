@@ -10,9 +10,10 @@ import (
 )
 
 // A change key names the change a write belongs to (docs/future/commit-window-use-cases.md, "Saving: a
-// change key on every write"). A write carries it in its Audit-ID header, as "chg-<key>.<n>", and the
-// window of its author and key collects it; a CommitRequest names the key in spec.changeKey and
-// finishes that window, and only that one. Keys are chosen by clients and unbounded in number, so a
+// change key on every write"). A write carries it in its Audit-ID header, as "chg-<key>.<n>", and names
+// the window it lands in: its author's open window takes the first key written in it, and a write of
+// another key closes that window first (docs/design/commit-window-grouping.md). A CommitRequest names
+// the key in spec.changeKey and finishes the window of that key, and only that one. Keys are chosen by clients and unbounded in number, so a
 // key is never a metric label.
 
 const (
@@ -131,18 +132,19 @@ func changeOf(w *openWindow) changeID {
 	}
 }
 
-// change is the change a request finishes: the shared change of its key once it attached to a shared
-// window, or once sharedChangeOf found its author wrote in one that closed; its author's otherwise.
-func (p *pendingCommitRequest) change() changeID {
+// change is the change of key a request finishes: the shared change once it attached to a shared
+// window, or once sharedChangeOf found its author wrote in one that closed; its author's otherwise. key
+// is the key of the window it attached to, which a request without a key of its own takes too.
+func (p *pendingCommitRequest) change(key string) changeID {
 	if p.sharedChange {
 		return changeID{
 			gitTargetName: p.gitTargetName, gitTargetNamespace: p.gitTargetNamespace, namesActor: true,
-			shared: true, key: p.changeKey,
+			shared: true, key: key,
 		}
 	}
 	return changeID{
 		gitTargetName: p.gitTargetName, gitTargetNamespace: p.gitTargetNamespace, author: p.author.Username,
-		namesActor: p.attribution.NamesActor(), key: p.changeKey,
+		namesActor: p.attribution.NamesActor(), key: key,
 	}
 }
 

@@ -309,7 +309,7 @@ func appendWindowNotes(cr *configv1alpha3.CommitRequest, result git.FinalizeResu
 func windowClosedEarlyNote(closedEarly string) string {
 	switch closedEarly {
 	case git.WindowClosedEarlyPathConflict:
-		return "another author's write, or a write of another change key, touched a file it held"
+		return "another author's write touched a file it held"
 	case git.WindowClosedEarlyUnprovenFootprint:
 		return "another author wrote while the files of that write, or of this window, could not be proven apart"
 	case git.WindowClosedEarlyTargetChanged:
@@ -320,6 +320,8 @@ func windowClosedEarlyNote(closedEarly string) string {
 		return "the branch worker fell back to one window at a time"
 	case git.WindowClosedEarlyMessageChanged:
 		return "a write of the same change carried another commit message"
+	case git.WindowClosedEarlyChangeKeyChanged:
+		return "a write named another change key"
 	case git.WindowClosedEarlyAuthorLimit:
 		return "a ninth person wrote in it, and a commit names at most eight"
 	default:

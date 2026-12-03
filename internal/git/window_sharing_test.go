@@ -112,21 +112,35 @@ func TestWindowSharing_PerAuthorKeepsAWindowPerPerson(t *testing.T) {
 	assert.Empty(t, closed.CoAuthors)
 }
 
-// A key still splits: writes of one key share its window whoever writes them, a write without a key of
-// an object the keyed window holds joins it, and another key is another window.
+// A shared target has one open window. Writes of its key join it whoever writes them, a keyless write
+// joins it whatever object it touches, and a write of another key closes it for everyone
+// (ChangeKeyChanged): its writer authors the next window.
 func TestWindowSharing_AKeyIsOneChangeWhoeverWritesIt(t *testing.T) {
 	f := newSharingFixture(t, "sharing-keyed")
+	recorder := &recordingRecorder{}
+	f.worker.windowRecorder = recorder
 
 	f.writeAs("alice", "checkout-limits", "x", "x2")
 	f.writeAs("bob", "checkout-limits", "z", "z2")
-	f.writeAs("carol", "", "x", "x3")
-	require.Len(t, f.loop.windows.all(), 1, "carol's keyless write of x joined the change that holds x")
+	f.writeAs("carol", "", "w", "w3")
 	window := f.loop.windows.only()
+	require.NotNil(t, window, "carol's keyless write joined the shared window")
 	assert.Equal(t, "checkout-limits", window.ChangeKey)
 	assert.Equal(t, []string{"bob", "carol"}, coAuthorsOf(window), "in the order of their first write")
 
 	f.writeAs("dave", "rollout", "q", "q3")
-	assert.Equal(t, []string{"alice/checkout-limits", "dave/rollout"}, keysOf(f.loop.windows.all()))
+	assert.Equal(t, []string{"dave/rollout"}, keysOf(f.loop.windows.all()), "another key starts the next window")
+	assert.Empty(t, coAuthorsOf(f.loop.windows.only()))
+	var closed []configv1alpha3.CommitWindowCloseReason
+	for _, update := range recorder.of(window.name) {
+		if update.Kind == WindowClosed {
+			closed = append(closed, update.CloseReason)
+		}
+	}
+	assert.Equal(t, []configv1alpha3.CommitWindowCloseReason{configv1alpha3.CommitWindowCloseChangeKeyChanged}, closed)
+	pendingWrite := f.loop.pendingWrites[len(f.loop.pendingWrites)-1]
+	assert.Equal(t, "alice", pendingWrite.Author(), "the closed window keeps its author")
+	assert.Equal(t, "checkout-limits", pendingWrite.ChangeKey)
 }
 
 // Only a resolved author shares: a write nobody was named for has no one to credit, and keeps a window
@@ -372,24 +386,36 @@ func TestWindowSharing_ASaveThatReachesNoWindowFinishesTheSharedChange(t *testin
 	assert.Equal(t, []WindowName{closedName}, result.EarlierWindows, "bob's save finished the shared change")
 }
 
-// A message-only write whose adopted window closes for saving another message is keyed again, and the
-// window it lands in then is checked too: a write never joins a window that saves another message.
-func TestSaveFiling_AMessageNeverJoinsAWindowThatSavesAnother(t *testing.T) {
-	f, filer := newFilingFixture(t, "filing-message-checked-again")
+// Each message closes the window that saves the one before it, keyed or not: the author has one window,
+// so a write with another message never joins it, and nothing is left to choose between. A keyed write
+// into the keyless window of another message closes it for the message, and a keyless write into the
+// keyed one does too, and opens a keyless window.
+func TestSaveFiling_EachMessageClosesTheWindowBeforeIt(t *testing.T) {
+	f, filer := newFilingFixture(t, "filing-message-closes-before")
+	recorder := &recordingRecorder{}
+	f.worker.windowRecorder = recorder
 
 	f.writeWindow(carrying(attributedEcho("z", "z2"), "keyless reason", MessageFromCommitMessage))
 	keyed := carrying(attributedEcho("x", "x2"), "keyed reason", MessageFromCommitMessage)
 	keyed.ChangeKey = "checkout-limits"
 	f.writeWindow(keyed)
-	require.Len(t, f.loop.windows.all(), 2)
-
+	require.Equal(t, "checkout-limits", f.loop.windows.only().ChangeKey, "the keyed write opened the next window")
 	f.writeWindow(carrying(attributedEcho("x", "x3"), "third reason", MessageFromChangeCause))
 
 	window := f.loop.windows.only()
-	require.NotNil(t, window, "both windows that save other messages closed first")
+	require.NotNil(t, window, "one window at a time")
 	assert.Equal(t, "third reason", window.carriedMessage)
-	assert.Empty(t, window.ChangeKey)
+	assert.Empty(t, window.ChangeKey, "a keyless write opens a keyless window")
 	require.Len(t, filer.filed, 3, "one save per message")
+	var reasons []configv1alpha3.CommitWindowCloseReason
+	for _, update := range recorder.updates {
+		if update.Kind == WindowClosed {
+			reasons = append(reasons, update.CloseReason)
+		}
+	}
+	assert.Equal(t, []configv1alpha3.CommitWindowCloseReason{
+		configv1alpha3.CommitWindowCloseMessageChanged, configv1alpha3.CommitWindowCloseMessageChanged,
+	}, reasons)
 }
 
 // What a change remembers of the people in its closed shared windows goes with those windows: a key

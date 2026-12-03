@@ -172,16 +172,28 @@ full term wherever a parent *resource* could be meant. Not "base", which names a
 base and base trust, and not "source", which names the source cluster. Once the write branch exists,
 the parent branch is not followed.
 
-**Commit window.** The interval a branch worker batches one author's writes to one target, under one
-change key or none, over before it commits. Only a write opens one; nothing else does. It closes on
+**Commit window.** The interval a branch worker batches one author's writes to one target over
+before it commits. An author has one open window per target, whatever change keys their writes
+carry: the window takes the first key written in it, and a write of another key closes it first.
+Only a write opens one; nothing else does. It closes on
 its `idleTimeout` of silence or its `maxDuration` after opening, whichever comes first, or earlier
 for a flush, unless a `CommitRequest` holds it. Windows do not merge across authors, which is why
 attribution can be per-commit, unless the target shares windows (`spec.commit.window.otherAuthors: Join`):
 then a window takes every named author's writes, and the commit credits the others as co-authors.
 
+**Commit group.** Whose writes share a commit window: one author on one `GitTarget`, or everyone
+whose author is known on a `GitTarget` that shares windows. A group has at most one open window.
+`CommitGroup` in prose and design; never a metric label.
+
+**Author (of a window).** The window's first writer, fixed when it opens, and the author of its
+commit.
+
 **Co-author.** A person who wrote in a shared commit window and did not open it. The window's first
 writer is the commit's author; each co-author is a `Co-authored-by` trailer the operator appends
 after the rendered message, in the order of their first write, so no template can leave them out.
+
+**Participant.** The author or a co-author of a window: the people who may save it. A save from
+someone who wrote nothing in the window is refused (`WindowMismatch`).
 
 **Change.** What a person meant to save as one, named by its change key: one author's writes to one
 `GitTarget` under one key, or everyone's when the target shares windows. Logical: the branch worker
@@ -191,7 +203,8 @@ promise isolation a change does not have.
 
 **Change key.** The name a client gives a change: a DNS label it sends in each write's `Audit-ID`
 header as `chg-<key>.<n>`, in its `configbutler.ai/change-key` annotation, and in
-`CommitRequest.spec.changeKey`. A name, not a lock: matched with the author, never alone, unless the
+`CommitRequest.spec.changeKey`. It names the window it lands in, and a write of another key starts
+the group's next window. A name, not a lock: matched with the author, never alone, unless the
 target shares windows, and free to use again once a save finished the change. GitOps Reverser never
 makes one up: a write that names none is keyless. `ChangeKey` in Go,
 `changeKey` in the API, the `Change` trailer in Git. Never a metric label.

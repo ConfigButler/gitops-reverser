@@ -276,6 +276,48 @@ func TestWriter_RecordsTheChangeKey(t *testing.T) {
 	assert.NotContains(t, window.Labels, v1alpha3.CommitWindowChangeKeyLabel)
 }
 
+// A window without a key takes the key of its first keyed write. A record written before that gains the
+// key in status.changeKey and in the label, so a client that selects its change's records by the label
+// finds the window its change landed in. A window named before its record was first written is created
+// with both.
+func TestWriter_ARecordFollowsTheKeyItsWindowTakes(t *testing.T) {
+	w, c, clock := newTestWriter(t, interceptor.Funcs{})
+	ctx := context.Background()
+	name, early := testTarget+"-named", testTarget+"-early"
+
+	w.RecordWindow(opened(name, clock.Now(), configMapWrite("web", "a1")))
+	w.writeDue(ctx)
+	window := get(t, c, name)
+	require.Empty(t, window.Status.ChangeKey, "precondition: written while keyless")
+	require.NotContains(t, window.Labels, v1alpha3.CommitWindowChangeKeyLabel)
+
+	clock.advance(time.Second)
+	named := wrote(name, clock.Now(), configMapWrite("web-config", "chg-edit-1.1"))
+	named.ChangeKey = "edit-1"
+	w.RecordWindow(named)
+	w.writeDue(ctx)
+	window = get(t, c, name)
+	assert.Equal(t, "edit-1", window.Status.ChangeKey)
+	assert.Equal(t, "edit-1", window.Labels[v1alpha3.CommitWindowChangeKeyLabel])
+	assert.Equal(t, int32(2), window.Status.WriteCount, "the naming write is recorded as a write")
+
+	w.RecordWindow(closed(name, clock.Now()))
+	w.RecordWindow(ended(name, clock.Now(), v1alpha3.CommitWindowOutcomeCommitted))
+	w.writeDue(ctx)
+	window = get(t, c, name)
+	assert.Equal(t, "edit-1", window.Labels[v1alpha3.CommitWindowChangeKeyLabel], "the label stays to the end")
+	assert.Equal(t, v1alpha3.CommitWindowOutcomeCommitted, window.Status.Outcome)
+
+	w.RecordWindow(opened(early, clock.Now(), configMapWrite("db", "a1")))
+	namedEarly := wrote(early, clock.Now(), configMapWrite("db", "chg-edit-2.1"))
+	namedEarly.ChangeKey = "edit-2"
+	w.RecordWindow(namedEarly)
+	w.writeDue(ctx)
+	window = get(t, c, early)
+	assert.Equal(t, "edit-2", window.Status.ChangeKey)
+	assert.Equal(t, "edit-2", window.Labels[v1alpha3.CommitWindowChangeKeyLabel])
+}
+
 // An open window is written at most once a second; its close is written at once.
 func TestWriter_AnOpenWindowIsWrittenAtMostOnceASecond(t *testing.T) {
 	reader := initMetrics(t)
