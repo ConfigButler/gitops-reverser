@@ -1,14 +1,13 @@
-# Commit window grouping with short collection times
+# Commit window grouping
 
-Status: **proposal, unimplemented.** The current behavior is described separately below.
+Status: **API shape proposal; current behavior is built on the branch in
+[PR #514](https://github.com/ConfigButler/gitops-reverser/pull/514).**
 
-Keep the default simple: collect one person's writes to one `GitTarget` for a few seconds, then
-commit. Allow explicit shared authorship and optional grouping by source namespace or object
-labels. A long editing session should produce several short commits with a common change key.
-
-This narrows the existing [grouping discussion](../future/commit-window-use-cases.md#what-else-could-a-window-group-by)
-and builds on [shared windows](shared-change-windows.md#as-built). Namespace and label grouping
-remain future work.
+Recommend an object-shaped `grouping` before its first release, containing only the author policy.
+Keep today's saves and grouping behavior. Namespace and label grouping need a client use case and
+a save contract first; [shorter timing defaults](commit-window-timing-defaults.md) are a separate
+proposal. This narrows the existing [grouping discussion](../future/commit-window-use-cases.md#what-else-could-a-window-group-by)
+and builds on [shared windows](shared-change-windows.md#as-built).
 
 ## What `changeKey` does today
 
@@ -43,18 +42,25 @@ Give every window a **commit group**, computed once from the write and the targe
 ```text
 commit group = (target UID, attribution class, author policy and identity, source, value)
 source/value = Supplied / client changeKey
-            or Automatic / configured metadata tuple (constant "all" by default)
+            or Automatic / constant "all"
 ```
 
 The controller supplies the target UID and attribution boundary. `PerAuthor` includes the actor;
 `Shared` replaces that component with an explicit shared marker, only for resolved authors.
 The source distinguishes a supplied key from an automatic value with identical text. Store these
 as structured fields; a readable prefix such as `custom/<target-uid>/...` is only a display format.
-A template cannot remove the mandatory components.
+Clients cannot remove the mandatory components.
 
-Successive short windows reuse their group; each window keeps its own unique identity. Centralizing
-this resolution simplifies matching, while conflict checks, participant authorization, and deadlines
-remain separate. Automatic groups do not become named changes in history or commit messages.
+Successive windows reuse their group; each window keeps its own unique identity. The branch
+already limits a shared window to eight people. A ninth writer closes it with `AuthorLimit` and
+opens another window of the same group; an earlier participant can then join as a co-author.
+Timers, conflicts, and pressure can also split a group across windows.
+
+[`changeOf`](../../internal/git/change_key.go) already captures much of this identity, using target
+name and namespace. Windows carry the target UID, but adopting it needs consistent resolution for
+writes, requests, and history, with target recreation tests. Centralize matching while retaining
+conflict checks and participant authorization. Automatic groups do not become named changes in
+history or commit messages.
 
 ## Names that fit the API
 
@@ -69,79 +75,52 @@ Keep `changeKey` for compatibility; avoid a second public `groupingKey` field:
 
 This follows the [GitTarget API](../../api/v1alpha3/gittarget_types.go): `placement` names both a
 policy and its resolved status. If exposed, `CommitWindow.status.grouping` could similarly show
-structured evidence for its group. The [message API](../../api/v1alpha3/gitprovider_types.go)
-uses purpose-specific template names; `grouping.defaultTemplate` fits an automatic fallback.
-Existing `Ref` and `Selector` fields mean object references and filters, respectively.
+structured evidence for its group. Existing `Ref` and `Selector` fields mean object references
+and filters, respectively.
 
 Alternatives: `changeName` reads well but requires a public rename; `changeID` suggests uniqueness
 that a reusable name lacks. `partition` is precise but less familiar. `batchKey` blurs the group
 with one window, and `session` suggests the long-lived collection this proposal avoids. These are
 proposals; this document changes no API fields.
 
-## Proposed configuration
+## Near-term API shape
 
-Make `grouping` an object with a small set of typed options:
+Recommend this shape in #514, before the scalar reaches a release:
 
 ```yaml
-# Proposed API, not an installable example.
+# Proposed API; the branch currently accepts grouping: Shared.
 spec:
   commit:
     grouping:
-      authors: PerAuthor       # Default; Shared opts into shared authorship.
-      byNamespace: true        # Default: false.
-      labelKeys:               # Default: []; at most four distinct object label keys.
-        - app.kubernetes.io/part-of
-    window:
-      idleTimeout: 5s
-      maxDuration: 15s
+      authors: Shared          # Omitted: PerAuthor.
 ```
 
-Namespace and selected label values form one tuple for automatic grouping. Read them from the
-observed object version; use an object's own partition when a selected label is missing. For
-cluster-scoped objects, use a distinct namespace marker. Deletions use carried metadata or the
-same object fallback. Changing a grouping value closes any conflicting automatic window.
+Keep `PerAuthor` and `Shared` to match the branch's terminology. `Separate` reads naturally under
+`authors`, but renaming the value adds little clarity. Omitted `grouping` and an empty object must
+both preserve `PerAuthor` behavior. This step adds no namespace, label, template, or timing fields.
 
-A supplied change key takes precedence over automatic grouping, including the existing rule for
-subsequent keyless writes to an object in that change. Namespace and label partitions are batching
-preferences; separate `GitTarget`s provide a mandatory boundary.
+The object leaves room for future options without another scalar-to-object break. Check release
+history before relying on that advantage; existing branch installations using the scalar still
+need an upgrade procedure. Validate omission, empty objects, both modes, and stored scalar migration
+when implementing the change. This document recommends the change; the CRD remains scalar today.
 
-Keep one save attached to one window. If a keyless save could select several automatic groups,
-report the ambiguity and ask the client to name its change on the writes. A message carried on a
-write continues to save the specific window it joins. Existing grants and participant checks apply.
+## Metadata grouping needs a save contract
 
-Keep automatic inputs limited to source namespace and declared object labels. The typed options
-cover the initial scope. A later `grouping.defaultTemplate` could replace those options, mutually
-exclusively, for a workflow such as a label with a namespace fallback. Its conceptual default is
-`all`; a supplied change key bypasses it. Bound evaluation and output, prohibit external lookups,
-and fall back to the object's own partition on evaluation failure, reporting the reason. Saves
-cannot evaluate object metadata themselves, so the ambiguity rule still applies.
+Defer namespace and object-label dimensions until a client needs them. Splitting automatic groups
+must preserve a useful "save my work" operation: requiring previously keyless users to name every
+write is a regression. An ambiguity refusal alone does not provide that save operation.
 
-## Commit promptly
+A keyless save that covers all eligible automatic windows is a promising direction, but requires
+an explicit multi-window contract. Decide which windows it selects and when selection ends, what
+`attach: Next` means, and how shared participants qualify. Specify message placement, partial
+failures, retries, and status for several commits; today's `status.commit` and attachment are
+singular. This is a prerequisite for metadata grouping, not a feature of the object-shaped API.
 
-| Setting | Current | Proposed |
-| --- | --- | --- |
-| Idle timeout | Default `5s` | Keep `5s`; recommend `2s` to `5s` |
-| Maximum duration | Default `1m`; accepts up to `24h` | Default `15s`; ceiling `60s` |
-| Attached save | Default `2s`; replaces target timers | Also obey the original target deadline |
+If label grouping proceeds, prefer a common missing-label value within the remaining target,
+attribution, author, namespace, and label partitions. Do not make every unlabeled object its own
+group. Distinguish missing from empty values, and define metadata changes and deletions before
+shipping. Retain the existing byte, window, participant, and history bounds as group counts grow.
 
-Measure the maximum from the first collected write. New writes reset only the idle timer; saves
-must never extend the original maximum. Policy changes close existing windows. Continuous editing
-therefore produces another short window instead of postponing the commit indefinitely.
-
-An hour-long UI session can reuse its change key across commits. Short windows reduce exposure
-to overlapping edits, incoming Git changes, and lost in-memory work on restart. They provide no
-isolation or guarantee of push completion during remote failures.
-
-Today, operators can configure `5s` idle and `15s` maximum, but must also keep save collection
-short because saves replace those timers. The proposed deadline rule needs an implementation change.
-
-## API and implementation limits
-
-The branch's scalar `grouping` is sufficient for sharing alone. An object leaves room for these
-bounded options; if the scalar has shipped, changing its type requires migration. Lower timer
-limits and the save deadline rule also require migration, without silently clamping existing values.
-
-Retain limits on concurrent windows, bytes, participants, and history: many label values can still
-open many groups quickly. Record grouping values, fallback reasons, and close reasons; measure
-collection age separately from publication delay. Test metadata changes, ambiguous saves, and
-continuous writes with repeated saves before adopting the new API.
+Keep supplied changes ahead of automatic grouping and retain the mandatory target boundary.
+There is no grouping template in this proposal. Revisit expression languages only with evidence
+that bounded namespace and label options cannot serve a concrete workflow.

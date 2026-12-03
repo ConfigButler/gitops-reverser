@@ -134,11 +134,12 @@ decided), **design, decided** (decision made, not built), **partly built**, **bu
 **deferred** (parked, kept as a decision record). The label is the first thing in the page,
 so you never have to read a proposal to find out it already shipped.
 
-### Open (34 pages)
+### Open (35 pages)
 
 | Doc | Open question |
 |---|---|
-| [`commit-window-grouping.md`](design/commit-window-grouping.md) | **proposal.** Short collection windows with default author isolation, opt-in sharing, and optional source-namespace and object-label partitions. Distinguishes named changes from a resolved commit group on every window; proposes names and a bounded template extension. Proposes a `5s` idle timeout, `15s` maximum, and a collection ceiling that saves cannot extend |
+| [`commit-window-grouping.md`](design/commit-window-grouping.md) | **proposal; current behavior built in #514.** Object-shaped author policy before release; a resolved commit group on every window. Metadata grouping waits for a client use case and multi-window saves; templates excluded |
+| [`commit-window-timing-defaults.md`](design/commit-window-timing-defaults.md) | **proposal.** Evaluate a `15s` automatic maximum while retaining the `24h` ceiling and save timer replacement. Independent of the grouping API; measurement and compatibility checks precede a default change |
 | [`branch-worker-event-model.md`](design/branch-worker-event-model.md) | **proposal; its in-process fixes are built in #412 and #413.** Publication retry, Git operation deadlines, intake pause and resume, and publication status are done. Open: worker ownership, FIFO inputs, save and deadline semantics, and the transition boundary for later durability, which is deferred: restart recovery stays in memory for now (decided 2026-10-28). Direction decided 2026-11-30: event history is the source of truth, every commit explainable from the branch queue. Journal storage and rollout belong to the HA plan. |
 | [`gittarget-branch-worker-pending-writes.md`](design/gittarget-branch-worker-pending-writes.md) | **built in #413.** Ordered pending writes, one materializer and one retry schedule; a safe admission boundary for the watch; Git call deadlines; intake pause and resume; publication status. Holds the recovery contract for an outage, replay limits, and the acceptance scenarios. |
 | [`gittarget-parent-branch.md`](design/gittarget-parent-branch.md) | **merged in #407; the field moved to `GitBranch` in #429.** `GitBranch.spec.parentBranch`: a branch stays on standby until a write needs it, then is created from the parent's tip as checked at publication. The contract as built, the defect it started from, prior art and naming. Open: reporting the parent per branch in status. |

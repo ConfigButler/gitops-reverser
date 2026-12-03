@@ -478,13 +478,12 @@ Situations a design has to answer before it is built. Each row names the decisio
 
 ## What else could a window group by
 
-The future proposal [commit window grouping](../design/commit-window-grouping.md) revisits this
-section's namespace and application-label options, and limits collection to short bursts. The
-comparison below keeps the earlier reasoning;
-[shared windows](../design/shared-change-windows.md#as-built) already revise its single-author
-restriction. The proposal gives every window a resolved **commit group**, while retaining an
-optional client-supplied `changeKey` for named changes. It compares naming options, keeps the target
-and author policy outside templates, and limits automatic inputs to namespaces and object labels.
+The [grouping proposal](../design/commit-window-grouping.md) recommends an object containing only
+the author policy before release, and a resolved **commit group** on every window. Namespace and
+label grouping wait for a client use case and a multi-window save contract; templates are outside
+the proposal. [Shorter timing defaults](../design/commit-window-timing-defaults.md) are a separate
+decision. The comparison below keeps the earlier reasoning;
+[shared windows](../design/shared-change-windows.md#as-built) already revise its single-author restriction.
 
 Today a window is keyed by **(`GitTarget`, author, change key)**; this section was written when it was
 **(`GitTarget`, author)**, and the change key is the finer key it arrived at. The author is whoever the audit fact named,

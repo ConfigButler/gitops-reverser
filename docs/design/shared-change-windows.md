@@ -183,9 +183,9 @@ in Git needs the template data of [open question 3](#open-questions).
 
 ## Why a mode, and not a list of dimensions
 
-The future [grouping proposal](commit-window-grouping.md) extends this discussion with an object
-containing the author policy and optional namespace and object-label partitions. It keeps collection
-short and evaluates templates as a possible later extension. The mode below describes this feature's
+The [grouping proposal](commit-window-grouping.md) recommends wrapping this author policy in an
+object before release. It defers namespace and object-label dimensions until their save contract
+is defined, and leaves templates outside the proposal. The mode below describes this feature's
 original scope.
 
 The first sketch was `grouping.by: [author, changeKey]`, with author as one option among others.
