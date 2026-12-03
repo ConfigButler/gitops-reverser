@@ -478,10 +478,12 @@ Situations a design has to answer before it is built. Each row names the decisio
 
 ## What else could a window group by
 
-The [grouping proposal](../design/commit-window-grouping.md) recommends an object containing only
-the author policy before release, and a resolved **commit group** on every window. Namespace and
-label grouping wait for a client use case and a multi-window save contract; templates are outside
-the proposal. [Shorter timing defaults](../design/commit-window-timing-defaults.md) are a separate
+The [grouping proposal](../design/commit-window-grouping.md) recommends one open window per
+**commit group** (one author on one target, or everyone where authors share), so a change key starts
+the group's next window instead of opening a second one, and `grouping.otherAuthors` as the policy.
+Namespace and label grouping would bring back several windows per author, so they wait for a use
+case strong enough to need that; templates are outside the proposal.
+[Shorter timing defaults](../design/commit-window-timing-defaults.md) are a separate
 decision. The comparison below keeps the earlier reasoning;
 [shared windows](../design/shared-change-windows.md#as-built) already revise its single-author restriction.
 

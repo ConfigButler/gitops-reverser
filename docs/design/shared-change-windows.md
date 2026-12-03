@@ -184,9 +184,9 @@ in Git needs the template data of [open question 3](#open-questions).
 ## Why a mode, and not a list of dimensions
 
 The [grouping proposal](commit-window-grouping.md) recommends wrapping this author policy in an
-object before release. It defers namespace and object-label dimensions until their save contract
-is defined, and leaves templates outside the proposal. The mode below describes this feature's
-original scope.
+object before release, as `grouping.otherAuthors: Separate | Join`, and one open window per group.
+It defers namespace and object-label dimensions, and leaves templates outside the proposal.
+The mode below describes this feature's original scope.
 
 The first sketch was `grouping.by: [author, changeKey]`, with author as one option among others.
 Only one combination is new: dropping `author` while keeping the key. Dropping both groups everyone
