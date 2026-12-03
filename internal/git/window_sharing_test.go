@@ -290,6 +290,12 @@ func TestWithCoAuthors(t *testing.T) {
 		{"a last paragraph of prose is not a trailer block", "fix\n\nsee: the ticket\nand more\n",
 			"fix\n\nsee: the ticket\nand more\n\nCo-authored-by: bob <bob@noreply.cluster.local>\n",
 			[]UserInfo{bob}},
+		{"a folded trailer value stays in the block", "fix\n\nReviewed-by: Alice\n <alice@example.com>\n",
+			"fix\n\nReviewed-by: Alice\n <alice@example.com>\nCo-authored-by: bob <bob@noreply.cluster.local>\n",
+			[]UserInfo{bob}},
+		{"a block cannot open with a folded line", "fix\n\n indented\nChange: x\n",
+			"fix\n\n indented\nChange: x\n\nCo-authored-by: bob <bob@noreply.cluster.local>\n",
+			[]UserInfo{bob}},
 		{"a one-paragraph message that looks like a trailer is a subject", "Fix: limits",
 			"Fix: limits\n\nCo-authored-by: bob <bob@noreply.cluster.local>", []UserInfo{bob}},
 		{"an empty message is the lines alone", "", "Co-authored-by: bob <bob@noreply.cluster.local>",
@@ -315,4 +321,54 @@ func TestWindowSharing_ATemplateCannotLeaveTheCoAuthorsOut(t *testing.T) {
 	message, _, _, err := write.commitMetadata()
 	require.NoError(t, err)
 	assert.Equal(t, "alice changed 1\n\nCo-authored-by: bob <bob@noreply.cluster.local>", message)
+}
+
+// expire runs out the attach deadline of the waiting request name, and lets it resolve.
+func (f *echoFixture) expire(name string) {
+	f.loop.pendingCRs[commitRequestID{Namespace: "default", Name: name, UID: "uid-" + name}].
+		attachDeadline = time.Now().Add(-time.Millisecond)
+	f.loop.endWake(0)
+}
+
+// A save of a shared change whose window closed before it arrived finishes the shared change, when its
+// author wrote in it: it lists the window. A save of someone who wrote nothing leaves the change to its
+// participants.
+func TestWindowSharing_ASaveThatReachesNoWindowFinishesTheSharedChange(t *testing.T) {
+	f := newSharingFixture(t, "sharing-no-window")
+
+	f.writeAs("alice", "checkout-limits", "x", "x2")
+	f.writeAs("bob", "checkout-limits", "z", "z2")
+	window := f.loop.windows.only()
+	closedName := WindowName{Name: window.name, Namespace: "default"}
+	f.closeNow(window)
+
+	serviceAttach(f.loop, sharedReq("save-carol", "carol", "checkout-limits"))
+	f.expire("save-carol")
+	assert.Empty(t, keyedOutcome(t, f.worker, "save-carol").EarlierWindows, "carol wrote nothing in it")
+
+	serviceAttach(f.loop, sharedReq("save-bob", "bob", "checkout-limits"))
+	f.expire("save-bob")
+	result := keyedOutcome(t, f.worker, "save-bob")
+	assert.Equal(t, FinalizeNoOpenWindow, result.Outcome)
+	assert.Equal(t, []WindowName{closedName}, result.EarlierWindows, "bob's save finished the shared change")
+}
+
+// A message-only write whose adopted window closes for saving another message is keyed again, and the
+// window it lands in then is checked too: a write never joins a window that saves another message.
+func TestSaveFiling_AMessageNeverJoinsAWindowThatSavesAnother(t *testing.T) {
+	f, filer := newFilingFixture(t, "filing-message-checked-again")
+
+	f.writeWindow(carrying(attributedEcho("z", "z2"), "keyless reason", MessageFromCommitMessage))
+	keyed := carrying(attributedEcho("x", "x2"), "keyed reason", MessageFromCommitMessage)
+	keyed.ChangeKey = "checkout-limits"
+	f.writeWindow(keyed)
+	require.Len(t, f.loop.windows.all(), 2)
+
+	f.writeWindow(carrying(attributedEcho("x", "x3"), "third reason", MessageFromChangeCause))
+
+	window := f.loop.windows.only()
+	require.NotNil(t, window, "both windows that save other messages closed first")
+	assert.Equal(t, "third reason", window.carriedMessage)
+	assert.Empty(t, window.ChangeKey)
+	require.Len(t, filer.filed, 3, "one save per message")
 }

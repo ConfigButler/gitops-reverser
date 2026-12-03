@@ -87,9 +87,9 @@ func coAuthorLines(users []UserInfo) []string {
 var trailerLine = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*:`)
 
 // withCoAuthors appends a Co-authored-by line for each of coAuthors to the rendered message. Git and the
-// forges read trailers from the message's last paragraph alone, so the lines join that paragraph when
-// every line of it is a trailer, and form a paragraph of their own otherwise. The message is kept byte
-// for byte before them, and its final line breaks after them.
+// forges read trailers from the message's last paragraph alone, so the lines join that paragraph when it
+// is a trailer block, and form a paragraph of their own otherwise. The message is kept byte for byte
+// before them, and its final line breaks after them.
 func withCoAuthors(message string, coAuthors []UserInfo) string {
 	if len(coAuthors) == 0 {
 		return message
@@ -101,12 +101,21 @@ func withCoAuthors(message string, coAuthors []UserInfo) string {
 		return lines + end
 	}
 	paragraphs := strings.Split(body, "\n\n")
-	last := strings.Split(paragraphs[len(paragraphs)-1], "\n")
-	trailers := len(paragraphs) > 1 && !slices.ContainsFunc(last, func(line string) bool {
-		return !trailerLine.MatchString(line)
-	})
-	if trailers {
+	if len(paragraphs) > 1 && isTrailerParagraph(paragraphs[len(paragraphs)-1]) {
 		return body + "\n" + lines + end
 	}
 	return body + "\n\n" + lines + end
+}
+
+// isTrailerParagraph reports whether paragraph is a block of trailers, as git reads one: it opens with a
+// trailer, and every other line is a trailer or folds the value of the one before it, starting with a
+// space or a tab.
+func isTrailerParagraph(paragraph string) bool {
+	for i, line := range strings.Split(paragraph, "\n") {
+		folded := i > 0 && (strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t"))
+		if !folded && !trailerLine.MatchString(line) {
+			return false
+		}
+	}
+	return true
 }

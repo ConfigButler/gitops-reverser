@@ -305,7 +305,7 @@ The message is `configbutler.ai/commit-message` when the write set it, and other
 | --- | --- |
 | A key in `Audit-ID` (the pattern of part 1) | That key, whatever the annotations say |
 | A key annotation | That key |
-| A message only | See [part 3](#the-rule): the author's open window that holds the object, or else none: the author's keyless window |
+| A message only | See [part 3](#the-rule): the key of an open window the write may join that holds the object, or else none: the keyless window it joins. A window it may join is its author's, or with `grouping: Shared` any resolved writer's on the same `GitTarget` |
 | Nothing | None: today's rules |
 
 The header wins because it belongs to one request, and a program set it; an annotation can come
@@ -391,7 +391,7 @@ metadata:
     - kind: GitTarget                      # as a CommitWindow is owned
 spec:
   gitTargetRef: {name: shop-main}
-  message: scale checkout to 6 for the peak (INC-4211)   # changeKey only when the write named one
+  message: scale checkout to 6 for the peak (INC-4211)   # changeKey when the write named or adopted one
 ```
 
 From then on the ordinary `CommitRequest` machinery serves it: status, `Ready` reasons, the link to
@@ -492,8 +492,10 @@ Each changes [configuration.md](../configuration.md#saving-one-change-of-several
 The four parts landed in one pull request, with these departures from the text above:
 
 - **No key is made up for a message** (changed with [shared change windows](shared-change-windows.md)).
-  A message-only write that no open window holds the object of saves its author's keyless window,
-  instead of a window keyed `msg-<hash>`. A derived key was a name nobody chose, and under shared
+  A message-only write saves the keyless window it joins (its author's, or with `grouping: Shared`
+  the target's one) when no window it may join holds its object, instead of a window keyed
+  `msg-<hash>`. Keyed again after its adopted window closed, it is checked against the window it
+  lands in too, which closes first when it saves another message. A derived key was a name nobody chose, and under shared
   windows two people who typed the same sentence would have joined one change. A person keeps a
   change apart with `configbutler.ai/change-key`.
 - **The `CommitRequest` is created through the API, and the worker holds the window for it.** The

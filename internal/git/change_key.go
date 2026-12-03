@@ -131,7 +131,7 @@ func changeOf(w *openWindow) changeID {
 }
 
 // change is the change a request finishes: the shared change of its key once it attached to a shared
-// window, its author's otherwise.
+// window, or once sharedChangeOf found its author wrote in one that closed; its author's otherwise.
 func (p *pendingCommitRequest) change() changeID {
 	if p.sharedChange {
 		return changeID{
@@ -159,6 +159,9 @@ type changeHistory struct {
 type closedWindows struct {
 	windows []WindowName
 	seq     uint64
+	// participants are the people who wrote in the shared windows of the change: a save of theirs that
+	// reaches no window finishes the shared change (sharedChangeOf). Nil for a change of one author.
+	participants map[string]bool
 }
 
 // closed remembers window, which just closed, as a window of its change. A keyless window is no
@@ -182,6 +185,15 @@ func (h *changeHistory) closed(window *openWindow) {
 	h.seq++
 	entry.seq = h.seq
 	entry.windows = append(entry.windows, WindowName{Name: window.name, Namespace: window.GitTargetNamespace})
+	if window.shared {
+		if entry.participants == nil {
+			entry.participants = map[string]bool{}
+		}
+		entry.participants[window.Author] = true
+		for _, user := range window.coAuthors {
+			entry.participants[user.Username] = true
+		}
+	}
 	if over := len(entry.windows) - maxEarlierWindowsPerChange; over > 0 {
 		entry.windows = append([]WindowName(nil), entry.windows[over:]...)
 	}
@@ -212,6 +224,21 @@ func (h *changeHistory) earlier(change changeID, except string) []WindowName {
 		}
 	}
 	return out
+}
+
+// sharedChangeOf reports whether the request, which attached to no window, saves the shared change of
+// its key: a shared window of the key closed, and its author wrote in it. A save of someone who wrote
+// nothing in the change leaves the change to its participants, as it would not attach to its window.
+func (h *changeHistory) sharedChangeOf(p *pendingCommitRequest) bool {
+	if !p.attribution.NamesActor() {
+		return false
+	}
+	shared := changeID{
+		gitTargetName: p.gitTargetName, gitTargetNamespace: p.gitTargetNamespace, namesActor: true, shared: true,
+		key: p.changeKey,
+	}
+	entry := h.changes[shared]
+	return entry != nil && entry.participants[p.author.Username]
 }
 
 // finished forgets change: a save finished it.

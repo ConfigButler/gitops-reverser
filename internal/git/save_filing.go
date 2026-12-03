@@ -80,31 +80,31 @@ func (l *branchWorkerEventLoop) keyMessageWrite(event *Event) bool {
 // window has one message, so the second message's content must not commit under the first's message,
 // nor the first's under the second's (message_changed). A write keyed by keyMessageWrite is keyed
 // again once the window that held its object is gone, whichever close took it: this one, or one
-// admitWrite made before. It reports whether it closed one.
+// admitWrite made before. Keyed again, it may land in another window that saves another message, the
+// author's keyless window say, which closes too: the check runs on every window the write would join,
+// until it joins one that saves its message, or none. It reports whether it closed one.
 //
 // admitWrite calls it after every proof, like every other close before a write.
 func (l *branchWorkerEventLoop) closeForAnotherMessage(event *Event, rekey bool) bool {
 	if event.Message == "" || event.Attribution != AttributionResolved {
 		return false
 	}
-	window := l.windows.forWrite(*event)
-	if window == nil {
+	closed := false
+	for {
 		if rekey {
-			// The window the write adopted closed for another reason, a path conflict say: the
-			// message saves the window without a key, unless another window holds the object.
+			// The window the write adopted may have closed for another reason, a path conflict say: the
+			// message then saves the window without a key, unless another window holds the object.
 			event.ChangeKey = l.windows.changeKeyForMessage(*event)
 		}
-		return false
+		window := l.windows.forWrite(*event)
+		if window == nil || !window.savesAnotherMessage(event.Message) {
+			return closed
+		}
+		// Each turn closes a window, so the loop ends.
+		l.closeBeforeWrite(window, *event, windowFinalizeReasonMessageChanged,
+			"the write carries another commit message than the one the window saves")
+		closed = true
 	}
-	if !window.savesAnotherMessage(event.Message) {
-		return false
-	}
-	l.closeBeforeWrite(window, *event, windowFinalizeReasonMessageChanged,
-		"the write carries another commit message than the one the window saves")
-	if rekey {
-		event.ChangeKey = l.windows.changeKeyForMessage(*event)
-	}
-	return true
 }
 
 // savesAnotherMessage reports whether the window saves a message other than message: one a write

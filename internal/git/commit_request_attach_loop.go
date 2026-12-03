@@ -615,6 +615,9 @@ func (l *branchWorkerEventLoop) finishChange(pcr *pendingCommitRequest) {
 		return
 	}
 	pcr.finishedChange = true
+	if !pcr.attached && l.changes.sharedChangeOf(pcr) {
+		pcr.sharedChange = true
+	}
 	pcr.earlierWindows = l.changes.earlier(pcr.change(), pcr.window)
 	l.changes.finished(pcr.change())
 }
