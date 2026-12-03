@@ -368,10 +368,22 @@ func (l *branchWorkerEventLoop) writeBusy() bool {
 // closeWindowForPushHint closes the open commit windows early when a Git host has said the branch may
 // have moved, so their writes are published, and replayed onto the move, now rather than when the
 // windows' timers allow. A window a CommitRequest holds is left to its save.
+//
+// Only a branch with an applier is closed. Git never needs the close: a window published after the
+// move is rejected, fetches, and replays onto it, and its commit still says what the cluster runs.
+// What needs the close is the apply the move brings, which applies the applier's whole folder and
+// would revert edits a window still holds; the close is how a busy branch finds the move in time to
+// publish them first. On a branch no GitTarget names an applier for, nothing applies the move, so a
+// push to one folder does not split the commits of the people editing in others.
 func (l *branchWorkerEventLoop) closeWindowForPushHint() {
 	hinted := l.pushHinted
 	l.pushHinted = false
-	if !hinted || l.w.applyRequester == nil {
+	if !hinted || l.w.applyRequester == nil || len(l.windows.all()) == 0 {
+		return
+	}
+	if !l.branchHasApplier() {
+		l.w.Log.V(1).Info("A Git host reported a push; no applier on this branch, so the commit windows stay open",
+			"branch", l.w.Branch)
 		return
 	}
 	for _, window := range l.windows.all() {
@@ -382,6 +394,19 @@ func (l *branchWorkerEventLoop) closeWindowForPushHint() {
 			"branch", l.w.Branch)
 		l.finalizeWindow(window, windowFinalizeReasonForeignCommit)
 	}
+}
+
+// branchHasApplier reports whether a GitTarget on this branch names an applier it may ask, listed now:
+// the applier states are synced only at the end of a wake, after a push hint is acted on. A listing
+// that fails says yes, so a push hint keeps closing the windows it closed before.
+func (l *branchWorkerEventLoop) branchHasApplier() bool {
+	targets, err := l.w.appliersOnBranch(l.w.ctx)
+	if err != nil {
+		l.w.Log.Error(err, "Cannot list the appliers on this branch; closing the commit windows for the push",
+			"branch", l.w.Branch)
+		return true
+	}
+	return len(targets) > 0
 }
 
 // serviceAppliers settles the reports that came back, and sends whatever attempts are due, after a
