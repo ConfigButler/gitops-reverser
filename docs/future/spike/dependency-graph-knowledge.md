@@ -2,9 +2,11 @@
 
 What the dependency-graph spike learned along the way, kept apart from the
 [design and plan](../spike-2-0-dependency-graph.md) so that document can describe the current
-state. Read this before changing the graph, so a corrected assumption is not made again. The
-[branch review](dependency-graph-review/README.md) holds the original evidence for the findings it
-raised, at the revision it reviewed.
+state. Read this before changing the graph, so a corrected assumption is not made again. Two
+outside reviews raised most of it: the first of `a1b05229`, the second of `3390b09b`. Their findings
+are scenarios now, under `internal/depgraph/testdata/scenarios/review-1` and `review-2`; the first
+review's raw evidence was removed from the tree once every finding was a scenario, and is in the
+history at `3390b09b`, `docs/future/spike/dependency-graph-review/`.
 
 Each entry says what was assumed, what is true, how it was found, and which test now holds the
 code to it. The tests named here live in [internal/depgraph](../../../internal/depgraph/graph.go)
@@ -19,7 +21,7 @@ objects kustomize names it the origin of, and a change to the document followed 
 Provenance says where an object came from; a dependency is everything that can change it. A patch
 is the origin of nothing, a `replacements` source also changes its target, and a rename changes
 every object that refers to the old name. Found by the branch review (findings 1 and 3), and by
-its relatives while fixing them. Held by the change coverage cases `patch-change`,
+its relatives while fixing them. Held by the precision scenarios (`testdata/scenarios/precision`) `patch-change`,
 `replacement-source`, `replacement-in-overlay`, `component-replacement`, `origin-stripped` and
 `rename-under-prefix`.
 
@@ -93,7 +95,7 @@ transform's inputs. Held by `after-render/parent-substitutes-child` and the faul
 **"A deployer is its document."** Deployers were read from their source documents. A kustomize
 patch can move an `Application` to another path, and a parent's substitution can rewrite a child's
 spec; the cluster runs the patched, substituted object. Found by the review (finding 4). Deployers
-now run as instances from their entries, keyed by chain. Held by `review/patched-argo-path`,
+now run as instances from their entries, keyed by chain. Held by `review-1/patched-argo-path`,
 `rendered-deployers/*` and the fault `source-declarations`.
 
 **"A graph without renders is the safe cheap graph."** The first round measured it as sound over
@@ -140,12 +142,50 @@ scenarios. Each document now has its file's edges. Held by the fault `no-whole-f
 change did not reach, and a resource document reaches its rendered objects by provenance, never the
 build. Found by the check that `Update` equals `New`. Held by the fault `stale-renders`.
 
+**"A substitution reads the variables a pattern finds."** The graph matched `${name}` and its
+defaults with a regular expression. Flux's envsubst evaluates more: `${color/purple/red}` and
+`${color:1}` look up `color` too, and a source that changes it changes the output, which neither
+traversal reached. The graph now collects a substitution's variables by running Flux's own
+evaluator with a mapping that records every lookup. Every argument is evaluated before its variable
+is looked up, so the set does not depend on the values. Found by the review of `3390b09b`
+(finding 1). Held by `review-2/substitution-expressions` and the fault `token-pattern`.
+
+**"An object's substitution inputs are the variables it uses."** kustomize-controller substitutes
+only when the variables it loaded are not empty, or with `substituteStrategy: Always`. With an empty
+source, `${color:=red}` is applied as written; adding any variable to the source turns it into
+`red`, although no variable the object uses changed. Whether the substitution runs is now an input
+of every object it can change (one holding a `$`), and when a source can switch it, every source
+reaches every such object. A variable name Flux refuses fails every object, so it is a gap. Found by
+the review of `3390b09b` (finding 2). Held by `review-2/substitution-switches-on` and the fault
+`no-substitution-activation`.
+
+**"A deployer's `spec.components` is a transform parameter."** Treated as one, it kept the applied
+objects from settling but gave the component's files no edge to anything: a change to the
+component reached neither traversal. kustomize-controller appends the components to the
+kustomization it builds; Argo CD does the same for `source.kustomize.components`. The graph now
+builds the path with the components appended, as its own build node, and draws every file
+kustomize recorded reading onto it. Found by the review of `3390b09b` (finding 3). Held by
+`review-2/flux-components` and the fault `no-component-build`.
+
+**"An Argo CD directory source applies YAML."** The repo server reads `*.yaml`, `*.yml`, `*.json`
+and `*.jsonnet`; a JSON file holds one object, and a `.jsonnet` file is evaluated. A change to a
+JSON manifest reached only its file node, and the oracle did not see it either. Found by the review
+of `3390b09b` (finding 4). Held by `review-2/argo-json-manifest` and the fault
+`yaml-only-directories`.
+
+**"A gap at an opaque renderer covers its inputs."** A plugin's gap sat on the Application, and
+only what the graph knew of reached it: a file in the plugin's path that holds no manifest did not.
+An unknown renderer depends on every file it could read. A config management plugin runs over a
+copy of the whole repository, and Jsonnet imports reach past the source path, so both now depend on
+`file:./**`, which every change names. Found by the review of `3390b09b` (finding 5). Held by
+`review-2/argo-plugin-inputs` and the fault `plugin-path-only`.
+
 ### In the checks
 
 **"Never skipping a pair the reference calls dependent proves the graph complete."** The 36 pairs
 edit no patch, no replacement source and no colliding name, so the result could not see the misses
-above, and the reference shared one of them. The change coverage cases are now a second,
-independent check that needs no windows.
+above, and the reference shared one of them. The precision scenarios, once change coverage
+cases, are a second, independent check that needs no windows.
 
 **"A read set says when the reference must replan."** `incoming` skipped the replan when a commit
 touched none of the files the window's plan read. A file that did not exist was never read, so a
@@ -208,6 +248,25 @@ compute is now `unobserved`, and only a fallback covers a change to it.
 combinations of the same structure. The structure generator composes the layout itself; its first
 1,000 sequences found five misses the corpus and the scenarios had not.
 
+**"An oracle that runs the controllers' code is independent of the graph."** The output model ran
+Flux's own build and substitution, but it still found files and variables with the graph's helpers:
+`isYAMLPath` for an Argo CD directory, `tokenNames` for the variables a stand-in source sets. Where it
+shared a helper, it shared the blind spot: JSON manifests and Flux expressions were invisible to
+both. And an unobserved output's fingerprint held only what the graph also knew of. Found by the
+review of `3390b09b` (findings 4 and 5). The model now selects directory files with the repo
+server's own pattern, collects variables with Flux's evaluator, and fingerprints an unobserved
+output with what its renderer could read: the whole repository for a plugin or Jsonnet, a chart's
+directory, its `file://` dependencies and value files, and the recorded reads of a build with the
+components an Application adds.
+
+**"A generator with the right building blocks finds the mistakes they make."** It had Flux roots,
+substitution and components, and found none of the second review's misses: the commit that switches
+a substitution on (a variable added to an empty source) was one mutation among about 150, and the
+blocks it needed (expressions, an empty source, components on a deployer, JSON, a plugin with a
+non-manifest file) were not composed. Half of the generated commits now change a deployer or a
+substitution source. `DEPGRAPH_GEN_FAULTS=1` checks that the generator alone catches each of the
+five, within 300 sequences.
+
 **"An error message is a value."** The model's Flux errors held the temporary directory, which
 differs per run, so an unrelated commit "changed" a failing deployer. Error values are normalized.
 
@@ -251,7 +310,7 @@ writer uses, still lists them. Held by `component-replacement`.
   document. Several documents of one kind in one file are therefore ambiguous by origin alone.
 - A Flux `Kustomization` saved as `kustomization.yaml` is a document, not a build file.
 - Settling by re-rendering is sound over the corpus: no object settled whose output changed, in
-  1,739 mutations. What it leaves widened is mostly a deployer's definition, which the graph does
+  1,753 mutations. What it leaves widened is mostly a deployer's definition, which the graph does
   not render.
 
 - Flux's generator (`fluxcd/pkg/kustomize` v1.46) works only on disk: `GenerateManifest` reads the
@@ -269,6 +328,19 @@ writer uses, still lists them. Held by `component-replacement`.
   prefix of what it lists.
 - `FixKustomization` moves `bases` into `resources`, but not the legacy patch fields:
   `FixKustomizationPreMarshalling` does, and it needs a filesystem.
+- kustomize-controller runs `SubstituteVariables` only when `spec.postBuild` is set, and the
+  substitution only when the loaded variables are not empty or `substituteStrategy` is `Always`
+  (`kustomization_controller.go`, `kustomize_varsub.go`). Every variable name is checked against
+  `^[_[:alpha:]][_[:alpha:][:digit:]]*$` before any object is substituted.
+- Flux's envsubst does not substitute `$color` without braces: the output model shows no change
+  when the source changes.
+- Flux's generated kustomization lists only `.yaml` and `.yml` files (`scanManifests`).
+  `spec.components` are appended to the kustomization at the path, generated or not; with
+  `ignoreMissingComponents`, a component directory that does not exist is skipped.
+- Argo CD's directory source matches `^.*\.(yaml|yml|json|jsonnet)$` (`findManifests`), and
+  refuses a JSON file with more than one object. A config management plugin receives the whole
+  repository, unless its configuration opts into the paths of the `manifest-generate-paths`
+  annotation (`runConfigManagementPluginSidecars`).
 
 ## Open observations
 
@@ -303,8 +375,7 @@ writer uses, still lists them. Held by `component-replacement`.
 - The analyzer's `groupOf("v1")` returns `"v1"`, not the empty core group. The graph's copy in
   `internal/depgraph/helpers.go` returns `""`; do not swap one for the other.
 - A probe can run inside a package without touching its files: write the test to the scratchpad
-  and load it with `go test -overlay`, as the
-  [review's reproduction](dependency-graph-review/reproduce.md) does.
+  and load it with `go test -overlay`.
 - The Mermaid drawings were not rendered locally: installing the Mermaid CLI from npm was refused
   in this environment. Preview them with the Mermaid extension the workspace recommends, or on
   GitHub, after changing the drawing code.

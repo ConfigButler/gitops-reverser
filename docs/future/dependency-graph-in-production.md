@@ -1,9 +1,9 @@
 # The dependency graph in production: implications
 
-Status: analysis, 2026-12-04, revised after the second round of the spike. Nothing here is
+Status: analysis, 2026-12-04, revised after the spike's third round. Nothing here is
 implemented. It follows
-[Spike 2.0](spike-2-0-dependency-graph.md), whose steps 1 to 4 and the re-render rule ran as
-experimental code in [internal/depgraph](../../internal/depgraph/graph.go). This document asks
+[Spike 2.0](spike-2-0-dependency-graph.md), which runs as experimental code in
+[internal/depgraph](../../internal/depgraph/graph.go). This document asks
 what adopting that graph would change in the operator, which code it would replace, and in which
 order to do it.
 
@@ -25,7 +25,8 @@ too wide. Adopting it would:
   withheld fields and the replay after a rejected push.
 
 Roughly 1,500 to 2,500 lines of production code are candidates for deletion or large reduction.
-The graph package itself is about 2,900 lines, so the codebase does not shrink much. What shrinks is
+The graph package itself is about 4,200 lines, its drawing and text export included, so the
+codebase does not shrink. What shrinks is
 the number of separate models of one question, and the number of windows and appliers serialized
 or disturbed without cause.
 
@@ -42,10 +43,11 @@ Built from a tree, the graph holds files, documents, kustomize builds and what t
 thing to what a change in it can affect, with the evidence it was drawn from. `ChangedNodes`
 compares two revisions. `Reach` walks both revisions' graphs; `Settle` stops where a reached object
 re-renders unchanged. A gap marks where evidence runs out, and a change that reaches one falls back
-to today's conservative answer. Over the layout corpus it misses no changed output in 1,739
-generated changes, and in 200 random window scenarios it never skips a dependent pair. A graph of
-1,808 files builds in 134 ms without renders and 1.2 s with them, holds 3 to 8 MB, and walks a
-change in microseconds. Details are in the [spike document](spike-2-0-dependency-graph.md).
+to today's conservative answer. Over the layout corpus it misses no changed output in 1,753
+generated changes, checked against a model that runs Flux's own build and substitution code, and in
+200 random window scenarios it never skips a dependent pair. A graph of 1,808 files builds in
+2.0 s, about 20 MB retained, `Update` after one value change takes 0.6 s, and a walk takes
+microseconds. Details are in the [spike document](spike-2-0-dependency-graph.md).
 
 ## Where it would replace or change code
 
@@ -182,17 +184,22 @@ In order of what a user notices:
 
 ## What it costs, and what must stay conservative
 
-- **Build cost.** A graph of 1,808 files takes 1.8 s to build fresh: every root renders three times
-  (plain, dyed, and recording what kustomize reads). `Update` after one value change takes 0.5 s,
-  rendering only the builds the change reaches. It still builds the structure and resolves every
-  reference again, which is the next cost to make incremental. The first round's graph without
-  renders is gone: it could not see a deployer a build changes.
-- **Gaps remain, and more of them now.** Charts, `ResourceSet`s, Argo CD plugins and kustomize
-  options, `.argocd-source` overrides, generators other than git directories, a parent's Flux
+- **Build cost.** A graph of 1,808 files takes 2.0 s to build fresh: every root renders three
+  times (plain, dyed, and recording what kustomize reads). `Update` after one value change takes
+  0.6 s, rendering only the builds the change reaches. It still builds the structure and
+  resolves every reference again, which is the next cost to make incremental. There is no cheaper
+  graph without renders: it could not see a deployer a build changes.
+- **Gaps remain.** Charts, `ResourceSet`s, Argo CD plugins, Jsonnet, `kustomize` options other than
+  components, `.argocd-source` overrides, generators other than git directories, a parent's Flux
   `patches` that may rewrite a child, remote bases, unbound sources and files no one reads are
   gaps. A change that reaches one falls back to today's answer, so the conservative paths
   (serialize, render everything, close everything) remain as the fallback, not as the default.
-  Over the corpus, half of all changes fall back; each gap modeled is precision.
+  Over the corpus, half of all changes fall back; each gap modeled is precision. A repository with
+  an Argo CD plugin falls back on every change: the plugin may read any file of it.
+- **Flux and Argo CD versions.** The graph models kustomize-controller with its default options,
+  as `fluxcd/pkg/kustomize` v1.46 describes it, and a small, listed subset of Argo CD. A controller
+  option such as strict substitution, or an Argo CD feature outside the subset, needs the model
+  and the graph to learn it first.
 - **Deployment context.** References still resolve to the nearest candidate in the tree. Chains now
   name the entry a deployer runs under, which is the key a graph needs before it skips work across
   cluster folders.
