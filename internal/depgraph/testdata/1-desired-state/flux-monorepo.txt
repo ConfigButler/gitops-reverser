@@ -1,195 +1,197 @@
 nodes: build=9 cluster=1 deployer=9 doc=21 expanded=1 external=1 file=23 rendered=21
-edges: applies=24 contains=21 controls-discovery=17 may-influence=8 produces=61 reads=30 supplies=5
+edges: applies=24 contains=21 controls-discovery=17 may-influence=10 produces=61 reads=30 supplies=5
 
 ## inputs outside the tree (2)
-- cluster:Secret/flux-system/flux-system -> [deployer:clusters/production/apps.yaml#Kustomization/flux-system/apps deployer:clusters/production/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system deployer:clusters/production/infrastructure.yaml#Kustomization/flux-system/infra-configs deployer:clusters/production/infrastructure.yaml#Kustomization/flux-system/infrastructure deployer:clusters/staging/apps.yaml#Kustomization/flux-system/apps deployer:clusters/staging/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system deployer:clusters/staging/infrastructure.yaml#Kustomization/flux-system/infra-configs deployer:clusters/staging/infrastructure.yaml#Kustomization/flux-system/infrastructure]
-- external:https://kubernetes.github.io/ingress-nginx -> [deployer:clusters/production/infrastructure.yaml#Kustomization/flux-system/infrastructure deployer:clusters/staging/infrastructure.yaml#Kustomization/flux-system/infrastructure deployer:infrastructure/controllers/ingress-nginx.yaml#HelmRelease/ingress-nginx/ingress-nginx expanded:infrastructure/controllers/ingress-nginx.yaml#HelmRelease/ingress-nginx/ingress-nginx]
+- cluster:Secret/flux-system/flux-system -> [deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps deployer:clusters/production/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system deployer:clusters/production/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-configs deployer:clusters/production/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure deployer:clusters/staging/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps deployer:clusters/staging/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system deployer:clusters/staging/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-configs deployer:clusters/staging/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure]
+- external:https://kubernetes.github.io/ingress-nginx -> [deployer:clusters/production/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure deployer:clusters/staging/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure deployer:infrastructure/controllers/ingress-nginx.yaml#HelmRelease.helm.toolkit.fluxcd.io/ingress-nginx/ingress-nginx expanded:infrastructure/controllers/ingress-nginx.yaml#HelmRelease.helm.toolkit.fluxcd.io/ingress-nginx/ingress-nginx]
 
 ## shared sources (6)
-- file:apps/base/frontend/deployment.yaml -> builds [apps/production apps/staging], deployers [deployer:clusters/production/apps.yaml#Kustomization/flux-system/apps deployer:clusters/staging/apps.yaml#Kustomization/flux-system/apps]
-- file:apps/base/frontend/service.yaml -> builds [apps/production apps/staging], deployers [deployer:clusters/production/apps.yaml#Kustomization/flux-system/apps deployer:clusters/staging/apps.yaml#Kustomization/flux-system/apps]
-- file:clusters/production/flux-system/gotk-sync.yaml -> builds [clusters/production], deployers [deployer:clusters/production/apps.yaml#Kustomization/flux-system/apps deployer:clusters/production/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system deployer:clusters/production/infrastructure.yaml#Kustomization/flux-system/infra-configs deployer:clusters/production/infrastructure.yaml#Kustomization/flux-system/infrastructure]
-- file:clusters/staging/flux-system/gotk-sync.yaml -> builds [clusters/staging], deployers [deployer:clusters/staging/apps.yaml#Kustomization/flux-system/apps deployer:clusters/staging/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system deployer:clusters/staging/infrastructure.yaml#Kustomization/flux-system/infra-configs deployer:clusters/staging/infrastructure.yaml#Kustomization/flux-system/infrastructure]
-- file:infrastructure/configs/cluster-issuers.yaml -> builds [infrastructure/configs], deployers [deployer:clusters/production/infrastructure.yaml#Kustomization/flux-system/infra-configs deployer:clusters/staging/infrastructure.yaml#Kustomization/flux-system/infra-configs]
-- file:infrastructure/controllers/ingress-nginx.yaml -> builds [infrastructure/controllers], deployers [deployer:clusters/production/infrastructure.yaml#Kustomization/flux-system/infrastructure deployer:clusters/staging/infrastructure.yaml#Kustomization/flux-system/infrastructure deployer:infrastructure/controllers/ingress-nginx.yaml#HelmRelease/ingress-nginx/ingress-nginx]
+- file:apps/base/frontend/deployment.yaml -> builds [apps/production apps/staging], deployers [deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps deployer:clusters/staging/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps]
+- file:apps/base/frontend/service.yaml -> builds [apps/production apps/staging], deployers [deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps deployer:clusters/staging/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps]
+- file:clusters/production/flux-system/gotk-sync.yaml -> builds [clusters/production], deployers [deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps deployer:clusters/production/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system deployer:clusters/production/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-configs deployer:clusters/production/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure]
+- file:clusters/staging/flux-system/gotk-sync.yaml -> builds [clusters/staging], deployers [deployer:clusters/staging/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps deployer:clusters/staging/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system deployer:clusters/staging/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-configs deployer:clusters/staging/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure]
+- file:infrastructure/configs/cluster-issuers.yaml -> builds [infrastructure/configs], deployers [deployer:clusters/production/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-configs deployer:clusters/staging/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-configs]
+- file:infrastructure/controllers/ingress-nginx.yaml -> builds [infrastructure/controllers], deployers [deployer:clusters/production/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure deployer:clusters/staging/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure deployer:infrastructure/controllers/ingress-nginx.yaml#HelmRelease.helm.toolkit.fluxcd.io/ingress-nginx/ingress-nginx]
 
 ## deployers (9)
-- deployer:clusters/production/apps.yaml#Kustomization/flux-system/apps applies 2 object(s); outside inputs [cluster:Secret/flux-system/flux-system]
-- deployer:clusters/production/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system applies 7 object(s); outside inputs [cluster:Secret/flux-system/flux-system]
-- deployer:clusters/production/infrastructure.yaml#Kustomization/flux-system/infra-configs applies 1 object(s); outside inputs [cluster:Secret/flux-system/flux-system]
-- deployer:clusters/production/infrastructure.yaml#Kustomization/flux-system/infrastructure applies 2 object(s); outside inputs [cluster:Secret/flux-system/flux-system external:https://kubernetes.github.io/ingress-nginx]
-- deployer:clusters/staging/apps.yaml#Kustomization/flux-system/apps applies 2 object(s); outside inputs [cluster:Secret/flux-system/flux-system]
-- deployer:clusters/staging/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system applies 7 object(s); outside inputs [cluster:Secret/flux-system/flux-system]
-- deployer:clusters/staging/infrastructure.yaml#Kustomization/flux-system/infra-configs applies 1 object(s); outside inputs [cluster:Secret/flux-system/flux-system]
-- deployer:clusters/staging/infrastructure.yaml#Kustomization/flux-system/infrastructure applies 2 object(s); outside inputs [cluster:Secret/flux-system/flux-system external:https://kubernetes.github.io/ingress-nginx]
-- deployer:infrastructure/controllers/ingress-nginx.yaml#HelmRelease/ingress-nginx/ingress-nginx applies 0 object(s); outside inputs [external:https://kubernetes.github.io/ingress-nginx]
+- deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps applies 2 object(s); outside inputs [cluster:Secret/flux-system/flux-system]
+- deployer:clusters/production/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system applies 7 object(s); outside inputs [cluster:Secret/flux-system/flux-system]
+- deployer:clusters/production/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-configs applies 1 object(s); outside inputs [cluster:Secret/flux-system/flux-system]
+- deployer:clusters/production/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure applies 2 object(s); outside inputs [cluster:Secret/flux-system/flux-system external:https://kubernetes.github.io/ingress-nginx]
+- deployer:clusters/staging/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps applies 2 object(s); outside inputs [cluster:Secret/flux-system/flux-system]
+- deployer:clusters/staging/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system applies 7 object(s); outside inputs [cluster:Secret/flux-system/flux-system]
+- deployer:clusters/staging/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-configs applies 1 object(s); outside inputs [cluster:Secret/flux-system/flux-system]
+- deployer:clusters/staging/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure applies 2 object(s); outside inputs [cluster:Secret/flux-system/flux-system external:https://kubernetes.github.io/ingress-nginx]
+- deployer:infrastructure/controllers/ingress-nginx.yaml#HelmRelease.helm.toolkit.fluxcd.io/ingress-nginx/ingress-nginx applies 0 object(s); outside inputs [external:https://kubernetes.github.io/ingress-nginx]
 
 ## incomplete (0)
 
-## edges (166)
+## edges (168)
 - build:apps/base/frontend --reads--> build:apps/production  [resources]
 - build:apps/base/frontend --reads--> build:apps/staging  [resources]
-- build:apps/production --controls-discovery--> deployer:clusters/production/apps.yaml#Kustomization/flux-system/apps  [spec.path]
-- build:apps/production --may-influence--> rendered:apps/production|Deployment|production|frontend  [NamespaceTransformer]
-- build:apps/production --may-influence--> rendered:apps/production|Deployment|production|frontend  [PatchTransformer]
+- build:apps/production --controls-discovery--> deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps  [spec.path]
+- build:apps/production --may-influence--> rendered:apps/production|Deployment.apps|production|frontend  [NamespaceTransformer]
+- build:apps/production --may-influence--> rendered:apps/production|Deployment.apps|production|frontend  [PatchTransformer]
 - build:apps/production --may-influence--> rendered:apps/production|Service|production|frontend  [NamespaceTransformer]
 - build:apps/production --may-influence--> rendered:apps/production|Service|production|frontend  [PatchTransformer]
-- build:apps/production --produces--> rendered:apps/production|Deployment|production|frontend
+- build:apps/production --produces--> rendered:apps/production|Deployment.apps|production|frontend
 - build:apps/production --produces--> rendered:apps/production|Service|production|frontend
-- build:apps/staging --controls-discovery--> deployer:clusters/staging/apps.yaml#Kustomization/flux-system/apps  [spec.path]
-- build:apps/staging --may-influence--> rendered:apps/staging|Deployment|staging|frontend  [NamespaceTransformer]
-- build:apps/staging --may-influence--> rendered:apps/staging|Deployment|staging|frontend  [PatchTransformer]
+- build:apps/staging --controls-discovery--> deployer:clusters/staging/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps  [spec.path]
+- build:apps/staging --may-influence--> rendered:apps/staging|Deployment.apps|staging|frontend  [NamespaceTransformer]
+- build:apps/staging --may-influence--> rendered:apps/staging|Deployment.apps|staging|frontend  [PatchTransformer]
 - build:apps/staging --may-influence--> rendered:apps/staging|Service|staging|frontend  [NamespaceTransformer]
 - build:apps/staging --may-influence--> rendered:apps/staging|Service|staging|frontend  [PatchTransformer]
-- build:apps/staging --produces--> rendered:apps/staging|Deployment|staging|frontend
+- build:apps/staging --produces--> rendered:apps/staging|Deployment.apps|staging|frontend
 - build:apps/staging --produces--> rendered:apps/staging|Service|staging|frontend
-- build:clusters/production --controls-discovery--> deployer:clusters/production/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system  [spec.path]
-- build:clusters/production --produces--> rendered:clusters/production|Deployment|flux-system|source-controller
-- build:clusters/production --produces--> rendered:clusters/production|GitRepository|flux-system|flux-system
-- build:clusters/production --produces--> rendered:clusters/production|Kustomization|flux-system|apps
-- build:clusters/production --produces--> rendered:clusters/production|Kustomization|flux-system|flux-system
-- build:clusters/production --produces--> rendered:clusters/production|Kustomization|flux-system|infra-configs
-- build:clusters/production --produces--> rendered:clusters/production|Kustomization|flux-system|infrastructure
+- build:clusters/production --controls-discovery--> deployer:clusters/production/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system  [spec.path]
+- build:clusters/production --produces--> rendered:clusters/production|Deployment.apps|flux-system|source-controller
+- build:clusters/production --produces--> rendered:clusters/production|GitRepository.source.toolkit.fluxcd.io|flux-system|flux-system
+- build:clusters/production --produces--> rendered:clusters/production|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|apps
+- build:clusters/production --produces--> rendered:clusters/production|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|flux-system
+- build:clusters/production --produces--> rendered:clusters/production|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|infra-configs
+- build:clusters/production --produces--> rendered:clusters/production|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|infrastructure
 - build:clusters/production --produces--> rendered:clusters/production|Namespace||flux-system
 - build:clusters/production/flux-system --reads--> build:clusters/production  [resources]
-- build:clusters/staging --controls-discovery--> deployer:clusters/staging/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system  [spec.path]
-- build:clusters/staging --produces--> rendered:clusters/staging|Deployment|flux-system|source-controller
-- build:clusters/staging --produces--> rendered:clusters/staging|GitRepository|flux-system|flux-system
-- build:clusters/staging --produces--> rendered:clusters/staging|Kustomization|flux-system|apps
-- build:clusters/staging --produces--> rendered:clusters/staging|Kustomization|flux-system|flux-system
-- build:clusters/staging --produces--> rendered:clusters/staging|Kustomization|flux-system|infra-configs
-- build:clusters/staging --produces--> rendered:clusters/staging|Kustomization|flux-system|infrastructure
+- build:clusters/staging --controls-discovery--> deployer:clusters/staging/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system  [spec.path]
+- build:clusters/staging --produces--> rendered:clusters/staging|Deployment.apps|flux-system|source-controller
+- build:clusters/staging --produces--> rendered:clusters/staging|GitRepository.source.toolkit.fluxcd.io|flux-system|flux-system
+- build:clusters/staging --produces--> rendered:clusters/staging|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|apps
+- build:clusters/staging --produces--> rendered:clusters/staging|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|flux-system
+- build:clusters/staging --produces--> rendered:clusters/staging|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|infra-configs
+- build:clusters/staging --produces--> rendered:clusters/staging|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|infrastructure
 - build:clusters/staging --produces--> rendered:clusters/staging|Namespace||flux-system
 - build:clusters/staging/flux-system --reads--> build:clusters/staging  [resources]
-- build:infrastructure/configs --controls-discovery--> deployer:clusters/production/infrastructure.yaml#Kustomization/flux-system/infra-configs  [spec.path]
-- build:infrastructure/configs --controls-discovery--> deployer:clusters/staging/infrastructure.yaml#Kustomization/flux-system/infra-configs  [spec.path]
-- build:infrastructure/configs --produces--> rendered:infrastructure/configs|ClusterIssuer||letsencrypt-production
-- build:infrastructure/controllers --controls-discovery--> deployer:clusters/production/infrastructure.yaml#Kustomization/flux-system/infrastructure  [spec.path]
-- build:infrastructure/controllers --controls-discovery--> deployer:clusters/staging/infrastructure.yaml#Kustomization/flux-system/infrastructure  [spec.path]
-- build:infrastructure/controllers --produces--> rendered:infrastructure/controllers|HelmRelease|ingress-nginx|ingress-nginx
-- build:infrastructure/controllers --produces--> rendered:infrastructure/controllers|HelmRepository|flux-system|ingress-nginx
-- cluster:Secret/flux-system/flux-system --reads--> doc:clusters/production/flux-system/gotk-sync.yaml#GitRepository/flux-system/flux-system  [spec.secretRef (not in the tree)]
-- cluster:Secret/flux-system/flux-system --reads--> doc:clusters/staging/flux-system/gotk-sync.yaml#GitRepository/flux-system/flux-system  [spec.secretRef (not in the tree)]
-- deployer:clusters/production/apps.yaml#Kustomization/flux-system/apps --supplies--> rendered:apps/production|Deployment|production|frontend  [spec.targetNamespace production]
-- deployer:clusters/production/apps.yaml#Kustomization/flux-system/apps --supplies--> rendered:apps/production|Service|production|frontend  [spec.targetNamespace production]
-- deployer:clusters/staging/apps.yaml#Kustomization/flux-system/apps --supplies--> rendered:apps/staging|Deployment|staging|frontend  [spec.targetNamespace staging]
-- deployer:clusters/staging/apps.yaml#Kustomization/flux-system/apps --supplies--> rendered:apps/staging|Service|staging|frontend  [spec.targetNamespace staging]
-- deployer:infrastructure/controllers/ingress-nginx.yaml#HelmRelease/ingress-nginx/ingress-nginx --produces--> expanded:infrastructure/controllers/ingress-nginx.yaml#HelmRelease/ingress-nginx/ingress-nginx  [chart render]
-- deployer:infrastructure/controllers/ingress-nginx.yaml#HelmRelease/ingress-nginx/ingress-nginx --supplies--> expanded:infrastructure/controllers/ingress-nginx.yaml#HelmRelease/ingress-nginx/ingress-nginx  [spec.values]
-- doc:apps/base/frontend/deployment.yaml#Deployment/frontend --produces--> rendered:apps/production|Deployment|production|frontend  [origin]
-- doc:apps/base/frontend/deployment.yaml#Deployment/frontend --produces--> rendered:apps/staging|Deployment|staging|frontend  [origin]
+- build:infrastructure/configs --controls-discovery--> deployer:clusters/production/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-configs  [spec.path]
+- build:infrastructure/configs --controls-discovery--> deployer:clusters/staging/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-configs  [spec.path]
+- build:infrastructure/configs --produces--> rendered:infrastructure/configs|ClusterIssuer.cert-manager.io||letsencrypt-production
+- build:infrastructure/controllers --controls-discovery--> deployer:clusters/production/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure  [spec.path]
+- build:infrastructure/controllers --controls-discovery--> deployer:clusters/staging/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure  [spec.path]
+- build:infrastructure/controllers --produces--> rendered:infrastructure/controllers|HelmRelease.helm.toolkit.fluxcd.io|ingress-nginx|ingress-nginx
+- build:infrastructure/controllers --produces--> rendered:infrastructure/controllers|HelmRepository.source.toolkit.fluxcd.io|flux-system|ingress-nginx
+- cluster:Secret/flux-system/flux-system --reads--> doc:clusters/production/flux-system/gotk-sync.yaml#GitRepository.source.toolkit.fluxcd.io/flux-system/flux-system  [spec.secretRef (not in the tree)]
+- cluster:Secret/flux-system/flux-system --reads--> doc:clusters/staging/flux-system/gotk-sync.yaml#GitRepository.source.toolkit.fluxcd.io/flux-system/flux-system  [spec.secretRef (not in the tree)]
+- deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps --supplies--> rendered:apps/production|Deployment.apps|production|frontend  [spec.targetNamespace production]
+- deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps --supplies--> rendered:apps/production|Service|production|frontend  [spec.targetNamespace production]
+- deployer:clusters/staging/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps --supplies--> rendered:apps/staging|Deployment.apps|staging|frontend  [spec.targetNamespace staging]
+- deployer:clusters/staging/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps --supplies--> rendered:apps/staging|Service|staging|frontend  [spec.targetNamespace staging]
+- deployer:infrastructure/controllers/ingress-nginx.yaml#HelmRelease.helm.toolkit.fluxcd.io/ingress-nginx/ingress-nginx --produces--> expanded:infrastructure/controllers/ingress-nginx.yaml#HelmRelease.helm.toolkit.fluxcd.io/ingress-nginx/ingress-nginx  [chart render]
+- deployer:infrastructure/controllers/ingress-nginx.yaml#HelmRelease.helm.toolkit.fluxcd.io/ingress-nginx/ingress-nginx --supplies--> expanded:infrastructure/controllers/ingress-nginx.yaml#HelmRelease.helm.toolkit.fluxcd.io/ingress-nginx/ingress-nginx  [spec.values]
+- doc:apps/base/frontend/deployment.yaml#Deployment.apps/frontend --produces--> rendered:apps/production|Deployment.apps|production|frontend  [origin]
+- doc:apps/base/frontend/deployment.yaml#Deployment.apps/frontend --produces--> rendered:apps/staging|Deployment.apps|staging|frontend  [origin]
 - doc:apps/base/frontend/service.yaml#Service/frontend --produces--> rendered:apps/production|Service|production|frontend  [origin]
 - doc:apps/base/frontend/service.yaml#Service/frontend --produces--> rendered:apps/staging|Service|staging|frontend  [origin]
-- doc:clusters/production/apps.yaml#Kustomization/flux-system/apps --produces--> deployer:clusters/production/apps.yaml#Kustomization/flux-system/apps  [declares]
-- doc:clusters/production/apps.yaml#Kustomization/flux-system/apps --produces--> rendered:clusters/production|Kustomization|flux-system|apps  [origin]
-- doc:clusters/production/flux-system/gotk-components.yaml#Deployment/flux-system/source-controller --produces--> rendered:clusters/production|Deployment|flux-system|source-controller  [origin]
+- doc:apps/production/frontend-patch.yaml#Deployment.apps/frontend --may-influence--> build:apps/production  [patches[0] (read for its content)]
+- doc:apps/staging/frontend-patch.yaml#Deployment.apps/frontend --may-influence--> build:apps/staging  [patches[0] (read for its content)]
+- doc:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps --produces--> deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps  [declares]
+- doc:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps --produces--> rendered:clusters/production|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|apps  [origin]
+- doc:clusters/production/flux-system/gotk-components.yaml#Deployment.apps/flux-system/source-controller --produces--> rendered:clusters/production|Deployment.apps|flux-system|source-controller  [origin]
 - doc:clusters/production/flux-system/gotk-components.yaml#Namespace/flux-system --produces--> rendered:clusters/production|Namespace||flux-system  [origin]
-- doc:clusters/production/flux-system/gotk-sync.yaml#GitRepository/flux-system/flux-system --produces--> rendered:clusters/production|GitRepository|flux-system|flux-system  [origin]
-- doc:clusters/production/flux-system/gotk-sync.yaml#GitRepository/flux-system/flux-system --reads--> deployer:clusters/production/apps.yaml#Kustomization/flux-system/apps  [spec.sourceRef (held in the tree)]
-- doc:clusters/production/flux-system/gotk-sync.yaml#GitRepository/flux-system/flux-system --reads--> deployer:clusters/production/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system  [spec.sourceRef (held in the tree)]
-- doc:clusters/production/flux-system/gotk-sync.yaml#GitRepository/flux-system/flux-system --reads--> deployer:clusters/production/infrastructure.yaml#Kustomization/flux-system/infra-configs  [spec.sourceRef (held in the tree)]
-- doc:clusters/production/flux-system/gotk-sync.yaml#GitRepository/flux-system/flux-system --reads--> deployer:clusters/production/infrastructure.yaml#Kustomization/flux-system/infrastructure  [spec.sourceRef (held in the tree)]
-- doc:clusters/production/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system --produces--> deployer:clusters/production/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system  [declares]
-- doc:clusters/production/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system --produces--> rendered:clusters/production|Kustomization|flux-system|flux-system  [origin]
-- doc:clusters/production/infrastructure.yaml#Kustomization/flux-system/infra-configs --produces--> deployer:clusters/production/infrastructure.yaml#Kustomization/flux-system/infra-configs  [declares]
-- doc:clusters/production/infrastructure.yaml#Kustomization/flux-system/infra-configs --produces--> rendered:clusters/production|Kustomization|flux-system|infra-configs  [origin]
-- doc:clusters/production/infrastructure.yaml#Kustomization/flux-system/infrastructure --produces--> deployer:clusters/production/infrastructure.yaml#Kustomization/flux-system/infrastructure  [declares]
-- doc:clusters/production/infrastructure.yaml#Kustomization/flux-system/infrastructure --produces--> rendered:clusters/production|Kustomization|flux-system|infrastructure  [origin]
-- doc:clusters/staging/apps.yaml#Kustomization/flux-system/apps --produces--> deployer:clusters/staging/apps.yaml#Kustomization/flux-system/apps  [declares]
-- doc:clusters/staging/apps.yaml#Kustomization/flux-system/apps --produces--> rendered:clusters/staging|Kustomization|flux-system|apps  [origin]
-- doc:clusters/staging/flux-system/gotk-components.yaml#Deployment/flux-system/source-controller --produces--> rendered:clusters/staging|Deployment|flux-system|source-controller  [origin]
+- doc:clusters/production/flux-system/gotk-sync.yaml#GitRepository.source.toolkit.fluxcd.io/flux-system/flux-system --produces--> rendered:clusters/production|GitRepository.source.toolkit.fluxcd.io|flux-system|flux-system  [origin]
+- doc:clusters/production/flux-system/gotk-sync.yaml#GitRepository.source.toolkit.fluxcd.io/flux-system/flux-system --reads--> deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps  [spec.sourceRef (held in the tree)]
+- doc:clusters/production/flux-system/gotk-sync.yaml#GitRepository.source.toolkit.fluxcd.io/flux-system/flux-system --reads--> deployer:clusters/production/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system  [spec.sourceRef (held in the tree)]
+- doc:clusters/production/flux-system/gotk-sync.yaml#GitRepository.source.toolkit.fluxcd.io/flux-system/flux-system --reads--> deployer:clusters/production/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-configs  [spec.sourceRef (held in the tree)]
+- doc:clusters/production/flux-system/gotk-sync.yaml#GitRepository.source.toolkit.fluxcd.io/flux-system/flux-system --reads--> deployer:clusters/production/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure  [spec.sourceRef (held in the tree)]
+- doc:clusters/production/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system --produces--> deployer:clusters/production/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system  [declares]
+- doc:clusters/production/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system --produces--> rendered:clusters/production|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|flux-system  [origin]
+- doc:clusters/production/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-configs --produces--> deployer:clusters/production/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-configs  [declares]
+- doc:clusters/production/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-configs --produces--> rendered:clusters/production|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|infra-configs  [origin (traced)]
+- doc:clusters/production/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure --produces--> deployer:clusters/production/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure  [declares]
+- doc:clusters/production/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure --produces--> rendered:clusters/production|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|infrastructure  [origin (traced)]
+- doc:clusters/staging/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps --produces--> deployer:clusters/staging/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps  [declares]
+- doc:clusters/staging/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps --produces--> rendered:clusters/staging|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|apps  [origin]
+- doc:clusters/staging/flux-system/gotk-components.yaml#Deployment.apps/flux-system/source-controller --produces--> rendered:clusters/staging|Deployment.apps|flux-system|source-controller  [origin]
 - doc:clusters/staging/flux-system/gotk-components.yaml#Namespace/flux-system --produces--> rendered:clusters/staging|Namespace||flux-system  [origin]
-- doc:clusters/staging/flux-system/gotk-sync.yaml#GitRepository/flux-system/flux-system --produces--> rendered:clusters/staging|GitRepository|flux-system|flux-system  [origin]
-- doc:clusters/staging/flux-system/gotk-sync.yaml#GitRepository/flux-system/flux-system --reads--> deployer:clusters/staging/apps.yaml#Kustomization/flux-system/apps  [spec.sourceRef (held in the tree)]
-- doc:clusters/staging/flux-system/gotk-sync.yaml#GitRepository/flux-system/flux-system --reads--> deployer:clusters/staging/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system  [spec.sourceRef (held in the tree)]
-- doc:clusters/staging/flux-system/gotk-sync.yaml#GitRepository/flux-system/flux-system --reads--> deployer:clusters/staging/infrastructure.yaml#Kustomization/flux-system/infra-configs  [spec.sourceRef (held in the tree)]
-- doc:clusters/staging/flux-system/gotk-sync.yaml#GitRepository/flux-system/flux-system --reads--> deployer:clusters/staging/infrastructure.yaml#Kustomization/flux-system/infrastructure  [spec.sourceRef (held in the tree)]
-- doc:clusters/staging/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system --produces--> deployer:clusters/staging/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system  [declares]
-- doc:clusters/staging/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system --produces--> rendered:clusters/staging|Kustomization|flux-system|flux-system  [origin]
-- doc:clusters/staging/infrastructure.yaml#Kustomization/flux-system/infra-configs --produces--> deployer:clusters/staging/infrastructure.yaml#Kustomization/flux-system/infra-configs  [declares]
-- doc:clusters/staging/infrastructure.yaml#Kustomization/flux-system/infra-configs --produces--> rendered:clusters/staging|Kustomization|flux-system|infra-configs  [origin]
-- doc:clusters/staging/infrastructure.yaml#Kustomization/flux-system/infrastructure --produces--> deployer:clusters/staging/infrastructure.yaml#Kustomization/flux-system/infrastructure  [declares]
-- doc:clusters/staging/infrastructure.yaml#Kustomization/flux-system/infrastructure --produces--> rendered:clusters/staging|Kustomization|flux-system|infrastructure  [origin]
-- doc:infrastructure/configs/cluster-issuers.yaml#ClusterIssuer/letsencrypt-production --produces--> rendered:infrastructure/configs|ClusterIssuer||letsencrypt-production  [origin]
-- doc:infrastructure/controllers/ingress-nginx.yaml#HelmRelease/ingress-nginx/ingress-nginx --produces--> deployer:infrastructure/controllers/ingress-nginx.yaml#HelmRelease/ingress-nginx/ingress-nginx  [declares]
-- doc:infrastructure/controllers/ingress-nginx.yaml#HelmRelease/ingress-nginx/ingress-nginx --produces--> rendered:infrastructure/controllers|HelmRelease|ingress-nginx|ingress-nginx  [origin]
-- doc:infrastructure/controllers/ingress-nginx.yaml#HelmRepository/flux-system/ingress-nginx --produces--> rendered:infrastructure/controllers|HelmRepository|flux-system|ingress-nginx  [origin]
-- doc:infrastructure/controllers/ingress-nginx.yaml#HelmRepository/flux-system/ingress-nginx --reads--> deployer:infrastructure/controllers/ingress-nginx.yaml#HelmRelease/ingress-nginx/ingress-nginx  [spec.chart.spec.sourceRef (held in the tree)]
-- external:https://kubernetes.github.io/ingress-nginx --reads--> doc:infrastructure/controllers/ingress-nginx.yaml#HelmRepository/flux-system/ingress-nginx  [spec.url]
-- file:apps/base/frontend/deployment.yaml --contains--> doc:apps/base/frontend/deployment.yaml#Deployment/frontend
+- doc:clusters/staging/flux-system/gotk-sync.yaml#GitRepository.source.toolkit.fluxcd.io/flux-system/flux-system --produces--> rendered:clusters/staging|GitRepository.source.toolkit.fluxcd.io|flux-system|flux-system  [origin]
+- doc:clusters/staging/flux-system/gotk-sync.yaml#GitRepository.source.toolkit.fluxcd.io/flux-system/flux-system --reads--> deployer:clusters/staging/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps  [spec.sourceRef (held in the tree)]
+- doc:clusters/staging/flux-system/gotk-sync.yaml#GitRepository.source.toolkit.fluxcd.io/flux-system/flux-system --reads--> deployer:clusters/staging/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system  [spec.sourceRef (held in the tree)]
+- doc:clusters/staging/flux-system/gotk-sync.yaml#GitRepository.source.toolkit.fluxcd.io/flux-system/flux-system --reads--> deployer:clusters/staging/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-configs  [spec.sourceRef (held in the tree)]
+- doc:clusters/staging/flux-system/gotk-sync.yaml#GitRepository.source.toolkit.fluxcd.io/flux-system/flux-system --reads--> deployer:clusters/staging/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure  [spec.sourceRef (held in the tree)]
+- doc:clusters/staging/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system --produces--> deployer:clusters/staging/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system  [declares]
+- doc:clusters/staging/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system --produces--> rendered:clusters/staging|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|flux-system  [origin]
+- doc:clusters/staging/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-configs --produces--> deployer:clusters/staging/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-configs  [declares]
+- doc:clusters/staging/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-configs --produces--> rendered:clusters/staging|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|infra-configs  [origin (traced)]
+- doc:clusters/staging/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure --produces--> deployer:clusters/staging/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure  [declares]
+- doc:clusters/staging/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure --produces--> rendered:clusters/staging|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|infrastructure  [origin (traced)]
+- doc:infrastructure/configs/cluster-issuers.yaml#ClusterIssuer.cert-manager.io/letsencrypt-production --produces--> rendered:infrastructure/configs|ClusterIssuer.cert-manager.io||letsencrypt-production  [origin]
+- doc:infrastructure/controllers/ingress-nginx.yaml#HelmRelease.helm.toolkit.fluxcd.io/ingress-nginx/ingress-nginx --produces--> deployer:infrastructure/controllers/ingress-nginx.yaml#HelmRelease.helm.toolkit.fluxcd.io/ingress-nginx/ingress-nginx  [declares]
+- doc:infrastructure/controllers/ingress-nginx.yaml#HelmRelease.helm.toolkit.fluxcd.io/ingress-nginx/ingress-nginx --produces--> rendered:infrastructure/controllers|HelmRelease.helm.toolkit.fluxcd.io|ingress-nginx|ingress-nginx  [origin]
+- doc:infrastructure/controllers/ingress-nginx.yaml#HelmRepository.source.toolkit.fluxcd.io/flux-system/ingress-nginx --produces--> rendered:infrastructure/controllers|HelmRepository.source.toolkit.fluxcd.io|flux-system|ingress-nginx  [origin]
+- doc:infrastructure/controllers/ingress-nginx.yaml#HelmRepository.source.toolkit.fluxcd.io/flux-system/ingress-nginx --reads--> deployer:infrastructure/controllers/ingress-nginx.yaml#HelmRelease.helm.toolkit.fluxcd.io/ingress-nginx/ingress-nginx  [spec.chart.spec.sourceRef (held in the tree)]
+- external:https://kubernetes.github.io/ingress-nginx --reads--> doc:infrastructure/controllers/ingress-nginx.yaml#HelmRepository.source.toolkit.fluxcd.io/flux-system/ingress-nginx  [spec.url]
+- file:apps/base/frontend/deployment.yaml --contains--> doc:apps/base/frontend/deployment.yaml#Deployment.apps/frontend
 - file:apps/base/frontend/deployment.yaml --reads--> build:apps/base/frontend  [resources]
 - file:apps/base/frontend/kustomization.yaml --controls-discovery--> build:apps/base/frontend  [kustomization]
 - file:apps/base/frontend/service.yaml --contains--> doc:apps/base/frontend/service.yaml#Service/frontend
 - file:apps/base/frontend/service.yaml --reads--> build:apps/base/frontend  [resources]
-- file:apps/production/frontend-patch.yaml --contains--> doc:apps/production/frontend-patch.yaml#Deployment/frontend
+- file:apps/production/frontend-patch.yaml --contains--> doc:apps/production/frontend-patch.yaml#Deployment.apps/frontend
 - file:apps/production/frontend-patch.yaml --reads--> build:apps/production  [patches[0]]
 - file:apps/production/kustomization.yaml --controls-discovery--> build:apps/production  [kustomization]
-- file:apps/staging/frontend-patch.yaml --contains--> doc:apps/staging/frontend-patch.yaml#Deployment/frontend
+- file:apps/staging/frontend-patch.yaml --contains--> doc:apps/staging/frontend-patch.yaml#Deployment.apps/frontend
 - file:apps/staging/frontend-patch.yaml --reads--> build:apps/staging  [patches[0]]
 - file:apps/staging/kustomization.yaml --controls-discovery--> build:apps/staging  [kustomization]
-- file:clusters/production/apps.yaml --contains--> doc:clusters/production/apps.yaml#Kustomization/flux-system/apps
+- file:clusters/production/apps.yaml --contains--> doc:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
 - file:clusters/production/apps.yaml --reads--> build:clusters/production  [resources]
-- file:clusters/production/flux-system/gotk-components.yaml --contains--> doc:clusters/production/flux-system/gotk-components.yaml#Deployment/flux-system/source-controller
+- file:clusters/production/flux-system/gotk-components.yaml --contains--> doc:clusters/production/flux-system/gotk-components.yaml#Deployment.apps/flux-system/source-controller
 - file:clusters/production/flux-system/gotk-components.yaml --contains--> doc:clusters/production/flux-system/gotk-components.yaml#Namespace/flux-system
 - file:clusters/production/flux-system/gotk-components.yaml --reads--> build:clusters/production/flux-system  [resources]
-- file:clusters/production/flux-system/gotk-sync.yaml --contains--> doc:clusters/production/flux-system/gotk-sync.yaml#GitRepository/flux-system/flux-system
-- file:clusters/production/flux-system/gotk-sync.yaml --contains--> doc:clusters/production/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system
+- file:clusters/production/flux-system/gotk-sync.yaml --contains--> doc:clusters/production/flux-system/gotk-sync.yaml#GitRepository.source.toolkit.fluxcd.io/flux-system/flux-system
+- file:clusters/production/flux-system/gotk-sync.yaml --contains--> doc:clusters/production/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system
 - file:clusters/production/flux-system/gotk-sync.yaml --reads--> build:clusters/production/flux-system  [resources]
 - file:clusters/production/flux-system/kustomization.yaml --controls-discovery--> build:clusters/production/flux-system  [kustomization]
-- file:clusters/production/infrastructure.yaml --contains--> doc:clusters/production/infrastructure.yaml#Kustomization/flux-system/infra-configs
-- file:clusters/production/infrastructure.yaml --contains--> doc:clusters/production/infrastructure.yaml#Kustomization/flux-system/infrastructure
+- file:clusters/production/infrastructure.yaml --contains--> doc:clusters/production/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-configs
+- file:clusters/production/infrastructure.yaml --contains--> doc:clusters/production/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure
 - file:clusters/production/infrastructure.yaml --reads--> build:clusters/production  [resources]
 - file:clusters/production/kustomization.yaml --controls-discovery--> build:clusters/production  [kustomization]
-- file:clusters/staging/apps.yaml --contains--> doc:clusters/staging/apps.yaml#Kustomization/flux-system/apps
+- file:clusters/staging/apps.yaml --contains--> doc:clusters/staging/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
 - file:clusters/staging/apps.yaml --reads--> build:clusters/staging  [resources]
-- file:clusters/staging/flux-system/gotk-components.yaml --contains--> doc:clusters/staging/flux-system/gotk-components.yaml#Deployment/flux-system/source-controller
+- file:clusters/staging/flux-system/gotk-components.yaml --contains--> doc:clusters/staging/flux-system/gotk-components.yaml#Deployment.apps/flux-system/source-controller
 - file:clusters/staging/flux-system/gotk-components.yaml --contains--> doc:clusters/staging/flux-system/gotk-components.yaml#Namespace/flux-system
 - file:clusters/staging/flux-system/gotk-components.yaml --reads--> build:clusters/staging/flux-system  [resources]
-- file:clusters/staging/flux-system/gotk-sync.yaml --contains--> doc:clusters/staging/flux-system/gotk-sync.yaml#GitRepository/flux-system/flux-system
-- file:clusters/staging/flux-system/gotk-sync.yaml --contains--> doc:clusters/staging/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system
+- file:clusters/staging/flux-system/gotk-sync.yaml --contains--> doc:clusters/staging/flux-system/gotk-sync.yaml#GitRepository.source.toolkit.fluxcd.io/flux-system/flux-system
+- file:clusters/staging/flux-system/gotk-sync.yaml --contains--> doc:clusters/staging/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system
 - file:clusters/staging/flux-system/gotk-sync.yaml --reads--> build:clusters/staging/flux-system  [resources]
 - file:clusters/staging/flux-system/kustomization.yaml --controls-discovery--> build:clusters/staging/flux-system  [kustomization]
-- file:clusters/staging/infrastructure.yaml --contains--> doc:clusters/staging/infrastructure.yaml#Kustomization/flux-system/infra-configs
-- file:clusters/staging/infrastructure.yaml --contains--> doc:clusters/staging/infrastructure.yaml#Kustomization/flux-system/infrastructure
+- file:clusters/staging/infrastructure.yaml --contains--> doc:clusters/staging/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-configs
+- file:clusters/staging/infrastructure.yaml --contains--> doc:clusters/staging/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure
 - file:clusters/staging/infrastructure.yaml --reads--> build:clusters/staging  [resources]
 - file:clusters/staging/kustomization.yaml --controls-discovery--> build:clusters/staging  [kustomization]
-- file:infrastructure/configs/cluster-issuers.yaml --contains--> doc:infrastructure/configs/cluster-issuers.yaml#ClusterIssuer/letsencrypt-production
+- file:infrastructure/configs/cluster-issuers.yaml --contains--> doc:infrastructure/configs/cluster-issuers.yaml#ClusterIssuer.cert-manager.io/letsencrypt-production
 - file:infrastructure/configs/cluster-issuers.yaml --reads--> build:infrastructure/configs  [resources]
 - file:infrastructure/configs/kustomization.yaml --controls-discovery--> build:infrastructure/configs  [kustomization]
-- file:infrastructure/controllers/ingress-nginx.yaml --contains--> doc:infrastructure/controllers/ingress-nginx.yaml#HelmRelease/ingress-nginx/ingress-nginx
-- file:infrastructure/controllers/ingress-nginx.yaml --contains--> doc:infrastructure/controllers/ingress-nginx.yaml#HelmRepository/flux-system/ingress-nginx
+- file:infrastructure/controllers/ingress-nginx.yaml --contains--> doc:infrastructure/controllers/ingress-nginx.yaml#HelmRelease.helm.toolkit.fluxcd.io/ingress-nginx/ingress-nginx
+- file:infrastructure/controllers/ingress-nginx.yaml --contains--> doc:infrastructure/controllers/ingress-nginx.yaml#HelmRepository.source.toolkit.fluxcd.io/flux-system/ingress-nginx
 - file:infrastructure/controllers/ingress-nginx.yaml --reads--> build:infrastructure/controllers  [resources]
 - file:infrastructure/controllers/kustomization.yaml --controls-discovery--> build:infrastructure/controllers  [kustomization]
-- rendered:apps/production|Deployment|production|frontend --applies--> deployer:clusters/production/apps.yaml#Kustomization/flux-system/apps  [spec.path]
-- rendered:apps/production|Service|production|frontend --applies--> deployer:clusters/production/apps.yaml#Kustomization/flux-system/apps  [spec.path]
-- rendered:apps/staging|Deployment|staging|frontend --applies--> deployer:clusters/staging/apps.yaml#Kustomization/flux-system/apps  [spec.path]
-- rendered:apps/staging|Service|staging|frontend --applies--> deployer:clusters/staging/apps.yaml#Kustomization/flux-system/apps  [spec.path]
-- rendered:clusters/production|Deployment|flux-system|source-controller --applies--> deployer:clusters/production/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system  [spec.path]
-- rendered:clusters/production|GitRepository|flux-system|flux-system --applies--> deployer:clusters/production/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system  [spec.path]
-- rendered:clusters/production|Kustomization|flux-system|apps --applies--> deployer:clusters/production/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system  [spec.path]
-- rendered:clusters/production|Kustomization|flux-system|apps --produces--> deployer:clusters/production/apps.yaml#Kustomization/flux-system/apps  [declares (as rendered)]
-- rendered:clusters/production|Kustomization|flux-system|flux-system --applies--> deployer:clusters/production/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system  [spec.path]
-- rendered:clusters/production|Kustomization|flux-system|flux-system --produces--> deployer:clusters/production/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system  [declares (as rendered)]
-- rendered:clusters/production|Kustomization|flux-system|infra-configs --applies--> deployer:clusters/production/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system  [spec.path]
-- rendered:clusters/production|Kustomization|flux-system|infra-configs --produces--> deployer:clusters/production/infrastructure.yaml#Kustomization/flux-system/infra-configs  [declares (as rendered)]
-- rendered:clusters/production|Kustomization|flux-system|infrastructure --applies--> deployer:clusters/production/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system  [spec.path]
-- rendered:clusters/production|Kustomization|flux-system|infrastructure --produces--> deployer:clusters/production/infrastructure.yaml#Kustomization/flux-system/infrastructure  [declares (as rendered)]
-- rendered:clusters/production|Namespace||flux-system --applies--> deployer:clusters/production/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system  [spec.path]
-- rendered:clusters/staging|Deployment|flux-system|source-controller --applies--> deployer:clusters/staging/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system  [spec.path]
-- rendered:clusters/staging|GitRepository|flux-system|flux-system --applies--> deployer:clusters/staging/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system  [spec.path]
-- rendered:clusters/staging|Kustomization|flux-system|apps --applies--> deployer:clusters/staging/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system  [spec.path]
-- rendered:clusters/staging|Kustomization|flux-system|apps --produces--> deployer:clusters/staging/apps.yaml#Kustomization/flux-system/apps  [declares (as rendered)]
-- rendered:clusters/staging|Kustomization|flux-system|flux-system --applies--> deployer:clusters/staging/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system  [spec.path]
-- rendered:clusters/staging|Kustomization|flux-system|flux-system --produces--> deployer:clusters/staging/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system  [declares (as rendered)]
-- rendered:clusters/staging|Kustomization|flux-system|infra-configs --applies--> deployer:clusters/staging/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system  [spec.path]
-- rendered:clusters/staging|Kustomization|flux-system|infra-configs --produces--> deployer:clusters/staging/infrastructure.yaml#Kustomization/flux-system/infra-configs  [declares (as rendered)]
-- rendered:clusters/staging|Kustomization|flux-system|infrastructure --applies--> deployer:clusters/staging/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system  [spec.path]
-- rendered:clusters/staging|Kustomization|flux-system|infrastructure --produces--> deployer:clusters/staging/infrastructure.yaml#Kustomization/flux-system/infrastructure  [declares (as rendered)]
-- rendered:clusters/staging|Namespace||flux-system --applies--> deployer:clusters/staging/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system  [spec.path]
-- rendered:infrastructure/configs|ClusterIssuer||letsencrypt-production --applies--> deployer:clusters/production/infrastructure.yaml#Kustomization/flux-system/infra-configs  [spec.path]
-- rendered:infrastructure/configs|ClusterIssuer||letsencrypt-production --applies--> deployer:clusters/staging/infrastructure.yaml#Kustomization/flux-system/infra-configs  [spec.path]
-- rendered:infrastructure/controllers|HelmRelease|ingress-nginx|ingress-nginx --applies--> deployer:clusters/production/infrastructure.yaml#Kustomization/flux-system/infrastructure  [spec.path]
-- rendered:infrastructure/controllers|HelmRelease|ingress-nginx|ingress-nginx --applies--> deployer:clusters/staging/infrastructure.yaml#Kustomization/flux-system/infrastructure  [spec.path]
-- rendered:infrastructure/controllers|HelmRelease|ingress-nginx|ingress-nginx --produces--> deployer:infrastructure/controllers/ingress-nginx.yaml#HelmRelease/ingress-nginx/ingress-nginx  [declares (as rendered)]
-- rendered:infrastructure/controllers|HelmRepository|flux-system|ingress-nginx --applies--> deployer:clusters/production/infrastructure.yaml#Kustomization/flux-system/infrastructure  [spec.path]
-- rendered:infrastructure/controllers|HelmRepository|flux-system|ingress-nginx --applies--> deployer:clusters/staging/infrastructure.yaml#Kustomization/flux-system/infrastructure  [spec.path]
+- rendered:apps/production|Deployment.apps|production|frontend --applies--> deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps  [spec.path]
+- rendered:apps/production|Service|production|frontend --applies--> deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps  [spec.path]
+- rendered:apps/staging|Deployment.apps|staging|frontend --applies--> deployer:clusters/staging/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps  [spec.path]
+- rendered:apps/staging|Service|staging|frontend --applies--> deployer:clusters/staging/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps  [spec.path]
+- rendered:clusters/production|Deployment.apps|flux-system|source-controller --applies--> deployer:clusters/production/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system  [spec.path]
+- rendered:clusters/production|GitRepository.source.toolkit.fluxcd.io|flux-system|flux-system --applies--> deployer:clusters/production/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system  [spec.path]
+- rendered:clusters/production|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|apps --applies--> deployer:clusters/production/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system  [spec.path]
+- rendered:clusters/production|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|apps --produces--> deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps  [declares (as rendered)]
+- rendered:clusters/production|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|flux-system --applies--> deployer:clusters/production/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system  [spec.path]
+- rendered:clusters/production|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|flux-system --produces--> deployer:clusters/production/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system  [declares (as rendered)]
+- rendered:clusters/production|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|infra-configs --applies--> deployer:clusters/production/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system  [spec.path]
+- rendered:clusters/production|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|infra-configs --produces--> deployer:clusters/production/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-configs  [declares (as rendered)]
+- rendered:clusters/production|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|infrastructure --applies--> deployer:clusters/production/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system  [spec.path]
+- rendered:clusters/production|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|infrastructure --produces--> deployer:clusters/production/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure  [declares (as rendered)]
+- rendered:clusters/production|Namespace||flux-system --applies--> deployer:clusters/production/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system  [spec.path]
+- rendered:clusters/staging|Deployment.apps|flux-system|source-controller --applies--> deployer:clusters/staging/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system  [spec.path]
+- rendered:clusters/staging|GitRepository.source.toolkit.fluxcd.io|flux-system|flux-system --applies--> deployer:clusters/staging/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system  [spec.path]
+- rendered:clusters/staging|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|apps --applies--> deployer:clusters/staging/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system  [spec.path]
+- rendered:clusters/staging|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|apps --produces--> deployer:clusters/staging/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps  [declares (as rendered)]
+- rendered:clusters/staging|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|flux-system --applies--> deployer:clusters/staging/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system  [spec.path]
+- rendered:clusters/staging|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|flux-system --produces--> deployer:clusters/staging/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system  [declares (as rendered)]
+- rendered:clusters/staging|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|infra-configs --applies--> deployer:clusters/staging/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system  [spec.path]
+- rendered:clusters/staging|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|infra-configs --produces--> deployer:clusters/staging/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-configs  [declares (as rendered)]
+- rendered:clusters/staging|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|infrastructure --applies--> deployer:clusters/staging/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system  [spec.path]
+- rendered:clusters/staging|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|infrastructure --produces--> deployer:clusters/staging/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure  [declares (as rendered)]
+- rendered:clusters/staging|Namespace||flux-system --applies--> deployer:clusters/staging/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system  [spec.path]
+- rendered:infrastructure/configs|ClusterIssuer.cert-manager.io||letsencrypt-production --applies--> deployer:clusters/production/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-configs  [spec.path]
+- rendered:infrastructure/configs|ClusterIssuer.cert-manager.io||letsencrypt-production --applies--> deployer:clusters/staging/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-configs  [spec.path]
+- rendered:infrastructure/controllers|HelmRelease.helm.toolkit.fluxcd.io|ingress-nginx|ingress-nginx --applies--> deployer:clusters/production/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure  [spec.path]
+- rendered:infrastructure/controllers|HelmRelease.helm.toolkit.fluxcd.io|ingress-nginx|ingress-nginx --applies--> deployer:clusters/staging/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure  [spec.path]
+- rendered:infrastructure/controllers|HelmRelease.helm.toolkit.fluxcd.io|ingress-nginx|ingress-nginx --produces--> deployer:infrastructure/controllers/ingress-nginx.yaml#HelmRelease.helm.toolkit.fluxcd.io/ingress-nginx/ingress-nginx  [declares (as rendered)]
+- rendered:infrastructure/controllers|HelmRepository.source.toolkit.fluxcd.io|flux-system|ingress-nginx --applies--> deployer:clusters/production/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure  [spec.path]
+- rendered:infrastructure/controllers|HelmRepository.source.toolkit.fluxcd.io|flux-system|ingress-nginx --applies--> deployer:clusters/staging/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure  [spec.path]

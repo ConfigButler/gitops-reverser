@@ -60,6 +60,8 @@ const (
 	KindCluster NodeKind = "cluster"
 	// KindExternal is a repository, registry or API outside the tree.
 	KindExternal NodeKind = "external"
+	// KindTarget is a GitTarget the caller names: the operator itself, reading a folder.
+	KindTarget NodeKind = "target"
 )
 
 // EdgeKind is the relationship an edge records. From is always the side whose change can
@@ -85,17 +87,28 @@ type Edge struct {
 	Evidence string
 }
 
-// Graph is the spike's dependency graph over one tree.
+// Graph is the dependency graph over one tree.
 type Graph struct {
 	Nodes map[string]NodeKind
 	Edges []Edge
-	// Incomplete names every place the graph knows it is missing evidence: a build that
-	// failed, a binding that could not be resolved, an input set that cannot be enumerated.
-	// No path between two nodes proves independence only while this is empty for the region.
+	// Gaps name every place the graph knows it is missing evidence, each at the node where the
+	// evidence runs out: a build that failed, a binding that could not be resolved, an input
+	// set that cannot be enumerated, a file no consumer is known to read. A change whose reach
+	// includes a gap's node has no complete answer; see GapsReached.
+	Gaps []Gap
+	// Incomplete is the sorted, distinct reasons of the gaps: the report's summary.
 	Incomplete []string
 
 	out, in map[string][]int
 	seen    map[Edge]struct{}
+}
+
+// Gap is one place the graph is missing evidence.
+type Gap struct {
+	// Node is where the evidence runs out.
+	Node string
+	// Reason says what is missing.
+	Reason string
 }
 
 // Options names what the tree is, which a tree cannot say about itself.
@@ -103,6 +116,21 @@ type Options struct {
 	// SelfURLs are the Git URLs that address this tree. A deployer whose source URL is one
 	// of them is bound to the tree; every other URL is external. An empty list binds none.
 	SelfURLs []string
+	// Targets are the GitTargets that read folders of this tree.
+	Targets []Target
+}
+
+// Target is a GitTarget as the graph sees it: a consumer of one folder.
+//
+// The graph draws only what changes how the target interprets its folder: a file appearing or
+// going away under it, and its root .gittargetignore. It draws no edge from the documents in the
+// folder to the target, because that would make every change in a folder reach every window
+// of it; the objects a target deploys are its rendered outputs, which callers match themselves.
+type Target struct {
+	// Name identifies the target; its node is "target:<Name>".
+	Name string
+	// Path is the folder the target reads, relative to the tree root.
+	Path string
 }
 
 // ReadTreeFiles reads every regular file under root as slash, root-relative FileContent,
@@ -149,6 +177,14 @@ type builder struct {
 	// rendered caches each built directory's outputs by node ID; a failed build maps to nil.
 	rendered map[string][]string
 	objects  map[string]*unstructured.Unstructured
+	// fileDocs lists the document nodes of each file that holds documents.
+	fileDocs map[string][]string
+	// fileReads and readers record, per file and per build directory, the builds that read it
+	// and the field that names it: entry is the reading build's directory.
+	fileReads, readers map[string][]buildRead
+	// crossObject lists, per build directory, the features that may make one resource change
+	// another object; empty for a build that passes resources through.
+	crossObject map[string][]string
 	// near is the file of the deployer being read: a reference resolves to the candidate
 	// nearest to it, a stand-in for the deployment context the tree cannot name.
 	near string
@@ -169,8 +205,12 @@ func New(files []manifestedit.FileContent, opts Options) *Graph {
 		renderer: manifestanalyzer.NewTreeRenderer(files, manifestanalyzer.TreeRenderOptions{
 			NotABuild: func(_ string, content []byte) bool { return isFluxKustomizationCR(content) },
 		}),
-		rendered: map[string][]string{},
-		objects:  map[string]*unstructured.Unstructured{},
+		rendered:    map[string][]string{},
+		objects:     map[string]*unstructured.Unstructured{},
+		fileDocs:    map[string][]string{},
+		fileReads:   map[string][]buildRead{},
+		readers:     map[string][]buildRead{},
+		crossObject: map[string][]string{},
 	}
 	b.builds = b.renderer.Builds()
 	b.addDocuments()
@@ -182,10 +222,13 @@ func New(files []manifestedit.FileContent, opts Options) *Graph {
 	b.addDeployers()
 	b.addArgoSourceOverrides()
 	b.addRenderedDeclarations()
+	b.addTargets()
+	b.routeDocuments()
+	b.g.reindex()
+	b.addUnconsumed()
 	sort.Slice(b.g.Edges, func(i, j int) bool { return edgeLess(b.g.Edges[i], b.g.Edges[j]) })
 	b.g.reindex()
-	sort.Strings(b.g.Incomplete)
-	b.g.Incomplete = dedupeSorted(b.g.Incomplete)
+	b.g.summarizeGaps()
 	return b.g
 }
 
@@ -237,8 +280,41 @@ func (g *Graph) edge(from, to string, kind EdgeKind, evidence string) {
 	g.Edges = append(g.Edges, e)
 }
 
-func (g *Graph) incompletef(format string, args ...any) {
-	g.Incomplete = append(g.Incomplete, fmt.Sprintf(format, args...))
+// gapf records missing evidence at a node.
+func (g *Graph) gapf(node, format string, args ...any) {
+	g.Gaps = append(g.Gaps, Gap{Node: node, Reason: fmt.Sprintf(format, args...)})
+}
+
+func (g *Graph) summarizeGaps() {
+	sort.Slice(g.Gaps, func(i, j int) bool {
+		if g.Gaps[i].Node != g.Gaps[j].Node {
+			return g.Gaps[i].Node < g.Gaps[j].Node
+		}
+		return g.Gaps[i].Reason < g.Gaps[j].Reason
+	})
+	g.Incomplete = make([]string, 0, len(g.Gaps))
+	for _, gap := range g.Gaps {
+		g.Incomplete = append(g.Incomplete, gap.Reason)
+	}
+	sort.Strings(g.Incomplete)
+	g.Incomplete = dedupeSorted(g.Incomplete)
+}
+
+// GapsReached returns the gaps at any of the given nodes. A caller passes a change's changed
+// nodes and their dependents: a gap among them means the graph cannot prove what the change
+// leaves alone, and the caller falls back to a full check.
+func (g *Graph) GapsReached(nodes []string) []Gap {
+	set := make(map[string]struct{}, len(nodes))
+	for _, n := range nodes {
+		set[n] = struct{}{}
+	}
+	var out []Gap
+	for _, gap := range g.Gaps {
+		if _, ok := set[gap.Node]; ok {
+			out = append(out, gap)
+		}
+	}
+	return out
 }
 
 func (g *Graph) reindex() {

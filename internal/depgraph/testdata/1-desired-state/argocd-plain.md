@@ -12,6 +12,7 @@ flowchart LR
   classDef build fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef chart fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
+  classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
   classDef rendered fill:#dcfce7,stroke:#16a34a,color:#0f172a
   classDef expanded fill:#fef9c3,stroke:#ca8a04,color:#0f172a
   classDef cluster fill:#fee2e2,stroke:#dc2626,color:#0f172a
@@ -42,7 +43,7 @@ flowchart LR
       n7["Application argocd/frontend"]:::doc
     end
   end
-  subgraph deployers["Deployers: Flux and Argo CD objects"]
+  subgraph deployers["Deployers and GitTargets: what reads the tree"]
     n0["deployer: Application argocd/frontend<br/>argocd/frontend-application.yaml"]:::deployer
   end
   n1 -->|"applies: source[0].path directory"| n0

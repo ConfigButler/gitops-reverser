@@ -34,9 +34,11 @@ import (
 // one the proposal names: the graph never skips a pair the reference calls dependent. The cost of
 // a wrong "check" is only the replan the reference would have done anyway.
 
-// graphTouch is what one window (or an incoming commit) touches and reaches in the base graph.
+// graphTouch is what one window (or an incoming commit) touches and reaches in the base graph,
+// and the gaps its reach runs into: where the graph has no complete answer.
 type graphTouch struct {
 	changed, touched, reaches map[string]struct{}
+	gaps                      []depgraph.Gap
 }
 
 // touchOf reads one window's plan alone (base -> after) against the base tree's graph.
@@ -53,6 +55,12 @@ func touchOf(g *depgraph.Graph, base, after plannedTree, target *spikeTarget, ev
 		for _, d := range g.Dependents(n) {
 			out.reaches[d] = struct{}{}
 		}
+	}
+	out.gaps = g.GapsReached(slices.Sorted(maps.Keys(out.reaches)))
+	if target != nil {
+		// A window depends on how its target reads its folder: a commit adding a .gittargetignore
+		// or a file there reaches the target node.
+		out.touched["target:"+target.path] = struct{}{}
 	}
 	for _, e := range events {
 		// The intent's identity stays touched even when the plan alone changes nothing: an empty
@@ -75,7 +83,8 @@ func touchOf(g *depgraph.Graph, base, after plannedTree, target *spikeTarget, ev
 // path deploys it: a rendered object of a build under path, or a document of a file under path.
 // A namespace on either side must agree; a document without one (a namespace-free base) matches.
 func objectNodes(g *depgraph.Graph, targetPath string, e Event) []string {
-	kind, ns, name := e.Object.GetKind(), e.Object.GetNamespace(), e.Object.GetName()
+	kind, ns, name := qualifiedKind(e.Object.GetAPIVersion(), e.Object.GetKind()), e.Object.GetNamespace(),
+		e.Object.GetName()
 	var out []string
 	for id, k := range g.Nodes {
 		scope, nk, nns, nname, ok := objectIdentity(id, k)
@@ -111,9 +120,21 @@ func objectIdentity(id string, k depgraph.NodeKind) (string, string, string, str
 	return "", "", "", "", false
 }
 
-// graphCheckNeeded reports whether either side reaches what the other touches, and where.
+// qualifiedKind is the kind as the graph keys it: "Deployment.apps", or "ConfigMap" for core.
+func qualifiedKind(apiVersion, kind string) string {
+	if group, _, ok := strings.Cut(apiVersion, "/"); ok {
+		return kind + "." + group
+	}
+	return kind
+}
+
+// graphCheckNeeded reports whether either side reaches what the other touches, and where. A side
+// whose reach runs into a gap is always checked: the graph cannot prove what it leaves alone.
 func graphCheckNeeded(a, b graphTouch) (bool, []string) {
 	var why []string
+	for _, gap := range append(append([]depgraph.Gap(nil), a.gaps...), b.gaps...) {
+		why = append(why, "gap: "+gap.Reason)
+	}
 	for n := range a.reaches {
 		if _, ok := b.touched[n]; ok {
 			why = append(why, n)
@@ -145,7 +166,7 @@ func (h spikeHarness) graphPair(base plannedTree, a, b spikeWindow) (bool, []str
 	candB, err := h.plan(base, b.target, b.events)
 	require.NoError(h.t, err)
 	start := time.Now()
-	g := depgraph.New(treeFiles(base), depgraph.Options{})
+	g := depgraph.New(treeFiles(base), graphOptions(h.targets))
 	need, why := graphCheckNeeded(
 		touchOf(g, base, candA.tree, &a.target, a.events),
 		touchOf(g, base, candB.tree, &b.target, b.events))
@@ -157,7 +178,7 @@ func (h spikeHarness) graphIncoming(before, after plannedTree, w spikeWindow) (b
 	h.t.Helper()
 	cand, err := h.plan(before, w.target, w.events)
 	require.NoError(h.t, err)
-	g := depgraph.New(treeFiles(before), depgraph.Options{})
+	g := depgraph.New(treeFiles(before), graphOptions(h.targets))
 	return graphCheckNeeded(touchOf(g, before, after, nil, nil), touchOf(g, before, cand.tree, &w.target, w.events))
 }
 
@@ -173,6 +194,15 @@ type selectionCase struct {
 }
 
 func ptr(b bool) *bool { return &b }
+
+// graphOptions names the harness's GitTargets to the graph, each by its path.
+func graphOptions(targets []spikeTarget) depgraph.Options {
+	var opts depgraph.Options
+	for _, t := range targets {
+		opts.Targets = append(opts.Targets, depgraph.Target{Name: t.path, Path: t.path})
+	}
+	return opts
+}
 
 // namedSelectionCases are the six pairs of the first spike, with what the graph selects for each.
 func namedSelectionCases() []selectionCase {
@@ -382,13 +412,7 @@ func TestDepGraphSelectionSpike_Pairs(t *testing.T) {
 // spike's incoming commits (G6).
 func TestDepGraphSelectionSpike_Incoming(t *testing.T) {
 	baseImage := func(tag string) string { return strings.Replace(spikeBaseDeploymentYAML, "6.3.0", tag, 1) }
-	cases := []struct {
-		name          string
-		targets       []spikeTarget
-		before, after plannedTree
-		w             spikeWindow
-		wantGraph     bool
-	}{
+	cases := []incomingCase{
 		{
 			"another GitTarget's folder",
 			[]spikeTarget{spikeTeamA, spikeTeamB},
@@ -447,6 +471,7 @@ func TestDepGraphSelectionSpike_Incoming(t *testing.T) {
 			true,
 		},
 	}
+	cases = append(cases, discoveryIncomingCases()...)
 	for _, c := range cases {
 		h := newSpikeHarness(t, c.targets...)
 		ref := h.incoming(c.before, c.after, c.w)
@@ -456,4 +481,65 @@ func TestDepGraphSelectionSpike_Incoming(t *testing.T) {
 		assert.True(t, need || !ref.influenced(), "%s: the graph skips a commit that influences the window", c.name)
 		assert.Equal(t, c.wantGraph, need, "%s: graph selection (%v)", c.name, why)
 	}
+}
+
+// incomingCase is one incoming commit and one open window, with the graph's expected selection.
+type incomingCase struct {
+	name          string
+	targets       []spikeTarget
+	before, after plannedTree
+	w             spikeWindow
+	wantGraph     bool
+}
+
+// discoveryIncomingCases are commits whose effect comes from a file being there or not: the
+// cases a read set cannot see (docs/future/spike-2-0-dependency-graph.md, Next item 4).
+func discoveryIncomingCases() []incomingCase {
+	alice := spikeWindow{
+		"alice", spikeTeamA, []Event{spikeConfigMap("team-a", "settings", map[string]string{"color": "green"})},
+	}
+	webAlice := spikeWindow{
+		"alice", spikeWeb, []Event{spikeConfigMap("web", "one", map[string]string{"size": "large"})},
+	}
+	kustomization := "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - one.yaml\n"
+	return []incomingCase{
+		{
+			"a .gittargetignore hiding the window's file", []spikeTarget{spikeTeamA, spikeTeamB},
+			twoTeamsTree(), withFile(twoTeamsTree(), "teams/a/.gittargetignore", "settings.yaml\n"), alice, true,
+		},
+		{
+			"a .gittargetignore in another GitTarget's folder", []spikeTarget{spikeTeamA, spikeTeamB},
+			twoTeamsTree(), withFile(twoTeamsTree(), "teams/b/.gittargetignore", "settings.yaml\n"), alice, false,
+		},
+		{
+			"a kustomization.yaml in the window's plain folder", []spikeTarget{spikeTeamA, spikeTeamB},
+			twoTeamsTree(), withFile(twoTeamsTree(), "teams/a/kustomization.yaml",
+				"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - settings.yaml\n"),
+			alice, true,
+		},
+		{
+			"a new file in another GitTarget's folder", []spikeTarget{spikeTeamA, spikeTeamB},
+			twoTeamsTree(), withFile(twoTeamsTree(), "teams/b/extra.yaml",
+				spikeConfigMapYAML("team-b", "extra", map[string]string{"color": "red"})),
+			alice, false,
+		},
+		{
+			"a file removed from the window's kustomize folder", []spikeTarget{spikeWeb},
+			kustomizeWebTree(), withoutFile(withFile(kustomizeWebTree(), "apps/web/kustomization.yaml", kustomization),
+				"apps/web/two.yaml"),
+			webAlice, true,
+		},
+		{
+			"a file no GitTarget or build reads", []spikeTarget{spikeTeamA},
+			withFile(twoTeamsTree(), "loose/x.yaml", spikeConfigMapYAML("loose", "x", map[string]string{"a": "b"})),
+			withFile(twoTeamsTree(), "loose/x.yaml", spikeConfigMapYAML("loose", "x", map[string]string{"a": "c"})),
+			alice, true,
+		},
+	}
+}
+
+func withoutFile(tree plannedTree, p string) plannedTree {
+	out := maps.Clone(tree)
+	delete(out, p)
+	return out
 }

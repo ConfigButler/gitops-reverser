@@ -12,6 +12,7 @@ flowchart LR
   classDef build fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef chart fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
+  classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
   classDef rendered fill:#dcfce7,stroke:#16a34a,color:#0f172a
   classDef expanded fill:#fef9c3,stroke:#ca8a04,color:#0f172a
   classDef cluster fill:#fee2e2,stroke:#dc2626,color:#0f172a
@@ -80,4 +81,23 @@ Files whose content more than one build or deployer consumes. None.
 
 ## Incomplete evidence
 
-What the graph knows it is missing. None.
+What the graph knows it is missing.
+
+```text
+gitops-dev/apps/backend/deployment.yaml: no build, deployer or GitTarget is known to read it
+gitops-dev/apps/backend/service.yaml: no build, deployer or GitTarget is known to read it
+gitops-dev/apps/frontend/deployment.yaml: no build, deployer or GitTarget is known to read it
+gitops-dev/apps/frontend/service.yaml: no build, deployer or GitTarget is known to read it
+gitops-dev/namespaces.yaml: no build, deployer or GitTarget is known to read it
+gitops-production/apps/backend/deployment.yaml: no build, deployer or GitTarget is known to read it
+gitops-production/apps/backend/service.yaml: no build, deployer or GitTarget is known to read it
+gitops-production/apps/frontend/deployment.yaml: no build, deployer or GitTarget is known to read it
+gitops-production/apps/frontend/hpa.yaml: no build, deployer or GitTarget is known to read it
+gitops-production/apps/frontend/service.yaml: no build, deployer or GitTarget is known to read it
+gitops-production/namespaces.yaml: no build, deployer or GitTarget is known to read it
+gitops-staging/apps/backend/deployment.yaml: no build, deployer or GitTarget is known to read it
+gitops-staging/apps/backend/service.yaml: no build, deployer or GitTarget is known to read it
+gitops-staging/apps/frontend/deployment.yaml: no build, deployer or GitTarget is known to read it
+gitops-staging/apps/frontend/service.yaml: no build, deployer or GitTarget is known to read it
+gitops-staging/namespaces.yaml: no build, deployer or GitTarget is known to read it
+```

@@ -7,25 +7,41 @@ edges: contains=19
 
 ## deployers (0)
 
-## incomplete (0)
+## incomplete (16)
+- gitops-dev/apps/backend/deployment.yaml: no build, deployer or GitTarget is known to read it
+- gitops-dev/apps/backend/service.yaml: no build, deployer or GitTarget is known to read it
+- gitops-dev/apps/frontend/deployment.yaml: no build, deployer or GitTarget is known to read it
+- gitops-dev/apps/frontend/service.yaml: no build, deployer or GitTarget is known to read it
+- gitops-dev/namespaces.yaml: no build, deployer or GitTarget is known to read it
+- gitops-production/apps/backend/deployment.yaml: no build, deployer or GitTarget is known to read it
+- gitops-production/apps/backend/service.yaml: no build, deployer or GitTarget is known to read it
+- gitops-production/apps/frontend/deployment.yaml: no build, deployer or GitTarget is known to read it
+- gitops-production/apps/frontend/hpa.yaml: no build, deployer or GitTarget is known to read it
+- gitops-production/apps/frontend/service.yaml: no build, deployer or GitTarget is known to read it
+- gitops-production/namespaces.yaml: no build, deployer or GitTarget is known to read it
+- gitops-staging/apps/backend/deployment.yaml: no build, deployer or GitTarget is known to read it
+- gitops-staging/apps/backend/service.yaml: no build, deployer or GitTarget is known to read it
+- gitops-staging/apps/frontend/deployment.yaml: no build, deployer or GitTarget is known to read it
+- gitops-staging/apps/frontend/service.yaml: no build, deployer or GitTarget is known to read it
+- gitops-staging/namespaces.yaml: no build, deployer or GitTarget is known to read it
 
 ## edges (19)
-- file:gitops-dev/apps/backend/deployment.yaml --contains--> doc:gitops-dev/apps/backend/deployment.yaml#Deployment/backend-dev/backend
+- file:gitops-dev/apps/backend/deployment.yaml --contains--> doc:gitops-dev/apps/backend/deployment.yaml#Deployment.apps/backend-dev/backend
 - file:gitops-dev/apps/backend/service.yaml --contains--> doc:gitops-dev/apps/backend/service.yaml#Service/backend-dev/backend
-- file:gitops-dev/apps/frontend/deployment.yaml --contains--> doc:gitops-dev/apps/frontend/deployment.yaml#Deployment/frontend-dev/frontend
+- file:gitops-dev/apps/frontend/deployment.yaml --contains--> doc:gitops-dev/apps/frontend/deployment.yaml#Deployment.apps/frontend-dev/frontend
 - file:gitops-dev/apps/frontend/service.yaml --contains--> doc:gitops-dev/apps/frontend/service.yaml#Service/frontend-dev/frontend
 - file:gitops-dev/namespaces.yaml --contains--> doc:gitops-dev/namespaces.yaml#Namespace/backend-dev
 - file:gitops-dev/namespaces.yaml --contains--> doc:gitops-dev/namespaces.yaml#Namespace/frontend-dev
-- file:gitops-production/apps/backend/deployment.yaml --contains--> doc:gitops-production/apps/backend/deployment.yaml#Deployment/backend-production/backend
+- file:gitops-production/apps/backend/deployment.yaml --contains--> doc:gitops-production/apps/backend/deployment.yaml#Deployment.apps/backend-production/backend
 - file:gitops-production/apps/backend/service.yaml --contains--> doc:gitops-production/apps/backend/service.yaml#Service/backend-production/backend
-- file:gitops-production/apps/frontend/deployment.yaml --contains--> doc:gitops-production/apps/frontend/deployment.yaml#Deployment/frontend-production/frontend
-- file:gitops-production/apps/frontend/hpa.yaml --contains--> doc:gitops-production/apps/frontend/hpa.yaml#HorizontalPodAutoscaler/frontend-production/frontend
+- file:gitops-production/apps/frontend/deployment.yaml --contains--> doc:gitops-production/apps/frontend/deployment.yaml#Deployment.apps/frontend-production/frontend
+- file:gitops-production/apps/frontend/hpa.yaml --contains--> doc:gitops-production/apps/frontend/hpa.yaml#HorizontalPodAutoscaler.autoscaling/frontend-production/frontend
 - file:gitops-production/apps/frontend/service.yaml --contains--> doc:gitops-production/apps/frontend/service.yaml#Service/frontend-production/frontend
 - file:gitops-production/namespaces.yaml --contains--> doc:gitops-production/namespaces.yaml#Namespace/backend-production
 - file:gitops-production/namespaces.yaml --contains--> doc:gitops-production/namespaces.yaml#Namespace/frontend-production
-- file:gitops-staging/apps/backend/deployment.yaml --contains--> doc:gitops-staging/apps/backend/deployment.yaml#Deployment/backend-staging/backend
+- file:gitops-staging/apps/backend/deployment.yaml --contains--> doc:gitops-staging/apps/backend/deployment.yaml#Deployment.apps/backend-staging/backend
 - file:gitops-staging/apps/backend/service.yaml --contains--> doc:gitops-staging/apps/backend/service.yaml#Service/backend-staging/backend
-- file:gitops-staging/apps/frontend/deployment.yaml --contains--> doc:gitops-staging/apps/frontend/deployment.yaml#Deployment/frontend-staging/frontend
+- file:gitops-staging/apps/frontend/deployment.yaml --contains--> doc:gitops-staging/apps/frontend/deployment.yaml#Deployment.apps/frontend-staging/frontend
 - file:gitops-staging/apps/frontend/service.yaml --contains--> doc:gitops-staging/apps/frontend/service.yaml#Service/frontend-staging/frontend
 - file:gitops-staging/namespaces.yaml --contains--> doc:gitops-staging/namespaces.yaml#Namespace/backend-staging
 - file:gitops-staging/namespaces.yaml --contains--> doc:gitops-staging/namespaces.yaml#Namespace/frontend-staging

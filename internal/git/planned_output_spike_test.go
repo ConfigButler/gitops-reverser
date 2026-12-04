@@ -246,8 +246,10 @@ func (h spikeHarness) mergeClean(base, a, b plannedTree, shared []string) bool {
 
 // influence is what the spike found for an incoming commit and one open window.
 type influence struct {
-	// readsChanged: the commit changes a file the window's plan reads or writes. Without it no
-	// replan is needed: the window's plan cannot have changed.
+	// readsChanged: the commit changes a file the window's plan reads or writes. It is recorded,
+	// not trusted: the reads are the files the plan opened, and they do not include a file whose
+	// presence changes how the target is read (a new .gittargetignore, a new kustomization.yaml).
+	// The reference therefore replans whatever this says.
 	readsChanged bool
 	// sameObject: the commit and the window change one deployed object.
 	sameObject bool
@@ -257,7 +259,7 @@ type influence struct {
 }
 
 func (i influence) influenced() bool {
-	return i.readsChanged && (i.sameObject || !i.sameChange || i.err != nil)
+	return i.sameObject || !i.sameChange || i.err != nil
 }
 
 func (i influence) String() string {
@@ -265,7 +267,9 @@ func (i influence) String() string {
 		i.readsChanged, i.sameObject, i.sameChange, i.influenced(), i.err)
 }
 
-// incoming plans w over before and over after, the tree an incoming commit leaves.
+// incoming plans w over before and over after, the tree an incoming commit leaves. It replans
+// over after unconditionally: as the oracle for the graph's selection it must not share the
+// graph's blind spots, and a read set can miss a file that only matters by being there.
 func (h spikeHarness) incoming(before, after plannedTree, w spikeWindow) influence {
 	h.t.Helper()
 	var out influence
@@ -275,10 +279,6 @@ func (h spikeHarness) incoming(before, after plannedTree, w spikeWindow) influen
 	want := effect(beforeView, h.view(cand.tree))
 	commitPaths := changedPaths(before, after)
 	out.readsChanged = intersects(commitPaths, cand.reads) || intersects(commitPaths, cand.changed)
-	if !out.readsChanged {
-		out.sameChange = true
-		return out
-	}
 	commitEffect := effect(beforeView, h.view(after))
 	out.sameObject = intersects(slices.Sorted(maps.Keys(commitEffect)), slices.Sorted(maps.Keys(want)))
 	_, out.sameChange, out.err = h.second(after, w, want)
@@ -635,6 +635,22 @@ func TestPlannedOutputSpike_IncomingSameObject(t *testing.T) {
 	i := h.incoming(before, after, w)
 	t.Log(i)
 	assert.True(t, i.sameObject)
+	assert.True(t, i.influenced())
+}
+
+// A push that adds a .gittargetignore hiding the window's file. The window's plan never read the
+// ignore file, because it did not exist: only a replan finds that the write is now refused.
+func TestPlannedOutputSpike_IncomingIgnoreFile(t *testing.T) {
+	h := newSpikeHarness(t, spikeTeamA)
+	before := twoTeamsTree()
+	after := withFile(before, "teams/a/.gittargetignore", "settings.yaml\n")
+	w := spikeWindow{name: "alice", target: spikeTeamA,
+		events: []Event{spikeConfigMap("team-a", "settings", map[string]string{"color": "green"})}}
+
+	i := h.incoming(before, after, w)
+	t.Log(i)
+	assert.False(t, i.readsChanged, "the read set cannot see a file that did not exist")
+	require.Error(t, i.err)
 	assert.True(t, i.influenced())
 }
 

@@ -12,6 +12,7 @@ flowchart LR
   classDef build fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef chart fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
+  classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
   classDef rendered fill:#dcfce7,stroke:#16a34a,color:#0f172a
   classDef expanded fill:#fef9c3,stroke:#ca8a04,color:#0f172a
   classDef cluster fill:#fee2e2,stroke:#dc2626,color:#0f172a
@@ -26,35 +27,36 @@ flowchart LR
     subgraph n13["applicationsets/cluster-matrix.yaml"]
       n4["ApplicationSet argocd/cluster-matrix"]:::doc
     end
-    n14["apps/backend/"]:::file
-    subgraph n15["apps/backend/deployment.yaml"]
+    n14["apps/"]:::file
+    n15["apps/backend/"]:::file
+    subgraph n16["apps/backend/deployment.yaml"]
       n5["Deployment backend"]:::doc
     end
-    subgraph n16["apps/backend/service.yaml"]
+    subgraph n17["apps/backend/service.yaml"]
       n6["Service backend"]:::doc
     end
-    n17["apps/frontend/"]:::file
-    subgraph n18["apps/frontend/deployment.yaml"]
+    n18["apps/frontend/"]:::file
+    subgraph n19["apps/frontend/deployment.yaml"]
       n7["Deployment frontend"]:::doc
     end
-    subgraph n19["apps/frontend/service.yaml"]
+    subgraph n20["apps/frontend/service.yaml"]
       n8["Service frontend"]:::doc
     end
-    subgraph n20["clusters/eu-production.yaml"]
+    subgraph n21["clusters/eu-production.yaml"]
       n9["Secret argocd/eu-production"]:::doc
     end
-    subgraph n21["clusters/staging.yaml"]
+    subgraph n22["clusters/staging.yaml"]
       n10["Secret argocd/staging"]:::doc
     end
-    subgraph n22["clusters/us-production.yaml"]
+    subgraph n23["clusters/us-production.yaml"]
       n11["Secret argocd/us-production"]:::doc
     end
-    n23["values/eu-production/backend.yaml"]:::file
-    n24["values/eu-production/frontend.yaml"]:::file
-    n25["values/staging/frontend.yaml"]:::file
-    n26["values/us-production/frontend.yaml"]:::file
+    n24["values/eu-production/backend.yaml"]:::file
+    n25["values/eu-production/frontend.yaml"]:::file
+    n26["values/staging/frontend.yaml"]:::file
+    n27["values/us-production/frontend.yaml"]:::file
   end
-  subgraph deployers["Deployers: Flux and Argo CD objects"]
+  subgraph deployers["Deployers and GitTargets: what reads the tree"]
     n1["deployer: ApplicationSet argocd/cluster-matrix<br/>applicationsets/cluster-matrix.yaml"]:::deployer
     n2["deployer: ApplicationSet argocd/cluster-matrix[apps/backend]<br/>applicationsets/cluster-matrix.yaml"]:::deployer
     n3["deployer: ApplicationSet argocd/cluster-matrix[apps/frontend]<br/>applicationsets/cluster-matrix.yaml"]:::deployer
@@ -67,8 +69,9 @@ flowchart LR
   n11 ==>|"supplies: spec.generators[0].matrix.generators[0].cluster…"| n12
   n12 -->|"produces: spec.generators[0].matrix.generators[1].git.dir…"| n2
   n12 -->|"produces: spec.generators[0].matrix.generators[1].git.dir…"| n3
-  n14 -.->|"controls-discovery: spec.generators[0].matrix.generators[1].git.dir…<br/>controls-discovery: template.spec.source directory membership"| n2
-  n17 -.->|"controls-discovery: spec.generators[0].matrix.generators[1].git.dir…<br/>controls-discovery: template.spec.source directory membership"| n3
+  n14 -.->|"controls-discovery: spec.generators[0].matrix.generators[1].git.dir…"| n12
+  n15 -.->|"controls-discovery: spec.generators[0].matrix.generators[1].git.dir…<br/>controls-discovery: template.spec.source directory membership"| n2
+  n18 -.->|"controls-discovery: spec.generators[0].matrix.generators[1].git.dir…<br/>controls-discovery: template.spec.source directory membership"| n3
   n4 -->|"produces: declares"| n1
   n5 -->|"applies: template.spec.source.path directory"| n2
   n6 -->|"applies: template.spec.source.path directory"| n2
@@ -82,8 +85,8 @@ flowchart LR
 Files whose content more than one build or deployer consumes.
 
 ```text
-file:clusters/eu-production.yaml -> builds [], deployers [deployer:applicationsets/cluster-matrix.yaml#ApplicationSet/argocd/cluster-matrix[apps/backend] deployer:applicationsets/cluster-matrix.yaml#ApplicationSet/argocd/cluster-matrix[apps/frontend]]
-file:clusters/us-production.yaml -> builds [], deployers [deployer:applicationsets/cluster-matrix.yaml#ApplicationSet/argocd/cluster-matrix[apps/backend] deployer:applicationsets/cluster-matrix.yaml#ApplicationSet/argocd/cluster-matrix[apps/frontend]]
+file:clusters/eu-production.yaml -> builds [], deployers [deployer:applicationsets/cluster-matrix.yaml#ApplicationSet.argoproj.io/argocd/cluster-matrix[apps/backend] deployer:applicationsets/cluster-matrix.yaml#ApplicationSet.argoproj.io/argocd/cluster-matrix[apps/frontend]]
+file:clusters/us-production.yaml -> builds [], deployers [deployer:applicationsets/cluster-matrix.yaml#ApplicationSet.argoproj.io/argocd/cluster-matrix[apps/backend] deployer:applicationsets/cluster-matrix.yaml#ApplicationSet.argoproj.io/argocd/cluster-matrix[apps/frontend]]
 ```
 
 ## Incomplete evidence
@@ -91,5 +94,6 @@ file:clusters/us-production.yaml -> builds [], deployers [deployer:applicationse
 What the graph knows it is missing.
 
 ```text
-deployer:applicationsets/cluster-matrix.yaml#ApplicationSet/argocd/cluster-matrix: spec.generators[0].matrix.generators[0].clusters matches registered cluster Secrets, which the tree cannot enumerate
+clusters/staging.yaml: no build, deployer or GitTarget is known to read it
+deployer:applicationsets/cluster-matrix.yaml#ApplicationSet.argoproj.io/argocd/cluster-matrix: spec.generators[0].matrix.generators[0].clusters matches registered cluster Secrets, which the tree cannot enumerate
 ```

@@ -40,7 +40,8 @@ func TestTreeRenderer_Evidence(t *testing.T) {
 	require.Len(t, out, 1)
 	assert.Equal(t, "prod-web", out[0].Object.GetName())
 	assert.Equal(t, "base/deploy.yaml", out[0].OriginPath)
-	assert.Contains(t, out[0].TransformedBy, Transformation{ConfiguredIn: "prod/kustomization.yaml", Kind: "PrefixTransformer"})
+	assert.Contains(t, out[0].TransformedBy,
+		Transformation{ConfiguredIn: "prod/kustomization.yaml", Kind: "PrefixTransformer"})
 	require.NotNil(t, out[0].Overrides)
 	for _, img := range out[0].Overrides.Images {
 		require.NotNil(t, img.Tag)

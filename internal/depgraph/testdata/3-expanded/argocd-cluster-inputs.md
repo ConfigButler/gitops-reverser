@@ -12,6 +12,7 @@ flowchart LR
   classDef build fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef chart fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
+  classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
   classDef rendered fill:#dcfce7,stroke:#16a34a,color:#0f172a
   classDef expanded fill:#fef9c3,stroke:#ca8a04,color:#0f172a
   classDef cluster fill:#fee2e2,stroke:#dc2626,color:#0f172a
@@ -39,7 +40,7 @@ flowchart LR
   subgraph builds["Builds and charts"]
     n0["Helm chart<br/>charts/frontend"]:::chart
   end
-  subgraph deployers["Deployers: Flux and Argo CD objects"]
+  subgraph deployers["Deployers and GitTargets: what reads the tree"]
     n4["deployer: Application argocd/frontend-canary<br/>argocd/frontend-canary.yaml"]:::deployer
     n5["deployer: ApplicationSet argocd/edge-fleet<br/>bootstrap/edge-fleet.yaml"]:::deployer
   end
@@ -72,5 +73,5 @@ Files whose content more than one build or deployer consumes. None.
 What the graph knows it is missing.
 
 ```text
-deployer:bootstrap/edge-fleet.yaml#ApplicationSet/argocd/edge-fleet: spec.generators[0].clusters matches registered cluster Secrets, which the tree cannot enumerate
+deployer:bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet: spec.generators[0].clusters matches registered cluster Secrets, which the tree cannot enumerate
 ```

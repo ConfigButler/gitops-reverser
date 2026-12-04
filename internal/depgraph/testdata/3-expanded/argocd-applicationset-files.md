@@ -12,6 +12,7 @@ flowchart LR
   classDef build fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef chart fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
+  classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
   classDef rendered fill:#dcfce7,stroke:#16a34a,color:#0f172a
   classDef expanded fill:#fef9c3,stroke:#ca8a04,color:#0f172a
   classDef cluster fill:#fee2e2,stroke:#dc2626,color:#0f172a
@@ -28,15 +29,16 @@ flowchart LR
     n7["chart/templates/deployment.yaml"]:::file
     n8["chart/templates/service.yaml"]:::file
     n9["chart/values.yaml"]:::file
-    n10["deployments/dev/backend.yaml"]:::file
-    n11["deployments/dev/frontend.yaml"]:::file
-    n12["deployments/production/backend.yaml"]:::file
-    n13["deployments/production/frontend.yaml"]:::file
+    n10["deployments/"]:::file
+    n11["deployments/dev/backend.yaml"]:::file
+    n12["deployments/dev/frontend.yaml"]:::file
+    n13["deployments/production/backend.yaml"]:::file
+    n14["deployments/production/frontend.yaml"]:::file
   end
   subgraph builds["Builds and charts"]
     n0["Helm chart<br/>chart"]:::chart
   end
-  subgraph deployers["Deployers: Flux and Argo CD objects"]
+  subgraph deployers["Deployers and GitTargets: what reads the tree"]
     n1["deployer: ApplicationSet argocd/tenant-apps<br/>applicationset.yaml"]:::deployer
   end
   subgraph output["Output: what gets applied"]
@@ -44,10 +46,11 @@ flowchart LR
   end
   n0 -->|"reads: source[0].path"| n3
   n1 -->|"produces: generated Applications"| n3
-  n10 ==>|"supplies: spec.generators[0].git.files deployments/**/*.y…"| n3
+  n10 -.->|"controls-discovery: spec.generators[0].git.files deployments/**/*.y…"| n3
   n11 ==>|"supplies: spec.generators[0].git.files deployments/**/*.y…"| n3
   n12 ==>|"supplies: spec.generators[0].git.files deployments/**/*.y…"| n3
   n13 ==>|"supplies: spec.generators[0].git.files deployments/**/*.y…"| n3
+  n14 ==>|"supplies: spec.generators[0].git.files deployments/**/*.y…"| n3
   n2 -->|"produces: declares"| n1
   n5 -->|"reads: chart file"| n0
   n6 -->|"reads: chart file"| n0

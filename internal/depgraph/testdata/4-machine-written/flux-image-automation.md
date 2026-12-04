@@ -12,6 +12,7 @@ flowchart LR
   classDef build fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef chart fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
+  classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
   classDef rendered fill:#dcfce7,stroke:#16a34a,color:#0f172a
   classDef expanded fill:#fef9c3,stroke:#ca8a04,color:#0f172a
   classDef cluster fill:#fee2e2,stroke:#dc2626,color:#0f172a
@@ -55,7 +56,7 @@ flowchart LR
     n1["kustomize build<br/>clusters/production"]:::build
     n2["kustomize build<br/>infrastructure/image-automation"]:::build
   end
-  subgraph deployers["Deployers: Flux and Argo CD objects"]
+  subgraph deployers["Deployers and GitTargets: what reads the tree"]
     n5["deployer: Kustomization flux-system/apps<br/>clusters/production/apps.yaml"]:::deployer
     n6["deployer: Kustomization flux-system/image-automation<br/>clusters/production/image-automation.yaml"]:::deployer
     n7["deployer: ImageUpdateAutomation flux-system/frontend<br/>infrastructure/image-automation/imageupdateautomation.yaml"]:::deployer
@@ -128,6 +129,6 @@ file:infrastructure/image-automation/imagerepository.yaml -> builds [apps/fronte
 What the graph knows it is missing.
 
 ```text
-deployer:clusters/production/apps.yaml#Kustomization/flux-system/apps: source GitRepository/flux-system is not bound to this tree
-deployer:clusters/production/image-automation.yaml#Kustomization/flux-system/image-automation: source GitRepository/flux-system is not bound to this tree
+deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps: source GitRepository/flux-system is not bound to this tree
+deployer:clusters/production/image-automation.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/image-automation: source GitRepository/flux-system is not bound to this tree
 ```

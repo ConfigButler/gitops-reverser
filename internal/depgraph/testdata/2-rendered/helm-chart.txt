@@ -16,7 +16,7 @@ edges: contains=1 reads=16
 - file:charts/frontend/Chart.lock --reads--> chart:charts/frontend  [chart file]
 - file:charts/frontend/Chart.yaml --reads--> chart:charts/frontend  [chart file]
 - file:charts/frontend/charts/.gitkeep --reads--> chart:charts/frontend  [chart file]
-- file:charts/frontend/crds/widgets.example.com.yaml --contains--> doc:charts/frontend/crds/widgets.example.com.yaml#CustomResourceDefinition/widgets.example.com
+- file:charts/frontend/crds/widgets.example.com.yaml --contains--> doc:charts/frontend/crds/widgets.example.com.yaml#CustomResourceDefinition.apiextensions.k8s.io/widgets.example.com
 - file:charts/frontend/crds/widgets.example.com.yaml --reads--> chart:charts/frontend  [chart file]
 - file:charts/frontend/templates/NOTES.txt --reads--> chart:charts/frontend  [chart file]
 - file:charts/frontend/templates/_helpers.tpl --reads--> chart:charts/frontend  [chart file]

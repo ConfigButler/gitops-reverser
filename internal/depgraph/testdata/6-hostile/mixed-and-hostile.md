@@ -12,6 +12,7 @@ flowchart LR
   classDef build fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef chart fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
+  classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
   classDef rendered fill:#dcfce7,stroke:#16a34a,color:#0f172a
   classDef expanded fill:#fef9c3,stroke:#ca8a04,color:#0f172a
   classDef cluster fill:#fee2e2,stroke:#dc2626,color:#0f172a
@@ -50,7 +51,7 @@ flowchart LR
     n20["templates/deployment.yaml"]:::file
     n21["values.yaml"]:::file
   end
-  subgraph deployers["Deployers: Flux and Argo CD objects"]
+  subgraph deployers["Deployers and GitTargets: what reads the tree"]
     n1["deployer: Kustomization flux-system/apps<br/>kustomization.yaml"]:::deployer
   end
   subgraph output["Output: what gets applied"]
@@ -70,5 +71,11 @@ Files whose content more than one build or deployer consumes. None.
 What the graph knows it is missing.
 
 ```text
-deployer:kustomization.yaml#Kustomization/flux-system/apps: source GitRepository/gitops is not bound to this tree
+application.yaml: no build, deployer or GitTarget is known to read it
+crossplane/composition.yaml: no build, deployer or GitTarget is known to read it
+deployer:kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps: source GitRepository/gitops is not bound to this tree
+kro/resourcegraphdefinition.yaml: no build, deployer or GitTarget is known to read it
+mixed/bundle.yaml: no build, deployer or GitTarget is known to read it
+mixed/service.yml: no build, deployer or GitTarget is known to read it
+secrets/db.enc.yaml: no build, deployer or GitTarget is known to read it
 ```

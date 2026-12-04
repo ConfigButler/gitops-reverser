@@ -12,6 +12,7 @@ flowchart LR
   classDef build fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef chart fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
+  classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
   classDef rendered fill:#dcfce7,stroke:#16a34a,color:#0f172a
   classDef expanded fill:#fef9c3,stroke:#ca8a04,color:#0f172a
   classDef cluster fill:#fee2e2,stroke:#dc2626,color:#0f172a
@@ -20,37 +21,38 @@ flowchart LR
   classDef reached fill:#fb923c,stroke:#9a3412,stroke-width:2px,color:#0f172a
   classDef missed fill:#ffffff,stroke:#dc2626,stroke-width:3px,stroke-dasharray:6 3,color:#991b1b
   subgraph git["Git tree: files and the documents they hold"]
-    n15["apps/backend/"]:::file
-    subgraph n16["apps/backend/deployment.yaml"]
+    n15["apps/"]:::file
+    n16["apps/backend/"]:::file
+    subgraph n17["apps/backend/deployment.yaml"]
       n6["Deployment backend/backend"]:::doc
     end
-    subgraph n17["apps/backend/service.yaml"]
+    subgraph n18["apps/backend/service.yaml"]
       n7["Service backend/backend"]:::doc
     end
-    n18["apps/empty/"]:::file
-    n19["apps/frontend/"]:::file
-    subgraph n20["apps/frontend/deployment.yaml"]
+    n19["apps/empty/"]:::file
+    n20["apps/frontend/"]:::file
+    subgraph n21["apps/frontend/deployment.yaml"]
       n8["Deployment frontend/frontend"]:::doc
     end
-    subgraph n21["apps/frontend/service.yaml"]
+    subgraph n22["apps/frontend/service.yaml"]
       n9["Service frontend/frontend"]:::doc
     end
-    n22["apps/platform/"]:::file
-    subgraph n23["apps/platform/monitoring/deployment.yaml"]
+    n23["apps/platform/"]:::file
+    subgraph n24["apps/platform/monitoring/deployment.yaml"]
       n10["Deployment platform/monitoring"]:::doc
     end
-    subgraph n24["apps/platform/monitoring/service.yaml"]
+    subgraph n25["apps/platform/monitoring/service.yaml"]
       n11["Service platform/monitoring"]:::doc
     end
-    n25["apps/worker/"]:::file
-    subgraph n26["apps/worker/deployment.yaml"]
+    n26["apps/worker/"]:::file
+    subgraph n27["apps/worker/deployment.yaml"]
       n12["Deployment worker/worker"]:::doc
     end
-    subgraph n27["bootstrap/applicationset.yaml"]
+    subgraph n28["bootstrap/applicationset.yaml"]
       n13["ApplicationSet argocd/apps"]:::doc
     end
   end
-  subgraph deployers["Deployers: Flux and Argo CD objects"]
+  subgraph deployers["Deployers and GitTargets: what reads the tree"]
     n0["deployer: ApplicationSet argocd/apps<br/>bootstrap/applicationset.yaml"]:::deployer
     n1["deployer: ApplicationSet argocd/apps[apps/backend]<br/>bootstrap/applicationset.yaml"]:::deployer
     n2["deployer: ApplicationSet argocd/apps[apps/empty]<br/>bootstrap/applicationset.yaml"]:::deployer
@@ -69,11 +71,12 @@ flowchart LR
   n14 -->|"produces: spec.generators[0].git.directories apps/frontend"| n3
   n14 -->|"produces: spec.generators[0].git.directories apps/platform"| n4
   n14 -->|"produces: spec.generators[0].git.directories apps/worker"| n5
-  n15 -.->|"controls-discovery: spec.generators[0].git.directories (the directo…<br/>controls-discovery: template.spec.source directory membership"| n1
-  n18 -.->|"controls-discovery: spec.generators[0].git.directories (the directo…<br/>controls-discovery: template.spec.source directory membership"| n2
-  n19 -.->|"controls-discovery: spec.generators[0].git.directories (the directo…<br/>controls-discovery: template.spec.source directory membership"| n3
-  n22 -.->|"controls-discovery: spec.generators[0].git.directories (the directo…<br/>controls-discovery: template.spec.source directory membership"| n4
-  n25 -.->|"controls-discovery: spec.generators[0].git.directories (the directo…<br/>controls-discovery: template.spec.source directory membership"| n5
+  n15 -.->|"controls-discovery: spec.generators[0].git.directories apps/* (a ne…"| n14
+  n16 -.->|"controls-discovery: spec.generators[0].git.directories (the directo…<br/>controls-discovery: template.spec.source directory membership"| n1
+  n19 -.->|"controls-discovery: spec.generators[0].git.directories (the directo…<br/>controls-discovery: template.spec.source directory membership"| n2
+  n20 -.->|"controls-discovery: spec.generators[0].git.directories (the directo…<br/>controls-discovery: template.spec.source directory membership"| n3
+  n23 -.->|"controls-discovery: spec.generators[0].git.directories (the directo…<br/>controls-discovery: template.spec.source directory membership"| n4
+  n26 -.->|"controls-discovery: spec.generators[0].git.directories (the directo…<br/>controls-discovery: template.spec.source directory membership"| n5
   n6 -->|"applies: template.spec.source.path directory"| n1
   n7 -->|"applies: template.spec.source.path directory"| n1
   n8 -->|"applies: template.spec.source.path directory"| n3
@@ -86,4 +89,9 @@ Files whose content more than one build or deployer consumes. None.
 
 ## Incomplete evidence
 
-What the graph knows it is missing. None.
+What the graph knows it is missing.
+
+```text
+apps/platform/monitoring/deployment.yaml: no build, deployer or GitTarget is known to read it
+apps/platform/monitoring/service.yaml: no build, deployer or GitTarget is known to read it
+```

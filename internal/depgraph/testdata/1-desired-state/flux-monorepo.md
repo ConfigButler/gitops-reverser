@@ -12,6 +12,7 @@ flowchart LR
   classDef build fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef chart fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
+  classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
   classDef rendered fill:#dcfce7,stroke:#16a34a,color:#0f172a
   classDef expanded fill:#fef9c3,stroke:#ca8a04,color:#0f172a
   classDef cluster fill:#fee2e2,stroke:#dc2626,color:#0f172a
@@ -94,7 +95,7 @@ flowchart LR
     n7["kustomize build<br/>infrastructure/configs"]:::build
     n8["kustomize build<br/>infrastructure/controllers"]:::build
   end
-  subgraph deployers["Deployers: Flux and Argo CD objects"]
+  subgraph deployers["Deployers and GitTargets: what reads the tree"]
     n10["deployer: Kustomization flux-system/apps<br/>clusters/production/apps.yaml"]:::deployer
     n11["deployer: Kustomization flux-system/flux-system<br/>clusters/production/flux-system/gotk-sync.yaml"]:::deployer
     n12["deployer: Kustomization flux-system/infra-configs<br/>clusters/production/infrastructure.yaml"]:::deployer
@@ -156,6 +157,8 @@ flowchart LR
   n2 -->|"produces<br/>transforms: Namespace, Patch"| o1
   n20 -->|"produces"| n66
   n20 -->|"produces"| n68
+  n21 -.->|"may-influence: patches[0] (read for its content)"| n1
+  n22 -.->|"may-influence: patches[0] (read for its content)"| n2
   n23 -->|"produces: declares"| n10
   n23 -->|"produces"| n71
   n24 -->|"produces"| n69
@@ -168,9 +171,9 @@ flowchart LR
   n27 -->|"produces: declares"| n11
   n27 -->|"produces"| n72
   n28 -->|"produces: declares"| n12
-  n28 -->|"produces"| n73
+  n28 -->|"produces: origin (traced)"| n73
   n29 -->|"produces: declares"| n13
-  n29 -->|"produces"| n74
+  n29 -->|"produces: origin (traced)"| n74
   n3 -.->|"controls-discovery: spec.path"| n11
   n3 -->|"produces"| o2
   n30 -->|"produces: declares"| n14
@@ -185,9 +188,9 @@ flowchart LR
   n34 -->|"produces: declares"| n15
   n34 -->|"produces"| n79
   n35 -->|"produces: declares"| n16
-  n35 -->|"produces"| n80
+  n35 -->|"produces: origin (traced)"| n80
   n36 -->|"produces: declares"| n17
-  n36 -->|"produces"| n81
+  n36 -->|"produces: origin (traced)"| n81
   n37 -->|"produces"| n83
   n38 -->|"produces: declares"| n18
   n38 -->|"produces"| n84
@@ -267,12 +270,12 @@ flowchart LR
 Files whose content more than one build or deployer consumes.
 
 ```text
-file:apps/base/frontend/deployment.yaml -> builds [apps/production apps/staging], deployers [deployer:clusters/production/apps.yaml#Kustomization/flux-system/apps deployer:clusters/staging/apps.yaml#Kustomization/flux-system/apps]
-file:apps/base/frontend/service.yaml -> builds [apps/production apps/staging], deployers [deployer:clusters/production/apps.yaml#Kustomization/flux-system/apps deployer:clusters/staging/apps.yaml#Kustomization/flux-system/apps]
-file:clusters/production/flux-system/gotk-sync.yaml -> builds [clusters/production], deployers [deployer:clusters/production/apps.yaml#Kustomization/flux-system/apps deployer:clusters/production/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system deployer:clusters/production/infrastructure.yaml#Kustomization/flux-system/infra-configs deployer:clusters/production/infrastructure.yaml#Kustomization/flux-system/infrastructure]
-file:clusters/staging/flux-system/gotk-sync.yaml -> builds [clusters/staging], deployers [deployer:clusters/staging/apps.yaml#Kustomization/flux-system/apps deployer:clusters/staging/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system deployer:clusters/staging/infrastructure.yaml#Kustomization/flux-system/infra-configs deployer:clusters/staging/infrastructure.yaml#Kustomization/flux-system/infrastructure]
-file:infrastructure/configs/cluster-issuers.yaml -> builds [infrastructure/configs], deployers [deployer:clusters/production/infrastructure.yaml#Kustomization/flux-system/infra-configs deployer:clusters/staging/infrastructure.yaml#Kustomization/flux-system/infra-configs]
-file:infrastructure/controllers/ingress-nginx.yaml -> builds [infrastructure/controllers], deployers [deployer:clusters/production/infrastructure.yaml#Kustomization/flux-system/infrastructure deployer:clusters/staging/infrastructure.yaml#Kustomization/flux-system/infrastructure deployer:infrastructure/controllers/ingress-nginx.yaml#HelmRelease/ingress-nginx/ingress-nginx]
+file:apps/base/frontend/deployment.yaml -> builds [apps/production apps/staging], deployers [deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps deployer:clusters/staging/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps]
+file:apps/base/frontend/service.yaml -> builds [apps/production apps/staging], deployers [deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps deployer:clusters/staging/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps]
+file:clusters/production/flux-system/gotk-sync.yaml -> builds [clusters/production], deployers [deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps deployer:clusters/production/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system deployer:clusters/production/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-configs deployer:clusters/production/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure]
+file:clusters/staging/flux-system/gotk-sync.yaml -> builds [clusters/staging], deployers [deployer:clusters/staging/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps deployer:clusters/staging/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system deployer:clusters/staging/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-configs deployer:clusters/staging/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure]
+file:infrastructure/configs/cluster-issuers.yaml -> builds [infrastructure/configs], deployers [deployer:clusters/production/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-configs deployer:clusters/staging/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-configs]
+file:infrastructure/controllers/ingress-nginx.yaml -> builds [infrastructure/controllers], deployers [deployer:clusters/production/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure deployer:clusters/staging/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure deployer:infrastructure/controllers/ingress-nginx.yaml#HelmRelease.helm.toolkit.fluxcd.io/ingress-nginx/ingress-nginx]
 ```
 
 ## Incomplete evidence

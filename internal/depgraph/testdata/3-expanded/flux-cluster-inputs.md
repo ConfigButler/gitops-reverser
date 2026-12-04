@@ -12,6 +12,7 @@ flowchart LR
   classDef build fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef chart fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
+  classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
   classDef rendered fill:#dcfce7,stroke:#16a34a,color:#0f172a
   classDef expanded fill:#fef9c3,stroke:#ca8a04,color:#0f172a
   classDef cluster fill:#fee2e2,stroke:#dc2626,color:#0f172a
@@ -77,7 +78,7 @@ flowchart LR
     n4["kustomize build<br/>infrastructure/secrets"]:::build
     n5["Helm chart<br/>charts/metrics"]:::chart
   end
-  subgraph deployers["Deployers: Flux and Argo CD objects"]
+  subgraph deployers["Deployers and GitTargets: what reads the tree"]
     n14["deployer: HelmRelease monitoring/metrics<br/>apps/metrics/helmrelease.yaml"]:::deployer
     n15["deployer: Kustomization flux-system/frontend<br/>clusters/edge-eu/apps.yaml"]:::deployer
     n16["deployer: Kustomization flux-system/metrics<br/>clusters/edge-eu/apps.yaml"]:::deployer
@@ -125,9 +126,9 @@ flowchart LR
   n22 -->|"produces: declares"| n14
   n22 -->|"produces"| n53
   n23 -->|"produces: declares"| n15
-  n23 -->|"produces"| n56
+  n23 -->|"produces: origin (traced)"| n56
   n24 -->|"produces: declares"| n16
-  n24 -->|"produces"| n58
+  n24 -->|"produces: origin (traced)"| n58
   n25 -->|"reads: spec.chart.spec.sourceRef (held in the tree)"| n14
   n25 -->|"reads: spec.sourceRef (held in the tree)"| n15
   n25 -->|"reads: spec.sourceRef (held in the tree)"| n16
@@ -191,8 +192,8 @@ flowchart LR
 Files whose content more than one build or deployer consumes.
 
 ```text
-file:clusters/edge-eu/flux-system/gotk-sync.yaml -> builds [clusters/edge-eu], deployers [deployer:apps/metrics/helmrelease.yaml#HelmRelease/monitoring/metrics deployer:clusters/edge-eu/apps.yaml#Kustomization/flux-system/frontend deployer:clusters/edge-eu/apps.yaml#Kustomization/flux-system/metrics deployer:clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system deployer:clusters/edge-eu/infrastructure.yaml#Kustomization/flux-system/infra-secrets]
-file:infrastructure/secrets/cluster-secrets.yaml -> builds [apps/frontend infrastructure/secrets], deployers [deployer:clusters/edge-eu/apps.yaml#Kustomization/flux-system/frontend deployer:clusters/edge-eu/infrastructure.yaml#Kustomization/flux-system/infra-secrets]
+file:clusters/edge-eu/flux-system/gotk-sync.yaml -> builds [clusters/edge-eu], deployers [deployer:apps/metrics/helmrelease.yaml#HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics deployer:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend deployer:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics deployer:clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system deployer:clusters/edge-eu/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-secrets]
+file:infrastructure/secrets/cluster-secrets.yaml -> builds [apps/frontend infrastructure/secrets], deployers [deployer:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend deployer:clusters/edge-eu/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-secrets]
 ```
 
 ## Incomplete evidence

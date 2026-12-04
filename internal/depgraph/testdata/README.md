@@ -68,9 +68,9 @@ flowchart LR
 **Columns.** Each column is one layer of [the map](../../../docs/future/spike-2-0-dependency-graph.md#the-map):
 inputs no commit controls, the Git tree, builds, deployers, and the output that gets applied.
 
-**Colours.** Grey is a file, white a document, blue a build or a chart, purple a deployer, green a
-rendered object, yellow output a controller expands with no file (a chart release, generated
-Applications), red an input outside the tree.
+**Colours.** Grey is a file, white a document, blue a build or a chart, purple a deployer, indigo a
+GitTarget, green a rendered object, yellow output a controller expands with no file (a chart
+release, generated Applications), red an input outside the tree.
 
 **Boxes.** A file that holds documents is a box around them. An arrow that leaves the box is a
 whole-file dependency: a build reads the file. An arrow that leaves a document inside the box is a
@@ -80,6 +80,18 @@ in [kustomize-overlays](2-rendered/kustomize-overlays.md) are a gap (see the cov
 [patch-change](coverage/patch-change.md)). The objects one build renders are a box too, and one
 arrow from the build to that box stands for its `produces` edges and the kustomize transformers
 that touched them.
+
+**Arrows from a document to a build.** Provenance alone is not the whole dependency. A dotted
+arrow from a document to a build says the build uses the document for more than its own output:
+the file is read as a patch (`patches[0] (read for its content)`), or a build on the way to the
+root has a feature that may copy one object's values into another (`resources, through <dir>
+(replacements)`). A change to such a document reaches every output of that build. An origin
+labeled `origin (traced)` was settled by rendering again with each candidate document dyed; one
+labeled `origin (ambiguous: every candidate)` could not be settled, so every candidate is linked.
+
+**Directories.** A node whose name ends in `/` is a directory: what a file appearing or going away
+under it reaches. A GitTarget, a Flux path without a kustomization, an Argo CD directory source and
+an ApplicationSet generator each read one.
 
 **Arrows.** A solid arrow is `produces`, `reads` or `applies`. A thick arrow is `supplies`: the
 analyzer proved that this source sets that particular value (an `images:` tag, a `replicas:`
@@ -92,6 +104,10 @@ in the text export it is a self-edge.
 **Coverage marks.** In the [coverage](coverage/README.md) drawings, red is a changed node,
 orange is what the graph reaches from it, and a dashed red outline is an output that changed but
 that the graph did not reach.
+
+**Incomplete evidence.** The list under each drawing is the graph's gaps: places it knows it
+cannot answer, such as a build that fails or a file no build, deployer or GitTarget reads. A change
+that reaches a gap falls back to a full check.
 
 The drawing merges edges, so it is for reading. The `.txt` export is the exact graph, with the
 evidence of every edge, and the tests compare both.

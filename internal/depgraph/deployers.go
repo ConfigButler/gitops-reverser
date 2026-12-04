@@ -260,7 +260,7 @@ func (b *builder) fluxKustomization(d sourceDoc) {
 	if b.sourceIsSelf(srcKind, srcNS, srcName) {
 		outputs = b.applyFluxPath(dep, strings.TrimPrefix(path.Clean(nestedStr(spec, "path")), "/"))
 	} else {
-		b.g.incompletef("%s: source %s/%s is not bound to this tree", dep, srcKind, srcName)
+		b.g.gapf(dep, "%s: source %s/%s is not bound to this tree", dep, srcKind, srcName)
 		b.g.edge(dep, b.g.node(KindExpanded, strings.TrimPrefix(dep, "deployer:")), EdgeProduces, "out-of-tree source")
 	}
 
@@ -352,9 +352,11 @@ func (b *builder) applyFluxPath(dep, dir string) []string {
 		return b.applyBuild(dep, dir, "spec.path")
 	}
 	if !b.dirExists(dir) {
-		b.g.incompletef("%s: spec.path %q is not in the tree", dep, dir)
+		b.g.gapf(dep, "%s: spec.path %q is not in the tree", dep, dir)
 		return nil
 	}
+	b.g.edge(b.g.node(KindFile, dir+"/"), dep, EdgeControlsDiscovery,
+		"spec.path (generated kustomization: every file under it)")
 	var outputs []string
 	for _, sub := range b.topKustomizationsUnder(dir) {
 		outputs = append(outputs, b.applyBuild(dep, sub, "spec.path (generated kustomization)")...)
@@ -586,7 +588,7 @@ func (b *builder) fluxOperator(d sourceDoc) {
 	case "ResourceSetInputProvider":
 		if url := nestedStr(spec, "url"); url != "" {
 			b.g.edge(b.g.node(KindExternal, nestedStr(spec, "type")+" "+url), d.id, EdgeReads, "spec.url")
-			b.g.incompletef("%s reads its inputs from %s: the input set is not in the tree", d.id, url)
+			b.g.gapf(d.id, "%s reads its inputs from %s: the input set is not in the tree", d.id, url)
 		}
 		if name := nestedStr(spec, "secretRef", "name"); name != "" {
 			ref, inTree := b.objectRef("Secret", d.obj.GetNamespace(), name)
@@ -680,7 +682,7 @@ func (b *builder) argoSource(dep string, src map[string]any, refs map[string]str
 			EdgeReads,
 			field+".plugin",
 		)
-		b.g.incompletef("%s renders through a config management plugin: its inputs are unknown", dep)
+		b.g.gapf(dep, "%s renders through a config management plugin: its inputs are unknown", dep)
 	}
 }
 
@@ -702,7 +704,7 @@ func (b *builder) argoValueFile(dep, entry, srcPath string, refs map[string]stri
 	}
 	p := path.Clean(entry)
 	if _, ok := b.tree[p]; !ok {
-		b.g.incompletef("%s: %s %q is not in the tree", dep, field, entry)
+		b.g.gapf(dep, "%s: %s %q is not in the tree", dep, field, entry)
 		return
 	}
 	b.g.edge(b.g.node(KindFile, p), dep, EdgeSupplies, field)
@@ -721,7 +723,7 @@ func (b *builder) argoPath(dep, dir string, src map[string]any, field string) {
 		return
 	}
 	if !b.dirExists(dir) {
-		b.g.incompletef("%s: %s.path %q is not in the tree", dep, field, dir)
+		b.g.gapf(dep, "%s: %s.path %q is not in the tree", dep, field, dir)
 		return
 	}
 	recurse, _, _ := unstructured.NestedBool(src, "directory", "recurse")
@@ -837,7 +839,7 @@ func (b *builder) argoGenerators(
 				b.g.edge(dep, apps, EdgeSupplies, f+".list")
 			case "pullRequest", "scmProvider", "plugin", "clusterDecisionResource":
 				b.g.edge(b.g.node(KindExternal, "ApplicationSet "+kind+" generator"), apps, EdgeSupplies, f+"."+kind)
-				b.g.incompletef("%s: %s.%s reads its input set outside the tree", dep, f, kind)
+				b.g.gapf(dep, "%s: %s.%s reads its input set outside the tree", dep, f, kind)
 			}
 		}
 	}
@@ -855,6 +857,10 @@ func (b *builder) argoGitGenerator(apps string, template, gen map[string]any, fi
 		} else {
 			include = append(include, nestedStr(dir, "path"))
 		}
+	}
+	for _, pattern := range include {
+		b.g.edge(b.g.node(KindFile, staticDir(pattern)+"/"), apps, EdgeControlsDiscovery,
+			field+".directories "+pattern+" (a new matching directory creates an Application)")
 	}
 	for _, dir := range b.allDirs() {
 		if !matchesAny(include, dir) || matchesAny(exclude, dir) {
@@ -875,6 +881,8 @@ func (b *builder) argoGitGenerator(apps string, template, gen map[string]any, fi
 	}
 	for _, file := range nestedList(gen, "files") {
 		pattern := nestedStr(file, "path")
+		b.g.edge(b.g.node(KindFile, staticDir(pattern)+"/"), apps, EdgeControlsDiscovery,
+			field+".files "+pattern+" (a new matching file creates an Application)")
 		for _, p := range sortedKeys(b.tree) {
 			if ok, _ := path.Match(pattern, p); ok {
 				b.g.edge(
@@ -951,7 +959,7 @@ func (b *builder) argoClusterGenerator(dep, apps string, template, gen map[strin
 	reads := clusterMetadataReads(raw)
 	b.g.edge(b.g.node(KindCluster, "Argo CD cluster Secrets matching "+fmt.Sprint(selector)), apps, EdgeSupplies,
 		field+" (registered clusters; template reads "+strings.Join(reads, ",")+")")
-	b.g.incompletef("%s: %s matches registered cluster Secrets, which the tree cannot enumerate", dep, field)
+	b.g.gapf(dep, "%s: %s matches registered cluster Secrets, which the tree cannot enumerate", dep, field)
 }
 
 // addArgoSourceOverrides: .argocd-source.yaml and .argocd-source-<app>.yaml in an
@@ -967,7 +975,7 @@ func (b *builder) addArgoSourceOverrides() {
 		fileID := b.g.node(KindFile, p)
 		matched := false
 		for id, kind := range b.g.Nodes {
-			if kind != KindDeployer || !strings.Contains(id, "#Application/") {
+			if kind != KindDeployer || !strings.Contains(id, "#Application.argoproj.io/") {
 				continue
 			}
 			obj := b.objects["doc:"+strings.TrimPrefix(id, "deployer:")]
@@ -980,7 +988,7 @@ func (b *builder) addArgoSourceOverrides() {
 			}
 		}
 		if !matched {
-			b.g.incompletef("%s overrides the spec.source of an Application the tree does not hold", p)
+			b.g.gapf(b.g.node(KindFile, p), "%s overrides the spec.source of an Application the tree does not hold", p)
 		}
 	}
 }
@@ -990,7 +998,7 @@ func (b *builder) addArgoSourceOverrides() {
 // it, like a targetNamespace, then reaches what the deployer produces.
 func (b *builder) addRenderedDeclarations() {
 	for _, e := range append([]Edge(nil), b.g.Edges...) {
-		if e.Kind != EdgeProduces || e.Evidence != "origin" {
+		if e.Kind != EdgeProduces || !strings.HasPrefix(e.Evidence, "origin") {
 			continue
 		}
 		dep := string(KindDeployer) + ":" + strings.TrimPrefix(e.From, string(KindDocument)+":")

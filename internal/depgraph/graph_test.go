@@ -126,11 +126,11 @@ func corpusIndex(rows []string) []byte {
 func TestOverlaysAndContainment(t *testing.T) {
 	g := depGraphOf(t, "2-rendered/kustomize-overlays")
 
-	base := "doc:apps/frontend/base/deployment.yaml#Deployment/frontend"
+	base := "doc:apps/frontend/base/deployment.yaml#Deployment.apps/frontend"
 	require.Contains(t, g.Nodes, base)
 	var overlays []string
 	for _, d := range g.Dependents(base) {
-		if g.Nodes[d] == KindRendered && strings.Contains(d, "|Deployment|") {
+		if g.Nodes[d] == KindRendered && strings.Contains(d, "|Deployment.apps|") {
 			overlays = append(overlays, d)
 		}
 	}
@@ -180,15 +180,16 @@ func TestClusterInputs_InlineWins(t *testing.T) {
 func TestClusterInputs_PerToken(t *testing.T) {
 	g := depGraphOf(t, "3-expanded/flux-cluster-inputs")
 
-	deployment := "rendered:apps/frontend|Deployment||frontend"
+	deployment := "rendered:apps/frontend|Deployment.apps||frontend"
 	assert.Equal(t, map[string]string{
 		deployment: "spec.postBuild.substituteFrom[0] ${api_token},${region},${replicas}",
 	}, suppliedBy(g, "cluster:ConfigMap/flux-system/cluster-info"))
 
 	// The store-filled Secret is reached through the ExternalSecret committed for it.
 	secret := "cluster:Secret/flux-system/cluster-secrets"
-	assert.Contains(t, g.Sources(secret),
-		"doc:infrastructure/secrets/cluster-secrets.yaml#ExternalSecret/flux-system/cluster-secrets")
+	externalSecret := "doc:infrastructure/secrets/cluster-secrets.yaml" +
+		"#ExternalSecret.external-secrets.io/flux-system/cluster-secrets"
+	assert.Contains(t, g.Sources(secret), externalSecret)
 	// Its VALUES reach only the Deployment: the dashboard ConfigMap opts out of substitution and
 	// the Service carries no token. Its EXISTENCE reaches every object, through the Kustomization
 	// that reads it: a missing, non-optional substituteFrom source fails the whole apply.
@@ -198,7 +199,8 @@ func TestClusterInputs_PerToken(t *testing.T) {
 	for _, state := range []string{
 		"cluster:live objects (Helm lookup)", "cluster:served API versions", "cluster:Kubernetes version",
 	} {
-		assert.Contains(t, g.Dependents(state), "expanded:apps/metrics/helmrelease.yaml#HelmRelease/monitoring/metrics")
+		assert.Contains(t, g.Dependents(state),
+			"expanded:apps/metrics/helmrelease.yaml#HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics")
 	}
 }
 
@@ -206,13 +208,13 @@ func TestClusterInputs_PerToken(t *testing.T) {
 func TestDirectoryGeneratorDiscovery(t *testing.T) {
 	g := depGraphOf(t, "3-expanded/argocd-applicationset-directories")
 
-	app := "deployer:bootstrap/applicationset.yaml#ApplicationSet/argocd/apps[apps/frontend]"
+	app := "deployer:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps[apps/frontend]"
 	require.Contains(t, g.Nodes, app)
 	assert.Contains(t, g.Sources(app), "file:apps/frontend/")
 	assert.NotContains(
 		t,
 		g.Nodes,
-		"deployer:bootstrap/applicationset.yaml#ApplicationSet/argocd/apps[apps/disabled-example]",
+		"deployer:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps[apps/disabled-example]",
 	)
 }
 
@@ -248,11 +250,14 @@ func TestChangedNodes(t *testing.T) {
 		{Path: "new.yaml", Content: []byte(cm("fresh", "blue"))},
 	}
 	assert.Equal(t, []string{
-		"doc:all.yaml#ConfigMap/a/x",
-		"doc:gone.yaml#ConfigMap/a/g",
-		"doc:new.yaml#ConfigMap/a/fresh",
-		"file:comment.yaml",
-		"file:kustomization.yaml",
+		"doc:all.yaml#ConfigMap/a/x",     // a value change: the document alone
+		"doc:gone.yaml#ConfigMap/a/g",    // a file going away: its documents,
+		"doc:new.yaml#ConfigMap/a/fresh", // a file appearing: its documents,
+		"file:./",                        // the directories above both,
+		"file:comment.yaml",              // bytes changed, documents did not
+		"file:gone.yaml",                 // and the files themselves
+		"file:kustomization.yaml",        // a file without documents
+		"file:new.yaml",
 	}, ChangedNodes(before, after))
 }
 

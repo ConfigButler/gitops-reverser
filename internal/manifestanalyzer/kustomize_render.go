@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/kustomize/api/krusty"
@@ -103,6 +104,10 @@ type renderedObject struct {
 	// TransformedBy lists the kustomizations whose transformers touched it, in
 	// build order (innermost base first) — the override chain, from kustomize.
 	TransformedBy []transformation
+	// GeneratedBy is the kustomization and the builtin generator that made it, for any
+	// generator (configMapGenerator, secretGenerator, helmCharts). Zero for an object read
+	// from a file.
+	GeneratedBy transformation
 }
 
 // transformation is one entry of kustomize's transformations annotation: which
@@ -330,6 +335,7 @@ func collectRendered(resMap resmap.ResMap, rootDir string) ([]renderedObject, er
 			OriginPath:    originOf(obj, rootDir),
 			GeneratedIn:   configMapGeneratedIn(obj, rootDir),
 			TransformedBy: transformationsOf(obj, rootDir),
+			GeneratedBy:   generatedBy(obj, rootDir),
 		}
 		unstructured.RemoveNestedField(obj.Object, "metadata", "annotations", originAnnotation)
 		unstructured.RemoveNestedField(obj.Object, "metadata", "annotations", transformationsAnnotation)
@@ -380,6 +386,33 @@ func configMapGeneratedIn(obj *unstructured.Unstructured, rootDir string) string
 		return ""
 	}
 	return path.Clean(path.Join(rootDir, origin.ConfiguredIn))
+}
+
+// generatedBy reads which kustomization and which builtin generator made an object, for any
+// generator. Zero when the object was read from a file.
+//
+// Only a builtin named "...Generator" counts. Measured: when a patch removes an object's
+// annotations, kustomize writes a new origin naming the kustomization and "PatchTransformer";
+// that object was read from a file and has lost its provenance, it was not generated.
+func generatedBy(obj *unstructured.Unstructured, rootDir string) transformation {
+	raw := obj.GetAnnotations()[originAnnotation]
+	if raw == "" {
+		return transformation{}
+	}
+	var origin struct {
+		ConfiguredIn string `json:"configuredIn"`
+		ConfiguredBy struct {
+			Kind string `json:"kind"`
+		} `json:"configuredBy"`
+	}
+	if err := yaml.Unmarshal([]byte(raw), &origin); err != nil || origin.ConfiguredIn == "" ||
+		!strings.HasSuffix(origin.ConfiguredBy.Kind, "Generator") {
+		return transformation{}
+	}
+	return transformation{
+		ConfiguredIn: path.Clean(path.Join(rootDir, origin.ConfiguredIn)),
+		Kind:         origin.ConfiguredBy.Kind,
+	}
 }
 
 // configMapGeneratorKind is the builtin behind configMapGenerator:, as kustomize names it in a

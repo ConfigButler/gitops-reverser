@@ -12,6 +12,7 @@ flowchart LR
   classDef build fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef chart fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
+  classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
   classDef rendered fill:#dcfce7,stroke:#16a34a,color:#0f172a
   classDef expanded fill:#fef9c3,stroke:#ca8a04,color:#0f172a
   classDef cluster fill:#fee2e2,stroke:#dc2626,color:#0f172a
@@ -38,7 +39,7 @@ flowchart LR
   subgraph builds["Builds and charts"]
     n0["Helm chart<br/>chart"]:::chart
   end
-  subgraph deployers["Deployers: Flux and Argo CD objects"]
+  subgraph deployers["Deployers and GitTargets: what reads the tree"]
     n1["deployer: Application argocd/frontend-dev<br/>argocd/dev.yaml"]:::deployer
     n2["deployer: Application argocd/frontend-production<br/>argocd/production.yaml"]:::deployer
   end
@@ -70,12 +71,12 @@ flowchart LR
 Files whose content more than one build or deployer consumes.
 
 ```text
-file:chart/.argocd-source.yaml -> builds [], deployers [deployer:argocd/dev.yaml#Application/argocd/frontend-dev deployer:argocd/production.yaml#Application/argocd/frontend-production]
-file:chart/Chart.yaml -> builds [], deployers [deployer:argocd/dev.yaml#Application/argocd/frontend-dev deployer:argocd/production.yaml#Application/argocd/frontend-production]
-file:chart/templates/deployment.yaml -> builds [], deployers [deployer:argocd/dev.yaml#Application/argocd/frontend-dev deployer:argocd/production.yaml#Application/argocd/frontend-production]
-file:chart/templates/service.yaml -> builds [], deployers [deployer:argocd/dev.yaml#Application/argocd/frontend-dev deployer:argocd/production.yaml#Application/argocd/frontend-production]
-file:chart/values.yaml -> builds [], deployers [deployer:argocd/dev.yaml#Application/argocd/frontend-dev deployer:argocd/production.yaml#Application/argocd/frontend-production]
-file:values/common.yaml -> builds [], deployers [deployer:argocd/dev.yaml#Application/argocd/frontend-dev deployer:argocd/production.yaml#Application/argocd/frontend-production]
+file:chart/.argocd-source.yaml -> builds [], deployers [deployer:argocd/dev.yaml#Application.argoproj.io/argocd/frontend-dev deployer:argocd/production.yaml#Application.argoproj.io/argocd/frontend-production]
+file:chart/Chart.yaml -> builds [], deployers [deployer:argocd/dev.yaml#Application.argoproj.io/argocd/frontend-dev deployer:argocd/production.yaml#Application.argoproj.io/argocd/frontend-production]
+file:chart/templates/deployment.yaml -> builds [], deployers [deployer:argocd/dev.yaml#Application.argoproj.io/argocd/frontend-dev deployer:argocd/production.yaml#Application.argoproj.io/argocd/frontend-production]
+file:chart/templates/service.yaml -> builds [], deployers [deployer:argocd/dev.yaml#Application.argoproj.io/argocd/frontend-dev deployer:argocd/production.yaml#Application.argoproj.io/argocd/frontend-production]
+file:chart/values.yaml -> builds [], deployers [deployer:argocd/dev.yaml#Application.argoproj.io/argocd/frontend-dev deployer:argocd/production.yaml#Application.argoproj.io/argocd/frontend-production]
+file:values/common.yaml -> builds [], deployers [deployer:argocd/dev.yaml#Application.argoproj.io/argocd/frontend-dev deployer:argocd/production.yaml#Application.argoproj.io/argocd/frontend-production]
 ```
 
 ## Incomplete evidence

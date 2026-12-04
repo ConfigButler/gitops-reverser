@@ -1,28 +1,29 @@
-nodes: chart=1 deployer=1 doc=1 expanded=1 file=10
-edges: contains=1 produces=2 reads=6 supplies=6
+nodes: chart=1 deployer=1 doc=1 expanded=1 file=11
+edges: contains=1 controls-discovery=1 produces=2 reads=6 supplies=6
 
 ## inputs outside the tree (0)
 
 ## shared sources (0)
 
 ## deployers (1)
-- deployer:applicationset.yaml#ApplicationSet/argocd/tenant-apps applies 0 object(s); outside inputs []
+- deployer:applicationset.yaml#ApplicationSet.argoproj.io/argocd/tenant-apps applies 0 object(s); outside inputs []
 
 ## incomplete (0)
 
-## edges (15)
-- chart:chart --reads--> expanded:applicationset.yaml#ApplicationSet/argocd/tenant-apps  [source[0].path]
-- deployer:applicationset.yaml#ApplicationSet/argocd/tenant-apps --produces--> expanded:applicationset.yaml#ApplicationSet/argocd/tenant-apps  [generated Applications]
-- doc:applicationset.yaml#ApplicationSet/argocd/tenant-apps --produces--> deployer:applicationset.yaml#ApplicationSet/argocd/tenant-apps  [declares]
-- expanded:applicationset.yaml#ApplicationSet/argocd/tenant-apps --supplies--> expanded:applicationset.yaml#ApplicationSet/argocd/tenant-apps  [source[0].helm.parameters]
-- expanded:applicationset.yaml#ApplicationSet/argocd/tenant-apps --supplies--> expanded:applicationset.yaml#ApplicationSet/argocd/tenant-apps  [source[0].helm.valuesObject]
-- file:applicationset.yaml --contains--> doc:applicationset.yaml#ApplicationSet/argocd/tenant-apps
+## edges (16)
+- chart:chart --reads--> expanded:applicationset.yaml#ApplicationSet.argoproj.io/argocd/tenant-apps  [source[0].path]
+- deployer:applicationset.yaml#ApplicationSet.argoproj.io/argocd/tenant-apps --produces--> expanded:applicationset.yaml#ApplicationSet.argoproj.io/argocd/tenant-apps  [generated Applications]
+- doc:applicationset.yaml#ApplicationSet.argoproj.io/argocd/tenant-apps --produces--> deployer:applicationset.yaml#ApplicationSet.argoproj.io/argocd/tenant-apps  [declares]
+- expanded:applicationset.yaml#ApplicationSet.argoproj.io/argocd/tenant-apps --supplies--> expanded:applicationset.yaml#ApplicationSet.argoproj.io/argocd/tenant-apps  [source[0].helm.parameters]
+- expanded:applicationset.yaml#ApplicationSet.argoproj.io/argocd/tenant-apps --supplies--> expanded:applicationset.yaml#ApplicationSet.argoproj.io/argocd/tenant-apps  [source[0].helm.valuesObject]
+- file:applicationset.yaml --contains--> doc:applicationset.yaml#ApplicationSet.argoproj.io/argocd/tenant-apps
 - file:chart/Chart.yaml --reads--> chart:chart  [chart file]
 - file:chart/templates/_helpers.tpl --reads--> chart:chart  [chart file]
 - file:chart/templates/deployment.yaml --reads--> chart:chart  [chart file]
 - file:chart/templates/service.yaml --reads--> chart:chart  [chart file]
 - file:chart/values.yaml --reads--> chart:chart  [chart file]
-- file:deployments/dev/backend.yaml --supplies--> expanded:applicationset.yaml#ApplicationSet/argocd/tenant-apps  [spec.generators[0].git.files deployments/**/*.yaml (one Application per file)]
-- file:deployments/dev/frontend.yaml --supplies--> expanded:applicationset.yaml#ApplicationSet/argocd/tenant-apps  [spec.generators[0].git.files deployments/**/*.yaml (one Application per file)]
-- file:deployments/production/backend.yaml --supplies--> expanded:applicationset.yaml#ApplicationSet/argocd/tenant-apps  [spec.generators[0].git.files deployments/**/*.yaml (one Application per file)]
-- file:deployments/production/frontend.yaml --supplies--> expanded:applicationset.yaml#ApplicationSet/argocd/tenant-apps  [spec.generators[0].git.files deployments/**/*.yaml (one Application per file)]
+- file:deployments/ --controls-discovery--> expanded:applicationset.yaml#ApplicationSet.argoproj.io/argocd/tenant-apps  [spec.generators[0].git.files deployments/**/*.yaml (a new matching file creates an Application)]
+- file:deployments/dev/backend.yaml --supplies--> expanded:applicationset.yaml#ApplicationSet.argoproj.io/argocd/tenant-apps  [spec.generators[0].git.files deployments/**/*.yaml (one Application per file)]
+- file:deployments/dev/frontend.yaml --supplies--> expanded:applicationset.yaml#ApplicationSet.argoproj.io/argocd/tenant-apps  [spec.generators[0].git.files deployments/**/*.yaml (one Application per file)]
+- file:deployments/production/backend.yaml --supplies--> expanded:applicationset.yaml#ApplicationSet.argoproj.io/argocd/tenant-apps  [spec.generators[0].git.files deployments/**/*.yaml (one Application per file)]
+- file:deployments/production/frontend.yaml --supplies--> expanded:applicationset.yaml#ApplicationSet.argoproj.io/argocd/tenant-apps  [spec.generators[0].git.files deployments/**/*.yaml (one Application per file)]

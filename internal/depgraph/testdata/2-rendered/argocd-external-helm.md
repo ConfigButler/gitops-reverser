@@ -12,6 +12,7 @@ flowchart LR
   classDef build fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef chart fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
+  classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
   classDef rendered fill:#dcfce7,stroke:#16a34a,color:#0f172a
   classDef expanded fill:#fef9c3,stroke:#ca8a04,color:#0f172a
   classDef cluster fill:#fee2e2,stroke:#dc2626,color:#0f172a
@@ -50,7 +51,7 @@ flowchart LR
     n27["values/ingress-nginx/common.yaml"]:::file
     n28["values/ingress-nginx/production.yaml"]:::file
   end
-  subgraph deployers["Deployers: Flux and Argo CD objects"]
+  subgraph deployers["Deployers and GitTargets: what reads the tree"]
     n0["deployer: Application argocd/cert-manager<br/>applications/cert-manager.yaml"]:::deployer
     n1["deployer: Application argocd/external-dns<br/>applications/external-dns.yaml"]:::deployer
     n2["deployer: Application argocd/ingress-nginx<br/>applications/ingress-nginx.yaml"]:::deployer
@@ -85,4 +86,9 @@ Files whose content more than one build or deployer consumes. None.
 
 ## Incomplete evidence
 
-What the graph knows it is missing. None.
+What the graph knows it is missing.
+
+```text
+extras/ingress-nginx/middleware.yaml: no build, deployer or GitTarget is known to read it
+platform/cert-manager/clusterissuer.yaml: no build, deployer or GitTarget is known to read it
+```

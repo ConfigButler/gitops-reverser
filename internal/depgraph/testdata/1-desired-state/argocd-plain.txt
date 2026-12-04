@@ -6,23 +6,23 @@ edges: applies=6 contains=7 controls-discovery=1 produces=1
 ## shared sources (0)
 
 ## deployers (1)
-- deployer:argocd/frontend-application.yaml#Application/argocd/frontend applies 6 object(s); outside inputs []
+- deployer:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend applies 6 object(s); outside inputs []
 
 ## incomplete (0)
 
 ## edges (15)
-- doc:apps/frontend/deployment.yaml#Deployment/frontend/frontend --applies--> deployer:argocd/frontend-application.yaml#Application/argocd/frontend  [source[0].path directory]
-- doc:apps/frontend/ingress.yaml#Ingress/frontend/frontend --applies--> deployer:argocd/frontend-application.yaml#Application/argocd/frontend  [source[0].path directory]
-- doc:apps/frontend/namespace.yaml#Namespace/frontend --applies--> deployer:argocd/frontend-application.yaml#Application/argocd/frontend  [source[0].path directory]
-- doc:apps/frontend/rbac-and-config.yaml#ConfigMap/frontend/frontend-config --applies--> deployer:argocd/frontend-application.yaml#Application/argocd/frontend  [source[0].path directory]
-- doc:apps/frontend/rbac-and-config.yaml#ServiceAccount/frontend/frontend --applies--> deployer:argocd/frontend-application.yaml#Application/argocd/frontend  [source[0].path directory]
-- doc:apps/frontend/service.yaml#Service/frontend/frontend --applies--> deployer:argocd/frontend-application.yaml#Application/argocd/frontend  [source[0].path directory]
-- doc:argocd/frontend-application.yaml#Application/argocd/frontend --produces--> deployer:argocd/frontend-application.yaml#Application/argocd/frontend  [declares]
-- file:apps/frontend/ --controls-discovery--> deployer:argocd/frontend-application.yaml#Application/argocd/frontend  [source[0] directory membership]
-- file:apps/frontend/deployment.yaml --contains--> doc:apps/frontend/deployment.yaml#Deployment/frontend/frontend
-- file:apps/frontend/ingress.yaml --contains--> doc:apps/frontend/ingress.yaml#Ingress/frontend/frontend
+- doc:apps/frontend/deployment.yaml#Deployment.apps/frontend/frontend --applies--> deployer:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend  [source[0].path directory]
+- doc:apps/frontend/ingress.yaml#Ingress.networking.k8s.io/frontend/frontend --applies--> deployer:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend  [source[0].path directory]
+- doc:apps/frontend/namespace.yaml#Namespace/frontend --applies--> deployer:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend  [source[0].path directory]
+- doc:apps/frontend/rbac-and-config.yaml#ConfigMap/frontend/frontend-config --applies--> deployer:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend  [source[0].path directory]
+- doc:apps/frontend/rbac-and-config.yaml#ServiceAccount/frontend/frontend --applies--> deployer:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend  [source[0].path directory]
+- doc:apps/frontend/service.yaml#Service/frontend/frontend --applies--> deployer:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend  [source[0].path directory]
+- doc:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend --produces--> deployer:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend  [declares]
+- file:apps/frontend/ --controls-discovery--> deployer:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend  [source[0] directory membership]
+- file:apps/frontend/deployment.yaml --contains--> doc:apps/frontend/deployment.yaml#Deployment.apps/frontend/frontend
+- file:apps/frontend/ingress.yaml --contains--> doc:apps/frontend/ingress.yaml#Ingress.networking.k8s.io/frontend/frontend
 - file:apps/frontend/namespace.yaml --contains--> doc:apps/frontend/namespace.yaml#Namespace/frontend
 - file:apps/frontend/rbac-and-config.yaml --contains--> doc:apps/frontend/rbac-and-config.yaml#ConfigMap/frontend/frontend-config
 - file:apps/frontend/rbac-and-config.yaml --contains--> doc:apps/frontend/rbac-and-config.yaml#ServiceAccount/frontend/frontend
 - file:apps/frontend/service.yaml --contains--> doc:apps/frontend/service.yaml#Service/frontend/frontend
-- file:argocd/frontend-application.yaml --contains--> doc:argocd/frontend-application.yaml#Application/argocd/frontend
+- file:argocd/frontend-application.yaml --contains--> doc:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend

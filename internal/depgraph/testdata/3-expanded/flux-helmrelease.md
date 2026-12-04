@@ -12,6 +12,7 @@ flowchart LR
   classDef build fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef chart fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
+  classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
   classDef rendered fill:#dcfce7,stroke:#16a34a,color:#0f172a
   classDef expanded fill:#fef9c3,stroke:#ca8a04,color:#0f172a
   classDef cluster fill:#fee2e2,stroke:#dc2626,color:#0f172a
@@ -51,16 +52,17 @@ flowchart LR
       n22["Kustomization flux-system/infra-sources"]:::doc
     end
     n42["clusters/production/kustomization.yaml"]:::file
-    subgraph n43["infrastructure/controllers/ingress-nginx/helmrelease.yaml"]
+    n43["infrastructure/controllers/"]:::file
+    subgraph n44["infrastructure/controllers/ingress-nginx/helmrelease.yaml"]
       n23["HelmRelease flux-system/ingress-nginx"]:::doc
     end
-    n44["infrastructure/controllers/ingress-nginx/kustomization.yaml"]:::file
-    subgraph n45["infrastructure/controllers/ingress-nginx/values-configmap.yaml"]
+    n45["infrastructure/controllers/ingress-nginx/kustomization.yaml"]:::file
+    subgraph n46["infrastructure/controllers/ingress-nginx/values-configmap.yaml"]
       n24["ConfigMap flux-system/ingress-nginx-tuning"]:::doc
       n25["ConfigMap flux-system/ingress-nginx-values"]:::doc
     end
-    n46["infrastructure/sources/kustomization.yaml"]:::file
-    subgraph n47["infrastructure/sources/repositories.yaml"]
+    n47["infrastructure/sources/kustomization.yaml"]:::file
+    subgraph n48["infrastructure/sources/repositories.yaml"]
       n26["HelmRepository flux-system/ingress-nginx"]:::doc
       n27["HelmRepository flux-system/podinfo"]:::doc
       n28["OCIRepository flux-system/podinfo"]:::doc
@@ -73,7 +75,7 @@ flowchart LR
     n3["kustomize build<br/>infrastructure/controllers/ingress-nginx"]:::build
     n4["kustomize build<br/>infrastructure/sources"]:::build
   end
-  subgraph deployers["Deployers: Flux and Argo CD objects"]
+  subgraph deployers["Deployers and GitTargets: what reads the tree"]
     n9["deployer: HelmRelease frontend<br/>apps/frontend/helmrelease.yaml"]:::deployer
     n10["deployer: Kustomization flux-system/apps<br/>clusters/production/apps.yaml"]:::deployer
     n11["deployer: Kustomization flux-system/flux-system<br/>clusters/production/flux-system/gotk-sync.yaml"]:::deployer
@@ -85,64 +87,64 @@ flowchart LR
     n29["expanded: HelmRelease frontend<br/>apps/frontend/helmrelease.yaml"]:::expanded
     n30["expanded: HelmRelease flux-system/ingress-nginx<br/>infrastructure/controllers/ingress-nginx/helmrelease.yaml"]:::expanded
     subgraph o0["rendered by apps/frontend"]
-      n48["ConfigMap frontend-values"]:::rendered
-      n49["HelmRelease frontend"]:::rendered
+      n49["ConfigMap frontend-values"]:::rendered
+      n50["HelmRelease frontend"]:::rendered
     end
     subgraph o1["rendered by clusters/production"]
-      n50["Deployment flux-system/helm-controller"]:::rendered
-      n51["GitRepository flux-system/flux-system"]:::rendered
-      n52["Kustomization flux-system/apps"]:::rendered
-      n53["Kustomization flux-system/flux-system"]:::rendered
-      n54["Kustomization flux-system/infra-controllers"]:::rendered
-      n55["Kustomization flux-system/infra-sources"]:::rendered
-      n56["Namespace flux-system"]:::rendered
+      n51["Deployment flux-system/helm-controller"]:::rendered
+      n52["GitRepository flux-system/flux-system"]:::rendered
+      n53["Kustomization flux-system/apps"]:::rendered
+      n54["Kustomization flux-system/flux-system"]:::rendered
+      n55["Kustomization flux-system/infra-controllers"]:::rendered
+      n56["Kustomization flux-system/infra-sources"]:::rendered
+      n57["Namespace flux-system"]:::rendered
     end
     subgraph o2["rendered by infrastructure/controllers/ingress-nginx"]
-      n57["ConfigMap flux-system/ingress-nginx-tuning"]:::rendered
-      n58["ConfigMap flux-system/ingress-nginx-values"]:::rendered
-      n59["HelmRelease flux-system/ingress-nginx"]:::rendered
+      n58["ConfigMap flux-system/ingress-nginx-tuning"]:::rendered
+      n59["ConfigMap flux-system/ingress-nginx-values"]:::rendered
+      n60["HelmRelease flux-system/ingress-nginx"]:::rendered
     end
     subgraph o3["rendered by infrastructure/sources"]
-      n60["HelmRepository flux-system/ingress-nginx"]:::rendered
-      n61["HelmRepository flux-system/podinfo"]:::rendered
-      n62["OCIRepository flux-system/podinfo"]:::rendered
+      n61["HelmRepository flux-system/ingress-nginx"]:::rendered
+      n62["HelmRepository flux-system/podinfo"]:::rendered
+      n63["OCIRepository flux-system/podinfo"]:::rendered
     end
   end
   n0 -.->|"controls-discovery: spec.path"| n10
   n0 -->|"produces<br/>generates"| o0
   n1 -.->|"controls-discovery: spec.path"| n11
   n1 -->|"produces"| o1
-  n10 ==>|"supplies: spec.postBuild.substitute ${cluster_domain}<br/>supplies: spec.targetNamespace production"| n48
-  n10 ==>|"supplies: spec.targetNamespace production"| n49
+  n10 ==>|"supplies: spec.postBuild.substitute ${cluster_domain}<br/>supplies: spec.targetNamespace production"| n49
+  n10 ==>|"supplies: spec.targetNamespace production"| n50
   n14 ==>|"produces: chart render<br/>supplies: spec.values"| n30
-  n15 -->|"produces"| n49
+  n15 -->|"produces"| n50
   n15 -->|"produces: declares"| n9
   n16 -->|"produces: declares"| n10
-  n16 -->|"produces"| n52
-  n17 -->|"produces"| n50
-  n18 -->|"produces"| n56
+  n16 -->|"produces"| n53
+  n17 -->|"produces"| n51
+  n18 -->|"produces"| n57
   n19 -->|"reads: spec.sourceRef (held in the tree)"| n10
   n19 -->|"reads: spec.sourceRef (held in the tree)"| n11
   n19 -->|"reads: spec.sourceRef (held in the tree)"| n12
   n19 -->|"reads: spec.sourceRef (held in the tree)"| n13
-  n19 -->|"produces"| n51
+  n19 -->|"produces"| n52
   n2 -->|"reads: resources"| n1
   n20 -->|"produces: declares"| n11
-  n20 -->|"produces"| n53
+  n20 -->|"produces"| n54
   n21 -->|"produces: declares"| n12
-  n21 -->|"produces"| n54
+  n21 -->|"produces: origin (traced)"| n55
   n22 -->|"produces: declares"| n13
-  n22 -->|"produces"| n55
+  n22 -->|"produces: origin (traced)"| n56
   n23 -->|"produces: declares"| n14
-  n23 -->|"produces"| n59
+  n23 -->|"produces"| n60
   n24 ==>|"supplies: spec.valuesFrom[2] targetPath controller.replic…"| n30
-  n24 -->|"produces"| n57
+  n24 -->|"produces: origin (traced)"| n58
   n25 ==>|"supplies: spec.valuesFrom[0] (held in the tree)"| n30
-  n25 -->|"produces"| n58
+  n25 -->|"produces: origin (traced)"| n59
   n26 -->|"reads: spec.chart.spec.sourceRef (held in the tree)"| n14
-  n26 -->|"produces"| n60
-  n27 -->|"produces"| n61
-  n28 -->|"produces"| n62
+  n26 -->|"produces: origin (traced)"| n61
+  n27 -->|"produces: origin (traced)"| n62
+  n28 -->|"produces"| n63
   n28 -->|"reads: spec.chartRef (held in the tree)"| n9
   n3 -.->|"controls-discovery: spec.path (generated kustomization)"| n12
   n3 -->|"produces"| o2
@@ -160,34 +162,35 @@ flowchart LR
   n40 -.->|"defines"| n2
   n41 -->|"reads: resources"| n1
   n42 -.->|"defines"| n1
-  n43 -->|"reads: resources"| n3
-  n44 -.->|"defines"| n3
-  n45 -->|"reads: resources"| n3
-  n46 -.->|"defines"| n4
-  n47 -->|"reads: resources"| n4
-  n48 -->|"applies: spec.path"| n10
-  n48 ==>|"supplies: spec.valuesFrom[0] (held in the tree)"| n29
+  n43 -.->|"controls-discovery: spec.path (generated kustomization: every file …"| n12
+  n44 -->|"reads: resources"| n3
+  n45 -.->|"defines"| n3
+  n46 -->|"reads: resources"| n3
+  n47 -.->|"defines"| n4
+  n48 -->|"reads: resources"| n4
   n49 -->|"applies: spec.path"| n10
-  n49 -->|"produces: declares (as rendered)"| n9
+  n49 ==>|"supplies: spec.valuesFrom[0] (held in the tree)"| n29
   n5 -->|"reads: spec.postBuild.substituteFrom[0] (not in the tr…"| n10
-  n50 -->|"applies: spec.path"| n11
+  n50 -->|"applies: spec.path"| n10
+  n50 -->|"produces: declares (as rendered)"| n9
   n51 -->|"applies: spec.path"| n11
-  n52 -->|"produces: declares (as rendered)"| n10
   n52 -->|"applies: spec.path"| n11
-  n53 -->|"applies: spec.path<br/>produces: declares (as rendered)"| n11
-  n54 -->|"applies: spec.path"| n11
-  n54 -->|"produces: declares (as rendered)"| n12
+  n53 -->|"produces: declares (as rendered)"| n10
+  n53 -->|"applies: spec.path"| n11
+  n54 -->|"applies: spec.path<br/>produces: declares (as rendered)"| n11
   n55 -->|"applies: spec.path"| n11
-  n55 -->|"produces: declares (as rendered)"| n13
+  n55 -->|"produces: declares (as rendered)"| n12
   n56 -->|"applies: spec.path"| n11
-  n57 -->|"applies: spec.path (generated kustomization)"| n12
+  n56 -->|"produces: declares (as rendered)"| n13
+  n57 -->|"applies: spec.path"| n11
   n58 -->|"applies: spec.path (generated kustomization)"| n12
   n59 -->|"applies: spec.path (generated kustomization)"| n12
-  n59 -->|"produces: declares (as rendered)"| n14
   n6 -->|"reads: spec.postBuild.substituteFrom[1] optional (not …"| n10
-  n60 -->|"applies: spec.path"| n13
+  n60 -->|"applies: spec.path (generated kustomization)"| n12
+  n60 -->|"produces: declares (as rendered)"| n14
   n61 -->|"applies: spec.path"| n13
   n62 -->|"applies: spec.path"| n13
+  n63 -->|"applies: spec.path"| n13
   n7 -->|"reads: spec.secretRef (not in the tree)"| n19
   n8 ==>|"supplies: spec.valuesFrom[1] optional (not in the tree)"| n30
   n9 -->|"produces: chart render"| n29
@@ -198,8 +201,8 @@ flowchart LR
 Files whose content more than one build or deployer consumes.
 
 ```text
-file:clusters/production/flux-system/gotk-sync.yaml -> builds [clusters/production], deployers [deployer:clusters/production/apps.yaml#Kustomization/flux-system/apps deployer:clusters/production/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system deployer:clusters/production/infrastructure.yaml#Kustomization/flux-system/infra-controllers deployer:clusters/production/infrastructure.yaml#Kustomization/flux-system/infra-sources]
-file:infrastructure/sources/repositories.yaml -> builds [infrastructure/sources], deployers [deployer:apps/frontend/helmrelease.yaml#HelmRelease/frontend deployer:clusters/production/infrastructure.yaml#Kustomization/flux-system/infra-sources deployer:infrastructure/controllers/ingress-nginx/helmrelease.yaml#HelmRelease/flux-system/ingress-nginx]
+file:clusters/production/flux-system/gotk-sync.yaml -> builds [clusters/production], deployers [deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps deployer:clusters/production/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system deployer:clusters/production/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-controllers deployer:clusters/production/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-sources]
+file:infrastructure/sources/repositories.yaml -> builds [infrastructure/sources], deployers [deployer:apps/frontend/helmrelease.yaml#HelmRelease.helm.toolkit.fluxcd.io/frontend deployer:clusters/production/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-sources deployer:infrastructure/controllers/ingress-nginx/helmrelease.yaml#HelmRelease.helm.toolkit.fluxcd.io/flux-system/ingress-nginx]
 ```
 
 ## Incomplete evidence

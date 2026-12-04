@@ -6,29 +6,29 @@ edges: applies=6 contains=7 controls-discovery=3 produces=3
 ## shared sources (0)
 
 ## deployers (3)
-- deployer:applications/backend.yaml#Application/argocd/backend applies 2 object(s); outside inputs []
-- deployer:applications/frontend.yaml#Application/argocd/frontend applies 2 object(s); outside inputs []
-- deployer:bootstrap/root.yaml#Application/argocd/root applies 2 object(s); outside inputs []
+- deployer:applications/backend.yaml#Application.argoproj.io/argocd/backend applies 2 object(s); outside inputs []
+- deployer:applications/frontend.yaml#Application.argoproj.io/argocd/frontend applies 2 object(s); outside inputs []
+- deployer:bootstrap/root.yaml#Application.argoproj.io/argocd/root applies 2 object(s); outside inputs []
 
 ## incomplete (0)
 
 ## edges (19)
-- doc:applications/backend.yaml#Application/argocd/backend --applies--> deployer:bootstrap/root.yaml#Application/argocd/root  [source[0].path directory]
-- doc:applications/backend.yaml#Application/argocd/backend --produces--> deployer:applications/backend.yaml#Application/argocd/backend  [declares]
-- doc:applications/frontend.yaml#Application/argocd/frontend --applies--> deployer:bootstrap/root.yaml#Application/argocd/root  [source[0].path directory]
-- doc:applications/frontend.yaml#Application/argocd/frontend --produces--> deployer:applications/frontend.yaml#Application/argocd/frontend  [declares]
-- doc:bootstrap/root.yaml#Application/argocd/root --produces--> deployer:bootstrap/root.yaml#Application/argocd/root  [declares]
-- doc:manifests/backend/deployment.yaml#Deployment/backend/backend --applies--> deployer:applications/backend.yaml#Application/argocd/backend  [source[0].path directory]
-- doc:manifests/backend/service.yaml#Service/backend/backend --applies--> deployer:applications/backend.yaml#Application/argocd/backend  [source[0].path directory]
-- doc:manifests/frontend/application.yaml#Deployment/frontend/frontend --applies--> deployer:applications/frontend.yaml#Application/argocd/frontend  [source[0].path directory]
-- doc:manifests/frontend/service.yaml#Service/frontend/frontend --applies--> deployer:applications/frontend.yaml#Application/argocd/frontend  [source[0].path directory]
-- file:applications/ --controls-discovery--> deployer:bootstrap/root.yaml#Application/argocd/root  [source[0] directory membership]
-- file:applications/backend.yaml --contains--> doc:applications/backend.yaml#Application/argocd/backend
-- file:applications/frontend.yaml --contains--> doc:applications/frontend.yaml#Application/argocd/frontend
-- file:bootstrap/root.yaml --contains--> doc:bootstrap/root.yaml#Application/argocd/root
-- file:manifests/backend/ --controls-discovery--> deployer:applications/backend.yaml#Application/argocd/backend  [source[0] directory membership]
-- file:manifests/backend/deployment.yaml --contains--> doc:manifests/backend/deployment.yaml#Deployment/backend/backend
+- doc:applications/backend.yaml#Application.argoproj.io/argocd/backend --applies--> deployer:bootstrap/root.yaml#Application.argoproj.io/argocd/root  [source[0].path directory]
+- doc:applications/backend.yaml#Application.argoproj.io/argocd/backend --produces--> deployer:applications/backend.yaml#Application.argoproj.io/argocd/backend  [declares]
+- doc:applications/frontend.yaml#Application.argoproj.io/argocd/frontend --applies--> deployer:bootstrap/root.yaml#Application.argoproj.io/argocd/root  [source[0].path directory]
+- doc:applications/frontend.yaml#Application.argoproj.io/argocd/frontend --produces--> deployer:applications/frontend.yaml#Application.argoproj.io/argocd/frontend  [declares]
+- doc:bootstrap/root.yaml#Application.argoproj.io/argocd/root --produces--> deployer:bootstrap/root.yaml#Application.argoproj.io/argocd/root  [declares]
+- doc:manifests/backend/deployment.yaml#Deployment.apps/backend/backend --applies--> deployer:applications/backend.yaml#Application.argoproj.io/argocd/backend  [source[0].path directory]
+- doc:manifests/backend/service.yaml#Service/backend/backend --applies--> deployer:applications/backend.yaml#Application.argoproj.io/argocd/backend  [source[0].path directory]
+- doc:manifests/frontend/application.yaml#Deployment.apps/frontend/frontend --applies--> deployer:applications/frontend.yaml#Application.argoproj.io/argocd/frontend  [source[0].path directory]
+- doc:manifests/frontend/service.yaml#Service/frontend/frontend --applies--> deployer:applications/frontend.yaml#Application.argoproj.io/argocd/frontend  [source[0].path directory]
+- file:applications/ --controls-discovery--> deployer:bootstrap/root.yaml#Application.argoproj.io/argocd/root  [source[0] directory membership]
+- file:applications/backend.yaml --contains--> doc:applications/backend.yaml#Application.argoproj.io/argocd/backend
+- file:applications/frontend.yaml --contains--> doc:applications/frontend.yaml#Application.argoproj.io/argocd/frontend
+- file:bootstrap/root.yaml --contains--> doc:bootstrap/root.yaml#Application.argoproj.io/argocd/root
+- file:manifests/backend/ --controls-discovery--> deployer:applications/backend.yaml#Application.argoproj.io/argocd/backend  [source[0] directory membership]
+- file:manifests/backend/deployment.yaml --contains--> doc:manifests/backend/deployment.yaml#Deployment.apps/backend/backend
 - file:manifests/backend/service.yaml --contains--> doc:manifests/backend/service.yaml#Service/backend/backend
-- file:manifests/frontend/ --controls-discovery--> deployer:applications/frontend.yaml#Application/argocd/frontend  [source[0] directory membership]
-- file:manifests/frontend/application.yaml --contains--> doc:manifests/frontend/application.yaml#Deployment/frontend/frontend
+- file:manifests/frontend/ --controls-discovery--> deployer:applications/frontend.yaml#Application.argoproj.io/argocd/frontend  [source[0] directory membership]
+- file:manifests/frontend/application.yaml --contains--> doc:manifests/frontend/application.yaml#Deployment.apps/frontend/frontend
 - file:manifests/frontend/service.yaml --contains--> doc:manifests/frontend/service.yaml#Service/frontend/frontend

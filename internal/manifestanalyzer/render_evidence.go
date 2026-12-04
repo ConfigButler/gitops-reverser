@@ -4,6 +4,7 @@ package manifestanalyzer
 
 import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/yaml"
 
 	"github.com/ConfigButler/gitops-reverser/internal/git/manifestedit"
 )
@@ -39,6 +40,11 @@ type RenderedEvidence struct {
 	// GeneratedIn is the kustomization file whose configMapGenerator produced the
 	// object. Empty for an object with an OriginPath.
 	GeneratedIn string
+	// GeneratedBy is the kustomization file and the builtin generator ("ConfigMapGenerator",
+	// "SecretGenerator", "HelmChartInflationGenerator") that made the object. Zero for an object
+	// read from a file. An object with neither an OriginPath nor a GeneratedBy has lost its
+	// provenance, for example to a patch that removed its annotations.
+	GeneratedBy Transformation
 	// TransformedBy lists, innermost base first, which kustomization file configured which
 	// builtin transformer that touched the object.
 	TransformedBy []Transformation
@@ -88,9 +94,21 @@ func (r *TreeRenderer) Unmodelled(dir string) []string {
 }
 
 // RenderTargets lists the directories a build is invoked on: every render root, and every
-// kustomization no root reaches. Sorted.
+// kustomization no root reaches. Sorted. A Component is never one: kustomize applies it only
+// inside the build that includes it.
 func (r *TreeRenderer) RenderTargets() []string {
-	return renderTargets(r.kusts)
+	content := contentByPath(r.files)
+	var out []string
+	for _, dir := range renderTargets(r.kusts) {
+		var head struct {
+			Kind string `json:"kind"`
+		}
+		if err := yaml.Unmarshal(content[r.kusts[dir].path], &head); err == nil && head.Kind == "Component" {
+			continue
+		}
+		out = append(out, dir)
+	}
+	return out
 }
 
 // Render builds dir and attributes the images: and replicas: values of what it produces.
@@ -125,7 +143,12 @@ func (r *TreeRenderer) RenderWith(dir string, replace map[string][]byte) ([]Rend
 func evidenceOf(objects []renderedObject) []RenderedEvidence {
 	out := make([]RenderedEvidence, len(objects))
 	for i, o := range objects {
-		out[i] = RenderedEvidence{Object: o.Object, OriginPath: o.OriginPath, GeneratedIn: o.GeneratedIn}
+		out[i] = RenderedEvidence{
+			Object:      o.Object,
+			OriginPath:  o.OriginPath,
+			GeneratedIn: o.GeneratedIn,
+			GeneratedBy: Transformation(o.GeneratedBy),
+		}
 		for _, t := range o.TransformedBy {
 			out[i].TransformedBy = append(out[i].TransformedBy, Transformation(t))
 		}

@@ -45,7 +45,7 @@ func mermaidLayers() []mermaidLayer {
 		{"outside", "Outside the tree: no commit controls these", []NodeKind{KindCluster, KindExternal}},
 		{"git", "Git tree: files and the documents they hold", []NodeKind{KindFile, KindDocument}},
 		{"builds", "Builds and charts", []NodeKind{KindBuild, KindChart}},
-		{"deployers", "Deployers: Flux and Argo CD objects", []NodeKind{KindDeployer}},
+		{"deployers", "Deployers and GitTargets: what reads the tree", []NodeKind{KindDeployer, KindTarget}},
 		{"output", "Output: what gets applied", []NodeKind{KindRendered, KindExpanded}},
 	}
 }
@@ -57,6 +57,7 @@ const mermaidClasses = `  classDef file fill:#f1f5f9,stroke:#64748b,color:#0f172
   classDef build fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef chart fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
+  classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
   classDef rendered fill:#dcfce7,stroke:#16a34a,color:#0f172a
   classDef expanded fill:#fef9c3,stroke:#ca8a04,color:#0f172a
   classDef cluster fill:#fee2e2,stroke:#dc2626,color:#0f172a
@@ -130,7 +131,7 @@ func (w *mermaidWriter) group() {
 		case KindRendered:
 			dir, _, _ := strings.Cut(strings.TrimPrefix(id, "rendered:"), "|")
 			w.outBox[dir] = append(w.outBox[dir], id)
-		case KindFile, KindBuild, KindChart, KindDeployer, KindExpanded, KindCluster, KindExternal:
+		case KindFile, KindBuild, KindChart, KindDeployer, KindExpanded, KindCluster, KindExternal, KindTarget:
 		}
 	}
 	for i, id := range sortedKeys(w.nodes) {
@@ -176,7 +177,7 @@ func (w *mermaidWriter) writeMember(id string) {
 			w.writeBox(w.ids[id], strings.TrimPrefix(id, "file:"), docs)
 			return
 		}
-	case KindBuild, KindChart, KindDeployer, KindExpanded, KindCluster, KindExternal:
+	case KindBuild, KindChart, KindDeployer, KindExpanded, KindCluster, KindExternal, KindTarget:
 	}
 	w.writeNode(id)
 }
@@ -219,6 +220,8 @@ func (w *mermaidWriter) label(id string) string {
 		return caption
 	case KindChart:
 		return "Helm chart<br/>" + mermaidText(key)
+	case KindTarget:
+		return "GitTarget<br/>" + mermaidText(key)
 	case KindFile, KindCluster, KindExternal:
 	}
 	return mermaidText(key)
@@ -236,8 +239,11 @@ func (w *mermaidWriter) unmodelled(id string) string {
 	return ""
 }
 
+// objectCaption is "Kind namespace/name" from a "Kind.group/namespace/name" key. The group is left
+// out of the drawing; the text export keeps it.
 func objectCaption(obj string) string {
 	kind, rest, _ := strings.Cut(obj, "/")
+	kind, _, _ = strings.Cut(kind, ".")
 	return kind + " " + rest
 }
 
@@ -340,7 +346,7 @@ func edgeCaption(e Edge) string {
 	switch {
 	case e.Kind == EdgeProduces && (e.Evidence == "" || e.Evidence == "origin"):
 		return "produces"
-	case e.Kind == EdgeProduces && e.Evidence == "configMapGenerator":
+	case e.Kind == EdgeProduces && strings.HasSuffix(e.Evidence, "Generator"):
 		return "generates"
 	case e.Kind == EdgeControlsDiscovery && e.Evidence == "kustomization":
 		return "defines"

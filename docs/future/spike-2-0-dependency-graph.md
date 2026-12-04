@@ -4,17 +4,19 @@ Status: proposed follow-up to the
 [planned-output spike](commit-window-use-cases.md#first-results-2026-12-03).
 This document describes a design to investigate. The graph and the additional editing capabilities
 below are not implemented by this proposal. Steps 1 and 2 of
-[What Spike 2.0 must demonstrate](#what-spike-20-must-demonstrate) have run as throwaway test code:
-see [Progress](#progress), the [First results](#first-results-2026-12-04), and
+[What Spike 2.0 must demonstrate](#what-spike-20-must-demonstrate) have run as experimental code in
+the package [internal/depgraph](../../internal/depgraph/graph.go), which nothing on the production
+path calls yet: see [Progress](#progress), the [First results](#first-results-2026-12-04), and
 [Continuing this spike](#continuing-this-spike) for where the code lives and how to pick it up.
 
 **Where it stands (2026-12-04).** The graph explains influence across the whole layout corpus, and
-every graph it builds can be [looked at](#what-the-graph-looks-like). It cannot yet be trusted to
-skip work. A [branch review](spike/dependency-graph-review/README.md) found four changes whose
-effect the graph misses without reporting incomplete evidence, and a blind spot in the reference
-the selection tests compare against. All four misses now reproduce as
-[change coverage cases](#where-the-graph-is-wrong), each with a drawing of what was missed. Fix
-those before any rule lets the graph skip a check ([Next](#next)).
+every graph it builds can be [looked at](#what-the-graph-looks-like). A
+[branch review](spike/dependency-graph-review/README.md) found four changes whose effect the graph
+missed without reporting incomplete evidence, and a blind spot in the reference the selection
+tests compare against. All of them are fixed, each with a test that would fail if it came back
+([Where the graph was wrong](#where-the-graph-was-wrong)). The fixes found four more ways to miss a
+change, which are fixed and tested as well. No rule lets the graph skip work yet: that is
+[step 5](#what-spike-20-must-demonstrate), and it waits for the measurements of step 4.
 
 ## The proposal
 
@@ -78,8 +80,9 @@ from, and the dye names the `images:` entry that set a tag. Dependency says what
 output, which includes everything the build did on the way: patches, replacements, generators,
 name references. A provenance edge can narrow a dependency only when there is proof that nothing
 else in the build reads the source. Without that proof, the broader dependency stays. All four
-gaps the review found are a provenance edge standing in for a dependency
-([Where the graph is wrong](#where-the-graph-is-wrong)).
+gaps the review found were a provenance edge standing in for a dependency
+([Where the graph was wrong](#where-the-graph-was-wrong)), and the graph now draws the broader
+dependency wherever that proof is missing.
 
 ## What the graph looks like
 
@@ -99,7 +102,7 @@ Start with these drawings:
 | [flux-monorepo](../../internal/depgraph/testdata/1-desired-state/flux-monorepo.md) | Two clusters' folders in one tree, the largest graph (86 nodes), where the deployment context is missing |
 | [argocd-applicationset-directories](../../internal/depgraph/testdata/3-expanded/argocd-applicationset-directories.md) | A directory generator: a folder controls which Applications exist |
 
-A traversal is drawn on top in the [change coverage cases](#where-the-graph-is-wrong). This is the
+A traversal is drawn on top in the [change coverage cases](#where-the-graph-was-wrong). This is the
 smallest one: one base document changes, and both overlays that build on it render a different
 object. Red is the changed node, orange what the graph reaches. The case is
 [base-reaches-overlays](../../internal/depgraph/testdata/coverage/base-reaches-overlays.md).
@@ -156,7 +159,7 @@ document's arrows to both objects. Rendering both overlays before and after conf
 those two objects changed, so the graph covers this change.
 
 The traversal reached the outputs only through the document's provenance arrows, not through the
-build. In this case the two agree. The [patch-change](#where-the-graph-is-wrong) case shows where
+build. In this case the two agree. The [patch-change](#where-the-graph-was-wrong) case shows where
 they do not.
 
 ## Sharing storage and sharing influence
@@ -312,8 +315,8 @@ avoided safely.
 | Step | State (2026-12-04) | Where |
 | --- | --- | --- |
 | 1. Relationships, queries, explanations, export | Done for the layout corpus, with a drawing per fixture | [What the graph looks like](#what-the-graph-looks-like) |
-| 2. Graph-selected checks beside the reference | Ran on the first spike's pairs and a 30-pair sweep; two identity gaps fixed. The reference has a known blind spot | [Step 2](#step-2-graph-selected-checks-beside-the-reference) |
-| 2. Change coverage | Six cases; four known misses, none reported as incomplete | [Where the graph is wrong](#where-the-graph-is-wrong) |
+| 2. Graph-selected checks beside the reference | Ran on the first spike's pairs, a 30-pair sweep and eleven incoming commits; the reference now replans every incoming commit | [Step 2](#step-2-graph-selected-checks-beside-the-reference) |
+| 2. Change coverage | Thirteen cases, all covered, five of them checking precision; the review's four findings and their relatives fixed | [Where the graph was wrong](#where-the-graph-was-wrong) |
 | 3. Model tests | Not started; the sweep is a small fixed model | [Next](#next) |
 | 4. Measurements | Graph build time per fixture, and one synthetic benchmark from the review | [Performance](#performance) |
 | 5. Selective revalidation | Not started; G1 and G2 are the proven candidates | [A repository graph kept in memory](#a-repository-graph-kept-in-memory) |
@@ -321,13 +324,13 @@ avoided safely.
 
 ## First results (2026-12-04)
 
-A throwaway graph builder now runs over every fixture in
-[gitops-layouts](../../test/fixtures/gitops-layouts/README.md). It lives in
-[graph.go](../../internal/depgraph/graph.go), nothing on the production
-path calls it, and a drawing and a text export per fixture under
-[testdata/depgraph-spike/](../../internal/depgraph/testdata/README.md) are
-the diagnostic graph export of step 1. Deleting the `depgraph_spike*` files and that folder
-removes the spike.
+A graph builder now runs over every fixture in
+[gitops-layouts](../../test/fixtures/gitops-layouts/README.md). It is the package
+[internal/depgraph](../../internal/depgraph/graph.go), nothing on the production path calls it,
+and a drawing and a text export per fixture under
+[testdata/](../../internal/depgraph/testdata/README.md) are the diagnostic graph export of step 1.
+It reaches the analyzer only through `manifestanalyzer.TreeRenderer`, so the renderer, not the
+graph, decides what kustomize does. Deleting the package and that seam removes the spike.
 
 ### What the builder does
 
@@ -467,10 +470,11 @@ reference's time includes that planning. The ratio is therefore not an end-to-en
 
 What this table proves is narrower than it looks. "Never skipped a dependent pair" holds against
 the reference, on these 36 pairs. None of the pairs edits a patch, a replacement source, or a
-document whose name collides with another, which are the inputs the graph misses
-([Where the graph is wrong](#where-the-graph-is-wrong)). The reference also shares a blind spot
-with the graph for incoming commits. A zero-skip result against it does not prove the graph
-complete.
+document whose name collides with another, which were the inputs the graph missed; the change
+coverage cases test those directly
+([Where the graph was wrong](#where-the-graph-was-wrong)). The table is unchanged after those
+fixes. A zero-skip result against the reference does not prove the graph complete; the coverage
+cases are the second, independent check.
 
 The eight checks the reference did not need fall into two groups, and each names the evidence a
 narrower rule would need:
@@ -496,75 +500,127 @@ without a kind is no longer an object. Still open in the reference: it compares 
 `GitTarget`s a test names, so a third render root reading a changed file goes unseen. The graph's
 shared-sources query names those roots, and the reference should compare all of them.
 
-### Where the graph is wrong
+### Where the graph was wrong
 
 The [branch review](spike/dependency-graph-review/README.md) of 2026-12-04 probed the graph with
-small trees and found changes it misses. Each probe is now a case of
-[coverage_test.go](../../internal/depgraph/coverage_test.go).
-A case mutates one input and renders every root before and after. It then compares the outputs
-that changed with what the graph reaches from the changed nodes. An output also counts as covered
-when its build is reached, because rebuilding finds every output. Each case writes a drawing with
-the traversal marked; the
-[case index](../../internal/depgraph/testdata/coverage/README.md) links
-them all.
+small trees and found changes it missed. Each probe became a case of
+[coverage_test.go](../../internal/depgraph/coverage_test.go), and each is now fixed. This section
+records what was wrong, the rule that fixed it, and the test that keeps it fixed.
 
-| Case | The change | Outputs changed | Graph reaches | Missed |
-| --- | --- | --- | --- | --- |
-| [base-reaches-overlays](../../internal/depgraph/testdata/coverage/base-reaches-overlays.md) | A base document | Both overlays' objects | Both | None |
-| [sibling-document](../../internal/depgraph/testdata/coverage/sibling-document.md) | One of two documents in a file | Its own object | Its own object | None |
-| [patch-change](../../internal/depgraph/testdata/coverage/patch-change.md) | A patch's value | The patched object | Nothing | The patched object |
-| [namespace-collision](../../internal/depgraph/testdata/coverage/namespace-collision.md) | `beta/settings`, beside `alpha/settings` in one file | `beta/settings` | Nothing | `beta/settings` |
-| [prefix-collision](../../internal/depgraph/testdata/coverage/prefix-collision.md) | `web`, rendered as `prod-web` beside a document named `prod-web` | `prod-web` | Nothing | `prod-web` |
-| [replacement-source](../../internal/depgraph/testdata/coverage/replacement-source.md) | A `replacements` source | The source and its target | The source | The target |
+**How a coverage case works.** A case changes the tree and renders every root before and after.
+Every output that changed must be reached by the graph from the changed nodes. An output also
+counts as reached when its build is reached, because rebuilding finds every output, and a change
+whose reach runs into a gap falls back to a full check. Coverage alone would pass a graph that
+reaches everything, so a case also names outputs the change must not reach. Each case writes a
+drawing with the traversal marked: red is changed, orange reached. The
+[case index](../../internal/depgraph/testdata/coverage/README.md) links all thirteen.
 
-In every missed case the graph's incomplete list is empty, so nothing would fall back to a full
-check. The test records the misses as known gaps: it fails when a miss appears or disappears, so
-a fix must update the case and this table together.
+**One cause behind the four findings.** When `ChangedNodes` named a changed document, traversal
+started from the document, and a document's only outgoing edges were provenance: "kustomize reports
+me as the origin of this object". The build's dependency on the input hung off the file, which the
+traversal never visited.
 
-**One cause behind all four.** When `ChangedNodes` can name a changed document, traversal starts
-from the document, and a document's only outgoing edges are provenance: "kustomize reports me as
-the origin of this object". The build's dependency on the input is drawn from the file, which the
-traversal never visits. The drawings show it: in
-[patch-change](../../internal/depgraph/testdata/coverage/patch-change.md)
-the file box `app/patch.yaml` has an arrow to the build, and the document inside it has none.
-
-- A **patch** is not the origin of anything, so its document has no edges at all.
+- A **patch** is not the origin of anything, so its document had no edges at all. The patch
+  documents of
+  [kustomize-overlays](../../internal/depgraph/testdata/2-rendered/kustomize-overlays.md) and
+  [flux-monorepo](../../internal/depgraph/testdata/1-desired-state/flux-monorepo.md) had the same
+  dead end in the corpus, and step 2's sweep never wrote a patch.
 - A **replacement source** is the origin of its own object, but the build also copies its value
-  into another object. Its build is even captioned `unmodelled: replacements`: the graph records
-  that it does not model this feature, and the traversal ignores that record.
-- **Origin matching** picks one document by kind and name. It ignores namespace and API group, and
-  it accepts a document whose name is contained in the rendered name. With two candidates, it
-  picks one and attributes both outputs to it. The other document reaches nothing.
+  into another object.
+- **Origin matching** picked one document by kind and name. It ignored namespace and API group, and
+  accepted a document whose name the rendered name contained, so two candidates collapsed into one.
 
-The fix follows from the principle under [The map](#the-map). A changed document also reaches what
-its file reaches through `reads`, unless the build is shown to use it only as the origin of its own
-outputs. An ambiguous origin links every candidate, or the file, never one guess. A build with a
-feature the graph does not model routes every input it reads to all of its outputs, or reports
-itself incomplete. The first rule costs precision only where a build does more than pass
-the document through, which keeps the G1 and G2 skips of step 2 for plain kustomize folders.
+**The rules that fix them,** in [routing.go](../../internal/depgraph/routing.go):
 
-**The gap is in the corpus too.** The patch documents of
-[kustomize-overlays](../../internal/depgraph/testdata/2-rendered/kustomize-overlays.md)
-and [flux-monorepo](../../internal/depgraph/testdata/1-desired-state/flux-monorepo.md)
-have no outgoing edge: a change to either overlay's patch reaches nothing. Step 2's sweep wrote
-no patch, so it could not see this. A related silence: in
-[repo-per-environment](../../internal/depgraph/testdata/1-desired-state/repo-per-environment.md)
-no deployer binds to the tree, so all 19 documents have no consumer, and the graph does not list
-that as incomplete. A document with no known consumer means the applier is unknown, not that the
-document affects nothing.
+1. *A file read for its content.* When a build reads a file as anything other than a resource (a
+   patch, a replacement source file, a generator input, a CRD schema), every document in it gets an
+   edge to that build, so a change reaches every output of the build.
+2. *Pass-through, or the whole build.* A document read as a resource keeps its precise provenance
+   only while every build on its way to a root is known to change each object from that object
+   alone. The known per-object fields are listed (`namespace`, `namePrefix`, `labels`, `images`,
+   `replicas`, `patches`, generators, and the rest in `perObjectFields`). Any other field, including
+   one the list has never heard of, makes the build cross-object: `replacements`, `vars`, plugins,
+   or a component that has one of them. The document then gets an edge to the first cross-object
+   build above it. An output kustomize reports without any origin also makes its build
+   cross-object.
+3. *An identity change is a structure change.* When a file's set of document identities changes
+   (a document added, removed or renamed), `ChangedNodes` names the file as well as the documents.
+   The file reaches its builds, which catches what a rename does through name references.
+4. *Exact origins.* Identities carry the API group (`Deployment.apps`), in document and rendered
+   keys alike. When the origin file holds one document of the object's kind and group, that is the
+   origin. When it holds several, the build is rendered again with every candidate annotated with
+   its own node ID, and the annotation on each output names its document (`origin (traced)`). When
+   the dye cannot settle it, every candidate is linked (`origin (ambiguous: every candidate)`),
+   never one guess.
+5. *Gaps are anchored.* Incomplete evidence is now a list of gaps, each at the node where the
+   evidence runs out, and `GapsReached` tells a caller whether its change runs into one. A file of
+   documents that no build, deployer or GitTarget reads is such a gap: the graph cannot say what
+   applies it.
 
-**The reference has a blind spot of its own.** `incoming` in
-[planned_output_spike_test.go](../../internal/git/planned_output_spike_test.go) skips the replan
-when a commit touches none of the candidate's recorded reads and writes. Those reads do not include
-files whose presence changes interpretation. Adding `teams/a/.gittargetignore` with the pattern
-`settings.yaml` leaves both the reference and the graph saying "unaffected", while replanning on
-the new tree refuses the write, because the pattern now hides the managed file. The reference must
-replan unconditionally to serve as the oracle, and the sweep needs commits that add or remove
-discovery files. This case lives in the review's
-[reproduction](spike/dependency-graph-review/reproduce.md), not yet in a test.
+| Case | What changes | What reaches it |
+| --- | --- | --- |
+| [base-reaches-overlays](../../internal/depgraph/testdata/coverage/base-reaches-overlays.md) | A base document | Provenance |
+| [sibling-document](../../internal/depgraph/testdata/coverage/sibling-document.md) | One of two documents in a file; the other's output must stay unreached | Provenance |
+| [per-object-transformers](../../internal/depgraph/testdata/coverage/per-object-transformers.md) | One resource of a build with `namespace`, `namePrefix`, `labels` and a patch of another object; the other must stay unreached | Provenance |
+| [merging-generator](../../internal/depgraph/testdata/coverage/merging-generator.md) | A resource a `configMapGenerator` merges into; the Deployment referring to it must stay unreached | Provenance |
+| [patch-change](../../internal/depgraph/testdata/coverage/patch-change.md) | A patch's value (review finding 1) | Rule 1 |
+| [namespace-collision](../../internal/depgraph/testdata/coverage/namespace-collision.md) | `beta/settings` beside `alpha/settings`; alpha must stay unreached (finding 2) | Rule 4 |
+| [prefix-collision](../../internal/depgraph/testdata/coverage/prefix-collision.md) | `web`, rendered as `prod-web` beside a document named `prod-web` (finding 2) | Rule 4 |
+| [replacement-source](../../internal/depgraph/testdata/coverage/replacement-source.md) | A `replacements` source (finding 3) | Rule 2 |
+| [replacement-in-overlay](../../internal/depgraph/testdata/coverage/replacement-in-overlay.md) | A base document an overlay's `replacements` copy | Rule 2 |
+| [component-replacement](../../internal/depgraph/testdata/coverage/component-replacement.md) | A source whose `replacements` live in an included component | Rule 2 |
+| [origin-stripped](../../internal/depgraph/testdata/coverage/origin-stripped.md) | A document whose annotations, and with them its origin, a patch removes | Rule 2 |
+| [document-added](../../internal/depgraph/testdata/coverage/document-added.md) | A third document appended to a file | Rule 3 |
+| [rename-under-prefix](../../internal/depgraph/testdata/coverage/rename-under-prefix.md) | A renamed ConfigMap that a Deployment refers to under a `namePrefix` | Rule 3 |
 
-**A smaller identity gap.** Rendered nodes are keyed by build, kind, namespace and name, without
-the API group. `RenderedView` got the group in step 2; the graph's own keys still need it.
+**Found while fixing.** The four findings had relatives the review did not probe, and the old
+rules would have missed each one for the same reason: a third document added to a file, a rename
+that changes a reference under `namePrefix`, a patch that strips the origin annotation, and
+`replacements` declared in an overlay or a component rather than beside the source. All of them
+are cases above. Two assumptions turned
+out wrong when measured, and the code follows the measurement:
+
+- A `configMapGenerator` with `behavior: merge` or `replace` keeps the resource's name, with no
+  hash suffix, so no reference changes: it is per-object, and the merging-generator case holds the
+  graph to that precision.
+- When a patch removes an object's annotations, kustomize writes a new origin naming the
+  kustomization and `PatchTransformer`. Read naively, that looks like a generated object. Only a
+  builtin named `...Generator` now counts as a generator.
+
+The renderer also needed two corrections, made in its exported seam rather than in the writer's
+path: a `kind: Component` directory is no longer a render target (kustomize applies it only inside
+the build that includes it), and every generated object now names its generator, where only
+`configMapGenerator` output did before; a `secretGenerator` Secret looked like an object with no
+origin. The analyzer's own `renderTargets` still lists components, which costs the writer nothing
+today but is worth knowing.
+
+**Precision held.** With all rules in place, step 2's table is unchanged: of the 36 pairs the
+graph still skips 23, all independent by the reference, and it still checks the same 5 dependent
+and 8 independent pairs. G1 and G2 stay skipped.
+
+**The reference's blind spot is closed.** `incoming` in
+[planned_output_spike_test.go](../../internal/git/planned_output_spike_test.go) used to skip the
+replan when a commit touched none of the candidate's recorded reads and writes, and those reads
+cannot include a file that did not exist. It now replans every time and records the read-set
+answer only for comparison. `TestPlannedOutputSpike_IncomingIgnoreFile` pins the review's probe:
+the read set says "not read", the replan refuses the write. On the graph side, a GitTarget the
+caller names is a node (`Options.Targets`). A file appearing or going away under its folder, and
+its root `.gittargetignore`, reach it, while a value change of a document in the folder does not,
+so two windows of one folder stay apart. Directory nodes do the same for a Flux path without a
+kustomization and for ApplicationSet directory and file generators. The selection test also falls
+back to a check whenever a change reaches a gap. The new incoming cases:
+
+| Incoming commit | Reference | Read set saw it | Graph |
+| --- | --- | --- | --- |
+| A `.gittargetignore` hiding the window's file | Influenced: the write is refused | No | Checks: reaches the target |
+| A `.gittargetignore` in another GitTarget's folder | Not influenced | No | Skips |
+| A `kustomization.yaml` added to the window's plain folder | Influenced | No | Checks: reaches the target |
+| A new file in another GitTarget's folder | Not influenced | No | Skips |
+| A file removed from the window's kustomize folder | Not influenced | Yes | Checks: the build changed |
+| A change to a file no GitTarget or build reads | Not influenced | No | Checks: a gap |
+
+The first and third rows are the review's blind spot: before this change the reference skipped
+them, and so did the graph. The last two rows are conservative checks the reference does not need.
 
 ### Performance
 
@@ -627,8 +683,8 @@ whole branch, so the graph reads nothing the worker does not already hold.
 | **Cost.** Rendering every root of a large repository is the expensive part. | Build the structure eagerly: files, documents, kustomization references and deployer references need no render. Render a root only when a question needs it, memoized by its input hash, so a commit invalidates only the region it reaches. This is step 4, not measured yet. | 1, 2, 5 |
 | **Tenancy.** `GitTarget`s of different teams share a branch. | The graph may read across them, but a status message or an explanation must name only what its reader may see. The analyzer already separates read scope from the write jail; the graph keeps that split. | 3, 4 |
 | **Trust.** An incomplete region must not skip work, and a region the graph believes complete can still be wrong. | A failed build, an unresolved binding, a cluster input, an unenumerable generator, an unmodelled kustomize feature or a document with no known consumer falls back to today's conservative path. Two properties keep running beside every use that skips work: never skip a pair the reference calls dependent, and every output a mutation changes is reached (change coverage). | 1, 5 |
-| **Deployment context.** Same-named objects in two cluster folders resolve to each other. | The spike resolves to the nearest candidate in the tree as a stopgap. A graph spanning several clusters' folders needs objects and cluster inputs keyed by the cluster they live on (Next, item 6). | 2, 3 |
-| **Bindings.** A source URL in the tree does not prove which repository an applier reads. | Bind through `FluxClaim` and `ArgoCDClaim` rather than URLs (Next, item 7). Until then a binding is an assumption, and the graph says so on the edge. | 2, 3 |
+| **Deployment context.** Same-named objects in two cluster folders resolve to each other. | The spike resolves to the nearest candidate in the tree as a stopgap. A graph spanning several clusters' folders needs objects and cluster inputs keyed by the cluster they live on (Next, item 2). | 2, 3 |
+| **Bindings.** A source URL in the tree does not prove which repository an applier reads. | Bind through `FluxClaim` and `ArgoCDClaim` rather than URLs (Next, item 3). Until then a binding is an assumption, and the graph says so on the edge. | 2, 3 |
 | **Revisions.** A graph answers for one commit. | Key every fact by repository, commit and the resolved configuration; a cached admission decision cannot outlive its inputs ([Revisions and invalidation](#revisions-and-invalidation)). | all |
 
 ### Recommended order
@@ -639,8 +695,9 @@ whole branch, so the graph reads nothing the worker does not already hold.
 2. Warnings when a `GitTarget`'s folder is consumed by a deployer that substitutes or transforms
    it (use 2). This closes the writer gap the cluster-input fixtures exposed.
 3. Only then let the graph skip replans, for the G1 and G2 rules step 2 proved, with the reference
-   check kept as the safeguard (step 5). This waits for the four coverage misses to be fixed and
-   for the reference to replan unconditionally ([Next](#next), items 1 to 4).
+   check and the coverage cases kept as the safeguard (step 5). The correctness gaps the review
+   found are closed ([Where the graph was wrong](#where-the-graph-was-wrong)); what remains before
+   this step is the broad coverage generator and the measurements ([Next](#next), items 1 and 4).
 
 The measurement that decides whether step 1 of this order is cheap enough: graph build time and
 retained memory on a large repository, structure only against fully rendered, and the time to
@@ -648,39 +705,32 @@ update the graph for one commit.
 
 ### Next
 
-Correctness first: items 1 to 4 close the gaps in
-[Where the graph is wrong](#where-the-graph-is-wrong), and each one empties a `knownMissed` list
-or adds a case. Nothing may skip work before they land.
+Done on 2026-12-04: the four correctness items the review led to. A changed document keeps its
+file's consumers unless every build on its way passes it through; origins are exact, with the API
+group in every identity; a build with a feature not known to be per-object is cross-object, and a
+file nobody reads is a gap; the reference replans every incoming commit, and GitTargets and
+directories are nodes, so discovery files reach what they change. See
+[Where the graph was wrong](#where-the-graph-was-wrong) for the rules and their tests.
 
-1. Keep the file's consumers when a change is refined to a document: a changed document also
-   reaches what its file reaches through `reads`, unless the build is shown to use it only as the
-   origin of its own outputs. Closes patch-change; the corpus's patch documents gain edges.
-2. Make origin matching exact: compare API group, kind, namespace and name, and when the rendered
-   name still matches several documents (a prefix or suffix), link every candidate or the file.
-   Closes namespace-collision and prefix-collision. Add the API group to rendered node keys.
-3. Treat a build feature the graph does not model (`replacements`, and the other `unmodelled:`
-   captions) as build-wide influence or as incomplete evidence. Closes replacement-source. Report
-   a document with no known consumer as incomplete as well.
-4. Make the reference's `incoming` replan unconditionally, and add commits that add or remove
-   `.gittargetignore`, a `kustomization.yaml`, or a directory a generator lists. Turn the
-   review's ignore-file probe into a selection case.
-5. Grow the coverage cases into a generator: every document, patch and build file of the corpus
-   fixtures mutated in turn, every root rendered, every changed output required to be reached.
-   This is the cheapest broad check of the graph, and it needs no windows.
-6. Key deployed objects and cluster inputs by deployment context, derived from the bootstrap chain
+1. Grow the coverage cases into a generator: every document, patch and build file of the corpus
+   fixtures changed in turn, every root rendered, every changed output required to be reached.
+   This is the cheapest broad check of the graph, and it needs no windows. It should include
+   renames, additions and deletions, since identity changes are where the graph widens.
+2. Key deployed objects and cluster inputs by deployment context, derived from the bootstrap chain
    and the destination, and drop the nearest-in-tree heuristic.
-7. Bind deployers through `FluxClaim` and `ArgoCDClaim` rather than URLs the caller names.
-8. Measure the repository graph on a large repository: structure-only and fully rendered
+3. Bind deployers through `FluxClaim` and `ArgoCDClaim` rather than URLs the caller names.
+4. Measure the repository graph on a large repository: structure-only and fully rendered
    build time, retained memory, and the update for one commit (step 4, and the gate for
    [the recommended order](#recommended-order)). Start from the review's benchmark, and add
-   shared bases and deployers to it.
-9. Add field-level change sets and the shadowed-field rule, and a re-render rule for appends to
+   shared bases and deployers to it. The traced-origin render runs only for files holding several
+   documents of one kind, and should be measured separately.
+5. Add field-level change sets and the shadowed-field rule, and a re-render rule for appends to
    `resources:`, each checked against the reference and the coverage cases before it skips
    anything.
-10. Make the reference compare every render root the graph says reads a changed file, not only the
-    named `GitTarget`s, and add the sweep to the randomized model (step 3).
-11. Decide which cluster inputs the operator may read, and with which credentials, before a graph
-    depends on their values rather than their existence.
+6. Make the reference compare every render root the graph says reads a changed file, not only the
+   named `GitTarget`s, and add the sweep to the randomized model (step 3).
+7. Decide which cluster inputs the operator may read, and with which credentials, before a graph
+   depends on their values rather than their existence.
 
 ## Continuing this spike
 
@@ -688,26 +738,31 @@ Everything a new session needs to pick the work up, as of 2026-12-04.
 
 The [independent branch review](spike/dependency-graph-review/README.md) records dependency gaps,
 an incoming-commit reference blind spot, and graph-build measurements. It includes the complete
-temporary probes and reproduction commands. Its four graph probes are now the coverage cases of
-[Where the graph is wrong](#where-the-graph-is-wrong); the ignore-file probe is not in a test yet.
-Read those findings before treating the selection tests as evidence that the graph can safely
-skip work.
+temporary probes and reproduction commands, at the revision it reviewed (the graph was then in
+`internal/manifestanalyzer`). Its four graph probes are now coverage cases, and its ignore-file
+probe is `TestPlannedOutputSpike_IncomingIgnoreFile` and a selection case; all five pass. See
+[Where the graph was wrong](#where-the-graph-was-wrong).
 
 **Branches.** The spike is draft PR #521, branch `dependency-graph-spike`, stacked on #518
 (`planned-output-spike`, the first spike), which is based on `main` after 0.60.1. Merge #518 first,
 then rebase #521 onto `main`. Neither PR changes production behavior: #518 splits `planBatch`
 out of `planEventsToWorktree` with no behavior change, and every graph function is called only from
-tests.
+tests. #521 adds one exported seam to the analyzer, `manifestanalyzer.TreeRenderer`, which the
+writer does not use.
 
 **Code.**
 
 | File | What it holds |
 | --- | --- |
-| [graph.go](../../internal/depgraph/graph.go) | The graph: node and edge kinds, `BuildDepGraph`, `Dependents`, `Sources`, `Explain`, `ChangedNodes`, the deployer readers, the text export |
-| [mermaid.go](../../internal/depgraph/mermaid.go) | The drawing: `WriteDepGraphMermaid`, and `DepGraphView` to mark a traversal on it |
-| [graph_test.go](../../internal/depgraph/graph_test.go) | The corpus golden test and the assertions on overlays, cluster inputs and directory generators |
-| [coverage_test.go](../../internal/depgraph/coverage_test.go) | Change coverage: each case mutates one input, renders every root, and records the outputs the graph misses |
-| [testdata/depgraph-spike/](../../internal/depgraph/testdata/README.md) | A drawing and a text export per fixture, and a drawing per coverage case: read these to review a change to the graph |
+| [graph.go](../../internal/depgraph/graph.go) | The package: node and edge kinds, `Graph`, `Options` and `Target`, `Gap`, `New`, `Dependents`, `Sources`, `Explain`, `GapsReached` |
+| [sources.go](../../internal/depgraph/sources.go) | Files, documents and kustomize builds: identities, `ChangedNodes`, what each build reads, `render` |
+| [routing.go](../../internal/depgraph/routing.go) | Provenance against dependency: per-object fields, cross-object builds, traced origins, GitTargets, unconsumed files |
+| [deployers.go](../../internal/depgraph/deployers.go) | Local charts and the Flux and Argo CD objects that consume the tree |
+| [report.go](../../internal/depgraph/report.go), [mermaid.go](../../internal/depgraph/mermaid.go) | The text export, and the drawing with `View` to mark a traversal |
+| [render_evidence.go](../../internal/manifestanalyzer/render_evidence.go) | The analyzer's seam: `TreeRenderer` reports origin, generator, transformations and override attribution per rendered object |
+| [graph_test.go](../../internal/depgraph/graph_test.go), [routing_test.go](../../internal/depgraph/routing_test.go) | The corpus golden test, and unit tests of each rule |
+| [coverage_test.go](../../internal/depgraph/coverage_test.go) | Change coverage: each case changes the tree, renders every root, and requires every changed output reached and the named outputs unreached |
+| [testdata/](../../internal/depgraph/testdata/README.md) | A drawing and a text export per fixture, and a drawing per coverage case: read these to review a change to the graph |
 | [depgraph_selection_spike_test.go](../../internal/git/depgraph_selection_spike_test.go) | Step 2: the graph check beside the reference, on pairs, incoming commits and the sweep |
 | [planned_output_spike_test.go](../../internal/git/planned_output_spike_test.go), [planned_candidate.go](../../internal/git/planned_candidate.go) | The first spike's reference: `pair`, `incoming`, `planCandidate` |
 | [rendered_view.go](../../internal/manifestanalyzer/rendered_view.go) | What a tree deploys, keyed by root or file, group, kind, namespace and name |
@@ -715,8 +770,8 @@ tests.
 **Commands.**
 
 ```bash
-go test ./internal/manifestanalyzer -run 'DepGraph|ChangedNodes|RenderedView'
-go test ./internal/manifestanalyzer -run DepGraphSpike -update-depgraph  # rewrite exports and drawings; read the diff
+go test ./internal/depgraph
+go test ./internal/depgraph -update  # rewrite exports and drawings; read the diff
 go test ./internal/git -run 'DepGraphSelectionSpike|PlannedOutputSpike' -v           # the step 2 table is in the log
 task gitops-layouts-baseline   # after adding or changing a layout fixture; CI fails on a stale support-today.md
 ```
@@ -726,11 +781,15 @@ task gitops-layouts-baseline   # after adding or changing a layout fixture; CI f
 - The graph never skips a pair or an incoming commit the reference calls dependent.
   `TestDepGraphSelectionSpike_Pairs` and `_Incoming` assert it on every case; a new rule must pass
   them before it skips anything.
-- Every output a coverage case changes is reached, or listed in the case's `knownMissed`. That
-  list only shrinks; a new miss is a regression.
+- Every output a coverage case changes is reached, and every output it names as unreached stays
+  so. A rule that widens reach must keep the precision cases; a rule that narrows it must keep
+  every case covered.
 - A provenance edge (origin, supplies) narrows a dependency only with proof that nothing else in
   the build reads the source. An ambiguous provenance match links every candidate or the file,
-  never one guess.
+  never one guess. A kustomization field not known to be per-object makes its build
+  cross-object.
+- The reference replans every incoming commit; a read set is never its reason to skip.
+- A gap is anchored at a node, and a change that reaches one is checked in full.
 - A window's event identities stay touched when its plan alone changes nothing (#505).
 - Edges carry the evidence they were drawn from, and an assumption says so on the edge.
 - The renderer decides transformation behavior. The graph reads kustomize's annotations and the
@@ -745,10 +804,14 @@ task gitops-layouts-baseline   # after adding or changing a layout fixture; CI f
   kustomizations no other kustomization references, so a deployer that applies an included
   directory needs its own build (the graph's `render` does this).
 - A Flux `Kustomization` saved as `kustomization.yaml` is a document, not a build file.
+- A `configMapGenerator` with `behavior: merge` or `replace` keeps the resource's name with no hash
+  suffix. A patch that removes an object's annotations leaves an origin naming `PatchTransformer`.
+  Both measured in the coverage cases.
 
 **Pitfalls met along the way.**
 
-- `name: n` in a YAML fixture parses as the boolean `false` (YAML 1.1), so the object has no name.
+- `name: n` in a YAML fixture parses as the boolean `false`, and `name: y` as `true` (YAML 1.1), so
+  the object has no name.
 - The repository has no `nolint` for `gocognit` or `cyclop`: split a function instead.
 - `golangci-lint`'s `exhaustive` checks map literals as well as switches: build an enum-keyed map
   with `make`, and use `if` for a partial match on a node kind.

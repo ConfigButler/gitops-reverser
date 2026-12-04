@@ -6,11 +6,11 @@ edges: contains=1 produces=2
 ## shared sources (0)
 
 ## deployers (1)
-- deployer:tenants/apps.yaml#ResourceSet/flux-system/tenant-apps applies 0 object(s); outside inputs []
+- deployer:tenants/apps.yaml#ResourceSet.fluxcd.controlplane.io/flux-system/tenant-apps applies 0 object(s); outside inputs []
 
 ## incomplete (0)
 
 ## edges (3)
-- deployer:tenants/apps.yaml#ResourceSet/flux-system/tenant-apps --produces--> expanded:tenants/apps.yaml#ResourceSet/flux-system/tenant-apps  [spec.resources x spec.inputs]
-- doc:tenants/apps.yaml#ResourceSet/flux-system/tenant-apps --produces--> deployer:tenants/apps.yaml#ResourceSet/flux-system/tenant-apps  [declares]
-- file:tenants/apps.yaml --contains--> doc:tenants/apps.yaml#ResourceSet/flux-system/tenant-apps
+- deployer:tenants/apps.yaml#ResourceSet.fluxcd.controlplane.io/flux-system/tenant-apps --produces--> expanded:tenants/apps.yaml#ResourceSet.fluxcd.controlplane.io/flux-system/tenant-apps  [spec.resources x spec.inputs]
+- doc:tenants/apps.yaml#ResourceSet.fluxcd.controlplane.io/flux-system/tenant-apps --produces--> deployer:tenants/apps.yaml#ResourceSet.fluxcd.controlplane.io/flux-system/tenant-apps  [declares]
+- file:tenants/apps.yaml --contains--> doc:tenants/apps.yaml#ResourceSet.fluxcd.controlplane.io/flux-system/tenant-apps

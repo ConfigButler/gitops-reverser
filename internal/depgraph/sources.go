@@ -26,9 +26,37 @@ func docKey(file string, obj *unstructured.Unstructured, index int) string {
 		name = fmt.Sprintf("#%d", index)
 	}
 	if ns != "" {
-		return fmt.Sprintf("%s#%s/%s/%s", file, obj.GetKind(), ns, name)
+		return fmt.Sprintf("%s#%s/%s/%s", file, qualifiedKind(obj), ns, name)
 	}
-	return fmt.Sprintf("%s#%s/%s", file, obj.GetKind(), name)
+	return fmt.Sprintf("%s#%s/%s", file, qualifiedKind(obj), name)
+}
+
+// qualifiedKind is an object's kind with its API group: "Deployment.apps", or "ConfigMap" for
+// the core group. Two kinds of one name in different groups are different objects.
+func qualifiedKind(obj *unstructured.Unstructured) string {
+	if group := groupOf(obj.GetAPIVersion()); group != "" {
+		return obj.GetKind() + "." + group
+	}
+	return obj.GetKind()
+}
+
+// renderedKey is the key of a rendered node: the directory built and the object's identity.
+func renderedKey(dir string, obj *unstructured.Unstructured) string {
+	return fmt.Sprintf("%s|%s|%s|%s", dir, qualifiedKind(obj), obj.GetNamespace(), obj.GetName())
+}
+
+// generatorEvidence names the generator on a produces edge, in the kustomization's own field
+// names: "configMapGenerator", "secretGenerator".
+func generatorEvidence(builtin string) string {
+	if builtin == "" {
+		return "generator"
+	}
+	return strings.ToLower(builtin[:1]) + builtin[1:]
+}
+
+// dirNode is the node of a directory: what a change to the set of files under it reaches.
+func dirNode(dir string) string {
+	return string(KindFile) + ":" + dir + "/"
 }
 
 // addDocuments adds a file node for every YAML file and a document node for every document
@@ -41,7 +69,13 @@ func (b *builder) addDocuments() {
 			continue
 		}
 		fileID := b.g.node(KindFile, p)
+		seen := map[string]struct{}{}
 		for _, d := range parseDocuments(p, f.Content) {
+			if _, dup := seen[d.id]; dup {
+				b.g.gapf(fileID, "%s holds two documents with the identity %s", p, d.id)
+			}
+			seen[d.id] = struct{}{}
+			b.fileDocs[p] = append(b.fileDocs[p], d.id)
 			b.g.node(KindDocument, strings.TrimPrefix(d.id, string(KindDocument)+":"))
 			b.g.edge(fileID, d.id, EdgeContains, "")
 			b.docs = append(b.docs, d)
@@ -73,10 +107,16 @@ func parseDocuments(p string, content []byte) []sourceDoc {
 }
 
 // ChangedNodes names what changed between two revisions of a tree, as precisely as the graph can
-// address it: the documents whose content changed, appeared or went away, or the whole file when
-// the file holds no documents (a build file, a generator input) or its documents did not change
-// although its bytes did (a comment, an unparsed part). A new file is named by its path, which no
-// graph of the old revision holds; its build file changing too is what reaches the build.
+// address it:
+//
+//   - the documents whose content changed, appeared or went away;
+//   - the whole file as well when it holds no documents (a build file, a generator input), when
+//     its bytes changed but its documents did not (a comment, an unparsed part), or when the set
+//     of document identities in it changed (a document added, removed or renamed): an identity
+//     change is a structure change, which the file's consumers must see;
+//   - for a file that appeared or went away, the file and every directory above it, so a
+//     consumer of a directory's membership (a GitTarget, a Flux path without a kustomization,
+//     an Argo CD directory source or generator) is reached.
 func ChangedNodes(before, after []manifestedit.FileContent) []string {
 	old, cur := contentByPath(before), contentByPath(after)
 	paths := map[string]struct{}{}
@@ -93,8 +133,13 @@ func ChangedNodes(before, after []manifestedit.FileContent) []string {
 		if inOld && inCur && bytes.Equal(a, c) {
 			continue
 		}
-		docs := changedDocuments(p, a, c)
-		if len(docs) == 0 {
+		if inOld != inCur {
+			for _, dir := range ancestorDirs(p) {
+				set[dirNode(dir)] = struct{}{}
+			}
+		}
+		docs, identityChanged := changedDocuments(p, a, c)
+		if len(docs) == 0 || identityChanged || inOld != inCur {
 			set[string(KindFile)+":"+p] = struct{}{}
 		}
 		for _, d := range docs {
@@ -104,10 +149,22 @@ func ChangedNodes(before, after []manifestedit.FileContent) []string {
 	return sortedKeys(set)
 }
 
-// changedDocuments compares the documents of two versions of one file, by identity.
-func changedDocuments(p string, before, after []byte) []string {
+// ancestorDirs lists the directories above a path, nearest first, ending with ".".
+func ancestorDirs(p string) []string {
+	var out []string
+	for dir := slashDir(p); ; dir = slashDir(dir) {
+		out = append(out, dir)
+		if dir == "." {
+			return out
+		}
+	}
+}
+
+// changedDocuments compares the documents of two versions of one file, by identity, and reports
+// whether the set of identities differs.
+func changedDocuments(p string, before, after []byte) ([]string, bool) {
 	if !holdsDocuments(p, before) && !holdsDocuments(p, after) {
-		return nil
+		return nil, false
 	}
 	canonical := func(content []byte) map[string]string {
 		out := map[string]string{}
@@ -122,17 +179,21 @@ func changedDocuments(p string, before, after []byte) []string {
 	}
 	a, c := canonical(before), canonical(after)
 	var out []string
+	identityChanged := false
 	for id, v := range c {
-		if a[id] != v {
+		old, existed := a[id]
+		identityChanged = identityChanged || !existed
+		if old != v || !existed {
 			out = append(out, id)
 		}
 	}
 	for id := range a {
 		if _, ok := c[id]; !ok {
 			out = append(out, id)
+			identityChanged = true
 		}
 	}
-	return out
+	return out, identityChanged
 }
 
 // addBuilds adds every kustomization directory and what it reads. It reads the kustomization
@@ -145,10 +206,11 @@ func (b *builder) addBuilds() {
 		b.g.edge(b.g.node(KindFile, file), buildID, EdgeControlsDiscovery, "kustomization")
 		var kt kustypes.Kustomization
 		if err := kt.Unmarshal(b.tree[file]); err != nil {
-			b.g.incompletef("%s: unparseable kustomization: %v", file, err)
+			b.g.gapf(buildID, "%s: unparseable kustomization: %v", file, err)
 			continue
 		}
 		kt.FixKustomization()
+		b.crossObject[dir] = crossObjectFeatures(b.tree[file])
 		for _, r := range kustomizationReads(&kt) {
 			b.buildReads(dir, buildID, r.entry, r.field)
 		}
@@ -214,23 +276,25 @@ func secretAsConfigMapArgs(in []kustypes.SecretArgs) []kustypes.ConfigMapArgs {
 func (b *builder) buildReads(dir, buildID, entry, field string) {
 	if manifestanalyzer.IsRemoteKustomizeEntry(entry) {
 		b.g.edge(b.g.node(KindExternal, "kustomize:"+entry), buildID, EdgeReads, field)
-		b.g.incompletef("build %s reads remote %s (%s); never fetched", dir, entry, field)
+		b.g.gapf(buildID, "build %s reads remote %s (%s); never fetched", dir, entry, field)
 		return
 	}
 	target := manifestanalyzer.KustomizeEntryPath(dir, entry)
 	if target == "" {
-		b.g.incompletef("build %s: %s entry %q escapes the tree", dir, field, entry)
+		b.g.gapf(buildID, "build %s: %s entry %q escapes the tree", dir, field, entry)
 		return
 	}
 	if _, isKust := b.builds[target]; isKust {
 		b.g.edge(b.g.node(KindBuild, target), buildID, EdgeReads, field)
+		b.readers[target] = append(b.readers[target], buildRead{entry: dir, field: field})
 		return
 	}
 	if _, ok := b.tree[target]; !ok {
-		b.g.incompletef("build %s: %s entry %q names nothing in the tree", dir, field, entry)
+		b.g.gapf(buildID, "build %s: %s entry %q names nothing in the tree", dir, field, entry)
 		return
 	}
 	b.g.edge(b.g.node(KindFile, target), buildID, EdgeReads, field)
+	b.fileReads[target] = append(b.fileReads[target], buildRead{entry: dir, field: field})
 }
 
 // render builds one directory once and adds what it produces. It is called for every render
@@ -241,24 +305,32 @@ func (b *builder) render(dir string) []string {
 		return ids
 	}
 	b.rendered[dir] = nil
+	buildID := b.g.node(KindBuild, dir)
 	objects, err := b.renderer.Render(dir)
 	if err != nil {
-		b.g.incompletef("build %s fails: %v", dir, err)
+		b.g.gapf(buildID, "build %s fails: %v", dir, err)
 		return nil
 	}
-	buildID := b.g.node(KindBuild, dir)
+	origins := b.origins(dir, objects)
 	ids := make([]string, 0, len(objects))
-	for _, ro := range objects {
+	for i, ro := range objects {
 		o := ro.Object
-		id := b.g.node(KindRendered, fmt.Sprintf("%s|%s|%s|%s", dir, o.GetKind(), o.GetNamespace(), o.GetName()))
+		id := b.g.node(KindRendered, renderedKey(dir, o))
 		ids = append(ids, id)
 		b.objects[id] = o
 		b.g.edge(buildID, id, EdgeProduces, "")
 		switch {
 		case ro.OriginPath != "":
-			b.g.edge(b.originNode(ro), id, EdgeProduces, "origin")
-		case ro.GeneratedIn != "":
-			b.g.edge(b.g.node(KindBuild, slashDir(ro.GeneratedIn)), id, EdgeProduces, "configMapGenerator")
+			for _, origin := range origins[i].docs {
+				b.g.edge(origin, id, EdgeProduces, origins[i].evidence)
+			}
+		case ro.GeneratedBy.ConfiguredIn != "":
+			b.g.edge(b.g.node(KindBuild, slashDir(ro.GeneratedBy.ConfiguredIn)), id, EdgeProduces,
+				generatorEvidence(ro.GeneratedBy.Kind))
+		default:
+			// kustomize reports no origin (a patch removed the annotations, or a generator made
+			// it): which resource became this object is unknown, so every resource reaches it.
+			b.crossObject[dir] = append(b.crossObject[dir], "no origin reported for "+renderedKey(dir, o))
 		}
 		for _, t := range ro.TransformedBy {
 			b.g.edge(b.g.node(KindBuild, slashDir(t.ConfiguredIn)), id, EdgeMayInfluence, t.Kind)
@@ -267,28 +339,6 @@ func (b *builder) render(dir string) []string {
 	}
 	b.rendered[dir] = ids
 	return ids
-}
-
-// originNode finds the source document an object came from: the one document of its origin file
-// whose kind matches and whose name the rendered name contains (a prefix or suffix transformer
-// renames). It falls back to the file, which is the conservative answer.
-func (b *builder) originNode(ro manifestanalyzer.RenderedEvidence) string {
-	var match string
-	for _, d := range b.docs {
-		if d.file != ro.OriginPath || d.obj.GetKind() != ro.Object.GetKind() {
-			continue
-		}
-		if d.obj.GetName() == ro.Object.GetName() {
-			return d.id
-		}
-		if d.obj.GetName() != "" && strings.Contains(ro.Object.GetName(), d.obj.GetName()) {
-			match = d.id
-		}
-	}
-	if match != "" {
-		return match
-	}
-	return b.g.node(KindFile, ro.OriginPath)
 }
 
 // addAttribution draws the dye's answer: which images: or replicas: entry supplies a value.

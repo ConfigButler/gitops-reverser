@@ -1,48 +1,51 @@
-nodes: deployer=6 doc=8 expanded=1 file=13
-edges: applies=5 contains=8 controls-discovery=10 produces=7
+nodes: deployer=6 doc=8 expanded=1 file=14
+edges: applies=5 contains=8 controls-discovery=11 produces=7
 
 ## inputs outside the tree (0)
 
 ## shared sources (0)
 
 ## deployers (6)
-- deployer:bootstrap/applicationset.yaml#ApplicationSet/argocd/apps applies 0 object(s); outside inputs []
-- deployer:bootstrap/applicationset.yaml#ApplicationSet/argocd/apps[apps/backend] applies 2 object(s); outside inputs []
-- deployer:bootstrap/applicationset.yaml#ApplicationSet/argocd/apps[apps/empty] applies 0 object(s); outside inputs []
-- deployer:bootstrap/applicationset.yaml#ApplicationSet/argocd/apps[apps/frontend] applies 2 object(s); outside inputs []
-- deployer:bootstrap/applicationset.yaml#ApplicationSet/argocd/apps[apps/platform] applies 0 object(s); outside inputs []
-- deployer:bootstrap/applicationset.yaml#ApplicationSet/argocd/apps[apps/worker] applies 1 object(s); outside inputs []
+- deployer:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps applies 0 object(s); outside inputs []
+- deployer:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps[apps/backend] applies 2 object(s); outside inputs []
+- deployer:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps[apps/empty] applies 0 object(s); outside inputs []
+- deployer:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps[apps/frontend] applies 2 object(s); outside inputs []
+- deployer:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps[apps/platform] applies 0 object(s); outside inputs []
+- deployer:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps[apps/worker] applies 1 object(s); outside inputs []
 
-## incomplete (0)
+## incomplete (2)
+- apps/platform/monitoring/deployment.yaml: no build, deployer or GitTarget is known to read it
+- apps/platform/monitoring/service.yaml: no build, deployer or GitTarget is known to read it
 
-## edges (30)
-- deployer:bootstrap/applicationset.yaml#ApplicationSet/argocd/apps --produces--> expanded:bootstrap/applicationset.yaml#ApplicationSet/argocd/apps  [generated Applications]
-- doc:apps/backend/deployment.yaml#Deployment/backend/backend --applies--> deployer:bootstrap/applicationset.yaml#ApplicationSet/argocd/apps[apps/backend]  [template.spec.source.path directory]
-- doc:apps/backend/service.yaml#Service/backend/backend --applies--> deployer:bootstrap/applicationset.yaml#ApplicationSet/argocd/apps[apps/backend]  [template.spec.source.path directory]
-- doc:apps/frontend/deployment.yaml#Deployment/frontend/frontend --applies--> deployer:bootstrap/applicationset.yaml#ApplicationSet/argocd/apps[apps/frontend]  [template.spec.source.path directory]
-- doc:apps/frontend/service.yaml#Service/frontend/frontend --applies--> deployer:bootstrap/applicationset.yaml#ApplicationSet/argocd/apps[apps/frontend]  [template.spec.source.path directory]
-- doc:apps/worker/deployment.yaml#Deployment/worker/worker --applies--> deployer:bootstrap/applicationset.yaml#ApplicationSet/argocd/apps[apps/worker]  [template.spec.source.path directory]
-- doc:bootstrap/applicationset.yaml#ApplicationSet/argocd/apps --produces--> deployer:bootstrap/applicationset.yaml#ApplicationSet/argocd/apps  [declares]
-- expanded:bootstrap/applicationset.yaml#ApplicationSet/argocd/apps --produces--> deployer:bootstrap/applicationset.yaml#ApplicationSet/argocd/apps[apps/backend]  [spec.generators[0].git.directories apps/backend]
-- expanded:bootstrap/applicationset.yaml#ApplicationSet/argocd/apps --produces--> deployer:bootstrap/applicationset.yaml#ApplicationSet/argocd/apps[apps/empty]  [spec.generators[0].git.directories apps/empty]
-- expanded:bootstrap/applicationset.yaml#ApplicationSet/argocd/apps --produces--> deployer:bootstrap/applicationset.yaml#ApplicationSet/argocd/apps[apps/frontend]  [spec.generators[0].git.directories apps/frontend]
-- expanded:bootstrap/applicationset.yaml#ApplicationSet/argocd/apps --produces--> deployer:bootstrap/applicationset.yaml#ApplicationSet/argocd/apps[apps/platform]  [spec.generators[0].git.directories apps/platform]
-- expanded:bootstrap/applicationset.yaml#ApplicationSet/argocd/apps --produces--> deployer:bootstrap/applicationset.yaml#ApplicationSet/argocd/apps[apps/worker]  [spec.generators[0].git.directories apps/worker]
-- file:apps/backend/ --controls-discovery--> deployer:bootstrap/applicationset.yaml#ApplicationSet/argocd/apps[apps/backend]  [spec.generators[0].git.directories (the directory existing creates the app)]
-- file:apps/backend/ --controls-discovery--> deployer:bootstrap/applicationset.yaml#ApplicationSet/argocd/apps[apps/backend]  [template.spec.source directory membership]
-- file:apps/backend/deployment.yaml --contains--> doc:apps/backend/deployment.yaml#Deployment/backend/backend
+## edges (31)
+- deployer:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps --produces--> expanded:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps  [generated Applications]
+- doc:apps/backend/deployment.yaml#Deployment.apps/backend/backend --applies--> deployer:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps[apps/backend]  [template.spec.source.path directory]
+- doc:apps/backend/service.yaml#Service/backend/backend --applies--> deployer:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps[apps/backend]  [template.spec.source.path directory]
+- doc:apps/frontend/deployment.yaml#Deployment.apps/frontend/frontend --applies--> deployer:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps[apps/frontend]  [template.spec.source.path directory]
+- doc:apps/frontend/service.yaml#Service/frontend/frontend --applies--> deployer:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps[apps/frontend]  [template.spec.source.path directory]
+- doc:apps/worker/deployment.yaml#Deployment.apps/worker/worker --applies--> deployer:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps[apps/worker]  [template.spec.source.path directory]
+- doc:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps --produces--> deployer:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps  [declares]
+- expanded:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps --produces--> deployer:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps[apps/backend]  [spec.generators[0].git.directories apps/backend]
+- expanded:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps --produces--> deployer:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps[apps/empty]  [spec.generators[0].git.directories apps/empty]
+- expanded:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps --produces--> deployer:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps[apps/frontend]  [spec.generators[0].git.directories apps/frontend]
+- expanded:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps --produces--> deployer:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps[apps/platform]  [spec.generators[0].git.directories apps/platform]
+- expanded:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps --produces--> deployer:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps[apps/worker]  [spec.generators[0].git.directories apps/worker]
+- file:apps/ --controls-discovery--> expanded:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps  [spec.generators[0].git.directories apps/* (a new matching directory creates an Application)]
+- file:apps/backend/ --controls-discovery--> deployer:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps[apps/backend]  [spec.generators[0].git.directories (the directory existing creates the app)]
+- file:apps/backend/ --controls-discovery--> deployer:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps[apps/backend]  [template.spec.source directory membership]
+- file:apps/backend/deployment.yaml --contains--> doc:apps/backend/deployment.yaml#Deployment.apps/backend/backend
 - file:apps/backend/service.yaml --contains--> doc:apps/backend/service.yaml#Service/backend/backend
-- file:apps/empty/ --controls-discovery--> deployer:bootstrap/applicationset.yaml#ApplicationSet/argocd/apps[apps/empty]  [spec.generators[0].git.directories (the directory existing creates the app)]
-- file:apps/empty/ --controls-discovery--> deployer:bootstrap/applicationset.yaml#ApplicationSet/argocd/apps[apps/empty]  [template.spec.source directory membership]
-- file:apps/frontend/ --controls-discovery--> deployer:bootstrap/applicationset.yaml#ApplicationSet/argocd/apps[apps/frontend]  [spec.generators[0].git.directories (the directory existing creates the app)]
-- file:apps/frontend/ --controls-discovery--> deployer:bootstrap/applicationset.yaml#ApplicationSet/argocd/apps[apps/frontend]  [template.spec.source directory membership]
-- file:apps/frontend/deployment.yaml --contains--> doc:apps/frontend/deployment.yaml#Deployment/frontend/frontend
+- file:apps/empty/ --controls-discovery--> deployer:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps[apps/empty]  [spec.generators[0].git.directories (the directory existing creates the app)]
+- file:apps/empty/ --controls-discovery--> deployer:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps[apps/empty]  [template.spec.source directory membership]
+- file:apps/frontend/ --controls-discovery--> deployer:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps[apps/frontend]  [spec.generators[0].git.directories (the directory existing creates the app)]
+- file:apps/frontend/ --controls-discovery--> deployer:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps[apps/frontend]  [template.spec.source directory membership]
+- file:apps/frontend/deployment.yaml --contains--> doc:apps/frontend/deployment.yaml#Deployment.apps/frontend/frontend
 - file:apps/frontend/service.yaml --contains--> doc:apps/frontend/service.yaml#Service/frontend/frontend
-- file:apps/platform/ --controls-discovery--> deployer:bootstrap/applicationset.yaml#ApplicationSet/argocd/apps[apps/platform]  [spec.generators[0].git.directories (the directory existing creates the app)]
-- file:apps/platform/ --controls-discovery--> deployer:bootstrap/applicationset.yaml#ApplicationSet/argocd/apps[apps/platform]  [template.spec.source directory membership]
-- file:apps/platform/monitoring/deployment.yaml --contains--> doc:apps/platform/monitoring/deployment.yaml#Deployment/platform/monitoring
+- file:apps/platform/ --controls-discovery--> deployer:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps[apps/platform]  [spec.generators[0].git.directories (the directory existing creates the app)]
+- file:apps/platform/ --controls-discovery--> deployer:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps[apps/platform]  [template.spec.source directory membership]
+- file:apps/platform/monitoring/deployment.yaml --contains--> doc:apps/platform/monitoring/deployment.yaml#Deployment.apps/platform/monitoring
 - file:apps/platform/monitoring/service.yaml --contains--> doc:apps/platform/monitoring/service.yaml#Service/platform/monitoring
-- file:apps/worker/ --controls-discovery--> deployer:bootstrap/applicationset.yaml#ApplicationSet/argocd/apps[apps/worker]  [spec.generators[0].git.directories (the directory existing creates the app)]
-- file:apps/worker/ --controls-discovery--> deployer:bootstrap/applicationset.yaml#ApplicationSet/argocd/apps[apps/worker]  [template.spec.source directory membership]
-- file:apps/worker/deployment.yaml --contains--> doc:apps/worker/deployment.yaml#Deployment/worker/worker
-- file:bootstrap/applicationset.yaml --contains--> doc:bootstrap/applicationset.yaml#ApplicationSet/argocd/apps
+- file:apps/worker/ --controls-discovery--> deployer:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps[apps/worker]  [spec.generators[0].git.directories (the directory existing creates the app)]
+- file:apps/worker/ --controls-discovery--> deployer:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps[apps/worker]  [template.spec.source directory membership]
+- file:apps/worker/deployment.yaml --contains--> doc:apps/worker/deployment.yaml#Deployment.apps/worker/worker
+- file:bootstrap/applicationset.yaml --contains--> doc:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps
