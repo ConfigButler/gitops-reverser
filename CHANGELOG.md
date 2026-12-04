@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.60.1](https://github.com/ConfigButler/gitops-reverser/compare/v0.60.0...v0.60.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **commitwindow:** a push notice closes no window on a branch without an applier ([#519](https://github.com/ConfigButler/gitops-reverser/issues/519)) ([161dbdd](https://github.com/ConfigButler/gitops-reverser/commit/161dbddcac20d203ebde75202f9320b9fc1dd139))
+
 ## [0.60.0](https://github.com/ConfigButler/gitops-reverser/compare/v0.59.0...v0.60.0) (2026-12-03)
 
 
