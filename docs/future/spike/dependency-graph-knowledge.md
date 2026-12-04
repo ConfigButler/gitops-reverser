@@ -1,0 +1,163 @@
+# Spike 2.0 knowledge: facts, corrected assumptions and pitfalls
+
+What the dependency-graph spike learned along the way, kept apart from the
+[design and plan](../spike-2-0-dependency-graph.md) so that document can describe the current
+state. Read this before changing the graph, so a corrected assumption is not made again. The
+[branch review](dependency-graph-review/README.md) holds the original evidence for the findings it
+raised, at the revision it reviewed.
+
+Each entry says what was assumed, what is true, how it was found, and which test now holds the
+code to it. The tests named here live in [internal/depgraph](../../../internal/depgraph/graph.go)
+and in `internal/git`.
+
+## Assumptions that turned out wrong
+
+### In the graph's design
+
+**"A document's provenance is its dependency."** The graph drew an edge from a document to the
+objects kustomize names it the origin of, and a change to the document followed only those edges.
+Provenance says where an object came from; a dependency is everything that can change it. A patch
+is the origin of nothing, a `replacements` source also changes its target, and a rename changes
+every object that refers to the old name. Found by the branch review (findings 1 and 3), and by
+its relatives while fixing them. Held by the change coverage cases `patch-change`,
+`replacement-source`, `replacement-in-overlay`, `component-replacement`, `origin-stripped` and
+`rename-under-prefix`.
+
+**"An object's origin is the document whose name it contains."** Matching picked one document of
+the origin file by kind and by the rendered name containing the document's name. It ignored the
+namespace and the API group, and `namePrefix: prod-` made `web` render as `prod-web`, the name of
+another document. Two candidates collapsed into one, and the other document reached nothing.
+Found by the review (finding 2). Origins are now exact: identities carry the API group, and
+several candidates are settled by rendering again with each candidate dyed. Held by
+`namespace-collision` and `prefix-collision`, which also require the other document's output to
+stay unreached.
+
+**"Only a document's content can change."** `ChangedNodes` named added and removed documents by
+their new and old identities. A document added to a file, or a renamed one, then had no node in
+the old graph, so nothing was reached: the new object and the objects whose references changed
+were missed. An identity change is a structure change and now also names the file. Held by
+`document-added` and `rename-under-prefix`, and by `TestChangedNodes`.
+
+**"Every output has an origin or a generator."** A patch that removes `metadata.annotations`
+removes kustomize's origin with it. The object then came from no known document. Such an output
+now makes its build cross-object. Held by `origin-stripped`.
+
+**"A file is only consumed through edges the graph draws."** A file no build, deployer or
+GitTarget reads looked the same as a file whose changes affect nothing. It is now a gap: the graph
+cannot say what applies it. Held by `TestUnconsumedFileIsAGap` and the incoming case "a file no
+GitTarget or build reads".
+
+**"A file named `kustomization.yaml` is a build file."** The hostile fixture saves a Flux
+`Kustomization` custom resource under that name; the analyzer's parse treated it as a build and
+the build failed. The graph reads its `apiVersion` and treats it as a document, and it tells the
+renderer seam the same through `TreeRenderOptions.NotABuild`. Held by the `6-hostile` corpus
+export.
+
+**"A `sourceRef` resolves by name."** In `flux-monorepo`, `clusters/staging` and
+`clusters/production` declare same-named objects, and resolving `sourceRef: flux-system` by name
+bound staging's Kustomizations to production's GitRepository. The graph now picks the candidate
+nearest in the tree, which is a stopgap; deployment context is still missing (plan, Next).
+
+**"The writer's `unmodelled:` features are what the graph cannot follow."** A build's caption
+lists the features the writer does not author, such as `namePrefix` or `configMapGenerator-name-hash`.
+That is not the graph's question. The graph keeps its own list of per-object kustomization fields,
+and a build with any other field is cross-object. A `namePrefix` build stays precise; a
+`replacements` build does not. Held by `per-object-transformers` and `TestCrossObjectFeatures`.
+
+### In the checks
+
+**"Never skipping a pair the reference calls dependent proves the graph complete."** The 36 pairs
+edit no patch, no replacement source and no colliding name, so the result could not see the misses
+above, and the reference shared one of them. The change coverage cases are now a second,
+independent check that needs no windows.
+
+**"A read set says when the reference must replan."** `incoming` skipped the replan when a commit
+touched none of the files the window's plan read. A file that did not exist was never read, so a
+new `.gittargetignore` hiding the window's file looked harmless to both the reference and the
+graph, while replanning refuses the write. Found by the review. The reference now replans every
+incoming commit. Held by `TestPlannedOutputSpike_IncomingIgnoreFile` (the read set says "not
+read", the replan fails) and the selection case "a .gittargetignore hiding the window's file".
+
+**"76 ms against 1.17 s is the graph's speedup."** The graph's timer starts after both candidates
+are planned, as if plans were cached; the reference's time includes planning. The ratio is not an
+end-to-end speedup. Found by the review.
+
+**"A plain-folder window writes to the file it names in a refusal."** The refusal for the
+ignore-file case names `team-a/configmaps/settings.yaml`. A probe shows the plan edits
+`teams/a/settings.yaml`, the existing file. Do not read the path in that message as the edited
+file.
+
+### In kustomize and the analyzer, measured
+
+**"A merging generator changes the name others refer to."** A `configMapGenerator` with
+`behavior: merge` or `replace` keeps the resource's name, with no hash suffix, also with
+`disableNameSuffixHash: false` set. No reference changes, so it is per-object. Held by
+`merging-generator`, which requires the Deployment that refers to the ConfigMap to stay
+unreached.
+
+**"An origin naming a builtin means a generated object."** When a patch removes an object's
+annotations, kustomize writes a new origin naming the kustomization and `PatchTransformer`. Read
+naively, the object looked generated. Only a builtin whose name ends in `Generator` counts. Held by
+`origin-stripped`.
+
+**"The analyzer records the generator of every generated object."** `GeneratedIn` is set only for
+`configMapGenerator` output, which is all the writer needs. A `secretGenerator` Secret looked like
+an object with no origin, and made the `kustomize-overlays` overlay cross-object. The renderer
+seam now reports `GeneratedBy` for every generator. Held by the `kustomize-overlays` export.
+
+**"Every render target can be built."** The analyzer's render targets include a `kind: Component`
+directory, which kustomize applies only inside the build that includes it. Building it alone fails.
+`TreeRenderer.RenderTargets` leaves components out; the analyzer's own `renderTargets`, which the
+writer uses, still lists them. Held by `component-replacement`.
+
+## Facts verified, so not to re-derive
+
+- An inline `postBuild.substitute` variable overrides every `substituteFrom` source, and a label
+  or an annotation `kustomize.toolkit.fluxcd.io/substitute: disabled` skips the object
+  (kustomize-controller, `pkg/kustomize/kustomize_varsub.go`). A `substituteFrom` source has two
+  influences: its existence (a missing, non-optional source fails the whole apply) and its values
+  (only objects carrying a token it can fill).
+- Kustomize can build a base that a root also includes. The analyzer's render roots are only the
+  kustomizations no other kustomization references, so a deployer that applies an included
+  directory needs its own build; the graph's `render` does this.
+- Kustomize keeps an annotation a source document carries through the build unless a transformer
+  removes it. The traced-origin render relies on this, and falls back to linking every candidate
+  when the annotation does not arrive.
+- The analyzer reads only the `path` of kustomize's origin annotation, which names a file, not a
+  document. Several documents of one kind in one file are therefore ambiguous by origin alone.
+- A Flux `Kustomization` saved as `kustomization.yaml` is a document, not a build file.
+
+## Open observations
+
+- **A write to a file a new kustomization stops listing.** Over `teams/a` with `settings.yaml` and
+  `other.yaml`, a commit adding a `kustomization.yaml` that lists only `other.yaml` leaves the
+  window's plan unchanged: it still edits `teams/a/settings.yaml`. The reference calls the window
+  not influenced, although the file it edits is no longer deployed. With a kustomization listing
+  `settings.yaml` instead, the reference calls it influenced. Which answer is right depends on
+  what the reference's view treats as deployed; decide that before adding the case to the tests.
+- **The analyzer's `renderTargets` lists components.** It costs the writer nothing today, because
+  a component directory holds no resources it writes. A separate change can decide whether the
+  writer should drop them too.
+- **A substituted folder can be written back over its token.** The baseline accepts
+  `flux-cluster-inputs/apps/frontend` as a kustomize folder although its Deployment carries
+  `${region}`. Only the render-versus-live fence keeps the live, substituted value from being
+  written over the token, and no test covers that case.
+
+## Pitfalls
+
+- `name: n` in a YAML fixture parses as the boolean `false`, and `name: y` as `true` (YAML 1.1), so
+  the object has no name. Use longer names in fixtures and probes.
+- The analyzer's `groupOf("v1")` returns `"v1"`, not the empty core group. The graph's copy in
+  `internal/depgraph/helpers.go` returns `""`; do not swap one for the other.
+- A probe can run inside a package without touching its files: write the test to the scratchpad
+  and load it with `go test -overlay`, as the
+  [review's reproduction](dependency-graph-review/reproduce.md) does.
+- The Mermaid drawings were not rendered locally: installing the Mermaid CLI from npm was refused
+  in this environment. Preview them with the Mermaid extension the workspace recommends, or on
+  GitHub, after changing the drawing code.
+- The repository has no `nolint` for `gocognit` or `cyclop`: split a function instead.
+- `golangci-lint`'s `exhaustive` checks map literals as well as switches: build an enum-keyed map
+  with `make`, and use `if` for a partial match on a node kind.
+- `task fmt` does not fix `golines`: wrap long lines by hand before `task lint`.
+- `hack/doccheck` reads tracked files: stage a new file before `task lint-docs` links to it.
+- Vale's house style wants American spelling in prose, such as "labeled" with one "l".
