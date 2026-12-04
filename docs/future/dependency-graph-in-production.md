@@ -1,6 +1,7 @@
 # The dependency graph in production: implications
 
-Status: analysis, 2026-12-04. Nothing here is implemented. It follows
+Status: analysis, 2026-12-04, revised after the second round of the spike. Nothing here is
+implemented. It follows
 [Spike 2.0](spike-2-0-dependency-graph.md), whose steps 1 to 4 and the re-render rule ran as
 experimental code in [internal/depgraph](../../internal/depgraph/graph.go). This document asks
 what adopting that graph would change in the operator, which code it would replace, and in which
@@ -14,8 +15,9 @@ token heuristic, a render of every root, or "everything". A per-branch graph ans
 the tree before and after a change, and settles by re-rendering where an answer would otherwise be
 too wide. Adopting it would:
 
-- **replace** the hand-written footprint proofs, the read-scope walk and the fan-in count, and the
-  `${...}` token heuristic for substituted folders;
+- **replace** the hand-written footprint proofs, the read-scope walk, the token heuristic for
+  substituted folders (`${...}`), and the way the fan-in count is computed. The fan-in refusal
+  itself stays: it is a write policy, not a dependency question (below);
 - **shrink** the render verification of every flush to the roots a flush reaches;
 - **add** what nothing computes today: which paths a pulled commit changed, which windows and
   appliers that reaches, and which applier consumes a `GitTarget`'s folder;
@@ -26,6 +28,12 @@ Roughly 1,500 to 2,500 lines of production code are candidates for deletion or l
 The graph package itself is about 2,900 lines, so the codebase does not shrink much. What shrinks is
 the number of separate models of one question, and the number of windows and appliers serialized
 or disturbed without cause.
+
+What it would not do is turn six policies into one. The graph centralizes the dependency facts the
+six parts each approximate; window independence, safe placement, the fan-in refusal and render
+fidelity still enforce different policies over those facts. And it would not replace any of them at
+once: the route below starts with the graph running beside today's checks, recording where they
+disagree, and lets a check go only once that record and the tests agree.
 
 ## What the graph gives, in one paragraph
 
@@ -81,7 +89,10 @@ how many render roots reach each file, which `fanInPrecondition` in
 reachability walk the graph already does, and the graph does it across `GitTarget`s: a base read by
 an overlay of another `GitTarget` is one root inside each target's scan, so today's fan-in count
 misses it, and only the whole-branch "unknown everywhere" footprint keeps the two serial. The read
-scope walk and the count would go; `renderRoots` and `renderTargets` in
+scope walk and the way the count is computed would go; the refusal stays. `fanInPrecondition`
+protects a shared source file from an edit in place even when no other window competes: that is a
+write boundary, and the graph only supplies the number of render roots that read the file.
+`renderRoots` and `renderTargets` in
 [override_chain.go](../../internal/manifestanalyzer/override_chain.go) would be shared with the
 graph rather than duplicated. The write jail (`writeSubdir`) is policy and stays.
 
@@ -135,10 +146,11 @@ of the same GitRepository, could narrow to the ones that apply the same folder.
 `scanRenderScope` is called by `planBatch`, by the footprint index, by the layout rescan in
 [refresh.go](../../internal/git/refresh.go), and twice per resync; each walks the folder afresh,
 and building a store renders every root. The footprint index goes stale on every own commit. A
-per-branch graph, built structure-only and eagerly, with renders memoized by the hash of the files a
-root reads, is the one cache these share. The spike measured the render seam at 3 ms per root once
-it parsed the tree once; the writer's own render path still parses and writes the whole scan per
-root, which is worth measuring on its own (see the
+per-branch graph kept with `Update`, which re-renders only the builds a commit reaches and reuses the
+rest, is the one cache these share; a build's recorded reads say exactly which files it depends
+on. The spike measured the render seam at 3 ms per root once it parsed the tree once; the writer's
+own render path still parses and writes the whole scan per root, which is worth measuring on its
+own (see the
 [knowledge file](spike/dependency-graph-knowledge.md#open-observations)).
 
 ### Unaffected
@@ -170,31 +182,41 @@ In order of what a user notices:
 
 ## What it costs, and what must stay conservative
 
-- **Build cost.** A fully rendered graph of 1,808 files takes 1.2 s; structure only, 134 ms. A
-  per-commit rebuild is affordable structure-only; renders must be memoized per root and done on
-  demand, or the commit path pays the full build.
-- **Gaps remain.** Helm releases, ResourceSets, remote bases, unbound sources and files no one
-  reads are gaps. A change that reaches one falls back to today's answer, so the conservative paths
+- **Build cost.** A graph of 1,808 files takes 1.8 s to build fresh: every root renders three times
+  (plain, dyed, and recording what kustomize reads). `Update` after one value change takes 0.5 s,
+  rendering only the builds the change reaches. It still builds the structure and resolves every
+  reference again, which is the next cost to make incremental. The first round's graph without
+  renders is gone: it could not see a deployer a build changes.
+- **Gaps remain, and more of them now.** Charts, `ResourceSet`s, Argo CD plugins and kustomize
+  options, `.argocd-source` overrides, generators other than git directories, a parent's Flux
+  `patches` that may rewrite a child, remote bases, unbound sources and files no one reads are
+  gaps. A change that reaches one falls back to today's answer, so the conservative paths
   (serialize, render everything, close everything) remain as the fallback, not as the default.
-- **Deployment context.** Same-named objects in two cluster folders are still told apart by a
-  nearest-in-tree heuristic (spike plan, item 6). A graph that skips work across cluster folders
-  needs objects keyed by the cluster they land on first.
-- **A deployer's definition is coarse.** A label on a Flux `Kustomization` still reaches everything
-  it applies. That over-reaches; it never misses.
-- **The safeguards become production tests.** The corpus coverage run, the model test and the
-  step-2 invariant ("never skip a pair the reference calls dependent") move from spike to the
-  regular suite; the reference (`planCandidate`, `RenderedView`) moves with them as the oracle.
+  Over the corpus, half of all changes fall back; each gap modeled is precision.
+- **Deployment context.** References still resolve to the nearest candidate in the tree. Chains now
+  name the entry a deployer runs under, which is the key a graph needs before it skips work across
+  cluster folders.
+- **The safeguards become production tests.** The scenarios, the generated structures, the corpus
+  coverage against the output model, the faults, the model test and the step-2 invariant ("never
+  skip a pair the reference calls dependent") move from spike to the regular suite; the reference
+  (`planCandidate`, `RenderedView`) moves with them.
+- **The tests are a model, not the evidence.** They found what the first round missed, but they
+  share two definitions with the graph (what an entry is, how a chain is named), and the output
+  model computes only the deployers it knows. Production traffic, compared in shadow mode, is the
+  evidence that decides whether a check can go.
 
 ## A route in, with what each step deletes
 
-The suite around window concurrency, render verification and appliers is large, so each step can
-replace rather than run beside the old code, and lean on the existing tests for behavior.
+Every step runs beside the code it would replace first, and records where the two disagree. A
+step deletes code only when that record and the tests agree: a review of the first round found five
+changes the graph missed that the tests of the day passed, so the existing suite is not enough on
+its own.
 
 | Step | What changes | What goes |
 | --- | --- | --- |
-| A. The graph in production | `internal/depgraph` without its test scaffolding, one graph per branch worker, structure-only and rebuilt per own commit, renders memoized | Nothing yet; the spike's `RenderedView` and `planCandidate` become the oracle of its tests |
+| A. The graph in production, in shadow mode | `internal/depgraph` without its test scaffolding, one graph per branch worker kept with `Update` per commit; every decision it would make is logged beside the one today's code makes | Nothing yet; the spike's tests and `RenderedView` and `planCandidate` move with it |
 | B. Verification through `Settle` | `renderPrecondition` re-renders reached roots, with a gap meaning all | The loop over every render target in `render_verify.go` |
-| C. Footprints from the graph | Admission compares event touch sets over the graph | Most of `footprint.go`, the proof half of `window_admission.go`, the fan-in count and read-scope walk |
+| C. Footprints from the graph | Admission compares event touch sets over the graph | Most of `footprint.go`, the proof half of `window_admission.go`, how the fan-in count is computed (the refusal stays), and the read-scope walk |
 | D. Incoming commits and appliers | A pull diffs trees; windows and appliers are chosen by reach; claims are checked against `applies` edges | The branch-wide push-hint close and `ForeignCommit` for all |
 | E. Substitution from the graph | The fidelity gate asks the graph | `render_fidelity.go`, most of the gate's guessing |
 

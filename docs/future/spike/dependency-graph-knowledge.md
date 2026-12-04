@@ -82,6 +82,64 @@ That is not the graph's question. The graph keeps its own list of per-object kus
 and a build with any other field is cross-object. A `namePrefix` build stays precise; a
 `replacements` build does not. Held by `per-object-transformers` and `TestCrossObjectFeatures`.
 
+**"Equal content settles a node, at whatever stage."** `Settle` stopped at a rendered object that
+both revisions held the same. A parent Flux `Kustomization` then substitutes into that object
+before it lands, so what the cluster gets changed while the rendered object did not. A node may
+settle only if its fingerprint covers everything downstream reads from it. Found by the review of
+`a1b05229` (finding 1). A deployer's transforms now end at applied nodes, fingerprinted from the
+transform's inputs. Held by `after-render/parent-substitutes-child` and the fault
+`transforms-on-rendered`.
+
+**"A deployer is its document."** Deployers were read from their source documents. A kustomize
+patch can move an `Application` to another path, and a parent's substitution can rewrite a child's
+spec; the cluster runs the patched, substituted object. Found by the review (finding 4). Deployers
+now run as instances from their entries, keyed by chain. Held by `review/patched-argo-path`,
+`rendered-deployers/*` and the fault `source-declarations`.
+
+**"A graph without renders is the safe cheap graph."** The first round measured it as sound over
+the corpus, and the production plan built on it. It cannot see a deployer a build changes, so it
+was sound only because the corpus had no such deployer. Removed; `Update` is the cheap path.
+
+**"A list of kustomization fields names every input."** It forgot `configurations`, and the legacy
+`patchesStrategicMerge` and `patchesJson6902`, which `FixKustomization` leaves where they are. Found
+by the review (finding 2) and by the recorded-reads check. The graph now also draws what kustomize
+recorded reading, and `TestRecordedReadsAreListed` and `TestKustomizationFieldsClassified` keep the
+list itself complete.
+
+**"Components are one level deep."** A component's features run over the build that includes it,
+and so do those of every component it includes. Found by the review (finding 3). Held by
+`nesting/*` and the fault `shallow-components`.
+
+**"Reaching opaque output is an answer."** A `ResourceSet`'s output was a node a change reached,
+with nothing to say the answer was incomplete. Opaque output now carries a gap, and so does a chart
+no deployer renders. Found by the review (finding 5). Held by `boundaries/*` and the fault
+`no-opaque-gap`.
+
+**"Existence is content."** A node whose content is the same in both revisions was settled even
+when what decides whether it exists changed: a document that becomes an entry, a build that becomes
+a render target while rendering the same objects. A node reached through a controls-discovery edge
+is never settled. Found by the output model and the generator. Held by
+`structure/root-application-removed`, `structure/included-build-becomes-render-target` and the
+faults `no-forced-settle` and `no-render-target-status`.
+
+**"Whether a deployer is applied by hand is a fact of its document."** It is decided elsewhere: by
+the deployers that apply it, and by the builds that read it. Deleting an app-of-apps root, or a
+cluster root's dropping one entry, makes documents nothing changed into entries. Found by the
+output model over the corpus. Held by `structure/loose-deployer-becomes-entry` and the faults
+`no-entry-promotion` and `no-entry-reads`.
+
+**"The members of a generated kustomization are separate."** Flux decodes every file under a path
+without a kustomization and builds them as one: one it cannot decode fails them all. Found by the
+output model. Held by `structure/flux-generated-member-breaks` and the fault `no-generated-set`.
+
+**"A file read whole changes as a file."** `ChangedNodes` names a changed document, not its file,
+so an edge from a patch or a chart template file to its reader was never walked. Found by the
+scenarios. Each document now has its file's edges. Held by the fault `no-whole-file-routing`.
+
+**"A build a change does not reach can be reused."** `Update` reused the render of every build the
+change did not reach, and a resource document reaches its rendered objects by provenance, never the
+build. Found by the check that `Update` equals `New`. Held by the fault `stale-renders`.
+
 ### In the checks
 
 **"Never skipping a pair the reference calls dependent proves the graph complete."** The 36 pairs
@@ -137,6 +195,22 @@ ignore-file case names `team-a/configmaps/settings.yaml`. A probe shows the plan
 `teams/a/settings.yaml`, the existing file. Do not read the path in that message as the edited
 file.
 
+**"An oracle written from the controllers' documentation is independent of the graph."** It read
+deployers from their source documents, as the graph did, so the graph's blind spot was its own.
+Found by the review of `a1b05229`. The output model now runs Flux's own generator and substitution,
+and every deployer as the cluster holds it.
+
+**"A mutation that changes nothing the oracle sees changed nothing."** The oracle returned no output
+for a chart or a `ResourceSet`, and a change to one counted as `none`. An output the model does not
+compute is now `unobserved`, and only a fallback covers a change to it.
+
+**"More seeds explore more."** The random model drew from a fixed layout, so more seeds explored
+combinations of the same structure. The structure generator composes the layout itself; its first
+1,000 sequences found five misses the corpus and the scenarios had not.
+
+**"An error message is a value."** The model's Flux errors held the temporary directory, which
+differs per run, so an unrelated commit "changed" a failing deployer. Error values are normalized.
+
 ### In kustomize and the analyzer, measured
 
 **"A merging generator changes the name others refer to."** A `configMapGenerator` with
@@ -179,6 +253,22 @@ writer uses, still lists them. Held by `component-replacement`.
 - Settling by re-rendering is sound over the corpus: no object settled whose output changed, in
   1,739 mutations. What it leaves widened is mostly a deployer's definition, which the graph does
   not render.
+
+- Flux's generator (`fluxcd/pkg/kustomize` v1.46) works only on disk: `GenerateManifest` reads the
+  path through a secure on-disk filesystem, and there is no option for another. Its `Build` resets
+  kustomize's global OpenAPI schema, which races with builds in other goroutines; the output model
+  builds with the analyzer's renderer instead.
+- `GenerateManifest` fails when a file under a path without a kustomization holds a document
+  without a name, such as a renamed kustomization file: the whole Kustomization fails.
+- Flux substitutes with `fluxcd/pkg/envsubst` in non-strict mode by default: a variable no source
+  sets becomes empty. Later `substituteFrom` sources override earlier ones.
+- kustomize reads every name a kustomization file may have (`kustomization.yaml`,
+  `kustomization.yml`, `Kustomization`) by reading it; a read that fails is a probe of the
+  directory, not a dependency on a file.
+- kustomize stops reading at the first error, so the files a failed build recorded reading are a
+  prefix of what it lists.
+- `FixKustomization` moves `bases` into `resources`, but not the legacy patch fields:
+  `FixKustomizationPreMarshalling` does, and it needs a filesystem.
 
 ## Open observations
 
@@ -232,3 +322,7 @@ writer uses, still lists them. Held by `component-replacement`.
 - `task fmt` does not fix `golines`: wrap long lines by hand before `task lint`.
 - `hack/doccheck` reads tracked files: stage a new file before `task lint-docs` links to it.
 - Vale's house style wants American spelling in prose, such as "labeled" with one "l".
+- `unstructured.NestedMap` deep-copies, and panics on a rendered object, which holds Go `int`s.
+  Read a rendered object with `NestedFieldNoCopy` (the graph's `nested`).
+- doccheck resolves a path in a Go comment from the repository root: write
+  `internal/depgraph/testdata/...`, not `testdata/...`.
