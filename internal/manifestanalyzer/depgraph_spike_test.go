@@ -12,6 +12,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/ConfigButler/gitops-reverser/internal/git/manifestedit"
 )
 
 // Spike 2.0 tests: docs/future/spike-2-0-dependency-graph.md. Throwaway with depgraph_spike.go.
@@ -164,4 +166,32 @@ func TestArgoGlob(t *testing.T) {
 	assert.False(t, argoGlob("", "a.yaml", false))
 	assert.True(t, argoGlob("{*.yml,*.yaml}", "sub/a.yaml", false))
 	assert.False(t, argoGlob("sub/*.json", "sub/a.yaml", false))
+}
+
+// ChangedNodes addresses a change at the document when it can, and at the file when it cannot.
+func TestChangedNodes(t *testing.T) {
+	cm := func(name, color string) string {
+		return "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: " + name + "\n  namespace: a\ndata:\n  color: " +
+			color + "\n"
+	}
+	kust := "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - all.yaml\n"
+	before := []manifestedit.FileContent{
+		{Path: "all.yaml", Content: []byte(cm("x", "blue") + "---\n" + cm("y", "blue"))},
+		{Path: "kustomization.yaml", Content: []byte(kust)},
+		{Path: "comment.yaml", Content: []byte(cm("z", "blue"))},
+		{Path: "gone.yaml", Content: []byte(cm("g", "blue"))},
+	}
+	after := []manifestedit.FileContent{
+		{Path: "all.yaml", Content: []byte(cm("x", "red") + "---\n" + cm("y", "blue"))},
+		{Path: "kustomization.yaml", Content: []byte(kust + "  - new.yaml\n")},
+		{Path: "comment.yaml", Content: []byte("# a comment\n" + cm("z", "blue"))},
+		{Path: "new.yaml", Content: []byte(cm("fresh", "blue"))},
+	}
+	assert.Equal(t, []string{
+		"doc:all.yaml#ConfigMap/a/x",
+		"doc:gone.yaml#ConfigMap/a/g",
+		"doc:new.yaml#ConfigMap/a/fresh",
+		"file:comment.yaml",
+		"file:kustomization.yaml",
+	}, ChangedNodes(before, after))
 }

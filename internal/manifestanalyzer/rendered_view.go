@@ -4,6 +4,7 @@ package manifestanalyzer
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path"
 
@@ -17,12 +18,17 @@ import (
 // whatever the bytes and the document order: the planned-output spike compares the trees two
 // commit orders leave behind (docs/future/commit-window-use-cases.md, "How windows find overlap").
 //
-// A key is "<render root>|<kind>|<namespace>|<name>" for an object a kustomize render root builds,
-// and "<file>|<kind>|<namespace>|<name>" for a document of a YAML file no render root reads. The
-// value is the object as canonical JSON. A root that does not build is an error: a view that
-// skipped it would call two trees equal that deploy different things.
+// A key is "<render root>|<kind>.<group>|<namespace>|<name>" for an object a kustomize render root
+// builds, and "<file>|<kind>.<group>|<namespace>|<name>" for a document of a YAML file no render
+// root reads; the group is empty for the core group. The value is the object as canonical JSON.
+//
+// Two cases make the view an error rather than an answer, because a view that absorbed them would
+// call two trees equal that deploy different things: a root that does not build, and one object
+// identity (group, kind, namespace, name) deployed twice, from two roots, two files or one file.
+// Without the group, a Flux Kustomization and a kustomize.config.k8s.io one, or two kinds of the
+// same name in different groups, would overwrite each other silently.
 func RenderedView(files []manifestedit.FileContent) (map[string]string, error) {
-	view := map[string]string{}
+	v := renderedView{view: map[string]string{}, from: map[string]string{}}
 	reached := map[string]struct{}{}
 	kusts := parseKustomizations(files)
 	for _, root := range renderTargets(kusts) {
@@ -34,7 +40,7 @@ func RenderedView(files []manifestedit.FileContent) (map[string]string, error) {
 			if ro.OriginPath != "" {
 				reached[ro.OriginPath] = struct{}{}
 			}
-			if err := addToView(view, root, ro.Object); err != nil {
+			if err := v.add(root, ro.Object); err != nil {
 				return nil, err
 			}
 		}
@@ -48,39 +54,55 @@ func RenderedView(files []manifestedit.FileContent) (map[string]string, error) {
 		if _, ok := inputs[p]; ok || !isYAMLPath(p) {
 			continue
 		}
-		if err := addDocumentsToView(view, p, f.Content); err != nil {
+		if err := v.addDocuments(p, f.Content); err != nil {
 			return nil, err
 		}
 	}
-	return view, nil
+	return v.view, nil
 }
 
-// addDocumentsToView adds every object document of a plain YAML file, keyed by the file.
-func addDocumentsToView(view map[string]string, file string, content []byte) error {
+// renderedView accumulates a view, and the scope each deployed identity came from.
+type renderedView struct {
+	view map[string]string
+	from map[string]string
+}
+
+// addDocuments adds every object document of a plain YAML file, keyed by the file. A document
+// without a kind is not an object (a values file, a build directive) and is not deployed.
+func (v renderedView) addDocuments(file string, content []byte) error {
 	for i := range manifestedit.DocumentCount(content) {
 		body, ok := manifestedit.DocumentBody(content, i)
 		if !ok {
 			continue
 		}
 		obj := &unstructured.Unstructured{}
-		if err := yaml.Unmarshal(body, &obj.Object); err != nil || len(obj.Object) == 0 {
+		if err := yaml.Unmarshal(body, &obj.Object); err != nil || obj.GetKind() == "" {
 			continue
 		}
-		if err := addToView(view, file, obj); err != nil {
+		if err := v.add(file, obj); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func addToView(view map[string]string, scope string, obj *unstructured.Unstructured) error {
+func (v renderedView) add(scope string, obj *unstructured.Unstructured) error {
 	raw, err := json.Marshal(obj.Object)
 	if err != nil {
 		return err
 	}
-	view[fmt.Sprintf("%s|%s|%s|%s", scope, obj.GetKind(), obj.GetNamespace(), obj.GetName())] = string(raw)
+	gvk := obj.GroupVersionKind()
+	identity := fmt.Sprintf("%s.%s|%s|%s", gvk.Kind, gvk.Group, obj.GetNamespace(), obj.GetName())
+	if prev, dup := v.from[identity]; dup {
+		return fmt.Errorf("%w: %s from %s and %s", errDuplicateIdentity, identity, prev, scope)
+	}
+	v.from[identity] = scope
+	v.view[scope+"|"+identity] = string(raw)
 	return nil
 }
+
+// errDuplicateIdentity refuses a view in which one object is deployed twice.
+var errDuplicateIdentity = errors.New("one object identity is deployed twice")
 
 // generatorInputPaths is every file a configMapGenerator reads, slash-relative to the tree.
 func generatorInputPaths(kusts map[string]*kustomizationDoc) map[string]struct{} {

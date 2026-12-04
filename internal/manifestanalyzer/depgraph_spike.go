@@ -23,6 +23,7 @@ package manifestanalyzer
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"path"
@@ -346,25 +347,102 @@ func docKey(file string, obj *unstructured.Unstructured, index int) string {
 func (b *depBuilder) addDocuments() {
 	for _, f := range b.files {
 		p := filepathToSlash(f.Path)
-		if !isYAMLPath(p) || (isKustomizationFile(p) && !isFluxKustomizationCR(f.Content)) {
+		if !holdsDocuments(p, f.Content) {
 			continue
 		}
 		fileID := b.g.node(DepFile, p)
-		for i := range manifestedit.DocumentCount(f.Content) {
-			body, ok := manifestedit.DocumentBody(f.Content, i)
-			if !ok {
-				continue
-			}
-			obj := &unstructured.Unstructured{}
-			if err := yaml.Unmarshal(body, &obj.Object); err != nil || obj.GetKind() == "" {
-				continue
-			}
-			id := b.g.node(DepDocument, docKey(p, obj, i))
-			b.g.edge(fileID, id, EdgeContains, "")
-			b.docs = append(b.docs, depDoc{id: id, file: p, obj: obj})
-			b.objects[id] = obj
+		for _, d := range parseDocuments(p, f.Content) {
+			b.g.node(DepDocument, strings.TrimPrefix(d.id, string(DepDocument)+":"))
+			b.g.edge(fileID, d.id, EdgeContains, "")
+			b.docs = append(b.docs, d)
+			b.objects[d.id] = d.obj
 		}
 	}
+}
+
+// holdsDocuments reports whether a file is read as documents: YAML that is not a build file.
+func holdsDocuments(p string, content []byte) bool {
+	return isYAMLPath(p) && (!isKustomizationFile(p) || isFluxKustomizationCR(content))
+}
+
+// parseDocuments reads every document of a file that carries a kind, with its node ID.
+func parseDocuments(p string, content []byte) []depDoc {
+	var out []depDoc
+	for i := range manifestedit.DocumentCount(content) {
+		body, ok := manifestedit.DocumentBody(content, i)
+		if !ok {
+			continue
+		}
+		obj := &unstructured.Unstructured{}
+		if err := yaml.Unmarshal(body, &obj.Object); err != nil || obj.GetKind() == "" {
+			continue
+		}
+		out = append(out, depDoc{id: string(DepDocument) + ":" + docKey(p, obj, i), file: p, obj: obj})
+	}
+	return out
+}
+
+// ChangedNodes names what changed between two revisions of a tree, as precisely as the graph can
+// address it: the documents whose content changed, appeared or went away, or the whole file when
+// the file holds no documents (a build file, a generator input) or its documents did not change
+// although its bytes did (a comment, an unparsed part). A new file is named by its path, which no
+// graph of the old revision holds; its build file changing too is what reaches the build.
+func ChangedNodes(before, after []manifestedit.FileContent) []string {
+	old, cur := contentByPath(before), contentByPath(after)
+	paths := map[string]struct{}{}
+	for p := range old {
+		paths[p] = struct{}{}
+	}
+	for p := range cur {
+		paths[p] = struct{}{}
+	}
+	set := map[string]struct{}{}
+	for p := range paths {
+		a, inOld := old[p]
+		c, inCur := cur[p]
+		if inOld && inCur && bytes.Equal(a, c) {
+			continue
+		}
+		docs := changedDocuments(p, a, c)
+		if len(docs) == 0 {
+			set[string(DepFile)+":"+p] = struct{}{}
+		}
+		for _, d := range docs {
+			set[d] = struct{}{}
+		}
+	}
+	return depKeys(set)
+}
+
+// changedDocuments compares the documents of two versions of one file, by identity.
+func changedDocuments(p string, before, after []byte) []string {
+	if !holdsDocuments(p, before) && !holdsDocuments(p, after) {
+		return nil
+	}
+	canonical := func(content []byte) map[string]string {
+		out := map[string]string{}
+		for _, d := range parseDocuments(p, content) {
+			raw, err := json.Marshal(d.obj.Object)
+			if err != nil {
+				raw = nil
+			}
+			out[d.id] = string(raw)
+		}
+		return out
+	}
+	a, c := canonical(before), canonical(after)
+	var out []string
+	for id, v := range c {
+		if a[id] != v {
+			out = append(out, id)
+		}
+	}
+	for id := range a {
+		if _, ok := c[id]; !ok {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // addBuilds adds every kustomization directory and what it reads. It reads the kustomization

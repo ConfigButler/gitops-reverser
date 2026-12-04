@@ -307,12 +307,74 @@ One observation for the writer, recorded rather than acted on: the baseline acce
 `${region}`. A live Deployment shows the substituted region. Only the render-versus-live fence
 keeps that value from being written back over the token, and no test covers that case yet.
 
+### Step 2: graph-selected checks beside the reference
+
+[depgraph_selection_spike_test.go](../../internal/git/depgraph_selection_spike_test.go) runs a
+graph check beside the planned-output reference of
+[the first spike](commit-window-use-cases.md#first-results-2026-12-03), on the same pairs and
+incoming commits, and on a sweep that pairs six writes of a mixed tree with each other, with and
+without a pinned overlay tag. The graph is built over the base tree, and each window's plan alone
+is the input a window keeps anyway.
+
+A window **touches** the documents its plan changes (a whole file only when no document changed,
+as for a build file or a new file), the objects its events name as its `GitTarget` deploys them,
+and the identities of those events. The identities stay touched when the plan alone changes
+nothing, so the #505 window that asks for the base's current tag keeps its dependency. A window
+**reaches** what it touches plus every node the graph says a change to its changed nodes can
+affect. The replan is needed when either window reaches what the other touches; otherwise the
+graph skips it. `ChangedNodes` in [depgraph_spike.go](../../internal/manifestanalyzer/depgraph_spike.go)
+compares two revisions document by document, which is step 1 of [Traversing a change](#traversing-a-change).
+
+| | Pairs | Graph skips | Graph checks, reference dependent | Graph checks, reference independent |
+| --- | --- | --- | --- | --- |
+| The first spike's six pairs | 6 | 3 | 1 | 2 |
+| Sweep, overlay unpinned | 15 | 10 | 3 | 2 |
+| Sweep, overlay pins the tag | 15 | 10 | 1 | 4 |
+| **Total** | **36** | **23** | **5** | **8** |
+
+The graph never skipped a pair the reference calls dependent, and it skipped 23 of 36 replans. The
+plain-file pair, the two files under one kustomization (G2) and the two documents of one file (G1)
+are skipped. A read set keeps G1 and G2 serial, because the scan reads the whole render scope. For
+the five incoming commits, the graph skips the commit to another file of the window's kustomize
+folder, which the read set sends to a replan, and checks the three that touch what the window
+deploys.
+
+The graph's own time was 76 ms for all 36 pairs, including one graph build per pair, against
+1.17 s for the reference. A graph build renders each root twice (plain and dyed), so it is about
+the cost of one candidate. The saving is the five other candidates of a pair check.
+
+The eight checks the reference did not need fall into two groups, and each names the evidence a
+narrower rule would need:
+
+- **A shadowed field.** A base image change reaches the overlay's Deployment in the graph,
+  although the overlay pins the tag. The dye already says the overlay's `images:` entry supplies
+  the tag. Skipping needs a field-level change set and the rule "every changed field of this
+  document is supplied by another node in this render". Keep the base-to-overlay edge, as
+  [Sharing storage and sharing influence](#sharing-storage-and-sharing-influence) says, and record
+  the narrower proof beside it.
+- **A structure change.** A create appends to `resources:`, so `kustomization.yaml` changes, and
+  the graph invalidates every output of the build. Skipping needs evidence that an append changes
+  no existing output, such as a re-render of the build compared object by object. That is the
+  narrower invalidation [Revisions and invalidation](#revisions-and-invalidation) asks to prove
+  before it is used.
+
+The step also fixed two identity gaps in the reference itself.
+[RenderedView](../../internal/manifestanalyzer/rendered_view.go) keyed objects by kind without the
+API group, so a Flux `Kustomization` and another group's `Kustomization` of the same name
+overwrote each other. It also let one object deployed from two files or two roots overwrite itself
+silently. Keys now carry the group, a duplicate identity makes the view an error, and a document
+without a kind is no longer an object. Still open in the reference: it compares only the
+`GitTarget`s a test names, so a third render root reading a changed file goes unseen. The graph's
+shared-sources query names those roots, and the reference should compare all of them.
+
 ### Next
 
 1. Key deployed objects and cluster inputs by deployment context, derived from the bootstrap chain
    and the destination, and drop the nearest-in-tree heuristic.
 2. Bind deployers through `FluxClaim` and `ArgoCDClaim` rather than URLs the caller names.
-3. Run graph-selected checks beside the planned-output reference (step 2 above) on the spike's
-   window pairs, before letting the graph skip any render.
-4. Decide which cluster inputs the operator may read, and with which credentials, before a graph
+3. Add field-level change sets and the shadowed-field rule, and a re-render rule for appends to
+   `resources:`, each checked against the reference on the sweep before it skips anything.
+4. Make the reference compare every render root the graph says reads a changed file, not only the
+   named `GitTarget`s, and add the sweep to the randomized model (step 3).
+5. Decide which cluster inputs the operator may read, and with which credentials, before a graph
    depends on their values rather than their existence.
