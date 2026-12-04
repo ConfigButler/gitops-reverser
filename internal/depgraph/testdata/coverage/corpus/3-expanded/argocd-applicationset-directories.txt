@@ -1,0 +1,103 @@
+# change coverage: 3-expanded/argocd-applicationset-directories
+# class changed rechecked extra  mutation
+widened        1         5     5  add file apps/backend/zz-depgraph-added.yaml
+widened        1         5     5  add file apps/frontend/zz-depgraph-added.yaml
+breaks         0         5     5  add file apps/platform/monitoring/zz-depgraph-added.yaml
+  gap at: doc:apps/platform/monitoring/zz-depgraph-added.yaml#ConfigMap/depgraph-added
+widened        1         5     5  add file apps/worker/zz-depgraph-added.yaml
+breaks         0         0     0  add file bootstrap/zz-depgraph-added.yaml
+  gap at: doc:bootstrap/zz-depgraph-added.yaml#ConfigMap/depgraph-added
+exact          1         1     0  annotate doc apps/backend/deployment.yaml#Deployment.apps/backend/backend
+exact          1         1     0  annotate doc apps/backend/service.yaml#Service/backend/backend
+exact          1         1     0  annotate doc apps/frontend/deployment.yaml#Deployment.apps/frontend/frontend
+exact          1         1     0  annotate doc apps/frontend/service.yaml#Service/frontend/frontend
+fallback       0         0     0  annotate doc apps/platform/monitoring/deployment.yaml#Deployment.apps/platform/monitoring
+  gap at: doc:apps/platform/monitoring/deployment.yaml#Deployment.apps/platform/monitoring
+fallback       0         0     0  annotate doc apps/platform/monitoring/service.yaml#Service/platform/monitoring
+  gap at: doc:apps/platform/monitoring/service.yaml#Service/platform/monitoring
+exact          1         1     0  annotate doc apps/worker/deployment.yaml#Deployment.apps/worker/worker
+widened        0         5     5  annotate doc bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps
+widened        1         1     1  append doc apps/backend/deployment.yaml
+widened        1         1     1  append doc apps/backend/service.yaml
+widened        1         1     1  append doc apps/frontend/deployment.yaml
+widened        1         1     1  append doc apps/frontend/service.yaml
+fallback       0         0     0  append doc apps/platform/monitoring/deployment.yaml
+  gap at: doc:apps/platform/monitoring/deployment.yaml#Deployment.apps/platform/monitoring
+fallback       0         0     0  append doc apps/platform/monitoring/service.yaml
+  gap at: doc:apps/platform/monitoring/service.yaml#Service/platform/monitoring
+widened        1         1     1  append doc apps/worker/deployment.yaml
+widened        0         5     5  append doc bootstrap/applicationset.yaml
+widened        1         5     4  delete file apps/backend/deployment.yaml
+widened        1         5     4  delete file apps/backend/service.yaml
+widened        0         5     5  delete file apps/empty/.gitkeep
+widened        1         5     4  delete file apps/frontend/deployment.yaml
+widened        1         5     4  delete file apps/frontend/service.yaml
+fallback       0         5     5  delete file apps/platform/monitoring/deployment.yaml
+  gap at: doc:apps/platform/monitoring/deployment.yaml#Deployment.apps/platform/monitoring
+fallback       0         5     5  delete file apps/platform/monitoring/service.yaml
+  gap at: doc:apps/platform/monitoring/service.yaml#Service/platform/monitoring
+widened        1         5     4  delete file apps/worker/deployment.yaml
+exact          5         5     0  delete file bootstrap/applicationset.yaml
+exact          1         1     0  first value doc apps/backend/deployment.yaml#Deployment.apps/backend/backend
+exact          1         1     0  first value doc apps/backend/service.yaml#Service/backend/backend
+exact          1         1     0  first value doc apps/frontend/deployment.yaml#Deployment.apps/frontend/frontend
+exact          1         1     0  first value doc apps/frontend/service.yaml#Service/frontend/frontend
+fallback       0         0     0  first value doc apps/platform/monitoring/deployment.yaml#Deployment.apps/platform/monitoring
+  gap at: doc:apps/platform/monitoring/deployment.yaml#Deployment.apps/platform/monitoring
+fallback       0         0     0  first value doc apps/platform/monitoring/service.yaml#Service/platform/monitoring
+  gap at: doc:apps/platform/monitoring/service.yaml#Service/platform/monitoring
+exact          1         1     0  first value doc apps/worker/deployment.yaml#Deployment.apps/worker/worker
+exact          5         5     0  first value doc bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps
+exact          1         1     0  label doc apps/backend/deployment.yaml#Deployment.apps/backend/backend
+exact          1         1     0  label doc apps/backend/service.yaml#Service/backend/backend
+exact          1         1     0  label doc apps/frontend/deployment.yaml#Deployment.apps/frontend/frontend
+exact          1         1     0  label doc apps/frontend/service.yaml#Service/frontend/frontend
+fallback       0         0     0  label doc apps/platform/monitoring/deployment.yaml#Deployment.apps/platform/monitoring
+  gap at: doc:apps/platform/monitoring/deployment.yaml#Deployment.apps/platform/monitoring
+fallback       0         0     0  label doc apps/platform/monitoring/service.yaml#Service/platform/monitoring
+  gap at: doc:apps/platform/monitoring/service.yaml#Service/platform/monitoring
+exact          1         1     0  label doc apps/worker/deployment.yaml#Deployment.apps/worker/worker
+widened        0         5     5  label doc bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps
+exact          1         1     0  last value doc apps/backend/deployment.yaml#Deployment.apps/backend/backend
+exact          1         1     0  last value doc apps/backend/service.yaml#Service/backend/backend
+exact          1         1     0  last value doc apps/frontend/deployment.yaml#Deployment.apps/frontend/frontend
+exact          1         1     0  last value doc apps/frontend/service.yaml#Service/frontend/frontend
+fallback       0         0     0  last value doc apps/platform/monitoring/deployment.yaml#Deployment.apps/platform/monitoring
+  gap at: doc:apps/platform/monitoring/deployment.yaml#Deployment.apps/platform/monitoring
+fallback       0         0     0  last value doc apps/platform/monitoring/service.yaml#Service/platform/monitoring
+  gap at: doc:apps/platform/monitoring/service.yaml#Service/platform/monitoring
+exact          1         1     0  last value doc apps/worker/deployment.yaml#Deployment.apps/worker/worker
+widened        0         5     5  last value doc bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps
+widened        1         5     4  remove doc apps/backend/deployment.yaml#Deployment.apps/backend/backend
+widened        1         5     4  remove doc apps/backend/service.yaml#Service/backend/backend
+widened        1         5     4  remove doc apps/frontend/deployment.yaml#Deployment.apps/frontend/frontend
+widened        1         5     4  remove doc apps/frontend/service.yaml#Service/frontend/frontend
+fallback       0         5     5  remove doc apps/platform/monitoring/deployment.yaml#Deployment.apps/platform/monitoring
+  gap at: doc:apps/platform/monitoring/deployment.yaml#Deployment.apps/platform/monitoring
+fallback       0         5     5  remove doc apps/platform/monitoring/service.yaml#Service/platform/monitoring
+  gap at: doc:apps/platform/monitoring/service.yaml#Service/platform/monitoring
+widened        1         5     4  remove doc apps/worker/deployment.yaml#Deployment.apps/worker/worker
+exact          5         5     0  remove doc bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps
+exact          2         1     0  rename doc apps/backend/deployment.yaml#Deployment.apps/backend/backend
+exact          2         1     0  rename doc apps/backend/service.yaml#Service/backend/backend
+exact          2         1     0  rename doc apps/frontend/deployment.yaml#Deployment.apps/frontend/frontend
+exact          2         1     0  rename doc apps/frontend/service.yaml#Service/frontend/frontend
+fallback       0         0     0  rename doc apps/platform/monitoring/deployment.yaml#Deployment.apps/platform/monitoring
+  gap at: doc:apps/platform/monitoring/deployment.yaml#Deployment.apps/platform/monitoring
+fallback       0         0     0  rename doc apps/platform/monitoring/service.yaml#Service/platform/monitoring
+  gap at: doc:apps/platform/monitoring/service.yaml#Service/platform/monitoring
+exact          2         1     0  rename doc apps/worker/deployment.yaml#Deployment.apps/worker/worker
+exact         10         5     0  rename doc bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps
+widened        0         5     5  rename file apps/backend/deployment.yaml
+widened        0         5     5  rename file apps/backend/service.yaml
+widened        0         5     5  rename file apps/empty/.gitkeep
+widened        0         5     5  rename file apps/frontend/deployment.yaml
+widened        0         5     5  rename file apps/frontend/service.yaml
+fallback       0         5     5  rename file apps/platform/monitoring/deployment.yaml
+  gap at: doc:apps/platform/monitoring/deployment.yaml#Deployment.apps/platform/monitoring
+fallback       0         5     5  rename file apps/platform/monitoring/service.yaml
+  gap at: doc:apps/platform/monitoring/service.yaml#Service/platform/monitoring
+widened        0         5     5  rename file apps/worker/deployment.yaml
+exact         10         5     0  rename file bootstrap/applicationset.yaml
+widened        0         5     5  destination namespace doc bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps
+widened        2         5     5  directory recurse doc bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps

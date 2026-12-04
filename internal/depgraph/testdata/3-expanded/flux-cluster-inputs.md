@@ -115,9 +115,6 @@ flowchart LR
   n12 -->|"reads: charts/metrics/templates/auth-secret.yaml"| n5
   n13 -->|"reads: charts/metrics/templates/servicemonitor.yaml"| n5
   n14 -->|"produces: chart render"| n29
-  n15 ==>|"supplies: spec.targetNamespace frontend"| n50
-  n15 ==>|"supplies: spec.postBuild.substitute ${tier}<br/>supplies: spec.targetNamespace frontend"| n51
-  n15 ==>|"supplies: spec.targetNamespace frontend"| n52
   n19 -->|"produces"| n50
   n2 -.->|"controls-discovery: spec.path"| n17
   n2 -->|"produces"| o2
@@ -126,6 +123,9 @@ flowchart LR
   n22 -->|"produces: declares"| n14
   n22 -->|"produces"| n53
   n23 -->|"produces: declares"| n15
+  n23 ==>|"supplies: spec.targetNamespace frontend"| n50
+  n23 ==>|"supplies: spec.postBuild.substitute ${tier}<br/>supplies: spec.targetNamespace frontend"| n51
+  n23 ==>|"supplies: spec.targetNamespace frontend"| n52
   n23 -->|"produces: origin (traced)"| n56
   n24 -->|"produces: declares"| n16
   n24 -->|"produces: origin (traced)"| n58
@@ -174,6 +174,9 @@ flowchart LR
   n55 -->|"applies: spec.path<br/>produces: declares (as rendered)"| n17
   n56 -->|"produces: declares (as rendered)"| n15
   n56 -->|"applies: spec.path"| n17
+  n56 ==>|"supplies: spec.targetNamespace frontend (as rendered)"| n50
+  n56 ==>|"supplies: spec.postBuild.substitute ${tier} (as rendered)<br/>supplies: spec.targetNamespace frontend (as rendered)"| n51
+  n56 ==>|"supplies: spec.targetNamespace frontend (as rendered)"| n52
   n57 -->|"applies: spec.path"| n17
   n57 -->|"produces: declares (as rendered)"| n18
   n58 -->|"produces: declares (as rendered)"| n16
@@ -192,7 +195,9 @@ flowchart LR
 Files whose content more than one build or deployer consumes.
 
 ```text
-file:clusters/edge-eu/flux-system/gotk-sync.yaml -> builds [clusters/edge-eu], deployers [deployer:apps/metrics/helmrelease.yaml#HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics deployer:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend deployer:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics deployer:clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system deployer:clusters/edge-eu/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-secrets]
+file:clusters/edge-eu/apps.yaml -> builds [apps/frontend clusters/edge-eu], deployers [deployer:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend deployer:clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system]
+file:clusters/edge-eu/flux-system/gotk-sync.yaml -> builds [apps/frontend clusters/edge-eu], deployers [deployer:apps/metrics/helmrelease.yaml#HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics deployer:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend deployer:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics deployer:clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system deployer:clusters/edge-eu/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-secrets]
+file:clusters/edge-eu/infrastructure.yaml -> builds [apps/frontend clusters/edge-eu], deployers [deployer:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend deployer:clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system]
 file:infrastructure/secrets/cluster-secrets.yaml -> builds [apps/frontend infrastructure/secrets], deployers [deployer:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend deployer:clusters/edge-eu/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-secrets]
 ```
 

@@ -300,6 +300,49 @@ func (g *Graph) summarizeGaps() {
 	g.Incomplete = dedupeSorted(g.Incomplete)
 }
 
+// Reach is what a change reaches: the changed nodes and every dependent of them, in the graph of
+// each revision given, and the gaps among them. Pass the graph of the tree before the change and,
+// when it is known, the graph of the tree after it: a structure change can create a dependency
+// only the later revision holds, such as a renamed deployer or a new kustomization that includes
+// an existing build (docs/future/spike-2-0-dependency-graph.md, "Traversing a change", step 2).
+//
+// The walk follows the edges of every revision at once: a node one revision reaches continues
+// through the other's edges too, so the outputs of a build that stops being a root are reached
+// through the edges of the revision that still renders them.
+func Reach(changed []string, graphs ...*Graph) ([]string, []Gap) {
+	set := map[string]struct{}{}
+	queue := make([]string, 0, len(changed))
+	for _, n := range changed {
+		if _, ok := set[n]; !ok {
+			set[n] = struct{}{}
+			queue = append(queue, n)
+		}
+	}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, g := range graphs {
+			for _, i := range g.out[cur] {
+				if n := g.Edges[i].To; !contains(set, n) {
+					set[n] = struct{}{}
+					queue = append(queue, n)
+				}
+			}
+		}
+	}
+	reached := sortedKeys(set)
+	var gaps []Gap
+	for _, g := range graphs {
+		gaps = append(gaps, g.GapsReached(reached)...)
+	}
+	return reached, gaps
+}
+
+func contains(set map[string]struct{}, n string) bool {
+	_, ok := set[n]
+	return ok
+}
+
 // GapsReached returns the gaps at any of the given nodes. A caller passes a change's changed
 // nodes and their dependents: a gap among them means the graph cannot prove what the change
 // leaves alone, and the caller falls back to a full check.
@@ -364,6 +407,21 @@ func (g *Graph) walk(start string, adj map[string][]int, next func(Edge) string,
 	}
 	sort.Strings(out)
 	return out
+}
+
+// AppliedBy lists what a deployer applies: the documents and rendered objects with an applies
+// edge into it, sorted. A change that reaches a deployer's definition (its declaration, or an
+// input it reads, like its source or a substitution object) can change every one of them; a
+// change to one of them reaches the deployer without changing the others.
+func (g *Graph) AppliedBy(deployer string) []string {
+	var out []string
+	for _, i := range g.in[deployer] {
+		if e := g.Edges[i]; e.Kind == EdgeApplies {
+			out = append(out, e.From)
+		}
+	}
+	sort.Strings(out)
+	return dedupeSorted(out)
 }
 
 // Explain returns the shortest edge path from one node to another, or nil when there is none.

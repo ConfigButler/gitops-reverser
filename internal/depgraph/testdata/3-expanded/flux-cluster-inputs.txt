@@ -1,5 +1,5 @@
 nodes: build=5 chart=1 cluster=8 deployer=5 doc=10 expanded=1 external=1 file=19 rendered=10
-edges: applies=10 contains=10 controls-discovery=9 produces=32 reads=28 supplies=8
+edges: applies=10 contains=10 controls-discovery=10 produces=32 reads=28 supplies=12
 
 ## inputs outside the tree (9)
 - cluster:ConfigMap/flux-system/cluster-info -> [deployer:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend]
@@ -12,8 +12,10 @@ edges: applies=10 contains=10 controls-discovery=9 produces=32 reads=28 supplies
 - cluster:served API versions -> [deployer:apps/metrics/helmrelease.yaml#HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics expanded:apps/metrics/helmrelease.yaml#HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics]
 - external:secret store ClusterSecretStore/vault-backend -> [deployer:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend]
 
-## shared sources (2)
-- file:clusters/edge-eu/flux-system/gotk-sync.yaml -> builds [clusters/edge-eu], deployers [deployer:apps/metrics/helmrelease.yaml#HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics deployer:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend deployer:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics deployer:clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system deployer:clusters/edge-eu/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-secrets]
+## shared sources (4)
+- file:clusters/edge-eu/apps.yaml -> builds [apps/frontend clusters/edge-eu], deployers [deployer:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend deployer:clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system]
+- file:clusters/edge-eu/flux-system/gotk-sync.yaml -> builds [apps/frontend clusters/edge-eu], deployers [deployer:apps/metrics/helmrelease.yaml#HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics deployer:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend deployer:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics deployer:clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system deployer:clusters/edge-eu/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-secrets]
+- file:clusters/edge-eu/infrastructure.yaml -> builds [apps/frontend clusters/edge-eu], deployers [deployer:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend deployer:clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system]
 - file:infrastructure/secrets/cluster-secrets.yaml -> builds [apps/frontend infrastructure/secrets], deployers [deployer:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend deployer:clusters/edge-eu/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-secrets]
 
 ## deployers (5)
@@ -25,7 +27,7 @@ edges: applies=10 contains=10 controls-discovery=9 produces=32 reads=28 supplies
 
 ## incomplete (0)
 
-## edges (97)
+## edges (102)
 - build:apps/frontend --controls-discovery--> deployer:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend  [spec.path]
 - build:apps/frontend --produces--> rendered:apps/frontend|ConfigMap||frontend-dashboard
 - build:apps/frontend --produces--> rendered:apps/frontend|Deployment.apps||frontend
@@ -53,10 +55,6 @@ edges: applies=10 contains=10 controls-discovery=9 produces=32 reads=28 supplies
 - cluster:live objects (Helm lookup) --reads--> chart:charts/metrics  [charts/metrics/templates/auth-secret.yaml]
 - cluster:served API versions --reads--> chart:charts/metrics  [charts/metrics/templates/servicemonitor.yaml]
 - deployer:apps/metrics/helmrelease.yaml#HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics --produces--> expanded:apps/metrics/helmrelease.yaml#HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics  [chart render]
-- deployer:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend --supplies--> rendered:apps/frontend|ConfigMap||frontend-dashboard  [spec.targetNamespace frontend]
-- deployer:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend --supplies--> rendered:apps/frontend|Deployment.apps||frontend  [spec.postBuild.substitute ${tier}]
-- deployer:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend --supplies--> rendered:apps/frontend|Deployment.apps||frontend  [spec.targetNamespace frontend]
-- deployer:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend --supplies--> rendered:apps/frontend|Service||frontend  [spec.targetNamespace frontend]
 - doc:apps/frontend/dashboard-config.yaml#ConfigMap/frontend-dashboard --produces--> rendered:apps/frontend|ConfigMap||frontend-dashboard  [origin]
 - doc:apps/frontend/deployment.yaml#Deployment.apps/frontend --produces--> rendered:apps/frontend|Deployment.apps||frontend  [origin]
 - doc:apps/frontend/service.yaml#Service/frontend --produces--> rendered:apps/frontend|Service||frontend  [origin]
@@ -64,6 +62,10 @@ edges: applies=10 contains=10 controls-discovery=9 produces=32 reads=28 supplies
 - doc:apps/metrics/helmrelease.yaml#HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics --produces--> rendered:apps/metrics|HelmRelease.helm.toolkit.fluxcd.io|monitoring|metrics  [origin]
 - doc:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend --produces--> deployer:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend  [declares]
 - doc:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend --produces--> rendered:clusters/edge-eu|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|frontend  [origin (traced)]
+- doc:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend --supplies--> rendered:apps/frontend|ConfigMap||frontend-dashboard  [spec.targetNamespace frontend]
+- doc:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend --supplies--> rendered:apps/frontend|Deployment.apps||frontend  [spec.postBuild.substitute ${tier}]
+- doc:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend --supplies--> rendered:apps/frontend|Deployment.apps||frontend  [spec.targetNamespace frontend]
+- doc:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend --supplies--> rendered:apps/frontend|Service||frontend  [spec.targetNamespace frontend]
 - doc:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics --produces--> deployer:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics  [declares]
 - doc:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics --produces--> rendered:clusters/edge-eu|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|metrics  [origin (traced)]
 - doc:clusters/edge-eu/flux-system/gotk-sync.yaml#GitRepository.source.toolkit.fluxcd.io/flux-system/flux-system --produces--> rendered:clusters/edge-eu|GitRepository.source.toolkit.fluxcd.io|flux-system|flux-system  [origin]
@@ -95,6 +97,7 @@ edges: applies=10 contains=10 controls-discovery=9 produces=32 reads=28 supplies
 - file:charts/metrics/templates/pdb.yaml --reads--> chart:charts/metrics  [chart file]
 - file:charts/metrics/templates/servicemonitor.yaml --reads--> chart:charts/metrics  [chart file]
 - file:charts/metrics/values.yaml --reads--> chart:charts/metrics  [chart file]
+- file:clusters/edge-eu/ --controls-discovery--> build:clusters/edge-eu/flux-system  [included by clusters/edge-eu/kustomization.yaml (resources): a root without it]
 - file:clusters/edge-eu/apps.yaml --contains--> doc:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend
 - file:clusters/edge-eu/apps.yaml --contains--> doc:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics
 - file:clusters/edge-eu/apps.yaml --reads--> build:clusters/edge-eu  [resources]
@@ -118,6 +121,10 @@ edges: applies=10 contains=10 controls-discovery=9 produces=32 reads=28 supplies
 - rendered:clusters/edge-eu|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|flux-system --produces--> deployer:clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system  [declares (as rendered)]
 - rendered:clusters/edge-eu|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|frontend --applies--> deployer:clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system  [spec.path]
 - rendered:clusters/edge-eu|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|frontend --produces--> deployer:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend  [declares (as rendered)]
+- rendered:clusters/edge-eu|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|frontend --supplies--> rendered:apps/frontend|ConfigMap||frontend-dashboard  [spec.targetNamespace frontend (as rendered)]
+- rendered:clusters/edge-eu|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|frontend --supplies--> rendered:apps/frontend|Deployment.apps||frontend  [spec.postBuild.substitute ${tier} (as rendered)]
+- rendered:clusters/edge-eu|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|frontend --supplies--> rendered:apps/frontend|Deployment.apps||frontend  [spec.targetNamespace frontend (as rendered)]
+- rendered:clusters/edge-eu|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|frontend --supplies--> rendered:apps/frontend|Service||frontend  [spec.targetNamespace frontend (as rendered)]
 - rendered:clusters/edge-eu|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|infra-secrets --applies--> deployer:clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system  [spec.path]
 - rendered:clusters/edge-eu|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|infra-secrets --produces--> deployer:clusters/edge-eu/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-secrets  [declares (as rendered)]
 - rendered:clusters/edge-eu|Kustomization.kustomize.toolkit.fluxcd.io|flux-system|metrics --applies--> deployer:clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system  [spec.path]

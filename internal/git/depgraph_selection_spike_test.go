@@ -41,22 +41,27 @@ type graphTouch struct {
 	gaps                      []depgraph.Gap
 }
 
-// touchOf reads one window's plan alone (base -> after) against the base tree's graph.
-func touchOf(g *depgraph.Graph, base, after plannedTree, target *spikeTarget, events []Event) graphTouch {
+// touchOf reads one window's plan alone (base -> after) against the base tree's graph and the
+// graph of the tree the plan leaves: a structure change can create a dependency only the later
+// revision holds (depgraph.Reach).
+func touchOf(g *depgraph.Graph, opts depgraph.Options, base, after plannedTree, target *spikeTarget,
+	events []Event,
+) graphTouch {
 	out := graphTouch{
 		changed: map[string]struct{}{},
 		touched: map[string]struct{}{},
 		reaches: map[string]struct{}{},
 	}
-	for _, n := range depgraph.ChangedNodes(treeFiles(base), treeFiles(after)) {
+	changed := depgraph.ChangedNodes(treeFiles(base), treeFiles(after))
+	for _, n := range changed {
 		out.changed[n] = struct{}{}
 		out.touched[n] = struct{}{}
-		out.reaches[n] = struct{}{}
-		for _, d := range g.Dependents(n) {
-			out.reaches[d] = struct{}{}
-		}
 	}
-	out.gaps = g.GapsReached(slices.Sorted(maps.Keys(out.reaches)))
+	reached, gaps := depgraph.Reach(changed, g, depgraph.New(treeFiles(after), opts))
+	for _, n := range reached {
+		out.reaches[n] = struct{}{}
+	}
+	out.gaps = gaps
 	if target != nil {
 		// A window depends on how its target reads its folder: a commit adding a .gittargetignore
 		// or a file there reaches the target node.
@@ -166,10 +171,11 @@ func (h spikeHarness) graphPair(base plannedTree, a, b spikeWindow) (bool, []str
 	candB, err := h.plan(base, b.target, b.events)
 	require.NoError(h.t, err)
 	start := time.Now()
-	g := depgraph.New(treeFiles(base), graphOptions(h.targets))
+	opts := graphOptions(h.targets)
+	g := depgraph.New(treeFiles(base), opts)
 	need, why := graphCheckNeeded(
-		touchOf(g, base, candA.tree, &a.target, a.events),
-		touchOf(g, base, candB.tree, &b.target, b.events))
+		touchOf(g, opts, base, candA.tree, &a.target, a.events),
+		touchOf(g, opts, base, candB.tree, &b.target, b.events))
 	return need, why, time.Since(start)
 }
 
@@ -178,8 +184,10 @@ func (h spikeHarness) graphIncoming(before, after plannedTree, w spikeWindow) (b
 	h.t.Helper()
 	cand, err := h.plan(before, w.target, w.events)
 	require.NoError(h.t, err)
-	g := depgraph.New(treeFiles(before), graphOptions(h.targets))
-	return graphCheckNeeded(touchOf(g, before, after, nil, nil), touchOf(g, before, cand.tree, &w.target, w.events))
+	opts := graphOptions(h.targets)
+	g := depgraph.New(treeFiles(before), opts)
+	return graphCheckNeeded(touchOf(g, opts, before, after, nil, nil),
+		touchOf(g, opts, before, cand.tree, &w.target, w.events))
 }
 
 // selectionCase is one pair of windows, with the graph's expected selection when it is pinned.
@@ -528,6 +536,18 @@ func discoveryIncomingCases() []incomingCase {
 			kustomizeWebTree(), withoutFile(withFile(kustomizeWebTree(), "apps/web/kustomization.yaml", kustomization),
 				"apps/web/two.yaml"),
 			webAlice, true,
+		},
+		{
+			// The open observation of the knowledge file: the window still edits settings.yaml,
+			// which the new kustomization no longer lists, so its write deploys nothing.
+			"a kustomization.yaml that leaves out the window's file", []spikeTarget{spikeTeamA},
+			withFile(twoTeamsTree(), "teams/a/other.yaml",
+				spikeConfigMapYAML("team-a", "other", map[string]string{"color": "blue"})),
+			withFile(withFile(twoTeamsTree(), "teams/a/other.yaml",
+				spikeConfigMapYAML("team-a", "other", map[string]string{"color": "blue"})),
+				"teams/a/kustomization.yaml",
+				"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - other.yaml\n"),
+			alice, true,
 		},
 		{
 			"a file no GitTarget or build reads", []spikeTarget{spikeTeamA},

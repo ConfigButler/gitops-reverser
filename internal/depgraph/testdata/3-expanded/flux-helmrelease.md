@@ -114,12 +114,12 @@ flowchart LR
   n0 -->|"produces<br/>generates"| o0
   n1 -.->|"controls-discovery: spec.path"| n11
   n1 -->|"produces"| o1
-  n10 ==>|"supplies: spec.postBuild.substitute ${cluster_domain}<br/>supplies: spec.targetNamespace production"| n49
-  n10 ==>|"supplies: spec.targetNamespace production"| n50
   n14 ==>|"produces: chart render<br/>supplies: spec.values"| n30
   n15 -->|"produces"| n50
   n15 -->|"produces: declares"| n9
   n16 -->|"produces: declares"| n10
+  n16 ==>|"supplies: spec.postBuild.substitute ${cluster_domain}<br/>supplies: spec.targetNamespace production"| n49
+  n16 ==>|"supplies: spec.targetNamespace production"| n50
   n16 -->|"produces"| n53
   n17 -->|"produces"| n51
   n18 -->|"produces"| n57
@@ -177,6 +177,8 @@ flowchart LR
   n52 -->|"applies: spec.path"| n11
   n53 -->|"produces: declares (as rendered)"| n10
   n53 -->|"applies: spec.path"| n11
+  n53 ==>|"supplies: spec.postBuild.substitute ${cluster_domain} (as…<br/>supplies: spec.targetNamespace production (as rendered)"| n49
+  n53 ==>|"supplies: spec.targetNamespace production (as rendered)"| n50
   n54 -->|"applies: spec.path<br/>produces: declares (as rendered)"| n11
   n55 -->|"applies: spec.path"| n11
   n55 -->|"produces: declares (as rendered)"| n12
@@ -201,7 +203,10 @@ flowchart LR
 Files whose content more than one build or deployer consumes.
 
 ```text
-file:clusters/production/flux-system/gotk-sync.yaml -> builds [clusters/production], deployers [deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps deployer:clusters/production/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system deployer:clusters/production/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-controllers deployer:clusters/production/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-sources]
+file:clusters/production/apps.yaml -> builds [apps/frontend clusters/production], deployers [deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps deployer:clusters/production/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system]
+file:clusters/production/flux-system/gotk-components.yaml -> builds [apps/frontend clusters/production], deployers [deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps deployer:clusters/production/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system]
+file:clusters/production/flux-system/gotk-sync.yaml -> builds [apps/frontend clusters/production], deployers [deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps deployer:clusters/production/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system deployer:clusters/production/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-controllers deployer:clusters/production/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-sources]
+file:clusters/production/infrastructure.yaml -> builds [apps/frontend clusters/production], deployers [deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps deployer:clusters/production/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system]
 file:infrastructure/sources/repositories.yaml -> builds [infrastructure/sources], deployers [deployer:apps/frontend/helmrelease.yaml#HelmRelease.helm.toolkit.fluxcd.io/frontend deployer:clusters/production/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-sources deployer:infrastructure/controllers/ingress-nginx/helmrelease.yaml#HelmRelease.helm.toolkit.fluxcd.io/flux-system/ingress-nginx]
 ```
 

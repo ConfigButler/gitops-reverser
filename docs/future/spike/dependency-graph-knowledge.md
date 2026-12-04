@@ -58,6 +58,24 @@ export.
 bound staging's Kustomizations to production's GitRepository. The graph now picks the candidate
 nearest in the tree, which is a stopgap; deployment context is still missing (plan, Next).
 
+**"The graph of the tree before a change holds every dependency the change has."** A renamed or
+moved Flux `Kustomization` or Argo CD `Application` applies its objects under a deployer the
+earlier graph has no node for, and a new kustomization that includes an existing root is drawn
+only in the later tree. Found by the corpus coverage generator: every renamed deployer was a miss.
+`Reach` now walks both revisions' graphs as one. Held by `TestReachUsesTheGraphAfterTheChange` and
+`TestCorpusCoverage`.
+
+**"Whether a build is a render root is fixed."** A build another kustomization includes is not a
+root. Deleting the including kustomization makes it one, and its outputs appear. Found by the
+generator, in `flux-monorepo`'s `clusters/<name>/flux-system`. The including file's directory now
+reaches the build. Held by `TestIncludedBuildBecomesARoot`.
+
+**"A deployer's transforms can hang off the deployer node."** The deployer node is reached by every
+object it applies. With its `targetNamespace` and inline-substitution edges leaving the same node,
+a change to one applied object reached all the others. Found by the generator's precision count,
+not as a miss. The transforms now start at the declaring document and at that document as a build
+renders it. Held by `TestDeployerTransformsStartAtTheDefinition`.
+
 **"The writer's `unmodelled:` features are what the graph cannot follow."** A build's caption
 lists the features the writer does not author, such as `namePrefix` or `configMapGenerator-name-hash`.
 That is not the graph's question. The graph keeps its own list of per-object kustomization fields,
@@ -77,6 +95,19 @@ new `.gittargetignore` hiding the window's file looked harmless to both the refe
 graph, while replanning refuses the write. Found by the review. The reference now replans every
 incoming commit. Held by `TestPlannedOutputSpike_IncomingIgnoreFile` (the read set says "not
 read", the replan fails) and the selection case "a .gittargetignore hiding the window's file".
+
+**"A YAML file no render root reads is deployed on its own."** `RenderedView` deployed such a file
+even inside a kustomize directory that does not list it, and so it also deployed every patch
+file. Flux and Argo CD build such a directory and apply only what it lists. The view now leaves out
+a file with a kustomization above it. Held by
+`TestRenderedView_UnlistedFileUnderKustomizationIsNotDeployed` and
+`TestPlannedOutputSpike_IncomingKustomizationLeavesOutTheFile`.
+
+**"A loop to `manifestedit.DocumentCount` visits every document."** `DocumentCount` skips empty
+documents, and `DocumentBody` indexes them. A file holding `---` twice lost its last document,
+both in the graph's parse and in `RenderedView`. The writer does not pair the two. Found while
+writing the generator's document splitter. Held by `TestParseDocumentsKeepsDocumentsAfterAnEmptyOne`
+and `TestRenderedView_EmptyDocumentKeepsTheLast`.
 
 **"76 ms against 1.17 s is the graph's speedup."** The graph's timer starts after both candidates
 are planned, as if plans were cached; the reference's time includes planning. The ratio is not an
@@ -129,12 +160,19 @@ writer uses, still lists them. Held by `component-replacement`.
 
 ## Open observations
 
-- **A write to a file a new kustomization stops listing.** Over `teams/a` with `settings.yaml` and
-  `other.yaml`, a commit adding a `kustomization.yaml` that lists only `other.yaml` leaves the
-  window's plan unchanged: it still edits `teams/a/settings.yaml`. The reference calls the window
-  not influenced, although the file it edits is no longer deployed. With a kustomization listing
-  `settings.yaml` instead, the reference calls it influenced. Which answer is right depends on
-  what the reference's view treats as deployed; decide that before adding the case to the tests.
+- **Settled: a write to a file a new kustomization stops listing.** The window still edits
+  `teams/a/settings.yaml`, which nothing deploys any more, so the commit influences it. The
+  reference's view now says so (see the corrected assumption above), and the graph checks it.
+- **The writer edits a file no build lists.** In the settled case above, the plan writes a file a
+  deployer never applies, and nothing refuses it. Whether the writer should refuse, or warn, is a
+  question for the writer, not the graph.
+- **Where precision goes.** Over the corpus, 3,603 of 6,554 re-checked outputs did not change.
+  Value changes widen for four reasons: a deployer's definition is one node, a patch is read
+  whole, a base field an overlay shadows, and a cluster input whose existence gates an apply.
+  Every one of those outputs is one a re-render of the reached builds, compared object by object,
+  would settle.
+- **What the oracle does not render.** Helm releases, Flux `patches` and `images` on a
+  `Kustomization`, and substitution from cluster objects. Nine fixtures show it no changed output.
 - **The analyzer's `renderTargets` lists components.** It costs the writer nothing today, because
   a component directory holds no resources it writes. A separate change can decide whether the
   writer should drop them too.
@@ -156,6 +194,9 @@ writer uses, still lists them. Held by `component-replacement`.
   in this environment. Preview them with the Mermaid extension the workspace recommends, or on
   GitHub, after changing the drawing code.
 - The repository has no `nolint` for `gocognit` or `cyclop`: split a function instead.
+- A kustomize-rendered object can hold Go `int` values, and `unstructured.DeepCopy` panics on
+  them. Copy such an object through JSON.
+- `golangci-lint`'s `recvcheck` refuses a type with both pointer and value receivers.
 - `golangci-lint`'s `exhaustive` checks map literals as well as switches: build an enum-keyed map
   with `make`, and use `if` for a partial match on a node kind.
 - `task fmt` does not fix `golines`: wrap long lines by hand before `task lint`.

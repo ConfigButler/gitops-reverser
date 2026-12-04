@@ -1,0 +1,67 @@
+# change coverage: 1-desired-state/argocd-plain
+# class changed rechecked extra  mutation
+exact          1         0     0  add file apps/frontend/zz-depgraph-added.yaml
+breaks         0         0     0  add file argocd/zz-depgraph-added.yaml
+  gap at: doc:argocd/zz-depgraph-added.yaml#ConfigMap/depgraph-added
+exact          1         1     0  annotate doc apps/frontend/deployment.yaml#Deployment.apps/frontend/frontend
+exact          1         1     0  annotate doc apps/frontend/ingress.yaml#Ingress.networking.k8s.io/frontend/frontend
+exact          1         1     0  annotate doc apps/frontend/namespace.yaml#Namespace/frontend
+exact          1         1     0  annotate doc apps/frontend/rbac-and-config.yaml#ConfigMap/frontend/frontend-config
+exact          1         1     0  annotate doc apps/frontend/rbac-and-config.yaml#ServiceAccount/frontend/frontend
+exact          1         1     0  annotate doc apps/frontend/service.yaml#Service/frontend/frontend
+widened        0         6     6  annotate doc argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend
+breaks         0         0     0  append doc apps/frontend/ci-metadata.yaml
+  gap at: doc:apps/frontend/ci-metadata.yaml#ConfigMap/depgraph-appended
+widened        1         1     1  append doc apps/frontend/deployment.yaml
+widened        1         1     1  append doc apps/frontend/ingress.yaml
+widened        1         1     1  append doc apps/frontend/namespace.yaml
+widened        1         2     2  append doc apps/frontend/rbac-and-config.yaml
+widened        1         1     1  append doc apps/frontend/service.yaml
+widened        0         6     6  append doc argocd/frontend-application.yaml
+none           0         0     0  delete file apps/frontend/ci-metadata.yaml
+exact          1         1     0  delete file apps/frontend/deployment.yaml
+exact          1         1     0  delete file apps/frontend/ingress.yaml
+exact          1         1     0  delete file apps/frontend/namespace.yaml
+exact          2         2     0  delete file apps/frontend/rbac-and-config.yaml
+exact          1         1     0  delete file apps/frontend/service.yaml
+exact          6         6     0  delete file argocd/frontend-application.yaml
+exact          1         1     0  first value doc apps/frontend/deployment.yaml#Deployment.apps/frontend/frontend
+exact          1         1     0  first value doc apps/frontend/ingress.yaml#Ingress.networking.k8s.io/frontend/frontend
+exact          1         1     0  first value doc apps/frontend/rbac-and-config.yaml#ConfigMap/frontend/frontend-config
+exact          1         1     0  first value doc apps/frontend/service.yaml#Service/frontend/frontend
+widened        0         6     6  first value doc argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend
+exact          1         1     0  label doc apps/frontend/deployment.yaml#Deployment.apps/frontend/frontend
+exact          1         1     0  label doc apps/frontend/ingress.yaml#Ingress.networking.k8s.io/frontend/frontend
+exact          1         1     0  label doc apps/frontend/namespace.yaml#Namespace/frontend
+exact          1         1     0  label doc apps/frontend/rbac-and-config.yaml#ConfigMap/frontend/frontend-config
+exact          1         1     0  label doc apps/frontend/rbac-and-config.yaml#ServiceAccount/frontend/frontend
+exact          1         1     0  label doc apps/frontend/service.yaml#Service/frontend/frontend
+widened        0         6     6  label doc argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend
+exact          1         1     0  last value doc apps/frontend/deployment.yaml#Deployment.apps/frontend/frontend
+exact          1         1     0  last value doc apps/frontend/ingress.yaml#Ingress.networking.k8s.io/frontend/frontend
+exact          1         1     0  last value doc apps/frontend/rbac-and-config.yaml#ConfigMap/frontend/frontend-config
+exact          1         1     0  last value doc apps/frontend/service.yaml#Service/frontend/frontend
+widened        0         6     6  last value doc argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend
+exact          1         1     0  remove doc apps/frontend/deployment.yaml#Deployment.apps/frontend/frontend
+exact          1         1     0  remove doc apps/frontend/ingress.yaml#Ingress.networking.k8s.io/frontend/frontend
+exact          1         1     0  remove doc apps/frontend/namespace.yaml#Namespace/frontend
+widened        1         2     1  remove doc apps/frontend/rbac-and-config.yaml#ConfigMap/frontend/frontend-config
+widened        1         2     1  remove doc apps/frontend/rbac-and-config.yaml#ServiceAccount/frontend/frontend
+exact          1         1     0  remove doc apps/frontend/service.yaml#Service/frontend/frontend
+exact          6         6     0  remove doc argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend
+exact          2         1     0  rename doc apps/frontend/deployment.yaml#Deployment.apps/frontend/frontend
+exact          2         1     0  rename doc apps/frontend/ingress.yaml#Ingress.networking.k8s.io/frontend/frontend
+exact          2         1     0  rename doc apps/frontend/namespace.yaml#Namespace/frontend
+widened        2         2     1  rename doc apps/frontend/rbac-and-config.yaml#ConfigMap/frontend/frontend-config
+widened        2         2     1  rename doc apps/frontend/rbac-and-config.yaml#ServiceAccount/frontend/frontend
+exact          2         1     0  rename doc apps/frontend/service.yaml#Service/frontend/frontend
+exact         12         6     0  rename doc argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend
+none           0         0     0  rename file apps/frontend/ci-metadata.yaml
+widened        0         1     1  rename file apps/frontend/deployment.yaml
+widened        0         1     1  rename file apps/frontend/ingress.yaml
+widened        0         1     1  rename file apps/frontend/namespace.yaml
+widened        0         2     2  rename file apps/frontend/rbac-and-config.yaml
+widened        0         1     1  rename file apps/frontend/service.yaml
+exact         12         6     0  rename file argocd/frontend-application.yaml
+widened        0         6     6  destination namespace doc argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend
+widened        0         6     6  directory recurse doc argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend

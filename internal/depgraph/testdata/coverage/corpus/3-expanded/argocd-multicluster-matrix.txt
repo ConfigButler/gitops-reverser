@@ -1,0 +1,124 @@
+# change coverage: 3-expanded/argocd-multicluster-matrix
+# class changed rechecked extra  mutation
+breaks         0         0     0  add file applicationsets/zz-depgraph-added.yaml
+  gap at: doc:applicationsets/zz-depgraph-added.yaml#ConfigMap/depgraph-added
+widened        1         4     4  add file apps/backend/zz-depgraph-added.yaml
+widened        1         4     4  add file apps/frontend/zz-depgraph-added.yaml
+breaks         0         0     0  add file clusters/zz-depgraph-added.yaml
+  gap at: doc:clusters/zz-depgraph-added.yaml#ConfigMap/depgraph-added
+breaks         0         0     0  add file values/eu-production/zz-depgraph-added.yaml
+  gap at: doc:values/eu-production/zz-depgraph-added.yaml#ConfigMap/depgraph-added
+breaks         0         0     0  add file values/staging/zz-depgraph-added.yaml
+  gap at: doc:values/staging/zz-depgraph-added.yaml#ConfigMap/depgraph-added
+breaks         0         0     0  add file values/us-production/zz-depgraph-added.yaml
+  gap at: doc:values/us-production/zz-depgraph-added.yaml#ConfigMap/depgraph-added
+fallback       0         4     4  annotate doc applicationsets/cluster-matrix.yaml#ApplicationSet.argoproj.io/argocd/cluster-matrix
+  gap at: deployer:applicationsets/cluster-matrix.yaml#ApplicationSet.argoproj.io/argocd/cluster-matrix
+exact          1         1     0  annotate doc apps/backend/deployment.yaml#Deployment.apps/backend
+exact          1         1     0  annotate doc apps/backend/service.yaml#Service/backend
+exact          1         1     0  annotate doc apps/frontend/deployment.yaml#Deployment.apps/frontend
+exact          1         1     0  annotate doc apps/frontend/service.yaml#Service/frontend
+widened        0         4     4  annotate doc clusters/eu-production.yaml#Secret/argocd/eu-production
+fallback       0         0     0  annotate doc clusters/staging.yaml#Secret/argocd/staging
+  gap at: doc:clusters/staging.yaml#Secret/argocd/staging
+widened        0         4     4  annotate doc clusters/us-production.yaml#Secret/argocd/us-production
+fallback       0         4     4  append doc applicationsets/cluster-matrix.yaml
+  gap at: deployer:applicationsets/cluster-matrix.yaml#ApplicationSet.argoproj.io/argocd/cluster-matrix
+widened        1         1     1  append doc apps/backend/deployment.yaml
+widened        1         1     1  append doc apps/backend/service.yaml
+widened        1         1     1  append doc apps/frontend/deployment.yaml
+widened        1         1     1  append doc apps/frontend/service.yaml
+widened        0         4     4  append doc clusters/eu-production.yaml
+fallback       0         0     0  append doc clusters/staging.yaml
+  gap at: doc:clusters/staging.yaml#Secret/argocd/staging
+widened        0         4     4  append doc clusters/us-production.yaml
+breaks         0         0     0  append doc values/eu-production/backend.yaml
+  gap at: doc:values/eu-production/backend.yaml#ConfigMap/depgraph-appended
+breaks         0         0     0  append doc values/eu-production/frontend.yaml
+  gap at: doc:values/eu-production/frontend.yaml#ConfigMap/depgraph-appended
+breaks         0         0     0  append doc values/staging/frontend.yaml
+  gap at: doc:values/staging/frontend.yaml#ConfigMap/depgraph-appended
+breaks         0         0     0  append doc values/us-production/frontend.yaml
+  gap at: doc:values/us-production/frontend.yaml#ConfigMap/depgraph-appended
+fallback       4         4     0  delete file applicationsets/cluster-matrix.yaml
+  gap at: deployer:applicationsets/cluster-matrix.yaml#ApplicationSet.argoproj.io/argocd/cluster-matrix
+widened        1         4     3  delete file apps/backend/deployment.yaml
+widened        1         4     3  delete file apps/backend/service.yaml
+widened        1         4     3  delete file apps/frontend/deployment.yaml
+widened        1         4     3  delete file apps/frontend/service.yaml
+widened        0         4     4  delete file clusters/eu-production.yaml
+fallback       0         0     0  delete file clusters/staging.yaml
+  gap at: doc:clusters/staging.yaml#Secret/argocd/staging
+widened        0         4     4  delete file clusters/us-production.yaml
+none           0         0     0  delete file values/eu-production/backend.yaml
+none           0         0     0  delete file values/eu-production/frontend.yaml
+none           0         0     0  delete file values/staging/frontend.yaml
+none           0         0     0  delete file values/us-production/frontend.yaml
+fallback       0         4     4  first value doc applicationsets/cluster-matrix.yaml#ApplicationSet.argoproj.io/argocd/cluster-matrix
+  gap at: deployer:applicationsets/cluster-matrix.yaml#ApplicationSet.argoproj.io/argocd/cluster-matrix
+exact          1         1     0  first value doc apps/backend/deployment.yaml#Deployment.apps/backend
+exact          1         1     0  first value doc apps/backend/service.yaml#Service/backend
+exact          1         1     0  first value doc apps/frontend/deployment.yaml#Deployment.apps/frontend
+exact          1         1     0  first value doc apps/frontend/service.yaml#Service/frontend
+widened        0         4     4  first value doc clusters/eu-production.yaml#Secret/argocd/eu-production
+fallback       0         0     0  first value doc clusters/staging.yaml#Secret/argocd/staging
+  gap at: doc:clusters/staging.yaml#Secret/argocd/staging
+widened        0         4     4  first value doc clusters/us-production.yaml#Secret/argocd/us-production
+fallback       0         4     4  label doc applicationsets/cluster-matrix.yaml#ApplicationSet.argoproj.io/argocd/cluster-matrix
+  gap at: deployer:applicationsets/cluster-matrix.yaml#ApplicationSet.argoproj.io/argocd/cluster-matrix
+exact          1         1     0  label doc apps/backend/deployment.yaml#Deployment.apps/backend
+exact          1         1     0  label doc apps/backend/service.yaml#Service/backend
+exact          1         1     0  label doc apps/frontend/deployment.yaml#Deployment.apps/frontend
+exact          1         1     0  label doc apps/frontend/service.yaml#Service/frontend
+widened        0         4     4  label doc clusters/eu-production.yaml#Secret/argocd/eu-production
+fallback       0         0     0  label doc clusters/staging.yaml#Secret/argocd/staging
+  gap at: doc:clusters/staging.yaml#Secret/argocd/staging
+widened        0         4     4  label doc clusters/us-production.yaml#Secret/argocd/us-production
+fallback       0         4     4  last value doc applicationsets/cluster-matrix.yaml#ApplicationSet.argoproj.io/argocd/cluster-matrix
+  gap at: deployer:applicationsets/cluster-matrix.yaml#ApplicationSet.argoproj.io/argocd/cluster-matrix
+exact          1         1     0  last value doc apps/backend/deployment.yaml#Deployment.apps/backend
+exact          1         1     0  last value doc apps/backend/service.yaml#Service/backend
+exact          1         1     0  last value doc apps/frontend/deployment.yaml#Deployment.apps/frontend
+exact          1         1     0  last value doc apps/frontend/service.yaml#Service/frontend
+widened        0         4     4  last value doc clusters/eu-production.yaml#Secret/argocd/eu-production
+fallback       0         0     0  last value doc clusters/staging.yaml#Secret/argocd/staging
+  gap at: doc:clusters/staging.yaml#Secret/argocd/staging
+widened        0         4     4  last value doc clusters/us-production.yaml#Secret/argocd/us-production
+fallback       4         4     0  remove doc applicationsets/cluster-matrix.yaml#ApplicationSet.argoproj.io/argocd/cluster-matrix
+  gap at: deployer:applicationsets/cluster-matrix.yaml#ApplicationSet.argoproj.io/argocd/cluster-matrix
+widened        1         4     3  remove doc apps/backend/deployment.yaml#Deployment.apps/backend
+widened        1         4     3  remove doc apps/backend/service.yaml#Service/backend
+widened        1         4     3  remove doc apps/frontend/deployment.yaml#Deployment.apps/frontend
+widened        1         4     3  remove doc apps/frontend/service.yaml#Service/frontend
+widened        0         4     4  remove doc clusters/eu-production.yaml#Secret/argocd/eu-production
+fallback       0         0     0  remove doc clusters/staging.yaml#Secret/argocd/staging
+  gap at: doc:clusters/staging.yaml#Secret/argocd/staging
+widened        0         4     4  remove doc clusters/us-production.yaml#Secret/argocd/us-production
+fallback       8         4     0  rename doc applicationsets/cluster-matrix.yaml#ApplicationSet.argoproj.io/argocd/cluster-matrix
+  gap at: deployer:applicationsets/cluster-matrix.yaml#ApplicationSet.argoproj.io/argocd/cluster-matrix
+exact          2         1     0  rename doc apps/backend/deployment.yaml#Deployment.apps/backend
+exact          2         1     0  rename doc apps/backend/service.yaml#Service/backend
+exact          2         1     0  rename doc apps/frontend/deployment.yaml#Deployment.apps/frontend
+exact          2         1     0  rename doc apps/frontend/service.yaml#Service/frontend
+widened        0         4     4  rename doc clusters/eu-production.yaml#Secret/argocd/eu-production
+fallback       0         0     0  rename doc clusters/staging.yaml#Secret/argocd/staging
+  gap at: doc:clusters/staging.yaml#Secret/argocd/staging
+widened        0         4     4  rename doc clusters/us-production.yaml#Secret/argocd/us-production
+fallback       8         4     0  rename file applicationsets/cluster-matrix.yaml
+  gap at: deployer:applicationsets/cluster-matrix.yaml#ApplicationSet.argoproj.io/argocd/cluster-matrix
+widened        0         4     4  rename file apps/backend/deployment.yaml
+widened        0         4     4  rename file apps/backend/service.yaml
+widened        0         4     4  rename file apps/frontend/deployment.yaml
+widened        0         4     4  rename file apps/frontend/service.yaml
+widened        0         4     4  rename file clusters/eu-production.yaml
+fallback       0         0     0  rename file clusters/staging.yaml
+  gap at: doc:clusters/staging.yaml#Secret/argocd/staging
+widened        0         4     4  rename file clusters/us-production.yaml
+none           0         0     0  rename file values/eu-production/backend.yaml
+none           0         0     0  rename file values/eu-production/frontend.yaml
+none           0         0     0  rename file values/staging/frontend.yaml
+none           0         0     0  rename file values/us-production/frontend.yaml
+fallback       8         4     0  destination namespace doc applicationsets/cluster-matrix.yaml#ApplicationSet.argoproj.io/argocd/cluster-matrix
+  gap at: deployer:applicationsets/cluster-matrix.yaml#ApplicationSet.argoproj.io/argocd/cluster-matrix
+fallback       0         4     4  directory recurse doc applicationsets/cluster-matrix.yaml#ApplicationSet.argoproj.io/argocd/cluster-matrix
+  gap at: deployer:applicationsets/cluster-matrix.yaml#ApplicationSet.argoproj.io/argocd/cluster-matrix

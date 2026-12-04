@@ -285,7 +285,8 @@ func (b *builder) fluxSubstitution(dep string, spec map[string]any, ns string, o
 		b.substitutionEdges(from, outputs, field, notInline)
 	}
 	if len(inline) > 0 {
-		b.substitutionEdges(dep, outputs, "spec.postBuild.substitute", func(v string) bool { return !notInline(v) })
+		b.substitutionEdges(definitionOf(dep), outputs, "spec.postBuild.substitute",
+			func(v string) bool { return !notInline(v) })
 	}
 }
 
@@ -304,18 +305,28 @@ func (b *builder) fluxDecryption(dep string, spec map[string]any, ns string, out
 
 // fluxTransforms draws the transforms a Flux Kustomization applies on top of the build.
 func (b *builder) fluxTransforms(dep string, spec map[string]any, outputs []string) {
+	def := definitionOf(dep)
 	for _, field := range []string{"patches", "images", "components", "commonMetadata", "namePrefix", "nameSuffix"} {
 		if _, found := spec[field]; found {
 			for _, o := range outputs {
-				b.g.edge(dep, o, EdgeMayInfluence, "spec."+field)
+				b.g.edge(def, o, EdgeMayInfluence, "spec."+field)
 			}
 		}
 	}
 	if tn := nestedStr(spec, "targetNamespace"); tn != "" {
 		for _, o := range outputs {
-			b.g.edge(dep, o, EdgeSupplies, "spec.targetNamespace "+tn)
+			b.g.edge(def, o, EdgeSupplies, "spec.targetNamespace "+tn)
 		}
 	}
+}
+
+// definitionOf is the document that declares a deployer. A transform the deployer applies to its
+// outputs is drawn from there, not from the deployer node: the deployer node is also reached by
+// what it applies, and a change to one applied object must not reach every other one through the
+// deployer's transforms. addRenderedDeclarations copies these edges to the declaration as a build
+// renders it.
+func definitionOf(dep string) string {
+	return string(KindDocument) + ":" + strings.TrimPrefix(dep, string(KindDeployer)+":")
 }
 
 // remoteCluster records a deployer that applies to another cluster: the kubeconfig decides the
@@ -997,13 +1008,24 @@ func (b *builder) addArgoSourceOverrides() {
 // renders it, so the rendered object declares the deployer as well. A transformer that changes
 // it, like a targetNamespace, then reaches what the deployer produces.
 func (b *builder) addRenderedDeclarations() {
-	for _, e := range append([]Edge(nil), b.g.Edges...) {
+	edges := append([]Edge(nil), b.g.Edges...)
+	transforms := map[string][]Edge{}
+	for _, e := range edges {
+		if (e.Kind == EdgeSupplies || e.Kind == EdgeMayInfluence) && strings.HasPrefix(e.Evidence, "spec.") {
+			transforms[e.From] = append(transforms[e.From], e)
+		}
+	}
+	for _, e := range edges {
 		if e.Kind != EdgeProduces || !strings.HasPrefix(e.Evidence, "origin") {
 			continue
 		}
 		dep := string(KindDeployer) + ":" + strings.TrimPrefix(e.From, string(KindDocument)+":")
-		if _, ok := b.g.Nodes[dep]; ok {
-			b.g.edge(e.To, dep, EdgeProduces, "declares (as rendered)")
+		if _, ok := b.g.Nodes[dep]; !ok {
+			continue
+		}
+		b.g.edge(e.To, dep, EdgeProduces, "declares (as rendered)")
+		for _, t := range transforms[e.From] {
+			b.g.edge(e.To, t.To, t.Kind, t.Evidence+" (as rendered)")
 		}
 	}
 }

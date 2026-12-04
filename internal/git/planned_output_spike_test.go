@@ -85,11 +85,18 @@ func (h spikeHarness) plan(tree plannedTree, target spikeTarget, events []Event)
 	return h.w.planCandidate(context.Background(), tree, target.path, events, target.opts)
 }
 
-// view is what every GitTarget of the harness deploys from tree: each target's render, as kustomize
-// builds it from the target's render base, keyed by target.
+// view is what the tree deploys: each GitTarget's render, as kustomize builds it from the target's
+// render base, keyed by target, and the whole tree's, keyed "tree". The whole tree's view holds
+// every render root, so a root no GitTarget names, such as a second overlay of a base a window
+// edits, is compared as well.
 func (h spikeHarness) view(tree plannedTree) map[string]string {
 	h.t.Helper()
-	out := map[string]string{}
+	whole, err := manifestanalyzer.RenderedView(treeFiles(tree))
+	require.NoError(h.t, err, "render of the whole tree")
+	out := make(map[string]string, len(whole))
+	for key, value := range whole {
+		out["tree#"+key] = value
+	}
 	for _, target := range h.targets {
 		var files []manifestedit.FileContent
 		for p, content := range tree {
@@ -652,6 +659,43 @@ func TestPlannedOutputSpike_IncomingIgnoreFile(t *testing.T) {
 	assert.False(t, i.readsChanged, "the read set cannot see a file that did not exist")
 	require.Error(t, i.err)
 	assert.True(t, i.influenced())
+}
+
+// A push that adds a kustomization.yaml listing only the other file of the window's folder. The
+// window's plan still edits settings.yaml, which a deployer no longer applies: the write that
+// deployed alice's change now deploys nothing, so the commit influences the window.
+func TestPlannedOutputSpike_IncomingKustomizationLeavesOutTheFile(t *testing.T) {
+	h := newSpikeHarness(t, spikeTeamA)
+	before := withFile(twoTeamsTree(), "teams/a/other.yaml",
+		spikeConfigMapYAML("team-a", "other", map[string]string{"color": "blue"}))
+	after := withFile(before, "teams/a/kustomization.yaml",
+		"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - other.yaml\n")
+	w := spikeWindow{name: "alice", target: spikeTeamA,
+		events: []Event{spikeConfigMap("team-a", "settings", map[string]string{"color": "green"})}}
+
+	cand, err := h.plan(after, w.target, w.events)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"teams/a/settings.yaml"}, cand.changed, "the plan still edits the unlisted file")
+	assert.Empty(t, effect(h.view(after), h.view(cand.tree)), "and the edit deploys nothing")
+
+	i := h.incoming(before, after, w)
+	t.Log(i)
+	assert.False(t, i.readsChanged, "the read set cannot see a file that did not exist")
+	assert.True(t, i.influenced())
+}
+
+// The view compares every render root of the tree, not only those of the named GitTargets: a base
+// change reaches the staging overlay, which no GitTarget of the harness names.
+func TestPlannedOutputSpike_ViewHoldsUnnamedRoots(t *testing.T) {
+	h := newSpikeHarness(t, spikeBaseTarget, spikeOverlayTarget)
+	tree := baseOverlayTree("")
+	tree["apps/frontend/overlays/staging/kustomization.yaml"] = []byte("apiVersion: kustomize.config.k8s.io/v1beta1\n" +
+		"kind: Kustomization\nnamespace: staging\nresources:\n  - ../../base\n")
+	cand, err := h.plan(tree, spikeBaseTarget,
+		[]Event{deploymentEventIn("frontend-base", "ghcr.io/example/podinfo:6.5.0")})
+	require.NoError(t, err)
+	eff := effect(h.view(tree), h.view(cand.tree))
+	assert.Contains(t, eff, "tree#apps/frontend/overlays/staging|Deployment.apps|staging|web")
 }
 
 // --- Isolation and parity ----------------------------------------------------------------------

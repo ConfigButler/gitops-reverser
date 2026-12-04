@@ -22,6 +22,11 @@ import (
 // builds, and "<file>|<kind>.<group>|<namespace>|<name>" for a document of a YAML file no render
 // root reads; the group is empty for the core group. The value is the object as canonical JSON.
 //
+// A file no render root reads is deployed only when no directory above it, up to the tree's
+// root, holds a kustomization. Flux and Argo CD build a directory that has one, and apply nothing
+// it does not list: a file it stops listing is no longer deployed, and a patch file is never an
+// object of its own.
+//
 // Two cases make the view an error rather than an answer, because a view that absorbed them would
 // call two trees equal that deploy different things: a root that does not build, and one object
 // identity (group, kind, namespace, name) deployed twice, from two roots, two files or one file.
@@ -51,7 +56,7 @@ func RenderedView(files []manifestedit.FileContent) (map[string]string, error) {
 		if _, ok := reached[p]; ok || isKustomizationFile(p) {
 			continue
 		}
-		if _, ok := inputs[p]; ok || !isYAMLPath(p) {
+		if _, ok := inputs[p]; ok || !isYAMLPath(p) || underKustomization(p, kusts) {
 			continue
 		}
 		if err := v.addDocuments(p, f.Content); err != nil {
@@ -59,6 +64,19 @@ func RenderedView(files []manifestedit.FileContent) (map[string]string, error) {
 		}
 	}
 	return v.view, nil
+}
+
+// underKustomization reports whether a directory above the file, up to the tree's root, holds a
+// kustomization: a deployer builds that directory, and applies only what the build lists.
+func underKustomization(p string, kusts map[string]*kustomizationDoc) bool {
+	for dir := slashDir(p); ; dir = slashDir(dir) {
+		if _, ok := kusts[dir]; ok {
+			return true
+		}
+		if dir == "." || dir == "" {
+			return false
+		}
+	}
 }
 
 // renderedView accumulates a view, and the scope each deployed identity came from.
@@ -70,10 +88,12 @@ type renderedView struct {
 // addDocuments adds every object document of a plain YAML file, keyed by the file. A document
 // without a kind is not an object (a values file, a build directive) and is not deployed.
 func (v renderedView) addDocuments(file string, content []byte) error {
-	for i := range manifestedit.DocumentCount(content) {
+	// DocumentCount skips empty documents and DocumentBody does not, so walk the bodies until
+	// they run out: a count would stop short of the last document of a file holding an empty one.
+	for i := 0; ; i++ {
 		body, ok := manifestedit.DocumentBody(content, i)
 		if !ok {
-			continue
+			return nil
 		}
 		obj := &unstructured.Unstructured{}
 		if err := yaml.Unmarshal(body, &obj.Object); err != nil || obj.GetKind() == "" {
@@ -83,7 +103,6 @@ func (v renderedView) addDocuments(file string, content []byte) error {
 			return err
 		}
 	}
-	return nil
 }
 
 func (v renderedView) add(scope string, obj *unstructured.Unstructured) error {

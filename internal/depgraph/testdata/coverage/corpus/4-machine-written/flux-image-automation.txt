@@ -1,0 +1,130 @@
+# change coverage: 4-machine-written/flux-image-automation
+# class changed rechecked extra  mutation
+breaks         0         0     0  add file apps/frontend/zz-depgraph-added.yaml
+  gap at: doc:apps/frontend/zz-depgraph-added.yaml#ConfigMap/depgraph-added
+breaks         0         0     0  add file clusters/production/zz-depgraph-added.yaml
+  gap at: doc:clusters/production/zz-depgraph-added.yaml#ConfigMap/depgraph-added
+breaks         0         0     0  add file infrastructure/image-automation/zz-depgraph-added.yaml
+  gap at: doc:infrastructure/image-automation/zz-depgraph-added.yaml#ConfigMap/depgraph-added
+exact          1         1     0  annotate doc apps/frontend/deployment.yaml#Deployment.apps/frontend/frontend
+exact          1         1     0  annotate doc apps/frontend/service.yaml#Service/frontend/frontend
+fallback       1         1     0  annotate doc clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+  gap at: deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+fallback       1         1     0  annotate doc clusters/production/image-automation.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/image-automation
+  gap at: deployer:clusters/production/image-automation.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/image-automation
+widened        1         3     2  annotate doc infrastructure/image-automation/imagepolicy.yaml#ImagePolicy.image.toolkit.fluxcd.io/flux-system/frontend
+widened        1         4     3  annotate doc infrastructure/image-automation/imagerepository.yaml#ImageRepository.image.toolkit.fluxcd.io/flux-system/frontend
+widened        1         3     2  annotate doc infrastructure/image-automation/imageupdateautomation.yaml#ImageUpdateAutomation.image.toolkit.fluxcd.io/flux-system/frontend
+widened        1         2     2  append doc apps/frontend/deployment.yaml
+widened        1         2     2  append doc apps/frontend/service.yaml
+fallback       1         2     2  append doc clusters/production/apps.yaml
+  gap at: deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+fallback       1         2     2  append doc clusters/production/image-automation.yaml
+  gap at: deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+widened        1         5     5  append doc infrastructure/image-automation/imagepolicy.yaml
+widened        1         5     5  append doc infrastructure/image-automation/imagerepository.yaml
+widened        1         5     5  append doc infrastructure/image-automation/imageupdateautomation.yaml
+exact          2         2     0  common annotation apps/frontend/kustomization.yaml
+fallback       2         2     0  common annotation clusters/production/kustomization.yaml
+  gap at: deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+widened        3         5     2  common annotation infrastructure/image-automation/kustomization.yaml
+breaks         3         2     0  delete file apps/frontend/deployment.yaml
+  gap at: build:apps/frontend
+exact          2         2     0  delete file apps/frontend/kustomization.yaml
+breaks         3         2     0  delete file apps/frontend/service.yaml
+  gap at: build:apps/frontend
+fallback       3         2     0  delete file clusters/production/apps.yaml
+  gap at: deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+fallback       3         2     0  delete file clusters/production/image-automation.yaml
+  gap at: deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+fallback       2         2     0  delete file clusters/production/kustomization.yaml
+  gap at: deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+breaks         4         5     2  delete file infrastructure/image-automation/imagepolicy.yaml
+  gap at: build:infrastructure/image-automation
+breaks         4         5     2  delete file infrastructure/image-automation/imagerepository.yaml
+  gap at: build:infrastructure/image-automation
+breaks         4         5     2  delete file infrastructure/image-automation/imageupdateautomation.yaml
+  gap at: build:infrastructure/image-automation
+widened        3         5     2  delete file infrastructure/image-automation/kustomization.yaml
+widened        1         2     1  drop last resource apps/frontend/kustomization.yaml
+fallback       1         2     1  drop last resource clusters/production/kustomization.yaml
+  gap at: deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+widened        1         5     4  drop last resource infrastructure/image-automation/kustomization.yaml
+exact          1         1     0  first value doc apps/frontend/deployment.yaml#Deployment.apps/frontend/frontend
+exact          1         1     0  first value doc apps/frontend/service.yaml#Service/frontend/frontend
+fallback       1         1     0  first value doc clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+  gap at: deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+fallback       1         1     0  first value doc clusters/production/image-automation.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/image-automation
+  gap at: deployer:clusters/production/image-automation.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/image-automation
+widened        1         3     2  first value doc infrastructure/image-automation/imagepolicy.yaml#ImagePolicy.image.toolkit.fluxcd.io/flux-system/frontend
+widened        1         4     3  first value doc infrastructure/image-automation/imagerepository.yaml#ImageRepository.image.toolkit.fluxcd.io/flux-system/frontend
+widened        1         3     2  first value doc infrastructure/image-automation/imageupdateautomation.yaml#ImageUpdateAutomation.image.toolkit.fluxcd.io/flux-system/frontend
+exact          1         1     0  label doc apps/frontend/deployment.yaml#Deployment.apps/frontend/frontend
+exact          1         1     0  label doc apps/frontend/service.yaml#Service/frontend/frontend
+fallback       1         1     0  label doc clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+  gap at: deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+fallback       1         1     0  label doc clusters/production/image-automation.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/image-automation
+  gap at: deployer:clusters/production/image-automation.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/image-automation
+widened        1         3     2  label doc infrastructure/image-automation/imagepolicy.yaml#ImagePolicy.image.toolkit.fluxcd.io/flux-system/frontend
+widened        1         4     3  label doc infrastructure/image-automation/imagerepository.yaml#ImageRepository.image.toolkit.fluxcd.io/flux-system/frontend
+widened        1         3     2  label doc infrastructure/image-automation/imageupdateautomation.yaml#ImageUpdateAutomation.image.toolkit.fluxcd.io/flux-system/frontend
+exact          1         1     0  last value doc apps/frontend/deployment.yaml#Deployment.apps/frontend/frontend
+exact          1         1     0  last value doc apps/frontend/service.yaml#Service/frontend/frontend
+fallback       1         1     0  last value doc clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+  gap at: deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+fallback       1         1     0  last value doc clusters/production/image-automation.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/image-automation
+  gap at: deployer:clusters/production/image-automation.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/image-automation
+widened        1         3     2  last value doc infrastructure/image-automation/imagepolicy.yaml#ImagePolicy.image.toolkit.fluxcd.io/flux-system/frontend
+widened        1         4     3  last value doc infrastructure/image-automation/imagerepository.yaml#ImageRepository.image.toolkit.fluxcd.io/flux-system/frontend
+widened        1         3     2  last value doc infrastructure/image-automation/imageupdateautomation.yaml#ImageUpdateAutomation.image.toolkit.fluxcd.io/flux-system/frontend
+exact          4         2     0  namespace apps/frontend/kustomization.yaml
+fallback       4         2     0  namespace clusters/production/kustomization.yaml
+  gap at: deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+widened        6         5     2  namespace infrastructure/image-automation/kustomization.yaml
+breaks         3         2     0  remove doc apps/frontend/deployment.yaml#Deployment.apps/frontend/frontend
+  gap at: build:apps/frontend
+breaks         3         2     0  remove doc apps/frontend/service.yaml#Service/frontend/frontend
+  gap at: build:apps/frontend
+fallback       3         2     0  remove doc clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+  gap at: deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+fallback       3         2     0  remove doc clusters/production/image-automation.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/image-automation
+  gap at: deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+breaks         4         5     2  remove doc infrastructure/image-automation/imagepolicy.yaml#ImagePolicy.image.toolkit.fluxcd.io/flux-system/frontend
+  gap at: build:infrastructure/image-automation
+breaks         4         5     2  remove doc infrastructure/image-automation/imagerepository.yaml#ImageRepository.image.toolkit.fluxcd.io/flux-system/frontend
+  gap at: build:infrastructure/image-automation
+breaks         4         5     2  remove doc infrastructure/image-automation/imageupdateautomation.yaml#ImageUpdateAutomation.image.toolkit.fluxcd.io/flux-system/frontend
+  gap at: build:infrastructure/image-automation
+widened        2         2     1  rename doc apps/frontend/deployment.yaml#Deployment.apps/frontend/frontend
+widened        2         2     1  rename doc apps/frontend/service.yaml#Service/frontend/frontend
+fallback       2         2     1  rename doc clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+  gap at: deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+fallback       2         2     1  rename doc clusters/production/image-automation.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/image-automation
+  gap at: deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+widened        2         5     4  rename doc infrastructure/image-automation/imagepolicy.yaml#ImagePolicy.image.toolkit.fluxcd.io/flux-system/frontend
+widened        2         5     4  rename doc infrastructure/image-automation/imagerepository.yaml#ImageRepository.image.toolkit.fluxcd.io/flux-system/frontend
+widened        2         5     4  rename doc infrastructure/image-automation/imageupdateautomation.yaml#ImageUpdateAutomation.image.toolkit.fluxcd.io/flux-system/frontend
+breaks         3         2     0  rename file apps/frontend/deployment.yaml
+  gap at: build:apps/frontend
+breaks         2         2     0  rename file apps/frontend/kustomization.yaml
+  gap at: doc:apps/frontend/renamed-kustomization.yaml#Kustomization.kustomize.config.k8s.io/#0
+breaks         3         2     0  rename file apps/frontend/service.yaml
+  gap at: build:apps/frontend
+fallback       3         2     0  rename file clusters/production/apps.yaml
+  gap at: deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+fallback       3         2     0  rename file clusters/production/image-automation.yaml
+  gap at: deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+fallback       2         2     0  rename file clusters/production/kustomization.yaml
+  gap at: deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+breaks         4         5     2  rename file infrastructure/image-automation/imagepolicy.yaml
+  gap at: build:infrastructure/image-automation
+breaks         4         5     2  rename file infrastructure/image-automation/imagerepository.yaml
+  gap at: build:infrastructure/image-automation
+breaks         4         5     2  rename file infrastructure/image-automation/imageupdateautomation.yaml
+  gap at: build:infrastructure/image-automation
+breaks         3         5     2  rename file infrastructure/image-automation/kustomization.yaml
+  gap at: doc:infrastructure/image-automation/renamed-kustomization.yaml#Kustomization.kustomize.config.k8s.io/#0
+fallback       1         1     0  target namespace doc clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+  gap at: deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+fallback       1         1     0  target namespace doc clusters/production/image-automation.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/image-automation
+  gap at: deployer:clusters/production/image-automation.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/image-automation

@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package depgraph
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// fluxTree is a Flux bootstrap applying app/ with a targetNamespace and an inline variable, beside
+// the build of app/ itself: two ConfigMaps, one carrying the variable.
+func fluxTree(extra map[string]string) map[string]string {
+	tree := map[string]string{
+		"clusters/prod/sync.yaml": "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\n" +
+			"metadata:\n  name: self\n  namespace: flux-system\nspec:\n  url: https://example.org/self.git\n" +
+			"---\napiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: app\n" +
+			"  namespace: flux-system\nspec:\n  path: ./app\n  targetNamespace: prod\n  sourceRef:\n" +
+			"    kind: GitRepository\n    name: self\n  postBuild:\n    substitute:\n      color: red\n",
+		"app/kustomization.yaml": coverageKustomization + "resources: [first.yaml, second.yaml]\n",
+		"app/first.yaml":         coverageConfigMap("first", "", "${color}"),
+		"app/second.yaml":        coverageConfigMap("second", "", "blue"),
+	}
+	for p, s := range extra {
+		tree[p] = s
+	}
+	return tree
+}
+
+var fluxTreeOptions = Options{SelfURLs: []string{"https://example.org/self.git"}}
+
+const fluxTreeDeployer = "deployer:clusters/prod/sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/app"
+
+// A change to one object a deployer applies reaches the deployer, and not the deployer's other
+// objects: the deployer's transforms start at its definition, which that change does not touch.
+func TestDeployerTransformsStartAtTheDefinition(t *testing.T) {
+	before := coverageFiles(fluxTree(nil))
+	g := New(before, fluxTreeOptions)
+	first, second := "rendered:app|ConfigMap||first", "rendered:app|ConfigMap||second"
+	assert.Equal(t, []string{first, second}, g.AppliedBy(fluxTreeDeployer))
+
+	content := coverageFiles(fluxTree(map[string]string{"app/first.yaml": coverageConfigMap("first", "", "${tone}")}))
+	reached, gaps := Reach(ChangedNodes(before, content), g)
+	require.Empty(t, gaps)
+	assert.Contains(t, reached, first)
+	assert.Contains(t, reached, fluxTreeDeployer, "the deployer applies what changed")
+	assert.NotContains(t, reached, second, "its targetNamespace does not change with what it applies")
+
+	tree := fluxTree(nil)
+	tree["clusters/prod/sync.yaml"] = strings.Replace(tree["clusters/prod/sync.yaml"], "targetNamespace: prod",
+		"targetNamespace: staging", 1)
+	reached, _ = Reach(ChangedNodes(before, coverageFiles(tree)), g)
+	assert.Contains(t, reached, first, "a definition change reaches what the deployer transforms")
+	assert.Contains(t, reached, second)
+}
+
+// A build another kustomization includes is not a root. Removing that kustomization makes it one,
+// and the directory of the including file reaches it.
+func TestIncludedBuildBecomesARoot(t *testing.T) {
+	tree := map[string]string{
+		"base/kustomization.yaml": coverageKustomization + "resources: [settings.yaml]\n",
+		"base/settings.yaml":      coverageConfigMap("settings", "", "blue"),
+		"prod/kustomization.yaml": coverageKustomization + "namespace: prod\nresources: [../base]\n",
+	}
+	before := coverageFiles(tree)
+	g := New(before, Options{})
+	delete(tree, "prod/kustomization.yaml")
+	reached, _ := Reach(ChangedNodes(before, coverageFiles(tree)), g)
+	assert.Contains(t, reached, "build:base")
+
+	// A value change of the including kustomization changes no root status.
+	value := coverageFiles(map[string]string{
+		"base/kustomization.yaml": coverageKustomization + "resources: [settings.yaml]\n",
+		"base/settings.yaml":      coverageConfigMap("settings", "", "blue"),
+		"prod/kustomization.yaml": coverageKustomization + "namespace: production\nresources: [../base]\n",
+	})
+	reached, _ = Reach(ChangedNodes(before, value), g)
+	assert.NotContains(t, reached, "build:base")
+}
+
+// A new kustomization that includes an existing root is drawn only in the graph after the change.
+// Reach over both revisions finds the root it takes over; the graph before cannot.
+func TestReachUsesTheGraphAfterTheChange(t *testing.T) {
+	tree := map[string]string{
+		"app/kustomization.yaml": coverageKustomization + "resources: [settings.yaml]\n",
+		"app/settings.yaml":      coverageConfigMap("settings", "", "blue"),
+	}
+	before := coverageFiles(tree)
+	tree["wrap/kustomization.yaml"] = coverageKustomization + "resources: [../app]\n"
+	after := coverageFiles(tree)
+	changed := ChangedNodes(before, after)
+
+	onlyBefore, _ := Reach(changed, New(before, Options{}))
+	assert.NotContains(t, onlyBefore, "build:app")
+	both, _ := Reach(changed, New(before, Options{}), New(after, Options{}))
+	assert.Contains(t, both, "build:app")
+	assert.Contains(t, both, "rendered:app|ConfigMap||settings")
+}
+
+// A change that breaks a build opens a gap only the graph after it holds; Reach reports it.
+func TestReachReportsGapsOfEitherRevision(t *testing.T) {
+	tree := map[string]string{
+		"app/kustomization.yaml": coverageKustomization + "resources: [settings.yaml]\n",
+		"app/settings.yaml":      coverageConfigMap("settings", "", "blue"),
+	}
+	before := coverageFiles(tree)
+	delete(tree, "app/settings.yaml")
+	after := coverageFiles(tree)
+	changed := ChangedNodes(before, after)
+	_, gaps := Reach(changed, New(before, Options{}))
+	assert.Empty(t, gaps)
+	_, gaps = Reach(changed, New(before, Options{}), New(after, Options{}))
+	require.NotEmpty(t, gaps)
+	assert.Equal(t, "build:app", gaps[0].Node)
+}
+
+// An empty document does not hide the documents after it.
+func TestParseDocumentsKeepsDocumentsAfterAnEmptyOne(t *testing.T) {
+	docs := parseDocuments("all.yaml", []byte(coverageConfigMap("a", "", "blue")+"---\n---\n"+
+		coverageConfigMap("b", "", "blue")))
+	var ids []string
+	for _, d := range docs {
+		ids = append(ids, d.id)
+	}
+	assert.Equal(t, []string{"doc:all.yaml#ConfigMap/a", "doc:all.yaml#ConfigMap/b"}, ids)
+}

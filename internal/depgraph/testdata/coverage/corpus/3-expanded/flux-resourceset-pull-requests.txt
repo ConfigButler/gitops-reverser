@@ -1,0 +1,30 @@
+# change coverage: 3-expanded/flux-resourceset-pull-requests
+# class changed rechecked extra  mutation
+breaks         0         0     0  add file previews/zz-depgraph-added.yaml
+  gap at: doc:previews/zz-depgraph-added.yaml#ConfigMap/depgraph-added
+none           0         0     0  annotate doc previews/preview-envs.yaml#ResourceSet.fluxcd.controlplane.io/flux-system/frontend-previews
+fallback       0         0     0  annotate doc previews/preview-envs.yaml#ResourceSetInputProvider.fluxcd.controlplane.io/flux-system/frontend-pull-requests
+  gap at: doc:previews/preview-envs.yaml#ResourceSetInputProvider.fluxcd.controlplane.io/flux-system/frontend-pull-requests
+fallback       0         0     0  append doc previews/preview-envs.yaml
+  gap at: doc:previews/preview-envs.yaml#ResourceSetInputProvider.fluxcd.controlplane.io/flux-system/frontend-pull-requests
+fallback       0         0     0  delete file previews/preview-envs.yaml
+  gap at: doc:previews/preview-envs.yaml#ResourceSetInputProvider.fluxcd.controlplane.io/flux-system/frontend-pull-requests
+none           0         0     0  first value doc previews/preview-envs.yaml#ResourceSet.fluxcd.controlplane.io/flux-system/frontend-previews
+fallback       0         0     0  first value doc previews/preview-envs.yaml#ResourceSetInputProvider.fluxcd.controlplane.io/flux-system/frontend-pull-requests
+  gap at: doc:previews/preview-envs.yaml#ResourceSetInputProvider.fluxcd.controlplane.io/flux-system/frontend-pull-requests
+none           0         0     0  label doc previews/preview-envs.yaml#ResourceSet.fluxcd.controlplane.io/flux-system/frontend-previews
+fallback       0         0     0  label doc previews/preview-envs.yaml#ResourceSetInputProvider.fluxcd.controlplane.io/flux-system/frontend-pull-requests
+  gap at: doc:previews/preview-envs.yaml#ResourceSetInputProvider.fluxcd.controlplane.io/flux-system/frontend-pull-requests
+none           0         0     0  last value doc previews/preview-envs.yaml#ResourceSet.fluxcd.controlplane.io/flux-system/frontend-previews
+fallback       0         0     0  last value doc previews/preview-envs.yaml#ResourceSetInputProvider.fluxcd.controlplane.io/flux-system/frontend-pull-requests
+  gap at: doc:previews/preview-envs.yaml#ResourceSetInputProvider.fluxcd.controlplane.io/flux-system/frontend-pull-requests
+fallback       0         0     0  remove doc previews/preview-envs.yaml#ResourceSet.fluxcd.controlplane.io/flux-system/frontend-previews
+  gap at: doc:previews/preview-envs.yaml#ResourceSetInputProvider.fluxcd.controlplane.io/flux-system/frontend-pull-requests
+fallback       0         0     0  remove doc previews/preview-envs.yaml#ResourceSetInputProvider.fluxcd.controlplane.io/flux-system/frontend-pull-requests
+  gap at: doc:previews/preview-envs.yaml#ResourceSetInputProvider.fluxcd.controlplane.io/flux-system/frontend-pull-requests
+fallback       0         0     0  rename doc previews/preview-envs.yaml#ResourceSet.fluxcd.controlplane.io/flux-system/frontend-previews
+  gap at: doc:previews/preview-envs.yaml#ResourceSetInputProvider.fluxcd.controlplane.io/flux-system/frontend-pull-requests
+fallback       0         0     0  rename doc previews/preview-envs.yaml#ResourceSetInputProvider.fluxcd.controlplane.io/flux-system/frontend-pull-requests
+  gap at: doc:previews/preview-envs.yaml#ResourceSetInputProvider.fluxcd.controlplane.io/flux-system/frontend-pull-requests
+fallback       0         0     0  rename file previews/preview-envs.yaml
+  gap at: doc:previews/preview-envs.yaml#ResourceSetInputProvider.fluxcd.controlplane.io/flux-system/frontend-pull-requests

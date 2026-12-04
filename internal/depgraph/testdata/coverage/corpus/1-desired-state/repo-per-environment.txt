@@ -1,0 +1,326 @@
+# change coverage: 1-desired-state/repo-per-environment
+# class changed rechecked extra  mutation
+breaks         0         0     0  add file gitops-dev/apps/backend/zz-depgraph-added.yaml
+  gap at: doc:gitops-dev/apps/backend/zz-depgraph-added.yaml#ConfigMap/depgraph-added
+breaks         0         0     0  add file gitops-dev/apps/frontend/zz-depgraph-added.yaml
+  gap at: doc:gitops-dev/apps/frontend/zz-depgraph-added.yaml#ConfigMap/depgraph-added
+breaks         0         0     0  add file gitops-dev/zz-depgraph-added.yaml
+  gap at: doc:gitops-dev/zz-depgraph-added.yaml#ConfigMap/depgraph-added
+breaks         0         0     0  add file gitops-production/apps/backend/zz-depgraph-added.yaml
+  gap at: doc:gitops-production/apps/backend/zz-depgraph-added.yaml#ConfigMap/depgraph-added
+breaks         0         0     0  add file gitops-production/apps/frontend/zz-depgraph-added.yaml
+  gap at: doc:gitops-production/apps/frontend/zz-depgraph-added.yaml#ConfigMap/depgraph-added
+breaks         0         0     0  add file gitops-production/zz-depgraph-added.yaml
+  gap at: doc:gitops-production/zz-depgraph-added.yaml#ConfigMap/depgraph-added
+breaks         0         0     0  add file gitops-staging/apps/backend/zz-depgraph-added.yaml
+  gap at: doc:gitops-staging/apps/backend/zz-depgraph-added.yaml#ConfigMap/depgraph-added
+breaks         0         0     0  add file gitops-staging/apps/frontend/zz-depgraph-added.yaml
+  gap at: doc:gitops-staging/apps/frontend/zz-depgraph-added.yaml#ConfigMap/depgraph-added
+breaks         0         0     0  add file gitops-staging/zz-depgraph-added.yaml
+  gap at: doc:gitops-staging/zz-depgraph-added.yaml#ConfigMap/depgraph-added
+fallback       0         0     0  annotate doc gitops-dev/apps/backend/deployment.yaml#Deployment.apps/backend-dev/backend
+  gap at: doc:gitops-dev/apps/backend/deployment.yaml#Deployment.apps/backend-dev/backend
+fallback       0         0     0  annotate doc gitops-dev/apps/backend/service.yaml#Service/backend-dev/backend
+  gap at: doc:gitops-dev/apps/backend/service.yaml#Service/backend-dev/backend
+fallback       0         0     0  annotate doc gitops-dev/apps/frontend/deployment.yaml#Deployment.apps/frontend-dev/frontend
+  gap at: doc:gitops-dev/apps/frontend/deployment.yaml#Deployment.apps/frontend-dev/frontend
+fallback       0         0     0  annotate doc gitops-dev/apps/frontend/service.yaml#Service/frontend-dev/frontend
+  gap at: doc:gitops-dev/apps/frontend/service.yaml#Service/frontend-dev/frontend
+fallback       0         0     0  annotate doc gitops-dev/namespaces.yaml#Namespace/backend-dev
+  gap at: doc:gitops-dev/namespaces.yaml#Namespace/backend-dev
+fallback       0         0     0  annotate doc gitops-dev/namespaces.yaml#Namespace/frontend-dev
+  gap at: doc:gitops-dev/namespaces.yaml#Namespace/frontend-dev
+fallback       0         0     0  annotate doc gitops-production/apps/backend/deployment.yaml#Deployment.apps/backend-production/backend
+  gap at: doc:gitops-production/apps/backend/deployment.yaml#Deployment.apps/backend-production/backend
+fallback       0         0     0  annotate doc gitops-production/apps/backend/service.yaml#Service/backend-production/backend
+  gap at: doc:gitops-production/apps/backend/service.yaml#Service/backend-production/backend
+fallback       0         0     0  annotate doc gitops-production/apps/frontend/deployment.yaml#Deployment.apps/frontend-production/frontend
+  gap at: doc:gitops-production/apps/frontend/deployment.yaml#Deployment.apps/frontend-production/frontend
+fallback       0         0     0  annotate doc gitops-production/apps/frontend/hpa.yaml#HorizontalPodAutoscaler.autoscaling/frontend-production/frontend
+  gap at: doc:gitops-production/apps/frontend/hpa.yaml#HorizontalPodAutoscaler.autoscaling/frontend-production/frontend
+fallback       0         0     0  annotate doc gitops-production/apps/frontend/service.yaml#Service/frontend-production/frontend
+  gap at: doc:gitops-production/apps/frontend/service.yaml#Service/frontend-production/frontend
+fallback       0         0     0  annotate doc gitops-production/namespaces.yaml#Namespace/backend-production
+  gap at: doc:gitops-production/namespaces.yaml#Namespace/backend-production
+fallback       0         0     0  annotate doc gitops-production/namespaces.yaml#Namespace/frontend-production
+  gap at: doc:gitops-production/namespaces.yaml#Namespace/frontend-production
+fallback       0         0     0  annotate doc gitops-staging/apps/backend/deployment.yaml#Deployment.apps/backend-staging/backend
+  gap at: doc:gitops-staging/apps/backend/deployment.yaml#Deployment.apps/backend-staging/backend
+fallback       0         0     0  annotate doc gitops-staging/apps/backend/service.yaml#Service/backend-staging/backend
+  gap at: doc:gitops-staging/apps/backend/service.yaml#Service/backend-staging/backend
+fallback       0         0     0  annotate doc gitops-staging/apps/frontend/deployment.yaml#Deployment.apps/frontend-staging/frontend
+  gap at: doc:gitops-staging/apps/frontend/deployment.yaml#Deployment.apps/frontend-staging/frontend
+fallback       0         0     0  annotate doc gitops-staging/apps/frontend/service.yaml#Service/frontend-staging/frontend
+  gap at: doc:gitops-staging/apps/frontend/service.yaml#Service/frontend-staging/frontend
+fallback       0         0     0  annotate doc gitops-staging/namespaces.yaml#Namespace/backend-staging
+  gap at: doc:gitops-staging/namespaces.yaml#Namespace/backend-staging
+fallback       0         0     0  annotate doc gitops-staging/namespaces.yaml#Namespace/frontend-staging
+  gap at: doc:gitops-staging/namespaces.yaml#Namespace/frontend-staging
+fallback       0         0     0  append doc gitops-dev/apps/backend/deployment.yaml
+  gap at: doc:gitops-dev/apps/backend/deployment.yaml#Deployment.apps/backend-dev/backend
+fallback       0         0     0  append doc gitops-dev/apps/backend/service.yaml
+  gap at: doc:gitops-dev/apps/backend/service.yaml#Service/backend-dev/backend
+fallback       0         0     0  append doc gitops-dev/apps/frontend/deployment.yaml
+  gap at: doc:gitops-dev/apps/frontend/deployment.yaml#Deployment.apps/frontend-dev/frontend
+fallback       0         0     0  append doc gitops-dev/apps/frontend/service.yaml
+  gap at: doc:gitops-dev/apps/frontend/service.yaml#Service/frontend-dev/frontend
+fallback       0         0     0  append doc gitops-dev/namespaces.yaml
+  gap at: doc:gitops-dev/namespaces.yaml#Namespace/backend-dev
+fallback       0         0     0  append doc gitops-production/apps/backend/deployment.yaml
+  gap at: doc:gitops-production/apps/backend/deployment.yaml#Deployment.apps/backend-production/backend
+fallback       0         0     0  append doc gitops-production/apps/backend/service.yaml
+  gap at: doc:gitops-production/apps/backend/service.yaml#Service/backend-production/backend
+fallback       0         0     0  append doc gitops-production/apps/frontend/deployment.yaml
+  gap at: doc:gitops-production/apps/frontend/deployment.yaml#Deployment.apps/frontend-production/frontend
+fallback       0         0     0  append doc gitops-production/apps/frontend/hpa.yaml
+  gap at: doc:gitops-production/apps/frontend/hpa.yaml#HorizontalPodAutoscaler.autoscaling/frontend-production/frontend
+fallback       0         0     0  append doc gitops-production/apps/frontend/service.yaml
+  gap at: doc:gitops-production/apps/frontend/service.yaml#Service/frontend-production/frontend
+fallback       0         0     0  append doc gitops-production/namespaces.yaml
+  gap at: doc:gitops-production/namespaces.yaml#Namespace/backend-production
+fallback       0         0     0  append doc gitops-staging/apps/backend/deployment.yaml
+  gap at: doc:gitops-staging/apps/backend/deployment.yaml#Deployment.apps/backend-staging/backend
+fallback       0         0     0  append doc gitops-staging/apps/backend/service.yaml
+  gap at: doc:gitops-staging/apps/backend/service.yaml#Service/backend-staging/backend
+fallback       0         0     0  append doc gitops-staging/apps/frontend/deployment.yaml
+  gap at: doc:gitops-staging/apps/frontend/deployment.yaml#Deployment.apps/frontend-staging/frontend
+fallback       0         0     0  append doc gitops-staging/apps/frontend/service.yaml
+  gap at: doc:gitops-staging/apps/frontend/service.yaml#Service/frontend-staging/frontend
+fallback       0         0     0  append doc gitops-staging/namespaces.yaml
+  gap at: doc:gitops-staging/namespaces.yaml#Namespace/backend-staging
+none           0         0     0  delete file gitops-dev/.gitignore
+fallback       0         0     0  delete file gitops-dev/apps/backend/deployment.yaml
+  gap at: doc:gitops-dev/apps/backend/deployment.yaml#Deployment.apps/backend-dev/backend
+fallback       0         0     0  delete file gitops-dev/apps/backend/service.yaml
+  gap at: doc:gitops-dev/apps/backend/service.yaml#Service/backend-dev/backend
+fallback       0         0     0  delete file gitops-dev/apps/frontend/deployment.yaml
+  gap at: doc:gitops-dev/apps/frontend/deployment.yaml#Deployment.apps/frontend-dev/frontend
+fallback       0         0     0  delete file gitops-dev/apps/frontend/service.yaml
+  gap at: doc:gitops-dev/apps/frontend/service.yaml#Service/frontend-dev/frontend
+fallback       0         0     0  delete file gitops-dev/namespaces.yaml
+  gap at: doc:gitops-dev/namespaces.yaml#Namespace/backend-dev
+none           0         0     0  delete file gitops-production/.gitignore
+fallback       0         0     0  delete file gitops-production/apps/backend/deployment.yaml
+  gap at: doc:gitops-production/apps/backend/deployment.yaml#Deployment.apps/backend-production/backend
+fallback       0         0     0  delete file gitops-production/apps/backend/service.yaml
+  gap at: doc:gitops-production/apps/backend/service.yaml#Service/backend-production/backend
+fallback       0         0     0  delete file gitops-production/apps/frontend/deployment.yaml
+  gap at: doc:gitops-production/apps/frontend/deployment.yaml#Deployment.apps/frontend-production/frontend
+fallback       0         0     0  delete file gitops-production/apps/frontend/hpa.yaml
+  gap at: doc:gitops-production/apps/frontend/hpa.yaml#HorizontalPodAutoscaler.autoscaling/frontend-production/frontend
+fallback       0         0     0  delete file gitops-production/apps/frontend/service.yaml
+  gap at: doc:gitops-production/apps/frontend/service.yaml#Service/frontend-production/frontend
+fallback       0         0     0  delete file gitops-production/namespaces.yaml
+  gap at: doc:gitops-production/namespaces.yaml#Namespace/backend-production
+none           0         0     0  delete file gitops-staging/.gitignore
+fallback       0         0     0  delete file gitops-staging/apps/backend/deployment.yaml
+  gap at: doc:gitops-staging/apps/backend/deployment.yaml#Deployment.apps/backend-staging/backend
+fallback       0         0     0  delete file gitops-staging/apps/backend/service.yaml
+  gap at: doc:gitops-staging/apps/backend/service.yaml#Service/backend-staging/backend
+fallback       0         0     0  delete file gitops-staging/apps/frontend/deployment.yaml
+  gap at: doc:gitops-staging/apps/frontend/deployment.yaml#Deployment.apps/frontend-staging/frontend
+fallback       0         0     0  delete file gitops-staging/apps/frontend/service.yaml
+  gap at: doc:gitops-staging/apps/frontend/service.yaml#Service/frontend-staging/frontend
+fallback       0         0     0  delete file gitops-staging/namespaces.yaml
+  gap at: doc:gitops-staging/namespaces.yaml#Namespace/backend-staging
+fallback       0         0     0  first value doc gitops-dev/apps/backend/deployment.yaml#Deployment.apps/backend-dev/backend
+  gap at: doc:gitops-dev/apps/backend/deployment.yaml#Deployment.apps/backend-dev/backend
+fallback       0         0     0  first value doc gitops-dev/apps/backend/service.yaml#Service/backend-dev/backend
+  gap at: doc:gitops-dev/apps/backend/service.yaml#Service/backend-dev/backend
+fallback       0         0     0  first value doc gitops-dev/apps/frontend/deployment.yaml#Deployment.apps/frontend-dev/frontend
+  gap at: doc:gitops-dev/apps/frontend/deployment.yaml#Deployment.apps/frontend-dev/frontend
+fallback       0         0     0  first value doc gitops-dev/apps/frontend/service.yaml#Service/frontend-dev/frontend
+  gap at: doc:gitops-dev/apps/frontend/service.yaml#Service/frontend-dev/frontend
+fallback       0         0     0  first value doc gitops-production/apps/backend/deployment.yaml#Deployment.apps/backend-production/backend
+  gap at: doc:gitops-production/apps/backend/deployment.yaml#Deployment.apps/backend-production/backend
+fallback       0         0     0  first value doc gitops-production/apps/backend/service.yaml#Service/backend-production/backend
+  gap at: doc:gitops-production/apps/backend/service.yaml#Service/backend-production/backend
+fallback       0         0     0  first value doc gitops-production/apps/frontend/deployment.yaml#Deployment.apps/frontend-production/frontend
+  gap at: doc:gitops-production/apps/frontend/deployment.yaml#Deployment.apps/frontend-production/frontend
+fallback       0         0     0  first value doc gitops-production/apps/frontend/hpa.yaml#HorizontalPodAutoscaler.autoscaling/frontend-production/frontend
+  gap at: doc:gitops-production/apps/frontend/hpa.yaml#HorizontalPodAutoscaler.autoscaling/frontend-production/frontend
+fallback       0         0     0  first value doc gitops-production/apps/frontend/service.yaml#Service/frontend-production/frontend
+  gap at: doc:gitops-production/apps/frontend/service.yaml#Service/frontend-production/frontend
+fallback       0         0     0  first value doc gitops-staging/apps/backend/deployment.yaml#Deployment.apps/backend-staging/backend
+  gap at: doc:gitops-staging/apps/backend/deployment.yaml#Deployment.apps/backend-staging/backend
+fallback       0         0     0  first value doc gitops-staging/apps/backend/service.yaml#Service/backend-staging/backend
+  gap at: doc:gitops-staging/apps/backend/service.yaml#Service/backend-staging/backend
+fallback       0         0     0  first value doc gitops-staging/apps/frontend/deployment.yaml#Deployment.apps/frontend-staging/frontend
+  gap at: doc:gitops-staging/apps/frontend/deployment.yaml#Deployment.apps/frontend-staging/frontend
+fallback       0         0     0  first value doc gitops-staging/apps/frontend/service.yaml#Service/frontend-staging/frontend
+  gap at: doc:gitops-staging/apps/frontend/service.yaml#Service/frontend-staging/frontend
+fallback       0         0     0  label doc gitops-dev/apps/backend/deployment.yaml#Deployment.apps/backend-dev/backend
+  gap at: doc:gitops-dev/apps/backend/deployment.yaml#Deployment.apps/backend-dev/backend
+fallback       0         0     0  label doc gitops-dev/apps/backend/service.yaml#Service/backend-dev/backend
+  gap at: doc:gitops-dev/apps/backend/service.yaml#Service/backend-dev/backend
+fallback       0         0     0  label doc gitops-dev/apps/frontend/deployment.yaml#Deployment.apps/frontend-dev/frontend
+  gap at: doc:gitops-dev/apps/frontend/deployment.yaml#Deployment.apps/frontend-dev/frontend
+fallback       0         0     0  label doc gitops-dev/apps/frontend/service.yaml#Service/frontend-dev/frontend
+  gap at: doc:gitops-dev/apps/frontend/service.yaml#Service/frontend-dev/frontend
+fallback       0         0     0  label doc gitops-dev/namespaces.yaml#Namespace/backend-dev
+  gap at: doc:gitops-dev/namespaces.yaml#Namespace/backend-dev
+fallback       0         0     0  label doc gitops-dev/namespaces.yaml#Namespace/frontend-dev
+  gap at: doc:gitops-dev/namespaces.yaml#Namespace/frontend-dev
+fallback       0         0     0  label doc gitops-production/apps/backend/deployment.yaml#Deployment.apps/backend-production/backend
+  gap at: doc:gitops-production/apps/backend/deployment.yaml#Deployment.apps/backend-production/backend
+fallback       0         0     0  label doc gitops-production/apps/backend/service.yaml#Service/backend-production/backend
+  gap at: doc:gitops-production/apps/backend/service.yaml#Service/backend-production/backend
+fallback       0         0     0  label doc gitops-production/apps/frontend/deployment.yaml#Deployment.apps/frontend-production/frontend
+  gap at: doc:gitops-production/apps/frontend/deployment.yaml#Deployment.apps/frontend-production/frontend
+fallback       0         0     0  label doc gitops-production/apps/frontend/hpa.yaml#HorizontalPodAutoscaler.autoscaling/frontend-production/frontend
+  gap at: doc:gitops-production/apps/frontend/hpa.yaml#HorizontalPodAutoscaler.autoscaling/frontend-production/frontend
+fallback       0         0     0  label doc gitops-production/apps/frontend/service.yaml#Service/frontend-production/frontend
+  gap at: doc:gitops-production/apps/frontend/service.yaml#Service/frontend-production/frontend
+fallback       0         0     0  label doc gitops-production/namespaces.yaml#Namespace/backend-production
+  gap at: doc:gitops-production/namespaces.yaml#Namespace/backend-production
+fallback       0         0     0  label doc gitops-production/namespaces.yaml#Namespace/frontend-production
+  gap at: doc:gitops-production/namespaces.yaml#Namespace/frontend-production
+fallback       0         0     0  label doc gitops-staging/apps/backend/deployment.yaml#Deployment.apps/backend-staging/backend
+  gap at: doc:gitops-staging/apps/backend/deployment.yaml#Deployment.apps/backend-staging/backend
+fallback       0         0     0  label doc gitops-staging/apps/backend/service.yaml#Service/backend-staging/backend
+  gap at: doc:gitops-staging/apps/backend/service.yaml#Service/backend-staging/backend
+fallback       0         0     0  label doc gitops-staging/apps/frontend/deployment.yaml#Deployment.apps/frontend-staging/frontend
+  gap at: doc:gitops-staging/apps/frontend/deployment.yaml#Deployment.apps/frontend-staging/frontend
+fallback       0         0     0  label doc gitops-staging/apps/frontend/service.yaml#Service/frontend-staging/frontend
+  gap at: doc:gitops-staging/apps/frontend/service.yaml#Service/frontend-staging/frontend
+fallback       0         0     0  label doc gitops-staging/namespaces.yaml#Namespace/backend-staging
+  gap at: doc:gitops-staging/namespaces.yaml#Namespace/backend-staging
+fallback       0         0     0  label doc gitops-staging/namespaces.yaml#Namespace/frontend-staging
+  gap at: doc:gitops-staging/namespaces.yaml#Namespace/frontend-staging
+fallback       0         0     0  last value doc gitops-dev/apps/backend/deployment.yaml#Deployment.apps/backend-dev/backend
+  gap at: doc:gitops-dev/apps/backend/deployment.yaml#Deployment.apps/backend-dev/backend
+fallback       0         0     0  last value doc gitops-dev/apps/backend/service.yaml#Service/backend-dev/backend
+  gap at: doc:gitops-dev/apps/backend/service.yaml#Service/backend-dev/backend
+fallback       0         0     0  last value doc gitops-dev/apps/frontend/deployment.yaml#Deployment.apps/frontend-dev/frontend
+  gap at: doc:gitops-dev/apps/frontend/deployment.yaml#Deployment.apps/frontend-dev/frontend
+fallback       0         0     0  last value doc gitops-dev/apps/frontend/service.yaml#Service/frontend-dev/frontend
+  gap at: doc:gitops-dev/apps/frontend/service.yaml#Service/frontend-dev/frontend
+fallback       0         0     0  last value doc gitops-production/apps/backend/deployment.yaml#Deployment.apps/backend-production/backend
+  gap at: doc:gitops-production/apps/backend/deployment.yaml#Deployment.apps/backend-production/backend
+fallback       0         0     0  last value doc gitops-production/apps/backend/service.yaml#Service/backend-production/backend
+  gap at: doc:gitops-production/apps/backend/service.yaml#Service/backend-production/backend
+fallback       0         0     0  last value doc gitops-production/apps/frontend/deployment.yaml#Deployment.apps/frontend-production/frontend
+  gap at: doc:gitops-production/apps/frontend/deployment.yaml#Deployment.apps/frontend-production/frontend
+fallback       0         0     0  last value doc gitops-production/apps/frontend/hpa.yaml#HorizontalPodAutoscaler.autoscaling/frontend-production/frontend
+  gap at: doc:gitops-production/apps/frontend/hpa.yaml#HorizontalPodAutoscaler.autoscaling/frontend-production/frontend
+fallback       0         0     0  last value doc gitops-production/apps/frontend/service.yaml#Service/frontend-production/frontend
+  gap at: doc:gitops-production/apps/frontend/service.yaml#Service/frontend-production/frontend
+fallback       0         0     0  last value doc gitops-staging/apps/backend/deployment.yaml#Deployment.apps/backend-staging/backend
+  gap at: doc:gitops-staging/apps/backend/deployment.yaml#Deployment.apps/backend-staging/backend
+fallback       0         0     0  last value doc gitops-staging/apps/backend/service.yaml#Service/backend-staging/backend
+  gap at: doc:gitops-staging/apps/backend/service.yaml#Service/backend-staging/backend
+fallback       0         0     0  last value doc gitops-staging/apps/frontend/deployment.yaml#Deployment.apps/frontend-staging/frontend
+  gap at: doc:gitops-staging/apps/frontend/deployment.yaml#Deployment.apps/frontend-staging/frontend
+fallback       0         0     0  last value doc gitops-staging/apps/frontend/service.yaml#Service/frontend-staging/frontend
+  gap at: doc:gitops-staging/apps/frontend/service.yaml#Service/frontend-staging/frontend
+fallback       0         0     0  remove doc gitops-dev/apps/backend/deployment.yaml#Deployment.apps/backend-dev/backend
+  gap at: doc:gitops-dev/apps/backend/deployment.yaml#Deployment.apps/backend-dev/backend
+fallback       0         0     0  remove doc gitops-dev/apps/backend/service.yaml#Service/backend-dev/backend
+  gap at: doc:gitops-dev/apps/backend/service.yaml#Service/backend-dev/backend
+fallback       0         0     0  remove doc gitops-dev/apps/frontend/deployment.yaml#Deployment.apps/frontend-dev/frontend
+  gap at: doc:gitops-dev/apps/frontend/deployment.yaml#Deployment.apps/frontend-dev/frontend
+fallback       0         0     0  remove doc gitops-dev/apps/frontend/service.yaml#Service/frontend-dev/frontend
+  gap at: doc:gitops-dev/apps/frontend/service.yaml#Service/frontend-dev/frontend
+fallback       0         0     0  remove doc gitops-dev/namespaces.yaml#Namespace/backend-dev
+  gap at: doc:gitops-dev/namespaces.yaml#Namespace/backend-dev
+fallback       0         0     0  remove doc gitops-dev/namespaces.yaml#Namespace/frontend-dev
+  gap at: doc:gitops-dev/namespaces.yaml#Namespace/backend-dev
+fallback       0         0     0  remove doc gitops-production/apps/backend/deployment.yaml#Deployment.apps/backend-production/backend
+  gap at: doc:gitops-production/apps/backend/deployment.yaml#Deployment.apps/backend-production/backend
+fallback       0         0     0  remove doc gitops-production/apps/backend/service.yaml#Service/backend-production/backend
+  gap at: doc:gitops-production/apps/backend/service.yaml#Service/backend-production/backend
+fallback       0         0     0  remove doc gitops-production/apps/frontend/deployment.yaml#Deployment.apps/frontend-production/frontend
+  gap at: doc:gitops-production/apps/frontend/deployment.yaml#Deployment.apps/frontend-production/frontend
+fallback       0         0     0  remove doc gitops-production/apps/frontend/hpa.yaml#HorizontalPodAutoscaler.autoscaling/frontend-production/frontend
+  gap at: doc:gitops-production/apps/frontend/hpa.yaml#HorizontalPodAutoscaler.autoscaling/frontend-production/frontend
+fallback       0         0     0  remove doc gitops-production/apps/frontend/service.yaml#Service/frontend-production/frontend
+  gap at: doc:gitops-production/apps/frontend/service.yaml#Service/frontend-production/frontend
+fallback       0         0     0  remove doc gitops-production/namespaces.yaml#Namespace/backend-production
+  gap at: doc:gitops-production/namespaces.yaml#Namespace/backend-production
+fallback       0         0     0  remove doc gitops-production/namespaces.yaml#Namespace/frontend-production
+  gap at: doc:gitops-production/namespaces.yaml#Namespace/backend-production
+fallback       0         0     0  remove doc gitops-staging/apps/backend/deployment.yaml#Deployment.apps/backend-staging/backend
+  gap at: doc:gitops-staging/apps/backend/deployment.yaml#Deployment.apps/backend-staging/backend
+fallback       0         0     0  remove doc gitops-staging/apps/backend/service.yaml#Service/backend-staging/backend
+  gap at: doc:gitops-staging/apps/backend/service.yaml#Service/backend-staging/backend
+fallback       0         0     0  remove doc gitops-staging/apps/frontend/deployment.yaml#Deployment.apps/frontend-staging/frontend
+  gap at: doc:gitops-staging/apps/frontend/deployment.yaml#Deployment.apps/frontend-staging/frontend
+fallback       0         0     0  remove doc gitops-staging/apps/frontend/service.yaml#Service/frontend-staging/frontend
+  gap at: doc:gitops-staging/apps/frontend/service.yaml#Service/frontend-staging/frontend
+fallback       0         0     0  remove doc gitops-staging/namespaces.yaml#Namespace/backend-staging
+  gap at: doc:gitops-staging/namespaces.yaml#Namespace/backend-staging
+fallback       0         0     0  remove doc gitops-staging/namespaces.yaml#Namespace/frontend-staging
+  gap at: doc:gitops-staging/namespaces.yaml#Namespace/backend-staging
+fallback       0         0     0  rename doc gitops-dev/apps/backend/deployment.yaml#Deployment.apps/backend-dev/backend
+  gap at: doc:gitops-dev/apps/backend/deployment.yaml#Deployment.apps/backend-dev/backend
+fallback       0         0     0  rename doc gitops-dev/apps/backend/service.yaml#Service/backend-dev/backend
+  gap at: doc:gitops-dev/apps/backend/service.yaml#Service/backend-dev/backend
+fallback       0         0     0  rename doc gitops-dev/apps/frontend/deployment.yaml#Deployment.apps/frontend-dev/frontend
+  gap at: doc:gitops-dev/apps/frontend/deployment.yaml#Deployment.apps/frontend-dev/frontend
+fallback       0         0     0  rename doc gitops-dev/apps/frontend/service.yaml#Service/frontend-dev/frontend
+  gap at: doc:gitops-dev/apps/frontend/service.yaml#Service/frontend-dev/frontend
+fallback       0         0     0  rename doc gitops-dev/namespaces.yaml#Namespace/backend-dev
+  gap at: doc:gitops-dev/namespaces.yaml#Namespace/backend-dev
+fallback       0         0     0  rename doc gitops-dev/namespaces.yaml#Namespace/frontend-dev
+  gap at: doc:gitops-dev/namespaces.yaml#Namespace/backend-dev
+fallback       0         0     0  rename doc gitops-production/apps/backend/deployment.yaml#Deployment.apps/backend-production/backend
+  gap at: doc:gitops-production/apps/backend/deployment.yaml#Deployment.apps/backend-production/backend
+fallback       0         0     0  rename doc gitops-production/apps/backend/service.yaml#Service/backend-production/backend
+  gap at: doc:gitops-production/apps/backend/service.yaml#Service/backend-production/backend
+fallback       0         0     0  rename doc gitops-production/apps/frontend/deployment.yaml#Deployment.apps/frontend-production/frontend
+  gap at: doc:gitops-production/apps/frontend/deployment.yaml#Deployment.apps/frontend-production/frontend
+fallback       0         0     0  rename doc gitops-production/apps/frontend/hpa.yaml#HorizontalPodAutoscaler.autoscaling/frontend-production/frontend
+  gap at: doc:gitops-production/apps/frontend/hpa.yaml#HorizontalPodAutoscaler.autoscaling/frontend-production/frontend
+fallback       0         0     0  rename doc gitops-production/apps/frontend/service.yaml#Service/frontend-production/frontend
+  gap at: doc:gitops-production/apps/frontend/service.yaml#Service/frontend-production/frontend
+fallback       0         0     0  rename doc gitops-production/namespaces.yaml#Namespace/backend-production
+  gap at: doc:gitops-production/namespaces.yaml#Namespace/backend-production
+fallback       0         0     0  rename doc gitops-production/namespaces.yaml#Namespace/frontend-production
+  gap at: doc:gitops-production/namespaces.yaml#Namespace/backend-production
+fallback       0         0     0  rename doc gitops-staging/apps/backend/deployment.yaml#Deployment.apps/backend-staging/backend
+  gap at: doc:gitops-staging/apps/backend/deployment.yaml#Deployment.apps/backend-staging/backend
+fallback       0         0     0  rename doc gitops-staging/apps/backend/service.yaml#Service/backend-staging/backend
+  gap at: doc:gitops-staging/apps/backend/service.yaml#Service/backend-staging/backend
+fallback       0         0     0  rename doc gitops-staging/apps/frontend/deployment.yaml#Deployment.apps/frontend-staging/frontend
+  gap at: doc:gitops-staging/apps/frontend/deployment.yaml#Deployment.apps/frontend-staging/frontend
+fallback       0         0     0  rename doc gitops-staging/apps/frontend/service.yaml#Service/frontend-staging/frontend
+  gap at: doc:gitops-staging/apps/frontend/service.yaml#Service/frontend-staging/frontend
+fallback       0         0     0  rename doc gitops-staging/namespaces.yaml#Namespace/backend-staging
+  gap at: doc:gitops-staging/namespaces.yaml#Namespace/backend-staging
+fallback       0         0     0  rename doc gitops-staging/namespaces.yaml#Namespace/frontend-staging
+  gap at: doc:gitops-staging/namespaces.yaml#Namespace/backend-staging
+none           0         0     0  rename file gitops-dev/.gitignore
+fallback       0         0     0  rename file gitops-dev/apps/backend/deployment.yaml
+  gap at: doc:gitops-dev/apps/backend/deployment.yaml#Deployment.apps/backend-dev/backend
+fallback       0         0     0  rename file gitops-dev/apps/backend/service.yaml
+  gap at: doc:gitops-dev/apps/backend/service.yaml#Service/backend-dev/backend
+fallback       0         0     0  rename file gitops-dev/apps/frontend/deployment.yaml
+  gap at: doc:gitops-dev/apps/frontend/deployment.yaml#Deployment.apps/frontend-dev/frontend
+fallback       0         0     0  rename file gitops-dev/apps/frontend/service.yaml
+  gap at: doc:gitops-dev/apps/frontend/service.yaml#Service/frontend-dev/frontend
+fallback       0         0     0  rename file gitops-dev/namespaces.yaml
+  gap at: doc:gitops-dev/namespaces.yaml#Namespace/backend-dev
+none           0         0     0  rename file gitops-production/.gitignore
+fallback       0         0     0  rename file gitops-production/apps/backend/deployment.yaml
+  gap at: doc:gitops-production/apps/backend/deployment.yaml#Deployment.apps/backend-production/backend
+fallback       0         0     0  rename file gitops-production/apps/backend/service.yaml
+  gap at: doc:gitops-production/apps/backend/service.yaml#Service/backend-production/backend
+fallback       0         0     0  rename file gitops-production/apps/frontend/deployment.yaml
+  gap at: doc:gitops-production/apps/frontend/deployment.yaml#Deployment.apps/frontend-production/frontend
+fallback       0         0     0  rename file gitops-production/apps/frontend/hpa.yaml
+  gap at: doc:gitops-production/apps/frontend/hpa.yaml#HorizontalPodAutoscaler.autoscaling/frontend-production/frontend
+fallback       0         0     0  rename file gitops-production/apps/frontend/service.yaml
+  gap at: doc:gitops-production/apps/frontend/service.yaml#Service/frontend-production/frontend
+fallback       0         0     0  rename file gitops-production/namespaces.yaml
+  gap at: doc:gitops-production/namespaces.yaml#Namespace/backend-production
+none           0         0     0  rename file gitops-staging/.gitignore
+fallback       0         0     0  rename file gitops-staging/apps/backend/deployment.yaml
+  gap at: doc:gitops-staging/apps/backend/deployment.yaml#Deployment.apps/backend-staging/backend
+fallback       0         0     0  rename file gitops-staging/apps/backend/service.yaml
+  gap at: doc:gitops-staging/apps/backend/service.yaml#Service/backend-staging/backend
+fallback       0         0     0  rename file gitops-staging/apps/frontend/deployment.yaml
+  gap at: doc:gitops-staging/apps/frontend/deployment.yaml#Deployment.apps/frontend-staging/frontend
+fallback       0         0     0  rename file gitops-staging/apps/frontend/service.yaml
+  gap at: doc:gitops-staging/apps/frontend/service.yaml#Service/frontend-staging/frontend
+fallback       0         0     0  rename file gitops-staging/namespaces.yaml
+  gap at: doc:gitops-staging/namespaces.yaml#Namespace/backend-staging

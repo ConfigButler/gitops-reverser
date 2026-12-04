@@ -1,0 +1,176 @@
+# change coverage: 6-hostile/mixed-and-hostile
+# class changed rechecked extra  mutation
+breaks         0         0     0  add file ci/zz-depgraph-added.yaml
+  gap at: doc:ci/zz-depgraph-added.yaml#ConfigMap/depgraph-added
+breaks         0         0     0  add file crossplane/zz-depgraph-added.yaml
+  gap at: doc:crossplane/zz-depgraph-added.yaml#ConfigMap/depgraph-added
+breaks         0         0     0  add file kro/zz-depgraph-added.yaml
+  gap at: doc:kro/zz-depgraph-added.yaml#ConfigMap/depgraph-added
+breaks         0         0     0  add file mixed/zz-depgraph-added.yaml
+  gap at: doc:mixed/zz-depgraph-added.yaml#ConfigMap/depgraph-added
+breaks         0         0     0  add file secrets/zz-depgraph-added.yaml
+  gap at: doc:secrets/zz-depgraph-added.yaml#ConfigMap/depgraph-added
+breaks         0         0     0  add file templates/zz-depgraph-added.yaml
+  gap at: doc:templates/zz-depgraph-added.yaml#ConfigMap/depgraph-added
+breaks         0         0     0  add file zz-depgraph-added.yaml
+  gap at: doc:zz-depgraph-added.yaml#ConfigMap/depgraph-added
+fallback       0         0     0  annotate doc application.yaml#Deployment.apps/backend
+  gap at: doc:application.yaml#Deployment.apps/backend
+fallback       0         0     0  annotate doc crossplane/composition.yaml#Composition.apiextensions.crossplane.io/frontend-platform
+  gap at: doc:crossplane/composition.yaml#Composition.apiextensions.crossplane.io/frontend-platform
+fallback       0         0     0  annotate doc kro/resourcegraphdefinition.yaml#ResourceGraphDefinition.kro.run/frontend
+  gap at: doc:kro/resourcegraphdefinition.yaml#ResourceGraphDefinition.kro.run/frontend
+fallback       0         0     0  annotate doc kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+  gap at: deployer:kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+fallback       0         0     0  annotate doc mixed/bundle.yaml#Deployment.apps/frontend
+  gap at: doc:mixed/bundle.yaml#Deployment.apps/frontend
+fallback       0         0     0  annotate doc mixed/bundle.yaml#Service/frontend
+  gap at: doc:mixed/bundle.yaml#Service/frontend
+fallback       0         0     0  annotate doc mixed/service.yml#Service/backend
+  gap at: doc:mixed/service.yml#Service/backend
+fallback       0         0     0  annotate doc secrets/db.enc.yaml#Secret/backend/db-credentials
+  gap at: doc:secrets/db.enc.yaml#Secret/backend/db-credentials
+fallback       0         0     0  append doc application.yaml
+  gap at: doc:application.yaml#Deployment.apps/backend
+breaks         0         0     0  append doc ci/.gitlab-ci.yml
+  gap at: doc:ci/.gitlab-ci.yml#ConfigMap/depgraph-appended
+breaks         0         0     0  append doc ci/docker-compose.yml
+  gap at: doc:ci/docker-compose.yml#ConfigMap/depgraph-appended
+fallback       0         0     0  append doc crossplane/composition.yaml
+  gap at: doc:crossplane/composition.yaml#Composition.apiextensions.crossplane.io/frontend-platform
+fallback       0         0     0  append doc kro/resourcegraphdefinition.yaml
+  gap at: doc:kro/resourcegraphdefinition.yaml#ResourceGraphDefinition.kro.run/frontend
+fallback       0         0     0  append doc kustomization.yaml
+  gap at: deployer:kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+fallback       0         0     0  append doc mixed/bundle.yaml
+  gap at: doc:mixed/bundle.yaml#Deployment.apps/frontend
+fallback       0         0     0  append doc mixed/service.yml
+  gap at: doc:mixed/service.yml#Service/backend
+fallback       0         0     0  append doc secrets/db.enc.yaml
+  gap at: doc:secrets/db.enc.yaml#Secret/backend/db-credentials
+breaks         0         0     0  append doc templates/deployment.yaml
+  gap at: doc:templates/deployment.yaml#ConfigMap/depgraph-appended
+breaks         0         0     0  append doc values.yaml
+  gap at: doc:values.yaml#ConfigMap/depgraph-appended
+fallback       0         0     0  delete file application.yaml
+  gap at: doc:application.yaml#Deployment.apps/backend
+none           0         0     0  delete file ci/.gitlab-ci.yml
+none           0         0     0  delete file ci/docker-compose.yml
+fallback       0         0     0  delete file crossplane/composition.yaml
+  gap at: doc:crossplane/composition.yaml#Composition.apiextensions.crossplane.io/frontend-platform
+none           0         0     0  delete file empty-dir/.gitkeep
+fallback       0         0     0  delete file kro/resourcegraphdefinition.yaml
+  gap at: doc:kro/resourcegraphdefinition.yaml#ResourceGraphDefinition.kro.run/frontend
+fallback       0         0     0  delete file kustomization.yaml
+  gap at: deployer:kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+fallback       0         0     0  delete file mixed/bundle.yaml
+  gap at: doc:mixed/bundle.yaml#Deployment.apps/frontend
+none           0         0     0  delete file mixed/deployment.json
+fallback       0         0     0  delete file mixed/service.yml
+  gap at: doc:mixed/service.yml#Service/backend
+fallback       0         0     0  delete file secrets/db.enc.yaml
+  gap at: doc:secrets/db.enc.yaml#Secret/backend/db-credentials
+none           0         0     0  delete file templates/deployment.yaml
+none           0         0     0  delete file values.yaml
+fallback       0         0     0  first value doc application.yaml#Deployment.apps/backend
+  gap at: doc:application.yaml#Deployment.apps/backend
+fallback       0         0     0  first value doc crossplane/composition.yaml#Composition.apiextensions.crossplane.io/frontend-platform
+  gap at: doc:crossplane/composition.yaml#Composition.apiextensions.crossplane.io/frontend-platform
+fallback       0         0     0  first value doc kro/resourcegraphdefinition.yaml#ResourceGraphDefinition.kro.run/frontend
+  gap at: doc:kro/resourcegraphdefinition.yaml#ResourceGraphDefinition.kro.run/frontend
+fallback       0         0     0  first value doc kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+  gap at: deployer:kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+fallback       0         0     0  first value doc mixed/bundle.yaml#Deployment.apps/frontend
+  gap at: doc:mixed/bundle.yaml#Deployment.apps/frontend
+fallback       0         0     0  first value doc mixed/bundle.yaml#Service/frontend
+  gap at: doc:mixed/bundle.yaml#Service/frontend
+fallback       0         0     0  first value doc mixed/service.yml#Service/backend
+  gap at: doc:mixed/service.yml#Service/backend
+fallback       0         0     0  first value doc secrets/db.enc.yaml#Secret/backend/db-credentials
+  gap at: doc:secrets/db.enc.yaml#Secret/backend/db-credentials
+fallback       0         0     0  label doc application.yaml#Deployment.apps/backend
+  gap at: doc:application.yaml#Deployment.apps/backend
+fallback       0         0     0  label doc crossplane/composition.yaml#Composition.apiextensions.crossplane.io/frontend-platform
+  gap at: doc:crossplane/composition.yaml#Composition.apiextensions.crossplane.io/frontend-platform
+fallback       0         0     0  label doc kro/resourcegraphdefinition.yaml#ResourceGraphDefinition.kro.run/frontend
+  gap at: doc:kro/resourcegraphdefinition.yaml#ResourceGraphDefinition.kro.run/frontend
+fallback       0         0     0  label doc kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+  gap at: deployer:kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+fallback       0         0     0  label doc mixed/bundle.yaml#Deployment.apps/frontend
+  gap at: doc:mixed/bundle.yaml#Deployment.apps/frontend
+fallback       0         0     0  label doc mixed/bundle.yaml#Service/frontend
+  gap at: doc:mixed/bundle.yaml#Service/frontend
+fallback       0         0     0  label doc mixed/service.yml#Service/backend
+  gap at: doc:mixed/service.yml#Service/backend
+fallback       0         0     0  label doc secrets/db.enc.yaml#Secret/backend/db-credentials
+  gap at: doc:secrets/db.enc.yaml#Secret/backend/db-credentials
+fallback       0         0     0  last value doc application.yaml#Deployment.apps/backend
+  gap at: doc:application.yaml#Deployment.apps/backend
+fallback       0         0     0  last value doc crossplane/composition.yaml#Composition.apiextensions.crossplane.io/frontend-platform
+  gap at: doc:crossplane/composition.yaml#Composition.apiextensions.crossplane.io/frontend-platform
+fallback       0         0     0  last value doc kro/resourcegraphdefinition.yaml#ResourceGraphDefinition.kro.run/frontend
+  gap at: doc:kro/resourcegraphdefinition.yaml#ResourceGraphDefinition.kro.run/frontend
+fallback       0         0     0  last value doc kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+  gap at: deployer:kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+fallback       0         0     0  last value doc mixed/bundle.yaml#Deployment.apps/frontend
+  gap at: doc:mixed/bundle.yaml#Deployment.apps/frontend
+fallback       0         0     0  last value doc mixed/bundle.yaml#Service/frontend
+  gap at: doc:mixed/bundle.yaml#Service/frontend
+fallback       0         0     0  last value doc mixed/service.yml#Service/backend
+  gap at: doc:mixed/service.yml#Service/backend
+fallback       0         0     0  last value doc secrets/db.enc.yaml#Secret/backend/db-credentials
+  gap at: doc:secrets/db.enc.yaml#Secret/backend/db-credentials
+fallback       0         0     0  remove doc application.yaml#Deployment.apps/backend
+  gap at: doc:application.yaml#Deployment.apps/backend
+fallback       0         0     0  remove doc crossplane/composition.yaml#Composition.apiextensions.crossplane.io/frontend-platform
+  gap at: doc:crossplane/composition.yaml#Composition.apiextensions.crossplane.io/frontend-platform
+fallback       0         0     0  remove doc kro/resourcegraphdefinition.yaml#ResourceGraphDefinition.kro.run/frontend
+  gap at: doc:kro/resourcegraphdefinition.yaml#ResourceGraphDefinition.kro.run/frontend
+fallback       0         0     0  remove doc kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+  gap at: deployer:kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+fallback       0         0     0  remove doc mixed/bundle.yaml#Deployment.apps/frontend
+  gap at: doc:mixed/bundle.yaml#Deployment.apps/frontend
+fallback       0         0     0  remove doc mixed/bundle.yaml#Service/frontend
+  gap at: doc:mixed/bundle.yaml#Deployment.apps/frontend
+fallback       0         0     0  remove doc mixed/service.yml#Service/backend
+  gap at: doc:mixed/service.yml#Service/backend
+fallback       0         0     0  remove doc secrets/db.enc.yaml#Secret/backend/db-credentials
+  gap at: doc:secrets/db.enc.yaml#Secret/backend/db-credentials
+fallback       0         0     0  rename doc application.yaml#Deployment.apps/backend
+  gap at: doc:application.yaml#Deployment.apps/backend
+fallback       0         0     0  rename doc crossplane/composition.yaml#Composition.apiextensions.crossplane.io/frontend-platform
+  gap at: doc:crossplane/composition.yaml#Composition.apiextensions.crossplane.io/frontend-platform
+fallback       0         0     0  rename doc kro/resourcegraphdefinition.yaml#ResourceGraphDefinition.kro.run/frontend
+  gap at: doc:kro/resourcegraphdefinition.yaml#ResourceGraphDefinition.kro.run/frontend
+fallback       0         0     0  rename doc kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+  gap at: deployer:kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+fallback       0         0     0  rename doc mixed/bundle.yaml#Deployment.apps/frontend
+  gap at: doc:mixed/bundle.yaml#Deployment.apps/frontend
+fallback       0         0     0  rename doc mixed/bundle.yaml#Service/frontend
+  gap at: doc:mixed/bundle.yaml#Deployment.apps/frontend
+fallback       0         0     0  rename doc mixed/service.yml#Service/backend
+  gap at: doc:mixed/service.yml#Service/backend
+fallback       0         0     0  rename doc secrets/db.enc.yaml#Secret/backend/db-credentials
+  gap at: doc:secrets/db.enc.yaml#Secret/backend/db-credentials
+fallback       0         0     0  rename file application.yaml
+  gap at: doc:application.yaml#Deployment.apps/backend
+none           0         0     0  rename file ci/.gitlab-ci.yml
+none           0         0     0  rename file ci/docker-compose.yml
+fallback       0         0     0  rename file crossplane/composition.yaml
+  gap at: doc:crossplane/composition.yaml#Composition.apiextensions.crossplane.io/frontend-platform
+none           0         0     0  rename file empty-dir/.gitkeep
+fallback       0         0     0  rename file kro/resourcegraphdefinition.yaml
+  gap at: doc:kro/resourcegraphdefinition.yaml#ResourceGraphDefinition.kro.run/frontend
+fallback       0         0     0  rename file kustomization.yaml
+  gap at: deployer:kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+fallback       0         0     0  rename file mixed/bundle.yaml
+  gap at: doc:mixed/bundle.yaml#Deployment.apps/frontend
+none           0         0     0  rename file mixed/deployment.json
+fallback       0         0     0  rename file mixed/service.yml
+  gap at: doc:mixed/service.yml#Service/backend
+fallback       0         0     0  rename file secrets/db.enc.yaml
+  gap at: doc:secrets/db.enc.yaml#Secret/backend/db-credentials
+none           0         0     0  rename file templates/deployment.yaml
+none           0         0     0  rename file values.yaml
+fallback       0         0     0  target namespace doc kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+  gap at: deployer:kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps

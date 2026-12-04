@@ -191,10 +191,15 @@ func TestClusterInputs_PerToken(t *testing.T) {
 		"#ExternalSecret.external-secrets.io/flux-system/cluster-secrets"
 	assert.Contains(t, g.Sources(secret), externalSecret)
 	// Its VALUES reach only the Deployment: the dashboard ConfigMap opts out of substitution and
-	// the Service carries no token. Its EXISTENCE reaches every object, through the Kustomization
-	// that reads it: a missing, non-optional substituteFrom source fails the whole apply.
+	// the Service carries no token. Its EXISTENCE reaches the Kustomization that reads it, whose
+	// whole apply fails without a non-optional substituteFrom source: a reads edge into a deployer
+	// is a change to its definition, and covers every object it applies.
 	assert.Equal(t, []string{deployment}, sortedKeys(suppliedBy(g, secret)))
-	assert.Contains(t, g.Dependents(secret), "rendered:apps/frontend|ConfigMap||frontend-dashboard")
+	frontend := "deployer:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend"
+	assert.Contains(t, g.Dependents(secret), frontend)
+	assert.Contains(t, g.AppliedBy(frontend), "rendered:apps/frontend|ConfigMap||frontend-dashboard")
+	assert.NotContains(t, g.Dependents(secret), "rendered:apps/frontend|ConfigMap||frontend-dashboard",
+		"the values reach only the objects carrying a token")
 
 	for _, state := range []string{
 		"cluster:live objects (Helm lookup)", "cluster:served API versions", "cluster:Kubernetes version",

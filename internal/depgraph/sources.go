@@ -92,11 +92,7 @@ func holdsDocuments(p string, content []byte) bool {
 // parseDocuments reads every document of a file that carries a kind, with its node ID.
 func parseDocuments(p string, content []byte) []sourceDoc {
 	var out []sourceDoc
-	for i := range manifestedit.DocumentCount(content) {
-		body, ok := manifestedit.DocumentBody(content, i)
-		if !ok {
-			continue
-		}
+	for i, body := range documentBodies(content) {
 		obj := &unstructured.Unstructured{}
 		if err := yaml.Unmarshal(body, &obj.Object); err != nil || obj.GetKind() == "" {
 			continue
@@ -104,6 +100,20 @@ func parseDocuments(p string, content []byte) []sourceDoc {
 		out = append(out, sourceDoc{id: string(KindDocument) + ":" + docKey(p, obj, i), file: p, obj: obj})
 	}
 	return out
+}
+
+// documentBodies is every document of a file, empty ones included, at the indexes
+// manifestedit.DocumentBody uses. manifestedit.DocumentCount counts only the documents that are not
+// empty, so a loop over that count stops short of the last document of a file holding an empty one.
+func documentBodies(content []byte) [][]byte {
+	var out [][]byte
+	for i := 0; ; i++ {
+		body, ok := manifestedit.DocumentBody(content, i)
+		if !ok {
+			return out
+		}
+		out = append(out, body)
+	}
 }
 
 // ChangedNodes names what changed between two revisions of a tree, as precisely as the graph can
@@ -287,6 +297,11 @@ func (b *builder) buildReads(dir, buildID, entry, field string) {
 	if _, isKust := b.builds[target]; isKust {
 		b.g.edge(b.g.node(KindBuild, target), buildID, EdgeReads, field)
 		b.readers[target] = append(b.readers[target], buildRead{entry: dir, field: field})
+		// The included build is not a root while this kustomization exists. When it goes away,
+		// or when a new one includes a root, the build's own outputs appear or disappear: its
+		// root status hangs off the presence of the including file, which its directory names.
+		b.g.edge(dirNode(dir), b.g.node(KindBuild, target), EdgeControlsDiscovery,
+			"included by "+b.builds[dir]+" ("+field+"): a root without it")
 		return
 	}
 	if _, ok := b.tree[target]; !ok {

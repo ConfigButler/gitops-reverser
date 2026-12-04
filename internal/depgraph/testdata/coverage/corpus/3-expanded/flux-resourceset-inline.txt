@@ -1,0 +1,13 @@
+# change coverage: 3-expanded/flux-resourceset-inline
+# class changed rechecked extra  mutation
+breaks         0         0     0  add file tenants/zz-depgraph-added.yaml
+  gap at: doc:tenants/zz-depgraph-added.yaml#ConfigMap/depgraph-added
+none           0         0     0  annotate doc tenants/apps.yaml#ResourceSet.fluxcd.controlplane.io/flux-system/tenant-apps
+none           0         0     0  append doc tenants/apps.yaml
+none           0         0     0  delete file tenants/apps.yaml
+none           0         0     0  first value doc tenants/apps.yaml#ResourceSet.fluxcd.controlplane.io/flux-system/tenant-apps
+none           0         0     0  label doc tenants/apps.yaml#ResourceSet.fluxcd.controlplane.io/flux-system/tenant-apps
+none           0         0     0  last value doc tenants/apps.yaml#ResourceSet.fluxcd.controlplane.io/flux-system/tenant-apps
+none           0         0     0  remove doc tenants/apps.yaml#ResourceSet.fluxcd.controlplane.io/flux-system/tenant-apps
+none           0         0     0  rename doc tenants/apps.yaml#ResourceSet.fluxcd.controlplane.io/flux-system/tenant-apps
+none           0         0     0  rename file tenants/apps.yaml
