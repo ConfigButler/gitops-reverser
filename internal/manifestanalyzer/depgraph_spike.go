@@ -6,8 +6,8 @@ package manifestanalyzer
 // docs/future/spike-2-0-dependency-graph.md.
 //
 // THROWAWAY. Nothing on the production path calls this file; its tests and the per-fixture
-// graph exports under testdata/depgraph-spike/ are its only consumers. Deleting the file, its
-// test and that testdata folder removes the spike without touching anything else.
+// graph exports under testdata/depgraph-spike/ are its only consumers. Deleting the
+// depgraph_spike* files and that testdata folder removes the spike without touching anything else.
 //
 // What it does: it reads every file of a tree, builds every kustomize render root with the
 // analyzer's own renderer, reads the origin and transformation annotations kustomize leaves,
