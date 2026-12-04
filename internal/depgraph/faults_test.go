@@ -60,6 +60,8 @@ func faultCases() []faultCase {
 		{[]string{faultYAMLOnlyDirectories}, "an Argo CD directory applies JSON manifests (review 2 finding 4)"},
 		{[]string{faultPluginPathOnly},
 			"a plugin or Jsonnet depends on every file of the repository (review 2 finding 5)"},
+		{[]string{faultTransformKeyWithoutVars},
+			"Update reuses what a deployer made of an object only under the same variables"},
 	}
 }
 

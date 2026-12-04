@@ -276,21 +276,75 @@ more than one branch.
 
 [measure_test.go](../../internal/depgraph/measure_test.go) scales a repository shaped like
 `flux-monorepo`: each app has a base of a Deployment and five ConfigMaps, a staging and a production
-overlay, and a Flux `Kustomization` per cluster with a `targetNamespace` and an inline variable. An
-update replays one value change in one base.
+overlay, and a Flux `Kustomization` per cluster with a `targetNamespace` and an inline variable. Two
+changes are replayed: a value edit in one app's base, and a deployer edit in the file that declares
+every app's `Kustomization` of a cluster. The repository grows and the change does not, so a column
+that grows with the repository is work the change does not call for.
 
-| Apps | Files | Nodes | Edges | Build | Retained heap | Changed nodes | Graph after, fresh | Graph after, incremental | Settle |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 10 | 98 | 548 | 1,358 | 107 ms | 1.2 MB | 86 µs | 100 ms | 31 ms | 30 µs |
-| 50 | 458 | 2,628 | 6,558 | 463 ms | 4.9 MB | 163 µs | 474 ms | 117 ms | 16 µs |
-| 200 | 1,808 | 10,428 | 26,058 | 2.0 s | 19.5 MB | 353 µs | 2.0 s | 605 ms | 24 µs |
+| Apps | Files | Nodes | Edges | Build | Retained heap | Update, value edit | Update, deployer edit | Allocated per update | Settle | Today's check, whole tree | Today's check, one app |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 10 | 98 | 548 | 1,358 | 61 ms | 1.4 MB | 11 ms | 11 ms | 10 MB | 8 µs | 85 ms | 4 ms |
+| 50 | 458 | 2,628 | 6,558 | 260 ms | 6.3 MB | 34 ms | 48 ms | 33 MB | 12 µs | 754 ms | 5 ms |
+| 200 | 1,808 | 10,428 | 26,058 | 1.06 s | 25.1 MB | 130 ms | 199 ms | 122 MB | 15 µs | 8.2 s | 4 ms |
+| 200, one core | 1,808 | 10,428 | 26,058 | 1.38 s | 25.2 MB | 174 ms | 255 ms | 122 MB | 16 µs | 11.1 s | 4 ms |
 
-`DEPGRAPH_MEASURE=1` prints it; it was taken on a 16-core devcontainer with nothing else running.
-The last round measured 1.8 s and 523 ms for 200 apps.
+`DEPGRAPH_MEASURE=1` prints it, on a 16-core devcontainer with nothing else running; the last row is
+`GOMAXPROCS=1`, a controller under a CPU limit. Update times are the median of five. Every object
+but the Deployment carries a variable, which is the expensive case for substitution.
 
-A fresh build renders every root three times: plain, dyed, and recording what kustomize reads.
-`Update` re-renders only what a change reaches; what is left is building the structure and
-resolving references again. `Settle` itself takes microseconds.
+**What an update cost, and what changed.** An update is `New` with what it can take over from the
+graph before the change. A profile of the 200-app value edit showed the renders were not the cost:
+
+| At 200 apps | Before | After | Before, one core | After, one core |
+| --- | --- | --- | --- | --- |
+| Build | 2.0 s | 1.06 s | 2.76 s | 1.38 s |
+| Update, value edit | 643 ms | 130 ms | 832 ms | 174 ms |
+| Update, deployer edit | 736 ms | 199 ms | 964 ms | 255 ms |
+| Allocated per update | 447 MB | 122 MB | 447 MB | 122 MB |
+| Retained heap | 19.4 MB | 25.1 MB | 19.5 MB | 25.2 MB |
+
+- **The deployers took three quarters of an update** (483 of 643 ms). Resolving a reference scanned
+  every object of the tree, so 400 deployers made it quadratic; objects are now indexed by kind
+  and name. Every applied object was written out as YAML three times for substitution; an object
+  with no `$` is now never written out, one with a `$` once for what it reads. What a deployer's
+  transform makes of an object depends only on the object and the transform's settings, so
+  `Update` takes it over keyed by both: the object's content digest and the settings
+  (`transform.key`). A fault drops the variables from that key, and the described scenarios catch
+  it.
+- **Every file was parsed again.** `Update` takes over a file's documents when its bytes are the
+  same.
+- **Every build rendered three times.** The plain render now records what kustomize reads, which
+  was a render of its own; and a build that reads none of the kustomizations the dye rewrites
+  skips the dyed render, which could attribute nothing. A fresh build renders each root once or
+  twice.
+
+The renders `Update` takes over are still the ones the graph says the change does not reach, so a
+missed dependency still shows as `Update` differing from `New`. Parsed files and transforms are
+taken over by content and cannot hide one. The retained heap grows by what they keep.
+
+**What is left, and why an update still grows with the tree.** No hot spot is left. On one core,
+the 174 ms at 200 apps is about 40 ms for the analyzer parsing every kustomization and planning the
+dye, 35 ms for parsing them again and drawing the builds, 40 ms for the two builds rendered again
+and drawing every reused one, 45 ms for drawing what the deployers apply, and 25 ms for sorting the
+edges. Each of those is proportional to the tree, not to the change: a one-file edit costs about
+0.1 ms per file of the repository. An update draws the whole graph again because that keeps it
+simple and lets `Update` be checked against `New`. A cost that stays flat as unrelated apps are
+added needs the graph split into pieces keyed by their inputs (a file, a build, a deployer
+instance) and patched, which is a different builder.
+
+**Against today's check.** `VerifyBatchRenders` runs when a flush routes a write through a
+kustomization. It renders every root of the `GitTarget`'s folder before and after the write, and
+parses the folder again for each root, so it grows with the square of the folder. Over the whole
+repository as one `GitTarget` it takes 8.2 s at 200 apps, against the graph's 130 ms. Over one app's
+folder it takes 4 ms, against 130 ms for the graph of the whole repository; a folder of plain files
+pays nothing today. This compares only the render check, on synthetic trees, not a complete flush,
+and the graph would also take over work done elsewhere (`scanRenderScope` and the footprint index
+build stores again and again). For a narrow `GitTarget` in a large repository, the graph is slower
+on the write path unless it is kept off it: built after the push, or compared in shadow mode.
+
+To see where an update spends its time:
+`go test ./internal/depgraph/ -run '^$' -bench 'BenchmarkUpdate/graph-after/incremental' -cpuprofile cpu.out`,
+then `go tool pprof -top -cum`.
 
 ## Next
 
@@ -304,7 +358,10 @@ resolving references again. `Settle` itself takes microseconds.
    name prefixes (the graph could build Flux's generated kustomization whole, as it now does for
    components), Argo CD `kustomize` options and `.argocd-source` overrides, and other
    `ApplicationSet` generators.
-4. **Make `Update` incremental all the way,** then measure it on a repository of many roots.
+4. **Decide whether an update must stop growing with the tree.** It costs 130 ms at 1,808 files
+   (174 ms on one core), all of it proportional to the tree. Measure a complete flush first, today's
+   against a graph-backed one, on the same changes: an isolated edit, a shared base, and a change
+   that falls back. Patch the graph by pieces only if those numbers ask for it.
 5. **Deployment context and bindings.** Resolve references within the entry a deployer runs under,
    and bind deployers through `FluxClaim` and `ArgoCDClaim` instead of URLs the caller names.
 6. **Narrower rules** for the five unnecessary step-2 checks, each keeping every scenario passing and

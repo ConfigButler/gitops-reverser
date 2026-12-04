@@ -106,7 +106,10 @@ everything not intended to come out byte-identical. `Settle` is the same check w
 from what the flush changed, re-render only the reached roots, require every reached object that
 is not an intent to settle. The verifier's rule, "attribution may be heuristic, verification may
 not", holds as long as a gap falls back to rendering every root. The file would mostly stay, with
-its loop over every root replaced by the graph's reach; the saving is time, not lines.
+its loop over every root replaced by the graph's reach; the saving is time, not lines. Measured on
+the spike's synthetic monorepo, the check takes 4 ms over one app's folder and 8.2 s over 1,808
+files, because `renderRoot` parses the folder again for every root; a graph update takes 130 ms
+either way.
 
 ### 4. Substituted and transformed folders: replace the heuristic
 
@@ -151,8 +154,8 @@ and building a store renders every root. The footprint index goes stale on every
 per-branch graph kept with `Update`, which re-renders only the builds a commit reaches and reuses the
 rest, is the one cache these share; a build's recorded reads say exactly which files it depends
 on. The spike measured the render seam at 3 ms per root once it parsed the tree once; the writer's
-own render path still parses and writes the whole scan per root, which is worth measuring on its
-own (see the
+own render path still parses and writes the whole scan per root, which makes its render check grow
+with the square of the folder (see the
 [knowledge file](spike/dependency-graph-knowledge.md#open-observations)).
 
 ### Unaffected
@@ -184,11 +187,19 @@ In order of what a user notices:
 
 ## What it costs, and what must stay conservative
 
-- **Build cost.** A graph of 1,808 files takes 2.0 s to build fresh: every root renders three
-  times (plain, dyed, and recording what kustomize reads). `Update` after one value change takes
-  0.6 s, rendering only the builds the change reaches. It still builds the structure and
-  resolves every reference again, which is the next cost to make incremental. There is no cheaper
-  graph without renders: it could not see a deployer a build changes.
+- **Build and update cost.** A graph of 1,808 files takes 1.1 s to build fresh (1.4 s on one
+  core). `Update` after one value change takes 130 ms (174 ms on one core, 122 MB of garbage),
+  down from 643 ms: it renders only the builds the change reaches, and takes over parsed files and
+  deployer transforms by content. It still draws the whole graph again, so an edit to one app
+  costs about 0.1 ms per file of the repository, however small the app. There is no cheaper graph
+  without renders: it could not see a deployer a build changes. See the spike's
+  [performance section](spike-2-0-dependency-graph.md#performance).
+- **Narrow targets pay more than today.** Today's render check costs 4 ms for a `GitTarget` over
+  one app's folder, and nothing for a folder of plain files; the graph of the whole repository
+  around it costs 130 ms an update. For a `GitTarget` over a whole monorepo it is the other way
+  round: today's check takes 8.2 s at 1,808 files, because it parses the folder again for every
+  root. Until a complete flush is measured both ways, keep the graph off the write path: build it
+  after the push, and compare in shadow mode.
 - **Gaps remain.** Charts, `ResourceSet`s, Argo CD plugins, Jsonnet, `kustomize` options other than
   components, `.argocd-source` overrides, generators other than git directories, a parent's Flux
   `patches` that may rewrite a child, remote bases, unbound sources and files no one reads are

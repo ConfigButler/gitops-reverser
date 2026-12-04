@@ -270,6 +270,23 @@ five, within 300 sequences.
 **"An error message is a value."** The model's Flux errors held the temporary directory, which
 differs per run, so an unrelated commit "changed" a failing deployer. Error values are normalized.
 
+### In the cost, measured
+
+**"An update costs what it renders."** The spike document said an update was left with
+"building the structure and resolving references". A profile of the 200-app value edit showed
+three quarters of it in the deployers: `objectRef` scanned every object for each reference, which
+is quadratic in a tree of many deployers, and each applied object was written out as YAML three
+times for substitution. The two builds the change reached took 32 of 643 ms. Profile before
+reasoning about where an update spends its time.
+
+**"Recording reads needs a build of its own."** `Reads` rendered once more through a recording
+filesystem, and `Render` rendered the same build again. The recording filesystem changes nothing
+the build sees, so one recorded build gives both (`TreeRenderer.RenderRecorded`).
+
+**"Every build needs the dyed render."** A build that reads none of the kustomizations the dye
+rewrites reads the same bytes dyed or not, so its dyed render attributes nothing. The recorded
+reads say which builds those are.
+
 ### In kustomize and the analyzer, measured
 
 **"A merging generator changes the name others refer to."** A `configMapGenerator` with
@@ -355,9 +372,17 @@ writer uses, still lists them. Held by `component-replacement`.
   whole, a base field an overlay shadows, and a cluster input whose existence gates an apply.
   Every one of those outputs is one a re-render of the reached builds, compared object by object,
   would settle.
-- **The writer renders per root too.** The writer's own `renderRoot` still parses and writes the
-  whole scan for each root. In a `GitTarget` with many roots that may cost what the graph's seam
-  did; it has not been measured.
+- **Open miss: a kustomize folder that becomes a directory.** Generated seed 1951 (2,000
+  sequences, `DEPGRAPH_GEN_SCENARIOS=2000`) renames the `kustomization.yaml` of the folder an Argo
+  CD Application reads. Argo CD then applies the folder as a directory, and the patch file in it
+  becomes a new applied ConfigMap that neither `Reach` nor `Settle` reaches. It fails the same way
+  before the performance round. The 40 default sequences and the earlier 300 never got there.
+- **The writer renders per root too, and it costs.** The writer's own `renderRoot` parses and
+  writes the whole scan for each root, so `VerifyBatchRenders` grows with the square of the
+  `GitTarget`'s folder: 8.2 s over the 1,808-file synthetic monorepo, 4 ms over one app's folder.
+  The graph's fresh build renders the same roots in under a second over a tree it prepares once
+  (`TreeRenderer`); doing the same in the writer would likely remove most of that cost, with or
+  without the graph. Not measured yet.
 - **What the oracle does not render.** Helm releases, Flux `patches` and `images` on a
   `Kustomization`, and substitution from cluster objects. Nine fixtures show it no changed output.
 - **The analyzer's `renderTargets` lists components.** It costs the writer nothing today, because
@@ -387,6 +412,11 @@ writer uses, still lists them. Held by `component-replacement`.
   first, or a delete followed by a recreate loses the recreate.
 - A kustomize-rendered object can hold Go `int` values, and `unstructured.DeepCopy` panics on
   them. Copy such an object through JSON.
+- A transform setting that changes what a deployer makes of an object must enter
+  `transform.key`, or `Update` takes over a stale result for an unchanged object. Only the
+  described scenarios catch it (fault `transform-key-without-vars`).
+- Objects are never modified once made: reused renders, parsed files and carried transforms share
+  them between graphs. Change a copy (`copyObject`, `DeepCopy`), never an object from `b.objects`.
 - `golangci-lint`'s `recvcheck` refuses a type with both pointer and value receivers.
 - `golangci-lint`'s `exhaustive` checks map literals as well as switches: build an enum-keyed map
   with `make`, and use `if` for a partial match on a node kind.

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/ConfigButler/gitops-reverser/internal/git/manifestedit"
+	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 )
 
 // Measurements: docs/future/spike-2-0-dependency-graph.md, "Performance".
@@ -129,6 +131,51 @@ func TestMeasureRepo(t *testing.T) {
 	assert.Equal(t, 6, traced, "three ConfigMaps in one file, traced in each overlay")
 }
 
+// Update re-parses only the file that changed and re-runs the deployers' transforms only for the
+// object that changed: one ConfigMap, applied by a staging and a production deployer. The rest is
+// taken over as it was, and the result is still the graph New builds.
+func TestUpdateCarriesWhatTheChangeLeavesAlone(t *testing.T) {
+	files := measureRepo(3, 2, false)
+	after := oneValueChange(files)
+	g := New(files, measureOptions())
+	u := Update(g, files, after, measureOptions())
+	assert.Empty(t, graphDiff(u, New(after, measureOptions())))
+
+	changedFile := "apps/app-000/base/app-000-cm-000.yaml"
+	for p, parsed := range u.parsed {
+		require.NotEmpty(t, parsed.docs, p)
+		same := parsed.docs[0].obj == g.parsed[p].docs[0].obj
+		assert.Equal(t, p != changedFile, same, "%s parsed again: %t", p, !same)
+	}
+	var fresh int
+	for key, tr := range u.transforms {
+		if was, ok := g.transforms[key]; ok {
+			assert.Same(t, was.eff, tr.eff, key)
+		} else {
+			fresh++
+		}
+	}
+	assert.Equal(t, 2, fresh, "the changed ConfigMap, as the staging and the production deployer apply it")
+	assert.Len(t, u.transforms, len(g.transforms))
+}
+
+// holdsDollar decides whether an object is written out for substitution at all: it must see a "$"
+// wherever YAML would show one.
+func TestHoldsDollar(t *testing.T) {
+	for _, tc := range []struct {
+		value any
+		want  bool
+	}{
+		{map[string]any{"data": map[string]any{"a": "plain"}, "n": int64(3), "b": true}, false},
+		{map[string]any{"data": map[string]any{"a": "${color}"}}, true},
+		{map[string]any{"data": map[string]any{"$key": "x"}}, true},
+		{map[string]any{"items": []any{"a", map[string]any{"b": "cost: $5"}}}, true},
+		{[]any{nil, 1.5}, false},
+	} {
+		assert.Equal(t, tc.want, holdsDollar(tc.value), "%v", tc.value)
+	}
+}
+
 // BenchmarkNew builds the graph of growing repositories.
 func BenchmarkNew(b *testing.B) {
 	for _, apps := range []int{10, 50, 200} {
@@ -174,14 +221,19 @@ func BenchmarkUpdate(b *testing.B) {
 }
 
 // TestMeasureGraph prints the table the plan's measurements record. It runs only when
-// DEPGRAPH_MEASURE is set: its numbers depend on the machine, and it takes a while.
+// DEPGRAPH_MEASURE is set: its numbers depend on the machine, and it takes a while. Run it with
+// GOMAXPROCS=1 as well: a controller under a CPU limit pays for the garbage collector in latency.
+//
+// The repository grows while the change stays the same size, so a column that grows with the
+// repository is work an update does that its change does not call for.
 func TestMeasureGraph(t *testing.T) {
 	if os.Getenv("DEPGRAPH_MEASURE") == "" {
 		t.Skip("set DEPGRAPH_MEASURE=1 to measure")
 	}
-	t.Log("| Apps | Files | Nodes | Edges | Build | Retained heap | Changed nodes | Graph after, fresh | " +
-		"Graph after, incremental | Settle |")
-	t.Log("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+	t.Logf("GOMAXPROCS=%d", runtime.GOMAXPROCS(0))
+	t.Log("| Apps | Files | Nodes | Edges | Build | Retained heap | Update, value edit | " +
+		"Update, deployer edit | Allocated per update | Settle | Today's check, whole tree | Today's check, one app |")
+	t.Log("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
 	for _, apps := range []int{10, 50, 200} {
 		t.Log(measureRow(apps, measureRepo(apps, 5, false)))
 	}
@@ -192,6 +244,18 @@ func TestMeasureGraph(t *testing.T) {
 		t.Logf("traced origins: multiDoc=%t, 50 apps of 5 ConfigMaps: build %s", multiDoc,
 			time.Since(start).Round(time.Millisecond))
 	}
+}
+
+// deployerEdit changes one deployer in the file that declares every app's deployer of a cluster.
+func deployerEdit(files []manifestedit.FileContent) []manifestedit.FileContent {
+	out := make([]manifestedit.FileContent, len(files))
+	copy(out, files)
+	for i, f := range out {
+		if f.Path == "clusters/staging/apps.yaml" {
+			out[i].Content = []byte(strings.Replace(string(f.Content), "app-000-staging", "app-000-stage", 1))
+		}
+	}
+	return out
 }
 
 func measureRow(apps int, files []manifestedit.FileContent) string {
@@ -208,21 +272,57 @@ func measureRow(apps int, files []manifestedit.FileContent) string {
 	retained := int64(held.HeapAlloc) - int64(before.HeapAlloc)
 
 	after := oneValueChange(files)
-	start = time.Now()
-	changed := ChangedNodes(files, after)
-	changedTook := time.Since(start)
-	start = time.Now()
+	valueEdit, allocated := medianUpdate(g, files, after)
+	deployer, _ := medianUpdate(g, files, deployerEdit(files))
 	gAfter := New(after, opts)
-	freshTook := time.Since(start)
-	start = time.Now()
-	Update(g, files, after, opts)
-	incrementalTook := time.Since(start)
+	changed := ChangedNodes(files, after)
 	start = time.Now()
 	Settle(changed, g, gAfter)
 	settleTook := time.Since(start)
+	today := timeRenderCheck(files, after, "")
+	oneApp := timeRenderCheck(files, after, "apps/app-000/")
 	runtime.KeepAlive(g)
-	return fmt.Sprintf("| %d | %d | %d | %d | %s | %.1f MB | %s | %s | %s | %s |", apps, len(files),
+	return fmt.Sprintf("| %d | %d | %d | %d | %s | %.1f MB | %s | %s | %.0f MB | %s | %s | %s |", apps, len(files),
 		len(g.Nodes), len(g.Edges), build.Round(time.Millisecond), float64(retained)/(1<<20),
-		changedTook.Round(time.Microsecond), freshTook.Round(time.Millisecond),
-		incrementalTook.Round(time.Millisecond), settleTook.Round(time.Microsecond))
+		valueEdit.Round(time.Millisecond), deployer.Round(time.Millisecond), float64(allocated)/(1<<20),
+		settleTook.Round(time.Microsecond), today.Round(time.Millisecond), oneApp.Round(time.Millisecond))
+}
+
+// timeRenderCheck times today's render verification of a flush (VerifyBatchRenders) over the files
+// under prefix: a GitTarget's folder, which is all the writer scans. It renders every render root
+// of the folder before and after the write, whatever the write touched.
+func timeRenderCheck(before, after []manifestedit.FileContent, prefix string) time.Duration {
+	under := func(files []manifestedit.FileContent) []manifestedit.FileContent {
+		var out []manifestedit.FileContent
+		for _, f := range files {
+			if strings.HasPrefix(f.Path, prefix) {
+				rel := strings.TrimPrefix(f.Path, prefix)
+				out = append(out, manifestedit.FileContent{Path: rel, Content: f.Content})
+			}
+		}
+		return out
+	}
+	start := time.Now()
+	_ = manifestanalyzer.VerifyBatchRenders(under(before), under(after), nil, manifestanalyzer.VerifyOptions{})
+	return time.Since(start)
+}
+
+// medianUpdate is the median time of five updates from prev to the tree after, and what one
+// update allocates: the garbage a controller collects for every commit.
+func medianUpdate(prev *Graph, files, after []manifestedit.FileContent) (time.Duration, uint64) {
+	const runs = 5
+	took := make([]time.Duration, 0, runs)
+	var allocated uint64
+	for range runs {
+		var ms runtime.MemStats
+		runtime.ReadMemStats(&ms)
+		from := ms.TotalAlloc
+		start := time.Now()
+		Update(prev, files, after, measureOptions())
+		took = append(took, time.Since(start))
+		runtime.ReadMemStats(&ms)
+		allocated = ms.TotalAlloc - from
+	}
+	sort.Slice(took, func(i, j int) bool { return took[i] < took[j] })
+	return took[runs/2], allocated
 }

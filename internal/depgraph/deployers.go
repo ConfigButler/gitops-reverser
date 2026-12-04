@@ -283,7 +283,7 @@ func (b *builder) deployerEntries() []entry {
 			chain: key, entry: key, decl: d.id, obj: d.obj, near: d.file, idents: []string{identity(d.obj)},
 		}}})
 	}
-	for _, dir := range b.renderer.RenderTargets() {
+	for _, dir := range b.targets {
 		key := string(KindBuild) + ":" + dir
 		e := entry{key: key}
 		for _, id := range b.rendered[dir] {
@@ -477,10 +477,8 @@ func (b *builder) isSelf(url string) bool {
 func (b *builder) objectRef(kind, namespace, name string) (string, bool) {
 	var best string
 	bestScore := -1
-	for id, obj := range b.objects {
-		if obj.GetKind() != kind || obj.GetName() != name || strings.HasPrefix(id, string(KindApplied)+":") {
-			continue
-		}
+	for _, id := range b.named[kind+"/"+name] {
+		obj := b.objects[id]
 		if namespace != "" && obj.GetNamespace() != "" && obj.GetNamespace() != namespace {
 			continue
 		}
@@ -660,21 +658,68 @@ func (b *builder) applyAll(in instance, dep string, outputs []string, xf transfo
 	if xf.identityUnknown != "" {
 		b.g.gapf(dep, "%s: %s renames what it applies; the applied names are not modeled", dep, xf.identityUnknown)
 	}
+	xfKey := xf.key()
 	for _, o := range outputs {
 		if src := b.objects[o]; src != nil {
-			b.applyOne(in, dep, o, src, xf)
+			b.applyOne(in, dep, o, src, xf, b.transformOf(o, src, xf, xfKey))
 		}
 	}
 }
 
-// applyOne draws one object as a deployer applies it.
-func (b *builder) applyOne(in instance, dep, o string, src *unstructured.Unstructured, xf transform) {
-	eff, ok := b.effective(src, xf)
+// transformed is what a deployer's transform makes of one object: the object as it lands, and
+// what the substitution reads. It depends on nothing but the object's content and the
+// transform's settings, so Update reuses it when both are the same, keyed by both: the object's
+// content digest and transform.key. Rendering, not this, is where Update checks the graph.
+type transformed struct {
+	eff   *unstructured.Unstructured
+	ok    bool
+	used  map[string]string
+	runs  substitutionRuns
+	known bool
+}
+
+// transformOf is what xf makes of the object o, reused from an earlier graph when it holds the
+// same object under the same transform.
+func (b *builder) transformOf(o string, src *unstructured.Unstructured, xf transform, xfKey string) transformed {
+	sum, digested := b.digests[o]
+	if !digested {
+		return b.transform(src, xf)
+	}
+	key := sum + "|" + xfKey
+	t, ok := b.reuseTransforms[key]
 	if !ok {
+		t = b.transform(src, xf)
+	}
+	b.base.transforms[key] = t
+	return t
+}
+
+// transform is what xf makes of one object.
+func (b *builder) transform(src *unstructured.Unstructured, xf transform) transformed {
+	var t transformed
+	t.eff, t.ok = b.effective(src, xf)
+	t.used, t.runs, t.known = substitutionInputs(src, xf)
+	return t
+}
+
+// key is every setting of the transform that changes what it makes of an object (effective,
+// substitutionInputs). Two transforms with equal keys make the same of the same object.
+func (xf transform) key() string {
+	vars := xf.vars
+	if fault(faultTransformKeyWithoutVars) {
+		vars = nil
+	}
+	return canonicalJSON([]any{xf.namespace, xf.fillOnly, xf.substitute, vars, xf.unresolved, xf.runs})
+}
+
+// applyOne draws one object as a deployer applies it.
+func (b *builder) applyOne(in instance, dep, o string, src *unstructured.Unstructured, xf transform, t transformed) {
+	eff := t.eff
+	if !t.ok {
 		b.g.gapf(dep, "%s: substitution fails for %s; the whole apply fails", dep, o)
 	}
 	a := b.g.node(KindApplied, in.chain+"|"+qualifiedKind(eff)+"|"+eff.GetNamespace()+"|"+eff.GetName())
-	b.objects[a] = eff
+	b.addObject(a, eff, "")
 	b.g.edge(o, a, EdgeProduces, "applied")
 	b.g.edge(a, dep, EdgeApplies, xf.field)
 	if set, ok := b.cur.sets[o]; ok && !fault(faultNoGeneratedSet) {
@@ -685,12 +730,11 @@ func (b *builder) applyOne(in instance, dep, o string, src *unstructured.Unstruc
 	} else {
 		b.g.edge(in.decl, o, EdgeMayInfluence, "the deployer's definition")
 	}
-	used, runs := b.substitutionInputs(src, xf)
-	b.substitutionSourceEdges(a, used, runs != "", xf)
+	b.substitutionSourceEdges(a, t.used, t.runs != "", xf)
 	if _, encrypted := src.Object["sops"]; encrypted && xf.decryptKey != "" {
 		b.g.edge(xf.decryptKey, a, EdgeSupplies, "SOPS decryption key")
 	}
-	b.recipes[a] = recipe{from: o, params: xf.params, vars: used, runs: runs, known: fingerprintKnown(src, xf)}
+	b.recipes[a] = recipe{from: o, params: xf.params, vars: t.used, runs: t.runs, known: t.known}
 	b.child(in, a, eff, xf)
 }
 
@@ -719,50 +763,35 @@ func (b *builder) substitutionSourceEdges(a string, used map[string]string, chan
 	}
 }
 
-// fingerprintKnown reports whether an applied object's inputs are all in the tree: not when the
-// transform reads beyond its parameters, nor when a variable it uses may come from the cluster.
-func fingerprintKnown(src *unstructured.Unstructured, xf transform) bool {
-	if !xf.substitute || optedOut(src) {
-		return true
-	}
-	raw := yamlOf(src)
-	lookups, ok := substitutionLookups(raw)
-	if !ok || (xf.runs == runsUnknown && substitutionCanChange(raw)) {
-		return false
-	}
-	if len(xf.unresolved) == 0 {
-		return true
-	}
-	for _, v := range lookups {
-		if _, set := xf.vars[v]; !set {
-			return false // a variable the cluster may supply
-		}
-	}
-	return true
-}
-
 // substitutionCanChange reports text a substitution can change: text without a "$" goes through
 // Flux's envsubst as it is.
 func substitutionCanChange(raw []byte) bool { return bytes.Contains(raw, []byte("$")) }
 
 // substitutionInputs are what a substitution reads for one object: the variables it looks up,
 // with the values the tree resolves for them, and, for an object it can change, whether it runs.
-func (b *builder) substitutionInputs(
+// known reports whether they are all in the tree: not when the transform reads beyond its
+// parameters, nor when a variable it uses may come from the cluster.
+func substitutionInputs(
 	src *unstructured.Unstructured, xf transform,
-) (map[string]string, substitutionRuns) {
+) (map[string]string, substitutionRuns, bool) {
 	if !xf.substitute || optedOut(src) {
-		return nil, ""
+		return nil, "", true
 	}
-	raw := yamlOf(src)
-	lookups, _ := substitutionLookups(raw)
-	out := map[string]string{}
+	raw := substitutionText(src)
+	lookups, parsed := substitutionLookups(raw)
+	used := map[string]string{}
+	known := parsed && (xf.runs != runsUnknown || !substitutionCanChange(raw))
 	for _, v := range lookups {
-		out[v] = xf.vars[v]
+		value, set := xf.vars[v]
+		used[v] = value
+		if !set && len(xf.unresolved) > 0 {
+			known = false // a variable the cluster may supply
+		}
 	}
 	if !substitutionCanChange(raw) || fault(faultNoSubstitutionActivation) {
-		return out, ""
+		return used, "", known
 	}
-	return out, xf.runs
+	return used, xf.runs, known
 }
 
 // child starts the instance of a deployer that a deployer applies.
@@ -802,7 +831,7 @@ func (b *builder) effective(src *unstructured.Unstructured, xf transform) (*unst
 	if xf.namespace != "" && namespaced(eff) && (!xf.fillOnly || eff.GetNamespace() == "") {
 		eff.SetNamespace(xf.namespace)
 	}
-	if xf.substitute && xf.runs != runsNever && !optedOut(eff) {
+	if xf.substitute && xf.runs != runsNever && !optedOut(eff) && holdsDollar(eff.Object) {
 		out, ok := substituteVars(eff, xf.vars, len(xf.unresolved) == 0)
 		if !ok {
 			return eff, false

@@ -114,6 +114,11 @@ type Graph struct {
 	// renders keeps what each build rendered, so Update can reuse the builds a change does not
 	// reach.
 	renders map[string]*renderResult
+	// transforms keeps what each deployer transform made of each object, so Update can reuse it
+	// for an object and a transform that did not change. See transformed.
+	transforms map[string]transformed
+	// parsed keeps the documents of every file, so Update parses only the files that changed.
+	parsed map[string]parsedFile
 }
 
 func newGraph() *Graph {
@@ -192,9 +197,10 @@ func ReadTreeFiles(fsys fs.FS) ([]manifestedit.FileContent, error) {
 
 // sourceDoc is one parsed YAML document with the node that stands for it.
 type sourceDoc struct {
-	id   string
-	file string
-	obj  *unstructured.Unstructured
+	id     string
+	file   string
+	obj    *unstructured.Unstructured
+	digest string
 }
 
 // builder holds the state of one graph build.
@@ -204,12 +210,18 @@ type builder struct {
 	files []manifestedit.FileContent
 	tree  map[string][]byte
 	// builds maps each kustomization directory to its kustomization file.
-	builds   map[string]string
+	builds map[string]string
+	// targets are the directories a build is invoked on (TreeRenderer.RenderTargets).
+	targets  []string
 	renderer *manifestanalyzer.TreeRenderer
 	docs     []sourceDoc
 	// rendered caches each built directory's outputs by node ID; a failed build maps to nil.
 	rendered map[string][]string
 	objects  map[string]*unstructured.Unstructured
+	// named indexes the documents and rendered objects by kind and name, for objectRef.
+	named map[string][]string
+	// digests holds the content digest of every document and rendered object.
+	digests map[string]string
 	// fileDocs lists the document nodes of each file that holds documents.
 	fileDocs map[string][]string
 	// fileReads and readers record, per file and per build directory, the builds that read it
@@ -234,13 +246,17 @@ type builder struct {
 	recipes map[string]recipe
 	// reuse holds renders of an earlier graph that Update knows the change does not reach.
 	reuse map[string]*renderResult
+	// reuseTransforms holds what an earlier graph's deployers made of the objects they applied.
+	reuseTransforms map[string]transformed
+	// reuseParsed holds the documents an earlier graph parsed, by file.
+	reuseParsed map[string]parsedFile
 	// overridesMatched are the .argocd-source files an Application reads.
 	overridesMatched map[string]struct{}
 }
 
 // New builds the spike's dependency graph over one tree.
 func New(files []manifestedit.FileContent, opts Options) *Graph {
-	return build(files, opts, nil)
+	return build(files, opts, carried{})
 }
 
 // Update builds the graph of a tree after a change from the graph of the tree before it,
@@ -248,6 +264,11 @@ func New(files []manifestedit.FileContent, opts Options) *Graph {
 // a build the graph says the change leaves alone is reused as it was, so a dependency the graph
 // misses shows up as a difference (TestUpdateMatchesNew). That makes the incremental path the
 // graph's own completeness check, and the cheap way to keep a graph per branch.
+//
+// It also takes over, by content, the documents of every file whose bytes did not change and what
+// each deployer made of an object it applies under the same settings (carried). The rest is drawn
+// again from the start: an update costs a fresh build without the renders, parses and transforms
+// the change does not call for, and still grows with the tree.
 func Update(prev *Graph, prevFiles, files []manifestedit.FileContent, opts Options) *Graph {
 	reached, _ := Reach(ChangedNodes(prevFiles, files), prev)
 	stale := make(map[string]struct{}, len(reached))
@@ -269,12 +290,23 @@ func Update(prev *Graph, prevFiles, files []manifestedit.FileContent, opts Optio
 			reuse[dir] = r
 		}
 	}
-	return build(files, opts, reuse)
+	return build(files, opts, carried{renders: reuse, transforms: prev.transforms, parsed: prev.parsed})
 }
 
-func build(files []manifestedit.FileContent, opts Options, reuse map[string]*renderResult) *Graph {
+// carried is what Update takes over from the graph of the tree before a change. Only the renders
+// depend on the graph being right about what the change reaches; parsed files and transforms are
+// reused by content, and are the same whatever the graph says.
+type carried struct {
+	renders    map[string]*renderResult
+	transforms map[string]transformed
+	parsed     map[string]parsedFile
+}
+
+func build(files []manifestedit.FileContent, opts Options, reuse carried) *Graph {
 	g := newGraph()
 	g.renders = map[string]*renderResult{}
+	g.transforms = map[string]transformed{}
+	g.parsed = map[string]parsedFile{}
 	b := &builder{
 		g:     g,
 		base:  g,
@@ -286,6 +318,8 @@ func build(files []manifestedit.FileContent, opts Options, reuse map[string]*ren
 		}),
 		rendered:         map[string][]string{},
 		objects:          map[string]*unstructured.Unstructured{},
+		named:            map[string][]string{},
+		digests:          map[string]string{},
 		fileDocs:         map[string][]string{},
 		fileReads:        map[string][]buildRead{},
 		readers:          map[string][]buildRead{},
@@ -293,13 +327,16 @@ func build(files []manifestedit.FileContent, opts Options, reuse map[string]*ren
 		componentsOf:     map[string][]string{},
 		recordedBy:       map[string][]string{},
 		recipes:          map[string]recipe{},
-		reuse:            reuse,
+		reuse:            reuse.renders,
+		reuseTransforms:  reuse.transforms,
+		reuseParsed:      reuse.parsed,
 		overridesMatched: map[string]struct{}{},
 	}
 	b.builds = b.renderer.Builds()
 	b.addDocuments()
 	b.addBuilds()
-	for _, root := range b.renderer.RenderTargets() {
+	b.targets = b.renderer.RenderTargets()
+	for _, root := range b.targets {
 		b.render(root)
 	}
 	b.addCharts()
@@ -319,13 +356,12 @@ func build(files []manifestedit.FileContent, opts Options, reuse map[string]*ren
 // fingerprints are the contents Settle compares: a digest of every document and rendered object,
 // and for every applied object, a digest of what made it (recipe).
 func (b *builder) fingerprints() map[string]string {
-	plain := map[string]*unstructured.Unstructured{}
-	for id, obj := range b.objects {
-		if _, isNode := b.g.Nodes[id]; isNode && !strings.HasPrefix(id, string(KindApplied)+":") {
-			plain[id] = obj
+	out := map[string]string{}
+	for id, sum := range b.digests {
+		if _, isNode := b.g.Nodes[id]; isNode {
+			out[id] = sum
 		}
 	}
-	out := contentDigests(plain)
 	for id, r := range b.recipes {
 		from, ok := out[r.from]
 		if _, isNode := b.g.Nodes[id]; !isNode || !ok || !r.known {
@@ -337,6 +373,21 @@ func (b *builder) fingerprints() map[string]string {
 		out[id] = hex.EncodeToString(sum[:])
 	}
 	return out
+}
+
+// addObject records the object a node stands for. Documents and rendered objects are indexed by
+// kind and name, which is how a deployer's reference finds them; an applied object is not one a
+// reference can name.
+func (b *builder) addObject(id string, obj *unstructured.Unstructured, digest string) {
+	b.objects[id] = obj
+	if strings.HasPrefix(id, string(KindApplied)+":") {
+		return
+	}
+	key := obj.GetKind() + "/" + obj.GetName()
+	b.named[key] = append(b.named[key], id)
+	if digest != "" {
+		b.digests[id] = digest
+	}
 }
 
 // isFluxKustomizationCR reports a Flux Kustomization custom resource. Saved as
@@ -528,18 +579,15 @@ func sameIn(id string, before, after *Graph) bool {
 	return inBefore && inAfter && a == b
 }
 
-// contentDigests digests every object by node, as canonical JSON.
-func contentDigests(objects map[string]*unstructured.Unstructured) map[string]string {
-	out := make(map[string]string, len(objects))
-	for id, obj := range objects {
-		raw, err := json.Marshal(obj.Object)
-		if err != nil {
-			continue // undigested: never settled
-		}
-		sum := sha256.Sum256(raw)
-		out[id] = hex.EncodeToString(sum[:])
+// contentDigest digests an object as canonical JSON. It is empty for one that does not marshal:
+// such an object is never settled.
+func contentDigest(obj *unstructured.Unstructured) string {
+	raw, err := json.Marshal(obj.Object)
+	if err != nil {
+		return ""
 	}
-	return out
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }
 
 func contains(set map[string]struct{}, n string) bool {

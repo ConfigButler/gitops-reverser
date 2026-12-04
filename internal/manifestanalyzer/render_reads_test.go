@@ -81,3 +81,69 @@ func TestTreeRenderer_ReadsWith(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, plain, again, "the plain tree is left as it was")
 }
+
+// RenderRecorded is Render and Reads in one build: the same objects, attribution and reads. A
+// build that reads no kustomization the dye rewrites is not dyed, and attributes nothing.
+func TestTreeRenderer_RenderRecorded(t *testing.T) {
+	deployment := "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  replicas: 1\n" +
+		"  template:\n    spec:\n      containers:\n      - name: web\n        image: nginx:1.0\n"
+	files := []manifestedit.FileContent{
+		{Path: "base/kustomization.yaml", Content: []byte("resources: [deployment.yaml]\n")},
+		{Path: "base/deployment.yaml", Content: []byte(deployment)},
+		{Path: "prod/kustomization.yaml", Content: []byte("resources: [../base]\nimages:\n- name: nginx\n" +
+			"  newTag: \"2.0\"\n")},
+		{Path: "plain/kustomization.yaml", Content: []byte("resources: [deployment.yaml]\n")},
+		{Path: "plain/deployment.yaml", Content: []byte(deployment)},
+	}
+	r := NewTreeRenderer(files, TreeRenderOptions{})
+	for _, dir := range []string{"prod", "plain"} {
+		objects, reads, err := r.RenderRecorded(dir)
+		require.NoError(t, err)
+		wantReads, err := r.Reads(dir)
+		require.NoError(t, err)
+		assert.Equal(t, wantReads, reads, dir)
+		want, err := r.Render(dir)
+		require.NoError(t, err)
+		require.Len(t, objects, len(want), dir)
+		assert.Equal(t, want[0].Object, objects[0].Object, dir)
+		if dir == "prod" {
+			require.NotNil(t, objects[0].Overrides)
+			assert.Equal(t, want[0].Overrides, objects[0].Overrides, "the tag is attributed as Render attributes it")
+		} else {
+			assert.Nil(t, objects[0].Overrides, "a build that reads no dyed kustomization is not dyed")
+		}
+	}
+
+	_, reads, err := r.RenderRecorded("missing")
+	require.Error(t, err)
+	assert.Empty(t, reads.Files)
+}
+
+// RenderWithRecorded is RenderWith and ReadsWith in one build.
+func TestTreeRenderer_RenderWithRecorded(t *testing.T) {
+	files := []manifestedit.FileContent{
+		{Path: "app/kustomization.yaml", Content: []byte("resources: [cm.yaml]\n")},
+		{Path: "app/cm.yaml", Content: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\n")},
+		{Path: "component/kustomization.yaml", Content: []byte("apiVersion: kustomize.config.k8s.io/v1alpha1\n" +
+			"kind: Component\npatches:\n- path: ../patches/cm.yaml\n")},
+		{Path: "patches/cm.yaml", Content: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\n" +
+			"data:\n  a: b\n")},
+	}
+	replace := map[string][]byte{"app/kustomization.yaml": []byte("resources: [cm.yaml]\ncomponents: [../component]\n")}
+	r := NewTreeRenderer(files, TreeRenderOptions{})
+	objects, reads, err := r.RenderWithRecorded("app", replace)
+	require.NoError(t, err)
+	wantReads, err := r.ReadsWith("app", replace)
+	require.NoError(t, err)
+	assert.Equal(t, wantReads, reads)
+	want, err := r.RenderWith("app", replace)
+	require.NoError(t, err)
+	assert.Equal(t, want, objects)
+	assert.Equal(t, "b", objects[0].Object.Object["data"].(map[string]any)["a"])
+
+	_, failed, err := r.RenderWithRecorded("app", map[string][]byte{
+		"app/kustomization.yaml": []byte("resources: [missing.yaml]\n"),
+	})
+	require.Error(t, err)
+	assert.Contains(t, failed.Files, "app/kustomization.yaml")
+}

@@ -106,6 +106,38 @@ func yamlOf(obj *unstructured.Unstructured) []byte {
 	return raw
 }
 
+// substitutionText is the text Flux's substitution runs over for one object, or nil when no key or
+// string of it holds a "$": such text goes through envsubst unchanged and looks up nothing, so
+// the object need not be written out to know that.
+func substitutionText(obj *unstructured.Unstructured) []byte {
+	if !holdsDollar(obj.Object) {
+		return nil
+	}
+	return yamlOf(obj)
+}
+
+// holdsDollar reports whether any key or string in a value holds a "$". Writing a value out as
+// YAML adds none, so text without one comes only from a value without one.
+func holdsDollar(v any) bool {
+	switch v := v.(type) {
+	case string:
+		return strings.Contains(v, "$")
+	case map[string]any:
+		for k, item := range v {
+			if strings.Contains(k, "$") || holdsDollar(item) {
+				return true
+			}
+		}
+	case []any:
+		for _, item := range v {
+			if holdsDollar(item) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // optedOut reports an object that opts out of Flux's post-build substitution.
 func optedOut(obj *unstructured.Unstructured) bool {
 	const key = "kustomize.toolkit.fluxcd.io/substitute"
@@ -216,6 +248,8 @@ const (
 	faultPluginPathOnly = "plugin-path-only"
 	// faultNoComponentBuild forgets what a build with appended components reads.
 	faultNoComponentBuild = "no-component-build"
+	// faultTransformKeyWithoutVars keys a carried transform without the variables it substitutes.
+	faultTransformKeyWithoutVars = "transform-key-without-vars"
 )
 
 //nolint:gochecknoglobals // a test hook: only TestFaultsAreCaught sets it, one fault at a time

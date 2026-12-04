@@ -25,3 +25,4 @@ run only for a fault both let through. The first problem is the first check's.
 | `no-component-build` | a build with components a controller appends depends on what it reads (review 2 finding 3) | described scenarios | review-2/flux-components: commit 1: Update differs from New: |
 | `yaml-only-directories` | an Argo CD directory applies JSON manifests (review 2 finding 4) | described scenarios | review-2/argo-json-manifest: commit 1: expected no gap, the graph falls back |
 | `plugin-path-only` | a plugin or Jsonnet depends on every file of the repository (review 2 finding 5) | described scenarios | review-2/argo-plugin-inputs: commit 1: Reach misses unobserved:argo.yaml#Application.argoproj.io/argocd/web |
+| `transform-key-without-vars` | Update reuses what a deployer made of an object only under the same variables | described scenarios | after-render/substitute-from-tree: commit 1: Update differs from New: |

@@ -4,6 +4,7 @@ package depgraph
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"path"
@@ -78,7 +79,7 @@ func (b *builder) addDocuments() {
 		}
 		fileID := b.g.node(KindFile, p)
 		seen := map[string]struct{}{}
-		for _, d := range parseDocuments(p, f.Content) {
+		for _, d := range b.parseFile(p, f.Content) {
 			if _, dup := seen[d.id]; dup {
 				b.g.gapf(fileID, "%s holds two documents with the identity %s", p, d.id)
 			}
@@ -87,7 +88,7 @@ func (b *builder) addDocuments() {
 			b.g.node(KindDocument, strings.TrimPrefix(d.id, string(KindDocument)+":"))
 			b.g.edge(fileID, d.id, EdgeContains, "")
 			b.docs = append(b.docs, d)
-			b.objects[d.id] = d.obj
+			b.addObject(d.id, d.obj, d.digest)
 		}
 	}
 }
@@ -95,6 +96,24 @@ func (b *builder) addDocuments() {
 // holdsDocuments reports whether a file is read as documents: a manifest that is not a build file.
 func holdsDocuments(p string, content []byte) bool {
 	return isManifestPath(p) && (!isKustomizationFile(p) || isFluxKustomizationCR(content))
+}
+
+// parsedFile is the documents of one file, with a digest of the bytes they were parsed from.
+type parsedFile struct {
+	sum  [sha256.Size]byte
+	docs []sourceDoc
+}
+
+// parseFile is parseDocuments, reused from the graph Update started from when the file's bytes
+// are the same.
+func (b *builder) parseFile(p string, content []byte) []sourceDoc {
+	sum := sha256.Sum256(content)
+	parsed, ok := b.reuseParsed[p]
+	if !ok || parsed.sum != sum {
+		parsed = parsedFile{sum: sum, docs: parseDocuments(p, content)}
+	}
+	b.g.parsed[p] = parsed
+	return parsed.docs
 }
 
 // parseDocuments reads every document of a file that carries a kind, with its node ID.
@@ -105,7 +124,9 @@ func parseDocuments(p string, content []byte) []sourceDoc {
 		if err := yaml.Unmarshal(body, &obj.Object); err != nil || obj.GetKind() == "" {
 			continue
 		}
-		out = append(out, sourceDoc{id: string(KindDocument) + ":" + docKey(p, obj, i), file: p, obj: obj})
+		out = append(out, sourceDoc{
+			id: string(KindDocument) + ":" + docKey(p, obj, i), file: p, obj: obj, digest: contentDigest(obj),
+		})
 	}
 	return out
 }
@@ -372,6 +393,8 @@ func targetNode(dir string) string {
 // kustomize read while building it.
 type renderResult struct {
 	objects []manifestanalyzer.RenderedEvidence
+	// digests are the objects' content digests, in the same order.
+	digests []string
 	origins []origin
 	reads   manifestanalyzer.BuildReads
 	err     error
@@ -383,12 +406,21 @@ func (b *builder) renderOnce(dir string) *renderResult {
 		return r
 	}
 	r := &renderResult{}
-	r.reads, _ = b.renderer.Reads(dir)
-	r.objects, r.err = b.renderer.Render(dir)
+	r.objects, r.reads, r.err = b.renderer.RenderRecorded(dir)
+	r.digests = digestsOf(r.objects)
 	if r.err == nil {
 		r.origins = b.origins(dir, r.objects)
 	}
 	return r
+}
+
+// digestsOf is the content digest of every rendered object, in order.
+func digestsOf(objects []manifestanalyzer.RenderedEvidence) []string {
+	out := make([]string, len(objects))
+	for i, ro := range objects {
+		out[i] = contentDigest(ro.Object)
+	}
+	return out
 }
 
 // render builds one directory once and adds what it produces. It is called for every render
@@ -417,7 +449,7 @@ func (b *builder) render(dir string) []string {
 		o := ro.Object
 		id := b.g.node(KindRendered, renderedKey(dir, o))
 		ids = append(ids, id)
-		b.objects[id] = o
+		b.addObject(id, o, r.digests[i])
 		b.g.edge(buildID, id, EdgeProduces, "")
 		b.g.edge(b.g.node(KindBuild, strings.TrimPrefix(targetNode(dir), string(KindBuild)+":")), id,
 			EdgeControlsDiscovery, "an output only while the build is a render target")
@@ -470,8 +502,8 @@ func (b *builder) renderWithComponents(dir string, components []string, ignoreMi
 	if r == nil {
 		r = &renderResult{}
 		replace := map[string][]byte{b.builds[dir]: withComponents(b.tree[b.builds[dir]], kept)}
-		r.reads, _ = b.renderer.ReadsWith(dir, replace)
-		r.objects, r.err = b.renderer.RenderWith(dir, replace)
+		r.objects, r.reads, r.err = b.renderer.RenderWithRecorded(dir, replace)
+		r.digests = digestsOf(r.objects)
 	}
 	b.base.renders[key] = r
 	for _, c := range components {
@@ -490,10 +522,10 @@ func (b *builder) renderWithComponents(dir string, components []string, ignoreMi
 		return buildID, nil
 	}
 	ids := make([]string, 0, len(r.objects))
-	for _, ro := range r.objects {
+	for i, ro := range r.objects {
 		id := b.g.node(KindRendered, renderedKey(key, ro.Object))
 		ids = append(ids, id)
-		b.objects[id] = ro.Object
+		b.addObject(id, ro.Object, r.digests[i])
 		b.g.edge(buildID, id, EdgeProduces, "")
 	}
 	b.rendered[key] = ids

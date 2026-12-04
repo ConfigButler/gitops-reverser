@@ -45,19 +45,65 @@ func (r *TreeRenderer) ReadsWith(dir string, replace map[string][]byte) (BuildRe
 	return prepareTree(input, r.parsedWith(input, replace)).reads(dir)
 }
 
+// RenderRecorded is Render and Reads in one build: the plain build runs over the recording
+// filesystem, so a caller that needs both pays for one build, and the dyed one Render adds. A
+// build that read none of the kustomizations the dye rewrites is not dyed: it would read the
+// same bytes and render the same objects, with no dye to attribute, so its Overrides are nil.
+func (r *TreeRenderer) RenderRecorded(dir string) ([]RenderedEvidence, BuildReads, error) {
+	if r.plain == nil {
+		r.plain = prepareTree(r.files, r.parsed)
+	}
+	objects, reads, err := r.plain.recorded(dir)
+	if err != nil {
+		return nil, reads, err
+	}
+	if !readsAny(reads, r.dye.replace) {
+		return evidenceOf(objects), reads, nil
+	}
+	return r.attributed(dir, objects), reads, nil
+}
+
+// readsAny reports whether a build read any of the given files.
+func readsAny(reads BuildReads, files map[string][]byte) bool {
+	for _, f := range reads.Files {
+		if _, ok := files[f]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// RenderWithRecorded is RenderWith and ReadsWith in one build.
+func (r *TreeRenderer) RenderWithRecorded(
+	dir string, replace map[string][]byte,
+) ([]RenderedEvidence, BuildReads, error) {
+	input := replacedFiles(r.files, replace)
+	objects, reads, err := prepareTree(input, r.parsedWith(input, replace)).recorded(dir)
+	if err != nil {
+		return nil, reads, err
+	}
+	return evidenceOf(objects), reads, nil
+}
+
 func (t *preparedTree) reads(dir string) (BuildReads, error) {
+	_, reads, err := t.recorded(dir)
+	return reads, err
+}
+
+// recorded builds dir over the recording filesystem: what it renders, and what it read.
+func (t *preparedTree) recorded(dir string) ([]renderedObject, BuildReads, error) {
 	if t.err != nil {
-		return BuildReads{}, t.err
+		return nil, BuildReads{}, t.err
 	}
 	if err := refuseBeforeBuild(t.kusts, dir); err != nil {
-		return BuildReads{}, err
+		return nil, BuildReads{}, err
 	}
 	rec := &recordingFS{FileSystem: t.fSys, files: map[string]struct{}{}, dirs: map[string]struct{}{}}
 	plainRoot := t.fSys
 	t.fSys = rec
-	_, err := t.render(dir)
+	objects, err := t.render(dir)
 	t.fSys = plainRoot
-	return rec.reads(), err
+	return objects, rec.reads(), err
 }
 
 // recordingFS wraps a filesystem and records the tree paths kustomize reads or probes. Writes
