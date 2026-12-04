@@ -40,7 +40,11 @@ mutations are listed in [corpus/](corpus/).
 | [5-opaque/sops-encrypted](corpus/5-opaque/sops-encrypted.txt) | 60 | 46 | 22 | 16 | 0 | 20 | 2 | 0 | 35 of 124 |
 | [6-hostile/mixed-and-hostile](corpus/6-hostile/mixed-and-hostile.txt) | 93 | 0 | 0 | 0 | 70 | 11 | 12 | 0 | 0 of 0 |
 | **Total** | 1739 | 965 | 337 | 486 | 358 | 287 | 271 | 0 | 3603 of 6554 |
+| Total, settled by re-rendering | 1739 | 965 | 560 | 248 | 350 | 288 | 293 | 0 | 1227 of 4178 |
 | Total, structure-only graph | 1739 | 965 | 240 | 594 | 353 | 281 | 271 | 0 | 4108 of 7059 |
 
-The last row is the same run over graphs built with `Options.StructureOnly`: no renders, so
-every document reaches the whole build that reads it. It must miss nothing either.
+The settled row traverses the same mutations with `Settle`: the reached builds are rendered in
+both revisions, and the walk stops at every object that came out the same. A settled object
+whose output changed would be a miss. The last row is the same run over graphs built with
+`Options.StructureOnly`: no renders, so every document reaches the whole build that reads it.
+Neither may miss anything.

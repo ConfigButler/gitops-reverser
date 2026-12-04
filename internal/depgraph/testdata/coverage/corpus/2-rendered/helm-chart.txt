@@ -1,51 +1,51 @@
 # change coverage: 2-rendered/helm-chart
-# class changed rechecked extra  mutation
-none           0         0     0  add file charts/frontend/crds/zz-depgraph-added.yaml
-none           0         0     0  add file charts/frontend/templates/tests/zz-depgraph-added.yaml
-none           0         0     0  add file charts/frontend/templates/zz-depgraph-added.yaml
-none           0         0     0  add file charts/frontend/zz-depgraph-added.yaml
-none           0         0     0  annotate doc charts/frontend/crds/widgets.example.com.yaml#CustomResourceDefinition.apiextensions.k8s.io/widgets.example.com
-none           0         0     0  append doc charts/frontend/Chart.yaml
-none           0         0     0  append doc charts/frontend/crds/widgets.example.com.yaml
-none           0         0     0  append doc charts/frontend/templates/configmap.yaml
-none           0         0     0  append doc charts/frontend/templates/deployment.yaml
-none           0         0     0  append doc charts/frontend/templates/ingress.yaml
-none           0         0     0  append doc charts/frontend/templates/service.yaml
-none           0         0     0  append doc charts/frontend/templates/serviceaccount.yaml
-none           0         0     0  append doc charts/frontend/templates/tests/test-connection.yaml
-none           0         0     0  append doc charts/frontend/values.yaml
-none           0         0     0  delete file charts/frontend/.helmignore
-none           0         0     0  delete file charts/frontend/Chart.lock
-none           0         0     0  delete file charts/frontend/Chart.yaml
-none           0         0     0  delete file charts/frontend/charts/.gitkeep
-none           0         0     0  delete file charts/frontend/crds/widgets.example.com.yaml
-none           0         0     0  delete file charts/frontend/templates/NOTES.txt
-none           0         0     0  delete file charts/frontend/templates/_helpers.tpl
-none           0         0     0  delete file charts/frontend/templates/configmap.yaml
-none           0         0     0  delete file charts/frontend/templates/deployment.yaml
-none           0         0     0  delete file charts/frontend/templates/ingress.yaml
-none           0         0     0  delete file charts/frontend/templates/service.yaml
-none           0         0     0  delete file charts/frontend/templates/serviceaccount.yaml
-none           0         0     0  delete file charts/frontend/templates/tests/test-connection.yaml
-none           0         0     0  delete file charts/frontend/values.schema.json
-none           0         0     0  delete file charts/frontend/values.yaml
-none           0         0     0  first value doc charts/frontend/crds/widgets.example.com.yaml#CustomResourceDefinition.apiextensions.k8s.io/widgets.example.com
-none           0         0     0  label doc charts/frontend/crds/widgets.example.com.yaml#CustomResourceDefinition.apiextensions.k8s.io/widgets.example.com
-none           0         0     0  last value doc charts/frontend/crds/widgets.example.com.yaml#CustomResourceDefinition.apiextensions.k8s.io/widgets.example.com
-none           0         0     0  remove doc charts/frontend/crds/widgets.example.com.yaml#CustomResourceDefinition.apiextensions.k8s.io/widgets.example.com
-none           0         0     0  rename doc charts/frontend/crds/widgets.example.com.yaml#CustomResourceDefinition.apiextensions.k8s.io/widgets.example.com
-none           0         0     0  rename file charts/frontend/.helmignore
-none           0         0     0  rename file charts/frontend/Chart.lock
-none           0         0     0  rename file charts/frontend/Chart.yaml
-none           0         0     0  rename file charts/frontend/charts/.gitkeep
-none           0         0     0  rename file charts/frontend/crds/widgets.example.com.yaml
-none           0         0     0  rename file charts/frontend/templates/NOTES.txt
-none           0         0     0  rename file charts/frontend/templates/_helpers.tpl
-none           0         0     0  rename file charts/frontend/templates/configmap.yaml
-none           0         0     0  rename file charts/frontend/templates/deployment.yaml
-none           0         0     0  rename file charts/frontend/templates/ingress.yaml
-none           0         0     0  rename file charts/frontend/templates/service.yaml
-none           0         0     0  rename file charts/frontend/templates/serviceaccount.yaml
-none           0         0     0  rename file charts/frontend/templates/tests/test-connection.yaml
-none           0         0     0  rename file charts/frontend/values.schema.json
-none           0         0     0  rename file charts/frontend/values.yaml
+# class changed rechecked extra | settled: class rechecked extra | mutation
+none           0         0     0 | none             0     0 | add file charts/frontend/crds/zz-depgraph-added.yaml
+none           0         0     0 | none             0     0 | add file charts/frontend/templates/tests/zz-depgraph-added.yaml
+none           0         0     0 | none             0     0 | add file charts/frontend/templates/zz-depgraph-added.yaml
+none           0         0     0 | none             0     0 | add file charts/frontend/zz-depgraph-added.yaml
+none           0         0     0 | none             0     0 | annotate doc charts/frontend/crds/widgets.example.com.yaml#CustomResourceDefinition.apiextensions.k8s.io/widgets.example.com
+none           0         0     0 | none             0     0 | append doc charts/frontend/Chart.yaml
+none           0         0     0 | none             0     0 | append doc charts/frontend/crds/widgets.example.com.yaml
+none           0         0     0 | none             0     0 | append doc charts/frontend/templates/configmap.yaml
+none           0         0     0 | none             0     0 | append doc charts/frontend/templates/deployment.yaml
+none           0         0     0 | none             0     0 | append doc charts/frontend/templates/ingress.yaml
+none           0         0     0 | none             0     0 | append doc charts/frontend/templates/service.yaml
+none           0         0     0 | none             0     0 | append doc charts/frontend/templates/serviceaccount.yaml
+none           0         0     0 | none             0     0 | append doc charts/frontend/templates/tests/test-connection.yaml
+none           0         0     0 | none             0     0 | append doc charts/frontend/values.yaml
+none           0         0     0 | none             0     0 | delete file charts/frontend/.helmignore
+none           0         0     0 | none             0     0 | delete file charts/frontend/Chart.lock
+none           0         0     0 | none             0     0 | delete file charts/frontend/Chart.yaml
+none           0         0     0 | none             0     0 | delete file charts/frontend/charts/.gitkeep
+none           0         0     0 | none             0     0 | delete file charts/frontend/crds/widgets.example.com.yaml
+none           0         0     0 | none             0     0 | delete file charts/frontend/templates/NOTES.txt
+none           0         0     0 | none             0     0 | delete file charts/frontend/templates/_helpers.tpl
+none           0         0     0 | none             0     0 | delete file charts/frontend/templates/configmap.yaml
+none           0         0     0 | none             0     0 | delete file charts/frontend/templates/deployment.yaml
+none           0         0     0 | none             0     0 | delete file charts/frontend/templates/ingress.yaml
+none           0         0     0 | none             0     0 | delete file charts/frontend/templates/service.yaml
+none           0         0     0 | none             0     0 | delete file charts/frontend/templates/serviceaccount.yaml
+none           0         0     0 | none             0     0 | delete file charts/frontend/templates/tests/test-connection.yaml
+none           0         0     0 | none             0     0 | delete file charts/frontend/values.schema.json
+none           0         0     0 | none             0     0 | delete file charts/frontend/values.yaml
+none           0         0     0 | none             0     0 | first value doc charts/frontend/crds/widgets.example.com.yaml#CustomResourceDefinition.apiextensions.k8s.io/widgets.example.com
+none           0         0     0 | none             0     0 | label doc charts/frontend/crds/widgets.example.com.yaml#CustomResourceDefinition.apiextensions.k8s.io/widgets.example.com
+none           0         0     0 | none             0     0 | last value doc charts/frontend/crds/widgets.example.com.yaml#CustomResourceDefinition.apiextensions.k8s.io/widgets.example.com
+none           0         0     0 | none             0     0 | remove doc charts/frontend/crds/widgets.example.com.yaml#CustomResourceDefinition.apiextensions.k8s.io/widgets.example.com
+none           0         0     0 | none             0     0 | rename doc charts/frontend/crds/widgets.example.com.yaml#CustomResourceDefinition.apiextensions.k8s.io/widgets.example.com
+none           0         0     0 | none             0     0 | rename file charts/frontend/.helmignore
+none           0         0     0 | none             0     0 | rename file charts/frontend/Chart.lock
+none           0         0     0 | none             0     0 | rename file charts/frontend/Chart.yaml
+none           0         0     0 | none             0     0 | rename file charts/frontend/charts/.gitkeep
+none           0         0     0 | none             0     0 | rename file charts/frontend/crds/widgets.example.com.yaml
+none           0         0     0 | none             0     0 | rename file charts/frontend/templates/NOTES.txt
+none           0         0     0 | none             0     0 | rename file charts/frontend/templates/_helpers.tpl
+none           0         0     0 | none             0     0 | rename file charts/frontend/templates/configmap.yaml
+none           0         0     0 | none             0     0 | rename file charts/frontend/templates/deployment.yaml
+none           0         0     0 | none             0     0 | rename file charts/frontend/templates/ingress.yaml
+none           0         0     0 | none             0     0 | rename file charts/frontend/templates/service.yaml
+none           0         0     0 | none             0     0 | rename file charts/frontend/templates/serviceaccount.yaml
+none           0         0     0 | none             0     0 | rename file charts/frontend/templates/tests/test-connection.yaml
+none           0         0     0 | none             0     0 | rename file charts/frontend/values.schema.json
+none           0         0     0 | none             0     0 | rename file charts/frontend/values.yaml

@@ -23,6 +23,9 @@ package depgraph
 // is ASSUMED from the URLs the caller names. Both are recorded on the edge, never hidden.
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"path"
@@ -101,6 +104,9 @@ type Graph struct {
 
 	out, in map[string][]int
 	seen    map[Edge]struct{}
+	// content is a digest of every document and rendered object, by node: what Settle compares
+	// between two revisions.
+	content map[string]string
 }
 
 // Gap is one place the graph is missing evidence.
@@ -234,6 +240,7 @@ func New(files []manifestedit.FileContent, opts Options) *Graph {
 	sort.Slice(b.g.Edges, func(i, j int) bool { return edgeLess(b.g.Edges[i], b.g.Edges[j]) })
 	b.g.reindex()
 	b.g.summarizeGaps()
+	b.g.content = contentDigests(b.objects)
 	return b.g
 }
 
@@ -341,6 +348,78 @@ func Reach(changed []string, graphs ...*Graph) ([]string, []Gap) {
 		gaps = append(gaps, g.GapsReached(reached)...)
 	}
 	return reached, gaps
+}
+
+// Settle is Reach with the re-render rule (docs/future/spike-2-0-dependency-graph.md, "Settling by
+// re-rendering"): it walks the graphs of the tree before and after a change as one, and stops at a
+// document or a rendered object that both revisions hold with the same content. Such a node is
+// settled: the change re-rendered it and it came out the same, so nothing downstream of it can
+// change through it. reached excludes the settled nodes; settled lists them. A changed node is
+// never settled.
+//
+// The comparison is only as good as the renders the graphs hold: after must be built over the
+// tree after the change, with the same options as before. A build that fails in either revision
+// renders nothing to compare, and its gap is reported.
+func Settle(changed []string, before, after *Graph) ([]string, []string, []Gap) {
+	start := map[string]struct{}{}
+	for _, n := range changed {
+		start[n] = struct{}{}
+	}
+	set := map[string]struct{}{}
+	settled := map[string]struct{}{}
+	queue := make([]string, 0, len(changed))
+	for n := range start {
+		set[n] = struct{}{}
+		queue = append(queue, n)
+	}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		if _, isChanged := start[cur]; !isChanged && sameIn(cur, before, after) {
+			settled[cur] = struct{}{}
+			continue
+		}
+		for _, g := range []*Graph{before, after} {
+			for _, i := range g.out[cur] {
+				if n := g.Edges[i].To; !contains(set, n) {
+					set[n] = struct{}{}
+					queue = append(queue, n)
+				}
+			}
+		}
+	}
+	var reached []string
+	for _, n := range sortedKeys(set) {
+		if _, ok := settled[n]; !ok {
+			reached = append(reached, n)
+		}
+	}
+	var gaps []Gap
+	for _, g := range []*Graph{before, after} {
+		gaps = append(gaps, g.GapsReached(reached)...)
+	}
+	return reached, sortedKeys(settled), gaps
+}
+
+// sameIn reports a document or rendered object both revisions hold with the same content.
+func sameIn(id string, before, after *Graph) bool {
+	a, inBefore := before.content[id]
+	b, inAfter := after.content[id]
+	return inBefore && inAfter && a == b
+}
+
+// contentDigests digests every object by node, as canonical JSON.
+func contentDigests(objects map[string]*unstructured.Unstructured) map[string]string {
+	out := make(map[string]string, len(objects))
+	for id, obj := range objects {
+		raw, err := json.Marshal(obj.Object)
+		if err != nil {
+			continue // undigested: never settled
+		}
+		sum := sha256.Sum256(raw)
+		out[id] = hex.EncodeToString(sum[:])
+	}
+	return out
 }
 
 func contains(set map[string]struct{}, n string) bool {

@@ -19,7 +19,9 @@ before and after, and finds every changed output covered
 ([Change coverage over the corpus](#change-coverage-over-the-corpus)). A randomized model of three
 or four windows found no unsafe skip in 200 scenarios ([Model tests](#model-tests)), and the
 graph of 1,808 files builds in 134 ms without renders and 1.2 s with them
-([Performance](#performance)). No rule lets the graph skip work yet: that is
+([Performance](#performance)). Settling by re-rendering removes two thirds of the outputs the
+graph re-checked without need ([Settling by re-rendering](#settling-by-re-rendering)). No rule lets
+the graph skip work yet: that is
 [step 5](#what-spike-20-must-demonstrate), which the plan's gating items no longer hold back
 ([Next](#next)). What the spike learned along the way, including the assumptions it had to
 correct, is in [the knowledge file](spike/dependency-graph-knowledge.md).
@@ -456,17 +458,19 @@ compares two revisions document by document, which is step 1 of [Traversing a ch
 
 | | Pairs | Graph skips | Graph checks, reference dependent | Graph checks, reference independent |
 | --- | --- | --- | --- | --- |
-| The first spike's six pairs | 6 | 3 | 1 | 2 |
+| The first spike's six pairs | 6 | 4 | 1 | 1 |
 | Sweep, overlay unpinned | 15 | 10 | 3 | 2 |
-| Sweep, overlay pins the tag | 15 | 10 | 1 | 4 |
-| **Total** | **36** | **23** | **5** | **8** |
+| Sweep, overlay pins the tag | 15 | 12 | 1 | 2 |
+| **Total** | **36** | **26** | **5** | **5** |
 
-The graph never skipped a pair the reference calls dependent, and it skipped 23 of 36 replans. The
-plain-file pair, the two files under one kustomization (G2) and the two documents of one file (G1)
-are skipped. A read set keeps G1 and G2 serial, because the scan reads the whole render scope. For
-the five incoming commits, the graph skips the commit to another file of the window's kustomize
-folder, which the read set sends to a replan, and checks the three that touch what the window
-deploys.
+The graph never skipped a pair the reference calls dependent, and it skipped 26 of 36 replans,
+with the traversal that settles by re-rendering
+([Settling by re-rendering](#settling-by-re-rendering)); without it, 23. The plain-file pair, the
+two files under one kustomization (G2), the two documents of one file (G1) and the base under an
+overlay that pins the tag are skipped. A read set keeps G1 and G2 serial, because the scan reads
+the whole render scope. Of the five original incoming commits, the graph skips the commit to
+another file of the window's kustomize folder, which the read set sends to a replan, and the base
+commit under the pinned overlay, and checks the three that touch what the window deploys.
 
 The graph's own time was 249 ms for all 36 pairs, against 1.6 s for the reference. It builds three
 graphs per pair: the base tree's and the tree each window's plan leaves; before the second
@@ -481,20 +485,19 @@ coverage cases under
 [How the graph decides what a change reaches](#how-the-graph-decides-what-a-change-reaches) are
 the second, independent check.
 
-The eight checks the reference did not need fall into two groups, and each names the evidence a
-narrower rule would need:
+Before settling, the graph checked eight pairs the reference did not need, in two groups:
 
-- **A shadowed field.** A base image change reaches the overlay's Deployment in the graph,
-  although the overlay pins the tag. The dye already says the overlay's `images:` entry supplies
-  the tag. Skipping needs a field-level change set and the rule "every changed field of this
-  document is supplied by another node in this render". Keep the base-to-overlay edge, as
-  [Sharing storage and sharing influence](#sharing-storage-and-sharing-influence) says, and record
-  the narrower proof beside it.
-- **A structure change.** A create appends to `resources:`, so `kustomization.yaml` changes, and
-  the graph invalidates every output of the build. Skipping needs evidence that an append changes
-  no existing output, such as a re-render of the build compared object by object. That is the
-  narrower invalidation [Revisions and invalidation](#revisions-and-invalidation) asks to prove
-  before it is used.
+- **A shadowed field.** A base image change reached the overlay's Deployment, although the overlay
+  pins the tag. Settling removes all three: the overlay re-renders unchanged, and the walk stops
+  there. The base-to-overlay edge stays, as
+  [Sharing storage and sharing influence](#sharing-storage-and-sharing-influence) asks; the
+  re-render is the narrower proof recorded beside it.
+- **Two windows of one folder, one of them a create.** These five remain. A create appends to
+  `resources:` and adds a file. Settling shows the append changes no existing object, but both
+  windows of the two-creates pair write the same `kustomization.yaml`, and a new file in a
+  `GitTarget`'s folder reaches the target, which every window of that target touches. Skipping
+  them needs a rule that two appends to one list merge, and that a new plain file changes how the
+  target reads only its own object.
 
 The step also fixed two identity gaps in the reference itself.
 [RenderedView](../../internal/manifestanalyzer/rendered_view.go) keyed objects by kind without the
@@ -605,8 +608,8 @@ incoming commit, so it does not share the graph's view of what was read:
 | A `kustomization.yaml` that leaves out the window's file | Influenced: the edit deploys nothing | No | Checks: reaches the target |
 | A change to a file no GitTarget or build reads | Not influenced | No | Checks: a gap |
 
-The rules leave step 2's pair results as they were: 23 of 36 pairs skipped, all independent by
-the reference, and the same 5 dependent and 8 independent pairs checked.
+Rules 1 to 7 leave step 2's pair results as they were: 23 of 36 pairs skipped. Settling raises it to
+26, all independent by the reference.
 
 ### Change coverage over the corpus
 
@@ -657,13 +660,49 @@ account for the widening of value changes; structure changes widen to the whole 
   that deployer's whole apply depends on the Secret existing.
 
 Every re-checked output that did not change is one a re-render would settle: render the reached
-builds of the later tree, compare object by object, and stop where they agree. That is the
-re-render rule under [Next](#next), and its price is what the measurements must show.
+builds of the later tree, compare object by object, and stop where they agree. That is
+[Settling by re-rendering](#settling-by-re-rendering), below.
 
 Nine fixtures give the oracle no output that changes. Seven end in Helm releases or ResourceSets,
 which it does not render. `repo-per-environment` holds no deployer, so every file is a gap.
 `mixed-and-hostile` binds its one Flux `Kustomization` to a repository the tree does not name.
 Coverage there holds only for what the graph itself draws.
+
+### Settling by re-rendering
+
+`Settle` in [graph.go](../../internal/depgraph/graph.go) is `Reach` with an early cutoff, as a build
+system stops at an artifact that rebuilt to the same bytes. The graph of each revision keeps a
+digest of every document and every rendered object. The walk follows the edges of both revisions
+from the changed nodes, and stops at a node that both revisions hold with the same digest: the
+change reached it, the build re-rendered it, and it came out the same, so nothing downstream of it
+can change through it. A changed node never settles, and a build that fails in either revision
+renders nothing to compare and reports its gap.
+
+The cutoff costs nothing beyond the two graphs `Reach` already needs, because each graph renders
+every root. An incremental graph would pay it as the render of the roots the change reaches, which
+the measurements put at about 3 ms per root.
+
+Coverage holds it to a stricter rule than `Reach`. A reached build no longer covers its outputs
+wholesale, since each was compared; an output is covered only when its own node is reached and not
+settled. A node that settles while its output changed is a miss, so the corpus run is also the
+soundness check of the cutoff:
+
+| Traversal | Exact | Widened | Fallback | Breaks | Missed | Unchanged outputs re-checked |
+| --- | --- | --- | --- | --- | --- | --- |
+| `Reach` | 337 | 486 | 358 | 287 | 0 | 3,603 of 6,554 |
+| `Settle` | 560 | 248 | 350 | 288 | 0 | 1,227 of 4,178 |
+| `Reach`, structure only | 240 | 594 | 353 | 281 | 0 | 4,108 of 7,059 |
+
+Settling removes two thirds of the unneeded re-checks, and no miss. What is left is mostly a
+deployer's definition: an annotation or a label on a Flux `Kustomization` or its `GitRepository`
+still re-checks everything the deployer applies, because the graph renders kustomize builds and not
+what a deployer does with them. Settling there needs a render of the deployer itself, with Flux's
+own build and substitution code (`fluxcd/pkg/kustomize`) rather than a model of it. Structure
+changes (a rename, a removal) widen by nature: they change the identity of what is rendered.
+
+In step 2, settling removes the three shadowed-field checks (26 of 36 pairs skipped, from 23). In
+the model's 200 scenarios it skips 533 pairs and 435 incoming checks, from 531 and 429, and every
+skip is still safe.
 
 ### Model tests
 
@@ -682,13 +721,14 @@ arrival order:
 - **Incoming commits.** One of eight commits per scenario (value changes, a removal, and the
   discovery files a read set cannot see) is checked against every window.
 
-Sixteen scenarios run with `go test`; `DEPGRAPH_MODEL_SCENARIOS` raises the count. With 200:
+Sixteen scenarios run with `go test`; `DEPGRAPH_MODEL_SCENARIOS` raises the count. With 200, and
+the selection settling by re-rendering:
 
 | | Checked | Graph skips | Graph checks, reference dependent | Graph checks, reference independent |
 | --- | --- | --- | --- | --- |
-| Pairs | 855 | 531 | 113 | 211 |
-| Incoming commit and window | 685 | 429 | | |
-| Sets of three or more skipped whole | 145, all composed | | | |
+| Pairs | 855 | 533 | 113 | 209 |
+| Incoming commit and window | 685 | 435 | | |
+| Sets of three or more skipped whole | 146, all composed | | | |
 
 No skip was unsafe. The model found two errors in the reference, not in the graph. The reference
 planned a window's writes as they arrived, while the branch worker keeps the last write per object:
@@ -757,6 +797,9 @@ writer's own render path is unchanged: it renders a `GitTarget`'s roots the same
 has the same cost in a folder with many roots is a separate question.
 
 ## A repository graph kept in memory
+
+What adopting the graph would change in the operator, which production code it would replace, and
+a route in, are in [The dependency graph in production](dependency-graph-in-production.md).
 
 Steps 1 and 2 build the graph per test, over one tree. The question that follows is whether the
 operator should keep a graph of the whole repository in memory, beside the per-`GitTarget`
@@ -842,17 +885,18 @@ precision the measurements point at.
    derived from the bootstrap chain and the destination, and drop the nearest-in-tree heuristic.
 7. **Bindings.** Bind deployers through `FluxClaim` and `ArgoCDClaim` rather than URLs the caller
    names.
-8. **Narrower rules.** Field-level change sets with the shadowed-field rule, and a re-render rule
-   for appends to `resources:`, to remove the eight checks step 2 did not need. Each must keep
+8. **Narrower rules.** Settling removed three of the eight checks step 2 did not need. The five
+   left need a rule that two appends to one `resources:` list merge, and one that a new plain file
+   in a `GitTarget`'s folder changes how the target reads only its own object. Each must keep
    every coverage case covered and every precision case unreached.
 9. **Cluster inputs.** Decide which cluster inputs the operator may read, and with which
    credentials, before a graph depends on their values rather than their existence.
 10. **The analyzer's render targets.** Decide in a separate change whether the writer's
     `renderTargets` should drop `kind: Component` directories, as the graph's seam does.
-11. **Settle by re-rendering.** Every unchanged output the corpus run re-checks is one a re-render
-    of the reached builds would settle, by comparing object by object and stopping where the two
-    revisions agree. It needs the incremental update of item 5, and it subsumes the re-render
-    rule of item 8.
+11. **Settle by re-rendering.** Done: `Settle`, see
+    [Settling by re-rendering](#settling-by-re-rendering). It subsumes the shadowed-field and
+    re-render rules of item 8. Open: a render of the deployer itself, to settle at a deployer's
+    output, and an incremental graph that renders only the reached roots.
 
 ## Continuing this spike
 
@@ -918,6 +962,8 @@ task gitops-layouts-baseline   # after adding or changing a layout fixture; CI f
   costs or saves in precision.
 - A traversal walks both revisions' graphs (`Reach`). A deployer's transforms start at its
   definition, never at the deployer node.
+- `Settle` stops only at a node both revisions hold with the same digest, and never at a changed
+  node. The corpus run must find no node settled whose output changed.
 - A provenance edge (origin, supplies) narrows a dependency only with proof that nothing else in
   the build reads the source. An ambiguous provenance match links every candidate or the file,
   never one guess. A kustomization field not known to be per-object makes its build

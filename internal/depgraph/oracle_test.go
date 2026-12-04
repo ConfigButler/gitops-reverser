@@ -175,3 +175,16 @@ func TestOracle_MatrixDirectoryGenerator(t *testing.T) {
 	set := "deployer:set.yaml#ApplicationSet.argoproj.io/argocd/apps"
 	assert.Equal(t, []string{"ConfigMap||one"}, appliedKeys(out, set+"[apps/one]"))
 }
+
+// After the re-render rule, reaching a build covers an output only when the graphs hold no node
+// for the output itself: otherwise that node was compared, and must be reached unsettled.
+func TestOutputCoveredSettled(t *testing.T) {
+	o := output{covers: []string{"rendered:x", "build:x"}, deployer: "deployer:d"}
+	known := func(id string) bool { return id == "rendered:x" }
+	unknown := func(string) bool { return false }
+	assert.False(t, o.coveredSettled(setOf([]string{"build:x"}), nil, known), "the object itself was compared")
+	assert.True(t, o.coveredSettled(setOf([]string{"rendered:x"}), nil, known))
+	assert.True(t, o.coveredSettled(setOf([]string{"build:x"}), nil, unknown),
+		"no node to compare: the build covers it")
+	assert.True(t, o.coveredSettled(nil, setOf([]string{"deployer:d"}), known))
+}

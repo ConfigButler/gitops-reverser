@@ -176,6 +176,9 @@ writer uses, still lists them. Held by `component-replacement`.
 - The analyzer reads only the `path` of kustomize's origin annotation, which names a file, not a
   document. Several documents of one kind in one file are therefore ambiguous by origin alone.
 - A Flux `Kustomization` saved as `kustomization.yaml` is a document, not a build file.
+- Settling by re-rendering is sound over the corpus: no object settled whose output changed, in
+  1,739 mutations. What it leaves widened is mostly a deployer's definition, which the graph does
+  not render.
 
 ## Open observations
 

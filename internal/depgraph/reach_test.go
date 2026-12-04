@@ -144,3 +144,90 @@ func TestStructureOnlyReachesTheBuild(t *testing.T) {
 	assert.Contains(t, reached, "build:base")
 	assert.Contains(t, reached, "build:prod")
 }
+
+// settle traverses one change with Settle over the graphs of both revisions.
+func settle(t *testing.T, before, after map[string]string) ([]string, []string, []Gap) {
+	t.Helper()
+	b, a := coverageFiles(before), coverageFiles(after)
+	return Settle(ChangedNodes(b, a), New(b, Options{}), New(a, Options{}))
+}
+
+func withChange(tree map[string]string, p, content string) map[string]string {
+	out := make(map[string]string, len(tree)+1)
+	for k, v := range tree {
+		out[k] = v
+	}
+	if content == "" {
+		delete(out, p)
+	} else {
+		out[p] = content
+	}
+	return out
+}
+
+// A base tag an overlay pins: Reach reaches the overlay's Deployment, and Settle finds it
+// re-rendered unchanged and stops there.
+func TestSettle_ShadowedField(t *testing.T) {
+	tree := map[string]string{
+		"base/kustomization.yaml": coverageKustomization + "resources: [app.yaml]\n",
+		"base/app.yaml":           coverageDeployment("app", "settings"),
+		"prod/kustomization.yaml": coverageKustomization + "resources: [../base]\nimages:\n- name: app\n  newTag: \"9\"\n",
+	}
+	bumped := strings.Replace(coverageDeployment("app", "settings"), "app:1", "app:2", 1)
+	after := withChange(tree, "base/app.yaml", bumped)
+	overlay := "rendered:prod|Deployment.apps||app"
+
+	b, a := coverageFiles(tree), coverageFiles(after)
+	reached, _ := Reach(ChangedNodes(b, a), New(b, Options{}), New(a, Options{}))
+	assert.Contains(t, reached, overlay)
+
+	reached, settled, gaps := settle(t, tree, after)
+	assert.Empty(t, gaps)
+	assert.NotContains(t, reached, overlay)
+	assert.Contains(t, settled, overlay)
+	assert.Contains(t, reached, "doc:base/app.yaml#Deployment.apps/app", "a changed node is never settled")
+}
+
+// A create appends to resources:. The build is re-rendered, the objects it already rendered come
+// out the same, and only the new one is reached.
+func TestSettle_AppendToResources(t *testing.T) {
+	tree := map[string]string{
+		"app/kustomization.yaml": coverageKustomization + "resources: [one.yaml]\n",
+		"app/one.yaml":           coverageConfigMap("one", "", "blue"),
+	}
+	after := withChange(tree, "app/kustomization.yaml", coverageKustomization+"resources: [one.yaml, two.yaml]\n")
+	after["app/two.yaml"] = coverageConfigMap("two", "", "blue")
+	reached, settled, gaps := settle(t, tree, after)
+	assert.Empty(t, gaps)
+	assert.Contains(t, settled, "rendered:app|ConfigMap||one")
+	assert.Contains(t, reached, "rendered:app|ConfigMap||two")
+	assert.Contains(t, reached, "build:app", "the build itself is what re-renders")
+}
+
+// A patch is read whole, so its build is reached; the object it does not patch settles.
+func TestSettle_PatchOfOneObject(t *testing.T) {
+	tree := map[string]string{
+		"app/kustomization.yaml": coverageKustomization + "resources: [all.yaml]\npatches:\n- path: patch.yaml\n",
+		"app/all.yaml": coverageConfigMap("first", "", "blue") + "---\n" +
+			coverageConfigMap("second", "", "blue"),
+		"app/patch.yaml": coverageConfigMap("first", "", "red"),
+	}
+	after := withChange(tree, "app/patch.yaml", coverageConfigMap("first", "", "green"))
+	reached, settled, _ := settle(t, tree, after)
+	assert.Contains(t, reached, "rendered:app|ConfigMap||first")
+	assert.Contains(t, settled, "rendered:app|ConfigMap||second")
+}
+
+// A change that breaks a build renders nothing to compare: its outputs are reached through the
+// graph before it, and the gap of the graph after it is reported.
+func TestSettle_BrokenBuild(t *testing.T) {
+	tree := map[string]string{
+		"app/kustomization.yaml": coverageKustomization + "resources: [one.yaml]\n",
+		"app/one.yaml":           coverageConfigMap("one", "", "blue"),
+	}
+	reached, settled, gaps := settle(t, tree, withChange(tree, "app/one.yaml", ""))
+	assert.Empty(t, settled)
+	assert.Contains(t, reached, "rendered:app|ConfigMap||one")
+	require.NotEmpty(t, gaps)
+	assert.Equal(t, "build:app", gaps[0].Node)
+}

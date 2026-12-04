@@ -43,7 +43,8 @@ type graphTouch struct {
 
 // touchOf reads one window's plan alone (base -> after) against the base tree's graph and the
 // graph of the tree the plan leaves: a structure change can create a dependency only the later
-// revision holds (depgraph.Reach).
+// revision holds, and an object the plan re-renders unchanged is settled, so the window does not
+// reach through it (depgraph.Settle).
 func touchOf(g *depgraph.Graph, opts depgraph.Options, base, after plannedTree, target *spikeTarget,
 	events []Event,
 ) graphTouch {
@@ -57,7 +58,7 @@ func touchOf(g *depgraph.Graph, opts depgraph.Options, base, after plannedTree, 
 		out.changed[n] = struct{}{}
 		out.touched[n] = struct{}{}
 	}
-	reached, gaps := depgraph.Reach(changed, g, depgraph.New(treeFiles(after), opts))
+	reached, _, gaps := depgraph.Settle(changed, g, depgraph.New(treeFiles(after), opts))
 	for _, n := range reached {
 		out.reaches[n] = struct{}{}
 	}
@@ -293,7 +294,7 @@ func namedSelectionCases() []selectionCase {
 				[]Event{deploymentEventIn("production", "ghcr.io/example/podinfo:6.6.0")},
 			},
 			queue:      q,
-			wantGraph:  ptr(true),
+			wantGraph:  ptr(false), // settled: the overlay re-renders unchanged
 			wantRefInd: ptr(true),
 		},
 		{
@@ -451,7 +452,7 @@ func TestDepGraphSelectionSpike_Incoming(t *testing.T) {
 				spikeOverlayTarget,
 				[]Event{deploymentEventIn("production", "ghcr.io/example/podinfo:6.6.0")},
 			},
-			true,
+			false, // settled: the overlay re-renders unchanged
 		},
 		{
 			"the base, under an overlay write that relies on it",

@@ -146,30 +146,69 @@ func (r *mutationResult) extra() int {
 }
 
 // measureMutation applies one mutation and compares the oracle's outputs with the graph's reach.
+//
+// It measures two traversals of the same change: Reach, and Settle, which stops at what the
+// re-render shows unchanged. The second result is Settle's.
 func measureMutation(g *Graph, before outputSet, beforeFiles []manifestedit.FileContent, m mutation,
 	opts Options,
-) (mutationResult, bool) {
+) (mutationResult, mutationResult, bool) {
 	tree, ok := m.apply(treeOf(beforeFiles))
 	if !ok {
-		return mutationResult{}, false
+		return mutationResult{}, mutationResult{}, false
 	}
 	afterFiles := filesOf(tree)
 	after := oracleOutputs(afterFiles, opts.SelfURLs)
 	gAfter := New(afterFiles, opts)
-	reachedIDs, gaps := Reach(ChangedNodes(beforeFiles, afterFiles), g, gAfter)
+	changed := ChangedNodes(beforeFiles, afterFiles)
+
+	reachedIDs, gaps := Reach(changed, g, gAfter)
 	reached := setOf(reachedIDs)
 	spec := definitionsReached(reached, g, gAfter)
-	existing := g.GapsReached(reachedIDs)
-
 	r := mutationResult{name: m.name}
-	r.compare(before, after, reached, spec, len(gaps) > 0)
-	r.classify(existing, gaps)
-	return r, true
+	r.compare(before, after, len(gaps) > 0, func(o output) bool { return o.coveredBy(reached, spec) })
+	r.classify(g.GapsReached(reachedIDs), gaps)
+
+	settledIDs, _, settleGaps := Settle(changed, g, gAfter)
+	settledReach := setOf(settledIDs)
+	settledSpec := definitionsReached(settledReach, g, gAfter)
+	known := func(id string) bool { _, a := g.Nodes[id]; _, b := gAfter.Nodes[id]; return a || b }
+	s := mutationResult{name: m.name}
+	s.compare(before, after, len(settleGaps) > 0, func(o output) bool {
+		return o.coveredSettled(settledReach, settledSpec, known)
+	})
+	s.classify(g.GapsReached(settledIDs), settleGaps)
+	return r, s, true
 }
 
-// compare records the outputs that changed, those the reach does not cover, and those of the tree
-// before that it re-checks. With a gap reached, nothing is missed: the caller checks in full.
-func (r *mutationResult) compare(before, after outputSet, reached, spec map[string]struct{}, fallback bool) {
+// coveredSettled is coveredBy after the re-render rule. A build's outputs were each compared, so
+// reaching the build covers an output only when the graphs hold no node for the output itself;
+// otherwise the output's own node must be reached, and not settled.
+func (o output) coveredSettled(reached, spec map[string]struct{}, known func(string) bool) bool {
+	ownNode := false
+	for _, c := range o.covers {
+		if !strings.HasPrefix(c, string(KindBuild)+":") && known(c) {
+			ownNode = true
+		}
+	}
+	for _, c := range o.covers {
+		if strings.HasPrefix(c, string(KindBuild)+":") && ownNode {
+			continue
+		}
+		if _, ok := reached[c]; ok {
+			return true
+		}
+	}
+	if o.deployer != "" {
+		if _, ok := spec[o.deployer]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// compare records the outputs that changed, those the traversal does not cover, and those of the
+// tree before that it re-checks. With a gap reached, nothing is missed: the caller checks in full.
+func (r *mutationResult) compare(before, after outputSet, fallback bool, covered func(output) bool) {
 	for _, key := range sortedKeys(mergeOutputKeys(before, after)) {
 		b, inBefore := before[key]
 		a, inAfter := after[key]
@@ -181,12 +220,12 @@ func (r *mutationResult) compare(before, after outputSet, reached, spec map[stri
 		if !inBefore {
 			o = a
 		}
-		if !fallback && !o.coveredBy(reached, spec) {
+		if !fallback && !covered(o) {
 			r.missed = append(r.missed, key)
 		}
 	}
 	for _, key := range sortedKeys(before) {
-		if before[key].coveredBy(reached, spec) {
+		if covered(before[key]) {
 			r.rechecked = append(r.rechecked, key)
 		}
 	}
@@ -276,6 +315,8 @@ func mergeOutputKeys(a, b outputSet) map[string]struct{} {
 type fixtureCoverage struct {
 	fixture string
 	results []mutationResult
+	// settled are the same mutations traversed with Settle.
+	settled []mutationResult
 }
 
 func (f fixtureCoverage) count(c coverageClass) int {
@@ -329,8 +370,9 @@ func TestCorpusCoverage(t *testing.T) {
 				t.Parallel()
 				fc := coverFixture(t, rel, files, Options{SelfURLs: corpusSelfURLs})
 				all[i] = fc
-				for _, r := range fc.results {
+				for i, r := range fc.results {
 					assert.Empty(t, r.missed, "%s: changed outputs the graph does not cover", r.name)
+					assert.Empty(t, fc.settled[i].missed, "%s: a node settled although its output changed", r.name)
 				}
 				checkGolden(t, filepath.Join("testdata", "coverage", "corpus", rel+".txt"), mutationExport(fc))
 			})
@@ -354,8 +396,9 @@ func coverFixture(t *testing.T, rel string, files []manifestedit.FileContent, op
 	before := oracleOutputs(files, opts.SelfURLs)
 	fc := fixtureCoverage{fixture: rel}
 	for _, m := range append(generateMutations(treeOf(files)), deployerMutations(files)...) {
-		if r, ok := measureMutation(g, before, files, m, opts); ok {
+		if r, settled, ok := measureMutation(g, before, files, m, opts); ok {
 			fc.results = append(fc.results, r)
+			fc.settled = append(fc.settled, settled)
 		}
 	}
 	return fc
@@ -366,13 +409,15 @@ func coverFixture(t *testing.T, rel string, files []manifestedit.FileContent, op
 func mutationExport(fc fixtureCoverage) []byte {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# change coverage: %s\n", fc.fixture)
-	b.WriteString("# class changed rechecked extra  mutation\n")
-	for _, r := range fc.results {
-		fmt.Fprintf(&b, "%-8s %7d %9d %5d  %s\n", r.class, len(r.changed), len(r.rechecked), r.extra(), r.name)
+	b.WriteString("# class changed rechecked extra | settled: class rechecked extra | mutation\n")
+	for i, r := range fc.results {
+		s := fc.settled[i]
+		fmt.Fprintf(&b, "%-8s %7d %9d %5d | %-8s %9d %5d | %s\n", r.class, len(r.changed), len(r.rechecked),
+			r.extra(), s.class, len(s.rechecked), s.extra(), r.name)
 		if r.gap != "" {
 			fmt.Fprintf(&b, "  gap at: %s\n", r.gap)
 		}
-		for _, m := range r.missed {
+		for _, m := range append(r.missed, s.missed...) {
 			fmt.Fprintf(&b, "  missed: %s\n", m)
 		}
 	}
@@ -404,13 +449,21 @@ func corpusCoverageSummary(all, structure []fixtureCoverage) []byte {
 		total.results = append(total.results, fc.results...)
 	}
 	writeCoverageRow(&b, "**Total**", total)
+	var settledTotal fixtureCoverage
+	for _, fc := range all {
+		settledTotal.results = append(settledTotal.results, fc.settled...)
+	}
+	writeCoverageRow(&b, "Total, settled by re-rendering", settledTotal)
 	var structureTotal fixtureCoverage
 	for _, fc := range structure {
 		structureTotal.results = append(structureTotal.results, fc.results...)
 	}
 	writeCoverageRow(&b, "Total, structure-only graph", structureTotal)
-	b.WriteString("\nThe last row is the same run over graphs built with `Options.StructureOnly`: no renders, so\n")
-	b.WriteString("every document reaches the whole build that reads it. It must miss nothing either.\n")
+	b.WriteString("\nThe settled row traverses the same mutations with `Settle`: the reached builds are rendered in\n")
+	b.WriteString("both revisions, and the walk stops at every object that came out the same. A settled object\n")
+	b.WriteString("whose output changed would be a miss. The last row is the same run over graphs built with\n")
+	b.WriteString("`Options.StructureOnly`: no renders, so every document reaches the whole build that reads it.\n")
+	b.WriteString("Neither may miss anything.\n")
 	return []byte(b.String())
 }
 
