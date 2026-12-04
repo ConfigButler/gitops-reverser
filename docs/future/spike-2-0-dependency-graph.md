@@ -522,8 +522,10 @@ Three more gaps in the reference are closed since:
 ### How the graph decides what a change reaches
 
 The graph follows a change from the nodes `ChangedNodes` names to everything their edges reach. The
-edges below decide what that includes; each rule is in
-[routing.go](../../internal/depgraph/routing.go) or [sources.go](../../internal/depgraph/sources.go).
+edges below decide what that includes; rules 1 to 5 are in
+[routing.go](../../internal/depgraph/routing.go) and [sources.go](../../internal/depgraph/sources.go),
+rule 6 is `Reach` in [graph.go](../../internal/depgraph/graph.go), and rule 7 is in
+[deployers.go](../../internal/depgraph/deployers.go).
 How they came about, including the branch review's findings and the assumptions they replaced, is
 in [the spike's knowledge file](spike/dependency-graph-knowledge.md).
 
