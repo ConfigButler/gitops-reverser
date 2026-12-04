@@ -1,16 +1,15 @@
 # Dependency graph exports
 
-These files are the output of the Spike 2.0 dependency graph, written by its tests in
-[graph_test.go](../graph_test.go) and
-[coverage_test.go](../coverage_test.go). The design and the
-findings are in [Spike 2.0](../../../docs/future/spike-2-0-dependency-graph.md).
+These files are the output of the Spike 2.0 dependency graph, written by its tests. The design and
+the findings are in [Spike 2.0](../../../docs/future/spike-2-0-dependency-graph.md).
 
 | File | What it is |
 | --- | --- |
 | [corpus.md](corpus.md) | Index of the drawings, one per layout fixture |
 | `<tier>/<fixture>.md` | The graph of one fixture, drawn |
-| `<tier>/<fixture>.txt` | The same graph as text: every edge with the field it was drawn from |
-| [coverage/](coverage/README.md) | Change coverage: one input mutated, every root re-rendered, and the graph's reach compared with what changed |
+| [corpus-coverage.md](corpus-coverage.md) | Every fixture changed in every way the generator knows, the output model's answer compared with the graph's |
+| [scenarios/](scenarios/README.md) | Described scenarios: a tree, commits, and a hand-written expectation |
+| [faults.md](faults.md) | Deliberate mistakes in the graph, and the checks that catch each |
 
 The tests compare every file with what the graph builds now, so a change to the graph shows up as
 a diff here. Read that diff before committing it. To rewrite the files:
@@ -65,8 +64,9 @@ flowchart LR
   dep -->|"produces"| x
 ```
 
-**Columns.** Each column is one layer of [the map](../../../docs/future/spike-2-0-dependency-graph.md#the-map):
-inputs no commit controls, the Git tree, builds, deployers, and the output that gets applied.
+**Columns.** Each column is one layer of
+[the graph](../../../docs/future/spike-2-0-dependency-graph.md#what-the-graph-is): inputs no commit
+controls, the Git tree, builds, deployers, and the output that gets applied.
 
 **Colours.** Grey is a file, white a document, blue a build or a chart, purple a deployer, indigo a
 GitTarget, green a rendered object, yellow output a controller expands with no file (a chart
@@ -75,9 +75,7 @@ release, generated Applications), red an input outside the tree.
 **Boxes.** A file that holds documents is a box around them. An arrow that leaves the box is a
 whole-file dependency: a build reads the file. An arrow that leaves a document inside the box is a
 precise dependency: that document is the origin of that output. A document with no arrow of its
-own is one the graph believes affects nothing, which is either true or a gap; the patch documents
-in [kustomize-overlays](2-rendered/kustomize-overlays.md) are a gap (see the coverage case
-[patch-change](coverage/patch-change.md)). The objects one build renders are a box too, and one
+own is one the graph believes affects nothing. The objects one build renders are a box too, and one
 arrow from the build to that box stands for its `produces` edges and the kustomize transformers
 that touched them.
 
@@ -91,23 +89,19 @@ labeled `origin (ambiguous: every candidate)` could not be settled, so every can
 
 **Directories.** A node whose name ends in `/` is a directory: what a file appearing or going away
 under it reaches. A GitTarget, a Flux path without a kustomization, an Argo CD directory source and
-an ApplicationSet generator each read one.
+an ApplicationSet generator each read one. A node ending in `/**` is everything under a directory,
+content included: an Argo CD plugin or Jsonnet reads `./**`, the whole repository.
 
 **Arrows.** A solid arrow is `produces`, `reads` or `applies`. A thick arrow is `supplies`: the
 analyzer proved that this source sets that particular value (an `images:` tag, a `replicas:`
 count, a substitution variable). A dotted arrow is `may-influence` or `controls-discovery`: the
 source decides what is built or read, not a value. Parallel edges are one arrow with every label.
 
-**Build captions.** `unmodelled:` on a build lists kustomize features the writer does not model;
-in the text export it is a self-edge.
-
-**Coverage marks.** In the [coverage](coverage/README.md) drawings, red is a changed node,
-orange is what the graph reaches from it, and a dashed red outline is an output that changed but
-that the graph did not reach.
+**Build captions.** `unmodelled:` on a build lists kustomize features the writer does not model.
 
 **Incomplete evidence.** The list under each drawing is the graph's gaps: places it knows it
 cannot answer, such as a build that fails or a file no build, deployer or GitTarget reads. A change
 that reaches a gap falls back to a full check.
 
-The drawing merges edges, so it is for reading. The `.txt` export is the exact graph, with the
-evidence of every edge, and the tests compare both.
+The drawing merges edges, so it is for reading. `WriteReport` gives the exact graph as text, with
+the evidence of every edge.

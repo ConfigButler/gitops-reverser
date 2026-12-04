@@ -31,7 +31,21 @@ func (r *TreeRenderer) Reads(dir string) (BuildReads, error) {
 	if r.plain == nil {
 		r.plain = prepareTree(r.files, r.parsed)
 	}
-	t := r.plain
+	return r.plain.reads(dir)
+}
+
+// ReadsWith records what a build of dir touches over a counterfactual tree, replace layered over
+// it as RenderWith layers it: a kustomization a controller rewrites before it builds, such as
+// the components Flux and Argo CD append.
+func (r *TreeRenderer) ReadsWith(dir string, replace map[string][]byte) (BuildReads, error) {
+	if len(replace) == 0 {
+		return r.Reads(dir)
+	}
+	input := replacedFiles(r.files, replace)
+	return prepareTree(input, r.parsedWith(input, replace)).reads(dir)
+}
+
+func (t *preparedTree) reads(dir string) (BuildReads, error) {
 	if t.err != nil {
 		return BuildReads{}, t.err
 	}

@@ -13,7 +13,7 @@ import (
 	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 )
 
-// Provenance is not dependency (docs/future/spike-2-0-dependency-graph.md, "The map").
+// Provenance is not dependency (docs/future/spike-2-0-dependency-graph.md, rules 1 to 3).
 //
 // kustomize's origin annotation says which document an object came from. That edge is precise,
 // and it is the whole dependency only when the build does nothing with the document beyond

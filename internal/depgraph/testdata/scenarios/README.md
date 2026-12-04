@@ -27,14 +27,38 @@ reached, `breaks` when the commit opens one, `none`).
 | [nesting/diamond-component](nesting/diamond-component.txtar) | Two overlays share a component that includes another | 1 | 4 | 0 | exact |
 | [nesting/overlay-chain](nesting/overlay-chain.txtar) | Three overlays deep, a replacement in the middle | 1 | 2 | 0 | exact |
 | [nesting/three-deep-components](nesting/three-deep-components.txtar) | A replacement three components deep | 1 | 2 | 0 | exact |
+| [precision/base-reaches-overlays](precision/base-reaches-overlays.txtar) | A base document changes; both overlays built on it re-render it. | 1 | 2 | 0 | exact |
+| [precision/component-replacement](precision/component-replacement.txtar) | A component the build includes carries the replacements. | 1 | 2 | 0 | exact |
+| [precision/document-added](precision/document-added.txtar) | A third document is appended to a file the build reads. | 1 | 1 | 0 | exact |
+| [precision/merging-generator](precision/merging-generator.txtar) | A configMapGenerator merges into a resource ConfigMap. Kustomize keeps the resource's name, so the Deployment that refers to it does not change. | 1 | 1 | 0 | exact |
+| [precision/namespace-collision](precision/namespace-collision.txtar) | Two documents share kind and name in different namespaces; the second one changes. Review finding 2. | 1 | 1 | 0 | exact |
+| [precision/origin-stripped](precision/origin-stripped.txtar) | A patch removes an object's annotations, and with them kustomize's origin: no document is known to produce the object. | 1 | 1 | 0 | exact |
+| [precision/patch-change](precision/patch-change.txtar) | A patch file changes the value it patches in. Review finding 1. | 1 | 1 | 0 | exact |
+| [precision/per-object-transformers](precision/per-object-transformers.txtar) | A build with namespace, namePrefix, labels and a patch of another object; one resource changes. | 1 | 1 | 0 | exact |
+| [precision/prefix-collision](precision/prefix-collision.txtar) | namePrefix renders web as prod-web, the name of the other document; web changes. Review finding 2. | 1 | 1 | 0 | exact |
+| [precision/rename-under-prefix](precision/rename-under-prefix.txtar) | namePrefix rewrites a Deployment's reference to a ConfigMap; renaming the ConfigMap changes the Deployment. | 1 | 3 | 0 | exact |
+| [precision/replacement-in-overlay](precision/replacement-in-overlay.txtar) | The overlay's replacements copy a base document's value into another base document. | 1 | 2 | 0 | exact |
+| [precision/replacement-source](precision/replacement-source.txtar) | A replacements entry copies the source's data.color into the target; the source changes. Review finding 3. | 1 | 2 | 0 | exact |
+| [precision/sibling-document](precision/sibling-document.txtar) | One of two documents in one file changes; the other document's output does not. | 1 | 1 | 0 | exact |
 | [rendered-deployers/app-of-apps-three-levels](rendered-deployers/app-of-apps-three-levels.txtar) | Three levels of Applications, kustomize in the middle | 1 | 1 | 0 | exact |
 | [rendered-deployers/patched-source-leaves-tree](rendered-deployers/patched-source-leaves-tree.txtar) | A patch points a deployer at another repository | 1 | 3 | 0 | breaks |
 | [rendered-deployers/prefix-renames-deployer](rendered-deployers/prefix-renames-deployer.txtar) | A build's namePrefix renames the deployers it renders | 1 | 4 | 0 | exact |
-| [review/configurations-file](review/configurations-file.txtar) | A configurations file changes what a transformer touches | 1 | 1 | 0 | exact |
-| [review/inline-resourceset](review/inline-resourceset.txtar) | A ResourceSet's output is a completeness boundary | 1 | 1 | 0 | fallback |
-| [review/nested-component-replacement](review/nested-component-replacement.txtar) | A replacement two components deep copies the source into the target | 1 | 2 | 0 | exact |
-| [review/parent-substitutes-child](review/parent-substitutes-child.txtar) | A parent's substitution changes what its child deploys | 1 | 2 | 1 | widened |
-| [review/patched-argo-path](review/patched-argo-path.txtar) | A kustomize patch moves an Application to another path | 1 | 1 | 0 | exact |
+| [review-1/configurations-file](review-1/configurations-file.txtar) | A configurations file changes what a transformer touches | 1 | 1 | 0 | exact |
+| [review-1/inline-resourceset](review-1/inline-resourceset.txtar) | A ResourceSet's output is a completeness boundary | 1 | 1 | 0 | fallback |
+| [review-1/nested-component-replacement](review-1/nested-component-replacement.txtar) | A replacement two components deep copies the source into the target | 1 | 2 | 0 | exact |
+| [review-1/parent-substitutes-child](review-1/parent-substitutes-child.txtar) | A parent's substitution changes what its child deploys | 1 | 2 | 1 | widened |
+| [review-1/patched-argo-path](review-1/patched-argo-path.txtar) | A kustomize patch moves an Application to another path | 1 | 1 | 0 | exact |
+| [review-2/argo-json-manifest](review-2/argo-json-manifest.txtar) | An Argo CD directory applies JSON manifests | 1 | 1 | 0 | exact |
+|  |  | 2 | 3 | 0 | breaks |
+| [review-2/argo-plugin-inputs](review-2/argo-plugin-inputs.txtar) | An Argo CD plugin may read any file of the repository | 1 | 1 | 0 | fallback |
+|  |  | 2 | 1 | 0 | fallback |
+| [review-2/flux-components](review-2/flux-components.txtar) | A Flux Kustomization's spec.components join its build | 1 | 2 | 0 | exact |
+|  |  | 2 | 1 | 0 | exact |
+| [review-2/substitution-expressions](review-2/substitution-expressions.txtar) | Flux expressions beyond ${name} read their variables too | 1 | 2 | 0 | exact |
+|  |  | 2 | 2 | 0 | exact |
+| [review-2/substitution-switches-on](review-2/substitution-switches-on.txtar) | A variable nobody uses switches the substitution on | 1 | 2 | 0 | exact |
+|  |  | 2 | 1 | 2 | widened |
+|  |  | 3 | 1 | 0 | exact |
 | [sequences/deployer-added-edited-removed](sequences/deployer-added-edited-removed.txtar) | Add a deployer, edit what it applies, remove it | 1 | 3 | 0 | exact |
 |  |  | 2 | 2 | 0 | exact |
 |  |  | 3 | 3 | 0 | exact |

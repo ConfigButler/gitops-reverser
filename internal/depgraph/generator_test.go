@@ -58,8 +58,10 @@ func generateTree(seed uint64) map[string]string {
 
 func (g *treeGen) pick(from []string) string { return from[g.r.IntN(len(from))] }
 
+// color is a value, or one of the expressions Flux's envsubst evaluates, or $color, which it does
+// not.
 func (g *treeGen) color() string {
-	return []string{"blue", "red", "${color}", "${shade:=grey}"}[g.r.IntN(4)]
+	return g.pick([]string{"blue", "red", "${color}", "${shade:=grey}", "${color/purple/red}", "${color:1}", "$color"})
 }
 
 func (g *treeGen) base(i int) {
@@ -139,6 +141,10 @@ func (g *treeGen) overlay(i int) {
 func (g *treeGen) plain() {
 	g.tree["plain/a.yaml"] = coverageConfigMap("plain-a", "", g.color())
 	g.tree["plain/b.yaml"] = coverageConfigMap("plain-b", "", g.color())
+	if g.r.IntN(2) == 0 {
+		g.tree["plain/c.json"] = `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"plain-c"},` +
+			`"data":{"color":"` + g.color() + `"}}` + "\n"
+	}
 	g.builds = append(g.builds, "plain")
 }
 
@@ -149,6 +155,12 @@ func (g *treeGen) flux() {
 		"  namespace: flux-system\nspec:\n  url: " + genSelf + "\n"
 	g.tree["clusters/c/repo.yaml"] = repo
 	resources := []string{"repo.yaml"}
+	if g.r.IntN(2) == 0 {
+		data := []string{"data: {}\n", "data:\n  color: purple\n", "data:\n  shade: dark\n"}[g.r.IntN(3)]
+		g.tree["clusters/c/vars.yaml"] = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: vars\n" +
+			"  namespace: flux-system\n" + data
+		resources = append(resources, "vars.yaml")
+	}
 	for i := range 1 + g.r.IntN(2) {
 		name := "ks-" + strconv.Itoa(i)
 		g.tree["clusters/c/"+name+".yaml"] = g.fluxKS(name, g.pick(g.builds), "flux-system")
@@ -171,22 +183,59 @@ func (g *treeGen) fluxKS(name, path, namespace string) string {
 	if g.r.IntN(2) == 0 {
 		spec += "  targetNamespace: " + []string{"alpha", "beta", "flux-system"}[g.r.IntN(3)] + "\n"
 	}
-	if g.r.IntN(3) > 0 {
-		spec += "  postBuild:\n    substitute:\n      color: " + []string{"red", "green", "${color}"}[g.r.IntN(3)] + "\n"
+	if len(g.comps) > 0 && path != "plain" && g.r.IntN(3) == 0 {
+		spec += "  components: [" + relativeTo(path, g.pick(g.comps)) + "]\n"
 	}
+	spec += g.postBuild()
 	return "apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: " + name +
 		"\n  namespace: " + namespace + "\nspec:\n" + spec
 }
 
+// postBuild is a Flux postBuild, if any: variables set inline, read from the cluster root's vars
+// ConfigMap, or both, perhaps with substituteStrategy Always.
+func (g *treeGen) postBuild() string {
+	_, vars := g.tree["clusters/c/vars.yaml"]
+	switch n := g.r.IntN(4); {
+	case n == 0:
+		return ""
+	case n == 1 || !vars:
+		return "  postBuild:\n    substitute:\n      color: " + g.pick([]string{"red", "green", "${color}"}) + "\n"
+	default:
+		out := "  postBuild:\n"
+		if g.r.IntN(3) == 0 {
+			out += "    substituteStrategy: Always\n"
+		}
+		if n == 3 {
+			out += "    substitute:\n      shade: light\n"
+		}
+		return out + "    substituteFrom:\n    - kind: ConfigMap\n      name: vars\n"
+	}
+}
+
+// relativeTo is the path of dir as a kustomization in from names it.
+func relativeTo(from, dir string) string {
+	rel, err := filepath.Rel(from, dir)
+	if err != nil {
+		return dir
+	}
+	return filepath.ToSlash(rel)
+}
+
 // argo writes a bootstrap build applied by hand with an Application, perhaps patched to another
-// path, and perhaps a loose Application over a plain directory.
+// path, perhaps with components, and perhaps a loose Application over a plain directory, which
+// may render through a plugin.
 func (g *treeGen) argo() {
 	app := func(name, path string) string {
 		return "apiVersion: argoproj.io/v1alpha1\nkind: Application\nmetadata:\n  name: " + name +
 			"\n  namespace: argocd\nspec:\n  source:\n    repoURL: " + genSelf + "\n    path: " + path +
 			"\n  destination:\n    namespace: shop\n"
 	}
-	g.tree["bootstrap/app.yaml"] = app("app", g.pick(g.builds))
+	target := g.pick(g.builds)
+	g.tree["bootstrap/app.yaml"] = app("app", target)
+	if target != "plain" && len(g.comps) > 0 && g.r.IntN(3) == 0 {
+		g.tree["bootstrap/app.yaml"] = strings.Replace(g.tree["bootstrap/app.yaml"], "    path: "+target+"\n",
+			"    path: "+target+"\n    kustomize:\n      components: ["+relativeTo(target, g.pick(g.comps))+"]\n", 1)
+	}
 	k := coverageKustomization + "resources: [app.yaml]\n"
 	if g.r.IntN(2) == 0 {
 		k += "patches:\n- target:\n    kind: Application\n  patch: |-\n    - op: replace\n      path: /spec/source/path\n" +
@@ -197,6 +246,11 @@ func (g *treeGen) argo() {
 	g.tree["bootstrap/kustomization.yaml"] = k
 	if slices.Contains(g.builds, "plain") && g.r.IntN(2) == 0 {
 		g.tree["loose.yaml"] = app("loose", "plain")
+		if g.r.IntN(4) == 0 {
+			g.tree["loose.yaml"] = strings.Replace(g.tree["loose.yaml"], "    path: plain\n",
+				"    path: plain\n    plugin:\n      name: render\n", 1)
+			g.tree["plain/settings.txt"] = "blue\n"
+		}
 	}
 }
 
@@ -234,7 +288,12 @@ func generatedScenario(seed uint64, commits int) scenario {
 	cur := tree
 	for range commits {
 		files := coverageFiles(cur)
-		ms := append(generateMutations(treeOf(files)), deployerMutations(files)...)
+		// Half the commits change a deployer or what it substitutes from: there are few such
+		// mutations against many edits to documents, and they decide the most.
+		ms := generateMutations(treeOf(files))
+		if deployer := deployerMutations(files); len(deployer) > 0 && (len(ms) == 0 || r.IntN(2) == 0) {
+			ms = deployer
+		}
 		if len(ms) == 0 {
 			break
 		}

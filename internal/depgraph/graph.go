@@ -75,7 +75,7 @@ const (
 // affect To.
 type EdgeKind string
 
-// The edge vocabulary of docs/future/spike-2-0-dependency-graph.md, "The map".
+// The edge vocabulary of docs/future/spike-2-0-dependency-graph.md, "What the graph is".
 const (
 	EdgeContains          EdgeKind = "contains"
 	EdgeReads             EdgeKind = "reads"
@@ -331,7 +331,9 @@ func (b *builder) fingerprints() map[string]string {
 		if _, isNode := b.g.Nodes[id]; !isNode || !ok || !r.known {
 			continue
 		}
-		sum := sha256.Sum256([]byte(from + "\x00" + r.params + "\x00" + canonicalJSON(r.vars)))
+		sum := sha256.Sum256(
+			[]byte(from + "\x00" + r.params + "\x00" + canonicalJSON(r.vars) + "\x00" + string(r.runs)),
+		)
 		out[id] = hex.EncodeToString(sum[:])
 	}
 	return out
@@ -409,7 +411,7 @@ func (g *Graph) summarizeGaps() {
 // each revision given, and the gaps among them. Pass the graph of the tree before the change and,
 // when it is known, the graph of the tree after it: a structure change can create a dependency
 // only the later revision holds, such as a renamed deployer or a new kustomization that includes
-// an existing build (docs/future/spike-2-0-dependency-graph.md, "Traversing a change", step 2).
+// an existing build (docs/future/spike-2-0-dependency-graph.md, rule 5).
 //
 // The walk follows the edges of every revision at once: a node one revision reaches continues
 // through the other's edges too, so the outputs of a build that stops being a root are reached
@@ -443,8 +445,8 @@ func Reach(changed []string, graphs ...*Graph) ([]string, []Gap) {
 	return reached, gaps
 }
 
-// Settle is Reach with the re-render rule (docs/future/spike-2-0-dependency-graph.md, "Settling by
-// re-rendering"): it walks the graphs of the tree before and after a change as one, and stops at a
+// Settle is Reach with the re-render rule (docs/future/spike-2-0-dependency-graph.md, "How the
+// graph decides what a change reaches"): it walks the graphs of the tree before and after a change as one, and stops at a
 // document or a rendered object that both revisions hold with the same content. Such a node is
 // settled: the change re-rendered it and it came out the same, so nothing downstream of it can
 // change through it. reached excludes the settled nodes; settled lists them. A changed node is

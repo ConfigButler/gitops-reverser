@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"path"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -59,6 +60,13 @@ func dirNode(dir string) string {
 	return string(KindFile) + ":" + dir + "/"
 }
 
+// subtreeNode is the node of everything under a directory: what any change to a file under it,
+// its content included, reaches. A consumer whose reads the graph does not know, such as an Argo
+// CD plugin, depends on the whole subtree it could read.
+func subtreeNode(dir string) string {
+	return string(KindFile) + ":" + dir + "/**"
+}
+
 // addDocuments adds a file node for every YAML file and a document node for every document
 // that carries a kind. A kustomization file is a build directive, not a document: addBuilds
 // gives it its own edge.
@@ -84,9 +92,9 @@ func (b *builder) addDocuments() {
 	}
 }
 
-// holdsDocuments reports whether a file is read as documents: YAML that is not a build file.
+// holdsDocuments reports whether a file is read as documents: a manifest that is not a build file.
 func holdsDocuments(p string, content []byte) bool {
-	return isYAMLPath(p) && (!isKustomizationFile(p) || isFluxKustomizationCR(content))
+	return isManifestPath(p) && (!isKustomizationFile(p) || isFluxKustomizationCR(content))
 }
 
 // parseDocuments reads every document of a file that carries a kind, with its node ID.
@@ -119,7 +127,8 @@ func documentBodies(content []byte) [][]byte {
 //     change is a structure change, which the file's consumers must see;
 //   - for a file that appeared or went away, the file and every directory above it, so a
 //     consumer of a directory's membership (a GitTarget, a Flux path without a kustomization,
-//     an Argo CD directory source or generator) is reached.
+//     an Argo CD directory source or generator) is reached;
+//   - for every changed file, the subtree of every directory above it (subtreeNode).
 func ChangedNodes(before, after []manifestedit.FileContent) []string {
 	old, cur := contentByPath(before), contentByPath(after)
 	paths := map[string]struct{}{}
@@ -136,8 +145,9 @@ func ChangedNodes(before, after []manifestedit.FileContent) []string {
 		if inOld && inCur && bytes.Equal(a, c) {
 			continue
 		}
-		if inOld != inCur {
-			for _, dir := range ancestorDirs(p) {
+		for _, dir := range ancestorDirs(p) {
+			set[subtreeNode(dir)] = struct{}{}
+			if inOld != inCur {
 				set[dirNode(dir)] = struct{}{}
 			}
 		}
@@ -431,6 +441,82 @@ func (b *builder) render(dir string) []string {
 	}
 	b.rendered[dir] = ids
 	return ids
+}
+
+// renderWithComponents builds dir as a controller builds it with components appended to its
+// kustomization: Flux's spec.components, Argo CD's spec.source.kustomize.components. No
+// kustomization in the tree lists them, so this build is a node of its own, keyed by the
+// components. Every file it records reading is drawn onto it, and every document of such a file
+// reaches it whole (routeWholeFileReads): Settle re-renders the build and keeps what did not
+// change. A component directory appearing or going away reaches it as well, for a controller that
+// skips a missing component.
+func (b *builder) renderWithComponents(dir string, components []string, ignoreMissing bool) (string, []string) {
+	var kept []string
+	for _, c := range components {
+		if !ignoreMissing || b.dirExists(cleanPath(path.Join(dir, c))) {
+			kept = append(kept, c)
+		}
+	}
+	key := dir + " with components " + strings.Join(kept, ",")
+	saved := b.g
+	b.g = b.base
+	defer func() { b.g = saved }()
+	buildID := b.g.node(KindBuild, key)
+	if ids, done := b.rendered[key]; done {
+		return buildID, ids
+	}
+	b.rendered[key] = nil
+	r := b.reuse[key]
+	if r == nil {
+		r = &renderResult{}
+		replace := map[string][]byte{b.builds[dir]: withComponents(b.tree[b.builds[dir]], kept)}
+		r.reads, _ = b.renderer.ReadsWith(dir, replace)
+		r.objects, r.err = b.renderer.RenderWith(dir, replace)
+	}
+	b.base.renders[key] = r
+	for _, c := range components {
+		b.g.edge(dirNode(cleanPath(path.Join(dir, c))), buildID, EdgeControlsDiscovery, "a component it appends")
+	}
+	if !fault(faultNoComponentBuild) {
+		for _, f := range r.reads.Files {
+			b.g.edge(b.g.node(KindFile, f), buildID, EdgeReads, "read while building with the components (recorded)")
+		}
+		for _, d := range r.reads.Dirs {
+			b.g.edge(dirNode(d), buildID, EdgeControlsDiscovery, "probed while building (recorded)")
+		}
+	}
+	if r.err != nil {
+		b.g.gapf(buildID, "build %s fails: %v", key, r.err)
+		return buildID, nil
+	}
+	ids := make([]string, 0, len(r.objects))
+	for _, ro := range r.objects {
+		id := b.g.node(KindRendered, renderedKey(key, ro.Object))
+		ids = append(ids, id)
+		b.objects[id] = ro.Object
+		b.g.edge(buildID, id, EdgeProduces, "")
+	}
+	b.rendered[key] = ids
+	return buildID, ids
+}
+
+// withComponents is a kustomization with components appended, as kustomize-controller and Argo
+// CD's kustomize edit add component write it.
+func withComponents(kustomization []byte, components []string) []byte {
+	k := map[string]any{}
+	if err := yaml.Unmarshal(kustomization, &k); err != nil || k == nil {
+		return kustomization
+	}
+	list, _ := k["components"].([]any)
+	for _, c := range components {
+		list = append(list, c)
+	}
+	k["components"] = list
+	out, err := yaml.Marshal(k)
+	if err != nil {
+		return kustomization
+	}
+	return out
 }
 
 // addRecordedReads draws what kustomize recorded reading while it built dir: a file no field the

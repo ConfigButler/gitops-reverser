@@ -1,0 +1,40 @@
+namePrefix renders web as prod-web, the name of the other document; web changes. Review finding 2.
+Rule: a traced origin: several candidates, settled by a dyed render.
+-- expect --
+changed: rendered:app|ConfigMap||prod-web
+unchanged: rendered:app|ConfigMap||prod-prod-web
+unreached: rendered:app|ConfigMap||prod-prod-web
+fallback: no
+-- app/all.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: web
+data:
+  color: blue
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prod-web
+data:
+  color: blue
+-- app/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namePrefix: prod-
+resources: [all.yaml]
+-- commit: app/all.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: web
+data:
+  color: green
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prod-web
+data:
+  color: blue

@@ -4,13 +4,14 @@ package depgraph
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 
+	"github.com/fluxcd/pkg/envsubst"
 	fluxkustomize "github.com/fluxcd/pkg/kustomize"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -21,6 +22,7 @@ import (
 	kustypes "sigs.k8s.io/kustomize/api/types"
 	"sigs.k8s.io/kustomize/kyaml/openapi"
 	kyaml "sigs.k8s.io/kustomize/kyaml/yaml"
+	"sigs.k8s.io/yaml"
 
 	"github.com/ConfigButler/gitops-reverser/internal/git/manifestedit"
 	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
@@ -134,10 +136,7 @@ func oracleOutputs(files []manifestedit.FileContent, selfURLs []string) outputSe
 		rendered: map[string][]simObject{}, failed: map[string]string{}, out: outputSet{},
 	}
 	defer s.cleanup()
-	for _, f := range files {
-		s.tokens = append(s.tokens, tokenNames(f.Content)...)
-	}
-	sort.Strings(s.tokens)
+	s.tokens = envsubstNames(files)
 	targets := s.r.RenderTargets()
 	for _, dir := range targets {
 		s.renderTarget(dir)
@@ -441,7 +440,7 @@ func (s *simulation) flux(t *simTree, in simInstance) {
 		return
 	}
 	objs := make([]*unstructured.Unstructured, 0, len(evidence))
-	_, postBuild := spec["postBuild"]
+	postBuild := spec["postBuild"] != nil
 	kubeClient := s.substitutionClient(t, in.obj)
 	for _, e := range evidence {
 		obj := e.Object
@@ -567,6 +566,7 @@ func fluxSubstitute(kubeClient client.Client, ks, obj *unstructured.Unstructured
 	}
 	always, _, _ := unstructured.NestedString(ks.Object, "spec", "postBuild", "substituteStrategy")
 	out, err := fluxkustomize.SubstituteVariables(context.Background(), kubeClient, *ks, res,
+		fluxkustomize.SubstituteWithStrict(fluxStrictSubstitution),
 		fluxkustomize.SubstituteWithAlways(always == "Always"))
 	if err != nil || out == nil {
 		return obj, err
@@ -624,7 +624,7 @@ func (s *simulation) argo(t *simTree, in simInstance, app map[string]any) {
 			return
 		}
 		if !ok {
-			s.unobserved(t, in, canonical(app)+"\n"+s.overrideInputs(src, in.obj.GetName()))
+			s.unobserved(t, in, canonical(app)+"\n"+s.argoInputs(src, in.obj.GetName()))
 			return
 		}
 		objs = append(objs, got...)
@@ -671,7 +671,8 @@ func (s *simulation) argoSource(
 	if !s.dirExists(dir) {
 		return nil, "path " + dir + " not found", true
 	}
-	return s.argoDirectory(t, src, dir), "", true
+	objs, failed, rendered := s.argoDirectory(t, src, dir)
+	return objs, failed, rendered
 }
 
 // argoRenders reports a source of this tree the model renders: no options, overrides, plugin or
@@ -693,29 +694,180 @@ func (s *simulation) argoRenders(t *simTree, src map[string]any, dir, app string
 		!strings.Contains(p, "{{")
 }
 
+// argoManifestFile is the files a directory source reads, as the repo server matches them.
+var argoManifestFile = regexp.MustCompile(`^.*\.(yaml|yml|json|jsonnet)$`)
+
 // argoDirectory is what a plain directory source applies: its manifests, the top level only
-// unless directory.recurse is set, filtered by directory.include and directory.exclude.
-func (s *simulation) argoDirectory(t *simTree, src map[string]any, dir string) []*unstructured.Unstructured {
+// unless directory.recurse is set, filtered by directory.include and directory.exclude. YAML files
+// hold any number of objects, a JSON file one; a .jsonnet file is evaluated, which the model does
+// not do, so a directory holding one is not rendered.
+func (s *simulation) argoDirectory(
+	t *simTree, src map[string]any, dir string,
+) ([]*unstructured.Unstructured, string, bool) {
 	recurse, _, _ := unstructured.NestedBool(src, "directory", "recurse")
 	include, _, _ := unstructured.NestedString(src, "directory", "include")
 	exclude, _, _ := unstructured.NestedString(src, "directory", "exclude")
 	var out []*unstructured.Unstructured
-	for _, d := range s.docs {
-		if !within(d.file, dir) {
+	for _, p := range sortedKeys(s.tree) {
+		if !within(p, dir) || !argoManifestFile.MatchString(path.Base(p)) {
 			continue
 		}
-		rel := strings.TrimPrefix(d.file, dir+"/")
+		rel := strings.TrimPrefix(p, dir+"/")
 		if dir == "." {
-			rel = d.file
+			rel = p
 		}
 		if (!recurse && strings.Contains(rel, "/")) || (include != "" && !globMatch(include, rel)) ||
 			(exclude != "" && globMatch(exclude, rel)) {
 			continue
 		}
-		t.docs[d.id] = struct{}{}
-		out = append(out, d.obj)
+		if path.Ext(p) == ".jsonnet" {
+			return nil, "", false
+		}
+		objs, failed := s.argoFile(t, p)
+		if failed != "" {
+			return nil, failed, true
+		}
+		out = append(out, objs...)
 	}
-	return out
+	return out, "", true
+}
+
+// argoFile is what a directory source reads from one manifest file: every document of a YAML file,
+// or the one object of a JSON file.
+func (s *simulation) argoFile(t *simTree, p string) ([]*unstructured.Unstructured, string) {
+	if path.Ext(p) == ".json" {
+		obj := &unstructured.Unstructured{}
+		if err := json.Unmarshal(s.tree[p], &obj.Object); err != nil {
+			return nil, "unmarshal " + p + ": " + err.Error()
+		}
+		t.docs[string(KindDocument)+":"+docKey(p, obj, 0)] = struct{}{}
+		return []*unstructured.Unstructured{obj}, ""
+	}
+	var out []*unstructured.Unstructured
+	for _, d := range s.docs {
+		if d.file == p {
+			t.docs[d.id] = struct{}{}
+			out = append(out, d.obj)
+		}
+	}
+	return out, ""
+}
+
+// argoInputs is everything the renderer of a source the model does not compute could read, with
+// its content: when it changes, the output may have. A plugin runs over a copy of the whole
+// repository, and so may Jsonnet; a chart reads its directory, the charts it depends on by
+// file://, and its value files; a kustomize build with options reads what kustomize records,
+// with the components the options add. The .argocd-source files merged over the source count
+// for all of them.
+func (s *simulation) argoInputs(src map[string]any, app string) string {
+	repo, _, _ := unstructured.NestedString(src, "repoURL")
+	p, _, _ := unstructured.NestedString(src, "path")
+	if !s.isSelf(repo) || p == "" || strings.Contains(p, "{{") {
+		return ""
+	}
+	dir := cleanDir(p)
+	overrides := s.overrideInputs(src, app)
+	_, plugin := src["plugin"]
+	_, jsonnet, _ := unstructured.NestedFieldNoCopy(src, "directory", "jsonnet")
+	_, chart := s.tree[path.Join(dir, "Chart.yaml")]
+	switch {
+	case plugin || jsonnet || s.holdsJsonnet(dir):
+		return s.dirInputs(".")
+	case chart:
+		return overrides + s.chartDirInputs(dir) + s.valueFileInputs(src, dir)
+	case s.isBuild(dir):
+		components, _, _ := unstructured.NestedStringSlice(src, "kustomize", "components")
+		return overrides + s.buildInputs(dir, components)
+	}
+	return overrides + s.dirInputs(dir)
+}
+
+func (s *simulation) holdsJsonnet(dir string) bool {
+	for p := range s.tree {
+		if within(p, dir) && path.Ext(p) == ".jsonnet" {
+			return true
+		}
+	}
+	return false
+}
+
+// chartDirInputs is a chart's directory and those of the charts it depends on by file://.
+func (s *simulation) chartDirInputs(dir string) string {
+	var chart struct {
+		Dependencies []struct{ Repository string } `json:"dependencies"`
+	}
+	_ = yaml.Unmarshal(s.tree[path.Join(dir, "Chart.yaml")], &chart)
+	var b strings.Builder
+	b.WriteString(s.dirInputs(dir))
+	for _, d := range chart.Dependencies {
+		if rel, ok := strings.CutPrefix(d.Repository, "file://"); ok {
+			b.WriteString(s.dirInputs(cleanDir(path.Join(dir, rel))))
+		}
+	}
+	return b.String()
+}
+
+// valueFileInputs is the content of the value files of this tree a Helm source names, relative to
+// its path or through a $ref to this repository.
+func (s *simulation) valueFileInputs(src map[string]any, dir string) string {
+	files, _, _ := unstructured.NestedStringSlice(src, "helm", "valueFiles")
+	var b strings.Builder
+	for _, f := range files {
+		p := path.Join(dir, f)
+		if strings.HasPrefix(f, "$") {
+			_, rest, _ := strings.Cut(f, "/")
+			p = rest
+		}
+		p = cleanDir(p)
+		b.WriteString(p + "\n" + string(s.tree[p]) + "\n")
+	}
+	return b.String()
+}
+
+// buildInputs is what kustomize records reading while it builds dir with components appended to
+// its kustomization, with the content.
+func (s *simulation) buildInputs(dir string, components []string) string {
+	kfile := s.r.Builds()[dir]
+	var replace map[string][]byte
+	if len(components) > 0 {
+		var k map[string]any
+		_ = yaml.Unmarshal(s.tree[kfile], &k)
+		if k == nil {
+			k = map[string]any{}
+		}
+		list, _ := k["components"].([]any)
+		for _, c := range components {
+			list = append(list, c)
+		}
+		k["components"] = list
+		raw, _ := yaml.Marshal(k)
+		replace = map[string][]byte{kfile: raw}
+	}
+	reads, _ := s.r.ReadsWith(dir, replace)
+	var b strings.Builder
+	for _, p := range reads.Files {
+		b.WriteString(p + "\n" + string(s.tree[p]) + "\n")
+	}
+	for _, d := range reads.Dirs {
+		b.WriteString(d + "/: " + strings.Join(s.listDir(d), ",") + "\n")
+	}
+	return b.String()
+}
+
+// listDir names the entries directly in a directory.
+func (s *simulation) listDir(dir string) []string {
+	set := map[string]struct{}{}
+	for p := range s.tree {
+		if within(p, dir) {
+			rel := strings.TrimPrefix(p, dir+"/")
+			if dir == "." {
+				rel = p
+			}
+			first, _, _ := strings.Cut(rel, "/")
+			set[first] = struct{}{}
+		}
+	}
+	return sortedKeys(set)
 }
 
 // overrideInputs is the content of the .argocd-source files Argo CD merges over a source.
@@ -918,5 +1070,21 @@ func globMatch(pattern, rel string) bool {
 	return false
 }
 
-// substitutionToken is a Flux variable: ${name}, ${name:=default} or ${name:-default}.
-var substitutionToken = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(?::?[-=]([^}]*))?\}`)
+// envsubstNames is every variable Flux's envsubst looks up anywhere in the tree, whole files
+// evaluated: the names a stand-in for a source the tree does not hold sets. A file that does not
+// parse as a whole is evaluated line by line.
+func envsubstNames(files []manifestedit.FileContent) []string {
+	set := map[string]struct{}{}
+	record := func(name string) (string, bool) {
+		set[name] = struct{}{}
+		return "", true
+	}
+	for _, f := range files {
+		if _, err := envsubst.Eval(string(f.Content), record); err != nil {
+			for _, line := range strings.Split(string(f.Content), "\n") {
+				_, _ = envsubst.Eval(line, record)
+			}
+		}
+	}
+	return sortedKeys(set)
+}

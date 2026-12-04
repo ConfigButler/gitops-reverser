@@ -16,7 +16,7 @@ import (
 	"github.com/ConfigButler/gitops-reverser/internal/git/manifestedit"
 )
 
-// Measurements: docs/future/spike-2-0-dependency-graph.md, Next item 5 (step 4).
+// Measurements: docs/future/spike-2-0-dependency-graph.md, "Performance".
 //
 // A synthetic repository shaped like the corpus's Flux monorepo, scaled up: every app has a base
 // read by a staging and a production overlay (the production one pins the image tag), and each

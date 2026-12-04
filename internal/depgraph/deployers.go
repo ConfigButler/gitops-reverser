@@ -77,6 +77,10 @@ func (b *builder) depsOfChart(dir, chartID string) {
 		return
 	}
 	for _, d := range chart.Dependencies {
+		if rel, local := strings.CutPrefix(d.Repository, "file://"); local {
+			b.g.edge(b.subtree(cleanPath(path.Join(dir, rel))), chartID, EdgeReads, "Chart.yaml dependencies (file://)")
+			continue
+		}
 		ext := b.g.node(KindExternal, "helm:"+d.Repository+"/"+d.Name+"@"+d.Version)
 		b.g.edge(ext, chartID, EdgeReads, "Chart.yaml dependencies")
 	}
@@ -112,7 +116,7 @@ func identity(obj *unstructured.Unstructured) string {
 }
 
 // instance is one deployer as a cluster runs it (docs/future/spike-2-0-dependency-graph.md,
-// "Deployers as the cluster runs them").
+// rule 6).
 //
 // A deployer is not a document: it is an object some cluster holds, in the form it was applied.
 // That form is the document only when someone applies the document by hand. When a build
@@ -597,14 +601,15 @@ type transform struct {
 	inline     map[string]string
 	sources    []substSource
 	unresolved []string
+	// runs says whether the substitution runs at all, and switchable whether a substituteFrom
+	// source can change that.
+	runs       substitutionRuns
+	switchable bool
 	// decryptKey is the node of the SOPS key that decrypts encrypted objects.
 	decryptKey string
 	// params are the transform's own inputs, beyond the object and the variables it uses: an
 	// applied object is unchanged when its object, its variables and these are.
 	params string
-	// noFingerprint names a transform whose inputs reach beyond what params can hold, such as
-	// components read from the tree: its applied objects are never settled.
-	noFingerprint string
 	// identityUnknown names a transform that renames objects in a way the graph does not
 	// compute, such as a name prefix: the applied identities are then guesses, and a gap.
 	identityUnknown string
@@ -616,6 +621,27 @@ type transform struct {
 // substSource is one substituteFrom source: its node and the field that names it.
 type substSource struct{ node, field string }
 
+// substitutionRuns is whether kustomize-controller runs a postBuild substitution: only with
+// substituteStrategy "Always", or when the variables it loaded are not empty. A Kustomization
+// with a postBuild and no variable set leaves ${color:=red} as it is.
+type substitutionRuns string
+
+const (
+	runsAlways  substitutionRuns = "runs"
+	runsNever   substitutionRuns = "does not run"
+	runsUnknown substitutionRuns = "runs if the cluster sets a variable"
+)
+
+// fluxVarName is the name Flux accepts for a variable. One source key that does not match fails
+// the substitution of every object, and with it the whole apply.
+var fluxVarName = regexp.MustCompile(`^[_[:alpha:]][_[:alpha:][:digit:]]*$`)
+
+// The Flux the graph models is kustomize-controller as fluxcd/pkg/kustomize v1.46 describes it,
+// with its default options: StrictPostBuildSubstitutions is off, so a variable no source sets
+// becomes empty instead of failing the build. The output model runs Flux's own code with the
+// same option, fluxStrictSubstitution.
+const fluxStrictSubstitution = false
+
 // recipe is how an applied object's fingerprint is made: from the fingerprint of what the
 // deployer applied, its transform's inputs and the variables the object uses. Fingerprinting
 // the inputs of a transform instead of its output needs no model of the transform: equal inputs
@@ -623,7 +649,10 @@ type substSource struct{ node, field string }
 type recipe struct {
 	from, params string
 	vars         map[string]string
-	known        bool
+	// runs is whether the substitution runs, for an object it can change: with a variable set
+	// or not, the same object can come out different although no variable it uses changed.
+	runs  substitutionRuns
+	known bool
 }
 
 // applyAll draws what a deployer applies: one applied node per object, the object as it lands.
@@ -656,18 +685,26 @@ func (b *builder) applyOne(in instance, dep, o string, src *unstructured.Unstruc
 	} else {
 		b.g.edge(in.decl, o, EdgeMayInfluence, "the deployer's definition")
 	}
-	used := b.substitutionInputs(src, xf)
-	b.substitutionSourceEdges(a, used, xf)
+	used, runs := b.substitutionInputs(src, xf)
+	b.substitutionSourceEdges(a, used, runs != "", xf)
 	if _, encrypted := src.Object["sops"]; encrypted && xf.decryptKey != "" {
 		b.g.edge(xf.decryptKey, a, EdgeSupplies, "SOPS decryption key")
 	}
-	b.recipes[a] = recipe{from: o, params: xf.params, vars: used, known: fingerprintKnown(src, xf)}
+	b.recipes[a] = recipe{from: o, params: xf.params, vars: used, runs: runs, known: fingerprintKnown(src, xf)}
 	b.child(in, a, eff, xf)
 }
 
-// substitutionSourceEdges draws every substituteFrom source onto an applied object whose tokens
-// it may supply: the ones not set inline, which overrides every source.
-func (b *builder) substitutionSourceEdges(a string, used map[string]string, xf transform) {
+// substitutionSourceEdges draws every substituteFrom source onto an applied object whose
+// variables it may supply: the ones not set inline, which overrides every source. When a source
+// decides whether the substitution runs at all, it reaches every object the substitution can
+// change, whether or not it supplies a variable the object uses.
+func (b *builder) substitutionSourceEdges(a string, used map[string]string, changeable bool, xf transform) {
+	if changeable && xf.switchable && !fault(faultNoSubstitutionActivation) {
+		for _, from := range xf.sources {
+			b.g.edge(from.node, a, EdgeSupplies, from.field+" (decides whether the substitution runs)")
+		}
+		return
+	}
 	var supplied []string
 	for _, v := range sortedKeys(used) {
 		if _, set := xf.inline[v]; !set {
@@ -685,13 +722,18 @@ func (b *builder) substitutionSourceEdges(a string, used map[string]string, xf t
 // fingerprintKnown reports whether an applied object's inputs are all in the tree: not when the
 // transform reads beyond its parameters, nor when a variable it uses may come from the cluster.
 func fingerprintKnown(src *unstructured.Unstructured, xf transform) bool {
-	if xf.noFingerprint != "" {
-		return false
-	}
-	if !xf.substitute || len(xf.unresolved) == 0 || optedOut(src) {
+	if !xf.substitute || optedOut(src) {
 		return true
 	}
-	for _, v := range tokenNames(yamlOf(src)) {
+	raw := yamlOf(src)
+	lookups, ok := substitutionLookups(raw)
+	if !ok || (xf.runs == runsUnknown && substitutionCanChange(raw)) {
+		return false
+	}
+	if len(xf.unresolved) == 0 {
+		return true
+	}
+	for _, v := range lookups {
 		if _, set := xf.vars[v]; !set {
 			return false // a variable the cluster may supply
 		}
@@ -699,17 +741,28 @@ func fingerprintKnown(src *unstructured.Unstructured, xf transform) bool {
 	return true
 }
 
-// substitutionInputs are the variables a substitution reads for one object, with the values
-// the tree resolves for them.
-func (b *builder) substitutionInputs(src *unstructured.Unstructured, xf transform) map[string]string {
+// substitutionCanChange reports text a substitution can change: text without a "$" goes through
+// Flux's envsubst as it is.
+func substitutionCanChange(raw []byte) bool { return bytes.Contains(raw, []byte("$")) }
+
+// substitutionInputs are what a substitution reads for one object: the variables it looks up,
+// with the values the tree resolves for them, and, for an object it can change, whether it runs.
+func (b *builder) substitutionInputs(
+	src *unstructured.Unstructured, xf transform,
+) (map[string]string, substitutionRuns) {
 	if !xf.substitute || optedOut(src) {
-		return nil
+		return nil, ""
 	}
+	raw := yamlOf(src)
+	lookups, _ := substitutionLookups(raw)
 	out := map[string]string{}
-	for _, v := range tokenNames(yamlOf(src)) {
+	for _, v := range lookups {
 		out[v] = xf.vars[v]
 	}
-	return out
+	if !substitutionCanChange(raw) || fault(faultNoSubstitutionActivation) {
+		return out, ""
+	}
+	return out, xf.runs
 }
 
 // child starts the instance of a deployer that a deployer applies.
@@ -735,7 +788,7 @@ func (b *builder) child(parent instance, a string, eff *unstructured.Unstructure
 	if xf.childSpecUnknown != "" {
 		b.g.gapf(dep, "%s: the parent's %s may rewrite this deployer's spec", dep, xf.childSpecUnknown)
 	}
-	if spec, err := yaml.Marshal(nested(eff.Object, "spec")); err == nil && len(tokenNames(spec)) > 0 {
+	if spec, err := yaml.Marshal(nested(eff.Object, "spec")); err == nil && len(lookupsOf(spec)) > 0 {
 		b.g.gapf(dep, "%s: its spec carries variables the tree does not resolve", dep)
 	}
 	b.cur.queue = append(b.cur.queue, in)
@@ -749,7 +802,7 @@ func (b *builder) effective(src *unstructured.Unstructured, xf transform) (*unst
 	if xf.namespace != "" && namespaced(eff) && (!xf.fillOnly || eff.GetNamespace() == "") {
 		eff.SetNamespace(xf.namespace)
 	}
-	if xf.substitute && !optedOut(eff) {
+	if xf.substitute && xf.runs != runsNever && !optedOut(eff) {
 		out, ok := substituteVars(eff, xf.vars, len(xf.unresolved) == 0)
 		if !ok {
 			return eff, false
@@ -779,7 +832,9 @@ func (b *builder) fluxKustomization(in instance) {
 		if filters := sourceFilters(b.objects[src]); filters != "" {
 			b.g.gapf(dep, "%s: source %s filters the files it serves (%s)", dep, srcName, filters)
 		}
-		outputs = b.applyFluxPath(dep, strings.TrimPrefix(path.Clean(nestedStr(spec, "path")), "/"))
+		ignoreMissing, _, _ := unstructured.NestedBool(spec, "ignoreMissingComponents")
+		outputs = b.applyFluxPath(dep, strings.TrimPrefix(path.Clean(nestedStr(spec, "path")), "/"),
+			nestedStringList(spec, "components"), ignoreMissing)
 	} else {
 		b.g.gapf(dep, "%s: source %s/%s is not bound to this tree", dep, srcKind, srcName)
 		b.opaque(dep, "out-of-tree source")
@@ -844,6 +899,30 @@ func (b *builder) fluxVariables(dep string, spec map[string]any, ns string, xf *
 	for k, v := range inline {
 		xf.vars[k] = strings.ReplaceAll(v, "\n", "")
 	}
+	b.substitutionActivation(dep, spec, xf)
+}
+
+// substitutionActivation decides whether a postBuild substitution runs, and whether a source can
+// change that; an invalid variable name fails every object, a gap.
+func (b *builder) substitutionActivation(dep string, spec map[string]any, xf *transform) {
+	always := nestedStr(spec, "postBuild", "substituteStrategy") == "Always"
+	xf.switchable = !always && len(xf.inline) == 0
+	switch {
+	case always || len(xf.vars) > 0:
+		xf.runs = runsAlways
+	case len(xf.unresolved) > 0:
+		xf.runs = runsUnknown
+	default:
+		xf.runs = runsNever
+	}
+	if xf.runs == runsAlways {
+		for _, k := range sortedKeys(xf.vars) {
+			if !fluxVarName.MatchString(k) {
+				b.g.gapf(dep, "%s: variable name %q is invalid; the substitution of every object fails", dep, k)
+				break
+			}
+		}
+	}
 }
 
 // fluxParams reads the transform's own inputs, and what of it the graph does not compute.
@@ -857,12 +936,9 @@ func fluxParams(spec map[string]any, xf *transform) {
 			continue
 		}
 		params[field] = v
-		if field == "patches" || field == "images" || field == "components" || field == "commonMetadata" {
+		if field == "patches" || field == "images" || field == "commonMetadata" {
 			rewrites = append(rewrites, "spec."+field)
 		}
-	}
-	if _, found := spec["components"]; found {
-		xf.noFingerprint = "spec.components"
 	}
 	for _, field := range []string{"namePrefix", "nameSuffix"} {
 		if nestedStr(spec, field) != "" {
@@ -928,16 +1004,22 @@ func (b *builder) sourceIsSelf(kind, namespace, name string) bool {
 // applyFluxPath lists what a Flux Kustomization builds from dir: the build of dir when it holds a
 // kustomization, or else what kustomize-controller generates, every YAML file under dir plus
 // the build of every top-level kustomization below it.
-func (b *builder) applyFluxPath(dep, dir string) []string {
+func (b *builder) applyFluxPath(dep, dir string, components []string, ignoreMissing bool) []string {
 	if dir == "" || dir == "." {
 		dir = "."
 	}
 	if _, ok := b.builds[dir]; ok {
-		return b.applyBuild(dep, dir, "spec.path")
+		return b.applyBuildOrComponents(dep, dir, components, ignoreMissing, "spec.path",
+			"spec.path with spec.components")
 	}
 	if !b.dirExists(dir) {
 		b.g.gapf(dep, "%s: spec.path %q is not in the tree", dep, dir)
 		return nil
+	}
+	if len(components) > 0 {
+		// The generated kustomization the components join is not built by the graph.
+		b.wholeRepository(dep, "spec.components")
+		b.g.gapf(dep, "%s: spec.components over a generated kustomization are not modeled", dep)
 	}
 	// Flux generates a kustomization listing every file under dir and builds it as one: a member
 	// that fails fails them all. The graph does not build it, so the set is a node of its own,
@@ -959,7 +1041,7 @@ func (b *builder) applyFluxPath(dep, dir string) []string {
 		b.invalidMembers(set, dir)
 	}
 	for _, d := range b.docs {
-		if !under(d.file, dir) || b.coveredByKustomization(d.file, dir) {
+		if !under(d.file, dir) || !isYAMLPath(d.file) || b.coveredByKustomization(d.file, dir) {
 			continue
 		}
 		b.cur.applies(b.cur.docs, d.id)
@@ -999,6 +1081,27 @@ func (b *builder) invalidMembers(set, dir string) {
 			}
 		}
 	}
+}
+
+// applyBuildOrComponents applies the build of dir, or with components the build of dir with them
+// appended (renderWithComponents).
+func (b *builder) applyBuildOrComponents(dep, dir string, components []string, ignoreMissing bool,
+	field, componentsField string,
+) []string {
+	if len(components) == 0 {
+		return b.applyBuild(dep, dir, field)
+	}
+	return b.applyBuildWithComponents(dep, dir, components, ignoreMissing, componentsField)
+}
+
+// applyBuildWithComponents applies the build of dir with components appended (renderWithComponents).
+func (b *builder) applyBuildWithComponents(dep, dir string, components []string, ignoreMissing bool,
+	field string,
+) []string {
+	buildID, outputs := b.renderWithComponents(dir, components, ignoreMissing)
+	b.cur.applies(b.cur.builds, dir)
+	b.g.edge(buildID, dep, EdgeControlsDiscovery, field)
+	return outputs
 }
 
 func (b *builder) applyBuild(dep, dir, field string) []string {
@@ -1051,15 +1154,10 @@ func (b *builder) coveredByKustomization(file, dir string) bool {
 	return false
 }
 
-// tokenPattern is a Flux post-build variable: ${var}, with an optional default.
-var tokenPattern = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(:?[-=][^}]*)?\}`)
-
-func tokenNames(raw []byte) []string {
-	set := map[string]struct{}{}
-	for _, m := range tokenPattern.FindAllSubmatch(raw, -1) {
-		set[string(m[1])] = struct{}{}
-	}
-	return sortedKeys(set)
+// lookupsOf are the variables a substitution of raw looks up; none for text that does not parse.
+func lookupsOf(raw []byte) []string {
+	names, _ := substitutionLookups(raw)
+	return names
 }
 
 // fluxHelmRelease: a HelmRelease renders a chart from a source with values merged from inline
@@ -1292,13 +1390,39 @@ func (b *builder) argoSourceOptions(dep string, src map[string]any, srcPath, fie
 		}
 	}
 	if _, found := nested(src, "directory")["jsonnet"]; found {
+		b.wholeRepository(dep, field+".directory.jsonnet")
 		b.g.gapf(dep, "%s: %s.directory.jsonnet is not modeled", dep, field)
 	}
 	if plugin := nested(src, "plugin"); plugin != nil {
 		b.g.edge(b.g.node(KindExternal, "config management plugin "+nestedStr(plugin, "name")), dep, EdgeReads,
 			field+".plugin")
+		b.wholeRepository(dep, field+".plugin")
 		b.g.gapf(dep, "%s renders through a config management plugin: its inputs are unknown", dep)
 	}
+}
+
+// wholeRepository draws a renderer that may read any file of the repository onto its deployer:
+// an Argo CD plugin runs its generate command over a copy of the whole repository, and Jsonnet
+// imports reach beyond the source path. Any change to the tree reaches it.
+func (b *builder) wholeRepository(dep, field string) {
+	if fault(faultPluginPathOnly) {
+		return
+	}
+	b.g.edge(b.subtree("."), dep, EdgeReads, field+" (may read any file of the repository)")
+}
+
+// subtree is the node of everything under dir, added to the graph.
+func (b *builder) subtree(dir string) string {
+	return b.g.node(KindFile, strings.TrimPrefix(subtreeNode(dir), string(KindFile)+":"))
+}
+
+// cleanPath is a slash path made relative to the tree root, "." for the root itself.
+func cleanPath(p string) string {
+	p = strings.TrimPrefix(path.Clean("/"+p), "/")
+	if p == "" {
+		return "."
+	}
+	return p
 }
 
 func (b *builder) isChart(dir string) bool {
@@ -1331,11 +1455,13 @@ func (b *builder) argoValueFile(dep, entry, srcPath string, refs map[string]stri
 }
 
 // argoPath lists what an Application applies from a path of this tree: a kustomize build, a
-// chart, or a plain directory.
+// chart, or a plain directory (argoDirectory).
 func (b *builder) argoPath(dep, dir string, src map[string]any, field string) []string {
 	b.argoSourceOverrides(dep, dir)
 	if _, ok := b.builds[dir]; ok {
-		return b.applyBuild(dep, dir, field+".path")
+		ignoreMissing, _, _ := unstructured.NestedBool(src, "kustomize", "ignoreMissingComponents")
+		return b.applyBuildOrComponents(dep, dir, nestedStringList(src, "kustomize", "components"), ignoreMissing,
+			field+".path", field+".kustomize.components")
 	}
 	if b.isChart(dir) {
 		b.g.edge("chart:"+dir, dep, EdgeReads, field+".path")
@@ -1346,29 +1472,50 @@ func (b *builder) argoPath(dep, dir string, src map[string]any, field string) []
 		b.g.gapf(dep, "%s: %s.path %q is not in the tree", dep, field, dir)
 		return nil
 	}
+	return b.argoDirectory(dep, dir, src, field)
+}
+
+// argoDirectory lists what a plain directory source applies: the manifests it selects, the top
+// level only unless directory.recurse is set, filtered by directory.include and directory.exclude.
+func (b *builder) argoDirectory(dep, dir string, src map[string]any, field string) []string {
 	recurse, _, _ := unstructured.NestedBool(src, "directory", "recurse")
 	include := nestedStr(src, "directory", "include")
 	exclude := nestedStr(src, "directory", "exclude")
 	b.g.edge(b.g.node(KindFile, dir+"/"), dep, EdgeControlsDiscovery, field+" directory membership")
 	var outputs []string
-	for _, d := range b.docs {
-		if !under(d.file, dir) {
-			continue
-		}
-		rel := strings.TrimPrefix(d.file, dir+"/")
+	for _, p := range sortedKeys(b.tree) {
+		rel := strings.TrimPrefix(p, dir+"/")
 		if dir == "." {
-			rel = d.file
+			rel = p
 		}
-		if !recurse && strings.Contains(rel, "/") {
+		if !under(p, dir) || !argoDirectoryFile(p) || (!recurse && strings.Contains(rel, "/")) ||
+			!argoGlob(include, rel, true) || argoGlob(exclude, rel, false) {
 			continue
 		}
-		if !argoGlob(include, rel, true) || argoGlob(exclude, rel, false) {
+		if path.Ext(p) == ".jsonnet" {
+			b.wholeRepository(dep, field+" directory "+p)
+			b.g.gapf(dep, "%s: %s is evaluated as Jsonnet, which is not modeled", dep, p)
 			continue
 		}
-		b.cur.applies(b.cur.docs, d.id)
-		outputs = append(outputs, d.id)
+		for _, id := range b.fileDocs[p] {
+			b.cur.applies(b.cur.docs, id)
+			outputs = append(outputs, id)
+		}
 	}
 	return outputs
+}
+
+// argoDirectoryFile reports a file an Argo CD directory source reads: the repo server matches
+// *.yaml, *.yml, *.json and *.jsonnet.
+func argoDirectoryFile(p string) bool {
+	if fault(faultYAMLOnlyDirectories) {
+		return isYAMLPath(p)
+	}
+	switch path.Ext(p) {
+	case ".yaml", ".yml", ".json", ".jsonnet":
+		return true
+	}
+	return false
 }
 
 // argoSourceOverrides: .argocd-source.yaml and .argocd-source-<app>.yaml in an Application's

@@ -4,6 +4,7 @@ package depgraph
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -50,6 +51,35 @@ func faultCases() []faultCase {
 			"an included build's objects are outputs only while it is a render target",
 		},
 		{[]string{faultNoWholeFileRouting}, "a change to a document of a file read whole reaches the reader"},
+		{[]string{faultTokenPattern},
+			"a substitution depends on every variable Flux's evaluator looks up (review 2 finding 1)"},
+		{[]string{faultNoSubstitutionActivation},
+			"whether a substitution runs at all is an input of what it can change (review 2 finding 2)"},
+		{[]string{faultNoComponentBuild},
+			"a build with components a controller appends depends on what it reads (review 2 finding 3)"},
+		{[]string{faultYAMLOnlyDirectories}, "an Argo CD directory applies JSON manifests (review 2 finding 4)"},
+		{[]string{faultPluginPathOnly},
+			"a plugin or Jsonnet depends on every file of the repository (review 2 finding 5)"},
+	}
+}
+
+// generatorFaults are the faults the generated structures must catch on their own, with no
+// described scenario: the second review's findings, which a generator that explored too little
+// let through. DEPGRAPH_GEN_FAULTS=1 runs it; each takes a few hundred sequences.
+func generatorFaults() []string {
+	return []string{faultTokenPattern, faultNoSubstitutionActivation, faultNoComponentBuild,
+		faultYAMLOnlyDirectories, faultPluginPathOnly}
+}
+
+func TestGeneratorFindsFaults(t *testing.T) {
+	if os.Getenv("DEPGRAPH_GEN_FAULTS") == "" {
+		t.Skip("set DEPGRAPH_GEN_FAULTS=1: plays 300 generated sequences per fault")
+	}
+	for _, f := range generatorFaults() {
+		faults[f] = true
+		problems := generatedProblems(300, false)
+		faults = map[string]bool{}
+		assert.NotEmpty(t, problems, "the generated structures let fault %s through", f)
 	}
 }
 

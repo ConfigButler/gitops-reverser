@@ -56,7 +56,11 @@ func touchOf(g *depgraph.Graph, opts depgraph.Options, base, after plannedTree, 
 	changed := depgraph.ChangedNodes(treeFiles(base), treeFiles(after))
 	for _, n := range changed {
 		out.changed[n] = struct{}{}
-		out.touched[n] = struct{}{}
+		// "Everything under a directory" is an address for a consumer that may read any file there
+		// (an Argo CD plugin), not something a write touches: every change names file:./**.
+		if !strings.HasSuffix(n, "/**") {
+			out.touched[n] = struct{}{}
+		}
 	}
 	reached, _, gaps := depgraph.Settle(changed, g, depgraph.New(treeFiles(after), opts))
 	for _, n := range reached {
@@ -502,7 +506,7 @@ type incomingCase struct {
 }
 
 // discoveryIncomingCases are commits whose effect comes from a file being there or not: the
-// cases a read set cannot see (docs/future/spike-2-0-dependency-graph.md, Next item 4).
+// cases a read set cannot see (docs/future/spike-2-0-dependency-graph.md, "Window selection and the window model").
 func discoveryIncomingCases() []incomingCase {
 	alice := spikeWindow{
 		"alice", spikeTeamA, []Event{spikeConfigMap("team-a", "settings", map[string]string{"color": "green"})},

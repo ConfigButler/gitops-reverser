@@ -1,0 +1,32 @@
+A patch file changes the value it patches in. Review finding 1.
+Rule: a file read as a patch is read for its content: its documents reach the build.
+-- expect --
+changed: rendered:app|ConfigMap||settings
+fallback: no
+-- app/cm.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: settings
+data:
+  color: blue
+-- app/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [cm.yaml]
+patches:
+- path: patch.yaml
+-- app/patch.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: settings
+data:
+  color: red
+-- commit: app/patch.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: settings
+data:
+  color: green

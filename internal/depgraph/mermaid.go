@@ -6,7 +6,7 @@ package depgraph
 //
 // The text export lists every edge with its evidence and is what a test compares. This drawing is
 // for a reader: it lays the graph out in the layers of docs/future/spike-2-0-dependency-graph.md
-// ("The map"), and it merges what would otherwise bury the structure:
+// ("What the graph is"), and it merges what would otherwise bury the structure:
 //
 //   - a file holding documents is a box around them, so "contains" is drawn as nesting;
 //   - the objects one build renders are one box, and that build's produces and transformer

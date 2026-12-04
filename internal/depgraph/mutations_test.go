@@ -3,6 +3,7 @@
 package depgraph
 
 import (
+	"encoding/json"
 	"fmt"
 	"path"
 	"slices"
@@ -15,7 +16,7 @@ import (
 	"github.com/ConfigButler/gitops-reverser/internal/git/manifestedit"
 )
 
-// Generated mutations: docs/future/spike-2-0-dependency-graph.md, Next item 1.
+// Generated mutations: docs/future/spike-2-0-dependency-graph.md, "Change coverage over the corpus".
 //
 // The hand-written coverage cases each change one tree in one way. The generator below changes
 // every fixture of the layout corpus in every way it knows, one change at a time, so a rule that
@@ -67,7 +68,7 @@ func generateMutations(tree map[string][]byte) []mutation {
 // isInputFile is a file a generator reads line by line: an env or properties file.
 func isInputFile(p string) bool {
 	switch path.Ext(p) {
-	case ".env", ".properties":
+	case ".env", ".properties", ".txt":
 		return true
 	}
 	return false
@@ -166,6 +167,12 @@ func documentMutations(p string, index int, label string) []mutation {
 			obj.SetLabels(labels)
 			return true
 		}),
+		edit("add data key", func(obj *unstructured.Unstructured) bool {
+			if obj.GetKind() != "ConfigMap" {
+				return false
+			}
+			return unstructured.SetNestedField(obj.Object, "x", "data", "depgraph_"+mutationMarker) == nil
+		}),
 		edit("rename", func(obj *unstructured.Unstructured) bool {
 			if obj.GetName() == "" {
 				return false
@@ -199,6 +206,9 @@ func editDocument(name, p string, index int, change func(obj *unstructured.Unstr
 			return nil, false
 		}
 		raw, err := yaml.Marshal(obj.Object)
+		if path.Ext(p) == ".json" {
+			raw, err = json.Marshal(obj.Object)
+		}
 		if err != nil {
 			return nil, false
 		}
@@ -287,6 +297,9 @@ func generatedConfigMap(name string) string {
 
 func appendDocument(p string) mutation {
 	return mutation{name: "append doc " + p, apply: func(tree map[string][]byte) (map[string][]byte, bool) {
+		if path.Ext(p) == ".json" {
+			return nil, false // one object per JSON file
+		}
 		bodies := append(splitBodies(tree[p]), generatedConfigMap("depgraph-appended"))
 		out := cloneTree(tree)
 		out[p] = joinBodies(bodies)
@@ -378,14 +391,11 @@ func (m mutation) String() string { return fmt.Sprintf("mutation(%s)", m.name) }
 
 // deployerMutations change what a deployer does rather than what it reads: a Flux
 // targetNamespace, every substitution variable the tree uses set inline, and an Argo CD
-// destination namespace and directory recursion.
+// destination namespace and directory recursion. A ConfigMap a Kustomization substitutes from is
+// emptied, or given a variable no object uses: either can switch the substitution on or off.
 func deployerMutations(files []manifestedit.FileContent) []mutation {
-	vars := map[string]struct{}{}
-	for _, f := range files {
-		for _, sm := range substitutionToken.FindAllStringSubmatch(string(f.Content), -1) {
-			vars[sm[1]] = struct{}{}
-		}
-	}
+	vars := envsubstNames(files)
+	sources := substitutionSourceNames(files)
 	var out []mutation
 	for _, f := range files {
 		p := filepathToSlash(f.Path)
@@ -401,13 +411,50 @@ func deployerMutations(files []manifestedit.FileContent) []mutation {
 			group, _, _ := strings.Cut(obj.GetAPIVersion(), "/")
 			switch {
 			case group == groupFluxKustomize && obj.GetKind() == "Kustomization":
-				out = append(out, fluxMutations(p, i, label, sortedKeys(vars))...)
+				out = append(out, fluxMutations(p, i, label, vars)...)
 			case group == groupArgo && (obj.GetKind() == "Application" || obj.GetKind() == "ApplicationSet"):
 				out = append(out, argoMutations(p, i, label, obj.GetKind() == "ApplicationSet")...)
+			case obj.GetKind() == "ConfigMap" && slices.Contains(sources, obj.GetName()):
+				out = append(out, sourceMutations(p, i, label)...)
 			}
 		}
 	}
 	return out
+}
+
+// sourceMutations empty a substitution source, or give it a variable no object uses.
+func sourceMutations(p string, i int, label string) []mutation {
+	return []mutation{
+		editDocument("empty substitution source doc "+label, p, i, func(obj *unstructured.Unstructured) bool {
+			_, had := obj.Object["data"]
+			obj.Object["data"] = map[string]any{}
+			return had
+		}),
+		editDocument("unused variable in doc "+label, p, i, func(obj *unstructured.Unstructured) bool {
+			return unstructured.SetNestedField(obj.Object, "x", "data", "unused_"+mutationMarker) == nil
+		}),
+	}
+}
+
+// substitutionSourceNames are the ConfigMaps some Kustomization substitutes from.
+func substitutionSourceNames(files []manifestedit.FileContent) []string {
+	set := map[string]struct{}{}
+	for _, f := range files {
+		for _, body := range splitBodies(f.Content) {
+			obj, ok := parseObject(body)
+			if !ok || obj.GetKind() != "Kustomization" {
+				continue
+			}
+			refs, _, _ := unstructured.NestedSlice(obj.Object, "spec", "postBuild", "substituteFrom")
+			for _, r := range refs {
+				if ref, ok := r.(map[string]any); ok && ref["kind"] == "ConfigMap" {
+					name, _ := ref["name"].(string)
+					set[name] = struct{}{}
+				}
+			}
+		}
+	}
+	return sortedKeys(set)
 }
 
 func fluxMutations(p string, i int, label string, vars []string) []mutation {

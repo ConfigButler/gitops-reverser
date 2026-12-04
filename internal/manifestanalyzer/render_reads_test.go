@@ -52,3 +52,32 @@ func TestTreeRenderer_ReadsOfAFailedBuild(t *testing.T) {
 	assert.Contains(t, reads.Files, "app/kustomization.yaml")
 	assert.Contains(t, reads.Dirs, "app")
 }
+
+// ReadsWith records the build of a rewritten kustomization: here one with a component appended,
+// as Flux appends spec.components. The component and the file it patches from are read; the
+// plain build reads neither.
+func TestTreeRenderer_ReadsWith(t *testing.T) {
+	files := []manifestedit.FileContent{
+		{Path: "app/kustomization.yaml", Content: []byte("resources: [cm.yaml]\n")},
+		{Path: "app/cm.yaml", Content: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\n")},
+		{Path: "component/kustomization.yaml", Content: []byte("apiVersion: kustomize.config.k8s.io/v1alpha1\n" +
+			"kind: Component\npatches:\n- path: ../patches/cm.yaml\n")},
+		{Path: "patches/cm.yaml", Content: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\n" +
+			"data:\n  a: b\n")},
+	}
+	r := NewTreeRenderer(files, TreeRenderOptions{})
+	plain, err := r.Reads("app")
+	require.NoError(t, err)
+	assert.NotContains(t, plain.Files, "patches/cm.yaml")
+
+	reads, err := r.ReadsWith("app", map[string][]byte{
+		"app/kustomization.yaml": []byte("resources: [cm.yaml]\ncomponents: [../component]\n"),
+	})
+	require.NoError(t, err)
+	assert.Contains(t, reads.Files, "component/kustomization.yaml")
+	assert.Contains(t, reads.Files, "patches/cm.yaml")
+
+	again, err := r.Reads("app")
+	require.NoError(t, err)
+	assert.Equal(t, plain, again, "the plain tree is left as it was")
+}

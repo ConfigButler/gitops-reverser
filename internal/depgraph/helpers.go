@@ -5,6 +5,7 @@ package depgraph
 import (
 	"encoding/json"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -42,6 +43,13 @@ func slashDir(p string) string {
 func isYAMLPath(p string) bool {
 	ext := path.Ext(p)
 	return ext == ".yaml" || ext == ".yml"
+}
+
+// isManifestPath reports a file the graph reads documents from: YAML, and JSON, which kustomize
+// resources and Argo CD directory sources read as well. Each consumer still applies its own
+// rule: Flux's generated kustomization takes only YAML.
+func isManifestPath(p string) bool {
+	return isYAMLPath(p) || path.Ext(p) == ".json"
 }
 
 func isKustomizationFile(p string) bool {
@@ -110,6 +118,34 @@ func namespaced(obj *unstructured.Unstructured) bool {
 	return !openapi.IsCertainlyClusterScoped(kyaml.TypeMeta{APIVersion: obj.GetAPIVersion(), Kind: obj.GetKind()})
 }
 
+// substitutionLookups are the variables Flux's substitution looks up in text: Flux's own envsubst
+// runs with a mapping that records every name it is asked for. Every argument of an expression is
+// evaluated before its variable is looked up, whatever the values, so the set does not depend on
+// them: ${a}, ${a:=x}, ${a/b/c}, ${a:1} and ${a:-${b}} are all found, with no pattern of ours to
+// fall behind Flux's grammar. ok is false when the text does not parse, and the substitution
+// fails.
+func substitutionLookups(text []byte) ([]string, bool) {
+	if fault(faultTokenPattern) {
+		return faultyTokenNames(text), true
+	}
+	set := map[string]struct{}{}
+	_, err := envsubst.Eval(string(text), func(name string) (string, bool) {
+		set[name] = struct{}{}
+		return "", true
+	})
+	return sortedKeys(set), err == nil
+}
+
+// faultyTokenNames is the pattern the graph once matched variables with: ${name} and its
+// defaults, blind to every other expression. Only faultTokenPattern uses it.
+func faultyTokenNames(text []byte) []string {
+	set := map[string]struct{}{}
+	for _, m := range regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(:?[-=][^}]*)?\}`).FindAllSubmatch(text, -1) {
+		set[string(m[1])] = struct{}{}
+	}
+	return sortedKeys(set)
+}
+
 // substituteVars runs Flux's variable substitution over an object, with Flux's own envsubst. A
 // variable vars does not hold becomes empty when complete, as Flux leaves it; otherwise the
 // cluster may supply it, and its token is kept.
@@ -170,6 +206,16 @@ const (
 	faultNoRenderTargetStatus = "no-render-target-status"
 	// faultNoWholeFileRouting draws a whole-file read from the file alone, not its documents.
 	faultNoWholeFileRouting = "no-whole-file-routing"
+	// faultTokenPattern finds substitution variables with a pattern instead of Flux's evaluator.
+	faultTokenPattern = "token-pattern"
+	// faultNoSubstitutionActivation forgets that substitution runs only when some variable is set.
+	faultNoSubstitutionActivation = "no-substitution-activation"
+	// faultYAMLOnlyDirectories reads only YAML from an Argo CD directory source.
+	faultYAMLOnlyDirectories = "yaml-only-directories"
+	// faultPluginPathOnly leaves a plugin's or Jsonnet's possible inputs undrawn.
+	faultPluginPathOnly = "plugin-path-only"
+	// faultNoComponentBuild forgets what a build with appended components reads.
+	faultNoComponentBuild = "no-component-build"
 )
 
 //nolint:gochecknoglobals // a test hook: only TestFaultsAreCaught sets it, one fault at a time

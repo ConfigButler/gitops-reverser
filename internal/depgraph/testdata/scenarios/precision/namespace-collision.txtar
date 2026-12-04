@@ -1,0 +1,43 @@
+Two documents share kind and name in different namespaces; the second one changes. Review finding 2.
+Rule: a traced origin: several candidates, settled by a dyed render.
+-- expect --
+changed: rendered:app|ConfigMap|beta|settings
+unchanged: rendered:app|ConfigMap|alpha|settings
+unreached: rendered:app|ConfigMap|alpha|settings
+fallback: no
+-- app/all.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: settings
+  namespace: alpha
+data:
+  color: blue
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: settings
+  namespace: beta
+data:
+  color: blue
+-- app/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [all.yaml]
+-- commit: app/all.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: settings
+  namespace: alpha
+data:
+  color: blue
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: settings
+  namespace: beta
+data:
+  color: green
