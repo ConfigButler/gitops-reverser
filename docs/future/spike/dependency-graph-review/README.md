@@ -35,7 +35,7 @@ temporary files do not survive every development environment.
 
 ### Patch changes lose the file dependency
 
-In [the graph builder](../../../../internal/manifestanalyzer/depgraph_spike.go), `ChangedNodes` returns
+In [the graph builder](../../../../internal/depgraph/graph.go), `ChangedNodes` returns
 a document node for a changed sparse KRM patch. `buildReads` records the dependency from the patch's
 file node to the build. There is no forward path from that document to the file consumer.
 

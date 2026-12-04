@@ -13,8 +13,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/ConfigButler/gitops-reverser/internal/depgraph"
 	"github.com/ConfigButler/gitops-reverser/internal/git/manifestedit"
-	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 )
 
 // Spike 2.0, step 2 (docs/future/spike-2-0-dependency-graph.md): run a graph-selected check beside
@@ -40,13 +40,13 @@ type graphTouch struct {
 }
 
 // touchOf reads one window's plan alone (base -> after) against the base tree's graph.
-func touchOf(g *manifestanalyzer.DepGraph, base, after plannedTree, target *spikeTarget, events []Event) graphTouch {
+func touchOf(g *depgraph.Graph, base, after plannedTree, target *spikeTarget, events []Event) graphTouch {
 	out := graphTouch{
 		changed: map[string]struct{}{},
 		touched: map[string]struct{}{},
 		reaches: map[string]struct{}{},
 	}
-	for _, n := range manifestanalyzer.ChangedNodes(treeFiles(base), treeFiles(after)) {
+	for _, n := range depgraph.ChangedNodes(treeFiles(base), treeFiles(after)) {
 		out.changed[n] = struct{}{}
 		out.touched[n] = struct{}{}
 		out.reaches[n] = struct{}{}
@@ -74,7 +74,7 @@ func touchOf(g *manifestanalyzer.DepGraph, base, after plannedTree, target *spik
 // objectNodes are the graph nodes that stand for the object an event names, as the GitTarget at
 // path deploys it: a rendered object of a build under path, or a document of a file under path.
 // A namespace on either side must agree; a document without one (a namespace-free base) matches.
-func objectNodes(g *manifestanalyzer.DepGraph, targetPath string, e Event) []string {
+func objectNodes(g *depgraph.Graph, targetPath string, e Event) []string {
 	kind, ns, name := e.Object.GetKind(), e.Object.GetNamespace(), e.Object.GetName()
 	var out []string
 	for id, k := range g.Nodes {
@@ -89,15 +89,15 @@ func objectNodes(g *manifestanalyzer.DepGraph, targetPath string, e Event) []str
 
 // objectIdentity reads the scope (build directory or file), kind, namespace and name off a
 // rendered or document node ID.
-func objectIdentity(id string, k manifestanalyzer.DepNodeKind) (string, string, string, string, bool) {
-	if k == manifestanalyzer.DepRendered {
+func objectIdentity(id string, k depgraph.NodeKind) (string, string, string, string, bool) {
+	if k == depgraph.KindRendered {
 		parts := strings.Split(strings.TrimPrefix(id, "rendered:"), "|")
 		if len(parts) != 4 {
 			return "", "", "", "", false
 		}
 		return parts[0], parts[1], parts[2], parts[3], true
 	}
-	if k != manifestanalyzer.DepDocument {
+	if k != depgraph.KindDocument {
 		return "", "", "", "", false
 	}
 	file, rest, _ := strings.Cut(strings.TrimPrefix(id, "doc:"), "#")
@@ -145,7 +145,7 @@ func (h spikeHarness) graphPair(base plannedTree, a, b spikeWindow) (bool, []str
 	candB, err := h.plan(base, b.target, b.events)
 	require.NoError(h.t, err)
 	start := time.Now()
-	g := manifestanalyzer.BuildDepGraph(treeFiles(base), manifestanalyzer.DepGraphOptions{})
+	g := depgraph.New(treeFiles(base), depgraph.Options{})
 	need, why := graphCheckNeeded(
 		touchOf(g, base, candA.tree, &a.target, a.events),
 		touchOf(g, base, candB.tree, &b.target, b.events))
@@ -157,7 +157,7 @@ func (h spikeHarness) graphIncoming(before, after plannedTree, w spikeWindow) (b
 	h.t.Helper()
 	cand, err := h.plan(before, w.target, w.events)
 	require.NoError(h.t, err)
-	g := manifestanalyzer.BuildDepGraph(treeFiles(before), manifestanalyzer.DepGraphOptions{})
+	g := depgraph.New(treeFiles(before), depgraph.Options{})
 	return graphCheckNeeded(touchOf(g, before, after, nil, nil), touchOf(g, before, cand.tree, &w.target, w.events))
 }
 

@@ -86,23 +86,23 @@ gaps the review found are a provenance edge standing in for a dependency
 The spike's output is the graph itself, and every graph it builds is drawn. The tests write two
 exports per fixture of the [layout corpus](../../test/fixtures/gitops-layouts/README.md):
 
-- a drawing, indexed in [corpus.md](../../internal/manifestanalyzer/testdata/depgraph-spike/corpus.md),
-  with a [legend](../../internal/manifestanalyzer/testdata/depgraph-spike/README.md#how-to-read-a-drawing);
+- a drawing, indexed in [corpus.md](../../internal/depgraph/testdata/corpus.md),
+  with a [legend](../../internal/depgraph/testdata/README.md#how-to-read-a-drawing);
 - a text export listing every edge with the field it was drawn from, which the tests compare.
 
 Start with these drawings:
 
 | Drawing | What it shows |
 | --- | --- |
-| [kustomize-overlays](../../internal/manifestanalyzer/testdata/depgraph-spike/2-rendered/kustomize-overlays.md) | A base read by two overlays; the overlays' transformers and their `images:` and `replicas:` supplies; a remote base marked incomplete |
-| [flux-cluster-inputs](../../internal/manifestanalyzer/testdata/depgraph-spike/3-expanded/flux-cluster-inputs.md) | A Flux bootstrap chain; substitution sources outside the tree that reach one object by value and all three by existence |
-| [flux-monorepo](../../internal/manifestanalyzer/testdata/depgraph-spike/1-desired-state/flux-monorepo.md) | Two clusters' folders in one tree, the largest graph (86 nodes), where the deployment context is missing |
-| [argocd-applicationset-directories](../../internal/manifestanalyzer/testdata/depgraph-spike/3-expanded/argocd-applicationset-directories.md) | A directory generator: a folder controls which Applications exist |
+| [kustomize-overlays](../../internal/depgraph/testdata/2-rendered/kustomize-overlays.md) | A base read by two overlays; the overlays' transformers and their `images:` and `replicas:` supplies; a remote base marked incomplete |
+| [flux-cluster-inputs](../../internal/depgraph/testdata/3-expanded/flux-cluster-inputs.md) | A Flux bootstrap chain; substitution sources outside the tree that reach one object by value and all three by existence |
+| [flux-monorepo](../../internal/depgraph/testdata/1-desired-state/flux-monorepo.md) | Two clusters' folders in one tree, the largest graph (86 nodes), where the deployment context is missing |
+| [argocd-applicationset-directories](../../internal/depgraph/testdata/3-expanded/argocd-applicationset-directories.md) | A directory generator: a folder controls which Applications exist |
 
 A traversal is drawn on top in the [change coverage cases](#where-the-graph-is-wrong). This is the
 smallest one: one base document changes, and both overlays that build on it render a different
 object. Red is the changed node, orange what the graph reaches. The case is
-[base-reaches-overlays](../../internal/manifestanalyzer/testdata/depgraph-spike/coverage/base-reaches-overlays.md).
+[base-reaches-overlays](../../internal/depgraph/testdata/coverage/base-reaches-overlays.md).
 
 ```mermaid
 flowchart LR
@@ -323,9 +323,9 @@ avoided safely.
 
 A throwaway graph builder now runs over every fixture in
 [gitops-layouts](../../test/fixtures/gitops-layouts/README.md). It lives in
-[depgraph_spike.go](../../internal/manifestanalyzer/depgraph_spike.go), nothing on the production
+[graph.go](../../internal/depgraph/graph.go), nothing on the production
 path calls it, and a drawing and a text export per fixture under
-[testdata/depgraph-spike/](../../internal/manifestanalyzer/testdata/depgraph-spike/README.md) are
+[testdata/depgraph-spike/](../../internal/depgraph/testdata/README.md) are
 the diagnostic graph export of step 1. Deleting the `depgraph_spike*` files and that folder
 removes the spike.
 
@@ -348,7 +348,7 @@ All 21 fixtures build in at most 24 ms each, including both kustomize builds per
 dyed). The largest graph, `flux-monorepo`, has 86 nodes and 166 edges.
 
 The findings below each name a fixture; its drawing in
-[corpus.md](../../internal/manifestanalyzer/testdata/depgraph-spike/corpus.md) shows the
+[corpus.md](../../internal/depgraph/testdata/corpus.md) shows the
 relationships the finding describes.
 
 ### Findings
@@ -442,7 +442,7 @@ and the identities of those events. The identities stay touched when the plan al
 nothing, so the #505 window that asks for the base's current tag keeps its dependency. A window
 **reaches** what it touches plus every node the graph says a change to its changed nodes can
 affect. The replan is needed when either window reaches what the other touches; otherwise the
-graph skips it. `ChangedNodes` in [depgraph_spike.go](../../internal/manifestanalyzer/depgraph_spike.go)
+graph skips it. `ChangedNodes` in [graph.go](../../internal/depgraph/graph.go)
 compares two revisions document by document, which is step 1 of [Traversing a change](#traversing-a-change).
 
 | | Pairs | Graph skips | Graph checks, reference dependent | Graph checks, reference independent |
@@ -500,22 +500,22 @@ shared-sources query names those roots, and the reference should compare all of 
 
 The [branch review](spike/dependency-graph-review/README.md) of 2026-12-04 probed the graph with
 small trees and found changes it misses. Each probe is now a case of
-[depgraph_spike_coverage_test.go](../../internal/manifestanalyzer/depgraph_spike_coverage_test.go).
+[coverage_test.go](../../internal/depgraph/coverage_test.go).
 A case mutates one input and renders every root before and after. It then compares the outputs
 that changed with what the graph reaches from the changed nodes. An output also counts as covered
 when its build is reached, because rebuilding finds every output. Each case writes a drawing with
 the traversal marked; the
-[case index](../../internal/manifestanalyzer/testdata/depgraph-spike/coverage/README.md) links
+[case index](../../internal/depgraph/testdata/coverage/README.md) links
 them all.
 
 | Case | The change | Outputs changed | Graph reaches | Missed |
 | --- | --- | --- | --- | --- |
-| [base-reaches-overlays](../../internal/manifestanalyzer/testdata/depgraph-spike/coverage/base-reaches-overlays.md) | A base document | Both overlays' objects | Both | None |
-| [sibling-document](../../internal/manifestanalyzer/testdata/depgraph-spike/coverage/sibling-document.md) | One of two documents in a file | Its own object | Its own object | None |
-| [patch-change](../../internal/manifestanalyzer/testdata/depgraph-spike/coverage/patch-change.md) | A patch's value | The patched object | Nothing | The patched object |
-| [namespace-collision](../../internal/manifestanalyzer/testdata/depgraph-spike/coverage/namespace-collision.md) | `beta/settings`, beside `alpha/settings` in one file | `beta/settings` | Nothing | `beta/settings` |
-| [prefix-collision](../../internal/manifestanalyzer/testdata/depgraph-spike/coverage/prefix-collision.md) | `web`, rendered as `prod-web` beside a document named `prod-web` | `prod-web` | Nothing | `prod-web` |
-| [replacement-source](../../internal/manifestanalyzer/testdata/depgraph-spike/coverage/replacement-source.md) | A `replacements` source | The source and its target | The source | The target |
+| [base-reaches-overlays](../../internal/depgraph/testdata/coverage/base-reaches-overlays.md) | A base document | Both overlays' objects | Both | None |
+| [sibling-document](../../internal/depgraph/testdata/coverage/sibling-document.md) | One of two documents in a file | Its own object | Its own object | None |
+| [patch-change](../../internal/depgraph/testdata/coverage/patch-change.md) | A patch's value | The patched object | Nothing | The patched object |
+| [namespace-collision](../../internal/depgraph/testdata/coverage/namespace-collision.md) | `beta/settings`, beside `alpha/settings` in one file | `beta/settings` | Nothing | `beta/settings` |
+| [prefix-collision](../../internal/depgraph/testdata/coverage/prefix-collision.md) | `web`, rendered as `prod-web` beside a document named `prod-web` | `prod-web` | Nothing | `prod-web` |
+| [replacement-source](../../internal/depgraph/testdata/coverage/replacement-source.md) | A `replacements` source | The source and its target | The source | The target |
 
 In every missed case the graph's incomplete list is empty, so nothing would fall back to a full
 check. The test records the misses as known gaps: it fails when a miss appears or disappears, so
@@ -525,7 +525,7 @@ a fix must update the case and this table together.
 from the document, and a document's only outgoing edges are provenance: "kustomize reports me as
 the origin of this object". The build's dependency on the input is drawn from the file, which the
 traversal never visits. The drawings show it: in
-[patch-change](../../internal/manifestanalyzer/testdata/depgraph-spike/coverage/patch-change.md)
+[patch-change](../../internal/depgraph/testdata/coverage/patch-change.md)
 the file box `app/patch.yaml` has an arrow to the build, and the document inside it has none.
 
 - A **patch** is not the origin of anything, so its document has no edges at all.
@@ -544,11 +544,11 @@ itself incomplete. The first rule costs precision only where a build does more t
 the document through, which keeps the G1 and G2 skips of step 2 for plain kustomize folders.
 
 **The gap is in the corpus too.** The patch documents of
-[kustomize-overlays](../../internal/manifestanalyzer/testdata/depgraph-spike/2-rendered/kustomize-overlays.md)
-and [flux-monorepo](../../internal/manifestanalyzer/testdata/depgraph-spike/1-desired-state/flux-monorepo.md)
+[kustomize-overlays](../../internal/depgraph/testdata/2-rendered/kustomize-overlays.md)
+and [flux-monorepo](../../internal/depgraph/testdata/1-desired-state/flux-monorepo.md)
 have no outgoing edge: a change to either overlay's patch reaches nothing. Step 2's sweep wrote
 no patch, so it could not see this. A related silence: in
-[repo-per-environment](../../internal/manifestanalyzer/testdata/depgraph-spike/1-desired-state/repo-per-environment.md)
+[repo-per-environment](../../internal/depgraph/testdata/1-desired-state/repo-per-environment.md)
 no deployer binds to the tree, so all 19 documents have no consumer, and the graph does not list
 that as incomplete. A document with no known consumer means the applier is unknown, not that the
 document affects nothing.
@@ -703,11 +703,11 @@ tests.
 
 | File | What it holds |
 | --- | --- |
-| [depgraph_spike.go](../../internal/manifestanalyzer/depgraph_spike.go) | The graph: node and edge kinds, `BuildDepGraph`, `Dependents`, `Sources`, `Explain`, `ChangedNodes`, the deployer readers, the text export |
-| [depgraph_spike_mermaid.go](../../internal/manifestanalyzer/depgraph_spike_mermaid.go) | The drawing: `WriteDepGraphMermaid`, and `DepGraphView` to mark a traversal on it |
-| [depgraph_spike_test.go](../../internal/manifestanalyzer/depgraph_spike_test.go) | The corpus golden test and the assertions on overlays, cluster inputs and directory generators |
-| [depgraph_spike_coverage_test.go](../../internal/manifestanalyzer/depgraph_spike_coverage_test.go) | Change coverage: each case mutates one input, renders every root, and records the outputs the graph misses |
-| [testdata/depgraph-spike/](../../internal/manifestanalyzer/testdata/depgraph-spike/README.md) | A drawing and a text export per fixture, and a drawing per coverage case: read these to review a change to the graph |
+| [graph.go](../../internal/depgraph/graph.go) | The graph: node and edge kinds, `BuildDepGraph`, `Dependents`, `Sources`, `Explain`, `ChangedNodes`, the deployer readers, the text export |
+| [mermaid.go](../../internal/depgraph/mermaid.go) | The drawing: `WriteDepGraphMermaid`, and `DepGraphView` to mark a traversal on it |
+| [graph_test.go](../../internal/depgraph/graph_test.go) | The corpus golden test and the assertions on overlays, cluster inputs and directory generators |
+| [coverage_test.go](../../internal/depgraph/coverage_test.go) | Change coverage: each case mutates one input, renders every root, and records the outputs the graph misses |
+| [testdata/depgraph-spike/](../../internal/depgraph/testdata/README.md) | A drawing and a text export per fixture, and a drawing per coverage case: read these to review a change to the graph |
 | [depgraph_selection_spike_test.go](../../internal/git/depgraph_selection_spike_test.go) | Step 2: the graph check beside the reference, on pairs, incoming commits and the sweep |
 | [planned_output_spike_test.go](../../internal/git/planned_output_spike_test.go), [planned_candidate.go](../../internal/git/planned_candidate.go) | The first spike's reference: `pair`, `incoming`, `planCandidate` |
 | [rendered_view.go](../../internal/manifestanalyzer/rendered_view.go) | What a tree deploys, keyed by root or file, group, kind, namespace and name |
