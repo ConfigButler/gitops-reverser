@@ -126,3 +126,21 @@ func TestParseDocumentsKeepsDocumentsAfterAnEmptyOne(t *testing.T) {
 	}
 	assert.Equal(t, []string{"doc:all.yaml#ConfigMap/a", "doc:all.yaml#ConfigMap/b"}, ids)
 }
+
+// Without renders there is no provenance: a document reaches the build that reads it, and through
+// it every build above. The graph has no rendered objects to reach.
+func TestStructureOnlyReachesTheBuild(t *testing.T) {
+	before := coverageFiles(map[string]string{
+		"base/kustomization.yaml": coverageKustomization + "resources: [settings.yaml]\n",
+		"base/settings.yaml":      coverageConfigMap("settings", "", "blue"),
+		"prod/kustomization.yaml": coverageKustomization + "namespace: prod\nresources: [../base]\n",
+	})
+	g := New(before, Options{StructureOnly: true})
+	for id, kind := range g.Nodes {
+		assert.NotEqual(t, KindRendered, kind, "%s: a structure-only graph renders nothing", id)
+	}
+	reached, gaps := Reach([]string{"doc:base/settings.yaml#ConfigMap/settings"}, g)
+	assert.Empty(t, gaps)
+	assert.Contains(t, reached, "build:base")
+	assert.Contains(t, reached, "build:prod")
+}

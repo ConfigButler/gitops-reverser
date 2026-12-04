@@ -82,6 +82,11 @@ func (b *builder) routeDocuments() {
 				b.g.edge(d.id, build, EdgeMayInfluence, r.field+" (read for its content)")
 				continue
 			}
+			if b.opts.StructureOnly {
+				// No render, so no provenance: the document reaches the build that reads it.
+				b.g.edge(d.id, build, EdgeMayInfluence, "resources (structure only)")
+				continue
+			}
 			for _, dir := range b.crossObjectChain(r.entry) {
 				b.g.edge(d.id, b.g.node(KindBuild, dir), EdgeMayInfluence,
 					"resources, through "+dir+" ("+strings.Join(b.crossObject[dir], ", ")+")")

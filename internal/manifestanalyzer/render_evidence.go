@@ -3,7 +3,12 @@
 package manifestanalyzer
 
 import (
+	"fmt"
+	"path"
+	"reflect"
+
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/kustomize/kyaml/filesys"
 	"sigs.k8s.io/yaml"
 
 	"github.com/ConfigButler/gitops-reverser/internal/git/manifestedit"
@@ -19,7 +24,69 @@ import (
 type TreeRenderer struct {
 	files []manifestedit.FileContent
 	kusts map[string]*kustomizationDoc
-	dye   *dyePlan
+	// parsed is every kustomization of files, NotABuild ones included, as the renderer's own
+	// refusals read them: parsed once, not once per root.
+	parsed map[string]*kustomizationDoc
+	dye    *dyePlan
+	// plain and dyed hold the tree, and the tree with the dye, ready to build: a render swaps
+	// the root's kustomization in and out instead of copying the tree for every root.
+	plain, dyed *preparedTree
+}
+
+// preparedTree is one variant of the tree, written once into an in-memory filesystem. Reusing it
+// is safe because build runs kustomize with plugins and Helm disabled, so nothing is written to the
+// filesystem but the root files render swaps and restores. A TreeRenderer is not for concurrent use.
+type preparedTree struct {
+	input []manifestedit.FileContent
+	kusts map[string]*kustomizationDoc
+	fSys  filesys.FileSystem
+	// err is why the tree could not be written; every render reports it, as renderRootWith
+	// would for each root.
+	err error
+	// roots maps a directory to its kustomization files and their content.
+	roots map[string][]manifestedit.FileContent
+}
+
+func prepareTree(input []manifestedit.FileContent, kusts map[string]*kustomizationDoc) *preparedTree {
+	t := &preparedTree{input: input, kusts: kusts, roots: map[string][]manifestedit.FileContent{}}
+	t.fSys, t.err = treeFilesystem(input, "")
+	for _, f := range input {
+		if rel := filepathToSlash(f.Path); isKustomizationFile(rel) {
+			dir := slashDir(rel)
+			t.roots[dir] = append(t.roots[dir], manifestedit.FileContent{Path: rel, Content: f.Content})
+		}
+	}
+	return t
+}
+
+// render builds dir as renderParsed does, with the root's kustomization files asking for
+// provenance for the length of the build only.
+func (t *preparedTree) render(dir string) ([]renderedObject, error) {
+	if t.err != nil {
+		return nil, t.err
+	}
+	if err := refuseBeforeBuild(t.kusts, dir); err != nil {
+		return nil, err
+	}
+	for _, f := range t.roots[dir] {
+		content, err := rootWithBuildMetadata(f.Path, f.Content)
+		if err != nil {
+			return nil, err
+		}
+		if err := t.fSys.WriteFile(path.Join(renderMountPoint, f.Path), content); err != nil {
+			return nil, fmt.Errorf("%s: %w", f.Path, err)
+		}
+	}
+	defer func() {
+		for _, f := range t.roots[dir] {
+			_ = t.fSys.WriteFile(path.Join(renderMountPoint, f.Path), f.Content)
+		}
+	}()
+	resMap, err := build(t.fSys, path.Join(renderMountPoint, dir))
+	if err != nil {
+		return nil, fmt.Errorf("kustomize build: %w", err)
+	}
+	return collectRendered(resMap, dir)
 }
 
 // TreeRenderOptions tune what counts as a build.
@@ -63,16 +130,68 @@ type Transformation struct {
 
 // NewTreeRenderer prepares the builds of a tree. Nothing renders until Render is called.
 func NewTreeRenderer(files []manifestedit.FileContent, opts TreeRenderOptions) *TreeRenderer {
-	kusts := parseKustomizations(files)
-	if opts.NotABuild != nil {
-		content := contentByPath(files)
-		for dir, k := range kusts {
-			if opts.NotABuild(k.path, content[k.path]) {
-				delete(kusts, dir)
-			}
+	parsed := parseKustomizations(files)
+	kusts := make(map[string]*kustomizationDoc, len(parsed))
+	content := contentByPath(files)
+	for dir, k := range parsed {
+		if opts.NotABuild == nil || !opts.NotABuild(k.path, content[k.path]) {
+			kusts[dir] = k
 		}
 	}
-	return &TreeRenderer{files: files, kusts: kusts, dye: planDye(files)}
+	return &TreeRenderer{files: files, kusts: kusts, parsed: parsed, dye: planDye(files)}
+}
+
+// parsedWith is the tree's kustomizations with replace layered over the files: those replace
+// rewrites are parsed again, against the replaced tree; the rest are the ones parsed already.
+func (r *TreeRenderer) parsedWith(
+	input []manifestedit.FileContent, replace map[string][]byte,
+) map[string]*kustomizationDoc {
+	var rewritten []string
+	for p := range replace {
+		if isKustomizationFile(p) {
+			rewritten = append(rewritten, p)
+		}
+	}
+	if len(rewritten) == 0 {
+		return r.parsed
+	}
+	out := make(map[string]*kustomizationDoc, len(r.parsed))
+	for dir, k := range r.parsed {
+		out[dir] = k
+	}
+	tree := contentByPath(input)
+	for _, p := range rewritten {
+		if content, ok := tree[p]; ok {
+			doc, _ := parseKustomization(content, p, tree)
+			out[slashDir(p)] = doc
+		}
+	}
+	return out
+}
+
+// render builds dir over files with replace layered over them. The tree as it is and the dyed
+// tree are prepared once and reused; any other counterfactual is written afresh.
+func (r *TreeRenderer) render(dir string, replace map[string][]byte) ([]renderedObject, error) {
+	switch {
+	case len(replace) == 0:
+		if r.plain == nil {
+			r.plain = prepareTree(r.files, r.parsed)
+		}
+		return r.plain.render(dir)
+	case sameReplacement(replace, r.dye.replace):
+		if r.dyed == nil {
+			input := replacedFiles(r.files, replace)
+			r.dyed = prepareTree(input, r.parsedWith(input, replace))
+		}
+		return r.dyed.render(dir)
+	}
+	input := replacedFiles(r.files, replace)
+	return renderParsed(input, r.parsedWith(input, replace), dir)
+}
+
+// sameReplacement reports whether two replacement maps are the same map.
+func sameReplacement(a, b map[string][]byte) bool {
+	return len(a) > 0 && reflect.ValueOf(a).UnsafePointer() == reflect.ValueOf(b).UnsafePointer()
 }
 
 // Builds maps every kustomization directory of the tree to its kustomization file.
@@ -113,13 +232,13 @@ func (r *TreeRenderer) RenderTargets() []string {
 
 // Render builds dir and attributes the images: and replicas: values of what it produces.
 func (r *TreeRenderer) Render(dir string) ([]RenderedEvidence, error) {
-	objects, err := renderRoot(r.files, dir)
+	objects, err := r.render(dir, nil)
 	if err != nil {
 		return nil, err
 	}
 	var attribution map[chainKey]*RenderedOverrides
 	if len(r.dye.replace) > 0 {
-		dyed, dyeErr := renderRootWith(r.files, dir, r.dye.replace)
+		dyed, dyeErr := r.render(dir, r.dye.replace)
 		attribution = attributeRoot(objects, dyed, dyeErr, r.dye)
 	}
 	out := evidenceOf(objects)
@@ -133,7 +252,7 @@ func (r *TreeRenderer) Render(dir string) ([]RenderedEvidence, error) {
 // it names. It attributes no overrides. A caller dyes the inputs it wants to trace and reads
 // the dye off the result.
 func (r *TreeRenderer) RenderWith(dir string, replace map[string][]byte) ([]RenderedEvidence, error) {
-	objects, err := renderRootWith(r.files, dir, replace)
+	objects, err := r.render(dir, replace)
 	if err != nil {
 		return nil, err
 	}

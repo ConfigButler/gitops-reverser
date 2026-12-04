@@ -118,6 +118,11 @@ type Options struct {
 	SelfURLs []string
 	// Targets are the GitTargets that read folders of this tree.
 	Targets []Target
+	// StructureOnly builds the graph without rendering anything: files, documents, kustomization
+	// references and deployers, but no rendered objects and no provenance. Every document a build
+	// reads then reaches the whole build, which is sound and less precise. It is the cheap graph
+	// the plan's measurements compare with the rendered one.
+	StructureOnly bool
 }
 
 // Target is a GitTarget as the graph sees it: a consumer of one folder.

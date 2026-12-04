@@ -109,6 +109,25 @@ both in the graph's parse and in `RenderedView`. The writer does not pair the tw
 writing the generator's document splitter. Held by `TestParseDocumentsKeepsDocumentsAfterAnEmptyOne`
 and `TestRenderedView_EmptyDocumentKeepsTheLast`.
 
+**"A window's writes can be planned as they arrived."** The reference planned a window's events
+as one batch, in arrival order. Handed a delete and a recreate of one object, `planBatch` deletes
+the file and drops the recreate. The branch worker never does this: `openWindow.add` keeps one
+write per object, the last, so a window commits the recreate. The harness now plans a window the
+same way (`lastWritePerObject`), while the arrival-order reference still commits each write. Found
+by the model test. Held by `TestLastWritePerObject`.
+
+**"A plain document is deployed from its file."** The reference's view keyed a plain document by
+the file holding it. A delete and a recreate move an object from `teams/b/settings.yaml` to
+`teams/b/team-b/configmaps/settings.yaml`, and the view called the same object a different
+deployment. A folder's deployer applies every file of the folder, so the harness keys a plain
+document by its identity. Found by the model test. Held by `TestDeployedKey`.
+
+**"A render costs one kustomize build."** Each render through the analyzer's seam parsed every
+kustomization of the tree and wrote the whole tree into a new in-memory filesystem, so the cost of
+building a graph grew with roots times files: 8.8 s for 1,808 files. Found by the measurements and
+a CPU profile. `TreeRenderer` now parses once and keeps one prepared filesystem per variant: 1.2 s.
+Held by `TestTreeRenderer_ReusedTreeRendersAsFresh` and every corpus export, which did not change.
+
 **"76 ms against 1.17 s is the graph's speedup."** The graph's timer starts after both candidates
 are planned, as if plans were cached; the reference's time includes planning. The ratio is not an
 end-to-end speedup. Found by the review.
@@ -171,6 +190,9 @@ writer uses, still lists them. Held by `component-replacement`.
   whole, a base field an overlay shadows, and a cluster input whose existence gates an apply.
   Every one of those outputs is one a re-render of the reached builds, compared object by object,
   would settle.
+- **The writer renders per root too.** The writer's own `renderRoot` still parses and writes the
+  whole scan for each root. In a `GitTarget` with many roots that may cost what the graph's seam
+  did; it has not been measured.
 - **What the oracle does not render.** Helm releases, Flux `patches` and `images` on a
   `Kustomization`, and substitution from cluster objects. Nine fixtures show it no changed output.
 - **The analyzer's `renderTargets` lists components.** It costs the writer nothing today, because
@@ -194,6 +216,11 @@ writer uses, still lists them. Held by `component-replacement`.
   in this environment. Preview them with the Mermaid extension the workspace recommends, or on
   GitHub, after changing the drawing code.
 - The repository has no `nolint` for `gocognit` or `cyclop`: split a function instead.
+- A loop over `manifestedit.DocumentBody` splits the file again for every index, which is
+  quadratic in the documents of a file. Use `manifestedit.DocumentBodies`.
+- `planBatch` assumes one write per object. The live path guarantees it (`openWindow.add`, or one
+  event per request); a new caller, like the spike's candidate, must collapse a window's writes
+  first, or a delete followed by a recreate loses the recreate.
 - A kustomize-rendered object can hold Go `int` values, and `unstructured.DeepCopy` panics on
   them. Copy such an object through JSON.
 - `golangci-lint`'s `recvcheck` refuses a type with both pointer and value receivers.

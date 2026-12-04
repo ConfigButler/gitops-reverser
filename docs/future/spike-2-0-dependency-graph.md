@@ -3,7 +3,7 @@
 Status: proposed follow-up to the
 [planned-output spike](commit-window-use-cases.md#first-results-2026-12-03).
 This document describes a design to investigate. The graph and the additional editing capabilities
-below are not implemented by this proposal. Steps 1 and 2 of
+below are not implemented by this proposal. Steps 1 to 4 of
 [What Spike 2.0 must demonstrate](#what-spike-20-must-demonstrate) have run as experimental code in
 the package [internal/depgraph](../../internal/depgraph/graph.go), which nothing on the production
 path calls yet: see [Progress](#progress), the [First results](#first-results-2026-12-04), and
@@ -16,9 +16,12 @@ coverage cases hold it to the rules in
 including the gaps a [branch review](spike/dependency-graph-review/README.md) found. A generator
 then changes every fixture of the corpus in 1,739 ways, renders every root and every deployer
 before and after, and finds every changed output covered
-([Change coverage over the corpus](#change-coverage-over-the-corpus)). No rule lets the graph skip
-work yet: that is [step 5](#what-spike-20-must-demonstrate), and the plan under [Next](#next) says
-what comes first. What the spike learned along the way, including the assumptions it had to
+([Change coverage over the corpus](#change-coverage-over-the-corpus)). A randomized model of three
+or four windows found no unsafe skip in 200 scenarios ([Model tests](#model-tests)), and the
+graph of 1,808 files builds in 134 ms without renders and 1.2 s with them
+([Performance](#performance)). No rule lets the graph skip work yet: that is
+[step 5](#what-spike-20-must-demonstrate), which the plan's gating items no longer hold back
+([Next](#next)). What the spike learned along the way, including the assumptions it had to
 correct, is in [the knowledge file](spike/dependency-graph-knowledge.md).
 
 ## The proposal
@@ -320,8 +323,8 @@ avoided safely.
 | 1. Relationships, queries, explanations, export | Done for the layout corpus, with a drawing per fixture | [What the graph looks like](#what-the-graph-looks-like) |
 | 2. Graph-selected checks beside the reference | Ran on the first spike's pairs, a 30-pair sweep and eleven incoming commits; the reference now replans every incoming commit | [Step 2](#step-2-graph-selected-checks-beside-the-reference) |
 | 2. Change coverage | Thirteen hand-written cases, five checking precision, and 1,739 generated over the corpus, deployer renders included; all covered | [How the graph decides what a change reaches](#how-the-graph-decides-what-a-change-reaches), [Change coverage over the corpus](#change-coverage-over-the-corpus) |
-| 3. Model tests | Not started; the sweep is a small fixed model | [Next](#next), item 4 |
-| 4. Measurements | Graph build time per fixture, and one synthetic benchmark from the review | [Performance](#performance), [Next](#next) item 5 |
+| 3. Model tests | 200 random scenarios of three or four windows: no unsafe skip, and every set the graph skips pairwise composes | [Model tests](#model-tests) |
+| 4. Measurements | Build, retained memory, update and traversal, structure only and rendered, up to 1,808 files | [Performance](#performance) |
 | 5. Selective revalidation | Not started; G1 and G2 are the proven candidates | [A repository graph kept in memory](#a-repository-graph-kept-in-memory) |
 | 6. One additional editing case | Not started | [Editing additional sources](#editing-additional-sources) |
 
@@ -660,6 +663,40 @@ which it does not render. `repo-per-environment` holds no deployer, so every fil
 `mixed-and-hostile` binds its one Flux `Kustomization` to a repository the tree does not name.
 Coverage there holds only for what the graph itself draws.
 
+### Model tests
+
+[depgraph_model_spike_test.go](../../internal/git/depgraph_model_spike_test.go) is step 3. Each
+scenario starts from one mixed tree with five `GitTarget`s: a base and its overlay, pinned or not,
+a kustomize folder, and two plain folders, one with a file of two documents. It draws three or four
+windows, each holding one or two writes for one target, from an alphabet of value changes, no-op
+intents, deletes, recreates and creates that append to a kustomization. The writes arrive
+interleaved in a random order. Three properties are checked against committing every write in
+arrival order:
+
+- **Pairs.** The graph never skips a pair the reference calls dependent.
+- **Three or more windows.** For every set whose pairs the graph all skips, every close order
+  commits each window's change as it would alone, and deploys what the arrival order deploys. The
+  graph decides pairs only, so this is where its answer could fail to compose.
+- **Incoming commits.** One of eight commits per scenario (value changes, a removal, and the
+  discovery files a read set cannot see) is checked against every window.
+
+Sixteen scenarios run with `go test`; `DEPGRAPH_MODEL_SCENARIOS` raises the count. With 200:
+
+| | Checked | Graph skips | Graph checks, reference dependent | Graph checks, reference independent |
+| --- | --- | --- | --- | --- |
+| Pairs | 855 | 531 | 113 | 211 |
+| Incoming commit and window | 685 | 429 | | |
+| Sets of three or more skipped whole | 145, all composed | | | |
+
+No skip was unsafe. The model found two errors in the reference, not in the graph. The reference
+planned a window's writes as they arrived, while the branch worker keeps the last write per object:
+`planBatch` given a delete and a recreate of one object drops the recreate, which the live path
+never asks of it. And it keyed a plain document by its file, so the recreated object, written to
+another file of the same folder, counted as a different deployment. Both are in
+[the knowledge file](spike/dependency-graph-knowledge.md). Not yet in the model: changes to a
+`GitTarget`'s own configuration, such as its namespace policy, and windows on more than one
+branch.
+
 ### Performance
 
 The review measured `BuildDepGraph` over 1,000 synthetic `ConfigMap`s split across 1, 10 and 100
@@ -673,9 +710,49 @@ render roots, with no bases, patches or overrides
 | 100 | 369 ms | 303 MB |
 
 These are three iterations on a machine running other tests, and allocation is cumulative, not
-retained memory. They support the structure-first, render-on-demand design under
-[A repository graph kept in memory](#a-repository-graph-kept-in-memory). They do not measure
-incremental updates, retained size, or admission latency, which remain step 4.
+retained memory.
+
+[measure_test.go](../../internal/depgraph/measure_test.go) measures a repository shaped like
+`flux-monorepo`, scaled up: every app has a base of a Deployment and five ConfigMaps read by a
+staging and a production overlay (production pins the tag), and each of two cluster folders holds a
+Flux `Kustomization` per app with a `targetNamespace` and an inline variable. "Structure only" is
+`Options.StructureOnly`: files, documents, kustomization references and deployers, no render. An
+update replays one value change in one base: `ChangedNodes`, the graph of the tree after it, and
+`Reach` over both. `DEPGRAPH_MEASURE=1 go test ./internal/depgraph -run TestMeasureGraph -v`
+prints the table; it was taken on an idle 16-core devcontainer.
+
+| Apps | Files | Mode | Nodes | Edges | Build | Retained heap | Changed nodes | Graph after | Reach |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 10 | 98 | structure only | 238 | 376 | 6 ms | 0.2 MB | 72 µs | 5 ms | 3 µs |
+| 10 | 98 | rendered | 382 | 1,256 | 67 ms | 0.5 MB | 84 µs | 67 ms | 3 µs |
+| 50 | 458 | structure only | 1,118 | 1,776 | 29 ms | 0.6 MB | 259 µs | 29 ms | 3 µs |
+| 50 | 458 | rendered | 1,822 | 6,136 | 324 ms | 2.0 MB | 163 µs | 281 ms | 4 µs |
+| 200 | 1,808 | structure only | 4,418 | 7,026 | 134 ms | 3.0 MB | 341 µs | 121 ms | 4 µs |
+| 200 | 1,808 | rendered | 7,222 | 24,436 | 1.22 s | 7.7 MB | 307 µs | 1.18 s | 5 µs |
+
+What it says:
+
+- **Renders are the cost, and they are per root.** A rendered build is about 3 ms per render root
+  (two kustomize builds each, plain and dyed), ten times the structure-only build. Naming what
+  changed and walking both graphs take microseconds to a third of a millisecond. An update that
+  rebuilds the whole graph after a commit costs a full build; one that renders only the roots the
+  commit reaches costs those roots, which is what an incremental update must deliver.
+- **Retained memory is small.** 7.7 MB for 1,808 files rendered, 3.0 MB structure only.
+- **The structure-only graph is safe, and only somewhat less precise.** Over the corpus it misses
+  nothing; it re-checks 4,108 unchanged outputs against 3,603 for the rendered graph, and 240
+  mutations are exact against 337. A structure-only graph per branch, rendering on demand, is a
+  realistic first production step.
+- **The traced origin costs about 45%.** With each app's ConfigMaps in one file, every overlay
+  renders a third time to settle origins: 438 ms against 301 ms for 50 apps.
+
+The first run of this table grew faster than the tree: 8.8 s for 200 apps. Three costs in the
+render seam were per root rather than per tree: every render parsed every kustomization of the
+tree again, wrote the whole tree into a new in-memory filesystem, and the dyed render reparsed every
+dyed kustomization. `TreeRenderer` now parses once and keeps the plain and the dyed tree in one
+filesystem each, swapping only the root's kustomization in for a build. Splitting a file into its
+documents one index at a time was quadratic too; `manifestedit.DocumentBodies` splits once. The
+writer's own render path is unchanged: it renders a `GitTarget`'s roots the same way, and whether it
+has the same cost in a folder with many roots is a separate question.
 
 ## A repository graph kept in memory
 
@@ -718,7 +795,7 @@ whole branch, so the graph reads nothing the worker does not already hold.
 
 | Watch | Why | Guards |
 | --- | --- | --- |
-| **Cost.** Rendering every root of a large repository is the expensive part. | Build the structure eagerly: files, documents, kustomization references and deployer references need no render. Render a root only when a question needs it, memoized by its input hash, so a commit invalidates only the region it reaches. This is step 4, not measured yet. | 1, 2, 5 |
+| **Cost.** Rendering every root of a large repository is the expensive part. | Build the structure eagerly: files, documents, kustomization references and deployer references need no render. Render a root only when a question needs it, memoized by its input hash, so a commit invalidates only the region it reaches. Measured under [Performance](#performance): about 3 ms per root rendered, and 134 ms for 1,808 files without renders. | 1, 2, 5 |
 | **Tenancy.** `GitTarget`s of different teams share a branch. | The graph may read across them, but a status message or an explanation must name only what its reader may see. The analyzer already separates read scope from the write jail; the graph keeps that split. | 3, 4 |
 | **Trust.** An incomplete region must not skip work, and a region the graph believes complete can still be wrong. | A failed build, an unresolved binding, a cluster input, an unenumerable generator or a file no build, deployer or GitTarget reads is a gap, and a change that reaches one falls back to today's conservative path. Two properties keep running beside every use that skips work: never skip a pair the reference calls dependent, and every output a mutation changes is reached (change coverage). | 1, 5 |
 | **Deployment context.** Same-named objects in two cluster folders resolve to each other. | The spike resolves to the nearest candidate in the tree as a stopgap. A graph spanning several clusters' folders needs objects and cluster inputs keyed by the cluster they live on (Next, item 6). | 2, 3 |
@@ -733,17 +810,18 @@ whole branch, so the graph reads nothing the worker does not already hold.
 2. Warnings when a `GitTarget`'s folder is consumed by a deployer that substitutes or transforms
    it (use 2). This closes the writer gap the cluster-input fixtures exposed.
 3. Only then let the graph skip replans, for the G1 and G2 rules step 2 proved, with the reference
-   check and the coverage cases kept as the safeguard (step 5). This waits for items 1 to 5 under
-   [Next](#next): broad coverage, the reference's open questions, and the measurements.
+   check and the coverage cases kept as the safeguard (step 5). Items 1 to 5 under [Next](#next),
+   which this waited for, are done.
 
-The measurement that decides whether step 1 of this order is cheap enough: graph build time and
-retained memory on a large repository, structure only against fully rendered, and the time to
-update the graph for one commit.
+The measurement that decided whether step 1 of this order is cheap enough is under
+[Performance](#performance): a structure-only graph of 1,808 files builds in 134 ms and holds
+3 MB, and walking a commit's reach takes microseconds. Its coverage holds over the corpus.
 
 ### Next
 
-The plan as of 2026-12-04, in order. Items 1 to 5 gate step 5, the first use that skips work;
-items 6 to 10 can run beside them.
+The plan as of 2026-12-04, in order. Items 1 to 5 gated step 5, the first use that skips work, and
+are done; what is left of them is noted. Items 6 to 10 can run beside step 5, and item 11 is the
+precision the measurements point at.
 
 1. **Generate coverage over the corpus.** Done: 1,739 mutations, all covered; see
    [Change coverage over the corpus](#change-coverage-over-the-corpus).
@@ -754,13 +832,10 @@ items 6 to 10 can run beside them.
 3. **Settle the reference's open questions.** Done: a file a kustomization does not list is not
    deployed, so the window in the open question is influenced, and the reference compares the
    whole tree's render roots.
-4. **Model tests (step 3).** Add the sweep to a randomized model with interleaved writes, three or
-   more windows, no-op intents, delete and recreate, and discovery files, checked against arrival
-   order.
-5. **Measure (step 4).** A large repository: structure-only and fully rendered build time,
-   retained memory, and the update for one commit; the traced-origin render separately, since it
-   runs only for files holding several documents of one kind. Start from the review's benchmark,
-   and add shared bases and deployers to it.
+4. **Model tests (step 3).** Done: see [Model tests](#model-tests). Open: `GitTarget`
+   configuration changes.
+5. **Measure (step 4).** Done: see [Performance](#performance). Open: an incremental update that
+   renders only the roots a commit reaches, and the writer's own per-root render cost.
 6. **Deployment context.** Key deployed objects and cluster inputs by the cluster they live on,
    derived from the bootstrap chain and the destination, and drop the nearest-in-tree heuristic.
 7. **Bindings.** Bind deployers through `FluxClaim` and `ArgoCDClaim` rather than URLs the caller
@@ -772,6 +847,10 @@ items 6 to 10 can run beside them.
    credentials, before a graph depends on their values rather than their existence.
 10. **The analyzer's render targets.** Decide in a separate change whether the writer's
     `renderTargets` should drop `kind: Component` directories, as the graph's seam does.
+11. **Settle by re-rendering.** Every unchanged output the corpus run re-checks is one a re-render
+    of the reached builds would settle, by comparing object by object and stopping where the two
+    revisions agree. It needs the incremental update of item 5, and it subsumes the re-render
+    rule of item 8.
 
 ## Continuing this spike
 
@@ -809,6 +888,8 @@ writer does not use.
 | [corpus_coverage_test.go](../../internal/depgraph/corpus_coverage_test.go), [mutations_test.go](../../internal/depgraph/mutations_test.go), [deployer_oracle_test.go](../../internal/depgraph/deployer_oracle_test.go) | Change coverage over the corpus: the mutation generator, the oracle that renders roots and models deployers, and the precision summary |
 | [testdata/](../../internal/depgraph/testdata/README.md) | A drawing and a text export per fixture, and a drawing per coverage case: read these to review a change to the graph |
 | [depgraph_selection_spike_test.go](../../internal/git/depgraph_selection_spike_test.go) | Step 2: the graph check beside the reference, on pairs, incoming commits and the sweep |
+| [depgraph_model_spike_test.go](../../internal/git/depgraph_model_spike_test.go) | Step 3: random scenarios of three or four windows, pairs, sets and incoming commits |
+| [measure_test.go](../../internal/depgraph/measure_test.go) | Step 4: the synthetic repository, `BenchmarkNew`, `BenchmarkUpdate`, and the measurement table |
 | [planned_output_spike_test.go](../../internal/git/planned_output_spike_test.go), [planned_candidate.go](../../internal/git/planned_candidate.go) | The first spike's reference: `pair`, `incoming`, `planCandidate` |
 | [rendered_view.go](../../internal/manifestanalyzer/rendered_view.go) | What a tree deploys, keyed by root or file, group, kind, namespace and name |
 
@@ -818,6 +899,9 @@ writer does not use.
 go test ./internal/depgraph
 go test ./internal/depgraph -update  # rewrite exports and drawings; read the diff
 go test ./internal/git -run 'DepGraphSelectionSpike|PlannedOutputSpike' -v           # the step 2 table is in the log
+DEPGRAPH_MODEL_SCENARIOS=200 go test ./internal/git -run DepGraphSelectionSpike_Model -v  # step 3, about 3 minutes
+DEPGRAPH_MEASURE=1 go test ./internal/depgraph -run TestMeasureGraph -v              # step 4's table
+go test ./internal/depgraph -run '^$' -bench 'BenchmarkNew|BenchmarkUpdate'
 task gitops-layouts-baseline   # after adding or changing a layout fixture; CI fails on a stale support-today.md
 ```
 

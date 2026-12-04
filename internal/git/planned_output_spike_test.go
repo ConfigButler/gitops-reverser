@@ -81,8 +81,29 @@ func spikeWorker() *BranchWorker {
 	}
 }
 
+// plan plans a window's writes as the branch worker commits them: one write per object, the
+// last, in the order objects were first written (openWindow.add keys a window by the object's
+// path). The queue order plans each write alone, so it commits every write a window replaced.
 func (h spikeHarness) plan(tree plannedTree, target spikeTarget, events []Event) (candidate, error) {
-	return h.w.planCandidate(context.Background(), tree, target.path, events, target.opts)
+	return h.w.planCandidate(context.Background(), tree, target.path, lastWritePerObject(events), target.opts)
+}
+
+// lastWritePerObject keeps the last write of each object, in the order objects were first written.
+func lastWritePerObject(events []Event) []Event {
+	var order []string
+	last := map[string]Event{}
+	for _, e := range events {
+		key := e.Identifier.String()
+		if _, seen := last[key]; !seen {
+			order = append(order, key)
+		}
+		last[key] = e
+	}
+	out := make([]Event, 0, len(order))
+	for _, key := range order {
+		out = append(out, last[key])
+	}
+	return out
 }
 
 // view is what the tree deploys: each GitTarget's render, as kustomize builds it from the target's
@@ -95,7 +116,7 @@ func (h spikeHarness) view(tree plannedTree) map[string]string {
 	require.NoError(h.t, err, "render of the whole tree")
 	out := make(map[string]string, len(whole))
 	for key, value := range whole {
-		out["tree#"+key] = value
+		out["tree#"+deployedKey(key)] = value
 	}
 	for _, target := range h.targets {
 		var files []manifestedit.FileContent
@@ -114,10 +135,23 @@ func (h spikeHarness) view(tree plannedTree) map[string]string {
 			if writeSubdir != "" && !pathWithin(scope, writeSubdir) {
 				continue // deployed by another target's render, not this one's
 			}
-			out[target.path+"#"+key] = value
+			out[target.path+"#"+deployedKey(key)] = value
 		}
 	}
 	return out
+}
+
+// deployedKey is a view key as a deployer sees it. A render root's objects keep the root. A plain
+// document is keyed by its identity alone, without its file: the GitTarget, a Flux path and an
+// Argo CD directory source with recurse each apply every file of their folder, so the same object
+// written to another file of the folder deploys the same thing. The view already refuses one
+// identity from two files.
+func deployedKey(key string) string {
+	scope, identity, _ := strings.Cut(key, "|")
+	if path.Ext(scope) == ".yaml" || path.Ext(scope) == ".yml" {
+		return "files|" + identity
+	}
+	return key
 }
 
 // effect is what changed between two views: the new value of every key that changed, and "" for

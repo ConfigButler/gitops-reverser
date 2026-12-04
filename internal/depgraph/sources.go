@@ -102,18 +102,11 @@ func parseDocuments(p string, content []byte) []sourceDoc {
 	return out
 }
 
-// documentBodies is every document of a file, empty ones included, at the indexes
-// manifestedit.DocumentBody uses. manifestedit.DocumentCount counts only the documents that are not
-// empty, so a loop over that count stops short of the last document of a file holding an empty one.
+// documentBodies is every document of a file, empty ones included. manifestedit.DocumentCount
+// counts only the documents that are not empty, so a loop over that count stops short of the
+// last document of a file holding an empty one.
 func documentBodies(content []byte) [][]byte {
-	var out [][]byte
-	for i := 0; ; i++ {
-		body, ok := manifestedit.DocumentBody(content, i)
-		if !ok {
-			return out
-		}
-		out = append(out, body)
-	}
+	return manifestedit.DocumentBodies(content)
 }
 
 // ChangedNodes names what changed between two revisions of a tree, as precisely as the graph can
@@ -316,6 +309,9 @@ func (b *builder) buildReads(dir, buildID, entry, field string) {
 // root and again for any directory a deployer applies directly, which Flux and Argo CD build
 // on its own even when another kustomization includes it.
 func (b *builder) render(dir string) []string {
+	if b.opts.StructureOnly {
+		return nil
+	}
 	if ids, done := b.rendered[dir]; done {
 		return ids
 	}

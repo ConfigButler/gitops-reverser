@@ -88,13 +88,9 @@ type renderedView struct {
 // addDocuments adds every object document of a plain YAML file, keyed by the file. A document
 // without a kind is not an object (a values file, a build directive) and is not deployed.
 func (v renderedView) addDocuments(file string, content []byte) error {
-	// DocumentCount skips empty documents and DocumentBody does not, so walk the bodies until
-	// they run out: a count would stop short of the last document of a file holding an empty one.
-	for i := 0; ; i++ {
-		body, ok := manifestedit.DocumentBody(content, i)
-		if !ok {
-			return nil
-		}
+	// Every body, empty ones included: DocumentCount skips empty documents, so a loop bounded by
+	// it stops short of the last document of a file holding an empty one.
+	for _, body := range manifestedit.DocumentBodies(content) {
 		obj := &unstructured.Unstructured{}
 		if err := yaml.Unmarshal(body, &obj.Object); err != nil || obj.GetKind() == "" {
 			continue
@@ -103,6 +99,7 @@ func (v renderedView) addDocuments(file string, content []byte) error {
 			return err
 		}
 	}
+	return nil
 }
 
 func (v renderedView) add(scope string, obj *unstructured.Unstructured) error {

@@ -40,3 +40,7 @@ mutations are listed in [corpus/](corpus/).
 | [5-opaque/sops-encrypted](corpus/5-opaque/sops-encrypted.txt) | 60 | 46 | 22 | 16 | 0 | 20 | 2 | 0 | 35 of 124 |
 | [6-hostile/mixed-and-hostile](corpus/6-hostile/mixed-and-hostile.txt) | 93 | 0 | 0 | 0 | 70 | 11 | 12 | 0 | 0 of 0 |
 | **Total** | 1739 | 965 | 337 | 486 | 358 | 287 | 271 | 0 | 3603 of 6554 |
+| Total, structure-only graph | 1739 | 965 | 240 | 594 | 353 | 281 | 271 | 0 | 4108 of 7059 |
+
+The last row is the same run over graphs built with `Options.StructureOnly`: no renders, so
+every document reaches the whole build that reads it. It must miss nothing either.

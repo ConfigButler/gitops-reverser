@@ -155,7 +155,18 @@ func renderRootWith(
 	replace map[string][]byte,
 ) ([]renderedObject, error) {
 	input := replacedFiles(files, replace)
-	if err := refuseBeforeBuild(parseKustomizations(input), rootDir); err != nil {
+	return renderParsed(input, parseKustomizations(input), rootDir)
+}
+
+// renderParsed is renderRootWith for a caller that already holds kusts, the kustomizations of
+// input as parseKustomizations reads them. A caller rendering many roots of one tree parses it
+// once instead of once per root.
+func renderParsed(
+	input []manifestedit.FileContent,
+	kusts map[string]*kustomizationDoc,
+	rootDir string,
+) ([]renderedObject, error) {
+	if err := refuseBeforeBuild(kusts, rootDir); err != nil {
 		return nil, err
 	}
 	fSys, err := renderFilesystem(input, rootDir)
@@ -272,6 +283,26 @@ func unbuildable(k *kustomizationDoc) error {
 // renderFilesystem materialises the scan's files in memory and asks the render root
 // for provenance.
 func renderFilesystem(files []manifestedit.FileContent, rootDir string) (filesys.FileSystem, error) {
+	return treeFilesystem(files, rootDir)
+}
+
+// rootWithBuildMetadata is a root kustomization's content asking kustomize for provenance.
+func rootWithBuildMetadata(rel string, content []byte) ([]byte, error) {
+	var k kustypes.Kustomization
+	if err := k.Unmarshal(content); err != nil {
+		return nil, fmt.Errorf("%s: %w", rel, err)
+	}
+	k.FixKustomization()
+	out, err := withBuildMetadata(k)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", rel, err)
+	}
+	return out, nil
+}
+
+// treeFilesystem writes files into an in-memory filesystem under the render mount point. The
+// kustomization files of rootDir ask for provenance; rootDir "" leaves every file as it is.
+func treeFilesystem(files []manifestedit.FileContent, rootDir string) (filesys.FileSystem, error) {
 	fSys := filesys.MakeFsInMemory()
 
 	for _, f := range files {
@@ -289,14 +320,9 @@ func renderFilesystem(files []manifestedit.FileContent, rootDir string) (filesys
 		// a governed image was written into the source manifest for the overlay to
 		// shadow straight back.
 		if slashDir(rel) == rootDir && isKustomizationFile(rel) {
-			var k kustypes.Kustomization
-			if err := k.Unmarshal(content); err != nil {
-				return nil, fmt.Errorf("%s: %w", rel, err)
-			}
-			k.FixKustomization()
 			var err error
-			if content, err = withBuildMetadata(k); err != nil {
-				return nil, fmt.Errorf("%s: %w", rel, err)
+			if content, err = rootWithBuildMetadata(rel, content); err != nil {
+				return nil, err
 			}
 		}
 		if err := fSys.WriteFile(path.Join(renderMountPoint, rel), content); err != nil {
