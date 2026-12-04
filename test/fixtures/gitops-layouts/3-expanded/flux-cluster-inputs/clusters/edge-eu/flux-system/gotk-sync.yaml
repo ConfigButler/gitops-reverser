@@ -1,0 +1,27 @@
+# Written by `flux bootstrap`. The repository Flux syncs from, and the root
+# Kustomization that reconciles this cluster's directory.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: flux-system
+  namespace: flux-system
+spec:
+  interval: 1m0s
+  ref:
+    branch: main
+  secretRef:
+    name: flux-system
+  url: https://github.com/example-org/gitops.git
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: flux-system
+  namespace: flux-system
+spec:
+  interval: 10m0s
+  path: ./clusters/edge-eu
+  prune: true
+  sourceRef:
+    kind: GitRepository
+    name: flux-system

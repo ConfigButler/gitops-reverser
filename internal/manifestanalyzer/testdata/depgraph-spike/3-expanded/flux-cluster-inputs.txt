@@ -1,0 +1,125 @@
+nodes: build=5 chart=1 cluster=8 deployer=5 doc=10 expanded=1 external=1 file=19 rendered=10
+edges: applies=10 contains=10 controls-discovery=9 produces=32 reads=28 supplies=8
+
+## inputs outside the tree (9)
+- cluster:ConfigMap/flux-system/cluster-info -> [deployer:clusters/edge-eu/apps.yaml#Kustomization/flux-system/frontend]
+- cluster:ConfigMap/monitoring/cluster-info -> [expanded:apps/metrics/helmrelease.yaml#HelmRelease/monitoring/metrics]
+- cluster:Kubernetes version -> [deployer:apps/metrics/helmrelease.yaml#HelmRelease/monitoring/metrics expanded:apps/metrics/helmrelease.yaml#HelmRelease/monitoring/metrics]
+- cluster:Secret/flux-system/cluster-secrets -> [deployer:clusters/edge-eu/apps.yaml#Kustomization/flux-system/frontend]
+- cluster:Secret/flux-system/edge-eu-kubeconfig -> [deployer:clusters/edge-eu/apps.yaml#Kustomization/flux-system/frontend]
+- cluster:Secret/flux-system/flux-system -> [deployer:apps/metrics/helmrelease.yaml#HelmRelease/monitoring/metrics deployer:clusters/edge-eu/apps.yaml#Kustomization/flux-system/frontend deployer:clusters/edge-eu/apps.yaml#Kustomization/flux-system/metrics deployer:clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system deployer:clusters/edge-eu/infrastructure.yaml#Kustomization/flux-system/infra-secrets expanded:apps/metrics/helmrelease.yaml#HelmRelease/monitoring/metrics]
+- cluster:live objects (Helm lookup) -> [deployer:apps/metrics/helmrelease.yaml#HelmRelease/monitoring/metrics expanded:apps/metrics/helmrelease.yaml#HelmRelease/monitoring/metrics]
+- cluster:served API versions -> [deployer:apps/metrics/helmrelease.yaml#HelmRelease/monitoring/metrics expanded:apps/metrics/helmrelease.yaml#HelmRelease/monitoring/metrics]
+- external:secret store ClusterSecretStore/vault-backend -> [deployer:clusters/edge-eu/apps.yaml#Kustomization/flux-system/frontend]
+
+## shared sources (2)
+- file:clusters/edge-eu/flux-system/gotk-sync.yaml -> builds [clusters/edge-eu], deployers [deployer:apps/metrics/helmrelease.yaml#HelmRelease/monitoring/metrics deployer:clusters/edge-eu/apps.yaml#Kustomization/flux-system/frontend deployer:clusters/edge-eu/apps.yaml#Kustomization/flux-system/metrics deployer:clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system deployer:clusters/edge-eu/infrastructure.yaml#Kustomization/flux-system/infra-secrets]
+- file:infrastructure/secrets/cluster-secrets.yaml -> builds [apps/frontend infrastructure/secrets], deployers [deployer:clusters/edge-eu/apps.yaml#Kustomization/flux-system/frontend deployer:clusters/edge-eu/infrastructure.yaml#Kustomization/flux-system/infra-secrets]
+
+## deployers (5)
+- deployer:apps/metrics/helmrelease.yaml#HelmRelease/monitoring/metrics applies 0 object(s); outside inputs [cluster:ConfigMap/monitoring/cluster-info cluster:Kubernetes version cluster:Secret/flux-system/flux-system cluster:live objects (Helm lookup) cluster:served API versions]
+- deployer:clusters/edge-eu/apps.yaml#Kustomization/flux-system/frontend applies 3 object(s); outside inputs [cluster:ConfigMap/flux-system/cluster-info cluster:Secret/flux-system/cluster-secrets cluster:Secret/flux-system/edge-eu-kubeconfig cluster:Secret/flux-system/flux-system external:secret store ClusterSecretStore/vault-backend]
+- deployer:clusters/edge-eu/apps.yaml#Kustomization/flux-system/metrics applies 1 object(s); outside inputs [cluster:Secret/flux-system/flux-system]
+- deployer:clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system applies 5 object(s); outside inputs [cluster:Secret/flux-system/flux-system]
+- deployer:clusters/edge-eu/infrastructure.yaml#Kustomization/flux-system/infra-secrets applies 1 object(s); outside inputs [cluster:Secret/flux-system/flux-system]
+
+## incomplete (0)
+
+## edges (97)
+- build:apps/frontend --controls-discovery--> deployer:clusters/edge-eu/apps.yaml#Kustomization/flux-system/frontend  [spec.path]
+- build:apps/frontend --produces--> rendered:apps/frontend|ConfigMap||frontend-dashboard
+- build:apps/frontend --produces--> rendered:apps/frontend|Deployment||frontend
+- build:apps/frontend --produces--> rendered:apps/frontend|Service||frontend
+- build:apps/metrics --controls-discovery--> deployer:clusters/edge-eu/apps.yaml#Kustomization/flux-system/metrics  [spec.path]
+- build:apps/metrics --produces--> rendered:apps/metrics|HelmRelease|monitoring|metrics
+- build:clusters/edge-eu --controls-discovery--> deployer:clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system  [spec.path]
+- build:clusters/edge-eu --produces--> rendered:clusters/edge-eu|GitRepository|flux-system|flux-system
+- build:clusters/edge-eu --produces--> rendered:clusters/edge-eu|Kustomization|flux-system|flux-system
+- build:clusters/edge-eu --produces--> rendered:clusters/edge-eu|Kustomization|flux-system|frontend
+- build:clusters/edge-eu --produces--> rendered:clusters/edge-eu|Kustomization|flux-system|infra-secrets
+- build:clusters/edge-eu --produces--> rendered:clusters/edge-eu|Kustomization|flux-system|metrics
+- build:clusters/edge-eu/flux-system --reads--> build:clusters/edge-eu  [resources]
+- build:infrastructure/secrets --controls-discovery--> deployer:clusters/edge-eu/infrastructure.yaml#Kustomization/flux-system/infra-secrets  [spec.path]
+- build:infrastructure/secrets --produces--> rendered:infrastructure/secrets|ExternalSecret|flux-system|cluster-secrets
+- chart:charts/metrics --reads--> deployer:apps/metrics/helmrelease.yaml#HelmRelease/monitoring/metrics  [spec.chart.spec.chart]
+- cluster:ConfigMap/flux-system/cluster-info --reads--> deployer:clusters/edge-eu/apps.yaml#Kustomization/flux-system/frontend  [spec.postBuild.substituteFrom[0] (not in the tree)]
+- cluster:ConfigMap/flux-system/cluster-info --supplies--> rendered:apps/frontend|Deployment||frontend  [spec.postBuild.substituteFrom[0] ${api_token},${region},${replicas}]
+- cluster:ConfigMap/monitoring/cluster-info --supplies--> expanded:apps/metrics/helmrelease.yaml#HelmRelease/monitoring/metrics  [spec.valuesFrom[0] targetPath region (not in the tree)]
+- cluster:Kubernetes version --reads--> chart:charts/metrics  [charts/metrics/templates/pdb.yaml]
+- cluster:Secret/flux-system/cluster-secrets --reads--> deployer:clusters/edge-eu/apps.yaml#Kustomization/flux-system/frontend  [spec.postBuild.substituteFrom[1] (not in the tree)]
+- cluster:Secret/flux-system/cluster-secrets --supplies--> rendered:apps/frontend|Deployment||frontend  [spec.postBuild.substituteFrom[1] ${api_token},${region},${replicas}]
+- cluster:Secret/flux-system/edge-eu-kubeconfig --reads--> deployer:clusters/edge-eu/apps.yaml#Kustomization/flux-system/frontend  [spec.kubeConfig.secretRef (deployment context) (not in the tree)]
+- cluster:Secret/flux-system/flux-system --reads--> doc:clusters/edge-eu/flux-system/gotk-sync.yaml#GitRepository/flux-system/flux-system  [spec.secretRef (not in the tree)]
+- cluster:live objects (Helm lookup) --reads--> chart:charts/metrics  [charts/metrics/templates/auth-secret.yaml]
+- cluster:served API versions --reads--> chart:charts/metrics  [charts/metrics/templates/servicemonitor.yaml]
+- deployer:apps/metrics/helmrelease.yaml#HelmRelease/monitoring/metrics --produces--> expanded:apps/metrics/helmrelease.yaml#HelmRelease/monitoring/metrics  [chart render]
+- deployer:clusters/edge-eu/apps.yaml#Kustomization/flux-system/frontend --supplies--> rendered:apps/frontend|ConfigMap||frontend-dashboard  [spec.targetNamespace frontend]
+- deployer:clusters/edge-eu/apps.yaml#Kustomization/flux-system/frontend --supplies--> rendered:apps/frontend|Deployment||frontend  [spec.postBuild.substitute ${tier}]
+- deployer:clusters/edge-eu/apps.yaml#Kustomization/flux-system/frontend --supplies--> rendered:apps/frontend|Deployment||frontend  [spec.targetNamespace frontend]
+- deployer:clusters/edge-eu/apps.yaml#Kustomization/flux-system/frontend --supplies--> rendered:apps/frontend|Service||frontend  [spec.targetNamespace frontend]
+- doc:apps/frontend/dashboard-config.yaml#ConfigMap/frontend-dashboard --produces--> rendered:apps/frontend|ConfigMap||frontend-dashboard  [origin]
+- doc:apps/frontend/deployment.yaml#Deployment/frontend --produces--> rendered:apps/frontend|Deployment||frontend  [origin]
+- doc:apps/frontend/service.yaml#Service/frontend --produces--> rendered:apps/frontend|Service||frontend  [origin]
+- doc:apps/metrics/helmrelease.yaml#HelmRelease/monitoring/metrics --produces--> deployer:apps/metrics/helmrelease.yaml#HelmRelease/monitoring/metrics  [declares]
+- doc:apps/metrics/helmrelease.yaml#HelmRelease/monitoring/metrics --produces--> rendered:apps/metrics|HelmRelease|monitoring|metrics  [origin]
+- doc:clusters/edge-eu/apps.yaml#Kustomization/flux-system/frontend --produces--> deployer:clusters/edge-eu/apps.yaml#Kustomization/flux-system/frontend  [declares]
+- doc:clusters/edge-eu/apps.yaml#Kustomization/flux-system/frontend --produces--> rendered:clusters/edge-eu|Kustomization|flux-system|frontend  [origin]
+- doc:clusters/edge-eu/apps.yaml#Kustomization/flux-system/metrics --produces--> deployer:clusters/edge-eu/apps.yaml#Kustomization/flux-system/metrics  [declares]
+- doc:clusters/edge-eu/apps.yaml#Kustomization/flux-system/metrics --produces--> rendered:clusters/edge-eu|Kustomization|flux-system|metrics  [origin]
+- doc:clusters/edge-eu/flux-system/gotk-sync.yaml#GitRepository/flux-system/flux-system --produces--> rendered:clusters/edge-eu|GitRepository|flux-system|flux-system  [origin]
+- doc:clusters/edge-eu/flux-system/gotk-sync.yaml#GitRepository/flux-system/flux-system --reads--> deployer:apps/metrics/helmrelease.yaml#HelmRelease/monitoring/metrics  [spec.chart.spec.sourceRef (held in the tree)]
+- doc:clusters/edge-eu/flux-system/gotk-sync.yaml#GitRepository/flux-system/flux-system --reads--> deployer:clusters/edge-eu/apps.yaml#Kustomization/flux-system/frontend  [spec.sourceRef (held in the tree)]
+- doc:clusters/edge-eu/flux-system/gotk-sync.yaml#GitRepository/flux-system/flux-system --reads--> deployer:clusters/edge-eu/apps.yaml#Kustomization/flux-system/metrics  [spec.sourceRef (held in the tree)]
+- doc:clusters/edge-eu/flux-system/gotk-sync.yaml#GitRepository/flux-system/flux-system --reads--> deployer:clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system  [spec.sourceRef (held in the tree)]
+- doc:clusters/edge-eu/flux-system/gotk-sync.yaml#GitRepository/flux-system/flux-system --reads--> deployer:clusters/edge-eu/infrastructure.yaml#Kustomization/flux-system/infra-secrets  [spec.sourceRef (held in the tree)]
+- doc:clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system --produces--> deployer:clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system  [declares]
+- doc:clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system --produces--> rendered:clusters/edge-eu|Kustomization|flux-system|flux-system  [origin]
+- doc:clusters/edge-eu/infrastructure.yaml#Kustomization/flux-system/infra-secrets --produces--> deployer:clusters/edge-eu/infrastructure.yaml#Kustomization/flux-system/infra-secrets  [declares]
+- doc:clusters/edge-eu/infrastructure.yaml#Kustomization/flux-system/infra-secrets --produces--> rendered:clusters/edge-eu|Kustomization|flux-system|infra-secrets  [origin]
+- doc:infrastructure/secrets/cluster-secrets.yaml#ExternalSecret/flux-system/cluster-secrets --produces--> cluster:Secret/flux-system/cluster-secrets  [ExternalSecret (materialised on the cluster)]
+- doc:infrastructure/secrets/cluster-secrets.yaml#ExternalSecret/flux-system/cluster-secrets --produces--> rendered:infrastructure/secrets|ExternalSecret|flux-system|cluster-secrets  [origin]
+- external:secret store ClusterSecretStore/vault-backend --supplies--> cluster:Secret/flux-system/cluster-secrets  [Secret data]
+- file:apps/frontend/dashboard-config.yaml --contains--> doc:apps/frontend/dashboard-config.yaml#ConfigMap/frontend-dashboard
+- file:apps/frontend/dashboard-config.yaml --reads--> build:apps/frontend  [resources]
+- file:apps/frontend/deployment.yaml --contains--> doc:apps/frontend/deployment.yaml#Deployment/frontend
+- file:apps/frontend/deployment.yaml --reads--> build:apps/frontend  [resources]
+- file:apps/frontend/kustomization.yaml --controls-discovery--> build:apps/frontend  [kustomization]
+- file:apps/frontend/service.yaml --contains--> doc:apps/frontend/service.yaml#Service/frontend
+- file:apps/frontend/service.yaml --reads--> build:apps/frontend  [resources]
+- file:apps/metrics/helmrelease.yaml --contains--> doc:apps/metrics/helmrelease.yaml#HelmRelease/monitoring/metrics
+- file:apps/metrics/helmrelease.yaml --reads--> build:apps/metrics  [resources]
+- file:apps/metrics/kustomization.yaml --controls-discovery--> build:apps/metrics  [kustomization]
+- file:charts/metrics/Chart.yaml --reads--> chart:charts/metrics  [chart file]
+- file:charts/metrics/templates/auth-secret.yaml --reads--> chart:charts/metrics  [chart file]
+- file:charts/metrics/templates/deployment.yaml --reads--> chart:charts/metrics  [chart file]
+- file:charts/metrics/templates/pdb.yaml --reads--> chart:charts/metrics  [chart file]
+- file:charts/metrics/templates/servicemonitor.yaml --reads--> chart:charts/metrics  [chart file]
+- file:charts/metrics/values.yaml --reads--> chart:charts/metrics  [chart file]
+- file:clusters/edge-eu/apps.yaml --contains--> doc:clusters/edge-eu/apps.yaml#Kustomization/flux-system/frontend
+- file:clusters/edge-eu/apps.yaml --contains--> doc:clusters/edge-eu/apps.yaml#Kustomization/flux-system/metrics
+- file:clusters/edge-eu/apps.yaml --reads--> build:clusters/edge-eu  [resources]
+- file:clusters/edge-eu/flux-system/gotk-sync.yaml --contains--> doc:clusters/edge-eu/flux-system/gotk-sync.yaml#GitRepository/flux-system/flux-system
+- file:clusters/edge-eu/flux-system/gotk-sync.yaml --contains--> doc:clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system
+- file:clusters/edge-eu/flux-system/gotk-sync.yaml --reads--> build:clusters/edge-eu/flux-system  [resources]
+- file:clusters/edge-eu/flux-system/kustomization.yaml --controls-discovery--> build:clusters/edge-eu/flux-system  [kustomization]
+- file:clusters/edge-eu/infrastructure.yaml --contains--> doc:clusters/edge-eu/infrastructure.yaml#Kustomization/flux-system/infra-secrets
+- file:clusters/edge-eu/infrastructure.yaml --reads--> build:clusters/edge-eu  [resources]
+- file:clusters/edge-eu/kustomization.yaml --controls-discovery--> build:clusters/edge-eu  [kustomization]
+- file:infrastructure/secrets/cluster-secrets.yaml --contains--> doc:infrastructure/secrets/cluster-secrets.yaml#ExternalSecret/flux-system/cluster-secrets
+- file:infrastructure/secrets/cluster-secrets.yaml --reads--> build:infrastructure/secrets  [resources]
+- file:infrastructure/secrets/kustomization.yaml --controls-discovery--> build:infrastructure/secrets  [kustomization]
+- rendered:apps/frontend|ConfigMap||frontend-dashboard --applies--> deployer:clusters/edge-eu/apps.yaml#Kustomization/flux-system/frontend  [spec.path]
+- rendered:apps/frontend|Deployment||frontend --applies--> deployer:clusters/edge-eu/apps.yaml#Kustomization/flux-system/frontend  [spec.path]
+- rendered:apps/frontend|Service||frontend --applies--> deployer:clusters/edge-eu/apps.yaml#Kustomization/flux-system/frontend  [spec.path]
+- rendered:apps/metrics|HelmRelease|monitoring|metrics --applies--> deployer:clusters/edge-eu/apps.yaml#Kustomization/flux-system/metrics  [spec.path]
+- rendered:apps/metrics|HelmRelease|monitoring|metrics --produces--> deployer:apps/metrics/helmrelease.yaml#HelmRelease/monitoring/metrics  [declares (as rendered)]
+- rendered:clusters/edge-eu|GitRepository|flux-system|flux-system --applies--> deployer:clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system  [spec.path]
+- rendered:clusters/edge-eu|Kustomization|flux-system|flux-system --applies--> deployer:clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system  [spec.path]
+- rendered:clusters/edge-eu|Kustomization|flux-system|flux-system --produces--> deployer:clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system  [declares (as rendered)]
+- rendered:clusters/edge-eu|Kustomization|flux-system|frontend --applies--> deployer:clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system  [spec.path]
+- rendered:clusters/edge-eu|Kustomization|flux-system|frontend --produces--> deployer:clusters/edge-eu/apps.yaml#Kustomization/flux-system/frontend  [declares (as rendered)]
+- rendered:clusters/edge-eu|Kustomization|flux-system|infra-secrets --applies--> deployer:clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system  [spec.path]
+- rendered:clusters/edge-eu|Kustomization|flux-system|infra-secrets --produces--> deployer:clusters/edge-eu/infrastructure.yaml#Kustomization/flux-system/infra-secrets  [declares (as rendered)]
+- rendered:clusters/edge-eu|Kustomization|flux-system|metrics --applies--> deployer:clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization/flux-system/flux-system  [spec.path]
+- rendered:clusters/edge-eu|Kustomization|flux-system|metrics --produces--> deployer:clusters/edge-eu/apps.yaml#Kustomization/flux-system/metrics  [declares (as rendered)]
+- rendered:infrastructure/secrets|ExternalSecret|flux-system|cluster-secrets --applies--> deployer:clusters/edge-eu/infrastructure.yaml#Kustomization/flux-system/infra-secrets  [spec.path]

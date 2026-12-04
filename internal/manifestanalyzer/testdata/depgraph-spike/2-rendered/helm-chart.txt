@@ -1,0 +1,30 @@
+nodes: chart=1 doc=1 external=1 file=15
+edges: contains=1 reads=16
+
+## inputs outside the tree (1)
+- external:helm:https://charts.bitnami.com/bitnami/redis@~20.6.0 -> []
+
+## shared sources (0)
+
+## deployers (0)
+
+## incomplete (0)
+
+## edges (17)
+- external:helm:https://charts.bitnami.com/bitnami/redis@~20.6.0 --reads--> chart:charts/frontend  [Chart.yaml dependencies]
+- file:charts/frontend/.helmignore --reads--> chart:charts/frontend  [chart file]
+- file:charts/frontend/Chart.lock --reads--> chart:charts/frontend  [chart file]
+- file:charts/frontend/Chart.yaml --reads--> chart:charts/frontend  [chart file]
+- file:charts/frontend/charts/.gitkeep --reads--> chart:charts/frontend  [chart file]
+- file:charts/frontend/crds/widgets.example.com.yaml --contains--> doc:charts/frontend/crds/widgets.example.com.yaml#CustomResourceDefinition/widgets.example.com
+- file:charts/frontend/crds/widgets.example.com.yaml --reads--> chart:charts/frontend  [chart file]
+- file:charts/frontend/templates/NOTES.txt --reads--> chart:charts/frontend  [chart file]
+- file:charts/frontend/templates/_helpers.tpl --reads--> chart:charts/frontend  [chart file]
+- file:charts/frontend/templates/configmap.yaml --reads--> chart:charts/frontend  [chart file]
+- file:charts/frontend/templates/deployment.yaml --reads--> chart:charts/frontend  [chart file]
+- file:charts/frontend/templates/ingress.yaml --reads--> chart:charts/frontend  [chart file]
+- file:charts/frontend/templates/service.yaml --reads--> chart:charts/frontend  [chart file]
+- file:charts/frontend/templates/serviceaccount.yaml --reads--> chart:charts/frontend  [chart file]
+- file:charts/frontend/templates/tests/test-connection.yaml --reads--> chart:charts/frontend  [chart file]
+- file:charts/frontend/values.schema.json --reads--> chart:charts/frontend  [chart file]
+- file:charts/frontend/values.yaml --reads--> chart:charts/frontend  [chart file]

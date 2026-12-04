@@ -1,0 +1,26 @@
+nodes: cluster=1 deployer=1 doc=8 expanded=1 file=11
+edges: contains=8 produces=2 reads=1
+
+## inputs outside the tree (1)
+- cluster:GitRepository/flux-system/gitops -> [deployer:kustomization.yaml#Kustomization/flux-system/apps expanded:kustomization.yaml#Kustomization/flux-system/apps]
+
+## shared sources (0)
+
+## deployers (1)
+- deployer:kustomization.yaml#Kustomization/flux-system/apps applies 0 object(s); outside inputs [cluster:GitRepository/flux-system/gitops]
+
+## incomplete (1)
+- deployer:kustomization.yaml#Kustomization/flux-system/apps: source GitRepository/gitops is not bound to this tree
+
+## edges (11)
+- cluster:GitRepository/flux-system/gitops --reads--> deployer:kustomization.yaml#Kustomization/flux-system/apps  [spec.sourceRef (not in the tree)]
+- deployer:kustomization.yaml#Kustomization/flux-system/apps --produces--> expanded:kustomization.yaml#Kustomization/flux-system/apps  [out-of-tree source]
+- doc:kustomization.yaml#Kustomization/flux-system/apps --produces--> deployer:kustomization.yaml#Kustomization/flux-system/apps  [declares]
+- file:application.yaml --contains--> doc:application.yaml#Deployment/backend
+- file:crossplane/composition.yaml --contains--> doc:crossplane/composition.yaml#Composition/frontend-platform
+- file:kro/resourcegraphdefinition.yaml --contains--> doc:kro/resourcegraphdefinition.yaml#ResourceGraphDefinition/frontend
+- file:kustomization.yaml --contains--> doc:kustomization.yaml#Kustomization/flux-system/apps
+- file:mixed/bundle.yaml --contains--> doc:mixed/bundle.yaml#Deployment/frontend
+- file:mixed/bundle.yaml --contains--> doc:mixed/bundle.yaml#Service/frontend
+- file:mixed/service.yml --contains--> doc:mixed/service.yml#Service/backend
+- file:secrets/db.enc.yaml --contains--> doc:secrets/db.enc.yaml#Secret/backend/db-credentials

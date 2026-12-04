@@ -3,7 +3,8 @@
 Status: proposed follow-up to the
 [planned-output spike](commit-window-use-cases.md#first-results-2026-12-03).
 This document describes a design to investigate. The graph and the additional editing capabilities
-below are not implemented by this proposal.
+below are not implemented by this proposal. A throwaway first round over the layout corpus is
+recorded in [First results](#first-results-2026-12-04).
 
 ## The proposal
 
@@ -202,3 +203,116 @@ Success means a change can be traced to the work it affects, unaffected work sta
 every supported edit has an explainable source and a checked effect. The first spike remains the
 reference for window independence while this spike determines how much of that checking can be
 avoided safely.
+
+## First results (2026-12-04)
+
+A throwaway graph builder now runs over every fixture in
+[gitops-layouts](../../test/fixtures/gitops-layouts/README.md). It lives in
+[depgraph_spike.go](../../internal/manifestanalyzer/depgraph_spike.go), nothing on the production
+path calls it, and one text export per fixture under
+[testdata/depgraph-spike/](../../internal/manifestanalyzer/testdata/depgraph-spike/) is the
+diagnostic graph export of step 1. Deleting the file, its test and that folder removes the spike.
+
+### What the builder does
+
+It reuses the analyzer instead of modelling Kustomize. Each render root is built with the
+analyzer's renderer. The `config.kubernetes.io/origin` and transformations annotations give
+`produces` and `may-influence` edges, and the dye attribution gives `supplies` edges for
+`images:` and `replicas:` entries. Flux and Argo CD objects are read with unstructured lookups:
+Kustomization, HelmRelease, the source kinds, image automation, ResourceSet, Application and
+ApplicationSet. Every reference the tree does not hold becomes a `cluster:` or `external:` node,
+and every edge records the field it was drawn from.
+
+Two node kinds were needed beyond the table above. `expanded:` stands for output a controller
+materialises with no file: a chart release, the Applications a generator creates, a
+ResourceSet's objects. `cluster:` and `external:` stand for inputs no commit controls. The edge
+vocabulary needed one addition, `produces`, from a source or build to what it renders.
+
+All 21 fixtures build in at most 24 ms each, including both kustomize builds per root (plain and
+dyed). The largest graph, `flux-monorepo`, has 86 nodes and 166 edges.
+
+### Findings
+
+**Containment is not influence, and the graph shows it.** The shared sources each export lists
+are the files whose content more than one build renders or more than one deployer consumes. They
+are the bases under overlays, a chart and common values file read by two Applications, and an
+`ImagePolicy` whose marker rewrites a file another build renders. Sibling documents in one file
+never appear there.
+
+**The deployment context is the missing key.** In `flux-monorepo`, `clusters/staging` and
+`clusters/production` declare objects with the same kind, namespace and name. Resolving
+`sourceRef: flux-system` by name bound the staging Kustomizations to production's
+GitRepository. The spike now resolves a reference to the candidate nearest in the tree, which is
+a heuristic. Cluster nodes still carry no context: `cluster:Secret/flux-system/flux-system` merges
+two clusters' Secrets, and `cluster:Kubernetes version` is one node for every destination. A
+correct graph keys deployed objects and cluster inputs by the cluster they live on. The bootstrap
+chain can derive that context: the top-level Kustomization that applies a deployer names its
+cluster, and an Argo CD destination names one directly.
+
+**Bindings must come from outside the tree.** The spike binds a deployer to the tree when its
+source URL is one the caller names. In `flux-image-automation` the GitRepository is not
+committed, so nothing binds. The path from `ImagePolicy` to the deployment file it rewrites
+exists, but no deployer is known to consume that file. The operator's own claim objects
+(`FluxClaim`, `ArgoCDClaim`) are the binding a production graph would use instead of URLs.
+
+**A cluster input has two kinds of influence.** A `substituteFrom` source `reads` into its
+Kustomization, because a missing, non-optional source fails the whole apply. It `supplies` only
+the objects carrying a token it can fill. An inline `postBuild.substitute` variable overrides
+every `substituteFrom` source (kustomize-controller's `pkg/kustomize/kustomize_varsub.go`). So in
+`flux-helmrelease` neither out-of-band source can change any object, because the only token,
+`${cluster_domain}`, is set inline. The non-optional `cluster-vars` can still stop the apply. In
+`flux-cluster-inputs` the Secret's values reach only the Deployment, while its existence reaches
+all three objects.
+
+**Expanded output is opaque.** A HelmRelease, a chart-backed Application, a ResourceSet and a
+generated Application each end in one `expanded:` node. Attributing a field inside them would need
+a Helm render, which the analyzer does not perform. That matches the editing table above: the
+graph can name every input of a chart release, but not which input supplies a given field.
+
+**Name collisions need content checks.** The hostile fixture saves a Flux Kustomization custom
+resource as `kustomization.yaml`. The analyzer's parse treats it as a build file and the build
+fails. The spike reads its `apiVersion` and treats it as a document.
+
+### Inputs outside the tree
+
+The deployed result depends on these inputs, and no commit to the tree controls them. The last
+column names the fixture that exercises each class.
+
+| Class | Examples | Enters through | Fixture |
+| --- | --- | --- | --- |
+| Cluster objects a deployer reads | Substitution ConfigMap or Secret, `valuesFrom`, SOPS key, source credentials | Flux `postBuild.substituteFrom`, `valuesFrom`, `decryption`, `secretRef` | flux-helmrelease, flux-cluster-inputs, sops-encrypted |
+| Objects created with the cluster | Provisioner's `cluster-info`, Cluster API kubeconfig | The same fields; `kubeConfig.secretRef` also changes the deployment context | flux-cluster-inputs |
+| Secrets declared in Git, filled outside | ExternalSecret, SealedSecret | The declared Secret name; data from a store or a controller key | flux-cluster-inputs |
+| Registered clusters | Argo CD cluster Secrets, their labels and annotations | `destination.name`, clusters generator template values | argocd-cluster-inputs (not committed), argocd-multicluster-matrix (committed) |
+| Live state at render time | Helm `lookup`, `.Capabilities.APIVersions`, `.Capabilities.KubeVersion`, `$KUBE_VERSION` | The chart render against the target or destination cluster | flux-cluster-inputs, argocd-cluster-inputs |
+| Deployer environment | `$ARGOCD_APP_NAME`, `targetNamespace`, destination namespace | Values the deployer sets on its own output | argocd-cluster-inputs, flux-helmrelease |
+| Repositories and registries | Chart repositories, version ranges, OCI semver, remote bases, image tags | Source objects and generators | argocd-external-helm, helm-chart, kustomize-overlays, flux-image-automation |
+| Input sets from an API | Pull request generator, `ResourceSetInputProvider` | Generators that enumerate at reconcile time | flux-resourceset-pull-requests |
+
+[flux-cluster-inputs](../../test/fixtures/gitops-layouts/3-expanded/flux-cluster-inputs/README.md)
+and [argocd-cluster-inputs](../../test/fixtures/gitops-layouts/3-expanded/argocd-cluster-inputs/README.md)
+are new with this round. The corpus had no case for objects created with the cluster, Secrets
+filled from a store, uncommitted cluster registrations, render-time cluster state, or the Argo CD
+build environment.
+
+Three influences stay outside a render graph on purpose. Mutating admission and defaulting change
+the live object after the apply; the render-versus-live comparison covers them. Runtime
+references, such as `envFrom` naming a ConfigMap no commit holds, change behaviour but not what is
+applied. Argo CD `ignoreDifferences` and Flux's `kustomize.toolkit.fluxcd.io/ssa: IfNotPresent`
+decide whether a Git change reaches the live object at all. That is a condition on the `applies`
+edge, which the spike does not model.
+
+One observation for the writer, recorded rather than acted on: the baseline accepts
+`flux-cluster-inputs/apps/frontend` as a kustomize folder although its Deployment carries
+`${region}`. A live Deployment shows the substituted region. Only the render-versus-live fence
+keeps that value from being written back over the token, and no test covers that case yet.
+
+### Next
+
+1. Key deployed objects and cluster inputs by deployment context, derived from the bootstrap chain
+   and the destination, and drop the nearest-in-tree heuristic.
+2. Bind deployers through `FluxClaim` and `ArgoCDClaim` rather than URLs the caller names.
+3. Run graph-selected checks beside the planned-output reference (step 2 above) on the spike's
+   window pairs, before letting the graph skip any render.
+4. Decide which cluster inputs the operator may read, and with which credentials, before a graph
+   depends on their values rather than their existence.

@@ -1,0 +1,31 @@
+# Three tokens, three different answers to "what will the cluster receive":
+# - ${replicas:=2} has a default, so it renders even when cluster-info lacks it.
+# - ${region} has no default: without cluster-info the Kustomization fails.
+# - ${api_token} comes from cluster-secrets, filled from a secret store.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend
+  labels:
+    app: frontend
+    topology.kubernetes.io/region: ${region}
+spec:
+  replicas: ${replicas:=2}
+  selector:
+    matchLabels:
+      app: frontend
+  template:
+    metadata:
+      labels:
+        app: frontend
+    spec:
+      containers:
+        - name: frontend
+          image: ghcr.io/example-org/frontend:1.8.0
+          env:
+            - name: REGION
+              value: ${region}
+            - name: TIER
+              value: ${tier}
+            - name: API_TOKEN
+              value: ${api_token}

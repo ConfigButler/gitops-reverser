@@ -1,0 +1,18 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-exporter
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: {{ .Release.Name }}-exporter
+  template:
+    metadata:
+      labels:
+        app: {{ .Release.Name }}-exporter
+        region: {{ .Values.region | quote }}
+    spec:
+      containers:
+        - name: exporter
+          image: {{ .Values.image }}

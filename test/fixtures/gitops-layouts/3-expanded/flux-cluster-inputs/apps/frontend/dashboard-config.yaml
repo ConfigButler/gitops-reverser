@@ -1,0 +1,10 @@
+# Carries a literal ${...} for the dashboard's own templating. The annotation
+# opts it out of Flux substitution, so the cluster sources cannot reach it.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: frontend-dashboard
+  annotations:
+    kustomize.toolkit.fluxcd.io/substitute: disabled
+data:
+  title: "Frontend in ${region}"

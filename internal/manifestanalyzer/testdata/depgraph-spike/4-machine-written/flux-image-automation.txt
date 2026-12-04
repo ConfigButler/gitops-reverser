@@ -1,0 +1,73 @@
+nodes: build=3 cluster=2 deployer=3 doc=7 expanded=2 external=1 file=10 rendered=7
+edges: contains=7 controls-discovery=3 may-influence=5 produces=22 reads=12 supplies=1 writes=1
+
+## inputs outside the tree (3)
+- cluster:GitRepository/flux-system/flux-system -> [deployer:clusters/production/apps.yaml#Kustomization/flux-system/apps deployer:clusters/production/image-automation.yaml#Kustomization/flux-system/image-automation expanded:clusters/production/apps.yaml#Kustomization/flux-system/apps expanded:clusters/production/image-automation.yaml#Kustomization/flux-system/image-automation]
+- cluster:Secret/flux-system/ghcr-credentials -> []
+- external:registry ghcr.io/example-org/frontend -> []
+
+## shared sources (2)
+- file:infrastructure/image-automation/imagepolicy.yaml -> builds [apps/frontend infrastructure/image-automation], deployers []
+- file:infrastructure/image-automation/imagerepository.yaml -> builds [apps/frontend infrastructure/image-automation], deployers []
+
+## deployers (3)
+- deployer:clusters/production/apps.yaml#Kustomization/flux-system/apps applies 0 object(s); outside inputs [cluster:GitRepository/flux-system/flux-system]
+- deployer:clusters/production/image-automation.yaml#Kustomization/flux-system/image-automation applies 0 object(s); outside inputs [cluster:GitRepository/flux-system/flux-system]
+- deployer:infrastructure/image-automation/imageupdateautomation.yaml#ImageUpdateAutomation/flux-system/frontend applies 0 object(s); outside inputs []
+
+## incomplete (2)
+- deployer:clusters/production/apps.yaml#Kustomization/flux-system/apps: source GitRepository/flux-system is not bound to this tree
+- deployer:clusters/production/image-automation.yaml#Kustomization/flux-system/image-automation: source GitRepository/flux-system is not bound to this tree
+
+## edges (51)
+- build:apps/frontend --may-influence--> rendered:apps/frontend|Deployment|frontend|frontend  [NamespaceTransformer]
+- build:apps/frontend --may-influence--> rendered:apps/frontend|Service|frontend|frontend  [NamespaceTransformer]
+- build:apps/frontend --produces--> rendered:apps/frontend|Deployment|frontend|frontend
+- build:apps/frontend --produces--> rendered:apps/frontend|Service|frontend|frontend
+- build:clusters/production --produces--> rendered:clusters/production|Kustomization|flux-system|apps
+- build:clusters/production --produces--> rendered:clusters/production|Kustomization|flux-system|image-automation
+- build:infrastructure/image-automation --may-influence--> rendered:infrastructure/image-automation|ImagePolicy|flux-system|frontend  [NamespaceTransformer]
+- build:infrastructure/image-automation --may-influence--> rendered:infrastructure/image-automation|ImageRepository|flux-system|frontend  [NamespaceTransformer]
+- build:infrastructure/image-automation --may-influence--> rendered:infrastructure/image-automation|ImageUpdateAutomation|flux-system|frontend  [NamespaceTransformer]
+- build:infrastructure/image-automation --produces--> rendered:infrastructure/image-automation|ImagePolicy|flux-system|frontend
+- build:infrastructure/image-automation --produces--> rendered:infrastructure/image-automation|ImageRepository|flux-system|frontend
+- build:infrastructure/image-automation --produces--> rendered:infrastructure/image-automation|ImageUpdateAutomation|flux-system|frontend
+- cluster:GitRepository/flux-system/flux-system --reads--> deployer:clusters/production/apps.yaml#Kustomization/flux-system/apps  [spec.sourceRef (not in the tree)]
+- cluster:GitRepository/flux-system/flux-system --reads--> deployer:clusters/production/image-automation.yaml#Kustomization/flux-system/image-automation  [spec.sourceRef (not in the tree)]
+- cluster:Secret/flux-system/ghcr-credentials --reads--> doc:infrastructure/image-automation/imagerepository.yaml#ImageRepository/flux-system/frontend  [spec.secretRef (not in the tree)]
+- deployer:clusters/production/apps.yaml#Kustomization/flux-system/apps --produces--> expanded:clusters/production/apps.yaml#Kustomization/flux-system/apps  [out-of-tree source]
+- deployer:clusters/production/image-automation.yaml#Kustomization/flux-system/image-automation --produces--> expanded:clusters/production/image-automation.yaml#Kustomization/flux-system/image-automation  [out-of-tree source]
+- deployer:infrastructure/image-automation/imageupdateautomation.yaml#ImageUpdateAutomation/flux-system/frontend --writes--> file:apps/frontend/deployment.yaml  [spec.update.path apps/frontend]
+- doc:apps/frontend/deployment.yaml#Deployment/frontend/frontend --produces--> rendered:apps/frontend|Deployment|frontend|frontend  [origin]
+- doc:apps/frontend/service.yaml#Service/frontend/frontend --produces--> rendered:apps/frontend|Service|frontend|frontend  [origin]
+- doc:clusters/production/apps.yaml#Kustomization/flux-system/apps --produces--> deployer:clusters/production/apps.yaml#Kustomization/flux-system/apps  [declares]
+- doc:clusters/production/apps.yaml#Kustomization/flux-system/apps --produces--> rendered:clusters/production|Kustomization|flux-system|apps  [origin]
+- doc:clusters/production/image-automation.yaml#Kustomization/flux-system/image-automation --produces--> deployer:clusters/production/image-automation.yaml#Kustomization/flux-system/image-automation  [declares]
+- doc:clusters/production/image-automation.yaml#Kustomization/flux-system/image-automation --produces--> rendered:clusters/production|Kustomization|flux-system|image-automation  [origin]
+- doc:infrastructure/image-automation/imagepolicy.yaml#ImagePolicy/flux-system/frontend --produces--> rendered:infrastructure/image-automation|ImagePolicy|flux-system|frontend  [origin]
+- doc:infrastructure/image-automation/imagepolicy.yaml#ImagePolicy/flux-system/frontend --supplies--> file:apps/frontend/deployment.yaml  [$imagepolicy flux-system:frontend]
+- doc:infrastructure/image-automation/imagerepository.yaml#ImageRepository/flux-system/frontend --produces--> rendered:infrastructure/image-automation|ImageRepository|flux-system|frontend  [origin]
+- doc:infrastructure/image-automation/imagerepository.yaml#ImageRepository/flux-system/frontend --reads--> doc:infrastructure/image-automation/imagepolicy.yaml#ImagePolicy/flux-system/frontend  [spec.imageRepositoryRef (held in the tree)]
+- doc:infrastructure/image-automation/imageupdateautomation.yaml#ImageUpdateAutomation/flux-system/frontend --produces--> deployer:infrastructure/image-automation/imageupdateautomation.yaml#ImageUpdateAutomation/flux-system/frontend  [declares]
+- doc:infrastructure/image-automation/imageupdateautomation.yaml#ImageUpdateAutomation/flux-system/frontend --produces--> rendered:infrastructure/image-automation|ImageUpdateAutomation|flux-system|frontend  [origin]
+- external:registry ghcr.io/example-org/frontend --reads--> doc:infrastructure/image-automation/imagerepository.yaml#ImageRepository/flux-system/frontend  [spec.image (tags at scan time)]
+- file:apps/frontend/deployment.yaml --contains--> doc:apps/frontend/deployment.yaml#Deployment/frontend/frontend
+- file:apps/frontend/deployment.yaml --reads--> build:apps/frontend  [resources]
+- file:apps/frontend/kustomization.yaml --controls-discovery--> build:apps/frontend  [kustomization]
+- file:apps/frontend/service.yaml --contains--> doc:apps/frontend/service.yaml#Service/frontend/frontend
+- file:apps/frontend/service.yaml --reads--> build:apps/frontend  [resources]
+- file:clusters/production/apps.yaml --contains--> doc:clusters/production/apps.yaml#Kustomization/flux-system/apps
+- file:clusters/production/apps.yaml --reads--> build:clusters/production  [resources]
+- file:clusters/production/image-automation.yaml --contains--> doc:clusters/production/image-automation.yaml#Kustomization/flux-system/image-automation
+- file:clusters/production/image-automation.yaml --reads--> build:clusters/production  [resources]
+- file:clusters/production/kustomization.yaml --controls-discovery--> build:clusters/production  [kustomization]
+- file:infrastructure/image-automation/imagepolicy.yaml --contains--> doc:infrastructure/image-automation/imagepolicy.yaml#ImagePolicy/flux-system/frontend
+- file:infrastructure/image-automation/imagepolicy.yaml --reads--> build:infrastructure/image-automation  [resources]
+- file:infrastructure/image-automation/imagerepository.yaml --contains--> doc:infrastructure/image-automation/imagerepository.yaml#ImageRepository/flux-system/frontend
+- file:infrastructure/image-automation/imagerepository.yaml --reads--> build:infrastructure/image-automation  [resources]
+- file:infrastructure/image-automation/imageupdateautomation.yaml --contains--> doc:infrastructure/image-automation/imageupdateautomation.yaml#ImageUpdateAutomation/flux-system/frontend
+- file:infrastructure/image-automation/imageupdateautomation.yaml --reads--> build:infrastructure/image-automation  [resources]
+- file:infrastructure/image-automation/kustomization.yaml --controls-discovery--> build:infrastructure/image-automation  [kustomization]
+- rendered:clusters/production|Kustomization|flux-system|apps --produces--> deployer:clusters/production/apps.yaml#Kustomization/flux-system/apps  [declares (as rendered)]
+- rendered:clusters/production|Kustomization|flux-system|image-automation --produces--> deployer:clusters/production/image-automation.yaml#Kustomization/flux-system/image-automation  [declares (as rendered)]
+- rendered:infrastructure/image-automation|ImageUpdateAutomation|flux-system|frontend --produces--> deployer:infrastructure/image-automation/imageupdateautomation.yaml#ImageUpdateAutomation/flux-system/frontend  [declares (as rendered)]

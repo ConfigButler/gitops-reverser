@@ -1,0 +1,6 @@
+# Plain Helm values: NOT a Kubernetes object.
+region: unset
+releaseLabel: frontend
+clusterVersion: ""
+ingress:
+  host: frontend.example.invalid

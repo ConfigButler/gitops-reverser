@@ -1,0 +1,24 @@
+# A hand-written Application to one named cluster. The destination is resolved
+# through the cluster Secret registered for "edge-us-1", which is not committed.
+# The Helm parameters read Argo CD's build environment: the Application's own
+# name, and the Kubernetes version of the destination cluster.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: frontend-canary
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/example-org/gitops.git
+    targetRevision: main
+    path: charts/frontend
+    helm:
+      parameters:
+        - name: releaseLabel
+          value: $ARGOCD_APP_NAME
+        - name: clusterVersion
+          value: $KUBE_VERSION
+  destination:
+    name: edge-us-1
+    namespace: frontend-canary

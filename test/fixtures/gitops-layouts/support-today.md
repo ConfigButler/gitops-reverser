@@ -39,7 +39,9 @@ Reading rules:
 | 2-rendered/rendered-manifests | 0 | Partial | 3 | 2 | plain=3, refused-structural=2 | namePrefix | refused-structural [not solvable]: kustomization uses unsupported feature(s): namePrefix<br>refused-structural [not solvable]: kustomization uses unsupported feature(s): namePrefix |
 | 3-expanded/argocd-applicationset-directories | 0 | All reported candidates accepted | 5 | 0 | plain=5 | - | None |
 | 3-expanded/argocd-applicationset-files | 0 | No reported candidates accepted | 0 | 1 | plain=1 | - | non-krm-yaml [solvable]: chart/Chart.yaml: YAML is not a Kubernetes manifest<br>foreign-file [solvable]: chart/templates/_helpers.tpl: foreign file chart/templates/_helpers.tpl is not a managed manifest; remove it or name it in .gittargetignore<br>non-krm-yaml [solvable]: chart/templates/deployment.yaml: YAML is not a Kubernetes manifest<br>non-krm-yaml [solvable]: chart/templates/service.yaml: YAML is not a Kubernetes manifest<br>+5 more |
+| 3-expanded/argocd-cluster-inputs | 0 | Partial | 2 | 1 | plain=3 | - | invalid-yaml [solvable]: ingress.yaml: invalid YAML: yaml: did not find expected node content |
 | 3-expanded/argocd-multicluster-matrix | 0 | All reported candidates accepted | 4 | 0 | plain=4 | - | None |
+| 3-expanded/flux-cluster-inputs | 0 | All reported candidates accepted | 4 | 0 | kustomize-single=4 | - | None |
 | 3-expanded/flux-helmrelease | 0 | All reported candidates accepted | 4 | 0 | kustomize-single=4 | - | None |
 | 3-expanded/flux-resourceset-inline | 0 | All reported candidates accepted | 1 | 0 | plain=1 | - | None |
 | 3-expanded/flux-resourceset-pull-requests | 0 | All reported candidates accepted | 1 | 0 | plain=1 | - | None |
@@ -206,6 +208,17 @@ Unsupported constructs: `none`.
 |---|---|---|---|---|---|
 | `.` | `plain` | false | `argocd` | 1/1/9 | non-krm-yaml [solvable]: chart/Chart.yaml: YAML is not a Kubernetes manifest<br>foreign-file [solvable]: chart/templates/_helpers.tpl: foreign file chart/templates/_helpers.tpl is not a managed manifest; remove it or name it in .gittargetignore<br>non-krm-yaml [solvable]: chart/templates/deployment.yaml: YAML is not a Kubernetes manifest<br>non-krm-yaml [solvable]: chart/templates/service.yaml: YAML is not a Kubernetes manifest<br>non-krm-yaml [solvable]: chart/values.yaml: YAML is not a Kubernetes manifest<br>non-krm-yaml [solvable]: deployments/dev/backend.yaml: YAML is not a Kubernetes manifest<br>non-krm-yaml [solvable]: deployments/dev/frontend.yaml: YAML is not a Kubernetes manifest<br>non-krm-yaml [solvable]: deployments/production/backend.yaml: YAML is not a Kubernetes manifest<br>non-krm-yaml [solvable]: deployments/production/frontend.yaml: YAML is not a Kubernetes manifest |
 
+## 3-expanded/argocd-cluster-inputs
+
+Reported rc `0`. Accepted `2`, refused `1`.
+Unsupported constructs: `none`.
+
+| Candidate | Layout | Accepted today | Namespace | rendered/editable/non-KRM | Refusal reasons |
+|---|---|---|---|---|---|
+| `argocd` | `plain` | true | `argocd` | 1/1/0 | none |
+| `bootstrap` | `plain` | true | `argocd` | 1/1/0 | none |
+| `charts/frontend/templates` | `plain` | false | `-` | 1/1/0 | invalid-yaml [solvable]: ingress.yaml: invalid YAML: yaml: did not find expected node content |
+
 ## 3-expanded/argocd-multicluster-matrix
 
 Reported rc `0`. Accepted `4`, refused `0`.
@@ -217,6 +230,18 @@ Unsupported constructs: `none`.
 | `apps/backend` | `plain` | true | `-` | 2/2/0 | none |
 | `apps/frontend` | `plain` | true | `-` | 2/2/0 | none |
 | `clusters` | `plain` | true | `argocd` | 3/3/0 | none |
+
+## 3-expanded/flux-cluster-inputs
+
+Reported rc `0`. Accepted `4`, refused `0`.
+Unsupported constructs: `none`.
+
+| Candidate | Layout | Accepted today | Namespace | rendered/editable/non-KRM | Refusal reasons |
+|---|---|---|---|---|---|
+| `apps/frontend` | `kustomize-single` | true | `-` | 3/3/0 | none |
+| `apps/metrics` | `kustomize-single` | true | `monitoring` | 1/1/0 | none |
+| `clusters/edge-eu` | `kustomize-single` | true | `flux-system` | 5/5/0 | none |
+| `infrastructure/secrets` | `kustomize-single` | true | `flux-system` | 1/1/0 | none |
 
 ## 3-expanded/flux-helmrelease
 

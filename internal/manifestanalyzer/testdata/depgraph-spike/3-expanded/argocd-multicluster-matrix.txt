@@ -1,0 +1,42 @@
+nodes: cluster=1 deployer=3 doc=8 expanded=1 file=14
+edges: applies=4 contains=8 controls-discovery=4 produces=4 supplies=3
+
+## inputs outside the tree (1)
+- cluster:Argo CD cluster Secrets matching map[environment:production] -> [deployer:applicationsets/cluster-matrix.yaml#ApplicationSet/argocd/cluster-matrix[apps/backend] deployer:applicationsets/cluster-matrix.yaml#ApplicationSet/argocd/cluster-matrix[apps/frontend] expanded:applicationsets/cluster-matrix.yaml#ApplicationSet/argocd/cluster-matrix]
+
+## shared sources (2)
+- file:clusters/eu-production.yaml -> builds [], deployers [deployer:applicationsets/cluster-matrix.yaml#ApplicationSet/argocd/cluster-matrix[apps/backend] deployer:applicationsets/cluster-matrix.yaml#ApplicationSet/argocd/cluster-matrix[apps/frontend]]
+- file:clusters/us-production.yaml -> builds [], deployers [deployer:applicationsets/cluster-matrix.yaml#ApplicationSet/argocd/cluster-matrix[apps/backend] deployer:applicationsets/cluster-matrix.yaml#ApplicationSet/argocd/cluster-matrix[apps/frontend]]
+
+## deployers (3)
+- deployer:applicationsets/cluster-matrix.yaml#ApplicationSet/argocd/cluster-matrix applies 0 object(s); outside inputs [cluster:Argo CD cluster Secrets matching map[environment:production]]
+- deployer:applicationsets/cluster-matrix.yaml#ApplicationSet/argocd/cluster-matrix[apps/backend] applies 2 object(s); outside inputs [cluster:Argo CD cluster Secrets matching map[environment:production]]
+- deployer:applicationsets/cluster-matrix.yaml#ApplicationSet/argocd/cluster-matrix[apps/frontend] applies 2 object(s); outside inputs [cluster:Argo CD cluster Secrets matching map[environment:production]]
+
+## incomplete (1)
+- deployer:applicationsets/cluster-matrix.yaml#ApplicationSet/argocd/cluster-matrix: spec.generators[0].matrix.generators[0].clusters matches registered cluster Secrets, which the tree cannot enumerate
+
+## edges (23)
+- cluster:Argo CD cluster Secrets matching map[environment:production] --supplies--> expanded:applicationsets/cluster-matrix.yaml#ApplicationSet/argocd/cluster-matrix  [spec.generators[0].matrix.generators[0].clusters (registered clusters; template reads name,server)]
+- deployer:applicationsets/cluster-matrix.yaml#ApplicationSet/argocd/cluster-matrix --produces--> expanded:applicationsets/cluster-matrix.yaml#ApplicationSet/argocd/cluster-matrix  [generated Applications]
+- doc:applicationsets/cluster-matrix.yaml#ApplicationSet/argocd/cluster-matrix --produces--> deployer:applicationsets/cluster-matrix.yaml#ApplicationSet/argocd/cluster-matrix  [declares]
+- doc:apps/backend/deployment.yaml#Deployment/backend --applies--> deployer:applicationsets/cluster-matrix.yaml#ApplicationSet/argocd/cluster-matrix[apps/backend]  [template.spec.source.path directory]
+- doc:apps/backend/service.yaml#Service/backend --applies--> deployer:applicationsets/cluster-matrix.yaml#ApplicationSet/argocd/cluster-matrix[apps/backend]  [template.spec.source.path directory]
+- doc:apps/frontend/deployment.yaml#Deployment/frontend --applies--> deployer:applicationsets/cluster-matrix.yaml#ApplicationSet/argocd/cluster-matrix[apps/frontend]  [template.spec.source.path directory]
+- doc:apps/frontend/service.yaml#Service/frontend --applies--> deployer:applicationsets/cluster-matrix.yaml#ApplicationSet/argocd/cluster-matrix[apps/frontend]  [template.spec.source.path directory]
+- doc:clusters/eu-production.yaml#Secret/argocd/eu-production --supplies--> expanded:applicationsets/cluster-matrix.yaml#ApplicationSet/argocd/cluster-matrix  [spec.generators[0].matrix.generators[0].clusters (cluster Secret held in the tree)]
+- doc:clusters/us-production.yaml#Secret/argocd/us-production --supplies--> expanded:applicationsets/cluster-matrix.yaml#ApplicationSet/argocd/cluster-matrix  [spec.generators[0].matrix.generators[0].clusters (cluster Secret held in the tree)]
+- expanded:applicationsets/cluster-matrix.yaml#ApplicationSet/argocd/cluster-matrix --produces--> deployer:applicationsets/cluster-matrix.yaml#ApplicationSet/argocd/cluster-matrix[apps/backend]  [spec.generators[0].matrix.generators[1].git.directories apps/backend]
+- expanded:applicationsets/cluster-matrix.yaml#ApplicationSet/argocd/cluster-matrix --produces--> deployer:applicationsets/cluster-matrix.yaml#ApplicationSet/argocd/cluster-matrix[apps/frontend]  [spec.generators[0].matrix.generators[1].git.directories apps/frontend]
+- file:applicationsets/cluster-matrix.yaml --contains--> doc:applicationsets/cluster-matrix.yaml#ApplicationSet/argocd/cluster-matrix
+- file:apps/backend/ --controls-discovery--> deployer:applicationsets/cluster-matrix.yaml#ApplicationSet/argocd/cluster-matrix[apps/backend]  [spec.generators[0].matrix.generators[1].git.directories (the directory existing creates the app)]
+- file:apps/backend/ --controls-discovery--> deployer:applicationsets/cluster-matrix.yaml#ApplicationSet/argocd/cluster-matrix[apps/backend]  [template.spec.source directory membership]
+- file:apps/backend/deployment.yaml --contains--> doc:apps/backend/deployment.yaml#Deployment/backend
+- file:apps/backend/service.yaml --contains--> doc:apps/backend/service.yaml#Service/backend
+- file:apps/frontend/ --controls-discovery--> deployer:applicationsets/cluster-matrix.yaml#ApplicationSet/argocd/cluster-matrix[apps/frontend]  [spec.generators[0].matrix.generators[1].git.directories (the directory existing creates the app)]
+- file:apps/frontend/ --controls-discovery--> deployer:applicationsets/cluster-matrix.yaml#ApplicationSet/argocd/cluster-matrix[apps/frontend]  [template.spec.source directory membership]
+- file:apps/frontend/deployment.yaml --contains--> doc:apps/frontend/deployment.yaml#Deployment/frontend
+- file:apps/frontend/service.yaml --contains--> doc:apps/frontend/service.yaml#Service/frontend
+- file:clusters/eu-production.yaml --contains--> doc:clusters/eu-production.yaml#Secret/argocd/eu-production
+- file:clusters/staging.yaml --contains--> doc:clusters/staging.yaml#Secret/argocd/staging
+- file:clusters/us-production.yaml --contains--> doc:clusters/us-production.yaml#Secret/argocd/us-production
