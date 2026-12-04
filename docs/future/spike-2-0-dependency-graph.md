@@ -3,8 +3,10 @@
 Status: proposed follow-up to the
 [planned-output spike](commit-window-use-cases.md#first-results-2026-12-03).
 This document describes a design to investigate. The graph and the additional editing capabilities
-below are not implemented by this proposal. A throwaway first round over the layout corpus is
-recorded in [First results](#first-results-2026-12-04).
+below are not implemented by this proposal. Steps 1 and 2 of
+[What Spike 2.0 must demonstrate](#what-spike-20-must-demonstrate) have run as throwaway test code:
+see [Progress](#progress), the [First results](#first-results-2026-12-04), and
+[Continuing this spike](#continuing-this-spike) for where the code lives and how to pick it up.
 
 ## The proposal
 
@@ -204,6 +206,17 @@ every supported edit has an explainable source and a checked effect. The first s
 reference for window independence while this spike determines how much of that checking can be
 avoided safely.
 
+### Progress
+
+| Step | State (2026-12-04) | Where |
+| --- | --- | --- |
+| 1. Relationships, queries, explanations, export | Done for the layout corpus | [What the builder does](#what-the-builder-does) |
+| 2. Graph-selected checks beside the reference | Done for the first spike's pairs and a 30-pair sweep; two identity gaps fixed | [Step 2](#step-2-graph-selected-checks-beside-the-reference) |
+| 3. Model tests | Not started; the sweep is a small fixed model | [Next](#next) |
+| 4. Measurements | Graph build time per fixture only | [Next](#next) |
+| 5. Selective revalidation | Not started; G1 and G2 are the proven candidates | [A repository graph kept in memory](#a-repository-graph-kept-in-memory) |
+| 6. One additional editing case | Not started | [Editing additional sources](#editing-additional-sources) |
+
 ## First results (2026-12-04)
 
 A throwaway graph builder now runs over every fixture in
@@ -215,7 +228,7 @@ diagnostic graph export of step 1. Deleting the file, its test and that folder r
 
 ### What the builder does
 
-It reuses the analyzer instead of modelling Kustomize. Each render root is built with the
+It reuses the analyzer instead of modeling Kustomize. Each render root is built with the
 analyzer's renderer. The `config.kubernetes.io/origin` and transformations annotations give
 `produces` and `may-influence` edges, and the dye attribution gives `supplies` edges for
 `images:` and `replicas:` entries. Flux and Argo CD objects are read with unstructured lookups:
@@ -297,7 +310,7 @@ build environment.
 
 Three influences stay outside a render graph on purpose. Mutating admission and defaulting change
 the live object after the apply; the render-versus-live comparison covers them. Runtime
-references, such as `envFrom` naming a ConfigMap no commit holds, change behaviour but not what is
+references, such as `envFrom` naming a ConfigMap no commit holds, change behavior but not what is
 applied. Argo CD `ignoreDifferences` and Flux's `kustomize.toolkit.fluxcd.io/ssa: IfNotPresent`
 decide whether a Git change reaches the live object at all. That is a condition on the `applies`
 edge, which the spike does not model.
@@ -367,14 +380,137 @@ without a kind is no longer an object. Still open in the reference: it compares 
 `GitTarget`s a test names, so a third render root reading a changed file goes unseen. The graph's
 shared-sources query names those roots, and the reference should compare all of them.
 
+## A repository graph kept in memory
+
+Steps 1 and 2 build the graph per test, over one tree. The question that follows is whether the
+operator should keep a graph of the whole repository in memory, beside the per-`GitTarget`
+`ManifestStore` it builds today, so it can detect more than the window question asks.
+
+### Why it fits
+
+Every fact in the graph is a function of a tree at one commit and the resolved configuration of
+the `GitTarget`s on the branch. The graph is therefore a cache derived from Git, and Git stays the
+only source of truth: it needs no persistence, and after a restart the branch worker rebuilds it from
+its checkout. That keeps the decision that restart recovery stays in memory
+([commit-window-use-cases.md](commit-window-use-cases.md), A1). The worker already checks out the
+whole branch, so the graph reads nothing the worker does not already hold.
+
+### What a repository graph detects that a per-target scan cannot
+
+1. **Which windows an incoming commit concerns (G6).** A pushed commit can touch any path. Only a
+   graph over the whole repository can say which open windows and which appliers it reaches. Step 2
+   showed the graph skipping a replan the read set cannot skip: a commit to another file of the
+   window's kustomize folder.
+2. **Transforms declared outside the target.** The deployers usually live outside the
+   `GitTarget`'s folder, in `clusters/<name>/`. Their `postBuild` substitution,
+   `targetNamespace`, patches and decryption change what the folder deploys. A per-target scan
+   never sees them. With the graph, the writer can know that a folder is substituted before it
+   writes a live value, such as the substituted `${region}` of `flux-cluster-inputs`, back over the
+   token. See the observation under [Inputs outside the tree](#inputs-outside-the-tree).
+3. **Which applier consumes which folder.** The operator does not read an applier's path today,
+   and nothing checks that it matches a `GitTarget`'s folders (G6 in the first spike). The graph's
+   `applies` and `controls-discovery` edges bind each applier to the folders it reads, and its
+   `cluster:` sources name what the applier depends on outside Git.
+4. **Explanations.** A close reason or a status message can name the chain that connects two
+   windows (the `Explain` query), instead of `unproven_footprint` alone.
+5. **Planning cost.** A render memoized per root, keyed by the hash of the files the root reads,
+   is not repeated for a root a commit does not reach. The first spike measured 34 ms per candidate
+   in a 100-resource kustomize folder and 830 ms at 1000; most of that is renders.
+
+### What to watch, and which use each one guards
+
+| Watch | Why | Guards |
+| --- | --- | --- |
+| **Cost.** Rendering every root of a large repository is the expensive part. | Build the structure eagerly: files, documents, kustomization references and deployer references need no render. Render a root only when a question needs it, memoized by its input hash, so a commit invalidates only the region it reaches. This is step 4, not measured yet. | 1, 2, 5 |
+| **Tenancy.** `GitTarget`s of different teams share a branch. | The graph may read across them, but a status message or an explanation must name only what its reader may see. The analyzer already separates read scope from the write jail; the graph keeps that split. | 3, 4 |
+| **Trust.** An incomplete region must not skip work. | A failed build, an unresolved binding, a cluster input or an unenumerable generator falls back to today's conservative path. Step 2's property, never skip a pair the reference calls dependent, keeps running beside every use that skips work. | 1, 5 |
+| **Deployment context.** Same-named objects in two cluster folders resolve to each other. | The spike resolves to the nearest candidate in the tree as a stopgap. A graph spanning several clusters' folders needs objects and cluster inputs keyed by the cluster they live on (Next, item 1). | 2, 3 |
+| **Bindings.** A source URL in the tree does not prove which repository an applier reads. | Bind through `FluxClaim` and `ArgoCDClaim` rather than URLs (Next, item 2). Until then a binding is an assumption, and the graph says so on the edge. | 2, 3 |
+| **Revisions.** A graph answers for one commit. | Key every fact by repository, commit and the resolved configuration; a cached admission decision cannot outlive its inputs ([Revisions and invalidation](#revisions-and-invalidation)). | all |
+
+### Recommended order
+
+1. A read-only, structure-only graph per branch on the worker, rebuilt per commit, used first to
+   select which windows and appliers an incoming commit concerns (use 1) and to bind appliers
+   (use 3). It skips no work, so a wrong answer costs a replan, not a lost write.
+2. Warnings when a `GitTarget`'s folder is consumed by a deployer that substitutes or transforms
+   it (use 2). This closes the writer gap the cluster-input fixtures exposed.
+3. Only then let the graph skip replans, for the G1 and G2 rules step 2 proved, with the reference
+   check kept as the safeguard (step 5).
+
+The measurement that decides whether step 1 of this order is cheap enough: graph build time and
+retained memory on a large repository, structure only against fully rendered, and the time to
+update the graph for one commit.
+
 ### Next
 
 1. Key deployed objects and cluster inputs by deployment context, derived from the bootstrap chain
    and the destination, and drop the nearest-in-tree heuristic.
 2. Bind deployers through `FluxClaim` and `ArgoCDClaim` rather than URLs the caller names.
-3. Add field-level change sets and the shadowed-field rule, and a re-render rule for appends to
+3. Measure the repository graph on a large repository: structure-only and fully rendered
+   build time, retained memory, and the update for one commit (step 4, and the gate for
+   [the recommended order](#recommended-order)).
+4. Add field-level change sets and the shadowed-field rule, and a re-render rule for appends to
    `resources:`, each checked against the reference on the sweep before it skips anything.
-4. Make the reference compare every render root the graph says reads a changed file, not only the
+5. Make the reference compare every render root the graph says reads a changed file, not only the
    named `GitTarget`s, and add the sweep to the randomized model (step 3).
-5. Decide which cluster inputs the operator may read, and with which credentials, before a graph
+6. Decide which cluster inputs the operator may read, and with which credentials, before a graph
    depends on their values rather than their existence.
+
+## Continuing this spike
+
+Everything a new session needs to pick the work up, as of 2026-12-04.
+
+**Branches.** The spike is draft PR #521, branch `dependency-graph-spike`, stacked on #518
+(`planned-output-spike`, the first spike), which is based on `main` after 0.60.1. Merge #518 first,
+then rebase #521 onto `main`. Neither PR changes production behavior: #518 splits `planBatch`
+out of `planEventsToWorktree` with no behavior change, and every graph function is called only from
+tests.
+
+**Code.**
+
+| File | What it holds |
+| --- | --- |
+| [depgraph_spike.go](../../internal/manifestanalyzer/depgraph_spike.go) | The graph: node and edge kinds, `BuildDepGraph`, `Dependents`, `Sources`, `Explain`, `ChangedNodes`, the deployer readers, the text export |
+| [depgraph_spike_test.go](../../internal/manifestanalyzer/depgraph_spike_test.go) | The corpus golden test and the assertions on overlays, cluster inputs and directory generators |
+| [testdata/depgraph-spike/](../../internal/manifestanalyzer/testdata/depgraph-spike/) | One export per fixture: read these to review a change to the graph |
+| [depgraph_selection_spike_test.go](../../internal/git/depgraph_selection_spike_test.go) | Step 2: the graph check beside the reference, on pairs, incoming commits and the sweep |
+| [planned_output_spike_test.go](../../internal/git/planned_output_spike_test.go), [planned_candidate.go](../../internal/git/planned_candidate.go) | The first spike's reference: `pair`, `incoming`, `planCandidate` |
+| [rendered_view.go](../../internal/manifestanalyzer/rendered_view.go) | What a tree deploys, keyed by root or file, group, kind, namespace and name |
+
+**Commands.**
+
+```bash
+go test ./internal/manifestanalyzer -run 'DepGraph|ChangedNodes|RenderedView'
+go test ./internal/manifestanalyzer -run TestDepGraphSpike_Corpus -update-depgraph  # rewrite the exports; read the diff
+go test ./internal/git -run 'DepGraphSelectionSpike|PlannedOutputSpike' -v           # the step 2 table is in the log
+task gitops-layouts-baseline   # after adding or changing a layout fixture; CI fails on a stale support-today.md
+```
+
+**Invariants to keep.**
+
+- The graph never skips a pair or an incoming commit the reference calls dependent.
+  `TestDepGraphSelectionSpike_Pairs` and `_Incoming` assert it on every case; a new rule must pass
+  them before it skips anything.
+- A window's event identities stay touched when its plan alone changes nothing (#505).
+- Edges carry the evidence they were drawn from, and an assumption says so on the edge.
+- The renderer decides transformation behavior. The graph reads kustomize's annotations and the
+  dye attribution, and never models Kustomize itself.
+
+**Facts verified, so not to re-derive.**
+
+- An inline `postBuild.substitute` variable overrides every `substituteFrom` source, and a label
+  or an annotation `kustomize.toolkit.fluxcd.io/substitute: disabled` skips the object
+  (kustomize-controller, `pkg/kustomize/kustomize_varsub.go`).
+- Kustomize can build a base that a root also includes; the analyzer's render roots are only the
+  kustomizations no other kustomization references, so a deployer that applies an included
+  directory needs its own build (the graph's `render` does this).
+- A Flux `Kustomization` saved as `kustomization.yaml` is a document, not a build file.
+
+**Pitfalls met along the way.**
+
+- `name: n` in a YAML fixture parses as the boolean `false` (YAML 1.1), so the object has no name.
+- The repository has no `nolint` for `gocognit` or `cyclop`: split a function instead.
+- `golangci-lint`'s `exhaustive` checks map literals as well as switches: build an enum-keyed map
+  with `make`, and use `if` for a partial match on a node kind.
+- `hack/doccheck` reads tracked files: stage a new file before `task lint-docs` links to it.
