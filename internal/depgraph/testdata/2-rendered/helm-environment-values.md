@@ -14,6 +14,7 @@ flowchart LR
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
   classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
   classDef rendered fill:#dcfce7,stroke:#16a34a,color:#0f172a
+  classDef applied fill:#bbf7d0,stroke:#15803d,color:#0f172a
   classDef expanded fill:#fef9c3,stroke:#ca8a04,color:#0f172a
   classDef cluster fill:#fee2e2,stroke:#dc2626,color:#0f172a
   classDef external fill:#fee2e2,stroke:#dc2626,color:#0f172a
@@ -81,4 +82,11 @@ file:values/common.yaml -> builds [], deployers [deployer:argocd/dev.yaml#Applic
 
 ## Incomplete evidence
 
-What the graph knows it is missing. None.
+What the graph knows it is missing.
+
+```text
+deployer:argocd/dev.yaml#Application.argoproj.io/argocd/frontend-dev materialises output the graph does not model (source[0] chart render)
+deployer:argocd/dev.yaml#Application.argoproj.io/argocd/frontend-dev: chart/.argocd-source.yaml is merged over spec.source; the merge is not modeled
+deployer:argocd/production.yaml#Application.argoproj.io/argocd/frontend-production materialises output the graph does not model (source[0] chart render)
+deployer:argocd/production.yaml#Application.argoproj.io/argocd/frontend-production: chart/.argocd-source.yaml is merged over spec.source; the merge is not modeled
+```

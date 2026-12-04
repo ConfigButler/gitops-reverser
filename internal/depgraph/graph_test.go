@@ -176,11 +176,14 @@ func TestClusterInputs_InlineWins(t *testing.T) {
 }
 
 // flux-cluster-inputs: the provisioner's ConfigMap and a Secret filled from a store supply only
-// the tokens the inline map does not set, and only to the object that carries them.
+// the tokens the inline map does not set, and only to the object that carries them, as the
+// frontend Kustomization applies it.
 func TestClusterInputs_PerToken(t *testing.T) {
 	g := depGraphOf(t, "3-expanded/flux-cluster-inputs")
-
-	deployment := "rendered:apps/frontend|Deployment.apps||frontend"
+	frontend := nodeEndingWith(t, g, KindDeployer, "Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend")
+	chain := strings.TrimPrefix(frontend, "deployer:")
+	deployment := nodeEndingWith(t, g, KindApplied, chain+"|Deployment.apps|frontend|frontend")
+	dashboard := nodeEndingWith(t, g, KindApplied, chain+"|ConfigMap|frontend|frontend-dashboard")
 	assert.Equal(t, map[string]string{
 		deployment: "spec.postBuild.substituteFrom[0] ${api_token},${region},${replicas}",
 	}, suppliedBy(g, "cluster:ConfigMap/flux-system/cluster-info"))
@@ -191,22 +194,31 @@ func TestClusterInputs_PerToken(t *testing.T) {
 		"#ExternalSecret.external-secrets.io/flux-system/cluster-secrets"
 	assert.Contains(t, g.Sources(secret), externalSecret)
 	// Its VALUES reach only the Deployment: the dashboard ConfigMap opts out of substitution and
-	// the Service carries no token. Its EXISTENCE reaches the Kustomization that reads it, whose
-	// whole apply fails without a non-optional substituteFrom source: a reads edge into a deployer
-	// is a change to its definition, and covers every object it applies.
+	// the Service carries no token. Its EXISTENCE reaches the Kustomization that reads it.
 	assert.Equal(t, []string{deployment}, sortedKeys(suppliedBy(g, secret)))
-	frontend := "deployer:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend"
 	assert.Contains(t, g.Dependents(secret), frontend)
-	assert.Contains(t, g.AppliedBy(frontend), "rendered:apps/frontend|ConfigMap||frontend-dashboard")
-	assert.NotContains(t, g.Dependents(secret), "rendered:apps/frontend|ConfigMap||frontend-dashboard",
-		"the values reach only the objects carrying a token")
+	assert.Contains(t, g.AppliedBy(frontend), dashboard)
+	assert.NotContains(t, g.Dependents(secret), dashboard, "the values reach only the objects carrying a token")
 
+	release := nodeEndingWith(t, g, KindExpanded, "HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics")
 	for _, state := range []string{
 		"cluster:live objects (Helm lookup)", "cluster:served API versions", "cluster:Kubernetes version",
 	} {
-		assert.Contains(t, g.Dependents(state),
-			"expanded:apps/metrics/helmrelease.yaml#HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics")
+		assert.Contains(t, g.Dependents(state), release)
 	}
+}
+
+// nodeEndingWith finds the one node of a kind whose ID ends with suffix.
+func nodeEndingWith(t *testing.T, g *Graph, kind NodeKind, suffix string) string {
+	t.Helper()
+	var found []string
+	for id, k := range g.Nodes {
+		if k == kind && strings.HasSuffix(id, suffix) {
+			found = append(found, id)
+		}
+	}
+	require.Len(t, found, 1, "nodes of kind %s matching %q: %v", kind, suffix, found)
+	return found[0]
 }
 
 // A directory generator turns a new folder into a new Application: the folder controls discovery.
@@ -267,7 +279,7 @@ func TestChangedNodes(t *testing.T) {
 }
 
 // dirsAtDepth lists the directories exactly depth levels below root.
-func dirsAtDepth(t *testing.T, root string, depth int) []string {
+func dirsAtDepth(t testing.TB, root string, depth int) []string {
 	t.Helper()
 	dirs := []string{root}
 	for range depth {

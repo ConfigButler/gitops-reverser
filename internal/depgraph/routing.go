@@ -82,22 +82,45 @@ func (b *builder) routeDocuments() {
 				b.g.edge(d.id, build, EdgeMayInfluence, r.field+" (read for its content)")
 				continue
 			}
-			if b.opts.StructureOnly {
-				// No render, so no provenance: the document reaches the build that reads it.
-				b.g.edge(d.id, build, EdgeMayInfluence, "resources (structure only)")
-				continue
-			}
 			for _, dir := range b.crossObjectChain(r.entry) {
 				b.g.edge(d.id, b.g.node(KindBuild, dir), EdgeMayInfluence,
-					"resources, through "+dir+" ("+strings.Join(b.crossObject[dir], ", ")+")")
+					"resources, through "+dir+" ("+strings.Join(b.crossObjectFeatures(dir), ", ")+")")
 			}
 		}
 	}
 }
 
+// routeWholeFileReads draws, for a file a consumer reads as a whole (a patch kustomize recorded
+// reading, a chart template, a values file), the same edge from each document in it. A change to
+// one document of a file is named by the document, not the file (ChangedNodes), so an edge from
+// the file alone would never be walked. A file read as resources is not read whole: its
+// documents are routed by provenance (routeDocuments).
+func (b *builder) routeWholeFileReads() {
+	if fault(faultNoWholeFileRouting) {
+		return
+	}
+	edges := append([]Edge(nil), b.g.Edges...)
+	for _, e := range edges {
+		file, isFile := strings.CutPrefix(e.From, string(KindFile)+":")
+		if !isFile || e.Kind == EdgeContains || len(b.fileDocs[file]) == 0 || isResourceRead(e) {
+			continue
+		}
+		for _, d := range b.fileDocs[file] {
+			b.g.edge(d, e.To, e.Kind, e.Evidence+" (the file is read whole)")
+		}
+	}
+}
+
+// isResourceRead reports an edge of a file a build reads as resources.
+func isResourceRead(e Edge) bool {
+	return e.Kind == EdgeReads && (e.Evidence == "resources" || e.Evidence == "crds" || e.Evidence == "components")
+}
+
 // crossObjectChain lists the builds on the way from dir to every root, dir included, that have
 // cross-object features, with the components they include. It stops climbing at such a build:
-// what that build produces already reaches every build above it.
+// what that build produces already reaches every build above it. It climbs through components
+// as well as resources: a component's resources join the build that includes it, and that
+// build's features run over them.
 func (b *builder) crossObjectChain(dir string) []string {
 	var out []string
 	seen := map[string]struct{}{}
@@ -114,7 +137,7 @@ func (b *builder) crossObjectChain(dir string) []string {
 			continue
 		}
 		for _, r := range b.readers[cur] {
-			if r.field == "resources" {
+			if r.field == "resources" || r.field == "components" {
 				queue = append(queue, r.entry)
 			}
 		}
@@ -124,20 +147,35 @@ func (b *builder) crossObjectChain(dir string) []string {
 }
 
 // isCrossObject reports a build with cross-object features of its own or in a component it
-// includes, since a component's transformers run over the including build's resources.
+// includes, at any depth: a component's transformers run over the including build's resources,
+// and so do those of every component it includes in turn.
 func (b *builder) isCrossObject(dir string) bool {
-	if len(b.crossObject[dir]) > 0 {
-		return true
-	}
-	for component, readers := range b.readers {
-		for _, r := range readers {
-			if r.entry == dir && r.field == "components" && len(b.crossObject[component]) > 0 {
-				b.crossObject[dir] = append(b.crossObject[dir], "component "+component)
-				return true
-			}
+	return len(b.crossObjectFeatures(dir)) > 0
+}
+
+// crossObjectFeatures lists the cross-object features of a build and of every component it
+// includes, transitively, naming the component each comes from.
+func (b *builder) crossObjectFeatures(dir string) []string {
+	var out []string
+	seen := map[string]struct{}{}
+	var visit func(cur, via string)
+	visit = func(cur, via string) {
+		if _, ok := seen[cur]; ok {
+			return
+		}
+		seen[cur] = struct{}{}
+		for _, f := range b.crossObject[cur] {
+			out = append(out, via+f)
+		}
+		if fault(faultShallowComponents) && cur != dir {
+			return
+		}
+		for _, c := range b.componentsOf[cur] {
+			visit(c, "component "+c+": ")
 		}
 	}
-	return false
+	visit(dir, "")
+	return out
 }
 
 // origin is the documents a rendered object came from, with the evidence that named them.

@@ -20,7 +20,7 @@ fallback       0         0     0 | fallback         0     0 | annotate doc cross
   gap at: doc:crossplane/composition.yaml#Composition.apiextensions.crossplane.io/frontend-platform
 fallback       0         0     0 | fallback         0     0 | annotate doc kro/resourcegraphdefinition.yaml#ResourceGraphDefinition.kro.run/frontend
   gap at: doc:kro/resourcegraphdefinition.yaml#ResourceGraphDefinition.kro.run/frontend
-fallback       0         0     0 | fallback         0     0 | annotate doc kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+fallback       1         1     0 | fallback         1     0 | annotate doc kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
   gap at: deployer:kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
 fallback       0         0     0 | fallback         0     0 | annotate doc mixed/bundle.yaml#Deployment.apps/frontend
   gap at: doc:mixed/bundle.yaml#Deployment.apps/frontend
@@ -40,7 +40,7 @@ fallback       0         0     0 | fallback         0     0 | append doc crosspl
   gap at: doc:crossplane/composition.yaml#Composition.apiextensions.crossplane.io/frontend-platform
 fallback       0         0     0 | fallback         0     0 | append doc kro/resourcegraphdefinition.yaml
   gap at: doc:kro/resourcegraphdefinition.yaml#ResourceGraphDefinition.kro.run/frontend
-fallback       0         0     0 | none             0     0 | append doc kustomization.yaml
+fallback       0         1     1 | none             0     0 | append doc kustomization.yaml
   gap at: deployer:kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
 fallback       0         0     0 | fallback         0     0 | append doc mixed/bundle.yaml
   gap at: doc:mixed/bundle.yaml#Deployment.apps/frontend
@@ -61,7 +61,7 @@ fallback       0         0     0 | fallback         0     0 | delete file crossp
 none           0         0     0 | none             0     0 | delete file empty-dir/.gitkeep
 fallback       0         0     0 | fallback         0     0 | delete file kro/resourcegraphdefinition.yaml
   gap at: doc:kro/resourcegraphdefinition.yaml#ResourceGraphDefinition.kro.run/frontend
-fallback       0         0     0 | fallback         0     0 | delete file kustomization.yaml
+fallback       1         1     0 | fallback         1     0 | delete file kustomization.yaml
   gap at: deployer:kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
 fallback       0         0     0 | fallback         0     0 | delete file mixed/bundle.yaml
   gap at: doc:mixed/bundle.yaml#Deployment.apps/frontend
@@ -78,7 +78,7 @@ fallback       0         0     0 | fallback         0     0 | first value doc cr
   gap at: doc:crossplane/composition.yaml#Composition.apiextensions.crossplane.io/frontend-platform
 fallback       0         0     0 | fallback         0     0 | first value doc kro/resourcegraphdefinition.yaml#ResourceGraphDefinition.kro.run/frontend
   gap at: doc:kro/resourcegraphdefinition.yaml#ResourceGraphDefinition.kro.run/frontend
-fallback       0         0     0 | fallback         0     0 | first value doc kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+fallback       1         1     0 | fallback         1     0 | first value doc kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
   gap at: deployer:kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
 fallback       0         0     0 | fallback         0     0 | first value doc mixed/bundle.yaml#Deployment.apps/frontend
   gap at: doc:mixed/bundle.yaml#Deployment.apps/frontend
@@ -94,7 +94,7 @@ fallback       0         0     0 | fallback         0     0 | label doc crosspla
   gap at: doc:crossplane/composition.yaml#Composition.apiextensions.crossplane.io/frontend-platform
 fallback       0         0     0 | fallback         0     0 | label doc kro/resourcegraphdefinition.yaml#ResourceGraphDefinition.kro.run/frontend
   gap at: doc:kro/resourcegraphdefinition.yaml#ResourceGraphDefinition.kro.run/frontend
-fallback       0         0     0 | fallback         0     0 | label doc kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+fallback       1         1     0 | fallback         1     0 | label doc kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
   gap at: deployer:kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
 fallback       0         0     0 | fallback         0     0 | label doc mixed/bundle.yaml#Deployment.apps/frontend
   gap at: doc:mixed/bundle.yaml#Deployment.apps/frontend
@@ -110,7 +110,7 @@ fallback       0         0     0 | fallback         0     0 | last value doc cro
   gap at: doc:crossplane/composition.yaml#Composition.apiextensions.crossplane.io/frontend-platform
 fallback       0         0     0 | fallback         0     0 | last value doc kro/resourcegraphdefinition.yaml#ResourceGraphDefinition.kro.run/frontend
   gap at: doc:kro/resourcegraphdefinition.yaml#ResourceGraphDefinition.kro.run/frontend
-fallback       0         0     0 | fallback         0     0 | last value doc kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+fallback       1         1     0 | fallback         1     0 | last value doc kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
   gap at: deployer:kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
 fallback       0         0     0 | fallback         0     0 | last value doc mixed/bundle.yaml#Deployment.apps/frontend
   gap at: doc:mixed/bundle.yaml#Deployment.apps/frontend
@@ -126,7 +126,7 @@ fallback       0         0     0 | fallback         0     0 | remove doc crosspl
   gap at: doc:crossplane/composition.yaml#Composition.apiextensions.crossplane.io/frontend-platform
 fallback       0         0     0 | fallback         0     0 | remove doc kro/resourcegraphdefinition.yaml#ResourceGraphDefinition.kro.run/frontend
   gap at: doc:kro/resourcegraphdefinition.yaml#ResourceGraphDefinition.kro.run/frontend
-fallback       0         0     0 | fallback         0     0 | remove doc kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+fallback       1         1     0 | fallback         1     0 | remove doc kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
   gap at: deployer:kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
 fallback       0         0     0 | fallback         0     0 | remove doc mixed/bundle.yaml#Deployment.apps/frontend
   gap at: doc:mixed/bundle.yaml#Deployment.apps/frontend
@@ -142,7 +142,7 @@ fallback       0         0     0 | fallback         0     0 | rename doc crosspl
   gap at: doc:crossplane/composition.yaml#Composition.apiextensions.crossplane.io/frontend-platform
 fallback       0         0     0 | fallback         0     0 | rename doc kro/resourcegraphdefinition.yaml#ResourceGraphDefinition.kro.run/frontend
   gap at: doc:kro/resourcegraphdefinition.yaml#ResourceGraphDefinition.kro.run/frontend
-fallback       0         0     0 | fallback         0     0 | rename doc kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+fallback       2         1     0 | fallback         1     0 | rename doc kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
   gap at: deployer:kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
 fallback       0         0     0 | fallback         0     0 | rename doc mixed/bundle.yaml#Deployment.apps/frontend
   gap at: doc:mixed/bundle.yaml#Deployment.apps/frontend
@@ -161,7 +161,7 @@ fallback       0         0     0 | fallback         0     0 | rename file crossp
 none           0         0     0 | none             0     0 | rename file empty-dir/.gitkeep
 fallback       0         0     0 | fallback         0     0 | rename file kro/resourcegraphdefinition.yaml
   gap at: doc:kro/resourcegraphdefinition.yaml#ResourceGraphDefinition.kro.run/frontend
-fallback       0         0     0 | fallback         0     0 | rename file kustomization.yaml
+fallback       2         1     0 | fallback         1     0 | rename file kustomization.yaml
   gap at: deployer:kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
 fallback       0         0     0 | fallback         0     0 | rename file mixed/bundle.yaml
   gap at: doc:mixed/bundle.yaml#Deployment.apps/frontend
@@ -172,5 +172,5 @@ fallback       0         0     0 | fallback         0     0 | rename file secret
   gap at: doc:secrets/db.enc.yaml#Secret/backend/db-credentials
 none           0         0     0 | none             0     0 | rename file templates/deployment.yaml
 none           0         0     0 | none             0     0 | rename file values.yaml
-fallback       0         0     0 | fallback         0     0 | target namespace doc kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+fallback       1         1     0 | fallback         1     0 | target namespace doc kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
   gap at: deployer:kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps

@@ -1,0 +1,64 @@
+A patch points a deployer at another repository
+The cluster root patches its Kustomization's sourceRef to a repository this tree is not. What the
+deployer applies is then out of the tree: the graph reaches a gap and falls back.
+-- options --
+self: https://example.org/self.git
+-- expect --
+changed: unobserved:build:clusters/prod > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps
+changed: flux-system/apps|ConfigMap|prod|settings
+fallback: yes
+-- clusters/prod/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [repo.yaml, other.yaml, sync.yaml]
+-- clusters/prod/repo.yaml --
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: self
+  namespace: flux-system
+spec:
+  url: https://example.org/self.git
+-- clusters/prod/other.yaml --
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: other
+  namespace: flux-system
+spec:
+  url: https://example.org/other.git
+-- clusters/prod/sync.yaml --
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: apps
+  namespace: flux-system
+spec:
+  path: ./app
+  sourceRef:
+    kind: GitRepository
+    name: self
+    namespace: flux-system
+  targetNamespace: prod
+-- app/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [cm.yaml]
+-- app/cm.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: settings
+data:
+  color: blue
+-- commit: clusters/prod/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [repo.yaml, other.yaml, sync.yaml]
+patches:
+- target:
+    kind: Kustomization
+  patch: |-
+    - op: replace
+      path: /spec/sourceRef/name
+      value: other

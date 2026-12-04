@@ -14,6 +14,7 @@ flowchart LR
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
   classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
   classDef rendered fill:#dcfce7,stroke:#16a34a,color:#0f172a
+  classDef applied fill:#bbf7d0,stroke:#15803d,color:#0f172a
   classDef expanded fill:#fef9c3,stroke:#ca8a04,color:#0f172a
   classDef cluster fill:#fee2e2,stroke:#dc2626,color:#0f172a
   classDef external fill:#fee2e2,stroke:#dc2626,color:#0f172a
@@ -49,7 +50,6 @@ flowchart LR
     n9["expanded: ApplicationSet argocd/edge-fleet<br/>bootstrap/edge-fleet.yaml"]:::expanded
   end
   n0 -->|"reads: source[0].path"| n4
-  n0 -->|"reads: source[0].path"| n9
   n1 ==>|"supplies: spec.generators[0].clusters (registered cluster…"| n9
   n12 -->|"reads: chart file"| n0
   n13 -->|"reads: chart file"| n0
@@ -73,5 +73,7 @@ Files whose content more than one build or deployer consumes. None.
 What the graph knows it is missing.
 
 ```text
+deployer:argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary materialises output the graph does not model (source[0] chart render)
 deployer:bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet: spec.generators[0].clusters matches registered cluster Secrets, which the tree cannot enumerate
+deployer:bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet: the generated Applications are not modeled beyond git directory generators
 ```

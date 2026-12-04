@@ -14,6 +14,7 @@ flowchart LR
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
   classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
   classDef rendered fill:#dcfce7,stroke:#16a34a,color:#0f172a
+  classDef applied fill:#bbf7d0,stroke:#15803d,color:#0f172a
   classDef expanded fill:#fef9c3,stroke:#ca8a04,color:#0f172a
   classDef cluster fill:#fee2e2,stroke:#dc2626,color:#0f172a
   classDef external fill:#fee2e2,stroke:#dc2626,color:#0f172a
@@ -21,98 +22,107 @@ flowchart LR
   classDef reached fill:#fb923c,stroke:#9a3412,stroke-width:2px,color:#0f172a
   classDef missed fill:#ffffff,stroke:#dc2626,stroke-width:3px,stroke-dasharray:6 3,color:#991b1b
   subgraph outside["Outside the tree: no commit controls these"]
-    n3["GitRepository/flux-system/flux-system"]:::cluster
-    n4["Secret/flux-system/ghcr-credentials"]:::cluster
-    n17["registry ghcr.io/example-org/frontend"]:::external
+    n6["GitRepository/flux-system/flux-system"]:::cluster
+    n7["Secret/flux-system/ghcr-credentials"]:::cluster
+    n20["registry ghcr.io/example-org/frontend"]:::external
   end
   subgraph git["Git tree: files and the documents they hold"]
-    subgraph n18["apps/frontend/deployment.yaml"]
-      n8["Deployment frontend/frontend"]:::doc
+    subgraph n21["apps/frontend/deployment.yaml"]
+      n11["Deployment frontend/frontend"]:::doc
     end
-    n19["apps/frontend/kustomization.yaml"]:::file
-    subgraph n20["apps/frontend/service.yaml"]
-      n9["Service frontend/frontend"]:::doc
+    n22["apps/frontend/kustomization.yaml"]:::file
+    subgraph n23["apps/frontend/service.yaml"]
+      n12["Service frontend/frontend"]:::doc
     end
-    subgraph n21["clusters/production/apps.yaml"]
-      n10["Kustomization flux-system/apps"]:::doc
+    subgraph n24["clusters/production/apps.yaml"]
+      n13["Kustomization flux-system/apps"]:::doc
     end
-    subgraph n22["clusters/production/image-automation.yaml"]
-      n11["Kustomization flux-system/image-automation"]:::doc
+    subgraph n25["clusters/production/image-automation.yaml"]
+      n14["Kustomization flux-system/image-automation"]:::doc
     end
-    n23["clusters/production/kustomization.yaml"]:::file
-    subgraph n24["infrastructure/image-automation/imagepolicy.yaml"]
-      n12["ImagePolicy flux-system/frontend"]:::doc
+    n26["clusters/production/kustomization.yaml"]:::file
+    subgraph n27["infrastructure/image-automation/imagepolicy.yaml"]
+      n15["ImagePolicy flux-system/frontend"]:::doc
     end
-    subgraph n25["infrastructure/image-automation/imagerepository.yaml"]
-      n13["ImageRepository flux-system/frontend"]:::doc
+    subgraph n28["infrastructure/image-automation/imagerepository.yaml"]
+      n16["ImageRepository flux-system/frontend"]:::doc
     end
-    subgraph n26["infrastructure/image-automation/imageupdateautomation.yaml"]
-      n14["ImageUpdateAutomation flux-system/frontend"]:::doc
+    subgraph n29["infrastructure/image-automation/imageupdateautomation.yaml"]
+      n17["ImageUpdateAutomation flux-system/frontend"]:::doc
     end
-    n27["infrastructure/image-automation/kustomization.yaml"]:::file
+    n30["infrastructure/image-automation/kustomization.yaml"]:::file
   end
   subgraph builds["Builds and charts"]
     n0["kustomize build<br/>apps/frontend"]:::build
-    n1["kustomize build<br/>clusters/production"]:::build
-    n2["kustomize build<br/>infrastructure/image-automation"]:::build
+    n1["kustomize build<br/>apps/frontend (as a render target)"]:::build
+    n2["kustomize build<br/>clusters/production"]:::build
+    n3["kustomize build<br/>clusters/production (as a render target)"]:::build
+    n4["kustomize build<br/>infrastructure/image-automation"]:::build
+    n5["kustomize build<br/>infrastructure/image-automation (as a render target)"]:::build
   end
   subgraph deployers["Deployers and GitTargets: what reads the tree"]
-    n5["deployer: Kustomization flux-system/apps<br/>clusters/production/apps.yaml"]:::deployer
-    n6["deployer: Kustomization flux-system/image-automation<br/>clusters/production/image-automation.yaml"]:::deployer
-    n7["deployer: ImageUpdateAutomation flux-system/frontend<br/>infrastructure/image-automation/imageupdateautomation.yaml"]:::deployer
+    n8["deployer: Kustomization flux-system/apps<br/>build:clusters/production"]:::deployer
+    n9["deployer: Kustomization flux-system/image-automation<br/>build:clusters/production"]:::deployer
+    n10["deployer: ImageUpdateAutomation flux-system/frontend<br/>infrastructure/image-automation/imageupdateautomation.yaml"]:::deployer
   end
   subgraph output["Output: what gets applied"]
-    n15["expanded: Kustomization flux-system/apps<br/>clusters/production/apps.yaml"]:::expanded
-    n16["expanded: Kustomization flux-system/image-automation<br/>clusters/production/image-automation.yaml"]:::expanded
+    n18["expanded: Kustomization flux-system/apps<br/>build:clusters/production"]:::expanded
+    n19["expanded: Kustomization flux-system/image-automation<br/>build:clusters/production"]:::expanded
     subgraph o0["rendered by apps/frontend"]
-      n28["Deployment frontend/frontend"]:::rendered
-      n29["Service frontend/frontend"]:::rendered
+      n31["Deployment frontend/frontend"]:::rendered
+      n32["Service frontend/frontend"]:::rendered
     end
     subgraph o1["rendered by clusters/production"]
-      n30["Kustomization flux-system/apps"]:::rendered
-      n31["Kustomization flux-system/image-automation"]:::rendered
+      n33["Kustomization flux-system/apps"]:::rendered
+      n34["Kustomization flux-system/image-automation"]:::rendered
     end
     subgraph o2["rendered by infrastructure/image-automation"]
-      n32["ImagePolicy flux-system/frontend"]:::rendered
-      n33["ImageRepository flux-system/frontend"]:::rendered
-      n34["ImageUpdateAutomation flux-system/frontend"]:::rendered
+      n35["ImagePolicy flux-system/frontend"]:::rendered
+      n36["ImageRepository flux-system/frontend"]:::rendered
+      n37["ImageUpdateAutomation flux-system/frontend"]:::rendered
     end
   end
   n0 -->|"produces<br/>transforms: Namespace"| o0
-  n1 -->|"produces"| o1
-  n10 -->|"produces"| n30
-  n10 -->|"produces: declares"| n5
+  n1 -.->|"controls-discovery: an output only while the build is a render targ…"| n31
+  n1 -.->|"controls-discovery: an output only while the build is a render targ…"| n32
+  n10 -->|"writes: spec.update.path apps/frontend"| n21
   n11 -->|"produces"| n31
-  n11 -->|"produces: declares"| n6
-  n12 ==>|"supplies: $imagepolicy flux-system:frontend"| n18
   n12 -->|"produces"| n32
-  n13 -->|"reads: spec.imageRepositoryRef (held in the tree)"| n12
   n13 -->|"produces"| n33
   n14 -->|"produces"| n34
-  n14 -->|"produces: declares"| n7
-  n17 -->|"reads: spec.image (tags at scan time)"| n13
-  n18 -->|"reads: resources"| n0
-  n19 -.->|"defines"| n0
-  n2 -->|"produces<br/>transforms: Namespace"| o2
-  n20 -->|"reads: resources"| n0
-  n21 -->|"reads: resources"| n1
-  n22 -->|"reads: resources"| n1
-  n23 -.->|"defines"| n1
+  n15 ==>|"supplies: $imagepolicy flux-system:frontend"| n21
+  n15 -->|"produces"| n35
+  n16 -->|"reads: spec.imageRepositoryRef (held in the tree)"| n15
+  n16 -->|"produces"| n36
+  n17 -->|"produces: declares"| n10
+  n17 -->|"produces"| n37
+  n2 -.->|"controls-discovery: read by the build: applied by hand without it"| n13
+  n2 -.->|"controls-discovery: read by the build: applied by hand without it"| n14
+  n2 -->|"produces"| o1
+  n20 -->|"reads: spec.image (tags at scan time)"| n16
+  n21 -->|"reads: resources"| n0
+  n22 -.->|"defines"| n0
+  n23 -->|"reads: resources"| n0
   n24 -->|"reads: resources"| n2
   n25 -->|"reads: resources"| n2
-  n26 -->|"reads: resources"| n2
-  n27 -.->|"defines"| n2
-  n3 -->|"reads: spec.sourceRef (not in the tree)"| n5
-  n3 -->|"reads: spec.sourceRef (not in the tree)"| n6
-  n30 -->|"produces: declares (as rendered)"| n5
-  n31 -->|"produces: declares (as rendered)"| n6
-  n34 -->|"produces: declares (as rendered)"| n7
-  n4 -->|"reads: spec.secretRef (not in the tree)"| n13
-  n5 -->|"produces: out-of-tree source"| n15
-  n6 -->|"produces: out-of-tree source"| n16
-  n7 -->|"writes: spec.update.path apps/frontend"| n18
-  n8 -->|"produces"| n28
-  n9 -->|"produces"| n29
+  n26 -.->|"defines"| n2
+  n27 -->|"reads: resources"| n4
+  n28 -->|"reads: resources"| n4
+  n29 -->|"reads: resources"| n4
+  n3 -.->|"controls-discovery: an output only while the build is a render targ…"| n33
+  n3 -.->|"controls-discovery: an output only while the build is a render targ…"| n34
+  n30 -.->|"defines"| n4
+  n33 -->|"produces: declares"| n8
+  n34 -->|"produces: declares"| n9
+  n4 -->|"produces<br/>transforms: Namespace"| o2
+  n5 -.->|"controls-discovery: an output only while the build is a render targ…"| n35
+  n5 -.->|"controls-discovery: an output only while the build is a render targ…"| n36
+  n5 -.->|"controls-discovery: an output only while the build is a render targ…"| n37
+  n6 -->|"reads: spec.sourceRef (not in the tree)"| n8
+  n6 -->|"reads: spec.sourceRef (not in the tree)"| n9
+  n7 -->|"reads: spec.secretRef (not in the tree)"| n16
+  n8 -->|"produces: out-of-tree source"| n18
+  n9 -->|"produces: out-of-tree source"| n19
 ```
 
 ## Shared sources
@@ -129,6 +139,8 @@ file:infrastructure/image-automation/imagerepository.yaml -> builds [apps/fronte
 What the graph knows it is missing.
 
 ```text
-deployer:clusters/production/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps: source GitRepository/flux-system is not bound to this tree
-deployer:clusters/production/image-automation.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/image-automation: source GitRepository/flux-system is not bound to this tree
+deployer:build:clusters/production > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps materialises output the graph does not model (out-of-tree source)
+deployer:build:clusters/production > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps: source GitRepository/flux-system is not bound to this tree
+deployer:build:clusters/production > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/image-automation materialises output the graph does not model (out-of-tree source)
+deployer:build:clusters/production > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/image-automation: source GitRepository/flux-system is not bound to this tree
 ```

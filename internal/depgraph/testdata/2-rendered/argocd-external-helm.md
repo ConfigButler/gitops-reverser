@@ -14,6 +14,7 @@ flowchart LR
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
   classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
   classDef rendered fill:#dcfce7,stroke:#16a34a,color:#0f172a
+  classDef applied fill:#bbf7d0,stroke:#15803d,color:#0f172a
   classDef expanded fill:#fef9c3,stroke:#ca8a04,color:#0f172a
   classDef cluster fill:#fee2e2,stroke:#dc2626,color:#0f172a
   classDef external fill:#fee2e2,stroke:#dc2626,color:#0f172a
@@ -89,6 +90,10 @@ Files whose content more than one build or deployer consumes. None.
 What the graph knows it is missing.
 
 ```text
+deployer:applications/cert-manager.yaml#Application.argoproj.io/argocd/cert-manager materialises output the graph does not model (source[0] chart render)
+deployer:applications/external-dns.yaml#Application.argoproj.io/argocd/external-dns materialises output the graph does not model (source[0] chart render)
+deployer:applications/ingress-nginx.yaml#Application.argoproj.io/argocd/ingress-nginx materialises output the graph does not model (source[0] chart render)
+deployer:platform/cert-manager/application.yaml#Application.argoproj.io/argocd/cert-manager materialises output the graph does not model (source[0] chart render)
 extras/ingress-nginx/middleware.yaml: no build, deployer or GitTarget is known to read it
 platform/cert-manager/clusterissuer.yaml: no build, deployer or GitTarget is known to read it
 ```

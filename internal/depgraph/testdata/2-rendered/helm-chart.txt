@@ -1,5 +1,5 @@
 nodes: chart=1 doc=1 external=1 file=15
-edges: contains=1 reads=16
+edges: contains=1 reads=17
 
 ## inputs outside the tree (1)
 - external:helm:https://charts.bitnami.com/bitnami/redis@~20.6.0 -> []
@@ -8,9 +8,11 @@ edges: contains=1 reads=16
 
 ## deployers (0)
 
-## incomplete (0)
+## incomplete (1)
+- chart:charts/frontend: no deployer in the tree renders this chart; it is installed from outside
 
-## edges (17)
+## edges (18)
+- doc:charts/frontend/crds/widgets.example.com.yaml#CustomResourceDefinition.apiextensions.k8s.io/widgets.example.com --reads--> chart:charts/frontend  [chart file (the file is read whole)]
 - external:helm:https://charts.bitnami.com/bitnami/redis@~20.6.0 --reads--> chart:charts/frontend  [Chart.yaml dependencies]
 - file:charts/frontend/.helmignore --reads--> chart:charts/frontend  [chart file]
 - file:charts/frontend/Chart.lock --reads--> chart:charts/frontend  [chart file]

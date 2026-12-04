@@ -14,7 +14,11 @@ edges: contains=7 produces=8 reads=4 supplies=5
 - deployer:applications/ingress-nginx.yaml#Application.argoproj.io/argocd/ingress-nginx applies 0 object(s); outside inputs [external:helm:https://kubernetes.github.io/ingress-nginx/ingress-nginx@4.11.3]
 - deployer:platform/cert-manager/application.yaml#Application.argoproj.io/argocd/cert-manager applies 0 object(s); outside inputs [external:helm:https://charts.jetstack.io/cert-manager@v1.16.2]
 
-## incomplete (2)
+## incomplete (6)
+- deployer:applications/cert-manager.yaml#Application.argoproj.io/argocd/cert-manager materialises output the graph does not model (source[0] chart render)
+- deployer:applications/external-dns.yaml#Application.argoproj.io/argocd/external-dns materialises output the graph does not model (source[0] chart render)
+- deployer:applications/ingress-nginx.yaml#Application.argoproj.io/argocd/ingress-nginx materialises output the graph does not model (source[0] chart render)
+- deployer:platform/cert-manager/application.yaml#Application.argoproj.io/argocd/cert-manager materialises output the graph does not model (source[0] chart render)
 - extras/ingress-nginx/middleware.yaml: no build, deployer or GitTarget is known to read it
 - platform/cert-manager/clusterissuer.yaml: no build, deployer or GitTarget is known to read it
 

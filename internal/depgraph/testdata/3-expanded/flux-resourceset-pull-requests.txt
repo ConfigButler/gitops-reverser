@@ -10,7 +10,8 @@ edges: contains=2 produces=2 reads=2 supplies=1
 ## deployers (1)
 - deployer:previews/preview-envs.yaml#ResourceSet.fluxcd.controlplane.io/flux-system/frontend-previews applies 0 object(s); outside inputs [cluster:Secret/flux-system/github-token external:GitHubPullRequest https://github.com/example-org/frontend]
 
-## incomplete (1)
+## incomplete (2)
+- deployer:previews/preview-envs.yaml#ResourceSet.fluxcd.controlplane.io/flux-system/frontend-previews materialises output the graph does not model (spec.resources x spec.inputs)
 - doc:previews/preview-envs.yaml#ResourceSetInputProvider.fluxcd.controlplane.io/flux-system/frontend-pull-requests reads its inputs from https://github.com/example-org/frontend: the input set is not in the tree
 
 ## edges (7)

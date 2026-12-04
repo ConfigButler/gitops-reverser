@@ -15,7 +15,11 @@ edges: contains=2 produces=4 reads=7 supplies=8
 - deployer:argocd/dev.yaml#Application.argoproj.io/argocd/frontend-dev applies 0 object(s); outside inputs []
 - deployer:argocd/production.yaml#Application.argoproj.io/argocd/frontend-production applies 0 object(s); outside inputs []
 
-## incomplete (0)
+## incomplete (4)
+- deployer:argocd/dev.yaml#Application.argoproj.io/argocd/frontend-dev materialises output the graph does not model (source[0] chart render)
+- deployer:argocd/dev.yaml#Application.argoproj.io/argocd/frontend-dev: chart/.argocd-source.yaml is merged over spec.source; the merge is not modeled
+- deployer:argocd/production.yaml#Application.argoproj.io/argocd/frontend-production materialises output the graph does not model (source[0] chart render)
+- deployer:argocd/production.yaml#Application.argoproj.io/argocd/frontend-production: chart/.argocd-source.yaml is merged over spec.source; the merge is not modeled
 
 ## edges (21)
 - chart:chart --reads--> deployer:argocd/dev.yaml#Application.argoproj.io/argocd/frontend-dev  [source[0].path]

@@ -3,9 +3,16 @@
 package depgraph
 
 import (
+	"encoding/json"
 	"path"
 	"sort"
 	"strings"
+
+	"github.com/fluxcd/pkg/envsubst"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/kustomize/kyaml/openapi"
+	kyaml "sigs.k8s.io/kustomize/kyaml/yaml"
+	"sigs.k8s.io/yaml"
 
 	"github.com/ConfigButler/gitops-reverser/internal/git/manifestedit"
 )
@@ -59,3 +66,113 @@ func sortedKeys[V any](m map[string]V) []string {
 	sort.Strings(out)
 	return out
 }
+
+// copyObject copies an object through JSON: a rendered object can hold Go ints, which the
+// unstructured deep copy refuses.
+func copyObject(obj map[string]any) map[string]any {
+	raw, err := json.Marshal(obj)
+	if err != nil {
+		return map[string]any{}
+	}
+	out := map[string]any{}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return map[string]any{}
+	}
+	return out
+}
+
+// canonicalJSON is a value as JSON with sorted keys: equal values give equal strings.
+func canonicalJSON(v any) string {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return "unmarshalable: " + err.Error()
+	}
+	return string(raw)
+}
+
+func yamlOf(obj *unstructured.Unstructured) []byte {
+	raw, err := yaml.Marshal(obj.Object)
+	if err != nil {
+		return nil
+	}
+	return raw
+}
+
+// optedOut reports an object that opts out of Flux's post-build substitution.
+func optedOut(obj *unstructured.Unstructured) bool {
+	const key = "kustomize.toolkit.fluxcd.io/substitute"
+	return obj.GetAnnotations()[key] == "disabled" || obj.GetLabels()[key] == "disabled"
+}
+
+// namespaced reports whether a namespace transform touches the object: kustomize's own answer,
+// which treats a kind its schema does not know as namespaced.
+func namespaced(obj *unstructured.Unstructured) bool {
+	return !openapi.IsCertainlyClusterScoped(kyaml.TypeMeta{APIVersion: obj.GetAPIVersion(), Kind: obj.GetKind()})
+}
+
+// substituteVars runs Flux's variable substitution over an object, with Flux's own envsubst. A
+// variable vars does not hold becomes empty when complete, as Flux leaves it; otherwise the
+// cluster may supply it, and its token is kept.
+func substituteVars(
+	obj *unstructured.Unstructured,
+	vars map[string]string,
+	complete bool,
+) (*unstructured.Unstructured, bool) {
+	raw := yamlOf(obj)
+	if raw == nil {
+		return nil, false
+	}
+	out, err := envsubst.Eval(string(raw), func(name string) (string, bool) {
+		if v, ok := vars[name]; ok || complete {
+			return v, true
+		}
+		return "${" + name + "}", true
+	})
+	if err != nil {
+		return nil, false
+	}
+	result := &unstructured.Unstructured{}
+	if err := yaml.Unmarshal([]byte(out), &result.Object); err != nil {
+		return nil, false
+	}
+	return result, true
+}
+
+// Faults are deliberate mistakes the fault test switches on one at a time
+// (TestFaultsAreCaught): each must make some test fail, or the tests do not guard the rule the
+// fault breaks. Nothing but that test sets them.
+const (
+	// faultNoConfigurations forgets the kustomization fields a hand-written list once forgot.
+	faultNoConfigurations = "no-configurations"
+	// faultNoRecordedReads ignores what kustomize recorded reading.
+	faultNoRecordedReads = "no-recorded-reads"
+	// faultShallowComponents looks for cross-object features one component deep.
+	faultShallowComponents = "shallow-components"
+	// faultSourceDeclarations never follows a deployer that another deployer applies.
+	faultSourceDeclarations = "source-declarations"
+	// faultTransformsOnRendered draws a deployer's transforms onto the rendered objects.
+	faultTransformsOnRendered = "transforms-on-rendered"
+	// faultNoOpaqueGap leaves opaque output without its gap.
+	faultNoOpaqueGap = "no-opaque-gap"
+	// faultNoDirectoryProbes ignores the directories a build probed.
+	faultNoDirectoryProbes = "no-directory-probes"
+	// faultNoForcedSettle lets Settle settle a node whose existence changed.
+	faultNoForcedSettle = "no-forced-settle"
+	// faultNoEntryPromotion forgets that a deployer's parent decides whether it is an entry.
+	faultNoEntryPromotion = "no-entry-promotion"
+	// faultNoEntryReads forgets that a build decides whether a deployer document is an entry.
+	faultNoEntryReads = "no-entry-reads"
+	// faultNoGeneratedSet treats a generated kustomization's members as unrelated objects.
+	faultNoGeneratedSet = "no-generated-set"
+	// faultStaleRenders lets Update reuse a build only a provenance edge reaches.
+	faultStaleRenders = "stale-renders"
+	// faultNoRenderTargetStatus forgets that an included build's outputs exist only as a root.
+	faultNoRenderTargetStatus = "no-render-target-status"
+	// faultNoWholeFileRouting draws a whole-file read from the file alone, not its documents.
+	faultNoWholeFileRouting = "no-whole-file-routing"
+)
+
+//nolint:gochecknoglobals // a test hook: only TestFaultsAreCaught sets it, one fault at a time
+var faults = map[string]bool{}
+
+func fault(name string) bool { return faults[name] }

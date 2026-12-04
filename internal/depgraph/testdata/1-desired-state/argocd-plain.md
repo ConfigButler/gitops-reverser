@@ -14,6 +14,7 @@ flowchart LR
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
   classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
   classDef rendered fill:#dcfce7,stroke:#16a34a,color:#0f172a
+  classDef applied fill:#bbf7d0,stroke:#15803d,color:#0f172a
   classDef expanded fill:#fef9c3,stroke:#ca8a04,color:#0f172a
   classDef cluster fill:#fee2e2,stroke:#dc2626,color:#0f172a
   classDef external fill:#fee2e2,stroke:#dc2626,color:#0f172a
@@ -21,39 +22,59 @@ flowchart LR
   classDef reached fill:#fb923c,stroke:#9a3412,stroke-width:2px,color:#0f172a
   classDef missed fill:#ffffff,stroke:#dc2626,stroke-width:3px,stroke-dasharray:6 3,color:#991b1b
   subgraph git["Git tree: files and the documents they hold"]
-    n8["apps/frontend/"]:::file
-    n9["apps/frontend/ci-metadata.yaml"]:::file
-    subgraph n10["apps/frontend/deployment.yaml"]
-      n1["Deployment frontend/frontend"]:::doc
+    n14["apps/frontend/"]:::file
+    n15["apps/frontend/ci-metadata.yaml"]:::file
+    subgraph n16["apps/frontend/deployment.yaml"]
+      n7["Deployment frontend/frontend"]:::doc
     end
-    subgraph n11["apps/frontend/ingress.yaml"]
-      n2["Ingress frontend/frontend"]:::doc
+    subgraph n17["apps/frontend/ingress.yaml"]
+      n8["Ingress frontend/frontend"]:::doc
     end
-    subgraph n12["apps/frontend/namespace.yaml"]
-      n3["Namespace frontend"]:::doc
+    subgraph n18["apps/frontend/namespace.yaml"]
+      n9["Namespace frontend"]:::doc
     end
-    subgraph n13["apps/frontend/rbac-and-config.yaml"]
-      n4["ConfigMap frontend/frontend-config"]:::doc
-      n5["ServiceAccount frontend/frontend"]:::doc
+    subgraph n19["apps/frontend/rbac-and-config.yaml"]
+      n10["ConfigMap frontend/frontend-config"]:::doc
+      n11["ServiceAccount frontend/frontend"]:::doc
     end
-    subgraph n14["apps/frontend/service.yaml"]
-      n6["Service frontend/frontend"]:::doc
+    subgraph n20["apps/frontend/service.yaml"]
+      n12["Service frontend/frontend"]:::doc
     end
-    subgraph n15["argocd/frontend-application.yaml"]
-      n7["Application argocd/frontend"]:::doc
+    subgraph n21["argocd/frontend-application.yaml"]
+      n13["Application argocd/frontend"]:::doc
     end
   end
   subgraph deployers["Deployers and GitTargets: what reads the tree"]
-    n0["deployer: Application argocd/frontend<br/>argocd/frontend-application.yaml"]:::deployer
+    n6["deployer: Application argocd/frontend<br/>argocd/frontend-application.yaml"]:::deployer
   end
-  n1 -->|"applies: source[0].path directory"| n0
-  n2 -->|"applies: source[0].path directory"| n0
-  n3 -->|"applies: source[0].path directory"| n0
-  n4 -->|"applies: source[0].path directory"| n0
-  n5 -->|"applies: source[0].path directory"| n0
-  n6 -->|"applies: source[0].path directory"| n0
-  n7 -->|"produces: declares"| n0
-  n8 -.->|"controls-discovery: source[0] directory membership"| n0
+  subgraph output["Output: what gets applied"]
+    n0["ConfigMap frontend/frontend-config<br/>applied by Application argocd/frontend"]:::applied
+    n1["Deployment frontend/frontend<br/>applied by Application argocd/frontend"]:::applied
+    n2["Ingress frontend/frontend<br/>applied by Application argocd/frontend"]:::applied
+    n3["Namespace /frontend<br/>applied by Application argocd/frontend"]:::applied
+    n4["ServiceAccount frontend/frontend<br/>applied by Application argocd/frontend"]:::applied
+    n5["Service frontend/frontend<br/>applied by Application argocd/frontend"]:::applied
+  end
+  n0 -->|"applies: spec.source"| n6
+  n1 -->|"applies: spec.source"| n6
+  n10 -->|"produces: applied"| n0
+  n11 -->|"produces: applied"| n4
+  n12 -->|"produces: applied"| n5
+  n13 -.->|"may-influence: the deployer's definition"| n0
+  n13 -.->|"may-influence: the deployer's definition"| n1
+  n13 -.->|"may-influence: the deployer's definition"| n2
+  n13 -.->|"may-influence: the deployer's definition"| n3
+  n13 -.->|"may-influence: the deployer's definition"| n4
+  n13 -.->|"may-influence: the deployer's definition"| n5
+  n13 -->|"produces: declares"| n6
+  n14 -.->|"controls-discovery: source[0] directory membership"| n6
+  n2 -->|"applies: spec.source"| n6
+  n3 -->|"applies: spec.source"| n6
+  n4 -->|"applies: spec.source"| n6
+  n5 -->|"applies: spec.source"| n6
+  n7 -->|"produces: applied"| n1
+  n8 -->|"produces: applied"| n2
+  n9 -->|"produces: applied"| n3
 ```
 
 ## Shared sources

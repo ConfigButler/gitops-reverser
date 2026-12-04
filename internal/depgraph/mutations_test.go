@@ -375,3 +375,77 @@ func filesOf(tree map[string][]byte) []manifestedit.FileContent {
 }
 
 func (m mutation) String() string { return fmt.Sprintf("mutation(%s)", m.name) }
+
+// deployerMutations change what a deployer does rather than what it reads: a Flux
+// targetNamespace, every substitution variable the tree uses set inline, and an Argo CD
+// destination namespace and directory recursion.
+func deployerMutations(files []manifestedit.FileContent) []mutation {
+	vars := map[string]struct{}{}
+	for _, f := range files {
+		for _, sm := range substitutionToken.FindAllStringSubmatch(string(f.Content), -1) {
+			vars[sm[1]] = struct{}{}
+		}
+	}
+	var out []mutation
+	for _, f := range files {
+		p := filepathToSlash(f.Path)
+		if !isYAMLPath(p) {
+			continue
+		}
+		for i, body := range splitBodies(f.Content) {
+			obj, ok := parseObject(body)
+			if !ok {
+				continue
+			}
+			label := docKey(p, obj, i)
+			group, _, _ := strings.Cut(obj.GetAPIVersion(), "/")
+			switch {
+			case group == groupFluxKustomize && obj.GetKind() == "Kustomization":
+				out = append(out, fluxMutations(p, i, label, sortedKeys(vars))...)
+			case group == groupArgo && (obj.GetKind() == "Application" || obj.GetKind() == "ApplicationSet"):
+				out = append(out, argoMutations(p, i, label, obj.GetKind() == "ApplicationSet")...)
+			}
+		}
+	}
+	return out
+}
+
+func fluxMutations(p string, i int, label string, vars []string) []mutation {
+	out := []mutation{editDocument("target namespace doc "+label, p, i, func(obj *unstructured.Unstructured) bool {
+		return unstructured.SetNestedField(obj.Object, "depgraph-"+mutationMarker, "spec", "targetNamespace") == nil
+	})}
+	if len(vars) > 0 {
+		out = append(out, editDocument("substitute inline doc "+label, p, i, func(obj *unstructured.Unstructured) bool {
+			inline, _, _ := unstructured.NestedStringMap(obj.Object, "spec", "postBuild", "substitute")
+			if inline == nil {
+				inline = map[string]string{}
+			}
+			for _, v := range vars {
+				inline[v] = "depgraph-" + mutationMarker
+			}
+			return unstructured.SetNestedStringMap(obj.Object, inline, "spec", "postBuild", "substitute") == nil
+		}))
+	}
+	return out
+}
+
+func argoMutations(p string, i int, label string, set bool) []mutation {
+	spec := []string{"spec"}
+	if set {
+		spec = []string{"spec", "template", "spec"}
+	}
+	field := func(f ...string) []string { return append(append([]string(nil), spec...), f...) }
+	return []mutation{
+		editDocument("destination namespace doc "+label, p, i, func(obj *unstructured.Unstructured) bool {
+			return unstructured.SetNestedField(obj.Object, "depgraph-"+mutationMarker,
+				field("destination", "namespace")...) == nil
+		}),
+		editDocument("directory recurse doc "+label, p, i, func(obj *unstructured.Unstructured) bool {
+			if _, found, _ := unstructured.NestedMap(obj.Object, field("source")...); !found {
+				return false
+			}
+			recurse, _, _ := unstructured.NestedBool(obj.Object, field("source", "directory", "recurse")...)
+			return unstructured.SetNestedField(obj.Object, !recurse, field("source", "directory", "recurse")...) == nil
+		}),
+	}
+}

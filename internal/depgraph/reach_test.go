@@ -38,7 +38,8 @@ const fluxTreeDeployer = "deployer:clusters/prod/sync.yaml#Kustomization.kustomi
 func TestDeployerTransformsStartAtTheDefinition(t *testing.T) {
 	before := coverageFiles(fluxTree(nil))
 	g := New(before, fluxTreeOptions)
-	first, second := "rendered:app|ConfigMap||first", "rendered:app|ConfigMap||second"
+	first := "applied:" + fluxTreeChain + "|ConfigMap|prod|first"
+	second := "applied:" + fluxTreeChain + "|ConfigMap|prod|second"
 	assert.Equal(t, []string{first, second}, g.AppliedBy(fluxTreeDeployer))
 
 	content := coverageFiles(fluxTree(map[string]string{"app/first.yaml": coverageConfigMap("first", "", "${tone}")}))
@@ -125,24 +126,6 @@ func TestParseDocumentsKeepsDocumentsAfterAnEmptyOne(t *testing.T) {
 		ids = append(ids, d.id)
 	}
 	assert.Equal(t, []string{"doc:all.yaml#ConfigMap/a", "doc:all.yaml#ConfigMap/b"}, ids)
-}
-
-// Without renders there is no provenance: a document reaches the build that reads it, and through
-// it every build above. The graph has no rendered objects to reach.
-func TestStructureOnlyReachesTheBuild(t *testing.T) {
-	before := coverageFiles(map[string]string{
-		"base/kustomization.yaml": coverageKustomization + "resources: [settings.yaml]\n",
-		"base/settings.yaml":      coverageConfigMap("settings", "", "blue"),
-		"prod/kustomization.yaml": coverageKustomization + "namespace: prod\nresources: [../base]\n",
-	})
-	g := New(before, Options{StructureOnly: true})
-	for id, kind := range g.Nodes {
-		assert.NotEqual(t, KindRendered, kind, "%s: a structure-only graph renders nothing", id)
-	}
-	reached, gaps := Reach([]string{"doc:base/settings.yaml#ConfigMap/settings"}, g)
-	assert.Empty(t, gaps)
-	assert.Contains(t, reached, "build:base")
-	assert.Contains(t, reached, "build:prod")
 }
 
 // settle traverses one change with Settle over the graphs of both revisions.

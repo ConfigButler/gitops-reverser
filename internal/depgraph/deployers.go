@@ -4,6 +4,7 @@ package depgraph
 
 import (
 	"bytes"
+	"encoding/base64"
 	"fmt"
 	"path"
 	"regexp"
@@ -93,17 +94,329 @@ const (
 	fluxHelmGroup      = "helm.toolkit.fluxcd.io"
 )
 
+// deployerKind names the deployer an object declares, or "" for an object that declares none.
+// A deployer applies, renders or generates objects: Flux Kustomizations, HelmReleases and
+// ResourceSets, Argo CD Applications and ApplicationSets.
+func deployerKind(obj *unstructured.Unstructured) string {
+	switch k := groupOf(obj.GetAPIVersion()) + "/" + obj.GetKind(); k {
+	case groupFluxKustomize + "/Kustomization", fluxHelmGroup + "/HelmRelease",
+		groupFluxOperator + "/ResourceSet", groupArgo + "/Application", groupArgo + "/ApplicationSet":
+		return k
+	}
+	return ""
+}
+
+// identity is an object as the cluster names it: "Kind.group/namespace/name".
+func identity(obj *unstructured.Unstructured) string {
+	return qualifiedKind(obj) + "/" + obj.GetNamespace() + "/" + obj.GetName()
+}
+
+// instance is one deployer as a cluster runs it (docs/future/spike-2-0-dependency-graph.md,
+// "Deployers as the cluster runs them").
+//
+// A deployer is not a document: it is an object some cluster holds, in the form it was applied.
+// That form is the document only when someone applies the document by hand. When a build
+// renders it, the rendered object is what lands; when another deployer applies it, the parent's
+// own transforms (targetNamespace, substitution) apply first. The instance carries that form,
+// and the node that holds it, so every field the deployer reads (its path, its source) is read
+// from what the cluster actually runs.
+type instance struct {
+	// chain is the deployer's key: its entry, then the identity of every deployer on the way,
+	// joined by " > ". The deployer node is "deployer:<chain>", what it applies
+	// "applied:<chain>|<kind>|<namespace>|<name>".
+	chain string
+	// entry is the chain's first element: what is applied by hand.
+	entry string
+	// decl is the node holding the declaration: a document, a rendered object, or an object a
+	// parent deployer applies.
+	decl string
+	obj  *unstructured.Unstructured
+	// near is the file references resolve near: a stand-in for the deployment context.
+	near   string
+	depth  int
+	idents []string
+}
+
+// maxChainDepth bounds how many deployers deep a chain is followed.
+const maxChainDepth = 8
+
+// entryTree is the deployers one entry runs, drawn into a graph of their own. An entry that
+// another entry's deployers apply is not applied by hand after all; its tree is dropped.
+type entryTree struct {
+	key string
+	g   *Graph
+	// builds and docs are what the tree's deployers apply, with the declarations of the
+	// deployers that apply each: an entry among them is not one.
+	builds, docs map[string][]string
+	queue        []instance
+	// roots are the declarations the entry starts from.
+	roots []string
+	// in is the instance running; sets maps each of its outputs to the set it is applied in,
+	// when the deployer applies a set the graph does not build (a generated kustomization).
+	in   instance
+	sets map[string]string
+}
+
+func (t *entryTree) applies(m map[string][]string, key string) {
+	m[key] = append(m[key], t.in.decl)
+}
+
+// addDeployers draws every deployer of the tree.
+//
+// Some objects describe themselves rather than deploy: sources, image automation, materialised
+// Secrets, input providers. Those are read from their documents. The deployers are run as
+// instances from their entries, the things applied by hand:
+//
+//   - every render target, as built: each deployer it renders starts a chain "build:<dir>";
+//   - every deployer document no build reads: it starts a chain named by its document.
+//
+// An entry that the deployers of another entry apply is not applied by hand, and is dropped.
 func (b *builder) addDeployers() {
+	b.addDocumentDeployers()
+	b.addEntryReads()
+	var trees []*entryTree
+	for _, e := range b.deployerEntries() {
+		trees = append(trees, b.runEntry(e))
+	}
+	kept := keptEntries(trees)
+	for _, t := range trees {
+		if kept[t.key] {
+			b.g.merge(t.g)
+		}
+	}
+	b.addEntryPromotions(trees, kept)
+	b.addArgoSourceOverrideGaps()
+	b.addUnrenderedCharts()
+}
+
+// addUnrenderedCharts records a gap at a chart no deployer in the tree renders: whoever installs
+// it does so from outside the tree, with values the graph cannot see.
+func (b *builder) addUnrenderedCharts() {
+	for _, id := range sortedKeys(b.g.Nodes) {
+		if b.g.Nodes[id] != KindChart {
+			continue
+		}
+		rendered := false
+		for _, e := range b.g.Edges {
+			if e.From == id && b.g.Nodes[e.To] == KindDeployer {
+				rendered = true
+				break
+			}
+		}
+		if !rendered {
+			b.g.gapf(id, "%s: no deployer in the tree renders this chart; it is installed from outside", id)
+		}
+	}
+}
+
+// addEntryPromotions draws, for every entry another entry's deployers apply, what keeps it from
+// being applied by hand: the deployers that apply it. A change that stops them applying it makes
+// it an entry again, with every deployer it starts; the edge is controls-discovery, since it
+// decides whether those deployers run as an entry at all.
+func (b *builder) addEntryPromotions(trees []*entryTree, kept map[string]bool) {
+	if fault(faultNoEntryPromotion) {
+		return
+	}
+	for _, e := range trees {
+		if kept[e.key] {
+			continue
+		}
+		var by []string
+		for _, t := range trees {
+			if !kept[t.key] {
+				continue
+			}
+			if dir, ok := strings.CutPrefix(e.key, string(KindBuild)+":"); ok {
+				by = append(by, t.builds[dir]...)
+			} else {
+				by = append(by, t.docs[string(KindDocument)+":"+e.key]...)
+			}
+		}
+		for _, from := range by {
+			for _, decl := range e.roots {
+				b.g.edge(from, decl, EdgeControlsDiscovery, "applied by a deployer: applied by hand without it")
+			}
+		}
+	}
+}
+
+// addEntryReads draws, for every deployer document a build reads, that the build decides whether
+// the document is an entry: a document no build reads is applied by hand.
+func (b *builder) addEntryReads() {
+	if fault(faultNoEntryReads) {
+		return
+	}
+	for _, d := range b.docs {
+		if deployerKind(d.obj) == "" {
+			continue
+		}
+		var dirs []string
+		for _, r := range b.fileReads[d.file] {
+			dirs = append(dirs, r.entry)
+		}
+		dirs = append(dirs, b.recordedBy[d.file]...)
+		for _, dir := range dirs {
+			b.g.edge(b.g.node(KindBuild, dir), d.id, EdgeControlsDiscovery,
+				"read by the build: applied by hand without it")
+		}
+	}
+}
+
+// entry is one thing applied by hand, with the deployers it starts.
+type entry struct {
+	key       string
+	instances []instance
+}
+
+func (b *builder) deployerEntries() []entry {
+	var out []entry
+	for _, d := range b.docs {
+		if deployerKind(d.obj) == "" || b.readByBuild(d.file) {
+			continue
+		}
+		key := strings.TrimPrefix(d.id, string(KindDocument)+":")
+		out = append(out, entry{key: key, instances: []instance{{
+			chain: key, entry: key, decl: d.id, obj: d.obj, near: d.file, idents: []string{identity(d.obj)},
+		}}})
+	}
+	for _, dir := range b.renderer.RenderTargets() {
+		key := string(KindBuild) + ":" + dir
+		e := entry{key: key}
+		for _, id := range b.rendered[dir] {
+			obj := b.objects[id]
+			if deployerKind(obj) == "" {
+				continue
+			}
+			e.instances = append(e.instances, instance{
+				chain: key + " > " + identity(obj), entry: key, decl: id, obj: obj, near: dir + "/",
+				idents: []string{identity(obj)},
+			})
+		}
+		e.instances = selfApplying(dir, e.instances)
+		if len(e.instances) > 0 {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// selfApplying keeps, of the deployers a render target renders, the ones that apply the render
+// target itself when there are any: a bootstrap. The cluster then runs the target as that
+// deployer applies it, and every other deployer the target renders as that deployer's child,
+// not a second time as applied by hand.
+func selfApplying(dir string, instances []instance) []instance {
+	var out []instance
+	for _, in := range instances {
+		if appliesDir(in.obj) == dir {
+			out = append(out, in)
+		}
+	}
+	if len(out) == 0 {
+		return instances
+	}
+	return out
+}
+
+// appliesDir is the directory of this tree a Flux Kustomization or an Argo CD Application names
+// as its path, "" for any other object.
+func appliesDir(obj *unstructured.Unstructured) string {
+	var p string
+	switch deployerKind(obj) {
+	case groupFluxKustomize + "/Kustomization":
+		p = nestedStr(obj.Object, "spec", "path")
+	case groupArgo + "/Application":
+		p = nestedStr(obj.Object, "spec", "source", "path")
+	default:
+		return ""
+	}
+	p = strings.TrimPrefix(path.Clean("/"+p), "/")
+	if p == "" {
+		return "."
+	}
+	return p
+}
+
+// readByBuild reports a file some build reads, by its fields or as recorded while it built.
+func (b *builder) readByBuild(file string) bool {
+	return len(b.fileReads[file]) > 0 || len(b.recordedBy[file]) > 0
+}
+
+// runEntry runs the deployers of one entry, depth first, into a graph of its own.
+func (b *builder) runEntry(e entry) *entryTree {
+	t := &entryTree{key: e.key, g: newGraph(), builds: map[string][]string{}, docs: map[string][]string{}}
+	for _, in := range e.instances {
+		t.roots = append(t.roots, in.decl)
+	}
+	saved, savedTree := b.g, b.cur
+	b.g, b.cur = t.g, t
+	t.queue = append(t.queue, e.instances...)
+	for len(t.queue) > 0 {
+		in := t.queue[0]
+		t.queue = t.queue[1:]
+		t.in, t.sets = in, map[string]string{}
+		b.run(in)
+	}
+	b.g, b.cur = saved, savedTree
+	return t
+}
+
+func (b *builder) run(in instance) {
+	b.near = in.near
+	switch deployerKind(in.obj) {
+	case groupFluxKustomize + "/Kustomization":
+		b.fluxKustomization(in)
+	case fluxHelmGroup + "/HelmRelease":
+		b.fluxHelmRelease(in)
+	case groupFluxOperator + "/ResourceSet":
+		b.fluxResourceSet(in)
+	case groupArgo + "/Application":
+		dep := b.deployerOf(in)
+		b.argoApplication(in, dep, in.obj.Object)
+	case groupArgo + "/ApplicationSet":
+		b.argoApplicationSet(in)
+	}
+}
+
+// keptEntries decides which entries are applied by hand: every entry except one that another
+// kept entry's deployers apply. Two entries that apply each other are both kept.
+func keptEntries(trees []*entryTree) map[string]bool {
+	covers := func(t *entryTree, key string) bool {
+		if dir, ok := strings.CutPrefix(key, string(KindBuild)+":"); ok {
+			return len(t.builds[dir]) > 0
+		}
+		return len(t.docs[string(KindDocument)+":"+key]) > 0
+	}
+	kept := map[string]bool{}
+	for _, t := range trees {
+		kept[t.key] = true
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, t := range trees {
+			if !kept[t.key] {
+				continue
+			}
+			for _, other := range trees {
+				if other.key != t.key && kept[other.key] && covers(other, t.key) && !covers(t, other.key) {
+					kept[t.key] = false
+					changed = true
+					break
+				}
+			}
+		}
+	}
+	return kept
+}
+
+// addDocumentDeployers reads the objects that describe themselves: what they read and what
+// they write. They are facts of the tree, whichever entry applies them.
+func (b *builder) addDocumentDeployers() {
 	byKind := map[string]func(sourceDoc){
-		groupFluxKustomize + "/Kustomization": b.fluxKustomization,
-		fluxHelmGroup + "/HelmRelease":        b.fluxHelmRelease,
-		groupFluxSource + "/*":                b.fluxSource,
-		groupFluxImage + "/*":                 b.fluxImage,
-		groupFluxOperator + "/*":              b.fluxOperator,
-		groupArgo + "/Application":            func(d sourceDoc) { b.argoApplication(d.obj.Object, b.deployer(d)) },
-		groupArgo + "/ApplicationSet":         b.argoApplicationSet,
-		"external-secrets.io/ExternalSecret":  b.materialisedSecret,
-		"bitnami.com/SealedSecret":            b.materialisedSecret,
+		groupFluxSource + "/*":                          b.fluxSource,
+		groupFluxImage + "/*":                           b.fluxImage,
+		groupFluxOperator + "/ResourceSetInputProvider": b.fluxInputProvider,
+		"external-secrets.io/ExternalSecret":            b.materialisedSecret,
+		"bitnami.com/SealedSecret":                      b.materialisedSecret,
 	}
 	for _, d := range b.docs {
 		b.near = d.file
@@ -116,10 +429,31 @@ func (b *builder) addDeployers() {
 	}
 }
 
-func (b *builder) deployer(d sourceDoc) string {
+// deployerOf draws the node of an instance, declared by the node that holds it.
+func (b *builder) deployerOf(in instance) string {
+	id := b.g.node(KindDeployer, in.chain)
+	b.g.edge(in.decl, id, EdgeProduces, "declares")
+	return id
+}
+
+// docDeployer is the deployer node of a document that acts on the tree itself, such as image
+// automation writing it: it runs wherever it is applied, and writes the same files.
+func (b *builder) docDeployer(d sourceDoc) string {
 	id := b.g.node(KindDeployer, strings.TrimPrefix(d.id, string(KindDocument)+":"))
 	b.g.edge(d.id, id, EdgeProduces, "declares")
 	return id
+}
+
+// opaque draws output a deployer materialises with no file and no model: a chart release, a
+// ResourceSet's objects. It is a completeness boundary, so it carries a gap: a change that
+// reaches it has no complete answer, and the caller checks in full.
+func (b *builder) opaque(dep, evidence string) string {
+	exp := b.g.node(KindExpanded, strings.TrimPrefix(dep, string(KindDeployer)+":"))
+	b.g.edge(dep, exp, EdgeProduces, evidence)
+	if !fault(faultNoOpaqueGap) {
+		b.g.gapf(exp, "%s materialises output the graph does not model (%s)", dep, evidence)
+	}
+	return exp
 }
 
 // isSelf reports whether a Git URL addresses this tree.
@@ -140,7 +474,7 @@ func (b *builder) objectRef(kind, namespace, name string) (string, bool) {
 	var best string
 	bestScore := -1
 	for id, obj := range b.objects {
-		if obj.GetKind() != kind || obj.GetName() != name {
+		if obj.GetKind() != kind || obj.GetName() != name || strings.HasPrefix(id, string(KindApplied)+":") {
 			continue
 		}
 		if namespace != "" && obj.GetNamespace() != "" && obj.GetNamespace() != namespace {
@@ -182,8 +516,11 @@ func sharedDirDepth(a, b string) int {
 	return n
 }
 
+// nested reads a map without copying it: a rendered object holds Go ints, which the copying
+// unstructured.NestedMap refuses. Callers only read it.
 func nested(obj map[string]any, fields ...string) map[string]any {
-	m, _, _ := unstructured.NestedMap(obj, fields...)
+	v, _, _ := unstructured.NestedFieldNoCopy(obj, fields...)
+	m, _ := v.(map[string]any)
 	return m
 }
 
@@ -241,12 +578,193 @@ func (b *builder) materialisedSecret(d sourceDoc) {
 	b.g.edge(b.g.node(KindExternal, store), secret, EdgeSupplies, "Secret data")
 }
 
+// ---------------------------------------------------------------------------------------------
+// What a deployer applies, as it applies it.
+
+// transform is what a deployer does to each object between its build and the cluster, and what
+// decides where the object lands.
+type transform struct {
+	// field names what applies the outputs, on the applies edges.
+	field string
+	// namespace is set on every namespaced object; with fillOnly, only on one without a
+	// namespace (Argo CD's destination namespace).
+	namespace string
+	fillOnly  bool
+	// substitute is a Flux postBuild: vars are the values the tree resolves, inline over every
+	// substituteFrom source the tree holds. unresolved lists the sources it does not hold.
+	substitute bool
+	vars       map[string]string
+	inline     map[string]string
+	sources    []substSource
+	unresolved []string
+	// decryptKey is the node of the SOPS key that decrypts encrypted objects.
+	decryptKey string
+	// params are the transform's own inputs, beyond the object and the variables it uses: an
+	// applied object is unchanged when its object, its variables and these are.
+	params string
+	// noFingerprint names a transform whose inputs reach beyond what params can hold, such as
+	// components read from the tree: its applied objects are never settled.
+	noFingerprint string
+	// identityUnknown names a transform that renames objects in a way the graph does not
+	// compute, such as a name prefix: the applied identities are then guesses, and a gap.
+	identityUnknown string
+	// childSpecUnknown names transforms that may rewrite a child deployer's own spec in a way
+	// the graph does not compute.
+	childSpecUnknown string
+}
+
+// substSource is one substituteFrom source: its node and the field that names it.
+type substSource struct{ node, field string }
+
+// recipe is how an applied object's fingerprint is made: from the fingerprint of what the
+// deployer applied, its transform's inputs and the variables the object uses. Fingerprinting
+// the inputs of a transform instead of its output needs no model of the transform: equal inputs
+// give an equal output, whatever the deployer does with them.
+type recipe struct {
+	from, params string
+	vars         map[string]string
+	known        bool
+}
+
+// applyAll draws what a deployer applies: one applied node per object, the object as it lands.
+func (b *builder) applyAll(in instance, dep string, outputs []string, xf transform) {
+	if xf.identityUnknown != "" {
+		b.g.gapf(dep, "%s: %s renames what it applies; the applied names are not modeled", dep, xf.identityUnknown)
+	}
+	for _, o := range outputs {
+		if src := b.objects[o]; src != nil {
+			b.applyOne(in, dep, o, src, xf)
+		}
+	}
+}
+
+// applyOne draws one object as a deployer applies it.
+func (b *builder) applyOne(in instance, dep, o string, src *unstructured.Unstructured, xf transform) {
+	eff, ok := b.effective(src, xf)
+	if !ok {
+		b.g.gapf(dep, "%s: substitution fails for %s; the whole apply fails", dep, o)
+	}
+	a := b.g.node(KindApplied, in.chain+"|"+qualifiedKind(eff)+"|"+eff.GetNamespace()+"|"+eff.GetName())
+	b.objects[a] = eff
+	b.g.edge(o, a, EdgeProduces, "applied")
+	b.g.edge(a, dep, EdgeApplies, xf.field)
+	if set, ok := b.cur.sets[o]; ok && !fault(faultNoGeneratedSet) {
+		b.g.edge(set, a, EdgeControlsDiscovery, "applied as one set")
+	}
+	if !fault(faultTransformsOnRendered) {
+		b.g.edge(in.decl, a, EdgeMayInfluence, "the deployer's definition")
+	} else {
+		b.g.edge(in.decl, o, EdgeMayInfluence, "the deployer's definition")
+	}
+	used := b.substitutionInputs(src, xf)
+	b.substitutionSourceEdges(a, used, xf)
+	if _, encrypted := src.Object["sops"]; encrypted && xf.decryptKey != "" {
+		b.g.edge(xf.decryptKey, a, EdgeSupplies, "SOPS decryption key")
+	}
+	b.recipes[a] = recipe{from: o, params: xf.params, vars: used, known: fingerprintKnown(src, xf)}
+	b.child(in, a, eff, xf)
+}
+
+// substitutionSourceEdges draws every substituteFrom source onto an applied object whose tokens
+// it may supply: the ones not set inline, which overrides every source.
+func (b *builder) substitutionSourceEdges(a string, used map[string]string, xf transform) {
+	var supplied []string
+	for _, v := range sortedKeys(used) {
+		if _, set := xf.inline[v]; !set {
+			supplied = append(supplied, "${"+v+"}")
+		}
+	}
+	if len(supplied) == 0 {
+		return
+	}
+	for _, from := range xf.sources {
+		b.g.edge(from.node, a, EdgeSupplies, from.field+" "+strings.Join(supplied, ","))
+	}
+}
+
+// fingerprintKnown reports whether an applied object's inputs are all in the tree: not when the
+// transform reads beyond its parameters, nor when a variable it uses may come from the cluster.
+func fingerprintKnown(src *unstructured.Unstructured, xf transform) bool {
+	if xf.noFingerprint != "" {
+		return false
+	}
+	if !xf.substitute || len(xf.unresolved) == 0 || optedOut(src) {
+		return true
+	}
+	for _, v := range tokenNames(yamlOf(src)) {
+		if _, set := xf.vars[v]; !set {
+			return false // a variable the cluster may supply
+		}
+	}
+	return true
+}
+
+// substitutionInputs are the variables a substitution reads for one object, with the values
+// the tree resolves for them.
+func (b *builder) substitutionInputs(src *unstructured.Unstructured, xf transform) map[string]string {
+	if !xf.substitute || optedOut(src) {
+		return nil
+	}
+	out := map[string]string{}
+	for _, v := range tokenNames(yamlOf(src)) {
+		out[v] = xf.vars[v]
+	}
+	return out
+}
+
+// child starts the instance of a deployer that a deployer applies.
+func (b *builder) child(parent instance, a string, eff *unstructured.Unstructured, xf transform) {
+	if deployerKind(eff) == "" || fault(faultSourceDeclarations) {
+		return
+	}
+	id := identity(eff)
+	for _, seen := range parent.idents {
+		if seen == id {
+			return // the deployer applies itself: the bootstrap's own definition
+		}
+	}
+	in := instance{
+		chain: parent.chain + " > " + id, entry: parent.entry, decl: a, obj: eff, near: parent.near,
+		depth: parent.depth + 1, idents: append(append([]string(nil), parent.idents...), id),
+	}
+	dep := string(KindDeployer) + ":" + in.chain
+	if in.depth > maxChainDepth {
+		b.g.gapf(dep, "%s: deployers nested deeper than %d are not followed", dep, maxChainDepth)
+		return
+	}
+	if xf.childSpecUnknown != "" {
+		b.g.gapf(dep, "%s: the parent's %s may rewrite this deployer's spec", dep, xf.childSpecUnknown)
+	}
+	if spec, err := yaml.Marshal(nested(eff.Object, "spec")); err == nil && len(tokenNames(spec)) > 0 {
+		b.g.gapf(dep, "%s: its spec carries variables the tree does not resolve", dep)
+	}
+	b.cur.queue = append(b.cur.queue, in)
+}
+
+// effective is an object as a deployer applies it: the namespace it lands in and the variables
+// substituted, as far as the tree resolves them. A child deployer's spec and every applied
+// identity are read from it.
+func (b *builder) effective(src *unstructured.Unstructured, xf transform) (*unstructured.Unstructured, bool) {
+	eff := &unstructured.Unstructured{Object: copyObject(src.Object)}
+	if xf.namespace != "" && namespaced(eff) && (!xf.fillOnly || eff.GetNamespace() == "") {
+		eff.SetNamespace(xf.namespace)
+	}
+	if xf.substitute && !optedOut(eff) {
+		out, ok := substituteVars(eff, xf.vars, len(xf.unresolved) == 0)
+		if !ok {
+			return eff, false
+		}
+		eff = out
+	}
+	return eff, true
+}
+
 // fluxKustomization: a Flux Kustomization builds spec.path of its source, then substitutes,
 // decrypts and applies the result, possibly to another cluster.
-func (b *builder) fluxKustomization(d sourceDoc) {
-	dep := b.deployer(d)
-	spec := nested(d.obj.Object, "spec")
-	ns := d.obj.GetNamespace()
+func (b *builder) fluxKustomization(in instance) {
+	dep := b.deployerOf(in)
+	spec := nested(in.obj.Object, "spec")
+	ns := in.obj.GetNamespace()
 	srcKind := nestedStr(spec, "sourceRef", "kind")
 	srcName := nestedStr(spec, "sourceRef", "name")
 	srcNS := nestedStr(spec, "sourceRef", "namespace")
@@ -256,77 +774,132 @@ func (b *builder) fluxKustomization(d sourceDoc) {
 	src, inTree := b.objectRef(srcKind, srcNS, srcName)
 	b.g.edge(src, dep, EdgeReads, "spec.sourceRef"+refNote(inTree))
 
-	outputs := []string(nil)
+	var outputs []string
 	if b.sourceIsSelf(srcKind, srcNS, srcName) {
+		if filters := sourceFilters(b.objects[src]); filters != "" {
+			b.g.gapf(dep, "%s: source %s filters the files it serves (%s)", dep, srcName, filters)
+		}
 		outputs = b.applyFluxPath(dep, strings.TrimPrefix(path.Clean(nestedStr(spec, "path")), "/"))
 	} else {
 		b.g.gapf(dep, "%s: source %s/%s is not bound to this tree", dep, srcKind, srcName)
-		b.g.edge(dep, b.g.node(KindExpanded, strings.TrimPrefix(dep, "deployer:")), EdgeProduces, "out-of-tree source")
+		b.opaque(dep, "out-of-tree source")
 	}
-
-	b.fluxSubstitution(dep, spec, ns, outputs)
-	b.fluxDecryption(dep, spec, ns, outputs)
+	xf := b.fluxTransform(dep, spec, ns)
 	b.remoteCluster(dep, spec, ns)
-	b.fluxTransforms(dep, spec, outputs)
+	b.applyAll(in, dep, outputs, xf)
 }
 
-// fluxSubstitution draws the post-build substitution sources of a Flux Kustomization.
-func (b *builder) fluxSubstitution(dep string, spec map[string]any, ns string, outputs []string) {
-	inline := nested(spec, "postBuild", "substitute")
-	notInline := func(v string) bool { _, ok := inline[v]; return !ok }
+// sourceFilters names the fields of a GitRepository that change which files it serves.
+func sourceFilters(src *unstructured.Unstructured) string {
+	if src == nil {
+		return ""
+	}
+	var out []string
+	for _, f := range []string{"ignore", "include"} {
+		if _, ok := nested(src.Object, "spec")[f]; ok {
+			out = append(out, "spec."+f)
+		}
+	}
+	return strings.Join(out, ", ")
+}
+
+// fluxTransform reads what a Flux Kustomization does to each object it builds.
+func (b *builder) fluxTransform(dep string, spec map[string]any, ns string) transform {
+	xf := transform{field: "spec.path", namespace: nestedStr(spec, "targetNamespace")}
+	if postBuild := nested(spec, "postBuild"); postBuild != nil {
+		b.fluxVariables(dep, spec, ns, &xf)
+	}
+	if name := nestedStr(spec, "decryption", "secretRef", "name"); name != "" {
+		key, inTree := b.objectRef("Secret", ns, name)
+		b.g.edge(key, dep, EdgeReads, "spec.decryption.secretRef"+refNote(inTree))
+		xf.decryptKey = key
+	}
+	fluxParams(spec, &xf)
+	return xf
+}
+
+// fluxVariables resolves a postBuild's variables: every substituteFrom source the tree holds, in
+// order, then the inline map over them all.
+func (b *builder) fluxVariables(dep string, spec map[string]any, ns string, xf *transform) {
+	xf.substitute = true
+	xf.vars = map[string]string{}
 	for i, ref := range nestedList(spec, "postBuild", "substituteFrom") {
-		from, _ := b.objectRef(nestedStr(ref, "kind"), ns, nestedStr(ref, "name"))
-		_, inTree := b.objects[from]
+		from, inTree := b.objectRef(nestedStr(ref, "kind"), ns, nestedStr(ref, "name"))
 		field := fmt.Sprintf("spec.postBuild.substituteFrom[%d]", i)
 		if opt, _, _ := unstructured.NestedBool(ref, "optional"); opt {
 			field += " optional"
 		}
 		b.g.edge(from, dep, EdgeReads, field+refNote(inTree))
-		b.substitutionEdges(from, outputs, field, notInline)
+		xf.sources = append(xf.sources, substSource{node: from, field: field})
+		if !inTree {
+			xf.unresolved = append(xf.unresolved, field)
+			continue
+		}
+		for k, v := range objectData(b.objects[from]) {
+			xf.vars[k] = strings.ReplaceAll(v, "\n", "")
+		}
 	}
-	if len(inline) > 0 {
-		b.substitutionEdges(definitionOf(dep), outputs, "spec.postBuild.substitute",
-			func(v string) bool { return !notInline(v) })
+	inline, _, _ := unstructured.NestedStringMap(spec, "postBuild", "substitute")
+	xf.inline = inline
+	for k, v := range inline {
+		xf.vars[k] = strings.ReplaceAll(v, "\n", "")
 	}
 }
 
-// fluxDecryption draws the SOPS key onto every encrypted output.
-func (b *builder) fluxDecryption(dep string, spec map[string]any, ns string, outputs []string) {
-	if name := nestedStr(spec, "decryption", "secretRef", "name"); name != "" {
-		key, inTree := b.objectRef("Secret", ns, name)
-		b.g.edge(key, dep, EdgeReads, "spec.decryption.secretRef"+refNote(inTree))
-		for _, o := range outputs {
-			if _, encrypted := b.objects[o].Object["sops"]; encrypted {
-				b.g.edge(key, o, EdgeSupplies, "SOPS decryption key")
+// fluxParams reads the transform's own inputs, and what of it the graph does not compute.
+func fluxParams(spec map[string]any, xf *transform) {
+	params := map[string]any{"targetNamespace": xf.namespace}
+	var rewrites []string
+	for _, field := range []string{"patches", "images", "components", "commonMetadata", "namePrefix", "nameSuffix",
+		"kubeConfig", "serviceAccountName", "postBuild"} {
+		v, found := spec[field]
+		if !found {
+			continue
+		}
+		params[field] = v
+		if field == "patches" || field == "images" || field == "components" || field == "commonMetadata" {
+			rewrites = append(rewrites, "spec."+field)
+		}
+	}
+	if _, found := spec["components"]; found {
+		xf.noFingerprint = "spec.components"
+	}
+	for _, field := range []string{"namePrefix", "nameSuffix"} {
+		if nestedStr(spec, field) != "" {
+			xf.identityUnknown = "spec." + field
+		}
+	}
+	if raw, err := yaml.Marshal(spec["patches"]); err == nil &&
+		(bytes.Contains(raw, []byte("/metadata/name")) || bytes.Contains(raw, []byte("/metadata/namespace"))) {
+		xf.identityUnknown = "spec.patches"
+	}
+	xf.childSpecUnknown = strings.Join(rewrites, ", ")
+	xf.params = canonicalJSON(params)
+}
+
+// objectData is the data a ConfigMap or Secret supplies as variables, Secret data decoded.
+func objectData(obj *unstructured.Unstructured) map[string]string {
+	out := map[string]string{}
+	if obj == nil {
+		return out
+	}
+	if data, _, _ := unstructured.NestedStringMap(obj.Object, "data"); data != nil {
+		for k, v := range data {
+			if obj.GetKind() == "Secret" {
+				if raw, err := base64.StdEncoding.DecodeString(v); err == nil {
+					v = string(raw)
+				}
 			}
+			out[k] = v
 		}
 	}
-}
-
-// fluxTransforms draws the transforms a Flux Kustomization applies on top of the build.
-func (b *builder) fluxTransforms(dep string, spec map[string]any, outputs []string) {
-	def := definitionOf(dep)
-	for _, field := range []string{"patches", "images", "components", "commonMetadata", "namePrefix", "nameSuffix"} {
-		if _, found := spec[field]; found {
-			for _, o := range outputs {
-				b.g.edge(def, o, EdgeMayInfluence, "spec."+field)
-			}
+	if obj.GetKind() == "Secret" {
+		plain, _, _ := unstructured.NestedStringMap(obj.Object, "stringData")
+		for k, v := range plain {
+			out[k] = v
 		}
 	}
-	if tn := nestedStr(spec, "targetNamespace"); tn != "" {
-		for _, o := range outputs {
-			b.g.edge(def, o, EdgeSupplies, "spec.targetNamespace "+tn)
-		}
-	}
-}
-
-// definitionOf is the document that declares a deployer. A transform the deployer applies to its
-// outputs is drawn from there, not from the deployer node: the deployer node is also reached by
-// what it applies, and a change to one applied object must not reach every other one through the
-// deployer's transforms. addRenderedDeclarations copies these edges to the declaration as a build
-// renders it.
-func definitionOf(dep string) string {
-	return string(KindDocument) + ":" + strings.TrimPrefix(dep, string(KindDeployer)+":")
+	return out
 }
 
 // remoteCluster records a deployer that applies to another cluster: the kubeconfig decides the
@@ -352,8 +925,8 @@ func (b *builder) sourceIsSelf(kind, namespace, name string) bool {
 	return b.isSelf(nestedStr(b.objects[ref].Object, "spec", "url"))
 }
 
-// applyFluxPath draws what a Flux Kustomization applies from dir: the build of dir when it holds
-// a kustomization, or else what kustomize-controller generates, every YAML file under dir plus
+// applyFluxPath lists what a Flux Kustomization builds from dir: the build of dir when it holds a
+// kustomization, or else what kustomize-controller generates, every YAML file under dir plus
 // the build of every top-level kustomization below it.
 func (b *builder) applyFluxPath(dep, dir string) []string {
 	if dir == "" || dir == "." {
@@ -366,28 +939,72 @@ func (b *builder) applyFluxPath(dep, dir string) []string {
 		b.g.gapf(dep, "%s: spec.path %q is not in the tree", dep, dir)
 		return nil
 	}
-	b.g.edge(b.g.node(KindFile, dir+"/"), dep, EdgeControlsDiscovery,
-		"spec.path (generated kustomization: every file under it)")
+	// Flux generates a kustomization listing every file under dir and builds it as one: a member
+	// that fails fails them all. The graph does not build it, so the set is a node of its own,
+	// which every member reaches and which reaches every object it applies.
+	set := b.g.node(KindBuild, dir+" (generated by "+strings.TrimPrefix(dep, string(KindDeployer)+":")+")")
+	b.g.edge(
+		b.g.node(KindFile, dir+"/"),
+		set,
+		EdgeControlsDiscovery,
+		"spec.path (generated kustomization: every file under it)",
+	)
+	b.g.edge(set, dep, EdgeControlsDiscovery, "spec.path (generated kustomization)")
 	var outputs []string
 	for _, sub := range b.topKustomizationsUnder(dir) {
 		outputs = append(outputs, b.applyBuild(dep, sub, "spec.path (generated kustomization)")...)
+		b.g.edge(b.g.node(KindBuild, sub), set, EdgeMayInfluence, "a member of the generated kustomization")
+	}
+	if !fault(faultNoGeneratedSet) {
+		b.invalidMembers(set, dir)
 	}
 	for _, d := range b.docs {
 		if !under(d.file, dir) || b.coveredByKustomization(d.file, dir) {
 			continue
 		}
-		b.g.edge(d.id, dep, EdgeApplies, "spec.path (generated kustomization)")
+		b.cur.applies(b.cur.docs, d.id)
+		b.g.edge(d.id, set, EdgeMayInfluence, "a member of the generated kustomization")
 		outputs = append(outputs, d.id)
+	}
+	for _, o := range outputs {
+		b.cur.sets[o] = set
 	}
 	return outputs
 }
 
+// invalidMembers records a gap at a generated kustomization holding a YAML file Flux cannot
+// decode as objects: Flux decodes every manifest under the path, and one that fails fails the
+// whole build, which the graph does not run.
+func (b *builder) invalidMembers(set, dir string) {
+	for _, f := range b.files {
+		p := filepathToSlash(f.Path)
+		if !under(p, dir) || !isYAMLPath(p) || b.coveredByKustomization(p, dir) {
+			continue
+		}
+		for _, body := range documentBodies(f.Content) {
+			var obj map[string]any
+			if err := yaml.Unmarshal(body, &obj); err != nil {
+				b.g.gapf(set, "%s: %s does not parse; Flux's generated build fails", set, p)
+				break
+			}
+			u := &unstructured.Unstructured{Object: obj}
+			if len(obj) > 0 && (u.GetAPIVersion() == "" || u.GetKind() == "" || u.GetName() == "") {
+				b.g.gapf(
+					set,
+					"%s: %s holds a document without apiVersion, kind or name; Flux's generated build fails",
+					set,
+					p,
+				)
+				break
+			}
+		}
+	}
+}
+
 func (b *builder) applyBuild(dep, dir, field string) []string {
 	outputs := b.render(dir)
+	b.cur.applies(b.cur.builds, dir)
 	b.g.edge(b.g.node(KindBuild, dir), dep, EdgeControlsDiscovery, field)
-	for _, o := range outputs {
-		b.g.edge(o, dep, EdgeApplies, field)
-	}
 	return outputs
 }
 
@@ -437,34 +1054,6 @@ func (b *builder) coveredByKustomization(file, dir string) bool {
 // tokenPattern is a Flux post-build variable: ${var}, with an optional default.
 var tokenPattern = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(:?[-=][^}]*)?\}`)
 
-// substitutionEdges draws a substitution source onto every output carrying a token it may
-// supply. Flux substitutes only tokens, so an output without one is unaffected whatever the source
-// holds. An inline variable overrides every substituteFrom source (kustomize-controller's
-// pkg/kustomize/kustomize_varsub.go), so a source never supplies a variable set inline; beyond
-// that, which source holds which variable is cluster state, so each may supply every other token.
-func (b *builder) substitutionEdges(from string, outputs []string, field string, supplies func(string) bool) {
-	const key = "kustomize.toolkit.fluxcd.io/substitute"
-	for _, o := range outputs {
-		obj := b.objects[o]
-		if obj.GetAnnotations()[key] == "disabled" || obj.GetLabels()[key] == "disabled" {
-			continue
-		}
-		raw, err := yaml.Marshal(obj.Object)
-		if err != nil {
-			continue
-		}
-		var vars []string
-		for _, v := range tokenNames(raw) {
-			if supplies(v) {
-				vars = append(vars, "${"+v+"}")
-			}
-		}
-		if len(vars) > 0 {
-			b.g.edge(from, o, EdgeSupplies, field+" "+strings.Join(vars, ","))
-		}
-	}
-}
-
 func tokenNames(raw []byte) []string {
 	set := map[string]struct{}{}
 	for _, m := range tokenPattern.FindAllSubmatch(raw, -1) {
@@ -474,13 +1063,13 @@ func tokenNames(raw []byte) []string {
 }
 
 // fluxHelmRelease: a HelmRelease renders a chart from a source with values merged from inline
-// values and valuesFrom references, then applies the release.
-func (b *builder) fluxHelmRelease(d sourceDoc) {
-	dep := b.deployer(d)
-	spec := nested(d.obj.Object, "spec")
-	ns := d.obj.GetNamespace()
-	release := b.g.node(KindExpanded, strings.TrimPrefix(dep, "deployer:"))
-	b.g.edge(dep, release, EdgeProduces, "chart render")
+// values and valuesFrom references, then applies the release. The graph does not render charts:
+// the release is opaque output.
+func (b *builder) fluxHelmRelease(in instance) {
+	dep := b.deployerOf(in)
+	spec := nested(in.obj.Object, "spec")
+	ns := in.obj.GetNamespace()
+	release := b.opaque(dep, "chart render")
 	if kind := nestedStr(spec, "chartRef", "kind"); kind != "" {
 		ref, inTree := b.objectRef(kind, nestedStr(spec, "chartRef", "namespace"), nestedStr(spec, "chartRef", "name"))
 		b.g.edge(ref, dep, EdgeReads, "spec.chartRef"+refNote(inTree))
@@ -492,7 +1081,7 @@ func (b *builder) fluxHelmRelease(d sourceDoc) {
 		b.g.edge(ref, dep, EdgeReads, "spec.chart.spec.sourceRef"+refNote(inTree))
 		if b.sourceIsSelf(srcKind, srcNS, nestedStr(chart, "sourceRef", "name")) {
 			dir := strings.TrimPrefix(path.Clean(nestedStr(chart, "chart")), "/")
-			if _, ok := b.g.Nodes["chart:"+dir]; ok {
+			if _, ok := b.base.Nodes["chart:"+dir]; ok {
 				b.g.edge("chart:"+dir, dep, EdgeReads, "spec.chart.spec.chart")
 			}
 		}
@@ -558,7 +1147,7 @@ func (b *builder) fluxImage(d sourceDoc) {
 	case "ImagePolicy":
 		b.imagePolicy(d, spec, ns)
 	case "ImageUpdateAutomation":
-		dep := b.deployer(d)
+		dep := b.docDeployer(d)
 		dir := strings.TrimPrefix(path.Clean(nestedStr(spec, "update", "path")), "/")
 		for _, f := range b.files {
 			p := filepathToSlash(f.Path)
@@ -583,28 +1172,27 @@ func (b *builder) imagePolicy(d sourceDoc, spec map[string]any, ns string) {
 	}
 }
 
-// fluxOperator: a ResourceSet expands templates over inputs, inline or from providers that read
-// outside the tree.
-func (b *builder) fluxOperator(d sourceDoc) {
+// fluxResourceSet: a ResourceSet expands templates over inputs, inline or from providers that
+// read outside the tree. The graph does not expand them: the output is opaque.
+func (b *builder) fluxResourceSet(in instance) {
+	dep := b.deployerOf(in)
+	out := b.opaque(dep, "spec.resources x spec.inputs")
+	for i, ref := range nestedList(in.obj.Object, "spec", "inputsFrom") {
+		from, inTree := b.objectRef(nestedStr(ref, "kind"), in.obj.GetNamespace(), nestedStr(ref, "name"))
+		b.g.edge(from, out, EdgeSupplies, fmt.Sprintf("spec.inputsFrom[%d]", i)+refNote(inTree))
+	}
+}
+
+// fluxInputProvider: a ResourceSetInputProvider reads its input set from outside the tree.
+func (b *builder) fluxInputProvider(d sourceDoc) {
 	spec := nested(d.obj.Object, "spec")
-	switch d.obj.GetKind() {
-	case "ResourceSet":
-		dep := b.deployer(d)
-		out := b.g.node(KindExpanded, strings.TrimPrefix(dep, "deployer:"))
-		b.g.edge(dep, out, EdgeProduces, "spec.resources x spec.inputs")
-		for i, ref := range nestedList(spec, "inputsFrom") {
-			from, inTree := b.objectRef(nestedStr(ref, "kind"), d.obj.GetNamespace(), nestedStr(ref, "name"))
-			b.g.edge(from, out, EdgeSupplies, fmt.Sprintf("spec.inputsFrom[%d]", i)+refNote(inTree))
-		}
-	case "ResourceSetInputProvider":
-		if url := nestedStr(spec, "url"); url != "" {
-			b.g.edge(b.g.node(KindExternal, nestedStr(spec, "type")+" "+url), d.id, EdgeReads, "spec.url")
-			b.g.gapf(d.id, "%s reads its inputs from %s: the input set is not in the tree", d.id, url)
-		}
-		if name := nestedStr(spec, "secretRef", "name"); name != "" {
-			ref, inTree := b.objectRef("Secret", d.obj.GetNamespace(), name)
-			b.g.edge(ref, d.id, EdgeReads, "spec.secretRef"+refNote(inTree))
-		}
+	if url := nestedStr(spec, "url"); url != "" {
+		b.g.edge(b.g.node(KindExternal, nestedStr(spec, "type")+" "+url), d.id, EdgeReads, "spec.url")
+		b.g.gapf(d.id, "%s reads its inputs from %s: the input set is not in the tree", d.id, url)
+	}
+	if name := nestedStr(spec, "secretRef", "name"); name != "" {
+		ref, inTree := b.objectRef("Secret", d.obj.GetNamespace(), name)
+		b.g.edge(ref, d.id, EdgeReads, "spec.secretRef"+refNote(inTree))
 	}
 }
 
@@ -613,8 +1201,9 @@ func (b *builder) fluxOperator(d sourceDoc) {
 var argoBuildEnv = regexp.MustCompile(`\$\{?(ARGOCD_[A-Z_]+|KUBE_VERSION|KUBE_API_VERSIONS)\b`)
 
 // argoApplication: an Application renders one or more sources and applies the result to its
-// destination. app is the Application object, or the template an ApplicationSet stamps.
-func (b *builder) argoApplication(app map[string]any, dep string) {
+// destination. app is the Application, or the template an ApplicationSet stamps for one
+// directory.
+func (b *builder) argoApplication(in instance, dep string, app map[string]any) {
 	spec := nested(app, "spec")
 	sources := nestedList(spec, "sources")
 	if src := nested(spec, "source"); src != nil {
@@ -626,26 +1215,30 @@ func (b *builder) argoApplication(app map[string]any, dep string) {
 			refs[ref] = nestedStr(src, "repoURL")
 		}
 	}
+	var outputs []string
 	for i, src := range sources {
-		b.argoSource(dep, src, refs, fmt.Sprintf("source[%d]", i))
+		outputs = append(outputs, b.argoSource(dep, src, refs, fmt.Sprintf("source[%d]", i))...)
 	}
-	b.argoDestination(dep, nested(spec, "destination"))
+	dest := nested(spec, "destination")
+	b.argoDestination(dep, dest)
 	raw, _ := yaml.Marshal(spec)
 	for _, m := range dedupeSorted(sortedMatches(argoBuildEnv, raw)) {
 		switch m {
 		case "KUBE_VERSION":
 			b.g.edge(b.g.node(KindCluster, "Kubernetes version"), dep, EdgeSupplies, "$KUBE_VERSION of the destination")
 		case "KUBE_API_VERSIONS":
-			b.g.edge(
-				b.g.node(KindCluster, "served API versions"),
-				dep,
-				EdgeSupplies,
-				"$KUBE_API_VERSIONS of the destination",
-			)
+			b.g.edge(b.g.node(KindCluster, "served API versions"), dep, EdgeSupplies,
+				"$KUBE_API_VERSIONS of the destination")
 		default:
 			b.g.edge(dep, dep, EdgeSupplies, "$"+m+" (build environment)")
 		}
 	}
+	xf := transform{field: "spec.source", fillOnly: true}
+	if ns := nestedStr(dest, "namespace"); !strings.Contains(ns, "{{") {
+		xf.namespace = ns
+	}
+	xf.params = canonicalJSON(map[string]any{"destination": dest})
+	b.applyAll(in, dep, outputs, xf)
 }
 
 func sortedMatches(re *regexp.Regexp, raw []byte) []string {
@@ -657,44 +1250,60 @@ func sortedMatches(re *regexp.Regexp, raw []byte) []string {
 	return out
 }
 
-func (b *builder) argoSource(dep string, src map[string]any, refs map[string]string, field string) {
+// argoSource draws one source of an Application and lists what it applies from this tree.
+func (b *builder) argoSource(dep string, src map[string]any, refs map[string]string, field string) []string {
 	repo := nestedStr(src, "repoURL")
 	if chart := nestedStr(src, "chart"); chart != "" {
 		ext := b.g.node(KindExternal, "helm:"+repo+"/"+chart+"@"+nestedStr(src, "targetRevision"))
 		b.g.edge(ext, dep, EdgeReads, field+".chart")
-		b.expandedOf(dep, field+" chart render")
+		b.opaque(dep, field+" chart render")
 	}
 	if nestedStr(src, "ref") != "" && nestedStr(src, "path") == "" {
-		return // a values-only source: read through $ref by the others
+		return nil // a values-only source: read through $ref by the others
 	}
+	var outputs []string
 	srcPath := nestedStr(src, "path")
 	if srcPath != "" {
-		switch {
-		case strings.Contains(srcPath, "{{"):
-			// an ApplicationSet template: argoApplicationSet resolves the path per generated app
-		case !b.isSelf(repo):
+		if b.isSelf(repo) {
+			outputs = b.argoPath(dep, path.Clean(srcPath), src, field)
+		} else {
 			b.g.edge(b.g.node(KindExternal, repo+"//"+srcPath), dep, EdgeReads, field+".path")
-		default:
-			b.argoPath(dep, path.Clean(srcPath), src, field)
+			b.opaque(dep, field+" from another repository")
 		}
 	}
 	for i, vf := range nestedStringList(src, "helm", "valueFiles") {
 		b.argoValueFile(dep, vf, srcPath, refs, fmt.Sprintf("%s.helm.valueFiles[%d]", field, i))
 	}
+	b.argoSourceOptions(dep, src, srcPath, field)
+	return outputs
+}
+
+// argoSourceOptions draws what a source renders with beyond its path, and records a gap for the
+// options the graph does not model.
+func (b *builder) argoSourceOptions(dep string, src map[string]any, srcPath, field string) {
 	for _, f := range []string{"values", "valuesObject", "parameters"} {
 		if _, found := nested(src, "helm")[f]; found {
 			b.g.edge(dep, dep, EdgeSupplies, field+".helm."+f)
 		}
 	}
+	for _, f := range []string{"kustomize", "helm"} {
+		if _, found := src[f]; found && srcPath != "" && !b.isChart(path.Clean(srcPath)) {
+			b.g.gapf(dep, "%s: %s.%s options are not modeled", dep, field, f)
+		}
+	}
+	if _, found := nested(src, "directory")["jsonnet"]; found {
+		b.g.gapf(dep, "%s: %s.directory.jsonnet is not modeled", dep, field)
+	}
 	if plugin := nested(src, "plugin"); plugin != nil {
-		b.g.edge(
-			b.g.node(KindExternal, "config management plugin "+nestedStr(plugin, "name")),
-			dep,
-			EdgeReads,
-			field+".plugin",
-		)
+		b.g.edge(b.g.node(KindExternal, "config management plugin "+nestedStr(plugin, "name")), dep, EdgeReads,
+			field+".plugin")
 		b.g.gapf(dep, "%s renders through a config management plugin: its inputs are unknown", dep)
 	}
+}
+
+func (b *builder) isChart(dir string) bool {
+	_, ok := b.base.Nodes["chart:"+dir]
+	return ok
 }
 
 func nestedStringList(obj map[string]any, fields ...string) []string {
@@ -721,48 +1330,76 @@ func (b *builder) argoValueFile(dep, entry, srcPath string, refs map[string]stri
 	b.g.edge(b.g.node(KindFile, p), dep, EdgeSupplies, field)
 }
 
-// argoPath draws what an Application applies from a path of this tree: a kustomize build, a
+// argoPath lists what an Application applies from a path of this tree: a kustomize build, a
 // chart, or a plain directory.
-func (b *builder) argoPath(dep, dir string, src map[string]any, field string) {
+func (b *builder) argoPath(dep, dir string, src map[string]any, field string) []string {
+	b.argoSourceOverrides(dep, dir)
 	if _, ok := b.builds[dir]; ok {
-		b.applyBuild(dep, dir, field+".path")
-		return
+		return b.applyBuild(dep, dir, field+".path")
 	}
-	if _, ok := b.g.Nodes["chart:"+dir]; ok {
+	if b.isChart(dir) {
 		b.g.edge("chart:"+dir, dep, EdgeReads, field+".path")
-		b.expandedOf(dep, field+" chart render")
-		return
+		b.opaque(dep, field+" chart render")
+		return nil
 	}
 	if !b.dirExists(dir) {
 		b.g.gapf(dep, "%s: %s.path %q is not in the tree", dep, field, dir)
-		return
+		return nil
 	}
 	recurse, _, _ := unstructured.NestedBool(src, "directory", "recurse")
 	include := nestedStr(src, "directory", "include")
 	exclude := nestedStr(src, "directory", "exclude")
 	b.g.edge(b.g.node(KindFile, dir+"/"), dep, EdgeControlsDiscovery, field+" directory membership")
+	var outputs []string
 	for _, d := range b.docs {
 		if !under(d.file, dir) {
 			continue
 		}
 		rel := strings.TrimPrefix(d.file, dir+"/")
+		if dir == "." {
+			rel = d.file
+		}
 		if !recurse && strings.Contains(rel, "/") {
 			continue
 		}
 		if !argoGlob(include, rel, true) || argoGlob(exclude, rel, false) {
 			continue
 		}
-		b.g.edge(d.id, dep, EdgeApplies, field+".path directory")
+		b.cur.applies(b.cur.docs, d.id)
+		outputs = append(outputs, d.id)
+	}
+	return outputs
+}
+
+// argoSourceOverrides: .argocd-source.yaml and .argocd-source-<app>.yaml in an Application's
+// source path are merged over its spec.source, ahead of any file a reader looks at. The graph
+// does not merge them, so an Application that has one is a gap.
+func (b *builder) argoSourceOverrides(dep, dir string) {
+	name := dep[strings.LastIndex(dep, "/")+1:]
+	for _, f := range b.files {
+		p := filepathToSlash(f.Path)
+		base := path.Base(p)
+		if slashDir(p) != dir || (base != ".argocd-source.yaml" && base != ".argocd-source-"+name+".yaml") {
+			continue
+		}
+		b.overridesMatched[p] = struct{}{}
+		b.g.edge(b.g.node(KindFile, p), dep, EdgeSupplies, "merged over spec.source")
+		b.g.gapf(dep, "%s: %s is merged over spec.source; the merge is not modeled", dep, p)
 	}
 }
 
-// expandedOf draws the edge to what a deployer materialises with no file. An ApplicationSet
-// template is already such a node, and is its own output.
-func (b *builder) expandedOf(dep, evidence string) {
-	if b.g.Nodes[dep] == KindExpanded {
-		return
+// addArgoSourceOverrideGaps records an override file no Application reads: the graph cannot say
+// which Application it changes.
+func (b *builder) addArgoSourceOverrideGaps() {
+	for _, f := range b.files {
+		p := filepathToSlash(f.Path)
+		if !strings.HasPrefix(path.Base(p), ".argocd-source") {
+			continue
+		}
+		if _, ok := b.overridesMatched[p]; !ok {
+			b.g.gapf(b.g.node(KindFile, p), "%s overrides the spec.source of an Application the tree does not hold", p)
+		}
 	}
-	b.g.edge(dep, b.g.node(KindExpanded, strings.TrimPrefix(dep, string(KindDeployer)+":")), EdgeProduces, evidence)
 }
 
 // argoGlob matches Argo CD's directory include/exclude: one glob or {a,b} alternatives, on the
@@ -820,28 +1457,84 @@ func (b *builder) clusterSecret(name, server string) string {
 	return ""
 }
 
-// argoApplicationSet: generators decide which Applications exist; each one is a deployer with
-// no home file. Git directory generators are resolved against the tree, so "creating a folder
-// deploys an app" becomes a controls-discovery edge.
-func (b *builder) argoApplicationSet(d sourceDoc) {
-	dep := b.deployer(d)
+// argoApplicationSet: generators decide which Applications exist. A git directories generator of
+// this tree is resolved against it, one Application per matching directory, so "creating a
+// folder deploys an app" becomes a controls-discovery edge. Any other generator reads an input
+// set the graph does not model, and is a gap.
+func (b *builder) argoApplicationSet(in instance) {
+	dep := b.deployerOf(in)
 	apps := b.g.node(KindExpanded, strings.TrimPrefix(dep, "deployer:"))
 	b.g.edge(dep, apps, EdgeProduces, "generated Applications")
-	template := nested(d.obj.Object, "spec", "template")
-	b.argoGenerators(dep, apps, template, nestedList(d.obj.Object, "spec", "generators"), "spec.generators")
-	b.argoApplication(template, apps)
+	template := nested(in.obj.Object, "spec", "template")
+	gens := nestedList(in.obj.Object, "spec", "generators")
+	b.argoGenerators(dep, apps, template, gens, "spec.generators")
+	tmplPath := nestedStr(template, "spec", "source", "path")
+	if !b.onlyDirectoryGenerators(gens) || (tmplPath != "{{.path.path}}" && tmplPath != "{{path}}") {
+		b.g.gapf(apps, "%s: the generated Applications are not modeled beyond git directory generators", dep)
+		return
+	}
+	for _, dir := range b.generatedDirs(gens) {
+		app := instance{
+			chain: in.chain + "[" + dir + "]", entry: in.entry, decl: in.decl, near: in.near,
+			depth: in.depth, idents: in.idents,
+		}
+		appDep := b.g.node(KindDeployer, app.chain)
+		b.g.edge(apps, appDep, EdgeProduces, "spec.generators directories "+dir)
+		b.g.edge(b.g.node(KindFile, dir+"/"), appDep, EdgeControlsDiscovery,
+			"spec.generators directories (the directory existing creates the app)")
+		stamped := copyObject(template)
+		if src := nested(stamped, "spec", "source"); src != nil {
+			src["path"] = dir
+			_ = unstructured.SetNestedMap(stamped, src, "spec", "source")
+		}
+		b.argoApplication(app, appDep, stamped)
+	}
 }
 
-func (b *builder) argoGenerators(
-	dep, apps string, template map[string]any, gens []map[string]any, field string,
-) {
+// onlyDirectoryGenerators reports generators that are all git directory generators of this tree.
+func (b *builder) onlyDirectoryGenerators(gens []map[string]any) bool {
+	if len(gens) == 0 {
+		return false
+	}
+	for _, gen := range gens {
+		git := nested(gen, "git")
+		if len(gen) != 1 || git == nil || !b.isSelf(nestedStr(git, "repoURL")) ||
+			len(nestedList(git, "directories")) == 0 || len(nestedList(git, "files")) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// generatedDirs lists the directories the git directory generators yield.
+func (b *builder) generatedDirs(gens []map[string]any) []string {
+	set := map[string]struct{}{}
+	for _, gen := range gens {
+		var include, exclude []string
+		for _, dir := range nestedList(gen, "git", "directories") {
+			if ex, _, _ := unstructured.NestedBool(dir, "exclude"); ex {
+				exclude = append(exclude, nestedStr(dir, "path"))
+			} else {
+				include = append(include, nestedStr(dir, "path"))
+			}
+		}
+		for _, dir := range b.allDirs() {
+			if matchesAny(include, dir) && !matchesAny(exclude, dir) {
+				set[dir] = struct{}{}
+			}
+		}
+	}
+	return sortedKeys(set)
+}
+
+func (b *builder) argoGenerators(dep, apps string, template map[string]any, gens []map[string]any, field string) {
 	for i, gen := range gens {
 		f := fmt.Sprintf("%s[%d]", field, i)
 		for kind, raw := range gen {
 			body, _ := raw.(map[string]any)
 			switch kind {
 			case "git":
-				b.argoGitGenerator(apps, template, body, f+".git")
+				b.argoGitGeneratorInputs(apps, body, f+".git")
 			case "clusters":
 				b.argoClusterGenerator(dep, apps, template, body, f+".clusters")
 			case "matrix", "merge":
@@ -856,39 +1549,20 @@ func (b *builder) argoGenerators(
 	}
 }
 
-func (b *builder) argoGitGenerator(apps string, template, gen map[string]any, field string) {
+// argoGitGeneratorInputs draws what a git generator reads: the directories whose membership
+// decides the Applications, and the files a files generator reads.
+func (b *builder) argoGitGeneratorInputs(apps string, gen map[string]any, field string) {
 	if !b.isSelf(nestedStr(gen, "repoURL")) {
 		b.g.edge(b.g.node(KindExternal, nestedStr(gen, "repoURL")), apps, EdgeSupplies, field)
 		return
 	}
-	var include, exclude []string
 	for _, dir := range nestedList(gen, "directories") {
 		if ex, _, _ := unstructured.NestedBool(dir, "exclude"); ex {
-			exclude = append(exclude, nestedStr(dir, "path"))
-		} else {
-			include = append(include, nestedStr(dir, "path"))
-		}
-	}
-	for _, pattern := range include {
-		b.g.edge(b.g.node(KindFile, staticDir(pattern)+"/"), apps, EdgeControlsDiscovery,
-			field+".directories "+pattern+" (a new matching directory creates an Application)")
-	}
-	for _, dir := range b.allDirs() {
-		if !matchesAny(include, dir) || matchesAny(exclude, dir) {
 			continue
 		}
-		app := b.g.node(KindDeployer, fmt.Sprintf("%s[%s]", strings.TrimPrefix(apps, "expanded:"), dir))
-		b.g.edge(apps, app, EdgeProduces, field+".directories "+dir)
-		b.g.edge(
-			b.g.node(KindFile, dir+"/"),
-			app,
-			EdgeControlsDiscovery,
-			field+".directories (the directory existing creates the app)",
-		)
-		if nestedStr(template, "spec", "source", "path") == "{{.path.path}}" ||
-			nestedStr(template, "spec", "source", "path") == "{{path}}" {
-			b.argoPath(app, dir, nested(template, "spec", "source"), "template.spec.source")
-		}
+		pattern := nestedStr(dir, "path")
+		b.g.edge(b.g.node(KindFile, staticDir(pattern)+"/"), apps, EdgeControlsDiscovery,
+			field+".directories "+pattern+" (a new matching directory creates an Application)")
 	}
 	for _, file := range nestedList(gen, "files") {
 		pattern := nestedStr(file, "path")
@@ -971,61 +1645,4 @@ func (b *builder) argoClusterGenerator(dep, apps string, template, gen map[strin
 	b.g.edge(b.g.node(KindCluster, "Argo CD cluster Secrets matching "+fmt.Sprint(selector)), apps, EdgeSupplies,
 		field+" (registered clusters; template reads "+strings.Join(reads, ",")+")")
 	b.g.gapf(dep, "%s: %s matches registered cluster Secrets, which the tree cannot enumerate", dep, field)
-}
-
-// addArgoSourceOverrides: .argocd-source.yaml and .argocd-source-<app>.yaml in an
-// Application's source path are merged over its spec.source, ahead of any file a reader looks at.
-func (b *builder) addArgoSourceOverrides() {
-	for _, f := range b.files {
-		p := filepathToSlash(f.Path)
-		base := path.Base(p)
-		if !strings.HasPrefix(base, ".argocd-source") {
-			continue
-		}
-		app := strings.TrimSuffix(strings.TrimPrefix(base, ".argocd-source-"), path.Ext(base))
-		fileID := b.g.node(KindFile, p)
-		matched := false
-		for id, kind := range b.g.Nodes {
-			if kind != KindDeployer || !strings.Contains(id, "#Application.argoproj.io/") {
-				continue
-			}
-			obj := b.objects["doc:"+strings.TrimPrefix(id, "deployer:")]
-			if obj == nil || path.Clean(nestedStr(obj.Object, "spec", "source", "path")) != slashDir(p) {
-				continue
-			}
-			if base == ".argocd-source.yaml" || app == obj.GetName() {
-				b.g.edge(fileID, id, EdgeSupplies, "merged over spec.source")
-				matched = true
-			}
-		}
-		if !matched {
-			b.g.gapf(b.g.node(KindFile, p), "%s overrides the spec.source of an Application the tree does not hold", p)
-		}
-	}
-}
-
-// addRenderedDeclarations: a deployer declared in a file a build reads is applied as the build
-// renders it, so the rendered object declares the deployer as well. A transformer that changes
-// it, like a targetNamespace, then reaches what the deployer produces.
-func (b *builder) addRenderedDeclarations() {
-	edges := append([]Edge(nil), b.g.Edges...)
-	transforms := map[string][]Edge{}
-	for _, e := range edges {
-		if (e.Kind == EdgeSupplies || e.Kind == EdgeMayInfluence) && strings.HasPrefix(e.Evidence, "spec.") {
-			transforms[e.From] = append(transforms[e.From], e)
-		}
-	}
-	for _, e := range edges {
-		if e.Kind != EdgeProduces || !strings.HasPrefix(e.Evidence, "origin") {
-			continue
-		}
-		dep := string(KindDeployer) + ":" + strings.TrimPrefix(e.From, string(KindDocument)+":")
-		if _, ok := b.g.Nodes[dep]; !ok {
-			continue
-		}
-		b.g.edge(e.To, dep, EdgeProduces, "declares (as rendered)")
-		for _, t := range transforms[e.From] {
-			b.g.edge(e.To, t.To, t.Kind, t.Evidence+" (as rendered)")
-		}
-	}
 }

@@ -1,0 +1,22 @@
+A build with a remote base
+The base is never fetched, so the build has a gap; a change to a local document of it falls back.
+-- expect --
+fallback: yes
+-- app/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [cm.yaml, https://example.org/base.git//app?ref=v1]
+-- app/cm.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: settings
+data:
+  color: blue
+-- commit: app/cm.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: settings
+data:
+  color: green

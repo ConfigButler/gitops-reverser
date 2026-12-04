@@ -1,45 +1,64 @@
 # change coverage: 3-expanded/flux-cluster-inputs
 # class changed rechecked extra | settled: class rechecked extra | mutation
-breaks         0         0     0 | breaks           0     0 | add file apps/frontend/zz-depgraph-added.yaml
+breaks         0         6     6 | breaks           0     0 | add file apps/frontend/zz-depgraph-added.yaml
   gap at: doc:apps/frontend/zz-depgraph-added.yaml#ConfigMap/depgraph-added
-breaks         0         0     0 | breaks           0     0 | add file apps/metrics/zz-depgraph-added.yaml
-  gap at: doc:apps/metrics/zz-depgraph-added.yaml#ConfigMap/depgraph-added
-none           0         0     0 | none             0     0 | add file charts/metrics/templates/zz-depgraph-added.yaml
-none           0         0     0 | none             0     0 | add file charts/metrics/zz-depgraph-added.yaml
-breaks         0        18    18 | breaks           0     0 | add file clusters/edge-eu/flux-system/zz-depgraph-added.yaml
-  gap at: doc:clusters/edge-eu/flux-system/zz-depgraph-added.yaml#ConfigMap/depgraph-added
-breaks         0        18    18 | breaks           0     0 | add file clusters/edge-eu/zz-depgraph-added.yaml
-  gap at: doc:clusters/edge-eu/zz-depgraph-added.yaml#ConfigMap/depgraph-added
-breaks         0         0     0 | breaks           0     0 | add file infrastructure/secrets/zz-depgraph-added.yaml
+fallback       0         3     3 | breaks           0     0 | add file apps/metrics/zz-depgraph-added.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback       1         1     0 | fallback         1     0 | add file charts/metrics/templates/zz-depgraph-added.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback       1         1     0 | fallback         1     0 | add file charts/metrics/zz-depgraph-added.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback       0        17    17 | breaks           0     0 | add file clusters/edge-eu/flux-system/zz-depgraph-added.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback       0        17    17 | breaks           0     0 | add file clusters/edge-eu/zz-depgraph-added.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+breaks         0         2     2 | breaks           0     0 | add file infrastructure/secrets/zz-depgraph-added.yaml
   gap at: doc:infrastructure/secrets/zz-depgraph-added.yaml#ConfigMap/depgraph-added
 exact          2         2     0 | exact            2     0 | annotate doc apps/frontend/dashboard-config.yaml#ConfigMap/frontend-dashboard
 exact          2         2     0 | exact            2     0 | annotate doc apps/frontend/deployment.yaml#Deployment.apps/frontend
 exact          2         2     0 | exact            2     0 | annotate doc apps/frontend/service.yaml#Service/frontend
-exact          2         2     0 | exact            2     0 | annotate doc apps/metrics/helmrelease.yaml#HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
-widened        2         8     6 | widened          5     3 | annotate doc clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend
-widened        2         3     1 | widened          3     1 | annotate doc clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics
-widened        2        11     9 | widened         11     9 | annotate doc clusters/edge-eu/flux-system/gotk-sync.yaml#GitRepository.source.toolkit.fluxcd.io/flux-system/flux-system
-widened        2         6     4 | widened          6     4 | annotate doc clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system
-widened        2         3     1 | widened          3     1 | annotate doc clusters/edge-eu/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-secrets
-widened        2         6     4 | widened          5     3 | annotate doc infrastructure/secrets/cluster-secrets.yaml#ExternalSecret.external-secrets.io/flux-system/cluster-secrets
+fallback       3         3     0 | fallback         3     0 | annotate doc apps/metrics/helmrelease.yaml#HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+widened        2         5     3 | widened          3     1 | annotate doc clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend
+fallback       2         5     3 | widened          3     1 | annotate doc clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback       2         3     1 | fallback         3     1 | annotate doc clusters/edge-eu/flux-system/gotk-sync.yaml#GitRepository.source.toolkit.fluxcd.io/flux-system/flux-system
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback       2        13    11 | exact            2     0 | annotate doc clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+widened        2         3     1 | exact            2     0 | annotate doc clusters/edge-eu/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-secrets
+widened        2         3     1 | widened          3     1 | annotate doc infrastructure/secrets/cluster-secrets.yaml#ExternalSecret.external-secrets.io/flux-system/cluster-secrets
 widened        2         6     6 | exact            0     0 | append doc apps/frontend/dashboard-config.yaml
 widened        2         6     6 | exact            0     0 | append doc apps/frontend/deployment.yaml
 widened        2         6     6 | exact            0     0 | append doc apps/frontend/service.yaml
-widened        2         2     2 | exact            0     0 | append doc apps/metrics/helmrelease.yaml
-none           0         0     0 | none             0     0 | append doc charts/metrics/Chart.yaml
-none           0         0     0 | none             0     0 | append doc charts/metrics/templates/auth-secret.yaml
-none           0         0     0 | none             0     0 | append doc charts/metrics/templates/deployment.yaml
-none           0         0     0 | none             0     0 | append doc charts/metrics/templates/pdb.yaml
-none           0         0     0 | none             0     0 | append doc charts/metrics/templates/servicemonitor.yaml
-none           0         0     0 | none             0     0 | append doc charts/metrics/values.yaml
-widened        2        18    18 | exact            0     0 | append doc clusters/edge-eu/apps.yaml
-widened        2        18    18 | exact            0     0 | append doc clusters/edge-eu/flux-system/gotk-sync.yaml
-widened        2        18    18 | exact            0     0 | append doc clusters/edge-eu/infrastructure.yaml
-widened        2         6     6 | exact            0     0 | append doc infrastructure/secrets/cluster-secrets.yaml
+fallback       2         3     3 | exact            0     0 | append doc apps/metrics/helmrelease.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback       1         1     0 | fallback         1     0 | append doc charts/metrics/Chart.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback       1         1     0 | fallback         1     0 | append doc charts/metrics/templates/auth-secret.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback       1         1     0 | fallback         1     0 | append doc charts/metrics/templates/deployment.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback       1         1     0 | fallback         1     0 | append doc charts/metrics/templates/pdb.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback       1         1     0 | fallback         1     0 | append doc charts/metrics/templates/servicemonitor.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback       1         1     0 | fallback         1     0 | append doc charts/metrics/values.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback       2        17    17 | exact            0     0 | append doc clusters/edge-eu/apps.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback       2        17    17 | exact            0     0 | append doc clusters/edge-eu/flux-system/gotk-sync.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback       2        17    17 | exact            0     0 | append doc clusters/edge-eu/infrastructure.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+widened        2         3     3 | exact            0     0 | append doc infrastructure/secrets/cluster-secrets.yaml
 exact          6         6     0 | exact            6     0 | common annotation apps/frontend/kustomization.yaml
-exact          2         2     0 | exact            2     0 | common annotation apps/metrics/kustomization.yaml
-widened        4        18    14 | widened          7     3 | common annotation clusters/edge-eu/flux-system/kustomization.yaml
-widened       10        18     8 | widened         15     5 | common annotation clusters/edge-eu/kustomization.yaml
+fallback       3         3     0 | fallback         3     0 | common annotation apps/metrics/kustomization.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback       4        17    13 | exact            4     0 | common annotation clusters/edge-eu/flux-system/kustomization.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback      10        17     7 | widened         12     2 | common annotation clusters/edge-eu/kustomization.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
 exact          2         2     0 | exact            2     0 | common annotation infrastructure/secrets/kustomization.yaml
 breaks         8         6     0 | breaks           6     0 | delete file apps/frontend/dashboard-config.yaml
   gap at: build:apps/frontend
@@ -48,70 +67,93 @@ breaks         8         6     0 | breaks           6     0 | delete file apps/f
 widened        3         6     3 | widened          6     3 | delete file apps/frontend/kustomization.yaml
 breaks         8         6     0 | breaks           6     0 | delete file apps/frontend/service.yaml
   gap at: build:apps/frontend
-breaks         4         2     0 | breaks           2     0 | delete file apps/metrics/helmrelease.yaml
-  gap at: build:apps/metrics
-widened        1         2     1 | widened          2     1 | delete file apps/metrics/kustomization.yaml
-none           0         0     0 | none             0     0 | delete file charts/metrics/Chart.yaml
-none           0         0     0 | none             0     0 | delete file charts/metrics/templates/auth-secret.yaml
-none           0         0     0 | none             0     0 | delete file charts/metrics/templates/deployment.yaml
-none           0         0     0 | none             0     0 | delete file charts/metrics/templates/pdb.yaml
-none           0         0     0 | none             0     0 | delete file charts/metrics/templates/servicemonitor.yaml
-none           0         0     0 | none             0     0 | delete file charts/metrics/values.yaml
-breaks        16        18     4 | breaks          15     1 | delete file clusters/edge-eu/apps.yaml
-  gap at: build:clusters/edge-eu
-breaks        16        18     3 | breaks          15     0 | delete file clusters/edge-eu/flux-system/gotk-sync.yaml
-  gap at: build:clusters/edge-eu
-breaks        12        18     8 | breaks          15     5 | delete file clusters/edge-eu/flux-system/kustomization.yaml
-  gap at: build:clusters/edge-eu
-breaks        13        18     7 | breaks          15     4 | delete file clusters/edge-eu/infrastructure.yaml
-  gap at: build:clusters/edge-eu
-widened        7        18    13 | widened         15    10 | delete file clusters/edge-eu/kustomization.yaml
-breaks         4         6     4 | breaks           5     3 | delete file infrastructure/secrets/cluster-secrets.yaml
+fallback       6         3     0 | fallback         3     0 | delete file apps/metrics/helmrelease.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback       1         3     2 | fallback         3     2 | delete file apps/metrics/kustomization.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback       1         1     0 | fallback         1     0 | delete file charts/metrics/Chart.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback       1         1     0 | fallback         1     0 | delete file charts/metrics/templates/auth-secret.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback       1         1     0 | fallback         1     0 | delete file charts/metrics/templates/deployment.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback       1         1     0 | fallback         1     0 | delete file charts/metrics/templates/pdb.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback       1         1     0 | fallback         1     0 | delete file charts/metrics/templates/servicemonitor.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback       1         1     0 | fallback         1     0 | delete file charts/metrics/values.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback      18        17     1 | fallback        17     1 | delete file clusters/edge-eu/apps.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback      18        17     1 | fallback        17     1 | delete file clusters/edge-eu/flux-system/gotk-sync.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback      19        17     1 | fallback        17     1 | delete file clusters/edge-eu/flux-system/kustomization.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback      18        17     1 | fallback        17     1 | delete file clusters/edge-eu/infrastructure.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback      29        17     1 | fallback        17     1 | delete file clusters/edge-eu/kustomization.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+breaks         4         3     1 | breaks           3     1 | delete file infrastructure/secrets/cluster-secrets.yaml
   gap at: build:infrastructure/secrets
 widened        1         2     1 | widened          2     1 | delete file infrastructure/secrets/kustomization.yaml
 widened        2         6     4 | exact            2     0 | drop last resource apps/frontend/kustomization.yaml
-exact          2         2     0 | exact            2     0 | drop last resource apps/metrics/kustomization.yaml
-widened        4        18    14 | widened          7     3 | drop last resource clusters/edge-eu/flux-system/kustomization.yaml
-widened        4        18    14 | widened          8     4 | drop last resource clusters/edge-eu/kustomization.yaml
+fallback       4         3     0 | fallback         3     0 | drop last resource apps/metrics/kustomization.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback      22        17     4 | fallback        17     4 | drop last resource clusters/edge-eu/flux-system/kustomization.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback      14        17     8 | fallback        10     1 | drop last resource clusters/edge-eu/kustomization.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
 exact          2         2     0 | exact            2     0 | drop last resource infrastructure/secrets/kustomization.yaml
 exact          2         2     0 | exact            2     0 | first value doc apps/frontend/dashboard-config.yaml#ConfigMap/frontend-dashboard
 exact          2         2     0 | exact            2     0 | first value doc apps/frontend/deployment.yaml#Deployment.apps/frontend
 exact          2         2     0 | exact            2     0 | first value doc apps/frontend/service.yaml#Service/frontend
-exact          2         2     0 | exact            2     0 | first value doc apps/metrics/helmrelease.yaml#HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
-widened        2         8     6 | widened          5     3 | first value doc clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend
-widened        2         3     1 | widened          3     1 | first value doc clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics
-widened        2        11     9 | widened         11     9 | first value doc clusters/edge-eu/flux-system/gotk-sync.yaml#GitRepository.source.toolkit.fluxcd.io/flux-system/flux-system
-widened        2         6     4 | widened          6     4 | first value doc clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system
-widened        2         3     1 | widened          3     1 | first value doc clusters/edge-eu/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-secrets
-widened        2         6     4 | widened          5     3 | first value doc infrastructure/secrets/cluster-secrets.yaml#ExternalSecret.external-secrets.io/flux-system/cluster-secrets
+fallback       4         3     0 | fallback         3     0 | first value doc apps/metrics/helmrelease.yaml#HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+widened        2         5     3 | widened          3     1 | first value doc clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend
+fallback       2         5     3 | widened          3     1 | first value doc clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback       2         3     1 | fallback         3     1 | first value doc clusters/edge-eu/flux-system/gotk-sync.yaml#GitRepository.source.toolkit.fluxcd.io/flux-system/flux-system
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback       2        13    11 | exact            2     0 | first value doc clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+widened        2         3     1 | exact            2     0 | first value doc clusters/edge-eu/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-secrets
+widened        2         3     1 | widened          3     1 | first value doc infrastructure/secrets/cluster-secrets.yaml#ExternalSecret.external-secrets.io/flux-system/cluster-secrets
 exact          2         2     0 | exact            2     0 | label doc apps/frontend/dashboard-config.yaml#ConfigMap/frontend-dashboard
 exact          2         2     0 | exact            2     0 | label doc apps/frontend/deployment.yaml#Deployment.apps/frontend
 exact          2         2     0 | exact            2     0 | label doc apps/frontend/service.yaml#Service/frontend
-exact          2         2     0 | exact            2     0 | label doc apps/metrics/helmrelease.yaml#HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
-widened        2         8     6 | widened          5     3 | label doc clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend
-widened        2         3     1 | widened          3     1 | label doc clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics
-widened        2        11     9 | widened         11     9 | label doc clusters/edge-eu/flux-system/gotk-sync.yaml#GitRepository.source.toolkit.fluxcd.io/flux-system/flux-system
-widened        2         6     4 | widened          6     4 | label doc clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system
-widened        2         3     1 | widened          3     1 | label doc clusters/edge-eu/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-secrets
-widened        2         6     4 | widened          5     3 | label doc infrastructure/secrets/cluster-secrets.yaml#ExternalSecret.external-secrets.io/flux-system/cluster-secrets
+fallback       3         3     0 | fallback         3     0 | label doc apps/metrics/helmrelease.yaml#HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+widened        2         5     3 | widened          3     1 | label doc clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend
+fallback       2         5     3 | widened          3     1 | label doc clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback       2         3     1 | fallback         3     1 | label doc clusters/edge-eu/flux-system/gotk-sync.yaml#GitRepository.source.toolkit.fluxcd.io/flux-system/flux-system
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback       2        13    11 | exact            2     0 | label doc clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+widened        2         3     1 | exact            2     0 | label doc clusters/edge-eu/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-secrets
+widened        2         3     1 | widened          3     1 | label doc infrastructure/secrets/cluster-secrets.yaml#ExternalSecret.external-secrets.io/flux-system/cluster-secrets
 exact          2         2     0 | exact            2     0 | last value doc apps/frontend/dashboard-config.yaml#ConfigMap/frontend-dashboard
 exact          2         2     0 | exact            2     0 | last value doc apps/frontend/deployment.yaml#Deployment.apps/frontend
 exact          2         2     0 | exact            2     0 | last value doc apps/frontend/service.yaml#Service/frontend
-exact          2         2     0 | exact            2     0 | last value doc apps/metrics/helmrelease.yaml#HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
-widened        8         8     3 | exact            5     0 | last value doc clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend
-breaks         3         3     0 | breaks           3     0 | last value doc clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics
-  gap at: deployer:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics
-breaks        11        11     0 | breaks          11     0 | last value doc clusters/edge-eu/flux-system/gotk-sync.yaml#GitRepository.source.toolkit.fluxcd.io/flux-system/flux-system
-  gap at: deployer:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend
-breaks         6         6     0 | breaks           6     0 | last value doc clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system
-  gap at: deployer:clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system
-breaks         3         3     0 | breaks           3     0 | last value doc clusters/edge-eu/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-secrets
-  gap at: deployer:clusters/edge-eu/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-secrets
-widened        2         6     4 | widened          5     3 | last value doc infrastructure/secrets/cluster-secrets.yaml#ExternalSecret.external-secrets.io/flux-system/cluster-secrets
+fallback       3         3     0 | fallback         3     0 | last value doc apps/metrics/helmrelease.yaml#HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+exact          8         5     0 | exact            5     0 | last value doc clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend
+fallback       6         5     1 | fallback         5     1 | last value doc clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback      14         3     0 | fallback         3     0 | last value doc clusters/edge-eu/flux-system/gotk-sync.yaml#GitRepository.source.toolkit.fluxcd.io/flux-system/flux-system
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback      14        13     1 | fallback        13     1 | last value doc clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+breaks         4         3     0 | breaks           3     0 | last value doc clusters/edge-eu/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-secrets
+  gap at: deployer:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-secrets
+widened        2         3     1 | widened          3     1 | last value doc infrastructure/secrets/cluster-secrets.yaml#ExternalSecret.external-secrets.io/flux-system/cluster-secrets
 widened        6         6     3 | widened          6     3 | namespace apps/frontend/kustomization.yaml
-exact          4         2     0 | exact            2     0 | namespace apps/metrics/kustomization.yaml
-widened        8        18    14 | widened          7     3 | namespace clusters/edge-eu/flux-system/kustomization.yaml
-widened       20        18     8 | widened         15     5 | namespace clusters/edge-eu/kustomization.yaml
+fallback       6         3     0 | fallback         3     0 | namespace apps/metrics/kustomization.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback      26        17     4 | fallback        14     1 | namespace clusters/edge-eu/flux-system/kustomization.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback      32        17     1 | fallback        17     1 | namespace clusters/edge-eu/kustomization.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
 exact          4         2     0 | exact            2     0 | namespace infrastructure/secrets/kustomization.yaml
 breaks         8         6     0 | breaks           6     0 | remove doc apps/frontend/dashboard-config.yaml#ConfigMap/frontend-dashboard
   gap at: build:apps/frontend
@@ -119,61 +161,83 @@ breaks         8         6     0 | breaks           6     0 | remove doc apps/fr
   gap at: build:apps/frontend
 breaks         8         6     0 | breaks           6     0 | remove doc apps/frontend/service.yaml#Service/frontend
   gap at: build:apps/frontend
-breaks         4         2     0 | breaks           2     0 | remove doc apps/metrics/helmrelease.yaml#HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
-  gap at: build:apps/metrics
-widened        5        18    13 | exact            5     0 | remove doc clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend
-widened        3        18    15 | exact            3     0 | remove doc clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics
-breaks        11        18     7 | breaks          11     0 | remove doc clusters/edge-eu/flux-system/gotk-sync.yaml#GitRepository.source.toolkit.fluxcd.io/flux-system/flux-system
-  gap at: deployer:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend
-widened        6        18    12 | exact            6     0 | remove doc clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system
-breaks        13        18     7 | breaks          15     4 | remove doc clusters/edge-eu/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-secrets
-  gap at: build:clusters/edge-eu
-breaks         4         6     4 | breaks           5     3 | remove doc infrastructure/secrets/cluster-secrets.yaml#ExternalSecret.external-secrets.io/flux-system/cluster-secrets
+fallback       6         3     0 | fallback         3     0 | remove doc apps/metrics/helmrelease.yaml#HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback       5        17    12 | exact            5     0 | remove doc clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback       5        17    13 | fallback         5     1 | remove doc clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback      14        17     5 | fallback         3     0 | remove doc clusters/edge-eu/flux-system/gotk-sync.yaml#GitRepository.source.toolkit.fluxcd.io/flux-system/flux-system
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback      18        17     5 | fallback        13     1 | remove doc clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback      18        17     1 | fallback        17     1 | remove doc clusters/edge-eu/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-secrets
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+breaks         4         3     1 | breaks           3     1 | remove doc infrastructure/secrets/cluster-secrets.yaml#ExternalSecret.external-secrets.io/flux-system/cluster-secrets
   gap at: build:infrastructure/secrets
 widened        4         6     4 | exact            2     0 | rename doc apps/frontend/dashboard-config.yaml#ConfigMap/frontend-dashboard
 widened        4         6     4 | exact            2     0 | rename doc apps/frontend/deployment.yaml#Deployment.apps/frontend
 widened        4         6     4 | exact            2     0 | rename doc apps/frontend/service.yaml#Service/frontend
-exact          4         2     0 | exact            2     0 | rename doc apps/metrics/helmrelease.yaml#HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
-widened       10        18    13 | exact            5     0 | rename doc clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend
-widened        6        18    15 | exact            3     0 | rename doc clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics
-breaks        12        18     7 | breaks          11     0 | rename doc clusters/edge-eu/flux-system/gotk-sync.yaml#GitRepository.source.toolkit.fluxcd.io/flux-system/flux-system
-  gap at: deployer:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend
-widened       12        18    12 | exact            6     0 | rename doc clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system
-widened        6        18    15 | exact            3     0 | rename doc clusters/edge-eu/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-secrets
-widened        4         6     4 | widened          5     3 | rename doc infrastructure/secrets/cluster-secrets.yaml#ExternalSecret.external-secrets.io/flux-system/cluster-secrets
+fallback       6         3     0 | fallback         3     0 | rename doc apps/metrics/helmrelease.yaml#HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback      10        17    12 | exact            5     0 | rename doc clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback       8        17    13 | fallback         5     1 | rename doc clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback      15        17     5 | fallback         3     0 | rename doc clusters/edge-eu/flux-system/gotk-sync.yaml#GitRepository.source.toolkit.fluxcd.io/flux-system/flux-system
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback      24        17     5 | fallback        13     1 | rename doc clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback       6        17    14 | exact            3     0 | rename doc clusters/edge-eu/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-secrets
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+widened        4         3     1 | widened          3     1 | rename doc infrastructure/secrets/cluster-secrets.yaml#ExternalSecret.external-secrets.io/flux-system/cluster-secrets
 breaks         8         6     0 | breaks           6     0 | rename file apps/frontend/dashboard-config.yaml
   gap at: build:apps/frontend
 breaks         8         6     0 | breaks           6     0 | rename file apps/frontend/deployment.yaml
   gap at: build:apps/frontend
-widened        3         6     3 | widened          6     3 | rename file apps/frontend/kustomization.yaml
+breaks         7         6     0 | breaks           6     0 | rename file apps/frontend/kustomization.yaml
+  gap at: build:apps/frontend (generated by build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend)
 breaks         8         6     0 | breaks           6     0 | rename file apps/frontend/service.yaml
   gap at: build:apps/frontend
-breaks         4         2     0 | breaks           2     0 | rename file apps/metrics/helmrelease.yaml
-  gap at: build:apps/metrics
-widened        1         2     1 | widened          2     1 | rename file apps/metrics/kustomization.yaml
-none           0         0     0 | none             0     0 | rename file charts/metrics/Chart.yaml
-none           0         0     0 | none             0     0 | rename file charts/metrics/templates/auth-secret.yaml
-none           0         0     0 | none             0     0 | rename file charts/metrics/templates/deployment.yaml
-none           0         0     0 | none             0     0 | rename file charts/metrics/templates/pdb.yaml
-none           0         0     0 | none             0     0 | rename file charts/metrics/templates/servicemonitor.yaml
-none           0         0     0 | none             0     0 | rename file charts/metrics/values.yaml
-breaks        20        18     4 | breaks          15     1 | rename file clusters/edge-eu/apps.yaml
-  gap at: build:clusters/edge-eu
-breaks        12        18     8 | breaks          15     5 | rename file clusters/edge-eu/flux-system/gotk-sync.yaml
-  gap at: build:clusters/edge-eu
-breaks        12        18     8 | breaks          15     5 | rename file clusters/edge-eu/flux-system/kustomization.yaml
-  gap at: build:clusters/edge-eu
-breaks        14        18     7 | breaks          15     4 | rename file clusters/edge-eu/infrastructure.yaml
-  gap at: build:clusters/edge-eu
-widened        7        18    13 | widened         15    10 | rename file clusters/edge-eu/kustomization.yaml
-breaks         4         6     4 | breaks           5     3 | rename file infrastructure/secrets/cluster-secrets.yaml
+fallback       6         3     0 | fallback         3     0 | rename file apps/metrics/helmrelease.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback       5         3     0 | fallback         3     0 | rename file apps/metrics/kustomization.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback       1         1     0 | fallback         1     0 | rename file charts/metrics/Chart.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback       1         1     0 | fallback         1     0 | rename file charts/metrics/templates/auth-secret.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback       1         1     0 | fallback         1     0 | rename file charts/metrics/templates/deployment.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback       1         1     0 | fallback         1     0 | rename file charts/metrics/templates/pdb.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback       1         1     0 | fallback         1     0 | rename file charts/metrics/templates/servicemonitor.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback       1         1     0 | fallback         1     0 | rename file charts/metrics/values.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback      22        17     1 | fallback        17     1 | rename file clusters/edge-eu/apps.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback      19        17     1 | fallback        17     1 | rename file clusters/edge-eu/flux-system/gotk-sync.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback      19        17     1 | fallback        17     1 | rename file clusters/edge-eu/flux-system/kustomization.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback      19        17     1 | fallback        17     1 | rename file clusters/edge-eu/infrastructure.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback      20        17     1 | fallback        17     1 | rename file clusters/edge-eu/kustomization.yaml
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+breaks         4         3     1 | breaks           3     1 | rename file infrastructure/secrets/cluster-secrets.yaml
   gap at: build:infrastructure/secrets
-widened        1         2     1 | widened          2     1 | rename file infrastructure/secrets/kustomization.yaml
-widened        8         8     3 | exact            5     0 | target namespace doc clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend
-widened        3         8     5 | widened          5     2 | substitute inline doc clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend
-widened        4         4     1 | exact            3     0 | target namespace doc clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics
-widened        2         3     1 | widened          3     1 | substitute inline doc clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics
-widened       11        18    12 | exact            6     0 | target namespace doc clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system
-widened        2         6     4 | widened          6     4 | substitute inline doc clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system
-widened        4         4     1 | exact            3     0 | target namespace doc clusters/edge-eu/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-secrets
+breaks         3         2     0 | breaks           2     0 | rename file infrastructure/secrets/kustomization.yaml
+  gap at: build:infrastructure/secrets (generated by build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-secrets)
+exact          8         5     0 | exact            5     0 | target namespace doc clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend
+widened        3         5     2 | widened          5     2 | substitute inline doc clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend
+fallback       6         5     1 | fallback         5     1 | target namespace doc clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback       2         5     3 | fallback         5     3 | substitute inline doc clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback      34        13     1 | fallback        13     1 | target namespace doc clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+fallback       2        13    11 | widened          8     6 | substitute inline doc clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system
+  gap at: expanded:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics
+exact          4         3     0 | exact            3     0 | target namespace doc clusters/edge-eu/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-secrets
 widened        2         3     1 | widened          3     1 | substitute inline doc clusters/edge-eu/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-secrets

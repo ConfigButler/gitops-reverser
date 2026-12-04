@@ -4,50 +4,75 @@ breaks         0         0     0 | breaks           0     0 | add file argocd/zz
   gap at: doc:argocd/zz-depgraph-added.yaml#ConfigMap/depgraph-added
 breaks         0         0     0 | breaks           0     0 | add file bootstrap/zz-depgraph-added.yaml
   gap at: doc:bootstrap/zz-depgraph-added.yaml#ConfigMap/depgraph-added
-none           0         0     0 | none             0     0 | add file charts/frontend/templates/zz-depgraph-added.yaml
-none           0         0     0 | none             0     0 | add file charts/frontend/zz-depgraph-added.yaml
-none           0         0     0 | none             0     0 | annotate doc argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
-fallback       0         0     0 | fallback         0     0 | annotate doc bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet
+fallback       0         1     1 | fallback         1     1 | add file charts/frontend/templates/zz-depgraph-added.yaml
+  gap at: expanded:argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
+fallback       0         1     1 | fallback         1     1 | add file charts/frontend/zz-depgraph-added.yaml
+  gap at: expanded:argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
+fallback       1         1     0 | fallback         1     0 | annotate doc argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
+  gap at: expanded:argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
+fallback       1         1     0 | fallback         1     0 | annotate doc bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet
   gap at: deployer:bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet
-none           0         0     0 | none             0     0 | append doc argocd/frontend-canary.yaml
-fallback       0         0     0 | none             0     0 | append doc bootstrap/edge-fleet.yaml
+fallback       0         1     1 | none             0     0 | append doc argocd/frontend-canary.yaml
+  gap at: expanded:argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
+fallback       0         1     1 | none             0     0 | append doc bootstrap/edge-fleet.yaml
   gap at: deployer:bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet
-none           0         0     0 | none             0     0 | append doc charts/frontend/Chart.yaml
-none           0         0     0 | none             0     0 | append doc charts/frontend/templates/deployment.yaml
-none           0         0     0 | none             0     0 | append doc charts/frontend/templates/ingress.yaml
-none           0         0     0 | none             0     0 | append doc charts/frontend/values.yaml
-none           0         0     0 | none             0     0 | delete file argocd/frontend-canary.yaml
-fallback       0         0     0 | fallback         0     0 | delete file bootstrap/edge-fleet.yaml
+fallback       0         1     1 | fallback         1     1 | append doc charts/frontend/Chart.yaml
+  gap at: expanded:argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
+fallback       0         1     1 | fallback         1     1 | append doc charts/frontend/templates/deployment.yaml
+  gap at: expanded:argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
+fallback       0         1     1 | fallback         1     1 | append doc charts/frontend/templates/ingress.yaml
+  gap at: expanded:argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
+fallback       0         1     1 | fallback         1     1 | append doc charts/frontend/values.yaml
+  gap at: expanded:argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
+fallback       2         1     0 | fallback         1     0 | delete file argocd/frontend-canary.yaml
+  gap at: expanded:argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
+fallback       1         1     0 | fallback         1     0 | delete file bootstrap/edge-fleet.yaml
   gap at: deployer:bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet
-none           0         0     0 | none             0     0 | delete file charts/frontend/Chart.yaml
-none           0         0     0 | none             0     0 | delete file charts/frontend/templates/deployment.yaml
-none           0         0     0 | none             0     0 | delete file charts/frontend/templates/ingress.yaml
-none           0         0     0 | none             0     0 | delete file charts/frontend/values.yaml
-none           0         0     0 | none             0     0 | first value doc argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
-fallback       0         0     0 | fallback         0     0 | first value doc bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet
+fallback       0         1     1 | fallback         1     1 | delete file charts/frontend/Chart.yaml
+  gap at: expanded:argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
+fallback       0         1     1 | fallback         1     1 | delete file charts/frontend/templates/deployment.yaml
+  gap at: expanded:argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
+fallback       0         1     1 | fallback         1     1 | delete file charts/frontend/templates/ingress.yaml
+  gap at: expanded:argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
+fallback       0         1     1 | fallback         1     1 | delete file charts/frontend/values.yaml
+  gap at: expanded:argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
+fallback       1         1     0 | fallback         1     0 | first value doc argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
+  gap at: expanded:argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
+fallback       1         1     0 | fallback         1     0 | first value doc bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet
   gap at: deployer:bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet
-none           0         0     0 | none             0     0 | label doc argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
-fallback       0         0     0 | fallback         0     0 | label doc bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet
+fallback       1         1     0 | fallback         1     0 | label doc argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
+  gap at: expanded:argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
+fallback       1         1     0 | fallback         1     0 | label doc bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet
   gap at: deployer:bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet
-none           0         0     0 | none             0     0 | last value doc argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
-fallback       0         0     0 | fallback         0     0 | last value doc bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet
+fallback       1         1     0 | fallback         1     0 | last value doc argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
+  gap at: expanded:argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
+fallback       1         1     0 | fallback         1     0 | last value doc bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet
   gap at: deployer:bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet
-none           0         0     0 | none             0     0 | remove doc argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
-fallback       0         0     0 | fallback         0     0 | remove doc bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet
+fallback       2         1     0 | fallback         1     0 | remove doc argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
+  gap at: expanded:argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
+fallback       1         1     0 | fallback         1     0 | remove doc bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet
   gap at: deployer:bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet
-none           0         0     0 | none             0     0 | rename doc argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
-fallback       0         0     0 | fallback         0     0 | rename doc bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet
+fallback       2         1     0 | fallback         1     0 | rename doc argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
+  gap at: expanded:argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
+fallback       2         1     0 | fallback         1     0 | rename doc bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet
   gap at: deployer:bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet
-none           0         0     0 | none             0     0 | rename file argocd/frontend-canary.yaml
-fallback       0         0     0 | fallback         0     0 | rename file bootstrap/edge-fleet.yaml
+fallback       2         1     0 | fallback         1     0 | rename file argocd/frontend-canary.yaml
+  gap at: expanded:argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
+fallback       2         1     0 | fallback         1     0 | rename file bootstrap/edge-fleet.yaml
   gap at: deployer:bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet
-none           0         0     0 | none             0     0 | rename file charts/frontend/Chart.yaml
-none           0         0     0 | none             0     0 | rename file charts/frontend/templates/deployment.yaml
-none           0         0     0 | none             0     0 | rename file charts/frontend/templates/ingress.yaml
-none           0         0     0 | none             0     0 | rename file charts/frontend/values.yaml
-none           0         0     0 | none             0     0 | destination namespace doc argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
-none           0         0     0 | none             0     0 | directory recurse doc argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
-fallback       0         0     0 | fallback         0     0 | destination namespace doc bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet
+fallback       0         1     1 | fallback         1     1 | rename file charts/frontend/Chart.yaml
+  gap at: expanded:argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
+fallback       0         1     1 | fallback         1     1 | rename file charts/frontend/templates/deployment.yaml
+  gap at: expanded:argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
+fallback       0         1     1 | fallback         1     1 | rename file charts/frontend/templates/ingress.yaml
+  gap at: expanded:argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
+fallback       0         1     1 | fallback         1     1 | rename file charts/frontend/values.yaml
+  gap at: expanded:argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
+fallback       1         1     0 | fallback         1     0 | destination namespace doc argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
+  gap at: expanded:argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
+fallback       1         1     0 | fallback         1     0 | directory recurse doc argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
+  gap at: expanded:argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
+fallback       1         1     0 | fallback         1     0 | destination namespace doc bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet
   gap at: deployer:bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet
-fallback       0         0     0 | fallback         0     0 | directory recurse doc bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet
+fallback       1         1     0 | fallback         1     0 | directory recurse doc bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet
   gap at: deployer:bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet

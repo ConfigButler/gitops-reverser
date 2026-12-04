@@ -14,6 +14,7 @@ flowchart LR
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
   classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
   classDef rendered fill:#dcfce7,stroke:#16a34a,color:#0f172a
+  classDef applied fill:#bbf7d0,stroke:#15803d,color:#0f172a
   classDef expanded fill:#fef9c3,stroke:#ca8a04,color:#0f172a
   classDef cluster fill:#fee2e2,stroke:#dc2626,color:#0f172a
   classDef external fill:#fee2e2,stroke:#dc2626,color:#0f172a
@@ -52,5 +53,6 @@ Files whose content more than one build or deployer consumes. None.
 What the graph knows it is missing.
 
 ```text
+deployer:previews/preview-envs.yaml#ResourceSet.fluxcd.controlplane.io/flux-system/frontend-previews materialises output the graph does not model (spec.resources x spec.inputs)
 doc:previews/preview-envs.yaml#ResourceSetInputProvider.fluxcd.controlplane.io/flux-system/frontend-pull-requests reads its inputs from https://github.com/example-org/frontend: the input set is not in the tree
 ```

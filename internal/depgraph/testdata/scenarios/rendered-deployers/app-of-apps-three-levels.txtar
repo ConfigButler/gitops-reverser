@@ -1,0 +1,95 @@
+Three levels of Applications, kustomize in the middle
+The root Application applies the build apps, whose patch moves the services Application to
+services/v2; that path holds the leaf Application. A change under the leaf's path reaches the
+leaf's chain, three deployers deep.
+-- options --
+self: https://example.org/self.git
+-- expect --
+changed: Application.argoproj.io/argocd/leaf|ConfigMap|leaf|value
+unchanged: services/v1
+fallback: no
+-- root.yaml --
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: root
+  namespace: argocd
+spec:
+  source:
+    repoURL: https://example.org/self.git
+    path: apps
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+-- apps/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [services.yaml]
+patches:
+- target:
+    kind: Application
+    name: services
+  patch: |-
+    - op: replace
+      path: /spec/source/path
+      value: services/v2
+-- apps/services.yaml --
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: services
+  namespace: argocd
+spec:
+  source:
+    repoURL: https://example.org/self.git
+    path: services/v1
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+-- services/v1/leaf.yaml --
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: leaf
+  namespace: argocd
+spec:
+  source:
+    repoURL: https://example.org/self.git
+    path: leaf-old
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: leaf
+-- services/v2/leaf.yaml --
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: leaf
+  namespace: argocd
+spec:
+  source:
+    repoURL: https://example.org/self.git
+    path: leaf
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: leaf
+-- leaf/cm.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: value
+data:
+  color: blue
+-- leaf-old/cm.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: value
+data:
+  color: blue
+-- commit: leaf/cm.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: value
+data:
+  color: green

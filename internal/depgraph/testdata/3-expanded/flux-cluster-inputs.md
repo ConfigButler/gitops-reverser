@@ -14,6 +14,7 @@ flowchart LR
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
   classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
   classDef rendered fill:#dcfce7,stroke:#16a34a,color:#0f172a
+  classDef applied fill:#bbf7d0,stroke:#15803d,color:#0f172a
   classDef expanded fill:#fef9c3,stroke:#ca8a04,color:#0f172a
   classDef cluster fill:#fee2e2,stroke:#dc2626,color:#0f172a
   classDef external fill:#fee2e2,stroke:#dc2626,color:#0f172a
@@ -21,173 +22,213 @@ flowchart LR
   classDef reached fill:#fb923c,stroke:#9a3412,stroke-width:2px,color:#0f172a
   classDef missed fill:#ffffff,stroke:#dc2626,stroke-width:3px,stroke-dasharray:6 3,color:#991b1b
   subgraph outside["Outside the tree: no commit controls these"]
-    n6["ConfigMap/flux-system/cluster-info"]:::cluster
-    n7["ConfigMap/monitoring/cluster-info"]:::cluster
-    n8["Kubernetes version"]:::cluster
-    n9["Secret/flux-system/cluster-secrets"]:::cluster
-    n10["Secret/flux-system/edge-eu-kubeconfig"]:::cluster
-    n11["Secret/flux-system/flux-system"]:::cluster
-    n12["live objects (Helm lookup)"]:::cluster
-    n13["served API versions"]:::cluster
-    n30["secret store ClusterSecretStore/vault-backend"]:::external
+    n20["ConfigMap/flux-system/cluster-info"]:::cluster
+    n21["ConfigMap/monitoring/cluster-info"]:::cluster
+    n22["Kubernetes version"]:::cluster
+    n23["Secret/flux-system/cluster-secrets"]:::cluster
+    n24["Secret/flux-system/edge-eu-kubeconfig"]:::cluster
+    n25["Secret/flux-system/flux-system"]:::cluster
+    n26["live objects (Helm lookup)"]:::cluster
+    n27["served API versions"]:::cluster
+    n44["secret store ClusterSecretStore/vault-backend"]:::external
   end
   subgraph git["Git tree: files and the documents they hold"]
-    subgraph n31["apps/frontend/dashboard-config.yaml"]
-      n19["ConfigMap frontend-dashboard"]:::doc
+    subgraph n45["apps/frontend/dashboard-config.yaml"]
+      n33["ConfigMap frontend-dashboard"]:::doc
     end
-    subgraph n32["apps/frontend/deployment.yaml"]
-      n20["Deployment frontend"]:::doc
+    subgraph n46["apps/frontend/deployment.yaml"]
+      n34["Deployment frontend"]:::doc
     end
-    n33["apps/frontend/kustomization.yaml"]:::file
-    subgraph n34["apps/frontend/service.yaml"]
-      n21["Service frontend"]:::doc
+    n47["apps/frontend/kustomization.yaml"]:::file
+    subgraph n48["apps/frontend/service.yaml"]
+      n35["Service frontend"]:::doc
     end
-    subgraph n35["apps/metrics/helmrelease.yaml"]
-      n22["HelmRelease monitoring/metrics"]:::doc
+    subgraph n49["apps/metrics/helmrelease.yaml"]
+      n36["HelmRelease monitoring/metrics"]:::doc
     end
-    n36["apps/metrics/kustomization.yaml"]:::file
-    n37["charts/metrics/Chart.yaml"]:::file
-    n38["charts/metrics/templates/auth-secret.yaml"]:::file
-    n39["charts/metrics/templates/deployment.yaml"]:::file
-    n40["charts/metrics/templates/pdb.yaml"]:::file
-    n41["charts/metrics/templates/servicemonitor.yaml"]:::file
-    n42["charts/metrics/values.yaml"]:::file
-    subgraph n43["clusters/edge-eu/apps.yaml"]
-      n23["Kustomization flux-system/frontend"]:::doc
-      n24["Kustomization flux-system/metrics"]:::doc
+    n50["apps/metrics/kustomization.yaml"]:::file
+    n51["charts/metrics/Chart.yaml"]:::file
+    n52["charts/metrics/templates/auth-secret.yaml"]:::file
+    n53["charts/metrics/templates/deployment.yaml"]:::file
+    n54["charts/metrics/templates/pdb.yaml"]:::file
+    n55["charts/metrics/templates/servicemonitor.yaml"]:::file
+    n56["charts/metrics/values.yaml"]:::file
+    subgraph n57["clusters/edge-eu/apps.yaml"]
+      n37["Kustomization flux-system/frontend"]:::doc
+      n38["Kustomization flux-system/metrics"]:::doc
     end
-    subgraph n44["clusters/edge-eu/flux-system/gotk-sync.yaml"]
-      n25["GitRepository flux-system/flux-system"]:::doc
-      n26["Kustomization flux-system/flux-system"]:::doc
+    subgraph n58["clusters/edge-eu/flux-system/gotk-sync.yaml"]
+      n39["GitRepository flux-system/flux-system"]:::doc
+      n40["Kustomization flux-system/flux-system"]:::doc
     end
-    n45["clusters/edge-eu/flux-system/kustomization.yaml"]:::file
-    subgraph n46["clusters/edge-eu/infrastructure.yaml"]
-      n27["Kustomization flux-system/infra-secrets"]:::doc
+    n59["clusters/edge-eu/flux-system/kustomization.yaml"]:::file
+    subgraph n60["clusters/edge-eu/infrastructure.yaml"]
+      n41["Kustomization flux-system/infra-secrets"]:::doc
     end
-    n47["clusters/edge-eu/kustomization.yaml"]:::file
-    subgraph n48["infrastructure/secrets/cluster-secrets.yaml"]
-      n28["ExternalSecret flux-system/cluster-secrets"]:::doc
+    n61["clusters/edge-eu/kustomization.yaml"]:::file
+    subgraph n62["infrastructure/secrets/cluster-secrets.yaml"]
+      n42["ExternalSecret flux-system/cluster-secrets"]:::doc
     end
-    n49["infrastructure/secrets/kustomization.yaml"]:::file
+    n63["infrastructure/secrets/kustomization.yaml"]:::file
   end
   subgraph builds["Builds and charts"]
-    n0["kustomize build<br/>apps/frontend"]:::build
-    n1["kustomize build<br/>apps/metrics"]:::build
-    n2["kustomize build<br/>clusters/edge-eu"]:::build
-    n3["kustomize build<br/>clusters/edge-eu/flux-system"]:::build
-    n4["kustomize build<br/>infrastructure/secrets"]:::build
-    n5["Helm chart<br/>charts/metrics"]:::chart
+    n10["kustomize build<br/>apps/frontend"]:::build
+    n11["kustomize build<br/>apps/frontend (as a render target)"]:::build
+    n12["kustomize build<br/>apps/metrics"]:::build
+    n13["kustomize build<br/>apps/metrics (as a render target)"]:::build
+    n14["kustomize build<br/>clusters/edge-eu"]:::build
+    n15["kustomize build<br/>clusters/edge-eu (as a render target)"]:::build
+    n16["kustomize build<br/>clusters/edge-eu/flux-system"]:::build
+    n17["kustomize build<br/>infrastructure/secrets"]:::build
+    n18["kustomize build<br/>infrastructure/secrets (as a render target)"]:::build
+    n19["Helm chart<br/>charts/metrics"]:::chart
   end
   subgraph deployers["Deployers and GitTargets: what reads the tree"]
-    n14["deployer: HelmRelease monitoring/metrics<br/>apps/metrics/helmrelease.yaml"]:::deployer
-    n15["deployer: Kustomization flux-system/frontend<br/>clusters/edge-eu/apps.yaml"]:::deployer
-    n16["deployer: Kustomization flux-system/metrics<br/>clusters/edge-eu/apps.yaml"]:::deployer
-    n17["deployer: Kustomization flux-system/flux-system<br/>clusters/edge-eu/flux-system/gotk-sync.yaml"]:::deployer
-    n18["deployer: Kustomization flux-system/infra-secrets<br/>clusters/edge-eu/infrastructure.yaml"]:::deployer
+    n28["deployer: Kustomization flux-system/flux-system<br/>build:clusters/edge-eu"]:::deployer
+    n29["deployer: Kustomization flux-system/frontend<br/>build:clusters/edge-eu"]:::deployer
+    n30["deployer: Kustomization flux-system/infra-secrets<br/>build:clusters/edge-eu"]:::deployer
+    n31["deployer: Kustomization flux-system/metrics<br/>build:clusters/edge-eu"]:::deployer
+    n32["deployer: HelmRelease monitoring/metrics<br/>build:clusters/edge-eu"]:::deployer
   end
   subgraph output["Output: what gets applied"]
-    n29["expanded: HelmRelease monitoring/metrics<br/>apps/metrics/helmrelease.yaml"]:::expanded
+    n0["ConfigMap frontend/frontend-dashboard<br/>applied by Kustomization flux-system/frontend"]:::applied
+    n1["Deployment frontend/frontend<br/>applied by Kustomization flux-system/frontend"]:::applied
+    n2["Service frontend/frontend<br/>applied by Kustomization flux-system/frontend"]:::applied
+    n3["ExternalSecret flux-system/cluster-secrets<br/>applied by Kustomization flux-system/infra-secrets"]:::applied
+    n4["HelmRelease monitoring/metrics<br/>applied by Kustomization flux-system/metrics"]:::applied
+    n5["GitRepository flux-system/flux-system<br/>applied by Kustomization flux-system/flux-system"]:::applied
+    n6["Kustomization flux-system/flux-system<br/>applied by Kustomization flux-system/flux-system"]:::applied
+    n7["Kustomization flux-system/frontend<br/>applied by Kustomization flux-system/flux-system"]:::applied
+    n8["Kustomization flux-system/infra-secrets<br/>applied by Kustomization flux-system/flux-system"]:::applied
+    n9["Kustomization flux-system/metrics<br/>applied by Kustomization flux-system/flux-system"]:::applied
+    n43["expanded: HelmRelease monitoring/metrics<br/>build:clusters/edge-eu"]:::expanded
     subgraph o0["rendered by apps/frontend"]
-      n50["ConfigMap frontend-dashboard"]:::rendered
-      n51["Deployment frontend"]:::rendered
-      n52["Service frontend"]:::rendered
+      n64["ConfigMap frontend-dashboard"]:::rendered
+      n65["Deployment frontend"]:::rendered
+      n66["Service frontend"]:::rendered
     end
     subgraph o1["rendered by apps/metrics"]
-      n53["HelmRelease monitoring/metrics"]:::rendered
+      n67["HelmRelease monitoring/metrics"]:::rendered
     end
     subgraph o2["rendered by clusters/edge-eu"]
-      n54["GitRepository flux-system/flux-system"]:::rendered
-      n55["Kustomization flux-system/flux-system"]:::rendered
-      n56["Kustomization flux-system/frontend"]:::rendered
-      n57["Kustomization flux-system/infra-secrets"]:::rendered
-      n58["Kustomization flux-system/metrics"]:::rendered
+      n68["GitRepository flux-system/flux-system"]:::rendered
+      n69["Kustomization flux-system/flux-system"]:::rendered
+      n70["Kustomization flux-system/frontend"]:::rendered
+      n71["Kustomization flux-system/infra-secrets"]:::rendered
+      n72["Kustomization flux-system/metrics"]:::rendered
     end
     subgraph o3["rendered by infrastructure/secrets"]
-      n59["ExternalSecret flux-system/cluster-secrets"]:::rendered
+      n73["ExternalSecret flux-system/cluster-secrets"]:::rendered
     end
   end
-  n0 -.->|"controls-discovery: spec.path"| n15
-  n0 -->|"produces"| o0
-  n1 -.->|"controls-discovery: spec.path"| n16
-  n1 -->|"produces"| o1
-  n10 -->|"reads: spec.kubeConfig.secretRef (deployment context) …"| n15
-  n11 -->|"reads: spec.secretRef (not in the tree)"| n25
-  n12 -->|"reads: charts/metrics/templates/auth-secret.yaml"| n5
-  n13 -->|"reads: charts/metrics/templates/servicemonitor.yaml"| n5
-  n14 -->|"produces: chart render"| n29
-  n19 -->|"produces"| n50
-  n2 -.->|"controls-discovery: spec.path"| n17
-  n2 -->|"produces"| o2
-  n20 -->|"produces"| n51
-  n21 -->|"produces"| n52
-  n22 -->|"produces: declares"| n14
-  n22 -->|"produces"| n53
-  n23 -->|"produces: declares"| n15
-  n23 ==>|"supplies: spec.targetNamespace frontend"| n50
-  n23 ==>|"supplies: spec.postBuild.substitute ${tier}<br/>supplies: spec.targetNamespace frontend"| n51
-  n23 ==>|"supplies: spec.targetNamespace frontend"| n52
-  n23 -->|"produces: origin (traced)"| n56
-  n24 -->|"produces: declares"| n16
-  n24 -->|"produces: origin (traced)"| n58
-  n25 -->|"reads: spec.chart.spec.sourceRef (held in the tree)"| n14
-  n25 -->|"reads: spec.sourceRef (held in the tree)"| n15
-  n25 -->|"reads: spec.sourceRef (held in the tree)"| n16
-  n25 -->|"reads: spec.sourceRef (held in the tree)"| n17
-  n25 -->|"reads: spec.sourceRef (held in the tree)"| n18
-  n25 -->|"produces"| n54
-  n26 -->|"produces: declares"| n17
-  n26 -->|"produces"| n55
-  n27 -->|"produces: declares"| n18
-  n27 -->|"produces"| n57
-  n28 -->|"produces"| n59
-  n28 -->|"produces: ExternalSecret (materialised on the cluster)"| n9
-  n3 -->|"reads: resources"| n2
-  n30 ==>|"supplies: Secret data"| n9
-  n31 -->|"reads: resources"| n0
-  n32 -->|"reads: resources"| n0
-  n33 -.->|"defines"| n0
-  n34 -->|"reads: resources"| n0
-  n35 -->|"reads: resources"| n1
-  n36 -.->|"defines"| n1
-  n37 -->|"reads: chart file"| n5
-  n38 -->|"reads: chart file"| n5
-  n39 -->|"reads: chart file"| n5
-  n4 -.->|"controls-discovery: spec.path"| n18
-  n4 -->|"produces"| o3
-  n40 -->|"reads: chart file"| n5
-  n41 -->|"reads: chart file"| n5
-  n42 -->|"reads: chart file"| n5
-  n43 -->|"reads: resources"| n2
-  n44 -->|"reads: resources"| n3
-  n45 -.->|"defines"| n3
-  n46 -->|"reads: resources"| n2
-  n47 -.->|"defines"| n2
-  n48 -->|"reads: resources"| n4
-  n49 -.->|"defines"| n4
-  n5 -->|"reads: spec.chart.spec.chart"| n14
-  n50 -->|"applies: spec.path"| n15
-  n51 -->|"applies: spec.path"| n15
-  n52 -->|"applies: spec.path"| n15
-  n53 -->|"produces: declares (as rendered)"| n14
-  n53 -->|"applies: spec.path"| n16
-  n54 -->|"applies: spec.path"| n17
-  n55 -->|"applies: spec.path<br/>produces: declares (as rendered)"| n17
-  n56 -->|"produces: declares (as rendered)"| n15
-  n56 -->|"applies: spec.path"| n17
-  n56 ==>|"supplies: spec.targetNamespace frontend (as rendered)"| n50
-  n56 ==>|"supplies: spec.postBuild.substitute ${tier} (as rendered)<br/>supplies: spec.targetNamespace frontend (as rendered)"| n51
-  n56 ==>|"supplies: spec.targetNamespace frontend (as rendered)"| n52
-  n57 -->|"applies: spec.path"| n17
-  n57 -->|"produces: declares (as rendered)"| n18
-  n58 -->|"produces: declares (as rendered)"| n16
-  n58 -->|"applies: spec.path"| n17
-  n59 -->|"applies: spec.path"| n18
-  n6 -->|"reads: spec.postBuild.substituteFrom[0] (not in the tr…"| n15
-  n6 ==>|"supplies: spec.postBuild.substituteFrom[0] ${api_token},$…"| n51
-  n7 ==>|"supplies: spec.valuesFrom[0] targetPath region (not in th…"| n29
-  n8 -->|"reads: charts/metrics/templates/pdb.yaml"| n5
-  n9 -->|"reads: spec.postBuild.substituteFrom[1] (not in the tr…"| n15
-  n9 ==>|"supplies: spec.postBuild.substituteFrom[1] ${api_token},$…"| n51
+  n0 -->|"applies: spec.path"| n29
+  n1 -->|"applies: spec.path"| n29
+  n10 -.->|"controls-discovery: spec.path"| n29
+  n10 -->|"produces"| o0
+  n11 -.->|"controls-discovery: an output only while the build is a render targ…"| n64
+  n11 -.->|"controls-discovery: an output only while the build is a render targ…"| n65
+  n11 -.->|"controls-discovery: an output only while the build is a render targ…"| n66
+  n12 -.->|"controls-discovery: spec.path"| n31
+  n12 -.->|"controls-discovery: read by the build: applied by hand without it"| n36
+  n12 -->|"produces"| o1
+  n13 -.->|"controls-discovery: an output only while the build is a render targ…"| n67
+  n14 -.->|"controls-discovery: spec.path"| n28
+  n14 -.->|"controls-discovery: read by the build: applied by hand without it"| n37
+  n14 -.->|"controls-discovery: read by the build: applied by hand without it"| n38
+  n14 -.->|"controls-discovery: read by the build: applied by hand without it"| n40
+  n14 -.->|"controls-discovery: read by the build: applied by hand without it"| n41
+  n14 -->|"produces"| o2
+  n15 -.->|"controls-discovery: an output only while the build is a render targ…"| n68
+  n15 -.->|"controls-discovery: an output only while the build is a render targ…"| n69
+  n15 -.->|"controls-discovery: an output only while the build is a render targ…"| n70
+  n15 -.->|"controls-discovery: an output only while the build is a render targ…"| n71
+  n15 -.->|"controls-discovery: an output only while the build is a render targ…"| n72
+  n16 -->|"reads: resources"| n14
+  n16 -.->|"controls-discovery: read by the build: applied by hand without it"| n40
+  n17 -.->|"controls-discovery: spec.path"| n30
+  n17 -->|"produces"| o3
+  n18 -.->|"controls-discovery: an output only while the build is a render targ…"| n73
+  n19 -->|"reads: spec.chart.spec.chart"| n32
+  n2 -->|"applies: spec.path"| n29
+  n20 ==>|"supplies: spec.postBuild.substituteFrom[0] ${api_token},$…"| n1
+  n20 -->|"reads: spec.postBuild.substituteFrom[0] (not in the tr…"| n29
+  n21 ==>|"supplies: spec.valuesFrom[0] targetPath region (not in th…"| n43
+  n22 -->|"reads: charts/metrics/templates/pdb.yaml"| n19
+  n23 ==>|"supplies: spec.postBuild.substituteFrom[1] ${api_token},$…"| n1
+  n23 -->|"reads: spec.postBuild.substituteFrom[1] (not in the tr…"| n29
+  n24 -->|"reads: spec.kubeConfig.secretRef (deployment context) …"| n29
+  n25 -->|"reads: spec.secretRef (not in the tree)"| n39
+  n26 -->|"reads: charts/metrics/templates/auth-secret.yaml"| n19
+  n27 -->|"reads: charts/metrics/templates/servicemonitor.yaml"| n19
+  n3 -->|"applies: spec.path"| n30
+  n32 -->|"produces: chart render"| n43
+  n33 -->|"produces"| n64
+  n34 -->|"produces"| n65
+  n35 -->|"produces"| n66
+  n36 -->|"produces"| n67
+  n37 -->|"produces: origin (traced)"| n70
+  n38 -->|"produces: origin (traced)"| n72
+  n39 -->|"reads: spec.sourceRef (held in the tree)"| n28
+  n39 -->|"reads: spec.sourceRef (held in the tree)"| n29
+  n39 -->|"reads: spec.sourceRef (held in the tree)"| n30
+  n39 -->|"reads: spec.sourceRef (held in the tree)"| n31
+  n39 -->|"reads: spec.chart.spec.sourceRef (held in the tree)"| n32
+  n39 -->|"produces"| n68
+  n4 -->|"applies: spec.path"| n31
+  n4 -->|"produces: declares"| n32
+  n40 -->|"produces"| n69
+  n41 -->|"produces"| n71
+  n42 -->|"produces: ExternalSecret (materialised on the cluster)"| n23
+  n42 -->|"produces"| n73
+  n44 ==>|"supplies: Secret data"| n23
+  n45 -->|"reads: resources"| n10
+  n46 -->|"reads: resources"| n10
+  n47 -.->|"defines"| n10
+  n48 -->|"reads: resources"| n10
+  n49 -->|"reads: resources"| n12
+  n5 -->|"applies: spec.path"| n28
+  n50 -.->|"defines"| n12
+  n51 -->|"reads: chart file"| n19
+  n52 -->|"reads: chart file"| n19
+  n53 -->|"reads: chart file"| n19
+  n54 -->|"reads: chart file"| n19
+  n55 -->|"reads: chart file"| n19
+  n56 -->|"reads: chart file"| n19
+  n57 -->|"reads: resources"| n14
+  n58 -->|"reads: resources"| n16
+  n59 -.->|"defines"| n16
+  n6 -->|"applies: spec.path"| n28
+  n60 -->|"reads: resources"| n14
+  n61 -.->|"defines"| n14
+  n62 -->|"reads: resources"| n17
+  n63 -.->|"defines"| n17
+  n64 -->|"produces: applied"| n0
+  n65 -->|"produces: applied"| n1
+  n66 -->|"produces: applied"| n2
+  n67 -->|"produces: applied"| n4
+  n68 -->|"produces: applied"| n5
+  n69 -->|"produces: declares"| n28
+  n69 -.->|"may-influence: the deployer's definition"| n5
+  n69 -->|"may-influence: the deployer's definition<br/>produces: applied"| n6
+  n69 -.->|"may-influence: the deployer's definition"| n7
+  n69 -.->|"may-influence: the deployer's definition"| n8
+  n69 -.->|"may-influence: the deployer's definition"| n9
+  n7 -.->|"may-influence: the deployer's definition"| n0
+  n7 -.->|"may-influence: the deployer's definition"| n1
+  n7 -.->|"may-influence: the deployer's definition"| n2
+  n7 -->|"applies: spec.path"| n28
+  n7 -->|"produces: declares"| n29
+  n70 -->|"produces: applied"| n7
+  n71 -->|"produces: applied"| n8
+  n72 -->|"produces: applied"| n9
+  n73 -->|"produces: applied"| n3
+  n8 -->|"applies: spec.path"| n28
+  n8 -.->|"may-influence: the deployer's definition"| n3
+  n8 -->|"produces: declares"| n30
+  n9 -->|"applies: spec.path"| n28
+  n9 -->|"produces: declares"| n31
+  n9 -.->|"may-influence: the deployer's definition"| n4
+  n9 -.->|"controls-discovery: applied by a deployer: applied by hand without …"| n67
 ```
 
 ## Shared sources
@@ -195,12 +236,14 @@ flowchart LR
 Files whose content more than one build or deployer consumes.
 
 ```text
-file:clusters/edge-eu/apps.yaml -> builds [apps/frontend clusters/edge-eu], deployers [deployer:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend deployer:clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system]
-file:clusters/edge-eu/flux-system/gotk-sync.yaml -> builds [apps/frontend clusters/edge-eu], deployers [deployer:apps/metrics/helmrelease.yaml#HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics deployer:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend deployer:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics deployer:clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system deployer:clusters/edge-eu/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-secrets]
-file:clusters/edge-eu/infrastructure.yaml -> builds [apps/frontend clusters/edge-eu], deployers [deployer:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend deployer:clusters/edge-eu/flux-system/gotk-sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system]
-file:infrastructure/secrets/cluster-secrets.yaml -> builds [apps/frontend infrastructure/secrets], deployers [deployer:clusters/edge-eu/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend deployer:clusters/edge-eu/infrastructure.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-secrets]
+file:clusters/edge-eu/flux-system/gotk-sync.yaml -> builds [clusters/edge-eu], deployers [deployer:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system deployer:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend deployer:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-secrets deployer:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics deployer:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics]
+file:infrastructure/secrets/cluster-secrets.yaml -> builds [infrastructure/secrets], deployers [deployer:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend deployer:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-secrets]
 ```
 
 ## Incomplete evidence
 
-What the graph knows it is missing. None.
+What the graph knows it is missing.
+
+```text
+deployer:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics materialises output the graph does not model (chart render)
+```

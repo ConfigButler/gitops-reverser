@@ -35,6 +35,7 @@ flowchart LR
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
   classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
   classDef rendered fill:#dcfce7,stroke:#16a34a,color:#0f172a
+  classDef applied fill:#bbf7d0,stroke:#15803d,color:#0f172a
   classDef expanded fill:#fef9c3,stroke:#ca8a04,color:#0f172a
   classDef cluster fill:#fee2e2,stroke:#dc2626,color:#0f172a
   classDef external fill:#fee2e2,stroke:#dc2626,color:#0f172a
@@ -42,41 +43,44 @@ flowchart LR
   classDef reached fill:#fb923c,stroke:#9a3412,stroke-width:2px,color:#0f172a
   classDef missed fill:#ffffff,stroke:#dc2626,stroke-width:3px,stroke-dasharray:6 3,color:#991b1b
   subgraph git["Git tree: files and the documents they hold"]
-    n4["app/kustomization.yaml"]:::file
-    subgraph n5["app/source.yaml"]
-      n2["ConfigMap source"]:::doc
+    n5["app/kustomization.yaml"]:::file
+    subgraph n6["app/source.yaml"]
+      n3["ConfigMap source"]:::doc
     end
-    subgraph n6["app/target.yaml"]
-      n3["ConfigMap target"]:::doc
+    subgraph n7["app/target.yaml"]
+      n4["ConfigMap target"]:::doc
     end
-    n7["copy/kustomization.yaml"]:::file
+    n8["copy/kustomization.yaml"]:::file
   end
   subgraph builds["Builds and charts"]
     n0["kustomize build<br/>app<br/>unmodelled: components"]:::build
-    n1["kustomize build<br/>copy<br/>unmodelled: replacements"]:::build
+    n1["kustomize build<br/>app (as a render target)"]:::build
+    n2["kustomize build<br/>copy<br/>unmodelled: replacements"]:::build
   end
   subgraph output["Output: what gets applied"]
     subgraph o0["rendered by app"]
-      n8["ConfigMap source"]:::rendered
-      n9["ConfigMap target"]:::rendered
+      n9["ConfigMap source"]:::rendered
+      n10["ConfigMap target"]:::rendered
     end
   end
   n0 -->|"produces"| o0
-  n1 -->|"reads: components"| n0
-  n1 -.->|"transforms: Replacement"| n8
-  n1 -.->|"transforms: Replacement"| n9
-  n2 -.->|"may-influence: resources, through app (component copy)"| n0
-  n2 -->|"produces"| n8
-  n3 -.->|"may-influence: resources, through app (component copy)"| n0
+  n1 -.->|"controls-discovery: an output only while the build is a render targ…"| n10
+  n1 -.->|"controls-discovery: an output only while the build is a render targ…"| n9
+  n2 -->|"reads: components"| n0
+  n2 -.->|"transforms: Replacement"| n10
+  n2 -.->|"transforms: Replacement"| n9
+  n3 -.->|"may-influence: resources, through app (component copy: replace…"| n0
   n3 -->|"produces"| n9
-  n4 -.->|"defines"| n0
-  n5 -->|"reads: resources"| n0
+  n4 -.->|"may-influence: resources, through app (component copy: replace…"| n0
+  n4 -->|"produces"| n10
+  n5 -.->|"defines"| n0
   n6 -->|"reads: resources"| n0
-  n7 -.->|"defines"| n1
+  n7 -->|"reads: resources"| n0
+  n8 -.->|"defines"| n2
   class n0 reached
-  class n2 changed
-  class n8 reached
+  class n3 changed
   class n9 reached
+  class n10 reached
 ```
 
 ## The tree before the change

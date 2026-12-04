@@ -35,6 +35,7 @@ flowchart LR
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
   classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
   classDef rendered fill:#dcfce7,stroke:#16a34a,color:#0f172a
+  classDef applied fill:#bbf7d0,stroke:#15803d,color:#0f172a
   classDef expanded fill:#fef9c3,stroke:#ca8a04,color:#0f172a
   classDef cluster fill:#fee2e2,stroke:#dc2626,color:#0f172a
   classDef external fill:#fee2e2,stroke:#dc2626,color:#0f172a
@@ -42,39 +43,42 @@ flowchart LR
   classDef reached fill:#fb923c,stroke:#9a3412,stroke-width:2px,color:#0f172a
   classDef missed fill:#ffffff,stroke:#dc2626,stroke-width:3px,stroke-dasharray:6 3,color:#991b1b
   subgraph git["Git tree: files and the documents they hold"]
-    n4["base/kustomization.yaml"]:::file
-    subgraph n5["base/source.yaml"]
-      n2["ConfigMap source"]:::doc
+    n5["base/kustomization.yaml"]:::file
+    subgraph n6["base/source.yaml"]
+      n3["ConfigMap source"]:::doc
     end
-    subgraph n6["base/target.yaml"]
-      n3["ConfigMap target"]:::doc
+    subgraph n7["base/target.yaml"]
+      n4["ConfigMap target"]:::doc
     end
-    n7["prod/kustomization.yaml"]:::file
+    n8["prod/kustomization.yaml"]:::file
   end
   subgraph builds["Builds and charts"]
     n0["kustomize build<br/>base"]:::build
     n1["kustomize build<br/>prod<br/>unmodelled: replacements"]:::build
+    n2["kustomize build<br/>prod (as a render target)"]:::build
   end
   subgraph output["Output: what gets applied"]
     subgraph o0["rendered by prod"]
-      n8["ConfigMap source"]:::rendered
-      n9["ConfigMap target"]:::rendered
+      n9["ConfigMap source"]:::rendered
+      n10["ConfigMap target"]:::rendered
     end
   end
   n0 -->|"reads: resources"| n1
   n1 -->|"produces<br/>transforms: Replacement"| o0
-  n2 -.->|"may-influence: resources, through prod (replacements)"| n1
-  n2 -->|"produces"| n8
+  n2 -.->|"controls-discovery: an output only while the build is a render targ…"| n10
+  n2 -.->|"controls-discovery: an output only while the build is a render targ…"| n9
   n3 -.->|"may-influence: resources, through prod (replacements)"| n1
   n3 -->|"produces"| n9
-  n4 -.->|"defines"| n0
-  n5 -->|"reads: resources"| n0
+  n4 -.->|"may-influence: resources, through prod (replacements)"| n1
+  n4 -->|"produces"| n10
+  n5 -.->|"defines"| n0
   n6 -->|"reads: resources"| n0
-  n7 -.->|"defines"| n1
+  n7 -->|"reads: resources"| n0
+  n8 -.->|"defines"| n1
   class n1 reached
-  class n2 changed
-  class n8 reached
+  class n3 changed
   class n9 reached
+  class n10 reached
 ```
 
 ## The tree before the change

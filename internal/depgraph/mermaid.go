@@ -46,7 +46,7 @@ func mermaidLayers() []mermaidLayer {
 		{"git", "Git tree: files and the documents they hold", []NodeKind{KindFile, KindDocument}},
 		{"builds", "Builds and charts", []NodeKind{KindBuild, KindChart}},
 		{"deployers", "Deployers and GitTargets: what reads the tree", []NodeKind{KindDeployer, KindTarget}},
-		{"output", "Output: what gets applied", []NodeKind{KindRendered, KindExpanded}},
+		{"output", "Output: what gets applied", []NodeKind{KindRendered, KindApplied, KindExpanded}},
 	}
 }
 
@@ -59,6 +59,7 @@ const mermaidClasses = `  classDef file fill:#f1f5f9,stroke:#64748b,color:#0f172
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
   classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
   classDef rendered fill:#dcfce7,stroke:#16a34a,color:#0f172a
+  classDef applied fill:#bbf7d0,stroke:#15803d,color:#0f172a
   classDef expanded fill:#fef9c3,stroke:#ca8a04,color:#0f172a
   classDef cluster fill:#fee2e2,stroke:#dc2626,color:#0f172a
   classDef external fill:#fee2e2,stroke:#dc2626,color:#0f172a
@@ -131,7 +132,8 @@ func (w *mermaidWriter) group() {
 		case KindRendered:
 			dir, _, _ := strings.Cut(strings.TrimPrefix(id, "rendered:"), "|")
 			w.outBox[dir] = append(w.outBox[dir], id)
-		case KindFile, KindBuild, KindChart, KindDeployer, KindExpanded, KindCluster, KindExternal, KindTarget:
+		case KindFile, KindBuild, KindChart, KindDeployer, KindApplied, KindExpanded, KindCluster, KindExternal,
+			KindTarget:
 		}
 	}
 	for i, id := range sortedKeys(w.nodes) {
@@ -177,7 +179,7 @@ func (w *mermaidWriter) writeMember(id string) {
 			w.writeBox(w.ids[id], strings.TrimPrefix(id, "file:"), docs)
 			return
 		}
-	case KindBuild, KindChart, KindDeployer, KindExpanded, KindCluster, KindExternal, KindTarget:
+	case KindBuild, KindChart, KindDeployer, KindApplied, KindExpanded, KindCluster, KindExternal, KindTarget:
 	}
 	w.writeNode(id)
 }
@@ -196,6 +198,23 @@ func (w *mermaidWriter) writeNode(id string) {
 	fmt.Fprintf(&w.buf, "    %s[\"%s\"]:::%s\n", w.ids[id], w.label(id), kind)
 }
 
+// chainCaption is the deployer a chain ends with, as an object caption.
+func chainCaption(chain string) string {
+	last := chain[strings.LastIndex(chain, " > ")+1:]
+	last = strings.TrimPrefix(last, "> ")
+	if _, obj, ok := strings.Cut(last, "#"); ok {
+		last = obj
+	}
+	return objectCaption(last)
+}
+
+// chainEntry is where a chain starts: the file of a document applied by hand, or a build.
+func chainEntry(chain string) string {
+	first, _, _ := strings.Cut(chain, " > ")
+	file, _, _ := strings.Cut(first, "#")
+	return file
+}
+
 // label is a node's caption: what it is, without the key syntax the text export needs.
 func (w *mermaidWriter) label(id string) string {
 	kind, key, _ := strings.Cut(id, ":")
@@ -210,8 +229,11 @@ func (w *mermaidWriter) label(id string) string {
 			return mermaidText(objectCaption(parts[1] + "/" + joinNonEmpty(parts[2], parts[3])))
 		}
 	case KindDeployer, KindExpanded:
-		file, obj, _ := strings.Cut(key, "#")
-		return mermaidText(kind+": "+objectCaption(obj)) + "<br/>" + mermaidText(file)
+		return mermaidText(kind+": "+chainCaption(key)) + "<br/>" + mermaidText(chainEntry(key))
+	case KindApplied:
+		chain, obj, _ := strings.Cut(key, "|")
+		return mermaidText(objectCaption(strings.ReplaceAll(obj, "|", "/"))) + "<br/>" +
+			mermaidText("applied by "+chainCaption(chain))
 	case KindBuild:
 		caption := "kustomize build<br/>" + mermaidText(key)
 		if features := w.unmodelled(id); features != "" {

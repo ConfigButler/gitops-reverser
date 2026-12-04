@@ -34,6 +34,7 @@ flowchart LR
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
   classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
   classDef rendered fill:#dcfce7,stroke:#16a34a,color:#0f172a
+  classDef applied fill:#bbf7d0,stroke:#15803d,color:#0f172a
   classDef expanded fill:#fef9c3,stroke:#ca8a04,color:#0f172a
   classDef cluster fill:#fee2e2,stroke:#dc2626,color:#0f172a
   classDef external fill:#fee2e2,stroke:#dc2626,color:#0f172a
@@ -41,39 +42,43 @@ flowchart LR
   classDef reached fill:#fb923c,stroke:#9a3412,stroke-width:2px,color:#0f172a
   classDef missed fill:#ffffff,stroke:#dc2626,stroke-width:3px,stroke-dasharray:6 3,color:#991b1b
   subgraph git["Git tree: files and the documents they hold"]
-    n4["base/kustomization.yaml"]:::file
-    subgraph n5["base/settings.yaml"]
-      n3["ConfigMap settings"]:::doc
+    n6["base/kustomization.yaml"]:::file
+    subgraph n7["base/settings.yaml"]
+      n5["ConfigMap settings"]:::doc
     end
-    n6["prod/kustomization.yaml"]:::file
-    n7["staging/kustomization.yaml"]:::file
+    n8["prod/kustomization.yaml"]:::file
+    n9["staging/kustomization.yaml"]:::file
   end
   subgraph builds["Builds and charts"]
     n0["kustomize build<br/>base"]:::build
     n1["kustomize build<br/>prod"]:::build
-    n2["kustomize build<br/>staging"]:::build
+    n2["kustomize build<br/>prod (as a render target)"]:::build
+    n3["kustomize build<br/>staging"]:::build
+    n4["kustomize build<br/>staging (as a render target)"]:::build
   end
   subgraph output["Output: what gets applied"]
     subgraph o0["rendered by prod"]
-      n8["ConfigMap prod/settings"]:::rendered
+      n10["ConfigMap prod/settings"]:::rendered
     end
     subgraph o1["rendered by staging"]
-      n9["ConfigMap staging/settings"]:::rendered
+      n11["ConfigMap staging/settings"]:::rendered
     end
   end
   n0 -->|"reads: resources"| n1
-  n0 -->|"reads: resources"| n2
+  n0 -->|"reads: resources"| n3
   n1 -->|"produces<br/>transforms: Namespace"| o0
-  n2 -->|"produces<br/>transforms: Namespace"| o1
-  n3 -->|"produces"| n8
-  n3 -->|"produces"| n9
-  n4 -.->|"defines"| n0
-  n5 -->|"reads: resources"| n0
-  n6 -.->|"defines"| n1
-  n7 -.->|"defines"| n2
-  class n3 changed
-  class n8 reached
-  class n9 reached
+  n2 -.->|"controls-discovery: an output only while the build is a render targ…"| n10
+  n3 -->|"produces<br/>transforms: Namespace"| o1
+  n4 -.->|"controls-discovery: an output only while the build is a render targ…"| n11
+  n5 -->|"produces"| n10
+  n5 -->|"produces"| n11
+  n6 -.->|"defines"| n0
+  n7 -->|"reads: resources"| n0
+  n8 -.->|"defines"| n1
+  n9 -.->|"defines"| n3
+  class n5 changed
+  class n10 reached
+  class n11 reached
 ```
 
 ## The tree before the change

@@ -1,0 +1,100 @@
+A parent's patches rewrite the child's spec
+The parent's spec.patches change the path of the child Kustomization it applies. The graph does not
+apply Flux patches, so a child under a patching parent is a gap: a change to the patch falls back.
+-- options --
+self: https://example.org/self.git
+-- expect --
+changed: flux-system/child|ConfigMap||two
+changed: flux-system/child|ConfigMap||one
+fallback: yes
+-- clusters/prod/sync.yaml --
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: self
+  namespace: flux-system
+spec:
+  url: https://example.org/self.git
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: app
+  namespace: flux-system
+spec:
+  path: ./app
+  sourceRef:
+    kind: GitRepository
+    name: self
+    namespace: flux-system
+  patches:
+  - target:
+      kind: Kustomization
+    patch: |-
+      - op: replace
+        path: /spec/path
+        value: ./one
+-- app/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [child.yaml]
+-- app/child.yaml --
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: child
+  namespace: flux-system
+spec:
+  path: ./zero
+  sourceRef:
+    kind: GitRepository
+    name: self
+    namespace: flux-system
+-- zero/cm.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: zero
+data:
+  color: blue
+-- one/cm.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: one
+data:
+  color: blue
+-- two/cm.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: two
+data:
+  color: blue
+-- commit: clusters/prod/sync.yaml --
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: self
+  namespace: flux-system
+spec:
+  url: https://example.org/self.git
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: app
+  namespace: flux-system
+spec:
+  path: ./app
+  sourceRef:
+    kind: GitRepository
+    name: self
+    namespace: flux-system
+  patches:
+  - target:
+      kind: Kustomization
+    patch: |-
+      - op: replace
+        path: /spec/path
+        value: ./two

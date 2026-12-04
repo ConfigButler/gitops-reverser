@@ -1,5 +1,5 @@
 nodes: chart=1 deployer=1 doc=1 expanded=1 file=11
-edges: contains=1 controls-discovery=1 produces=2 reads=6 supplies=6
+edges: contains=1 controls-discovery=1 produces=2 reads=5 supplies=4
 
 ## inputs outside the tree (0)
 
@@ -8,14 +8,13 @@ edges: contains=1 controls-discovery=1 produces=2 reads=6 supplies=6
 ## deployers (1)
 - deployer:applicationset.yaml#ApplicationSet.argoproj.io/argocd/tenant-apps applies 0 object(s); outside inputs []
 
-## incomplete (0)
+## incomplete (2)
+- chart:chart: no deployer in the tree renders this chart; it is installed from outside
+- deployer:applicationset.yaml#ApplicationSet.argoproj.io/argocd/tenant-apps: the generated Applications are not modeled beyond git directory generators
 
-## edges (16)
-- chart:chart --reads--> expanded:applicationset.yaml#ApplicationSet.argoproj.io/argocd/tenant-apps  [source[0].path]
+## edges (13)
 - deployer:applicationset.yaml#ApplicationSet.argoproj.io/argocd/tenant-apps --produces--> expanded:applicationset.yaml#ApplicationSet.argoproj.io/argocd/tenant-apps  [generated Applications]
 - doc:applicationset.yaml#ApplicationSet.argoproj.io/argocd/tenant-apps --produces--> deployer:applicationset.yaml#ApplicationSet.argoproj.io/argocd/tenant-apps  [declares]
-- expanded:applicationset.yaml#ApplicationSet.argoproj.io/argocd/tenant-apps --supplies--> expanded:applicationset.yaml#ApplicationSet.argoproj.io/argocd/tenant-apps  [source[0].helm.parameters]
-- expanded:applicationset.yaml#ApplicationSet.argoproj.io/argocd/tenant-apps --supplies--> expanded:applicationset.yaml#ApplicationSet.argoproj.io/argocd/tenant-apps  [source[0].helm.valuesObject]
 - file:applicationset.yaml --contains--> doc:applicationset.yaml#ApplicationSet.argoproj.io/argocd/tenant-apps
 - file:chart/Chart.yaml --reads--> chart:chart  [chart file]
 - file:chart/templates/_helpers.tpl --reads--> chart:chart  [chart file]

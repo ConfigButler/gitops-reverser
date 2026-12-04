@@ -1,0 +1,78 @@
+A parent's targetNamespace moves the child deployer
+The parent applies the child Kustomization into its targetNamespace. Changing it moves the child to
+another namespace: another deployer, whose outputs appear while the old one's go away.
+-- options --
+self: https://example.org/self.git
+-- expect --
+changed: team-b/child|ConfigMap||leaf
+changed: team-a/child|ConfigMap||leaf
+fallback: no
+-- clusters/prod/sync.yaml --
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: self
+  namespace: flux-system
+spec:
+  url: https://example.org/self.git
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: app
+  namespace: flux-system
+spec:
+  path: ./app
+  sourceRef:
+    kind: GitRepository
+    name: self
+    namespace: flux-system
+  targetNamespace: team-a
+-- app/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [child.yaml]
+-- app/child.yaml --
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: child
+  namespace: default
+spec:
+  path: ./child
+  sourceRef:
+    kind: GitRepository
+    name: self
+    namespace: flux-system
+-- child/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [cm.yaml]
+-- child/cm.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: leaf
+data:
+  color: blue
+-- commit: clusters/prod/sync.yaml --
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: self
+  namespace: flux-system
+spec:
+  url: https://example.org/self.git
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: app
+  namespace: flux-system
+spec:
+  path: ./app
+  sourceRef:
+    kind: GitRepository
+    name: self
+    namespace: flux-system
+  targetNamespace: team-b

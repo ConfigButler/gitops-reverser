@@ -10,32 +10,33 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Tests of the coverage oracle itself. A wrong oracle hides misses: an output it never renders
-// can never be missed. Each test pins what the oracle says a small tree deploys.
+// Tests of the output model itself (simulation_test.go). A wrong model hides misses: an output it
+// never computes can never be missed. Each test pins what the model says a small tree deploys.
 
-func appliedKeys(out outputSet, deployer string) []string {
+const fluxTreeChain = "clusters/prod/sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/app"
+
+func deployedKeys(out outputSet, chain string) []string {
 	var keys []string
 	for _, k := range sortedKeys(out) {
-		if strings.HasPrefix(k, "applied:"+deployer+"|") {
-			keys = append(keys, strings.TrimPrefix(k, "applied:"+deployer+"|"))
+		if rest, ok := strings.CutPrefix(k, "deployed:"+chain+"|"); ok {
+			keys = append(keys, rest)
 		}
 	}
 	return keys
 }
 
-// A Flux Kustomization over a built path sets targetNamespace and substitutes inline variables;
-// each applied object is covered by the rendered object it came from.
+// A Flux Kustomization over a built path sets targetNamespace and substitutes inline variables,
+// as Flux's own generator and substitution do.
 func TestOracle_FluxBuild(t *testing.T) {
 	out := oracleOutputs(coverageFiles(fluxTree(nil)), fluxTreeOptions.SelfURLs)
-	assert.Equal(t, []string{"ConfigMap|prod|first", "ConfigMap|prod|second"}, appliedKeys(out, fluxTreeDeployer))
-	first := out["applied:"+fluxTreeDeployer+"|ConfigMap|prod|first"]
-	assert.Contains(t, first.value, `"color":"red"`, "the inline variable is substituted")
-	assert.Equal(t, []string{"rendered:app|ConfigMap||first", "build:app"}, first.covers)
-	assert.Equal(t, fluxTreeDeployer, first.deployer)
+	assert.Equal(t, []string{"ConfigMap|prod|first", "ConfigMap|prod|second"}, deployedKeys(out, fluxTreeChain))
+	assert.Contains(t, out["deployed:"+fluxTreeChain+"|ConfigMap|prod|first"].value, `"color":"red"`,
+		"the inline variable is substituted")
+	assert.Contains(t, out, "rendered:app|ConfigMap||first", "the render target is an output too")
 }
 
-// Without a kustomization, Flux applies every manifest under the path, and builds a subdirectory
-// that has one instead of reading its files. An opted-out object keeps its token.
+// Without a kustomization, Flux generates one: every manifest under the path, and a subdirectory
+// that has one is built instead of read. An opted-out object keeps its token.
 func TestOracle_FluxGeneratedPath(t *testing.T) {
 	tree := fluxTree(nil)
 	delete(tree, "app/kustomization.yaml")
@@ -46,17 +47,91 @@ func TestOracle_FluxGeneratedPath(t *testing.T) {
 	tree["app/nested/unlisted.yaml"] = coverageConfigMap("unlisted", "", "blue")
 	out := oracleOutputs(coverageFiles(tree), fluxTreeOptions.SelfURLs)
 	assert.Equal(t, []string{"ConfigMap|prod|first", "ConfigMap|prod|second", "ConfigMap|prod|third"},
-		appliedKeys(out, fluxTreeDeployer))
-	assert.Contains(t, out["applied:"+fluxTreeDeployer+"|ConfigMap|prod|second"].value, `"color":"${color}"`)
-	assert.Equal(t, []string{"doc:app/first.yaml#ConfigMap/first"},
-		out["applied:"+fluxTreeDeployer+"|ConfigMap|prod|first"].covers)
+		deployedKeys(out, fluxTreeChain))
+	assert.Contains(t, out["deployed:"+fluxTreeChain+"|ConfigMap|prod|second"].value, `"color":"${color}"`)
 }
 
-// A source the tree's URLs do not name binds nothing: the oracle applies nothing for it.
-func TestOracle_UnboundSourceAppliesNothing(t *testing.T) {
+// Flux's own transforms apply: a patch and a name prefix in the Kustomization's spec.
+func TestOracle_FluxPatchesAndPrefix(t *testing.T) {
+	tree := fluxTree(nil)
+	tree["clusters/prod/sync.yaml"] = strings.Replace(tree["clusters/prod/sync.yaml"], "  targetNamespace: prod\n",
+		"  targetNamespace: prod\n  namePrefix: x-\n  patches:\n  - target:\n      kind: ConfigMap\n"+
+			"      name: second\n    patch: |-\n      - op: replace\n        path: /data/color\n        value: green\n", 1)
+	out := oracleOutputs(coverageFiles(tree), fluxTreeOptions.SelfURLs)
+	assert.Equal(t, []string{"ConfigMap|prod|x-first", "ConfigMap|prod|x-second"}, deployedKeys(out, fluxTreeChain))
+	assert.Contains(t, out["deployed:"+fluxTreeChain+"|ConfigMap|prod|x-second"].value, `"color":"green"`)
+}
+
+// substituteFrom reads a ConfigMap the tree supplies; one it does not supply is cluster state,
+// the same value before and after a commit.
+func TestOracle_SubstituteFrom(t *testing.T) {
+	tree := fluxTree(nil)
+	tree["clusters/prod/sync.yaml"] = strings.Replace(
+		tree["clusters/prod/sync.yaml"],
+		"  postBuild:\n    substitute:\n      color: red\n",
+		"  postBuild:\n    substituteFrom:\n    - kind: ConfigMap\n      name: vars\n    - kind: Secret\n      name: elsewhere\n",
+		1,
+	)
+	tree["clusters/prod/vars.yaml"] = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: vars\n" +
+		"  namespace: flux-system\ndata:\n  color: purple\n"
+	tree["app/second.yaml"] = coverageConfigMap("second", "", "${shade}")
+	out := oracleOutputs(coverageFiles(tree), fluxTreeOptions.SelfURLs)
+	assert.Contains(
+		t,
+		out["deployed:"+fluxTreeChain+"|ConfigMap|prod|first"].value,
+		`"color":"cluster:Secret/elsewhere:color"`,
+		"a later source overrides an earlier one",
+	)
+	assert.Contains(
+		t,
+		out["deployed:"+fluxTreeChain+"|ConfigMap|prod|second"].value,
+		`"color":"cluster:Secret/elsewhere:shade"`,
+	)
+}
+
+// A source the tree's URLs do not name binds nothing: the deployer is unobserved.
+func TestOracle_UnboundSourceIsUnobserved(t *testing.T) {
 	out := oracleOutputs(coverageFiles(fluxTree(nil)), nil)
-	assert.Empty(t, appliedKeys(out, fluxTreeDeployer))
-	assert.Contains(t, out, "rendered:app|ConfigMap||first", "the build is still a render root")
+	assert.Empty(t, deployedKeys(out, fluxTreeChain))
+	assert.Contains(t, out, "unobserved:"+fluxTreeChain)
+	assert.Contains(t, out, "rendered:app|ConfigMap||first", "the build is still a render target")
+}
+
+// A deployer that another deployer applies is run as applied: the parent's substitution reaches
+// the child's spec, and the child's own substitution uses it. The child's document is never read.
+func TestOracle_ChildRunsAsApplied(t *testing.T) {
+	tree := fluxTree(nil)
+	tree["app/kustomization.yaml"] = coverageKustomization + "resources: [child.yaml]\n"
+	delete(tree, "app/first.yaml")
+	delete(tree, "app/second.yaml")
+	tree["app/child.yaml"] = "apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n" +
+		"  name: child\n  namespace: flux-system\nspec:\n  path: ./child\n  sourceRef:\n    kind: GitRepository\n" +
+		"    name: self\n  postBuild:\n    substitute:\n      color: ${color}\n"
+	tree["child/kustomization.yaml"] = coverageKustomization + "resources: [cm.yaml]\n"
+	tree["child/cm.yaml"] = coverageConfigMap("leaf", "", "${color}")
+	tree["clusters/prod/sync.yaml"] = strings.Replace(tree["clusters/prod/sync.yaml"], "targetNamespace: prod",
+		"targetNamespace: flux-system", 1)
+	out := oracleOutputs(coverageFiles(tree), fluxTreeOptions.SelfURLs)
+	child := fluxTreeChain + " > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/child"
+	require.Equal(t, []string{"ConfigMap||leaf"}, deployedKeys(out, child))
+	assert.Contains(t, out["deployed:"+child+"|ConfigMap||leaf"].value, `"color":"red"`)
+}
+
+// A render target no deployer applies is applied by hand, as built: the deployers it renders run
+// with the spec the build gives them, a patched path included.
+func TestOracle_RenderTargetIsAnEntry(t *testing.T) {
+	tree := map[string]string{
+		"bootstrap/kustomization.yaml": coverageKustomization + "resources: [app.yaml]\npatches:\n- target:\n" +
+			"    kind: Application\n  patch: |-\n    - op: replace\n      path: /spec/source/path\n      value: apps/two\n",
+		"bootstrap/app.yaml": "apiVersion: argoproj.io/v1alpha1\nkind: Application\nmetadata:\n  name: app\n" +
+			"  namespace: argocd\nspec:\n  source:\n    repoURL: https://example.org/self.git\n    path: apps/one\n" +
+			"  destination:\n    namespace: shop\n",
+		"apps/one/cm.yaml": coverageConfigMap("first", "", "blue"),
+		"apps/two/cm.yaml": coverageConfigMap("second", "", "blue"),
+	}
+	out := oracleOutputs(coverageFiles(tree), []string{"https://example.org/self.git"})
+	assert.Equal(t, []string{"ConfigMap|shop|second"},
+		deployedKeys(out, "build:bootstrap > Application.argoproj.io/argocd/app"))
 }
 
 // An Argo CD directory source applies the top level only, unless it recurses, filtered by include
@@ -73,7 +148,7 @@ func TestOracle_ArgoDirectory(t *testing.T) {
 		"web/skip.yaml":     coverageConfigMap("skip", "", "blue"),
 		"web/sub/deep.yaml": coverageConfigMap("deep", "", "blue"),
 	}
-	dep := "deployer:argo.yaml#Application.argoproj.io/argocd/web"
+	chain := "argo.yaml#Application.argoproj.io/argocd/web"
 	for _, c := range []struct {
 		name, directory string
 		want            []string
@@ -87,12 +162,13 @@ func TestOracle_ArgoDirectory(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			tree["argo.yaml"] = app(c.directory)
 			out := oracleOutputs(coverageFiles(tree), []string{"https://example.org/self.git"})
-			assert.Equal(t, c.want, appliedKeys(out, dep))
+			assert.Equal(t, c.want, deployedKeys(out, chain))
 		})
 	}
 }
 
-// An ApplicationSet directories generator creates one Application per matching directory.
+// An ApplicationSet directories generator creates one Application per matching directory; any
+// other generator is unobserved.
 func TestOracle_DirectoryGenerator(t *testing.T) {
 	tree := map[string]string{
 		"apps/one/cm.yaml":  coverageConfigMap("one", "", "blue"),
@@ -105,34 +181,32 @@ func TestOracle_DirectoryGenerator(t *testing.T) {
 			"        path: '{{.path.path}}'\n      destination:\n        namespace: '{{.path.basename}}'\n",
 	}
 	out := oracleOutputs(coverageFiles(tree), []string{"https://example.org/self.git"})
-	set := "deployer:set.yaml#ApplicationSet.argoproj.io/argocd/apps"
-	assert.Equal(t, []string{"ConfigMap||one"}, appliedKeys(out, set+"[apps/one]"),
+	set := "set.yaml#ApplicationSet.argoproj.io/argocd/apps"
+	assert.Equal(t, []string{"ConfigMap||one"}, deployedKeys(out, set+"[apps/one]"),
 		"a templated destination namespace is not resolved")
-	assert.Equal(t, []string{"ConfigMap||two"}, appliedKeys(out, set+"[apps/two]"))
-	assert.Empty(t, appliedKeys(out, set+"[apps/skip]"))
+	assert.Equal(t, []string{"ConfigMap||two"}, deployedKeys(out, set+"[apps/two]"))
+	assert.Empty(t, deployedKeys(out, set+"[apps/skip]"))
+
+	tree["set.yaml"] = strings.Replace(tree["set.yaml"], "  - git:", "  - list:\n      elements: []\n  - git:", 1)
+	assert.Contains(t, oracleOutputs(coverageFiles(tree), []string{"https://example.org/self.git"}), "unobserved:"+set)
 }
 
-// A build that fails is one output, covered by its build.
+// A build that fails is one output.
 func TestOracle_FailedBuild(t *testing.T) {
 	out := oracleOutputs(coverageFiles(map[string]string{
 		"app/kustomization.yaml": coverageKustomization + "resources: [missing.yaml]\n",
 	}), nil)
-	failed, ok := out["rendered:app|!error"]
-	require.True(t, ok)
-	assert.Equal(t, []string{"build:app"}, failed.covers)
+	assert.Contains(t, out, "rendered:app|!error")
 }
 
-// Substitution leaves a token the inline map does not set, honors defaults by replacing the whole
-// token, and does nothing to an object that opts out by label.
-func TestSubstitute(t *testing.T) {
-	obj, ok := parseObject("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\ndata:\n" +
-		"  a: ${set}\n  b: ${set:=fallback}\n  c: ${unset}\n")
-	require.True(t, ok)
-	got := substitute(obj, map[string]string{"set": "value"})
-	assert.Equal(t, map[string]any{"a": "value", "b": "value", "c": "${unset}"}, got.Object["data"])
-
-	obj.SetLabels(map[string]string{"kustomize.toolkit.fluxcd.io/substitute": "disabled"})
-	assert.Equal(t, "${set}", substitute(obj, map[string]string{"set": "value"}).Object["data"].(map[string]any)["a"])
+// The rule that maps an output to the node whose reach covers it.
+func TestCoverNode(t *testing.T) {
+	assert.Equal(t, "rendered:app|ConfigMap||x", coverNode("rendered:app|ConfigMap||x"))
+	assert.Equal(t, "build:app", coverNode("rendered:app|!error"))
+	assert.Equal(t, "applied:a > b|ConfigMap|ns|x", coverNode("deployed:a > b|ConfigMap|ns|x"))
+	assert.Equal(t, "deployer:a > b", coverNode("deployed:a > b|!error"))
+	assert.Empty(t, coverNode("unobserved:a"), "only a gap covers an unobserved output")
+	assert.Equal(t, "deployer:a", recheckNode("unobserved:a"))
 }
 
 func TestGlobMatch(t *testing.T) {
@@ -140,51 +214,4 @@ func TestGlobMatch(t *testing.T) {
 	assert.True(t, globMatch("{a.yaml,b.yaml}", "b.yaml"))
 	assert.False(t, globMatch("sub/*.json", "sub/a.yaml"))
 	assert.True(t, globMatch("sub/*.yaml", "sub/a.yaml"))
-}
-
-// The coverage rule: an output is covered by any of its cover nodes, or by its deployer's
-// definition, never by the deployer reached through what it applies.
-func TestOutputCoveredBy(t *testing.T) {
-	o := output{covers: []string{"rendered:x", "build:x"}, deployer: "deployer:d"}
-	assert.True(t, o.coveredBy(setOf([]string{"build:x"}), nil))
-	assert.True(t, o.coveredBy(nil, setOf([]string{"deployer:d"})))
-	assert.False(t, o.coveredBy(setOf([]string{"deployer:d"}), nil),
-		"a deployer reached only as a dependent is not a changed definition")
-}
-
-// definitionsReached counts a deployer whose declaration or input is reached, and not one reached
-// only through what it applies.
-func TestDefinitionsReached(t *testing.T) {
-	g := New(coverageFiles(fluxTree(nil)), fluxTreeOptions)
-	decl := "doc:clusters/prod/sync.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/app"
-	assert.Contains(t, definitionsReached(setOf([]string{decl}), g), fluxTreeDeployer)
-	assert.NotContains(t, definitionsReached(setOf([]string{"rendered:app|ConfigMap||first"}), g), fluxTreeDeployer)
-}
-
-// A directories generator nested in a matrix still names the path of each Application.
-func TestOracle_MatrixDirectoryGenerator(t *testing.T) {
-	tree := map[string]string{
-		"apps/one/cm.yaml": coverageConfigMap("one", "", "blue"),
-		"set.yaml": "apiVersion: argoproj.io/v1alpha1\nkind: ApplicationSet\nmetadata:\n  name: apps\n" +
-			"  namespace: argocd\nspec:\n  generators:\n  - matrix:\n      generators:\n      - clusters: {}\n" +
-			"      - git:\n          repoURL: https://example.org/self.git\n          directories:\n" +
-			"          - path: apps/*\n  template:\n    spec:\n      source:\n" +
-			"        repoURL: https://example.org/self.git\n        path: '{{.path.path}}'\n",
-	}
-	out := oracleOutputs(coverageFiles(tree), []string{"https://example.org/self.git"})
-	set := "deployer:set.yaml#ApplicationSet.argoproj.io/argocd/apps"
-	assert.Equal(t, []string{"ConfigMap||one"}, appliedKeys(out, set+"[apps/one]"))
-}
-
-// After the re-render rule, reaching a build covers an output only when the graphs hold no node
-// for the output itself: otherwise that node was compared, and must be reached unsettled.
-func TestOutputCoveredSettled(t *testing.T) {
-	o := output{covers: []string{"rendered:x", "build:x"}, deployer: "deployer:d"}
-	known := func(id string) bool { return id == "rendered:x" }
-	unknown := func(string) bool { return false }
-	assert.False(t, o.coveredSettled(setOf([]string{"build:x"}), nil, known), "the object itself was compared")
-	assert.True(t, o.coveredSettled(setOf([]string{"rendered:x"}), nil, known))
-	assert.True(t, o.coveredSettled(setOf([]string{"build:x"}), nil, unknown),
-		"no node to compare: the build covers it")
-	assert.True(t, o.coveredSettled(nil, setOf([]string{"deployer:d"}), known))
 }

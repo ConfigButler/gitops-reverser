@@ -5,9 +5,9 @@ breaks         0         0     0 | breaks           0     0 | add file argocd/zz
 exact          1         0     0 | exact            0     0 | add file rendered/production/zz-depgraph-added.yaml
 breaks         0         0     0 | breaks           0     0 | add file rendered/staging/zz-depgraph-added.yaml
   gap at: doc:rendered/staging/zz-depgraph-added.yaml#ConfigMap/depgraph-added
-breaks         0         0     0 | breaks           0     0 | add file src/frontend/base/zz-depgraph-added.yaml
+breaks         0         6     6 | breaks           0     0 | add file src/frontend/base/zz-depgraph-added.yaml
   gap at: doc:src/frontend/base/zz-depgraph-added.yaml#ConfigMap/depgraph-added
-widened        0         3     3 | widened          3     3 | annotate doc argocd/production.yaml#Application.argoproj.io/argocd/frontend-production
+widened        0         3     3 | none             0     0 | annotate doc argocd/production.yaml#Application.argoproj.io/argocd/frontend-production
 exact          1         1     0 | exact            1     0 | annotate doc rendered/production/frontend.yaml#ConfigMap/frontend-production/prod-frontend-config-t9k4h2m5bd
 exact          1         1     0 | exact            1     0 | annotate doc rendered/production/frontend.yaml#Deployment.apps/frontend-production/prod-frontend
 exact          1         1     0 | exact            1     0 | annotate doc rendered/production/frontend.yaml#Service/frontend-production/prod-frontend
@@ -29,7 +29,7 @@ exact          6         6     0 | exact            6     0 | common annotation 
 exact          3         3     0 | exact            3     0 | common annotation src/frontend/overlays/production/kustomization.yaml
 exact          3         3     0 | exact            3     0 | common annotation src/frontend/overlays/staging/kustomization.yaml
 exact          3         3     0 | exact            3     0 | delete file argocd/production.yaml
-breaks         3         3     0 | breaks           3     0 | delete file rendered/production/frontend.yaml
+breaks         4         3     0 | breaks           3     0 | delete file rendered/production/frontend.yaml
   gap at: deployer:argocd/production.yaml#Application.argoproj.io/argocd/frontend-production
 fallback       0         0     0 | fallback         0     0 | delete file rendered/staging/frontend.yaml
   gap at: doc:rendered/staging/frontend.yaml#ConfigMap/frontend-staging/staging-frontend-config-t9k4h2m5bd
@@ -57,7 +57,7 @@ fallback       0         0     0 | fallback         0     0 | first value doc re
   gap at: doc:rendered/staging/frontend.yaml#Service/frontend-staging/staging-frontend
 exact          2         2     0 | exact            2     0 | first value doc src/frontend/base/deployment.yaml#Deployment.apps/frontend
 exact          2         2     0 | exact            2     0 | first value doc src/frontend/base/service.yaml#Service/frontend
-widened        0         3     3 | widened          3     3 | label doc argocd/production.yaml#Application.argoproj.io/argocd/frontend-production
+widened        0         3     3 | none             0     0 | label doc argocd/production.yaml#Application.argoproj.io/argocd/frontend-production
 exact          1         1     0 | exact            1     0 | label doc rendered/production/frontend.yaml#ConfigMap/frontend-production/prod-frontend-config-t9k4h2m5bd
 exact          1         1     0 | exact            1     0 | label doc rendered/production/frontend.yaml#Deployment.apps/frontend-production/prod-frontend
 exact          1         1     0 | exact            1     0 | label doc rendered/production/frontend.yaml#Service/frontend-production/prod-frontend
@@ -69,7 +69,7 @@ fallback       0         0     0 | fallback         0     0 | label doc rendered
   gap at: doc:rendered/staging/frontend.yaml#Service/frontend-staging/staging-frontend
 exact          2         2     0 | exact            2     0 | label doc src/frontend/base/deployment.yaml#Deployment.apps/frontend
 exact          2         2     0 | exact            2     0 | label doc src/frontend/base/service.yaml#Service/frontend
-widened        0         3     3 | widened          3     3 | last value doc argocd/production.yaml#Application.argoproj.io/argocd/frontend-production
+widened        0         3     3 | none             0     0 | last value doc argocd/production.yaml#Application.argoproj.io/argocd/frontend-production
 exact          1         1     0 | exact            1     0 | last value doc rendered/production/frontend.yaml#ConfigMap/frontend-production/prod-frontend-config-t9k4h2m5bd
 exact          1         1     0 | exact            1     0 | last value doc rendered/production/frontend.yaml#Deployment.apps/frontend-production/prod-frontend
 exact          1         1     0 | exact            1     0 | last value doc rendered/production/frontend.yaml#Service/frontend-production/prod-frontend
@@ -111,7 +111,7 @@ fallback       0         0     0 | fallback         0     0 | rename doc rendere
 widened        4         6     4 | exact            2     0 | rename doc src/frontend/base/deployment.yaml#Deployment.apps/frontend
 widened        4         6     4 | exact            2     0 | rename doc src/frontend/base/service.yaml#Service/frontend
 exact          6         3     0 | exact            3     0 | rename file argocd/production.yaml
-widened        0         3     3 | widened          3     3 | rename file rendered/production/frontend.yaml
+widened        0         3     3 | none             0     0 | rename file rendered/production/frontend.yaml
 fallback       0         0     0 | fallback         0     0 | rename file rendered/staging/frontend.yaml
   gap at: doc:rendered/staging/frontend.yaml#ConfigMap/frontend-staging/staging-frontend-config-t9k4h2m5bd
 breaks         8         6     0 | breaks           6     0 | rename file src/frontend/base/deployment.yaml
@@ -126,4 +126,4 @@ breaks         3         6     3 | breaks           3     0 | rename file src/fr
   gap at: doc:src/frontend/overlays/staging/renamed-kustomization.yaml#Kustomization.kustomize.config.k8s.io/#0
 none           0         0     0 | none             0     0 | rename file src/render.sh
 widened        0         3     3 | widened          3     3 | destination namespace doc argocd/production.yaml#Application.argoproj.io/argocd/frontend-production
-widened        0         3     3 | widened          3     3 | directory recurse doc argocd/production.yaml#Application.argoproj.io/argocd/frontend-production
+widened        0         3     3 | none             0     0 | directory recurse doc argocd/production.yaml#Application.argoproj.io/argocd/frontend-production

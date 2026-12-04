@@ -97,23 +97,23 @@ func oneValueChange(files []manifestedit.FileContent) []manifestedit.FileContent
 	return out
 }
 
-func measureOptions(structureOnly bool) Options {
-	return Options{SelfURLs: []string{measureSelfURL}, StructureOnly: structureOnly}
+func measureOptions() Options {
+	return Options{SelfURLs: []string{measureSelfURL}}
 }
 
 // The synthetic repository is a sound fixture: one value change reaches what it changes, both
 // overlays and both deployers, and leaves the other apps alone.
 func TestMeasureRepo(t *testing.T) {
 	files := measureRepo(3, 2, false)
-	g := New(files, measureOptions(false))
+	g := New(files, measureOptions())
 	require.Empty(t, g.Gaps)
 	after := oneValueChange(files)
-	reached, gaps := Reach(ChangedNodes(files, after), g, New(after, measureOptions(false)))
+	reached, gaps := Reach(ChangedNodes(files, after), g, New(after, measureOptions()))
 	require.Empty(t, gaps)
 	assert.Contains(t, reached, "rendered:apps/app-000/staging|ConfigMap||app-000-cm-000")
 	assert.Contains(t, reached, "rendered:apps/app-000/production|ConfigMap||app-000-cm-000")
-	assert.Contains(t, reached,
-		"deployer:clusters/staging/apps.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/app-000")
+	assert.Contains(t, strings.Join(reached, "\n"), "Kustomization.kustomize.toolkit.fluxcd.io/flux-system/app-000"+
+		"|ConfigMap|app-000-staging|app-000-cm-000", "what the staging deployer applies")
 	assert.NotContains(t, reached, "rendered:apps/app-000/staging|ConfigMap||app-000-cm-001")
 	for _, n := range reached {
 		assert.NotContains(t, n, "app-001", "another app is reached")
@@ -121,7 +121,7 @@ func TestMeasureRepo(t *testing.T) {
 
 	multi := measureRepo(1, 3, true)
 	traced := 0
-	for _, e := range New(multi, measureOptions(false)).Edges {
+	for _, e := range New(multi, measureOptions()).Edges {
 		if e.Evidence == "origin (traced)" {
 			traced++
 		}
@@ -129,41 +129,48 @@ func TestMeasureRepo(t *testing.T) {
 	assert.Equal(t, 6, traced, "three ConfigMaps in one file, traced in each overlay")
 }
 
-// BenchmarkNew builds the graph of growing repositories, with and without renders.
+// BenchmarkNew builds the graph of growing repositories.
 func BenchmarkNew(b *testing.B) {
 	for _, apps := range []int{10, 50, 200} {
 		files := measureRepo(apps, 5, false)
-		for _, structureOnly := range []bool{true, false} {
-			b.Run(fmt.Sprintf("apps=%d/structure-only=%t", apps, structureOnly), func(b *testing.B) {
-				b.ReportAllocs()
-				for b.Loop() {
-					New(files, measureOptions(structureOnly))
-				}
-			})
-		}
+		b.Run(fmt.Sprintf("apps=%d", apps), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				New(files, measureOptions())
+			}
+		})
 	}
 }
 
 // BenchmarkUpdate measures what one commit costs once the graph of the tree before it is held:
-// naming what changed, building the graph of the tree after it, and the traversal over both.
+// naming what changed, building the graph of the tree after it fresh or incrementally, and the
+// traversal over both.
 func BenchmarkUpdate(b *testing.B) {
 	files := measureRepo(50, 5, false)
 	after := oneValueChange(files)
-	for _, structureOnly := range []bool{true, false} {
-		g := New(files, measureOptions(structureOnly))
-		gAfter := New(after, measureOptions(structureOnly))
-		b.Run(fmt.Sprintf("changed-nodes/structure-only=%t", structureOnly), func(b *testing.B) {
-			for b.Loop() {
-				ChangedNodes(files, after)
-			}
-		})
-		b.Run(fmt.Sprintf("reach/structure-only=%t", structureOnly), func(b *testing.B) {
-			changed := ChangedNodes(files, after)
-			for b.Loop() {
-				Reach(changed, g, gAfter)
-			}
-		})
-	}
+	g := New(files, measureOptions())
+	gAfter := New(after, measureOptions())
+	b.Run("changed-nodes", func(b *testing.B) {
+		for b.Loop() {
+			ChangedNodes(files, after)
+		}
+	})
+	b.Run("graph-after/fresh", func(b *testing.B) {
+		for b.Loop() {
+			New(after, measureOptions())
+		}
+	})
+	b.Run("graph-after/incremental", func(b *testing.B) {
+		for b.Loop() {
+			Update(g, files, after, measureOptions())
+		}
+	})
+	b.Run("settle", func(b *testing.B) {
+		changed := ChangedNodes(files, after)
+		for b.Loop() {
+			Settle(changed, g, gAfter)
+		}
+	})
 }
 
 // TestMeasureGraph prints the table the plan's measurements record. It runs only when
@@ -172,26 +179,23 @@ func TestMeasureGraph(t *testing.T) {
 	if os.Getenv("DEPGRAPH_MEASURE") == "" {
 		t.Skip("set DEPGRAPH_MEASURE=1 to measure")
 	}
-	t.Log("| Apps | Files | Mode | Nodes | Edges | Build | Retained heap | Update: changed nodes | " +
-		"Update: graph after | Update: reach |")
+	t.Log("| Apps | Files | Nodes | Edges | Build | Retained heap | Changed nodes | Graph after, fresh | " +
+		"Graph after, incremental | Settle |")
 	t.Log("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
 	for _, apps := range []int{10, 50, 200} {
-		files := measureRepo(apps, 5, false)
-		for _, structureOnly := range []bool{true, false} {
-			t.Log(measureRow(apps, files, structureOnly))
-		}
+		t.Log(measureRow(apps, measureRepo(apps, 5, false)))
 	}
 	for _, multiDoc := range []bool{false, true} {
 		files := measureRepo(50, 5, multiDoc)
 		start := time.Now()
-		New(files, measureOptions(false))
+		New(files, measureOptions())
 		t.Logf("traced origins: multiDoc=%t, 50 apps of 5 ConfigMaps: build %s", multiDoc,
 			time.Since(start).Round(time.Millisecond))
 	}
 }
 
-func measureRow(apps int, files []manifestedit.FileContent, structureOnly bool) string {
-	opts := measureOptions(structureOnly)
+func measureRow(apps int, files []manifestedit.FileContent) string {
+	opts := measureOptions()
 	runtime.GC()
 	var before runtime.MemStats
 	runtime.ReadMemStats(&before)
@@ -209,17 +213,16 @@ func measureRow(apps int, files []manifestedit.FileContent, structureOnly bool) 
 	changedTook := time.Since(start)
 	start = time.Now()
 	gAfter := New(after, opts)
-	afterTook := time.Since(start)
+	freshTook := time.Since(start)
 	start = time.Now()
-	Reach(changed, g, gAfter)
-	reachTook := time.Since(start)
+	Update(g, files, after, opts)
+	incrementalTook := time.Since(start)
+	start = time.Now()
+	Settle(changed, g, gAfter)
+	settleTook := time.Since(start)
 	runtime.KeepAlive(g)
-
-	mode := "rendered"
-	if structureOnly {
-		mode = "structure only"
-	}
-	return fmt.Sprintf("| %d | %d | %s | %d | %d | %s | %.1f MB | %s | %s | %s |", apps, len(files), mode,
+	return fmt.Sprintf("| %d | %d | %d | %d | %s | %.1f MB | %s | %s | %s | %s |", apps, len(files),
 		len(g.Nodes), len(g.Edges), build.Round(time.Millisecond), float64(retained)/(1<<20),
-		changedTook.Round(time.Microsecond), afterTook.Round(time.Millisecond), reachTook.Round(time.Microsecond))
+		changedTook.Round(time.Microsecond), freshTook.Round(time.Millisecond),
+		incrementalTook.Round(time.Millisecond), settleTook.Round(time.Microsecond))
 }

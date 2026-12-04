@@ -246,6 +246,18 @@ func kustomizationReads(kt *kustypes.Kustomization) []buildRead {
 	for i, p := range kt.Patches {
 		add(fmt.Sprintf("patches[%d]", i), p.Path)
 	}
+	// The legacy patch fields move into patches only when kustomize reads them with a filesystem
+	// (FixKustomizationPreMarshalling): FixKustomization leaves them where they are.
+	//nolint:staticcheck // deprecated, but kustomize still reads it, and so must the graph
+	for i, p := range kt.PatchesJson6902 {
+		add(fmt.Sprintf("patchesJson6902[%d]", i), p.Path)
+	}
+	//nolint:staticcheck // deprecated, but kustomize still reads it, and so must the graph
+	for i, p := range kt.PatchesStrategicMerge {
+		if !strings.Contains(string(p), "\n") {
+			add(fmt.Sprintf("patchesStrategicMerge[%d]", i), string(p))
+		}
+	}
 	for i, p := range kt.Replacements {
 		add(fmt.Sprintf("replacements[%d]", i), p.Path)
 	}
@@ -260,10 +272,33 @@ func kustomizationReads(kt *kustypes.Kustomization) []buildRead {
 	}
 	for _, h := range kt.HelmCharts {
 		add("helmCharts valuesFile", h.ValuesFile)
+		add("helmCharts additionalValuesFiles", h.AdditionalValuesFiles...)
 	}
 	add("generators/transformers", kt.Generators...)
 	add("generators/transformers", kt.Transformers...)
+	add("validators", kt.Validators...)
+	if !fault(faultNoConfigurations) {
+		add("configurations", kt.Configurations...)
+		add("openapi", kt.OpenAPI["path"])
+	}
 	return out
+}
+
+// kustomizationFields classifies every field of a kustomization: whether kustomizationReads
+// lists the files it names. TestKustomizationFieldsClassified fails on a field kustomize adds that
+// is in neither list, so a new file-bearing field cannot be forgotten silently.
+func kustomizationFields() ([]string, []string) {
+	readsFiles := []string{
+		"resources", "bases", "components", "crds", "patches", "patchesStrategicMerge", "patchesJson6902",
+		"replacements", "configMapGenerator", "secretGenerator", "helmCharts", "generators", "transformers",
+		"validators", "configurations", "openapi",
+	}
+	noFiles := []string{
+		"apiVersion", "kind", "metadata", "namePrefix", "nameSuffix", "namespace", "commonLabels", "labels",
+		"commonAnnotations", "images", "imageTags", "replicas", "vars", "sortOptions", "helmGlobals",
+		"helmChartInflationGenerator", "generatorOptions", "buildMetadata",
+	}
+	return readsFiles, noFiles
 }
 
 func secretAsConfigMapArgs(in []kustypes.SecretArgs) []kustypes.ConfigMapArgs {
@@ -290,11 +325,23 @@ func (b *builder) buildReads(dir, buildID, entry, field string) {
 	if _, isKust := b.builds[target]; isKust {
 		b.g.edge(b.g.node(KindBuild, target), buildID, EdgeReads, field)
 		b.readers[target] = append(b.readers[target], buildRead{entry: dir, field: field})
+		if field == "components" {
+			b.componentsOf[dir] = append(b.componentsOf[dir], target)
+		}
 		// The included build is not a root while this kustomization exists. When it goes away,
 		// or when a new one includes a root, the build's own outputs appear or disappear: its
 		// root status hangs off the presence of the including file, which its directory names.
 		b.g.edge(dirNode(dir), b.g.node(KindBuild, target), EdgeControlsDiscovery,
 			"included by "+b.builds[dir]+" ("+field+"): a root without it")
+		// The including kustomization's content decides it as well: dropping the entry makes the
+		// included build a render target, whose objects are outputs of their own even when they
+		// render the same.
+		if !fault(faultNoRenderTargetStatus) {
+			b.g.edge(b.g.node(KindFile, b.builds[dir]), targetNode(target), EdgeControlsDiscovery,
+				"included by "+b.builds[dir]+" ("+field+"): a render target without it")
+			b.g.edge(dirNode(dir), targetNode(target), EdgeControlsDiscovery,
+				"included by "+b.builds[dir]+" ("+field+"): a render target without it")
+		}
 		return
 	}
 	if _, ok := b.tree[target]; !ok {
@@ -305,24 +352,56 @@ func (b *builder) buildReads(dir, buildID, entry, field string) {
 	b.fileReads[target] = append(b.fileReads[target], buildRead{entry: dir, field: field})
 }
 
+// targetNode stands for whether a build is a render target: what includes it decides that, and
+// each object it renders is an output only while it is one.
+func targetNode(dir string) string {
+	return string(KindBuild) + ":" + dir + " (as a render target)"
+}
+
+// renderResult is everything one build produced: its objects with their origins, and what
+// kustomize read while building it.
+type renderResult struct {
+	objects []manifestanalyzer.RenderedEvidence
+	origins []origin
+	reads   manifestanalyzer.BuildReads
+	err     error
+}
+
+// renderOnce builds dir, or reuses the render of an earlier graph that Update vouches for.
+func (b *builder) renderOnce(dir string) *renderResult {
+	if r, ok := b.reuse[dir]; ok {
+		return r
+	}
+	r := &renderResult{}
+	r.reads, _ = b.renderer.Reads(dir)
+	r.objects, r.err = b.renderer.Render(dir)
+	if r.err == nil {
+		r.origins = b.origins(dir, r.objects)
+	}
+	return r
+}
+
 // render builds one directory once and adds what it produces. It is called for every render
 // root and again for any directory a deployer applies directly, which Flux and Argo CD build
-// on its own even when another kustomization includes it.
+// on its own even when another kustomization includes it. What it draws is a fact of the tree,
+// so it is drawn into the base graph, whichever deployer asked.
 func (b *builder) render(dir string) []string {
-	if b.opts.StructureOnly {
-		return nil
-	}
 	if ids, done := b.rendered[dir]; done {
 		return ids
 	}
+	saved := b.g
+	b.g = b.base
+	defer func() { b.g = saved }()
 	b.rendered[dir] = nil
 	buildID := b.g.node(KindBuild, dir)
-	objects, err := b.renderer.Render(dir)
-	if err != nil {
-		b.g.gapf(buildID, "build %s fails: %v", dir, err)
+	r := b.renderOnce(dir)
+	b.base.renders[dir] = r
+	b.addRecordedReads(dir, buildID, r.reads)
+	if r.err != nil {
+		b.g.gapf(buildID, "build %s fails: %v", dir, r.err)
 		return nil
 	}
-	origins := b.origins(dir, objects)
+	objects, origins := r.objects, r.origins
 	ids := make([]string, 0, len(objects))
 	for i, ro := range objects {
 		o := ro.Object
@@ -330,6 +409,8 @@ func (b *builder) render(dir string) []string {
 		ids = append(ids, id)
 		b.objects[id] = o
 		b.g.edge(buildID, id, EdgeProduces, "")
+		b.g.edge(b.g.node(KindBuild, strings.TrimPrefix(targetNode(dir), string(KindBuild)+":")), id,
+			EdgeControlsDiscovery, "an output only while the build is a render target")
 		switch {
 		case ro.OriginPath != "":
 			for _, origin := range origins[i].docs {
@@ -350,6 +431,36 @@ func (b *builder) render(dir string) []string {
 	}
 	b.rendered[dir] = ids
 	return ids
+}
+
+// addRecordedReads draws what kustomize recorded reading while it built dir: a file no field the
+// graph lists names, and every directory it probed, where a file appearing changes the build.
+func (b *builder) addRecordedReads(dir, buildID string, reads manifestanalyzer.BuildReads) {
+	if fault(faultNoRecordedReads) {
+		return
+	}
+	for _, f := range reads.Files {
+		b.recordedBy[f] = append(b.recordedBy[f], dir)
+		if b.drawnAsInput(f) {
+			continue
+		}
+		b.g.edge(b.g.node(KindFile, f), buildID, EdgeReads, "read while building (recorded)")
+	}
+	if fault(faultNoDirectoryProbes) {
+		return
+	}
+	for _, d := range reads.Dirs {
+		b.g.edge(dirNode(d), buildID, EdgeControlsDiscovery, "probed while building (recorded)")
+	}
+}
+
+// drawnAsInput reports a file the graph already draws as an input of some build.
+func (b *builder) drawnAsInput(file string) bool {
+	if len(b.fileReads[file]) > 0 {
+		return true
+	}
+	_, isBuildFile := b.builds[slashDir(file)]
+	return isBuildFile && isKustomizationFile(file)
 }
 
 // addAttribution draws the dye's answer: which images: or replicas: entry supplies a value.

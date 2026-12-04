@@ -1,0 +1,50 @@
+Three overlays deep, a replacement in the middle
+base, then mid with the replacement, then top with a name prefix. A base change reaches the top's
+renamed target through the middle's replacement.
+-- expect --
+changed: rendered:top|ConfigMap||top-target
+fallback: no
+-- base/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [source.yaml, target.yaml]
+-- base/source.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: source
+data:
+  color: blue
+-- base/target.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: target
+data:
+  color: red
+-- mid/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [../base]
+replacements:
+- source:
+    kind: ConfigMap
+    name: source
+    fieldPath: data.color
+  targets:
+  - select:
+      kind: ConfigMap
+      name: target
+    fieldPaths: [data.color]
+-- top/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namePrefix: top-
+resources: [../mid]
+-- commit: base/source.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: source
+data:
+  color: green

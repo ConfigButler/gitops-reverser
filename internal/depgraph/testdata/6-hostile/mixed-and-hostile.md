@@ -14,6 +14,7 @@ flowchart LR
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
   classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
   classDef rendered fill:#dcfce7,stroke:#16a34a,color:#0f172a
+  classDef applied fill:#bbf7d0,stroke:#15803d,color:#0f172a
   classDef expanded fill:#fef9c3,stroke:#ca8a04,color:#0f172a
   classDef cluster fill:#fee2e2,stroke:#dc2626,color:#0f172a
   classDef external fill:#fee2e2,stroke:#dc2626,color:#0f172a
@@ -73,6 +74,7 @@ What the graph knows it is missing.
 ```text
 application.yaml: no build, deployer or GitTarget is known to read it
 crossplane/composition.yaml: no build, deployer or GitTarget is known to read it
+deployer:kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps materialises output the graph does not model (out-of-tree source)
 deployer:kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps: source GitRepository/gitops is not bound to this tree
 kro/resourcegraphdefinition.yaml: no build, deployer or GitTarget is known to read it
 mixed/bundle.yaml: no build, deployer or GitTarget is known to read it

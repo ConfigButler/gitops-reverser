@@ -9,9 +9,10 @@ edges: contains=8 produces=2 reads=1
 ## deployers (1)
 - deployer:kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps applies 0 object(s); outside inputs [cluster:GitRepository/flux-system/gitops]
 
-## incomplete (7)
+## incomplete (8)
 - application.yaml: no build, deployer or GitTarget is known to read it
 - crossplane/composition.yaml: no build, deployer or GitTarget is known to read it
+- deployer:kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps materialises output the graph does not model (out-of-tree source)
 - deployer:kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps: source GitRepository/gitops is not bound to this tree
 - kro/resourcegraphdefinition.yaml: no build, deployer or GitTarget is known to read it
 - mixed/bundle.yaml: no build, deployer or GitTarget is known to read it

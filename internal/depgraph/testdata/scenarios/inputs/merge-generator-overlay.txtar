@@ -1,0 +1,28 @@
+An overlay's generator merges into the base's
+The base generates settings; the overlay merges a key into it. A base literal change renames the
+generated ConfigMap (its hash) the overlay renders. The base is no render target: the overlay
+includes it.
+-- expect --
+changed: rendered:overlay|ConfigMap||settings-
+unchanged: rendered:base
+fallback: no
+-- base/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+configMapGenerator:
+- name: settings
+  literals: [color=blue]
+-- overlay/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [../base]
+configMapGenerator:
+- name: settings
+  behavior: merge
+  literals: [size=large]
+-- commit: base/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+configMapGenerator:
+- name: settings
+  literals: [color=green]

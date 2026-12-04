@@ -14,6 +14,7 @@ flowchart LR
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
   classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
   classDef rendered fill:#dcfce7,stroke:#16a34a,color:#0f172a
+  classDef applied fill:#bbf7d0,stroke:#15803d,color:#0f172a
   classDef expanded fill:#fef9c3,stroke:#ca8a04,color:#0f172a
   classDef cluster fill:#fee2e2,stroke:#dc2626,color:#0f172a
   classDef external fill:#fee2e2,stroke:#dc2626,color:#0f172a
@@ -45,6 +46,7 @@ flowchart LR
   subgraph builds["Builds and charts"]
     n0["Helm chart<br/>charts/frontend"]:::chart
   end
+  n1 -->|"reads: chart file (the file is read whole)"| n0
   n10 -->|"reads: chart file"| n0
   n11 -->|"reads: chart file"| n0
   n12 -->|"reads: chart file"| n0
@@ -69,4 +71,8 @@ Files whose content more than one build or deployer consumes. None.
 
 ## Incomplete evidence
 
-What the graph knows it is missing. None.
+What the graph knows it is missing.
+
+```text
+chart:charts/frontend: no deployer in the tree renders this chart; it is installed from outside
+```

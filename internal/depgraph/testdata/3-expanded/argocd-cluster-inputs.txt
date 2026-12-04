@@ -1,23 +1,24 @@
 nodes: chart=1 cluster=3 deployer=2 doc=2 expanded=2 file=6
-edges: contains=2 produces=4 reads=8 supplies=5
+edges: contains=2 produces=4 reads=7 supplies=4
 
 ## inputs outside the tree (3)
 - cluster:Argo CD cluster Secrets matching map[fleet.example-org/tier:edge] -> [expanded:bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet]
 - cluster:Argo CD cluster edge-us-1 -> [deployer:argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary expanded:argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary]
-- cluster:Kubernetes version -> [deployer:argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary expanded:argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary expanded:bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet]
+- cluster:Kubernetes version -> [deployer:argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary expanded:argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary]
 
 ## shared sources (0)
 
 ## deployers (2)
 - deployer:argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary applies 0 object(s); outside inputs [cluster:Argo CD cluster edge-us-1 cluster:Kubernetes version]
-- deployer:bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet applies 0 object(s); outside inputs [cluster:Argo CD cluster Secrets matching map[fleet.example-org/tier:edge] cluster:Kubernetes version]
+- deployer:bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet applies 0 object(s); outside inputs [cluster:Argo CD cluster Secrets matching map[fleet.example-org/tier:edge]]
 
-## incomplete (1)
+## incomplete (3)
+- deployer:argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary materialises output the graph does not model (source[0] chart render)
 - deployer:bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet: spec.generators[0].clusters matches registered cluster Secrets, which the tree cannot enumerate
+- deployer:bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet: the generated Applications are not modeled beyond git directory generators
 
-## edges (19)
+## edges (17)
 - chart:charts/frontend --reads--> deployer:argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary  [source[0].path]
-- chart:charts/frontend --reads--> expanded:bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet  [source[0].path]
 - cluster:Argo CD cluster Secrets matching map[fleet.example-org/tier:edge] --supplies--> expanded:bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet  [spec.generators[0].clusters (registered clusters; template reads annotations.fleet.example-org/ingress-domain,labels.topology.kubernetes.io/region,name)]
 - cluster:Argo CD cluster edge-us-1 --reads--> deployer:argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary  [spec.destination (deployment context; cluster Secret not in the tree)]
 - cluster:Kubernetes version --reads--> chart:charts/frontend  [charts/frontend/templates/ingress.yaml]
@@ -28,7 +29,6 @@ edges: contains=2 produces=4 reads=8 supplies=5
 - deployer:bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet --produces--> expanded:bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet  [generated Applications]
 - doc:argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary --produces--> deployer:argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary  [declares]
 - doc:bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet --produces--> deployer:bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet  [declares]
-- expanded:bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet --supplies--> expanded:bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet  [source[0].helm.parameters]
 - file:argocd/frontend-canary.yaml --contains--> doc:argocd/frontend-canary.yaml#Application.argoproj.io/argocd/frontend-canary
 - file:bootstrap/edge-fleet.yaml --contains--> doc:bootstrap/edge-fleet.yaml#ApplicationSet.argoproj.io/argocd/edge-fleet
 - file:charts/frontend/Chart.yaml --reads--> chart:charts/frontend  [chart file]

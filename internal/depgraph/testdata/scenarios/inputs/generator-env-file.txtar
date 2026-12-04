@@ -1,0 +1,32 @@
+A generator's env file renames the ConfigMap a Deployment refers to
+The build generates cfg from app.env and rewrites the Deployment's reference to the hashed name. A
+change to app.env changes both.
+-- expect --
+changed: rendered:app|ConfigMap||cfg-
+changed: rendered:app|Deployment.apps||web
+fallback: no
+-- app/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [deploy.yaml]
+configMapGenerator:
+- name: cfg
+  envs: [app.env]
+-- app/deploy.yaml --
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  template:
+    spec:
+      containers:
+      - name: web
+        image: web:1
+        envFrom:
+        - configMapRef:
+            name: cfg
+-- app/app.env --
+COLOR=blue
+-- commit: app/app.env --
+COLOR=green

@@ -1,6 +1,6 @@
 # change coverage: 2-rendered/kustomize-overlay-minimal
 # class changed rechecked extra | settled: class rechecked extra | mutation
-breaks         0         0     0 | breaks           0     0 | add file base/zz-depgraph-added.yaml
+breaks         0         4     4 | breaks           0     0 | add file base/zz-depgraph-added.yaml
   gap at: doc:base/zz-depgraph-added.yaml#ConfigMap/depgraph-added
 exact          2         2     0 | exact            2     0 | annotate doc base/deployment.yaml#Deployment.apps/frontend
 exact          2         2     0 | exact            2     0 | annotate doc base/service.yaml#Service/frontend

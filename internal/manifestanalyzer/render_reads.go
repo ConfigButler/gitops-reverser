@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package manifestanalyzer
+
+import (
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"sigs.k8s.io/kustomize/kyaml/filesys"
+)
+
+// BuildReads is what one kustomize build touched in the tree, measured rather than reasoned
+// about: every file it read, and every directory it looked into or probed for a file.
+type BuildReads struct {
+	// Files are the files the build read, relative to the tree root, sorted.
+	Files []string
+	// Dirs are the directories whose contents the build looked at: listed, globbed, or probed
+	// for a kustomization file. A file appearing in one of them can change the build. Sorted,
+	// "." for the root.
+	Dirs []string
+}
+
+// Reads builds dir over the tree as it is and records what kustomize touched. The objects are
+// discarded; a build that fails still reports what it read before it failed, with the error.
+//
+// A dependency graph that lists a kustomization's fields by hand misses a field it forgot. This
+// asks kustomize instead: whatever the build opened is an input, whichever field named it.
+func (r *TreeRenderer) Reads(dir string) (BuildReads, error) {
+	if r.plain == nil {
+		r.plain = prepareTree(r.files, r.parsed)
+	}
+	t := r.plain
+	if t.err != nil {
+		return BuildReads{}, t.err
+	}
+	if err := refuseBeforeBuild(t.kusts, dir); err != nil {
+		return BuildReads{}, err
+	}
+	rec := &recordingFS{FileSystem: t.fSys, files: map[string]struct{}{}, dirs: map[string]struct{}{}}
+	plainRoot := t.fSys
+	t.fSys = rec
+	_, err := t.render(dir)
+	t.fSys = plainRoot
+	return rec.reads(), err
+}
+
+// recordingFS wraps a filesystem and records the tree paths kustomize reads or probes. Writes
+// pass through unrecorded: render swaps the root kustomization in and out.
+type recordingFS struct {
+	filesys.FileSystem
+
+	files, dirs map[string]struct{}
+}
+
+func (f *recordingFS) reads() BuildReads {
+	out := BuildReads{}
+	for p := range f.files {
+		out.Files = append(out.Files, p)
+	}
+	for d := range f.dirs {
+		out.Dirs = append(out.Dirs, d)
+	}
+	sort.Strings(out.Files)
+	sort.Strings(out.Dirs)
+	return out
+}
+
+// rel maps a filesystem path to a tree path, or "" outside the tree.
+func rel(p string) string {
+	p = path.Clean(p)
+	if p == renderMountPoint {
+		return "."
+	}
+	if !strings.HasPrefix(p, renderMountPoint+"/") {
+		return ""
+	}
+	return strings.TrimPrefix(p, renderMountPoint+"/")
+}
+
+func (f *recordingFS) file(p string) {
+	if r := rel(p); r != "" && r != "." {
+		f.files[r] = struct{}{}
+	}
+}
+
+func (f *recordingFS) dir(p string) {
+	if r := rel(p); r != "" {
+		f.dirs[r] = struct{}{}
+	}
+}
+
+// probe records a path checked for existence: a file there, if one appears, changes the build.
+func (f *recordingFS) probe(p string) {
+	if r := rel(p); r != "" && r != "." {
+		f.dirs[slashDir(r)] = struct{}{}
+	}
+}
+
+// Open and ReadFile record a file only when it is there: kustomize reads every name a
+// kustomization file may have, and a name that is not there is a probe of its directory.
+func (f *recordingFS) Open(p string) (filesys.File, error) {
+	file, err := f.FileSystem.Open(p)
+	f.opened(p, err)
+	return file, err
+}
+
+func (f *recordingFS) ReadFile(p string) ([]byte, error) {
+	content, err := f.FileSystem.ReadFile(p)
+	f.opened(p, err)
+	return content, err
+}
+
+func (f *recordingFS) opened(p string, err error) {
+	if err != nil {
+		f.probe(p)
+		return
+	}
+	f.file(p)
+}
+
+func (f *recordingFS) ReadDir(p string) ([]string, error) {
+	f.dir(p)
+	return f.FileSystem.ReadDir(p)
+}
+
+func (f *recordingFS) Glob(pattern string) ([]string, error) {
+	f.dir(path.Dir(pattern))
+	return f.FileSystem.Glob(pattern)
+}
+
+func (f *recordingFS) Exists(p string) bool {
+	f.probe(p)
+	return f.FileSystem.Exists(p)
+}
+
+func (f *recordingFS) IsDir(p string) bool {
+	f.probe(p)
+	return f.FileSystem.IsDir(p)
+}
+
+func (f *recordingFS) Walk(p string, walkFn filepath.WalkFunc) error {
+	f.dir(p)
+	return f.FileSystem.Walk(p, walkFn)
+}

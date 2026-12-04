@@ -117,8 +117,12 @@ func TestFluxGeneratedPathDiscovery(t *testing.T) {
 	after := append(append([]manifestedit.FileContent(nil), before...), manifestedit.FileContent{
 		Path: "infrastructure/controllers/new/extra.yaml", Content: []byte(coverageConfigMap("x", "y", "z")),
 	})
-	deployer := "deployer:clusters/production/infrastructure.yaml" +
-		"#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-controllers"
+	deployer := nodeEndingWith(
+		t,
+		g,
+		KindDeployer,
+		"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-controllers",
+	)
 	assert.Contains(t, reach(g, ChangedNodes(before, after)), deployer)
 }
 

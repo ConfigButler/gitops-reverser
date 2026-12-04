@@ -14,6 +14,7 @@ flowchart LR
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
   classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
   classDef rendered fill:#dcfce7,stroke:#16a34a,color:#0f172a
+  classDef applied fill:#bbf7d0,stroke:#15803d,color:#0f172a
   classDef expanded fill:#fef9c3,stroke:#ca8a04,color:#0f172a
   classDef cluster fill:#fee2e2,stroke:#dc2626,color:#0f172a
   classDef external fill:#fee2e2,stroke:#dc2626,color:#0f172a
@@ -21,48 +22,70 @@ flowchart LR
   classDef reached fill:#fb923c,stroke:#9a3412,stroke-width:2px,color:#0f172a
   classDef missed fill:#ffffff,stroke:#dc2626,stroke-width:3px,stroke-dasharray:6 3,color:#991b1b
   subgraph git["Git tree: files and the documents they hold"]
-    n10["applications/"]:::file
-    subgraph n11["applications/backend.yaml"]
-      n3["Application argocd/backend"]:::doc
+    n16["applications/"]:::file
+    subgraph n17["applications/backend.yaml"]
+      n9["Application argocd/backend"]:::doc
     end
-    subgraph n12["applications/frontend.yaml"]
-      n4["Application argocd/frontend"]:::doc
+    subgraph n18["applications/frontend.yaml"]
+      n10["Application argocd/frontend"]:::doc
     end
-    subgraph n13["bootstrap/root.yaml"]
-      n5["Application argocd/root"]:::doc
+    subgraph n19["bootstrap/root.yaml"]
+      n11["Application argocd/root"]:::doc
     end
-    n14["manifests/backend/"]:::file
-    subgraph n15["manifests/backend/deployment.yaml"]
-      n6["Deployment backend/backend"]:::doc
+    n20["manifests/backend/"]:::file
+    subgraph n21["manifests/backend/deployment.yaml"]
+      n12["Deployment backend/backend"]:::doc
     end
-    subgraph n16["manifests/backend/service.yaml"]
-      n7["Service backend/backend"]:::doc
+    subgraph n22["manifests/backend/service.yaml"]
+      n13["Service backend/backend"]:::doc
     end
-    n17["manifests/frontend/"]:::file
-    subgraph n18["manifests/frontend/application.yaml"]
-      n8["Deployment frontend/frontend"]:::doc
+    n23["manifests/frontend/"]:::file
+    subgraph n24["manifests/frontend/application.yaml"]
+      n14["Deployment frontend/frontend"]:::doc
     end
-    subgraph n19["manifests/frontend/service.yaml"]
-      n9["Service frontend/frontend"]:::doc
+    subgraph n25["manifests/frontend/service.yaml"]
+      n15["Service frontend/frontend"]:::doc
     end
   end
   subgraph deployers["Deployers and GitTargets: what reads the tree"]
-    n0["deployer: Application argocd/backend<br/>applications/backend.yaml"]:::deployer
-    n1["deployer: Application argocd/frontend<br/>applications/frontend.yaml"]:::deployer
-    n2["deployer: Application argocd/root<br/>bootstrap/root.yaml"]:::deployer
+    n6["deployer: Application argocd/root<br/>bootstrap/root.yaml"]:::deployer
+    n7["deployer: Application argocd/backend<br/>bootstrap/root.yaml"]:::deployer
+    n8["deployer: Application argocd/frontend<br/>bootstrap/root.yaml"]:::deployer
   end
-  n10 -.->|"controls-discovery: source[0] directory membership"| n2
-  n14 -.->|"controls-discovery: source[0] directory membership"| n0
-  n17 -.->|"controls-discovery: source[0] directory membership"| n1
-  n3 -->|"produces: declares"| n0
-  n3 -->|"applies: source[0].path directory"| n2
-  n4 -->|"produces: declares"| n1
-  n4 -->|"applies: source[0].path directory"| n2
-  n5 -->|"produces: declares"| n2
-  n6 -->|"applies: source[0].path directory"| n0
-  n7 -->|"applies: source[0].path directory"| n0
-  n8 -->|"applies: source[0].path directory"| n1
-  n9 -->|"applies: source[0].path directory"| n1
+  subgraph output["Output: what gets applied"]
+    n0["Deployment backend/backend<br/>applied by Application argocd/backend"]:::applied
+    n1["Service backend/backend<br/>applied by Application argocd/backend"]:::applied
+    n2["Deployment frontend/frontend<br/>applied by Application argocd/frontend"]:::applied
+    n3["Service frontend/frontend<br/>applied by Application argocd/frontend"]:::applied
+    n4["Application argocd/backend<br/>applied by Application argocd/root"]:::applied
+    n5["Application argocd/frontend<br/>applied by Application argocd/root"]:::applied
+  end
+  n0 -->|"applies: spec.source"| n7
+  n1 -->|"applies: spec.source"| n7
+  n10 -->|"produces: applied"| n5
+  n11 -.->|"controls-discovery: applied by a deployer: applied by hand without …"| n10
+  n11 -.->|"may-influence: the deployer's definition"| n4
+  n11 -.->|"may-influence: the deployer's definition"| n5
+  n11 -->|"produces: declares"| n6
+  n11 -.->|"controls-discovery: applied by a deployer: applied by hand without …"| n9
+  n12 -->|"produces: applied"| n0
+  n13 -->|"produces: applied"| n1
+  n14 -->|"produces: applied"| n2
+  n15 -->|"produces: applied"| n3
+  n16 -.->|"controls-discovery: source[0] directory membership"| n6
+  n2 -->|"applies: spec.source"| n8
+  n20 -.->|"controls-discovery: source[0] directory membership"| n7
+  n23 -.->|"controls-discovery: source[0] directory membership"| n8
+  n3 -->|"applies: spec.source"| n8
+  n4 -.->|"may-influence: the deployer's definition"| n0
+  n4 -.->|"may-influence: the deployer's definition"| n1
+  n4 -->|"applies: spec.source"| n6
+  n4 -->|"produces: declares"| n7
+  n5 -.->|"may-influence: the deployer's definition"| n2
+  n5 -.->|"may-influence: the deployer's definition"| n3
+  n5 -->|"applies: spec.source"| n6
+  n5 -->|"produces: declares"| n8
+  n9 -->|"produces: applied"| n4
 ```
 
 ## Shared sources

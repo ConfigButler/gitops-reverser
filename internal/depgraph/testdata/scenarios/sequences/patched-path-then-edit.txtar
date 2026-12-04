@@ -1,0 +1,61 @@
+Move an Application by patch, then edit its new folder
+Commit 1 patches the Application from apps/one to apps/two; commit 2 edits apps/two. The graph of
+commit 1, built incrementally, must already route apps/two to the Application.
+-- options --
+self: https://example.org/self.git
+-- expect --
+changed: argocd/app|ConfigMap|shop|second
+changed: argocd/app|ConfigMap|shop|first
+-- expect 2 --
+changed: argocd/app|ConfigMap|shop|second
+unreached: apps/one
+fallback: no
+-- bootstrap/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [app.yaml]
+-- bootstrap/app.yaml --
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: app
+  namespace: argocd
+spec:
+  source:
+    repoURL: https://example.org/self.git
+    path: apps/one
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: shop
+-- apps/one/cm.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: first
+data:
+  color: blue
+-- apps/two/cm.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: second
+data:
+  color: blue
+-- commit: bootstrap/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [app.yaml]
+patches:
+- target:
+    kind: Application
+  patch: |-
+    - op: replace
+      path: /spec/source/path
+      value: apps/two
+-- commit 2: apps/two/cm.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: second
+data:
+  color: green

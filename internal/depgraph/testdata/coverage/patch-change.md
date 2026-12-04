@@ -33,6 +33,7 @@ flowchart LR
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
   classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
   classDef rendered fill:#dcfce7,stroke:#16a34a,color:#0f172a
+  classDef applied fill:#bbf7d0,stroke:#15803d,color:#0f172a
   classDef expanded fill:#fef9c3,stroke:#ca8a04,color:#0f172a
   classDef cluster fill:#fee2e2,stroke:#dc2626,color:#0f172a
   classDef external fill:#fee2e2,stroke:#dc2626,color:#0f172a
@@ -40,31 +41,33 @@ flowchart LR
   classDef reached fill:#fb923c,stroke:#9a3412,stroke-width:2px,color:#0f172a
   classDef missed fill:#ffffff,stroke:#dc2626,stroke-width:3px,stroke-dasharray:6 3,color:#991b1b
   subgraph git["Git tree: files and the documents they hold"]
-    subgraph n3["app/cm.yaml"]
-      n1["ConfigMap settings"]:::doc
-    end
-    n4["app/kustomization.yaml"]:::file
-    subgraph n5["app/patch.yaml"]
+    subgraph n4["app/cm.yaml"]
       n2["ConfigMap settings"]:::doc
+    end
+    n5["app/kustomization.yaml"]:::file
+    subgraph n6["app/patch.yaml"]
+      n3["ConfigMap settings"]:::doc
     end
   end
   subgraph builds["Builds and charts"]
     n0["kustomize build<br/>app"]:::build
+    n1["kustomize build<br/>app (as a render target)"]:::build
   end
   subgraph output["Output: what gets applied"]
     subgraph o0["rendered by app"]
-      n6["ConfigMap settings"]:::rendered
+      n7["ConfigMap settings"]:::rendered
     end
   end
   n0 -->|"produces<br/>transforms: Patch"| o0
-  n1 -->|"produces"| n6
-  n2 -.->|"may-influence: patches[0] (read for its content)"| n0
-  n3 -->|"reads: resources"| n0
-  n4 -.->|"defines"| n0
-  n5 -->|"reads: patches[0]"| n0
+  n1 -.->|"controls-discovery: an output only while the build is a render targ…"| n7
+  n2 -->|"produces"| n7
+  n3 -->|"may-influence: patches[0] (read for its content)<br/>reads: patches[0] (the file is read whole)"| n0
+  n4 -->|"reads: resources"| n0
+  n5 -.->|"defines"| n0
+  n6 -->|"reads: patches[0]"| n0
   class n0 reached
-  class n2 changed
-  class n6 reached
+  class n3 changed
+  class n7 reached
 ```
 
 ## The tree before the change

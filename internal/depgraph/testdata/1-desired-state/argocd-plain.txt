@@ -1,5 +1,5 @@
-nodes: deployer=1 doc=7 file=8
-edges: applies=6 contains=7 controls-discovery=1 produces=1
+nodes: applied=6 deployer=1 doc=7 file=8
+edges: applies=6 contains=7 controls-discovery=1 may-influence=6 produces=7
 
 ## inputs outside the tree (0)
 
@@ -10,13 +10,25 @@ edges: applies=6 contains=7 controls-discovery=1 produces=1
 
 ## incomplete (0)
 
-## edges (15)
-- doc:apps/frontend/deployment.yaml#Deployment.apps/frontend/frontend --applies--> deployer:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend  [source[0].path directory]
-- doc:apps/frontend/ingress.yaml#Ingress.networking.k8s.io/frontend/frontend --applies--> deployer:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend  [source[0].path directory]
-- doc:apps/frontend/namespace.yaml#Namespace/frontend --applies--> deployer:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend  [source[0].path directory]
-- doc:apps/frontend/rbac-and-config.yaml#ConfigMap/frontend/frontend-config --applies--> deployer:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend  [source[0].path directory]
-- doc:apps/frontend/rbac-and-config.yaml#ServiceAccount/frontend/frontend --applies--> deployer:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend  [source[0].path directory]
-- doc:apps/frontend/service.yaml#Service/frontend/frontend --applies--> deployer:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend  [source[0].path directory]
+## edges (27)
+- applied:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend|ConfigMap|frontend|frontend-config --applies--> deployer:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend  [spec.source]
+- applied:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend|Deployment.apps|frontend|frontend --applies--> deployer:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend  [spec.source]
+- applied:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend|Ingress.networking.k8s.io|frontend|frontend --applies--> deployer:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend  [spec.source]
+- applied:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend|Namespace||frontend --applies--> deployer:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend  [spec.source]
+- applied:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend|ServiceAccount|frontend|frontend --applies--> deployer:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend  [spec.source]
+- applied:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend|Service|frontend|frontend --applies--> deployer:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend  [spec.source]
+- doc:apps/frontend/deployment.yaml#Deployment.apps/frontend/frontend --produces--> applied:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend|Deployment.apps|frontend|frontend  [applied]
+- doc:apps/frontend/ingress.yaml#Ingress.networking.k8s.io/frontend/frontend --produces--> applied:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend|Ingress.networking.k8s.io|frontend|frontend  [applied]
+- doc:apps/frontend/namespace.yaml#Namespace/frontend --produces--> applied:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend|Namespace||frontend  [applied]
+- doc:apps/frontend/rbac-and-config.yaml#ConfigMap/frontend/frontend-config --produces--> applied:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend|ConfigMap|frontend|frontend-config  [applied]
+- doc:apps/frontend/rbac-and-config.yaml#ServiceAccount/frontend/frontend --produces--> applied:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend|ServiceAccount|frontend|frontend  [applied]
+- doc:apps/frontend/service.yaml#Service/frontend/frontend --produces--> applied:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend|Service|frontend|frontend  [applied]
+- doc:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend --may-influence--> applied:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend|ConfigMap|frontend|frontend-config  [the deployer's definition]
+- doc:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend --may-influence--> applied:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend|Deployment.apps|frontend|frontend  [the deployer's definition]
+- doc:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend --may-influence--> applied:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend|Ingress.networking.k8s.io|frontend|frontend  [the deployer's definition]
+- doc:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend --may-influence--> applied:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend|Namespace||frontend  [the deployer's definition]
+- doc:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend --may-influence--> applied:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend|ServiceAccount|frontend|frontend  [the deployer's definition]
+- doc:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend --may-influence--> applied:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend|Service|frontend|frontend  [the deployer's definition]
 - doc:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend --produces--> deployer:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend  [declares]
 - file:apps/frontend/ --controls-discovery--> deployer:argocd/frontend-application.yaml#Application.argoproj.io/argocd/frontend  [source[0] directory membership]
 - file:apps/frontend/deployment.yaml --contains--> doc:apps/frontend/deployment.yaml#Deployment.apps/frontend/frontend

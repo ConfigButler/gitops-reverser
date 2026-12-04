@@ -36,6 +36,7 @@ flowchart LR
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
   classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
   classDef rendered fill:#dcfce7,stroke:#16a34a,color:#0f172a
+  classDef applied fill:#bbf7d0,stroke:#15803d,color:#0f172a
   classDef expanded fill:#fef9c3,stroke:#ca8a04,color:#0f172a
   classDef cluster fill:#fee2e2,stroke:#dc2626,color:#0f172a
   classDef external fill:#fee2e2,stroke:#dc2626,color:#0f172a
@@ -43,35 +44,38 @@ flowchart LR
   classDef reached fill:#fb923c,stroke:#9a3412,stroke-width:2px,color:#0f172a
   classDef missed fill:#ffffff,stroke:#dc2626,stroke-width:3px,stroke-dasharray:6 3,color:#991b1b
   subgraph git["Git tree: files and the documents they hold"]
-    n3["app/kustomization.yaml"]:::file
-    subgraph n4["app/source.yaml"]
-      n1["ConfigMap source"]:::doc
+    n4["app/kustomization.yaml"]:::file
+    subgraph n5["app/source.yaml"]
+      n2["ConfigMap source"]:::doc
     end
-    subgraph n5["app/target.yaml"]
-      n2["ConfigMap target"]:::doc
+    subgraph n6["app/target.yaml"]
+      n3["ConfigMap target"]:::doc
     end
   end
   subgraph builds["Builds and charts"]
     n0["kustomize build<br/>app<br/>unmodelled: replacements"]:::build
+    n1["kustomize build<br/>app (as a render target)"]:::build
   end
   subgraph output["Output: what gets applied"]
     subgraph o0["rendered by app"]
-      n6["ConfigMap source"]:::rendered
-      n7["ConfigMap target"]:::rendered
+      n7["ConfigMap source"]:::rendered
+      n8["ConfigMap target"]:::rendered
     end
   end
   n0 -->|"produces<br/>transforms: Replacement"| o0
-  n1 -.->|"may-influence: resources, through app (replacements)"| n0
-  n1 -->|"produces"| n6
+  n1 -.->|"controls-discovery: an output only while the build is a render targ…"| n7
+  n1 -.->|"controls-discovery: an output only while the build is a render targ…"| n8
   n2 -.->|"may-influence: resources, through app (replacements)"| n0
   n2 -->|"produces"| n7
-  n3 -.->|"defines"| n0
-  n4 -->|"reads: resources"| n0
+  n3 -.->|"may-influence: resources, through app (replacements)"| n0
+  n3 -->|"produces"| n8
+  n4 -.->|"defines"| n0
   n5 -->|"reads: resources"| n0
+  n6 -->|"reads: resources"| n0
   class n0 reached
-  class n1 changed
-  class n6 reached
+  class n2 changed
   class n7 reached
+  class n8 reached
 ```
 
 ## The tree before the change

@@ -54,6 +54,10 @@ const (
 	KindChart NodeKind = "chart"
 	// KindRendered is one object a kustomize build produced, keyed by the directory built.
 	KindRendered NodeKind = "rendered"
+	// KindApplied is one object as a deployer applies it: after the deployer's own transforms
+	// (targetNamespace, substitution), in the place it lands. Keyed by the deployer's chain and
+	// the object's identity there: "applied:<chain>|<kind>|<namespace>|<name>".
+	KindApplied NodeKind = "applied"
 	// KindDeployer is a Flux or Argo CD object that applies, renders, generates or writes.
 	KindDeployer NodeKind = "deployer"
 	// KindExpanded is output a controller materialises with no file: a chart release, the
@@ -104,9 +108,32 @@ type Graph struct {
 
 	out, in map[string][]int
 	seen    map[Edge]struct{}
-	// content is a digest of every document and rendered object, by node: what Settle compares
-	// between two revisions.
+	// content fingerprints every document, rendered object and applied object, by node: what
+	// Settle compares between two revisions. A node without one is never settled.
 	content map[string]string
+	// renders keeps what each build rendered, so Update can reuse the builds a change does not
+	// reach.
+	renders map[string]*renderResult
+}
+
+func newGraph() *Graph {
+	return &Graph{
+		Nodes: map[string]NodeKind{},
+		out:   map[string][]int{},
+		in:    map[string][]int{},
+		seen:  map[Edge]struct{}{},
+	}
+}
+
+// merge adds another graph's nodes, edges and gaps.
+func (g *Graph) merge(o *Graph) {
+	for id, kind := range o.Nodes {
+		g.Nodes[id] = kind
+	}
+	for _, e := range o.Edges {
+		g.edge(e.From, e.To, e.Kind, e.Evidence)
+	}
+	g.Gaps = append(g.Gaps, o.Gaps...)
 }
 
 // Gap is one place the graph is missing evidence.
@@ -124,11 +151,6 @@ type Options struct {
 	SelfURLs []string
 	// Targets are the GitTargets that read folders of this tree.
 	Targets []Target
-	// StructureOnly builds the graph without rendering anything: files, documents, kustomization
-	// references and deployers, but no rendered objects and no provenance. Every document a build
-	// reads then reaches the whole build, which is sound and less precise. It is the cheap graph
-	// the plan's measurements compare with the rendered one.
-	StructureOnly bool
 }
 
 // Target is a GitTarget as the graph sees it: a consumer of one folder.
@@ -196,32 +218,83 @@ type builder struct {
 	// crossObject lists, per build directory, the features that may make one resource change
 	// another object; empty for a build that passes resources through.
 	crossObject map[string][]string
+	// componentsOf lists, per build directory, the component builds it includes.
+	componentsOf map[string][]string
 	// near is the file of the deployer being read: a reference resolves to the candidate
 	// nearest to it, a stand-in for the deployment context the tree cannot name.
 	near string
+
+	// base is the graph of the tree itself; g is where edges are drawn now: base, or the graph
+	// of the entry whose deployers are running (cur).
+	base *Graph
+	cur  *entryTree
+	// recordedBy lists, per file, the builds that read it as kustomize recorded while building.
+	recordedBy map[string][]string
+	// recipes say how each applied node's fingerprint is made.
+	recipes map[string]recipe
+	// reuse holds renders of an earlier graph that Update knows the change does not reach.
+	reuse map[string]*renderResult
+	// overridesMatched are the .argocd-source files an Application reads.
+	overridesMatched map[string]struct{}
 }
 
 // New builds the spike's dependency graph over one tree.
 func New(files []manifestedit.FileContent, opts Options) *Graph {
+	return build(files, opts, nil)
+}
+
+// Update builds the graph of a tree after a change from the graph of the tree before it,
+// rendering again only the builds the change reaches. The result must equal New(files, opts):
+// a build the graph says the change leaves alone is reused as it was, so a dependency the graph
+// misses shows up as a difference (TestUpdateMatchesNew). That makes the incremental path the
+// graph's own completeness check, and the cheap way to keep a graph per branch.
+func Update(prev *Graph, prevFiles, files []manifestedit.FileContent, opts Options) *Graph {
+	reached, _ := Reach(ChangedNodes(prevFiles, files), prev)
+	stale := make(map[string]struct{}, len(reached))
+	for _, n := range reached {
+		stale[n] = struct{}{}
+		// A change that reaches an object a build renders reaches the build: provenance edges go
+		// from a document straight to its rendered object.
+		if key, ok := strings.CutPrefix(n, string(KindRendered)+":"); ok && !fault(faultStaleRenders) {
+			dir, _, _ := strings.Cut(key, "|")
+			stale[string(KindBuild)+":"+dir] = struct{}{}
+		}
+	}
+	for _, gap := range prev.Gaps {
+		stale[gap.Node] = struct{}{}
+	}
+	reuse := map[string]*renderResult{}
+	for dir, r := range prev.renders {
+		if _, ok := stale[string(KindBuild)+":"+dir]; !ok {
+			reuse[dir] = r
+		}
+	}
+	return build(files, opts, reuse)
+}
+
+func build(files []manifestedit.FileContent, opts Options, reuse map[string]*renderResult) *Graph {
+	g := newGraph()
+	g.renders = map[string]*renderResult{}
 	b := &builder{
-		g: &Graph{
-			Nodes: map[string]NodeKind{},
-			out:   map[string][]int{},
-			in:    map[string][]int{},
-			seen:  map[Edge]struct{}{},
-		},
+		g:     g,
+		base:  g,
 		opts:  opts,
 		files: files,
 		tree:  contentByPath(files),
 		renderer: manifestanalyzer.NewTreeRenderer(files, manifestanalyzer.TreeRenderOptions{
 			NotABuild: func(_ string, content []byte) bool { return isFluxKustomizationCR(content) },
 		}),
-		rendered:    map[string][]string{},
-		objects:     map[string]*unstructured.Unstructured{},
-		fileDocs:    map[string][]string{},
-		fileReads:   map[string][]buildRead{},
-		readers:     map[string][]buildRead{},
-		crossObject: map[string][]string{},
+		rendered:         map[string][]string{},
+		objects:          map[string]*unstructured.Unstructured{},
+		fileDocs:         map[string][]string{},
+		fileReads:        map[string][]buildRead{},
+		readers:          map[string][]buildRead{},
+		crossObject:      map[string][]string{},
+		componentsOf:     map[string][]string{},
+		recordedBy:       map[string][]string{},
+		recipes:          map[string]recipe{},
+		reuse:            reuse,
+		overridesMatched: map[string]struct{}{},
 	}
 	b.builds = b.renderer.Builds()
 	b.addDocuments()
@@ -231,17 +304,37 @@ func New(files []manifestedit.FileContent, opts Options) *Graph {
 	}
 	b.addCharts()
 	b.addDeployers()
-	b.addArgoSourceOverrides()
-	b.addRenderedDeclarations()
 	b.addTargets()
 	b.routeDocuments()
+	b.routeWholeFileReads()
 	b.g.reindex()
 	b.addUnconsumed()
 	sort.Slice(b.g.Edges, func(i, j int) bool { return edgeLess(b.g.Edges[i], b.g.Edges[j]) })
 	b.g.reindex()
 	b.g.summarizeGaps()
-	b.g.content = contentDigests(b.objects)
+	b.g.content = b.fingerprints()
 	return b.g
+}
+
+// fingerprints are the contents Settle compares: a digest of every document and rendered object,
+// and for every applied object, a digest of what made it (recipe).
+func (b *builder) fingerprints() map[string]string {
+	plain := map[string]*unstructured.Unstructured{}
+	for id, obj := range b.objects {
+		if _, isNode := b.g.Nodes[id]; isNode && !strings.HasPrefix(id, string(KindApplied)+":") {
+			plain[id] = obj
+		}
+	}
+	out := contentDigests(plain)
+	for id, r := range b.recipes {
+		from, ok := out[r.from]
+		if _, isNode := b.g.Nodes[id]; !isNode || !ok || !r.known {
+			continue
+		}
+		sum := sha256.Sum256([]byte(from + "\x00" + r.params + "\x00" + canonicalJSON(r.vars)))
+		out[id] = hex.EncodeToString(sum[:])
+	}
+	return out
 }
 
 // isFluxKustomizationCR reports a Flux Kustomization custom resource. Saved as
@@ -361,36 +454,26 @@ func Reach(changed []string, graphs ...*Graph) ([]string, []Gap) {
 // tree after the change, with the same options as before. A build that fails in either revision
 // renders nothing to compare, and its gap is reported.
 func Settle(changed []string, before, after *Graph) ([]string, []string, []Gap) {
-	start := map[string]struct{}{}
+	s := settler{
+		before: before, after: after,
+		start: map[string]struct{}{}, set: map[string]struct{}{},
+		settled: map[string]struct{}{}, forced: map[string]struct{}{},
+	}
 	for _, n := range changed {
-		start[n] = struct{}{}
+		s.start[n] = struct{}{}
 	}
-	set := map[string]struct{}{}
-	settled := map[string]struct{}{}
-	queue := make([]string, 0, len(changed))
-	for n := range start {
-		set[n] = struct{}{}
-		queue = append(queue, n)
+	for n := range s.start {
+		s.set[n] = struct{}{}
+		s.queue = append(s.queue, n)
 	}
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		if _, isChanged := start[cur]; !isChanged && sameIn(cur, before, after) {
-			settled[cur] = struct{}{}
-			continue
-		}
-		for _, g := range []*Graph{before, after} {
-			for _, i := range g.out[cur] {
-				if n := g.Edges[i].To; !contains(set, n) {
-					set[n] = struct{}{}
-					queue = append(queue, n)
-				}
-			}
-		}
+	for len(s.queue) > 0 {
+		cur := s.queue[0]
+		s.queue = s.queue[1:]
+		s.visit(cur)
 	}
 	var reached []string
-	for _, n := range sortedKeys(set) {
-		if _, ok := settled[n]; !ok {
+	for _, n := range sortedKeys(s.set) {
+		if _, ok := s.settled[n]; !ok {
 			reached = append(reached, n)
 		}
 	}
@@ -398,7 +481,42 @@ func Settle(changed []string, before, after *Graph) ([]string, []string, []Gap) 
 	for _, g := range []*Graph{before, after} {
 		gaps = append(gaps, g.GapsReached(reached)...)
 	}
-	return reached, sortedKeys(settled), gaps
+	return reached, sortedKeys(s.settled), gaps
+}
+
+// settler is the state of one Settle walk.
+type settler struct {
+	before, after               *Graph
+	start, set, settled, forced map[string]struct{}
+	queue                       []string
+}
+
+// visit settles a node both revisions hold the same, or walks on from it. A node reached through
+// a controls-discovery edge is forced: what decides whether it exists, or what it belongs to,
+// changed, and equal content says nothing about that, so it is never settled.
+func (s *settler) visit(cur string) {
+	_, isChanged := s.start[cur]
+	_, isForced := s.forced[cur]
+	if !isChanged && (!isForced || fault(faultNoForcedSettle)) && sameIn(cur, s.before, s.after) {
+		s.settled[cur] = struct{}{}
+		return
+	}
+	for _, g := range []*Graph{s.before, s.after} {
+		for _, i := range g.out[cur] {
+			e := g.Edges[i]
+			if e.Kind == EdgeControlsDiscovery && !contains(s.forced, e.To) {
+				s.forced[e.To] = struct{}{}
+				if contains(s.settled, e.To) {
+					delete(s.settled, e.To)
+					s.queue = append(s.queue, e.To)
+				}
+			}
+			if !contains(s.set, e.To) {
+				s.set[e.To] = struct{}{}
+				s.queue = append(s.queue, e.To)
+			}
+		}
+	}
 }
 
 // sameIn reports a document or rendered object both revisions hold with the same content.

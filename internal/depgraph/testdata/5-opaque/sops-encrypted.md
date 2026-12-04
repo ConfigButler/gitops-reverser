@@ -14,6 +14,7 @@ flowchart LR
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
   classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
   classDef rendered fill:#dcfce7,stroke:#16a34a,color:#0f172a
+  classDef applied fill:#bbf7d0,stroke:#15803d,color:#0f172a
   classDef expanded fill:#fef9c3,stroke:#ca8a04,color:#0f172a
   classDef cluster fill:#fee2e2,stroke:#dc2626,color:#0f172a
   classDef external fill:#fee2e2,stroke:#dc2626,color:#0f172a
@@ -21,59 +22,70 @@ flowchart LR
   classDef reached fill:#fb923c,stroke:#9a3412,stroke-width:2px,color:#0f172a
   classDef missed fill:#ffffff,stroke:#dc2626,stroke-width:3px,stroke-dasharray:6 3,color:#991b1b
   subgraph outside["Outside the tree: no commit controls these"]
-    n2["Secret/flux-system/sops-age"]:::cluster
+    n6["Secret/flux-system/sops-age"]:::cluster
   end
   subgraph git["Git tree: files and the documents they hold"]
-    n9[".sops.yaml"]:::file
-    subgraph n10["apps/frontend/deployment.yaml"]
-      n4["Deployment frontend-production/frontend"]:::doc
+    n13[".sops.yaml"]:::file
+    subgraph n14["apps/frontend/deployment.yaml"]
+      n8["Deployment frontend-production/frontend"]:::doc
     end
-    n11["apps/frontend/kustomization.yaml"]:::file
-    subgraph n12["apps/frontend/secret.enc.yaml"]
-      n5["Secret frontend-production/frontend-credentials"]:::doc
+    n15["apps/frontend/kustomization.yaml"]:::file
+    subgraph n16["apps/frontend/secret.enc.yaml"]
+      n9["Secret frontend-production/frontend-credentials"]:::doc
     end
-    subgraph n13["clusters/production/apps.yaml"]
-      n6["GitRepository flux-system/gitops"]:::doc
-      n7["Kustomization flux-system/apps"]:::doc
+    subgraph n17["clusters/production/apps.yaml"]
+      n10["GitRepository flux-system/gitops"]:::doc
+      n11["Kustomization flux-system/apps"]:::doc
     end
-    subgraph n14["infrastructure/secrets/db-credentials.enc.yaml"]
-      n8["Secret infrastructure/db-credentials"]:::doc
+    subgraph n18["infrastructure/secrets/db-credentials.enc.yaml"]
+      n12["Secret infrastructure/db-credentials"]:::doc
     end
-    n15["infrastructure/secrets/kustomization.yaml"]:::file
+    n19["infrastructure/secrets/kustomization.yaml"]:::file
   end
   subgraph builds["Builds and charts"]
-    n0["kustomize build<br/>apps/frontend"]:::build
-    n1["kustomize build<br/>infrastructure/secrets"]:::build
+    n2["kustomize build<br/>apps/frontend"]:::build
+    n3["kustomize build<br/>apps/frontend (as a render target)"]:::build
+    n4["kustomize build<br/>infrastructure/secrets"]:::build
+    n5["kustomize build<br/>infrastructure/secrets (as a render target)"]:::build
   end
   subgraph deployers["Deployers and GitTargets: what reads the tree"]
-    n3["deployer: Kustomization flux-system/apps<br/>clusters/production/apps.yaml"]:::deployer
+    n7["deployer: Kustomization flux-system/apps<br/>clusters/production/apps.yaml"]:::deployer
   end
   subgraph output["Output: what gets applied"]
+    n0["Deployment frontend-production/frontend<br/>applied by Kustomization flux-system/apps"]:::applied
+    n1["Secret frontend-production/frontend-credentials<br/>applied by Kustomization flux-system/apps"]:::applied
     subgraph o0["rendered by apps/frontend"]
-      n16["Deployment frontend-production/frontend"]:::rendered
-      n17["Secret frontend-production/frontend-credentials"]:::rendered
+      n20["Deployment frontend-production/frontend"]:::rendered
+      n21["Secret frontend-production/frontend-credentials"]:::rendered
     end
     subgraph o1["rendered by infrastructure/secrets"]
-      n18["Secret infrastructure/db-credentials"]:::rendered
+      n22["Secret infrastructure/db-credentials"]:::rendered
     end
   end
-  n0 -.->|"controls-discovery: spec.path"| n3
-  n0 -->|"produces"| o0
-  n1 -->|"produces"| o1
-  n10 -->|"reads: resources"| n0
-  n11 -.->|"defines"| n0
-  n12 -->|"reads: resources"| n0
-  n14 -->|"reads: resources"| n1
-  n15 -.->|"defines"| n1
-  n16 -->|"applies: spec.path"| n3
-  n17 -->|"applies: spec.path"| n3
-  n2 ==>|"supplies: SOPS decryption key"| n17
-  n2 -->|"reads: spec.decryption.secretRef (not in the tree)"| n3
-  n4 -->|"produces"| n16
-  n5 -->|"produces"| n17
-  n6 -->|"reads: spec.sourceRef (held in the tree)"| n3
-  n7 -->|"produces: declares"| n3
-  n8 -->|"produces"| n18
+  n0 -->|"applies: spec.path"| n7
+  n1 -->|"applies: spec.path"| n7
+  n10 -->|"reads: spec.sourceRef (held in the tree)"| n7
+  n11 -.->|"may-influence: the deployer's definition"| n0
+  n11 -.->|"may-influence: the deployer's definition"| n1
+  n11 -->|"produces: declares"| n7
+  n12 -->|"produces"| n22
+  n14 -->|"reads: resources"| n2
+  n15 -.->|"defines"| n2
+  n16 -->|"reads: resources"| n2
+  n18 -->|"reads: resources"| n4
+  n19 -.->|"defines"| n4
+  n2 -.->|"controls-discovery: spec.path"| n7
+  n2 -->|"produces"| o0
+  n20 -->|"produces: applied"| n0
+  n21 -->|"produces: applied"| n1
+  n3 -.->|"controls-discovery: an output only while the build is a render targ…"| n20
+  n3 -.->|"controls-discovery: an output only while the build is a render targ…"| n21
+  n4 -->|"produces"| o1
+  n5 -.->|"controls-discovery: an output only while the build is a render targ…"| n22
+  n6 ==>|"supplies: SOPS decryption key"| n1
+  n6 -->|"reads: spec.decryption.secretRef (not in the tree)"| n7
+  n8 -->|"produces"| n20
+  n9 -->|"produces"| n21
 ```
 
 ## Shared sources
