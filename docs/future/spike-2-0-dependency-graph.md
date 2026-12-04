@@ -461,7 +461,7 @@ update the graph for one commit.
 
 Everything a new session needs to pick the work up, as of 2026-12-04.
 
-The [independent branch review](../facts/dependency-graph-review/README.md) records dependency gaps,
+The [independent branch review](spike/dependency-graph-review/README.md) records dependency gaps,
 an incoming-commit reference blind spot, and graph-build measurements. It includes the complete
 temporary probes and reproduction commands. Read those findings before treating the selection
 tests as evidence that the graph can safely skip work.

@@ -25,7 +25,7 @@ import sys
 
 repo = Path(sys.argv[1]).resolve()
 scratch = Path(sys.argv[2]).resolve()
-text = (repo / "docs/facts/dependency-graph-review/reproduce.md").read_text()
+text = (repo / "docs/future/spike/dependency-graph-review/reproduce.md").read_text()
 blocks = re.findall(r"^```go\n(.*?)^```$", text, flags=re.MULTILINE | re.DOTALL)
 if len(blocks) != 2:
     raise SystemExit("expected exactly two Go source blocks")

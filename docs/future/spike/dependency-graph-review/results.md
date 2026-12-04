@@ -128,7 +128,7 @@ explanation of the cause.
 The proposal's `76 ms` graph versus `1.17 s` reference measurement comes from its own 36-pair
 experiment. Those numbers were already in the branch; this review did not generate them.
 
-In [the selection test](../../../internal/git/depgraph_selection_spike_test.go), `graphPair` starts
+In [the selection test](../../../../internal/git/depgraph_selection_spike_test.go), `graphPair` starts
 its timer after planning both candidates. It measures graph construction and the two change
 traversals. This assumes those candidate plans are already cached. The reference timing includes
 candidate planning, rendered comparisons, and other harness work, including merge checks where

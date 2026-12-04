@@ -13,7 +13,7 @@ This folder preserves the review for future contributors and agents:
 - [Reproduce the probes](reproduce.md): complete temporary test and benchmark sources, with commands
   that load them through a Go overlay without changing package files.
 - [Measurements and output](results.md): recorded output, benchmark scope, conversions, and limits.
-- [Spike proposal](../../future/spike-2-0-dependency-graph.md): the design and implementation handover.
+- [Spike proposal](../../spike-2-0-dependency-graph.md): the design and implementation handover.
 
 ## What the review did
 
@@ -35,7 +35,7 @@ temporary files do not survive every development environment.
 
 ### Patch changes lose the file dependency
 
-In [the graph builder](../../../internal/manifestanalyzer/depgraph_spike.go), `ChangedNodes` returns
+In [the graph builder](../../../../internal/manifestanalyzer/depgraph_spike.go), `ChangedNodes` returns
 a document node for a changed sparse KRM patch. `buildReads` records the dependency from the patch's
 file node to the build. There is no forward path from that document to the file consumer.
 
@@ -71,7 +71,7 @@ this probe tests the proposed graph's broader coverage.
 
 ### The incoming-commit reference can miss the same invalidation
 
-The [planned-output reference](../../../internal/git/planned_output_spike_test.go) returns early
+The [planned-output reference](../../../../internal/git/planned_output_spike_test.go) returns early
 when a commit touches none of the candidate's recorded reads or writes. Those reads omit absence
 and discovery dependencies.
 
