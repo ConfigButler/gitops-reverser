@@ -207,11 +207,11 @@ func TestCoverNode(t *testing.T) {
 	assert.Equal(t, "deployer:a > b", coverNode("deployed:a > b|!error"))
 	assert.Empty(t, coverNode("unobserved:a"), "only a gap covers an unobserved output")
 	assert.Equal(t, "deployer:a", recheckNode("unobserved:a"))
-}
-
-func TestGlobMatch(t *testing.T) {
-	assert.True(t, globMatch("*.yaml", "sub/a.yaml"))
-	assert.True(t, globMatch("{a.yaml,b.yaml}", "b.yaml"))
-	assert.False(t, globMatch("sub/*.json", "sub/a.yaml"))
-	assert.True(t, globMatch("sub/*.yaml", "sub/a.yaml"))
+	assert.Equal(t, "deployer:a > b", producerNode("deployed:a > b|ConfigMap|ns|x"))
+	assert.Equal(t, "build:app", producerNode("rendered:app|ConfigMap||x"))
+	assert.Equal(t, "chart:charts/web", producerNode("unobserved:chart:charts/web"))
+	assert.Equal(t, "deployer:a", producerNode("unobserved:a"))
+	assert.Equal(t, []string{"deployer:a > b > c", "deployer:a > b", "deployer:a"},
+		producerNodes("deployed:a > b > c|ConfigMap|ns|x"))
+	assert.Equal(t, []string{"build:app"}, producerNodes("rendered:app|ConfigMap||x"))
 }

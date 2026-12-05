@@ -546,7 +546,9 @@ type settler struct {
 
 // visit settles a node both revisions hold the same, or walks on from it. A node reached through
 // a controls-discovery edge is forced: what decides whether it exists, or what it belongs to,
-// changed, and equal content says nothing about that, so it is never settled.
+// changed, and equal content says nothing about that, so it is never settled. A forced applied
+// object forces everything it reaches: when it is a deployer, whether it exists decides whether
+// what it deploys exists.
 func (s *settler) visit(cur string) {
 	_, isChanged := s.start[cur]
 	_, isForced := s.forced[cur]
@@ -554,10 +556,16 @@ func (s *settler) visit(cur string) {
 		s.settled[cur] = struct{}{}
 		return
 	}
+	s.follow(cur, isForced && strings.HasPrefix(cur, string(KindApplied)+":") && !fault(faultNoForcedChildren))
+}
+
+// follow walks on from a node that is not settled, in both revisions: what a controls-discovery
+// edge reaches is forced, and with forcesAll what any edge reaches.
+func (s *settler) follow(cur string, forcesAll bool) {
 	for _, g := range []*Graph{s.before, s.after} {
 		for _, i := range g.out[cur] {
 			e := g.Edges[i]
-			if e.Kind == EdgeControlsDiscovery && !contains(s.forced, e.To) {
+			if (e.Kind == EdgeControlsDiscovery || forcesAll) && !contains(s.forced, e.To) {
 				s.forced[e.To] = struct{}{}
 				if contains(s.settled, e.To) {
 					delete(s.settled, e.To)

@@ -3,6 +3,7 @@
 package depgraph
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"path"
@@ -46,7 +47,7 @@ func generateMutations(tree map[string][]byte) []mutation {
 			out = append(out, kustomizationMutations(p)...)
 		case holdsDocuments(p, content):
 			dirs[slashDir(p)] = struct{}{}
-			out = append(out, appendDocument(p))
+			out = append(out, appendDocument(p), breakFile(p), repairFile(p))
 			for i, body := range splitBodies(content) {
 				obj, ok := parseObject(body)
 				if !ok {
@@ -307,6 +308,43 @@ func appendDocument(p string) mutation {
 	}}
 }
 
+// breakFile makes a manifest file one a reader cannot decode whole: a JSON file cut short, a YAML
+// file given a document that is not an object after the ones it holds.
+func breakFile(p string) mutation {
+	return mutation{name: "break file " + p, apply: func(tree map[string][]byte) (map[string][]byte, bool) {
+		out := cloneTree(tree)
+		if path.Ext(p) == ".json" {
+			out[p] = append(bytes.TrimRight(tree[p], "}\n"), ',')
+			return out, true
+		}
+		out[p] = joinBodies(append(splitBodies(tree[p]), "- broken by "+mutationMarker+"\n"))
+		return out, true
+	}}
+}
+
+// repairFile drops every document of a file that does not decode to an object with a kind: the
+// way back from breakFile, and from a broken file the tree started with.
+func repairFile(p string) mutation {
+	return mutation{name: "repair file " + p, apply: func(tree map[string][]byte) (map[string][]byte, bool) {
+		if path.Ext(p) == ".json" {
+			return nil, false
+		}
+		var kept []string
+		for _, body := range splitBodies(tree[p]) {
+			if _, ok := parseObject(body); ok {
+				kept = append(kept, body)
+			}
+		}
+		repaired := joinBodies(kept)
+		if bytes.Equal(repaired, tree[p]) || len(kept) == 0 {
+			return nil, false
+		}
+		out := cloneTree(tree)
+		out[p] = repaired
+		return out, true
+	}}
+}
+
 func addFile(dir string) mutation {
 	p := path.Join(dir, "zz-depgraph-added.yaml")
 	return mutation{name: "add file " + p, apply: func(tree map[string][]byte) (map[string][]byte, bool) {
@@ -486,6 +524,13 @@ func argoMutations(p string, i int, label string, set bool) []mutation {
 		editDocument("destination namespace doc "+label, p, i, func(obj *unstructured.Unstructured) bool {
 			return unstructured.SetNestedField(obj.Object, "depgraph-"+mutationMarker,
 				field("destination", "namespace")...) == nil
+		}),
+		editDocument("directory include doc "+label, p, i, func(obj *unstructured.Unstructured) bool {
+			if _, found, _ := unstructured.NestedMap(obj.Object, field("source")...); !found {
+				return false
+			}
+			return unstructured.SetNestedField(obj.Object, "{*.json,*-a.yaml,source.yaml}",
+				field("source", "directory", "include")...) == nil
 		}),
 		editDocument("directory recurse doc "+label, p, i, func(obj *unstructured.Unstructured) bool {
 			if _, found, _ := unstructured.NestedMap(obj.Object, field("source")...); !found {

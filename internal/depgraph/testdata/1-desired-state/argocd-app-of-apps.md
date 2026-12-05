@@ -22,35 +22,48 @@ flowchart LR
   classDef reached fill:#fb923c,stroke:#9a3412,stroke-width:2px,color:#0f172a
   classDef missed fill:#ffffff,stroke:#dc2626,stroke-width:3px,stroke-dasharray:6 3,color:#991b1b
   subgraph git["Git tree: files and the documents they hold"]
-    n16["applications/"]:::file
-    subgraph n17["applications/backend.yaml"]
-      n9["Application argocd/backend"]:::doc
+    n19["applications/"]:::file
+    subgraph n20["applications/backend.yaml"]
+      n12["Application argocd/backend"]:::doc
     end
-    subgraph n18["applications/frontend.yaml"]
-      n10["Application argocd/frontend"]:::doc
+    subgraph n21["applications/frontend.yaml"]
+      n13["Application argocd/frontend"]:::doc
     end
-    subgraph n19["bootstrap/root.yaml"]
-      n11["Application argocd/root"]:::doc
+    subgraph n22["bootstrap/root.yaml"]
+      n14["Application argocd/root"]:::doc
     end
-    n20["manifests/backend/"]:::file
-    subgraph n21["manifests/backend/deployment.yaml"]
-      n12["Deployment backend/backend"]:::doc
+    n23["manifests/backend/"]:::file
+    n24["manifests/backend/Chart.yaml"]:::file
+    n25["manifests/backend/Kustomization"]:::file
+    subgraph n26["manifests/backend/deployment.yaml"]
+      n15["Deployment backend/backend"]:::doc
     end
-    subgraph n22["manifests/backend/service.yaml"]
-      n13["Service backend/backend"]:::doc
+    n27["manifests/backend/kustomization.yaml"]:::file
+    n28["manifests/backend/kustomization.yml"]:::file
+    subgraph n29["manifests/backend/service.yaml"]
+      n16["Service backend/backend"]:::doc
     end
-    n23["manifests/frontend/"]:::file
-    subgraph n24["manifests/frontend/application.yaml"]
-      n14["Deployment frontend/frontend"]:::doc
+    n30["manifests/frontend/"]:::file
+    n31["manifests/frontend/Chart.yaml"]:::file
+    n32["manifests/frontend/Kustomization"]:::file
+    subgraph n33["manifests/frontend/application.yaml"]
+      n17["Deployment frontend/frontend"]:::doc
     end
-    subgraph n25["manifests/frontend/service.yaml"]
-      n15["Service frontend/frontend"]:::doc
+    n34["manifests/frontend/kustomization.yaml"]:::file
+    n35["manifests/frontend/kustomization.yml"]:::file
+    subgraph n36["manifests/frontend/service.yaml"]
+      n18["Service frontend/frontend"]:::doc
     end
   end
+  subgraph builds["Builds and charts"]
+    n6["kustomize build<br/>bootstrap/root.yaml#35;Application.argoproj.io/argocd/root (manifest generation)"]:::build
+    n7["kustomize build<br/>bootstrap/root.yaml#35;Application.argoproj.io/argocd/root #gt; Application.argoproj.io/argocd/backend (manifest generation)"]:::build
+    n8["kustomize build<br/>bootstrap/root.yaml#35;Application.argoproj.io/argocd/root #gt; Application.argoproj.io/argocd/frontend (manifest generation)"]:::build
+  end
   subgraph deployers["Deployers and GitTargets: what reads the tree"]
-    n6["deployer: Application argocd/root<br/>bootstrap/root.yaml"]:::deployer
-    n7["deployer: Application argocd/backend<br/>bootstrap/root.yaml"]:::deployer
-    n8["deployer: Application argocd/frontend<br/>bootstrap/root.yaml"]:::deployer
+    n9["deployer: Application argocd/root<br/>bootstrap/root.yaml"]:::deployer
+    n10["deployer: Application argocd/backend<br/>bootstrap/root.yaml"]:::deployer
+    n11["deployer: Application argocd/frontend<br/>bootstrap/root.yaml"]:::deployer
   end
   subgraph output["Output: what gets applied"]
     n0["Deployment backend/backend<br/>applied by Application argocd/backend"]:::applied
@@ -60,32 +73,49 @@ flowchart LR
     n4["Application argocd/backend<br/>applied by Application argocd/root"]:::applied
     n5["Application argocd/frontend<br/>applied by Application argocd/root"]:::applied
   end
-  n0 -->|"applies: spec.source"| n7
-  n1 -->|"applies: spec.source"| n7
-  n10 -->|"produces: applied"| n5
-  n11 -.->|"controls-discovery: applied by a deployer: applied by hand without …"| n10
-  n11 -.->|"may-influence: the deployer's definition"| n4
-  n11 -.->|"may-influence: the deployer's definition"| n5
-  n11 -->|"produces: declares"| n6
-  n11 -.->|"controls-discovery: applied by a deployer: applied by hand without …"| n9
-  n12 -->|"produces: applied"| n0
-  n13 -->|"produces: applied"| n1
-  n14 -->|"produces: applied"| n2
-  n15 -->|"produces: applied"| n3
-  n16 -.->|"controls-discovery: source[0] directory membership"| n6
-  n2 -->|"applies: spec.source"| n8
-  n20 -.->|"controls-discovery: source[0] directory membership"| n7
-  n23 -.->|"controls-discovery: source[0] directory membership"| n8
-  n3 -->|"applies: spec.source"| n8
+  n0 -->|"applies: spec.source"| n10
+  n1 -->|"applies: spec.source"| n10
+  n12 -->|"produces: applied"| n4
+  n13 -->|"produces: applied"| n5
+  n14 -.->|"controls-discovery: applied by a deployer: applied by hand without …"| n12
+  n14 -.->|"controls-discovery: applied by a deployer: applied by hand without …"| n13
+  n14 -.->|"may-influence: the deployer's definition"| n4
+  n14 -.->|"may-influence: the deployer's definition"| n5
+  n14 -->|"produces: declares"| n9
+  n15 -->|"produces: applied"| n0
+  n16 -->|"produces: applied"| n1
+  n17 -->|"produces: applied"| n2
+  n18 -->|"produces: applied"| n3
+  n19 -.->|"controls-discovery: source[0] directory membership"| n9
+  n2 -->|"applies: spec.source"| n11
+  n23 -.->|"controls-discovery: source[0] directory membership"| n10
+  n24 -.->|"controls-discovery: source[0] type: a directory while Chart.yaml is…"| n7
+  n25 -.->|"controls-discovery: source[0] type: a directory while Kustomization…"| n7
+  n27 -.->|"controls-discovery: source[0] type: a directory while kustomization…"| n7
+  n28 -.->|"controls-discovery: source[0] type: a directory while kustomization…"| n7
+  n3 -->|"applies: spec.source"| n11
+  n30 -.->|"controls-discovery: source[0] directory membership"| n11
+  n31 -.->|"controls-discovery: source[0] type: a directory while Chart.yaml is…"| n8
+  n32 -.->|"controls-discovery: source[0] type: a directory while Kustomization…"| n8
+  n34 -.->|"controls-discovery: source[0] type: a directory while kustomization…"| n8
+  n35 -.->|"controls-discovery: source[0] type: a directory while kustomization…"| n8
   n4 -.->|"may-influence: the deployer's definition"| n0
   n4 -.->|"may-influence: the deployer's definition"| n1
-  n4 -->|"applies: spec.source"| n6
-  n4 -->|"produces: declares"| n7
+  n4 -->|"produces: declares"| n10
+  n4 -->|"applies: spec.source"| n9
+  n5 -->|"produces: declares"| n11
   n5 -.->|"may-influence: the deployer's definition"| n2
   n5 -.->|"may-influence: the deployer's definition"| n3
-  n5 -->|"applies: spec.source"| n6
-  n5 -->|"produces: declares"| n8
-  n9 -->|"produces: applied"| n4
+  n5 -->|"applies: spec.source"| n9
+  n6 -.->|"controls-discovery: applied as one set"| n4
+  n6 -.->|"controls-discovery: applied as one set"| n5
+  n6 -.->|"controls-discovery: manifest generation fails as one"| n9
+  n7 -.->|"controls-discovery: applied as one set"| n0
+  n7 -.->|"controls-discovery: applied as one set"| n1
+  n7 -.->|"controls-discovery: manifest generation fails as one"| n10
+  n8 -.->|"controls-discovery: manifest generation fails as one"| n11
+  n8 -.->|"controls-discovery: applied as one set"| n2
+  n8 -.->|"controls-discovery: applied as one set"| n3
 ```
 
 ## Shared sources

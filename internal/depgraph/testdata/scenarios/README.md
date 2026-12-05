@@ -15,6 +15,32 @@ reached, `breaks` when the commit opens one, `none`).
 | [after-render/parent-target-namespace](after-render/parent-target-namespace.txtar) | A parent's targetNamespace moves the child deployer | 1 | 4 | 1 | widened |
 | [after-render/substitute-from-tree](after-render/substitute-from-tree.txtar) | A substitution source the tree holds | 1 | 2 | 0 | exact |
 | [after-render/two-consumers](after-render/two-consumers.txtar) | One build, two deployers, two substitutions | 1 | 1 | 0 | exact |
+| [argo-conformance/explicit-directory-applies-kustomization](argo-conformance/explicit-directory-applies-kustomization.txtar) | An explicit directory source applies the kustomization file of its folder | 1 | 2 | 1 | fallback |
+| [argo-conformance/explicit-directory-over-chart](argo-conformance/explicit-directory-over-chart.txtar) | An explicit directory source over a folder that holds a chart | 1 | 2 | 0 | fallback |
+| [argo-conformance/explicit-directory-over-kustomization](argo-conformance/explicit-directory-over-kustomization.txtar) | An explicit directory source over a folder that holds a kustomization | 1 | 1 | 0 | exact |
+| [argo-conformance/include-crosses-folders](argo-conformance/include-crosses-folders.txtar) | A directory include pattern matches across folders | 1 | 1 | 0 | exact |
+| [argo-conformance/json-file-breaks](argo-conformance/json-file-breaks.txtar) | A JSON manifest of a directory source stops parsing, and is repaired | 1 | 3 | 0 | exact |
+|  |  | 2 | 3 | 0 | exact |
+| [argo-conformance/json-file-two-objects](argo-conformance/json-file-two-objects.txtar) | A JSON manifest of a directory source holds two objects | 1 | 3 | 0 | exact |
+| [argo-conformance/kustomization-disabled](argo-conformance/kustomization-disabled.txtar) | The kustomization of an Application's folder is renamed away, and back | 1 | 7 | 0 | exact |
+|  |  | 2 | 7 | 0 | exact |
+| [argo-conformance/list-of-objects](argo-conformance/list-of-objects.txtar) | A directory source applies a List | 1 | 1 | 0 | fallback |
+| [argo-conformance/more-than-one-type](argo-conformance/more-than-one-type.txtar) | A source that names two types | 1 | 2 | 0 | breaks |
+|  |  | 2 | 2 | 0 | fallback |
+| [argo-conformance/non-manifest-skipped](argo-conformance/non-manifest-skipped.txtar) | A YAML file that is not a manifest, then looks like one | 1 | 0 | 1 | widened |
+|  |  | 2 | 2 | 0 | exact |
+| [argo-conformance/one-broken-document](argo-conformance/one-broken-document.txtar) | One document of a multi-document file breaks, and is removed | 1 | 3 | 0 | exact |
+|  |  | 2 | 3 | 0 | exact |
+| [argo-conformance/root-directory-breaks](argo-conformance/root-directory-breaks.txtar) | The root Application's directory of child Applications stops parsing | 1 | 5 | 0 | exact |
+|  |  | 2 | 5 | 0 | exact |
+| [argo-conformance/skip-marker](argo-conformance/skip-marker.txtar) | A file of a directory source gains Argo CD's skip-rendering marker | 1 | 1 | 1 | widened |
+| [argo-conformance/yaml-manifest-breaks](argo-conformance/yaml-manifest-breaks.txtar) | A YAML manifest of a directory source stops parsing, and is repaired | 1 | 3 | 0 | exact |
+|  |  | 2 | 3 | 0 | exact |
+| [bootstrap/bootstrap-removed](bootstrap/bootstrap-removed.txtar) | The bootstrap Kustomization is removed from the cluster root | 1 | 7 | 1 | widened |
+| [bootstrap/claimer-loses-its-source](bootstrap/claimer-loses-its-source.txtar) | A parent Kustomization's source is renamed away, and the child document it applied is on its own | 1 | 5 | 0 | breaks |
+| [bootstrap/source-moves-away](bootstrap/source-moves-away.txtar) | The bootstrap's GitRepository points at another repository | 1 | 10 | 1 | breaks |
+| [bootstrap/target-namespace-renames-namespace](bootstrap/target-namespace-renames-namespace.txtar) | A bootstrap's targetNamespace renames the Namespace object it applies | 1 | 16 | 1 | breaks |
+| [bootstrap/two-clusters-same-source-name](bootstrap/two-clusters-same-source-name.txtar) | Two cluster roots hold a GitRepository of the same name, and one points elsewhere | 1 | 7 | 0 | breaks |
 | [boundaries/argo-plugin](boundaries/argo-plugin.txtar) | An Application renders through a plugin | 1 | 1 | 0 | fallback |
 | [boundaries/argo-source-override](boundaries/argo-source-override.txtar) | An .argocd-source file is merged over the Application's source | 1 | 1 | 0 | fallback |
 | [boundaries/helmrelease-local-chart](boundaries/helmrelease-local-chart.txtar) | A HelmRelease renders a chart from this tree | 1 | 1 | 0 | fallback |
@@ -69,6 +95,8 @@ reached, `breaks` when the commit opens one, `none`).
 | [structure/deployer-moves-file](structure/deployer-moves-file.txtar) | A deployer's declaration moves to another file | 1 | 0 | 0 | none |
 | [structure/failing-root-claims-its-list](structure/failing-root-claims-its-list.txtar) | A cluster root that fails still claims the deployers it lists | 1 | 4 | 0 | breaks |
 | [structure/flux-generated-member-breaks](structure/flux-generated-member-breaks.txtar) | A file that breaks Flux's generated kustomization | 1 | 3 | 0 | breaks |
+| [structure/flux-generated-member-gains-broken-document](structure/flux-generated-member-gains-broken-document.txtar) | A member file of Flux's generated kustomization gains a document that is not an object | 1 | 2 | 0 | breaks |
+|  |  | 2 | 2 | 0 | fallback |
 | [structure/flux-path-gains-kustomization](structure/flux-path-gains-kustomization.txtar) | A Flux path gains a kustomization | 1 | 2 | 1 | widened |
 | [structure/generated-member-breaks-parent](structure/generated-member-breaks-parent.txtar) | A file that breaks the generated kustomization a parent applies | 1 | 3 | 0 | breaks |
 | [structure/included-build-becomes-render-target](structure/included-build-becomes-render-target.txtar) | An overlay stops including its base, which an Application already applies | 1 | 2 | 0 | exact |

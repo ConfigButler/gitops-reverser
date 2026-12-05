@@ -18,29 +18,29 @@ run names each mutation that missed.
 
 | Fixture | Mutations | Changed an output | Exact | Widened | Fallback | Breaks | None | Missed | Unobserved | Re-checked without change |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| [1-desired-state/argocd-app-of-apps](1-desired-state/argocd-app-of-apps.md) | 73 | 59 | 41 | 31 | 0 | 1 | 0 | 0 | 0 | 86 of 168 |
-| [1-desired-state/argocd-plain](1-desired-state/argocd-plain.md) | 64 | 49 | 40 | 20 | 0 | 2 | 2 | 0 | 0 | 52 of 121 |
-| [1-desired-state/flux-monorepo](1-desired-state/flux-monorepo.md) | 226 | 213 | 41 | 40 | 117 | 28 | 0 | 0 | 60 | 1320 of 2625 |
-| [1-desired-state/repo-per-environment](1-desired-state/repo-per-environment.md) | 165 | 0 | 0 | 0 | 150 | 9 | 6 | 0 | 0 | 0 of 0 |
-| [2-rendered/argocd-external-helm](2-rendered/argocd-external-helm.md) | 88 | 38 | 0 | 0 | 76 | 8 | 4 | 0 | 38 | 13 of 51 |
-| [2-rendered/helm-chart](2-rendered/helm-chart.md) | 50 | 50 | 0 | 0 | 50 | 0 | 0 | 0 | 50 | 0 of 0 |
-| [2-rendered/helm-environment-values](2-rendered/helm-environment-values.md) | 50 | 46 | 0 | 0 | 48 | 2 | 0 | 0 | 46 | 2 of 68 |
-| [2-rendered/kustomize-overlay-minimal](2-rendered/kustomize-overlay-minimal.md) | 34 | 32 | 15 | 8 | 0 | 11 | 0 | 0 | 0 | 30 of 108 |
-| [2-rendered/kustomize-overlays](2-rendered/kustomize-overlays.md) | 95 | 82 | 22 | 27 | 8 | 38 | 0 | 0 | 0 | 170 of 387 |
-| [2-rendered/rendered-manifests](2-rendered/rendered-manifests.md) | 94 | 58 | 33 | 23 | 22 | 14 | 2 | 0 | 0 | 87 of 227 |
-| [3-expanded/argocd-applicationset-directories](3-expanded/argocd-applicationset-directories.md) | 81 | 49 | 43 | 16 | 18 | 2 | 2 | 0 | 0 | 40 of 100 |
-| [3-expanded/argocd-applicationset-files](3-expanded/argocd-applicationset-files.md) | 42 | 40 | 0 | 0 | 41 | 1 | 0 | 0 | 40 | 1 of 11 |
-| [3-expanded/argocd-cluster-inputs](3-expanded/argocd-cluster-inputs.md) | 38 | 34 | 0 | 0 | 36 | 2 | 0 | 0 | 34 | 2 of 36 |
-| [3-expanded/argocd-multicluster-matrix](3-expanded/argocd-multicluster-matrix.md) | 93 | 10 | 0 | 0 | 76 | 9 | 8 | 0 | 10 | 1 of 11 |
-| [3-expanded/flux-cluster-inputs](3-expanded/flux-cluster-inputs.md) | 143 | 138 | 20 | 24 | 82 | 17 | 0 | 0 | 59 | 363 of 951 |
-| [3-expanded/flux-helmrelease](3-expanded/flux-helmrelease.md) | 149 | 144 | 17 | 6 | 123 | 3 | 0 | 0 | 56 | 752 of 1616 |
-| [3-expanded/flux-resourceset-inline](3-expanded/flux-resourceset-inline.md) | 10 | 8 | 0 | 0 | 9 | 1 | 0 | 0 | 8 | 1 of 9 |
-| [3-expanded/flux-resourceset-pull-requests](3-expanded/flux-resourceset-pull-requests.md) | 16 | 8 | 0 | 0 | 15 | 1 | 0 | 0 | 8 | 3 of 11 |
-| [4-machine-written/flux-image-automation](4-machine-written/flux-image-automation.md) | 83 | 80 | 14 | 24 | 26 | 19 | 0 | 0 | 23 | 105 of 257 |
-| [5-opaque/sops-encrypted](5-opaque/sops-encrypted.md) | 60 | 46 | 23 | 11 | 0 | 21 | 5 | 0 | 4 | 30 of 119 |
-| [6-hostile/mixed-and-hostile](6-hostile/mixed-and-hostile.md) | 99 | 9 | 0 | 0 | 78 | 11 | 10 | 0 | 9 | 1 of 10 |
-| **Total** | 1753 | 1193 | 309 | 230 | 975 | 200 | 39 | 0 | 445 | 3059 of 6886 |
-| Total, settled by re-rendering | 1753 | 1193 | 528 | 54 | 853 | 214 | 104 | 0 | 445 | 326 of 4099 |
+| [1-desired-state/argocd-app-of-apps](1-desired-state/argocd-app-of-apps.md) | 83 | 68 | 50 | 32 | 0 | 1 | 0 | 0 | 0 | 92 of 206 |
+| [1-desired-state/argocd-plain](1-desired-state/argocd-plain.md) | 72 | 55 | 46 | 22 | 0 | 2 | 2 | 0 | 0 | 64 of 169 |
+| [1-desired-state/flux-monorepo](1-desired-state/flux-monorepo.md) | 240 | 227 | 35 | 40 | 134 | 31 | 0 | 0 | 69 | 1470 of 2994 |
+| [1-desired-state/repo-per-environment](1-desired-state/repo-per-environment.md) | 181 | 0 | 0 | 0 | 166 | 9 | 6 | 0 | 0 | 0 of 0 |
+| [2-rendered/argocd-external-helm](2-rendered/argocd-external-helm.md) | 101 | 40 | 0 | 0 | 87 | 8 | 6 | 0 | 40 | 20 of 60 |
+| [2-rendered/helm-chart](2-rendered/helm-chart.md) | 60 | 60 | 0 | 0 | 60 | 0 | 0 | 0 | 60 | 0 of 0 |
+| [2-rendered/helm-environment-values](2-rendered/helm-environment-values.md) | 62 | 56 | 0 | 0 | 60 | 2 | 0 | 0 | 56 | 4 of 86 |
+| [2-rendered/kustomize-overlay-minimal](2-rendered/kustomize-overlay-minimal.md) | 36 | 34 | 15 | 8 | 0 | 13 | 0 | 0 | 0 | 30 of 116 |
+| [2-rendered/kustomize-overlays](2-rendered/kustomize-overlays.md) | 102 | 88 | 22 | 27 | 9 | 44 | 0 | 0 | 0 | 170 of 412 |
+| [2-rendered/rendered-manifests](2-rendered/rendered-manifests.md) | 100 | 62 | 35 | 24 | 23 | 16 | 2 | 0 | 0 | 90 of 248 |
+| [3-expanded/argocd-applicationset-directories](3-expanded/argocd-applicationset-directories.md) | 90 | 55 | 49 | 17 | 20 | 2 | 2 | 0 | 0 | 45 of 119 |
+| [3-expanded/argocd-applicationset-files](3-expanded/argocd-applicationset-files.md) | 52 | 49 | 0 | 0 | 51 | 1 | 0 | 0 | 49 | 2 of 13 |
+| [3-expanded/argocd-cluster-inputs](3-expanded/argocd-cluster-inputs.md) | 46 | 40 | 0 | 0 | 44 | 2 | 0 | 0 | 40 | 4 of 44 |
+| [3-expanded/argocd-multicluster-matrix](3-expanded/argocd-multicluster-matrix.md) | 106 | 11 | 0 | 0 | 85 | 9 | 12 | 0 | 11 | 2 of 13 |
+| [3-expanded/flux-cluster-inputs](3-expanded/flux-cluster-inputs.md) | 157 | 152 | 20 | 24 | 92 | 21 | 0 | 0 | 69 | 416 of 1090 |
+| [3-expanded/flux-helmrelease](3-expanded/flux-helmrelease.md) | 158 | 153 | 14 | 6 | 136 | 2 | 0 | 0 | 63 | 839 of 1842 |
+| [3-expanded/flux-resourceset-inline](3-expanded/flux-resourceset-inline.md) | 11 | 8 | 0 | 0 | 10 | 1 | 0 | 0 | 8 | 2 of 10 |
+| [3-expanded/flux-resourceset-pull-requests](3-expanded/flux-resourceset-pull-requests.md) | 17 | 8 | 0 | 0 | 16 | 1 | 0 | 0 | 8 | 4 of 12 |
+| [4-machine-written/flux-image-automation](4-machine-written/flux-image-automation.md) | 90 | 87 | 14 | 24 | 28 | 24 | 0 | 0 | 25 | 111 of 284 |
+| [5-opaque/sops-encrypted](5-opaque/sops-encrypted.md) | 65 | 49 | 23 | 15 | 0 | 24 | 3 | 0 | 4 | 38 of 138 |
+| [6-hostile/mixed-and-hostile](6-hostile/mixed-and-hostile.md) | 108 | 9 | 0 | 0 | 83 | 11 | 14 | 0 | 9 | 2 of 11 |
+| **Total** | 1937 | 1311 | 323 | 239 | 1104 | 224 | 47 | 0 | 511 | 3405 of 7867 |
+| Total, settled by re-rendering | 1937 | 1311 | 522 | 74 | 972 | 237 | 132 | 0 | 511 | 699 of 5161 |
 
 The settled row traverses the same mutations with `Settle`: the reached builds are rendered in
 both revisions, and the walk stops at every object that came out the same. A settled object

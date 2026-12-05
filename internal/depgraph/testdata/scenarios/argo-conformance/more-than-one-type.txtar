@@ -1,0 +1,69 @@
+A source that names two types
+Directory options and kustomize options together: Argo CD refuses the source ("multiple
+application sources defined") and the Application applies nothing. Commit 1 adds the second
+type, commit 2 removes it again. The graph does not model the refusal; each commit reaches the
+gap it records.
+-- options --
+self: https://example.org/self.git
+-- expect --
+changed: |!error
+changed: ConfigMap|shop|plain
+fallback: yes
+-- expect 2 --
+changed: |!error
+changed: ConfigMap|shop|plain
+fallback: yes
+-- app.yaml --
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: app
+  namespace: argocd
+spec:
+  source:
+    repoURL: https://example.org/self.git
+    path: manifests
+    directory:
+      recurse: true
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: shop
+-- manifests/plain.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: plain
+data:
+  color: red
+-- commit: app.yaml --
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: app
+  namespace: argocd
+spec:
+  source:
+    repoURL: https://example.org/self.git
+    path: manifests
+    directory:
+      recurse: true
+    kustomize:
+      namePrefix: x-
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: shop
+-- commit 2: app.yaml --
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: app
+  namespace: argocd
+spec:
+  source:
+    repoURL: https://example.org/self.git
+    path: manifests
+    directory:
+      recurse: true
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: shop

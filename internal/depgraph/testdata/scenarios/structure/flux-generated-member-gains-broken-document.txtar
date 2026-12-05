@@ -1,0 +1,59 @@
+A member file of Flux's generated kustomization gains a document that is not an object
+The file's ConfigMap does not change, so no document the graph holds changes: only the file does.
+Flux decodes every document under the path, and the one that is not an object fails the
+generated build, so nothing is applied. Commit 2 removes the document again. Found by the
+generator's break-file mutation (seed 334), behind an Argo CD Application over the same folder
+that made Reach, but not Settle, cover it.
+-- options --
+self: https://example.org/self.git
+-- expect --
+changed: flux-system/app|!error
+changed: flux-system/app|ConfigMap|prod|a
+fallback: yes
+-- expect 2 --
+changed: flux-system/app|!error
+changed: flux-system/app|ConfigMap|prod|a
+-- clusters/prod/sync.yaml --
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: self
+  namespace: flux-system
+spec:
+  url: https://example.org/self.git
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: app
+  namespace: flux-system
+spec:
+  path: ./app
+  sourceRef:
+    kind: GitRepository
+    name: self
+    namespace: flux-system
+  targetNamespace: prod
+-- app/a.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: a
+data:
+  color: blue
+-- commit: app/a.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: a
+data:
+  color: blue
+---
+- not an object
+-- commit 2: app/a.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: a
+data:
+  color: blue

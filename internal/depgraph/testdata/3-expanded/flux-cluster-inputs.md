@@ -168,12 +168,23 @@ flowchart LR
   n36 -->|"produces"| n67
   n37 -->|"produces: origin (traced)"| n70
   n38 -->|"produces: origin (traced)"| n72
+  n39 -.->|"controls-discovery: the source it applies from: this tree or another"| n0
+  n39 -.->|"controls-discovery: the source it applies from: this tree or another"| n1
+  n39 -.->|"controls-discovery: the source it applies from: this tree or another"| n2
   n39 -->|"reads: spec.sourceRef (held in the tree)"| n28
   n39 -->|"reads: spec.sourceRef (held in the tree)"| n29
+  n39 -.->|"controls-discovery: the source it applies from: this tree or another"| n3
   n39 -->|"reads: spec.sourceRef (held in the tree)"| n30
   n39 -->|"reads: spec.sourceRef (held in the tree)"| n31
   n39 -->|"reads: spec.chart.spec.sourceRef (held in the tree)"| n32
+  n39 -.->|"controls-discovery: the source it applies from: this tree or another"| n4
+  n39 -.->|"controls-discovery: the source it applies from: this tree or another"| n5
+  n39 -.->|"controls-discovery: the source it applies from: this tree or another"| n6
+  n39 -.->|"controls-discovery: applied by a deployer: applied by hand without …"| n67
   n39 -->|"produces"| n68
+  n39 -.->|"controls-discovery: the source it applies from: this tree or another"| n7
+  n39 -.->|"controls-discovery: the source it applies from: this tree or another"| n8
+  n39 -.->|"controls-discovery: the source it applies from: this tree or another"| n9
   n4 -->|"applies: spec.path"| n31
   n4 -->|"produces: declares"| n32
   n40 -->|"produces"| n69
@@ -211,6 +222,9 @@ flowchart LR
   n69 -.->|"may-influence: the deployer's definition"| n5
   n69 -->|"may-influence: the deployer's definition<br/>produces: applied"| n6
   n69 -.->|"may-influence: the deployer's definition"| n7
+  n69 -.->|"controls-discovery: the bootstrap: a root of its own without it"| n70
+  n69 -.->|"controls-discovery: the bootstrap: a root of its own without it"| n71
+  n69 -.->|"controls-discovery: the bootstrap: a root of its own without it"| n72
   n69 -.->|"may-influence: the deployer's definition"| n8
   n69 -.->|"may-influence: the deployer's definition"| n9
   n7 -.->|"may-influence: the deployer's definition"| n0

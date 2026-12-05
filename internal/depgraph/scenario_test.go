@@ -189,14 +189,14 @@ func runScenario(sc scenario) ([]string, []commitResult) {
 
 		reached, reachGaps := Reach(changedNodes, g, gAfter)
 		var r mutationResult
-		r.compare(before, after, len(reachGaps) > 0, setOf(reached))
+		r.compare(before, after, attribute(reachGaps, g, gAfter), setOf(reached))
 		for _, m := range r.missed {
 			fail(n, "Reach misses %s", m)
 		}
 
 		settledReach, settled, gaps := Settle(changedNodes, g, gAfter)
 		var s mutationResult
-		s.compare(before, after, len(gaps) > 0, setOf(settledReach))
+		s.compare(before, after, attribute(gaps, g, gAfter), setOf(settledReach))
 		s.classify(g.GapsReached(settledReach), gaps)
 		for _, m := range s.missed {
 			fail(n, "Settle misses %s", m)

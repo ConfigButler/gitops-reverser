@@ -145,7 +145,8 @@ func documentBodies(content []byte) [][]byte {
 //   - the whole file as well when it holds no documents (a build file, a generator input), when
 //     its bytes changed but its documents did not (a comment, an unparsed part), or when the set
 //     of document identities in it changed (a document added, removed or renamed): an identity
-//     change is a structure change, which the file's consumers must see;
+//     change is a structure change, which the file's consumers must see; and when either
+//     revision holds a document that does not parse (unparsedPart);
 //   - for a file that appeared or went away, the file and every directory above it, so a
 //     consumer of a directory's membership (a GitTarget, a Flux path without a kustomization,
 //     an Argo CD directory source or generator) is reached;
@@ -163,24 +164,49 @@ func ChangedNodes(before, after []manifestedit.FileContent) []string {
 	for p := range paths {
 		a, inOld := old[p]
 		c, inCur := cur[p]
-		if inOld && inCur && bytes.Equal(a, c) {
-			continue
-		}
-		for _, dir := range ancestorDirs(p) {
-			set[subtreeNode(dir)] = struct{}{}
-			if inOld != inCur {
-				set[dirNode(dir)] = struct{}{}
-			}
-		}
-		docs, identityChanged := changedDocuments(p, a, c)
-		if len(docs) == 0 || identityChanged || inOld != inCur {
-			set[string(KindFile)+":"+p] = struct{}{}
-		}
-		for _, d := range docs {
-			set[d] = struct{}{}
+		if !inOld || !inCur || !bytes.Equal(a, c) {
+			addChangedFile(set, p, a, c, inOld != inCur)
 		}
 	}
 	return sortedKeys(set)
+}
+
+// addChangedFile adds what one changed file changes to set; appeared says the file appeared or
+// went away.
+func addChangedFile(set map[string]struct{}, p string, before, after []byte, appeared bool) {
+	for _, dir := range ancestorDirs(p) {
+		set[subtreeNode(dir)] = struct{}{}
+		if appeared {
+			set[dirNode(dir)] = struct{}{}
+		}
+	}
+	docs, identityChanged := changedDocuments(p, before, after)
+	if len(docs) == 0 || identityChanged || appeared || unparsedPart(p, before) || unparsedPart(p, after) {
+		set[string(KindFile)+":"+p] = struct{}{}
+	}
+	for _, d := range docs {
+		set[d] = struct{}{}
+	}
+}
+
+// unparsedPart reports a manifest file holding a document the graph does not read as an object:
+// one that does not parse, or has no kind. Whether such a document fails its consumer (an Argo CD
+// directory, Flux's generated kustomization) depends on all of the file, so a change to the file
+// is a change to the file itself, not only to the documents that parse.
+func unparsedPart(p string, content []byte) bool {
+	if !holdsDocuments(p, content) {
+		return false
+	}
+	for _, body := range documentBodies(content) {
+		var v any
+		if err := yaml.Unmarshal(body, &v); err != nil {
+			return true
+		}
+		if obj, isObject := v.(map[string]any); v != nil && (!isObject || obj["kind"] == nil || obj["kind"] == "") {
+			return true
+		}
+	}
+	return false
 }
 
 // ancestorDirs lists the directories above a path, nearest first, ending with ".".
@@ -589,10 +615,13 @@ func (b *builder) addAttribution(id string, rd *manifestanalyzer.RenderedOverrid
 	slots := sortedKeys(rd.Images)
 	for _, slot := range slots {
 		img := rd.Images[slot]
+		// The analyzer keys a slot as "<list>\x00<container>"; a NUL in the evidence makes every
+		// export of it a binary file.
+		label := strings.ReplaceAll(slot, "\x00", "/")
 		for field, entry := range map[string]*manifestanalyzer.ImageOverride{"name": img.Name, "tag": img.Tag, "digest": img.Digest} {
 			if entry != nil {
 				b.g.edge(b.g.node(KindBuild, slashDir(entry.Source)), id, EdgeSupplies,
-					fmt.Sprintf("images[%d] %s of %s", entry.Index, field, slot))
+					fmt.Sprintf("images[%d] %s of %s", entry.Index, field, label))
 			}
 		}
 	}

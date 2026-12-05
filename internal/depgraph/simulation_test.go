@@ -3,19 +3,25 @@
 package depgraph
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/fluxcd/pkg/envsubst"
 	fluxkustomize "github.com/fluxcd/pkg/kustomize"
+	"github.com/gobwas/glob"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	kubeyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/kustomize/api/provider"
@@ -332,7 +338,18 @@ func (s *simulation) runTree(key string, roots []simInstance) *simTree {
 }
 
 // listedResources are the files a kustomization lists as resources.
+//
+// A listed folder that is a build lists its own resources in turn: the members of a nested
+// build are no more applied by hand than the root's own.
 func (s *simulation) listedResources(dir string) []string {
+	return s.listedFrom(dir, map[string]bool{})
+}
+
+func (s *simulation) listedFrom(dir string, seen map[string]bool) []string {
+	if seen[dir] {
+		return nil
+	}
+	seen[dir] = true
 	var k kustypes.Kustomization
 	if err := k.Unmarshal(s.tree[s.r.Builds()[dir]]); err != nil {
 		return nil
@@ -340,7 +357,11 @@ func (s *simulation) listedResources(dir string) []string {
 	k.FixKustomization()
 	var out []string
 	for _, r := range k.Resources {
-		out = append(out, cleanDir(path.Join(dir, r)))
+		p := cleanDir(path.Join(dir, r))
+		out = append(out, p)
+		if s.isBuild(p) {
+			out = append(out, s.listedFrom(p, seen)...)
+		}
 	}
 	return out
 }
@@ -389,6 +410,71 @@ func (s *simulation) failure(t *simTree, in simInstance, err string) {
 		err = strings.ReplaceAll(err, s.disk, "<tree>") // the temporary directory differs per run
 	}
 	t.out["deployed:"+in.chain+"|!error"] = output{value: err}
+	s.claimBeneath(t, in.obj, map[string]bool{})
+}
+
+// claimBeneath records what a deployer that does not run would apply, and what the deployers
+// among that would, all the way down. A failed deployer applies nothing new, but what it applied
+// before stays in the cluster, child deployers included, and they keep deploying: nothing beneath
+// it is applied by hand.
+func (s *simulation) claimBeneath(t *simTree, obj *unstructured.Unstructured, seen map[string]bool) {
+	dir := simAppliesDir(obj)
+	if dir == "" || seen[dir] {
+		return
+	}
+	seen[dir] = true
+	var objs []*unstructured.Unstructured
+	switch {
+	case s.isBuild(dir):
+		t.builds[dir] = struct{}{}
+		objs = s.builtObjects(dir)
+	case simDeployer(obj) == "flux":
+		objs = s.claimFluxPath(t, dir)
+	default:
+		recurse, _, _ := unstructured.NestedBool(obj.Object, "spec", "source", "directory", "recurse")
+		for _, d := range s.docs {
+			rel := strings.TrimPrefix(d.file, dir+"/")
+			if dir == "." {
+				rel = d.file
+			}
+			if within(d.file, dir) && (recurse || !strings.Contains(rel, "/")) {
+				t.docs[d.id] = struct{}{}
+				objs = append(objs, d.obj)
+			}
+		}
+	}
+	for _, o := range objs {
+		if simDeployer(o) != "" {
+			s.claimBeneath(t, o, seen)
+		}
+	}
+}
+
+// builtObjects are the objects the plain build of dir renders.
+func (s *simulation) builtObjects(dir string) []*unstructured.Unstructured {
+	var out []*unstructured.Unstructured
+	for _, o := range s.build(dir) {
+		out = append(out, o.obj)
+	}
+	return out
+}
+
+// claimFluxPath claims what kustomize-controller's generated kustomization of dir lists, and
+// returns the objects of it.
+func (s *simulation) claimFluxPath(t *simTree, dir string) []*unstructured.Unstructured {
+	s.markIntended(t, dir)
+	var objs []*unstructured.Unstructured
+	for b := range t.builds {
+		if b != dir && within(b+"/x", dir) {
+			objs = append(objs, s.builtObjects(b)...)
+		}
+	}
+	for _, d := range s.docs {
+		if _, claimed := t.docs[d.id]; claimed && within(d.file, dir) {
+			objs = append(objs, d.obj)
+		}
+	}
+	return objs
 }
 
 // unobserved records a deployer whose output the model does not compute, with its inputs.
@@ -590,6 +676,9 @@ func (s *simulation) lookup(t *simTree, kind, namespace, name string) *unstructu
 			return o
 		}
 	}
+	if own := s.lookupOwn(t, match); own != nil {
+		return own
+	}
 	for _, dir := range sortedKeys(s.rendered) {
 		for _, o := range s.rendered[dir] {
 			if match(o.obj) {
@@ -600,6 +689,22 @@ func (s *simulation) lookup(t *simTree, kind, namespace, name string) *unstructu
 	for _, d := range s.docs {
 		if match(d.obj) {
 			return d.obj
+		}
+	}
+	return nil
+}
+
+// lookupOwn finds an object in what the tree's own entry renders: a render target applied by hand
+// is one cluster's root, and its bootstrap reads that cluster's objects, the ones the target
+// itself holds, before another cluster's of the same name.
+func (s *simulation) lookupOwn(t *simTree, match func(*unstructured.Unstructured) bool) *unstructured.Unstructured {
+	dir, ok := strings.CutPrefix(t.key, string(KindBuild)+":")
+	if !ok {
+		return nil
+	}
+	for _, o := range s.rendered[dir] {
+		if match(o.obj) {
+			return o.obj
 		}
 	}
 	return nil
@@ -642,6 +747,9 @@ func (s *simulation) argo(t *simTree, in simInstance, app map[string]any) {
 
 // argoSource renders one source of this tree: a kustomization, or a plain directory. It returns
 // the objects, why rendering failed, and whether the model renders the source at all.
+//
+// The type is chosen as the repo server chooses it (GetAppSourceType): the source normalized
+// (NormalizeSource), an explicit type if it names one, else what the folder's top level holds.
 func (s *simulation) argoSource(
 	t *simTree, src map[string]any, app string,
 ) ([]*unstructured.Unstructured, string, bool) {
@@ -654,10 +762,26 @@ func (s *simulation) argoSource(
 		return nil, "", ref // a values-only source
 	}
 	dir := cleanDir(p)
-	if !s.argoRenders(t, src, dir, app) {
+	if !s.argoRenders(src, dir, app) {
 		return nil, "", false
 	}
-	if s.isBuild(dir) {
+	explicit, err := simExplicitType(src)
+	if err != "" {
+		return nil, err, true
+	}
+	if explicit == "" {
+		explicit = s.detectedType(t, dir)
+	}
+	switch explicit {
+	case "Directory":
+		if !s.dirExists(dir) {
+			return nil, "path " + dir + " not found", true
+		}
+		return s.argoDirectory(t, src, dir)
+	case "Kustomize":
+		if !s.isBuild(dir) {
+			return nil, "", false // kustomize over a file the analyzer does not build
+		}
 		t.builds[dir] = struct{}{}
 		var out []*unstructured.Unstructured
 		for _, o := range s.build(dir) {
@@ -668,89 +792,216 @@ func (s *simulation) argoSource(
 		}
 		return out, "", true
 	}
-	if !s.dirExists(dir) {
-		return nil, "path " + dir + " not found", true
-	}
-	objs, failed, rendered := s.argoDirectory(t, src, dir)
-	return objs, failed, rendered
+	return nil, "", false
 }
 
-// argoRenders reports a source of this tree the model renders: no options, overrides, plugin or
-// chart it does not compute.
-func (s *simulation) argoRenders(t *simTree, src map[string]any, dir, app string) bool {
+// simExplicitType is ApplicationSource.ExplicitType after NormalizeSource: kustomize and helm
+// count when they hold any option, directory when it sets recurse, jsonnet, include or exclude,
+// plugin whenever present. More than one is an error.
+func simExplicitType(src map[string]any) (string, string) {
+	var types []string
+	for field, name := range map[string]string{"kustomize": "Kustomize", "helm": "Helm"} {
+		if m, _, _ := unstructured.NestedMap(src, field); len(m) > 0 {
+			types = append(types, name)
+		}
+	}
+	recurse, _, _ := unstructured.NestedBool(src, "directory", "recurse")
+	jsonnet, _, _ := unstructured.NestedMap(src, "directory", "jsonnet")
+	include, _, _ := unstructured.NestedString(src, "directory", "include")
+	exclude, _, _ := unstructured.NestedString(src, "directory", "exclude")
+	if recurse || len(jsonnet) > 0 || include != "" || exclude != "" {
+		types = append(types, "Directory")
+	}
+	if _, plugin := src["plugin"]; plugin {
+		types = append(types, "Plugin")
+	}
+	switch len(types) {
+	case 0:
+		return "", ""
+	case 1:
+		return types[0], ""
+	}
+	sort.Strings(types)
+	return "", "multiple application sources defined: " + strings.Join(types, ",")
+}
+
+// detectedType is discovery.AppType without plugins: the folder's top-level files in walk order,
+// a name ending in Chart.yaml making it Helm and a kustomization file Kustomize, the last one
+// found winning; a folder with neither is a directory.
+func (s *simulation) detectedType(t *simTree, dir string) string {
+	found := "Directory"
+	for _, p := range sortedKeys(s.tree) {
+		if !within(p, dir) || strings.Contains(strings.TrimPrefix(p, dir+"/"), "/") && dir != "." ||
+			dir == "." && strings.Contains(p, "/") {
+			continue
+		}
+		base := path.Base(p)
+		if strings.HasSuffix(base, "Chart.yaml") {
+			found = "Helm"
+			t.charts[dir] = struct{}{}
+		}
+		if base == "kustomization.yaml" || base == "kustomization.yml" || base == "Kustomization" {
+			found = "Kustomize"
+		}
+	}
+	return found
+}
+
+// argoRenders reports a source of this tree the model can render: in this repository, at a
+// literal path, with no .argocd-source override merged over it.
+func (s *simulation) argoRenders(src map[string]any, dir, app string) bool {
 	repo, _, _ := unstructured.NestedString(src, "repoURL")
 	p, _, _ := unstructured.NestedString(src, "path")
-	_, kustomize := src["kustomize"]
-	_, helm := src["helm"]
-	_, plugin := src["plugin"]
-	_, jsonnet, _ := unstructured.NestedFieldNoCopy(src, "directory", "jsonnet")
 	_, override := s.tree[path.Join(dir, ".argocd-source.yaml")]
 	_, appOverride := s.tree[path.Join(dir, ".argocd-source-"+app+".yaml")]
-	_, chartDir := s.tree[path.Join(dir, "Chart.yaml")]
-	if chartDir {
-		t.charts[dir] = struct{}{}
-	}
-	return s.isSelf(repo) && !kustomize && !helm && !plugin && !jsonnet && !override && !appOverride && !chartDir &&
-		!strings.Contains(p, "{{")
+	return s.isSelf(repo) && !override && !appOverride && !strings.Contains(p, "{{")
 }
 
 // argoManifestFile is the files a directory source reads, as the repo server matches them.
 var argoManifestFile = regexp.MustCompile(`^.*\.(yaml|yml|json|jsonnet)$`)
 
-// argoDirectory is what a plain directory source applies: its manifests, the top level only
-// unless directory.recurse is set, filtered by directory.include and directory.exclude. YAML files
-// hold any number of objects, a JSON file one; a .jsonnet file is evaluated, which the model does
-// not do, so a directory holding one is not rendered.
+// argoSkipMarker makes the repo server skip a file of a directory source.
+const argoSkipMarker = "+argocd:skip-file-rendering"
+
+// argoDirectory is what a plain directory source applies (findManifests): its manifests, the top
+// level only unless directory.recurse is set, filtered by directory.exclude and directory.include
+// with Argo CD's own glob library over the path relative to the source (util/glob, no
+// separators: "*" crosses "/"). A file holding the skip marker is left out. A .jsonnet file is
+// evaluated, which the model does not do, so a directory holding one is not rendered. A List is
+// applied item by item, and a List whose items are null not at all (GenerateManifests).
 func (s *simulation) argoDirectory(
 	t *simTree, src map[string]any, dir string,
 ) ([]*unstructured.Unstructured, string, bool) {
-	recurse, _, _ := unstructured.NestedBool(src, "directory", "recurse")
-	include, _, _ := unstructured.NestedString(src, "directory", "include")
-	exclude, _, _ := unstructured.NestedString(src, "directory", "exclude")
 	var out []*unstructured.Unstructured
+	failure := ""
 	for _, p := range sortedKeys(s.tree) {
-		if !within(p, dir) || !argoManifestFile.MatchString(path.Base(p)) {
-			continue
-		}
-		rel := strings.TrimPrefix(p, dir+"/")
-		if dir == "." {
-			rel = p
-		}
-		if (!recurse && strings.Contains(rel, "/")) || (include != "" && !globMatch(include, rel)) ||
-			(exclude != "" && globMatch(exclude, rel)) {
+		if !s.argoSelects(src, dir, p) {
 			continue
 		}
 		if path.Ext(p) == ".jsonnet" {
 			return nil, "", false
 		}
-		objs, failed := s.argoFile(t, p)
-		if failed != "" {
-			return nil, failed, true
+		// The Application claims what the file holds even when the generation fails: Argo CD
+		// leaves what it applied before in place, and nothing else applies it by hand.
+		for _, d := range s.docs {
+			if d.file == p {
+				t.docs[d.id] = struct{}{}
+			}
+		}
+		objs, failed, observed := s.argoFile(t, p)
+		if !observed {
+			return nil, "", false
+		}
+		if failed != "" && failure == "" {
+			failure = failed
 		}
 		out = append(out, objs...)
+	}
+	if failure != "" {
+		return nil, failure, true
+	}
+	return expandLists(out), "", true
+}
+
+// argoSelects reports whether a directory source reads the file p (getPotentiallyValidManifests).
+func (s *simulation) argoSelects(src map[string]any, dir, p string) bool {
+	recurse, _, _ := unstructured.NestedBool(src, "directory", "recurse")
+	include, _, _ := unstructured.NestedString(src, "directory", "include")
+	exclude, _, _ := unstructured.NestedString(src, "directory", "exclude")
+	if !within(p, dir) || !argoManifestFile.MatchString(path.Base(p)) {
+		return false
+	}
+	rel := strings.TrimPrefix(p, dir+"/")
+	if dir == "." {
+		rel = p
+	}
+	return (recurse || !strings.Contains(rel, "/")) && (exclude == "" || !argoGlobMatch(exclude, rel)) &&
+		(include == "" || argoGlobMatch(include, rel)) && !bytes.Contains(s.tree[p], []byte(argoSkipMarker))
+}
+
+// expandLists applies a List item by item, and a List whose items are null not at all.
+func expandLists(objs []*unstructured.Unstructured) []*unstructured.Unstructured {
+	var out []*unstructured.Unstructured
+	for _, obj := range objs {
+		if !obj.IsList() {
+			if items, found := obj.Object["items"]; !found || items != nil {
+				out = append(out, obj)
+			}
+			continue
+		}
+		_ = obj.EachListItem(func(item runtime.Object) error {
+			if u, ok := item.(*unstructured.Unstructured); ok {
+				out = append(out, u)
+			}
+			return nil
+		})
+	}
+	return out
+}
+
+// argoGlobMatch is util/glob.Match: gobwas/glob compiled with no separators. A pattern that does
+// not compile matches nothing.
+func argoGlobMatch(pattern, rel string) bool {
+	g, err := glob.Compile(pattern)
+	return err == nil && g.Match(rel)
+}
+
+// argoFile is what a directory source reads from one manifest file, as getObjsFromYAMLOrJSON
+// reads it, and whether the model knows: a JSON file holds one object; a YAML file is decoded
+// document by document with the Kubernetes YAML-or-JSON decoder. A YAML file that does not decode
+// fails the generation if an object decoded before the error, or if it holds a manifest header;
+// otherwise it is skipped. A JSON file that is not an object with a kind is next tried as an OCI
+// image manifest, after which the repo server appends a partly decoded object: the model does not
+// say what that becomes.
+func (s *simulation) argoFile(t *simTree, p string) ([]*unstructured.Unstructured, string, bool) {
+	content := s.tree[p]
+	if path.Ext(p) == ".json" {
+		obj := &unstructured.Unstructured{}
+		dec := json.NewDecoder(bytes.NewReader(content))
+		if err := dec.Decode(obj); err != nil {
+			var manifest map[string]any
+			if json.Unmarshal(content, &manifest) == nil {
+				return nil, "", false
+			}
+			return nil, "unmarshal " + p + ": " + err.Error(), true
+		}
+		if dec.More() {
+			return nil, "multiple objects in " + p, true
+		}
+		t.docs[string(KindDocument)+":"+docKey(p, obj, 0)] = struct{}{}
+		return []*unstructured.Unstructured{obj}, "", true
+	}
+	out, err := splitYAMLOrJSON(content)
+	if err != nil {
+		if len(out) > 0 || bytes.Contains(content, []byte("apiVersion:")) &&
+			bytes.Contains(content, []byte("kind:")) && bytes.Contains(content, []byte("metadata:")) {
+			return nil, "unmarshal " + p + ": " + err.Error(), true
+		}
+		return nil, "", true // not a manifest: skipped
+	}
+	for i, u := range out {
+		t.docs[string(KindDocument)+":"+docKey(p, u, i)] = struct{}{}
 	}
 	return out, "", true
 }
 
-// argoFile is what a directory source reads from one manifest file: every document of a YAML file,
-// or the one object of a JSON file.
-func (s *simulation) argoFile(t *simTree, p string) ([]*unstructured.Unstructured, string) {
-	if path.Ext(p) == ".json" {
-		obj := &unstructured.Unstructured{}
-		if err := json.Unmarshal(s.tree[p], &obj.Object); err != nil {
-			return nil, "unmarshal " + p + ": " + err.Error()
-		}
-		t.docs[string(KindDocument)+":"+docKey(p, obj, 0)] = struct{}{}
-		return []*unstructured.Unstructured{obj}, ""
-	}
+// splitYAMLOrJSON is the repo server's function of that name: every document of a file decoded
+// with the Kubernetes YAML-or-JSON decoder, the objects read before an error with it.
+func splitYAMLOrJSON(content []byte) ([]*unstructured.Unstructured, error) {
+	dec := kubeyaml.NewYAMLOrJSONDecoder(bytes.NewReader(content), 4096)
 	var out []*unstructured.Unstructured
-	for _, d := range s.docs {
-		if d.file == p {
-			t.docs[d.id] = struct{}{}
-			out = append(out, d.obj)
+	for {
+		u := &unstructured.Unstructured{}
+		if err := dec.Decode(&u); err != nil {
+			if errors.Is(err, io.EOF) {
+				return out, nil
+			}
+			return out, err
+		}
+		if u != nil {
+			out = append(out, u)
 		}
 	}
-	return out, ""
 }
 
 // argoInputs is everything the renderer of a source the model does not compute could read, with
@@ -1050,25 +1301,6 @@ func cleanDir(p string) string {
 }
 
 func within(file, dir string) bool { return dir == "." || strings.HasPrefix(file, dir+"/") }
-
-// globMatch is Argo CD's include and exclude: a glob, or {a,b} alternatives, matched against the
-// file name when the pattern holds no slash.
-func globMatch(pattern, rel string) bool {
-	alts := []string{pattern}
-	if strings.HasPrefix(pattern, "{") && strings.HasSuffix(pattern, "}") {
-		alts = strings.Split(pattern[1:len(pattern)-1], ",")
-	}
-	for _, alt := range alts {
-		subject := rel
-		if !strings.Contains(alt, "/") {
-			subject = path.Base(rel)
-		}
-		if ok, _ := path.Match(alt, subject); ok {
-			return true
-		}
-	}
-	return false
-}
 
 // envsubstNames is every variable Flux's envsubst looks up anywhere in the tree, whole files
 // evaluated: the names a stand-in for a source the tree does not hold sets. A file that does not

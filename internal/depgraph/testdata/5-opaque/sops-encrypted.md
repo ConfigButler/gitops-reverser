@@ -64,6 +64,8 @@ flowchart LR
   end
   n0 -->|"applies: spec.path"| n7
   n1 -->|"applies: spec.path"| n7
+  n10 -.->|"controls-discovery: the source it applies from: this tree or another"| n0
+  n10 -.->|"controls-discovery: the source it applies from: this tree or another"| n1
   n10 -->|"reads: spec.sourceRef (held in the tree)"| n7
   n11 -.->|"may-influence: the deployer's definition"| n0
   n11 -.->|"may-influence: the deployer's definition"| n1

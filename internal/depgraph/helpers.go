@@ -250,6 +250,32 @@ const (
 	faultNoComponentBuild = "no-component-build"
 	// faultTransformKeyWithoutVars keys a carried transform without the variables it substitutes.
 	faultTransformKeyWithoutVars = "transform-key-without-vars"
+	// faultDetectedTypeFirst lets what a folder holds win over a source's explicit directory type.
+	faultDetectedTypeFirst = "detected-type-first"
+	// faultNoTypeFiles forgets that the files whose presence decides a detected type reach the
+	// Application's manifest generation.
+	faultNoTypeFiles = "no-type-files"
+	// faultNoGenerationFailure forgets that a directory file that fails or is skipped decides the
+	// whole manifest generation.
+	faultNoGenerationFailure = "no-generation-failure"
+	// faultBaseNameGlob matches a directory include or exclude against the file name, with "*"
+	// stopping at "/".
+	faultBaseNameGlob = "base-name-glob"
+	// faultNoSkipMarker applies an Argo CD directory file that holds the skip-rendering marker.
+	faultNoSkipMarker = "no-skip-marker"
+	// faultNoMemberFiles reaches a generated kustomization from its members' documents only.
+	faultNoMemberFiles = "no-member-files"
+	// faultNoForcedChildren lets Settle settle what a deployer deploys when whether the deployer
+	// exists changed.
+	faultNoForcedChildren = "no-forced-children"
+	// faultNoSourceBinding forgets that the source a Flux Kustomization applies from decides
+	// whether each object it applies exists.
+	faultNoSourceBinding = "no-source-binding"
+	// faultNamespaceObjectKept leaves a Namespace object's name alone under a targetNamespace.
+	faultNamespaceObjectKept = "namespace-object-kept"
+	// faultNoBootstrapEdges forgets that a bootstrap decides how the other deployers of its
+	// render target run.
+	faultNoBootstrapEdges = "no-bootstrap-edges"
 )
 
 //nolint:gochecknoglobals // a test hook: only TestFaultsAreCaught sets it, one fault at a time

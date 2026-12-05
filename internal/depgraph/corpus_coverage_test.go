@@ -57,6 +57,45 @@ func coverNode(key string) string {
 	return ""
 }
 
+// producerNodes are the nodes that make an output: its producer (producerNode), and for a
+// deployed or unobserved output every deployer above it in its chain. A gap at a deployer is
+// about everything deployed beneath it, which the graph may not even name.
+func producerNodes(key string) []string {
+	p := producerNode(key)
+	out := []string{p}
+	chain, isDeployer := strings.CutPrefix(p, string(KindDeployer)+":")
+	for isDeployer {
+		i := strings.LastIndex(chain, " > ")
+		if i < 0 {
+			break
+		}
+		chain = chain[:i]
+		out = append(out, string(KindDeployer)+":"+chain)
+	}
+	return out
+}
+
+// producerNode is the node that makes an output: the deployer of a deployed or unobserved
+// output (an unrendered chart for an unobserved chart), the build of a rendered one. A gap at it
+// is about every output it makes, those the graph cannot even name included.
+func producerNode(key string) string {
+	kind, rest, _ := strings.Cut(key, ":")
+	switch kind {
+	case "deployed":
+		chain, _, _ := strings.Cut(rest, "|")
+		return string(KindDeployer) + ":" + chain
+	case "rendered":
+		dir, _, _ := strings.Cut(rest, "|")
+		return string(KindBuild) + ":" + dir
+	case "unobserved":
+		if strings.HasPrefix(rest, "chart:") {
+			return rest
+		}
+		return string(KindDeployer) + ":" + rest
+	}
+	return ""
+}
+
 // recheckNode is the node whose reach re-checks an output: its cover node, or for an unobserved
 // output, its deployer.
 func recheckNode(key string) string {
@@ -103,8 +142,9 @@ type mutationResult struct {
 	name  string
 	class coverageClass
 	// changed are the outputs that changed; rechecked the outputs of the tree before that the
-	// graph's reach covers; missed the changed outputs it does not.
-	changed, rechecked, missed []string
+	// graph's reach covers; missed the changed outputs it does not, and no reached gap is about;
+	// excused the changed outputs it does not cover that a reached gap is about.
+	changed, rechecked, missed, excused []string
 	// gap is the first gap a fallback reached: why the graph could not answer.
 	gap string
 	// updateDiff is how the graph Update builds from the graph before differs from New's.
@@ -148,21 +188,26 @@ func measureMutation(g *Graph, before outputSet, beforeFiles []manifestedit.File
 
 	reachedIDs, gaps := Reach(changed, g, gAfter)
 	r := mutationResult{name: m.name}
-	r.compare(before, after, len(gaps) > 0, setOf(reachedIDs))
+	r.compare(before, after, attribute(gaps, g, gAfter), setOf(reachedIDs))
 	r.classify(g.GapsReached(reachedIDs), gaps)
 
 	r.updateDiff = graphDiff(Update(g, beforeFiles, afterFiles, opts), gAfter)
 
 	settledIDs, _, settleGaps := Settle(changed, g, gAfter)
 	s := mutationResult{name: m.name}
-	s.compare(before, after, len(settleGaps) > 0, setOf(settledIDs))
+	s.compare(before, after, attribute(settleGaps, g, gAfter), setOf(settledIDs))
 	s.classify(g.GapsReached(settledIDs), settleGaps)
 	return r, s, true
 }
 
 // compare records the outputs that changed, those the traversal does not cover, and those of the
-// tree before that it re-checks. With a gap reached, nothing is missed: the caller checks in full.
-func (r *mutationResult) compare(before, after outputSet, fallback bool, reached map[string]struct{}) {
+// tree before that it re-checks.
+//
+// A reached gap means the caller checks in full, but only what the gap is about: a changed output
+// the traversal does not cover is excused when a gap is attributed to it (gapAttribution), and
+// counted in excused. A gap somewhere else in the repository excuses nothing: the caller's
+// fallback is scoped (a GitTarget's roots, one window's admission), not the whole tree.
+func (r *mutationResult) compare(before, after outputSet, gaps gapAttribution, reached map[string]struct{}) {
 	for _, key := range sortedKeys(mergeOutputKeys(before, after)) {
 		b, inBefore := before[key]
 		a, inAfter := after[key]
@@ -170,15 +215,74 @@ func (r *mutationResult) compare(before, after outputSet, fallback bool, reached
 			continue
 		}
 		r.changed = append(r.changed, key)
-		if _, ok := reached[coverNode(key)]; !fallback && (coverNode(key) == "" || !ok) {
-			r.missed = append(r.missed, key)
+		if _, ok := reached[coverNode(key)]; coverNode(key) != "" && ok {
+			continue
 		}
+		if gaps.coversAny(append(producerNodes(key), recheckNode(key))...) {
+			r.excused = append(r.excused, key)
+			continue
+		}
+		r.missed = append(r.missed, key)
 	}
 	for _, key := range sortedKeys(before) {
 		if _, ok := reached[recheckNode(key)]; ok {
 			r.rechecked = append(r.rechecked, key)
 		}
 	}
+}
+
+// gapAttribution says which outputs the gaps a traversal reached are about.
+type gapAttribution struct {
+	gapNodes map[string]struct{}
+	// downstream is everything the gap nodes reach, in either graph.
+	downstream map[string]struct{}
+	graphs     []*Graph
+}
+
+// attribute prepares the attribution of the gaps a traversal reached over the graphs it walked.
+func attribute(gaps []Gap, graphs ...*Graph) gapAttribution {
+	a := gapAttribution{gapNodes: map[string]struct{}{}, graphs: graphs}
+	var nodes []string
+	for _, g := range gaps {
+		if _, seen := a.gapNodes[g.Node]; !seen {
+			a.gapNodes[g.Node] = struct{}{}
+			nodes = append(nodes, g.Node)
+		}
+	}
+	if len(nodes) > 0 {
+		down, _ := Reach(nodes, graphs...)
+		a.downstream = setOf(down)
+	}
+	return a
+}
+
+// coversAny reports whether a gap is about any of the given nodes.
+func (a gapAttribution) coversAny(nodes ...string) bool {
+	for _, n := range nodes {
+		if a.covers(n) {
+			return true
+		}
+	}
+	return false
+}
+
+// covers reports whether a gap is about the output whose node is given: the gap's node reaches it
+// (an input the graph cannot read feeds it), or it reaches the gap's node (the deployer or build
+// that makes it is the one the graph cannot compute).
+func (a gapAttribution) covers(node string) bool {
+	if node == "" || len(a.gapNodes) == 0 {
+		return false
+	}
+	if _, ok := a.downstream[node]; ok {
+		return true
+	}
+	down, _ := Reach([]string{node}, a.graphs...)
+	for _, n := range down {
+		if _, ok := a.gapNodes[n]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 // classify sorts the result: existing are the gaps of the tree before the change that it reaches,

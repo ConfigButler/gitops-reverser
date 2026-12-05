@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gobwas/glob"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -66,6 +67,7 @@ func TestCorpus(t *testing.T) {
 // -update.
 func checkGolden(t *testing.T, golden string, got []byte) {
 	t.Helper()
+	require.NotContains(t, string(got), "\x00", "%s: a NUL makes Git treat the file as binary", golden)
 	if *update {
 		require.NoError(t, os.MkdirAll(filepath.Dir(golden), 0o755))
 		require.NoError(t, os.WriteFile(golden, got, 0o600))
@@ -238,11 +240,27 @@ func TestExplain(t *testing.T) {
 	assert.Nil(t, g.Explain("file:nothing", "file:else"))
 }
 
-func TestArgoGlob(t *testing.T) {
+// The graph's own reading of Argo CD's include and exclude agrees with the library Argo CD
+// matches them with (util/glob: gobwas/glob, no separators) on every pattern and path here: "*"
+// crosses "/", a pattern without a slash does not match a file in a subfolder by name, classes,
+// alternatives (nested), escapes, and patterns that do not compile.
+func TestArgoGlob_MatchesArgoCDGlobLibrary(t *testing.T) {
 	assert.True(t, argoGlob("", "a.yaml", true))
 	assert.False(t, argoGlob("", "a.yaml", false))
-	assert.True(t, argoGlob("{*.yml,*.yaml}", "sub/a.yaml", false))
-	assert.False(t, argoGlob("sub/*.json", "sub/a.yaml", false))
+	patterns := []string{
+		"*.yaml", "a.yaml", "sub/*", "sub/*.json", "*/a.yaml", "**/a.yaml", "{*.yml,*.yaml}", "{a,sub/{b,c}}.yaml",
+		"?.yaml", "[ab].yaml", "[!ab].yaml", "[a-c].yaml", "sub/[!x]*", "a\\*.yaml", "*", "[", "{a,b", "a\\",
+		"*.{yaml,json}", "*b*",
+	}
+	paths := []string{"a.yaml", "b.yaml", "d.yaml", "a*.yaml", "sub/a.yaml", "sub/b.yaml", "sub/c.json",
+		"sub/deep/a.yaml", "x/sub/a.yaml", "ab.yaml", "a.yml", "c.json", "sub/x.yaml"}
+	for _, pattern := range patterns {
+		g, err := glob.Compile(pattern)
+		for _, rel := range paths {
+			want := err == nil && g.Match(rel)
+			assert.Equal(t, want, argoGlob(pattern, rel, false), "pattern %q, path %q", pattern, rel)
+		}
+	}
 }
 
 // ChangedNodes addresses a change at the document when it can, and at the file when it cannot.

@@ -200,11 +200,28 @@ flowchart LR
   n36 -->|"produces"| n73
   n37 -->|"produces"| n71
   n38 -->|"produces"| n77
+  n39 -.->|"controls-discovery: the source it applies from: this tree or another"| n0
+  n39 -.->|"controls-discovery: the source it applies from: this tree or another"| n1
+  n39 -.->|"controls-discovery: the source it applies from: this tree or another"| n10
+  n39 -.->|"controls-discovery: the source it applies from: this tree or another"| n11
+  n39 -.->|"controls-discovery: the source it applies from: this tree or another"| n12
+  n39 -.->|"controls-discovery: the source it applies from: this tree or another"| n13
+  n39 -.->|"controls-discovery: the source it applies from: this tree or another"| n14
+  n39 -.->|"controls-discovery: the source it applies from: this tree or another"| n2
   n39 -->|"reads: spec.sourceRef (held in the tree)"| n29
+  n39 -.->|"controls-discovery: the source it applies from: this tree or another"| n3
   n39 -->|"reads: spec.sourceRef (held in the tree)"| n30
   n39 -->|"reads: spec.sourceRef (held in the tree)"| n32
   n39 -->|"reads: spec.sourceRef (held in the tree)"| n34
+  n39 -.->|"controls-discovery: the source it applies from: this tree or another"| n4
+  n39 -.->|"controls-discovery: the source it applies from: this tree or another"| n5
+  n39 -.->|"controls-discovery: the source it applies from: this tree or another"| n6
+  n39 -.->|"controls-discovery: the source it applies from: this tree or another"| n7
+  n39 -.->|"controls-discovery: applied by a deployer: applied by hand without …"| n70
   n39 -->|"produces"| n72
+  n39 -.->|"controls-discovery: the source it applies from: this tree or another"| n8
+  n39 -.->|"controls-discovery: applied by a deployer: applied by hand without …"| n80
+  n39 -.->|"controls-discovery: the source it applies from: this tree or another"| n9
   n4 -->|"applies: spec.path"| n32
   n4 -->|"produces: declares"| n33
   n40 -->|"produces"| n74
@@ -253,6 +270,9 @@ flowchart LR
   n74 -.->|"may-influence: the deployer's definition"| n13
   n74 -.->|"may-influence: the deployer's definition"| n14
   n74 -->|"produces: declares"| n29
+  n74 -.->|"controls-discovery: the bootstrap: a root of its own without it"| n73
+  n74 -.->|"controls-discovery: the bootstrap: a root of its own without it"| n75
+  n74 -.->|"controls-discovery: the bootstrap: a root of its own without it"| n76
   n74 -.->|"may-influence: the deployer's definition"| n8
   n74 -.->|"may-influence: the deployer's definition"| n9
   n75 -->|"produces: applied"| n12

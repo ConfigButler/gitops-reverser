@@ -1,0 +1,69 @@
+The bootstrap Kustomization is removed from the cluster root
+With a bootstrap, the root's other Kustomizations run as its children; without it, each runs as
+a root of the render target. No declaration of theirs changes, but every object they apply now
+belongs to another chain, so Settle must not settle their declarations. Found once a gap
+elsewhere no longer excused every miss (flux-helmrelease, remove the bootstrap's document).
+-- options --
+self: https://example.org/self.git
+-- expect --
+changed: build:clusters/prod > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps|ConfigMap||web
+changed: flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps|ConfigMap||web
+fallback: no
+-- clusters/prod/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [flux-system, apps.yaml]
+-- clusters/prod/flux-system/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [namespace.yaml, sync.yaml]
+-- clusters/prod/flux-system/namespace.yaml --
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: flux-system
+-- clusters/prod/flux-system/sync.yaml --
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: flux-system
+  namespace: flux-system
+spec:
+  url: https://example.org/self.git
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: flux-system
+  namespace: flux-system
+spec:
+  path: ./clusters/prod
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+-- clusters/prod/apps.yaml --
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: apps
+  namespace: flux-system
+spec:
+  path: ./apps
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+-- apps/web.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: web
+data:
+  color: red
+-- commit: clusters/prod/flux-system/sync.yaml --
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: flux-system
+  namespace: flux-system
+spec:
+  url: https://example.org/self.git

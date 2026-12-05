@@ -22,44 +22,71 @@ flowchart LR
   classDef reached fill:#fb923c,stroke:#9a3412,stroke-width:2px,color:#0f172a
   classDef missed fill:#ffffff,stroke:#dc2626,stroke-width:3px,stroke-dasharray:6 3,color:#991b1b
   subgraph git["Git tree: files and the documents they hold"]
-    n20["apps/"]:::file
-    n21["apps/backend/"]:::file
-    subgraph n22["apps/backend/deployment.yaml"]
-      n11["Deployment backend/backend"]:::doc
+    n25["apps/"]:::file
+    n26["apps/backend/"]:::file
+    n27["apps/backend/Chart.yaml"]:::file
+    n28["apps/backend/Kustomization"]:::file
+    subgraph n29["apps/backend/deployment.yaml"]
+      n16["Deployment backend/backend"]:::doc
     end
-    subgraph n23["apps/backend/service.yaml"]
-      n12["Service backend/backend"]:::doc
+    n30["apps/backend/kustomization.yaml"]:::file
+    n31["apps/backend/kustomization.yml"]:::file
+    subgraph n32["apps/backend/service.yaml"]
+      n17["Service backend/backend"]:::doc
     end
-    n24["apps/empty/"]:::file
-    n25["apps/frontend/"]:::file
-    subgraph n26["apps/frontend/deployment.yaml"]
-      n13["Deployment frontend/frontend"]:::doc
+    n33["apps/empty/"]:::file
+    n34["apps/empty/Chart.yaml"]:::file
+    n35["apps/empty/Kustomization"]:::file
+    n36["apps/empty/kustomization.yaml"]:::file
+    n37["apps/empty/kustomization.yml"]:::file
+    n38["apps/frontend/"]:::file
+    n39["apps/frontend/Chart.yaml"]:::file
+    n40["apps/frontend/Kustomization"]:::file
+    subgraph n41["apps/frontend/deployment.yaml"]
+      n18["Deployment frontend/frontend"]:::doc
     end
-    subgraph n27["apps/frontend/service.yaml"]
-      n14["Service frontend/frontend"]:::doc
+    n42["apps/frontend/kustomization.yaml"]:::file
+    n43["apps/frontend/kustomization.yml"]:::file
+    subgraph n44["apps/frontend/service.yaml"]
+      n19["Service frontend/frontend"]:::doc
     end
-    n28["apps/platform/"]:::file
-    subgraph n29["apps/platform/monitoring/deployment.yaml"]
-      n15["Deployment platform/monitoring"]:::doc
+    n45["apps/platform/"]:::file
+    n46["apps/platform/Chart.yaml"]:::file
+    n47["apps/platform/Kustomization"]:::file
+    n48["apps/platform/kustomization.yaml"]:::file
+    n49["apps/platform/kustomization.yml"]:::file
+    subgraph n50["apps/platform/monitoring/deployment.yaml"]
+      n20["Deployment platform/monitoring"]:::doc
     end
-    subgraph n30["apps/platform/monitoring/service.yaml"]
-      n16["Service platform/monitoring"]:::doc
+    subgraph n51["apps/platform/monitoring/service.yaml"]
+      n21["Service platform/monitoring"]:::doc
     end
-    n31["apps/worker/"]:::file
-    subgraph n32["apps/worker/deployment.yaml"]
-      n17["Deployment worker/worker"]:::doc
+    n52["apps/worker/"]:::file
+    n53["apps/worker/Chart.yaml"]:::file
+    n54["apps/worker/Kustomization"]:::file
+    subgraph n55["apps/worker/deployment.yaml"]
+      n22["Deployment worker/worker"]:::doc
     end
-    subgraph n33["bootstrap/applicationset.yaml"]
-      n18["ApplicationSet argocd/apps"]:::doc
+    n56["apps/worker/kustomization.yaml"]:::file
+    n57["apps/worker/kustomization.yml"]:::file
+    subgraph n58["bootstrap/applicationset.yaml"]
+      n23["ApplicationSet argocd/apps"]:::doc
     end
   end
+  subgraph builds["Builds and charts"]
+    n5["kustomize build<br/>bootstrap/applicationset.yaml#35;ApplicationSet.argoproj.io/argocd/apps[apps/backend] (manifest generation)"]:::build
+    n6["kustomize build<br/>bootstrap/applicationset.yaml#35;ApplicationSet.argoproj.io/argocd/apps[apps/empty] (manifest generation)"]:::build
+    n7["kustomize build<br/>bootstrap/applicationset.yaml#35;ApplicationSet.argoproj.io/argocd/apps[apps/frontend] (manifest generation)"]:::build
+    n8["kustomize build<br/>bootstrap/applicationset.yaml#35;ApplicationSet.argoproj.io/argocd/apps[apps/platform] (manifest generation)"]:::build
+    n9["kustomize build<br/>bootstrap/applicationset.yaml#35;ApplicationSet.argoproj.io/argocd/apps[apps/worker] (manifest generation)"]:::build
+  end
   subgraph deployers["Deployers and GitTargets: what reads the tree"]
-    n5["deployer: ApplicationSet argocd/apps<br/>bootstrap/applicationset.yaml"]:::deployer
-    n6["deployer: ApplicationSet argocd/apps[apps/backend]<br/>bootstrap/applicationset.yaml"]:::deployer
-    n7["deployer: ApplicationSet argocd/apps[apps/empty]<br/>bootstrap/applicationset.yaml"]:::deployer
-    n8["deployer: ApplicationSet argocd/apps[apps/frontend]<br/>bootstrap/applicationset.yaml"]:::deployer
-    n9["deployer: ApplicationSet argocd/apps[apps/platform]<br/>bootstrap/applicationset.yaml"]:::deployer
-    n10["deployer: ApplicationSet argocd/apps[apps/worker]<br/>bootstrap/applicationset.yaml"]:::deployer
+    n10["deployer: ApplicationSet argocd/apps<br/>bootstrap/applicationset.yaml"]:::deployer
+    n11["deployer: ApplicationSet argocd/apps[apps/backend]<br/>bootstrap/applicationset.yaml"]:::deployer
+    n12["deployer: ApplicationSet argocd/apps[apps/empty]<br/>bootstrap/applicationset.yaml"]:::deployer
+    n13["deployer: ApplicationSet argocd/apps[apps/frontend]<br/>bootstrap/applicationset.yaml"]:::deployer
+    n14["deployer: ApplicationSet argocd/apps[apps/platform]<br/>bootstrap/applicationset.yaml"]:::deployer
+    n15["deployer: ApplicationSet argocd/apps[apps/worker]<br/>bootstrap/applicationset.yaml"]:::deployer
   end
   subgraph output["Output: what gets applied"]
     n0["Deployment backend/backend<br/>applied by ApplicationSet argocd/apps[apps/backend]"]:::applied
@@ -67,36 +94,66 @@ flowchart LR
     n2["Deployment frontend/frontend<br/>applied by ApplicationSet argocd/apps[apps/frontend]"]:::applied
     n3["Service frontend/frontend<br/>applied by ApplicationSet argocd/apps[apps/frontend]"]:::applied
     n4["Deployment worker/worker<br/>applied by ApplicationSet argocd/apps[apps/worker]"]:::applied
-    n19["expanded: ApplicationSet argocd/apps<br/>bootstrap/applicationset.yaml"]:::expanded
+    n24["expanded: ApplicationSet argocd/apps<br/>bootstrap/applicationset.yaml"]:::expanded
   end
-  n0 -->|"applies: spec.source"| n6
-  n1 -->|"applies: spec.source"| n6
-  n11 -->|"produces: applied"| n0
-  n12 -->|"produces: applied"| n1
-  n13 -->|"produces: applied"| n2
-  n14 -->|"produces: applied"| n3
-  n17 -->|"produces: applied"| n4
-  n18 -.->|"may-influence: the deployer's definition"| n0
-  n18 -.->|"may-influence: the deployer's definition"| n1
-  n18 -.->|"may-influence: the deployer's definition"| n2
-  n18 -.->|"may-influence: the deployer's definition"| n3
-  n18 -.->|"may-influence: the deployer's definition"| n4
-  n18 -->|"produces: declares"| n5
-  n19 -->|"produces: spec.generators directories apps/worker"| n10
-  n19 -->|"produces: spec.generators directories apps/backend"| n6
-  n19 -->|"produces: spec.generators directories apps/empty"| n7
-  n19 -->|"produces: spec.generators directories apps/frontend"| n8
-  n19 -->|"produces: spec.generators directories apps/platform"| n9
-  n2 -->|"applies: spec.source"| n8
-  n20 -.->|"controls-discovery: spec.generators[0].git.directories apps/* (a ne…"| n19
-  n21 -.->|"controls-discovery: source[0] directory membership<br/>controls-discovery: spec.generators directories (the directory exis…"| n6
-  n24 -.->|"controls-discovery: source[0] directory membership<br/>controls-discovery: spec.generators directories (the directory exis…"| n7
-  n25 -.->|"controls-discovery: source[0] directory membership<br/>controls-discovery: spec.generators directories (the directory exis…"| n8
-  n28 -.->|"controls-discovery: source[0] directory membership<br/>controls-discovery: spec.generators directories (the directory exis…"| n9
-  n3 -->|"applies: spec.source"| n8
-  n31 -.->|"controls-discovery: source[0] directory membership<br/>controls-discovery: spec.generators directories (the directory exis…"| n10
-  n4 -->|"applies: spec.source"| n10
-  n5 -->|"produces: generated Applications"| n19
+  n0 -->|"applies: spec.source"| n11
+  n1 -->|"applies: spec.source"| n11
+  n10 -->|"produces: generated Applications"| n24
+  n16 -->|"produces: applied"| n0
+  n17 -->|"produces: applied"| n1
+  n18 -->|"produces: applied"| n2
+  n19 -->|"produces: applied"| n3
+  n2 -->|"applies: spec.source"| n13
+  n22 -->|"produces: applied"| n4
+  n23 -.->|"may-influence: the deployer's definition"| n0
+  n23 -.->|"may-influence: the deployer's definition"| n1
+  n23 -->|"produces: declares"| n10
+  n23 -.->|"may-influence: the deployer's definition"| n2
+  n23 -.->|"may-influence: the deployer's definition"| n3
+  n23 -.->|"may-influence: the deployer's definition"| n4
+  n24 -->|"produces: spec.generators directories apps/backend"| n11
+  n24 -->|"produces: spec.generators directories apps/empty"| n12
+  n24 -->|"produces: spec.generators directories apps/frontend"| n13
+  n24 -->|"produces: spec.generators directories apps/platform"| n14
+  n24 -->|"produces: spec.generators directories apps/worker"| n15
+  n25 -.->|"controls-discovery: spec.generators[0].git.directories apps/* (a ne…"| n24
+  n26 -.->|"controls-discovery: source[0] directory membership<br/>controls-discovery: spec.generators directories (the directory exis…"| n11
+  n27 -.->|"controls-discovery: source[0] type: a directory while Chart.yaml is…"| n5
+  n28 -.->|"controls-discovery: source[0] type: a directory while Kustomization…"| n5
+  n3 -->|"applies: spec.source"| n13
+  n30 -.->|"controls-discovery: source[0] type: a directory while kustomization…"| n5
+  n31 -.->|"controls-discovery: source[0] type: a directory while kustomization…"| n5
+  n33 -.->|"controls-discovery: source[0] directory membership<br/>controls-discovery: spec.generators directories (the directory exis…"| n12
+  n34 -.->|"controls-discovery: source[0] type: a directory while Chart.yaml is…"| n6
+  n35 -.->|"controls-discovery: source[0] type: a directory while Kustomization…"| n6
+  n36 -.->|"controls-discovery: source[0] type: a directory while kustomization…"| n6
+  n37 -.->|"controls-discovery: source[0] type: a directory while kustomization…"| n6
+  n38 -.->|"controls-discovery: source[0] directory membership<br/>controls-discovery: spec.generators directories (the directory exis…"| n13
+  n39 -.->|"controls-discovery: source[0] type: a directory while Chart.yaml is…"| n7
+  n4 -->|"applies: spec.source"| n15
+  n40 -.->|"controls-discovery: source[0] type: a directory while Kustomization…"| n7
+  n42 -.->|"controls-discovery: source[0] type: a directory while kustomization…"| n7
+  n43 -.->|"controls-discovery: source[0] type: a directory while kustomization…"| n7
+  n45 -.->|"controls-discovery: source[0] directory membership<br/>controls-discovery: spec.generators directories (the directory exis…"| n14
+  n46 -.->|"controls-discovery: source[0] type: a directory while Chart.yaml is…"| n8
+  n47 -.->|"controls-discovery: source[0] type: a directory while Kustomization…"| n8
+  n48 -.->|"controls-discovery: source[0] type: a directory while kustomization…"| n8
+  n49 -.->|"controls-discovery: source[0] type: a directory while kustomization…"| n8
+  n5 -.->|"controls-discovery: applied as one set"| n0
+  n5 -.->|"controls-discovery: applied as one set"| n1
+  n5 -.->|"controls-discovery: manifest generation fails as one"| n11
+  n52 -.->|"controls-discovery: source[0] directory membership<br/>controls-discovery: spec.generators directories (the directory exis…"| n15
+  n53 -.->|"controls-discovery: source[0] type: a directory while Chart.yaml is…"| n9
+  n54 -.->|"controls-discovery: source[0] type: a directory while Kustomization…"| n9
+  n56 -.->|"controls-discovery: source[0] type: a directory while kustomization…"| n9
+  n57 -.->|"controls-discovery: source[0] type: a directory while kustomization…"| n9
+  n6 -.->|"controls-discovery: manifest generation fails as one"| n12
+  n7 -.->|"controls-discovery: manifest generation fails as one"| n13
+  n7 -.->|"controls-discovery: applied as one set"| n2
+  n7 -.->|"controls-discovery: applied as one set"| n3
+  n8 -.->|"controls-discovery: manifest generation fails as one"| n14
+  n9 -.->|"controls-discovery: manifest generation fails as one"| n15
+  n9 -.->|"controls-discovery: applied as one set"| n4
 ```
 
 ## Shared sources

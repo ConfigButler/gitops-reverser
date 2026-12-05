@@ -1,0 +1,60 @@
+One document of a multi-document file breaks, and is removed
+A YAML file whose second document does not decode fails the generation, header or not: an
+object decoded before the error, so the file is a manifest the user broke. Commit 1 appends a
+document that is not an object; commit 2 removes it again.
+-- options --
+self: https://example.org/self.git
+-- expect --
+changed: |!error
+changed: ConfigMap|shop|first
+changed: ConfigMap|shop|second
+fallback: no
+-- expect 2 --
+changed: |!error
+changed: ConfigMap|shop|first
+changed: ConfigMap|shop|second
+fallback: no
+-- app.yaml --
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: app
+  namespace: argocd
+spec:
+  source:
+    repoURL: https://example.org/self.git
+    path: manifests
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: shop
+-- manifests/a.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: first
+data:
+  color: red
+-- manifests/b.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: second
+data:
+  color: blue
+-- commit: manifests/a.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: first
+data:
+  color: red
+---
+- just
+- a list
+-- commit 2: manifests/a.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: first
+data:
+  color: red

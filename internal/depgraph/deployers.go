@@ -5,6 +5,7 @@ package depgraph
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"path"
 	"regexp"
@@ -135,6 +136,8 @@ type instance struct {
 	// parent deployer applies.
 	decl string
 	obj  *unstructured.Unstructured
+	// source is the node of the source the deployer applies from, once it runs.
+	source string
 	// near is the file references resolve near: a stand-in for the deployment context.
 	near   string
 	depth  int
@@ -161,8 +164,14 @@ type entryTree struct {
 	sets map[string]string
 }
 
+// applies records that the running deployer applies key. What keeps key from being an entry is
+// the deployer's declaration and, when it has one, the source it applies from: a deployer bound
+// to another tree applies none of this one (addEntryPromotions).
 func (t *entryTree) applies(m map[string][]string, key string) {
 	m[key] = append(m[key], t.in.decl)
+	if t.in.source != "" && !fault(faultNoSourceBinding) {
+		m[key] = append(m[key], t.in.source)
+	}
 }
 
 // addDeployers draws every deployer of the tree.
@@ -296,7 +305,9 @@ func (b *builder) deployerEntries() []entry {
 				idents: []string{identity(obj)},
 			})
 		}
+		all := e.instances
 		e.instances = selfApplying(dir, e.instances)
+		b.bootstrapDecides(all, e.instances)
 		if len(e.instances) > 0 {
 			out = append(out, e)
 		}
@@ -319,6 +330,23 @@ func selfApplying(dir string, instances []instance) []instance {
 		return instances
 	}
 	return out
+}
+
+// bootstrapDecides draws, for a render target with a bootstrap, that the bootstrap decides how
+// every other deployer the target renders runs: as the bootstrap's child, or without it as a root
+// of its own. Removing the bootstrap, or pointing it elsewhere, changes the chain of each, and
+// with it every object it applies, although no declaration changed.
+func (b *builder) bootstrapDecides(all, kept []instance) {
+	if len(kept) == len(all) || fault(faultNoBootstrapEdges) {
+		return
+	}
+	for _, boot := range kept {
+		for _, in := range all {
+			if in.decl != boot.decl && appliesDir(in.obj) != appliesDir(boot.obj) {
+				b.g.edge(boot.decl, in.decl, EdgeControlsDiscovery, "the bootstrap: a root of its own without it")
+			}
+		}
+	}
 }
 
 // appliesDir is the directory of this tree a Flux Kustomization or an Argo CD Application names
@@ -605,6 +633,9 @@ type transform struct {
 	switchable bool
 	// decryptKey is the node of the SOPS key that decrypts encrypted objects.
 	decryptKey string
+	// source is the node of the source a deployer applies from: it decides whether each applied
+	// object exists at all, since a source bound elsewhere applies none of this tree.
+	source string
 	// params are the transform's own inputs, beyond the object and the variables it uses: an
 	// applied object is unchanged when its object, its variables and these are.
 	params string
@@ -725,6 +756,9 @@ func (b *builder) applyOne(in instance, dep, o string, src *unstructured.Unstruc
 	if set, ok := b.cur.sets[o]; ok && !fault(faultNoGeneratedSet) {
 		b.g.edge(set, a, EdgeControlsDiscovery, "applied as one set")
 	}
+	if xf.source != "" && !fault(faultNoSourceBinding) {
+		b.g.edge(xf.source, a, EdgeControlsDiscovery, "the source it applies from: this tree or another")
+	}
 	if !fault(faultTransformsOnRendered) {
 		b.g.edge(in.decl, a, EdgeMayInfluence, "the deployer's definition")
 	} else {
@@ -828,9 +862,7 @@ func (b *builder) child(parent instance, a string, eff *unstructured.Unstructure
 // identity are read from it.
 func (b *builder) effective(src *unstructured.Unstructured, xf transform) (*unstructured.Unstructured, bool) {
 	eff := &unstructured.Unstructured{Object: copyObject(src.Object)}
-	if xf.namespace != "" && namespaced(eff) && (!xf.fillOnly || eff.GetNamespace() == "") {
-		eff.SetNamespace(xf.namespace)
-	}
+	xf.setNamespace(eff)
 	if xf.substitute && xf.runs != runsNever && !optedOut(eff) && holdsDollar(eff.Object) {
 		out, ok := substituteVars(eff, xf.vars, len(xf.unresolved) == 0)
 		if !ok {
@@ -839,6 +871,22 @@ func (b *builder) effective(src *unstructured.Unstructured, xf transform) (*unst
 		eff = out
 	}
 	return eff, true
+}
+
+// setNamespace sets the transform's namespace on an object: on every namespaced one, or with
+// fillOnly on one without a namespace. kustomize's namespace transformer, which
+// kustomize-controller's targetNamespace runs, also renames a Namespace object to the namespace it
+// sets; Argo CD's destination (fillOnly) does not.
+func (xf transform) setNamespace(eff *unstructured.Unstructured) {
+	if xf.namespace == "" {
+		return
+	}
+	if namespaced(eff) && (!xf.fillOnly || eff.GetNamespace() == "") {
+		eff.SetNamespace(xf.namespace)
+	}
+	if !xf.fillOnly && eff.GetKind() == "Namespace" && eff.GetAPIVersion() == "v1" && !fault(faultNamespaceObjectKept) {
+		eff.SetName(xf.namespace)
+	}
 }
 
 // fluxKustomization: a Flux Kustomization builds spec.path of its source, then substitutes,
@@ -855,6 +903,7 @@ func (b *builder) fluxKustomization(in instance) {
 	}
 	src, inTree := b.objectRef(srcKind, srcNS, srcName)
 	b.g.edge(src, dep, EdgeReads, "spec.sourceRef"+refNote(inTree))
+	b.cur.in.source = src
 
 	var outputs []string
 	if b.sourceIsSelf(srcKind, srcNS, srcName) {
@@ -869,6 +918,7 @@ func (b *builder) fluxKustomization(in instance) {
 		b.opaque(dep, "out-of-tree source")
 	}
 	xf := b.fluxTransform(dep, spec, ns)
+	xf.source = src
 	b.remoteCluster(dep, spec, ns)
 	b.applyAll(in, dep, outputs, xf)
 }
@@ -1085,12 +1135,17 @@ func (b *builder) applyFluxPath(dep, dir string, components []string, ignoreMiss
 
 // invalidMembers records a gap at a generated kustomization holding a YAML file Flux cannot
 // decode as objects: Flux decodes every manifest under the path, and one that fails fails the
-// whole build, which the graph does not run.
+// whole build, which the graph does not run. Every member file reaches the set, not only its
+// documents: a document that does not decode is not a node, so a file that gains one changes no
+// document the graph holds.
 func (b *builder) invalidMembers(set, dir string) {
 	for _, f := range b.files {
 		p := filepathToSlash(f.Path)
 		if !under(p, dir) || !isYAMLPath(p) || b.coveredByKustomization(p, dir) {
 			continue
+		}
+		if !fault(faultNoMemberFiles) {
+			b.g.edge(b.g.node(KindFile, p), set, EdgeMayInfluence, "a member file of the generated kustomization")
 		}
 		for _, body := range documentBodies(f.Content) {
 			var obj map[string]any
@@ -1346,6 +1401,14 @@ func (b *builder) argoApplication(in instance, dep string, app map[string]any) {
 	for i, src := range sources {
 		outputs = append(outputs, b.argoSource(dep, src, refs, fmt.Sprintf("source[%d]", i))...)
 	}
+	// A directory source drew the manifest generation: what fails it fails every source.
+	if gen := argoGenerationID(dep); b.g.Nodes[gen] != "" {
+		for _, o := range outputs {
+			if _, inSet := b.cur.sets[o]; !inSet {
+				b.cur.sets[o] = gen
+			}
+		}
+	}
 	dest := nested(spec, "destination")
 	b.argoDestination(dep, dest)
 	raw, _ := yaml.Marshal(spec)
@@ -1484,54 +1547,295 @@ func (b *builder) argoValueFile(dep, entry, srcPath string, refs map[string]stri
 }
 
 // argoPath lists what an Application applies from a path of this tree: a kustomize build, a
-// chart, or a plain directory (argoDirectory).
+// chart, or a plain directory (argoDirectory). Argo CD normalizes the source first (zero options
+// are dropped), then an explicit type wins over what the folder holds; only without one does it
+// look: a kustomization file makes a kustomize build, else a file named *Chart.yaml a chart, else
+// a directory (reposerver/repository/repository.go, GetAppSourceType; util/app/discovery).
 func (b *builder) argoPath(dep, dir string, src map[string]any, field string) []string {
 	b.argoSourceOverrides(dep, dir)
-	if _, ok := b.builds[dir]; ok {
-		ignoreMissing, _, _ := unstructured.NestedBool(src, "kustomize", "ignoreMissingComponents")
-		return b.applyBuildOrComponents(dep, dir, nestedStringList(src, "kustomize", "components"), ignoreMissing,
-			field+".path", field+".kustomize.components")
+	explicit, many := argoExplicitTypes(src)
+	if len(many) > 1 {
+		b.g.gapf(dep, "%s: %s sets %s; Argo CD refuses a source of more than one type", dep, field,
+			strings.Join(many, " and "))
+		return nil
 	}
-	if b.isChart(dir) {
-		b.g.edge("chart:"+dir, dep, EdgeReads, field+".path")
-		b.opaque(dep, field+" chart render")
+	if explicit != "directory" || fault(faultDetectedTypeFirst) {
+		if out, detected := b.argoDetected(dep, dir, src, field); detected {
+			return out
+		}
+	}
+	if explicit == "plugin" {
+		return nil // argoSourceOptions draws the plugin, which may read anything
+	}
+	if explicit == "kustomize" || explicit == "helm" {
+		b.g.gapf(dep, "%s: %s renders %q as %s, which it does not hold", dep, field, dir, explicit)
 		return nil
 	}
 	if !b.dirExists(dir) {
 		b.g.gapf(dep, "%s: %s.path %q is not in the tree", dep, field, dir)
 		return nil
 	}
-	return b.argoDirectory(dep, dir, src, field)
+	return b.argoDirectory(dep, dir, src, field, explicit == "")
+}
+
+// argoDetected lists what a source of a kustomize build or a chart applies, and reports whether
+// the folder is one: what Argo CD detects when no type is explicit, or what an explicit
+// kustomize or helm type renders.
+func (b *builder) argoDetected(dep, dir string, src map[string]any, field string) ([]string, bool) {
+	if _, ok := b.builds[dir]; ok {
+		ignoreMissing, _, _ := unstructured.NestedBool(src, "kustomize", "ignoreMissingComponents")
+		return b.applyBuildOrComponents(dep, dir, nestedStringList(src, "kustomize", "components"), ignoreMissing,
+			field+".path", field+".kustomize.components"), true
+	}
+	if b.isChart(dir) {
+		b.g.edge("chart:"+dir, dep, EdgeReads, field+".path")
+		b.opaque(dep, field+" chart render")
+		return nil, true
+	}
+	return nil, false
+}
+
+// argoExplicitTypes is the type a source names after Argo CD's normalization
+// (util/argo/argo.go, NormalizeSource; ApplicationSource.ExplicitType): kustomize and helm count
+// when they set any option, directory when it sets recurse, jsonnet, include or exclude, plugin
+// whenever it is present. More than one fails the Application; their names are returned.
+func argoExplicitTypes(src map[string]any) (string, []string) {
+	var types []string
+	if opts := nested(src, "kustomize"); len(opts) > 0 {
+		types = append(types, "kustomize")
+	}
+	if opts := nested(src, "helm"); len(opts) > 0 {
+		types = append(types, "helm")
+	}
+	dir := nested(src, "directory")
+	recurse, _, _ := unstructured.NestedBool(dir, "recurse")
+	jsonnet := nested(dir, "jsonnet")
+	if recurse || len(jsonnet) > 0 || nestedStr(dir, "include") != "" || nestedStr(dir, "exclude") != "" {
+		types = append(types, "directory")
+	}
+	if _, found := src["plugin"]; found {
+		types = append(types, "plugin")
+	}
+	if len(types) == 1 {
+		return types[0], types
+	}
+	return "", types
+}
+
+// argoTypeFiles are the files whose presence at the top of a source's folder decides the type
+// Argo CD detects: a kustomization (kustomize's three names), or a chart.
+func argoTypeFiles() []string {
+	return []string{"kustomization.yaml", "kustomization.yml", "Kustomization", "Chart.yaml"}
 }
 
 // argoDirectory lists what a plain directory source applies: the manifests it selects, the top
 // level only unless directory.recurse is set, filtered by directory.include and directory.exclude.
-func (b *builder) argoDirectory(dep, dir string, src map[string]any, field string) []string {
-	recurse, _, _ := unstructured.NestedBool(src, "directory", "recurse")
-	include := nestedStr(src, "directory", "include")
-	exclude := nestedStr(src, "directory", "exclude")
+//
+// The repo server generates the Application's manifests as one: a selected file that does not
+// decode fails every source of the Application. The graph draws that as the Application's
+// generation node (argoGeneration), which every object it applies hangs off. A file reaches it
+// when its decoding decides more than its own documents: it fails, it is skipped, or it holds
+// something the graph does not read as documents. When the type was detected, the files whose
+// presence decides it reach it too: renaming a kustomization turns a kustomize build into a
+// directory, which then applies files the build only read.
+func (b *builder) argoDirectory(dep, dir string, src map[string]any, field string, detected bool) []string {
+	sel := argoSelection{
+		dir:     dir,
+		include: nestedStr(src, "directory", "include"),
+		exclude: nestedStr(src, "directory", "exclude"),
+	}
+	sel.recurse, _, _ = unstructured.NestedBool(src, "directory", "recurse")
 	b.g.edge(b.g.node(KindFile, dir+"/"), dep, EdgeControlsDiscovery, field+" directory membership")
+	gen := b.argoGeneration(dep)
+	if detected && !fault(faultNoTypeFiles) {
+		b.argoTypeFileEdges(dep, dir, gen, field)
+	}
 	var outputs []string
 	for _, p := range sortedKeys(b.tree) {
-		rel := strings.TrimPrefix(p, dir+"/")
-		if dir == "." {
-			rel = p
-		}
-		if !under(p, dir) || !argoDirectoryFile(p) || (!recurse && strings.Contains(rel, "/")) ||
-			!argoGlob(include, rel, true) || argoGlob(exclude, rel, false) {
+		rel, selected := sel.selects(p)
+		if !selected {
 			continue
 		}
-		if path.Ext(p) == ".jsonnet" {
-			b.wholeRepository(dep, field+" directory "+p)
-			b.g.gapf(dep, "%s: %s is evaluated as Jsonnet, which is not modeled", dep, p)
-			continue
+		if detected && !strings.Contains(rel, "/") && strings.HasSuffix(path.Base(p), "Chart.yaml") {
+			b.g.gapf(dep, "%s: Argo CD detects a Helm chart from %s, which the graph does not", dep, p)
 		}
-		for _, id := range b.fileDocs[p] {
-			b.cur.applies(b.cur.docs, id)
-			outputs = append(outputs, id)
-		}
+		outputs = append(outputs, b.argoSelectedFile(dep, gen, p, field)...)
 	}
 	return outputs
+}
+
+// argoSelection is what a directory source selects: the top level of dir only unless recurse is
+// set, filtered by include and exclude.
+type argoSelection struct {
+	dir, include, exclude string
+	recurse               bool
+}
+
+// selects reports whether the source reads the file p, with p relative to the source's folder.
+func (sel argoSelection) selects(p string) (string, bool) {
+	rel := strings.TrimPrefix(p, sel.dir+"/")
+	if sel.dir == "." {
+		rel = p
+	}
+	ok := under(p, sel.dir) && argoDirectoryFile(p) && (sel.recurse || !strings.Contains(rel, "/")) &&
+		argoGlob(sel.include, rel, true) && !argoGlob(sel.exclude, rel, false)
+	return rel, ok
+}
+
+// argoTypeFileEdges draws the files whose presence decides the type Argo CD detects onto the
+// Application's manifest generation, and a gap for a kustomization the analyzer does not build
+// (kustomize also reads a file named "Kustomization").
+func (b *builder) argoTypeFileEdges(dep, dir, gen, field string) {
+	for _, name := range argoTypeFiles() {
+		p := path.Join(dir, name)
+		b.g.edge(b.g.node(KindFile, p), gen, EdgeControlsDiscovery, field+" type: a directory while "+name+" is absent")
+		if _, held := b.tree[p]; held {
+			b.g.gapf(dep, "%s: Argo CD builds %s with kustomize, which the graph does not", dep, p)
+		}
+	}
+}
+
+// argoSelectedFile draws one selected file of a directory source and lists the documents it
+// applies.
+//
+// A file decides the whole generation, and so reaches it, when it does more than apply its
+// documents, or when the graph does not know what it does: the gap must be reached by an edit
+// of the file.
+func (b *builder) argoSelectedFile(dep, gen, p, field string) []string {
+	if path.Ext(p) == ".jsonnet" {
+		b.wholeRepository(dep, field+" directory "+p)
+		b.g.gapf(dep, "%s: %s is evaluated as Jsonnet, which is not modeled", dep, p)
+		return nil
+	}
+	decoded := argoDecode(p, b.tree[p])
+	if decoded.outcome == argoFileApplies && !holdsDocuments(p, b.tree[p]) {
+		decoded.unmodeled = "is applied as a manifest, which the graph reads as a kustomization"
+	}
+	if decoded.unmodeled != "" {
+		b.g.gapf(dep, "%s: %s %s", dep, p, decoded.unmodeled)
+	}
+	if (decoded.outcome != argoFileApplies || decoded.unmodeled != "") && !fault(faultNoGenerationFailure) {
+		b.g.edge(b.g.node(KindFile, p), gen, EdgeControlsDiscovery, field+" "+string(decoded.outcome))
+	}
+	if decoded.outcome == argoFileSkipped {
+		return nil
+	}
+	for _, id := range b.fileDocs[p] {
+		b.cur.applies(b.cur.docs, id)
+	}
+	return b.fileDocs[p]
+}
+
+// argoGeneration is the node of an Application's manifest generation, made with its edge onto
+// the Application. Every object the Application applies hangs off it (argoApplication).
+func (b *builder) argoGeneration(dep string) string {
+	gen := b.g.node(KindBuild, strings.TrimPrefix(argoGenerationID(dep), string(KindBuild)+":"))
+	b.g.edge(gen, dep, EdgeControlsDiscovery, "manifest generation fails as one")
+	return gen
+}
+
+// argoGenerationID is the ID of an Application's manifest generation node.
+func argoGenerationID(dep string) string {
+	return string(KindBuild) + ":" + strings.TrimPrefix(dep, string(KindDeployer)+":") + " (manifest generation)"
+}
+
+// argoFileOutcome is what the repo server makes of one file of a directory source.
+type argoFileOutcome string
+
+const (
+	argoFileApplies argoFileOutcome = "applies its documents"
+	// argoFileSkipped: a file holding the skip marker, or a YAML file that does not decode and
+	// does not look like a manifest.
+	argoFileSkipped argoFileOutcome = "is skipped: it holds the skip marker, or decodes to no object without a header"
+	argoFileFails   argoFileOutcome = "fails the manifest generation"
+)
+
+// argoDecoded is one file of a directory source as the graph reads Argo CD's decoding, with what
+// the graph does not model about it.
+type argoDecoded struct {
+	outcome   argoFileOutcome
+	unmodeled string
+}
+
+// argoDecode reads one selected file the way Argo CD's repo server does
+// (reposerver/repository/repository.go, getPotentiallyValidManifestFile and
+// getObjsFromYAMLOrJSON):
+//
+//   - a file holding the marker "+argocd:skip-file-rendering" anywhere is skipped;
+//   - a JSON file holds one object with a kind; anything else fails;
+//   - a YAML file's documents decode in order, each to an object with a kind or to nothing. A
+//     document that does not fails the generation if an object decoded before it, or if the
+//     file holds "apiVersion:", "kind:" and "metadata:" anywhere; otherwise the whole file is
+//     skipped, the documents after the bad one with it.
+//
+// The graph cannot tell how Argo CD handles some files: a JSON value that is not an object with
+// a kind (the repo server then tries it as an OCI image manifest), a YAML file holding a JSON
+// stream, or a List, whose items are applied: those are named in unmodeled.
+func argoDecode(p string, content []byte) argoDecoded {
+	if bytes.Contains(content, []byte("+argocd:skip-file-rendering")) && !fault(faultNoSkipMarker) {
+		return argoDecoded{outcome: argoFileSkipped}
+	}
+	if path.Ext(p) == ".json" {
+		return argoDecodeJSON(content)
+	}
+	if trimmed := bytes.TrimSpace(content); bytes.HasPrefix(trimmed, []byte("{")) {
+		return argoDecoded{outcome: argoFileFails, unmodeled: "is a JSON stream in a YAML file"}
+	}
+	return argoDecodeYAML(content)
+}
+
+// argoDecodeJSON reads a JSON file: one object with a kind.
+func argoDecodeJSON(content []byte) argoDecoded {
+	dec := json.NewDecoder(bytes.NewReader(content))
+	var v any
+	if err := dec.Decode(&v); err != nil || dec.More() {
+		return argoDecoded{outcome: argoFileFails}
+	}
+	obj, isObject := v.(map[string]any)
+	if kind, _ := obj["kind"].(string); !isObject || kind == "" {
+		return argoDecoded{outcome: argoFileFails, unmodeled: "is JSON but not an object with a kind"}
+	}
+	return argoDecoded{outcome: argoFileApplies, unmodeled: argoListNote(obj)}
+}
+
+// argoDecodeYAML reads a YAML file document by document.
+func argoDecodeYAML(content []byte) argoDecoded {
+	out := argoDecoded{outcome: argoFileApplies}
+	decoded := 0
+	for _, body := range documentBodies(content) {
+		var v any
+		err := yaml.Unmarshal(body, &v)
+		if err == nil && v == nil {
+			continue
+		}
+		obj, isObject := v.(map[string]any)
+		if kind, _ := obj["kind"].(string); err != nil || !isObject || kind == "" {
+			if decoded == 0 && !argoManifestHeader(content) {
+				return argoDecoded{outcome: argoFileSkipped}
+			}
+			return argoDecoded{outcome: argoFileFails, unmodeled: out.unmodeled}
+		}
+		decoded++
+		if note := argoListNote(obj); note != "" {
+			out.unmodeled = note
+		}
+	}
+	return out
+}
+
+// argoManifestHeader is the repo server's test of whether a file that does not decode looks like
+// a manifest, and so fails the generation instead of being skipped.
+func argoManifestHeader(content []byte) bool {
+	return bytes.Contains(content, []byte("apiVersion:")) && bytes.Contains(content, []byte("kind:")) &&
+		bytes.Contains(content, []byte("metadata:"))
+}
+
+// argoListNote names a List, whose items Argo CD applies one by one: the graph applies the List.
+func argoListNote(obj map[string]any) string {
+	if _, isList := obj["items"].([]any); isList {
+		return "holds a List, whose items Argo CD applies; the graph does not expand it"
+	}
+	return ""
 }
 
 // argoDirectoryFile reports a file an Argo CD directory source reads: the repo server matches
@@ -1578,12 +1882,24 @@ func (b *builder) addArgoSourceOverrideGaps() {
 	}
 }
 
-// argoGlob matches Argo CD's directory include/exclude: one glob or {a,b} alternatives, on the
-// base name when the pattern has no slash.
+// argoGlob matches Argo CD's directory include and exclude (util/glob.Match): a gobwas glob
+// compiled with no separators, matched against the path relative to the source, so "*" crosses
+// "/" and a pattern without a slash does not match a file in a subfolder by its name alone. A
+// pattern that does not compile matches nothing. An empty pattern matches as empty says.
 func argoGlob(pattern, rel string, empty bool) bool {
 	if pattern == "" {
 		return empty
 	}
+	if fault(faultBaseNameGlob) {
+		return baseNameGlob(pattern, rel)
+	}
+	re, ok := argoGlobRegexp(pattern)
+	return ok && re.MatchString(rel)
+}
+
+// baseNameGlob is the reading of include and exclude the graph once had, kept for its fault: {a,b}
+// only around the whole pattern, and a pattern without a slash matched against the file name.
+func baseNameGlob(pattern, rel string) bool {
 	alts := []string{pattern}
 	if strings.HasPrefix(pattern, "{") && strings.HasSuffix(pattern, "}") {
 		alts = strings.Split(strings.Trim(pattern, "{}"), ",")
@@ -1598,6 +1914,97 @@ func argoGlob(pattern, rel string, empty bool) bool {
 		}
 	}
 	return false
+}
+
+// argoGlobRegexp translates a gobwas glob without separators: "*" and "**" are any text, "?"
+// one character, [...] and [!...] a class, {a,b} alternatives (nested), and a backslash quotes
+// the next character.
+func argoGlobRegexp(pattern string) (*regexp.Regexp, bool) {
+	t := globTranslator{runes: []rune(pattern)}
+	t.b.WriteString("^")
+	for t.i = 0; t.i < len(t.runes); t.i++ {
+		if !t.token() {
+			return nil, false
+		}
+	}
+	if t.depth != 0 {
+		return nil, false
+	}
+	re, err := regexp.Compile(t.b.String() + "$")
+	return re, err == nil
+}
+
+// globTranslator is the state of one argoGlobRegexp translation.
+type globTranslator struct {
+	runes    []rune
+	i, depth int
+	b        strings.Builder
+}
+
+// token translates the token at i, moving i to its last rune; false for a pattern that does not
+// compile.
+func (t *globTranslator) token() bool {
+	switch c := t.runes[t.i]; {
+	case c == '\\':
+		if t.i+1 == len(t.runes) {
+			return false
+		}
+		t.i++
+		t.b.WriteString(regexp.QuoteMeta(string(t.runes[t.i])))
+	case c == '*':
+		t.b.WriteString(".*")
+	case c == '?':
+		t.b.WriteString(".")
+	case c == '[':
+		return t.class()
+	case c == '{':
+		t.depth++
+		t.b.WriteString("(?:")
+	case c == '}' && t.depth > 0:
+		t.depth--
+		t.b.WriteString(")")
+	case c == ',' && t.depth > 0:
+		t.b.WriteString("|")
+	default:
+		t.b.WriteString(regexp.QuoteMeta(string(c)))
+	}
+	return true
+}
+
+// class translates the character class that starts at i, moving i to its closing bracket.
+func (t *globTranslator) class() bool {
+	end := t.i + 1
+	for end < len(t.runes) && t.runes[end] != ']' {
+		end++
+	}
+	if end == len(t.runes) || end == t.i+1 {
+		return false
+	}
+	t.b.WriteString(globClass(t.runes[t.i+1 : end]))
+	t.i = end
+	return true
+}
+
+// globClass is a gobwas character class as a regular expression class: "!" first negates it,
+// "a-z" is a range.
+func globClass(class []rune) string {
+	var b strings.Builder
+	b.WriteString("[")
+	if class[0] == '!' {
+		b.WriteString("^")
+		class = class[1:]
+	}
+	for i, c := range class {
+		if c == '-' && i > 0 && i < len(class)-1 {
+			b.WriteRune('-')
+			continue
+		}
+		if strings.ContainsRune(`\]^[-`, c) {
+			b.WriteRune('\\')
+		}
+		b.WriteRune(c)
+	}
+	return b.String() + "]"
 }
 
 // argoDestination: a destination named by cluster name or a remote server is resolved through

@@ -22,30 +22,33 @@ flowchart LR
   classDef reached fill:#fb923c,stroke:#9a3412,stroke-width:2px,color:#0f172a
   classDef missed fill:#ffffff,stroke:#dc2626,stroke-width:3px,stroke-dasharray:6 3,color:#991b1b
   subgraph git["Git tree: files and the documents they hold"]
-    n14["apps/frontend/"]:::file
-    n15["apps/frontend/ci-metadata.yaml"]:::file
-    subgraph n16["apps/frontend/deployment.yaml"]
-      n7["Deployment frontend/frontend"]:::doc
+    n15["apps/frontend/"]:::file
+    n16["apps/frontend/ci-metadata.yaml"]:::file
+    subgraph n17["apps/frontend/deployment.yaml"]
+      n8["Deployment frontend/frontend"]:::doc
     end
-    subgraph n17["apps/frontend/ingress.yaml"]
-      n8["Ingress frontend/frontend"]:::doc
+    subgraph n18["apps/frontend/ingress.yaml"]
+      n9["Ingress frontend/frontend"]:::doc
     end
-    subgraph n18["apps/frontend/namespace.yaml"]
-      n9["Namespace frontend"]:::doc
+    subgraph n19["apps/frontend/namespace.yaml"]
+      n10["Namespace frontend"]:::doc
     end
-    subgraph n19["apps/frontend/rbac-and-config.yaml"]
-      n10["ConfigMap frontend/frontend-config"]:::doc
-      n11["ServiceAccount frontend/frontend"]:::doc
+    subgraph n20["apps/frontend/rbac-and-config.yaml"]
+      n11["ConfigMap frontend/frontend-config"]:::doc
+      n12["ServiceAccount frontend/frontend"]:::doc
     end
-    subgraph n20["apps/frontend/service.yaml"]
-      n12["Service frontend/frontend"]:::doc
+    subgraph n21["apps/frontend/service.yaml"]
+      n13["Service frontend/frontend"]:::doc
     end
-    subgraph n21["argocd/frontend-application.yaml"]
-      n13["Application argocd/frontend"]:::doc
+    subgraph n22["argocd/frontend-application.yaml"]
+      n14["Application argocd/frontend"]:::doc
     end
   end
+  subgraph builds["Builds and charts"]
+    n6["kustomize build<br/>argocd/frontend-application.yaml#35;Application.argoproj.io/argocd/frontend (manifest generation)"]:::build
+  end
   subgraph deployers["Deployers and GitTargets: what reads the tree"]
-    n6["deployer: Application argocd/frontend<br/>argocd/frontend-application.yaml"]:::deployer
+    n7["deployer: Application argocd/frontend<br/>argocd/frontend-application.yaml"]:::deployer
   end
   subgraph output["Output: what gets applied"]
     n0["ConfigMap frontend/frontend-config<br/>applied by Application argocd/frontend"]:::applied
@@ -55,26 +58,33 @@ flowchart LR
     n4["ServiceAccount frontend/frontend<br/>applied by Application argocd/frontend"]:::applied
     n5["Service frontend/frontend<br/>applied by Application argocd/frontend"]:::applied
   end
-  n0 -->|"applies: spec.source"| n6
-  n1 -->|"applies: spec.source"| n6
-  n10 -->|"produces: applied"| n0
-  n11 -->|"produces: applied"| n4
-  n12 -->|"produces: applied"| n5
-  n13 -.->|"may-influence: the deployer's definition"| n0
-  n13 -.->|"may-influence: the deployer's definition"| n1
-  n13 -.->|"may-influence: the deployer's definition"| n2
-  n13 -.->|"may-influence: the deployer's definition"| n3
-  n13 -.->|"may-influence: the deployer's definition"| n4
-  n13 -.->|"may-influence: the deployer's definition"| n5
-  n13 -->|"produces: declares"| n6
-  n14 -.->|"controls-discovery: source[0] directory membership"| n6
-  n2 -->|"applies: spec.source"| n6
-  n3 -->|"applies: spec.source"| n6
-  n4 -->|"applies: spec.source"| n6
-  n5 -->|"applies: spec.source"| n6
-  n7 -->|"produces: applied"| n1
-  n8 -->|"produces: applied"| n2
-  n9 -->|"produces: applied"| n3
+  n0 -->|"applies: spec.source"| n7
+  n1 -->|"applies: spec.source"| n7
+  n10 -->|"produces: applied"| n3
+  n11 -->|"produces: applied"| n0
+  n12 -->|"produces: applied"| n4
+  n13 -->|"produces: applied"| n5
+  n14 -.->|"may-influence: the deployer's definition"| n0
+  n14 -.->|"may-influence: the deployer's definition"| n1
+  n14 -.->|"may-influence: the deployer's definition"| n2
+  n14 -.->|"may-influence: the deployer's definition"| n3
+  n14 -.->|"may-influence: the deployer's definition"| n4
+  n14 -.->|"may-influence: the deployer's definition"| n5
+  n14 -->|"produces: declares"| n7
+  n15 -.->|"controls-discovery: source[0] directory membership"| n7
+  n2 -->|"applies: spec.source"| n7
+  n3 -->|"applies: spec.source"| n7
+  n4 -->|"applies: spec.source"| n7
+  n5 -->|"applies: spec.source"| n7
+  n6 -.->|"controls-discovery: applied as one set"| n0
+  n6 -.->|"controls-discovery: applied as one set"| n1
+  n6 -.->|"controls-discovery: applied as one set"| n2
+  n6 -.->|"controls-discovery: applied as one set"| n3
+  n6 -.->|"controls-discovery: applied as one set"| n4
+  n6 -.->|"controls-discovery: applied as one set"| n5
+  n6 -.->|"controls-discovery: manifest generation fails as one"| n7
+  n8 -->|"produces: applied"| n1
+  n9 -->|"produces: applied"| n2
 ```
 
 ## Shared sources

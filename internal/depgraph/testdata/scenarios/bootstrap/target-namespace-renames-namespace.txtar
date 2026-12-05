@@ -1,0 +1,80 @@
+A bootstrap's targetNamespace renames the Namespace object it applies
+kustomize-controller sets targetNamespace through kustomize's namespace transformer, which also
+gives every Namespace object the namespace's name: the cluster root's Namespace flux-system is
+applied as Namespace prod. The graph's transform once set only the namespace of namespaced
+objects, so the applied Namespace kept its old name. Found once a gap elsewhere no longer excused
+every miss (flux-helmrelease, target namespace of the bootstrap).
+-- options --
+self: https://example.org/self.git
+-- expect --
+changed: flux-system/flux-system|Namespace||prod
+-- clusters/prod/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [flux-system, apps.yaml]
+-- clusters/prod/flux-system/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [namespace.yaml, sync.yaml]
+-- clusters/prod/flux-system/namespace.yaml --
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: flux-system
+-- clusters/prod/flux-system/sync.yaml --
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: flux-system
+  namespace: flux-system
+spec:
+  url: https://example.org/self.git
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: flux-system
+  namespace: flux-system
+spec:
+  path: ./clusters/prod
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+-- clusters/prod/apps.yaml --
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: apps
+  namespace: flux-system
+spec:
+  path: ./apps
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+-- apps/web.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: web
+data:
+  color: red
+-- commit: clusters/prod/flux-system/sync.yaml --
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: flux-system
+  namespace: flux-system
+spec:
+  url: https://example.org/self.git
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: flux-system
+  namespace: flux-system
+spec:
+  path: ./clusters/prod
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  targetNamespace: prod

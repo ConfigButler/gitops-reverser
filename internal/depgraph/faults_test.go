@@ -62,6 +62,23 @@ func faultCases() []faultCase {
 			"a plugin or Jsonnet depends on every file of the repository (review 2 finding 5)"},
 		{[]string{faultTransformKeyWithoutVars},
 			"Update reuses what a deployer made of an object only under the same variables"},
+		{[]string{faultDetectedTypeFirst},
+			"an explicit directory type wins over what the folder holds (review of 3858e2b1, finding 1)"},
+		{[]string{faultNoTypeFiles},
+			"the files that decide a detected type reach what the directory applies (generated sequence 1951)"},
+		{[]string{faultNoGenerationFailure},
+			"a directory file that fails decides the whole manifest generation (review of 3858e2b1, finding 2)"},
+		{[]string{faultBaseNameGlob}, "a directory include or exclude matches Argo CD's glob over the relative path"},
+		{[]string{faultNoSkipMarker}, "a directory file holding the skip-rendering marker is not applied"},
+		{[]string{faultNoMemberFiles},
+			"a member file that gains a document Flux cannot decode fails the generated kustomization"},
+		{[]string{faultNoForcedChildren},
+			"when whether a deployer exists changed, so does whether what it deploys exists"},
+		{[]string{faultNoSourceBinding},
+			"the source a Kustomization applies from decides whether each object it applies exists"},
+		{[]string{faultNamespaceObjectKept}, "a targetNamespace renames the Namespace objects a Kustomization applies"},
+		{[]string{faultNoBootstrapEdges},
+			"a render target's bootstrap decides whether its other deployers run as its children or as roots"},
 	}
 }
 

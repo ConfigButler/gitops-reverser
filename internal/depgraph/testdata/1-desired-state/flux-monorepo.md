@@ -187,6 +187,9 @@ flowchart LR
   n102 -->|"produces: applied"| n6
   n103 -->|"produces: applied"| n7
   n104 -.->|"may-influence: the deployer's definition"| n10
+  n104 -.->|"controls-discovery: the bootstrap: a root of its own without it"| n103
+  n104 -.->|"controls-discovery: the bootstrap: a root of its own without it"| n105
+  n104 -.->|"controls-discovery: the bootstrap: a root of its own without it"| n106
   n104 -.->|"may-influence: the deployer's definition"| n11
   n104 -->|"produces: declares"| n40
   n104 -.->|"may-influence: the deployer's definition"| n5
@@ -201,6 +204,9 @@ flowchart LR
   n109 -->|"produces: applied"| n18
   n11 -->|"applies: spec.path"| n40
   n110 -->|"produces: applied"| n19
+  n111 -.->|"controls-discovery: the bootstrap: a root of its own without it"| n110
+  n111 -.->|"controls-discovery: the bootstrap: a root of its own without it"| n112
+  n111 -.->|"controls-discovery: the bootstrap: a root of its own without it"| n113
   n111 -.->|"may-influence: the deployer's definition"| n17
   n111 -.->|"may-influence: the deployer's definition"| n18
   n111 -.->|"may-influence: the deployer's definition"| n19
@@ -308,11 +314,24 @@ flowchart LR
   n54 -->|"produces"| n103
   n55 -->|"produces"| n101
   n56 -->|"produces"| n107
+  n57 -.->|"controls-discovery: the source it applies from: this tree or another"| n0
+  n57 -.->|"controls-discovery: the source it applies from: this tree or another"| n1
+  n57 -.->|"controls-discovery: the source it applies from: this tree or another"| n10
   n57 -->|"produces"| n102
+  n57 -.->|"controls-discovery: the source it applies from: this tree or another"| n11
+  n57 -.->|"controls-discovery: applied by a deployer: applied by hand without …"| n116
+  n57 -.->|"controls-discovery: the source it applies from: this tree or another"| n2
+  n57 -.->|"controls-discovery: the source it applies from: this tree or another"| n3
+  n57 -.->|"controls-discovery: the source it applies from: this tree or another"| n4
   n57 -->|"reads: spec.sourceRef (held in the tree)"| n40
   n57 -->|"reads: spec.sourceRef (held in the tree)"| n41
   n57 -->|"reads: spec.sourceRef (held in the tree)"| n42
   n57 -->|"reads: spec.sourceRef (held in the tree)"| n43
+  n57 -.->|"controls-discovery: the source it applies from: this tree or another"| n5
+  n57 -.->|"controls-discovery: the source it applies from: this tree or another"| n6
+  n57 -.->|"controls-discovery: the source it applies from: this tree or another"| n7
+  n57 -.->|"controls-discovery: the source it applies from: this tree or another"| n8
+  n57 -.->|"controls-discovery: the source it applies from: this tree or another"| n9
   n58 -->|"produces"| n104
   n59 -->|"produces: origin (traced)"| n105
   n6 -->|"applies: spec.path"| n40
@@ -321,6 +340,19 @@ flowchart LR
   n62 -->|"produces"| n108
   n63 -->|"produces"| n114
   n64 -->|"produces"| n109
+  n64 -.->|"controls-discovery: applied by a deployer: applied by hand without …"| n116
+  n64 -.->|"controls-discovery: the source it applies from: this tree or another"| n12
+  n64 -.->|"controls-discovery: the source it applies from: this tree or another"| n13
+  n64 -.->|"controls-discovery: the source it applies from: this tree or another"| n14
+  n64 -.->|"controls-discovery: the source it applies from: this tree or another"| n15
+  n64 -.->|"controls-discovery: the source it applies from: this tree or another"| n16
+  n64 -.->|"controls-discovery: the source it applies from: this tree or another"| n17
+  n64 -.->|"controls-discovery: the source it applies from: this tree or another"| n18
+  n64 -.->|"controls-discovery: the source it applies from: this tree or another"| n19
+  n64 -.->|"controls-discovery: the source it applies from: this tree or another"| n20
+  n64 -.->|"controls-discovery: the source it applies from: this tree or another"| n21
+  n64 -.->|"controls-discovery: the source it applies from: this tree or another"| n22
+  n64 -.->|"controls-discovery: the source it applies from: this tree or another"| n23
   n64 -->|"reads: spec.sourceRef (held in the tree)"| n45
   n64 -->|"reads: spec.sourceRef (held in the tree)"| n46
   n64 -->|"reads: spec.sourceRef (held in the tree)"| n47

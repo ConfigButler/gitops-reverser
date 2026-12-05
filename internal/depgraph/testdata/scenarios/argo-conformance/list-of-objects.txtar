@@ -1,0 +1,41 @@
+A directory source applies a List
+Argo CD applies a List's items one by one (GenerateManifests). The graph does not expand a List,
+so a directory holding one is a gap.
+-- options --
+self: https://example.org/self.git
+-- expect --
+changed: ConfigMap|shop|item
+fallback: yes
+-- app.yaml --
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: app
+  namespace: argocd
+spec:
+  source:
+    repoURL: https://example.org/self.git
+    path: manifests
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: shop
+-- manifests/list.yaml --
+apiVersion: v1
+kind: ConfigMapList
+items:
+- apiVersion: v1
+  kind: ConfigMap
+  metadata:
+    name: item
+  data:
+    color: red
+-- commit: manifests/list.yaml --
+apiVersion: v1
+kind: ConfigMapList
+items:
+- apiVersion: v1
+  kind: ConfigMap
+  metadata:
+    name: item
+  data:
+    color: blue

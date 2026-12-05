@@ -1,0 +1,43 @@
+An explicit directory source applies the kustomization file of its folder
+With directory options, every top-level YAML file of the folder is a manifest, kustomization.yaml
+included: the repo server decodes it as an object of kind Kustomization, with no name. The graph
+reads that file only as a build file, so the directory holding it is a gap, and an edit to the
+file must reach it. Found by the generator (seed 1243): a common annotation added to the
+kustomization reached nothing.
+-- options --
+self: https://example.org/self.git
+-- expect --
+changed: Kustomization.kustomize.config.k8s.io|shop|
+fallback: yes
+-- app.yaml --
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: app
+  namespace: argocd
+spec:
+  source:
+    repoURL: https://example.org/self.git
+    path: base
+    directory:
+      recurse: true
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: shop
+-- base/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [cm.yaml]
+-- base/cm.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cm
+data:
+  color: red
+-- commit: base/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [cm.yaml]
+commonAnnotations:
+  team: a

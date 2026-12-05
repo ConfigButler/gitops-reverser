@@ -1,0 +1,57 @@
+A YAML manifest of a directory source stops parsing, and is repaired
+A YAML file that does not decode and holds "apiVersion:", "kind:" and "metadata:" looks like a
+manifest, and fails the generation: the other file's ConfigMap goes too. The output model once
+read YAML files through the parsed documents, which silently drop a broken one, so it agreed
+with the graph that only the broken file's object went away. Commit 2 repairs it. Review of
+3858e2b1, finding 2.
+-- options --
+self: https://example.org/self.git
+-- expect --
+changed: |!error
+changed: ConfigMap|shop|second
+fallback: no
+-- expect 2 --
+changed: |!error
+changed: ConfigMap|shop|first
+changed: ConfigMap|shop|second
+fallback: no
+-- app.yaml --
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: app
+  namespace: argocd
+spec:
+  source:
+    repoURL: https://example.org/self.git
+    path: manifests
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: shop
+-- manifests/a.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: first
+data:
+  color: red
+-- manifests/b.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: second
+data:
+  color: blue
+-- commit: manifests/a.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: first
+data: [broken
+-- commit 2: manifests/a.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: first
+data:
+  color: green
