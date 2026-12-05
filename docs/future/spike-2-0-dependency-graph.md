@@ -22,8 +22,9 @@ tests written apart from the graph:
 The second outside review, of `3390b09b`, found five more changes the graph missed with no gap.
 Two of them the output model could not see either: it found files and variables with the graph's
 own helpers. All five are fixed at their cause, are scenarios and faults, and the generator now
-finds each of them on its own. No rule lets the graph skip work in production yet. The route there
-starts with the graph running beside today's checks ([shadow mode](dependency-graph-in-production.md#a-route-in-with-what-each-step-deletes)).
+finds each of them on its own. No rule lets the graph skip work in production yet. The
+[implementation plan](dependency-graph-in-production.md#implementation-plan) puts it in charge one
+decision at a time, each step deleting the code it replaces, with these tests as the gate.
 
 ## The question
 
@@ -274,83 +275,26 @@ more than one branch.
 
 ### Performance
 
-[measure_test.go](../../internal/depgraph/measure_test.go) scales a repository shaped like
-`flux-monorepo`: each app has a base of a Deployment and five ConfigMaps, a staging and a production
-overlay, and a Flux `Kustomization` per cluster with a `targetNamespace` and an inline variable. Two
-changes are replayed: a value edit in one app's base, and a deployer edit in the file that declares
-every app's `Kustomization` of a cluster. The repository grows and the change does not, so a column
-that grows with the repository is work the change does not call for.
+The measurements, the profile round and the design of a flat update are in
+[the performance document](spike/dependency-graph-performance.md). In short, at 200 apps (1,808
+files) of a synthetic Flux monorepo:
 
-| Apps | Files | Nodes | Edges | Build | Retained heap | Update, value edit | Update, deployer edit | Allocated per update | Settle | Today's check, whole tree | Today's check, one app |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 10 | 98 | 548 | 1,358 | 61 ms | 1.4 MB | 11 ms | 11 ms | 10 MB | 8 µs | 85 ms | 4 ms |
-| 50 | 458 | 2,628 | 6,558 | 260 ms | 6.3 MB | 34 ms | 48 ms | 33 MB | 12 µs | 754 ms | 5 ms |
-| 200 | 1,808 | 10,428 | 26,058 | 1.06 s | 25.1 MB | 130 ms | 199 ms | 122 MB | 15 µs | 8.2 s | 4 ms |
-| 200, one core | 1,808 | 10,428 | 26,058 | 1.38 s | 25.2 MB | 174 ms | 255 ms | 122 MB | 16 µs | 11.1 s | 4 ms |
+- a fresh build takes 1.06 s and the graph keeps 25 MB;
+- `Reach` and `Settle` take microseconds;
+- `Update` takes 130 ms after one value edit (174 ms on one core), about 0.1 ms per file of the
+  repository whatever the change, because it still draws the whole graph again;
+- today's render check takes 8.2 s over the whole repository as one `GitTarget`, because it
+  parses the folder again for every root, and 4 ms over one app's folder.
 
-`DEPGRAPH_MEASURE=1` prints it, on a 16-core devcontainer with nothing else running; the last row is
-`GOMAXPROCS=1`, a controller under a CPU limit. Update times are the median of five. Every object
-but the Deployment carries a variable, which is the expensive case for substitution.
-
-**What an update cost, and what changed.** An update is `New` with what it can take over from the
-graph before the change. A profile of the 200-app value edit showed the renders were not the cost:
-
-| At 200 apps | Before | After | Before, one core | After, one core |
-| --- | --- | --- | --- | --- |
-| Build | 2.0 s | 1.06 s | 2.76 s | 1.38 s |
-| Update, value edit | 643 ms | 130 ms | 832 ms | 174 ms |
-| Update, deployer edit | 736 ms | 199 ms | 964 ms | 255 ms |
-| Allocated per update | 447 MB | 122 MB | 447 MB | 122 MB |
-| Retained heap | 19.4 MB | 25.1 MB | 19.5 MB | 25.2 MB |
-
-- **The deployers took three quarters of an update** (483 of 643 ms). Resolving a reference scanned
-  every object of the tree, so 400 deployers made it quadratic; objects are now indexed by kind
-  and name. Every applied object was written out as YAML three times for substitution; an object
-  with no `$` is now never written out, one with a `$` once for what it reads. What a deployer's
-  transform makes of an object depends only on the object and the transform's settings, so
-  `Update` takes it over keyed by both: the object's content digest and the settings
-  (`transform.key`). A fault drops the variables from that key, and the described scenarios catch
-  it.
-- **Every file was parsed again.** `Update` takes over a file's documents when its bytes are the
-  same.
-- **Every build rendered three times.** The plain render now records what kustomize reads, which
-  was a render of its own; and a build that reads none of the kustomizations the dye rewrites
-  skips the dyed render, which could attribute nothing. A fresh build renders each root once or
-  twice.
-
-The renders `Update` takes over are still the ones the graph says the change does not reach, so a
-missed dependency still shows as `Update` differing from `New`. Parsed files and transforms are
-taken over by content and cannot hide one. The retained heap grows by what they keep.
-
-**What is left, and why an update still grows with the tree.** No hot spot is left. On one core,
-the 174 ms at 200 apps is about 40 ms for the analyzer parsing every kustomization and planning the
-dye, 35 ms for parsing them again and drawing the builds, 40 ms for the two builds rendered again
-and drawing every reused one, 45 ms for drawing what the deployers apply, and 25 ms for sorting the
-edges. Each of those is proportional to the tree, not to the change: a one-file edit costs about
-0.1 ms per file of the repository. An update draws the whole graph again because that keeps it
-simple and lets `Update` be checked against `New`. A cost that stays flat as unrelated apps are
-added needs the graph split into pieces keyed by their inputs (a file, a build, a deployer
-instance) and patched, which is a different builder.
-
-**Against today's check.** `VerifyBatchRenders` runs when a flush routes a write through a
-kustomization. It renders every root of the `GitTarget`'s folder before and after the write, and
-parses the folder again for each root, so it grows with the square of the folder. Over the whole
-repository as one `GitTarget` it takes 8.2 s at 200 apps, against the graph's 130 ms. Over one app's
-folder it takes 4 ms, against 130 ms for the graph of the whole repository; a folder of plain files
-pays nothing today. This compares only the render check, on synthetic trees, not a complete flush,
-and the graph would also take over work done elsewhere (`scanRenderScope` and the footprint index
-build stores again and again). For a narrow `GitTarget` in a large repository, the graph is slower
-on the write path unless it is kept off it: built after the push, or compared in shadow mode.
-
-To see where an update spends its time:
-`go test ./internal/depgraph/ -run '^$' -bench 'BenchmarkUpdate/graph-after/incremental' -cpuprofile cpu.out`,
-then `go tool pprof -top -cum`.
+[measure_test.go](../../internal/depgraph/measure_test.go) produces them
+(`DEPGRAPH_MEASURE=1`).
 
 ## Next
 
-1. **Shadow mode.** Run the graph beside today's checks in production and record every
-   disagreement, acting on none. The tests here are a model; production traffic is the evidence
-   that decides whether a check can go.
+1. **The production plan.** [The dependency graph in production](dependency-graph-in-production.md)
+   puts the graph on the write path without a shadow phase: each step replaces the code it
+   makes redundant, gated by the tests here. Its step 0 finishes this package first, including
+   the open Argo CD miss in the [knowledge file](spike/dependency-graph-knowledge.md#open-observations).
 2. **Argo CD evidence.** Compare the supported subset against a pinned repo server (directory
    parsing, filtering, source selection, transformed child Applications), and widen it only where
    the comparison agrees.
@@ -358,10 +302,9 @@ then `go tool pprof -top -cum`.
    name prefixes (the graph could build Flux's generated kustomization whole, as it now does for
    components), Argo CD `kustomize` options and `.argocd-source` overrides, and other
    `ApplicationSet` generators.
-4. **Decide whether an update must stop growing with the tree.** It costs 130 ms at 1,808 files
-   (174 ms on one core), all of it proportional to the tree. Measure a complete flush first, today's
-   against a graph-backed one, on the same changes: an isolated edit, a shared base, and a change
-   that falls back. Patch the graph by pieces only if those numbers ask for it.
+4. **A flat update.** Decided: the graph is kept in memory and patched by the pieces a change
+   reaches. The design and the count-based targets are in
+   [the performance document](spike/dependency-graph-performance.md#what-a-flat-update-needs).
 5. **Deployment context and bindings.** Resolve references within the entry a deployer runs under,
    and bind deployers through `FluxClaim` and `ArgoCDClaim` instead of URLs the caller names.
 6. **Narrower rules** for the five unnecessary step-2 checks, each keeping every scenario passing and
