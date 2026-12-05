@@ -91,7 +91,7 @@ func TestGenerateMutations(t *testing.T) {
 		}
 		after, ok := m.apply(tree)
 		require.True(t, ok)
-		changed := ChangedNodes(filesOf(tree), filesOf(after))
+		changed := changedNodes(filesOf(tree), filesOf(after))
 		assert.Equal(t, []string{"doc:app/all.yaml#ConfigMap/second", "file:./**", "file:app/**"}, changed,
 			"the sibling document is untouched")
 	}

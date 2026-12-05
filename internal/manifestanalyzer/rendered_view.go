@@ -15,8 +15,9 @@ import (
 )
 
 // RenderedView is what a tree deploys, keyed so that two trees can be compared object by object
-// whatever the bytes and the document order: the planned-output spike compares the trees two
-// commit orders leave behind (docs/future/commit-window-use-cases.md, "How windows find overlap").
+// whatever the bytes and the document order: the window pair tests in internal/git compare the
+// trees two commit orders leave behind (docs/future/commit-window-use-cases.md, "How windows find
+// overlap").
 //
 // A key is "<render root>|<kind>.<group>|<namespace>|<name>" for an object a kustomize render root
 // builds, and "<file>|<kind>.<group>|<namespace>|<name>" for a document of a YAML file no render

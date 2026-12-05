@@ -147,7 +147,7 @@ type mutationResult struct {
 	changed, rechecked, missed, excused []string
 	// gap is the first gap a fallback reached: why the graph could not answer.
 	gap string
-	// updateDiff is how the graph Update builds from the graph before differs from New's.
+	// updateDiff is how the graph Apply builds from the graph before differs from New's.
 	updateDiff []string
 }
 
@@ -184,14 +184,14 @@ func measureMutation(g *Graph, before outputSet, beforeFiles []manifestedit.File
 	afterFiles := filesOf(tree)
 	after := oracleOutputs(afterFiles, opts.SelfURLs)
 	gAfter := New(afterFiles, opts)
-	changed := ChangedNodes(beforeFiles, afterFiles)
+	changed := changedNodes(beforeFiles, afterFiles)
 
 	reachedIDs, gaps := Reach(changed, g, gAfter)
 	r := mutationResult{name: m.name}
 	r.compare(before, after, attribute(gaps, g, gAfter), setOf(reachedIDs))
 	r.classify(g.GapsReached(reachedIDs), gaps)
 
-	r.updateDiff = graphDiff(Update(g, beforeFiles, afterFiles, opts), gAfter)
+	r.updateDiff = graphDiff(g.Apply(Diff(beforeFiles, afterFiles)), gAfter)
 
 	settledIDs, _, settleGaps := Settle(changed, g, gAfter)
 	s := mutationResult{name: m.name}
@@ -390,7 +390,7 @@ func TestCorpusCoverage(t *testing.T) {
 				for i, r := range fc.results {
 					assert.Empty(t, r.missed, "%s: changed outputs the graph does not cover", r.name)
 					assert.Empty(t, fc.settled[i].missed, "%s: a node settled although its output changed", r.name)
-					assert.Empty(t, r.updateDiff, "%s: Update differs from New", r.name)
+					assert.Empty(t, r.updateDiff, "%s: Apply differs from New", r.name)
 				}
 			})
 		}

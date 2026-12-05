@@ -1,0 +1,40 @@
+A ResourceSet's output is a completeness boundary
+The graph does not expand a ResourceSet. A change to one reaches its output, which must carry a gap
+so the caller checks in full: reached with no gap, it would look like an answer.
+-- options --
+self: https://example.org/self.git
+-- expect --
+changed: unobserved:resourceset.yaml
+fallback: yes
+-- resourceset.yaml --
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata:
+  name: apps
+  namespace: flux-system
+spec:
+  inputs:
+  - id: example
+  resources:
+  - apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: generated
+    data:
+      color: blue
+-- commit: resourceset.yaml --
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata:
+  name: apps
+  namespace: flux-system
+spec:
+  inputs:
+  - id: example
+  resources:
+  - apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: generated
+    data:
+      color: green

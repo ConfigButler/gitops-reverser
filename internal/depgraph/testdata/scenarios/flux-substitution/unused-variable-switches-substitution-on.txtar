@@ -1,0 +1,114 @@
+A variable nobody uses switches the substitution on
+kustomize-controller substitutes only when the variables it loaded are not empty. With an empty
+source, ${color:=red} is applied as written; once the source sets any variable, it becomes "red",
+although no variable the object uses changed. Commit 2 sets substituteStrategy: Always, which
+makes the source's content irrelevant to whether it runs.
+-- options --
+self: https://example.org/self.git
+-- expect --
+changed: flux-system/app|ConfigMap|prod|first
+unchanged: flux-system/app|ConfigMap|prod|second
+unreached: flux-system/app|ConfigMap|prod|second
+fallback: no
+-- expect 2 --
+unchanged: flux-system/app|ConfigMap|prod|first
+fallback: no
+-- expect 3 --
+unchanged: flux-system/app|ConfigMap|prod|first
+unreached: flux-system/app|ConfigMap|prod|first
+fallback: no
+-- clusters/prod/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [sync.yaml, vars.yaml]
+-- clusters/prod/sync.yaml --
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: self
+  namespace: flux-system
+spec:
+  url: https://example.org/self.git
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: app
+  namespace: flux-system
+spec:
+  path: ./app
+  sourceRef:
+    kind: GitRepository
+    name: self
+    namespace: flux-system
+  targetNamespace: prod
+  postBuild:
+    substituteFrom:
+    - kind: ConfigMap
+      name: vars
+-- clusters/prod/vars.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vars
+  namespace: flux-system
+data: {}
+-- app/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [first.yaml, second.yaml]
+-- app/first.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: first
+data:
+  color: ${color:=red}
+-- app/second.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: second
+data:
+  color: blue
+-- commit: clusters/prod/vars.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vars
+  namespace: flux-system
+data:
+  unrelated: enabled
+-- commit 2: clusters/prod/sync.yaml --
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: self
+  namespace: flux-system
+spec:
+  url: https://example.org/self.git
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: app
+  namespace: flux-system
+spec:
+  path: ./app
+  sourceRef:
+    kind: GitRepository
+    name: self
+    namespace: flux-system
+  targetNamespace: prod
+  postBuild:
+    substituteStrategy: Always
+    substituteFrom:
+    - kind: ConfigMap
+      name: vars
+-- commit 3: clusters/prod/vars.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vars
+  namespace: flux-system
+data: {}

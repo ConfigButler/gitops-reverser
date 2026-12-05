@@ -1,7 +1,7 @@
 # Dependency graph exports
 
-These files are the output of the Spike 2.0 dependency graph, written by its tests. The design and
-the findings are in [Spike 2.0](../../../docs/future/spike-2-0-dependency-graph.md).
+These files are the output of the dependency graph in `internal/depgraph`, written by its tests. The
+design and the evidence are in [Spike 2.0](../../../docs/future/spike-2-0-dependency-graph.md).
 
 | File | What it is |
 | --- | --- |

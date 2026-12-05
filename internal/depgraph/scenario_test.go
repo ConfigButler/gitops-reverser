@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"golang.org/x/tools/txtar"
 
 	"github.com/ConfigButler/gitops-reverser/internal/git/manifestedit"
@@ -27,7 +28,7 @@ import (
 //   - every output that changed is covered by Reach and by Settle, or the commit reaches a gap;
 //   - "fallback: yes" or "fallback: no" holds, and no output on an "unreached:" line is
 //     re-checked by Settle: the precision the scenario promises;
-//   - the graph Update builds from the commit before equals the one New builds.
+//   - the graph Apply builds from the commit before equals the one New builds.
 //
 // The file format, with txtar's sections:
 //
@@ -182,10 +183,10 @@ func runScenario(sc scenario) ([]string, []commitResult) {
 		afterFiles := coverageFiles(tree)
 		after := oracleOutputs(afterFiles, sc.self)
 		gAfter := New(afterFiles, opts)
-		if diff := graphDiff(Update(g, files, afterFiles, opts), gAfter); len(diff) > 0 {
-			fail(n, "Update differs from New:\n  %s", strings.Join(diff, "\n  "))
+		if diff := graphDiff(g.Apply(Diff(files, afterFiles)), gAfter); len(diff) > 0 {
+			fail(n, "Apply differs from New:\n  %s", strings.Join(diff, "\n  "))
 		}
-		changedNodes := ChangedNodes(files, afterFiles)
+		changedNodes := changedNodes(files, afterFiles)
 
 		reached, reachGaps := Reach(changedNodes, g, gAfter)
 		var r mutationResult
@@ -334,6 +335,23 @@ func loadScenarios(t testing.TB) []scenario {
 	return out
 }
 
+// scenarioFolders says what each folder of scenarios is about. A scenario in a folder this does not
+// describe fails TestScenarios.
+var scenarioFolders = map[string]string{
+	"kustomize-overlays":   "editing a base, an overlay, a patch or a transformer of a kustomize build",
+	"kustomize-generators": "configMapGenerator and secretGenerator inputs, and generators that merge",
+	"kustomize-replacements": "replacements copying one object's value into another, through overlays " +
+		"and components",
+	"flux-kustomization": "what a Flux Kustomization applies from its path, and what decides it",
+	"flux-substitution":  "postBuild substitution: inline variables, sources in the tree, Flux's expressions",
+	"flux-bootstrap":     "a cluster root that applies itself, its source and its targetNamespace",
+	"argo-directory":     "an Argo CD directory source: which files it applies, and when it fails",
+	"argo-source-type":   "how Argo CD decides whether a folder is a directory, a kustomization or a chart",
+	"argo-app-of-apps":   "Applications that apply Applications",
+	"outside-the-model":  "plugins, charts, remote bases, ResourceSets: a change reaching one falls back",
+	"sequences":          "several commits in a row, each built from the graph before it",
+}
+
 // TestScenarios plays every described scenario, and writes what each commit did to
 // internal/depgraph/testdata/scenarios/README.md.
 func TestScenarios(t *testing.T) {
@@ -343,6 +361,8 @@ func TestScenarios(t *testing.T) {
 	}
 	results := make([][]commitResult, len(scenarios))
 	for i, sc := range scenarios {
+		folder, _, _ := strings.Cut(sc.name, "/")
+		assert.Contains(t, scenarioFolders, folder, "%s: describe its folder in scenarioFolders", sc.name)
 		t.Run(sc.name, func(t *testing.T) {
 			problems, r := runScenario(sc)
 			results[i] = r
@@ -365,6 +385,11 @@ func scenarioReport(scenarios []scenario, results [][]commitResult) []byte {
 	b.WriteString("Per commit: the outputs that changed, the outputs `Settle` re-checks without a change (the\n")
 	b.WriteString("precision given up), and the class (`exact`, `widened`, `fallback` when a gap the tree had is\n")
 	b.WriteString("reached, `breaks` when the commit opens one, `none`).\n\n")
+	b.WriteString("The scenarios are grouped by what a repository does:\n\n")
+	for _, folder := range sortedKeys(scenarioFolders) {
+		fmt.Fprintf(&b, "- `%s/`: %s\n", folder, scenarioFolders[folder])
+	}
+	b.WriteString("\n")
 	b.WriteString("| Scenario | What it is about | Commit | Changed | Re-checked without change | Class |\n")
 	b.WriteString("| --- | --- | --- | --- | --- | --- |\n")
 	for i, sc := range scenarios {

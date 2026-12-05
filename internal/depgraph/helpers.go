@@ -232,7 +232,7 @@ const (
 	faultNoEntryReads = "no-entry-reads"
 	// faultNoGeneratedSet treats a generated kustomization's members as unrelated objects.
 	faultNoGeneratedSet = "no-generated-set"
-	// faultStaleRenders lets Update reuse a build only a provenance edge reaches.
+	// faultStaleRenders lets Apply reuse a build only a provenance edge reaches.
 	faultStaleRenders = "stale-renders"
 	// faultNoRenderTargetStatus forgets that an included build's outputs exist only as a root.
 	faultNoRenderTargetStatus = "no-render-target-status"
@@ -276,6 +276,16 @@ const (
 	// faultNoBootstrapEdges forgets that a bootstrap decides how the other deployers of its
 	// render target run.
 	faultNoBootstrapEdges = "no-bootstrap-edges"
+	// faultParsedByPath lets Apply reuse a file's documents by path, without comparing its bytes.
+	faultParsedByPath = "parsed-by-path"
+	// faultKeepsRemovedFiles lets Apply keep a file the change removed.
+	faultKeepsRemovedFiles = "keeps-removed-files"
+	// faultFailedReadsComplete treats what a failed build read before its error as all it reads.
+	faultFailedReadsComplete = "failed-reads-complete"
+	// faultEveryGapUnknown makes every gap of the tree an answer's unknown, wherever it is.
+	faultEveryGapUnknown = "every-gap-unknown"
+	// faultRootsIgnoreGaps answers RootsReached as complete whatever gap the change reaches.
+	faultRootsIgnoreGaps = "roots-ignore-gaps"
 )
 
 //nolint:gochecknoglobals // a test hook: only TestFaultsAreCaught sets it, one fault at a time

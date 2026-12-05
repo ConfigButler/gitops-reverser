@@ -3,7 +3,6 @@
 package depgraph
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -104,13 +103,14 @@ type parsedFile struct {
 	docs []sourceDoc
 }
 
-// parseFile is parseDocuments, reused from the graph Update started from when the file's bytes
+// parseFile is parseDocuments, reused from the graph Apply started from when the file's bytes
 // are the same.
 func (b *builder) parseFile(p string, content []byte) []sourceDoc {
 	sum := sha256.Sum256(content)
 	parsed, ok := b.reuseParsed[p]
-	if !ok || parsed.sum != sum {
+	if !ok || (parsed.sum != sum && !fault(faultParsedByPath)) {
 		parsed = parsedFile{sum: sum, docs: parseDocuments(p, content)}
+		b.base.work.FilesParsed++
 	}
 	b.g.parsed[p] = parsed
 	return parsed.docs
@@ -138,8 +138,8 @@ func documentBodies(content []byte) [][]byte {
 	return manifestedit.DocumentBodies(content)
 }
 
-// ChangedNodes names what changed between two revisions of a tree, as precisely as the graph can
-// address it:
+// ChangedNodes names what changes would change in the tree g describes, as precisely as the graph
+// can address it. It reads only the changed files, whatever the size of the tree:
 //
 //   - the documents whose content changed, appeared or went away;
 //   - the whole file as well when it holds no documents (a build file, a generator input), when
@@ -151,22 +151,15 @@ func documentBodies(content []byte) [][]byte {
 //     consumer of a directory's membership (a GitTarget, a Flux path without a kustomization,
 //     an Argo CD directory source or generator) is reached;
 //   - for every changed file, the subtree of every directory above it (subtreeNode).
-func ChangedNodes(before, after []manifestedit.FileContent) []string {
-	old, cur := contentByPath(before), contentByPath(after)
-	paths := map[string]struct{}{}
-	for p := range old {
-		paths[p] = struct{}{}
-	}
-	for p := range cur {
-		paths[p] = struct{}{}
-	}
+func (g *Graph) ChangedNodes(changes []Change) []string {
 	set := map[string]struct{}{}
-	for p := range paths {
-		a, inOld := old[p]
-		c, inCur := cur[p]
-		if !inOld || !inCur || !bytes.Equal(a, c) {
-			addChangedFile(set, p, a, c, inOld != inCur)
+	for _, c := range g.effective(changes) {
+		before, existed := g.tree[c.Path]
+		var after []byte
+		if !c.Removed {
+			after = c.Content
 		}
+		addChangedFile(set, c.Path, before, after, existed == c.Removed)
 	}
 	return sortedKeys(set)
 }
@@ -426,11 +419,12 @@ type renderResult struct {
 	err     error
 }
 
-// renderOnce builds dir, or reuses the render of an earlier graph that Update vouches for.
+// renderOnce builds dir, or reuses the render of an earlier graph that Apply vouches for.
 func (b *builder) renderOnce(dir string) *renderResult {
 	if r, ok := b.reuse[dir]; ok {
 		return r
 	}
+	b.base.work.BuildsRendered++
 	r := &renderResult{}
 	r.objects, r.reads, r.err = b.renderer.RenderRecorded(dir)
 	r.digests = digestsOf(r.objects)
@@ -526,6 +520,7 @@ func (b *builder) renderWithComponents(dir string, components []string, ignoreMi
 	b.rendered[key] = nil
 	r := b.reuse[key]
 	if r == nil {
+		b.base.work.BuildsRendered++
 		r = &renderResult{}
 		replace := map[string][]byte{b.builds[dir]: withComponents(b.tree[b.builds[dir]], kept)}
 		r.objects, r.reads, r.err = b.renderer.RenderWithRecorded(dir, replace)

@@ -18,7 +18,7 @@ import (
 	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 )
 
-// Measurements: docs/future/spike-2-0-dependency-graph.md, "Performance".
+// Measurements: docs/future/spike/dependency-graph-performance.md.
 //
 // A synthetic repository shaped like the corpus's Flux monorepo, scaled up: every app has a base
 // read by a staging and a production overlay (the production one pins the image tag), and each
@@ -110,7 +110,7 @@ func TestMeasureRepo(t *testing.T) {
 	g := New(files, measureOptions())
 	require.Empty(t, g.Gaps)
 	after := oneValueChange(files)
-	reached, gaps := Reach(ChangedNodes(files, after), g, New(after, measureOptions()))
+	reached, gaps := Reach(changedNodes(files, after), g, New(after, measureOptions()))
 	require.Empty(t, gaps)
 	assert.Contains(t, reached, "rendered:apps/app-000/staging|ConfigMap||app-000-cm-000")
 	assert.Contains(t, reached, "rendered:apps/app-000/production|ConfigMap||app-000-cm-000")
@@ -131,14 +131,14 @@ func TestMeasureRepo(t *testing.T) {
 	assert.Equal(t, 6, traced, "three ConfigMaps in one file, traced in each overlay")
 }
 
-// Update re-parses only the file that changed and re-runs the deployers' transforms only for the
+// Apply re-parses only the file that changed and re-runs the deployers' transforms only for the
 // object that changed: one ConfigMap, applied by a staging and a production deployer. The rest is
 // taken over as it was, and the result is still the graph New builds.
-func TestUpdateCarriesWhatTheChangeLeavesAlone(t *testing.T) {
+func TestApply_CarriesWhatTheChangeLeavesAlone(t *testing.T) {
 	files := measureRepo(3, 2, false)
 	after := oneValueChange(files)
 	g := New(files, measureOptions())
-	u := Update(g, files, after, measureOptions())
+	u := g.Apply(Diff(files, after))
 	assert.Empty(t, graphDiff(u, New(after, measureOptions())))
 
 	changedFile := "apps/app-000/base/app-000-cm-000.yaml"
@@ -189,17 +189,17 @@ func BenchmarkNew(b *testing.B) {
 	}
 }
 
-// BenchmarkUpdate measures what one commit costs once the graph of the tree before it is held:
+// BenchmarkApply measures what one commit costs once the graph of the tree before it is held:
 // naming what changed, building the graph of the tree after it fresh or incrementally, and the
 // traversal over both.
-func BenchmarkUpdate(b *testing.B) {
+func BenchmarkApply(b *testing.B) {
 	files := measureRepo(50, 5, false)
 	after := oneValueChange(files)
 	g := New(files, measureOptions())
 	gAfter := New(after, measureOptions())
 	b.Run("changed-nodes", func(b *testing.B) {
 		for b.Loop() {
-			ChangedNodes(files, after)
+			changedNodes(files, after)
 		}
 	})
 	b.Run("graph-after/fresh", func(b *testing.B) {
@@ -209,11 +209,11 @@ func BenchmarkUpdate(b *testing.B) {
 	})
 	b.Run("graph-after/incremental", func(b *testing.B) {
 		for b.Loop() {
-			Update(g, files, after, measureOptions())
+			g.Apply(Diff(files, after))
 		}
 	})
 	b.Run("settle", func(b *testing.B) {
-		changed := ChangedNodes(files, after)
+		changed := changedNodes(files, after)
 		for b.Loop() {
 			Settle(changed, g, gAfter)
 		}
@@ -275,7 +275,7 @@ func measureRow(apps int, files []manifestedit.FileContent) string {
 	valueEdit, allocated := medianUpdate(g, files, after)
 	deployer, _ := medianUpdate(g, files, deployerEdit(files))
 	gAfter := New(after, opts)
-	changed := ChangedNodes(files, after)
+	changed := changedNodes(files, after)
 	start = time.Now()
 	Settle(changed, g, gAfter)
 	settleTook := time.Since(start)
@@ -318,7 +318,7 @@ func medianUpdate(prev *Graph, files, after []manifestedit.FileContent) (time.Du
 		runtime.ReadMemStats(&ms)
 		from := ms.TotalAlloc
 		start := time.Now()
-		Update(prev, files, after, measureOptions())
+		prev.Apply(Diff(files, after))
 		took = append(took, time.Since(start))
 		runtime.ReadMemStats(&ms)
 		allocated = ms.TotalAlloc - from

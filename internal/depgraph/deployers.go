@@ -699,8 +699,8 @@ func (b *builder) applyAll(in instance, dep string, outputs []string, xf transfo
 
 // transformed is what a deployer's transform makes of one object: the object as it lands, and
 // what the substitution reads. It depends on nothing but the object's content and the
-// transform's settings, so Update reuses it when both are the same, keyed by both: the object's
-// content digest and transform.key. Rendering, not this, is where Update checks the graph.
+// transform's settings, so Apply reuses it when both are the same, keyed by both: the object's
+// content digest and transform.key. Rendering, not this, is where Apply checks the graph.
 type transformed struct {
 	eff   *unstructured.Unstructured
 	ok    bool
@@ -727,6 +727,7 @@ func (b *builder) transformOf(o string, src *unstructured.Unstructured, xf trans
 
 // transform is what xf makes of one object.
 func (b *builder) transform(src *unstructured.Unstructured, xf transform) transformed {
+	b.base.work.ObjectsTransformed++
 	var t transformed
 	t.eff, t.ok = b.effective(src, xf)
 	t.used, t.runs, t.known = substitutionInputs(src, xf)

@@ -1,0 +1,79 @@
+The kustomization of an Application's folder is renamed away, and back
+Argo CD detects the type from what the folder holds. Renaming kustomization.yaml makes the
+folder a directory: the patch file, which the build only read, is now applied as a ConfigMap of
+its own, without the name prefix and the base's color, and the build's objects are not applied
+at all. Commit 2 renames it back. Only the files that decide the type connect the rename to the
+patch file's new output: they reach the Application's manifest generation.
+-- options --
+self: https://example.org/self.git
+-- expect --
+changed: ConfigMap|shop|target
+changed: ConfigMap|shop|prod-target
+changed: ConfigMap|shop|prod-base
+fallback: no
+-- expect 2 --
+changed: ConfigMap|shop|target
+changed: ConfigMap|shop|prod-target
+changed: ConfigMap|shop|prod-base
+fallback: no
+-- app.yaml --
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: app
+  namespace: argocd
+spec:
+  source:
+    repoURL: https://example.org/self.git
+    path: overlay
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: shop
+-- base/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [base.yaml, target.yaml]
+-- base/base.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: base
+data:
+  color: red
+-- base/target.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: target
+data:
+  color: red
+-- overlay/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [../base]
+namePrefix: prod-
+patches:
+- path: patch.yaml
+-- overlay/patch.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: target
+data:
+  extra: patched
+-- delete: overlay/kustomization.yaml --
+-- commit: overlay/kustomization.yaml.disabled --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [../base]
+namePrefix: prod-
+patches:
+- path: patch.yaml
+-- delete 2: overlay/kustomization.yaml.disabled --
+-- commit 2: overlay/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [../base]
+namePrefix: prod-
+patches:
+- path: patch.yaml

@@ -43,7 +43,7 @@ func TestDeployerTransformsStartAtTheDefinition(t *testing.T) {
 	assert.Equal(t, []string{first, second}, g.AppliedBy(fluxTreeDeployer))
 
 	content := coverageFiles(fluxTree(map[string]string{"app/first.yaml": coverageConfigMap("first", "", "${tone}")}))
-	reached, gaps := Reach(ChangedNodes(before, content), g)
+	reached, gaps := Reach(changedNodes(before, content), g)
 	require.Empty(t, gaps)
 	assert.Contains(t, reached, first)
 	assert.Contains(t, reached, fluxTreeDeployer, "the deployer applies what changed")
@@ -52,7 +52,7 @@ func TestDeployerTransformsStartAtTheDefinition(t *testing.T) {
 	tree := fluxTree(nil)
 	tree["clusters/prod/sync.yaml"] = strings.Replace(tree["clusters/prod/sync.yaml"], "targetNamespace: prod",
 		"targetNamespace: staging", 1)
-	reached, _ = Reach(ChangedNodes(before, coverageFiles(tree)), g)
+	reached, _ = Reach(changedNodes(before, coverageFiles(tree)), g)
 	assert.Contains(t, reached, first, "a definition change reaches what the deployer transforms")
 	assert.Contains(t, reached, second)
 }
@@ -68,7 +68,7 @@ func TestIncludedBuildBecomesARoot(t *testing.T) {
 	before := coverageFiles(tree)
 	g := New(before, Options{})
 	delete(tree, "prod/kustomization.yaml")
-	reached, _ := Reach(ChangedNodes(before, coverageFiles(tree)), g)
+	reached, _ := Reach(changedNodes(before, coverageFiles(tree)), g)
 	assert.Contains(t, reached, "build:base")
 
 	// A value change of the including kustomization changes no root status.
@@ -77,7 +77,7 @@ func TestIncludedBuildBecomesARoot(t *testing.T) {
 		"base/settings.yaml":      coverageConfigMap("settings", "", "blue"),
 		"prod/kustomization.yaml": coverageKustomization + "namespace: production\nresources: [../base]\n",
 	})
-	reached, _ = Reach(ChangedNodes(before, value), g)
+	reached, _ = Reach(changedNodes(before, value), g)
 	assert.NotContains(t, reached, "build:base")
 }
 
@@ -91,7 +91,7 @@ func TestReachUsesTheGraphAfterTheChange(t *testing.T) {
 	before := coverageFiles(tree)
 	tree["wrap/kustomization.yaml"] = coverageKustomization + "resources: [../app]\n"
 	after := coverageFiles(tree)
-	changed := ChangedNodes(before, after)
+	changed := changedNodes(before, after)
 
 	onlyBefore, _ := Reach(changed, New(before, Options{}))
 	assert.NotContains(t, onlyBefore, "build:app")
@@ -109,7 +109,7 @@ func TestReachReportsGapsOfEitherRevision(t *testing.T) {
 	before := coverageFiles(tree)
 	delete(tree, "app/settings.yaml")
 	after := coverageFiles(tree)
-	changed := ChangedNodes(before, after)
+	changed := changedNodes(before, after)
 	_, gaps := Reach(changed, New(before, Options{}))
 	assert.Empty(t, gaps)
 	_, gaps = Reach(changed, New(before, Options{}), New(after, Options{}))
@@ -132,7 +132,7 @@ func TestParseDocumentsKeepsDocumentsAfterAnEmptyOne(t *testing.T) {
 func settle(t *testing.T, before, after map[string]string) ([]string, []string, []Gap) {
 	t.Helper()
 	b, a := coverageFiles(before), coverageFiles(after)
-	return Settle(ChangedNodes(b, a), New(b, Options{}), New(a, Options{}))
+	return Settle(changedNodes(b, a), New(b, Options{}), New(a, Options{}))
 }
 
 func withChange(tree map[string]string, p, content string) map[string]string {
@@ -161,7 +161,7 @@ func TestSettle_ShadowedField(t *testing.T) {
 	overlay := "rendered:prod|Deployment.apps||app"
 
 	b, a := coverageFiles(tree), coverageFiles(after)
-	reached, _ := Reach(ChangedNodes(b, a), New(b, Options{}), New(a, Options{}))
+	reached, _ := Reach(changedNodes(b, a), New(b, Options{}), New(a, Options{}))
 	assert.Contains(t, reached, overlay)
 
 	reached, settled, gaps := settle(t, tree, after)

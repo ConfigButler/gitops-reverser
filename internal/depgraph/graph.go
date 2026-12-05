@@ -2,12 +2,12 @@
 
 package depgraph
 
-// Package depgraph is the Spike 2.0 dependency graph over one repository tree. See
-// docs/future/spike-2-0-dependency-graph.md.
+// Package depgraph is a dependency graph over one repository tree: for a change to the tree, it
+// says what the change can affect, and says so when it cannot know. See
+// docs/future/spike-2-0-dependency-graph.md for the rules it follows and the evidence behind them,
+// and docs/future/dependency-graph-in-production.md for how the operator is to use it.
 //
-// EXPERIMENTAL. Nothing on the production path calls this package yet; its tests and the graph
-// exports under testdata/ are its only consumers. It lives in its own package so that a future
-// caller depends on a small API, and so that it reaches the analyzer only through
+// No production code calls this package yet. It reaches the analyzer only through
 // manifestanalyzer.TreeRenderer: the renderer decides what kustomize does, never this package.
 //
 // What it does: it reads every file of a tree, builds every kustomize render root with the
@@ -21,14 +21,19 @@ package depgraph
 // It is deliberately shallow outside kustomize: a deployer's fields are read with unstructured
 // lookups, not with the Flux or Argo CD Go types, and a binding between a deployer and this tree
 // is ASSUMED from the URLs the caller names. Both are recorded on the edge, never hidden.
+//
+// A caller holds one Graph per tree. New builds it; Apply returns the graph of the tree after a
+// commit; ChangedNodes, Reach and Settle say what the commit reaches; ReadScope,
+// RenderRootsReading and RootsReached answer the writer's questions, each with whether the answer
+// is complete. A Graph is never changed once built, so a caller may keep the graph before a
+// commit beside the one after it.
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io/fs"
-	"path"
 	"sort"
 	"strings"
 
@@ -94,7 +99,8 @@ type Edge struct {
 	Evidence string
 }
 
-// Graph is the dependency graph over one tree.
+// Graph is the dependency graph over one tree. It is immutable once built: Apply returns a new
+// graph and leaves this one as it was.
 type Graph struct {
 	Nodes map[string]NodeKind
 	Edges []Edge
@@ -103,23 +109,43 @@ type Graph struct {
 	// set that cannot be enumerated, a file no consumer is known to read. A change whose reach
 	// includes a gap's node has no complete answer; see GapsReached.
 	Gaps []Gap
-	// Incomplete is the sorted, distinct reasons of the gaps: the report's summary.
-	Incomplete []string
 
 	out, in map[string][]int
 	seen    map[Edge]struct{}
 	// content fingerprints every document, rendered object and applied object, by node: what
 	// Settle compares between two revisions. A node without one is never settled.
 	content map[string]string
-	// renders keeps what each build rendered, so Update can reuse the builds a change does not
+	// renders keeps what each build rendered, so Apply can reuse the builds a change does not
 	// reach.
 	renders map[string]*renderResult
-	// transforms keeps what each deployer transform made of each object, so Update can reuse it
+	// transforms keeps what each deployer transform made of each object, so Apply can reuse it
 	// for an object and a transform that did not change. See transformed.
 	transforms map[string]transformed
-	// parsed keeps the documents of every file, so Update parses only the files that changed.
+	// parsed keeps the documents of every file, so Apply parses only the files that changed.
 	parsed map[string]parsedFile
+	// roots are the render targets: the builds kustomize is invoked on, sorted.
+	roots []string
+
+	// files and tree are the tree the graph describes, in path order and by path; opts are the
+	// options it was built under. Apply starts from them.
+	files []manifestedit.FileContent
+	tree  map[string][]byte
+	opts  Options
+	// work counts what building this graph cost.
+	work Work
 }
+
+// Work is what one build of a graph had to do, counted, not timed: the files it parsed, the builds
+// it rendered and the objects a deployer transformed, each left out when Apply carried it over from
+// the graph before. An isolated change costs the same work whatever the size of the repository.
+type Work struct {
+	FilesParsed        int
+	BuildsRendered     int
+	ObjectsTransformed int
+}
+
+// Work returns what building this graph had to do.
+func (g *Graph) Work() Work { return g.work }
 
 func newGraph() *Graph {
 	return &Graph{
@@ -171,30 +197,6 @@ type Target struct {
 	Path string
 }
 
-// ReadTreeFiles reads every regular file under root as slash, root-relative FileContent,
-// skipping README files: they are prose, and no deployer reads them.
-func ReadTreeFiles(fsys fs.FS) ([]manifestedit.FileContent, error) {
-	var out []manifestedit.FileContent
-	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if !d.Type().IsRegular() || strings.EqualFold(path.Base(p), "README.md") {
-			return nil
-		}
-		content, err := fs.ReadFile(fsys, p)
-		if err != nil {
-			return err
-		}
-		out = append(out, manifestedit.FileContent{Path: p, Content: content})
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("reading tree: %w", err)
-	}
-	return out, nil
-}
-
 // sourceDoc is one parsed YAML document with the node that stands for it.
 type sourceDoc struct {
 	id     string
@@ -244,7 +246,7 @@ type builder struct {
 	recordedBy map[string][]string
 	// recipes say how each applied node's fingerprint is made.
 	recipes map[string]recipe
-	// reuse holds renders of an earlier graph that Update knows the change does not reach.
+	// reuse holds renders of an earlier graph that Apply knows the change does not reach.
 	reuse map[string]*renderResult
 	// reuseTransforms holds what an earlier graph's deployers made of the objects they applied.
 	reuseTransforms map[string]transformed
@@ -254,23 +256,62 @@ type builder struct {
 	overridesMatched map[string]struct{}
 }
 
-// New builds the spike's dependency graph over one tree.
+// New builds the dependency graph of one tree from scratch.
 func New(files []manifestedit.FileContent, opts Options) *Graph {
-	return build(files, opts, carried{})
+	return build(sortedFiles(files), opts, carried{})
 }
 
-// Update builds the graph of a tree after a change from the graph of the tree before it,
-// rendering again only the builds the change reaches. The result must equal New(files, opts):
-// a build the graph says the change leaves alone is reused as it was, so a dependency the graph
-// misses shows up as a difference (TestUpdateMatchesNew). That makes the incremental path the
-// graph's own completeness check, and the cheap way to keep a graph per branch.
+// Change is one file a commit changed: its content after the commit, or its removal. A change
+// whose content equals the file's content before is not a change, and is ignored.
+type Change struct {
+	// Path is the file's slash path, relative to the tree root.
+	Path string
+	// Content is the file's content after the change; unused when Removed.
+	Content []byte
+	// Removed says the commit deleted the file.
+	Removed bool
+}
+
+// Diff is the changes that turn one list of files into another, sorted by path: for a caller that
+// holds both revisions as lists rather than as a Git diff.
+func Diff(before, after []manifestedit.FileContent) []Change {
+	old, cur := contentByPath(before), contentByPath(after)
+	var out []Change
+	for _, p := range sortedKeys(cur) {
+		if c, existed := old[p]; !existed || !bytes.Equal(c, cur[p]) {
+			out = append(out, Change{Path: p, Content: cur[p]})
+		}
+	}
+	for _, p := range sortedKeys(old) {
+		if _, kept := cur[p]; !kept {
+			out = append(out, Change{Path: p, Removed: true})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	return out
+}
+
+// Files returns the tree the graph describes, in path order. The slice is the graph's own: a
+// caller must not change it.
+func (g *Graph) Files() []manifestedit.FileContent { return g.files }
+
+// Apply returns the graph of the tree after changes, under the same options. g stays as it was.
+//
+// It renders again only the builds the changes reach. The result must equal New over the tree
+// after the changes: a build the graph says the change leaves alone is reused as it was, so a
+// dependency the graph misses shows up as a difference (every scenario, generated sequence and
+// corpus mutation checks it). That makes the incremental path the graph's own completeness check.
 //
 // It also takes over, by content, the documents of every file whose bytes did not change and what
 // each deployer made of an object it applies under the same settings (carried). The rest is drawn
-// again from the start: an update costs a fresh build without the renders, parses and transforms
-// the change does not call for, and still grows with the tree.
-func Update(prev *Graph, prevFiles, files []manifestedit.FileContent, opts Options) *Graph {
-	reached, _ := Reach(ChangedNodes(prevFiles, files), prev)
+// again from the start: Work counts what an update parses, renders and transforms, and that does
+// not grow with the tree, but drawing the graph again still does.
+func (g *Graph) Apply(changes []Change) *Graph {
+	changes = g.effective(changes)
+	if len(changes) == 0 {
+		return g
+	}
+	reached, _ := Reach(g.ChangedNodes(changes), g)
 	stale := make(map[string]struct{}, len(reached))
 	for _, n := range reached {
 		stale[n] = struct{}{}
@@ -281,19 +322,71 @@ func Update(prev *Graph, prevFiles, files []manifestedit.FileContent, opts Optio
 			stale[string(KindBuild)+":"+dir] = struct{}{}
 		}
 	}
-	for _, gap := range prev.Gaps {
+	for _, gap := range g.Gaps {
 		stale[gap.Node] = struct{}{}
 	}
 	reuse := map[string]*renderResult{}
-	for dir, r := range prev.renders {
+	for dir, r := range g.renders {
 		if _, ok := stale[string(KindBuild)+":"+dir]; !ok {
 			reuse[dir] = r
 		}
 	}
-	return build(files, opts, carried{renders: reuse, transforms: prev.transforms, parsed: prev.parsed})
+	return build(g.patched(changes), g.opts, carried{renders: reuse, transforms: g.transforms, parsed: g.parsed})
 }
 
-// carried is what Update takes over from the graph of the tree before a change. Only the renders
+// effective drops the changes that change nothing: a file written with the bytes it holds, a
+// removal of a file the tree does not hold. The last change to a path wins.
+func (g *Graph) effective(changes []Change) []Change {
+	last := map[string]Change{}
+	for _, c := range changes {
+		last[c.Path] = c
+	}
+	var out []Change
+	for _, p := range sortedKeys(last) {
+		c := last[p]
+		old, existed := g.tree[p]
+		if (c.Removed && existed) || (!c.Removed && (!existed || !bytes.Equal(old, c.Content))) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// patched is the graph's files with changes applied, in path order.
+func (g *Graph) patched(changes []Change) []manifestedit.FileContent {
+	byPath := make(map[string]Change, len(changes))
+	for _, c := range changes {
+		byPath[c.Path] = c
+	}
+	out := make([]manifestedit.FileContent, 0, len(g.files)+len(changes))
+	for _, f := range g.files {
+		c, changed := byPath[f.Path]
+		switch {
+		case !changed:
+			out = append(out, f)
+		case !c.Removed:
+			out = append(out, manifestedit.FileContent{Path: f.Path, Content: c.Content})
+		case fault(faultKeepsRemovedFiles):
+			out = append(out, f)
+		}
+		delete(byPath, f.Path)
+	}
+	for _, c := range byPath {
+		if !c.Removed {
+			out = append(out, manifestedit.FileContent{Path: c.Path, Content: c.Content})
+		}
+	}
+	return sortedFiles(out)
+}
+
+// sortedFiles is files in path order. The same tree in any order builds the same graph.
+func sortedFiles(files []manifestedit.FileContent) []manifestedit.FileContent {
+	out := append([]manifestedit.FileContent(nil), files...)
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	return out
+}
+
+// carried is what Apply takes over from the graph of the tree before a change. Only the renders
 // depend on the graph being right about what the change reaches; parsed files and transforms are
 // reused by content, and are the same whatever the graph says.
 type carried struct {
@@ -304,6 +397,8 @@ type carried struct {
 
 func build(files []manifestedit.FileContent, opts Options, reuse carried) *Graph {
 	g := newGraph()
+	g.files, g.opts = files, opts
+	g.tree = contentByPath(files)
 	g.renders = map[string]*renderResult{}
 	g.transforms = map[string]transformed{}
 	g.parsed = map[string]parsedFile{}
@@ -312,7 +407,7 @@ func build(files []manifestedit.FileContent, opts Options, reuse carried) *Graph
 		base:  g,
 		opts:  opts,
 		files: files,
-		tree:  contentByPath(files),
+		tree:  g.tree,
 		renderer: manifestanalyzer.NewTreeRenderer(files, manifestanalyzer.TreeRenderOptions{
 			NotABuild: func(_ string, content []byte) bool { return isFluxKustomizationCR(content) },
 		}),
@@ -336,6 +431,8 @@ func build(files []manifestedit.FileContent, opts Options, reuse carried) *Graph
 	b.addDocuments()
 	b.addBuilds()
 	b.targets = b.renderer.RenderTargets()
+	g.roots = append([]string(nil), b.targets...)
+	sort.Strings(g.roots)
 	for _, root := range b.targets {
 		b.render(root)
 	}
@@ -348,7 +445,7 @@ func build(files []manifestedit.FileContent, opts Options, reuse carried) *Graph
 	b.addUnconsumed()
 	sort.Slice(b.g.Edges, func(i, j int) bool { return edgeLess(b.g.Edges[i], b.g.Edges[j]) })
 	b.g.reindex()
-	b.g.summarizeGaps()
+	b.g.sortGaps()
 	b.g.content = b.fingerprints()
 	return b.g
 }
@@ -443,19 +540,13 @@ func (g *Graph) gapf(node, format string, args ...any) {
 	g.Gaps = append(g.Gaps, Gap{Node: node, Reason: fmt.Sprintf(format, args...)})
 }
 
-func (g *Graph) summarizeGaps() {
+func (g *Graph) sortGaps() {
 	sort.Slice(g.Gaps, func(i, j int) bool {
 		if g.Gaps[i].Node != g.Gaps[j].Node {
 			return g.Gaps[i].Node < g.Gaps[j].Node
 		}
 		return g.Gaps[i].Reason < g.Gaps[j].Reason
 	})
-	g.Incomplete = make([]string, 0, len(g.Gaps))
-	for _, gap := range g.Gaps {
-		g.Incomplete = append(g.Incomplete, gap.Reason)
-	}
-	sort.Strings(g.Incomplete)
-	g.Incomplete = dedupeSorted(g.Incomplete)
 }
 
 // Reach is what a change reaches: the changed nodes and every dependent of them, in the graph of

@@ -12,10 +12,9 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-// Do the tests have teeth? Each fault below breaks one rule of the graph on purpose: a rule the
-// review of a1b05229, the output model or the structure generator found missing. The test switches
-// each on alone and requires some check to fail. A fault no check catches means a rule no test
-// guards, or a mechanism nothing depends on; either way it must be looked at, not ignored.
+// Do the tests have teeth? Each fault below breaks one rule of the graph on purpose, and the test
+// switches each on alone and requires some check to fail. A fault no check catches means a rule no
+// test guards, or a mechanism nothing depends on; either way it must be looked at, not ignored.
 //
 // The cheap checks run for every fault; the generated structures only for a fault they let
 // through. internal/depgraph/testdata/faults.md lists every check that caught each fault.
@@ -28,63 +27,75 @@ type faultCase struct {
 
 func faultCases() []faultCase {
 	return []faultCase{
-		{
-			[]string{faultNoConfigurations},
-			"the hand-written list of kustomization fields names every file a build reads",
-		},
+		// What a kustomize build reads.
+		{[]string{faultNoConfigurations},
+			"a configurations or openapi file the kustomization lists is an input of the build"},
 		{[]string{faultNoConfigurations, faultNoRecordedReads},
-			"what kustomize recorded reading covers a field the list forgets (review finding 2)"},
-		{[]string{faultShallowComponents}, "cross-object features count at any component depth (review finding 3)"},
-		{[]string{faultSourceDeclarations},
-			"a deployer another deployer applies runs as applied, not from its document (review finding 4)"},
-		{[]string{faultTransformsOnRendered},
-			"a deployer's transforms reach the applied objects, where they are fingerprinted (review finding 1)"},
-		{[]string{faultNoOpaqueGap}, "opaque output carries a gap (review finding 5)"},
+			"a file kustomize opened is an input of the build even when no listed field names it"},
 		{[]string{faultNoDirectoryProbes}, "a file appearing where a build probed for one reaches the build"},
-		{[]string{faultNoForcedSettle}, "a node whose existence changed is never settled"},
-		{[]string{faultNoEntryPromotion}, "a deployer's parent decides whether it is applied by hand"},
-		{[]string{faultNoEntryReads}, "a build decides whether a deployer document it reads is applied by hand"},
-		{[]string{faultNoGeneratedSet}, "a generated kustomization fails as one build"},
-		{[]string{faultStaleRenders}, "Update re-renders a build a provenance edge reaches"},
-		{
-			[]string{faultNoRenderTargetStatus},
-			"an included build's objects are outputs only while it is a render target",
-		},
-		{[]string{faultNoWholeFileRouting}, "a change to a document of a file read whole reaches the reader"},
+		{[]string{faultShallowComponents},
+			"a replacement in a component of a component can copy one object's value into another"},
+		{[]string{faultNoWholeFileRouting}, "a change to a document of a file a build reads whole reaches the build"},
+		{[]string{faultNoRenderTargetStatus},
+			"an included build's objects are outputs of their own only while it is a render target"},
+
+		// What a Flux Kustomization applies.
+		{[]string{faultSourceDeclarations},
+			"a Kustomization another Kustomization applies runs as applied (patched, renamed), not as written"},
+		{[]string{faultTransformsOnRendered},
+			"a parent's substitution into a child Kustomization reaches what the child applies"},
 		{[]string{faultTokenPattern},
-			"a substitution depends on every variable Flux's evaluator looks up (review 2 finding 1)"},
+			"a substitution depends on every variable Flux's expressions look up, defaults and all"},
 		{[]string{faultNoSubstitutionActivation},
-			"whether a substitution runs at all is an input of what it can change (review 2 finding 2)"},
-		{[]string{faultNoComponentBuild},
-			"a build with components a controller appends depends on what it reads (review 2 finding 3)"},
-		{[]string{faultYAMLOnlyDirectories}, "an Argo CD directory applies JSON manifests (review 2 finding 4)"},
-		{[]string{faultPluginPathOnly},
-			"a plugin or Jsonnet depends on every file of the repository (review 2 finding 5)"},
-		{[]string{faultTransformKeyWithoutVars},
-			"Update reuses what a deployer made of an object only under the same variables"},
-		{[]string{faultDetectedTypeFirst},
-			"an explicit directory type wins over what the folder holds (review of 3858e2b1, finding 1)"},
-		{[]string{faultNoTypeFiles},
-			"the files that decide a detected type reach what the directory applies (generated sequence 1951)"},
-		{[]string{faultNoGenerationFailure},
-			"a directory file that fails decides the whole manifest generation (review of 3858e2b1, finding 2)"},
-		{[]string{faultBaseNameGlob}, "a directory include or exclude matches Argo CD's glob over the relative path"},
-		{[]string{faultNoSkipMarker}, "a directory file holding the skip-rendering marker is not applied"},
+			"a variable no object uses still switches substitution on for every object holding \"$\""},
+		{[]string{faultNoComponentBuild}, "spec.components join the build, and what they read is its input"},
+		{[]string{faultNoGeneratedSet}, "a folder Flux generates a kustomization for fails as one build"},
 		{[]string{faultNoMemberFiles},
-			"a member file that gains a document Flux cannot decode fails the generated kustomization"},
-		{[]string{faultNoForcedChildren},
-			"when whether a deployer exists changed, so does whether what it deploys exists"},
+			"a file that gains a document Flux cannot decode fails the generated kustomization"},
 		{[]string{faultNoSourceBinding},
 			"the source a Kustomization applies from decides whether each object it applies exists"},
 		{[]string{faultNamespaceObjectKept}, "a targetNamespace renames the Namespace objects a Kustomization applies"},
 		{[]string{faultNoBootstrapEdges},
-			"a render target's bootstrap decides whether its other deployers run as its children or as roots"},
+			"a cluster root's bootstrap decides whether its other Kustomizations run as its children or alone"},
+		{[]string{faultNoEntryPromotion}, "a deployer's parent decides whether it is applied by hand"},
+		{[]string{faultNoEntryReads}, "a build decides whether a deployer document it reads is applied by hand"},
+
+		// What an Argo CD Application applies.
+		{[]string{faultDetectedTypeFirst}, "an explicit directory source wins over a kustomization in its folder"},
+		{[]string{faultNoTypeFiles},
+			"a kustomization or Chart.yaml appearing in a directory source changes what the folder applies"},
+		{[]string{faultNoGenerationFailure},
+			"one directory file that fails to parse fails the Application's whole manifest generation"},
+		{[]string{faultYAMLOnlyDirectories}, "a directory source applies JSON manifests as well as YAML"},
+		{[]string{faultBaseNameGlob}, "a directory include or exclude matches Argo CD's glob over the relative path"},
+		{[]string{faultNoSkipMarker}, "a directory file holding the skip-rendering marker is not applied"},
+		{[]string{faultPluginPathOnly}, "a config management plugin or Jsonnet may read any file of the repository"},
+
+		// Where the graph stops.
+		{[]string{faultNoOpaqueGap}, "output a controller materialises without a file (a ResourceSet) is a gap"},
+		{[]string{faultNoForcedSettle}, "Settle never settles a node whose existence changed"},
+		{[]string{faultNoForcedChildren},
+			"when whether a deployer exists changed, so does whether everything it deploys exists"},
+
+		// What Apply carries over from the graph before.
+		{[]string{faultStaleRenders}, "Apply renders again a build whose rendered object the change reaches"},
+		{[]string{faultTransformKeyWithoutVars},
+			"Apply reuses what a deployer made of an object only under the same variables"},
+		{[]string{faultParsedByPath}, "Apply reuses a file's documents only while its bytes are the same"},
+		{[]string{faultKeepsRemovedFiles}, "Apply drops the files a change removes"},
+
+		// What the writer's queries promise.
+		{[]string{faultFailedReadsComplete},
+			"what a failed build read before its error is not all it reads: scope and fan-in are unknown"},
+		{[]string{faultEveryGapUnknown}, "a gap outside a target's builds leaves its read scope complete"},
+		{[]string{faultRootsIgnoreGaps}, "an edit that reaches a gap renders every root again"},
 	}
 }
 
 // generatorFaults are the faults the generated structures must catch on their own, with no
-// described scenario: the second review's findings, which a generator that explored too little
-// let through. DEPGRAPH_GEN_FAULTS=1 runs it; each takes a few hundred sequences.
+// described scenario: substitution, components, Argo CD's JSON manifests and plugins, which a
+// generator that explores too little lets through. DEPGRAPH_GEN_FAULTS=1 runs it; each takes a
+// few hundred sequences.
 func generatorFaults() []string {
 	return []string{faultTokenPattern, faultNoSubstitutionActivation, faultNoComponentBuild,
 		faultYAMLOnlyDirectories, faultPluginPathOnly}
@@ -111,6 +122,7 @@ type faultCheck struct {
 func faultChecks() []faultCheck {
 	return []faultCheck{
 		{"recorded reads are listed", func(t *testing.T) []string { return recordedReadProblems(t) }},
+		{"callers' fallbacks", func(*testing.T) []string { return fallbackProblems() }},
 		{"described scenarios", func(t *testing.T) []string {
 			var out []string
 			for _, sc := range loadScenarios(t) {

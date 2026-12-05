@@ -57,7 +57,7 @@ func TestCorpus(t *testing.T) {
 			golden := filepath.Join("testdata", rel)
 			checkGolden(t, golden+".md", corpusPage(rel, g))
 			index = append(index, fmt.Sprintf("| [%s](%s.md) | %d | %d | %d | %d |",
-				rel, rel, len(g.Nodes), len(g.Edges), len(g.sharedSources()), len(g.Incomplete)))
+				rel, rel, len(g.Nodes), len(g.Edges), len(g.sharedSources()), len(incomplete(g))))
 		})
 	}
 	checkGolden(t, filepath.Join("testdata", "corpus.md"), corpusIndex(index))
@@ -90,7 +90,7 @@ func corpusPage(rel string, g *Graph) []byte {
 	fmt.Fprintf(&b, "```mermaid\n%s```\n", WriteMermaid(g, View{}))
 	writeTextSection(&b, "Shared sources", "Files whose content more than one build or deployer consumes.",
 		g.sharedSources())
-	writeTextSection(&b, "Incomplete evidence", "What the graph knows it is missing.", g.Incomplete)
+	writeTextSection(&b, "Incomplete evidence", "What the graph knows it is missing.", incomplete(g))
 	return []byte(b.String())
 }
 
@@ -292,7 +292,7 @@ func TestChangedNodes(t *testing.T) {
 		"file:gone.yaml",                 // and the files themselves
 		"file:kustomization.yaml",        // a file without documents
 		"file:new.yaml",
-	}, ChangedNodes(before, after))
+	}, changedNodes(before, after))
 }
 
 // dirsAtDepth lists the directories exactly depth levels below root.
@@ -329,7 +329,7 @@ func TestExports(t *testing.T) {
 	assert.Contains(t, report, "doc:app/cm.yaml#ConfigMap/settings --produces--> rendered:app|ConfigMap||settings")
 	assert.Contains(t, report, "## edges")
 
-	changed := ChangedNodes(before, after)
+	changed := changedNodes(before, after)
 	reached, _ := Reach(changed, g)
 	drawing := string(WriteMermaid(g, View{
 		Changed: changed, Reached: reached, Missed: []string{"rendered:app|ConfigMap||gone"},

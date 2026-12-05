@@ -1,0 +1,97 @@
+Flux expressions beyond ${name} read their variables too
+Flux's envsubst evaluates ${color/purple/red} and ${size:1}: both look up a variable, so a
+substitution source that changes it changes the output. A plain $color is not an expression Flux
+evaluates. A pattern for ${name} and its defaults misses both expressions.
+-- options --
+self: https://example.org/self.git
+-- expect --
+changed: flux-system/app|ConfigMap|prod|first
+unchanged: flux-system/app|ConfigMap|prod|second
+unreached: flux-system/app|ConfigMap|prod|plain
+fallback: no
+-- expect 2 --
+changed: flux-system/app|ConfigMap|prod|second
+unchanged: flux-system/app|ConfigMap|prod|first
+unreached: flux-system/app|ConfigMap|prod|plain
+fallback: no
+-- clusters/prod/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [sync.yaml, vars.yaml]
+-- clusters/prod/sync.yaml --
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: self
+  namespace: flux-system
+spec:
+  url: https://example.org/self.git
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: app
+  namespace: flux-system
+spec:
+  path: ./app
+  sourceRef:
+    kind: GitRepository
+    name: self
+    namespace: flux-system
+  targetNamespace: prod
+  postBuild:
+    substituteFrom:
+    - kind: ConfigMap
+      name: vars
+-- clusters/prod/vars.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vars
+  namespace: flux-system
+data:
+  color: purple
+  size: large
+-- app/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [first.yaml, second.yaml, plain.yaml]
+-- app/first.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: first
+data:
+  color: ${color/purple/red}
+-- app/second.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: second
+data:
+  size: ${size:1}
+-- app/plain.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: plain
+data:
+  color: $color
+-- commit: clusters/prod/vars.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vars
+  namespace: flux-system
+data:
+  color: orange
+  size: large
+-- commit 2: clusters/prod/vars.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vars
+  namespace: flux-system
+data:
+  color: orange
+  size: small

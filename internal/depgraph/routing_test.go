@@ -88,7 +88,7 @@ func TestTargets(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var targets []string
-			for _, n := range reach(g, ChangedNodes(before, c.after)) {
+			for _, n := range reach(g, changedNodes(before, c.after)) {
 				if g.Nodes[n] == KindTarget {
 					targets = append(targets, n)
 				}
@@ -123,7 +123,7 @@ func TestFluxGeneratedPathDiscovery(t *testing.T) {
 		KindDeployer,
 		"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-controllers",
 	)
-	assert.Contains(t, reach(g, ChangedNodes(before, after)), deployer)
+	assert.Contains(t, reach(g, changedNodes(before, after)), deployer)
 }
 
 // A new directory matching an ApplicationSet's directories generator creates an Application.
@@ -133,7 +133,7 @@ func TestDirectoryGeneratorNewDirectory(t *testing.T) {
 	after := append(append([]manifestedit.FileContent(nil), before...), manifestedit.FileContent{
 		Path: "apps/newapp/deployment.yaml", Content: []byte(coverageConfigMap("x", "y", "z")),
 	})
-	assert.Contains(t, reach(g, ChangedNodes(before, after)),
+	assert.Contains(t, reach(g, changedNodes(before, after)),
 		"expanded:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps")
 }
 

@@ -8,99 +8,119 @@ Per commit: the outputs that changed, the outputs `Settle` re-checks without a c
 precision given up), and the class (`exact`, `widened`, `fallback` when a gap the tree had is
 reached, `breaks` when the commit opens one, `none`).
 
+The scenarios are grouped by what a repository does:
+
+- `argo-app-of-apps/`: Applications that apply Applications
+- `argo-directory/`: an Argo CD directory source: which files it applies, and when it fails
+- `argo-source-type/`: how Argo CD decides whether a folder is a directory, a kustomization or a chart
+- `flux-bootstrap/`: a cluster root that applies itself, its source and its targetNamespace
+- `flux-kustomization/`: what a Flux Kustomization applies from its path, and what decides it
+- `flux-substitution/`: postBuild substitution: inline variables, sources in the tree, Flux's expressions
+- `kustomize-generators/`: configMapGenerator and secretGenerator inputs, and generators that merge
+- `kustomize-overlays/`: editing a base, an overlay, a patch or a transformer of a kustomize build
+- `kustomize-replacements/`: replacements copying one object's value into another, through overlays and components
+- `outside-the-model/`: plugins, charts, remote bases, ResourceSets: a change reaching one falls back
+- `sequences/`: several commits in a row, each built from the graph before it
+
 | Scenario | What it is about | Commit | Changed | Re-checked without change | Class |
 | --- | --- | --- | --- | --- | --- |
-| [after-render/label-on-deployer](after-render/label-on-deployer.txtar) | A label on a deployer changes nothing it deploys | 1 | 1 | 0 | exact |
-| [after-render/parent-patches-child](after-render/parent-patches-child.txtar) | A parent's patches rewrite the child's spec | 1 | 3 | 1 | fallback |
-| [after-render/parent-target-namespace](after-render/parent-target-namespace.txtar) | A parent's targetNamespace moves the child deployer | 1 | 4 | 1 | widened |
-| [after-render/substitute-from-tree](after-render/substitute-from-tree.txtar) | A substitution source the tree holds | 1 | 2 | 0 | exact |
-| [after-render/two-consumers](after-render/two-consumers.txtar) | One build, two deployers, two substitutions | 1 | 1 | 0 | exact |
-| [argo-conformance/explicit-directory-applies-kustomization](argo-conformance/explicit-directory-applies-kustomization.txtar) | An explicit directory source applies the kustomization file of its folder | 1 | 2 | 1 | fallback |
-| [argo-conformance/explicit-directory-over-chart](argo-conformance/explicit-directory-over-chart.txtar) | An explicit directory source over a folder that holds a chart | 1 | 2 | 0 | fallback |
-| [argo-conformance/explicit-directory-over-kustomization](argo-conformance/explicit-directory-over-kustomization.txtar) | An explicit directory source over a folder that holds a kustomization | 1 | 1 | 0 | exact |
-| [argo-conformance/include-crosses-folders](argo-conformance/include-crosses-folders.txtar) | A directory include pattern matches across folders | 1 | 1 | 0 | exact |
-| [argo-conformance/json-file-breaks](argo-conformance/json-file-breaks.txtar) | A JSON manifest of a directory source stops parsing, and is repaired | 1 | 3 | 0 | exact |
-|  |  | 2 | 3 | 0 | exact |
-| [argo-conformance/json-file-two-objects](argo-conformance/json-file-two-objects.txtar) | A JSON manifest of a directory source holds two objects | 1 | 3 | 0 | exact |
-| [argo-conformance/kustomization-disabled](argo-conformance/kustomization-disabled.txtar) | The kustomization of an Application's folder is renamed away, and back | 1 | 7 | 0 | exact |
-|  |  | 2 | 7 | 0 | exact |
-| [argo-conformance/list-of-objects](argo-conformance/list-of-objects.txtar) | A directory source applies a List | 1 | 1 | 0 | fallback |
-| [argo-conformance/more-than-one-type](argo-conformance/more-than-one-type.txtar) | A source that names two types | 1 | 2 | 0 | breaks |
-|  |  | 2 | 2 | 0 | fallback |
-| [argo-conformance/non-manifest-skipped](argo-conformance/non-manifest-skipped.txtar) | A YAML file that is not a manifest, then looks like one | 1 | 0 | 1 | widened |
-|  |  | 2 | 2 | 0 | exact |
-| [argo-conformance/one-broken-document](argo-conformance/one-broken-document.txtar) | One document of a multi-document file breaks, and is removed | 1 | 3 | 0 | exact |
-|  |  | 2 | 3 | 0 | exact |
-| [argo-conformance/root-directory-breaks](argo-conformance/root-directory-breaks.txtar) | The root Application's directory of child Applications stops parsing | 1 | 5 | 0 | exact |
+| [argo-app-of-apps/applied-build-starts-failing](argo-app-of-apps/applied-build-starts-failing.txtar) | The build an Application applies starts failing | 1 | 6 | 0 | breaks |
+| [argo-app-of-apps/patch-moves-an-application](argo-app-of-apps/patch-moves-an-application.txtar) | A kustomize patch moves an Application to another path | 1 | 1 | 0 | exact |
+| [argo-app-of-apps/root-application-removed](argo-app-of-apps/root-application-removed.txtar) | The root Application of an app-of-apps is deleted | 1 | 3 | 0 | exact |
+| [argo-app-of-apps/root-directory-breaks](argo-app-of-apps/root-directory-breaks.txtar) | The root Application's directory of child Applications stops parsing | 1 | 5 | 0 | exact |
 |  |  | 2 | 5 | 0 | exact |
-| [argo-conformance/skip-marker](argo-conformance/skip-marker.txtar) | A file of a directory source gains Argo CD's skip-rendering marker | 1 | 1 | 1 | widened |
-| [argo-conformance/yaml-manifest-breaks](argo-conformance/yaml-manifest-breaks.txtar) | A YAML manifest of a directory source stops parsing, and is repaired | 1 | 3 | 0 | exact |
+| [argo-app-of-apps/three-levels-kustomize-in-the-middle](argo-app-of-apps/three-levels-kustomize-in-the-middle.txtar) | Three levels of Applications, kustomize in the middle | 1 | 1 | 0 | exact |
+| [argo-directory/include-crosses-folders](argo-directory/include-crosses-folders.txtar) | A directory include pattern matches across folders | 1 | 1 | 0 | exact |
+| [argo-directory/json-file-breaks](argo-directory/json-file-breaks.txtar) | A JSON manifest of a directory source stops parsing, and is repaired | 1 | 3 | 0 | exact |
 |  |  | 2 | 3 | 0 | exact |
-| [bootstrap/bootstrap-removed](bootstrap/bootstrap-removed.txtar) | The bootstrap Kustomization is removed from the cluster root | 1 | 7 | 1 | widened |
-| [bootstrap/claimer-loses-its-source](bootstrap/claimer-loses-its-source.txtar) | A parent Kustomization's source is renamed away, and the child document it applied is on its own | 1 | 5 | 0 | breaks |
-| [bootstrap/source-moves-away](bootstrap/source-moves-away.txtar) | The bootstrap's GitRepository points at another repository | 1 | 10 | 1 | breaks |
-| [bootstrap/target-namespace-renames-namespace](bootstrap/target-namespace-renames-namespace.txtar) | A bootstrap's targetNamespace renames the Namespace object it applies | 1 | 16 | 1 | breaks |
-| [bootstrap/two-clusters-same-source-name](bootstrap/two-clusters-same-source-name.txtar) | Two cluster roots hold a GitRepository of the same name, and one points elsewhere | 1 | 7 | 0 | breaks |
-| [boundaries/argo-plugin](boundaries/argo-plugin.txtar) | An Application renders through a plugin | 1 | 1 | 0 | fallback |
-| [boundaries/argo-source-override](boundaries/argo-source-override.txtar) | An .argocd-source file is merged over the Application's source | 1 | 1 | 0 | fallback |
-| [boundaries/helmrelease-local-chart](boundaries/helmrelease-local-chart.txtar) | A HelmRelease renders a chart from this tree | 1 | 1 | 0 | fallback |
-| [boundaries/remote-base](boundaries/remote-base.txtar) | A build with a remote base | 1 | 0 | 0 | fallback |
-| [inputs/generator-env-file](inputs/generator-env-file.txtar) | A generator's env file renames the ConfigMap a Deployment refers to | 1 | 3 | 0 | exact |
-| [inputs/legacy-strategic-merge-patch](inputs/legacy-strategic-merge-patch.txtar) | A patch named under the legacy patchesStrategicMerge field | 1 | 1 | 0 | exact |
-| [inputs/merge-generator-overlay](inputs/merge-generator-overlay.txtar) | An overlay's generator merges into the base's | 1 | 2 | 0 | exact |
-| [inputs/replacement-file](inputs/replacement-file.txtar) | A replacement read from a file | 1 | 2 | 0 | exact |
-| [nesting/component-resource-in-cross-object-overlay](nesting/component-resource-in-cross-object-overlay.txtar) | A component's own resource, copied by the overlay that includes it | 1 | 2 | 0 | exact |
-| [nesting/diamond-component](nesting/diamond-component.txtar) | Two overlays share a component that includes another | 1 | 4 | 0 | exact |
-| [nesting/overlay-chain](nesting/overlay-chain.txtar) | Three overlays deep, a replacement in the middle | 1 | 2 | 0 | exact |
-| [nesting/three-deep-components](nesting/three-deep-components.txtar) | A replacement three components deep | 1 | 2 | 0 | exact |
-| [precision/base-reaches-overlays](precision/base-reaches-overlays.txtar) | A base document changes; both overlays built on it re-render it. | 1 | 2 | 0 | exact |
-| [precision/component-replacement](precision/component-replacement.txtar) | A component the build includes carries the replacements. | 1 | 2 | 0 | exact |
-| [precision/document-added](precision/document-added.txtar) | A third document is appended to a file the build reads. | 1 | 1 | 0 | exact |
-| [precision/merging-generator](precision/merging-generator.txtar) | A configMapGenerator merges into a resource ConfigMap. Kustomize keeps the resource's name, so the Deployment that refers to it does not change. | 1 | 1 | 0 | exact |
-| [precision/namespace-collision](precision/namespace-collision.txtar) | Two documents share kind and name in different namespaces; the second one changes. Review finding 2. | 1 | 1 | 0 | exact |
-| [precision/origin-stripped](precision/origin-stripped.txtar) | A patch removes an object's annotations, and with them kustomize's origin: no document is known to produce the object. | 1 | 1 | 0 | exact |
-| [precision/patch-change](precision/patch-change.txtar) | A patch file changes the value it patches in. Review finding 1. | 1 | 1 | 0 | exact |
-| [precision/per-object-transformers](precision/per-object-transformers.txtar) | A build with namespace, namePrefix, labels and a patch of another object; one resource changes. | 1 | 1 | 0 | exact |
-| [precision/prefix-collision](precision/prefix-collision.txtar) | namePrefix renders web as prod-web, the name of the other document; web changes. Review finding 2. | 1 | 1 | 0 | exact |
-| [precision/rename-under-prefix](precision/rename-under-prefix.txtar) | namePrefix rewrites a Deployment's reference to a ConfigMap; renaming the ConfigMap changes the Deployment. | 1 | 3 | 0 | exact |
-| [precision/replacement-in-overlay](precision/replacement-in-overlay.txtar) | The overlay's replacements copy a base document's value into another base document. | 1 | 2 | 0 | exact |
-| [precision/replacement-source](precision/replacement-source.txtar) | A replacements entry copies the source's data.color into the target; the source changes. Review finding 3. | 1 | 2 | 0 | exact |
-| [precision/sibling-document](precision/sibling-document.txtar) | One of two documents in one file changes; the other document's output does not. | 1 | 1 | 0 | exact |
-| [rendered-deployers/app-of-apps-three-levels](rendered-deployers/app-of-apps-three-levels.txtar) | Three levels of Applications, kustomize in the middle | 1 | 1 | 0 | exact |
-| [rendered-deployers/patched-source-leaves-tree](rendered-deployers/patched-source-leaves-tree.txtar) | A patch points a deployer at another repository | 1 | 3 | 0 | breaks |
-| [rendered-deployers/prefix-renames-deployer](rendered-deployers/prefix-renames-deployer.txtar) | A build's namePrefix renames the deployers it renders | 1 | 4 | 0 | exact |
-| [review-1/configurations-file](review-1/configurations-file.txtar) | A configurations file changes what a transformer touches | 1 | 1 | 0 | exact |
-| [review-1/inline-resourceset](review-1/inline-resourceset.txtar) | A ResourceSet's output is a completeness boundary | 1 | 1 | 0 | fallback |
-| [review-1/nested-component-replacement](review-1/nested-component-replacement.txtar) | A replacement two components deep copies the source into the target | 1 | 2 | 0 | exact |
-| [review-1/parent-substitutes-child](review-1/parent-substitutes-child.txtar) | A parent's substitution changes what its child deploys | 1 | 2 | 1 | widened |
-| [review-1/patched-argo-path](review-1/patched-argo-path.txtar) | A kustomize patch moves an Application to another path | 1 | 1 | 0 | exact |
-| [review-2/argo-json-manifest](review-2/argo-json-manifest.txtar) | An Argo CD directory applies JSON manifests | 1 | 1 | 0 | exact |
+| [argo-directory/json-file-two-objects](argo-directory/json-file-two-objects.txtar) | A JSON manifest of a directory source holds two objects | 1 | 3 | 0 | exact |
+| [argo-directory/json-manifests-then-jsonnet](argo-directory/json-manifests-then-jsonnet.txtar) | An Argo CD directory applies JSON manifests | 1 | 1 | 0 | exact |
 |  |  | 2 | 3 | 0 | breaks |
-| [review-2/argo-plugin-inputs](review-2/argo-plugin-inputs.txtar) | An Argo CD plugin may read any file of the repository | 1 | 1 | 0 | fallback |
-|  |  | 2 | 1 | 0 | fallback |
-| [review-2/flux-components](review-2/flux-components.txtar) | A Flux Kustomization's spec.components join its build | 1 | 2 | 0 | exact |
-|  |  | 2 | 1 | 0 | exact |
-| [review-2/substitution-expressions](review-2/substitution-expressions.txtar) | Flux expressions beyond ${name} read their variables too | 1 | 2 | 0 | exact |
+| [argo-directory/list-of-objects](argo-directory/list-of-objects.txtar) | A directory source applies a List | 1 | 1 | 0 | fallback |
+| [argo-directory/new-file-is-applied](argo-directory/new-file-is-applied.txtar) | A new file in an Argo CD directory source | 1 | 1 | 0 | exact |
+| [argo-directory/non-manifest-skipped](argo-directory/non-manifest-skipped.txtar) | A YAML file that is not a manifest, then looks like one | 1 | 0 | 1 | widened |
 |  |  | 2 | 2 | 0 | exact |
-| [review-2/substitution-switches-on](review-2/substitution-switches-on.txtar) | A variable nobody uses switches the substitution on | 1 | 2 | 0 | exact |
+| [argo-directory/one-broken-document](argo-directory/one-broken-document.txtar) | One document of a multi-document file breaks, and is removed | 1 | 3 | 0 | exact |
+|  |  | 2 | 3 | 0 | exact |
+| [argo-directory/skip-marker](argo-directory/skip-marker.txtar) | A file of a directory source gains Argo CD's skip-rendering marker | 1 | 1 | 1 | widened |
+| [argo-directory/yaml-manifest-breaks](argo-directory/yaml-manifest-breaks.txtar) | A YAML manifest of a directory source stops parsing, and is repaired | 1 | 3 | 0 | exact |
+|  |  | 2 | 3 | 0 | exact |
+| [argo-source-type/explicit-directory-applies-the-kustomization](argo-source-type/explicit-directory-applies-the-kustomization.txtar) | An explicit directory source applies the kustomization file of its folder | 1 | 2 | 1 | fallback |
+| [argo-source-type/explicit-directory-over-a-chart](argo-source-type/explicit-directory-over-a-chart.txtar) | An explicit directory source over a folder that holds a chart | 1 | 2 | 0 | fallback |
+| [argo-source-type/explicit-directory-over-a-kustomization](argo-source-type/explicit-directory-over-a-kustomization.txtar) | An explicit directory source over a folder that holds a kustomization | 1 | 1 | 0 | exact |
+| [argo-source-type/kustomization-renamed-away-and-back](argo-source-type/kustomization-renamed-away-and-back.txtar) | The kustomization of an Application's folder is renamed away, and back | 1 | 7 | 0 | exact |
+|  |  | 2 | 7 | 0 | exact |
+| [argo-source-type/more-than-one-type](argo-source-type/more-than-one-type.txtar) | A source that names two types | 1 | 2 | 0 | breaks |
+|  |  | 2 | 2 | 0 | fallback |
+| [flux-bootstrap/bootstrap-removed](flux-bootstrap/bootstrap-removed.txtar) | The bootstrap Kustomization is removed from the cluster root | 1 | 7 | 1 | widened |
+| [flux-bootstrap/parent-loses-its-source](flux-bootstrap/parent-loses-its-source.txtar) | A parent Kustomization's source is renamed away, and the child document it applied is on its own | 1 | 5 | 0 | breaks |
+| [flux-bootstrap/source-points-at-another-repository](flux-bootstrap/source-points-at-another-repository.txtar) | The bootstrap's GitRepository points at another repository | 1 | 10 | 1 | breaks |
+| [flux-bootstrap/target-namespace-renames-the-namespace](flux-bootstrap/target-namespace-renames-the-namespace.txtar) | A bootstrap's targetNamespace renames the Namespace object it applies | 1 | 16 | 1 | breaks |
+| [flux-bootstrap/two-clusters-same-source-name](flux-bootstrap/two-clusters-same-source-name.txtar) | Two cluster roots hold a GitRepository of the same name, and one points elsewhere | 1 | 7 | 0 | breaks |
+| [flux-kustomization/cluster-root-stops-listing-a-kustomization](flux-kustomization/cluster-root-stops-listing-a-kustomization.txtar) | A deployer no build reads any longer is applied by hand | 1 | 3 | 0 | exact |
+| [flux-kustomization/declaration-moves-to-another-file](flux-kustomization/declaration-moves-to-another-file.txtar) | A deployer's declaration moves to another file | 1 | 0 | 0 | none |
+| [flux-kustomization/failing-cluster-root-keeps-its-kustomizations](flux-kustomization/failing-cluster-root-keeps-its-kustomizations.txtar) | A cluster root that fails still claims the deployers it lists | 1 | 4 | 0 | breaks |
+| [flux-kustomization/generated-build-file-gains-a-broken-document](flux-kustomization/generated-build-file-gains-a-broken-document.txtar) | A member file of Flux's generated kustomization gains a document that is not an object | 1 | 2 | 0 | breaks |
+|  |  | 2 | 2 | 0 | fallback |
+| [flux-kustomization/generated-build-gains-a-broken-file](flux-kustomization/generated-build-gains-a-broken-file.txtar) | A file that breaks Flux's generated kustomization | 1 | 3 | 0 | breaks |
+| [flux-kustomization/label-on-a-kustomization](flux-kustomization/label-on-a-kustomization.txtar) | A label on a deployer changes nothing it deploys | 1 | 1 | 0 | exact |
+| [flux-kustomization/name-prefix-renames-kustomizations](flux-kustomization/name-prefix-renames-kustomizations.txtar) | A build's namePrefix renames the deployers it renders | 1 | 4 | 0 | exact |
+| [flux-kustomization/parent-patches-the-child-spec](flux-kustomization/parent-patches-the-child-spec.txtar) | A parent's patches rewrite the child's spec | 1 | 3 | 1 | fallback |
+| [flux-kustomization/parent-target-namespace-moves-the-child](flux-kustomization/parent-target-namespace-moves-the-child.txtar) | A parent's targetNamespace moves the child deployer | 1 | 4 | 1 | widened |
+| [flux-kustomization/parents-generated-build-breaks](flux-kustomization/parents-generated-build-breaks.txtar) | A file that breaks the generated kustomization a parent applies | 1 | 3 | 0 | breaks |
+| [flux-kustomization/patched-source-points-elsewhere](flux-kustomization/patched-source-points-elsewhere.txtar) | A patch points a deployer at another repository | 1 | 3 | 0 | breaks |
+| [flux-kustomization/path-folder-renamed](flux-kustomization/path-folder-renamed.txtar) | The folder a Flux path names is renamed | 1 | 4 | 0 | breaks |
+| [flux-kustomization/path-gains-a-kustomization](flux-kustomization/path-gains-a-kustomization.txtar) | A Flux path gains a kustomization | 1 | 2 | 1 | widened |
+| [flux-kustomization/spec-components-join-the-build](flux-kustomization/spec-components-join-the-build.txtar) | A Flux Kustomization's spec.components join its build | 1 | 2 | 0 | exact |
+|  |  | 2 | 1 | 0 | exact |
+| [flux-substitution/expressions-beyond-a-plain-variable](flux-substitution/expressions-beyond-a-plain-variable.txtar) | Flux expressions beyond ${name} read their variables too | 1 | 2 | 0 | exact |
+|  |  | 2 | 2 | 0 | exact |
+| [flux-substitution/one-build-two-kustomizations](flux-substitution/one-build-two-kustomizations.txtar) | One build, two deployers, two substitutions | 1 | 1 | 0 | exact |
+| [flux-substitution/parent-substitutes-into-the-child](flux-substitution/parent-substitutes-into-the-child.txtar) | A parent's substitution changes what its child deploys | 1 | 2 | 1 | widened |
+| [flux-substitution/substitute-from-a-configmap-in-the-tree](flux-substitution/substitute-from-a-configmap-in-the-tree.txtar) | A substitution source the tree holds | 1 | 2 | 0 | exact |
+| [flux-substitution/unused-variable-switches-substitution-on](flux-substitution/unused-variable-switches-substitution-on.txtar) | A variable nobody uses switches the substitution on | 1 | 2 | 0 | exact |
 |  |  | 2 | 1 | 2 | widened |
 |  |  | 3 | 1 | 0 | exact |
+| [kustomize-generators/env-file-renames-the-configmap](kustomize-generators/env-file-renames-the-configmap.txtar) | A generator's env file renames the ConfigMap a Deployment refers to | 1 | 3 | 0 | exact |
+| [kustomize-generators/generator-merges-into-a-resource](kustomize-generators/generator-merges-into-a-resource.txtar) | A configMapGenerator merges into a resource ConfigMap. Kustomize keeps the resource's name, so the Deployment that refers to it does not change. | 1 | 1 | 0 | exact |
+| [kustomize-generators/overlay-generator-merges-into-the-base](kustomize-generators/overlay-generator-merges-into-the-base.txtar) | An overlay's generator merges into the base's | 1 | 2 | 0 | exact |
+| [kustomize-overlays/base-value-reaches-both-overlays](kustomize-overlays/base-value-reaches-both-overlays.txtar) | A base document changes; both overlays built on it re-render it. | 1 | 2 | 0 | exact |
+| [kustomize-overlays/configmap-renamed-under-a-prefix](kustomize-overlays/configmap-renamed-under-a-prefix.txtar) | namePrefix rewrites a Deployment's reference to a ConfigMap; renaming the ConfigMap changes the Deployment. | 1 | 3 | 0 | exact |
+| [kustomize-overlays/document-appended-to-a-file](kustomize-overlays/document-appended-to-a-file.txtar) | A third document is appended to a file the build reads. | 1 | 1 | 0 | exact |
+| [kustomize-overlays/kustomization-yml-alongside](kustomize-overlays/kustomization-yml-alongside.txtar) | A second kustomization file beside the first | 1 | 2 | 0 | breaks |
+| [kustomize-overlays/legacy-strategic-merge-patch](kustomize-overlays/legacy-strategic-merge-patch.txtar) | A patch named under the legacy patchesStrategicMerge field | 1 | 1 | 0 | exact |
+| [kustomize-overlays/namespace-prefix-labels-and-a-patch](kustomize-overlays/namespace-prefix-labels-and-a-patch.txtar) | A build with namespace, namePrefix, labels and a patch of another object; one resource changes. | 1 | 1 | 0 | exact |
+| [kustomize-overlays/one-document-of-two-in-a-file](kustomize-overlays/one-document-of-two-in-a-file.txtar) | One of two documents in one file changes; the other document's output does not. | 1 | 1 | 0 | exact |
+| [kustomize-overlays/overlay-drops-its-base](kustomize-overlays/overlay-drops-its-base.txtar) | An overlay stops including its base, which an Application already applies | 1 | 2 | 0 | exact |
+| [kustomize-overlays/overlay-pins-the-image-tag](kustomize-overlays/overlay-pins-the-image-tag.txtar) | An overlay pins the image tag the base changes | 1 | 1 | 0 | exact |
+|  |  | 2 | 1 | 0 | exact |
+|  |  | 3 | 1 | 0 | exact |
+| [kustomize-overlays/overlay-sets-replicas](kustomize-overlays/overlay-sets-replicas.txtar) | An overlay sets the replica count the base changes | 1 | 1 | 0 | exact |
+|  |  | 2 | 1 | 0 | exact |
+|  |  | 3 | 2 | 0 | exact |
+| [kustomize-overlays/patch-removes-every-annotation](kustomize-overlays/patch-removes-every-annotation.txtar) | A patch removes an object's annotations, and with them kustomize's origin: no document is known to produce the object. | 1 | 1 | 0 | exact |
+| [kustomize-overlays/patch-value-changes](kustomize-overlays/patch-value-changes.txtar) | A patch file changes the value it patches in. | 1 | 1 | 0 | exact |
+| [kustomize-overlays/prefix-renders-another-documents-name](kustomize-overlays/prefix-renders-another-documents-name.txtar) | namePrefix renders web as prod-web, the name of the other document; web changes. | 1 | 1 | 0 | exact |
+| [kustomize-overlays/same-name-in-two-namespaces](kustomize-overlays/same-name-in-two-namespaces.txtar) | Two documents share kind and name in different namespaces; the second one changes. | 1 | 1 | 0 | exact |
+| [kustomize-overlays/transformer-configuration-file](kustomize-overlays/transformer-configuration-file.txtar) | A configurations file changes what a transformer touches | 1 | 1 | 0 | exact |
+| [kustomize-replacements/component-resource-copied-by-the-overlay](kustomize-replacements/component-resource-copied-by-the-overlay.txtar) | A component's own resource, copied by the overlay that includes it | 1 | 2 | 0 | exact |
+| [kustomize-replacements/overlay-copies-between-base-documents](kustomize-replacements/overlay-copies-between-base-documents.txtar) | The overlay's replacements copy a base document's value into another base document. | 1 | 2 | 0 | exact |
+| [kustomize-replacements/replacement-in-a-component](kustomize-replacements/replacement-in-a-component.txtar) | A component the build includes carries the replacements. | 1 | 2 | 0 | exact |
+| [kustomize-replacements/replacement-read-from-a-file](kustomize-replacements/replacement-read-from-a-file.txtar) | A replacement read from a file | 1 | 2 | 0 | exact |
+| [kustomize-replacements/source-value-changes](kustomize-replacements/source-value-changes.txtar) | A replacements entry copies the source's data.color into the target; the source changes. | 1 | 2 | 0 | exact |
+| [kustomize-replacements/three-components-deep](kustomize-replacements/three-components-deep.txtar) | A replacement three components deep | 1 | 2 | 0 | exact |
+| [kustomize-replacements/three-overlays-deep](kustomize-replacements/three-overlays-deep.txtar) | Three overlays deep, a replacement in the middle | 1 | 2 | 0 | exact |
+| [kustomize-replacements/two-components-deep](kustomize-replacements/two-components-deep.txtar) | A replacement two components deep copies the source into the target | 1 | 2 | 0 | exact |
+| [kustomize-replacements/two-overlays-share-nested-components](kustomize-replacements/two-overlays-share-nested-components.txtar) | Two overlays share a component that includes another | 1 | 4 | 0 | exact |
+| [outside-the-model/argo-plugin-reads-any-file](outside-the-model/argo-plugin-reads-any-file.txtar) | An Argo CD plugin may read any file of the repository | 1 | 1 | 0 | fallback |
+|  |  | 2 | 1 | 0 | fallback |
+| [outside-the-model/argo-plugin](outside-the-model/argo-plugin.txtar) | An Application renders through a plugin | 1 | 1 | 0 | fallback |
+| [outside-the-model/argo-source-override](outside-the-model/argo-source-override.txtar) | An .argocd-source file is merged over the Application's source | 1 | 1 | 0 | fallback |
+| [outside-the-model/helmrelease-local-chart](outside-the-model/helmrelease-local-chart.txtar) | A HelmRelease renders a chart from this tree | 1 | 1 | 0 | fallback |
+| [outside-the-model/inline-resourceset](outside-the-model/inline-resourceset.txtar) | A ResourceSet's output is a completeness boundary | 1 | 1 | 0 | fallback |
+| [outside-the-model/remote-base](outside-the-model/remote-base.txtar) | A build with a remote base | 1 | 0 | 0 | fallback |
 | [sequences/deployer-added-edited-removed](sequences/deployer-added-edited-removed.txtar) | Add a deployer, edit what it applies, remove it | 1 | 3 | 0 | exact |
 |  |  | 2 | 2 | 0 | exact |
 |  |  | 3 | 3 | 0 | exact |
 | [sequences/patched-path-then-edit](sequences/patched-path-then-edit.txtar) | Move an Application by patch, then edit its new folder | 1 | 3 | 0 | exact |
 |  |  | 2 | 1 | 0 | exact |
-| [structure/argo-build-fails](structure/argo-build-fails.txtar) | The build an Application applies starts failing | 1 | 6 | 0 | breaks |
-| [structure/argo-directory-new-file](structure/argo-directory-new-file.txtar) | A new file in an Argo CD directory source | 1 | 1 | 0 | exact |
-| [structure/deployer-moves-file](structure/deployer-moves-file.txtar) | A deployer's declaration moves to another file | 1 | 0 | 0 | none |
-| [structure/failing-root-claims-its-list](structure/failing-root-claims-its-list.txtar) | A cluster root that fails still claims the deployers it lists | 1 | 4 | 0 | breaks |
-| [structure/flux-generated-member-breaks](structure/flux-generated-member-breaks.txtar) | A file that breaks Flux's generated kustomization | 1 | 3 | 0 | breaks |
-| [structure/flux-generated-member-gains-broken-document](structure/flux-generated-member-gains-broken-document.txtar) | A member file of Flux's generated kustomization gains a document that is not an object | 1 | 2 | 0 | breaks |
-|  |  | 2 | 2 | 0 | fallback |
-| [structure/flux-path-gains-kustomization](structure/flux-path-gains-kustomization.txtar) | A Flux path gains a kustomization | 1 | 2 | 1 | widened |
-| [structure/generated-member-breaks-parent](structure/generated-member-breaks-parent.txtar) | A file that breaks the generated kustomization a parent applies | 1 | 3 | 0 | breaks |
-| [structure/included-build-becomes-render-target](structure/included-build-becomes-render-target.txtar) | An overlay stops including its base, which an Application already applies | 1 | 2 | 0 | exact |
-| [structure/kustomization-yml-alongside](structure/kustomization-yml-alongside.txtar) | A second kustomization file beside the first | 1 | 2 | 0 | breaks |
-| [structure/loose-deployer-becomes-entry](structure/loose-deployer-becomes-entry.txtar) | A deployer no build reads any longer is applied by hand | 1 | 3 | 0 | exact |
-| [structure/renamed-folder](structure/renamed-folder.txtar) | The folder a Flux path names is renamed | 1 | 4 | 0 | breaks |
-| [structure/root-application-removed](structure/root-application-removed.txtar) | The root Application of an app-of-apps is deleted | 1 | 3 | 0 | exact |

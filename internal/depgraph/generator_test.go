@@ -21,7 +21,7 @@ import (
 // nesting depth, sharing, transforms at every level, deployers that apply deployers.
 //
 // Every sequence is played as a scenario (runScenario), so it is held to the same rules: nothing
-// missed by Reach or Settle, and Update equal to New after every commit. A failure is shrunk to the
+// missed by Reach or Settle, and Apply equal to New after every commit. A failure is shrunk to the
 // fewest files that still fail, and printed as a scenario file; with DEPGRAPH_SAVE_FAILURES set,
 // it is also written to testdata/scenarios/generated/, where TestScenarios keeps it.
 
