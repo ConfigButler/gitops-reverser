@@ -1,0 +1,34 @@
+A base document changes; both overlays built on it re-render it.
+Rule: provenance: the document is the origin of the output.
+-- expect --
+changed: rendered:prod|ConfigMap|prod|settings
+changed: rendered:staging|ConfigMap|staging|settings
+fallback: no
+-- base/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [settings.yaml]
+-- base/settings.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: settings
+data:
+  color: blue
+-- prod/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: prod
+resources: [../base]
+-- staging/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: staging
+resources: [../base]
+-- commit: base/settings.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: settings
+data:
+  color: green

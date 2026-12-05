@@ -1,0 +1,15 @@
+# Flux Kustomization CR (NOT a build file). Applies the ExternalSecret that
+# makes the cluster-secrets Secret appear: the declaration is in Git, the
+# Secret's DATA comes from a secret store at reconcile time.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: infra-secrets
+  namespace: flux-system
+spec:
+  interval: 10m
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  path: ./infrastructure/secrets
+  prune: true

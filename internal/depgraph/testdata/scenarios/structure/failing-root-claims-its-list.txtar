@@ -1,0 +1,48 @@
+A cluster root that fails still claims the deployers it lists
+The cluster root lists a file a commit deletes, so the root fails. kustomize stops reading at the
+missing file, but the deployers after it are still the root's, not applied by hand one by one.
+Found by the structure generator (seed 53).
+-- options --
+self: https://example.org/self.git
+-- expect --
+changed: rendered:clusters/c|!error
+unchanged: clusters/c/apps.yaml#
+fallback: yes
+-- clusters/c/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [repo.yaml, apps.yaml]
+-- clusters/c/repo.yaml --
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: self
+  namespace: flux-system
+spec:
+  url: https://example.org/self.git
+-- clusters/c/apps.yaml --
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: apps
+  namespace: flux-system
+spec:
+  path: ./app
+  sourceRef:
+    kind: GitRepository
+    name: self
+    namespace: flux-system
+  targetNamespace: prod
+-- app/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [cm.yaml]
+-- app/cm.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: settings
+data:
+  color: blue
+-- delete: clusters/c/repo.yaml --
+

@@ -1,0 +1,46 @@
+A build with namespace, namePrefix, labels and a patch of another object; one resource changes.
+Rule: provenance: the document is the origin of the output.
+-- expect --
+changed: rendered:app|ConfigMap|prod|prod-first
+unchanged: rendered:app|ConfigMap|prod|prod-second
+unreached: rendered:app|ConfigMap|prod|prod-second
+fallback: no
+-- app/first.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: first
+data:
+  color: blue
+-- app/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: prod
+namePrefix: prod-
+labels:
+- pairs:
+    team: a
+resources: [first.yaml, second.yaml]
+patches:
+- path: patch.yaml
+-- app/patch.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: second
+data:
+  color: red
+-- app/second.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: second
+data:
+  color: blue
+-- commit: app/first.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: first
+data:
+  color: green

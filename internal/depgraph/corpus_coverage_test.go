@@ -1,0 +1,361 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package depgraph
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"sigs.k8s.io/yaml"
+
+	"github.com/ConfigButler/gitops-reverser/internal/git/manifestedit"
+	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
+)
+
+// Change coverage over the whole corpus: docs/future/spike-2-0-dependency-graph.md, "Change
+// coverage over the corpus".
+//
+// For every fixture and every generated mutation, the output model (simulation_test.go) computes
+// what the tree deploys before and after the change, and the graphs of both revisions say what the
+// change reaches. Every output that changed must be covered: its own node reached, or a gap
+// reached (the caller then checks in full). The model is written apart from the graph, so a
+// mistake the graph makes is not repeated by the check.
+//
+// The same run measures what the graph gives up for that safety: the outputs it would re-check
+// although they did not change.
+
+// output is one thing a tree deploys: its value, compared before and after a change.
+type output struct {
+	value string
+}
+
+// outputSet is what one tree deploys, keyed as simulation_test.go describes.
+type outputSet map[string]output
+
+// coverNode is the graph node whose reach covers a change to an output: the rendered object, the
+// build of a failed render, the object as a deployer applies it, or the deployer that failed. An
+// unobserved output has none: only a gap covers it.
+func coverNode(key string) string {
+	kind, rest, _ := strings.Cut(key, ":")
+	switch {
+	case kind == "rendered" && strings.HasSuffix(rest, "|!error"):
+		return string(KindBuild) + ":" + strings.TrimSuffix(rest, "|!error")
+	case kind == "rendered":
+		return key
+	case kind == "deployed" && strings.HasSuffix(rest, "|!error"):
+		return string(KindDeployer) + ":" + strings.TrimSuffix(rest, "|!error")
+	case kind == "deployed":
+		return string(KindApplied) + ":" + rest
+	}
+	return ""
+}
+
+// recheckNode is the node whose reach re-checks an output: its cover node, or for an unobserved
+// output, its deployer.
+func recheckNode(key string) string {
+	if chain, ok := strings.CutPrefix(key, "unobserved:"); ok {
+		return string(KindDeployer) + ":" + chain
+	}
+	return coverNode(key)
+}
+
+// oracleRenderOptions is how the oracle tells a build file from a Flux Kustomization saved as
+// kustomization.yaml: by its apiVersion, the way kustomize-controller would never mistake one.
+func oracleRenderOptions() manifestanalyzer.TreeRenderOptions {
+	return manifestanalyzer.TreeRenderOptions{NotABuild: func(_ string, content []byte) bool {
+		var head struct {
+			APIVersion string `json:"apiVersion"`
+		}
+		_ = yaml.Unmarshal(content, &head)
+		return strings.HasPrefix(head.APIVersion, groupFluxKustomize+"/")
+	}}
+}
+
+func canonical(v any) string {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return "unmarshalable: " + err.Error()
+	}
+	return string(raw)
+}
+
+// coverageClass sorts one mutation's result.
+type coverageClass string
+
+const (
+	classMissed   coverageClass = "missed"   // a changed output the graph does not cover
+	classFallback coverageClass = "fallback" // the change reaches a gap of the tree: the caller checks in full
+	classBreaks   coverageClass = "breaks"   // the change opens a gap itself: a build or binding it breaks
+	classExact    coverageClass = "exact"    // every output re-checked changed
+	classWidened  coverageClass = "widened"  // some output re-checked did not change
+	classNone     coverageClass = "none"     // nothing changed and nothing is re-checked
+)
+
+// mutationResult is what one mutation of one fixture observed.
+type mutationResult struct {
+	name  string
+	class coverageClass
+	// changed are the outputs that changed; rechecked the outputs of the tree before that the
+	// graph's reach covers; missed the changed outputs it does not.
+	changed, rechecked, missed []string
+	// gap is the first gap a fallback reached: why the graph could not answer.
+	gap string
+	// updateDiff is how the graph Update builds from the graph before differs from New's.
+	updateDiff []string
+}
+
+func (r *mutationResult) extra() int {
+	n := 0
+	for _, o := range r.rechecked {
+		if !slices.Contains(r.changed, o) {
+			n++
+		}
+	}
+	return n
+}
+
+func (r *mutationResult) unobserved() bool {
+	for _, o := range r.changed {
+		if strings.HasPrefix(o, "unobserved:") {
+			return true
+		}
+	}
+	return false
+}
+
+// measureMutation applies one mutation and compares the model's outputs with the graph's reach.
+//
+// It measures two traversals of the same change: Reach, and Settle, which stops at what the
+// re-render shows unchanged. The second result is Settle's.
+func measureMutation(g *Graph, before outputSet, beforeFiles []manifestedit.FileContent, m mutation,
+	opts Options,
+) (mutationResult, mutationResult, bool) {
+	tree, ok := m.apply(treeOf(beforeFiles))
+	if !ok {
+		return mutationResult{}, mutationResult{}, false
+	}
+	afterFiles := filesOf(tree)
+	after := oracleOutputs(afterFiles, opts.SelfURLs)
+	gAfter := New(afterFiles, opts)
+	changed := ChangedNodes(beforeFiles, afterFiles)
+
+	reachedIDs, gaps := Reach(changed, g, gAfter)
+	r := mutationResult{name: m.name}
+	r.compare(before, after, len(gaps) > 0, setOf(reachedIDs))
+	r.classify(g.GapsReached(reachedIDs), gaps)
+
+	r.updateDiff = graphDiff(Update(g, beforeFiles, afterFiles, opts), gAfter)
+
+	settledIDs, _, settleGaps := Settle(changed, g, gAfter)
+	s := mutationResult{name: m.name}
+	s.compare(before, after, len(settleGaps) > 0, setOf(settledIDs))
+	s.classify(g.GapsReached(settledIDs), settleGaps)
+	return r, s, true
+}
+
+// compare records the outputs that changed, those the traversal does not cover, and those of the
+// tree before that it re-checks. With a gap reached, nothing is missed: the caller checks in full.
+func (r *mutationResult) compare(before, after outputSet, fallback bool, reached map[string]struct{}) {
+	for _, key := range sortedKeys(mergeOutputKeys(before, after)) {
+		b, inBefore := before[key]
+		a, inAfter := after[key]
+		if inBefore && inAfter && a.value == b.value {
+			continue
+		}
+		r.changed = append(r.changed, key)
+		if _, ok := reached[coverNode(key)]; !fallback && (coverNode(key) == "" || !ok) {
+			r.missed = append(r.missed, key)
+		}
+	}
+	for _, key := range sortedKeys(before) {
+		if _, ok := reached[recheckNode(key)]; ok {
+			r.rechecked = append(r.rechecked, key)
+		}
+	}
+}
+
+// classify sorts the result: existing are the gaps of the tree before the change that it reaches,
+// gaps those of either revision.
+func (r *mutationResult) classify(existing, gaps []Gap) {
+	switch {
+	case len(existing) > 0:
+		r.gap = existing[0].Node
+	case len(gaps) > 0:
+		r.gap = gaps[0].Node
+	}
+	switch {
+	case len(r.missed) > 0:
+		r.class = classMissed
+	case len(existing) > 0:
+		r.class = classFallback
+	case len(gaps) > 0:
+		r.class = classBreaks
+	case len(r.changed) == 0 && len(r.rechecked) == 0:
+		r.class = classNone
+	case r.extra() == 0:
+		r.class = classExact
+	default:
+		r.class = classWidened
+	}
+}
+
+func setOf(ids []string) map[string]struct{} {
+	out := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		out[id] = struct{}{}
+	}
+	return out
+}
+
+func mergeOutputKeys(a, b outputSet) map[string]struct{} {
+	set := map[string]struct{}{}
+	for k := range a {
+		set[k] = struct{}{}
+	}
+	for k := range b {
+		set[k] = struct{}{}
+	}
+	return set
+}
+
+// fixtureCoverage is one fixture's results, summed.
+type fixtureCoverage struct {
+	fixture string
+	results []mutationResult
+	// settled are the same mutations traversed with Settle.
+	settled []mutationResult
+}
+
+func (f fixtureCoverage) count(c coverageClass) int {
+	n := 0
+	for _, r := range f.results {
+		if r.class == c {
+			n++
+		}
+	}
+	return n
+}
+
+func (f fixtureCoverage) changedAny() int {
+	n := 0
+	for _, r := range f.results {
+		if len(r.changed) > 0 {
+			n++
+		}
+	}
+	return n
+}
+
+func (f fixtureCoverage) extra() (int, int) {
+	extra, rechecked := 0, 0
+	for _, r := range f.results {
+		extra += r.extra()
+		rechecked += len(r.rechecked)
+	}
+	return extra, rechecked
+}
+
+// TestCorpusCoverage generates every mutation of every fixture and requires every changed output
+// covered. The summary, internal/depgraph/testdata/corpus-coverage.md, is the precision the graph
+// gives up.
+func TestCorpusCoverage(t *testing.T) {
+	if testing.Short() {
+		t.Skip("renders every fixture once per mutation")
+	}
+	root := filepath.Join("..", "..", "test", "fixtures", "gitops-layouts")
+	dirs := dirsAtDepth(t, root, 2)
+	all := make([]fixtureCoverage, len(dirs))
+	t.Run("fixtures", func(t *testing.T) {
+		for i, dir := range dirs {
+			rel, err := filepath.Rel(root, dir)
+			require.NoError(t, err)
+			rel = filepath.ToSlash(rel)
+			files, err := ReadTreeFiles(os.DirFS(dir))
+			require.NoError(t, err)
+			t.Run(rel, func(t *testing.T) {
+				t.Parallel()
+				fc := coverFixture(t, rel, files, Options{SelfURLs: corpusSelfURLs})
+				all[i] = fc
+				for i, r := range fc.results {
+					assert.Empty(t, r.missed, "%s: changed outputs the graph does not cover", r.name)
+					assert.Empty(t, fc.settled[i].missed, "%s: a node settled although its output changed", r.name)
+					assert.Empty(t, r.updateDiff, "%s: Update differs from New", r.name)
+				}
+			})
+		}
+	})
+	checkGolden(t, filepath.Join("testdata", "corpus-coverage.md"), corpusCoverageSummary(all))
+}
+
+func coverFixture(t *testing.T, rel string, files []manifestedit.FileContent, opts Options) fixtureCoverage {
+	t.Helper()
+	g := New(files, opts)
+	before := oracleOutputs(files, opts.SelfURLs)
+	fc := fixtureCoverage{fixture: rel}
+	for _, m := range append(generateMutations(treeOf(files)), deployerMutations(files)...) {
+		if r, settled, ok := measureMutation(g, before, files, m, opts); ok {
+			fc.results = append(fc.results, r)
+			fc.settled = append(fc.settled, settled)
+		}
+	}
+	return fc
+}
+
+func corpusCoverageSummary(all []fixtureCoverage) []byte {
+	var b strings.Builder
+	b.WriteString("# Change coverage over the corpus\n\n")
+	b.WriteString("Generated by `TestCorpusCoverage`. Every fixture of the\n")
+	b.WriteString("[layout corpus](../../../test/fixtures/gitops-layouts/README.md) is changed in every way the\n")
+	b.WriteString(
+		"generator knows, one change at a time, and the output model computes what the tree deploys before and after.\n",
+	)
+	b.WriteString("Each mutation is one of:\n\n")
+	b.WriteString("- exact: the graph re-checks only outputs that changed;\n")
+	b.WriteString("- widened: it also re-checks outputs that did not change, the precision it gives up;\n")
+	b.WriteString("- fallback: the change reaches a gap the tree already had, and the caller checks in full;\n")
+	b.WriteString("- breaks: the change opens a gap itself, such as a build that no longer builds, and the\n")
+	b.WriteString("  caller checks in full;\n")
+	b.WriteString("- none: nothing changed and nothing is re-checked;\n")
+	b.WriteString("- missed: an output changed that the graph does not cover. The test fails on any.\n\n")
+	b.WriteString("Re-checked without change counts outputs, summed over the fixture's mutations. A failing\n")
+	b.WriteString("run names each mutation that missed.\n\n")
+	b.WriteString("| Fixture | Mutations | Changed an output | Exact | Widened | Fallback | Breaks | None | Missed | " +
+		"Unobserved | Re-checked without change |\n")
+	b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
+	var total fixtureCoverage
+	for _, fc := range all {
+		writeCoverageRow(&b, fmt.Sprintf("[%s](%s.md)", fc.fixture, fc.fixture), fc)
+		total.results = append(total.results, fc.results...)
+	}
+	writeCoverageRow(&b, "**Total**", total)
+	var settledTotal fixtureCoverage
+	for _, fc := range all {
+		settledTotal.results = append(settledTotal.results, fc.settled...)
+	}
+	writeCoverageRow(&b, "Total, settled by re-rendering", settledTotal)
+	b.WriteString("\nThe settled row traverses the same mutations with `Settle`: the reached builds are rendered in\n")
+	b.WriteString("both revisions, and the walk stops at every object that came out the same. A settled object\n")
+	b.WriteString("whose output changed would be a miss. Unobserved counts the mutations that changed an output\n")
+	b.WriteString("the model does not compute (a chart, a ResourceSet): only a fallback may cover those.\n")
+	return []byte(b.String())
+}
+
+func writeCoverageRow(b *strings.Builder, label string, fc fixtureCoverage) {
+	extra, rechecked := fc.extra()
+	unobserved := 0
+	for _, r := range fc.results {
+		if r.unobserved() {
+			unobserved++
+		}
+	}
+	fmt.Fprintf(b, "| %s | %d | %d | %d | %d | %d | %d | %d | %d | %d | %d of %d |\n", label, len(fc.results),
+		fc.changedAny(), fc.count(classExact), fc.count(classWidened), fc.count(classFallback),
+		fc.count(classBreaks), fc.count(classNone), fc.count(classMissed), unobserved, extra, rechecked)
+}

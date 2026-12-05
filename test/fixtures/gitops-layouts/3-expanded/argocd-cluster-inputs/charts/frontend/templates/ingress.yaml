@@ -1,0 +1,13 @@
+{{- /* Argo CD renders with the destination's version (--kube-version), so the
+       API version below is decided by the cluster, not by the commit. */}}
+{{- if semverCompare ">=1.19-0" .Capabilities.KubeVersion.GitVersion }}
+apiVersion: networking.k8s.io/v1
+{{- else }}
+apiVersion: networking.k8s.io/v1beta1
+{{- end }}
+kind: Ingress
+metadata:
+  name: frontend
+spec:
+  rules:
+    - host: {{ .Values.ingress.host }}

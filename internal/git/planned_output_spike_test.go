@@ -81,15 +81,43 @@ func spikeWorker() *BranchWorker {
 	}
 }
 
+// plan plans a window's writes as the branch worker commits them: one write per object, the
+// last, in the order objects were first written (openWindow.add keys a window by the object's
+// path). The queue order plans each write alone, so it commits every write a window replaced.
 func (h spikeHarness) plan(tree plannedTree, target spikeTarget, events []Event) (candidate, error) {
-	return h.w.planCandidate(context.Background(), tree, target.path, events, target.opts)
+	return h.w.planCandidate(context.Background(), tree, target.path, lastWritePerObject(events), target.opts)
 }
 
-// view is what every GitTarget of the harness deploys from tree: each target's render, as kustomize
-// builds it from the target's render base, keyed by target.
+// lastWritePerObject keeps the last write of each object, in the order objects were first written.
+func lastWritePerObject(events []Event) []Event {
+	var order []string
+	last := map[string]Event{}
+	for _, e := range events {
+		key := e.Identifier.String()
+		if _, seen := last[key]; !seen {
+			order = append(order, key)
+		}
+		last[key] = e
+	}
+	out := make([]Event, 0, len(order))
+	for _, key := range order {
+		out = append(out, last[key])
+	}
+	return out
+}
+
+// view is what the tree deploys: each GitTarget's render, as kustomize builds it from the target's
+// render base, keyed by target, and the whole tree's, keyed "tree". The whole tree's view holds
+// every render root, so a root no GitTarget names, such as a second overlay of a base a window
+// edits, is compared as well.
 func (h spikeHarness) view(tree plannedTree) map[string]string {
 	h.t.Helper()
-	out := map[string]string{}
+	whole, err := manifestanalyzer.RenderedView(treeFiles(tree))
+	require.NoError(h.t, err, "render of the whole tree")
+	out := make(map[string]string, len(whole))
+	for key, value := range whole {
+		out["tree#"+deployedKey(key)] = value
+	}
 	for _, target := range h.targets {
 		var files []manifestedit.FileContent
 		for p, content := range tree {
@@ -107,10 +135,23 @@ func (h spikeHarness) view(tree plannedTree) map[string]string {
 			if writeSubdir != "" && !pathWithin(scope, writeSubdir) {
 				continue // deployed by another target's render, not this one's
 			}
-			out[target.path+"#"+key] = value
+			out[target.path+"#"+deployedKey(key)] = value
 		}
 	}
 	return out
+}
+
+// deployedKey is a view key as a deployer sees it. A render root's objects keep the root. A plain
+// document is keyed by its identity alone, without its file: the GitTarget, a Flux path and an
+// Argo CD directory source with recurse each apply every file of their folder, so the same object
+// written to another file of the folder deploys the same thing. The view already refuses one
+// identity from two files.
+func deployedKey(key string) string {
+	scope, identity, _ := strings.Cut(key, "|")
+	if path.Ext(scope) == ".yaml" || path.Ext(scope) == ".yml" {
+		return "files|" + identity
+	}
+	return key
 }
 
 // effect is what changed between two views: the new value of every key that changed, and "" for
@@ -246,8 +287,10 @@ func (h spikeHarness) mergeClean(base, a, b plannedTree, shared []string) bool {
 
 // influence is what the spike found for an incoming commit and one open window.
 type influence struct {
-	// readsChanged: the commit changes a file the window's plan reads or writes. Without it no
-	// replan is needed: the window's plan cannot have changed.
+	// readsChanged: the commit changes a file the window's plan reads or writes. It is recorded,
+	// not trusted: the reads are the files the plan opened, and they do not include a file whose
+	// presence changes how the target is read (a new .gittargetignore, a new kustomization.yaml).
+	// The reference therefore replans whatever this says.
 	readsChanged bool
 	// sameObject: the commit and the window change one deployed object.
 	sameObject bool
@@ -257,7 +300,7 @@ type influence struct {
 }
 
 func (i influence) influenced() bool {
-	return i.readsChanged && (i.sameObject || !i.sameChange || i.err != nil)
+	return i.sameObject || !i.sameChange || i.err != nil
 }
 
 func (i influence) String() string {
@@ -265,7 +308,9 @@ func (i influence) String() string {
 		i.readsChanged, i.sameObject, i.sameChange, i.influenced(), i.err)
 }
 
-// incoming plans w over before and over after, the tree an incoming commit leaves.
+// incoming plans w over before and over after, the tree an incoming commit leaves. It replans
+// over after unconditionally: as the oracle for the graph's selection it must not share the
+// graph's blind spots, and a read set can miss a file that only matters by being there.
 func (h spikeHarness) incoming(before, after plannedTree, w spikeWindow) influence {
 	h.t.Helper()
 	var out influence
@@ -275,10 +320,6 @@ func (h spikeHarness) incoming(before, after plannedTree, w spikeWindow) influen
 	want := effect(beforeView, h.view(cand.tree))
 	commitPaths := changedPaths(before, after)
 	out.readsChanged = intersects(commitPaths, cand.reads) || intersects(commitPaths, cand.changed)
-	if !out.readsChanged {
-		out.sameChange = true
-		return out
-	}
 	commitEffect := effect(beforeView, h.view(after))
 	out.sameObject = intersects(slices.Sorted(maps.Keys(commitEffect)), slices.Sorted(maps.Keys(want)))
 	_, out.sameChange, out.err = h.second(after, w, want)
@@ -636,6 +677,59 @@ func TestPlannedOutputSpike_IncomingSameObject(t *testing.T) {
 	t.Log(i)
 	assert.True(t, i.sameObject)
 	assert.True(t, i.influenced())
+}
+
+// A push that adds a .gittargetignore hiding the window's file. The window's plan never read the
+// ignore file, because it did not exist: only a replan finds that the write is now refused.
+func TestPlannedOutputSpike_IncomingIgnoreFile(t *testing.T) {
+	h := newSpikeHarness(t, spikeTeamA)
+	before := twoTeamsTree()
+	after := withFile(before, "teams/a/.gittargetignore", "settings.yaml\n")
+	w := spikeWindow{name: "alice", target: spikeTeamA,
+		events: []Event{spikeConfigMap("team-a", "settings", map[string]string{"color": "green"})}}
+
+	i := h.incoming(before, after, w)
+	t.Log(i)
+	assert.False(t, i.readsChanged, "the read set cannot see a file that did not exist")
+	require.Error(t, i.err)
+	assert.True(t, i.influenced())
+}
+
+// A push that adds a kustomization.yaml listing only the other file of the window's folder. The
+// window's plan still edits settings.yaml, which a deployer no longer applies: the write that
+// deployed alice's change now deploys nothing, so the commit influences the window.
+func TestPlannedOutputSpike_IncomingKustomizationLeavesOutTheFile(t *testing.T) {
+	h := newSpikeHarness(t, spikeTeamA)
+	before := withFile(twoTeamsTree(), "teams/a/other.yaml",
+		spikeConfigMapYAML("team-a", "other", map[string]string{"color": "blue"}))
+	after := withFile(before, "teams/a/kustomization.yaml",
+		"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - other.yaml\n")
+	w := spikeWindow{name: "alice", target: spikeTeamA,
+		events: []Event{spikeConfigMap("team-a", "settings", map[string]string{"color": "green"})}}
+
+	cand, err := h.plan(after, w.target, w.events)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"teams/a/settings.yaml"}, cand.changed, "the plan still edits the unlisted file")
+	assert.Empty(t, effect(h.view(after), h.view(cand.tree)), "and the edit deploys nothing")
+
+	i := h.incoming(before, after, w)
+	t.Log(i)
+	assert.False(t, i.readsChanged, "the read set cannot see a file that did not exist")
+	assert.True(t, i.influenced())
+}
+
+// The view compares every render root of the tree, not only those of the named GitTargets: a base
+// change reaches the staging overlay, which no GitTarget of the harness names.
+func TestPlannedOutputSpike_ViewHoldsUnnamedRoots(t *testing.T) {
+	h := newSpikeHarness(t, spikeBaseTarget, spikeOverlayTarget)
+	tree := baseOverlayTree("")
+	tree["apps/frontend/overlays/staging/kustomization.yaml"] = []byte("apiVersion: kustomize.config.k8s.io/v1beta1\n" +
+		"kind: Kustomization\nnamespace: staging\nresources:\n  - ../../base\n")
+	cand, err := h.plan(tree, spikeBaseTarget,
+		[]Event{deploymentEventIn("frontend-base", "ghcr.io/example/podinfo:6.5.0")})
+	require.NoError(t, err)
+	eff := effect(h.view(tree), h.view(cand.tree))
+	assert.Contains(t, eff, "tree#apps/frontend/overlays/staging|Deployment.apps|staging|web")
 }
 
 // --- Isolation and parity ----------------------------------------------------------------------

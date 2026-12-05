@@ -1,0 +1,300 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package manifestanalyzer
+
+import (
+	"fmt"
+	"path"
+	"reflect"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/kustomize/kyaml/filesys"
+	"sigs.k8s.io/yaml"
+
+	"github.com/ConfigButler/gitops-reverser/internal/git/manifestedit"
+)
+
+// TreeRenderer renders the kustomize builds of one tree and reports the evidence kustomize
+// leaves on each object: the file it came from, the generator that made it, the transformers
+// that touched it, and which images: and replicas: entries supply its values.
+//
+// It is the analyzer's renderer seen from outside the package, for a consumer such as the
+// dependency graph (internal/depgraph) that must never model kustomize itself. It holds no
+// state beyond the tree it was given.
+type TreeRenderer struct {
+	files []manifestedit.FileContent
+	kusts map[string]*kustomizationDoc
+	// parsed is every kustomization of files, NotABuild ones included, as the renderer's own
+	// refusals read them: parsed once, not once per root.
+	parsed map[string]*kustomizationDoc
+	dye    *dyePlan
+	// plain and dyed hold the tree, and the tree with the dye, ready to build: a render swaps
+	// the root's kustomization in and out instead of copying the tree for every root.
+	plain, dyed *preparedTree
+}
+
+// preparedTree is one variant of the tree, written once into an in-memory filesystem. Reusing it
+// is safe because build runs kustomize with plugins and Helm disabled, so nothing is written to the
+// filesystem but the root files render swaps and restores. A TreeRenderer is not for concurrent use.
+type preparedTree struct {
+	input []manifestedit.FileContent
+	kusts map[string]*kustomizationDoc
+	fSys  filesys.FileSystem
+	// err is why the tree could not be written; every render reports it, as renderRootWith
+	// would for each root.
+	err error
+	// roots maps a directory to its kustomization files and their content.
+	roots map[string][]manifestedit.FileContent
+}
+
+func prepareTree(input []manifestedit.FileContent, kusts map[string]*kustomizationDoc) *preparedTree {
+	t := &preparedTree{input: input, kusts: kusts, roots: map[string][]manifestedit.FileContent{}}
+	t.fSys, t.err = treeFilesystem(input, "")
+	for _, f := range input {
+		if rel := filepathToSlash(f.Path); isKustomizationFile(rel) {
+			dir := slashDir(rel)
+			t.roots[dir] = append(t.roots[dir], manifestedit.FileContent{Path: rel, Content: f.Content})
+		}
+	}
+	return t
+}
+
+// render builds dir as renderParsed does, with the root's kustomization files asking for
+// provenance for the length of the build only.
+func (t *preparedTree) render(dir string) ([]renderedObject, error) {
+	if t.err != nil {
+		return nil, t.err
+	}
+	if err := refuseBeforeBuild(t.kusts, dir); err != nil {
+		return nil, err
+	}
+	for _, f := range t.roots[dir] {
+		content, err := rootWithBuildMetadata(f.Path, f.Content)
+		if err != nil {
+			return nil, err
+		}
+		if err := t.fSys.WriteFile(path.Join(renderMountPoint, f.Path), content); err != nil {
+			return nil, fmt.Errorf("%s: %w", f.Path, err)
+		}
+	}
+	defer func() {
+		for _, f := range t.roots[dir] {
+			_ = t.fSys.WriteFile(path.Join(renderMountPoint, f.Path), f.Content)
+		}
+	}()
+	resMap, err := build(t.fSys, path.Join(renderMountPoint, dir))
+	if err != nil {
+		return nil, fmt.Errorf("kustomize build: %w", err)
+	}
+	return collectRendered(resMap, dir)
+}
+
+// TreeRenderOptions tune what counts as a build.
+type TreeRenderOptions struct {
+	// NotABuild reports a file named kustomization.yaml that is not a build directive, such as a
+	// Flux Kustomization custom resource saved under that name. Nil treats every such file as
+	// a build.
+	NotABuild func(path string, content []byte) bool
+}
+
+// RenderedEvidence is one rendered object with the provenance kustomize reports for it.
+type RenderedEvidence struct {
+	// Object is the rendered result: what a GitOps controller applies.
+	Object *unstructured.Unstructured
+	// OriginPath is the source file kustomize names as the object's origin, relative to the
+	// tree root. Empty for a generated object.
+	OriginPath string
+	// GeneratedIn is the kustomization file whose configMapGenerator produced the
+	// object. Empty for an object with an OriginPath.
+	GeneratedIn string
+	// GeneratedBy is the kustomization file and the builtin generator ("ConfigMapGenerator",
+	// "SecretGenerator", "HelmChartInflationGenerator") that made the object. Zero for an object
+	// read from a file. An object with neither an OriginPath nor a GeneratedBy has lost its
+	// provenance, for example to a patch that removed its annotations.
+	GeneratedBy Transformation
+	// TransformedBy lists, innermost base first, which kustomization file configured which
+	// builtin transformer that touched the object.
+	TransformedBy []Transformation
+	// Overrides says which images: and replicas: entries supply the object's values. Nil when
+	// the build has none, or when the dyed render could not attribute them.
+	Overrides *RenderedOverrides
+}
+
+// Transformation is one entry of kustomize's transformations annotation.
+type Transformation struct {
+	// ConfiguredIn is the kustomization file that configured the transformer.
+	ConfiguredIn string
+	// Kind is the builtin transformer, such as "ImageTagTransformer".
+	Kind string
+}
+
+// NewTreeRenderer prepares the builds of a tree. Nothing renders until Render is called.
+func NewTreeRenderer(files []manifestedit.FileContent, opts TreeRenderOptions) *TreeRenderer {
+	parsed := parseKustomizations(files)
+	kusts := make(map[string]*kustomizationDoc, len(parsed))
+	content := contentByPath(files)
+	for dir, k := range parsed {
+		if opts.NotABuild == nil || !opts.NotABuild(k.path, content[k.path]) {
+			kusts[dir] = k
+		}
+	}
+	return &TreeRenderer{files: files, kusts: kusts, parsed: parsed, dye: planDye(files)}
+}
+
+// parsedWith is the tree's kustomizations with replace layered over the files: those replace
+// rewrites are parsed again, against the replaced tree; the rest are the ones parsed already.
+func (r *TreeRenderer) parsedWith(
+	input []manifestedit.FileContent, replace map[string][]byte,
+) map[string]*kustomizationDoc {
+	var rewritten []string
+	for p := range replace {
+		if isKustomizationFile(p) {
+			rewritten = append(rewritten, p)
+		}
+	}
+	if len(rewritten) == 0 {
+		return r.parsed
+	}
+	out := make(map[string]*kustomizationDoc, len(r.parsed))
+	for dir, k := range r.parsed {
+		out[dir] = k
+	}
+	tree := contentByPath(input)
+	for _, p := range rewritten {
+		if content, ok := tree[p]; ok {
+			doc, _ := parseKustomization(content, p, tree)
+			out[slashDir(p)] = doc
+		}
+	}
+	return out
+}
+
+// render builds dir over files with replace layered over them. The tree as it is and the dyed
+// tree are prepared once and reused; any other counterfactual is written afresh.
+func (r *TreeRenderer) render(dir string, replace map[string][]byte) ([]renderedObject, error) {
+	switch {
+	case len(replace) == 0:
+		if r.plain == nil {
+			r.plain = prepareTree(r.files, r.parsed)
+		}
+		return r.plain.render(dir)
+	case sameReplacement(replace, r.dye.replace):
+		if r.dyed == nil {
+			input := replacedFiles(r.files, replace)
+			r.dyed = prepareTree(input, r.parsedWith(input, replace))
+		}
+		return r.dyed.render(dir)
+	}
+	input := replacedFiles(r.files, replace)
+	return renderParsed(input, r.parsedWith(input, replace), dir)
+}
+
+// sameReplacement reports whether two replacement maps are the same map.
+func sameReplacement(a, b map[string][]byte) bool {
+	return len(a) > 0 && reflect.ValueOf(a).UnsafePointer() == reflect.ValueOf(b).UnsafePointer()
+}
+
+// Builds maps every kustomization directory of the tree to its kustomization file.
+func (r *TreeRenderer) Builds() map[string]string {
+	out := make(map[string]string, len(r.kusts))
+	for dir, k := range r.kusts {
+		out[dir] = k.path
+	}
+	return out
+}
+
+// Unmodelled lists the features of the build in dir that the analyzer's writer does not model,
+// such as "namePrefix" or "remote-base". Empty for an unknown directory.
+func (r *TreeRenderer) Unmodelled(dir string) []string {
+	if k, ok := r.kusts[dir]; ok {
+		return append([]string(nil), k.features...)
+	}
+	return nil
+}
+
+// RenderTargets lists the directories a build is invoked on: every render root, and every
+// kustomization no root reaches. Sorted. A Component is never one: kustomize applies it only
+// inside the build that includes it.
+func (r *TreeRenderer) RenderTargets() []string {
+	content := contentByPath(r.files)
+	var out []string
+	for _, dir := range renderTargets(r.kusts) {
+		var head struct {
+			Kind string `json:"kind"`
+		}
+		if err := yaml.Unmarshal(content[r.kusts[dir].path], &head); err == nil && head.Kind == "Component" {
+			continue
+		}
+		out = append(out, dir)
+	}
+	return out
+}
+
+// Render builds dir and attributes the images: and replicas: values of what it produces.
+func (r *TreeRenderer) Render(dir string) ([]RenderedEvidence, error) {
+	objects, err := r.render(dir, nil)
+	if err != nil {
+		return nil, err
+	}
+	return r.attributed(dir, objects), nil
+}
+
+// attributed is the evidence of a plain build of dir, with the images: and replicas: values the
+// dyed build attributes.
+func (r *TreeRenderer) attributed(dir string, objects []renderedObject) []RenderedEvidence {
+	var attribution map[chainKey]*RenderedOverrides
+	if len(r.dye.replace) > 0 {
+		dyed, dyeErr := r.render(dir, r.dye.replace)
+		attribution = attributeRoot(objects, dyed, dyeErr, r.dye)
+	}
+	out := evidenceOf(objects)
+	for i, o := range objects {
+		out[i].Overrides = attribution[renderedKey(o)]
+	}
+	return out
+}
+
+// RenderWith builds dir over a counterfactual tree: replace substitutes content for the paths
+// it names. It attributes no overrides. A caller dyes the inputs it wants to trace and reads
+// the dye off the result.
+func (r *TreeRenderer) RenderWith(dir string, replace map[string][]byte) ([]RenderedEvidence, error) {
+	objects, err := r.render(dir, replace)
+	if err != nil {
+		return nil, err
+	}
+	return evidenceOf(objects), nil
+}
+
+func evidenceOf(objects []renderedObject) []RenderedEvidence {
+	out := make([]RenderedEvidence, len(objects))
+	for i, o := range objects {
+		out[i] = RenderedEvidence{
+			Object:      o.Object,
+			OriginPath:  o.OriginPath,
+			GeneratedIn: o.GeneratedIn,
+			GeneratedBy: Transformation(o.GeneratedBy),
+		}
+		for _, t := range o.TransformedBy {
+			out[i].TransformedBy = append(out[i].TransformedBy, Transformation(t))
+		}
+	}
+	return out
+}
+
+// KustomizeEntryPath resolves a kustomization entry (a resources item, a patch path) against the
+// kustomization's directory into a clean slash path. Empty when the entry escapes the tree.
+func KustomizeEntryPath(dir, entry string) string {
+	return cleanJoin(dir, entry)
+}
+
+// IsRemoteKustomizeEntry reports whether a resources entry names a remote base, which the
+// analyzer never fetches.
+func IsRemoteKustomizeEntry(entry string) bool {
+	return isRemoteResource(entry)
+}
+
+// SplitGeneratorFileSource splits a configMapGenerator files entry ("key=path" or "path") into its
+// key and file. ok is false for an entry kustomize would reject.
+func SplitGeneratorFileSource(source string) (string, string, bool) {
+	return parseFileSource(source)
+}

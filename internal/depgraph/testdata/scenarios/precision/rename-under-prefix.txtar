@@ -1,0 +1,40 @@
+namePrefix rewrites a Deployment's reference to a ConfigMap; renaming the ConfigMap changes the Deployment.
+Rule: an identity change is a structure change: the file reaches the build.
+-- expect --
+changed: rendered:app|ConfigMap||prod-config
+changed: rendered:app|ConfigMap||prod-settings
+changed: rendered:app|Deployment.apps||prod-app
+fallback: no
+-- app/app.yaml --
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: app
+spec:
+  template:
+    spec:
+      containers:
+      - name: app
+        image: app:1
+        envFrom:
+        - configMapRef:
+            name: settings
+-- app/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namePrefix: prod-
+resources: [settings.yaml, app.yaml]
+-- app/settings.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: settings
+data:
+  color: blue
+-- commit: app/settings.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: config
+data:
+  color: blue

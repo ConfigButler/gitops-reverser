@@ -1,0 +1,6 @@
+apiVersion: v2
+name: metrics
+description: Exporter whose rendered objects depend on the cluster it lands on.
+type: application
+version: 0.3.0
+appVersion: "0.3.0"

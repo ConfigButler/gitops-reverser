@@ -1,0 +1,37 @@
+An .argocd-source file is merged over the Application's source
+The graph does not merge it: a change to it falls back.
+-- options --
+self: https://example.org/self.git
+-- expect --
+changed: unobserved:argo.yaml
+fallback: yes
+-- argo.yaml --
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: web
+  namespace: argocd
+spec:
+  source:
+    repoURL: https://example.org/self.git
+    path: web
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: shop
+-- web/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [cm.yaml]
+-- web/cm.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: web
+data:
+  color: blue
+-- web/.argocd-source-web.yaml --
+kustomize:
+  namePrefix: x-
+-- commit: web/.argocd-source-web.yaml --
+kustomize:
+  namePrefix: y-

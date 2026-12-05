@@ -1,0 +1,82 @@
+A Flux Kustomization's spec.components join its build
+kustomize-controller appends spec.components to the kustomization it builds, so the component's
+files are inputs of that build although no kustomization in the tree lists them. Changing the
+component's annotations changes both objects. Commit 2 edits a patch file the component reads from
+outside its own directory. Review 2, finding 3.
+-- options --
+self: https://example.org/self.git
+-- expect --
+changed: flux-system/app|ConfigMap|prod|first
+changed: flux-system/app|ConfigMap|prod|second
+fallback: no
+-- expect 2 --
+changed: flux-system/app|ConfigMap|prod|second
+unchanged: flux-system/app|ConfigMap|prod|first
+fallback: no
+-- clusters/prod/sync.yaml --
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: self
+  namespace: flux-system
+spec:
+  url: https://example.org/self.git
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: app
+  namespace: flux-system
+spec:
+  components: [../component]
+  path: ./app
+  targetNamespace: prod
+  sourceRef:
+    kind: GitRepository
+    name: self
+-- app/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [first.yaml, second.yaml]
+-- app/first.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: first
+data:
+  color: red
+-- app/second.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: second
+data:
+  color: blue
+-- component/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+commonAnnotations:
+  color: blue
+patches:
+- path: ../patches/second.yaml
+-- patches/second.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: second
+data:
+  size: large
+-- commit: component/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+commonAnnotations:
+  color: green
+patches:
+- path: ../patches/second.yaml
+-- commit 2: patches/second.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: second
+data:
+  size: small

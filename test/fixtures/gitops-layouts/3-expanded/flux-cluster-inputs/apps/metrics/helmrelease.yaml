@@ -1,0 +1,25 @@
+# A HelmRelease of a chart kept in this repository. helm-controller renders it
+# against the TARGET cluster: the chart's lookup and .Capabilities calls read
+# live cluster state, so the same commit renders differently on two clusters.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: metrics
+  namespace: monitoring
+spec:
+  interval: 30m
+  chart:
+    spec:
+      chart: ./charts/metrics
+      sourceRef:
+        kind: GitRepository
+        name: flux-system
+        namespace: flux-system
+  valuesFrom:
+    # valuesFrom reads the HelmRelease's own namespace: this is the copy of
+    # cluster-info the provisioner writes into monitoring, a different object
+    # from the one in flux-system.
+    - kind: ConfigMap
+      name: cluster-info
+      valuesKey: region
+      targetPath: region

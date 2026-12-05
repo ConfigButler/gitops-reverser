@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/kustomize/api/krusty"
@@ -103,6 +104,10 @@ type renderedObject struct {
 	// TransformedBy lists the kustomizations whose transformers touched it, in
 	// build order (innermost base first) — the override chain, from kustomize.
 	TransformedBy []transformation
+	// GeneratedBy is the kustomization and the builtin generator that made it, for any
+	// generator (configMapGenerator, secretGenerator, helmCharts). Zero for an object read
+	// from a file.
+	GeneratedBy transformation
 }
 
 // transformation is one entry of kustomize's transformations annotation: which
@@ -150,7 +155,18 @@ func renderRootWith(
 	replace map[string][]byte,
 ) ([]renderedObject, error) {
 	input := replacedFiles(files, replace)
-	if err := refuseBeforeBuild(parseKustomizations(input), rootDir); err != nil {
+	return renderParsed(input, parseKustomizations(input), rootDir)
+}
+
+// renderParsed is renderRootWith for a caller that already holds kusts, the kustomizations of
+// input as parseKustomizations reads them. A caller rendering many roots of one tree parses it
+// once instead of once per root.
+func renderParsed(
+	input []manifestedit.FileContent,
+	kusts map[string]*kustomizationDoc,
+	rootDir string,
+) ([]renderedObject, error) {
+	if err := refuseBeforeBuild(kusts, rootDir); err != nil {
 		return nil, err
 	}
 	fSys, err := renderFilesystem(input, rootDir)
@@ -267,6 +283,26 @@ func unbuildable(k *kustomizationDoc) error {
 // renderFilesystem materialises the scan's files in memory and asks the render root
 // for provenance.
 func renderFilesystem(files []manifestedit.FileContent, rootDir string) (filesys.FileSystem, error) {
+	return treeFilesystem(files, rootDir)
+}
+
+// rootWithBuildMetadata is a root kustomization's content asking kustomize for provenance.
+func rootWithBuildMetadata(rel string, content []byte) ([]byte, error) {
+	var k kustypes.Kustomization
+	if err := k.Unmarshal(content); err != nil {
+		return nil, fmt.Errorf("%s: %w", rel, err)
+	}
+	k.FixKustomization()
+	out, err := withBuildMetadata(k)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", rel, err)
+	}
+	return out, nil
+}
+
+// treeFilesystem writes files into an in-memory filesystem under the render mount point. The
+// kustomization files of rootDir ask for provenance; rootDir "" leaves every file as it is.
+func treeFilesystem(files []manifestedit.FileContent, rootDir string) (filesys.FileSystem, error) {
 	fSys := filesys.MakeFsInMemory()
 
 	for _, f := range files {
@@ -284,14 +320,9 @@ func renderFilesystem(files []manifestedit.FileContent, rootDir string) (filesys
 		// a governed image was written into the source manifest for the overlay to
 		// shadow straight back.
 		if slashDir(rel) == rootDir && isKustomizationFile(rel) {
-			var k kustypes.Kustomization
-			if err := k.Unmarshal(content); err != nil {
-				return nil, fmt.Errorf("%s: %w", rel, err)
-			}
-			k.FixKustomization()
 			var err error
-			if content, err = withBuildMetadata(k); err != nil {
-				return nil, fmt.Errorf("%s: %w", rel, err)
+			if content, err = rootWithBuildMetadata(rel, content); err != nil {
+				return nil, err
 			}
 		}
 		if err := fSys.WriteFile(path.Join(renderMountPoint, rel), content); err != nil {
@@ -330,6 +361,7 @@ func collectRendered(resMap resmap.ResMap, rootDir string) ([]renderedObject, er
 			OriginPath:    originOf(obj, rootDir),
 			GeneratedIn:   configMapGeneratedIn(obj, rootDir),
 			TransformedBy: transformationsOf(obj, rootDir),
+			GeneratedBy:   generatedBy(obj, rootDir),
 		}
 		unstructured.RemoveNestedField(obj.Object, "metadata", "annotations", originAnnotation)
 		unstructured.RemoveNestedField(obj.Object, "metadata", "annotations", transformationsAnnotation)
@@ -380,6 +412,33 @@ func configMapGeneratedIn(obj *unstructured.Unstructured, rootDir string) string
 		return ""
 	}
 	return path.Clean(path.Join(rootDir, origin.ConfiguredIn))
+}
+
+// generatedBy reads which kustomization and which builtin generator made an object, for any
+// generator. Zero when the object was read from a file.
+//
+// Only a builtin named "...Generator" counts. Measured: when a patch removes an object's
+// annotations, kustomize writes a new origin naming the kustomization and "PatchTransformer";
+// that object was read from a file and has lost its provenance, it was not generated.
+func generatedBy(obj *unstructured.Unstructured, rootDir string) transformation {
+	raw := obj.GetAnnotations()[originAnnotation]
+	if raw == "" {
+		return transformation{}
+	}
+	var origin struct {
+		ConfiguredIn string `json:"configuredIn"`
+		ConfiguredBy struct {
+			Kind string `json:"kind"`
+		} `json:"configuredBy"`
+	}
+	if err := yaml.Unmarshal([]byte(raw), &origin); err != nil || origin.ConfiguredIn == "" ||
+		!strings.HasSuffix(origin.ConfiguredBy.Kind, "Generator") {
+		return transformation{}
+	}
+	return transformation{
+		ConfiguredIn: path.Clean(path.Join(rootDir, origin.ConfiguredIn)),
+		Kind:         origin.ConfiguredBy.Kind,
+	}
 }
 
 // configMapGeneratorKind is the builtin behind configMapGenerator:, as kustomize names it in a

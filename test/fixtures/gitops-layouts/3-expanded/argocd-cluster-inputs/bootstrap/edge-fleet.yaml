@@ -1,0 +1,37 @@
+# One Application per registered edge cluster. The clusters are registered with
+# `argocd cluster add` (or by the provisioner) when they are created: their
+# cluster Secrets, and the labels and annotations on them, are NOT in this
+# repository. Those labels become Helm parameters below, so a value that decides
+# what a cluster runs is set by whoever registered the cluster.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: edge-fleet
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions:
+    - missingkey=error
+  generators:
+    - clusters:
+        selector:
+          matchLabels:
+            fleet.example-org/tier: edge
+  template:
+    metadata:
+      name: 'frontend-{{.name}}'
+    spec:
+      project: default
+      source:
+        repoURL: https://github.com/example-org/gitops.git
+        targetRevision: main
+        path: charts/frontend
+        helm:
+          parameters:
+            - name: region
+              value: '{{index .metadata.labels "topology.kubernetes.io/region"}}'
+            - name: ingress.host
+              value: 'frontend.{{index .metadata.annotations "fleet.example-org/ingress-domain"}}'
+      destination:
+        name: '{{.name}}'
+        namespace: frontend

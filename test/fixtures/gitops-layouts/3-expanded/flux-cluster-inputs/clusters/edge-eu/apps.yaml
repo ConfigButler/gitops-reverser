@@ -1,0 +1,48 @@
+# Flux Kustomization CRs (NOT build files). Everything that makes edge-eu
+# different from any other cluster lives OUTSIDE this repository:
+#
+# - cluster-info is a ConfigMap the cluster provisioner (Terraform, Cluster API)
+#   writes when it creates the cluster: region, zone, cluster name, ingress domain.
+# - cluster-secrets is a Secret the ExternalSecret in infrastructure/secrets
+#   fills from a secret store. Its name is in Git; its values never are.
+# - edge-eu-kubeconfig is the kubeconfig Cluster API writes for the workload
+#   cluster. It decides WHICH cluster receives the objects at all.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: frontend
+  namespace: flux-system
+spec:
+  dependsOn:
+    - name: infra-secrets
+  interval: 10m
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  path: ./apps/frontend
+  prune: true
+  targetNamespace: frontend
+  kubeConfig:
+    secretRef:
+      name: edge-eu-kubeconfig
+  postBuild:
+    substitute:
+      tier: edge
+    substituteFrom:
+      - kind: ConfigMap
+        name: cluster-info
+      - kind: Secret
+        name: cluster-secrets
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: metrics
+  namespace: flux-system
+spec:
+  interval: 10m
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  path: ./apps/metrics
+  prune: true
