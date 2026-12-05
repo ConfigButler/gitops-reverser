@@ -146,8 +146,26 @@ are, per target.
 ### A separate GitTarget for the base
 
 July's Option C, used as a destination instead of an editing surface. A `GitTarget` on
-`apps/podinfo/base` owns the base folder. `base/` is its own render root, so fan-in is one there and
-L2 allows the write; every overlay target still treats it as read-only by L1. The edit is observed
+`apps/podinfo/base` owns the base folder; every overlay target still treats it as read-only by L1.
+
+**This conflicts with L2 under the production plan, and the conflict is not decided.** The
+[plan's step 1](../dependency-graph-in-production.md#step-1-the-worker-owns-the-graph-and-the-writer-reads-through-it)
+counts fan-in across every `GitTarget`. The overlays still read `base/deployment.yaml`, so its
+fan-in stays three with a base target beside them, and L2 refuses the base target's write. A
+separate target does not make fan-in one; it only moves which target asks. Two ways out:
+
+1. **L2 governs a Local write, and an explicit shared edit has a policy of its own.** L2 exists so
+   that an edit observed in one environment never lands, unasked, in a file other environments
+   read. Source and Everywhere are asked for: their reach is computed, shown, and admitted by the
+   base target's grants. The fan-in count still decides whether a write is shared, and so which
+   policy applies, but it no longer refuses a write whose sharing is the point.
+2. **Fan-in is counted per target,** over the render roots inside the writing target's folder.
+   Simpler, but it is today's blind spot under another name: a base one target owns and another
+   target's overlay reads would count as one again.
+
+The first keeps the global count's protection for every edit nobody asked to share. Until one is
+chosen, a base target can be configured but its Source write is refused by L2, and the save gets
+Local. The edit is observed
 where it happened, in `test`; the graph names `base/deployment.yaml` as the Source destination, and
 the base target writes it. Option C's synthetic `podinfo-base` namespace is not needed for this,
 because nobody edits the base through a namespace of its own. It remains an option for editing a
@@ -187,9 +205,24 @@ Source and Everywhere are on top of Local, not instead of it. The observed targe
 destination as it does today, so test's Git matches test's live state and its applier does not
 revert the edit. The base target writes Source in the same save.
 
+**When no Local destination exists,** as for a base-owned env var before patch authoring, the save
+cannot pin locally, and what it may do depends on where Source lands:
+
+- Source on the branch the observed environment's applier reads: the base write is what keeps
+  test's Git equal to its live state. The save is admitted with Source alone, and its status says
+  there is no pin.
+- Source on a branch no applier reads: nothing in test's applied branch matches the live edit, so
+  test's applier reverts it at its next sync, long before a proposal merges. The save is refused
+  with that reason, as an edit without a Local destination is refused today.
+
 Once the base change reaches test's branch, test renders the same with or without its pin. `Settle`
-over the build without the pin proves it, and test's target retracts the pin: a write inside its own
-partition. Until then the pin stays, and production keeps its own pin unless Everywhere was chosen.
+over the build without the pin proves today's render is unchanged, and test's target retracts the
+pin: a write inside its own partition. Until then the pin stays, and production keeps its own pin
+unless Everywhere was chosen.
+
+The render proves today's output only. A pin equal to the base still owns the field: with it, a
+later base change does not reach test; without it, it does. The retraction is justified by the
+person's request that the base value govern, so a pin nobody asked to retract stays.
 
 What this keeps from the July decision:
 
@@ -199,7 +232,9 @@ What this keeps from the July decision:
   option 3c stays rejected.
 
 It also gives the refused env-var edit a route before patch authoring exists: with a base target,
-the Source destination of a base-owned env var is a write to the base.
+and once the L2 question above is decided, the Source destination of a base-owned env var is a
+write to the base, admitted only on the branch test's applier reads (see the case without a Local
+destination above).
 
 ## Making the choice visible
 
@@ -303,13 +338,15 @@ change.
 
 1. **Field ownership.** For a rendered field, the element that sets it last. Kustomize's origin
    annotations name a file per object, not per field. Two methods, both on the renderer that exists:
-   - a counterfactual render (`TreeRenderer.RenderWith`) with one candidate element removed: the
-     field changes exactly when that element supplied it. One render per candidate, on demand for
-     one field, never during a graph build;
+   - a counterfactual render (`TreeRenderer.RenderWith`) with one candidate element's value
+     replaced by a sentinel: the field shows the sentinel exactly when that element supplies it.
+     One render per candidate, on demand for one field, never during a graph build. Removing the
+     element instead is not enough: an overlay pin equal to its base changes nothing when removed,
+     yet it owns the field against every later base change;
    - the dye the attribution already uses for `images:` and `replicas:`, extended to patches.
 
    Start with the counterfactual render: it needs no new attribution rules, and its answer is
-   kustomize's own.
+   kustomize's own. A scenario with a pin equal to its base holds the method to it.
 2. **A destinations planner** over the current view: Local, Source and Everywhere for one field,
    each planned in memory, each with its candidate view and `Settle` result, and each naming the
    targets that would write it.
@@ -319,7 +356,9 @@ change.
    - a component included by two of three overlays;
    - a selector patch, and an edit that changes a label it selects on;
    - a Flux inline variable edited on the deployer document;
-   - a base-owned env var with no Local destination yet.
+   - a base-owned env var with no Local destination yet, with Source on the applied branch
+     (admitted) and on a branch no applier reads (refused);
+   - an overlay pin equal to its base, which owns the field although removing it changes nothing.
 4. **The output model as the check.** For every destination of every scenario, the environments
    reported as changed are exactly those whose deployed output changes in the model, which runs
    Flux's code. A destination that reports less than the model fails the test.
@@ -327,6 +366,10 @@ change.
    GUI prototype has data before any endpoint exists.
 
 ## Open questions
+
+- **Does L2 govern an explicit shared edit?** The base target conflicts with the global fan-in
+  count; see [a separate GitTarget for the base](#a-separate-gittarget-for-the-base). The
+  recommendation is a policy of its own for an edit someone asked to share.
 
 - **Is a namespace grant fine-grained enough?** `allowedCommitRequests` admits by namespace, so every
   editor in `podinfo-test` who may create a save request may ask for Source. Is that the right

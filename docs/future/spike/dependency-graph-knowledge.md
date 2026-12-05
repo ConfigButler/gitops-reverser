@@ -2,8 +2,9 @@
 
 What the dependency-graph spike learned along the way, kept apart from the
 [design and plan](../spike-2-0-dependency-graph.md) so that document can describe the current
-state. Read this before changing the graph, so a corrected assumption is not made again. Two
-outside reviews raised most of it: the first of `a1b05229`, the second of `3390b09b`. Their findings
+state. Read this before changing the graph, so a corrected assumption is not made again. Three
+outside reviews raised most of it: the first of `a1b05229`, the second of `3390b09b`, the third of
+`3858e2b1`, whose findings are under `argo-conformance`. Their findings
 are scenarios now, under `internal/depgraph/testdata/scenarios/review-1` and `review-2`; the first
 review's raw evidence was removed from the tree once every finding was a scenario, and is in the
 history at `3390b09b`, `docs/future/spike/dependency-graph-review/`.
@@ -180,7 +181,105 @@ copy of the whole repository, and Jsonnet imports reach past the source path, so
 `file:./**`, which every change names. Found by the review of `3390b09b` (finding 5). Held by
 `review-2/argo-plugin-inputs` and the fault `plugin-path-only`.
 
+**"What an Argo CD folder holds decides how it is rendered."** Only without an explicit type. The
+repo server normalizes the source, then any `kustomize`, `helm`, `directory` or `plugin` options
+left make the type explicit, and an explicit directory is rendered as a directory over a folder
+that holds a kustomization or a chart. The graph and the output model both built the
+kustomization, so an edit the kustomization would have pinned looked like no change to either.
+Found by the review of `3858e2b1` (finding 1). Held by
+`argo-conformance/explicit-directory-over-kustomization` and the fault `detected-type-first`.
+
+**"A directory source applies each file's documents."** The repo server generates an
+Application's manifests as one: a JSON file that is not one object with a kind, or a YAML document
+that does not decode after an object (or anywhere, in a file holding a manifest header), fails
+every source of the Application. A broken file reached only its own documents. The graph now draws
+the Application's manifest generation as a node every applied object hangs off, which a file that
+fails, is skipped, or holds what the graph cannot read reaches. Found by the review of `3858e2b1`
+(finding 2). Held by `argo-conformance/json-file-breaks`, `yaml-manifest-breaks`,
+`one-broken-document`, `json-file-two-objects`, `non-manifest-skipped` and the fault
+`no-generation-failure`.
+
+**"A directory's membership is the files under it."** When the type was detected, the files whose
+presence decides it are membership too: renaming `kustomization.yaml` turns a kustomize build into
+a directory, and the patch file the build only read becomes an applied object of its own. The
+folder's membership node reached the Application, not that object. Generated seed 1951; reduced, it
+passed until the overlay's `namePrefix` was put back, because the build's object and the patch's
+object otherwise share a key. Held by `argo-conformance/kustomization-disabled` and the fault
+`no-type-files`.
+
+**"Include and exclude match like a shell."** Argo CD matches them with `gobwas/glob` compiled with
+no separators, over the path relative to the source: `*` crosses `/`, `{a,b}` nests anywhere, and
+a pattern without a slash does not match a file in a subfolder by its name. Both the graph and
+the model matched a slash-free pattern against the file name, with `path.Match`. Found while
+checking the review's conformance list against the source. Held by
+`argo-conformance/include-crosses-folders`, `TestArgoGlob_MatchesArgoCDGlobLibrary` and the fault
+`base-name-glob`.
+
+**"A file's objects are applied while its documents are."** A file holding
+`+argocd:skip-file-rendering` anywhere, a comment included, is left out. Held by
+`argo-conformance/skip-marker` and the fault `no-skip-marker`.
+
+**"A gap at a deployer is reached by what reaches the deployer."** A gap must be reached by an
+edit of the file it is about. An explicit directory over a kustomize folder applies
+`kustomization.yaml` as an object, which the graph does not read as a document; its gap sat on the
+Application, and an edit of the kustomization reached only the build. Generated seed 1243. Held by
+`argo-conformance/explicit-directory-applies-kustomization`.
+
+**"A member of Flux's generated kustomization reaches it through its documents."** A document that
+does not parse is no node: a file that gains one changes no document the graph holds. Every member
+file now reaches the set. Generated seed 334, found by the new break-file mutation. Held by
+`structure/flux-generated-member-gains-broken-document` and the fault `no-member-files`.
+
+**"Settle may settle what a deployer applies when its content is equal."** Not when whether the
+deployer exists is in question. A root Application whose generation fails applies nothing, and the
+children it applied run nothing; their objects are the same in both graphs, so `Settle` stopped at
+them. A forced applied object now forces everything it reaches. Found once gaps stopped excusing
+every miss. Held by `argo-conformance/root-directory-breaks` and the fault `no-forced-children`.
+
+**"A deployer's source is something it reads."** It decides which tree the deployer applies, and
+so whether each applied object exists, and whether what the deployer held stops being claimed: a
+build or a document beneath it becomes an entry of its own. The source now reaches every applied
+object as controls-discovery, and is an origin of the edges that keep a claimed entry from being
+one. Found once gaps stopped excusing every miss (flux-helmrelease), and then by the generator
+(seed 95). Held by `bootstrap/source-moves-away`, `bootstrap/claimer-loses-its-source` and the fault
+`no-source-binding`.
+
+**"targetNamespace sets namespaces."** kustomize-controller applies it with kustomize's namespace
+transformer, which also renames every Namespace object to it. The graph's transform kept the
+Namespace's name. Held by `bootstrap/target-namespace-renames-namespace` and the fault
+`namespace-object-kept`.
+
+**"A render target's deployers are what decides their chains."** A bootstrap decides it too: with
+one, the other deployers run as its children; without it, as roots. Removing the bootstrap's
+document changes the chain of every object they apply, with no declaration of theirs changed.
+Held by `bootstrap/bootstrap-removed` and the fault `no-bootstrap-edges`.
+
+### In the output model
+
+**"The model reads a directory's YAML through the parsed documents."** The parser silently drops a
+document it cannot read, so a broken file looked like a file with one object fewer, and the model
+agreed with the graph that only that object went away. The model now decodes as the repo server
+does (`splitYAMLOrJSON`, with the Kubernetes YAML-or-JSON decoder), and expands Lists.
+
+**"A failed deployer stops claiming."** The model dropped a failed Argo CD Application's claim on
+its files, and claimed one level of a failed build's resources, so a child Application, a nested
+build's member or a build a child Kustomization applied became an entry applied by hand. In the
+cluster, what a failed deployer applied stays, child deployers included, and keeps deploying. The
+model now claims everything beneath a failed deployer (`claimBeneath`), as the graph did.
+
+**"A root's bootstrap reads the first object of its name."** The model looked a source up in what
+the tree had deployed, then in every render target in directory order, so staging's bootstrap read
+production's `GitRepository flux-system`. It now looks in its entry's own build first. Held by
+`bootstrap/two-clusters-same-source-name`.
+
 ### In the checks
+
+**"A reached gap covers every missed output."** The scenario and corpus checks excused every miss of
+a change that reached any gap, so a gap in one application excused a miss in another. The caller's
+fallback is scoped to a `GitTarget` or a window, so the checks are too: a gap excuses an output only
+when its node reaches the output's, the output's reaches it, or it sits at the output's producer or
+a deployer above it in its chain (`gapAttribution`). Scoping it exposed nine misses, five in the
+graph and four in the model, all listed above. Raised by the review of `3858e2b1`.
 
 **"Never skipping a pair the reference calls dependent proves the graph complete."** The 36 pairs
 edit no patch, no replacement source and no colliding name, so the result could not see the misses
@@ -355,7 +454,24 @@ writer uses, still lists them. Held by `component-replacement`.
   `spec.components` are appended to the kustomization at the path, generated or not; with
   `ignoreMissingComponents`, a component directory that does not exist is skipped.
 - Argo CD's directory source matches `^.*\.(yaml|yml|json|jsonnet)$` (`findManifests`), and
-  refuses a JSON file with more than one object. A config management plugin receives the whole
+  refuses a JSON file with more than one object.
+- Argo CD at the pinned checkout (`external-sources/argo-cd`, `3cbae653`): the application
+  controller normalizes every source (`NormalizeSource`): `kustomize` and `helm` options that are
+  all zero are dropped, and so is a `directory` that sets none of `recurse`, `jsonnet`, `include`
+  and `exclude` (its `IsZero` ignores the last two; `NormalizeSource` keeps them). More than one
+  explicit type is an error, "multiple application sources defined". Detection without one walks
+  the folder (`discovery.Discover`): a name ending in `Chart.yaml` makes Helm, a kustomization
+  file (`kustomization.yaml`, `kustomization.yml`, `Kustomization`) Kustomize, the last one the
+  walk meets winning, at the top level only. A configured plugin's discovery runs first; the
+  spike assumes none.
+- The repo server's YAML reader (`getObjsFromYAMLOrJSON`): a document that does not decode fails
+  the generation if an object decoded before it; otherwise only if the file holds `apiVersion:`,
+  `kind:` and `metadata:` anywhere, and else the whole file is skipped, its later documents too.
+  Decoding needs a kind, not an apiVersion. A JSON value that is not an object with a kind is next
+  tried as an OCI image manifest, and then appended partly decoded. Lists are expanded item by
+  item in `GenerateManifests`.
+- kustomize's namespace transformer renames a Namespace object to the namespace it sets; Flux's
+  `targetNamespace` runs through it. A config management plugin receives the whole
   repository, unless its configuration opts into the paths of the `manifest-generate-paths`
   annotation (`runConfigManagementPluginSidecars`).
 
@@ -372,11 +488,15 @@ writer uses, still lists them. Held by `component-replacement`.
   whole, a base field an overlay shadows, and a cluster input whose existence gates an apply.
   Every one of those outputs is one a re-render of the reached builds, compared object by object,
   would settle.
-- **Open miss: a kustomize folder that becomes a directory.** Generated seed 1951 (2,000
-  sequences, `DEPGRAPH_GEN_SCENARIOS=2000`) renames the `kustomization.yaml` of the folder an Argo
-  CD Application reads. Argo CD then applies the folder as a directory, and the patch file in it
-  becomes a new applied ConfigMap that neither `Reach` nor `Settle` reaches. It fails the same way
-  before the performance round. The 40 default sequences and the earlier 300 never got there.
+- **Settled: a kustomize folder that becomes a directory** (seed 1951), above.
+- **The cost of the existence rules.** Over the corpus, `Settle` re-checks 699 unchanged outputs of
+  5,161, where it re-checked 326 of 4,099 before this round. Part is the 184 new mutations; part is
+  that an edit of a file an Argo CD directory skips, or of a deployer's source, now re-checks
+  every object the deployer applies. Not measured apart.
+- **A self-applied copy's source is not bound.** A bootstrap with a `targetNamespace` applies a
+  copy of itself, and of its `GitRepository`, into that namespace. The graph binds sources from
+  documents, finds no `GitRepository` in the new namespace, and records a gap; the model runs the
+  copy. The gap covers it, but bindings through claims (the plan's step 4) should replace both.
 - **The writer renders per root too, and it costs.** The writer's own `renderRoot` parses and
   writes the whole scan for each root, so `VerifyBatchRenders` grows with the square of the
   `GitTarget`'s folder: 8.2 s over the 1,808-file synthetic monorepo, 4 ms over one app's folder.
@@ -401,6 +521,9 @@ writer uses, still lists them. Held by `component-replacement`.
   `internal/depgraph/helpers.go` returns `""`; do not swap one for the other.
 - A probe can run inside a package without touching its files: write the test to the scratchpad
   and load it with `go test -overlay`.
+- A scenario reduced from a generated failure can lose what made it fail: seed 1951 needed its
+  `namePrefix`. Switch the fault on and check the scenario catches it before calling it a
+  regression test.
 - The Mermaid drawings were not rendered locally: installing the Mermaid CLI from npm was refused
   in this environment. Preview them with the Mermaid extension the workspace recommends, or on
   GitHub, after changing the drawing code.

@@ -67,6 +67,8 @@ and apply paths. Much of it holds, and is carried into this plan:
 - **Two checks stay distinct.** Equality with `New` catches a bad incremental update; the output
   model catches a dependency both builders miss.
 - **The Argo CD discovery miss (generated seed 1951) is fixed before the graph narrows anything.**
+  Done in the spike: the files that decide an Application's source type reach its manifest
+  generation (scenario `argo-conformance/kustomization-disabled`).
 
 What this plan changes:
 
@@ -176,16 +178,21 @@ No production caller yet. This step makes the package fit to be one.
 
 Adds:
 
-- **The seed 1951 fix.** When the kustomization of a folder an Argo CD Application reads is renamed,
-  Argo CD applies the folder as a directory, and the patch file in it becomes a new applied
-  ConfigMap. The graph draws the folder's membership as `controls-discovery` into the deployer,
-  but the new applied object is not reached. Fix at the cause, with a described scenario and a
-  fault.
 - **The incremental builder** above, with `depgraph.Tree` (paths, blob hashes, content on demand)
   as its input and `(*Graph).Apply(delta, opts)` returning a new immutable graph.
 - **The queries the writer needs:** `ReadScope(target)`, the files a `GitTarget`'s builds recorded
   reading; `RenderRootsReading(file)`, the render roots that read a file across every
   `GitTarget`; `RootsReached(changed)`, the builds a change reaches, for verification.
+- **A completeness result on every query.** Each answer says whether it is complete, or why it is
+  not: a build that failed (kustomize stops reading at the first error, so its recorded reads are
+  a prefix of what it lists), a gap among the reads, a probe the graph could not record. "None"
+  and "unknown" are different answers. An incomplete `RenderRootsReading` never proves a fan-in of
+  one, and an incomplete `ReadScope` never narrows a scope: the caller takes today's conservative
+  branch for that decision. The spike's coverage checks were held to the same rule: a reached gap
+  excuses only the outputs it is about (its node reaches them, or they reach it, or it sits at a
+  deployer above them in their chain), not every miss in the repository. Scoping it that way
+  exposed nine misses the blanket rule had hidden; the
+  [knowledge file](spike/dependency-graph-knowledge.md#in-the-checks) lists them.
 
 Deletes:
 
@@ -207,6 +214,9 @@ Gate:
   of files, renders the same builds and transforms the same objects.
 - New faults for the incremental builder, each caught: an input not recorded (a missed lookup, a
   directory listing), a shared edge dropped with one owner, a fragment kept whose input changed.
+- The callers' fallback is tested, not assumed: a query that returns "unknown" after a failed
+  build, a reached gap in another `GitTarget`, and a gap at a deployer above the changed object
+  each lead the caller to its conservative branch, and only then.
 - A race test: reading a view while `Apply` builds the next one leaves the first unchanged.
 
 ### Step 1: the worker owns the graph, and the writer reads through it
@@ -222,7 +232,8 @@ Adds:
   that set as today. A symlink is refused from the tree entry's mode, which Git records.
 - The `ManifestStore` for a `GitTarget` is kept on the view, keyed by the blob hashes of its scope,
   so the layout rescan in `refresh.go` and both scans of a resync use the one built for the flush.
-- Fan-in counts from `RenderRootsReading`. The refusal (`fanInPrecondition`) is unchanged.
+- Fan-in counts from `RenderRootsReading`. The refusal (`fanInPrecondition`) is unchanged. An
+  incomplete answer counts as more than one.
 
 Deletes:
 
@@ -242,7 +253,10 @@ changes there. What changes is a base inside one target's folder that another ta
 also reads: an in-place edit of it is now refused, where today only the footprint's "unknown
 everywhere" keeps the two targets apart. The pull request says so; there are no users to
 migrate. Where such an edit should go instead is the subject of
-[edit destinations](spike/dependency-graph-edit-destinations.md).
+[edit destinations](spike/dependency-graph-edit-destinations.md). Its proposal of a separate
+`GitTarget` for a base does not lower this count: the overlays still read the base, so a global
+count keeps refusing the write. Whether an explicit shared edit is governed by a policy of its own
+is an open decision, recorded there; this step does not depend on it.
 
 Gate: the existing plan, resync, refresh and render-root-scoping tests pass unchanged except for
 the cross-target fan-in case, which gets a test of its own. The corpus layout tests produce the
@@ -253,9 +267,15 @@ same scans.
 Adds:
 
 - `renderPrecondition` builds the candidate view from the plan's buffers and calls
-  `Settle(changed, view, candidate)`. The roots to compare are the builds that render a reached
-  object. `compareRoot` compares those roots' renders, which both views already hold, against the
-  write intents.
+  `Settle(changed, view, candidate)`. The roots to compare are the union of two sets: the roots
+  that render an object a governed write intent names, and the roots that render a reached object.
+  `compareRoot` compares those roots' renders, which both views already hold, against the write
+  intents.
+- The intent-bearing roots are compared even when `Settle` stops early. An unchanged render is
+  exactly what an overlay that shadows the edited field produces: the commit changes nothing the
+  cluster sees, and today's check refuses it because the intended value is not in the render.
+  Selecting roots from reached objects alone would let that write through. An intent whose object
+  no root renders keeps today's refusal.
 - A gap reached compares every root of the `GitTarget`, as today, still from the views' renders.
 
 Deletes:
@@ -266,7 +286,8 @@ Deletes:
 
 Gate: the `render_verify` unit tests with the new inputs; every write intent that is governed
 is found in a compared root; the corpus coverage test shows every output a mutation changes is
-in a compared root.
+in a compared root; a scenario where an overlay shadows the edited field is refused, with `Settle`
+reaching nothing past the unchanged render.
 
 ### Step 3: window admission from the graph
 
@@ -302,7 +323,30 @@ Gate:
 - The concurrent-authors e2e specs are updated the same way.
 - Planning cost: an in-memory plan per open window per commit, measured at 100 resources.
 
-### Step 4: incoming commits and appliers
+### Step 4: the applier binding is checked
+
+Adds:
+
+- A `GitTarget` whose claim names an applier that does not apply its folder gets a condition. The
+  graph's `applies` and `controls-discovery` edges say what each applier applies.
+- Deployers bind through `FluxClaim` and `ArgoCDClaim`, not through URLs and the nearest
+  candidate in the tree. This is the deployment context the spike left open (its Next item 5).
+  It comes before step 5 because sparing a window needs evidence of which applier applies what:
+  nearest-file reference resolution is a heuristic, and the spike's tests found two places it and
+  the output model resolve the same name differently (a bootstrap's source in a tree with two
+  clusters, and a self-applied copy whose source moved namespace with it). Until bindings are
+  claims, an applier the graph cannot bind is never narrowed.
+- Actual substitution observations from a cluster stay outside the supported subset until they
+  are modeled: a binding says which deployer applies a folder, not what the cluster's
+  `substituteFrom` sources hold.
+
+Deletes: [flux_applied_by.go](../../internal/applier/flux_applied_by.go) narrows to the appliers
+that apply the same folder; the rest of its listing goes.
+
+Gate: scenarios with a claim naming the wrong `Kustomization`, a renamed one, and one the
+tree does not hold.
+
+### Step 5: incoming commits and appliers
 
 Adds:
 
@@ -330,22 +374,6 @@ Gate: the window model with incoming commits while local commits are pending, a 
 published first), and coalesced hints; a spared window keeps its edits through the whole flow.
 A new e2e spec: a push to one team's folder leaves another team's window open.
 
-### Step 5: the applier binding is checked
-
-Adds:
-
-- A `GitTarget` whose claim names an applier that does not apply its folder gets a condition. The
-  graph's `applies` and `controls-discovery` edges say what each applier applies.
-- Deployers bind through `FluxClaim` and `ArgoCDClaim`, not through URLs and the nearest
-  candidate in the tree. This is the deployment context the spike left open (its Next item 5),
-  and step 4 relies on it for any applier it narrows.
-
-Deletes: [flux_applied_by.go](../../internal/applier/flux_applied_by.go) narrows to the appliers
-that apply the same folder; the rest of its listing goes.
-
-Gate: scenarios with a claim naming the wrong `Kustomization`, a renamed one, and one the
-tree does not hold.
-
 ### Step 6: substitution from the graph
 
 Adds:
@@ -368,9 +396,9 @@ deployer substitutes.
 
 Step 0 comes first because everything after it pays the update cost on every commit. Step 1 is
 the base of the rest: once the writer reads from the view, a candidate is cheap, and steps 2 and 3
-are queries over candidates. Steps 2 and 3 are independent of each other. Step 4 needs step 3's
-touch sets, and step 5's bindings for any applier it narrows; before step 5, a push still closes
-the windows of an applier the graph cannot bind. Step 6 can come at any point after step 1.
+are queries over candidates. Steps 2 and 3 are independent of each other. Step 4's bindings come
+before step 5 narrows any applier; step 5 also needs step 3's touch sets. Until step 4, a push
+closes the windows of every applier, as today. Step 6 can come at any point after step 1.
 
 ## Tests instead of a shadow phase
 
@@ -381,7 +409,7 @@ The tests that decide a step:
 - **The output model.** Flux's own generator and substitution decide which outputs a change alters;
   `Reach` and `Settle` must cover each one.
 - **The window model.** Every set of windows the graph calls independent composes in every close
-  order. Extended in step 4 with incoming commits, shared appliers and coalesced hints.
+  order. Extended in step 5 with incoming commits, shared appliers and coalesced hints.
 - **The worker invariant.** At every decision in the worker tests, the view's tree is the tree the
   decision is about, across commit, failed commit, rollback, refused replay, rejected push,
   fetch and reset, force-push, deleted branch, parent switch, idle refresh, configuration change
@@ -407,8 +435,8 @@ production traffic: the output model runs Flux's code, not the graph's helpers.
 | [manifestanalyzer/render_scope.go](../../internal/manifestanalyzer/render_scope.go) | ~45 of 57 | 1 | `IsRemoteBaseEntry` |
 | [render_verify.go](../../internal/manifestanalyzer/render_verify.go) | ~80 of 332 | 2 | The comparison of a root against intents |
 | [planned_candidate.go](../../internal/git/planned_candidate.go) | ~40 of 122 | 1 | Planning over a view |
-| `closeWindowForPushHint` and branch-wide reasons in [applier_claim.go](../../internal/git/applier_claim.go) | ~100 | 4 | Scoped closes and reasons |
-| [flux_applied_by.go](../../internal/applier/flux_applied_by.go) | ~100 of 206 | 5 | Appliers of the same folder |
+| `closeWindowForPushHint` and branch-wide reasons in [applier_claim.go](../../internal/git/applier_claim.go) | ~100 | 5 | Scoped closes and reasons |
+| [flux_applied_by.go](../../internal/applier/flux_applied_by.go) | ~100 of 206 | 4 | Appliers of the same folder |
 | [mermaid.go](../../internal/depgraph/mermaid.go), [report.go](../../internal/depgraph/report.go) | 623 (moved to tests) | 0 | |
 
 About 1,450 production lines are deleted, plus 623 moved out of the production package. The

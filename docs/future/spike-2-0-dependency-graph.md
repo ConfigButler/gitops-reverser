@@ -7,22 +7,26 @@ change is in [the dependency graph in production](dependency-graph-in-production
 spike learned on the way, including the assumptions two outside reviews corrected, is in
 [the knowledge file](spike/dependency-graph-knowledge.md). Read that before changing a rule.
 
-**Where it stands (2026-12-04, third round).** The graph says which outputs a commit can change,
+**Where it stands (2026-12-05, fourth round).** The graph says which outputs a commit can change,
 across kustomize builds and the Flux and Argo CD deployers of one tree. It is held to an
-[output model](#the-output-model) that runs Flux's own generator and substitution code, and to
-tests written apart from the graph:
+[output model](#the-output-model) that runs Flux's own generator and substitution code and follows
+Argo CD's repo server function by function, and to tests written apart from the graph:
 
-- 57 [described scenarios](#described-scenarios), each a tree, commits and a hand-written
+- 77 [described scenarios](#described-scenarios), each a tree, commits and a hand-written
   expectation;
-- [generated structures](#generated-structures), of which 1,000 random sequences pass;
-- 19 [deliberate faults](#faults), one per rule, every one caught;
-- 1,753 generated changes over the [layout corpus](#change-coverage-over-the-corpus), none missed by
+- [generated structures](#generated-structures), of which 2,000 random sequences pass;
+- 30 [deliberate faults](#faults), one per rule, every one caught;
+- 1,937 generated changes over the [layout corpus](#change-coverage-over-the-corpus), none missed by
   `Reach` or by `Settle`, and an incremental `Update` equal to a fresh build after each.
 
-The second outside review, of `3390b09b`, found five more changes the graph missed with no gap.
-Two of them the output model could not see either: it found files and variables with the graph's
-own helpers. All five are fixed at their cause, are scenarios and faults, and the generator now
-finds each of them on its own. No rule lets the graph skip work in production yet. The
+"None missed" now means more than it did. Until this round a change that reached any gap counted
+as covered, wherever the gap was. A gap now excuses only the outputs it is about, and scoping it
+exposed nine misses the blanket rule had hidden: five in the graph, four in the output model. The
+third outside review, of `3858e2b1`, found two Argo CD misses both had made the same way (an
+explicit directory source over a kustomization; a directory file that fails the whole
+generation), and reproduced generated seed 1951, which this round fixes. Every one is fixed at its
+cause, with a scenario and a fault; the [knowledge file](spike/dependency-graph-knowledge.md)
+says what each corrected. No rule lets the graph skip work in production yet. The
 [implementation plan](dependency-graph-in-production.md#implementation-plan) puts it in charge one
 decision at a time, each step deleting the code it replaces, with these tests as the gate.
 
@@ -97,8 +101,11 @@ tests catch ([faults.md](../../internal/depgraph/testdata/faults.md)).
    applies runs in the form its parent applies, never from its document. Its transforms start at
    its declaration and end at the applied nodes. ([deployers.go](../../internal/depgraph/deployers.go))
 7. **Existence is not content.** Whether a deployer is an entry, whether a build is a render target,
-   and whether a generated kustomization builds at all are decided elsewhere, by controls-discovery
-   edges. `Settle` never stops at a node such an edge reached.
+   whether a generated kustomization or an Argo CD manifest generation succeeds at all, which tree
+   a deployer applies from (its source), and whether a render target's other deployers run under
+   its bootstrap are decided elsewhere, by controls-discovery edges. `Settle` never stops at a node
+   such an edge reached, nor at anything a deployer applies once whether that deployer exists is in
+   question.
 8. **A substitution's inputs are what Flux's evaluator reads.** The variables an object depends on
    are the ones Flux's own envsubst looks up when it runs, expressions such as `${a/b/c}` and
    `${a:1}` included. Whether the substitution runs at all is an input too (below).
@@ -109,6 +116,12 @@ tests catch ([faults.md](../../internal/depgraph/testdata/faults.md)).
     CD plugin or a Jsonnet file carries a gap, and every input it could read reaches that gap:
     a chart its directory and its `file://` dependencies, a plugin or Jsonnet the whole repository
     (`file:./**`). A gap no change can reach is no boundary.
+11. **A file that decides more than its documents reaches what it decides.** A document that does
+    not parse is no node, so a file gaining one changes no document the graph holds. A member file
+    of Flux's generated kustomization reaches the set; a file of an Argo CD directory source that
+    fails, is skipped, or holds what the graph does not read as documents reaches the
+    Application's manifest generation, and so do the files whose presence decides the source's
+    type. `ChangedNodes` names the file whenever either revision holds an unparsed document.
 
 `Settle` is `Reach` with an early cutoff: it stops at a node both revisions hold with the same
 fingerprint, unless the change named it or a controls-discovery edge reached it. A rendered
@@ -149,7 +162,9 @@ deployed repo server.
 
 | Behavior | In the graph |
 | --- | --- |
-| A kustomize build of this repository; a plain directory with `recurse`, `include` and `exclude`, reading `*.yaml`, `*.yml` and `*.json` (one object per JSON file) | Modeled |
+| Source type: the source normalized (zero options dropped), an explicit type over detection, more than one explicit type refused; detection from the folder's top level (a kustomization file, else a name ending in `Chart.yaml`, else a directory) | Modeled; a refused source, and a kustomization named `Kustomization`, are gaps |
+| A kustomize build of this repository; a plain directory with `recurse`, `include` and `exclude` (Argo CD's glob over the path relative to the source, `*` crossing `/`), reading `*.yaml`, `*.yml` and `*.json`, leaving out a file with the skip-rendering marker | Modeled |
+| Manifest generation as one: a JSON file that is not one object with a kind, a YAML file with a document that does not decode after an object or with a manifest header, fails every source; another YAML file that does not decode is skipped | Modeled; a List, a kustomization file applied as a manifest, and a JSON value that is not an object are gaps |
 | The destination namespace, filled into objects without one | Modeled |
 | An `ApplicationSet` whose generators are all git directories of this repository | Modeled: a folder decides which Applications exist |
 | `source.kustomize.components` | Modeled (rule 9); the other `kustomize` options are a gap |
@@ -157,19 +172,27 @@ deployed repo server.
 | A config management plugin, `directory.jsonnet`, a `.jsonnet` file in a directory | A gap the whole repository reaches |
 | `.argocd-source` override files, other generators, sources outside this repository | A gap |
 
-The output model's Argo CD half is written from the repo server's source
-(`external-sources/argo-cd`, `findManifests`, `runConfigManagementPluginSidecars`), not from a
-running one. The evidence still missing is a comparison against a pinned repo server: the
-supported subset rendered by both, including directory parsing, filtering, source selection and
-transformed child Applications. Support grows only where such a comparison justifies it.
+The output model's Argo CD half follows the repo server's source at the pinned checkout
+(`external-sources/argo-cd`: `NormalizeSource`, `GetAppSourceType` and discovery,
+`getPotentiallyValidManifests`, `getObjsFromYAMLOrJSON`, `GenerateManifests`'s List expansion),
+and uses the libraries Argo CD itself uses for the two places a reimplementation is likely to
+drift: `gobwas/glob` for include and exclude, and the Kubernetes YAML-or-JSON decoder. The graph
+reads the same behavior its own way, and a test holds its glob to `gobwas/glob`. What is still
+missing is a run against a pinned repo server, for the subset both model: directory parsing,
+filtering, source selection and transformed child Applications. Support grows only where such a
+comparison justifies it.
 
 ### Shared assumptions
 
 Two rules define what an output is, and the graph and the model share them: what counts as applied
-by hand (an entry), and how a chain of deployers is named. "Applied by hand" stands in for the
+by hand (an entry), and how a chain of deployers is named. A deployer that fails, or applies from
+another tree, still claims what it held before: what it applied stays in the cluster, child
+deployers included, so nothing beneath it is applied by hand. "Applied by hand" stands in for the
 bootstrap of an installation; a simulation of one installation needs its actual bootstrap and
-its claims (`FluxClaim`, `ArgoCDClaim`) instead. References resolve to the nearest candidate in the
-tree, not within a deployment context.
+its claims (`FluxClaim`, `ArgoCDClaim`) instead. References are resolved differently on purpose:
+the graph takes the nearest candidate in the tree, the model the candidate its entry's own build
+holds first. Where the two disagree a test fails, which is how a bootstrap reading another
+cluster's source was found.
 
 ## Evidence
 
@@ -182,8 +205,9 @@ without the graph:
 - a Flux `Kustomization` built as kustomize-controller builds it: Flux's generator writes the
   kustomization, and Flux's `SubstituteVariables` runs over each object against a client holding
   the sources the tree supplies, and a stand-in for each one it does not;
-- an Argo CD `Application` rendered from a build or a directory, with the repo server's own file
-  pattern; an `ApplicationSet` stamped per directory;
+- an Argo CD `Application` with its source type chosen as the repo server chooses it, rendered
+  from a build or a directory decoded as the repo server decodes it, failing as one; an
+  `ApplicationSet` stamped per directory;
 - every deployer in the form the cluster holds it.
 
 Its outputs are `rendered:` objects of render targets, `deployed:` objects of each deployer chain,
@@ -198,13 +222,16 @@ Its own tests are in [oracle_test.go](../../internal/depgraph/oracle_test.go).
 
 ### Described scenarios
 
-[testdata/scenarios/](../../internal/depgraph/testdata/scenarios/README.md) holds 57 trees, each with
+[testdata/scenarios/](../../internal/depgraph/testdata/scenarios/README.md) holds 77 trees, each with
 one or more commits and an expectation written by hand: what must change, what must not, what must
 stay unreached, and whether the commit falls back. The model must agree with the reader, `Reach`
-and `Settle` must miss nothing, and `Update` must equal `New` after every commit. They cover both
-reviews' findings (`review-1`, `review-2`), the precision the graph must keep (`precision`),
-transforms after the build, deployers a build changes, kustomize inputs, nesting, structure, and
-sequences. To add a hard case, write a `.txtar` file there.
+and `Settle` must miss nothing that no gap the commit reaches is about, and `Update` must equal
+`New` after every commit. They cover the reviews' findings (`review-1`, `review-2`, and the third
+review's in `argo-conformance`), Argo CD's source selection and decoding (`argo-conformance`), a
+Flux bootstrap's source, namespace and role (`bootstrap`), the precision the graph must keep
+(`precision`), transforms after the build, deployers a build changes, kustomize inputs, nesting,
+structure, and sequences. Most failure cases also repair the tree in a second commit. To add a
+hard case, write a `.txtar` file there.
 
 ### Generated structures
 
@@ -214,14 +241,16 @@ generators and `configurations` files, Flux roots with parents applying children
 `substituteFrom` variables (with empty sources and `substituteStrategy: Always`), Flux expressions,
 components on Flux and Argo CD deployers, JSON manifests, and Applications rendering through a
 plugin. Each tree gets three random commits, half of them to a deployer or a substitution source,
-played as a scenario. A failure is shrunk to the fewest files that still fail. Forty sequences run
-by default; `DEPGRAPH_GEN_SCENARIOS=1000` passes in about two minutes, and with
-`DEPGRAPH_SAVE_FAILURES` set a failure is written as a scenario.
+played as a scenario. Commits also break a manifest file and repair it, and give an Application
+directory options, which turns detection off. A failure is shrunk to the fewest files that still
+fail. Forty sequences run by default; `DEPGRAPH_GEN_SCENARIOS=2000` passes in about three minutes,
+and with `DEPGRAPH_SAVE_FAILURES` set a failure is written as a scenario. Four of this round's
+findings came from it (seeds 334, 1243, 1951 and 95).
 
 ### Faults
 
 [faults_test.go](../../internal/depgraph/faults_test.go) breaks one rule at a time and requires a
-test to fail. All 19 are caught; [faults.md](../../internal/depgraph/testdata/faults.md) names the
+test to fail. All 30 are caught; [faults.md](../../internal/depgraph/testdata/faults.md) names the
 checks. The second review's five are also caught by the generator alone, with no scenario:
 `DEPGRAPH_GEN_FAULTS=1` checks that within 300 sequences each.
 
@@ -233,21 +262,28 @@ the layout corpus in every way the mutation generator knows, one change at a tim
 
 | | `Reach` | `Settle` |
 | --- | --- | --- |
-| Mutations | 1,753 | 1,753 |
-| Changed an output | 1,193 | 1,193 |
-| Exact: re-checks only outputs that changed | 309 | 528 |
-| Widened: re-checks some unchanged outputs too | 230 | 54 |
-| Fallback: reaches a gap the tree already had | 975 | 853 |
-| Breaks: opens a gap itself | 200 | 214 |
-| Neither changes nor re-checks anything | 39 | 104 |
-| Changed an unobserved output | 445 | 445 |
+| Mutations | 1,937 | 1,937 |
+| Changed an output | 1,311 | 1,311 |
+| Exact: re-checks only outputs that changed | 323 | 522 |
+| Widened: re-checks some unchanged outputs too | 239 | 74 |
+| Fallback: reaches a gap the tree already had | 1,104 | 972 |
+| Breaks: opens a gap itself | 224 | 237 |
+| Neither changes nor re-checks anything | 47 | 132 |
+| Changed an unobserved output | 511 | 511 |
 | Missed | 0 | 0 |
-| Unchanged outputs re-checked | 3,059 of 6,886 | 326 of 4,099 |
+| Unchanged outputs re-checked | 3,405 of 7,867 | 699 of 5,161 |
+
+A miss is now counted unless a gap the change reaches is about the missed output: the gap's node
+reaches it, it reaches the gap's node, or the gap sits at a deployer above it in its chain. A gap
+elsewhere in the repository no longer covers it, because the caller's fallback is scoped to one
+`GitTarget` or one window, not the repository.
 
 Half the changes fall back. That is the cost of the gaps above, and each gap modeled is precision,
-never safety. The stronger model sees 445 unobserved changes, up from 407: the fixtures with a
-chart in an Argo CD source or a substituted folder now count changes to files the renderer could
-read. These are counts of what gets selected, not measured render savings.
+never safety. The 184 mutations added this round break and repair manifests and give Applications
+directory options. `Settle` re-checks more unchanged outputs than before (699, against 326 of
+4,099 over the earlier 1,753 mutations): the new mutations account for part, and the existence
+rules for the rest, since a deployer whose existence is in question settles nothing beneath it.
+These are counts of what gets selected, not measured render savings.
 
 ### Window selection and the window model
 
@@ -293,11 +329,11 @@ files) of a synthetic Flux monorepo:
 
 1. **The production plan.** [The dependency graph in production](dependency-graph-in-production.md)
    puts the graph on the write path without a shadow phase: each step replaces the code it
-   makes redundant, gated by the tests here. Its step 0 finishes this package first, including
-   the open Argo CD miss in the [knowledge file](spike/dependency-graph-knowledge.md#open-observations).
-2. **Argo CD evidence.** Compare the supported subset against a pinned repo server (directory
-   parsing, filtering, source selection, transformed child Applications), and widen it only where
-   the comparison agrees.
+   makes redundant, gated by the tests here. Its step 0 finishes this package first: the
+   incremental builder, and queries that say "unknown" apart from "none".
+2. **Argo CD evidence.** The subset now follows the repo server's source and its libraries. Run it
+   against a pinned repo server (directory parsing, filtering, source selection, transformed child
+   Applications), and widen it only where the comparison agrees.
 3. **Turn gaps into models where the corpus needs them.** A parent's Flux `patches`, `images` and
    name prefixes (the graph could build Flux's generated kustomization whole, as it now does for
    components), Argo CD `kustomize` options and `.argocd-source` overrides, and other
@@ -347,9 +383,9 @@ from tests. #521 adds one seam to the analyzer, `manifestanalyzer.TreeRenderer` 
 **Commands.**
 
 ```bash
-go test ./internal/depgraph                     # about 35 s
+go test ./internal/depgraph                     # about 40 s
 go test ./internal/depgraph -update             # rewrite drawings and reports; read the diff
-DEPGRAPH_GEN_SCENARIOS=1000 go test ./internal/depgraph -run TestGeneratedStructures
+DEPGRAPH_GEN_SCENARIOS=2000 go test ./internal/depgraph -run TestGeneratedStructures
 DEPGRAPH_GEN_FAULTS=1 go test ./internal/depgraph -run TestGeneratorFindsFaults
 DEPGRAPH_MODEL_SCENARIOS=200 go test ./internal/git -run DepGraphSelectionSpike_Model -v
 DEPGRAPH_MEASURE=1 go test ./internal/depgraph -run TestMeasureGraph -v
@@ -359,7 +395,7 @@ DEPGRAPH_MEASURE=1 go test ./internal/depgraph -run TestMeasureGraph -v
 
 - The graph never skips a pair or an incoming commit the reference calls dependent.
 - Every output a scenario, a generated sequence or a corpus mutation changes is covered by `Reach`
-  and by `Settle`, and `Update` equals `New`.
+  and by `Settle`, or by a reached gap that is about it, and `Update` equals `New`.
 - A gap is anchored where evidence runs out, and every input the unknown part could read reaches
   it.
 - `Settle` stops only at a node both revisions hold with an equal fingerprint, never at a changed
