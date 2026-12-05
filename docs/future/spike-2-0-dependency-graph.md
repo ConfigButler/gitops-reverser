@@ -310,6 +310,10 @@ files) of a synthetic Flux monorepo:
 6. **Narrower rules** for the five unnecessary step-2 checks, each keeping every scenario passing and
    every fault caught.
 
+7. **Edit destinations.** Field ownership, a destinations planner and graph queries for a GUI, so a
+   live edit can land locally or be proposed at the element that supplies the value
+   ([edit destinations](spike/dependency-graph-edit-destinations.md)).
+
 A new rule comes with a scenario that fails without it and a fault the tests catch; a new deployer
 feature comes into the output model first, so the graph is measured against it.
 

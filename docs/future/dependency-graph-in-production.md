@@ -236,10 +236,13 @@ Deletes:
 - The scratch directory of `planCandidate` and `materializeTree`: a candidate is planned over the
   view in memory.
 
-Behavior change: the fan-in count now sees render roots in every `GitTarget`. A base that another
-`GitTarget`'s overlay reads is refused for in-place edits, where today only the footprint's
-"unknown everywhere" keeps the two apart. The pull request says so; there are no users to
-migrate.
+Behavior change: the fan-in count now sees render roots in every `GitTarget`. With one target per
+overlay, a base outside the overlay's folder is already read-only by the write jail, so nothing
+changes there. What changes is a base inside one target's folder that another target's overlay
+also reads: an in-place edit of it is now refused, where today only the footprint's "unknown
+everywhere" keeps the two targets apart. The pull request says so; there are no users to
+migrate. Where such an edit should go instead is the subject of
+[edit destinations](spike/dependency-graph-edit-destinations.md).
 
 Gate: the existing plan, resync, refresh and render-root-scoping tests pass unchanged except for
 the cross-target fan-in case, which gets a test of its own. The corpus layout tests produce the
