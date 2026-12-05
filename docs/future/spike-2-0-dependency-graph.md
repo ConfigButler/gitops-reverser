@@ -1,34 +1,34 @@
 # Spike 2.0: a dependency graph for influence and editing
 
-Status: experimental code in [internal/depgraph](../../internal/depgraph/graph.go), which nothing on
-the production path calls. It follows the
-[planned-output spike](commit-window-use-cases.md#first-results-2026-12-03). What adopting it would
-change is in [the dependency graph in production](dependency-graph-in-production.md). What the
-spike learned on the way, including the assumptions two outside reviews corrected, is in
+Status: finished spike. The graph is the package [internal/depgraph](../../internal/depgraph/graph.go),
+which nothing on the production path calls yet. It follows the
+[planned-output spike](commit-window-use-cases.md#first-results-2026-12-03). How the operator is to
+use it is in [the dependency graph in production](dependency-graph-in-production.md). What was
+learned on the way, including the assumptions outside reviews corrected, is in
 [the knowledge file](spike/dependency-graph-knowledge.md). Read that before changing a rule.
 
-**Where it stands (2026-12-05, fourth round).** The graph says which outputs a commit can change,
-across kustomize builds and the Flux and Argo CD deployers of one tree. It is held to an
-[output model](#the-output-model) that runs Flux's own generator and substitution code and follows
-Argo CD's repo server function by function, and to tests written apart from the graph:
+**Where it stands (2026-12-05).** The graph says which outputs a commit can change, across
+kustomize builds and the Flux and Argo CD deployers of one tree, and says so when it cannot know.
+It is held to an [output model](#the-output-model) that runs Flux's own generator and substitution
+code and follows Argo CD's repo server function by function, and to tests written apart from the
+graph:
 
-- 77 [described scenarios](#described-scenarios), each a tree, commits and a hand-written
-  expectation;
+- 79 [described scenarios](#described-scenarios), each a tree, commits and a hand-written
+  expectation, grouped by what the repository does;
 - [generated structures](#generated-structures), of which 2,000 random sequences pass;
-- 30 [deliberate faults](#faults), one per rule, every one caught;
+- 35 [deliberate faults](#faults), one per rule, every one caught;
 - 1,937 generated changes over the [layout corpus](#change-coverage-over-the-corpus), none missed by
-  `Reach` or by `Settle`, and an incremental `Update` equal to a fresh build after each.
+  `Reach` or by `Settle`, and `Apply` equal to a fresh build after each.
 
-"None missed" now means more than it did. Until this round a change that reached any gap counted
-as covered, wherever the gap was. A gap now excuses only the outputs it is about, and scoping it
-exposed nine misses the blanket rule had hidden: five in the graph, four in the output model. The
-third outside review, of `3858e2b1`, found two Argo CD misses both had made the same way (an
-explicit directory source over a kustomization; a directory file that fails the whole
-generation), and reproduced generated seed 1951, which this round fixes. Every one is fixed at its
-cause, with a scenario and a fault; the [knowledge file](spike/dependency-graph-knowledge.md)
-says what each corrected. No rule lets the graph skip work in production yet. The
-[implementation plan](dependency-graph-in-production.md#implementation-plan) puts it in charge one
-decision at a time, each step deleting the code it replaces, with these tests as the gate.
+A miss is counted unless a gap the change reaches is about the missed output: a gap elsewhere in
+the repository excuses nothing, because a caller falls back for one `GitTarget` or one window, not
+for the repository. The package is shaped for a production caller: `Apply` takes the files a
+commit changed and returns a new graph, the writer's three queries
+([below](#the-writers-queries)) say whether their answer is complete, and the work an update does
+is counted and does not grow with the repository. No rule lets the graph skip work in production
+yet. The [implementation plan](dependency-graph-in-production.md#implementation-plan) puts it in
+charge one decision at a time, each step deleting the code it replaces, with these tests as the
+gate.
 
 ## The question
 
@@ -222,16 +222,15 @@ Its own tests are in [oracle_test.go](../../internal/depgraph/oracle_test.go).
 
 ### Described scenarios
 
-[testdata/scenarios/](../../internal/depgraph/testdata/scenarios/README.md) holds 77 trees, each with
+[testdata/scenarios/](../../internal/depgraph/testdata/scenarios/README.md) holds 79 trees, each with
 one or more commits and an expectation written by hand: what must change, what must not, what must
 stay unreached, and whether the commit falls back. The model must agree with the reader, `Reach`
-and `Settle` must miss nothing that no gap the commit reaches is about, and `Update` must equal
-`New` after every commit. They cover the reviews' findings (`review-1`, `review-2`, and the third
-review's in `argo-conformance`), Argo CD's source selection and decoding (`argo-conformance`), a
-Flux bootstrap's source, namespace and role (`bootstrap`), the precision the graph must keep
-(`precision`), transforms after the build, deployers a build changes, kustomize inputs, nesting,
-structure, and sequences. Most failure cases also repair the tree in a second commit. To add a
-hard case, write a `.txtar` file there.
+and `Settle` must miss nothing that no gap the commit reaches is about, and `Apply` must equal
+`New` after every commit. They are grouped by what a repository does: kustomize overlays,
+generators and replacements; what a Flux `Kustomization` applies, its substitution and a cluster's
+bootstrap; an Argo CD directory source, how Argo CD picks a source type, and app-of-apps; inputs
+outside the model; and sequences of commits. Most failure cases also repair the tree in a later
+commit. To add a hard case, write a `.txtar` file in the folder of its use case.
 
 ### Generated structures
 
@@ -244,15 +243,18 @@ plugin. Each tree gets three random commits, half of them to a deployer or a sub
 played as a scenario. Commits also break a manifest file and repair it, and give an Application
 directory options, which turns detection off. A failure is shrunk to the fewest files that still
 fail. Forty sequences run by default; `DEPGRAPH_GEN_SCENARIOS=2000` passes in about three minutes,
-and with `DEPGRAPH_SAVE_FAILURES` set a failure is written as a scenario. Four of this round's
-findings came from it (seeds 334, 1243, 1951 and 95).
+and with `DEPGRAPH_SAVE_FAILURES` set a failure is written as a scenario, ready to be named and
+moved into the folder of its use case.
 
 ### Faults
 
 [faults_test.go](../../internal/depgraph/faults_test.go) breaks one rule at a time and requires a
-test to fail. All 30 are caught; [faults.md](../../internal/depgraph/testdata/faults.md) names the
-checks. The second review's five are also caught by the generator alone, with no scenario:
-`DEPGRAPH_GEN_FAULTS=1` checks that within 300 sequences each.
+test to fail: what a build reads, what a Flux `Kustomization` or an Argo CD `Application` applies,
+where the graph stops, what `Apply` carries over from the graph before, and what the writer's
+queries promise. All 35 are caught; [faults.md](../../internal/depgraph/testdata/faults.md) names
+the checks. Five of them (substitution, components, Argo CD's JSON manifests and plugins) are also
+caught by the generator alone, with no scenario: `DEPGRAPH_GEN_FAULTS=1` checks that within 300
+sequences each.
 
 ### Change coverage over the corpus
 
@@ -279,25 +281,45 @@ elsewhere in the repository no longer covers it, because the caller's fallback i
 `GitTarget` or one window, not the repository.
 
 Half the changes fall back. That is the cost of the gaps above, and each gap modeled is precision,
-never safety. The 184 mutations added this round break and repair manifests and give Applications
-directory options. `Settle` re-checks more unchanged outputs than before (699, against 326 of
-4,099 over the earlier 1,753 mutations): the new mutations account for part, and the existence
-rules for the rest, since a deployer whose existence is in question settles nothing beneath it.
-These are counts of what gets selected, not measured render savings.
+never safety. `Settle` re-checks 699 unchanged outputs of 5,161: a deployer whose existence is in
+question settles nothing beneath it. These are counts of what gets selected, not measured render
+savings.
+
+### The writer's queries
+
+[queries.go](../../internal/depgraph/queries.go) answers what the writer asks today with walks and
+renders of its own:
+
+- `ReadScope(target)`: the files the builds of a `GitTarget` read, inside its folder or outside it;
+- `RenderRootsReading(file)`: the render roots that read a file, across every `GitTarget` (its
+  fan-in);
+- `RootsReached(changed, graphs...)`: the render roots a change reaches, the ones to render again.
+
+Each answer carries the gaps that make it incomplete, and "none" is a different answer from
+"unknown". A failed build makes its target's scope unknown, since kustomize stops reading at the
+first error; a root failing anywhere leaves every fan-in unproven; a change that reaches a gap
+renders every root. `AtMostOne` and `OrElse` are the decisions a caller takes from an answer, and
+[queries_test.go](../../internal/depgraph/queries_test.go) checks both directions: the
+conservative branch when the graph cannot say, and the narrow one when a gap elsewhere says nothing
+about the question.
 
 ### Window selection and the window model
 
-Step 2, [depgraph_selection_spike_test.go](../../internal/git/depgraph_selection_spike_test.go),
-runs the graph's check beside the first spike's reference on 36 pairs of windows and the incoming
-commits. A window touches what its plan changes and the objects its events name; the check is
-needed when either window reaches what the other touches. The graph never skips a pair the
-reference calls dependent, and skips 26 of the 36. The other ten include five the reference does
-not need: two appends to one `resources:` list, and a new plain file in a `GitTarget`'s folder.
+[window_pair_test.go](../../internal/git/window_pair_test.go) is the reference: it plans two
+windows in both orders and calls them independent when each commits the same change and both orders
+deploy what the queue order deploys. It also replans a window over an incoming commit.
 
-Step 3, [depgraph_model_spike_test.go](../../internal/git/depgraph_model_spike_test.go), draws three
-or four windows of one or two writes over five `GitTarget`s, in random arrival order, and checks
-pairs, sets of three or more the graph skips whole (every close order must deploy what the arrival
-order deploys), and incoming commits. With `DEPGRAPH_MODEL_SCENARIOS=200`:
+[window_pair_graph_test.go](../../internal/git/window_pair_graph_test.go) decides from the graph
+which of 36 pairs, and which incoming commits, need that replan. A window touches what its plan
+changes and the objects its events name; the replan is needed when either window reaches what the
+other touches. The graph never skips a pair the reference calls dependent, and skips 26 of the 36.
+The other ten include five the reference does not need: two appends to one `resources:` list, and
+a new plain file in a `GitTarget`'s folder.
+
+[window_pair_model_test.go](../../internal/git/window_pair_model_test.go) draws three or four
+windows of one or two writes over five `GitTarget`s, in random arrival order, and checks pairs, sets
+of three or more the graph skips whole (every close order must deploy what the arrival order
+deploys), and incoming commits. With `DEPGRAPH_MODEL_SCENARIOS=200`:
 
 | | Checked | Graph skips | Graph checks, reference dependent | Graph checks, reference independent |
 | --- | --- | --- | --- | --- |
@@ -305,9 +327,8 @@ order deploys), and incoming commits. With `DEPGRAPH_MODEL_SCENARIOS=200`:
 | Incoming commit and window | 685 | 435 | | |
 | Sets of three or more skipped whole | 146, all composed | | | |
 
-No skip was unsafe, and the numbers are the second round's: the new rules change nothing these
-trees hold. The model does not yet change a `GitTarget`'s own configuration, or hold windows on
-more than one branch.
+No skip was unsafe. The model does not yet change a `GitTarget`'s own configuration, or hold
+windows on more than one branch.
 
 ### Performance
 
@@ -317,8 +338,10 @@ files) of a synthetic Flux monorepo:
 
 - a fresh build takes 1.06 s and the graph keeps 25 MB;
 - `Reach` and `Settle` take microseconds;
-- `Update` takes 130 ms after one value edit (174 ms on one core), about 0.1 ms per file of the
-  repository whatever the change, because it still draws the whole graph again;
+- `Apply` takes 130 ms after one value edit (174 ms on one core), about 0.1 ms per file of the
+  repository whatever the change, because it still draws the whole graph again. What it parses,
+  renders and transforms is what the change reaches, the same at 10 and at 100 apps
+  (`TestApply_WorkDoesNotGrowWithTheRepository`);
 - today's render check takes 8.2 s over the whole repository as one `GitTarget`, because it
   parses the folder again for every root, and 4 ms over one app's folder.
 
@@ -327,58 +350,58 @@ files) of a synthetic Flux monorepo:
 
 ## Next
 
-1. **The production plan.** [The dependency graph in production](dependency-graph-in-production.md)
-   puts the graph on the write path without a shadow phase: each step replaces the code it
-   makes redundant, gated by the tests here. Its step 0 finishes this package first: the
-   incremental builder, and queries that say "unknown" apart from "none".
-2. **Argo CD evidence.** The subset now follows the repo server's source and its libraries. Run it
+1. **Step 0 of the production plan.** [The dependency graph in production](dependency-graph-in-production.md)
+   puts the graph on the write path without a shadow phase. Its step 0, finishing the package, is
+   partly done here (see [what step 0 still needs](dependency-graph-in-production.md#step-0-finish-the-package)):
+   what is left is drawing the graph by pieces, so that an update's time follows its work.
+2. **Argo CD evidence.** The subset follows the repo server's source and its libraries. Run it
    against a pinned repo server (directory parsing, filtering, source selection, transformed child
-   Applications), and widen it only where the comparison agrees.
+   Applications), and widen it only where the comparison agrees. Only steps 4 and 5 of the plan,
+   which deal with appliers, rely on it.
 3. **Turn gaps into models where the corpus needs them.** A parent's Flux `patches`, `images` and
-   name prefixes (the graph could build Flux's generated kustomization whole, as it now does for
+   name prefixes (the graph could build Flux's generated kustomization whole, as it does for
    components), Argo CD `kustomize` options and `.argocd-source` overrides, and other
    `ApplicationSet` generators.
-4. **A flat update.** Decided: the graph is kept in memory and patched by the pieces a change
-   reaches. The design and the count-based targets are in
-   [the performance document](spike/dependency-graph-performance.md#what-a-flat-update-needs).
-5. **Deployment context and bindings.** Resolve references within the entry a deployer runs under,
+4. **Deployment context and bindings.** Resolve references within the entry a deployer runs under,
    and bind deployers through `FluxClaim` and `ArgoCDClaim` instead of URLs the caller names.
-6. **Narrower rules** for the five unnecessary step-2 checks, each keeping every scenario passing and
-   every fault caught.
-
-7. **Edit destinations.** Field ownership, a destinations planner and graph queries for a GUI, so a
+5. **Narrower rules** for the five unnecessary checks among the 36 window pairs, each keeping every
+   scenario passing and every fault caught.
+6. **Edit destinations.** Field ownership, a destinations planner and graph queries for a GUI, so a
    live edit still lands locally by default and can also land at the element that supplies the
    value, for someone a target on that element admits
-   ([edit destinations](spike/dependency-graph-edit-destinations.md)).
+   ([edit destinations](spike/dependency-graph-edit-destinations.md)). One decision is open there:
+   whether the fan-in refusal also governs an explicitly requested shared edit.
 
 A new rule comes with a scenario that fails without it and a fault the tests catch; a new deployer
 feature comes into the output model first, so the graph is measured against it.
 
-## Continuing this spike
+## Working on the graph
 
-**Branches.** Draft PR #521, branch `dependency-graph-spike`, is stacked on #518
-(`planned-output-spike`, the first spike), based on `main` after 0.60.1. Merge #518 first, then
-rebase #521 onto `main`. Neither changes production behavior: every graph function is called only
-from tests. #521 adds one seam to the analyzer, `manifestanalyzer.TreeRenderer` with `Reads` and
-`ReadsWith`, which the writer does not use.
+**Merging.** #518 (`planned-output-spike`) and #521 (`dependency-graph-spike`) change no production
+behavior: the graph and the planned candidate are called only from tests, and the production
+changes are refactors the existing tests cover (`planBatch` and `writeBatch.preconditions` split out
+of the flush; `renderParsed` and `DocumentBodies` reused by the analyzer's renderer). #521 adds one
+seam to the analyzer, `manifestanalyzer.TreeRenderer`, which the writer does not use.
 
 **Code.**
 
 | File | What it holds |
 | --- | --- |
-| [graph.go](../../internal/depgraph/graph.go) | Node and edge kinds, `Graph`, `Options`, `New`, `Update`, `Reach`, `Settle`, and the queries |
+| [graph.go](../../internal/depgraph/graph.go) | Node and edge kinds, `Graph`, `Options`, `New`, `Change`, `Diff`, `Apply`, `Work`, `Reach`, `Settle`, and the traversals |
+| [queries.go](../../internal/depgraph/queries.go) | The writer's queries and `Answer` |
 | [sources.go](../../internal/depgraph/sources.go) | Files, documents, builds, `ChangedNodes`, renders, recorded reads, builds with appended components |
 | [routing.go](../../internal/depgraph/routing.go) | Provenance against dependency: per-object fields, cross-object builds, traced origins, `GitTarget`s |
 | [deployers.go](../../internal/depgraph/deployers.go) | Charts, and Flux and Argo CD deployers run as the cluster runs them |
 | [helpers.go](../../internal/depgraph/helpers.go) | Substitution through Flux's evaluator, and the fault switches |
-| [report.go](../../internal/depgraph/report.go), [mermaid.go](../../internal/depgraph/mermaid.go) | The text export, and the drawing with `View` to mark a traversal |
 | [render_evidence.go](../../internal/manifestanalyzer/render_evidence.go), [render_reads.go](../../internal/manifestanalyzer/render_reads.go) | The analyzer's seam: provenance per rendered object, and what kustomize read |
 | [simulation_test.go](../../internal/depgraph/simulation_test.go), [oracle_test.go](../../internal/depgraph/oracle_test.go) | The output model and its tests |
 | [scenario_test.go](../../internal/depgraph/scenario_test.go), [generator_test.go](../../internal/depgraph/generator_test.go), [mutations_test.go](../../internal/depgraph/mutations_test.go) | Described scenarios, generated structures, and the mutations both use |
 | [corpus_coverage_test.go](../../internal/depgraph/corpus_coverage_test.go), [faults_test.go](../../internal/depgraph/faults_test.go), [reads_test.go](../../internal/depgraph/reads_test.go) | Corpus coverage, deliberate faults, and the listed inputs against recorded reads |
+| [queries_test.go](../../internal/depgraph/queries_test.go), [apply_test.go](../../internal/depgraph/apply_test.go) | The queries and the callers' fallbacks; `Apply`, and the work an update does |
 | [graph_test.go](../../internal/depgraph/graph_test.go), [routing_test.go](../../internal/depgraph/routing_test.go), [reach_test.go](../../internal/depgraph/reach_test.go) | Corpus drawings and unit tests of each rule |
+| [report_test.go](../../internal/depgraph/report_test.go), [mermaid_test.go](../../internal/depgraph/mermaid_test.go) | The text export, and the drawing with `View` to mark a traversal |
 | [measure_test.go](../../internal/depgraph/measure_test.go) | The synthetic repository and benchmarks |
-| [depgraph_selection_spike_test.go](../../internal/git/depgraph_selection_spike_test.go), [depgraph_model_spike_test.go](../../internal/git/depgraph_model_spike_test.go) | Steps 2 and 3 |
+| [window_pair_test.go](../../internal/git/window_pair_test.go), [window_pair_graph_test.go](../../internal/git/window_pair_graph_test.go), [window_pair_model_test.go](../../internal/git/window_pair_model_test.go) | Window pairs by planning, by the graph, and the randomized window model |
 
 **Commands.**
 
@@ -387,15 +410,16 @@ go test ./internal/depgraph                     # about 40 s
 go test ./internal/depgraph -update             # rewrite drawings and reports; read the diff
 DEPGRAPH_GEN_SCENARIOS=2000 go test ./internal/depgraph -run TestGeneratedStructures
 DEPGRAPH_GEN_FAULTS=1 go test ./internal/depgraph -run TestGeneratorFindsFaults
-DEPGRAPH_MODEL_SCENARIOS=200 go test ./internal/git -run DepGraphSelectionSpike_Model -v
-DEPGRAPH_MEASURE=1 go test ./internal/depgraph -run TestMeasureGraph -v
+DEPGRAPH_MODEL_SCENARIOS=200 go test ./internal/git -run TestWindowPairGraph_SkippedWindows -v
+DEPGRAPH_MEASURE=1 go test ./internal/depgraph -run 'TestMeasureGraph|TestApply_Work' -v
 ```
 
 **Invariants to keep.**
 
 - The graph never skips a pair or an incoming commit the reference calls dependent.
 - Every output a scenario, a generated sequence or a corpus mutation changes is covered by `Reach`
-  and by `Settle`, or by a reached gap that is about it, and `Update` equals `New`.
+  and by `Settle`, or by a reached gap that is about it, and `Apply` equals `New`.
+- A query that cannot be sure says so: an incomplete answer is never a smaller set.
 - A gap is anchored where evidence runs out, and every input the unknown part could read reaches
   it.
 - `Settle` stops only at a node both revisions hold with an equal fingerprint, never at a changed

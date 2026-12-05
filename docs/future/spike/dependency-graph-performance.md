@@ -38,13 +38,13 @@ the change does not call for.
 
 ```bash
 DEPGRAPH_MEASURE=1 go test ./internal/depgraph -run TestMeasureGraph -v
-go test ./internal/depgraph/ -run '^$' -bench 'BenchmarkUpdate/graph-after/incremental' -cpuprofile cpu.out
+go test ./internal/depgraph/ -run '^$' -bench 'BenchmarkApply/graph-after/incremental' -cpuprofile cpu.out
 go tool pprof -top -cum cpu.out
 ```
 
 The numbers below come from a 16-core devcontainer with nothing else running. The one-core rows
 use `GOMAXPROCS=1`, which is closer to a controller under a CPU limit. Update times are the median
-of five runs.
+of five runs. `Update` in the tables is what is now `(*Graph).Apply`.
 
 ## Results
 
@@ -161,10 +161,11 @@ compares tree hashes and skips every subtree whose hash is equal. That is propor
 changed paths and the depth of the tree, not its size. The graph keeps a view `path -> blob hash`,
 and reads content from the object store only for a file it parses or renders.
 
-This replaces `ChangedNodes(before, after []FileContent)` with `ChangedNodes(delta)`, where a delta
-lists added, removed and modified paths with both blob hashes. The node semantics stay: changed
-documents by identity, file nodes for added or removed files and for identity changes, `dir/`
-membership nodes and `dir/**` subtree nodes for every ancestor.
+`(*Graph).ChangedNodes(changes)` and `(*Graph).Apply(changes)` already take the changed files
+only, each with its new content; the graph keeps its tree. What is left is to carry blob hashes
+instead of contents, and read the content of a file only when a fragment parses or renders it.
+The node semantics stay: changed documents by identity, file nodes for added or removed files and
+for identity changes, `dir/` membership nodes and `dir/**` subtree nodes for every ancestor.
 
 ### 2. Fragments that own what they draw
 
@@ -226,15 +227,23 @@ the export and in the comparison with `New`, not in every update.
 ## Targets to hold the incremental builder to
 
 Wall-clock targets are fragile in CI. The flatness check is better expressed as counts, which are
-deterministic:
+deterministic. `(*Graph).Work` counts what an update parses, renders and transforms, and
+`TestApply_WorkDoesNotGrowWithTheRepository` already holds those counts flat at 10 and 100 apps
+(200 and 2,000 with `DEPGRAPH_MEASURE=1`):
 
-- **Value edit in one app**, at 200 and at 2,000 apps: the same number of files parsed (one), builds
-  rendered (the app's base and two overlays), and objects transformed (what those builds feed into
-  each cluster's deployer). The count must not depend on the number of apps.
-- **Deployer edit** (one `Kustomization` of one cluster): transforms bounded by what that deployer
-  applies, not by every deployer in the file's tree.
+- **Value edit in one app:** one file parsed, the app's two overlays rendered (the base is
+  included, not a root), and the changed object transformed once per cluster that applies it.
+- **Deployer edit** (one `Kustomization` among all of a cluster's, in one file): the file parsed
+  once, the cluster root that renders it rendered once, and only what that deployer applies
+  transformed.
+- **A new file in one app:** the file parsed, the app's two overlays rendered, the new object
+  transformed once per cluster.
+
 - **Equality:** after every update, in every scenario, generated sequence and corpus mutation, the
   incremental graph equals `New` over the same tree: nodes, edges, fingerprints and gaps.
+
+What is not flat yet is drawing: `Apply` draws every node and edge again. Once drawing is by
+pieces, the nodes and edges an update draws join these counts.
 
 Timing rows stay in `TestMeasureGraph` as information. The expectation, not yet measured: a value
 edit in single-digit milliseconds at both sizes, dominated by the reached renders.

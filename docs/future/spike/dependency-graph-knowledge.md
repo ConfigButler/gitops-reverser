@@ -4,14 +4,14 @@ What the dependency-graph spike learned along the way, kept apart from the
 [design and plan](../spike-2-0-dependency-graph.md) so that document can describe the current
 state. Read this before changing the graph, so a corrected assumption is not made again. Three
 outside reviews raised most of it: the first of `a1b05229`, the second of `3390b09b`, the third of
-`3858e2b1`, whose findings are under `argo-conformance`. Their findings
-are scenarios now, under `internal/depgraph/testdata/scenarios/review-1` and `review-2`; the first
+`3858e2b1`. Their findings are scenarios now, under
+`internal/depgraph/testdata/scenarios/`, filed by use case like every other scenario; the first
 review's raw evidence was removed from the tree once every finding was a scenario, and is in the
 history at `3390b09b`, `docs/future/spike/dependency-graph-review/`.
 
-Each entry says what was assumed, what is true, how it was found, and which test now holds the
-code to it. The tests named here live in [internal/depgraph](../../../internal/depgraph/graph.go)
-and in `internal/git`.
+Each entry says what was assumed, what is true, how it was found, and which test now holds the code
+to it. `Update`, in the older entries, is what is now `(*Graph).Apply`. The tests named here live in
+[internal/depgraph](../../../internal/depgraph/graph.go) and in `internal/git`.
 
 ## Assumptions that turned out wrong
 
@@ -19,31 +19,36 @@ and in `internal/git`.
 
 **"A document's provenance is its dependency."** The graph drew an edge from a document to the
 objects kustomize names it the origin of, and a change to the document followed only those edges.
-Provenance says where an object came from; a dependency is everything that can change it. A patch
-is the origin of nothing, a `replacements` source also changes its target, and a rename changes
-every object that refers to the old name. Found by the branch review (findings 1 and 3), and by
-its relatives while fixing them. Held by the precision scenarios (`testdata/scenarios/precision`) `patch-change`,
-`replacement-source`, `replacement-in-overlay`, `component-replacement`, `origin-stripped` and
-`rename-under-prefix`.
+Provenance says where an object came from; a dependency is everything that can change it. A patch is
+the origin of nothing, a `replacements` source also changes its target, and a rename changes every
+object that refers to the old name. Found by the branch review (findings 1 and 3), and by its
+relatives while fixing them. Held by the scenarios `kustomize-overlays/patch-value-changes`,
+`kustomize-replacements/source-value-changes`,
+`kustomize-replacements/overlay-copies-between-base-documents`,
+`kustomize-replacements/replacement-in-a-component`,
+`kustomize-overlays/patch-removes-every-annotation` and
+`kustomize-overlays/configmap-renamed-under-a-prefix`.
 
-**"An object's origin is the document whose name it contains."** Matching picked one document of
-the origin file by kind and by the rendered name containing the document's name. It ignored the
+**"An object's origin is the document whose name it contains."** Matching picked one document of the
+origin file by kind and by the rendered name containing the document's name. It ignored the
 namespace and the API group, and `namePrefix: prod-` made `web` render as `prod-web`, the name of
-another document. Two candidates collapsed into one, and the other document reached nothing.
-Found by the review (finding 2). Origins are now exact: identities carry the API group, and
-several candidates are settled by rendering again with each candidate dyed. Held by
-`namespace-collision` and `prefix-collision`, which also require the other document's output to
-stay unreached.
+another document. Two candidates collapsed into one, and the other document reached nothing. Found
+by the review (finding 2). Origins are now exact: identities carry the API group, and several
+candidates are settled by rendering again with each candidate dyed. Held by
+`kustomize-overlays/same-name-in-two-namespaces` and
+`kustomize-overlays/prefix-renders-another-documents-name`, which also require the other document's
+output to stay unreached.
 
 **"Only a document's content can change."** `ChangedNodes` named added and removed documents by
-their new and old identities. A document added to a file, or a renamed one, then had no node in
-the old graph, so nothing was reached: the new object and the objects whose references changed
-were missed. An identity change is a structure change and now also names the file. Held by
-`document-added` and `rename-under-prefix`, and by `TestChangedNodes`.
+their new and old identities. A document added to a file, or a renamed one, then had no node in the
+old graph, so nothing was reached: the new object and the objects whose references changed were
+missed. An identity change is a structure change and now also names the file. Held by
+`kustomize-overlays/document-appended-to-a-file` and
+`kustomize-overlays/configmap-renamed-under-a-prefix`, and by `TestChangedNodes`.
 
 **"Every output has an origin or a generator."** A patch that removes `metadata.annotations`
 removes kustomize's origin with it. The object then came from no known document. Such an output
-now makes its build cross-object. Held by `origin-stripped`.
+now makes its build cross-object. Held by `kustomize-overlays/patch-removes-every-annotation`.
 
 **"A file is only consumed through edges the graph draws."** A file no build, deployer or
 GitTarget reads looked the same as a file whose changes affect nothing. It is now a gap: the graph
@@ -79,25 +84,28 @@ a change to one applied object reached all the others. Found by the generator's 
 not as a miss. The transforms now start at the declaring document and at that document as a build
 renders it. Held by `TestDeployerTransformsStartAtTheDefinition`.
 
-**"The writer's `unmodelled:` features are what the graph cannot follow."** A build's caption
-lists the features the writer does not author, such as `namePrefix` or `configMapGenerator-name-hash`.
+**"The writer's `unmodelled:` features are what the graph cannot follow."** A build's caption lists
+the features the writer does not author, such as `namePrefix` or `configMapGenerator-name-hash`.
 That is not the graph's question. The graph keeps its own list of per-object kustomization fields,
 and a build with any other field is cross-object. A `namePrefix` build stays precise; a
-`replacements` build does not. Held by `per-object-transformers` and `TestCrossObjectFeatures`.
+`replacements` build does not. Held by `kustomize-overlays/namespace-prefix-labels-and-a-patch` and
+`TestCrossObjectFeatures`.
 
 **"Equal content settles a node, at whatever stage."** `Settle` stopped at a rendered object that
 both revisions held the same. A parent Flux `Kustomization` then substitutes into that object
 before it lands, so what the cluster gets changed while the rendered object did not. A node may
 settle only if its fingerprint covers everything downstream reads from it. Found by the review of
 `a1b05229` (finding 1). A deployer's transforms now end at applied nodes, fingerprinted from the
-transform's inputs. Held by `after-render/parent-substitutes-child` and the fault
+transform's inputs. Held by `flux-substitution/parent-substitutes-into-the-child` and the fault
 `transforms-on-rendered`.
 
-**"A deployer is its document."** Deployers were read from their source documents. A kustomize
-patch can move an `Application` to another path, and a parent's substitution can rewrite a child's
-spec; the cluster runs the patched, substituted object. Found by the review (finding 4). Deployers
-now run as instances from their entries, keyed by chain. Held by `review-1/patched-argo-path`,
-`rendered-deployers/*` and the fault `source-declarations`.
+**"A deployer is its document."** Deployers were read from their source documents. A kustomize patch
+can move an `Application` to another path, and a parent's substitution can rewrite a child's spec;
+the cluster runs the patched, substituted object. Found by the review (finding 4). Deployers now run
+as instances from their entries, keyed by chain. Held by
+`argo-app-of-apps/patch-moves-an-application`,
+`flux-kustomization/name-prefix-renames-kustomizations`,
+`argo-app-of-apps/three-levels-kustomize-in-the-middle` and the fault `source-declarations`.
 
 **"A graph without renders is the safe cheap graph."** The first round measured it as sound over
 the corpus, and the production plan built on it. It cannot see a deployer a build changes, so it
@@ -111,29 +119,30 @@ list itself complete.
 
 **"Components are one level deep."** A component's features run over the build that includes it,
 and so do those of every component it includes. Found by the review (finding 3). Held by
-`nesting/*` and the fault `shallow-components`.
+`kustomize-replacements/two-components-deep`, `kustomize-replacements/three-components-deep` and
+the fault `shallow-components`.
 
 **"Reaching opaque output is an answer."** A `ResourceSet`'s output was a node a change reached,
 with nothing to say the answer was incomplete. Opaque output now carries a gap, and so does a chart
-no deployer renders. Found by the review (finding 5). Held by `boundaries/*` and the fault
+no deployer renders. Found by the review (finding 5). Held by `outside-the-model/*` and the fault
 `no-opaque-gap`.
 
 **"Existence is content."** A node whose content is the same in both revisions was settled even
 when what decides whether it exists changed: a document that becomes an entry, a build that becomes
 a render target while rendering the same objects. A node reached through a controls-discovery edge
 is never settled. Found by the output model and the generator. Held by
-`structure/root-application-removed`, `structure/included-build-becomes-render-target` and the
+`argo-app-of-apps/root-application-removed`, `kustomize-overlays/overlay-drops-its-base` and the
 faults `no-forced-settle` and `no-render-target-status`.
 
 **"Whether a deployer is applied by hand is a fact of its document."** It is decided elsewhere: by
 the deployers that apply it, and by the builds that read it. Deleting an app-of-apps root, or a
 cluster root's dropping one entry, makes documents nothing changed into entries. Found by the
-output model over the corpus. Held by `structure/loose-deployer-becomes-entry` and the faults
+output model over the corpus. Held by `flux-kustomization/cluster-root-stops-listing-a-kustomization` and the faults
 `no-entry-promotion` and `no-entry-reads`.
 
 **"The members of a generated kustomization are separate."** Flux decodes every file under a path
 without a kustomization and builds them as one: one it cannot decode fails them all. Found by the
-output model. Held by `structure/flux-generated-member-breaks` and the fault `no-generated-set`.
+output model. Held by `flux-kustomization/generated-build-gains-a-broken-file` and the fault `no-generated-set`.
 
 **"A file read whole changes as a file."** `ChangedNodes` names a changed document, not its file,
 so an edge from a patch or a chart template file to its reader was never walked. Found by the
@@ -149,7 +158,7 @@ defaults with a regular expression. Flux's envsubst evaluates more: `${color/pur
 traversal reached. The graph now collects a substitution's variables by running Flux's own
 evaluator with a mapping that records every lookup. Every argument is evaluated before its variable
 is looked up, so the set does not depend on the values. Found by the review of `3390b09b`
-(finding 1). Held by `review-2/substitution-expressions` and the fault `token-pattern`.
+(finding 1). Held by `flux-substitution/expressions-beyond-a-plain-variable` and the fault `token-pattern`.
 
 **"An object's substitution inputs are the variables it uses."** kustomize-controller substitutes
 only when the variables it loaded are not empty, or with `substituteStrategy: Always`. With an empty
@@ -157,7 +166,7 @@ source, `${color:=red}` is applied as written; adding any variable to the source
 `red`, although no variable the object uses changed. Whether the substitution runs is now an input
 of every object it can change (one holding a `$`), and when a source can switch it, every source
 reaches every such object. A variable name Flux refuses fails every object, so it is a gap. Found by
-the review of `3390b09b` (finding 2). Held by `review-2/substitution-switches-on` and the fault
+the review of `3390b09b` (finding 2). Held by `flux-substitution/unused-variable-switches-substitution-on` and the fault
 `no-substitution-activation`.
 
 **"A deployer's `spec.components` is a transform parameter."** Treated as one, it kept the applied
@@ -166,12 +175,12 @@ component reached neither traversal. kustomize-controller appends the components
 kustomization it builds; Argo CD does the same for `source.kustomize.components`. The graph now
 builds the path with the components appended, as its own build node, and draws every file
 kustomize recorded reading onto it. Found by the review of `3390b09b` (finding 3). Held by
-`review-2/flux-components` and the fault `no-component-build`.
+`flux-kustomization/spec-components-join-the-build` and the fault `no-component-build`.
 
 **"An Argo CD directory source applies YAML."** The repo server reads `*.yaml`, `*.yml`, `*.json`
 and `*.jsonnet`; a JSON file holds one object, and a `.jsonnet` file is evaluated. A change to a
 JSON manifest reached only its file node, and the oracle did not see it either. Found by the review
-of `3390b09b` (finding 4). Held by `review-2/argo-json-manifest` and the fault
+of `3390b09b` (finding 4). Held by `argo-directory/json-manifests-then-jsonnet` and the fault
 `yaml-only-directories`.
 
 **"A gap at an opaque renderer covers its inputs."** A plugin's gap sat on the Application, and
@@ -179,7 +188,7 @@ only what the graph knew of reached it: a file in the plugin's path that holds n
 An unknown renderer depends on every file it could read. A config management plugin runs over a
 copy of the whole repository, and Jsonnet imports reach past the source path, so both now depend on
 `file:./**`, which every change names. Found by the review of `3390b09b` (finding 5). Held by
-`review-2/argo-plugin-inputs` and the fault `plugin-path-only`.
+`outside-the-model/argo-plugin-reads-any-file` and the fault `plugin-path-only`.
 
 **"What an Argo CD folder holds decides how it is rendered."** Only without an explicit type. The
 repo server normalizes the source, then any `kustomize`, `helm`, `directory` or `plugin` options
@@ -187,24 +196,24 @@ left make the type explicit, and an explicit directory is rendered as a director
 that holds a kustomization or a chart. The graph and the output model both built the
 kustomization, so an edit the kustomization would have pinned looked like no change to either.
 Found by the review of `3858e2b1` (finding 1). Held by
-`argo-conformance/explicit-directory-over-kustomization` and the fault `detected-type-first`.
+`argo-source-type/explicit-directory-over-a-kustomization` and the fault `detected-type-first`.
 
-**"A directory source applies each file's documents."** The repo server generates an
-Application's manifests as one: a JSON file that is not one object with a kind, or a YAML document
-that does not decode after an object (or anywhere, in a file holding a manifest header), fails
-every source of the Application. A broken file reached only its own documents. The graph now draws
-the Application's manifest generation as a node every applied object hangs off, which a file that
-fails, is skipped, or holds what the graph cannot read reaches. Found by the review of `3858e2b1`
-(finding 2). Held by `argo-conformance/json-file-breaks`, `yaml-manifest-breaks`,
-`one-broken-document`, `json-file-two-objects`, `non-manifest-skipped` and the fault
-`no-generation-failure`.
+**"A directory source applies each file's documents."** The repo server generates an Application's
+manifests as one: a JSON file that is not one object with a kind, or a YAML document that does not
+decode after an object (or anywhere, in a file holding a manifest header), fails every source of the
+Application. A broken file reached only its own documents. The graph now draws the Application's
+manifest generation as a node every applied object hangs off, which a file that fails, is skipped,
+or holds what the graph cannot read reaches. Found by the review of `3858e2b1` (finding 2). Held by
+`argo-directory/json-file-breaks`, `argo-directory/yaml-manifest-breaks`,
+`argo-directory/one-broken-document`, `argo-directory/json-file-two-objects`,
+`argo-directory/non-manifest-skipped` and the fault `no-generation-failure`.
 
 **"A directory's membership is the files under it."** When the type was detected, the files whose
 presence decides it are membership too: renaming `kustomization.yaml` turns a kustomize build into
 a directory, and the patch file the build only read becomes an applied object of its own. The
 folder's membership node reached the Application, not that object. Generated seed 1951; reduced, it
 passed until the overlay's `namePrefix` was put back, because the build's object and the patch's
-object otherwise share a key. Held by `argo-conformance/kustomization-disabled` and the fault
+object otherwise share a key. Held by `argo-source-type/kustomization-renamed-away-and-back` and the fault
 `no-type-files`.
 
 **"Include and exclude match like a shell."** Argo CD matches them with `gobwas/glob` compiled with
@@ -212,47 +221,47 @@ no separators, over the path relative to the source: `*` crosses `/`, `{a,b}` ne
 a pattern without a slash does not match a file in a subfolder by its name. Both the graph and
 the model matched a slash-free pattern against the file name, with `path.Match`. Found while
 checking the review's conformance list against the source. Held by
-`argo-conformance/include-crosses-folders`, `TestArgoGlob_MatchesArgoCDGlobLibrary` and the fault
+`argo-directory/include-crosses-folders`, `TestArgoGlob_MatchesArgoCDGlobLibrary` and the fault
 `base-name-glob`.
 
 **"A file's objects are applied while its documents are."** A file holding
 `+argocd:skip-file-rendering` anywhere, a comment included, is left out. Held by
-`argo-conformance/skip-marker` and the fault `no-skip-marker`.
+`argo-directory/skip-marker` and the fault `no-skip-marker`.
 
 **"A gap at a deployer is reached by what reaches the deployer."** A gap must be reached by an
 edit of the file it is about. An explicit directory over a kustomize folder applies
 `kustomization.yaml` as an object, which the graph does not read as a document; its gap sat on the
 Application, and an edit of the kustomization reached only the build. Generated seed 1243. Held by
-`argo-conformance/explicit-directory-applies-kustomization`.
+`argo-source-type/explicit-directory-applies-the-kustomization`.
 
 **"A member of Flux's generated kustomization reaches it through its documents."** A document that
 does not parse is no node: a file that gains one changes no document the graph holds. Every member
 file now reaches the set. Generated seed 334, found by the new break-file mutation. Held by
-`structure/flux-generated-member-gains-broken-document` and the fault `no-member-files`.
+`flux-kustomization/generated-build-file-gains-a-broken-document` and the fault `no-member-files`.
 
 **"Settle may settle what a deployer applies when its content is equal."** Not when whether the
 deployer exists is in question. A root Application whose generation fails applies nothing, and the
 children it applied run nothing; their objects are the same in both graphs, so `Settle` stopped at
 them. A forced applied object now forces everything it reaches. Found once gaps stopped excusing
-every miss. Held by `argo-conformance/root-directory-breaks` and the fault `no-forced-children`.
+every miss. Held by `argo-app-of-apps/root-directory-breaks` and the fault `no-forced-children`.
 
-**"A deployer's source is something it reads."** It decides which tree the deployer applies, and
-so whether each applied object exists, and whether what the deployer held stops being claimed: a
-build or a document beneath it becomes an entry of its own. The source now reaches every applied
-object as controls-discovery, and is an origin of the edges that keep a claimed entry from being
-one. Found once gaps stopped excusing every miss (flux-helmrelease), and then by the generator
-(seed 95). Held by `bootstrap/source-moves-away`, `bootstrap/claimer-loses-its-source` and the fault
-`no-source-binding`.
+**"A deployer's source is something it reads."** It decides which tree the deployer applies, and so
+whether each applied object exists, and whether what the deployer held stops being claimed: a build
+or a document beneath it becomes an entry of its own. The source now reaches every applied object as
+controls-discovery, and is an origin of the edges that keep a claimed entry from being one. Found
+once gaps stopped excusing every miss (flux-helmrelease), and then by the generator (seed 95). Held
+by `flux-bootstrap/source-points-at-another-repository`, `flux-bootstrap/parent-loses-its-source`
+and the fault `no-source-binding`.
 
 **"targetNamespace sets namespaces."** kustomize-controller applies it with kustomize's namespace
 transformer, which also renames every Namespace object to it. The graph's transform kept the
-Namespace's name. Held by `bootstrap/target-namespace-renames-namespace` and the fault
+Namespace's name. Held by `flux-bootstrap/target-namespace-renames-the-namespace` and the fault
 `namespace-object-kept`.
 
 **"A render target's deployers are what decides their chains."** A bootstrap decides it too: with
 one, the other deployers run as its children; without it, as roots. Removing the bootstrap's
 document changes the chain of every object they apply, with no declaration of theirs changed.
-Held by `bootstrap/bootstrap-removed` and the fault `no-bootstrap-edges`.
+Held by `flux-bootstrap/bootstrap-removed` and the fault `no-bootstrap-edges`.
 
 ### In the output model
 
@@ -270,7 +279,7 @@ model now claims everything beneath a failed deployer (`claimBeneath`), as the g
 **"A root's bootstrap reads the first object of its name."** The model looked a source up in what
 the tree had deployed, then in every render target in directory order, so staging's bootstrap read
 production's `GitRepository flux-system`. It now looks in its entry's own build first. Held by
-`bootstrap/two-clusters-same-source-name`.
+`flux-bootstrap/two-clusters-same-source-name`.
 
 ### In the checks
 
@@ -290,7 +299,7 @@ cases, are a second, independent check that needs no windows.
 touched none of the files the window's plan read. A file that did not exist was never read, so a
 new `.gittargetignore` hiding the window's file looked harmless to both the reference and the
 graph, while replanning refuses the write. Found by the review. The reference now replans every
-incoming commit. Held by `TestPlannedOutputSpike_IncomingIgnoreFile` (the read set says "not
+incoming commit. Held by `TestIncomingCommit_IgnoreFileHidingTheWindowsFileRefusesIt` (the read set says "not
 read", the replan fails) and the selection case "a .gittargetignore hiding the window's file".
 
 **"A YAML file no render root reads is deployed on its own."** `RenderedView` deployed such a file
@@ -298,7 +307,7 @@ even inside a kustomize directory that does not list it, and so it also deployed
 file. Flux and Argo CD build such a directory and apply only what it lists. The view now leaves out
 a file with a kustomization above it. Held by
 `TestRenderedView_UnlistedFileUnderKustomizationIsNotDeployed` and
-`TestPlannedOutputSpike_IncomingKustomizationLeavesOutTheFile`.
+`TestIncomingCommit_KustomizationLeavingOutTheFileChangesTheWindow`.
 
 **"A loop to `manifestedit.DocumentCount` visits every document."** `DocumentCount` skips empty
 documents, and `DocumentBody` indexes them. A file holding `---` twice lost its last document,
@@ -388,16 +397,16 @@ reads say which builds those are.
 
 ### In kustomize and the analyzer, measured
 
-**"A merging generator changes the name others refer to."** A `configMapGenerator` with
-`behavior: merge` or `replace` keeps the resource's name, with no hash suffix, also with
+**"A merging generator changes the name others refer to."** A `configMapGenerator` with `behavior:
+merge` or `replace` keeps the resource's name, with no hash suffix, also with
 `disableNameSuffixHash: false` set. No reference changes, so it is per-object. Held by
-`merging-generator`, which requires the Deployment that refers to the ConfigMap to stay
-unreached.
+`kustomize-generators/generator-merges-into-a-resource`, which requires the Deployment that refers
+to the ConfigMap to stay unreached.
 
 **"An origin naming a builtin means a generated object."** When a patch removes an object's
 annotations, kustomize writes a new origin naming the kustomization and `PatchTransformer`. Read
 naively, the object looked generated. Only a builtin whose name ends in `Generator` counts. Held by
-`origin-stripped`.
+`kustomize-overlays/patch-removes-every-annotation`.
 
 **"The analyzer records the generator of every generated object."** `GeneratedIn` is set only for
 `configMapGenerator` output, which is all the writer needs. A `secretGenerator` Secret looked like
@@ -407,7 +416,7 @@ seam now reports `GeneratedBy` for every generator. Held by the `kustomize-overl
 **"Every render target can be built."** The analyzer's render targets include a `kind: Component`
 directory, which kustomize applies only inside the build that includes it. Building it alone fails.
 `TreeRenderer.RenderTargets` leaves components out; the analyzer's own `renderTargets`, which the
-writer uses, still lists them. Held by `component-replacement`.
+writer uses, still lists them. Held by `kustomize-replacements/replacement-in-a-component`.
 
 ## Facts verified, so not to re-derive
 

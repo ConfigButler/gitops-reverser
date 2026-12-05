@@ -23,8 +23,8 @@ withheld fields and the replay after a rejected push. They stay, and ask the gra
 their own models.
 
 About 1,400 production lines go (see [what goes](#what-goes)), and five call sites that walk or
-render a folder again stop doing so. The graph package is about 3,700 lines once its drawing and
-text export move to tests, so the codebase does not shrink by much. What shrinks is the number of
+render a folder again stop doing so. The graph package is about 4,500 lines with its drawing and text
+export in test files, so the codebase does not shrink by much. What shrinks is the number of
 models of one question, and the number of windows and appliers serialized or disturbed without
 cause.
 
@@ -68,7 +68,7 @@ and apply paths. Much of it holds, and is carried into this plan:
   model catches a dependency both builders miss.
 - **The Argo CD discovery miss (generated seed 1951) is fixed before the graph narrows anything.**
   Done in the spike: the files that decide an Application's source type reach its manifest
-  generation (scenario `argo-conformance/kustomization-disabled`).
+  generation (scenario `argo-source-type/kustomization-renamed-away-and-back`).
 
 What this plan changes:
 
@@ -174,50 +174,66 @@ pass before it merges. `task lint`, `task test` and a green e2e run in CI apply 
 
 ### Step 0: finish the package
 
-No production caller yet. This step makes the package fit to be one.
+No production caller yet. This step makes the package fit to be one. Part of it landed with the
+spike (#521); the rest is one pull request.
 
-Adds:
+Done with the spike:
 
-- **The incremental builder** above, with `depgraph.Tree` (paths, blob hashes, content on demand)
-  as its input and `(*Graph).Apply(delta, opts)` returning a new immutable graph.
-- **The queries the writer needs:** `ReadScope(target)`, the files a `GitTarget`'s builds recorded
-  reading; `RenderRootsReading(file)`, the render roots that read a file across every
-  `GitTarget`; `RootsReached(changed)`, the builds a change reaches, for verification.
-- **A completeness result on every query.** Each answer says whether it is complete, or why it is
-  not: a build that failed (kustomize stops reading at the first error, so its recorded reads are
-  a prefix of what it lists), a gap among the reads, a probe the graph could not record. "None"
-  and "unknown" are different answers. An incomplete `RenderRootsReading` never proves a fan-in of
-  one, and an incomplete `ReadScope` never narrows a scope: the caller takes today's conservative
-  branch for that decision. The spike's coverage checks were held to the same rule: a reached gap
-  excuses only the outputs it is about (its node reaches them, or they reach it, or it sits at a
-  deployer above them in their chain), not every miss in the repository. Scoping it that way
-  exposed nine misses the blanket rule had hidden; the
-  [knowledge file](spike/dependency-graph-knowledge.md#in-the-checks) lists them.
+- **Inputs a caller has.** `(*Graph).Apply(changes)` takes the files a commit changed (`Change`:
+  a path and its new content, or its removal), as a Git diff yields them, and returns a new graph;
+  the graph before stays as it was. `ChangedNodes` reads only the changed files. The whole-list
+  `Update(prev, prevFiles, files)` and `ChangedNodes(before, after)` are gone; `Diff` turns two
+  lists into changes for a caller that holds lists.
+- **The queries the writer needs**, in [queries.go](../../internal/depgraph/queries.go):
+  `ReadScope(target)`, the files a `GitTarget`'s builds read; `RenderRootsReading(file)`, the
+  render roots that read a file across every `GitTarget`; `RootsReached(changed, graphs...)`, the
+  roots a change reaches, for verification.
+- **A completeness result on every query.** An `Answer` carries the gaps that make it incomplete.
+  A failed build makes its target's scope unknown (kustomize stops reading at the first error, so
+  its recorded reads are a prefix of what it lists); a root failing anywhere leaves every fan-in
+  unproven; a reached gap leaves the roots to render unknown. "None" and "unknown" are different
+  answers. `AtMostOne` (a fan-in of one, proven) and `OrElse` (narrow, or everything) are the
+  callers' decisions.
+- **The callers' fallback is tested, not assumed.** `TestCallersFallBackOnlyWhenTheGraphCannotSay`
+  takes the conservative branch after a failed build, a root failing elsewhere and a gap at the
+  deployer above the changed object, and the narrow one when a gap in another `GitTarget` or at an
+  unrelated deployer says nothing about the question. Three faults break the queries (a failed
+  build's reads taken as complete, every gap taken as unknown, gaps ignored) and that test catches
+  each.
+- **Faults for `Apply`:** a render kept after its input changed, a transform reused under other
+  variables, parsed documents reused by path alone, a removed file kept. The equality with `New`
+  in the scenarios catches each.
+- **Count-based flatness.** `Work` counts the files an update parses, the builds it renders and
+  the objects it transforms. `TestApply_WorkDoesNotGrowWithTheRepository` checks that a value edit,
+  a deployer edit and a new file cost the same work at 10 and at 100 apps, and at 200 and 2,000
+  with `DEPGRAPH_MEASURE=1`.
+- `mermaid.go` and `report.go` moved to test files; the word "spike" left the package and its
+  tests, which are grouped by use case.
 
-Deletes:
+Still to do:
 
-- `Update(prev, prevFiles, files)` and `ChangedNodes(before, after []FileContent)`: whole-list
-  inputs.
-- `mermaid.go` and `report.go` from the production package (623 lines). The drawings and exports
-  are test tools; they move to test files, or to the manifest-analyzer CLI if someone needs them
-  outside tests.
-- The word "spike" from the package and its tests. `depgraph_selection_spike_test.go` and
-  `depgraph_model_spike_test.go` become the window model's tests; `planned_output_spike_test.go`
-  becomes the reference for planning a window.
+- **Drawing by pieces.** `Apply` parses, renders and transforms only what a change reaches, but
+  still draws every node and edge again: 130 ms at 1,808 files, growing with the repository. The
+  [performance document](spike/dependency-graph-performance.md#what-a-flat-update-needs) specifies
+  the incremental builder: fragments that own what they draw, a shared edge reference counted, an
+  index from recorded inputs to fragments, a worklist to a fixpoint, and a renderer that updates
+  its parsed tree. `Apply` keeps its signature; `New` stays the reference.
+- **Content on demand.** A `Change` carries its bytes. A caller over a Git object store will rather
+  pass blob hashes and let the graph read the content a fragment needs.
+- **An options delta.** `Apply` keeps the options it was built with; a `GitTarget` added, removed or
+  moved, or a change of self URLs or bindings, rebuilds with `New` today.
+- **Faults for the piece-wise builder:** an input not recorded (a missed lookup, a directory
+  listing), a shared edge dropped with one owner, a fragment kept whose input changed.
+- **A flatness test on drawing**, once drawing is by pieces: the nodes and edges an update draws
+  do not grow with the number of unrelated apps.
+- **A race test:** reading a graph while `Apply` builds the next one leaves the first unchanged.
 
 Gate:
 
-- `Apply` equals `New` after every commit of the 57 described scenarios, of the generated
-  sequences (40 by default, 2,000 in a nightly job), and of the 1,753 corpus mutations.
+- `Apply` equals `New` after every commit of the 79 described scenarios, of the generated
+  sequences (40 by default, 2,000 in a nightly job), and of the 1,937 corpus mutations.
 - The output model covers every changed output, by `Reach` and by `Settle`, as today.
-- Count-based flatness: a value edit in one app at 200 and at 2,000 apps parses the same number
-  of files, renders the same builds and transforms the same objects.
-- New faults for the incremental builder, each caught: an input not recorded (a missed lookup, a
-  directory listing), a shared edge dropped with one owner, a fragment kept whose input changed.
-- The callers' fallback is tested, not assumed: a query that returns "unknown" after a failed
-  build, a reached gap in another `GitTarget`, and a gap at a deployer above the changed object
-  each lead the caller to its conservative branch, and only then.
-- A race test: reading a view while `Apply` builds the next one leaves the first unchanged.
+- Every fault, old and new, is caught.
 
 ### Step 1: the worker owns the graph, and the writer reads through it
 
@@ -313,9 +329,9 @@ Deletes:
 
 Gate:
 
-- The window model (from `depgraph_model_spike_test.go`) runs in the regular suite: sets of
-  windows the graph calls pairwise independent compose in every close order, and no pair the
-  reference calls dependent is skipped.
+- The window model (`window_pair_model_test.go`) runs in the regular suite with more scenarios:
+  sets of windows the graph calls pairwise independent compose in every close order, and no pair
+  the reference calls dependent is skipped.
 - `window_admission_test.go` keeps its cases. The ones that expect `unproven_footprint` for two
   documents of one file (G1), for two files under one kustomization (G2), and for an overlay
   window beside a window in a folder the overlay does not read, now expect concurrent windows. An
@@ -437,9 +453,10 @@ production traffic: the output model runs Flux's code, not the graph's helpers.
 | [planned_candidate.go](../../internal/git/planned_candidate.go) | ~40 of 122 | 1 | Planning over a view |
 | `closeWindowForPushHint` and branch-wide reasons in [applier_claim.go](../../internal/git/applier_claim.go) | ~100 | 5 | Scoped closes and reasons |
 | [flux_applied_by.go](../../internal/applier/flux_applied_by.go) | ~100 of 206 | 4 | Appliers of the same folder |
-| [mermaid.go](../../internal/depgraph/mermaid.go), [report.go](../../internal/depgraph/report.go) | 623 (moved to tests) | 0 | |
+| `mermaid.go`, `report.go` in `internal/depgraph` | 623 (moved to tests with the spike) | 0 | |
 
-About 1,450 production lines are deleted, plus 623 moved out of the production package. The
+About 1,450 production lines are deleted; the 623 lines of drawing and text export already moved
+to test files. The
 estimates are per function, not measured; each pull request states the count it deleted.
 
 ## Costs and budgets

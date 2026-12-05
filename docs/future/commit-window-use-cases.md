@@ -724,7 +724,7 @@ checks that a candidate leaves the bytes the worktree flush leaves, and refuses 
 whatever their bytes and document order.
 
 For two windows A and B over one base, the tests
-([internal/git/planned_output_spike_test.go](../../internal/git/planned_output_spike_test.go))
+([internal/git/window_pair_test.go](../../internal/git/window_pair_test.go))
 plan each alone, each over the tree the other leaves, and every write in queue order, one commit per
 write. A pair is **independent** when each window commits the same change, object by object, in
 both orders, and both orders deploy what the queue order deploys.
