@@ -311,7 +311,8 @@ files) of a synthetic Flux monorepo:
    every fault caught.
 
 7. **Edit destinations.** Field ownership, a destinations planner and graph queries for a GUI, so a
-   live edit can land locally or be proposed at the element that supplies the value
+   live edit still lands locally by default and can also land at the element that supplies the
+   value, for someone a target on that element admits
    ([edit destinations](spike/dependency-graph-edit-destinations.md)).
 
 A new rule comes with a scenario that fails without it and a fault the tests catch; a new deployer

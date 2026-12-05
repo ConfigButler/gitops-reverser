@@ -2,23 +2,35 @@
 
 Status: spike idea, 2026-12-05. Nothing here is built. It belongs to
 [Spike 2.0](../spike-2-0-dependency-graph.md) and may move to `docs/future/` once the spike
-decides. If adopted, it revises the July decision in
-[GitTarget granularity and cross-environment edits](../../design/support-boundary/gittarget-granularity-and-cross-environment-edits.md),
-which keeps every base write out of the operator. It builds on
-[patch authoring](../../design/support-boundary/patch-authoring.md) and
-[change proposals](../idea-change-proposals.md).
+decides. It keeps the July decision in
+[GitTarget granularity and cross-environment edits](../../design/support-boundary/gittarget-granularity-and-cross-environment-edits.md)
+as the default and adds to it: the most local destination stays what a live edit gets, and a base
+stays writable only through a `GitTarget` of its own (that document's Option C). It builds on
+[patch authoring](../../design/support-boundary/patch-authoring.md).
 
 ## The idea in short
 
 Today a live edit has one destination, chosen by a fixed rule: the most local place the writer can
-express it, or a refusal. The dependency graph knows every element that supplies a rendered field
-(a base document, an overlay's `images:` entry, a patch, a component, a Flux variable) and what an
-edit to each one would change, in which environment. So the operator can offer the possible
-destinations of an edit, each with its exact consequences, and let the person choose.
+express it, or a refusal. That rule stays the default. Nobody who does not ask for something else
+sees a change.
 
-One rule keeps that safe: **an edit lands directly only where it was observed; any destination
-that reaches further becomes a pull request.** The graph turns "reaches further" from a guess into
-a computed list, and writes the pull request's description.
+The dependency graph knows every element that supplies a rendered field (a base document, an
+overlay's `images:` entry, a patch, a component, a Flux variable) and what an edit to each one would
+change, in which environment. So the operator can show the other places an edit could land, each
+with its exact consequences.
+
+Whether a person may pick one of them is a question of rights, not of mechanism. A `GitTarget` is a
+write partition; an edit lands in an element only through a target whose write scope holds the
+element's file and which admits the request. For a base, that is a separate `GitTarget` on the base
+folder. Who may write through it is set by the grants that already exist. Where it writes is set by
+its branch: a branch no applier reads means a base change reaches the environments only through a
+merge. That is where base rights are expected to go eventually: handed out only together with a
+pull request. The operator does not open pull requests in this design.
+
+What the graph adds in every case is visibility. The consequences of the chosen destination, and of
+the ones not chosen, are computed and recorded with the save: which environments change, which do
+not and why. A pull request is an important place to show them, because that is where a reviewer
+makes the choice; a GUI preview and the save's status are others.
 
 The same facts, served to a GUI, let it draw where a value comes from and what each edit would
 touch. That view is also what patch editing needs: a patch is one more element supplying fields,
@@ -30,7 +42,7 @@ Two rules, easily confused:
 
 - **L1, the write jail.** A `GitTarget` writes only inside its `spec.path`. With one target per
   overlay (the July decision, "Option A"), the base is outside every overlay's folder, so it is
-  read-only by where it lives.
+  read-only by where it lives. `status.placement.readOnlyBases` lists those folders.
 - **L2, fan-in of one.** Inside the jail, the writer never edits a file that more than one render
   root reads (`fanInPrecondition`). This matters only when a base sits inside a target's folder.
 
@@ -65,11 +77,13 @@ Someone sets `6.6.1` live in `test`. Written into `base/deployment.yaml`, that e
 5. **disturbs other windows.** A window open in acceptance now depends on this edit, and the
    acceptance applier is re-armed.
 
-The July decision rejected base writes for three reasons: L2 was only as good as the operator's
-model of the render graph; write partitions keep authorization, audit, status and review clean per
-environment; and inferring a base edit from identical edits in every overlay (its option 3c) is
-racy. The graph, held to an output model that runs Flux's own code, answers the first. The other
-two stand, and the design below keeps them.
+The July decision kept base writes out of every overlay target for three reasons: L2 was only as
+good as the operator's model of the render graph; write partitions keep authorization, audit,
+status and review clean per environment; and inferring a base edit from identical edits in every
+overlay (its option 3c) is racy. It left one door open: Option C, a base writable through its own
+target, with its own "defaults editor" permission. The graph, held to an output model that runs
+Flux's own code, answers the first reason. The design below keeps the other two by going through
+that door.
 
 ## Suppliers: every element that can set a field
 
@@ -100,17 +114,18 @@ ownership is the new fact.
 For one edited field, the graph lists the elements that could carry the new value and what an edit
 to each would change. In the podinfo example, after `6.6.1` in `test`:
 
-| Destination | Writes | Changes | Lands as |
+| Destination | Writes | Changes | Needs a target that writes |
 | --- | --- | --- | --- |
-| **Local** | an `images:` entry in `overlays/test` | test only | a direct commit (today's behavior) |
-| **Source** (the shared default) | `base/deployment.yaml` | test, acceptance; production unchanged because of its pin | a pull request |
-| **Everywhere** (the effective value) | the base, and production's pin | test, acceptance, production | a pull request |
-| **Element** (named explicitly) | the file and field the person names | computed | direct if it reaches only the observed environment, otherwise a pull request |
+| **Local** (the default) | an `images:` entry in `overlays/test` | test only | `overlays/test`: the observed target, as today |
+| **Source** | `base/deployment.yaml` | test, acceptance; production unchanged because of its pin | `base/` |
+| **Everywhere** (the effective value) | the base, and production's pin | test, acceptance, production | `base/` and `overlays/production` |
+| **Element** (named explicitly) | the file and field the person names | computed | the folder holding that file |
 
 "Local" and "Source" are generic, not podinfo-specific:
 
 - **Local** is the most specific element only the observed environment reads. When none exists yet,
-  it is created: an `images:` entry, or a patch once patch authoring ships.
+  it is created: an `images:` entry, or a patch once patch authoring ships. This is the July rule,
+  unchanged.
 - **Source** is the element that supplies the field's current value.
 - **Everywhere** is Source plus every element that shadows it in another environment.
 
@@ -119,46 +134,95 @@ and run `Settle`. The changed rendered and applied objects, grouped by the `GitT
 deployer they belong to, are the "Changes" column. A gap reached on the way becomes a line of its
 own: "consequences past this point are not known".
 
-## The rule, and the two-phase flow
+Computing a destination needs no rights. Writing one does. The graph can show Source to anyone who
+can read the `GitTarget`; whether a save may pick it is decided by the targets in the last column.
 
-**An edit lands directly only where it was observed. Any destination that reaches further becomes a
-pull request.**
+## Rights: who may write where
 
-For a Source edit that means two phases:
+**A save gets Local unless it asks for more. An edit lands in an element only through a `GitTarget`
+whose write scope holds the element's file and which admits the request.** L1 and L2 stay as they
+are, per target.
 
-1. **Now, on the branch the applier reads:** write the Local destination, as today. Test's Git
-   matches test's live state, so its applier does not revert the edit.
-2. **As a pull request:** edit the base, and remove the test pin that phase 1 created. Once the
-   base holds `6.6.1`, test renders the same with or without the pin; `Settle` over the candidate
-   proves it, so the removal is safe. Merging moves acceptance. Production stays pinned unless
-   Everywhere was chosen.
+### A separate GitTarget for the base
+
+July's Option C, used as a destination instead of an editing surface. A `GitTarget` on
+`apps/podinfo/base` owns the base folder. `base/` is its own render root, so fan-in is one there and
+L2 allows the write; every overlay target still treats it as read-only by L1. The edit is observed
+where it happened, in `test`; the graph names `base/deployment.yaml` as the Source destination, and
+the base target writes it. Option C's synthetic `podinfo-base` namespace is not needed for this,
+because nobody edits the base through a namespace of its own. It remains an option for editing a
+default directly (see the open questions).
+
+Without a base target, Source and Everywhere are shown but cannot be picked: the save gets Local,
+and its status says which target the other destinations would need.
+
+### Who may write through it
+
+The grants that already exist answer it:
+
+- the base target's `spec.allowedCommitRequests` names the namespaces whose save requests it
+  admits. A grant to `podinfo-test` is "test's editors may change the podinfo defaults";
+- the base branch's `spec.allowedGitTargets` names the targets that may write it.
+
+That is the "defaults editor" permission July asked for, with no new API. Everywhere also needs
+production's target to admit the request, because it writes production's pin.
+
+### Where it writes
+
+The base target's branch decides how far a base change reaches by itself:
+
+- **the branch the appliers read.** The change moves acceptance at its next sync. Whoever granted the
+  base target accepted that.
+- **a branch no applier reads,** with `spec.parentBranch` set to the applied branch. The change
+  reaches the environments only through a merge. The branch is the proposal; review happens on the
+  pull request someone opens from it, with `CODEOWNERS` on `base/`.
+
+The second is the setup to recommend, and where base rights are expected to end up: handed out only
+together with a pull request. Opening that pull request is outside this design for now; a person,
+or a tool above the operator, does it.
+
+### The local write still happens
+
+Source and Everywhere are on top of Local, not instead of it. The observed target writes the Local
+destination as it does today, so test's Git matches test's live state and its applier does not
+revert the edit. The base target writes Source in the same save.
+
+Once the base change reaches test's branch, test renders the same with or without its pin. `Settle`
+over the build without the pin proves it, and test's target retracts the pin: a write inside its own
+partition. Until then the pin stays, and production keeps its own pin unless Everywhere was chosen.
 
 What this keeps from the July decision:
 
-- The operator's direct writes never leave the write partition.
-- Crossing a partition goes through review: the pull request, and `CODEOWNERS` on `base/`.
+- Every write stays inside the partition of the target that makes it.
+- A base is written only through its own target, with its own grant.
 - The person states the intent. Nothing is inferred from matching edits in several environments, so
   option 3c stays rejected.
 
-It also gives the refused env-var edit a route before patch authoring exists: the Source
-destination of a base-owned env var is a pull request against the base.
+It also gives the refused env-var edit a route before patch authoring exists: with a base target,
+the Source destination of a base-owned env var is a write to the base.
 
-### What the pull request says
+## Making the choice visible
 
-The description comes from the graph, not from a template:
+The consequences come from the graph, not from a template. For the destination a save took, and for
+the ones it did not:
 
 - the environments that change, with the objects and fields that change in each;
 - the environments that do not change, and why: "production pins `newTag: 6.3.0` in
   `overlays/production/kustomization.yaml`";
 - the chain from the edited element to each changed object (`Explain`);
 - any gap reached, by name;
-- the local pins the merge makes redundant, and whether this pull request removes them.
+- the local pins the change makes redundant, and when they can be retracted.
+
+They belong wherever someone makes or checks the choice: a GUI preview before the save, the save
+request's status after it, the commit message on the base branch, and the description of a pull
+request opened from that branch. The pull request matters most for important choices, because it is
+where a reviewer decides. It is one carrier of this content, not what the design depends on.
 
 ## Expressing the intent
 
 | Surface | Fit |
 | --- | --- |
-| **A field on the save request**, such as `scope: Local \| Source \| Everywhere` | Best fit. A save is already the person's explicit intent, recorded and scoped to one action. |
+| **A field on the save request**, such as `scope: Local \| Source \| Everywhere` | Best fit. A save is already the person's explicit intent, recorded and scoped to one action, and already checked against the target's grants. |
 | An annotation on the live object, set in the same apply | Convenient from `kubectl`. But it stays on the live object, so every later edit carries it, and it must be kept out of Git. Usable only with consume-once semantics. |
 | A default on the `GitTarget`, such as `spec.edits.prefer` | Coarse: "this team proposes shared changes". Not the only control. |
 | A GUI | Where the choice is natural: pick a field, see its chain with each element's reach, choose, preview. |
@@ -169,12 +233,14 @@ The description comes from the graph, not from a template:
 
 Kept apart, as the July decision asked, now computed by the graph:
 
-- **Pin:** a local override in the observed environment. Today's behavior. The graph knows when an
-  override is created, which is the divergence notification the July document proposed and never
-  built.
+- **Pin:** a local override in the observed environment. Today's behavior and the default. The graph
+  knows when an override is created, which is the divergence notification the July document
+  proposed and never built.
 - **Promote:** copy a pin to the next environment (test, then acceptance, then production). The
-  progressive path many teams prefer to a base edit that reaches every environment at once.
-- **Factor into the base:** the two-phase Source flow, removing pins that become redundant.
+  progressive path many teams prefer to a base edit that reaches every environment at once. It
+  writes each environment through its own target, so it needs each target's grant.
+- **Factor into the base:** Source through the base target, then retracting the pins that become
+  redundant.
 
 ## Patches in the same model
 
@@ -186,7 +252,7 @@ before later transformers. Seen that way, the open patch-authoring work splits i
 | **Edit an existing patch** | a patch already owns the field | the objects the patch targets in its build |
 | **Extend an existing patch** | a patch targets the object but not the field | the same objects |
 | **Author a new patch** (Local) | nothing in the overlay owns the field | the one object, in the observed environment |
-| **Edit the patch's source** | the field is owned by a component's patch | every build that includes the component |
+| **Edit the patch's source** | the field is owned by a component's patch | every build that includes the component; needs a target on the component's folder |
 
 The graph adds three things patch editing needs:
 
@@ -209,7 +275,7 @@ A GUI needs four questions answered, all scoped to one `GitTarget`:
 | Query | Input | Answer |
 | --- | --- | --- |
 | **Suppliers** | object, field path | the chain of elements for the field, in precedence order: file, field, element kind, whether it owns the current value, and its reach |
-| **Destinations** | object, field path, new value | for each destination: the planned diff, the changed objects grouped by environment, the environments not reached and why, gaps, and whether it lands directly or as a pull request |
+| **Destinations** | object, field path, new value | for each destination: the planned diff, the changed objects grouped by environment, the environments not reached and why, gaps, the targets that would write it, and whether the requester's save would be admitted by each |
 | **Neighborhood** | node, direction, depth, edge kinds | nodes and edges with their kinds and evidence, for drawing |
 | **Explain** | two nodes | the shortest chain between them |
 
@@ -245,9 +311,11 @@ change.
    Start with the counterfactual render: it needs no new attribution rules, and its answer is
    kustomize's own.
 2. **A destinations planner** over the current view: Local, Source and Everywhere for one field,
-   each planned in memory, each with its candidate view and `Settle` result.
+   each planned in memory, each with its candidate view and `Settle` result, and each naming the
+   targets that would write it.
 3. **Scenarios,** each with a hand-written expectation of every destination's reach:
    - the podinfo example, with and without production's pin;
+   - the same with a base target, on the applied branch and on a branch no applier reads;
    - a component included by two of three overlays;
    - a selector patch, and an edit that changes a label it selects on;
    - a Flux inline variable edited on the deployer document;
@@ -260,16 +328,21 @@ change.
 
 ## Open questions
 
-- **This revises the July decision,** which kept promotion in a layer above the operator and never
-  let the operator write a base. Here the operator writes the base, but only as a pull request.
-- **Who may ask for Source or Everywhere?** Anyone with edit rights in the observed environment,
-  since review is the gate, or a separate shared-defaults role, as the July document's option C
-  proposed?
+- **Is a namespace grant fine-grained enough?** `allowedCommitRequests` admits by namespace, so every
+  editor in `podinfo-test` who may create a save request may ask for Source. Is that the right
+  "defaults editor", or does Source need a role of its own?
+- **Should a base target on the applied branch be allowed at all?** It makes a test edit move
+  acceptance without review. Refusing it would make "base rights only with a pull request" a rule
+  rather than a recommendation.
+- **When does the operator open pull requests itself?** Not in this design. If it ever does, the
+  [change proposals](../idea-change-proposals.md) idea, with its own branch and one action at the
+  end, looks like the natural carrier.
 - **Does Everywhere exist, or only Promote?** Overriding a production pin is a strong act. Promote,
   one environment at a time, may be the honest version.
-- **What happens to later local edits of a field with an open pull request?** Update the pull
-  request, warn, or leave both?
-- **Is a proposal the [change proposals](../idea-change-proposals.md) concept,** with its own branch
-  and one action at the end? It looks like the natural carrier.
+- **What happens to later local edits of a field with an unmerged base change?** Update the base
+  branch, warn, or leave both?
+- **Does Option C's synthetic namespace still earn its place?** Editing the base through a
+  `podinfo-base` namespace edits the default directly; this design reaches the same file from an
+  observed environment. One may be enough.
 - **What does a GUI need first?** Suppliers and Neighborhood need only the graph; Destinations needs
   the planner and field ownership. A read-only explorer could come long before editing.
