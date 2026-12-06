@@ -153,6 +153,7 @@ func parseKustomization(content []byte, path string, tree map[string][]byte) (*k
 		features[f] = struct{}{}
 	}
 	doc.patches = patchPaths(k.Patches, slashDir(path), tree)
+	doc.patchInputs = patchInputs(k.Patches, slashDir(path))
 	for _, refusal := range patchRefusals(k.Patches, slashDir(path), tree) {
 		features[refusal] = struct{}{}
 	}
@@ -205,6 +206,22 @@ func patchRefusals(entries []kustypes.Patch, dir string, tree map[string][]byte)
 			// The file is missing, unreadable, escapes the tree, or is not a KRM document —
 			// a JSON6902 op list being the shape that most looks like a patch and least is one.
 			out = append(out, patchPathRefusal(entry.Path, dir, tree))
+		}
+	}
+	return out
+}
+
+// patchInputs are the files patches: entries name, resolved against dir, whether or not the tree
+// holds them: what patchRefusals reads.
+func patchInputs(entries []kustypes.Patch, dir string) []string {
+	var out []string
+	for _, entry := range entries {
+		p := strings.TrimSpace(entry.Path)
+		if strings.TrimSpace(entry.Patch) != "" || p == "" || isRemoteResource(p) {
+			continue
+		}
+		if resolved := cleanJoin(dir, p); resolved != "" {
+			out = append(out, resolved)
 		}
 	}
 	return out

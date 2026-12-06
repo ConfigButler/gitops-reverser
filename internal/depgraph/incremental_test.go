@@ -5,6 +5,7 @@ package depgraph
 import (
 	"fmt"
 	"math/rand"
+	"reflect"
 	"sync"
 	"testing"
 
@@ -117,4 +118,64 @@ func TestApply_ReadingWhileTheNextGraphIsBuilt(t *testing.T) {
 	close(stop)
 	readers.Wait()
 	assert.Empty(t, graphDiff(g, want), "the graph the updates started from changed")
+}
+
+// A caller over a Git object store names each file's blob instead of carrying its content. The
+// graph reads only the files a change adds or edits, a blob the file already holds is no change,
+// and a blob it cannot read is a gap at the file.
+func TestApply_ChangesThatNameABlob(t *testing.T) {
+	tree := queryTree()
+	store := map[string][]byte{}
+	var read []string
+	opts := queryOptions()
+	opts.Read = func(blob string) ([]byte, error) {
+		read = append(read, blob)
+		content, ok := store[blob]
+		if !ok {
+			return nil, fmt.Errorf("blob %s is not in the store", blob)
+		}
+		return content, nil
+	}
+	var changes []Change
+	for _, p := range sortedKeys(tree) {
+		store["blob-"+p] = []byte(tree[p])
+		changes = append(changes, Change{Path: p, Blob: "blob-" + p})
+	}
+	g := Empty(opts).Apply(changes)
+	assert.Empty(t, graphDiff(g, New(coverageFiles(tree), queryOptions())))
+	assert.Len(t, read, len(tree), "every file read once")
+
+	read = nil
+	assert.Same(t, g, g.Apply([]Change{{Path: "apps/web/base/config.yaml", Blob: "blob-apps/web/base/config.yaml"}}),
+		"the blob the file holds is no change")
+	assert.Empty(t, read)
+
+	edited := coverageConfigMap("web-config", "", "green")
+	store["blob-edited"] = []byte(edited)
+	after := g.Apply([]Change{{Path: "apps/web/base/config.yaml", Blob: "blob-edited"}})
+	tree["apps/web/base/config.yaml"] = edited
+	assert.Empty(t, graphDiff(after, New(coverageFiles(tree), queryOptions())))
+	assert.Equal(t, []string{"blob-edited"}, read, "only the edited file is read")
+
+	missing := after.Apply([]Change{{Path: "apps/api/extra.yaml", Blob: "blob-missing"}})
+	assert.Contains(t, missing.GapsReached([]string{"file:apps/api/extra.yaml"}),
+		Gap{Node: "file:apps/api/extra.yaml",
+			Reason: "apps/api/extra.yaml: its content could not be read: blob blob-missing is not in the store"})
+}
+
+// A piece that applies an object is taken over when its transform's signature is the same, so every
+// setting of the transform must enter the signature: a field added to transform must be added to
+// transform.signature, and counted here.
+func TestTransformSignatureCoversEveryField(t *testing.T) {
+	assert.Equal(t, 15, reflect.TypeOf(transform{}).NumField(),
+		"a field was added to transform: add it to transform.signature, then count it here")
+	base := transform{field: "spec.path"}
+	for name, changed := range map[string]transform{
+		"namespace": {field: "spec.path", namespace: "ns"}, "fillOnly": {field: "spec.path", fillOnly: true},
+		"vars":   {field: "spec.path", vars: map[string]string{"a": "b"}},
+		"source": {field: "spec.path", source: "doc:x"}, "params": {field: "spec.path", params: "p"},
+		"childSpecUnknown": {field: "spec.path", childSpecUnknown: "spec.patches"},
+	} {
+		assert.NotEqual(t, base.signature(), changed.signature(), name)
+	}
 }

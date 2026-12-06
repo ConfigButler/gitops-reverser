@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"path"
 	"reflect"
+	"sort"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/kustomize/kyaml/filesys"
-	"sigs.k8s.io/yaml"
 
 	"github.com/ConfigButler/gitops-reverser/internal/git/manifestedit"
 )
@@ -22,12 +22,24 @@ import (
 // dependency graph (internal/depgraph) that must never model kustomize itself. It holds no
 // state beyond the tree it was given.
 type TreeRenderer struct {
-	files []manifestedit.FileContent
-	kusts map[string]*kustomizationDoc
+	opts TreeRenderOptions
+	// content is the tree, by slash path; kustFiles its kustomization files, sorted.
+	content   map[string][]byte
+	kustFiles []string
+	sorted    []manifestedit.FileContent
+	kusts     map[string]*kustomizationDoc
 	// parsed is every kustomization of files, NotABuild ones included, as the renderer's own
 	// refusals read them: parsed once, not once per root.
 	parsed map[string]*kustomizationDoc
-	dye    *dyePlan
+	// patchReaders maps a file to the directories whose kustomization reads it as a patch.
+	patchReaders map[string]map[string]struct{}
+	dye          *dyePlan
+	// dyeFiles is each kustomization's own dye; dyeChanged the files whose dyed content the last
+	// Update changed.
+	dyeFiles   map[string]*dyedFile
+	dyeChanged map[string]struct{}
+	// targets caches RenderTargets until a kustomization changes.
+	targets []string
 	// plain and dyed hold the tree, and the tree with the dye, ready to build: a render swaps
 	// the root's kustomization in and out instead of copying the tree for every root.
 	plain, dyed *preparedTree
@@ -130,15 +142,32 @@ type Transformation struct {
 
 // NewTreeRenderer prepares the builds of a tree. Nothing renders until Render is called.
 func NewTreeRenderer(files []manifestedit.FileContent, opts TreeRenderOptions) *TreeRenderer {
-	parsed := parseKustomizations(files)
-	kusts := make(map[string]*kustomizationDoc, len(parsed))
-	content := contentByPath(files)
-	for dir, k := range parsed {
-		if opts.NotABuild == nil || !opts.NotABuild(k.path, content[k.path]) {
-			kusts[dir] = k
-		}
+	r := &TreeRenderer{
+		opts: opts, content: map[string][]byte{}, kusts: map[string]*kustomizationDoc{},
+		parsed: map[string]*kustomizationDoc{}, patchReaders: map[string]map[string]struct{}{},
+		dye: &dyePlan{
+			replace: map[string][]byte{}, byNonce: map[string]dyeMark{}, byReplicaCount: map[int64]dyeMark{},
+		},
+		dyeFiles: map[string]*dyedFile{},
 	}
-	return &TreeRenderer{files: files, kusts: kusts, parsed: parsed, dye: planDye(files)}
+	changes := make([]FileChange, len(files))
+	for i, f := range files {
+		changes[i] = FileChange{Path: f.Path, Content: f.Content}
+	}
+	r.Update(changes)
+	return r
+}
+
+// files is the tree in path order.
+func (r *TreeRenderer) files() []manifestedit.FileContent {
+	if r.sorted == nil {
+		r.sorted = make([]manifestedit.FileContent, 0, len(r.content))
+		for p, c := range r.content {
+			r.sorted = append(r.sorted, manifestedit.FileContent{Path: p, Content: c})
+		}
+		sort.Slice(r.sorted, func(i, j int) bool { return r.sorted[i].Path < r.sorted[j].Path })
+	}
+	return r.sorted
 }
 
 // parsedWith is the tree's kustomizations with replace layered over the files: those replace
@@ -174,19 +203,34 @@ func (r *TreeRenderer) parsedWith(
 func (r *TreeRenderer) render(dir string, replace map[string][]byte) ([]renderedObject, error) {
 	switch {
 	case len(replace) == 0:
-		if r.plain == nil {
-			r.plain = prepareTree(r.files, r.parsed)
-		}
-		return r.plain.render(dir)
+		return r.plainTree().render(dir)
 	case sameReplacement(replace, r.dye.replace):
 		if r.dyed == nil {
-			input := replacedFiles(r.files, replace)
-			r.dyed = prepareTree(input, r.parsedWith(input, replace))
+			// The dye changes only image and replica values, which no refusal reads: the dyed tree
+			// is refused exactly where the plain one is.
+			r.dyed = prepareTree(replacedFiles(r.files(), replace), r.parsed)
 		}
 		return r.dyed.render(dir)
 	}
-	input := replacedFiles(r.files, replace)
+	input := replacedFiles(r.files(), replace)
 	return renderParsed(input, r.parsedWith(input, replace), dir)
+}
+
+// plainTree is the tree prepared to build, prepared on first use.
+func (r *TreeRenderer) plainTree() *preparedTree {
+	if r.plain == nil {
+		r.plain = prepareTree(r.files(), r.parsed)
+	}
+	return r.plain
+}
+
+// Build is the kustomization file of a directory, when it holds one that is a build.
+func (r *TreeRenderer) Build(dir string) (string, bool) {
+	k, ok := r.kusts[dir]
+	if !ok {
+		return "", false
+	}
+	return k.path, true
 }
 
 // sameReplacement reports whether two replacement maps are the same map.
@@ -216,18 +260,15 @@ func (r *TreeRenderer) Unmodelled(dir string) []string {
 // kustomization no root reaches. Sorted. A Component is never one: kustomize applies it only
 // inside the build that includes it.
 func (r *TreeRenderer) RenderTargets() []string {
-	content := contentByPath(r.files)
-	var out []string
-	for _, dir := range renderTargets(r.kusts) {
-		var head struct {
-			Kind string `json:"kind"`
+	if r.targets == nil {
+		r.targets = []string{}
+		for _, dir := range renderTargets(r.kusts) {
+			if !r.kusts[dir].component {
+				r.targets = append(r.targets, dir)
+			}
 		}
-		if err := yaml.Unmarshal(content[r.kusts[dir].path], &head); err == nil && head.Kind == "Component" {
-			continue
-		}
-		out = append(out, dir)
 	}
-	return out
+	return append([]string(nil), r.targets...)
 }
 
 // Render builds dir and attributes the images: and replicas: values of what it produces.

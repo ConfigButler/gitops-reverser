@@ -76,6 +76,9 @@ func (b *builder) fileFrag(p string, entry fileEntry, old *frag) *frag {
 	return b.drawFrag(fragFile+p, old, func(f *frag) {
 		f.sum = entry.sum
 		fileID := b.g.node(KindFile, p)
+		if entry.unread != "" {
+			b.g.gapf(fileID, "%s: its content could not be read: %s", p, entry.unread)
+		}
 		seen := map[string]struct{}{}
 		for _, d := range parseDocuments(p, entry.content) {
 			_, dup := seen[d.id]

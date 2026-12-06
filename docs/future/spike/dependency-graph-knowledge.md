@@ -282,7 +282,7 @@ source) were rare among uniform mutations. `DEPGRAPH_GEN_FAULTS=1` keeps it hone
 
 **An update costs what it renders.** Renders were 32 of 643 ms; the rest was reference resolution
 and YAML round trips over every deployer. Profile before reasoning about where an update spends its
-time ([performance](dependency-graph-performance.md#what-an-update-reuses-and-why-that-is-safe)).
+time ([performance](dependency-graph-performance.md#how-an-update-takes-pieces-over)).
 
 **A render costs one kustomize build.** Each render through the analyzer's seam parsed every
 kustomization and wrote the whole tree into a new filesystem, so a graph build grew with roots
@@ -400,11 +400,22 @@ Argo CD, at the pinned checkout (`external-sources/argo-cd`, `3cbae653`):
 
 In the graph's code:
 
-- Objects are never modified once made: reused renders, parsed files and carried transforms share
-  them between graphs. Change a copy (`copyObject`, `DeepCopy`), never an object from `b.objects`.
-- A transform setting that changes what a deployer makes of an object must enter `transform.key`, or
-  `Apply` takes over a stale result. Only the described scenarios catch it (fault
-  `transform-key-without-vars`).
+- Objects are never modified once made: pieces an update takes over share them between graphs.
+  Change a copy (`copyObject`, `DeepCopy`), never an object from the state.
+- A piece reads the state only through the builder's accessors (`content`, `exists`, `lookup`,
+  `object`, `pathsUnder`, `fileReadsOf`, ...), which record the input it read. A piece that reads
+  `b.s` directly is taken over when that input changes, and `Apply` drifts from `New` (faults
+  `unrecorded-lookup`, `unrecorded-listing`, `value-blind`).
+- A lookup that finds nothing is an input too: adding the object it names must draw the reader
+  again (scenario `flux-kustomization/source-appears-later`).
+- A transform setting that changes what a deployer makes of an object must enter `transform.key`
+  and `transform.signature`, or `Apply` takes over a stale result (fault
+  `transform-key-without-vars`, `TestTransformSignatureCoversEveryField`).
+- Draw by key what a file or a build holds many of: one piece per document, rendered object and
+  applied object. A piece per file redraws a file of a hundred deployers for an edit of one.
+- The graph keeps the bytes it is given. A test that derives a tree from another must copy before
+  it appends: `append` on a sub-slice wrote into the tree a graph still held, and the old builder
+  hid it by parsing every update again.
 - A kustomize-rendered object can hold Go `int` values. `unstructured.DeepCopy` and
   `unstructured.NestedMap` panic on them: copy through JSON, and read with `NestedFieldNoCopy` (the
   graph's `nested`).

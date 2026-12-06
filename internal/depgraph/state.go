@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 )
 
 // state is everything a Graph is: its tree, the pieces it was drawn from with what each read, the
@@ -39,6 +41,9 @@ type state struct {
 	kept       pmap[bool]        // entry: applied by hand (keptEntries)
 	matched    pmap[int]         // .argocd-source file: how many Applications read it
 
+	// rend is the renderer of this lineage of graphs, and which state it renders (rendererSlot).
+	rend *rendererSlot
+
 	// The assembled graph.
 	nodes   pmap[nodeCount]
 	edges   pmap[int]
@@ -47,15 +52,47 @@ type state struct {
 	content pmap[string]
 }
 
-// fileEntry is one file of the tree.
+// rendererSlot holds the renderer a lineage of graphs shares. The renderer keeps what it parsed and
+// prepared, and an update patches it with the changed files (TreeRenderer.Update), so it renders
+// the tree of one state at a time: at. An update from that state takes it over; an update from any
+// other state, such as a second candidate built from the same graph, builds a renderer of its own.
+// Only one goroutine builds the graphs of a lineage (Graph.Apply).
+type rendererSlot struct {
+	r  *manifestanalyzer.TreeRenderer
+	at *state
+}
+
+// fileEntry is one file of the tree: its content, the identity of the content, and the blob it
+// was read from when a change named one. unread says why the content could not be read.
 type fileEntry struct {
 	content []byte
 	sum     string
+	blob    string
+	unread  string
 }
 
 func newFileEntry(content []byte) fileEntry {
 	sum := sha256.Sum256(content)
 	return fileEntry{content: content, sum: string(sum[:])}
+}
+
+// entryOf is the file a change leaves: its content as given, or read from its blob.
+func entryOf(c Change, read func(string) ([]byte, error)) fileEntry {
+	if c.Content == nil && c.Blob != "" {
+		if read == nil {
+			return fileEntry{sum: "blob:" + c.Blob, blob: c.Blob, unread: "no reader for blob " + c.Blob}
+		}
+		content, err := read(c.Blob)
+		if err != nil {
+			return fileEntry{sum: "blob:" + c.Blob, blob: c.Blob, unread: err.Error()}
+		}
+		c.Content = content
+	}
+	e := newFileEntry(c.Content)
+	if c.Blob != "" {
+		e.sum, e.blob = "blob:"+c.Blob, c.Blob
+	}
+	return e
 }
 
 // objRec is an object a reference can resolve to: a document or a rendered object.

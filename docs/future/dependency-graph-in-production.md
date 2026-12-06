@@ -1,9 +1,9 @@
 # The dependency graph in production: implementation plan
 
-Status: plan, 2026-12-05. Nothing on the production path uses the graph yet. The package it builds
-on exists: [internal/depgraph](../../internal/depgraph/graph.go), with the API, rules and evidence
-described in [Spike 2.0](spike-2-0-dependency-graph.md). Everything below is to be built, except the
-part of step 0 that the spike already delivered, which that step names.
+Status: plan, 2026-12-06. Step 0 is built: the package draws the graph by pieces, and an update
+costs what its change reaches. Nothing on the production path uses the graph yet. The package is
+[internal/depgraph](../../internal/depgraph/graph.go), with the API, rules and evidence described
+in [Spike 2.0](spike-2-0-dependency-graph.md). Steps 1 to 6 are to be built.
 
 ## The short answer
 
@@ -35,9 +35,10 @@ windows and appliers serialized or disturbed without cause.
 2. **One graph per branch worker, in memory, updated by pieces.** A view is immutable: an update
    returns a new one that shares what the change left alone, and costs what the change reaches, not
    what the repository holds. With the graph on the write path from the first step,
-   every commit pays for an update, so this is step 0 and not an optimization for later: a
-   whole-graph update costs more than today's render check for a narrow `GitTarget`
-   ([measurements](spike/dependency-graph-performance.md#against-todays-write-path)).
+   every commit pays for an update, so this was step 0 and not an optimization for later: a
+   whole-graph update cost more than today's render check for a narrow `GitTarget`. A value edit
+   now takes 4 ms at any size of repository
+   ([measurements](spike/dependency-graph-performance.md#the-answer)).
 3. **A view is identified by its Git tree and its interpretation inputs, and caught up on demand.**
    Every worker transition ends with the checkout on some tree. If a decision asks for the view of
    the tree it runs on, and the graph diffs from the tree it holds, no transition needs a hook, and
@@ -94,9 +95,11 @@ The worker's other trees are views derived the same way and not installed:
 - **Remote basis:** the tree of the last fetched remote tip. Incoming changes are the diff between
   the previous remote basis and a newly fetched one, which keeps the worker's own unpushed commits
   out of them.
-- **Candidate:** a planned write. `view.With(delta)` applies the plan's buffers as a delta. The
+- **Candidate:** a planned write. `Apply(delta)` applies the plan's buffers as a delta. The
   candidate answers verification and admission. When the commit lands, its tree is the
-  candidate's tree, and the candidate becomes the current view without another diff.
+  candidate's tree, and the candidate becomes the current view without another diff. The graphs a
+  worker builds share one renderer, which follows the lineage: a second candidate from the same
+  view builds a renderer of its own.
 
 The view is built from scratch on the worker goroutine before the worker's first decision. Restart
 recovery stays in memory, as decided for the rest of the worker; nothing is persisted.
@@ -112,24 +115,24 @@ this at each decision. Nothing is cached past the identity check.
 
 ### Updating by pieces
 
-The [performance document](spike/dependency-graph-performance.md#what-a-flat-update-needs)
-specifies the incremental builder. In short:
+Built in step 0; [the performance document](spike/dependency-graph-performance.md#how-an-update-takes-pieces-over)
+describes the mechanism and its cost. In short:
 
-- **Input:** a delta of paths with their before and after blob hashes, from `DiffTree`. File
-  contents are read from the object store when a fragment needs them.
-- **Fragments:** a file, a build, a deployer instance and a `GitTarget` each own their nodes,
-  edges, gaps, fingerprints and caches. A shared edge is reference counted.
-- **Invalidation:** each fragment records what it read, including directory listings, failed
-  probes and kind/name lookups that missed. A reverse index from those inputs to fragments says
-  what a delta invalidates. Rebuilt builds whose outputs are unchanged stop the propagation.
-- **Fixpoint:** rendered deployers can add builds and deployers, so the worklist runs until no new
-  instance appears. A cycle or an input the fragment could not record rebuilds the whole graph.
-- **Renderer:** `TreeRenderer` keeps parsed kustomizations and the prepared filesystems, and
-  applies changed files to them.
-- **No sort on update.** Exports and comparisons sort; updates do not.
+- **Input:** the changed paths, each with its new content or the blob that holds it (`Change`). A
+  change to the blob a file already holds is no change; the graph reads the content of a changed
+  file through `Options.Read`.
+- **Pieces:** a file, one document, a kustomization, a build, one rendered object, a deployer
+  instance, one object it applies, a `GitTarget`, and the derived routing and gaps each own what
+  they draw. A node or edge two pieces draw stays while one of them does.
+- **Inputs:** each piece records the tokens it read with the values it saw, a lookup that missed
+  included. An update draws again the pieces that read a token whose value changed.
+- **Renderer:** `TreeRenderer.Update` parses again only the kustomizations a change touches and
+  patches its prepared filesystems.
+- **Options:** `WithOptions` draws again what the `GitTarget`s or self URLs decide.
+- **No sort on update.** `Nodes`, `Edges` and `Gaps` sort when a caller exports them.
 
-`New` stays as the reference. Every test that runs an update compares it with `New` over the same
-tree.
+`New` is an update from the empty graph, so the reference and the incremental path share one
+builder. The tests that hold them equal are an update against a fresh build over the same tree.
 
 ## Implementation plan
 
@@ -138,36 +141,27 @@ pass before it merges. `task lint`, `task test` and a green e2e run in CI apply 
 
 ### Step 0: finish the package
 
-No production caller yet. This step makes the package fit to be one.
+Built (pull request #523). No production caller yet.
 
-**Already delivered by the spike** (see the API in
-[Spike 2.0](spike-2-0-dependency-graph.md#what-the-graph-is)): `Apply(changes)` over the files a
-commit changed; the writer's queries returning an `Answer` that tells "none" from "unknown", with
-the callers' decisions `AtMostOne` and `OrElse` and a test of both fallback directions
-(`TestCallersFallBackOnlyWhenTheGraphCannotSay`); faults for `Apply` and for the queries; and the
-`Work` counts that `TestApply_WorkDoesNotGrowWithTheRepository` holds flat.
+Delivered:
 
-**This step adds:**
-
-- **Drawing by pieces.** `Apply` parses, renders and transforms only what a change reaches, but
-  still draws every node and edge again, so its time grows with the repository. The incremental
-  builder above replaces that. `Apply` keeps its signature; `New` stays the reference.
-- **Content on demand.** A `Change` carries its bytes. A caller over a Git object store passes blob
-  hashes instead, and the graph reads the content a fragment needs.
-- **An options delta.** `Apply` keeps the options it was built with; a `GitTarget` added, removed or
-  moved, or a change of self URLs or bindings, rebuilds with `New` today.
-- **Faults for the piece-wise builder:** an input not recorded (a missed lookup, a directory
-  listing), a shared edge dropped with one owner, a fragment kept whose input changed.
-- **A flatness test on drawing:** the nodes and edges an update draws do not grow with the number
-  of unrelated apps.
+- **Drawing by pieces**, with recorded inputs, persistent maps and the renderer patched in place
+  ([updating by pieces](#updating-by-pieces)). `Apply` keeps its signature.
+- **Content on demand:** a `Change` names a blob instead of carrying bytes, and `Empty(opts)` is
+  the graph a caller applies a Git tree's entries to.
+- **An options delta:** `WithOptions`.
+- **References that do not depend on run order:** a lookup by kind and name resolves among the
+  documents and the objects render targets produce, never among what a deployer renders for
+  itself. No golden changed.
+- **Faults for the piece-wise builder:** a lookup that missed, a directory listing, a node or edge
+  two pieces share, and an input that changed value. Each is caught by a described scenario.
+- **A flatness test on drawing:** the nodes and edges an update draws are equal at 10 and 100
+  apps for a value edit, a deployer edit and a new file.
 - **A race test:** reading a graph while `Apply` builds the next one leaves the first unchanged.
 
-Gate:
-
-- `Apply` equals `New` after every commit of the described scenarios, of the generated sequences
-  (the default run in CI, 2,000 in a nightly job), and of the corpus mutations.
-- The output model covers every changed output, by `Reach` and by `Settle`.
-- Every fault, old and new, is caught.
+Gate, met: `Apply` equals `New` after every commit of the 81 described scenarios, of 2,000
+generated sequences, and of the 1,941 corpus mutations; the output model covers every changed
+output; all 38 faults are caught.
 
 ### Step 1: the worker owns the graph, and the writer reads through it
 
@@ -347,7 +341,7 @@ deployer substitutes.
 
 ### Order
 
-Step 0 comes first because everything after it pays the update cost on every commit. Step 1 is
+Step 0 came first because everything after it pays the update cost on every commit. Step 1 is
 the base of the rest: once the writer reads from the view, a candidate is cheap, and steps 2 and 3
 are queries over candidates. Steps 2 and 3 are independent of each other. Step 4's bindings come
 before step 5 narrows any applier; step 5 also needs step 3's touch sets. Until step 4, a push
@@ -397,11 +391,13 @@ The estimates are per function, not measured; each pull request states the count
 The current figures are in the [performance document](spike/dependency-graph-performance.md#results).
 
 - **Update.** Target: an isolated edit costs what it reaches, in single-digit milliseconds,
-  whatever the size of the repository. The count-based flatness test holds it; wall-clock rows
-  stay in `TestMeasureGraph` as information.
+  whatever the size of the repository. Met for a value edit (4 ms at 10 to 200 apps); an edit
+  that reaches a cluster root renders the root again. The count-based flatness test holds it;
+  wall-clock rows stay in `TestMeasureGraph` as information.
 - **Fresh build.** Once per worker start, on the worker goroutine, before the first decision.
   Measure at 20,000 files before step 1 merges.
-- **Memory.** The retained graph, plus the previous view and candidates, which share fragments.
+- **Memory.** The retained graph (70 MB at 200 apps, almost three times what the graph held before
+  drawing by pieces), plus the previous view and candidates, which share pieces.
   Measure retained and peak heap with several branch workers, and the collector's pauses on one
   core. The event buffer's byte budget does not count graph memory; a graph budget per worker is
   set from those measurements.

@@ -194,6 +194,7 @@ func (b *builder) rootsChanged() []string {
 // instances it runs.
 func (b *builder) replaceEntry(key string, next *frag) {
 	old := b.s.frags.at(fragEntry + key)
+	b.entriesChanged = true
 	var before, after []instance
 	if old != nil {
 		before = old.insts
@@ -333,6 +334,9 @@ func (b *builder) retire(old, next *frag) {
 	for _, key := range reqs(before) {
 		b.release(key)
 	}
+	if before != nil && after != nil && coversSig(before.covers) == coversSig(after.covers) {
+		before, after = &frag{matched: before.matched}, &frag{matched: after.matched}
+	}
 	if before != nil {
 		for _, c := range before.covers {
 			b.dropCover(c)
@@ -351,6 +355,15 @@ func (b *builder) retire(old, next *frag) {
 	}
 }
 
+// coversSig is what an instance covers, as one comparable value.
+func coversSig(covers []coverRec) string {
+	out := make([]string, len(covers))
+	for i, c := range covers {
+		out[i] = c.key + "\x01" + c.entry + "\x01" + c.chain + "\x01" + joined(c.by)
+	}
+	return joined(out)
+}
+
 // coverKey is the key under which a deployer applying an entry is recorded: the build of a render
 // target, or a document.
 func coverKey(entryKey string) string {
@@ -361,10 +374,12 @@ func coverKey(entryKey string) string {
 }
 
 func (b *builder) addCover(c coverRec) {
+	b.entriesChanged = true
 	b.s.covers = b.s.covers.set(c.key, append(append([]coverRec(nil), b.s.covers.at(c.key)...), c))
 }
 
 func (b *builder) dropCover(c coverRec) {
+	b.entriesChanged = true
 	list := b.s.covers.at(c.key)
 	for i, x := range list {
 		if x.chain == c.chain && joined(x.by) == joined(c.by) {
@@ -392,6 +407,9 @@ func (b *builder) setMatched(p string, delta int) {
 // updateKept decides which entries are applied by hand, and puts the instances of each entry in
 // the graph or takes them out when that changed.
 func (b *builder) updateKept() {
+	if !b.entriesChanged {
+		return
+	}
 	var entries []*frag
 	b.s.frags.each(func(ref string, f *frag) {
 		if strings.HasPrefix(ref, fragEntry) && len(f.insts) > 0 {
@@ -537,6 +555,9 @@ func (b *builder) updateRoutes(changed []string) {
 
 // updatePromotions draws, for every entry that is not kept, what keeps it from being one.
 func (b *builder) updatePromotions() {
+	if !b.entriesChanged {
+		return
+	}
 	live := map[string]struct{}{}
 	b.s.frags.each(func(ref string, f *frag) {
 		key, ok := strings.CutPrefix(ref, fragEntry)
@@ -611,38 +632,39 @@ func (b *builder) updateChartGaps(changed []string) {
 }
 
 // drawDerived draws a frag whose drawing follows from a signature: the old one is taken over
-// when the signature is the same.
+// when the signature and what it read are the same.
 func (b *builder) drawDerived(ref string, old *frag, sig func() string, draw func()) *frag {
 	saved := b.saveDrawing()
-	b.g = newDrawing()
+	probe := newDrawing()
+	b.g = probe
 	s := sig()
-	reads := b.g.reads
 	b.restoreDrawing(saved)
+	reads := probe.seal().reads
 	if old != nil && old.sig == s {
+		if sameReads(old.head.reads, reads) {
+			return old
+		}
 		next := *old
 		next.head = &drawing{
 			nodes: old.head.nodes, edges: old.head.edges, gaps: old.head.gaps,
 			content: old.head.content, reads: reads,
 		}
-		if sameReads(old.head.reads, reads) {
-			return old
-		}
 		return &next
 	}
 	f := b.drawFrag(ref, old, func(*frag) {
-		b.g.reads = reads
+		sig()
 		draw()
 	})
 	f.sig = s
 	return f
 }
 
-func sameReads(a, b map[string]string) bool {
+func sameReads(a, b []tokenRead) bool {
 	if len(a) != len(b) {
 		return false
 	}
-	for k, v := range a {
-		if w, ok := b[k]; !ok || w != v {
+	for i := range a {
+		if a[i] != b[i] {
 			return false
 		}
 	}

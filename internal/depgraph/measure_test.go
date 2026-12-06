@@ -202,8 +202,10 @@ func BenchmarkApply(b *testing.B) {
 		}
 	})
 	b.Run("graph-after/incremental", func(b *testing.B) {
+		forward, back := Diff(files, after), Diff(after, files)
+		cur := g
 		for b.Loop() {
-			g.Apply(Diff(files, after))
+			cur = cur.Apply(forward).Apply(back)
 		}
 	})
 	b.Run("settle", func(b *testing.B) {
@@ -301,21 +303,25 @@ func timeRenderCheck(before, after []manifestedit.FileContent, prefix string) ti
 	return time.Since(start)
 }
 
-// medianUpdate is the median time of five updates from prev to the tree after, and what one
-// update allocates: the garbage a controller collects for every commit.
+// medianUpdate is the median time of five updates from the tree to the tree after, and what one
+// update allocates: the garbage a controller collects for every commit. Each update starts from
+// the graph the one before left, as a worker's do: the edit is applied, timed, and undone.
 func medianUpdate(prev *Graph, files, after []manifestedit.FileContent) (time.Duration, uint64) {
 	const runs = 5
 	took := make([]time.Duration, 0, runs)
 	var allocated uint64
+	forward, back := Diff(files, after), Diff(after, files)
+	cur := prev
 	for range runs {
 		var ms runtime.MemStats
 		runtime.ReadMemStats(&ms)
 		from := ms.TotalAlloc
 		start := time.Now()
-		prev.Apply(Diff(files, after))
+		next := cur.Apply(forward)
 		took = append(took, time.Since(start))
 		runtime.ReadMemStats(&ms)
 		allocated = ms.TotalAlloc - from
+		cur = next.Apply(back)
 	}
 	sort.Slice(took, func(i, j int) bool { return took[i] < took[j] })
 	return took[runs/2], allocated

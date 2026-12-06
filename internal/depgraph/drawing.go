@@ -4,6 +4,7 @@ package depgraph
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -24,13 +25,18 @@ type drawing struct {
 	gaps  []Gap
 	// content is the fingerprints the piece contributes: see Graph.content.
 	content map[string]string
-	// reads are the inputs the piece read: token to the value it saw (token).
-	reads map[string]string
+	// reads are the inputs the piece read, each token with the value it saw, sorted by token once
+	// sealed; reading collects them.
+	reads   []tokenRead
+	reading map[string]string
 
 	// sets dedupe while the piece draws; seal drops them.
 	nodeSet map[string]struct{}
 	edgeSet map[Edge]struct{}
 }
+
+// tokenRead is one input a piece read, and the value it saw.
+type tokenRead struct{ token, value string }
 
 type nodeDecl struct {
 	id   string
@@ -38,7 +44,7 @@ type nodeDecl struct {
 }
 
 func newDrawing() *drawing {
-	return &drawing{nodeSet: map[string]struct{}{}, edgeSet: map[Edge]struct{}{}, reads: map[string]string{}}
+	return &drawing{nodeSet: map[string]struct{}{}, edgeSet: map[Edge]struct{}{}, reading: map[string]string{}}
 }
 
 // node draws a node and returns its ID.
@@ -82,12 +88,17 @@ func (d *drawing) fingerprint(id, sum string) {
 
 // read records an input and the value seen.
 func (d *drawing) read(token, value string) {
-	d.reads[token] = value
+	d.reading[token] = value
 }
 
 // seal ends drawing: nothing is drawn into a sealed drawing, so a later graph may share it.
 func (d *drawing) seal() *drawing {
-	d.nodeSet, d.edgeSet = nil, nil
+	d.reads = make([]tokenRead, 0, len(d.reading))
+	for token, value := range d.reading {
+		d.reads = append(d.reads, tokenRead{token, value})
+	}
+	sort.Slice(d.reads, func(i, j int) bool { return d.reads[i].token < d.reads[j].token })
+	d.nodeSet, d.edgeSet, d.reading = nil, nil, nil
 	return d
 }
 

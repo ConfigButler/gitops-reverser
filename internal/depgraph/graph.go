@@ -189,6 +189,10 @@ type Options struct {
 	SelfURLs []string
 	// Targets are the GitTargets that read folders of this tree.
 	Targets []Target
+	// Read returns the content of a blob, for a Change that names one instead of carrying its
+	// content. It is called only for the files a change adds or edits. Nil reads nothing: such a
+	// change must carry its content.
+	Read func(blob string) ([]byte, error)
 }
 
 // Target is a GitTarget as the graph sees it: a consumer of one folder.
@@ -226,14 +230,28 @@ func New(files []manifestedit.FileContent, opts Options) *Graph {
 	return advance(emptyState(), changes, opts)
 }
 
+// Empty is the graph of the empty tree under opts: what a caller over a Git object store applies
+// the entries of a tree to, each a Change that names its blob.
+func Empty(opts Options) *Graph {
+	return advance(emptyState(), nil, opts)
+}
+
 // Change is one file a commit changed: its content after the commit, or its removal. A change
 // whose content equals the file's content before is not a change, and is ignored.
+//
+// A caller over a Git object store names the file's blob instead of its content: the blob is then
+// the file's identity, so a change to the blob the file already holds is no change, and the graph
+// reads the content through Options.Read.
 type Change struct {
 	// Path is the file's slash path, relative to the tree root.
 	Path string
-	// Content is the file's content after the change; unused when Removed. The graph keeps it as
-	// given: a caller must not change it afterwards.
+	// Content is the file's content after the change; unused when Removed, and read through
+	// Options.Read when nil and Blob is set. The graph keeps it as given: a caller must not
+	// change it afterwards.
 	Content []byte
+	// Blob names the content: a Git blob hash, or any ID that is equal exactly when the content
+	// is. Optional.
+	Blob string
 	// Removed says the commit deleted the file.
 	Removed bool
 }
@@ -301,7 +319,7 @@ func (g *Graph) effective(changes []Change) []Change {
 	for _, p := range sortedKeys(last) {
 		c := last[p]
 		old, existed := g.st.files.get(p)
-		if (c.Removed && existed) || (!c.Removed && (!existed || !bytes.Equal(old.content, c.Content))) {
+		if (c.Removed && existed) || (!c.Removed && (!existed || !sameContent(old, c))) {
 			if c.Removed && fault(faultKeepsRemovedFiles) {
 				continue
 			}
@@ -309,6 +327,18 @@ func (g *Graph) effective(changes []Change) []Change {
 		}
 	}
 	return out
+}
+
+// sameContent reports a change that leaves a file's content as it is: the same blob, or the same
+// bytes.
+func sameContent(old fileEntry, c Change) bool {
+	if c.Blob != "" && old.blob != "" {
+		return c.Blob == old.blob
+	}
+	if c.Content == nil && c.Blob != "" {
+		return false
+	}
+	return bytes.Equal(old.content, c.Content)
 }
 
 // isFluxKustomizationCR reports a Flux Kustomization custom resource. Saved as

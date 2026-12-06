@@ -57,6 +57,9 @@ type builder struct {
 	chainsDirty bool
 	// pending are the deployer instances to draw, by chain, with their depth.
 	pending map[string]int
+	// entriesChanged says an entry, or what a deployer applies, changed: which entries are kept,
+	// and what keeps the others from being entries, are decided again.
+	entriesChanged bool
 }
 
 // instCtx is the deployer instance being drawn.
@@ -224,11 +227,11 @@ func (b *builder) isStale(f *frag) bool {
 
 // readsChanged reports a drawing that read a token whose value changed.
 func (b *builder) readsChanged(d *drawing) bool {
-	for token, seen := range d.reads {
-		if _, ok := b.dirty[token]; !ok {
+	for _, r := range d.reads {
+		if _, ok := b.dirty[r.token]; !ok {
 			continue
 		}
-		if dirtyOnly(token) || (b.value(token) != seen && !fault(faultValueBlind)) {
+		if dirtyOnly(r.token) || (b.value(r.token) != r.value && !fault(faultValueBlind)) {
 			return true
 		}
 	}
@@ -308,8 +311,8 @@ func (b *builder) swapReads(before, after *frag) {
 			return out
 		}
 		for _, d := range f.drawings() {
-			for t := range d.reads {
-				out[t] = struct{}{}
+			for _, r := range d.reads {
+				out[r.token] = struct{}{}
 			}
 		}
 		return out
@@ -423,7 +426,7 @@ func (b *builder) applyTree(changes []Change) []string {
 		if c.Removed {
 			b.s.files = b.s.files.del(p)
 		} else {
-			b.s.files = b.s.files.set(p, newFileEntry(c.Content))
+			b.s.files = b.s.files.set(p, entryOf(c, b.s.opts.Read))
 		}
 		paths = append(paths, p)
 		b.markDirty(tokContent + p)
@@ -459,7 +462,7 @@ func (b *builder) updateFiles(changed []string) {
 		old, _ := b.s.frags.get(fragFile + p)
 		entry, present := b.s.files.get(p)
 		var next *frag
-		if present && holdsDocuments(p, entry.content) {
+		if present && (holdsDocuments(p, entry.content) || entry.unread != "") {
 			next = b.fileFrag(p, entry, old)
 		}
 		b.replaceFile(p, old, next)
@@ -590,9 +593,7 @@ func (b *builder) dropNamed(id string, obj *unstructured.Unstructured) {
 // Phase 2: kustomization directories and what each kustomization names.
 
 func (b *builder) updateBuilds(changed []string) {
-	b.renderer = manifestanalyzer.NewTreeRenderer(b.s.sortedFiles(), manifestanalyzer.TreeRenderOptions{
-		NotABuild: func(_ string, content []byte) bool { return isFluxKustomizationCR(content) },
-	})
+	b.takeRenderer(changed)
 	for _, dir := range b.refreshBuilds(changed) {
 		if b.s.builds.has(dir) && !contains(b.done, fragDecl+dir) {
 			b.replaceDecl(dir, b.declFrag(dir))
@@ -608,11 +609,31 @@ func (b *builder) updateBuilds(changed []string) {
 	}
 }
 
+// takeRenderer is the renderer of the tree after the update: the lineage's, patched with the
+// changed files, when it renders the tree before; a new one otherwise.
+func (b *builder) takeRenderer(changed []string) {
+	slot := b.old.rend
+	if slot == nil || slot.at != b.old {
+		slot = &rendererSlot{r: manifestanalyzer.NewTreeRenderer(b.s.sortedFiles(), manifestanalyzer.TreeRenderOptions{
+			NotABuild: func(_ string, content []byte) bool { return isFluxKustomizationCR(content) },
+		})}
+	} else {
+		updates := make([]manifestanalyzer.FileChange, len(changed))
+		for i, p := range changed {
+			e, held := b.s.files.get(p)
+			updates[i] = manifestanalyzer.FileChange{Path: p, Content: e.content, Removed: !held}
+		}
+		slot.r.Update(updates)
+	}
+	slot.at = b.s
+	b.s.rend = slot
+	b.renderer = slot.r
+}
+
 // refreshBuilds takes over from the renderer which directories hold a kustomization, for the
 // directories of the changed kustomization files, and returns those directories. A directory that
 // stops being a build loses what its kustomization named.
 func (b *builder) refreshBuilds(changed []string) []string {
-	builds := b.renderer.Builds()
 	var dirs []string
 	for _, p := range changed {
 		if isKustomizationFile(p) {
@@ -620,7 +641,7 @@ func (b *builder) refreshBuilds(changed []string) []string {
 		}
 	}
 	for _, dir := range dirs {
-		file, now := builds[dir]
+		file, now := b.renderer.Build(dir)
 		if b.s.builds.at(dir) == file {
 			continue
 		}

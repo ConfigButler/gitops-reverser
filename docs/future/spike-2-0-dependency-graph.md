@@ -25,10 +25,10 @@ changes over the layout corpus ([evidence](#evidence)).
 
 What the spike does not settle:
 
-- **An update still costs time proportional to the repository.** `Apply` parses, renders and
-  transforms only what a change reaches, but draws every node and edge again: 130 ms at 1,808 files.
-  Today's render check takes 4 ms for a narrow `GitTarget`. Drawing by pieces is step 0 of the
-  production plan.
+- **An update costs what its change reaches, and some changes reach a lot.** At 1,808 files, a
+  value edit takes 4 ms whatever the size of the repository. An edit to the file that declares
+  every deployer of a cluster renders that cluster's root again, which is as large as the cluster:
+  69 ms ([performance](spike/dependency-graph-performance.md#the-answer)).
 - **Half the corpus changes fall back.** They reach a gap (a chart, a plugin, a cluster input) and
   take today's conservative answer. Each gap that gets a model adds precision, never safety.
 - **The Argo CD subset has not been checked against a running repo server.** The model follows its
@@ -72,8 +72,10 @@ The API a caller uses:
 
 | Call | What it does |
 | --- | --- |
-| `New(files, opts)` | Builds a graph |
-| `(*Graph).Apply(changes)` | Returns the graph after a commit, given the files the commit changed (`Change`: a path and its new content, or its removal). The graph before stays as it was. Equal to `New` over the new tree |
+| `New(files, opts)`, `Empty(opts)` | Builds a graph; the graph of the empty tree, to apply a Git tree's entries to |
+| `(*Graph).Apply(changes)` | Returns the graph after a commit, given the files the commit changed (`Change`: a path and its new content or blob, or its removal). It draws again only the pieces whose inputs changed, and shares the rest. The graph before stays as it was. Equal to `New` over the new tree |
+| `(*Graph).WithOptions(opts)` | The same tree under other `GitTarget`s or self URLs |
+| `Nodes`, `Edges`, `Gaps`, `Files` | The whole graph, for an export or a test |
 | `(*Graph).ChangedNodes(changes)`, `Diff(before, after)` | The nodes a change names; `Diff` turns two file lists into changes |
 | `Reach(changed, graphs...)` | Everything the change can reach, walking the graphs before and after it as one |
 | `Settle(changed, before, after)` | `Reach`, stopping where a node re-renders unchanged |
@@ -213,8 +215,10 @@ deployers included, so nothing beneath it is applied by hand. "Applied by hand" 
 bootstrap of an installation; a simulation of one installation needs its actual bootstrap and its
 claims (`FluxClaim`, `ArgoCDClaim`) instead.
 
-References are resolved differently on purpose: the graph takes the nearest candidate in the tree,
-the model the candidate its entry's own build holds first. Where the two disagree a test fails.
+References are resolved differently on purpose: the graph takes the nearest candidate among the
+documents and the objects render targets produce, the model the candidate its entry's own build
+holds first. The graph does not look among what a deployer renders for itself, so a reference does
+not depend on the order deployers run in. Where the two disagree a test fails.
 
 ## Evidence
 
@@ -225,10 +229,10 @@ falls back for one `GitTarget` or one window, not for the repository.
 
 | Check | Size | Result |
 | --- | --- | --- |
-| [Described scenarios](#described-scenarios) | 79 | All pass |
+| [Described scenarios](#described-scenarios) | 81 | All pass |
 | [Generated structures](#generated-structures) | 40 by default, 2,000 on demand | All pass |
-| [Faults](#faults) | 35 | Every one caught |
-| [Change coverage over the corpus](#change-coverage-over-the-corpus) | 1,937 mutations | No miss by `Reach` or `Settle`; `Apply` equal to `New` after each |
+| [Faults](#faults) | 38 | Every one caught |
+| [Change coverage over the corpus](#change-coverage-over-the-corpus) | 1,941 mutations | No miss by `Reach` or `Settle`; `Apply` equal to `New` after each |
 | [Window pairs](#window-selection-and-the-window-model) | 36 pairs, 855 drawn pairs, 685 incoming commits | No unsafe skip |
 
 ### The output model
@@ -281,8 +285,9 @@ case.
 
 [faults_test.go](../../internal/depgraph/faults_test.go) breaks one rule at a time and requires a
 test to fail: what a build reads, what a Flux `Kustomization` or an Argo CD `Application` applies,
-where the graph stops, what `Apply` carries over from the graph before, and what the writer's
-queries promise. [faults.md](../../internal/depgraph/testdata/faults.md) names the check that catches
+where the graph stops, which pieces `Apply` takes over from the graph before (an input a piece
+read without recording it, a node or edge two pieces share), and what the writer's queries
+promise. [faults.md](../../internal/depgraph/testdata/faults.md) names the check that catches
 each. `DEPGRAPH_GEN_FAULTS=1` checks that the generator alone, with no scenario, catches the five
 for substitution, components, Argo CD's JSON manifests and plugins.
 
@@ -294,11 +299,11 @@ the layout corpus in every way the mutation generator knows, one change at a tim
 
 | | `Reach` | `Settle` |
 | --- | --- | --- |
-| Mutations | 1,937 | 1,937 |
+| Mutations | 1,941 | 1,941 |
 | Changed an output | 1,311 | 1,311 |
 | Exact: re-checks only outputs that changed | 323 | 522 |
 | Widened: re-checks some unchanged outputs too | 239 | 74 |
-| Fallback: reaches a gap the tree already had | 1,104 | 972 |
+| Fallback: reaches a gap the tree already had | 1,108 | 976 |
 | Breaks: opens a gap itself | 224 | 237 |
 | Neither changes nor re-checks anything | 47 | 132 |
 | Changed an unobserved output | 511 | 511 |
@@ -338,15 +343,15 @@ branch.
 ### Performance
 
 [The performance document](spike/dependency-graph-performance.md) has the measurements. Walking is
-free (`Reach` and `Settle` take microseconds); keeping the graph current is not. `Apply`'s counted
-work (files parsed, builds rendered, objects transformed) is the same at 10 and 100 apps
-(`TestApply_WorkDoesNotGrowWithTheRepository`), but its time still grows with the repository
-because it draws the whole graph again.
+free (`Reach` and `Settle` take microseconds). `Apply` draws the graph by pieces: what it parses,
+renders, transforms and draws is the same at 10 and 100 apps
+(`TestApply_WorkDoesNotGrowWithTheRepository`), and a value edit takes 4 ms at 10, 50 and 200
+apps.
 
 ## Next
 
-1. **Step 0 of the production plan:** drawing the graph by pieces, so that an update's time follows
-   its work ([what step 0 still needs](dependency-graph-in-production.md#step-0-finish-the-package)).
+1. **Step 1 of the production plan:** the branch worker holds the graph, and the writer reads the
+   tree through it ([the plan](dependency-graph-in-production.md#step-1-the-worker-owns-the-graph-and-the-writer-reads-through-it)).
 2. **Argo CD evidence.** Run the subset against a pinned repo server (directory parsing, filtering,
    source selection, transformed child Applications) and widen it only where the comparison agrees.
    Only the plan's applier steps (4 and 5) rely on it.
