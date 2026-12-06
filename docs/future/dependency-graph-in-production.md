@@ -11,7 +11,7 @@ Today six parts of the operator each answer a piece of one question, "what does 
 reach?", with their own approximation: a path-prefix footprint, a hand-followed read scope, a
 per-folder fan-in count, a render of every root, a token heuristic, and "everything" for a push.
 The plan makes the dependency graph the one place that answers it, kept in memory per branch
-worker and patched by the pieces each change reaches. Each step puts the graph in charge of one
+worker and updated by the pieces each change reaches. Each step puts the graph in charge of one
 decision and deletes the approximation it replaces in the same pull request. Tests, not a period
 of running both, decide whether a step is ready.
 
@@ -32,8 +32,9 @@ windows and appliers serialized or disturbed without cause.
    Running both would put two implementations on the write path for evidence that cannot decide
    the question: agreement with today's conservative answer does not prove a selective answer
    safe. The evidence that can (the output model, the window model, the faults) runs before merge.
-2. **One graph per branch worker, in memory, patched in place.** An update costs what the change
-   reaches, not what the repository holds. With the graph on the write path from the first step,
+2. **One graph per branch worker, in memory, updated by pieces.** A view is immutable: an update
+   returns a new one that shares what the change left alone, and costs what the change reaches, not
+   what the repository holds. With the graph on the write path from the first step,
    every commit pays for an update, so this is step 0 and not an optimization for later: a
    whole-graph update costs more than today's render check for a narrow `GitTarget`
    ([measurements](spike/dependency-graph-performance.md#against-todays-write-path)).
@@ -54,9 +55,12 @@ windows and appliers serialized or disturbed without cause.
 6. **A gap is an answer.** Where the graph runs out of evidence it says so, and that one decision
    takes today's conservative branch: serialize, render every root, close every window. This is
    the graph's own "I cannot prove this", not a second system running beside it.
-7. **Only the worker goroutine touches the graph.** No asynchronous builds, no snapshots handed to
-   another goroutine. With a single owner and incremental updates there is nothing to hand off.
-   `TreeRenderer` is not safe for concurrent use, and does not need to be.
+7. **Only the worker goroutine builds, updates and renders.** No asynchronous builds: with a single
+   owner and incremental updates there is nothing to hand off. `TreeRenderer` is not safe for
+   concurrent use, and does not need to be. A finished view is immutable, so a view the worker
+   publishes may be read on another goroutine, as the
+   [GUI queries](spike/dependency-graph-edit-destinations.md#graph-queries-for-a-gui) propose; a query
+   that renders goes through the worker's queue.
 
 ## The graph in the worker
 
@@ -106,7 +110,7 @@ batch rollback, refused replay, push, rejected push, fetch and reset, force-push
 parent switch, idle refresh, configuration change, observation, worker replacement) and assert
 this at each decision. Nothing is cached past the identity check.
 
-### Patching by pieces
+### Updating by pieces
 
 The [performance document](spike/dependency-graph-performance.md#what-a-flat-update-needs)
 specifies the incremental builder. In short:

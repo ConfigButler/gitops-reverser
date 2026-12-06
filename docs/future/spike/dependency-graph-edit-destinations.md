@@ -19,7 +19,8 @@ The dependency graph already draws the elements that can supply a rendered field
 document, an overlay's `images:` entry, a patch, a component, a Flux variable) and computes what an
 edit to each one would change, in which environment. What it does not yet know is which element
 supplies which field: that is field ownership, the first thing this proposal needs. With it, the
-operator can show the other places an edit could land, each with its exact consequences.
+operator can show the other places an edit could land, each with its consequences: what it
+changes, what it may change, and where the graph cannot say.
 
 Whether a person may pick one of them is a question of rights, not of mechanism. A `GitTarget` is a
 write partition; an edit lands in an element only through a target whose write scope holds the
@@ -132,9 +133,17 @@ that could carry the new value and what an edit to each would change. In the pod
 - **Everywhere** is Source plus every element that shadows it in another environment.
 
 Each row would be computed the same way, with calls the spike already has: plan the write over the
-current view, build the candidate view, and run `Settle`. The changed rendered and applied
-objects, grouped by the `GitTarget` and the deployer they belong to, are the "Changes" column. A
-gap reached on the way becomes a line of its own: "consequences past this point are not known".
+current view, build the candidate view, and run `Settle`. `Settle` selects what to re-check, and
+it may select more than changes: over the corpus it re-checks an unchanged output in 74 of 1,937
+mutations ([coverage](../spike-2-0-dependency-graph.md#change-coverage-over-the-corpus)). So the
+"Changes" column sorts the selected rendered and applied objects, grouped by the `GitTarget` and
+the deployer they belong to, into three groups:
+
+- **changes:** one view holds the object and the other does not, or both hold it with different
+  fingerprints;
+- **may change:** selected, but the views cannot show a difference, such as an object under a
+  deployer whose existence is in question;
+- **not known:** past a gap reached on the way: "consequences past this point are not known".
 
 Computing a destination needs no rights. Writing one does. The graph can show Source to anyone who
 can read the `GitTarget`; whether a save may pick it is decided by the targets in the last column.
@@ -322,10 +331,11 @@ renderings of the same data for tests; a GUI renders its own.
 
 Where the queries are served:
 
-- **From the operator,** for live state. The branch worker owns the graph. Suppliers, Neighborhood
-  and Explain read an immutable view, so the worker can publish its current view for readers on
-  other goroutines. Destinations plans and renders, and `TreeRenderer` is not safe for concurrent
-  use, so a Destinations query goes through the worker's queue like any other request. A read-only
+- **From the operator,** for live state. The branch worker owns the graph. Neighborhood and
+  Explain read an immutable view, so the worker can publish its current view for readers on other
+  goroutines. Suppliers renders (field ownership is a counterfactual render) and Destinations plans
+  and renders, and `TreeRenderer` is not safe for concurrent use, so both go through the worker's
+  queue like any other request. A read-only
   HTTP endpoint authorized by a `SubjectAccessReview` against the `GitTarget` keeps it to people
   who may read that target.
 - **From the manifest-analyzer CLI,** for a checkout. The same queries over a fresh build, with no
@@ -361,9 +371,10 @@ change.
    - a base-owned env var with no Local destination yet, with Source on the applied branch
      (admitted) and on a branch no applier reads (refused);
    - an overlay pin equal to its base, which owns the field although removing it changes nothing.
-4. **The output model as the check.** For every destination of every scenario, the environments
-   reported as changed are exactly those whose deployed output changes in the model, which runs
-   Flux's code. A destination that reports less than the model fails the test.
+4. **The output model as the check.** For every destination of every scenario, an environment
+   reported as changed changes in the model, which runs Flux's code, and an environment that changes
+   in the model is reported as changed, may change, or not known. A destination that reports less
+   than the model fails the test, and so does one that reports a change the model does not make.
 5. **A JSON export** of a view and of query answers, with a golden file per corpus fixture, so a
    GUI prototype has data before any endpoint exists.
 
@@ -389,5 +400,6 @@ change.
 - **Does Option C's synthetic namespace still earn its place?** Editing the base through a
   `podinfo-base` namespace edits the default directly; this design reaches the same file from an
   observed environment. One may be enough.
-- **What does a GUI need first?** Suppliers and Neighborhood need only the graph; Destinations needs
-  the planner and field ownership. A read-only explorer could come long before editing.
+- **What does a GUI need first?** Neighborhood and Explain need only the graph; Suppliers needs
+  field ownership; Destinations needs field ownership and the planner. A read-only explorer could
+  come long before editing.
