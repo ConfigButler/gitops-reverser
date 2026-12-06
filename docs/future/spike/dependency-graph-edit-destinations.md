@@ -1,8 +1,9 @@
 # Edit destinations: choosing where a live edit lands
 
-Status: spike idea, 2026-12-05. Nothing here is built. It belongs to
-[Spike 2.0](../spike-2-0-dependency-graph.md) and may move to `docs/future/` once the spike
-decides. It keeps the July decision in
+Status: proposal, 2026-12-05. Nothing here is built. It builds on the graph of
+[Spike 2.0](../spike-2-0-dependency-graph.md), which exists, and needs field ownership, a
+destinations planner and GUI queries, which do not ([what it needs](#what-it-needs)). It may move
+to `docs/future/` as a proposal of its own. It keeps the July decision in
 [GitTarget granularity and cross-environment edits](../../design/support-boundary/gittarget-granularity-and-cross-environment-edits.md)
 as the default and adds to it: the most local destination stays what a live edit gets, and a base
 stays writable only through a `GitTarget` of its own (that document's Option C). It builds on
@@ -14,10 +15,11 @@ Today a live edit has one destination, chosen by a fixed rule: the most local pl
 express it, or a refusal. That rule stays the default. Nobody who does not ask for something else
 sees a change.
 
-The dependency graph knows every element that supplies a rendered field (a base document, an
-overlay's `images:` entry, a patch, a component, a Flux variable) and what an edit to each one would
-change, in which environment. So the operator can show the other places an edit could land, each
-with its exact consequences.
+The dependency graph already draws the elements that can supply a rendered field (a base
+document, an overlay's `images:` entry, a patch, a component, a Flux variable) and computes what an
+edit to each one would change, in which environment. What it does not yet know is which element
+supplies which field: that is field ownership, the first thing this proposal needs. With it, the
+operator can show the other places an edit could land, each with its exact consequences.
 
 Whether a person may pick one of them is a question of rights, not of mechanism. A `GitTarget` is a
 write partition; an edit lands in an element only through a target whose write scope holds the
@@ -89,7 +91,7 @@ that door.
 
 A rendered field gets its value from a chain of elements, applied in a fixed order. The graph
 already draws most of them as nodes; what it lacks is which element supplies which field (see
-[what the spike has to build](#what-the-spike-has-to-build)).
+[what it needs](#what-it-needs)).
 
 | Element | Example | Editable by the writer today | Reach of an edit to it |
 | --- | --- | --- | --- |
@@ -106,13 +108,13 @@ already draws most of them as nodes; what it lacks is which element supplies whi
 | Helm values | `values.yaml` | no | a gap: charts are not rendered |
 
 Precedence decides which element "owns" a field: a later element that sets the field shadows an
-earlier one. The graph's existing walk already follows that order through the build. Field-level
-ownership is the new fact.
+earlier one. The graph's walk follows that order through the build, per object. Field-level
+ownership is the new fact this proposal needs.
 
 ## Destinations
 
-For one edited field, the graph lists the elements that could carry the new value and what an edit
-to each would change. In the podinfo example, after `6.6.1` in `test`:
+For one edited field, a destinations planner (to be built, on field ownership) lists the elements
+that could carry the new value and what an edit to each would change. In the podinfo example, after `6.6.1` in `test`:
 
 | Destination | Writes | Changes | Needs a target that writes |
 | --- | --- | --- | --- |
@@ -129,10 +131,10 @@ to each would change. In the podinfo example, after `6.6.1` in `test`:
 - **Source** is the element that supplies the field's current value.
 - **Everywhere** is Source plus every element that shadows it in another environment.
 
-Each row is computed the same way: plan the write over the current view, build the candidate view,
-and run `Settle`. The changed rendered and applied objects, grouped by the `GitTarget` and the
-deployer they belong to, are the "Changes" column. A gap reached on the way becomes a line of its
-own: "consequences past this point are not known".
+Each row would be computed the same way, with calls the spike already has: plan the write over the
+current view, build the candidate view, and run `Settle`. The changed rendered and applied
+objects, grouped by the `GitTarget` and the deployer they belong to, are the "Changes" column. A
+gap reached on the way becomes a line of its own: "consequences past this point are not known".
 
 Computing a destination needs no rights. Writing one does. The graph can show Source to anyone who
 can read the `GitTarget`; whether a save may pick it is decided by the targets in the last column.
@@ -334,7 +336,7 @@ A Destinations answer is a preview, tied to the view it was computed on. A save 
 names that view's tree; if the tree moved in between, the worker plans again and the answer can
 change.
 
-## What the spike has to build
+## What it needs
 
 1. **Field ownership.** For a rendered field, the element that sets it last. Kustomize's origin
    annotations name a file per object, not per field. Two methods, both on the renderer that exists:

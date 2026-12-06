@@ -230,6 +230,13 @@ records why a commit never spans `GitTarget`s (decided 2026-12-01), and
 [`decision-commitrequest-and-commitwindow.md`](future/decision-commitrequest-and-commitwindow.md)
 why `CommitRequest` and `CommitWindow` stay two kinds, why clients never declare or edit a window,
 and why the window keeps its name.
+[`spike-2-0-dependency-graph.md`](future/spike-2-0-dependency-graph.md) is the finished dependency
+graph spike (`internal/depgraph`, not called by production code): one answer to "what can this change
+reach?" across kustomize builds and the Flux and Argo CD deployers of a tree, with the rules, what is
+modeled, and the tests that hold it. [`dependency-graph-in-production.md`](future/dependency-graph-in-production.md)
+is the plan to put it on the write path one decision at a time, each step deleting the approximation
+it replaces. The spike's knowledge, performance and edit-destinations documents are in
+[`future/spike/`](future/spike/).
 [`ha-gittarget-distribution-plan.md`](future/ha-gittarget-distribution-plan.md) owns the durable
 journal, publication recovery, outage retention, and persistence/HA rollout. The branch worker
 event model owns execution semantics and the Git operation-deadline fix; its publication retry

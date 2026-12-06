@@ -2,8 +2,7 @@
 
 Status: measurements of 2026-12-04 (commit `0d657690`), with the analysis of 2026-12-05. It
 belongs to [Spike 2.0](../spike-2-0-dependency-graph.md); the plan that acts on it is
-[the dependency graph in production](../dependency-graph-in-production.md). Lessons learned on
-the way are in the [knowledge file](dependency-graph-knowledge.md#in-the-cost-measured).
+[the dependency graph in production](../dependency-graph-in-production.md).
 
 ## The question
 
@@ -44,7 +43,8 @@ go tool pprof -top -cum cpu.out
 
 The numbers below come from a 16-core devcontainer with nothing else running. The one-core rows
 use `GOMAXPROCS=1`, which is closer to a controller under a CPU limit. Update times are the median
-of five runs. `Update` in the tables is what is now `(*Graph).Apply`.
+of five runs. They were taken with `Update(prev, prevFiles, files)`, which `(*Graph).Apply(changes)`
+has since replaced. `Apply` does the same work, minus the comparison of two complete file lists.
 
 ## Results
 
@@ -64,43 +64,32 @@ Reading the table:
 - **Garbage dominates memory.** An update allocates 122 MB to keep 25 MB; on one core the
   collector's share shows in the gap between the 16-core and one-core rows.
 
-## The profile round
+## What an update reuses, and why that is safe
 
-Before commit `0d657690`, the value edit at 200 apps took 643 ms. The expectation was that renders
-were the cost. A CPU profile showed otherwise: the two builds the change reached took 32 of the
-643 ms.
+A CPU profile of the value edit at 200 apps found the renders were not the cost: the two builds the
+change reached took 32 of 643 ms, and three quarters went to resolving deployer references and
+writing applied objects out as YAML. The fixes took the update from 643 to 130 ms and the fresh
+build from 2.0 to 1.06 s; the before-and-after table is in commit `0d657690`. What an update now
+reuses:
 
-| At 200 apps | Before | After | Before, one core | After, one core |
-| --- | --- | --- | --- | --- |
-| Build | 2.0 s | 1.06 s | 2.76 s | 1.38 s |
-| Update, value edit | 643 ms | 130 ms | 832 ms | 174 ms |
-| Update, deployer edit | 736 ms | 199 ms | 964 ms | 255 ms |
-| Allocated per update | 447 MB | 122 MB | 447 MB | 122 MB |
-| Retained heap | 19.4 MB | 25.1 MB | 19.5 MB | 25.2 MB |
+- **Objects indexed by kind and name** (`builder.named`), so resolving a deployer's reference no
+  longer scans every object. The namespace check, the nearest-candidate scoring and the tie-break
+  are unchanged.
+- **No YAML for objects without a `$`** (`holdsDollar`), and one round trip for an object with one.
+- **Parsed files,** taken over when a file's bytes are unchanged (`parsedFile`, keyed by a digest of
+  the bytes).
+- **Deployer transforms,** taken over keyed by the object's content digest and `transform.key`. A
+  fault (`transform-key-without-vars`) drops the variables from that key, and the described
+  scenarios catch it.
+- **One render per build.** The plain render records what kustomize reads
+  (`TreeRenderer.RenderRecorded`). A build that reads none of the kustomizations the dye rewrites
+  skips the dyed render, which could attribute nothing.
 
-What the profile found, and what changed:
-
-- **Deployers took three quarters of an update (483 of 643 ms).** Two causes:
-  - Resolving a deployer's reference scanned every object of the tree. With 400 deployers that is
-    quadratic. Objects are now indexed by kind and name (`builder.named`); the namespace check,
-    the nearest-candidate scoring and the tie-break are unchanged.
-  - Every applied object was written out as YAML three times for Flux substitution. An object
-    with no `$` is now never written out (`holdsDollar`), and one with a `$` once.
-- **Every file was parsed again.** `Update` now takes over a file's parsed documents when its
-  bytes are unchanged (`parsedFile`, keyed by a digest of the bytes).
-- **Deployer transforms were computed again.** What a transform makes of an object depends only
-  on the object and the transform's settings, so `Update` takes it over keyed by both: the
-  object's content digest and `transform.key`. A fault (`transform-key-without-vars`) drops the
-  variables from that key, and the described scenarios catch it.
-- **Every build rendered three times.** Recording which files kustomize reads used a render of its
-  own; the plain render now records them (`TreeRenderer.RenderRecorded`). A build that reads none
-  of the kustomizations the dye rewrites skips the dyed render, which could attribute nothing.
-
-Why this reuse is safe: renders are the only thing `Update` takes over on the graph's word that
-the change does not reach them, so a missed dependency still shows as `Update` differing from
-`New` (`TestUpdateMatchesNew`, and the same check in every scenario, generated sequence and corpus
-mutation). Parsed files and transforms are keyed by content, so they are the same whatever the
-graph says and cannot hide a dependency. The retained heap grows by what they keep (19 to 25 MB).
+Renders are the only thing an update takes over on the graph's word that the change does not reach
+them, so a missed dependency still shows as `Apply` differing from `New`, which every scenario,
+generated sequence and corpus mutation checks. Parsed files and transforms are keyed by content, so
+they are the same whatever the graph says and cannot hide a dependency. The retained heap grows by
+what they keep (19 to 25 MB).
 
 ## Where an update spends its time now
 
@@ -114,9 +103,8 @@ On one core, the 174 ms value edit at 200 apps breaks down roughly as:
 | Drawing what each deployer applies (`addDeployers`) | ~45 ms | every applied object |
 | Sorting the edges and indexing them twice (`sort.Slice`, `reindex`) | ~25 ms | every edge |
 
-No hot spot is left. Every row is a pass over the whole tree: `Update` is `New` with three caches
-underneath. `ChangedNodes` adds one more whole-tree pass, because it compares two complete file
-lists byte by byte.
+No hot spot is left. Every row is a pass over the whole tree: an update is `New` with three caches
+underneath.
 
 The design reason is the check: an update that draws everything again is trivially comparable with
 `New`. That comparison stays the correctness test; it does not need to be the implementation.
