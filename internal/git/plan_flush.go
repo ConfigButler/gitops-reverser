@@ -69,9 +69,43 @@ func (w *BranchWorker) planEventsToWorktree(
 	pruneMode v1alpha3.PruneMode,
 ) (bool, []bool, error) {
 	root := worktree.Filesystem().Root()
-	scoped, err := scanRenderScope(root, base)
+	planned, err := w.planBatch(ctx, root, base, events, policy, namespaces, pruneMode,
+		func(batch *writeBatch) { w.scanLayout(ctx, batch, worktree) })
 	if err != nil {
 		return false, nil, err
+	}
+	// The flush is anchored at renderBase — spec.path, or the common ancestor of spec.path
+	// and every base it reads. The write jail (writeSubdir) is enforced inside the batch, so
+	// a planned write outside spec.path is refused even though the scan reached past it.
+	changed, err := planned.batch.flush(ctx, worktree, root, planned.scope.renderBase)
+	return changed, planned.changedBy, err
+}
+
+// plannedBatch is one GitTarget base's events folded into a write batch, in memory: nothing is
+// written until the batch is flushed. A candidate (planned_candidate.go) is the same batch, planned
+// over a scratch copy of a tree and never flushed.
+type plannedBatch struct {
+	batch *writeBatch
+	scope renderScopeResult
+	// changedBy says, per event and in order, whether that event changed the batch's tree.
+	changedBy []bool
+}
+
+// planBatch scans the GitTarget subtree at base under root, and folds the events into a write
+// batch. It reads root and writes nothing; layout, when set, is called with the batch once the
+// folder is accepted, to publish what its shape resolved to.
+func (w *BranchWorker) planBatch(
+	ctx context.Context,
+	root, base string,
+	events []Event,
+	policy *manifestanalyzer.PlacementPolicy,
+	namespaces namespacePolicy,
+	pruneMode v1alpha3.PruneMode,
+	layout func(*writeBatch),
+) (plannedBatch, error) {
+	scoped, err := scanRenderScope(root, base)
+	if err != nil {
+		return plannedBatch{}, err
 	}
 
 	// Every event in a base shares one GitTarget (events are grouped by base), so they share
@@ -81,19 +115,21 @@ func (w *BranchWorker) planEventsToWorktree(
 	batch.pruneMode = pruneMode
 	batch.target = placementTargetForEvents(events)
 	if err := batch.refusal(); err != nil {
-		return false, nil, err
+		return plannedBatch{}, err
 	}
 	// Publish what this folder's shape resolved to before folding anything in. It is a fact about
 	// the scan, so it must not depend on the events applying — or on their being applied at all,
 	// which is what makes it available to a suspended target. It runs AFTER the acceptance gate
 	// above on purpose: a folder the operator has refused to manage is one whose layout it should
 	// not be making claims about, and GitPathAccepted=False already says why.
-	w.scanLayout(ctx, batch, worktree)
+	if layout != nil {
+		layout(batch)
+	}
 	// The one write-plan precondition that is not about the folder at all, which is why it is
 	// raised AFTER the layout is published: the folder is fine and its shape is still worth
 	// reporting; what is wrong is the configuration pointed at it.
 	if err := batch.sourceNamespaceRefusal(); err != nil {
-		return false, nil, err
+		return plannedBatch{}, err
 	}
 	// Before the first event is folded in, not as they are reached: an upsert that refuses aborts
 	// the batch, and a DELETE queued behind it would never be seen by the eligibility evidence the
@@ -106,15 +142,11 @@ func (w *BranchWorker) planEventsToWorktree(
 	for i, event := range events {
 		batch.beginEvent()
 		if err := batch.applyEvent(ctx, event); err != nil {
-			return false, nil, err
+			return plannedBatch{}, err
 		}
 		changedBy[i] = batch.eventChanged()
 	}
-	// The flush is anchored at renderBase — spec.path, or the common ancestor of spec.path
-	// and every base it reads. The write jail (writeSubdir) is enforced inside the batch, so
-	// a planned write outside spec.path is refused even though the scan reached past it.
-	changed, err := batch.flush(ctx, worktree, root, scoped.renderBase)
-	return changed, changedBy, err
+	return plannedBatch{batch: batch, scope: scoped, changedBy: changedBy}, nil
 }
 
 // countDeleteEvents counts the events in a batch that remove a document.
@@ -1732,16 +1764,7 @@ func (wb *writeBatch) flush(ctx context.Context, worktree *gogit.Worktree, root,
 	// write-fan-in = 1 rule (never write a live change through into context shared by more
 	// than one render root). See
 	// docs/design/support-boundary/gittarget-granularity-and-cross-environment-edits.md §1.
-	if err := wb.ignoreShadowPrecondition(); err != nil {
-		return false, err
-	}
-	if err := wb.pathScopePrecondition(); err != nil {
-		return false, err
-	}
-	if err := wb.fanInPrecondition(); err != nil {
-		return false, err
-	}
-	if err := wb.renderPrecondition(); err != nil {
+	if err := wb.preconditions(); err != nil {
 		return false, err
 	}
 	logger := log.FromContext(ctx)
@@ -1767,6 +1790,21 @@ func (wb *writeBatch) flush(ctx context.Context, worktree *gogit.Worktree, root,
 	// above, or failed mid-write, publishes nothing.
 	wb.publishDocumentTally(ctx)
 	return changed, nil
+}
+
+// preconditions are the write-plan checks every flush passes before it touches a byte, and every
+// candidate passes before it is compared (planned_candidate.go).
+func (wb *writeBatch) preconditions() error {
+	if err := wb.ignoreShadowPrecondition(); err != nil {
+		return err
+	}
+	if err := wb.pathScopePrecondition(); err != nil {
+		return err
+	}
+	if err := wb.fanInPrecondition(); err != nil {
+		return err
+	}
+	return wb.renderPrecondition()
 }
 
 // ignoreShadowPrecondition tests every planned write in the batch — a created or edited
