@@ -47,7 +47,11 @@ func coverageFiles(tree map[string]string) []manifestedit.FileContent {
 // changedNodes is Graph.ChangedNodes between two lists of files, for a test that holds no graph of
 // the tree before: ChangedNodes reads nothing of the graph but its tree.
 func changedNodes(before, after []manifestedit.FileContent) []string {
-	return (&Graph{tree: contentByPath(before)}).ChangedNodes(Diff(before, after))
+	s := emptyState()
+	for _, f := range before {
+		s.files = s.files.set(filepathToSlash(f.Path), newFileEntry(f.Content))
+	}
+	return (&Graph{st: s}).ChangedNodes(Diff(before, after))
 }
 
 // ReadTreeFiles reads every regular file under root as slash, root-relative FileContent,
@@ -76,8 +80,8 @@ func ReadTreeFiles(fsys fs.FS) ([]manifestedit.FileContent, error) {
 
 // incomplete is the sorted, distinct reasons of a graph's gaps: what the exports summarize.
 func incomplete(g *Graph) []string {
-	out := make([]string, 0, len(g.Gaps))
-	for _, gap := range g.Gaps {
+	out := make([]string, 0, len(g.Gaps()))
+	for _, gap := range g.Gaps() {
 		out = append(out, gap.Reason)
 	}
 	sort.Strings(out)

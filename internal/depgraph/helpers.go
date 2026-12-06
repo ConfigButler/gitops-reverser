@@ -232,8 +232,6 @@ const (
 	faultNoEntryReads = "no-entry-reads"
 	// faultNoGeneratedSet treats a generated kustomization's members as unrelated objects.
 	faultNoGeneratedSet = "no-generated-set"
-	// faultStaleRenders lets Apply reuse a build only a provenance edge reaches.
-	faultStaleRenders = "stale-renders"
 	// faultNoRenderTargetStatus forgets that an included build's outputs exist only as a root.
 	faultNoRenderTargetStatus = "no-render-target-status"
 	// faultNoWholeFileRouting draws a whole-file read from the file alone, not its documents.
@@ -248,7 +246,8 @@ const (
 	faultPluginPathOnly = "plugin-path-only"
 	// faultNoComponentBuild forgets what a build with appended components reads.
 	faultNoComponentBuild = "no-component-build"
-	// faultTransformKeyWithoutVars keys a carried transform without the variables it substitutes.
+	// faultTransformKeyWithoutVars takes over what a transform made of an object without comparing the
+	// variables it substitutes.
 	faultTransformKeyWithoutVars = "transform-key-without-vars"
 	// faultDetectedTypeFirst lets what a folder holds win over a source's explicit directory type.
 	faultDetectedTypeFirst = "detected-type-first"
@@ -286,6 +285,16 @@ const (
 	faultEveryGapUnknown = "every-gap-unknown"
 	// faultRootsIgnoreGaps answers RootsReached as complete whatever gap the change reaches.
 	faultRootsIgnoreGaps = "roots-ignore-gaps"
+	// faultUnrecordedLookup records a lookup by kind and name only when it finds something.
+	faultUnrecordedLookup = "unrecorded-lookup"
+	// faultUnrecordedListing forgets that listing a directory reads which files it holds.
+	faultUnrecordedListing = "unrecorded-listing"
+	// faultSharedEdgeDropped takes a node or an edge out of the graph when any one of the pieces
+	// that draw it goes.
+	faultSharedEdgeDropped = "shared-edge-dropped"
+	// faultValueBlind takes a piece over when an input it read changed value, as long as the input
+	// has one.
+	faultValueBlind = "value-blind"
 )
 
 //nolint:gochecknoglobals // a test hook: only TestFaultsAreCaught sets it, one fault at a time

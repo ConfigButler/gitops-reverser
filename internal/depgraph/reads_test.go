@@ -104,9 +104,8 @@ func listedInputs(g *Graph, build string) map[string]struct{} {
 	for len(queue) > 0 {
 		cur := queue[0]
 		queue = queue[1:]
-		for _, i := range g.in[cur] {
-			e := g.Edges[i]
-			if strings.Contains(e.Evidence, "(recorded)") || g.Nodes[e.From] == KindDeployer {
+		for _, e := range g.inEdges(cur) {
+			if strings.Contains(e.Evidence, "(recorded)") || g.Nodes()[e.From] == KindDeployer {
 				continue
 			}
 			if _, ok := seen[e.From]; !ok {

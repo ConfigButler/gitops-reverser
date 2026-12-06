@@ -54,18 +54,18 @@ func (g *Graph) ReadScope(target string) Answer {
 	}
 	files := map[string]struct{}{}
 	var unknown []Gap
-	for _, root := range g.roots {
+	for _, root := range g.roots() {
 		if !pathWithin(root, t.Path) {
 			continue
 		}
-		r := g.renders[root]
+		r := g.renderOf(root)
 		for _, f := range r.reads.Files {
 			files[f] = struct{}{}
 		}
 		unknown = append(unknown, g.buildGaps(root)...)
 	}
 	if fault(faultEveryGapUnknown) {
-		unknown = g.Gaps
+		unknown = g.Gaps()
 	}
 	return Answer{Items: sortedKeys(files), Unknown: distinctGaps(unknown)}
 }
@@ -79,8 +79,8 @@ func (g *Graph) ReadScope(target string) Answer {
 func (g *Graph) RenderRootsReading(file string) Answer {
 	var roots []string
 	var unknown []Gap
-	for _, root := range g.roots {
-		r := g.renders[root]
+	for _, root := range g.roots() {
+		r := g.renderOf(root)
 		if slices.Contains(r.reads.Files, file) {
 			roots = append(roots, root)
 			continue
@@ -106,7 +106,7 @@ func RootsReached(changed []string, graphs ...*Graph) Answer {
 	reached, gaps := Reach(changed, graphs...)
 	isRoot := map[string]struct{}{}
 	for _, g := range graphs {
-		for _, root := range g.roots {
+		for _, root := range g.roots() {
 			isRoot[root] = struct{}{}
 		}
 	}
@@ -139,23 +139,34 @@ func (g *Graph) buildGaps(root string) []Gap {
 	buildID := string(KindBuild) + ":" + root
 	builds := map[string]struct{}{buildID: {}}
 	for _, n := range g.Sources(buildID, EdgeReads) {
-		if g.Nodes[n] == KindBuild {
+		if g.Kind(n) == KindBuild {
 			builds[n] = struct{}{}
 		}
 	}
 	var out []Gap
-	for _, gap := range g.Gaps {
+	for _, gap := range g.GapsReached(sortedKeys(builds)) {
 		failure := strings.Contains(gap.Reason, " fails: ")
-		if contains(builds, gap.Node) && (!failure || !fault(faultFailedReadsComplete)) {
+		if !failure || !fault(faultFailedReadsComplete) {
 			out = append(out, gap)
 		}
 	}
 	return out
 }
 
+// roots are the render targets: the builds kustomize is invoked on, sorted.
+func (g *Graph) roots() []string { return g.st.roots.keys() }
+
+// renderOf is what a build rendered and read.
+func (g *Graph) renderOf(key string) *renderResult {
+	if f := g.st.frags.at(fragRender + key); f != nil {
+		return f.res
+	}
+	return &renderResult{}
+}
+
 // target is the GitTarget of the graph's options with the given name.
 func (g *Graph) target(name string) (Target, bool) {
-	for _, t := range g.opts.Targets {
+	for _, t := range g.st.opts.Targets {
 		if t.Name == name {
 			return t, true
 		}

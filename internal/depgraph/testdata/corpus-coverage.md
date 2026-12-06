@@ -38,9 +38,9 @@ run names each mutation that missed.
 | [3-expanded/flux-resourceset-pull-requests](3-expanded/flux-resourceset-pull-requests.md) | 17 | 8 | 0 | 0 | 16 | 1 | 0 | 0 | 8 | 4 of 12 |
 | [4-machine-written/flux-image-automation](4-machine-written/flux-image-automation.md) | 90 | 87 | 14 | 24 | 28 | 24 | 0 | 0 | 25 | 111 of 284 |
 | [5-opaque/sops-encrypted](5-opaque/sops-encrypted.md) | 65 | 49 | 23 | 15 | 0 | 24 | 3 | 0 | 4 | 38 of 138 |
-| [6-hostile/mixed-and-hostile](6-hostile/mixed-and-hostile.md) | 108 | 9 | 0 | 0 | 83 | 11 | 14 | 0 | 9 | 2 of 11 |
-| **Total** | 1937 | 1311 | 323 | 239 | 1104 | 224 | 47 | 0 | 511 | 3405 of 7867 |
-| Total, settled by re-rendering | 1937 | 1311 | 522 | 74 | 972 | 237 | 132 | 0 | 511 | 699 of 5161 |
+| [6-hostile/mixed-and-hostile](6-hostile/mixed-and-hostile.md) | 112 | 9 | 0 | 0 | 87 | 11 | 14 | 0 | 9 | 2 of 11 |
+| **Total** | 1941 | 1311 | 323 | 239 | 1108 | 224 | 47 | 0 | 511 | 3405 of 7867 |
+| Total, settled by re-rendering | 1941 | 1311 | 522 | 74 | 976 | 237 | 132 | 0 | 511 | 699 of 5161 |
 
 The settled row traverses the same mutations with `Settle`: the reached builds are rendered in
 both revisions, and the walk stops at every object that came out the same. A settled object

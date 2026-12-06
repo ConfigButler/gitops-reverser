@@ -189,7 +189,7 @@ func TestRenderRootsReading_FailingRootAnywhereLeavesFanInUnproven(t *testing.T)
 		tree["clusters/staging/apps.yaml"] = queryDeployer("web-staging", "./apps/web/staging", "      bad-name: x\n") +
 			"---\n" + queryDeployer("api", "./apps/api", "")
 	})
-	require.NotEmpty(t, deployerGap.Gaps)
+	require.NotEmpty(t, deployerGap.Gaps())
 	assert.True(t, deployerGap.RenderRootsReading("apps/web/staging/replicas.yaml").AtMostOne())
 }
 
@@ -209,7 +209,7 @@ func TestRootsReached_WhatAChangeMakesToRenderAgain(t *testing.T) {
 	}
 	for _, c := range cases {
 		after := g.Apply([]Change{{Path: c.file, Content: []byte(strings.Replace(
-			string(g.tree[c.file]), c.from, c.to, 1))}})
+			string(g.st.files.at(c.file).content), c.from, c.to, 1))}})
 		a := RootsReached(g.ChangedNodes(Diff(before, after.Files())), g, after)
 		assert.True(t, a.Complete(), "%s: %v", c.file, a.Unknown)
 		assert.Equal(t, c.roots, a.Items, c.file)

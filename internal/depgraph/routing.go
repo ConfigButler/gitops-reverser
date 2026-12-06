@@ -73,40 +73,21 @@ func crossObjectFeatures(raw []byte) []string {
 	return out
 }
 
-// routeDocuments draws, for every document, the dependency its provenance edges do not carry.
-func (b *builder) routeDocuments() {
-	for _, d := range b.docs {
-		for _, r := range b.fileReads[d.file] {
+// routeFile draws, for every document of a file, the dependency its provenance edges do not carry.
+func (b *builder) routeFile(p string) {
+	docs := b.docsOfFile(p)
+	reads := b.fileReadsOf(p)
+	for _, d := range docs {
+		for _, r := range reads {
 			build := b.g.node(KindBuild, r.entry)
 			if r.field != "resources" {
 				b.g.edge(d.id, build, EdgeMayInfluence, r.field+" (read for its content)")
 				continue
 			}
-			for _, dir := range b.crossObjectChain(r.entry) {
-				b.g.edge(d.id, b.g.node(KindBuild, dir), EdgeMayInfluence,
-					"resources, through "+dir+" ("+strings.Join(b.crossObjectFeatures(dir), ", ")+")")
+			for _, link := range b.chainOf(r.entry) {
+				b.g.edge(d.id, b.g.node(KindBuild, link.dir), EdgeMayInfluence,
+					"resources, through "+link.dir+" ("+strings.Join(link.features, ", ")+")")
 			}
-		}
-	}
-}
-
-// routeWholeFileReads draws, for a file a consumer reads as a whole (a patch kustomize recorded
-// reading, a chart template, a values file), the same edge from each document in it. A change to
-// one document of a file is named by the document, not the file (ChangedNodes), so an edge from
-// the file alone would never be walked. A file read as resources is not read whole: its
-// documents are routed by provenance (routeDocuments).
-func (b *builder) routeWholeFileReads() {
-	if fault(faultNoWholeFileRouting) {
-		return
-	}
-	edges := append([]Edge(nil), b.g.Edges...)
-	for _, e := range edges {
-		file, isFile := strings.CutPrefix(e.From, string(KindFile)+":")
-		if !isFile || e.Kind == EdgeContains || len(b.fileDocs[file]) == 0 || isResourceRead(e) {
-			continue
-		}
-		for _, d := range b.fileDocs[file] {
-			b.g.edge(d, e.To, e.Kind, e.Evidence+" (the file is read whole)")
 		}
 	}
 }
@@ -114,6 +95,36 @@ func (b *builder) routeWholeFileReads() {
 // isResourceRead reports an edge of a file a build reads as resources.
 func isResourceRead(e Edge) bool {
 	return e.Kind == EdgeReads && (e.Evidence == "resources" || e.Evidence == "crds" || e.Evidence == "components")
+}
+
+// chainLink is one build of a crossObjectChain, with its cross-object features.
+type chainLink struct {
+	dir      string
+	features []string
+}
+
+// chainOf is crossObjectChain of a build, read as an input.
+func (b *builder) chainOf(dir string) []chainLink {
+	v := b.s.chains.at(dir)
+	b.g.read(tokChain+dir, v)
+	if v == "" {
+		return nil
+	}
+	var out []chainLink
+	for _, part := range strings.Split(v, "\x00") {
+		d, features, _ := strings.Cut(part, "\x01")
+		out = append(out, chainLink{dir: d, features: strings.Split(features, "\x02")})
+	}
+	return out
+}
+
+// chainValue is crossObjectChain of a build, with the features of each link, as a token value.
+func (b *builder) chainValue(dir string) string {
+	var parts []string
+	for _, d := range b.crossObjectChain(dir) {
+		parts = append(parts, d+"\x01"+strings.Join(b.crossObjectFeatures(d), "\x02"))
+	}
+	return joined(parts)
 }
 
 // crossObjectChain lists the builds on the way from dir to every root, dir included, that have
@@ -136,7 +147,7 @@ func (b *builder) crossObjectChain(dir string) []string {
 			out = append(out, cur)
 			continue
 		}
-		for _, r := range b.readers[cur] {
+		for _, r := range b.s.readers.at(cur) {
 			if r.field == "resources" || r.field == "components" {
 				queue = append(queue, r.entry)
 			}
@@ -164,13 +175,13 @@ func (b *builder) crossObjectFeatures(dir string) []string {
 			return
 		}
 		seen[cur] = struct{}{}
-		for _, f := range b.crossObject[cur] {
+		for _, f := range b.s.cross.at(cur) {
 			out = append(out, via+f)
 		}
 		if fault(faultShallowComponents) && cur != dir {
 			return
 		}
-		for _, c := range b.componentsOf[cur] {
+		for _, c := range b.s.components.at(cur) {
 			visit(c, "component "+c+": ")
 		}
 	}
@@ -224,8 +235,8 @@ func (b *builder) origins(dir string, objects []manifestanalyzer.RenderedEvidenc
 // the file itself when it holds none.
 func (b *builder) originCandidates(ro manifestanalyzer.RenderedEvidence) []string {
 	var out []string
-	for _, d := range b.docs {
-		if d.file == ro.OriginPath && qualifiedKind(d.obj) == qualifiedKind(ro.Object) {
+	for _, d := range b.docsOfFile(ro.OriginPath) {
+		if qualifiedKind(d.obj) == qualifiedKind(ro.Object) {
 			out = append(out, d.id)
 		}
 	}
@@ -242,10 +253,7 @@ func (b *builder) traceOrigins(dir string, files map[string]struct{}) map[string
 	replace := map[string][]byte{}
 	for file := range files {
 		var parts []string
-		for _, d := range b.docs {
-			if d.file != file {
-				continue
-			}
+		for _, d := range b.docsOfFile(file) {
 			dyed := d.obj.DeepCopy()
 			annotations := dyed.GetAnnotations()
 			if annotations == nil {
@@ -282,49 +290,54 @@ func stripProvenance(obj *unstructured.Unstructured) *unstructured.Unstructured 
 	return out
 }
 
-// addTargets draws each GitTarget the caller names, with what changes how it reads its folder.
-func (b *builder) addTargets() {
-	for _, t := range b.opts.Targets {
-		dir := strings.Trim(t.Path, "/")
-		if dir == "" {
-			dir = "."
-		}
-		target := b.g.node(KindTarget, t.Name)
-		b.g.edge(b.g.node(KindFile, dir+"/"), target, EdgeControlsDiscovery,
-			"a file appearing or going away under the folder")
-		ignore := manifestanalyzer.GitTargetIgnoreFileName
-		if dir != "." {
-			ignore = dir + "/" + ignore
-		}
-		b.g.edge(b.g.node(KindFile, ignore), target, EdgeControlsDiscovery, "the root .gittargetignore")
+// target draws a GitTarget the caller names, with what changes how it reads its folder.
+func (b *builder) target(t Target) {
+	dir := strings.Trim(t.Path, "/")
+	if dir == "" {
+		dir = "."
+	}
+	target := b.g.node(KindTarget, t.Name)
+	b.g.edge(b.g.node(KindFile, dir+"/"), target, EdgeControlsDiscovery,
+		"a file appearing or going away under the folder")
+	ignore := manifestanalyzer.GitTargetIgnoreFileName
+	if dir != "." {
+		ignore = dir + "/" + ignore
+	}
+	b.g.edge(b.g.node(KindFile, ignore), target, EdgeControlsDiscovery, "the root .gittargetignore")
+}
+
+// unconsumedSig is what decides the gap of a file of documents: whether anything reads it.
+func (b *builder) unconsumedSig(file string) string {
+	docs := b.fileDocsOf(file)
+	b.g.read(tokTargets, targetsValue(b.s.opts.Targets))
+	b.g.read(tokOut+file, "")
+	return boolValue(b.consumed(file, docs)) + joined(docs)
+}
+
+// unconsumed records a gap at a file of documents that no build, deployer or GitTarget is known
+// to read. The graph cannot say what applies such a file, so it cannot say what a change to it
+// leaves alone. It reads the graph assembled from every other piece.
+func (b *builder) unconsumed(file string) {
+	docs := b.s.fileDocs(file)
+	if len(docs) == 0 || b.consumed(file, docs) {
+		return
+	}
+	reason := fmt.Sprintf("%s: no build, deployer or GitTarget is known to read it", file)
+	b.g.gapf(b.g.node(KindFile, file), "%s", reason)
+	for _, d := range docs {
+		b.g.gapf(d, "%s", reason)
 	}
 }
 
-// addUnconsumed records a gap for every file of documents that no build, deployer or GitTarget
-// is known to read. The graph cannot say what applies such a file, so it cannot say what a
-// change to it leaves alone. It runs after reindex, since it reads the edges.
-func (b *builder) addUnconsumed() {
-	for _, file := range sortedKeys(b.fileDocs) {
-		if b.consumed(file) {
-			continue
-		}
-		reason := fmt.Sprintf("%s: no build, deployer or GitTarget is known to read it", file)
-		b.g.gapf(b.g.node(KindFile, file), "%s", reason)
-		for _, d := range b.fileDocs[file] {
-			b.g.gapf(d, "%s", reason)
-		}
-	}
-}
-
-func (b *builder) consumed(file string) bool {
-	for _, t := range b.opts.Targets {
+func (b *builder) consumed(file string, docs []string) bool {
+	for _, t := range b.s.opts.Targets {
 		if dir := strings.Trim(t.Path, "/"); dir == "" || dir == "." || under(file, dir) {
 			return true
 		}
 	}
-	for _, id := range append([]string{b.g.node(KindFile, file)}, b.fileDocs[file]...) {
-		for _, i := range b.g.out[id] {
-			if b.g.Edges[i].Kind != EdgeContains {
+	for _, id := range append([]string{string(KindFile) + ":" + file}, docs...) {
+		for _, e := range b.s.out.at(id) {
+			if e.Kind != EdgeContains {
 				return true
 			}
 		}

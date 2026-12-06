@@ -108,7 +108,7 @@ func measureOptions() Options {
 func TestMeasureRepo(t *testing.T) {
 	files := measureRepo(3, 2, false)
 	g := New(files, measureOptions())
-	require.Empty(t, g.Gaps)
+	require.Empty(t, g.Gaps())
 	after := oneValueChange(files)
 	reached, gaps := Reach(changedNodes(files, after), g, New(after, measureOptions()))
 	require.Empty(t, gaps)
@@ -123,7 +123,7 @@ func TestMeasureRepo(t *testing.T) {
 
 	multi := measureRepo(1, 3, true)
 	traced := 0
-	for _, e := range New(multi, measureOptions()).Edges {
+	for _, e := range New(multi, measureOptions()).Edges() {
 		if e.Evidence == "origin (traced)" {
 			traced++
 		}
@@ -142,21 +142,15 @@ func TestApply_CarriesWhatTheChangeLeavesAlone(t *testing.T) {
 	assert.Empty(t, graphDiff(u, New(after, measureOptions())))
 
 	changedFile := "apps/app-000/base/app-000-cm-000.yaml"
-	for p, parsed := range u.parsed {
-		require.NotEmpty(t, parsed.docs, p)
-		same := parsed.docs[0].obj == g.parsed[p].docs[0].obj
-		assert.Equal(t, p != changedFile, same, "%s parsed again: %t", p, !same)
-	}
-	var fresh int
-	for key, tr := range u.transforms {
-		if was, ok := g.transforms[key]; ok {
-			assert.Same(t, was.eff, tr.eff, key)
-		} else {
-			fresh++
+	var redrawn []string
+	u.st.frags.each(func(ref string, f *frag) {
+		if g.st.frags.at(ref) != f && strings.HasPrefix(ref, fragFile) {
+			redrawn = append(redrawn, ref)
 		}
-	}
-	assert.Equal(t, 2, fresh, "the changed ConfigMap, as the staging and the production deployer apply it")
-	assert.Len(t, u.transforms, len(g.transforms))
+	})
+	assert.Equal(t, []string{fragFile + changedFile}, redrawn, "only the changed file is parsed again")
+	assert.Equal(t, 2, u.Work().ObjectsTransformed,
+		"the changed ConfigMap, as the staging and the production deployer apply it")
 }
 
 // holdsDollar decides whether an object is written out for substitution at all: it must see a "$"
@@ -283,7 +277,7 @@ func measureRow(apps int, files []manifestedit.FileContent) string {
 	oneApp := timeRenderCheck(files, after, "apps/app-000/")
 	runtime.KeepAlive(g)
 	return fmt.Sprintf("| %d | %d | %d | %d | %s | %.1f MB | %s | %s | %.0f MB | %s | %s | %s |", apps, len(files),
-		len(g.Nodes), len(g.Edges), build.Round(time.Millisecond), float64(retained)/(1<<20),
+		len(g.Nodes()), len(g.Edges()), build.Round(time.Millisecond), float64(retained)/(1<<20),
 		valueEdit.Round(time.Millisecond), deployer.Round(time.Millisecond), float64(allocated)/(1<<20),
 		settleTook.Round(time.Microsecond), today.Round(time.Millisecond), oneApp.Round(time.Millisecond))
 }

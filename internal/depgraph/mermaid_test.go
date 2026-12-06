@@ -86,13 +86,13 @@ type mermaidWriter struct {
 func WriteMermaid(g *Graph, view View) []byte {
 	w := &mermaidWriter{
 		g:       g,
-		nodes:   make(map[string]NodeKind, len(g.Nodes)),
+		nodes:   make(map[string]NodeKind, len(g.Nodes())),
 		ids:     map[string]string{},
 		mark:    map[string]string{},
 		fileBox: map[string][]string{},
 		outBox:  map[string][]string{},
 	}
-	for id, k := range g.Nodes {
+	for id, k := range g.Nodes() {
 		w.nodes[id] = k
 	}
 	w.markView(view)
@@ -252,8 +252,7 @@ func (w *mermaidWriter) label(id string) string {
 // unmodelled reads a build's self-edge, which lists the kustomize features the analyzer does not
 // model. The drawing shows it on the build instead of as a loop.
 func (w *mermaidWriter) unmodelled(id string) string {
-	for _, i := range w.g.out[id] {
-		e := w.g.Edges[i]
+	for _, e := range w.g.outEdges(id) {
 		if e.To == id {
 			return strings.TrimPrefix(e.Evidence, "unmodelled: ")
 		}
@@ -289,7 +288,7 @@ type mermaidEdge struct {
 
 func (w *mermaidWriter) writeEdges() {
 	merged := map[[2]string]*mermaidEdge{}
-	for _, e := range w.g.Edges {
+	for _, e := range w.g.Edges() {
 		from, to, ok := w.endpoints(e)
 		if !ok {
 			continue
