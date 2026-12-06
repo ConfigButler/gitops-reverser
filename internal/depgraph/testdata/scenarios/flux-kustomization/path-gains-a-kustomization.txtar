@@ -1,0 +1,48 @@
+A Flux path gains a kustomization
+Without one, Flux applies every manifest under the path. A kustomization listing only a.yaml
+replaces that: b goes away.
+-- options --
+self: https://example.org/self.git
+-- expect --
+changed: flux-system/app|ConfigMap|prod|b
+unchanged: flux-system/app|ConfigMap|prod|a
+fallback: no
+-- clusters/prod/sync.yaml --
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: self
+  namespace: flux-system
+spec:
+  url: https://example.org/self.git
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: app
+  namespace: flux-system
+spec:
+  path: ./app
+  sourceRef:
+    kind: GitRepository
+    name: self
+    namespace: flux-system
+  targetNamespace: prod
+-- app/a.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: a
+data:
+  color: blue
+-- app/b.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: b
+data:
+  color: blue
+-- commit: app/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [a.yaml]

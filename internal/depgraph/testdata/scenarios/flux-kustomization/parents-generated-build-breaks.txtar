@@ -1,0 +1,55 @@
+A file that breaks the generated kustomization a parent applies
+The parent applies a folder without a kustomization, which holds the child Kustomization. A new
+file there that Flux cannot decode fails the parent's build: the child is no longer applied by it,
+and it does not become applied by hand either.
+-- options --
+self: https://example.org/self.git
+-- expect --
+changed: flux-system/parent|!error
+changed: flux-system/parent > Kustomization.kustomize.toolkit.fluxcd.io/alpha/child|ConfigMap
+unchanged: children/child.yaml#
+fallback: yes
+-- clusters/c/repo.yaml --
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: self
+  namespace: flux-system
+spec:
+  url: https://example.org/self.git
+-- clusters/c/parent.yaml --
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: parent
+  namespace: flux-system
+spec:
+  path: ./children
+  sourceRef:
+    kind: GitRepository
+    name: self
+    namespace: flux-system
+  targetNamespace: alpha
+-- children/child.yaml --
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: child
+  namespace: flux-system
+spec:
+  path: ./leaf
+  sourceRef:
+    kind: GitRepository
+    name: self
+    namespace: flux-system
+-- leaf/cm.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: leaf
+data:
+  color: blue
+-- commit: children/broken.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [child.yaml]

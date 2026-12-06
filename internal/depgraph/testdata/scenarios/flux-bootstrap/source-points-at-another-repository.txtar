@@ -1,0 +1,106 @@
+The bootstrap's GitRepository points at another repository
+The cluster root's bootstrap Kustomization applies the root from its GitRepository. When the URL
+changes, the bootstrap applies some other tree, so none of what it applied from this one, its
+children included, is known any more, and the build apps, which its child applied, is applied by
+nobody: it becomes an entry of its own, with the Kustomization it holds. The source reaches
+every object the bootstrap applies, so the change reaches the child that kept apps from being an
+entry: the binding decides whether each object exists, not only what the deployer reads. The
+new entry reads a source of its own, so nothing else reaches it.
+-- options --
+self: https://example.org/self.git
+-- expect --
+changed: unobserved:build:clusters/prod > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system
+changed: deployed:build:apps > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/web|ConfigMap||web
+fallback: yes
+-- clusters/prod/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [flux-system, apps.yaml]
+-- clusters/prod/flux-system/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [namespace.yaml, sync.yaml]
+-- clusters/prod/flux-system/namespace.yaml --
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: flux-system
+-- clusters/prod/flux-system/sync.yaml --
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: flux-system
+  namespace: flux-system
+spec:
+  url: https://example.org/self.git
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: flux-system
+  namespace: flux-system
+spec:
+  path: ./clusters/prod
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+-- clusters/prod/apps.yaml --
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: apps
+  namespace: flux-system
+spec:
+  path: ./apps
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+-- apps/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [source.yaml, web-ks.yaml]
+-- apps/source.yaml --
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: app-source
+  namespace: flux-system
+spec:
+  url: https://example.org/self.git
+-- apps/web-ks.yaml --
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: web
+  namespace: flux-system
+spec:
+  path: ./web
+  sourceRef:
+    kind: GitRepository
+    name: app-source
+-- web/web.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: web
+data:
+  color: red
+-- commit: clusters/prod/flux-system/sync.yaml --
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: flux-system
+  namespace: flux-system
+spec:
+  url: https://example.org/elsewhere.git
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: flux-system
+  namespace: flux-system
+spec:
+  path: ./clusters/prod
+  sourceRef:
+    kind: GitRepository
+    name: flux-system

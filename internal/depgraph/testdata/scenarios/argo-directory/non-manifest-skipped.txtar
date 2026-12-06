@@ -1,0 +1,44 @@
+A YAML file that is not a manifest, then looks like one
+A YAML file in a directory source that decodes to no object and holds no manifest header is
+skipped: editing it changes nothing (commit 1). Once it holds "apiVersion:", "kind:" and
+"metadata:" without decoding, it fails the generation (commit 2). The graph cannot tell which
+edits of a skipped file matter, so each reaches every object the Application applies.
+-- options --
+self: https://example.org/self.git
+-- expect --
+unchanged: ConfigMap|shop|first
+fallback: no
+-- expect 2 --
+changed: |!error
+changed: ConfigMap|shop|first
+fallback: no
+-- app.yaml --
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: app
+  namespace: argocd
+spec:
+  source:
+    repoURL: https://example.org/self.git
+    path: manifests
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: shop
+-- manifests/a.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: first
+data:
+  color: red
+-- manifests/values.yaml --
+- color
+- red
+-- commit: manifests/values.yaml --
+- color
+- blue
+-- commit 2: manifests/values.yaml --
+- apiVersion: v1
+- kind: ConfigMap
+- metadata: {}

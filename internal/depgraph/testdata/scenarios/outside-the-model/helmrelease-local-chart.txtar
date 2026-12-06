@@ -1,0 +1,47 @@
+A HelmRelease renders a chart from this tree
+The graph does not render charts. A template change reaches the release, an opaque output with a
+gap: the caller checks in full.
+-- options --
+self: https://example.org/self.git
+-- expect --
+changed: unobserved:
+fallback: yes
+-- release.yaml --
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: self
+  namespace: flux-system
+spec:
+  url: https://example.org/self.git
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: web
+  namespace: flux-system
+spec:
+  chart:
+    spec:
+      chart: ./charts/web
+      sourceRef:
+        kind: GitRepository
+        name: self
+-- charts/web/Chart.yaml --
+apiVersion: v2
+name: web
+version: 0.1.0
+-- charts/web/templates/cm.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: web
+data:
+  color: blue
+-- commit: charts/web/templates/cm.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: web
+data:
+  color: green

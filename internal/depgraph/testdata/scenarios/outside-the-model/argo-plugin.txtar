@@ -1,0 +1,44 @@
+An Application renders through a plugin
+Its inputs are unknown; any change that reaches it falls back.
+-- options --
+self: https://example.org/self.git
+-- expect --
+changed: unobserved:argo.yaml
+fallback: yes
+-- argo.yaml --
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: web
+  namespace: argocd
+spec:
+  source:
+    repoURL: https://example.org/self.git
+    path: web
+    plugin:
+      name: render
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: shop
+-- web/cm.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: web
+data:
+  color: blue
+-- commit: argo.yaml --
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: web
+  namespace: argocd
+spec:
+  source:
+    repoURL: https://example.org/self.git
+    path: web
+    plugin:
+      name: render-v2
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: shop

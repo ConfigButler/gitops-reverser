@@ -13,6 +13,15 @@
   when none adds useful context.
 - Describe the final branch state, not the sequence of commits used to reach it.
 
+## WORK IN THE LOCAL WORKSPACE
+
+- Work in the main checkout the user has open in the editor (`/workspaces/gitops-reverser2`), on
+  the branch of the task, whenever you can, so the user can follow the changes while you make
+  them, not only after you finish.
+- Use a separate worktree only when another session is actively working in the main checkout
+  (check before switching its branch), and switch the main checkout to your branch as soon as it
+  is free again.
+
 ## MANDATORY PRE-COMPLETION VALIDATION
 
 **CRITICAL**: These commands MUST pass before any implementation is considered complete:

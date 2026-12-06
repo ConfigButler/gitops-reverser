@@ -16,16 +16,17 @@ import (
 )
 
 // A candidate is what a window's writes would commit, planned over a tree that is not the
-// checkout: the planned-output spike (docs/future/commit-window-use-cases.md, "How windows find
-// overlap") plans two windows in both orders and compares what they leave behind, and plans one
-// window over an incoming commit to see whether that commit changes it.
+// checkout. The window pair tests (window_pair_test.go; docs/future/commit-window-use-cases.md,
+// "How windows find overlap") plan two windows in both orders and compare what they leave behind,
+// and plan one window over an incoming commit to see whether that commit changes it. Only tests
+// call it today.
 //
 // A candidate is planned by the code a commit is planned by (planBatch) and passes the checks a
 // commit passes (writeBatch.preconditions), so a candidate that differs from its commit is a bug in
 // neither the candidate nor the commit but in this boundary. It never touches the checkout: the
 // tree is copied into a scratch directory, planned there, and the directory removed.
 //
-// Not covered yet, and so outside what the spike may claim: the bootstrap files a folder's first
+// Not covered yet, and so outside what a candidate may claim: the bootstrap files a folder's first
 // commit adds (staged outside the batch), and encrypted types (their bytes are new on every
 // write, so two candidates never compare equal byte for byte).
 

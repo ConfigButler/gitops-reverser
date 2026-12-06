@@ -115,6 +115,22 @@ func TestDocumentBody(t *testing.T) {
 	}
 }
 
+// DocumentBodies holds every document DocumentBody indexes, empty ones included, which
+// DocumentCount does not count.
+func TestDocumentBodies(t *testing.T) {
+	content := []byte("a: 1\n---\n---\nb: 2\n")
+	bodies := DocumentBodies(content)
+	if len(bodies) != 3 || DocumentCount(content) != 2 {
+		t.Fatalf("DocumentBodies = %q, DocumentCount = %d; want three bodies, two counted",
+			bodies, DocumentCount(content))
+	}
+	for i, body := range bodies {
+		if want, _ := DocumentBody(content, i); string(body) != string(want) {
+			t.Errorf("DocumentBodies[%d] = %q; DocumentBody says %q", i, body, want)
+		}
+	}
+}
+
 // All-or-nothing: any edit that cannot land skips the whole call, byte-for-byte.
 func TestPatchKustomization_RefusalsLeaveContentUntouched(t *testing.T) {
 	cases := []struct {

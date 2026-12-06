@@ -1,0 +1,3 @@
+# Plain Helm values: NOT a Kubernetes object.
+region: unknown
+image: ghcr.io/example-org/metrics-exporter:0.3.0

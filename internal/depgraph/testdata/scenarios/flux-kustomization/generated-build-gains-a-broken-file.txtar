@@ -1,0 +1,48 @@
+A file that breaks Flux's generated kustomization
+Flux builds every manifest under a path without a kustomization as one build. A new file that is
+not a valid resource fails the whole build, so every object of it changes: none is applied.
+-- options --
+self: https://example.org/self.git
+-- expect --
+changed: flux-system/app|ConfigMap|prod|a
+changed: flux-system/app|!error
+-- clusters/prod/sync.yaml --
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: self
+  namespace: flux-system
+spec:
+  url: https://example.org/self.git
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: app
+  namespace: flux-system
+spec:
+  path: ./app
+  sourceRef:
+    kind: GitRepository
+    name: self
+    namespace: flux-system
+  targetNamespace: prod
+-- app/a.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: a
+data:
+  color: blue
+-- app/b.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: b
+data:
+  color: blue
+-- commit: app/broken.yaml --
+apiVersion: v1
+kind: ConfigMap
+data:
+  color: blue

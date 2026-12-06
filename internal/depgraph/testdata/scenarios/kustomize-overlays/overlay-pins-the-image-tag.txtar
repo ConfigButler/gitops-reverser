@@ -1,0 +1,70 @@
+An overlay pins the image tag the base changes
+Staging takes the base's image; production pins its own tag with images:. A new tag in the base
+changes what staging deploys and leaves production's Deployment as it was: Settle renders
+production again, finds the same object, and stops there (commit 1). Commit 2 moves production's
+pin: only production changes, and staging is not rendered again. Commit 3 drops the pin, and
+production takes the base's tag. This is the base and overlay pair two commit windows share:
+whether a base edit reaches what production deploys depends on what the overlay pins.
+-- expect --
+changed: rendered:staging|Deployment
+unchanged: rendered:production|Deployment
+unreached: rendered:production|Deployment
+fallback: no
+-- base/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [deployment.yaml]
+-- base/deployment.yaml --
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  template:
+    spec:
+      containers:
+      - name: web
+        image: app:1
+-- staging/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [../base]
+-- production/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [../base]
+images:
+- name: app
+  newTag: "2"
+-- commit: base/deployment.yaml --
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  template:
+    spec:
+      containers:
+      - name: web
+        image: app:3
+-- expect 2 --
+changed: rendered:production|Deployment
+unchanged: rendered:staging|Deployment
+unreached: rendered:staging
+fallback: no
+-- commit 2: production/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [../base]
+images:
+- name: app
+  newTag: "4"
+-- expect 3 --
+changed: rendered:production|Deployment
+unchanged: rendered:staging|Deployment
+unreached: rendered:staging
+fallback: no
+-- commit 3: production/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [../base]

@@ -1,0 +1,13 @@
+{{- /* Rendered only where the Prometheus Operator CRDs are served. */}}
+{{- if .Capabilities.APIVersions.Has "monitoring.coreos.com/v1/ServiceMonitor" }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ .Release.Name }}-exporter
+spec:
+  selector:
+    matchLabels:
+      app: {{ .Release.Name }}-exporter
+  endpoints:
+    - port: metrics
+{{- end }}

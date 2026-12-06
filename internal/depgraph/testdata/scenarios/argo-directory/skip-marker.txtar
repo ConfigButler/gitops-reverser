@@ -1,0 +1,45 @@
+A file of a directory source gains Argo CD's skip-rendering marker
+A file holding "+argocd:skip-file-rendering" anywhere, a comment included, is left out of the
+generation (getPotentiallyValidManifestFile): its object stops being applied although no
+document changed.
+-- options --
+self: https://example.org/self.git
+-- expect --
+changed: ConfigMap|shop|first
+unchanged: ConfigMap|shop|second
+fallback: no
+-- app.yaml --
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: app
+  namespace: argocd
+spec:
+  source:
+    repoURL: https://example.org/self.git
+    path: manifests
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: shop
+-- manifests/a.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: first
+data:
+  color: red
+-- manifests/b.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: second
+data:
+  color: blue
+-- commit: manifests/a.yaml --
+# +argocd:skip-file-rendering
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: first
+data:
+  color: red

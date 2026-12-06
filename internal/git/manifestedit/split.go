@@ -87,6 +87,19 @@ func DocumentBody(content []byte, index int) ([]byte, bool) {
 	return []byte(docs[index].body), true
 }
 
+// DocumentBodies returns the exact bytes of every document of content, empty ones included, at
+// the indexes DocumentBody uses. It splits the file once; a loop over DocumentBody splits it again
+// for every document. Note that DocumentCount counts only the documents that are not empty, so it
+// is not the length of this slice.
+func DocumentBodies(content []byte) [][]byte {
+	docs := splitDocuments(string(content))
+	out := make([][]byte, len(docs))
+	for i, d := range docs {
+		out[i] = []byte(d.body)
+	}
+	return out
+}
+
 // joinDocuments reassembles documents into file content.
 func joinDocuments(docs []rawDoc) string {
 	var b strings.Builder

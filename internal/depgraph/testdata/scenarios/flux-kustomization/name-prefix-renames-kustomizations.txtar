@@ -1,0 +1,51 @@
+A build's namePrefix renames the deployers it renders
+The cluster root renders the Kustomization apps as east-apps. Changing the prefix renames the
+deployer the cluster runs: the outputs of east-apps go away and those of west-apps appear.
+-- options --
+self: https://example.org/self.git
+-- expect --
+changed: flux-system/west-apps|ConfigMap
+changed: flux-system/east-apps|ConfigMap
+fallback: no
+-- clusters/prod/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namePrefix: east-
+resources: [sync.yaml]
+-- clusters/prod/sync.yaml --
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: apps
+  namespace: flux-system
+spec:
+  path: ./app
+  sourceRef:
+    kind: GitRepository
+    name: self
+    namespace: flux-system
+  targetNamespace: prod
+-- clusters/prod/repo.yaml --
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: self
+  namespace: flux-system
+spec:
+  url: https://example.org/self.git
+-- app/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [cm.yaml]
+-- app/cm.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: settings
+data:
+  color: blue
+-- commit: clusters/prod/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namePrefix: west-
+resources: [sync.yaml]

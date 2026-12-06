@@ -1,0 +1,40 @@
+An Argo CD plugin may read any file of the repository
+A config management plugin runs its generate command in the source path, over a copy of the whole
+repository. Its output is not computed, so every file it could read must reach its gap: a file in
+its path that holds no manifest (commit 1), and a file outside it (commit 2).
+-- options --
+self: https://example.org/self.git
+-- expect --
+fallback: yes
+-- expect 2 --
+fallback: yes
+-- argo.yaml --
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: web
+  namespace: argocd
+spec:
+  source:
+    repoURL: https://example.org/self.git
+    path: web
+    plugin:
+      name: render
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: shop
+-- web/cm.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: web
+data:
+  color: blue
+-- web/settings.txt --
+blue
+-- shared/values.txt --
+small
+-- commit: web/settings.txt --
+green
+-- commit 2: shared/values.txt --
+large

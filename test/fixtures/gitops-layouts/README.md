@@ -93,6 +93,8 @@ fixtures exist to make it visible.
 | [flux-helmrelease](3-expanded/flux-helmrelease/) | Helm values inside CRDs — five delivery mechanisms — plus `postBuild.substitute` and `targetNamespace` injected from outside the folder |
 | [flux-resourceset-inline](3-expanded/flux-resourceset-inline/) | **KRM nested inside KRM.** One document carries the template *and* its inputs; nine live objects, zero files. The layout flux-operator pitches as a base+overlay replacement |
 | [flux-resourceset-pull-requests](3-expanded/flux-resourceset-pull-requests/) | **The inputs are not in the repository.** The desired object set is "however many PRs are open right now" — unknowable from any scan |
+| [flux-cluster-inputs](3-expanded/flux-cluster-inputs/) | **The cluster supplies the values.** A provisioner's ConfigMap, a Secret an ExternalSecret fills from a store, a kubeconfig for another cluster, and a chart that reads the live cluster with `lookup` and `.Capabilities` |
+| [argocd-cluster-inputs](3-expanded/argocd-cluster-inputs/) | **The clusters are the inputs.** Cluster Secrets registered at bootstrap, never committed: their labels become Helm parameters, and the build environment and destination version change the render |
 
 ### 4-machine-written — Git is an output
 

@@ -1,0 +1,34 @@
+A JSON manifest of a directory source holds two objects
+A JSON file holds one object; a second one after it fails the generation ("Only single objects
+are allowed in JSON files").
+-- options --
+self: https://example.org/self.git
+-- expect --
+changed: |!error
+changed: ConfigMap|shop|second
+fallback: no
+-- app.yaml --
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: app
+  namespace: argocd
+spec:
+  source:
+    repoURL: https://example.org/self.git
+    path: manifests
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: shop
+-- manifests/a.json --
+{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"first"},"data":{"color":"red"}}
+-- manifests/b.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: second
+data:
+  color: blue
+-- commit: manifests/a.json --
+{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"first"},"data":{"color":"red"}}
+{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"third"},"data":{"color":"red"}}

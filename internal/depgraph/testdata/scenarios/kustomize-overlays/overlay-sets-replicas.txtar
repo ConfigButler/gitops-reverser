@@ -1,0 +1,71 @@
+An overlay sets the replica count the base changes
+Production sets its replica count with replicas:; staging takes the base's. Scaling the base
+changes staging and leaves production as it was (commit 1); scaling production changes only
+production (commit 2). A second Deployment in the base, which no replicas: entry names, follows
+the base in both overlays (commit 3).
+-- expect --
+changed: rendered:staging|Deployment.apps||web
+unchanged: rendered:production|Deployment.apps||web
+unreached: rendered:production|Deployment.apps||web
+fallback: no
+-- base/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [web.yaml, worker.yaml]
+-- base/web.yaml --
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  replicas: 1
+-- base/worker.yaml --
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+spec:
+  replicas: 1
+-- staging/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [../base]
+-- production/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [../base]
+replicas:
+- name: web
+  count: 3
+-- commit: base/web.yaml --
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  replicas: 2
+-- expect 2 --
+changed: rendered:production|Deployment.apps||web
+unchanged: rendered:staging
+unreached: rendered:staging
+fallback: no
+-- commit 2: production/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [../base]
+replicas:
+- name: web
+  count: 5
+-- expect 3 --
+changed: rendered:staging|Deployment.apps||worker
+changed: rendered:production|Deployment.apps||worker
+unchanged: rendered:production|Deployment.apps||web
+unreached: rendered:production|Deployment.apps||web
+fallback: no
+-- commit 3: base/worker.yaml --
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+spec:
+  replicas: 4

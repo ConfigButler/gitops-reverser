@@ -24,7 +24,9 @@ import (
 	"github.com/ConfigButler/gitops-reverser/internal/types"
 )
 
-// The planned-output spike (docs/future/commit-window-use-cases.md, "How windows find overlap").
+// Whether two open windows depend on each other, decided by planning (docs/future/commit-window-use-cases.md,
+// "How windows find overlap"). This is the reference the graph's selection is held to
+// (window_pair_graph_test.go, window_pair_model_test.go).
 //
 // Two windows may stay open side by side when the order they close in does not matter: whichever
 // commits first, each commits the same change, and the branch ends where processing every write
@@ -46,50 +48,78 @@ import (
 // The same check answers whether an incoming commit (G6) concerns an open window: plan the window
 // over the tree before and after the commit, and compare.
 
-// spikeTarget is a GitTarget the spike plans for: its folder, and the folder its render reads
+// pairTarget is a GitTarget a window plans for: its folder, and the folder its render reads
 // from (spec.path, or the common ancestor of spec.path and the bases it reads).
-type spikeTarget struct {
+type pairTarget struct {
 	path, renderBase string
 	opts             candidateOptions
 }
 
-// spikeWindow is one open window: the GitTarget it writes for and the writes it collected.
-type spikeWindow struct {
+// pairWindow is one open window: the GitTarget it writes for and the writes it collected.
+type pairWindow struct {
 	name   string
-	target spikeTarget
+	target pairTarget
 	events []Event
 }
 
-// spikeStep is one write in queue order: window index and event index.
-type spikeStep struct{ window, event int }
+// queueStep is one write in queue order: window index and event index.
+type queueStep struct{ window, event int }
 
-type spikeHarness struct {
+type pairHarness struct {
 	t       *testing.T
 	w       *BranchWorker
-	targets []spikeTarget
+	targets []pairTarget
 }
 
-func newSpikeHarness(t *testing.T, targets ...spikeTarget) spikeHarness {
+func newPairHarness(t *testing.T, targets ...pairTarget) pairHarness {
 	t.Helper()
-	return spikeHarness{t: t, w: spikeWorker(), targets: targets}
+	return pairHarness{t: t, w: pairWorker(), targets: targets}
 }
 
-func spikeWorker() *BranchWorker {
+func pairWorker() *BranchWorker {
 	return &BranchWorker{
 		contentWriter: newContentWriter(types.SensitiveResourcePolicy{}),
 		mapper:        deploymentAndConfigMapMapper(),
 	}
 }
 
-func (h spikeHarness) plan(tree plannedTree, target spikeTarget, events []Event) (candidate, error) {
-	return h.w.planCandidate(context.Background(), tree, target.path, events, target.opts)
+// plan plans a window's writes as the branch worker commits them: one write per object, the
+// last, in the order objects were first written (openWindow.add keys a window by the object's
+// path). The queue order plans each write alone, so it commits every write a window replaced.
+func (h pairHarness) plan(tree plannedTree, target pairTarget, events []Event) (candidate, error) {
+	return h.w.planCandidate(context.Background(), tree, target.path, lastWritePerObject(events), target.opts)
 }
 
-// view is what every GitTarget of the harness deploys from tree: each target's render, as kustomize
-// builds it from the target's render base, keyed by target.
-func (h spikeHarness) view(tree plannedTree) map[string]string {
+// lastWritePerObject keeps the last write of each object, in the order objects were first written.
+func lastWritePerObject(events []Event) []Event {
+	var order []string
+	last := map[string]Event{}
+	for _, e := range events {
+		key := e.Identifier.String()
+		if _, seen := last[key]; !seen {
+			order = append(order, key)
+		}
+		last[key] = e
+	}
+	out := make([]Event, 0, len(order))
+	for _, key := range order {
+		out = append(out, last[key])
+	}
+	return out
+}
+
+// view is what the tree deploys: each GitTarget's render, as kustomize builds it from the target's
+// render base, keyed by target, and the whole tree's, keyed "tree". The whole tree's view holds
+// every render root, so a root no GitTarget names, such as a second overlay of a base a window
+// edits, is compared as well.
+func (h pairHarness) view(tree plannedTree) map[string]string {
 	h.t.Helper()
-	out := map[string]string{}
+	whole, err := manifestanalyzer.RenderedView(treeFiles(tree))
+	require.NoError(h.t, err, "render of the whole tree")
+	out := make(map[string]string, len(whole))
+	for key, value := range whole {
+		out["tree#"+deployedKey(key)] = value
+	}
 	for _, target := range h.targets {
 		var files []manifestedit.FileContent
 		for p, content := range tree {
@@ -107,10 +137,23 @@ func (h spikeHarness) view(tree plannedTree) map[string]string {
 			if writeSubdir != "" && !pathWithin(scope, writeSubdir) {
 				continue // deployed by another target's render, not this one's
 			}
-			out[target.path+"#"+key] = value
+			out[target.path+"#"+deployedKey(key)] = value
 		}
 	}
 	return out
+}
+
+// deployedKey is a view key as a deployer sees it. A render root's objects keep the root. A plain
+// document is keyed by its identity alone, without its file: the GitTarget, a Flux path and an
+// Argo CD directory source with recurse each apply every file of their folder, so the same object
+// written to another file of the folder deploys the same thing. The view already refuses one
+// identity from two files.
+func deployedKey(key string) string {
+	scope, identity, _ := strings.Cut(key, "|")
+	if path.Ext(scope) == ".yaml" || path.Ext(scope) == ".yml" {
+		return "files|" + identity
+	}
+	return key
 }
 
 // effect is what changed between two views: the new value of every key that changed, and "" for
@@ -130,7 +173,7 @@ func effect(before, after map[string]string) map[string]string {
 	return out
 }
 
-// pairVerdict is what the spike found for two windows.
+// pairVerdict is what planning both orders found for two windows.
 type pairVerdict struct {
 	// readsWritten: a window writes a file the other window's plan reads.
 	readsWritten bool
@@ -161,7 +204,7 @@ func (v pairVerdict) String() string {
 }
 
 // pair plans windows a and b over base in both orders and in queue order.
-func (h spikeHarness) pair(base plannedTree, a, b spikeWindow, queue []spikeStep) pairVerdict {
+func (h pairHarness) pair(base plannedTree, a, b pairWindow, queue []queueStep) pairVerdict {
 	h.t.Helper()
 	var v pairVerdict
 	baseView := h.view(base)
@@ -182,7 +225,7 @@ func (h spikeHarness) pair(base plannedTree, a, b spikeWindow, queue []spikeStep
 	v.sameChangeAB, v.errAB = sameAB, errAB
 	v.sameChangeBA, v.errBA = sameBA, errBA
 
-	queued, queueErr := h.queued(base, []spikeWindow{a, b}, queue)
+	queued, queueErr := h.queued(base, []pairWindow{a, b}, queue)
 	if errAB == nil && errBA == nil && queueErr == nil {
 		viewQ := h.view(queued)
 		v.deploysAsQueued = maps.Equal(h.view(afterAB), viewQ) && maps.Equal(h.view(afterBA), viewQ)
@@ -194,7 +237,7 @@ func (h spikeHarness) pair(base plannedTree, a, b spikeWindow, queue []spikeStep
 
 // second plans w over after, the tree the other window left, and reports whether w then commits
 // the change it would commit over the base (want).
-func (h spikeHarness) second(after plannedTree, w spikeWindow, want map[string]string) (plannedTree, bool, error) {
+func (h pairHarness) second(after plannedTree, w pairWindow, want map[string]string) (plannedTree, bool, error) {
 	cand, err := h.plan(after, w.target, w.events)
 	if err != nil {
 		return nil, false, err
@@ -204,7 +247,7 @@ func (h spikeHarness) second(after plannedTree, w spikeWindow, want map[string]s
 
 // queued processes every write in queue order, each one planned over the tree the write before it
 // left: one commit per write, the reference result.
-func (h spikeHarness) queued(base plannedTree, windows []spikeWindow, queue []spikeStep) (plannedTree, error) {
+func (h pairHarness) queued(base plannedTree, windows []pairWindow, queue []queueStep) (plannedTree, error) {
 	tree := base
 	for _, step := range queue {
 		w := windows[step.window]
@@ -218,7 +261,7 @@ func (h spikeHarness) queued(base plannedTree, windows []spikeWindow, queue []sp
 }
 
 // mergeClean asks Git (git merge-file) to merge both windows' versions of every file both write.
-func (h spikeHarness) mergeClean(base, a, b plannedTree, shared []string) bool {
+func (h pairHarness) mergeClean(base, a, b plannedTree, shared []string) bool {
 	h.t.Helper()
 	if len(shared) == 0 {
 		return true
@@ -244,10 +287,12 @@ func (h spikeHarness) mergeClean(base, a, b plannedTree, shared []string) bool {
 	return true
 }
 
-// influence is what the spike found for an incoming commit and one open window.
+// influence is what replanning found for an incoming commit and one open window.
 type influence struct {
-	// readsChanged: the commit changes a file the window's plan reads or writes. Without it no
-	// replan is needed: the window's plan cannot have changed.
+	// readsChanged: the commit changes a file the window's plan reads or writes. It is recorded,
+	// not trusted: the reads are the files the plan opened, and they do not include a file whose
+	// presence changes how the target is read (a new .gittargetignore, a new kustomization.yaml).
+	// The reference therefore replans whatever this says.
 	readsChanged bool
 	// sameObject: the commit and the window change one deployed object.
 	sameObject bool
@@ -257,7 +302,7 @@ type influence struct {
 }
 
 func (i influence) influenced() bool {
-	return i.readsChanged && (i.sameObject || !i.sameChange || i.err != nil)
+	return i.sameObject || !i.sameChange || i.err != nil
 }
 
 func (i influence) String() string {
@@ -265,8 +310,10 @@ func (i influence) String() string {
 		i.readsChanged, i.sameObject, i.sameChange, i.influenced(), i.err)
 }
 
-// incoming plans w over before and over after, the tree an incoming commit leaves.
-func (h spikeHarness) incoming(before, after plannedTree, w spikeWindow) influence {
+// incoming plans w over before and over after, the tree an incoming commit leaves. It replans
+// over after unconditionally: as the oracle for the graph's selection it must not share the
+// graph's blind spots, and a read set can miss a file that only matters by being there.
+func (h pairHarness) incoming(before, after plannedTree, w pairWindow) influence {
 	h.t.Helper()
 	var out influence
 	cand, err := h.plan(before, w.target, w.events)
@@ -275,10 +322,6 @@ func (h spikeHarness) incoming(before, after plannedTree, w spikeWindow) influen
 	want := effect(beforeView, h.view(cand.tree))
 	commitPaths := changedPaths(before, after)
 	out.readsChanged = intersects(commitPaths, cand.reads) || intersects(commitPaths, cand.changed)
-	if !out.readsChanged {
-		out.sameChange = true
-		return out
-	}
 	commitEffect := effect(beforeView, h.view(after))
 	out.sameObject = intersects(slices.Sorted(maps.Keys(commitEffect)), slices.Sorted(maps.Keys(want)))
 	_, out.sameChange, out.err = h.second(after, w, want)
@@ -331,7 +374,7 @@ func withFile(tree plannedTree, p, content string) plannedTree {
 
 // --- Fixtures -------------------------------------------------------------------------------
 
-func spikeConfigMap(namespace, name string, data map[string]string) Event {
+func configMapWrite(namespace, name string, data map[string]string) Event {
 	values := map[string]interface{}{}
 	for k, v := range data {
 		values[k] = v
@@ -347,7 +390,7 @@ func spikeConfigMap(namespace, name string, data map[string]string) Event {
 	}
 }
 
-func spikeConfigMapYAML(namespace, name string, data map[string]string) string {
+func configMapDoc(namespace, name string, data map[string]string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: %s\n  namespace: %s\ndata:\n", name, namespace)
 	for _, k := range slices.Sorted(maps.Keys(data)) {
@@ -363,7 +406,7 @@ func deploymentEventIn(namespace, image string) Event {
 	return event
 }
 
-const spikeBaseDeploymentYAML = `apiVersion: apps/v1
+const frontendBaseDeploymentYAML = `apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: web
@@ -381,15 +424,15 @@ spec:
           image: ghcr.io/example/podinfo:6.3.0
 `
 
-const spikeBaseKustomizationYAML = `apiVersion: kustomize.config.k8s.io/v1beta1
+const frontendBaseKustomizationYAML = `apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - deployment.yaml
 `
 
-// spikeOverlayKustomization is the production overlay over ../../base, with or without an images:
+// frontendOverlayKustomization is the production overlay over ../../base, with or without an images:
 // entry that pins the tag.
-func spikeOverlayKustomization(pinnedTag string) string {
+func frontendOverlayKustomization(pinnedTag string) string {
 	k := "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nnamespace: production\n" +
 		"resources:\n  - ../../base\n"
 	if pinnedTag != "" {
@@ -401,7 +444,7 @@ func spikeOverlayKustomization(pinnedTag string) string {
 var (
 	// The base declares itself namespace-free (spec.serializeNamespace: false), so its one source
 	// namespace is not in the bytes, and the overlay's namespace: transformer supplies production.
-	spikeBaseTarget = spikeTarget{
+	frontendBaseTarget = pairTarget{
 		path:       "apps/frontend/base",
 		renderBase: "apps/frontend/base",
 		opts: candidateOptions{namespaces: namespacePolicy{
@@ -409,27 +452,27 @@ var (
 			SourceNamespaces: []string{"frontend-base"},
 		}},
 	}
-	spikeOverlayTarget = spikeTarget{path: "apps/frontend/overlays/production", renderBase: "apps/frontend"}
+	frontendOverlayTarget = pairTarget{path: "apps/frontend/overlays/production", renderBase: "apps/frontend"}
 )
 
 func baseOverlayTree(pinnedTag string) plannedTree {
 	return plannedTree{
-		"apps/frontend/base/deployment.yaml":                   []byte(spikeBaseDeploymentYAML),
-		"apps/frontend/base/kustomization.yaml":                []byte(spikeBaseKustomizationYAML),
-		"apps/frontend/overlays/production/kustomization.yaml": []byte(spikeOverlayKustomization(pinnedTag)),
+		"apps/frontend/base/deployment.yaml":                   []byte(frontendBaseDeploymentYAML),
+		"apps/frontend/base/kustomization.yaml":                []byte(frontendBaseKustomizationYAML),
+		"apps/frontend/overlays/production/kustomization.yaml": []byte(frontendOverlayKustomization(pinnedTag)),
 	}
 }
 
 var (
-	spikeTeamA = spikeTarget{path: "teams/a", renderBase: "teams/a"}
-	spikeTeamB = spikeTarget{path: "teams/b", renderBase: "teams/b"}
-	spikeWeb   = spikeTarget{path: "apps/web", renderBase: "apps/web"}
+	teamATarget = pairTarget{path: "teams/a", renderBase: "teams/a"}
+	teamBTarget = pairTarget{path: "teams/b", renderBase: "teams/b"}
+	webTarget   = pairTarget{path: "apps/web", renderBase: "apps/web"}
 )
 
 func twoTeamsTree() plannedTree {
 	return plannedTree{
-		"teams/a/settings.yaml": []byte(spikeConfigMapYAML("team-a", "settings", map[string]string{"color": "blue"})),
-		"teams/b/settings.yaml": []byte(spikeConfigMapYAML("team-b", "settings", map[string]string{"color": "blue"})),
+		"teams/a/settings.yaml": []byte(configMapDoc("team-a", "settings", map[string]string{"color": "blue"})),
+		"teams/b/settings.yaml": []byte(configMapDoc("team-b", "settings", map[string]string{"color": "blue"})),
 	}
 }
 
@@ -437,22 +480,22 @@ func kustomizeWebTree() plannedTree {
 	return plannedTree{
 		"apps/web/kustomization.yaml": []byte("apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\n" +
 			"resources:\n  - one.yaml\n  - two.yaml\n"),
-		"apps/web/one.yaml": []byte(spikeConfigMapYAML("web", "one", map[string]string{"size": "small"})),
-		"apps/web/two.yaml": []byte(spikeConfigMapYAML("web", "two", map[string]string{"size": "small"})),
+		"apps/web/one.yaml": []byte(configMapDoc("web", "one", map[string]string{"size": "small"})),
+		"apps/web/two.yaml": []byte(configMapDoc("web", "two", map[string]string{"size": "small"})),
 	}
 }
 
 // --- Window pairs --------------------------------------------------------------------------
 
-// Plain files in two GitTargets: today's proofs already keep these apart; the spike agrees.
-func TestPlannedOutputSpike_TwoTargetsPlainFiles(t *testing.T) {
-	h := newSpikeHarness(t, spikeTeamA, spikeTeamB)
-	a := spikeWindow{name: "alice", target: spikeTeamA,
-		events: []Event{spikeConfigMap("team-a", "settings", map[string]string{"color": "red"})}}
-	b := spikeWindow{name: "bob", target: spikeTeamB,
-		events: []Event{spikeConfigMap("team-b", "settings", map[string]string{"color": "green"})}}
+// Plain files in two GitTargets: today's footprint proofs already keep these apart; planning agrees.
+func TestWindowPair_PlainFilesInTwoTargetsAreIndependent(t *testing.T) {
+	h := newPairHarness(t, teamATarget, teamBTarget)
+	a := pairWindow{name: "alice", target: teamATarget,
+		events: []Event{configMapWrite("team-a", "settings", map[string]string{"color": "red"})}}
+	b := pairWindow{name: "bob", target: teamBTarget,
+		events: []Event{configMapWrite("team-b", "settings", map[string]string{"color": "green"})}}
 
-	v := h.pair(twoTeamsTree(), a, b, []spikeStep{{0, 0}, {1, 0}})
+	v := h.pair(twoTeamsTree(), a, b, []queueStep{{0, 0}, {1, 0}})
 	t.Log(v)
 	assert.False(t, v.readsWritten)
 	assert.True(t, v.independent())
@@ -461,14 +504,14 @@ func TestPlannedOutputSpike_TwoTargetsPlainFiles(t *testing.T) {
 
 // Two files under one kustomization (G2): every write reads the whole folder, so a read set alone
 // keeps them serial, as today. Planned in both orders, each commits the same change.
-func TestPlannedOutputSpike_TwoFilesUnderOneKustomization(t *testing.T) {
-	h := newSpikeHarness(t, spikeWeb)
-	a := spikeWindow{name: "alice", target: spikeWeb,
-		events: []Event{spikeConfigMap("web", "one", map[string]string{"size": "large"})}}
-	b := spikeWindow{name: "bob", target: spikeWeb,
-		events: []Event{spikeConfigMap("web", "two", map[string]string{"size": "medium"})}}
+func TestWindowPair_TwoFilesUnderOneKustomizationAreIndependent(t *testing.T) {
+	h := newPairHarness(t, webTarget)
+	a := pairWindow{name: "alice", target: webTarget,
+		events: []Event{configMapWrite("web", "one", map[string]string{"size": "large"})}}
+	b := pairWindow{name: "bob", target: webTarget,
+		events: []Event{configMapWrite("web", "two", map[string]string{"size": "medium"})}}
 
-	v := h.pair(kustomizeWebTree(), a, b, []spikeStep{{0, 0}, {1, 0}})
+	v := h.pair(kustomizeWebTree(), a, b, []queueStep{{0, 0}, {1, 0}})
 	t.Log(v)
 	assert.True(t, v.readsWritten, "each plan reads the other's file: a read set alone keeps them serial")
 	assert.Empty(t, v.sharedFiles)
@@ -478,17 +521,17 @@ func TestPlannedOutputSpike_TwoFilesUnderOneKustomization(t *testing.T) {
 
 // Two documents of one file (G1): both windows write the file, and each edits only its own
 // document, so both orders leave the same bytes.
-func TestPlannedOutputSpike_TwoDocumentsOfOneFile(t *testing.T) {
-	h := newSpikeHarness(t, spikeTeamA)
+func TestWindowPair_TwoDocumentsOfOneFileAreIndependent(t *testing.T) {
+	h := newPairHarness(t, teamATarget)
 	tree := plannedTree{"teams/a/all.yaml": []byte(
-		spikeConfigMapYAML("team-a", "x", map[string]string{"color": "blue"}) + "---\n" +
-			spikeConfigMapYAML("team-a", "y", map[string]string{"color": "blue"}))}
-	a := spikeWindow{name: "alice", target: spikeTeamA,
-		events: []Event{spikeConfigMap("team-a", "x", map[string]string{"color": "red"})}}
-	b := spikeWindow{name: "bob", target: spikeTeamA,
-		events: []Event{spikeConfigMap("team-a", "y", map[string]string{"color": "green"})}}
+		configMapDoc("team-a", "x", map[string]string{"color": "blue"}) + "---\n" +
+			configMapDoc("team-a", "y", map[string]string{"color": "blue"}))}
+	a := pairWindow{name: "alice", target: teamATarget,
+		events: []Event{configMapWrite("team-a", "x", map[string]string{"color": "red"})}}
+	b := pairWindow{name: "bob", target: teamATarget,
+		events: []Event{configMapWrite("team-a", "y", map[string]string{"color": "green"})}}
 
-	v := h.pair(tree, a, b, []spikeStep{{1, 0}, {0, 0}})
+	v := h.pair(tree, a, b, []queueStep{{1, 0}, {0, 0}})
 	t.Log(v)
 	assert.Equal(t, []string{"teams/a/all.yaml"}, v.sharedFiles)
 	assert.True(t, v.independent())
@@ -497,14 +540,14 @@ func TestPlannedOutputSpike_TwoDocumentsOfOneFile(t *testing.T) {
 
 // A base and the overlay that reads it, two GitTargets. The overlay pins the image tag, so the
 // base's tag is shadowed: a changed input that leaves the overlay's result unchanged.
-func TestPlannedOutputSpike_BaseOverlayShadowedInput(t *testing.T) {
-	h := newSpikeHarness(t, spikeBaseTarget, spikeOverlayTarget)
-	a := spikeWindow{name: "alice (base)", target: spikeBaseTarget,
+func TestWindowPair_OverlayPinningTheBaseTagIsIndependent(t *testing.T) {
+	h := newPairHarness(t, frontendBaseTarget, frontendOverlayTarget)
+	a := pairWindow{name: "alice (base)", target: frontendBaseTarget,
 		events: []Event{deploymentEventIn("frontend-base", "ghcr.io/example/podinfo:6.5.0")}}
-	b := spikeWindow{name: "bob (overlay)", target: spikeOverlayTarget,
+	b := pairWindow{name: "bob (overlay)", target: frontendOverlayTarget,
 		events: []Event{deploymentEventIn("production", "ghcr.io/example/podinfo:6.6.0")}}
 
-	v := h.pair(baseOverlayTree("6.4.0"), a, b, []spikeStep{{0, 0}, {1, 0}})
+	v := h.pair(baseOverlayTree("6.4.0"), a, b, []queueStep{{0, 0}, {1, 0}})
 	t.Log(v)
 	assert.True(t, v.readsWritten, "the overlay reads the base alice writes")
 	assert.Empty(t, v.sharedFiles)
@@ -515,14 +558,14 @@ func TestPlannedOutputSpike_BaseOverlayShadowedInput(t *testing.T) {
 // is what Git renders before alice's base change, so his window alone changes nothing. If his
 // empty commit lands first and alice's base commit after it, the overlay renders 6.5.0: Git sees
 // no conflict, and bob's intent is lost. Planned after alice, bob's window must change.
-func TestPlannedOutputSpike_BaseOverlayLostIntent(t *testing.T) {
-	h := newSpikeHarness(t, spikeBaseTarget, spikeOverlayTarget)
-	a := spikeWindow{name: "alice (base)", target: spikeBaseTarget,
+func TestWindowPair_OverlayRelyingOnTheBaseTagDepends(t *testing.T) {
+	h := newPairHarness(t, frontendBaseTarget, frontendOverlayTarget)
+	a := pairWindow{name: "alice (base)", target: frontendBaseTarget,
 		events: []Event{deploymentEventIn("frontend-base", "ghcr.io/example/podinfo:6.5.0")}}
-	b := spikeWindow{name: "bob (overlay)", target: spikeOverlayTarget,
+	b := pairWindow{name: "bob (overlay)", target: frontendOverlayTarget,
 		events: []Event{deploymentEventIn("production", "ghcr.io/example/podinfo:6.3.0")}}
 
-	v := h.pair(baseOverlayTree(""), a, b, []spikeStep{{0, 0}, {1, 0}})
+	v := h.pair(baseOverlayTree(""), a, b, []queueStep{{0, 0}, {1, 0}})
 	t.Log(v)
 	assert.Empty(t, v.sharedFiles, "no file in common: a merge sees nothing wrong")
 	assert.True(t, v.mergeClean)
@@ -543,19 +586,19 @@ func TestPlannedOutputSpike_BaseOverlayLostIntent(t *testing.T) {
 
 // Two creates under one kustomization: both append to its resources:, so both write the
 // kustomization. Both orders deploy the same objects; the entries follow close order.
-func TestPlannedOutputSpike_TwoCreatesUnderOneKustomization(t *testing.T) {
-	h := newSpikeHarness(t, spikeWeb)
+func TestWindowPair_TwoCreatesUnderOneKustomizationAreIndependent(t *testing.T) {
+	h := newPairHarness(t, webTarget)
 	tree := plannedTree{
 		"apps/web/kustomization.yaml": []byte("apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\n" +
 			"resources:\n  - one.yaml\n"),
-		"apps/web/one.yaml": []byte(spikeConfigMapYAML("web", "one", map[string]string{"size": "small"})),
+		"apps/web/one.yaml": []byte(configMapDoc("web", "one", map[string]string{"size": "small"})),
 	}
-	a := spikeWindow{name: "alice", target: spikeWeb,
-		events: []Event{spikeConfigMap("web", "new-a", map[string]string{"owner": "alice"})}}
-	b := spikeWindow{name: "bob", target: spikeWeb,
-		events: []Event{spikeConfigMap("web", "new-b", map[string]string{"owner": "bob"})}}
+	a := pairWindow{name: "alice", target: webTarget,
+		events: []Event{configMapWrite("web", "new-a", map[string]string{"owner": "alice"})}}
+	b := pairWindow{name: "bob", target: webTarget,
+		events: []Event{configMapWrite("web", "new-b", map[string]string{"owner": "bob"})}}
 
-	v := h.pair(tree, a, b, []spikeStep{{0, 0}, {1, 0}})
+	v := h.pair(tree, a, b, []queueStep{{0, 0}, {1, 0}})
 	t.Log(v)
 	assert.Equal(t, []string{"apps/web/kustomization.yaml"}, v.sharedFiles)
 	assert.True(t, v.independent(), "both orders deploy both objects")
@@ -565,13 +608,13 @@ func TestPlannedOutputSpike_TwoCreatesUnderOneKustomization(t *testing.T) {
 // --- Incoming commits (G6) -------------------------------------------------------------------
 
 // A push to another GitTarget's folder: the window's plan reads nothing it changed.
-func TestPlannedOutputSpike_IncomingOtherTarget(t *testing.T) {
-	h := newSpikeHarness(t, spikeTeamA, spikeTeamB)
+func TestIncomingCommit_OtherTargetLeavesTheWindowAlone(t *testing.T) {
+	h := newPairHarness(t, teamATarget, teamBTarget)
 	before := twoTeamsTree()
 	after := withFile(before, "teams/b/settings.yaml",
-		spikeConfigMapYAML("team-b", "settings", map[string]string{"color": "red"}))
-	w := spikeWindow{name: "alice", target: spikeTeamA,
-		events: []Event{spikeConfigMap("team-a", "settings", map[string]string{"color": "green"})}}
+		configMapDoc("team-b", "settings", map[string]string{"color": "red"}))
+	w := pairWindow{name: "alice", target: teamATarget,
+		events: []Event{configMapWrite("team-a", "settings", map[string]string{"color": "green"})}}
 
 	i := h.incoming(before, after, w)
 	t.Log(i)
@@ -581,12 +624,12 @@ func TestPlannedOutputSpike_IncomingOtherTarget(t *testing.T) {
 
 // A push to another file of the window's kustomize folder: the plan read it, and replanned it
 // commits the same change.
-func TestPlannedOutputSpike_IncomingSameFolderOtherFile(t *testing.T) {
-	h := newSpikeHarness(t, spikeWeb)
+func TestIncomingCommit_OtherFileOfTheKustomizationLeavesTheWindowAlone(t *testing.T) {
+	h := newPairHarness(t, webTarget)
 	before := kustomizeWebTree()
-	after := withFile(before, "apps/web/two.yaml", spikeConfigMapYAML("web", "two", map[string]string{"size": "huge"}))
-	w := spikeWindow{name: "alice", target: spikeWeb,
-		events: []Event{spikeConfigMap("web", "one", map[string]string{"size": "large"})}}
+	after := withFile(before, "apps/web/two.yaml", configMapDoc("web", "two", map[string]string{"size": "huge"}))
+	w := pairWindow{name: "alice", target: webTarget,
+		events: []Event{configMapWrite("web", "one", map[string]string{"size": "large"})}}
 
 	i := h.incoming(before, after, w)
 	t.Log(i)
@@ -595,12 +638,12 @@ func TestPlannedOutputSpike_IncomingSameFolderOtherFile(t *testing.T) {
 }
 
 // A push to the base, under an overlay window that pins the tag the push changes.
-func TestPlannedOutputSpike_IncomingBaseShadowed(t *testing.T) {
-	h := newSpikeHarness(t, spikeBaseTarget, spikeOverlayTarget)
+func TestIncomingCommit_BaseTagTheOverlayPinsLeavesTheWindowAlone(t *testing.T) {
+	h := newPairHarness(t, frontendBaseTarget, frontendOverlayTarget)
 	before := baseOverlayTree("6.4.0")
 	after := withFile(before, "apps/frontend/base/deployment.yaml",
-		strings.Replace(spikeBaseDeploymentYAML, "6.3.0", "6.5.0", 1))
-	w := spikeWindow{name: "bob (overlay)", target: spikeOverlayTarget,
+		strings.Replace(frontendBaseDeploymentYAML, "6.3.0", "6.5.0", 1))
+	w := pairWindow{name: "bob (overlay)", target: frontendOverlayTarget,
 		events: []Event{deploymentEventIn("production", "ghcr.io/example/podinfo:6.6.0")}}
 
 	i := h.incoming(before, after, w)
@@ -610,12 +653,12 @@ func TestPlannedOutputSpike_IncomingBaseShadowed(t *testing.T) {
 }
 
 // A push to the base, under an overlay window whose write relies on the base's old tag.
-func TestPlannedOutputSpike_IncomingBaseChangesWindow(t *testing.T) {
-	h := newSpikeHarness(t, spikeBaseTarget, spikeOverlayTarget)
+func TestIncomingCommit_BaseTagTheOverlayReliesOnChangesTheWindow(t *testing.T) {
+	h := newPairHarness(t, frontendBaseTarget, frontendOverlayTarget)
 	before := baseOverlayTree("")
 	after := withFile(before, "apps/frontend/base/deployment.yaml",
-		strings.Replace(spikeBaseDeploymentYAML, "6.3.0", "6.5.0", 1))
-	w := spikeWindow{name: "bob (overlay)", target: spikeOverlayTarget,
+		strings.Replace(frontendBaseDeploymentYAML, "6.3.0", "6.5.0", 1))
+	w := pairWindow{name: "bob (overlay)", target: frontendOverlayTarget,
 		events: []Event{deploymentEventIn("production", "ghcr.io/example/podinfo:6.3.0")}}
 
 	i := h.incoming(before, after, w)
@@ -624,13 +667,13 @@ func TestPlannedOutputSpike_IncomingBaseChangesWindow(t *testing.T) {
 }
 
 // A push to the object the window holds.
-func TestPlannedOutputSpike_IncomingSameObject(t *testing.T) {
-	h := newSpikeHarness(t, spikeTeamA)
+func TestIncomingCommit_SameObjectChangesTheWindow(t *testing.T) {
+	h := newPairHarness(t, teamATarget)
 	before := twoTeamsTree()
 	after := withFile(before, "teams/a/settings.yaml",
-		spikeConfigMapYAML("team-a", "settings", map[string]string{"color": "blue", "size": "large"}))
-	w := spikeWindow{name: "alice", target: spikeTeamA,
-		events: []Event{spikeConfigMap("team-a", "settings", map[string]string{"color": "green"})}}
+		configMapDoc("team-a", "settings", map[string]string{"color": "blue", "size": "large"}))
+	w := pairWindow{name: "alice", target: teamATarget,
+		events: []Event{configMapWrite("team-a", "settings", map[string]string{"color": "green"})}}
 
 	i := h.incoming(before, after, w)
 	t.Log(i)
@@ -638,10 +681,63 @@ func TestPlannedOutputSpike_IncomingSameObject(t *testing.T) {
 	assert.True(t, i.influenced())
 }
 
+// A push that adds a .gittargetignore hiding the window's file. The window's plan never read the
+// ignore file, because it did not exist: only a replan finds that the write is now refused.
+func TestIncomingCommit_IgnoreFileHidingTheWindowsFileRefusesIt(t *testing.T) {
+	h := newPairHarness(t, teamATarget)
+	before := twoTeamsTree()
+	after := withFile(before, "teams/a/.gittargetignore", "settings.yaml\n")
+	w := pairWindow{name: "alice", target: teamATarget,
+		events: []Event{configMapWrite("team-a", "settings", map[string]string{"color": "green"})}}
+
+	i := h.incoming(before, after, w)
+	t.Log(i)
+	assert.False(t, i.readsChanged, "the read set cannot see a file that did not exist")
+	require.Error(t, i.err)
+	assert.True(t, i.influenced())
+}
+
+// A push that adds a kustomization.yaml listing only the other file of the window's folder. The
+// window's plan still edits settings.yaml, which a deployer no longer applies: the write that
+// deployed alice's change now deploys nothing, so the commit influences the window.
+func TestIncomingCommit_KustomizationLeavingOutTheFileChangesTheWindow(t *testing.T) {
+	h := newPairHarness(t, teamATarget)
+	before := withFile(twoTeamsTree(), "teams/a/other.yaml",
+		configMapDoc("team-a", "other", map[string]string{"color": "blue"}))
+	after := withFile(before, "teams/a/kustomization.yaml",
+		"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - other.yaml\n")
+	w := pairWindow{name: "alice", target: teamATarget,
+		events: []Event{configMapWrite("team-a", "settings", map[string]string{"color": "green"})}}
+
+	cand, err := h.plan(after, w.target, w.events)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"teams/a/settings.yaml"}, cand.changed, "the plan still edits the unlisted file")
+	assert.Empty(t, effect(h.view(after), h.view(cand.tree)), "and the edit deploys nothing")
+
+	i := h.incoming(before, after, w)
+	t.Log(i)
+	assert.False(t, i.readsChanged, "the read set cannot see a file that did not exist")
+	assert.True(t, i.influenced())
+}
+
+// The view compares every render root of the tree, not only those of the named GitTargets: a base
+// change reaches the staging overlay, which no GitTarget of the harness names.
+func TestPlannedView_HoldsRootsNoTargetNames(t *testing.T) {
+	h := newPairHarness(t, frontendBaseTarget, frontendOverlayTarget)
+	tree := baseOverlayTree("")
+	tree["apps/frontend/overlays/staging/kustomization.yaml"] = []byte("apiVersion: kustomize.config.k8s.io/v1beta1\n" +
+		"kind: Kustomization\nnamespace: staging\nresources:\n  - ../../base\n")
+	cand, err := h.plan(tree, frontendBaseTarget,
+		[]Event{deploymentEventIn("frontend-base", "ghcr.io/example/podinfo:6.5.0")})
+	require.NoError(t, err)
+	eff := effect(h.view(tree), h.view(cand.tree))
+	assert.Contains(t, eff, "tree#apps/frontend/overlays/staging|Deployment.apps|staging|web")
+}
+
 // --- Isolation and parity ----------------------------------------------------------------------
 
 // A candidate commits what the worktree path commits, and leaves the checkout alone.
-func TestPlannedOutputSpike_CandidateMatchesWorktreeFlush(t *testing.T) {
+func TestPlanCandidate_CommitsWhatTheWorktreeFlushCommits(t *testing.T) {
 	writer := newContentWriter(types.SensitiveResourcePolicy{})
 	worktree := newWorktreeForTest(t)
 	root := worktree.Filesystem().Root()
@@ -650,30 +746,30 @@ func TestPlannedOutputSpike_CandidateMatchesWorktreeFlush(t *testing.T) {
 	event := deploymentEventIn("production", "ghcr.io/example/podinfo:6.6.0")
 
 	w := &BranchWorker{contentWriter: writer, mapper: deploymentAndConfigMapMapper()}
-	cand, err := w.planCandidate(context.Background(), tree, spikeOverlayTarget.path, []Event{event},
+	cand, err := w.planCandidate(context.Background(), tree, frontendOverlayTarget.path, []Event{event},
 		candidateOptions{})
 	require.NoError(t, err)
 	for p, content := range tree {
 		assertFileBytes(t, filepath.Join(root, filepath.FromSlash(p)), string(content), "planning a candidate wrote "+p)
 	}
 
-	changed, err := flushAtBase(t, writer, worktree, deploymentAndConfigMapMapper(), spikeOverlayTarget.path, event)
+	changed, err := flushAtBase(t, writer, worktree, deploymentAndConfigMapMapper(), frontendOverlayTarget.path, event)
 	require.NoError(t, err)
 	require.True(t, changed)
 	for p, content := range cand.tree {
 		assertFileBytes(t, filepath.Join(root, filepath.FromSlash(p)), string(content),
 			"candidate and commit differ at "+p)
 	}
-	assert.Equal(t, []string{path.Join(spikeOverlayTarget.path, "kustomization.yaml")}, cand.changed)
+	assert.Equal(t, []string{path.Join(frontendOverlayTarget.path, "kustomization.yaml")}, cand.changed)
 }
 
 // A refused plan is refused as a candidate too.
-func TestPlannedOutputSpike_CandidateRefusesWhatTheCommitRefuses(t *testing.T) {
-	w := spikeWorker()
+func TestPlanCandidate_RefusesWhatTheCommitRefuses(t *testing.T) {
+	w := pairWorker()
 	event := deploymentEventIn("production", "ghcr.io/example/podinfo:6.4.0")
 	require.NoError(t, unstructured.SetNestedField(event.Object.Object, "backend",
 		"spec", "template", "metadata", "labels", "tier"))
-	_, err := w.planCandidate(context.Background(), baseOverlayTree("6.4.0"), spikeOverlayTarget.path,
+	_, err := w.planCandidate(context.Background(), baseOverlayTree("6.4.0"), frontendOverlayTarget.path,
 		[]Event{event}, candidateOptions{})
 	var refused *manifestanalyzer.AcceptanceRefusedError
 	require.ErrorAs(t, err, &refused, "an edit of the read-only base is refused")
@@ -681,16 +777,16 @@ func TestPlannedOutputSpike_CandidateRefusesWhatTheCommitRefuses(t *testing.T) {
 
 // --- Cost --------------------------------------------------------------------------------------
 
-// BenchmarkPlannedOutputSpike_Candidate measures one candidate in a folder of n plain files and in
+// BenchmarkPlanCandidate measures one candidate in a folder of n plain files and in
 // a kustomize folder of n resources: the cost of a replan, paid per open window a commit touches.
-func BenchmarkPlannedOutputSpike_Candidate(b *testing.B) {
+func BenchmarkPlanCandidate(b *testing.B) {
 	for _, n := range []int{10, 100, 1000} {
 		for _, kustomize := range []bool{false, true} {
 			tree := plannedTree{}
 			var resources strings.Builder
 			for i := range n {
 				name := fmt.Sprintf("cm-%04d", i)
-				content := spikeConfigMapYAML("web", name, map[string]string{"size": "small"})
+				content := configMapDoc("web", name, map[string]string{"size": "small"})
 				tree["apps/web/"+name+".yaml"] = []byte(content)
 				fmt.Fprintf(&resources, "  - %s.yaml\n", name)
 			}
@@ -698,8 +794,8 @@ func BenchmarkPlannedOutputSpike_Candidate(b *testing.B) {
 				tree["apps/web/kustomization.yaml"] = []byte("apiVersion: kustomize.config.k8s.io/v1beta1\n" +
 					"kind: Kustomization\nresources:\n" + resources.String())
 			}
-			w := spikeWorker()
-			event := spikeConfigMap("web", "cm-0000", map[string]string{"size": "large"})
+			w := pairWorker()
+			event := configMapWrite("web", "cm-0000", map[string]string{"size": "large"})
 			b.Run(fmt.Sprintf("files=%d/kustomize=%t", n, kustomize), func(b *testing.B) {
 				for b.Loop() {
 					_, err := w.planCandidate(context.Background(), tree, "apps/web", []Event{event},
@@ -713,13 +809,13 @@ func BenchmarkPlannedOutputSpike_Candidate(b *testing.B) {
 	}
 }
 
-// BenchmarkPlannedOutputSpike_Materialize measures the scratch copy alone, the part of a candidate
+// BenchmarkMaterializeTree measures the scratch copy alone, the part of a candidate
 // a plan that reads an in-memory tree would not pay.
-func BenchmarkPlannedOutputSpike_Materialize(b *testing.B) {
+func BenchmarkMaterializeTree(b *testing.B) {
 	tree := plannedTree{}
 	for i := range 1000 {
 		name := fmt.Sprintf("cm-%04d", i)
-		tree["apps/web/"+name+".yaml"] = []byte(spikeConfigMapYAML("web", name, map[string]string{"size": "small"}))
+		tree["apps/web/"+name+".yaml"] = []byte(configMapDoc("web", name, map[string]string{"size": "small"}))
 	}
 	for b.Loop() {
 		root := b.TempDir()

@@ -1,0 +1,48 @@
+A patch removes an object's annotations, and with them kustomize's origin: no document is known to produce the object.
+Rule: an output without an origin makes the build cross-object.
+-- expect --
+changed: rendered:app|ConfigMap||first
+fallback: no
+-- app/all.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: first
+  annotations:
+    owner: alice
+data:
+  color: blue
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: second
+data:
+  color: blue
+-- app/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [all.yaml]
+patches:
+- target:
+    kind: ConfigMap
+    name: first
+  patch: |-
+    - op: remove
+      path: /metadata/annotations
+-- commit: app/all.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: first
+  annotations:
+    owner: alice
+data:
+  color: green
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: second
+data:
+  color: blue

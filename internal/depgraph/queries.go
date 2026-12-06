@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package depgraph
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+)
+
+// The queries the writer asks. Each answer says whether it is complete: "none" and "unknown" are
+// different answers, and a caller treats an incomplete answer as the conservative one for that
+// decision (AtMostOne, OrElse), never as a smaller set.
+
+// Answer is what one query found, and whether that is all there is.
+type Answer struct {
+	// Items are what the query found, sorted and distinct.
+	Items []string
+	// Unknown says why Items may miss something, one gap per reason: empty when the answer is
+	// complete.
+	Unknown []Gap
+}
+
+// Complete reports an answer that names everything there is to name.
+func (a Answer) Complete() bool { return len(a.Unknown) == 0 }
+
+// AtMostOne reports an answer that proves there is no more than one item. An incomplete answer
+// proves nothing, however few items it holds: a fan-in of one is shown, never assumed.
+func (a Answer) AtMostOne() bool { return a.Complete() && len(a.Items) <= 1 }
+
+// OrElse is the answer's items when it is complete, and all otherwise: what a caller narrows a
+// set of work to, falling back to all of it when the graph cannot say.
+func (a Answer) OrElse(all []string) []string {
+	if a.Complete() {
+		return a.Items
+	}
+	return all
+}
+
+// ReadScope is the files the builds of a GitTarget read: every file kustomize opened while
+// building a render root under the target's folder, inside the folder or outside it (a base, a
+// component, a patch, a generator input). The writer scans these besides the folder itself.
+//
+// It is incomplete when one of those builds failed, since kustomize stops reading at the first
+// error and its recorded reads are only what it read until then, or when a build it reads has a
+// gap of its own (a kustomization that does not parse, a remote base, an entry naming nothing). A
+// gap anywhere else in the tree does not make it incomplete.
+func (g *Graph) ReadScope(target string) Answer {
+	t, ok := g.target(target)
+	if !ok {
+		return Answer{Unknown: []Gap{{
+			Node: string(KindTarget) + ":" + target, Reason: "the graph was built without a GitTarget named " + target,
+		}}}
+	}
+	files := map[string]struct{}{}
+	var unknown []Gap
+	for _, root := range g.roots {
+		if !pathWithin(root, t.Path) {
+			continue
+		}
+		r := g.renders[root]
+		for _, f := range r.reads.Files {
+			files[f] = struct{}{}
+		}
+		unknown = append(unknown, g.buildGaps(root)...)
+	}
+	if fault(faultEveryGapUnknown) {
+		unknown = g.Gaps
+	}
+	return Answer{Items: sortedKeys(files), Unknown: distinctGaps(unknown)}
+}
+
+// RenderRootsReading is the render roots whose build reads a file, across the whole tree and every
+// GitTarget: the file's fan-in. A write into a file more than one root reads changes every one of
+// them.
+//
+// It is incomplete when any render root of the tree failed without having read the file: that
+// build stopped reading at its first error, and might have read the file after it.
+func (g *Graph) RenderRootsReading(file string) Answer {
+	var roots []string
+	var unknown []Gap
+	for _, root := range g.roots {
+		r := g.renders[root]
+		if slices.Contains(r.reads.Files, file) {
+			roots = append(roots, root)
+			continue
+		}
+		if r.err != nil && !fault(faultFailedReadsComplete) {
+			unknown = append(unknown, Gap{
+				Node:   string(KindBuild) + ":" + root,
+				Reason: fmt.Sprintf("build %s fails before it is known whether it reads %s: %v", root, file, r.err),
+			})
+		}
+	}
+	return Answer{Items: roots, Unknown: unknown}
+}
+
+// RootsReached is the render roots a change reaches in any of the given graphs: the roots whose
+// build, whose status as a render target, or whose rendered objects the change can affect. These
+// are the builds to render again to verify the change. Pass the graph of the tree before the
+// change and, when known, the one after it, as for Reach.
+//
+// It is incomplete when the change reaches a gap: the graph cannot prove the change leaves the
+// other roots alone.
+func RootsReached(changed []string, graphs ...*Graph) Answer {
+	reached, gaps := Reach(changed, graphs...)
+	isRoot := map[string]struct{}{}
+	for _, g := range graphs {
+		for _, root := range g.roots {
+			isRoot[root] = struct{}{}
+		}
+	}
+	roots := map[string]struct{}{}
+	for _, n := range reached {
+		if dir, ok := rootOf(n); ok && contains(isRoot, dir) {
+			roots[dir] = struct{}{}
+		}
+	}
+	if fault(faultRootsIgnoreGaps) {
+		gaps = nil
+	}
+	return Answer{Items: sortedKeys(roots), Unknown: distinctGaps(gaps)}
+}
+
+// rootOf reads the build directory off a build, render-target or rendered node.
+func rootOf(node string) (string, bool) {
+	if key, ok := strings.CutPrefix(node, string(KindRendered)+":"); ok {
+		dir, _, found := strings.Cut(key, "|")
+		return dir, found
+	}
+	if key, ok := strings.CutPrefix(node, string(KindBuild)+":"); ok {
+		return strings.TrimSuffix(key, " (as a render target)"), true
+	}
+	return "", false
+}
+
+// buildGaps are the gaps of a root's build: its failure, and a gap at it or at any build it reads.
+func (g *Graph) buildGaps(root string) []Gap {
+	buildID := string(KindBuild) + ":" + root
+	builds := map[string]struct{}{buildID: {}}
+	for _, n := range g.Sources(buildID, EdgeReads) {
+		if g.Nodes[n] == KindBuild {
+			builds[n] = struct{}{}
+		}
+	}
+	var out []Gap
+	for _, gap := range g.Gaps {
+		failure := strings.Contains(gap.Reason, " fails: ")
+		if contains(builds, gap.Node) && (!failure || !fault(faultFailedReadsComplete)) {
+			out = append(out, gap)
+		}
+	}
+	return out
+}
+
+// target is the GitTarget of the graph's options with the given name.
+func (g *Graph) target(name string) (Target, bool) {
+	for _, t := range g.opts.Targets {
+		if t.Name == name {
+			return t, true
+		}
+	}
+	return Target{}, false
+}
+
+// pathWithin reports a slash path at or under dir; "" and "." are the whole tree.
+func pathWithin(p, dir string) bool {
+	if dir = cleanPath(dir); dir == "." {
+		return true
+	}
+	return p == dir || strings.HasPrefix(p, dir+"/")
+}
+
+// distinctGaps is gaps without repeats, in order.
+func distinctGaps(gaps []Gap) []Gap {
+	seen := map[Gap]struct{}{}
+	var out []Gap
+	for _, gap := range gaps {
+		if _, dup := seen[gap]; !dup {
+			seen[gap] = struct{}{}
+			out = append(out, gap)
+		}
+	}
+	return out
+}

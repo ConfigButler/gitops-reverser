@@ -1,0 +1,43 @@
+A configMapGenerator merges into a resource ConfigMap. Kustomize keeps the resource's name, so the Deployment that refers to it does not change.
+Rule: provenance: the document is the origin of the output.
+-- expect --
+changed: rendered:app|ConfigMap||settings
+unchanged: rendered:app|Deployment.apps||app
+unreached: rendered:app|Deployment.apps||app
+fallback: no
+-- app/app.yaml --
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: app
+spec:
+  template:
+    spec:
+      containers:
+      - name: app
+        image: app:1
+        envFrom:
+        - configMapRef:
+            name: settings
+-- app/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [settings.yaml, app.yaml]
+configMapGenerator:
+- name: settings
+  behavior: merge
+  literals: [extra=1]
+-- app/settings.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: settings
+data:
+  color: blue
+-- commit: app/settings.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: settings
+data:
+  color: green

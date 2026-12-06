@@ -1,0 +1,32 @@
+A configurations file changes what a transformer touches
+The build names a transformer configuration under configurations:. Changing it moves the labels
+from data to metadata/annotations, which changes the rendered ConfigMap. A graph that knows only
+the fields it lists by hand has no edge from this file to the build; kustomize's recorded reads
+have one.
+-- expect --
+changed: rendered:app|ConfigMap||settings
+fallback: no
+-- app/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [cm.yaml]
+commonLabels:
+  team: alpha
+configurations: [config.yaml]
+-- app/cm.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: settings
+data:
+  color: blue
+-- app/config.yaml --
+commonLabels:
+- path: data
+  create: true
+  kind: ConfigMap
+-- commit: app/config.yaml --
+commonLabels:
+- path: metadata/annotations
+  create: true
+  kind: ConfigMap

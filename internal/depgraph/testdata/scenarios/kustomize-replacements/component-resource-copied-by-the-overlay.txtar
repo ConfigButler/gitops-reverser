@@ -1,0 +1,46 @@
+A component's own resource, copied by the overlay that includes it
+The component adds the source ConfigMap; the overlay's replacement copies it into the target. A
+change to the component's resource reaches the overlay's target.
+-- expect --
+changed: rendered:overlay|ConfigMap||target
+fallback: no
+-- overlay/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [target.yaml]
+components: [../comp]
+replacements:
+- source:
+    kind: ConfigMap
+    name: source
+    fieldPath: data.color
+  targets:
+  - select:
+      kind: ConfigMap
+      name: target
+    fieldPaths: [data.color]
+-- overlay/target.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: target
+data:
+  color: red
+-- comp/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources: [source.yaml]
+-- comp/source.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: source
+data:
+  color: blue
+-- commit: comp/source.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: source
+data:
+  color: green

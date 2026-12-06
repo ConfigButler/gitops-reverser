@@ -1,0 +1,56 @@
+A kustomize patch moves an Application to another path
+bootstrap is applied by hand, as built. Its patch moves the Application from apps/one to apps/two,
+so the cluster runs the Application with path apps/two, and a change under apps/two reaches it.
+The path in the Application's source document is not the one the cluster runs.
+-- options --
+self: https://example.org/self.git
+-- expect --
+changed: Application.argoproj.io/argocd/app|ConfigMap|shop|second
+unchanged: apps/one
+fallback: no
+-- bootstrap/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [app.yaml]
+patches:
+- target:
+    kind: Application
+    name: app
+  patch: |-
+    - op: replace
+      path: /spec/source/path
+      value: apps/two
+-- bootstrap/app.yaml --
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: app
+  namespace: argocd
+spec:
+  source:
+    repoURL: https://example.org/self.git
+    path: apps/one
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: shop
+-- apps/one/cm.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: first
+data:
+  color: blue
+-- apps/two/cm.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: second
+data:
+  color: blue
+-- commit: apps/two/cm.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: second
+data:
+  color: green

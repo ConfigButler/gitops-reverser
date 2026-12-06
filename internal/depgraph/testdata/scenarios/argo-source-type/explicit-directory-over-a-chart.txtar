@@ -1,0 +1,44 @@
+An explicit directory source over a folder that holds a chart
+Without an explicit type a Chart.yaml makes the folder a Helm chart, which neither the graph nor
+the output model renders. With directory options the folder is a directory, and the edit to the
+included manifest changes what the Application applies. The chart in the folder is still a chart
+no deployer of the tree renders, installed from outside as far as the graph knows: a gap, which
+this edit reaches.
+-- options --
+self: https://example.org/self.git
+-- expect --
+changed: ConfigMap|shop|plain
+fallback: yes
+-- app.yaml --
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: app
+  namespace: argocd
+spec:
+  source:
+    repoURL: https://example.org/self.git
+    path: manifests
+    directory:
+      include: plain.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: shop
+-- manifests/Chart.yaml --
+apiVersion: v2
+name: chart
+version: 0.1.0
+-- manifests/plain.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: plain
+data:
+  color: red
+-- commit: manifests/plain.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: plain
+data:
+  color: blue

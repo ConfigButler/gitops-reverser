@@ -1,0 +1,61 @@
+A directory include pattern matches across folders
+Argo CD matches include and exclude with gobwas/glob over the path relative to the source, and
+with no separators: "env/*" matches env/deep/b.yaml, and "a.yaml" does not match env/a.yaml by
+its name. A graph that matched a pattern without a slash against the file name, with "*"
+stopping at "/", would apply the wrong files.
+-- options --
+self: https://example.org/self.git
+-- expect --
+changed: ConfigMap|shop|deep
+fallback: no
+-- app.yaml --
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: app
+  namespace: argocd
+spec:
+  source:
+    repoURL: https://example.org/self.git
+    path: manifests
+    directory:
+      recurse: true
+      include: "{env/*,a.yaml}"
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: shop
+-- manifests/env/deep/b.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: deep
+data:
+  color: red
+-- manifests/env/a.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nested
+data:
+  color: red
+-- manifests/a.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: top
+data:
+  color: red
+-- manifests/other/c.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: other
+data:
+  color: red
+-- commit: manifests/env/deep/b.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: deep
+data:
+  color: blue
