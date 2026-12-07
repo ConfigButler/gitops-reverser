@@ -601,6 +601,31 @@ func drawIncomingScenario(seed uint64, commits []string) incomingScenario {
 	if r.IntN(2) == 0 {
 		s.appliers = modelAppliers
 	}
+	if seed%8 == 3 {
+		s = widenedOverAWindow(s, seed)
+	}
+	return s
+}
+
+// widenedOverAWindow scripts the scenario so a commit widens what an applier applies over a window: the
+// window creates an object, and the commit adds the same object at a path of its own in the folder,
+// so the create becomes an edit of what the apply writes. Drawn freely, the shape is two commits of
+// the alphabet in a hundred, and a window that creates the object besides: a run of the default
+// scenario count would seldom meet it, so one scenario in eight is this shape, team-a's and web's in
+// turn, and the floor holds at every count.
+func widenedOverAWindow(s incomingScenario, seed uint64) incomingScenario {
+	shapes := []struct{ create, commit string }{
+		{create: "team-a create extra", commit: "team-a extra at a path of its own"},
+		{create: "web create new-a", commit: "web new-a at a path of its own"},
+	}
+	shape := shapes[seed/8%2]
+	for _, m := range modelAlphabet() {
+		if m.name == shape.create {
+			s.windows[0] = pairWindow{name: "w0 " + m.name, target: m.target, events: []Event{m.event}}
+		}
+	}
+	s.queue = interleave(rand.New(rand.NewPCG(seed, 0x9e0)), s.windows)
+	s.local, s.commits = nil, []string{shape.commit}
 	return s
 }
 
@@ -647,13 +672,9 @@ func TestWindowPairGraph_IncomingCommitsCloseTheWindowsTheirAppliersOverwrite(t 
 	t.Logf("a move the publication found: the flush must close %d windows, %d of them pruned, %d of them in "+
 		"what the move added to an applier", stats.flushMustClose, stats.flushPrunes, stats.flushGrows)
 	assert.Positive(t, stats.flushPrunes, "the model must reach a flush whose apply prunes a window's object")
-	// A move widens what an applier applies over a window by adding an object the window creates,
-	// at a path of its own: two commits of the alphabet in a hundred draws, so the floor holds for
-	// a run long enough to meet one.
-	if stats.scenarios >= 200 {
-		assert.Positive(t, stats.flushGrows, "the model must reach a flush whose apply the move widened over a "+
-			"window")
-	}
+	// A move widens what an applier applies over a window by adding an object the window creates, at
+	// a path of its own: one scenario in eight is that shape (widenedOverAWindow).
+	assert.Positive(t, stats.flushGrows, "the model must reach a flush whose apply the move widened over a window")
 }
 
 // modelIncomingAppliers checks one scenario: every window the reference closes, the graph closes.
