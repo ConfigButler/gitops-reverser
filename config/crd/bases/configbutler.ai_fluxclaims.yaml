@@ -395,6 +395,13 @@ spec:
                       AppliedRevision is the Kustomization's status.lastAppliedRevision, as
                       last read: the revision it applied last, whoever asked for the apply.
                     type: string
+                  attemptedRevision:
+                    description: |-
+                      AttemptedRevision is the Kustomization's status.lastAttemptedRevision
+                      while its Ready condition is not "True": the revision of a reconcile
+                      that did not succeed, and may have applied part of it. Empty once a
+                      reconcile succeeds.
+                    type: string
                   branch:
                     description: Branch is the GitRepository's spec.ref.branch.
                     type: string

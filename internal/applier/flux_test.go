@@ -5,6 +5,7 @@ package applier
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -378,6 +379,36 @@ func TestFluxValidate_ReportsTheSource(t *testing.T) {
 		GitRepository: types.NamespacedName{Namespace: fluxSystemNS, Name: "platform"},
 		URL:           testRepoURL, Revision: testBranch, Path: "./apps", AppliedRevision: "main@sha1:" + testCommit,
 	}, got.Source)
+}
+
+// TestFluxAttemptedRevision_IsReportedUntilAReconcileSucceeds: kustomize-controller writes
+// lastAttemptedRevision before it builds and its inventory before the health checks, and moves
+// lastAppliedRevision only once they pass. A reconcile that did not end Ready may have applied part
+// of a revision neither of the other fields names; once one succeeds, nothing is reported.
+func TestFluxAttemptedRevision_IsReportedUntilAReconcileSucceeds(t *testing.T) {
+	applied, attempted := "main@sha1:"+strings.Repeat("a", 40), "main@sha1:"+strings.Repeat("b", 40)
+	for _, tc := range []struct {
+		name  string
+		ready string
+		want  string
+	}{
+		{name: "a reconcile that succeeded", ready: "True"},
+		{name: "a health check that failed", ready: "False", want: attempted},
+		{name: "a reconcile in progress", ready: "Unknown", want: attempted},
+		{name: "no Ready condition", want: attempted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ks := kustomizationObj(fluxSystemNS, "checkout", gitRepoSourceRef("platform"))
+			_ = unstructured.SetNestedField(ks.Object, applied, "status", "lastAppliedRevision")
+			_ = unstructured.SetNestedField(ks.Object, attempted, "status", "lastAttemptedRevision")
+			if tc.ready != "" {
+				_ = unstructured.SetNestedSlice(ks.Object, []any{map[string]any{
+					"type": "Ready", "status": tc.ready, "reason": "HealthCheckFailed",
+				}}, "status", "conditions")
+			}
+			assert.Equal(t, tc.want, fluxAttemptedRevision(ks))
+		})
+	}
 }
 
 // TestBindingMismatch_ComparesRepositoriesAndBranches: an applier claim's source and the GitProvider's url

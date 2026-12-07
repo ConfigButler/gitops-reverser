@@ -396,6 +396,33 @@ func syncProgress(app *unstructured.Unstructured, token string) (Progress, bool)
 	return Progress{}, false
 }
 
+// applicationRevisions reads the revision of an Application's last sync that succeeded, and the
+// revision of its last sync while that one has not succeeded. The operation state holds the latest
+// sync only, so a sync that failed displaces the last that succeeded there; status.history, which
+// the controller appends to only for a sync that succeeded (appendHistory), still names it. A sync
+// running, failed or errored may have applied part of its revision: syncResult.revision once the
+// sync resolved it, else the revision the operation asked for.
+func applicationRevisions(app *unstructured.Unstructured) (string, string) {
+	phase := statusString(app, "operationState", "phase")
+	revision := statusString(app, "operationState", "syncResult", "revision")
+	if phase == argoPhaseSucceeded {
+		return revision, ""
+	}
+	succeeded := ""
+	if history, _, _ := unstructured.NestedSlice(app.Object, "status", "history"); len(history) > 0 {
+		if latest, ok := history[len(history)-1].(map[string]any); ok {
+			succeeded, _, _ = unstructured.NestedString(latest, "revision")
+		}
+	}
+	if phase == "" {
+		return succeeded, ""
+	}
+	if revision == "" {
+		revision = statusString(app, "operationState", "operation", "sync", "revision")
+	}
+	return succeeded, revision
+}
+
 // historySucceeded reports the revision of the sync s asked for, from Argo CD's status.history, and
 // false when no entry proves it ran. The controller appends an entry only for a sync that succeeded
 // (appendHistory, controller/appcontroller.go), with its revision and initiatedBy, so the token can
@@ -521,8 +548,8 @@ func (a *ArgoCD) Validate(ctx context.Context, ref types.NamespacedName) Verdict
 	url, _, _ := unstructured.NestedString(app.Object, "spec", "source", "repoURL")
 	revision, _, _ := unstructured.NestedString(app.Object, "spec", "source", "targetRevision")
 	path, _, _ := unstructured.NestedString(app.Object, "spec", "source", "path")
-	applied, _, _ := unstructured.NestedString(app.Object, "status", "operationState", "syncResult", "revision")
-	read := &Source{URL: url, Revision: revision, Path: path, AppliedRevision: applied}
+	applied, attempted := applicationRevisions(app)
+	read := &Source{URL: url, Revision: revision, Path: path, AppliedRevision: applied, AttemptedRevision: attempted}
 	owner := switchOwner(app)
 	if owner.reason != "" && automatedSyncEnabled(app) {
 		return Verdict{Reason: owner.reason, Message: owner.refusal(ref), Source: read}

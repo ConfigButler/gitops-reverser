@@ -66,11 +66,26 @@ cannot overwrite what the window holds.
   checkout's view, together with what it applies in each commit it may have applied last, read as
   a candidate of the view from the diff between that commit and `HEAD`. Those commits are the one
   its last successful apply reported, or, when the worker saw none end, the one the applier's own
-  status names, which both claims publish as `status.source.appliedRevision`; and every commit an
-  apply that ran and failed since may have applied in part. A commit not known, or one the checkout
-  does not hold (one seen only advertised, the clone being shallow), makes the scope everything, and
-  every window closes. So does an applier its claim reports it does not hold (`InControl` not
-  `True`): it applies on its own.
+  status names, which both claims publish as `status.source.appliedRevision`. A commit not known, or
+  one the checkout does not hold (one seen only advertised, the clone being shallow), makes the scope
+  everything, and every window closes. So does an applier its claim reports it does not hold
+  (`InControl` not `True`): it applies on its own.
+- **After an apply that did not succeed, what the applier holds is not known until one does**
+  (`unsettled`, `claimUnsettled`). A failed operation may have applied part of a revision no status
+  names: Flux writes the inventory before the health checks and moves `lastAppliedRevision` only once
+  they pass, and it applies the artifact its source holds, which can be newer than the commit asked
+  for. Each failure can add to the inventory, which the next apply prunes from. So no finite list of
+  revisions is the scope. Every flush for that applier closes every window until an apply succeeds.
+  This happens when the worker sees an operation fail, after a restart whose recorded operation did
+  not succeed, and while the claim reads a failed or running operation
+  (`status.source.attemptedRevision`; for Argo CD, `appliedRevision` comes from `status.history`, so a
+  failed sync no longer displaces the last one that succeeded). A failed attempt of the commit the
+  worker saw applied leaves nothing else, and spares the windows as before.
+- **A flush looks again when what an applier's scope is read from changes** (`recheckSpared`,
+  `scopeInputs`). While a publication waits, the claim can read another applied revision, such as
+  one from an Argo CD sync started by hand, with no checkout reset. The flush keeps, per due
+  applier, what it read the scope from, and looks at the spared windows again when that changes.
+  The last look comes before the attempts go.
 - **An apply window guards every edit its commit does not hold**
   ([apply_window.go](../../internal/git/apply_window.go), `judgeBeyondTargets`). The flush checks the
   tip it sends, but the applier applies what its source holds when it reconciles, and a push from
@@ -136,7 +151,9 @@ hand found these, each now fixed and pinned by a test:
   cluster's declaration, may substitute another value, and a live edit equal to the tree's
   prediction would be lost. A typed value (`replicas: 3` from `${REPLICAS}`) can be the
   substitution. A write that keeps a substituted token is verified against a render that keeps it,
-  so a folder with a kustomization of its own accepts it.
+  so a folder with a kustomization of its own accepts it. A number matches only exactly: two
+  integers compare as integers, and an integer and a float compare only up to 2^53, past which a
+  float64 cannot tell adjacent integers apart.
 
 ## After the merge
 

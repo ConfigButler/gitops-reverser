@@ -2120,7 +2120,8 @@ status:
 | `operation.appliedRevision` | The revision the applier reports it applied. It can differ from `commit` when the branch moved between the check and the apply |
 | `repairPending` | `true` while an apply reverted an API edit made after its flush: Git kept the edit, and the cluster runs the older value until the `Repair` |
 | `source.path` | The folder the applier applies: the `Kustomization`'s `spec.path`, or the `Application`'s `spec.source.path` |
-| `source.appliedRevision` | The revision the applier applied last, whoever asked for it, as last read: the `Kustomization`'s `status.lastAppliedRevision`, or the revision of the `Application`'s last sync. A branch worker that saw no apply end reads it to know what the next apply prunes |
+| `source.appliedRevision` | The revision the applier applied last, whoever asked for it, as last read: the `Kustomization`'s `status.lastAppliedRevision`, or the revision of the `Application`'s last sync that succeeded. A branch worker that saw no apply end reads it to know what the next apply prunes |
+| `source.attemptedRevision` | The revision of the applier's last operation while it has not succeeded: the `Kustomization`'s `status.lastAttemptedRevision` while it is not `Ready`, or the revision of an `Application` sync that is running, failed or errored. Such an operation may have applied part of it. While it is set, a branch worker does not know what the next apply prunes, and closes every commit window before that apply. Empty once an operation succeeds |
 | `source.alsoAppliedBy` | Flux only: the `Kustomization`s and `HelmRelease`s that apply the same `GitRepository` and that no `FluxClaim` holds. Information only; it never affects `Ready` |
 
 A `Kustomization` resumed outside GitOps Reverser (`flux resume`) is suspended again and recorded as

@@ -5,7 +5,6 @@ package git
 import (
 	"context"
 	"fmt"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -291,11 +290,13 @@ type applierState struct {
 	// reported it, recovered on restart from the applier claim's status.operation. A converge of the commit
 	// it names asks nothing.
 	appliedRevision string
-	// attempted is the revisions an operation that ran and did not succeed may have applied in part
-	// since: the commit it was asked for, and the revision the applier reported. The next one that
-	// succeeds clears them. A flush reads what they hold as well (flushScopeOf): a pruning apply
-	// deletes what the applier applied last, whichever apply that was.
-	attempted []string
+	// unsettled says why what the applier holds applied is not known, empty while it is: an operation
+	// ran and did not succeed since the last that did, or did not succeed before this worker started.
+	// Such an operation may have applied any part of a revision no status names (a Kustomization
+	// writes its inventory before its health checks, and moves lastAppliedRevision only once they
+	// pass), and the next apply prunes what it applied. Every flush for the applier then closes every
+	// window (flushScopeOf), until an operation succeeds.
+	unsettled string
 	// inflight is the attempt whose report has not ended it yet. While it is out, nothing else is
 	// sent to this applier: a reason that becomes pending meanwhile waits for it.
 	inflight *inflightAttempt
@@ -716,9 +717,9 @@ func (l *branchWorkerEventLoop) flushed(due []*applierState) bool {
 		// A new mark publishes every edit decided before it, so those are in the commit the attempts
 		// apply: carried into their windows, they would withhold the apply's own write.
 		l.flushing, l.flushMark, l.flushEdits = true, l.decisions, map[itypes.ResourceReference]map[string]time.Time{}
-		l.flushSpared, l.flushChecked, l.flushResets = spared, map[ApplierRef]bool{}, resets
+		l.flushSpared, l.flushChecked, l.flushResets = spared, map[ApplierRef]string{}, resets
 		for _, state := range due {
-			l.flushChecked[state.ref] = true
+			l.flushChecked[state.ref] = l.scopeInputsOf(state)
 		}
 		if l.pendingUpTo(l.flushMark) {
 			l.w.Log.Info("An apply is due; publishing the pending writes first", "branch", l.w.Branch,
@@ -731,14 +732,17 @@ func (l *branchWorkerEventLoop) flushed(due []*applierState) bool {
 }
 
 // recheckSpared looks again at the windows the flush left open, for the due appliers whose answer
-// may have changed since the last look: an applier come due since is looked at once, and every due
-// applier is looked at again when the checkout was reset since. A reset puts the checkout on a move
-// of the remote (a rejected publication replays onto it), and the attempts apply that move's tip,
-// whose scope the last look did not read. Nothing else changes the answer, so the windows are not
-// looked at, and replanned, on every wake.
+// may have changed since the last look: an applier come due since is looked at once, an applier
+// whose scope inputs changed since (scopeInputs: what this worker saw it apply, what its claim reads
+// of it, such as an Argo CD sync started by hand while the publication waits) is looked at again,
+// and every due applier is looked at again when the checkout was reset since. A reset puts the
+// checkout on a move of the remote (a rejected publication replays onto it), and the attempts apply
+// that move's tip, whose scope the last look did not read. Nothing else changes the answer, so the
+// windows are not looked at, and replanned, on every wake. The last call of a flush looks before
+// its attempts go, so they go with the answer for the inputs as they are then.
 func (l *branchWorkerEventLoop) recheckSpared(due []*applierState) {
 	resets := l.w.checkoutResets.Load()
-	look := l.newlyDue(due)
+	look := l.changedSinceChecked(due)
 	if resets != l.flushResets {
 		look = due
 		l.flushResets = resets
@@ -748,17 +752,23 @@ func (l *branchWorkerEventLoop) recheckSpared(due []*applierState) {
 	}
 }
 
-// newlyDue is the appliers of due the flush has not looked at the spared windows for yet, now marked
-// as looked at.
-func (l *branchWorkerEventLoop) newlyDue(due []*applierState) []*applierState {
-	var fresh []*applierState
+// changedSinceChecked is the appliers of due the flush has not looked at the spared windows for yet,
+// or looked at for other scope inputs than they have now, each now marked as looked at for these.
+func (l *branchWorkerEventLoop) changedSinceChecked(due []*applierState) []*applierState {
+	var changed []*applierState
 	for _, state := range due {
-		if !l.flushChecked[state.ref] {
-			l.flushChecked[state.ref] = true
-			fresh = append(fresh, state)
+		inputs := l.scopeInputsOf(state)
+		if checked, ok := l.flushChecked[state.ref]; !ok || checked != inputs {
+			l.flushChecked[state.ref] = inputs
+			changed = append(changed, state)
 		}
 	}
-	return fresh
+	return changed
+}
+
+// scopeInputsOf is the scope inputs of an applier's apply (scopeInputs).
+func (l *branchWorkerEventLoop) scopeInputsOf(state *applierState) string {
+	return l.w.scopeInputs(state.ref.ApplierClaim, state.appliedRevision, state.unsettled)
 }
 
 // closeWindowsForApply closes, oldest first, the open windows whose edits the apply of one of the due
@@ -828,7 +838,7 @@ func (l *branchWorkerEventLoop) applyScopes(due []*applierState) ([]applyScope, 
 	}
 	scopes := make([]applyScope, 0, len(due))
 	for _, state := range due {
-		s := l.w.flushScopeOf(state.ref.ApplierClaim, state.appliedRevision, state.attempted, view)
+		s := l.w.flushScopeOf(state.ref.ApplierClaim, state.appliedRevision, state.unsettled, view)
 		if s.all != "" {
 			return nil, fmt.Sprintf("what %s applies is not known: %s", s.name, s.all)
 		}
@@ -967,8 +977,13 @@ func (l *branchWorkerEventLoop) listApplier(ref ApplierRef, named []branchTarget
 	if state == nil {
 		state = &applierState{ref: ref, named: map[k8stypes.UID]bool{}, appliedRevision: lastApplied(named)}
 		recorded, _ := recordedStatus(&applierState{targets: named})
-		if recorded != nil && recorded.Phase == v1alpha3.ApplyOperationFailed {
-			state.noteAttempted(recorded.Commit, recorded.AppliedRevision)
+		if recorded != nil && recorded.Phase != v1alpha3.ApplyOperationSucceeded {
+			// Its operations before this worker started are not known: the last recorded did not
+			// succeed, and others may not have either. One that succeeds settles it (followRecorded
+			// follows one still out).
+			state.unsettled = fmt.Sprintf("the last apply recorded on its applier claim, of %s, had not "+
+				"succeeded (%s) when this worker started, and what earlier applies left applied is not known",
+				short(recorded.Commit), recorded.Phase)
 		}
 		l.appliers[ref] = state
 	}
@@ -977,19 +992,6 @@ func (l *branchWorkerEventLoop) listApplier(ref ApplierRef, named []branchTarget
 		if !state.named[target.uid] {
 			state.named[target.uid], state.converge, state.lag = true, true, false
 		}
-	}
-}
-
-// noteAttempted records the revisions an operation that ran and did not succeed may have applied:
-// the commit it was asked for, and the revision the applier reported, each once.
-func (s *applierState) noteAttempted(revisions ...string) {
-	for _, revision := range revisions {
-		commit := revisionCommit(revision)
-		if commit == "" || revisionNamesCommit(s.appliedRevision, commit) ||
-			slices.ContainsFunc(s.attempted, func(r string) bool { return revisionNamesCommit(r, commit) }) {
-			continue
-		}
-		s.attempted = append(s.attempted, revision)
 	}
 }
 
@@ -1153,7 +1155,7 @@ func (l *branchWorkerEventLoop) settleApplyResults(now time.Time) {
 		l.settleWindowOf(state, attempt, res.Outcome, now)
 		switch res.Outcome {
 		case ApplySucceeded:
-			state.failures, state.retryAt, state.attempted = 0, time.Time{}, nil
+			state.failures, state.retryAt, state.unsettled = 0, time.Time{}, ""
 			state.appliedRevision = res.AppliedRevision
 			if state.appliedRevision == "" && state.operation != nil {
 				state.appliedRevision = state.operation.Commit
@@ -1182,12 +1184,18 @@ func (l *branchWorkerEventLoop) settleApplyResults(now time.Time) {
 
 // settleApplyFailure settles an attempt that ended without succeeding and was not only stale: it gives back
 // what the attempt carried, and its applier waits out its backoff. An operation that ran may have
-// applied part of its commit, which the next flush reads (attempted).
+// applied part of some revision, which the applier's next apply may prune: until one succeeds, what
+// the applier holds applied is not known (unsettled).
 func (l *branchWorkerEventLoop) settleApplyFailure(
 	state *applierState, attempt *inflightAttempt, res ApplyResult, now time.Time,
 ) {
-	if res.Outcome.Operated() && state.operation != nil {
-		state.noteAttempted(state.operation.Commit, res.AppliedRevision)
+	if res.Outcome.Operated() {
+		state.unsettled = "an apply ran and did not succeed, and may have applied part of a revision that " +
+			"no status names"
+		if state.operation != nil {
+			state.unsettled = fmt.Sprintf("an apply of %s ran and did not succeed, and may have applied part of "+
+				"a revision that no status names", short(state.operation.Commit))
+		}
 	}
 	state.failures++
 	state.retryAt = now.Add(applierRetryDelay(state.failures, res.Outcome == ApplyRejected))

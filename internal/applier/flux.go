@@ -555,6 +555,19 @@ func applyVerdict(ks *unstructured.Unstructured, commit string) Progress {
 	}
 }
 
+// fluxAttemptedRevision is a Kustomization's status.lastAttemptedRevision while its Ready condition
+// is not True, and empty once a reconcile succeeded. kustomize-controller writes the attempted
+// revision before it builds, and the inventory before the health checks, while lastAppliedRevision
+// moves only once those pass (kustomization_controller.go:407, :544, :600): a reconcile that did not
+// succeed may have applied, and may prune at its next run, objects of a revision no other field
+// names. A failure before the attempted revision is written applied nothing.
+func fluxAttemptedRevision(ks *unstructured.Unstructured) string {
+	if ready, found := readyCondition(ks); found && ready.Status == metav1.ConditionTrue {
+		return ""
+	}
+	return statusString(ks, "lastAttemptedRevision")
+}
+
 // readyCondition is a Kustomization's Ready condition.
 func readyCondition(ks *unstructured.Unstructured) (metav1.Condition, bool) {
 	conditions, _, _ := unstructured.NestedSlice(ks.Object, "status", "conditions")
@@ -885,7 +898,7 @@ func (f *Flux) Validate(ctx context.Context, ref types.NamespacedName) Verdict {
 	branch, _, _ := unstructured.NestedString(source.Object, "spec", "ref", "branch")
 	path, _, _ := unstructured.NestedString(ks.Object, "spec", "path")
 	read := &Source{GitRepository: sourceRef, URL: url, Revision: branch, Path: path,
-		AppliedRevision: statusString(ks, "lastAppliedRevision")}
+		AppliedRevision: statusString(ks, "lastAppliedRevision"), AttemptedRevision: fluxAttemptedRevision(ks)}
 	if msg := sourceUnsupported(source, sourceRef); msg != "" {
 		return Verdict{Reason: ReasonUnsupportedSource, Message: msg, Source: read}
 	}

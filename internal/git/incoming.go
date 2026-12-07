@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	gogit "github.com/go-git/go-git/v6"
@@ -343,10 +344,10 @@ func (w *BranchWorker) claimNamed(ref ApplierClaimRef) configv1alpha3.ApplierCla
 // pruning apply deletes what the applier applied last and the new revision no longer holds, which is
 // what that commit holds, whichever commits came between. A commit not known, or one the checkout
 // cannot read, leaves the scope unknown: everything. So does an applier its claim does not hold: it
-// applies on its own.
-func (w *BranchWorker) flushScopeOf(ref ApplierClaimRef, applied string, attempted []string,
-	view *treeView,
-) applyScope {
+// applies on its own. So does one whose applies did not all succeed since the last that did, as this
+// worker saw them (unsettled) or its claim reads them (claimAttemptedRevision): what they left
+// applied is not known.
+func (w *BranchWorker) flushScopeOf(ref ApplierClaimRef, applied, unsettled string, view *treeView) applyScope {
 	claim := w.claimNamed(ref)
 	applier, observed := w.observedApplier(claim)
 	if !observed {
@@ -355,8 +356,14 @@ func (w *BranchWorker) flushScopeOf(ref ApplierClaimRef, applied string, attempt
 	if why := appliesOnItsOwn(claim); why != "" {
 		return applyScope{name: ref.String(), all: why}
 	}
+	if unsettled != "" {
+		return applyScope{name: ref.String(), all: unsettled}
+	}
+	if why := claimUnsettled(claim, applied); why != "" {
+		return applyScope{name: ref.String(), all: why}
+	}
 	graphs := []*depgraph.Graph{view.graph}
-	for _, revision := range lastApplies(applied, claimAppliedRevision(claim), attempted) {
+	for _, revision := range lastApplies(applied, claimAppliedRevision(claim)) {
 		before, why := w.appliedGraph(view, revision)
 		if why != "" {
 			return applyScope{name: ref.String(), all: why}
@@ -371,13 +378,13 @@ func (w *BranchWorker) flushScopeOf(ref ApplierClaimRef, applied string, attempt
 const claimConditionInControl = "InControl"
 
 // lastApplies is every commit an applier may have applied last, each once: the one this worker saw
-// its last successful apply report, the one its claim last read from the applier's own status, and
-// those failed applies may have applied in part. The two can differ either way: the claim reads on
-// its own schedule, and an applier can apply a revision this worker did not ask for, such as an Argo
-// CD sync started by hand. A list holding none is [""], a commit not known.
-func lastApplies(applied, observed string, attempted []string) []string {
+// its last successful apply report, and the one its claim last read from the applier's own status.
+// The two can differ either way: the claim reads on its own schedule, and an applier can apply a
+// revision this worker did not ask for, such as an Argo CD sync started by hand. A list holding none
+// is [""], a commit not known.
+func lastApplies(applied, observed string) []string {
 	var out []string
-	for _, revision := range append([]string{applied, observed}, attempted...) {
+	for _, revision := range []string{applied, observed} {
 		commit := revisionCommit(revision)
 		if commit == "" || slices.ContainsFunc(out, func(r string) bool { return revisionNamesCommit(r, commit) }) {
 			continue
@@ -415,6 +422,55 @@ func claimAppliedRevision(claim configv1alpha3.ApplierClaim) string {
 		}
 	}
 	return ""
+}
+
+// claimUnsettled says why what the applier a claim holds left applied is not known, as the claim
+// reads it: its last operation has not succeeded (claimAttemptedRevision), and may have applied part
+// of a revision, besides what its earlier operations left. Empty when the claim reads none, or one
+// of the commit this worker saw the applier apply (applied) since: an apply of the same commit that
+// did not succeed leaves nothing that commit does not hold, and the claim, which reads on its own
+// schedule, may not have read that success yet.
+func claimUnsettled(claim configv1alpha3.ApplierClaim, applied string) string {
+	attempted := claimAttemptedRevision(claim)
+	if attempted == "" || revisionNamesCommit(applied, revisionCommit(attempted)) {
+		return ""
+	}
+	return fmt.Sprintf("its applier claim reads an apply of %s that has not succeeded, which may have applied "+
+		"part of it, and what earlier applies left applied is not known", short(revisionCommit(attempted)))
+}
+
+// claimAttemptedRevision is the revision of the operation a claim last read its applier running, or
+// ending without success, "" when it read none.
+func claimAttemptedRevision(claim configv1alpha3.ApplierClaim) string {
+	switch c := claim.(type) {
+	case *configv1alpha3.FluxClaim:
+		if c.Status.Source != nil {
+			return c.Status.Source.AttemptedRevision
+		}
+	case *configv1alpha3.ArgoCDClaim:
+		if c.Status.Source != nil {
+			return c.Status.Source.AttemptedRevision
+		}
+	}
+	return ""
+}
+
+// scopeInputs is what the scope of an apply to the applier of ref is read from besides the checkout
+// (flushScopeOf): what this worker saw it apply, and what its claim reads of it. A flush looks again
+// at the windows it left open when these change (recheckSpared).
+func (w *BranchWorker) scopeInputs(ref ApplierClaimRef, applied, unsettled string) string {
+	claim := w.claimNamed(ref)
+	if claim == nil {
+		return strings.Join([]string{applied, unsettled, "no claim"}, "\x00")
+	}
+	url, branch, known := claim.SourceBinding()
+	control := ""
+	if cond := meta.FindStatusCondition(*claim.StatusConditions(), claimConditionInControl); cond != nil {
+		control = string(cond.Status) + "/" + cond.Reason
+	}
+	return strings.Join([]string{applied, unsettled, url, branch, strconv.FormatBool(known), appliedPath(claim),
+		claimAppliedRevision(claim), claimAttemptedRevision(claim), control,
+		strconv.FormatBool(claim.GetDeletionTimestamp().IsZero())}, "\x00")
 }
 
 // unobservedScope is the scope of an applier its claim has not observed: everything.

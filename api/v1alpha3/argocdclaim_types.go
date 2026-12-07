@@ -165,10 +165,17 @@ type ArgoCDClaimSource struct {
 	// +optional
 	Path string `json:"path,omitempty"`
 
-	// AppliedRevision is the revision the Application's last sync applied,
-	// its status.operationState.syncResult.revision, as last read.
+	// AppliedRevision is the revision of the Application's last sync that
+	// succeeded, as last read: status.operationState.syncResult.revision
+	// when that sync succeeded, else the latest status.history entry.
 	// +optional
 	AppliedRevision string `json:"appliedRevision,omitempty"`
+
+	// AttemptedRevision is the revision of the Application's last sync while
+	// it has not succeeded: running, failed or errored. Such a sync may have
+	// applied part of it. Empty once a sync succeeds.
+	// +optional
+	AttemptedRevision string `json:"attemptedRevision,omitempty"`
 }
 
 // +kubebuilder:object:root=true

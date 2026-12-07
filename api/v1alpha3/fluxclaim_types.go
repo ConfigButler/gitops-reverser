@@ -165,6 +165,13 @@ type FluxClaimSource struct {
 	// +optional
 	AppliedRevision string `json:"appliedRevision,omitempty"`
 
+	// AttemptedRevision is the Kustomization's status.lastAttemptedRevision
+	// while its Ready condition is not "True": the revision of a reconcile
+	// that did not succeed, and may have applied part of it. Empty once a
+	// reconcile succeeds.
+	// +optional
+	AttemptedRevision string `json:"attemptedRevision,omitempty"`
+
 	// Why information only (decision 2 of 2026-10-17 in docs/design/apply-trigger.md): one
 	// GitRepository for several Kustomizations is a normal setup, and an object no applier claim names
 	// applies a folder that has no promise of protection anyway.

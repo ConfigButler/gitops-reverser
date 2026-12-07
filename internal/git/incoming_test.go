@@ -497,7 +497,7 @@ func TestIncoming_AFlushReadsWhatTheApplierReportsItAppliedLast(t *testing.T) {
 			f.write(teamEvent("team-a", "alice", "x", "x2"))
 			f.write(teamEvent("team-b", "bob", "b1", "b11"))
 			applied := tc.applied(f)
-			f.updateClaim("team-a", func(c *configv1alpha3.FluxClaim) { c.Status.Source.AppliedRevision = applied })
+			f.updateTeamAClaim(func(c *configv1alpha3.FluxClaim) { c.Status.Source.AppliedRevision = applied })
 
 			f.appliersNamed("apps-a").appliedRevision = ""
 			f.appliersNamed("apps-a").repair = true
@@ -524,7 +524,7 @@ func TestIncoming_AFlushReadsBothWhatItSawAndWhatTheApplierReports(t *testing.T)
 	require.NoError(t, f.worker.syncWithRemote(f.worker.ctx, fetchReasonForcedRecheck))
 	f.worker.inbox.take()
 	f.appliersNamed("apps-a").appliedRevision = "main@sha1:" + f.worker.inbox.lastTip()
-	f.updateClaim("team-a", func(c *configv1alpha3.FluxClaim) {
+	f.updateTeamAClaim(func(c *configv1alpha3.FluxClaim) {
 		c.Status.Source.AppliedRevision = "main@sha1:" + reported
 	})
 	f.write(teamEvent("team-b", "bob", "b3", "b31"))
@@ -555,17 +555,21 @@ func TestIncoming_AnApplierWhoseBuildFailsClosesEveryWindow(t *testing.T) {
 	assert.Nil(t, f.windowOf("team-b"), "what the applier applies is not known: bob's window closes")
 }
 
-// TestLastApplies_IsEveryCommitOnce: the commit the worker saw applied, the one the applier reports
-// in either claim's spelling, and those failed applies attempted, each once; none known is "".
+// TestLastApplies_IsEveryCommitOnce: the commit the worker saw applied and the one the applier
+// reports, in either claim's spelling, each once; none known is "".
 func TestLastApplies_IsEveryCommitOnce(t *testing.T) {
 	a, b := strings.Repeat("a", 40), strings.Repeat("b", 40)
-	assert.Equal(t, []string{"main@sha1:" + a, b}, lastApplies("main@sha1:"+a, b, []string{a, "main/" + b}))
-	assert.Equal(t, []string{a}, lastApplies("", a, nil), "an Argo CD claim reports a bare hash")
-	assert.Equal(t, []string{""}, lastApplies("", "", nil))
+	assert.Equal(t, []string{"main@sha1:" + a, b}, lastApplies("main@sha1:"+a, b))
+	assert.Equal(t, []string{"main@sha1:" + a}, lastApplies("main@sha1:"+a, "main/"+a))
+	assert.Equal(t, []string{a}, lastApplies("", a), "an Argo CD claim reports a bare hash")
+	assert.Equal(t, []string{""}, lastApplies("", ""))
 	argo := &configv1alpha3.ArgoCDClaim{Status: configv1alpha3.ArgoCDClaimStatus{
-		Source: &configv1alpha3.ArgoCDClaimSource{AppliedRevision: a},
+		Source: &configv1alpha3.ArgoCDClaimSource{AppliedRevision: a, AttemptedRevision: b},
 	}}
 	assert.Equal(t, a, claimAppliedRevision(argo))
+	assert.Equal(t, b, claimAttemptedRevision(argo))
+	assert.Contains(t, claimUnsettled(argo, a), "has not succeeded", "an Argo CD sync that failed")
+	assert.Empty(t, claimUnsettled(argo, b), "an attempt of the commit the worker saw applied")
 }
 
 // TestIncoming_AnApplierItsClaimDoesNotHoldClosesEveryWindow: team-a's claim reports it does not hold
@@ -575,7 +579,7 @@ func TestIncoming_AnApplierItsClaimDoesNotHoldClosesEveryWindow(t *testing.T) {
 	f := newTeamsFixture(t, "incoming-not-held", separateTeams...)
 	f.write(teamEvent("team-a", "alice", "x", "x2"))
 	f.write(teamEvent("team-b", "bob", "b1", "b11"))
-	f.updateClaim("team-a", func(c *configv1alpha3.FluxClaim) {
+	f.updateTeamAClaim(func(c *configv1alpha3.FluxClaim) {
 		c.Status.Conditions = []metav1.Condition{{Type: claimConditionInControl, Status: metav1.ConditionFalse,
 			Reason: "Releasing", LastTransitionTime: metav1.Now()}}
 	})
@@ -586,24 +590,34 @@ func TestIncoming_AnApplierItsClaimDoesNotHoldClosesEveryWindow(t *testing.T) {
 	assert.Empty(t, f.loop.windows.all(), "every window closed")
 }
 
-// TestIncoming_AFailedApplyMayHaveAppliedItsCommit: team-a's applier was asked to apply a commit that
-// put bob's object b3 in team-a's folder, and its apply failed: it may have applied b3 all the same.
-// A later push moves b3 to team-b's folder, where bob edits it. The Repair's apply prunes b3 if it
-// was applied, so bob's window closes. Once an apply succeeds, the failed one no longer counts.
-func TestIncoming_AFailedApplyMayHaveAppliedItsCommit(t *testing.T) {
+// TestIncoming_AFailedApplyLeavesWhatTheApplierHoldsUnknownUntilOneSucceeds: team-a's applier is
+// asked to apply R1, but Flux reads a newer artifact, R2, which a push nobody reported put bob's object
+// b3 in team-a's folder with. It applies R2, writes its inventory, and fails its health check, so its
+// lastAppliedRevision still names R0, the commit it applied before. The three revisions differ, and
+// only R2, which no report names, holds b3. A later push moves b3 to team-b's folder, where bob edits
+// it: the retry's apply prunes b3 from the inventory, so bob's window closes. Once an apply succeeds,
+// what the applier holds is known again, and a later flush spares bob's next window.
+func TestIncoming_AFailedApplyLeavesWhatTheApplierHoldsUnknownUntilOneSucceeds(t *testing.T) {
 	f := newTeamsFixture(t, "incoming-failed-apply", separateTeams...)
-	f.pushFile(teamFile("team-a", "b3"), echoDocument("b3", "b30"))
+	lastApplied := "main@sha1:" + f.worker.inbox.lastTip()
+	f.pushFile(teamFile("team-a", "z"), echoDocument("z", "z2"))
 	require.NoError(t, f.worker.syncWithRemote(f.worker.ctx, fetchReasonForcedRecheck))
 	f.worker.inbox.take()
 	f.appliersNamed("apps-a").repair = true
 	f.loop.endWake(0)
 	sent := f.requester.taken()
 	require.Len(t, sent, 1)
-	sent[0].Report(ApplyResult{ID: sent[0].ID, Outcome: ApplyFailed})
+	requested := sent[0].Commit
+	f.pushFile(teamFile("team-a", "b3"), echoDocument("b3", "b30"))
+	attempted := strings.TrimSpace(gitIn(t, f.clone, "rev-parse", "HEAD"))
+	require.NotEqual(t, requested, attempted)
+	require.False(t, revisionNamesCommit(lastApplied, requested))
+	require.False(t, revisionNamesCommit(lastApplied, attempted))
+	sent[0].Report(ApplyResult{ID: sent[0].ID, Outcome: ApplyFailed, AppliedRevision: lastApplied,
+		Message: "HealthCheckFailed"})
 	f.loop.endWake(0)
-	require.NotEmpty(t, f.appliersNamed("apps-a").attempted, "the failed apply's commit is recorded")
+	require.NotEmpty(t, f.appliersNamed("apps-a").unsettled, "what the applier holds is not known")
 
-	gitIn(t, f.clone, "pull", "--quiet", "--ff-only", "origin", "main")
 	gitIn(t, f.clone, "mv", teamFile("team-a", "b3"), teamFile("team-b", "b3"))
 	gitIn(t, f.clone, "commit", "--quiet", "-m", "outside: move b3 to team-b")
 	gitIn(t, f.clone, "push", "--quiet", "origin", "HEAD:main")
@@ -615,8 +629,161 @@ func TestIncoming_AFailedApplyMayHaveAppliedItsCommit(t *testing.T) {
 	state := f.appliersNamed("apps-a")
 	state.retryAt = time.Time{}
 	f.loop.endWake(0)
+	retry := f.requester.taken()
+	require.Len(t, retry, 1)
+	assert.Nil(t, f.windowOf("team-b"), "the apply may prune b3, which only the attempted revision holds")
+
+	retry[0].Report(ApplyResult{ID: retry[0].ID, Outcome: ApplySucceeded,
+		AppliedRevision: "main@sha1:" + retry[0].Commit})
+	f.loop.endWake(0)
+	require.Empty(t, state.unsettled, "an apply that succeeded settles what the applier holds")
+	f.write(teamEvent("team-b", "bob", "b1", "b11"))
+	require.NotNil(t, f.windowOf("team-b"))
+	state.repair = true
+	f.loop.endWake(0)
 	require.Len(t, f.requester.taken(), 1)
-	assert.Nil(t, f.windowOf("team-b"), "the apply may prune b3, which bob's window edits")
+	assert.NotNil(t, f.windowOf("team-b"), "the apply of team-a's folder overwrites nothing of bob's")
+}
+
+// TestIncoming_ARestartAfterFailedAppliesKeepsWhatTheApplierHoldsUnknown: before a restart, team-a's
+// applier applied R0, then R1, which put bob's object b3 in team-a's folder, and failed after its
+// apply, leaving b3 in its inventory; then R2, which moved b3 to team-b's folder, and failed before it
+// applied anything. The new worker reads only persisted status: the claim's last operation, R2,
+// failed, and the Kustomization's lastAppliedRevision is R0. Neither names R1, so what the applier
+// holds is not known until an apply succeeds: the flush for its Repair closes bob's window on b3.
+// Had R2 succeeded, its apply would be the baseline, and bob's window would stay open.
+func TestIncoming_ARestartAfterFailedAppliesKeepsWhatTheApplierHoldsUnknown(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		phase  configv1alpha3.ApplyOperationPhase
+		closes bool
+	}{
+		{name: "the last recorded apply failed", phase: configv1alpha3.ApplyOperationFailed, closes: true},
+		{name: "the last recorded apply succeeded", phase: configv1alpha3.ApplyOperationSucceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTeamsFixture(t, "incoming-restart-failed", separateTeams...)
+			r0 := f.worker.inbox.lastTip()
+			f.pushFile(teamFile("team-a", "b3"), echoDocument("b3", "b30"))
+			gitIn(t, f.clone, "mv", teamFile("team-a", "b3"), teamFile("team-b", "b3"))
+			gitIn(t, f.clone, "commit", "--quiet", "-m", "outside: move b3 to team-b")
+			gitIn(t, f.clone, "push", "--quiet", "origin", "HEAD:main")
+			r2 := strings.TrimSpace(gitIn(t, f.clone, "rev-parse", "HEAD"))
+			f.updateTeamAClaim(func(c *configv1alpha3.FluxClaim) {
+				c.Status.Source.AppliedRevision = "main@sha1:" + r0
+				finished := metav1.Now()
+				c.Status.Operation = &configv1alpha3.ApplyOperation{
+					Phase: tc.phase, Reason: configv1alpha3.ApplyReasonForeignCommit, Commit: r2,
+					RequestedAt: metav1.Now(), FinishedAt: &finished,
+				}
+				if tc.phase == configv1alpha3.ApplyOperationSucceeded {
+					c.Status.Source.AppliedRevision = "main@sha1:" + r2
+					c.Status.Operation.AppliedRevision = "main@sha1:" + r2
+				}
+			})
+
+			f.restartLoop()
+			f.write(teamEvent("team-b", "bob", "b3", "b31"))
+			require.NotNil(t, f.windowOf("team-b"))
+			f.appliersNamed("apps-a").repair = true
+			f.loop.endWake(0)
+
+			require.Len(t, f.requester.taken(), 1)
+			assert.Equal(t, tc.closes, f.windowOf("team-b") == nil, "bob's window closed")
+		})
+	}
+}
+
+// TestIncoming_AFlushReadsAnApplyTheClaimSeesNotSucceed: team-a's claim reads an apply that has not
+// succeeded, as an Argo CD sync started by hand and failed would leave it: the revision it attempted
+// may be partly applied, and what earlier applies left is not known, so the flush for team-a's Repair
+// closes bob's window too. An attempt of the commit this worker saw the applier apply leaves nothing
+// that commit does not hold: bob's window stays open.
+func TestIncoming_AFlushReadsAnApplyTheClaimSeesNotSucceed(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		attempted func(f *teamsFixture) string
+		closes    bool
+	}{
+		{name: "another commit", closes: true,
+			attempted: func(*teamsFixture) string { return "main@sha1:" + strings.Repeat("e", 40) }},
+		{name: "the commit this worker saw applied",
+			attempted: func(f *teamsFixture) string { return "main@sha1:" + f.worker.inbox.lastTip() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTeamsFixture(t, "incoming-claim-attempted", separateTeams...)
+			f.write(teamEvent("team-a", "alice", "x", "x2"))
+			f.write(teamEvent("team-b", "bob", "b1", "b11"))
+			attempted := tc.attempted(f)
+			f.updateTeamAClaim(func(c *configv1alpha3.FluxClaim) { c.Status.Source.AttemptedRevision = attempted })
+
+			f.appliersNamed("apps-a").repair = true
+			f.loop.endWake(0)
+
+			assert.Equal(t, tc.closes, f.windowOf("team-b") == nil, "bob's window closed")
+		})
+	}
+}
+
+// TestIncoming_AFlushLooksAgainWhenTheClaimReadsAnotherApply: a Repair comes due for team-a's
+// applier, and the flush spares bob's window on b3: neither the tip nor the commit the applier applied
+// last puts b3 in team-a's folder. While the flush waits for its publication, team-a's claim reads that
+// the applier applied a commit that did, as an Argo CD sync started by hand would; nothing resets the
+// checkout. The apply prunes b3, so bob's window closes before the attempt is sent.
+func TestIncoming_AFlushLooksAgainWhenTheClaimReadsAnotherApply(t *testing.T) {
+	f := newTeamsFixture(t, "incoming-claim-moves", separateTeams...)
+	f.pushFile(teamFile("team-a", "b3"), echoDocument("b3", "b30"))
+	require.NoError(t, f.worker.syncWithRemote(f.worker.ctx, fetchReasonForcedRecheck))
+	holding := f.worker.inbox.lastTip()
+	gitIn(t, f.clone, "mv", teamFile("team-a", "b3"), teamFile("team-b", "b3"))
+	gitIn(t, f.clone, "commit", "--quiet", "-m", "outside: move b3 to team-b")
+	gitIn(t, f.clone, "push", "--quiet", "origin", "HEAD:main")
+	require.NoError(t, f.worker.syncWithRemote(f.worker.ctx, fetchReasonForcedRecheck))
+	f.worker.inbox.take()
+	tip := "main@sha1:" + f.worker.inbox.lastTip()
+	f.appliersNamed("apps-a").appliedRevision = tip
+	f.updateTeamAClaim(func(c *configv1alpha3.FluxClaim) { c.Status.Source.AppliedRevision = tip })
+	f.write(teamEvent("team-a", "alice", "x", "x2"))
+	f.write(teamEvent("team-b", "bob", "b3", "b31"))
+
+	restore := failPushes(t, f.worker)
+	f.appliersNamed("apps-a").repair = true
+	f.loop.endWake(0)
+	require.Nil(t, f.windowOf("team-a"), "the flush closed alice's window")
+	require.NotNil(t, f.windowOf("team-b"), "and spared bob's")
+	require.True(t, f.loop.flushing, "its publication has not landed")
+	require.Empty(t, f.requester.taken())
+
+	f.updateTeamAClaim(func(c *configv1alpha3.FluxClaim) {
+		c.Status.Source.AppliedRevision = "main@sha1:" + holding
+	})
+	resets := f.worker.checkoutResets.Load()
+	restore()
+	f.loop.retry.due = time.Now().Add(-time.Second)
+	f.loop.runRetry()
+	f.loop.endWake(0)
+
+	require.Equal(t, resets, f.worker.checkoutResets.Load(), "nothing reset the checkout")
+	require.Len(t, f.requester.taken(), 1, "the attempt went")
+	assert.Nil(t, f.windowOf("team-b"), "the apply prunes b3, which the commit the claim reads holds")
+}
+
+// restartLoop replaces the worker's event loop with a new one, as a restart does: it knows only what
+// the claims' status persisted.
+func (f *teamsFixture) restartLoop() {
+	f.t.Helper()
+	f.loop.stopTimers()
+	f.loop = newBranchWorkerEventLoop(f.worker, time.Hour)
+	f.t.Cleanup(f.loop.stopTimers)
+	require.NoError(f.t, f.worker.syncWithRemote(f.worker.ctx, fetchReasonForcedRecheck))
+	f.loop.followRecordedOperations(time.Now())
+	f.worker.inbox.take()
+	// The startup converge is taken as answered, as newTeamsFixture takes it; what each applier
+	// applied is what the new loop recovered.
+	for _, state := range f.loop.appliers {
+		state.converge = false
+	}
+	holdPushes(f.loop)
 }
 
 // TestIncoming_APushThatAddsAnObjectAWindowCreatesClosesIt: alice creates ConfigMap extra in team-a's
@@ -641,13 +808,13 @@ func TestIncoming_APushThatAddsAnObjectAWindowCreatesClosesIt(t *testing.T) {
 		"her create is published as an edit of the pushed document")
 }
 
-// updateClaim changes the FluxClaim target names, status included: the fake client serves no status
-// subresource.
-func (f *teamsFixture) updateClaim(target string, mutate func(*configv1alpha3.FluxClaim)) {
+// updateTeamAClaim changes the FluxClaim team-a names, status included: the fake client serves no
+// status subresource.
+func (f *teamsFixture) updateTeamAClaim(mutate func(*configv1alpha3.FluxClaim)) {
 	f.t.Helper()
 	var claim configv1alpha3.FluxClaim
 	require.NoError(f.t, f.worker.Client.Get(f.worker.ctx, client.ObjectKey{Namespace: "default",
-		Name: target + "-claim"}, &claim))
+		Name: "team-a-claim"}, &claim))
 	mutate(&claim)
 	require.NoError(f.t, f.worker.Client.Update(f.worker.ctx, &claim))
 }
