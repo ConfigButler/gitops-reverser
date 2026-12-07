@@ -9,9 +9,16 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/fluxcd/pkg/apis/meta"
+	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	v1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
@@ -56,7 +63,7 @@ func substitutionTree(t *testing.T, root, postBuild string, extra map[string]str
 	return filepath.Join(root, "apps/region/configmap.yaml")
 }
 
-// regionEvent is a live update of the ConfigMap with value and note.
+// regionEvent is a live update of the ConfigMap with value and note, for GitTarget region.
 func regionEvent(value, note string) Event {
 	return Event{
 		Object: &unstructured.Unstructured{Object: map[string]interface{}{
@@ -68,20 +75,65 @@ func regionEvent(value, note string) Event {
 		Identifier: types.ResourceIdentifier{
 			Version: "v1", Resource: "configmaps", Namespace: "default", Name: "region",
 		},
-		Operation: "UPDATE",
+		Operation:          "UPDATE",
+		GitTargetName:      "region",
+		GitTargetNamespace: "default",
 	}
 }
 
-// writeRegion flushes one live event into apps/region on a worker that addresses the repository.
-func writeRegion(t *testing.T, postBuild string, extra map[string]string, event Event) (string, error) {
+// regionWorker is a worker for the repository whose GitTarget region writes apps/region. With
+// claimed, the GitTarget names a FluxClaim that observed Kustomization flux-system/region applying
+// apps/region of this repository's main: the deployer that runs in the GitTarget's cluster.
+func regionWorker(t *testing.T, claimed bool) *BranchWorker {
 	t.Helper()
-	worktree := newWorktreeForTest(t)
-	path := substitutionTree(t, worktree.Filesystem().Root(), postBuild, extra)
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	require.NoError(t, v1alpha3.AddToScheme(scheme))
 	worker := &BranchWorker{
 		contentWriter: newContentWriter(types.SensitiveResourcePolicy{}),
 		mapper:        configMapMapper(),
 		repo:          RepoIdentity{URL: substitutionRepo},
+		Branch:        "main", GitProviderRef: "platform", GitProviderNamespace: "default",
+		Log: logr.Discard(), ctx: context.Background(),
 	}
+	worker.GitBranch = testGitBranch(worker.GitProviderRef, "default", worker.Branch)
+	target := &v1alpha3.GitTarget{
+		ObjectMeta: metav1.ObjectMeta{Name: "region", Namespace: "default"},
+		Spec: v1alpha3.GitTargetSpec{
+			GitBranchRef: meta.NamespacedObjectReference{Name: worker.GitBranch.Name}, Path: "apps/region",
+		},
+	}
+	objects := []client.Object{target}
+	if claimed {
+		target.Spec.ApplierClaimRef = testApplier("region")
+		claim := fluxClaim("region", func(c *v1alpha3.FluxClaim) {
+			c.Namespace = "default"
+			c.Spec.KustomizationRef = meta.NamespacedObjectReference{Namespace: "flux-system", Name: "region"}
+		})
+		claim.Status.Source = &v1alpha3.FluxClaimSource{
+			GitRepository: meta.NamespacedObjectReference{Namespace: "flux-system", Name: "platform"},
+			URL:           substitutionRepo, Branch: "main", Path: "./apps/region",
+		}
+		objects = append(objects, claim)
+	}
+	worker.Client = fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
+	return worker
+}
+
+// writeRegion flushes one live event into apps/region on a worker whose GitTarget's claim observed the
+// Kustomization that applies it.
+func writeRegion(t *testing.T, postBuild string, extra map[string]string, event Event) (string, error) {
+	t.Helper()
+	return writeRegionBy(t, regionWorker(t, true), postBuild, extra, event)
+}
+
+// writeRegionBy flushes one live event into apps/region on worker.
+func writeRegionBy(t *testing.T, worker *BranchWorker, postBuild string, extra map[string]string, event Event) (
+	string, error,
+) {
+	t.Helper()
+	worktree := newWorktreeForTest(t)
+	path := substitutionTree(t, worktree.Filesystem().Root(), postBuild, extra)
 	_, err := worker.flushEventsToWorktree(context.Background(), worktree, "apps/region", []Event{event}, nil,
 		namespacePolicy{}, v1alpha3.PruneOnEvent)
 	return path, err
@@ -100,13 +152,33 @@ func requireTokenRefusal(t *testing.T, path string, err error, want string) {
 
 const inlineRegion = "  postBuild:\n    substitute:\n      REGION: eu-west\n"
 
+// TestSubstitutionFence_ALiveValueTheInlineVariablePredictsKeepsTheToken: in a plain folder and in
+// one with a kustomization of its own, whose render the write is verified against: the render keeps
+// the token, which the Kustomization substitutes downstream.
 func TestSubstitutionFence_ALiveValueTheInlineVariablePredictsKeepsTheToken(t *testing.T) {
-	path, err := writeRegion(t, inlineRegion, nil, regionEvent("eu-west", "second"))
-	require.NoError(t, err, "the live value is what the Kustomization substitutes")
-	got, readErr := os.ReadFile(path)
-	require.NoError(t, readErr)
-	assert.Equal(t, strings.Replace(substitutedRegion, "note: first", "note: second", 1), string(got),
-		"the other edit lands, and the token stays")
+	for name, extra := range map[string]map[string]string{
+		"a plain folder": nil,
+		"a folder with a kustomization": {"apps/region/kustomization.yaml": "apiVersion: " +
+			"kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - configmap.yaml\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path, err := writeRegion(t, inlineRegion, extra, regionEvent("eu-west", "second"))
+			require.NoError(t, err, "the live value is what the Kustomization substitutes")
+			got, readErr := os.ReadFile(path)
+			require.NoError(t, readErr)
+			assert.Equal(t, strings.Replace(substitutedRegion, "note: first", "note: second", 1), string(got),
+				"the other edit lands, and the token stays")
+		})
+	}
+}
+
+// TestSubstitutionFence_WithoutAClaimTheTreeDoesNotSayWhichDeployerRuns: the GitTarget names no
+// claim, so the tree cannot say the Kustomization it declares is the one that runs in the
+// GitTarget's cluster: one that only the cluster holds may substitute another value. The live value
+// equal to the tree's prediction is refused, as before step 6.
+func TestSubstitutionFence_WithoutAClaimTheTreeDoesNotSayWhichDeployerRuns(t *testing.T) {
+	path, err := writeRegionBy(t, regionWorker(t, false), inlineRegion, nil, regionEvent("eu-west", "first"))
+	requireTokenRefusal(t, path, err, `rendered token "${REGION}" at data.value does not match live`)
 }
 
 func TestSubstitutionFence_AnEditOverAnInlineVariableIsRefusedByName(t *testing.T) {
@@ -130,11 +202,7 @@ func TestSubstitutionFence_ADisabledSubstitutionAppliesTheTokenAsWritten(t *test
 			"    kustomize.toolkit.fluxcd.io/substitute: disabled\n", 1)}
 	worktree := newWorktreeForTest(t)
 	path := substitutionTree(t, worktree.Filesystem().Root(), inlineRegion, disabled)
-	worker := &BranchWorker{
-		contentWriter: newContentWriter(types.SensitiveResourcePolicy{}),
-		mapper:        configMapMapper(),
-		repo:          RepoIdentity{URL: substitutionRepo},
-	}
+	worker := regionWorker(t, true)
 	event := regionEvent("eu-west", "first")
 	event.Object.SetAnnotations(map[string]string{"kustomize.toolkit.fluxcd.io/substitute": "disabled"})
 	_, err := worker.flushEventsToWorktree(context.Background(), worktree, "apps/region", []Event{event}, nil,

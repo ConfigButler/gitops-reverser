@@ -227,11 +227,26 @@ func (l *branchWorkerEventLoop) touchOf(name, namespace string, events []Event) 
 	if err != nil {
 		return everythingTouch("the checkout cannot be read: "+err.Error(), rev)
 	}
-	var t *touch
 	if !l.checkoutCurrent() || l.w.worktreeDirty() {
-		t = folderTouch(view, md, rev, "the checkout does not hold every decided write yet", false)
-	} else {
-		t = l.w.planTouch(view, md, events, rev)
+		return coarseWriteTouch(view, md, events, rev, "the checkout does not hold every decided write yet")
+	}
+	return l.w.planTouch(view, md, events, rev)
+}
+
+// coarseWriteTouch is the touch of a write that cannot be planned over the view: a resync's touch of
+// its folder, which reads what the folder's builds read outside it, and the write's own objects, so
+// another write of one of them, or a change that reaches what renders it, depends on it as on a plan.
+// It is never narrower than the plan it stands for.
+func coarseWriteTouch(view *treeView, md ResolvedTargetMetadata, events []Event, rev viewRevision,
+	why string,
+) *touch {
+	t := folderTouch(view, md, rev, why, true)
+	base := sanitizePath(md.Path)
+	for _, e := range events {
+		for _, n := range append(objectNodes(view.graph, base, e), eventNode(e)) {
+			t.touched[n] = struct{}{}
+			t.reaches[n] = struct{}{}
+		}
 	}
 	t.objects = eventObjects(events)
 	return t
@@ -285,7 +300,7 @@ func (w *BranchWorker) currentView() (*treeView, error) {
 func (w *BranchWorker) planTouch(view *treeView, md ResolvedTargetMetadata, events []Event, rev viewRevision) *touch {
 	changes, err := w.plannedChanges(view, md, events)
 	if err != nil {
-		return folderTouch(view, md, rev, "the write cannot be planned: "+err.Error(), false)
+		return coarseWriteTouch(view, md, events, rev, "the write cannot be planned: "+err.Error())
 	}
 	g := view.graph
 	t := changeTouch(g, changes)

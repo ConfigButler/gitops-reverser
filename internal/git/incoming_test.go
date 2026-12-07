@@ -446,6 +446,19 @@ func TestIncoming_AnApplyOfARevisionTheFlushDidNotCheckIsWithheldOverASparedWind
 	landing.LastFieldManagers = []string{FluxFieldManager}
 	landing.LastFieldManagedAt = time.Now().Add(time.Hour)
 	assert.False(t, f.loop.withholdLateApply(landing), "an object of bob's folder nobody edited")
+
+	// Bob edits another field of b1. The live object still holds the reverted value, which the
+	// withheld record keeps out of Git: both of his edits are published.
+	next := teamEvent("team-b", "bob", "b1", "b10")
+	next.Object.Object["data"] = map[string]any{"key": "b10", "other": "o1"}
+	f.write(next)
+	if w := f.windowOf("team-b"); w != nil {
+		f.loop.finalizeWindow(w, windowFinalizeReasonIdleTimeout)
+	}
+	f.loop.pushPending()
+	published := f.onMain(teamFile("team-b", "b1"))
+	assert.Contains(t, published, "key: b11", "bob's first edit survives the withheld apply")
+	assert.Contains(t, published, "other: o1", "and his second edit is published")
 }
 
 // TestIncoming_AnEditMadeWhileAnApplyIsOutIsWithheldFromAnyApplier: an edit to team-b's folder made
@@ -494,6 +507,65 @@ func TestIncoming_AFlushReadsWhatTheApplierReportsItAppliedLast(t *testing.T) {
 			assert.Equal(t, tc.closes, f.windowOf("team-b") == nil, "bob's window closed")
 		})
 	}
+}
+
+// TestIncoming_AFlushReadsBothWhatItSawAndWhatTheApplierReports: this worker saw team-a's applier
+// apply the tip, but its claim reports the applier applied the commit that put b3 in team-a's folder
+// since, as an Argo CD sync started by hand would. A push moved b3 to team-b's folder, where bob edits
+// it. The Repair's apply prunes b3, which only the reported commit holds: bob's window closes.
+func TestIncoming_AFlushReadsBothWhatItSawAndWhatTheApplierReports(t *testing.T) {
+	f := newTeamsFixture(t, "incoming-applied-both", separateTeams...)
+	f.pushFile(teamFile("team-a", "b3"), echoDocument("b3", "b30"))
+	require.NoError(t, f.worker.syncWithRemote(f.worker.ctx, fetchReasonForcedRecheck))
+	reported := f.worker.inbox.lastTip()
+	gitIn(t, f.clone, "mv", teamFile("team-a", "b3"), teamFile("team-b", "b3"))
+	gitIn(t, f.clone, "commit", "--quiet", "-m", "outside: move b3 to team-b")
+	gitIn(t, f.clone, "push", "--quiet", "origin", "HEAD:main")
+	require.NoError(t, f.worker.syncWithRemote(f.worker.ctx, fetchReasonForcedRecheck))
+	f.worker.inbox.take()
+	f.appliersNamed("apps-a").appliedRevision = "main@sha1:" + f.worker.inbox.lastTip()
+	f.updateClaim("team-a", func(c *configv1alpha3.FluxClaim) {
+		c.Status.Source.AppliedRevision = "main@sha1:" + reported
+	})
+	f.write(teamEvent("team-b", "bob", "b3", "b31"))
+	require.NotNil(t, f.windowOf("team-b"))
+
+	f.appliersNamed("apps-a").repair = true
+	f.loop.endWake(0)
+
+	assert.Nil(t, f.windowOf("team-b"), "the apply prunes b3, which the reported commit holds")
+}
+
+// TestIncoming_AnApplierWhoseBuildFailsClosesEveryWindow: team-a's folder holds a kustomization over
+// a remote base, which the graph does not model, so what team-a's applier applies is not known: the
+// flush for its Repair closes bob's window in team-b's folder too.
+func TestIncoming_AnApplierWhoseBuildFailsClosesEveryWindow(t *testing.T) {
+	f := newTeamsFixture(t, "incoming-build-fails", separateTeams...)
+	f.pushFile("teams/a/kustomization.yaml", "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\n"+
+		"resources:\n  - default/configmaps/x.yaml\n  - https://github.com/org/other//config/default?ref=v1\n")
+	require.NoError(t, f.worker.syncWithRemote(f.worker.ctx, fetchReasonForcedRecheck))
+	f.worker.inbox.take()
+	f.appliersNamed("apps-a").appliedRevision = "main@sha1:" + f.worker.inbox.lastTip()
+	f.write(teamEvent("team-b", "bob", "b1", "b11"))
+	require.NotNil(t, f.windowOf("team-b"))
+
+	f.appliersNamed("apps-a").repair = true
+	f.loop.endWake(0)
+
+	assert.Nil(t, f.windowOf("team-b"), "what the applier applies is not known: bob's window closes")
+}
+
+// TestLastApplies_IsEveryCommitOnce: the commit the worker saw applied, the one the applier reports
+// in either claim's spelling, and those failed applies attempted, each once; none known is "".
+func TestLastApplies_IsEveryCommitOnce(t *testing.T) {
+	a, b := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	assert.Equal(t, []string{"main@sha1:" + a, b}, lastApplies("main@sha1:"+a, b, []string{a, "main/" + b}))
+	assert.Equal(t, []string{a}, lastApplies("", a, nil), "an Argo CD claim reports a bare hash")
+	assert.Equal(t, []string{""}, lastApplies("", "", nil))
+	argo := &configv1alpha3.ArgoCDClaim{Status: configv1alpha3.ArgoCDClaimStatus{
+		Source: &configv1alpha3.ArgoCDClaimSource{AppliedRevision: a},
+	}}
+	assert.Equal(t, a, claimAppliedRevision(argo))
 }
 
 // TestIncoming_AnApplierItsClaimDoesNotHoldClosesEveryWindow: team-a's claim reports it does not hold

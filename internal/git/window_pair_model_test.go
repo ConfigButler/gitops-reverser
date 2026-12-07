@@ -847,3 +847,50 @@ func applyChanges(tree plannedTree, changes []depgraph.FileChange) plannedTree {
 	}
 	return out
 }
+
+// TestWindowPairGraph_AMoveTheLocalCommitUndoesAsksNothingOfItsApplier: a move changes what an
+// applier deploys between the remote's two tips, but the worker's local commit, which mirrors a live
+// edit the cluster runs already, undoes or shadows that change once it is replayed onto the move.
+// What the applier deploys does not differ between the checkout and the replayed tip, so the move
+// asks nothing of it, and the reference does not require it. The graph spares the applier where it
+// can tell, and affects it otherwise. Both are the shapes the
+// model's reference once got wrong by comparing the remote's tips.
+func TestWindowPairGraph_AMoveTheLocalCommitUndoesAsksNothingOfItsApplier(t *testing.T) {
+	for _, tc := range []struct {
+		name, local, commit, applier string
+		// spared says the graph sees it too; where it does not, it affects the applier, which costs
+		// an apply and is never narrower than the reference.
+		spared bool
+	}{
+		{"a local delete of what the move changes", "web delete two", "web two huge", "web", true},
+		{"a local overlay pin over the base tag the move changes", "overlay 6.3.0", "base tag 6.5.0", "frontend",
+			false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newPairHarness(t, modelTargets...)
+			base := appliedModelTree("")
+			i := slices.IndexFunc(modelAlphabet(), func(w modelWrite) bool { return w.name == tc.local })
+			require.GreaterOrEqual(t, i, 0)
+			local := modelAlphabet()[i]
+			s := incomingScenario{local: &local, commits: []string{tc.commit}, appliers: modelAppliers[:3]}
+			var stats incomingStats
+			after := h.incomingAfter(base, s, &stats)
+			checkout, replayed := h.withLocalCommit(base, after, s, &stats)
+			require.Equal(t, 1, stats.locals, "both trees plan the local write")
+			a := modelAppliers[slices.IndexFunc(modelAppliers, func(m modelApplier) bool { return m.name == tc.applier })]
+
+			assert.False(t, maps.Equal(h.deployedBy(base, a), h.deployedBy(after, a)),
+				"the move changes what the applier deploys from the remote's tips")
+			assert.True(t, maps.Equal(h.deployedBy(checkout, a), h.deployedBy(replayed, a)),
+				"and nothing the cluster runs once the local commit is replayed onto it")
+			held, unheld := observedAppliers(s.appliers)
+			delta := []incomingDelta{{
+				from: depgraph.Diff(treeFiles(after), treeFiles(base)),
+				to:   depgraph.Diff(treeFiles(base), treeFiles(after)),
+			}}
+			in := inspectDeltas(h.appliedViewOver(checkout, s.appliers), delta, held, unheld)
+			require.Empty(t, in.coarse)
+			assert.Equal(t, !tc.spared, in.affects(a.claim()), "whether the graph affects %s", a.name)
+		})
+	}
+}

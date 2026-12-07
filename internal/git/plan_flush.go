@@ -121,6 +121,7 @@ func (w *BranchWorker) planBatch(
 	batch := newWriteBatch(ctx, w.contentWriter, mapper, scoped, policy, namespaces)
 	batch.pruneMode = pruneMode
 	batch.target = placementTargetForEvents(events)
+	batch.applier = w.targetApplier(ctx, batch.target)
 	if err := batch.refusal(); err != nil {
 		return plannedBatch{}, err
 	}
@@ -207,6 +208,10 @@ type writeBatch struct {
 	// it off the events, the resync path from the request — and is empty for the CLI and for
 	// tests, where the counters are simply unlabelled.
 	target placementTarget
+	// applier is the applier the GitTarget's claim observed applying this branch, nil when it names
+	// none or its claim observed none: the deployer that runs in the GitTarget's cluster, which alone
+	// may predict a substitution (substitutionPrediction).
+	applier *depgraph.Applier
 	// documents is the write-boundary census for this batch, tallied as documents are decided and
 	// published by flush once the bytes are actually on disk. See document_metrics.go for why it
 	// is not published at the decision site.
@@ -1156,8 +1161,9 @@ func (wb *writeBatch) patchExisting(
 		desired = desired.DeepCopy()
 		desired.SetNamespace("")
 	}
-	projected, overrideEdits, err := wb.projectThroughKustomize(
-		manifestreport.Project(desired), filePath, buf.current, idx, dm)
+	liveProjection := manifestreport.Project(desired)
+	projected, overrideEdits, substituted, err := wb.projectThroughKustomize(
+		liveProjection, filePath, buf.current, idx, dm)
 	if err != nil {
 		var fidelity *renderFidelityRefusedError
 		if errors.As(err, &fidelity) {
@@ -1206,9 +1212,21 @@ func (wb *writeBatch) patchExisting(
 		wb.putToKustomize = true
 	}
 	if outcome == upsertUpdated || dm.Overrides != nil {
-		wb.intend(intentFor(event.Object, filePath, dm.Overrides != nil))
+		wb.intend(intentFor(intendedObject(event.Object, liveProjection, substituted), filePath, dm.Overrides != nil))
 	}
 	return outcome, nil
+}
+
+// intendedObject is what a write of live must render to: live itself, or, when the deployer that
+// applies the document substitutes a token downstream, live with the token back in place, as
+// projected: the render keeps the token.
+func intendedObject(live, projected *unstructured.Unstructured, substituted bool) *unstructured.Unstructured {
+	if !substituted {
+		return live
+	}
+	intended := projected.DeepCopy()
+	intended.SetNamespace(live.GetNamespace())
+	return intended
 }
 
 // projectThroughKustomize turns the live projection into the SOURCE FORM of it: the object the
@@ -1219,17 +1237,19 @@ func (wb *writeBatch) patchExisting(
 // DocumentModel's local render. In both cases, a rendered ${...} value that differs in live is
 // refused before source-form projection can write the live expansion back into Git, unless the
 // deployer that applies the document is known to substitute it into exactly the live value: then
-// the live value is the substitution, and the token stays (substitutionPrediction).
+// the live value is the substitution, the token is put back in projected, and the token stays
+// (substitutionPrediction). The bool reports that it did.
 func (wb *writeBatch) projectThroughKustomize(
 	projected *unstructured.Unstructured,
 	filePath string,
 	content []byte,
 	idx int,
 	dm *manifestanalyzer.DocumentModel,
-) (*unstructured.Unstructured, []manifestanalyzer.OverrideEdit, error) {
+) (*unstructured.Unstructured, []manifestanalyzer.OverrideEdit, bool, error) {
+	substituted := false
 	gitRaw, parsed := gitDocRawObject(content, idx)
 	if !parsed {
-		return projected, nil, nil
+		return projected, nil, false, nil
 	}
 	rendered := gitRaw
 	if dm.Rendered != nil {
@@ -1242,16 +1262,18 @@ func (wb *writeBatch) projectThroughKustomize(
 		predicted, deployer = wb.substitutionPrediction(filePath, gitRaw, idx)
 		if predicted != nil {
 			divergences = manifestanalyzer.RenderTokenDivergencesPredicted(rendered, projected.Object, predicted)
+			substituted = true
 		}
 	}
 	if len(divergences) > 0 {
-		return nil, nil, &renderFidelityRefusedError{Divergences: divergences, Deployer: deployer}
+		return nil, nil, false, &renderFidelityRefusedError{Divergences: divergences, Deployer: deployer}
 	}
 	if dm.Rendered == nil {
-		return projected, nil, nil
+		return projected, nil, substituted, nil
 	}
-	return manifestanalyzer.SplitDesiredForOverrides(gitRaw, projected, dm.Rendered,
+	out, edits, err := manifestanalyzer.SplitDesiredForOverrides(gitRaw, projected, dm.Rendered,
 		wb.overlayAuthorKustomization(filePath))
+	return out, edits, substituted, err
 }
 
 // overlayAuthorKustomization is the kustomization the writer may author a NEW images:/replicas:

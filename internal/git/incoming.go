@@ -5,6 +5,7 @@ package git
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -338,13 +339,11 @@ func (w *BranchWorker) claimNamed(ref ApplierClaimRef) configv1alpha3.ApplierCla
 }
 
 // flushScopeOf is what the apply a flush sends to one applier overwrites: what it applies in the
-// checkout's view, and what it applies in each commit it may have applied last. A pruning apply
-// deletes what the applier applied last and the new revision no longer holds, which is what that
-// commit holds, whichever commits came between. The commits are the one its last apply that
-// succeeded applied (applied), as this worker saw it end, or as its claim publishes the applier's own
-// status when this worker saw none end; and those an attempt that did not succeed since may have
-// applied in part (attempted). A commit not known, or one the checkout cannot read, leaves the scope
-// unknown: everything. So does an applier its claim does not hold: it applies on its own.
+// checkout's view, and what it applies in each commit it may have applied last (lastApplies). A
+// pruning apply deletes what the applier applied last and the new revision no longer holds, which is
+// what that commit holds, whichever commits came between. A commit not known, or one the checkout
+// cannot read, leaves the scope unknown: everything. So does an applier its claim does not hold: it
+// applies on its own.
 func (w *BranchWorker) flushScopeOf(ref ApplierClaimRef, applied string, attempted []string,
 	view *treeView,
 ) applyScope {
@@ -356,11 +355,8 @@ func (w *BranchWorker) flushScopeOf(ref ApplierClaimRef, applied string, attempt
 	if why := appliesOnItsOwn(claim); why != "" {
 		return applyScope{name: ref.String(), all: why}
 	}
-	if applied == "" {
-		applied = claimAppliedRevision(claim)
-	}
 	graphs := []*depgraph.Graph{view.graph}
-	for _, revision := range append([]string{applied}, attempted...) {
+	for _, revision := range lastApplies(applied, claimAppliedRevision(claim), attempted) {
 		before, why := w.appliedGraph(view, revision)
 		if why != "" {
 			return applyScope{name: ref.String(), all: why}
@@ -373,6 +369,26 @@ func (w *BranchWorker) flushScopeOf(ref ApplierClaimRef, applied string, attempt
 // claimConditionInControl is an applier claim's InControl condition, which its reconciler sets
 // (applier.ApplierClaimConditionInControl; the applier package imports this one).
 const claimConditionInControl = "InControl"
+
+// lastApplies is every commit an applier may have applied last, each once: the one this worker saw
+// its last successful apply report, the one its claim last read from the applier's own status, and
+// those failed applies may have applied in part. The two can differ either way: the claim reads on
+// its own schedule, and an applier can apply a revision this worker did not ask for, such as an Argo
+// CD sync started by hand. A list holding none is [""], a commit not known.
+func lastApplies(applied, observed string, attempted []string) []string {
+	var out []string
+	for _, revision := range append([]string{applied, observed}, attempted...) {
+		commit := revisionCommit(revision)
+		if commit == "" || slices.ContainsFunc(out, func(r string) bool { return revisionNamesCommit(r, commit) }) {
+			continue
+		}
+		out = append(out, revision)
+	}
+	if len(out) == 0 {
+		return []string{""}
+	}
+	return out
+}
 
 // appliesOnItsOwn says why the applier a claim holds may apply without being asked: the claim reports
 // it does not hold it (InControl not True). Empty while it holds it, or reports nothing.

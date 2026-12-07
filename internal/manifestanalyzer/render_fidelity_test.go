@@ -8,6 +8,7 @@ import (
 	"sort"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/yaml"
@@ -91,4 +92,20 @@ func readRenderFidelityObject(t *testing.T, path string) map[string]interface{} 
 	var object map[string]interface{}
 	require.NoError(t, yaml.Unmarshal(content, &object))
 	return (&unstructured.Unstructured{Object: object}).Object
+}
+
+// TestRenderTokenDivergencesPredicted_ATypedSubstitution: Flux substitutes text, so a token can land
+// as an integer or a boolean. A live value equal to that prediction is the substitution, whatever Go
+// type each side decoded it as; another value is an edit over the token, refused with the prediction.
+func TestRenderTokenDivergencesPredicted_ATypedSubstitution(t *testing.T) {
+	rendered := map[string]interface{}{"spec": map[string]interface{}{"replicas": "${REPLICAS}"}}
+	predicted := map[string]interface{}{"spec": map[string]interface{}{"replicas": int64(3)}}
+	live := map[string]interface{}{"spec": map[string]interface{}{"replicas": float64(3)}}
+	assert.Empty(t, RenderTokenDivergencesPredicted(rendered, live, predicted))
+	assert.Equal(t, "${REPLICAS}", live["spec"].(map[string]interface{})["replicas"], "the token is put back")
+
+	edited := map[string]interface{}{"spec": map[string]interface{}{"replicas": int64(4)}}
+	got := RenderTokenDivergencesPredicted(rendered, edited, predicted)
+	assert.Equal(t, []RenderDivergence{{Field: "spec.replicas", Token: "${REPLICAS}", Predicted: "3",
+		Substituted: true}}, got)
 }

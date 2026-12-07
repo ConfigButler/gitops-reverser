@@ -3,6 +3,7 @@
 package manifestanalyzer
 
 import (
+	"fmt"
 	"regexp"
 	"sort"
 	"strconv"
@@ -89,20 +90,61 @@ func (w tokenWalk) scalar(rendered string, live, predicted interface{}, field st
 	if match == "" {
 		return false
 	}
-	liveValue, livePresent := live.(string)
-	if livePresent && liveValue == rendered {
+	if liveValue, ok := live.(string); ok && liveValue == rendered {
 		return false
 	}
-	predictedValue, predictedPresent := predicted.(string)
-	if w.predicting && predictedPresent && livePresent && liveValue == predictedValue {
+	// A substitution can land a typed value: Flux substitutes the text, and "${REPLICAS}" becomes
+	// the integer 3.
+	predictedPresent := predicted != nil && isScalar(predicted)
+	if w.predicting && predictedPresent && live != nil && sameScalar(live, predicted) {
 		return true
 	}
 	divergence := RenderDivergence{Field: field, Token: match}
 	if w.predicting && predictedPresent {
-		divergence.Predicted, divergence.Substituted = predictedValue, true
+		divergence.Predicted, divergence.Substituted = fmt.Sprint(predicted), true
 	}
 	*w.out = append(*w.out, divergence)
 	return false
+}
+
+// isScalar reports a YAML scalar as an unstructured object holds it.
+func isScalar(v interface{}) bool {
+	switch v.(type) {
+	case string, bool, int, int32, int64, float32, float64:
+		return true
+	}
+	return false
+}
+
+// sameScalar reports two scalars equal, a number whatever its Go type: a prediction parsed from
+// YAML and a live object decoded from JSON spell 3 as int64 and float64.
+func sameScalar(a, b interface{}) bool {
+	if !isScalar(a) || !isScalar(b) {
+		return false
+	}
+	an, aNumber := number(a)
+	bn, bNumber := number(b)
+	if aNumber || bNumber {
+		return aNumber && bNumber && an == bn
+	}
+	return a == b
+}
+
+// number is a numeric scalar as a float64, and whether it is one.
+func number(v interface{}) (float64, bool) {
+	switch n := v.(type) {
+	case int:
+		return float64(n), true
+	case int32:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	case float32:
+		return float64(n), true
+	case float64:
+		return n, true
+	}
+	return 0, false
 }
 
 func (w tokenWalk) list(rendered []interface{}, live, predicted interface{}, field string) {

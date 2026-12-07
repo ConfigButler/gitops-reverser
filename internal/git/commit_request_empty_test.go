@@ -11,6 +11,7 @@ import (
 	gogit "github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
 	gitclient "github.com/go-git/go-git/v6/plumbing/client"
+	"github.com/go-git/go-git/v6/plumbing/object"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -544,4 +545,57 @@ func TestCommitEmpty_SavesExpiringTogetherCommitInRegistrationOrder(t *testing.T
 			require.Equal(t, "save: by "+author, loop.pendingWrites[i].CommitMessage, "decided in registration order")
 		}
 	}
+}
+
+// TestCommitEmpty_AFolderMissingABootstrapFileRecordsAnEmptyCommit: a push from outside removed the
+// folder's README.md. A save of a window that changed nothing, open beside another author's window
+// so its commit is checked against its plan, records an empty commit: the bootstrap file a write
+// would bring is not committed without the write, and the commit matches its plan.
+func TestCommitEmpty_AFolderMissingABootstrapFileRecordsAnEmptyCommit(t *testing.T) {
+	worker, serverRepo, remoteURL := setupCommitPushSplitWorker(t)
+	createPlainGitTarget(t, worker, "team-a", "team-a")
+	loop := newBranchWorkerEventLoop(worker, time.Hour)
+	defer loop.stopTimers()
+	writeTo(loop, "present")
+	require.True(t, loop.finalizeOpenWindow())
+	loop.pushPending()
+
+	clonePath := t.TempDir()
+	clone, err := gogit.PlainClone(clonePath, &gogit.CloneOptions{URL: remoteURL})
+	require.NoError(t, err)
+	require.NoError(t, PinExplicitSigningPolicy(clone))
+	cloneTree, err := clone.Worktree()
+	require.NoError(t, err)
+	_, err = cloneTree.Remove("team-a/README.md")
+	require.NoError(t, err)
+	_, err = cloneTree.Commit("outside: remove the README", &gogit.CommitOptions{
+		Author: &object.Signature{Name: "outside", Email: "outside@example.org", When: time.Now()},
+	})
+	require.NoError(t, err)
+	require.NoError(t, clone.Push(&gogit.PushOptions{}))
+	require.NoError(t, worker.syncWithRemote(worker.ctx, fetchReasonForcedRecheck))
+
+	writeTo(loop, "present") // alice's window changes nothing
+	loop.handleQueueItem(WorkItem{Request: &WriteRequest{
+		Events: []Event{configMapTargetEvent("other", "bob", "team-a")},
+	}})
+	require.Len(t, loop.windows.all(), 2, "bob's window is open beside alice's")
+	serviceAttach(loop, commitEmptyReq("alice", "save: already there"))
+	var alices *openWindow
+	for _, w := range loop.windows.all() {
+		if w.pendingCR != nil {
+			alices = w
+		}
+	}
+	require.NotNil(t, alices, "the save attached to alice's window")
+	alices.timers.maxAt = time.Now().Add(-time.Millisecond)
+	loop.closeOrArmWindow()
+	loop.endWake(0)
+	loop.pushPending()
+
+	res, ok := outcome(t, worker)
+	require.True(t, ok)
+	require.NoError(t, res.Err)
+	assert.False(t, loop.singleWindow, "the commit matched its plan: no fallback to one window at a time")
+	requirePushedEmptyCommit(t, serverRepo, res, "save: already there")
 }
