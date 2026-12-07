@@ -1,0 +1,67 @@
+The Kustomization a claim holds is renamed in Git
+The claim names apps. While the tree declares apps, the claim binds it and it applies the folder.
+Once a commit renames it to applications, the tree declares no apps: the claim binds nothing, and
+whether it applies the folder is not known, although the folder is applied as before.
+-- options --
+self: https://example.org/self.git
+applier: Kustomization flux-system/apps path=./apps
+-- expect 1 --
+changed: flux-system/apps|ConfigMap||web
+bound: Kustomization flux-system/apps -> flux-system/apps
+applies: Kustomization flux-system/apps apps Applied
+-- expect 2 --
+changed: flux-system/applications|ConfigMap||web
+unbound: Kustomization flux-system/apps
+applies: Kustomization flux-system/apps apps Unknown
+-- clusters/prod/sync.yaml --
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: self
+  namespace: flux-system
+spec:
+  url: https://example.org/self.git
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: apps
+  namespace: flux-system
+spec:
+  path: ./apps
+  sourceRef:
+    kind: GitRepository
+    name: self
+-- apps/web.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: web
+data:
+  color: blue
+-- commit 1: apps/web.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: web
+data:
+  color: green
+-- commit 2: clusters/prod/sync.yaml --
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: self
+  namespace: flux-system
+spec:
+  url: https://example.org/self.git
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: applications
+  namespace: flux-system
+spec:
+  path: ./apps
+  sourceRef:
+    kind: GitRepository
+    name: self

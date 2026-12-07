@@ -254,8 +254,8 @@ var (
 	GitWritesDroppedTotal metric.Int64Counter
 	// GitCommitWindowsTotal counts closed commit windows, labelled by {gittarget_namespace,
 	// gittarget_name, close_reason, timer_source}. close_reason says what ended the window
-	// (idle_timeout, max_duration, attach_next, path_conflict, unproven_footprint, other_target,
-	// single_window, footprint_fallback, message_changed, change_key_changed, author_limit,
+	// (idle_timeout, max_duration, attach_next, path_conflict, reaches, reach_unknown, other_target,
+	// single_window, plan_fallback, message_changed, change_key_changed, author_limit,
 	// joined_another_window, serial, buffer_limit,
 	// resync_before_apply, shutdown, foreign_commit
 	// for a Git host's push notice, apply_due for the flush before an apply); timer_source says whose timers were in effect: the GitTarget's,
@@ -312,6 +312,12 @@ var (
 	// what an operator wants is how long it took the mirror to accept the work, not how fast one
 	// attempt was.
 	GitPushDurationSeconds metric.Float64Histogram
+	// GitViewUpdateDurationSeconds records how long the branch worker took to bring its view of the
+	// tree (the dependency graph of the index) up to date, labelled by {gitbranch_*, provider_*,
+	// update}: update is `fresh` for the first view a worker builds, over the whole tree, and
+	// `incremental` for every catch-up after it, which costs what changed since. It runs on the
+	// worker goroutine, so its time is time every later event of the branch waits.
+	GitViewUpdateDurationSeconds metric.Float64Histogram
 	// GitCommitWindowDurationSeconds records how long each commit window collected, labelled by
 	// {gittarget_namespace, gittarget_name}: from the write that opened it to the start of its
 	// finalize. It is ONE component of the delay a user sees before a change is in Git: watch or audit
@@ -692,8 +698,13 @@ func registerHistograms() error {
 	writeToPushBuckets := []float64{
 		0.5, 1, 2, 2.5, 5, 6, 7.5, 10, 15, 30, 60, 75, 90, 120, 300, 600, 1800, 3600, 14400, 86400,
 	}
+	// viewUpdateBuckets span a catch-up that compares the index and changes nothing (a millisecond
+	// at a few thousand files) through an edit that renders a cluster root again (seconds at
+	// thousands of apps), on to a first view over a very large repository.
+	viewUpdateBuckets := []float64{0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120}
 	hists := []hSpec{
 		{"gitopsreverser_git_push_duration_seconds", &GitPushDurationSeconds, gitPushBuckets},
+		{"gitopsreverser_git_view_update_duration_seconds", &GitViewUpdateDurationSeconds, viewUpdateBuckets},
 		{
 			"gitopsreverser_commit_request_barrier_duration_seconds",
 			&CommitRequestBarrierDurationSeconds,

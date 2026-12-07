@@ -214,8 +214,6 @@ const (
 	faultNoConfigurations = "no-configurations"
 	// faultNoRecordedReads ignores what kustomize recorded reading.
 	faultNoRecordedReads = "no-recorded-reads"
-	// faultDyePolicyUnread keeps a build's render attribution when whether the dye names images changed.
-	faultDyePolicyUnread = "dye-policy-unread"
 	// faultShallowComponents looks for cross-object features one component deep.
 	faultShallowComponents = "shallow-components"
 	// faultSourceDeclarations never follows a deployer that another deployer applies.
@@ -283,10 +281,18 @@ const (
 	faultKeepsRemovedFiles = "keeps-removed-files"
 	// faultFailedReadsComplete treats what a failed build read before its error as all it reads.
 	faultFailedReadsComplete = "failed-reads-complete"
+	// faultFailedReadsAnywhere lets a failed build count as possibly reading any file of the tree,
+	// whatever its kustomizations name.
+	faultFailedReadsAnywhere = "failed-reads-anywhere"
+	// faultUnparseableDeclaresNothing takes a kustomization that cannot be read or parsed as one
+	// that names nothing.
+	faultUnparseableDeclaresNothing = "unparseable-declares-nothing"
 	// faultEveryGapUnknown makes every gap of the tree an answer's unknown, wherever it is.
 	faultEveryGapUnknown = "every-gap-unknown"
 	// faultRootsIgnoreGaps answers RootsReached as complete whatever gap the change reaches.
 	faultRootsIgnoreGaps = "roots-ignore-gaps"
+	// faultSettledRootsIgnoreGaps answers RootsSettled as complete whatever gap the change reaches.
+	faultSettledRootsIgnoreGaps = "settled-roots-ignore-gaps"
 	// faultUnrecordedLookup records a lookup by kind and name only when it finds something.
 	faultUnrecordedLookup = "unrecorded-lookup"
 	// faultUnrecordedListing forgets that listing a directory reads which files it holds.
@@ -294,9 +300,62 @@ const (
 	// faultSharedEdgeDropped takes a node or an edge out of the graph when any one of the pieces
 	// that draw it goes.
 	faultSharedEdgeDropped = "shared-edge-dropped"
+	// faultOtherInputsReadNothing takes a generator, transformer or validator configuration, or a
+	// Helm chart, a failed build names as reading nothing of its own.
+	faultOtherInputsReadNothing = "other-inputs-read-nothing"
+	// faultOwnKustomizationUnread forgets that a failed build reads the kustomization file of every
+	// build it names, not only the files those kustomizations name.
+	faultOwnKustomizationUnread = "own-kustomization-unread"
+	// faultMissingNamesNothing takes an entry a failed build names that the tree does not hold as
+	// naming nothing.
+	faultMissingNamesNothing = "missing-names-nothing"
+	// faultEdgeListsInPlace inserts and drops edges in place in every edge list, the ones a graph
+	// before the update still holds included.
+	faultEdgeListsInPlace = "edge-lists-in-place"
 	// faultValueBlind takes a piece over when an input it read changed value, as long as the input
 	// has one.
 	faultValueBlind = "value-blind"
+	// faultAmbiguousReferenceResolved takes the first of several candidates for a reference as the
+	// answer, with no gap, even when they differ.
+	faultAmbiguousReferenceResolved = "ambiguous-reference-resolved"
+	// faultBindingIgnoresPath binds every declaration of an applier's name, whatever path the
+	// cluster was observed to apply.
+	faultBindingIgnoresPath = "binding-ignores-path"
+	// faultBindingKeepsURL decides whether a bound deployer reads this tree from its source's URL,
+	// as an unbound one is decided.
+	faultBindingKeepsURL = "binding-keeps-url"
+	// faultUnboundComplete answers an applier the tree declares no deployer for as one that
+	// applies nothing.
+	faultUnboundComplete = "unbound-complete"
+	// faultFolderByDeclaration counts a folder that holds a deployer's declaration, or what it
+	// reads, as a folder it applies.
+	faultFolderByDeclaration = "folder-by-declaration"
+	// faultSourcesPredicted predicts a variable a substituteFrom source supplies from the object of
+	// that name the tree holds.
+	faultSourcesPredicted = "sources-predicted"
+	// faultPredictionIgnoresSets predicts an object a deployer applies in a set that fails.
+	faultPredictionIgnoresSets = "prediction-ignores-sets"
+	// faultTargetIgnoresKustomizations leaves the kustomizations under a GitTarget's folder out of
+	// what decides how the writer reads it.
+	faultTargetIgnoresKustomizations = "target-ignores-kustomizations"
+	// faultNodesUnderSkipsDocuments leaves the documents out of what a change under a folder
+	// changes.
+	faultNodesUnderSkipsDocuments = "nodes-under-skips-documents"
+	// faultScopeWithoutProducers leaves the documents and rendered objects that become what an
+	// applier applies out of its apply scope.
+	faultScopeWithoutProducers = "scope-without-producers"
+	// faultIncomingBeforeOnly binds an applier an incoming change affects in the tree before the
+	// change alone.
+	faultIncomingBeforeOnly = "incoming-before-only"
+	// faultUnheldOnlyWhenReached affects an applier no claim holds only when the change reaches a
+	// deployer it binds.
+	faultUnheldOnlyWhenReached = "unheld-only-when-reached"
+)
+
+// The reasons of the gaps that say a kustomization's declaration is not known.
+const (
+	unparseableKustomization = "unparseable kustomization"
+	unreadableContent        = "its content could not be read"
 )
 
 //nolint:gochecknoglobals // a test hook: only TestFaultsAreCaught sets it, one fault at a time

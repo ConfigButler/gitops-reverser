@@ -9,6 +9,8 @@ changed: flux-system/alpha|ConfigMap|alpha|settings
 unchanged: flux-system/beta|
 unreached: flux-system/beta|
 fallback: no
+# Each deployer sets its variable inline, so what each lands follows from the tree.
+predicted: app/cm.yaml ConfigMap/settings yes
 -- clusters/prod/sync.yaml --
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: GitRepository

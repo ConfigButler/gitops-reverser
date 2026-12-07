@@ -193,6 +193,9 @@ type Source struct {
 	// Revision is the branch a GitRepository follows, or an Application's targetRevision as
 	// written.
 	Revision string
+	// Path is the folder of the repository the applier applies: a Kustomization's spec.path, an
+	// Application's spec.source.path.
+	Path string
 }
 
 // Started is the operation one Request started, may have started (Unconfirmed), or read back from

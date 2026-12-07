@@ -373,7 +373,7 @@ func TestFluxValidate_ReportsTheSource(t *testing.T) {
 	assert.Equal(t, ReasonForbidden, got.Reason)
 	assert.Equal(t, &Source{
 		GitRepository: types.NamespacedName{Namespace: fluxSystemNS, Name: "platform"},
-		URL:           testRepoURL, Revision: testBranch,
+		URL:           testRepoURL, Revision: testBranch, Path: "./apps",
 	}, got.Source)
 }
 

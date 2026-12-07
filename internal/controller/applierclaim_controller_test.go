@@ -316,7 +316,7 @@ func TestApplierClaimReconcile_FluxVerdicts(t *testing.T) {
 			allowed: true, wantStatus: metav1.ConditionTrue, wantReason: ReasonSucceeded,
 			wantSource: &configbutleraiv1alpha3.FluxClaimSource{
 				GitRepository: meta.NamespacedObjectReference{Namespace: "flux-system", Name: "platform"},
-				URL:           "https://github.com/acme/platform", Branch: "main",
+				URL:           "https://github.com/acme/platform", Branch: "main", Path: "./apps",
 			}},
 		{name: "no such Kustomization, which may be on its way", allowed: true,
 			wantStatus: metav1.ConditionFalse, wantReason: applier.ReasonApplierNotFound},
@@ -388,7 +388,7 @@ func TestApplierClaimReconcile_ArgoCDVerdicts(t *testing.T) {
 			assert.Equal(t, tc.wantStalled, conditionIsTrue(claim.Status.Conditions, ConditionTypeStalled))
 			if tc.wantStatus == metav1.ConditionTrue {
 				assert.Equal(t, &configbutleraiv1alpha3.ArgoCDClaimSource{
-					RepoURL: "https://github.com/acme/platform", TargetRevision: "main",
+					RepoURL: "https://github.com/acme/platform", TargetRevision: "main", Path: "apps",
 				}, claim.Status.Source)
 			}
 		})

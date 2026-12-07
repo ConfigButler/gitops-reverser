@@ -60,6 +60,9 @@ type builder struct {
 	// entriesChanged says an entry, or what a deployer applies, changed: which entries are kept,
 	// and what keeps the others from being entries, are decided again.
 	entriesChanged bool
+	// appliers are the observed appliers of the options, by key: looked up once per deployer, and
+	// once per key in optionsChanged, so a list of thousands costs what it holds, not its square.
+	appliers map[string][]Applier
 }
 
 // instCtx is the deployer instance being drawn.
@@ -83,6 +86,7 @@ func advance(old *state, changes []FileChange, opts Options) *Graph {
 		pending: map[string]int{},
 	}
 	b.asm = &assembler{s: b.s, dirty: b.markDirty}
+	b.appliers = appliersByKey(opts.Appliers)
 	// A failed build is drawn again on every update (readBuild).
 	b.markDirty(tokAlways)
 	b.optionsChanged(old.opts, opts)
@@ -122,8 +126,9 @@ func (b *builder) value(token string) string {
 		return joined(b.s.opts.SelfURLs)
 	case tokTargets:
 		return targetsValue(b.s.opts.Targets)
-	case tokDyesNames:
-		return boolValue(b.s.dyesNames)
+	}
+	if key, ok := strings.CutPrefix(token, tokApplier); ok {
+		return appliersValue(b.appliers[key])
 	}
 	panic("depgraph: no value for token " + token)
 }
@@ -206,6 +211,30 @@ func appliesDirValue(obj *unstructured.Unstructured) string {
 	return deployerKind(obj) + "\x00" + appliesDir(obj)
 }
 
+// appliersValue is what a list of observed appliers says, in an order that does not depend on the
+// caller's.
+func appliersValue(appliers []Applier) string {
+	out := make([]string, len(appliers))
+	for i, a := range appliers {
+		out[i] = a.Key() + "\x01" + cleanPath(a.Path) + "\x01" + boolValue(a.Held)
+		if a.Path == "" {
+			out[i] = a.Key() + "\x01\x01" + boolValue(a.Held)
+		}
+	}
+	sort.Strings(out)
+	return joined(out)
+}
+
+// appliersByKey is the observed appliers by key, each list in the order given.
+func appliersByKey(appliers []Applier) map[string][]Applier {
+	out := make(map[string][]Applier, len(appliers))
+	for _, a := range appliers {
+		key := a.Key()
+		out[key] = append(out[key], a)
+	}
+	return out
+}
+
 func targetsValue(targets []Target) string {
 	out := make([]string, len(targets))
 	for i, t := range targets {
@@ -233,7 +262,7 @@ func (b *builder) readsChanged(d *drawing) bool {
 		if _, ok := b.dirty[r.token]; !ok {
 			continue
 		}
-		if dirtyOnly(r.token) || (b.value(r.token) != r.value && !fault(faultValueBlind)) {
+		if dirtyOnly(r.token) || (keptValue(b.value(r.token)) != r.value && !fault(faultValueBlind)) {
 			return true
 		}
 	}
@@ -415,6 +444,20 @@ func (b *builder) optionsChanged(before, after Options) {
 	}
 	if targetsValue(before.Targets) != targetsValue(after.Targets) {
 		b.markDirty(tokTargets)
+	}
+	if appliersValue(before.Appliers) == appliersValue(after.Appliers) {
+		return
+	}
+	was := appliersByKey(before.Appliers)
+	for key, named := range b.appliers {
+		if appliersValue(was[key]) != appliersValue(named) {
+			b.markDirty(tokApplier + key)
+		}
+	}
+	for key := range was {
+		if _, kept := b.appliers[key]; !kept {
+			b.markDirty(tokApplier + key)
+		}
 	}
 }
 
@@ -616,9 +659,7 @@ func (b *builder) updateBuilds(changed []string) {
 func (b *builder) takeRenderer(changed []string) {
 	slot := b.old.rend
 	if slot == nil || slot.at != b.old {
-		slot = &rendererSlot{r: manifestanalyzer.NewTreeRenderer(b.s.sortedFiles(), manifestanalyzer.TreeRenderOptions{
-			NotABuild: func(_ string, content []byte) bool { return isFluxKustomizationCR(content) },
-		})}
+		slot = &rendererSlot{r: manifestanalyzer.NewTreeRenderer(b.s.sortedFiles(), treeRenderOptions())}
 	} else {
 		updates := make([]manifestanalyzer.FileChange, len(changed))
 		for i, p := range changed {
@@ -630,10 +671,6 @@ func (b *builder) takeRenderer(changed []string) {
 	slot.at = b.s
 	b.s.rend = slot
 	b.renderer = slot.r
-	b.s.dyesNames = slot.r.DyesImageNames()
-	if b.s.dyesNames != b.old.dyesNames {
-		b.markDirty(tokDyesNames)
-	}
 }
 
 // refreshBuilds takes over from the renderer which directories hold a kustomization, for the

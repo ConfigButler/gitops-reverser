@@ -110,7 +110,7 @@ func (w *BranchWorker) runPendingWrites(
 		// requestTemplate render failed back here at commit time.
 		pendingWrites[i].committedMessageSource = source
 		commitsCreated += created
-		// A new revision: every footprint proven on the tree before it is proven again (footprint.go).
+		// A new revision: every window planned on the tree before it is planned again (window_touch.go).
 		if created > 0 {
 			w.checkoutCommits.Add(1)
 		}
@@ -424,13 +424,13 @@ func (w *BranchWorker) executeEventWrite(
 	recordEmpty := !anyChanges && pendingWrite.AllowEmpty && !target.Suspend
 	if !anyChanges && !recordEmpty {
 		// The index is shared by every GitTarget on the branch: bootstrap files left staged would ride
-		// the next commit, which may be another GitTarget's, out of the folder its window was proven in.
+		// the next commit, which may be another GitTarget's, out of the folder its window was planned in.
 		return 0, plumbing.ZeroHash, messageResolutionUnsupported, discardUncommittedBootstrap(worktree, planned)
 	}
-	// Before the commit, not after it: a window that changes a file outside its footprint may have
-	// been open beside one that changes that file too, and committing it could put an older value
-	// over a newer one. The caller undoes the worktree.
-	checked, err := w.checkFootprint(worktree, pendingWrite, first)
+	// Before the commit, not after it: a window that changes other files than its plan may have been
+	// open beside one that changes them too, and committing it could put an older value over a newer
+	// one. The caller undoes the worktree.
+	checked, err := w.checkPlan(worktree, pendingWrite, first)
 	if err != nil {
 		return 0, plumbing.ZeroHash, messageResolutionUnsupported, err
 	}
@@ -448,7 +448,7 @@ func (w *BranchWorker) executeEventWrite(
 		return 0, plumbing.ZeroHash, messageResolutionUnsupported,
 			fmt.Errorf("failed to create commit: %w", err)
 	}
-	w.logFootprintChecked(repo, hash, pendingWrite, checked)
+	w.logPlanChecked(repo, hash, pendingWrite, checked)
 
 	log.FromContext(ctx).Info(
 		"git commit created",

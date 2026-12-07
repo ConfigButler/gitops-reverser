@@ -159,6 +159,11 @@ type ArgoCDClaimSource struct {
 	// a branch name, or refs/heads/ and the name. Empty means Argo CD's HEAD.
 	// +optional
 	TargetRevision string `json:"targetRevision,omitempty"`
+
+	// Path is the Application's spec.source.path as written: the folder of the
+	// repository it syncs.
+	// +optional
+	Path string `json:"path,omitempty"`
 }
 
 // +kubebuilder:object:root=true

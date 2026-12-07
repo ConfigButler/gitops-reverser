@@ -57,9 +57,9 @@ type GitTargetSpec struct {
 	// Application that applies it. With it set, GitOps Reverser decides when that
 	// applier runs, and runs it only after the edits it holds are published.
 	// Objects another applier owns are not mirrored into the folder. The applier
-	// must apply this GitTarget's repository and branch; the ApplierClaimReady
-	// condition reports whether it does. Several GitTargets may name one applier
-	// claim.
+	// must apply this GitTarget's repository, branch and spec.path; the
+	// ApplierClaimReady condition reports whether it does, the folder as the
+	// branch declares the applier. Several GitTargets may name one applier claim.
 	// +optional
 	ApplierClaimRef *ApplierClaimReference `json:"applierClaimRef,omitempty"`
 

@@ -103,8 +103,20 @@ type VerifyOptions struct {
 	NamespaceSuppliedDownstream bool
 }
 
-// VerifyBatchRenders re-renders every root of the subtree twice — as the flush found it,
-// and as the flush would leave it — and proves both halves of the oracle:
+// RenderSources is where the comparison takes its builds, and which render roots a write may
+// change.
+type RenderSources struct {
+	// Before and After build a directory of the scan in the tree before and after the write. Nil
+	// builds the files the call is given with a TreeRenderer of their own.
+	Before, After Builds
+	// Reached reports a render root, slash-relative to the scan, whose render the write may change:
+	// one the dependency graph's Settle reaches past every unchanged render. Nil reaches every
+	// root: the graph could not say, and the write is compared in every root of the folder.
+	Reached func(root string) bool
+}
+
+// VerifyBatchRenders compares the render roots of the subtree a write may change, as the flush
+// found them and as the flush would leave them, and proves both halves of the oracle:
 //
 //  1. every document the flush writes renders to exactly the live object, and
 //  2. every object it does NOT write is byte-for-byte unchanged.
@@ -115,16 +127,34 @@ type VerifyOptions struct {
 // written a live value into a file another render root also reads — the one edit write-fan-in
 // exists to forbid.
 //
-// before and after are complete file trees. The cost is two builds per render root, once per
-// flush, and it is only paid when the flush routed something through a kustomization.
+// The roots compared are those sources.Reached names, and every root that renders an object an
+// intent checks (one with a desired object, or a removal), before or after the write. The second
+// set is compared even when the write's render comes out unchanged, which is exactly what an
+// overlay that shadows the edited field produces: the commit would change nothing the cluster
+// sees, and half (1) refuses it. An unreached root that renders no checked object cannot hold a
+// difference, and is not compared.
+//
+// before and after are the scan's files: they decide which directories are render roots, and
+// whether a root existed before the write. The renders come from sources.
 func VerifyBatchRenders(
 	before, after []manifestedit.FileContent,
 	intents []WriteIntent,
+	sources RenderSources,
 	opts VerifyOptions,
 ) error {
 	byKey := make(map[chainKey]WriteIntent, len(intents))
+	checked := map[chainKey]struct{}{}
 	for _, in := range intents {
 		byKey[in.key()] = in
+		if !in.Unchecked {
+			checked[in.key()] = struct{}{}
+		}
+	}
+	if sources.Before == nil {
+		sources.Before = NewTreeRenderer(before, TreeRenderOptions{})
+	}
+	if sources.After == nil {
+		sources.After = NewTreeRenderer(after, TreeRenderOptions{})
 	}
 	seen := map[chainKey]struct{}{}
 
@@ -136,31 +166,9 @@ func VerifyBatchRenders(
 
 	var reasons []string
 	for _, root := range renderTargets(parseKustomizations(after)) {
-		var was []renderedObject
 		_, existed := rootsBefore[root]
-		if existed {
-			built, err := renderRoot(before, root)
-			if err != nil {
-				// The tree did not build BEFORE we touched it. The acceptance gate refuses
-				// such a folder, so we should never be writing into one — but an unverifiable
-				// root is not a verified root, so say so rather than skip it.
-				reasons = append(reasons,
-					fmt.Sprintf("render root %s did not build before the write: %v", root, err))
-				continue
-			}
-			was = built
-		}
-		now, err := renderRoot(after, root)
-		if err != nil {
-			reasons = append(
-				reasons,
-				fmt.Sprintf("render root %s no longer builds with the write applied: %v", root, err),
-			)
-			continue
-		}
-		reasons = append(reasons, compareRoot(
-			rootComparison{root: root, existedBefore: existed, opts: opts},
-			byKey, seen, renderedByKey(was), renderedByKey(now))...)
+		reasons = append(reasons, verifyRoot(
+			rootComparison{root: root, existedBefore: existed, opts: opts}, sources, checked, byKey, seen)...)
 	}
 
 	for _, in := range intents {
@@ -176,6 +184,71 @@ func VerifyBatchRenders(
 	}
 	sort.Strings(reasons)
 	return &RenderRefusedError{Reasons: reasons}
+}
+
+// verifyRoot compares one root when the write reaches it or it renders an object an intent checks,
+// and says why the write is refused there.
+func verifyRoot(
+	rc rootComparison,
+	sources RenderSources,
+	checked map[chainKey]struct{},
+	intents map[chainKey]WriteIntent,
+	seen map[chainKey]struct{},
+) []string {
+	reached := sources.Reached == nil || sources.Reached(rc.root)
+	if !reached && len(checked) == 0 {
+		return nil
+	}
+	pair := renderPair(sources, rc.root, rc.existedBefore)
+	switch {
+	case !reached && !pair.renders(checked):
+		return nil
+	case pair.beforeErr != nil:
+		// The tree did not build BEFORE we touched it. The acceptance gate refuses
+		// such a folder, so we should never be writing into one — but an unverifiable
+		// root is not a verified root, so say so rather than skip it.
+		return []string{fmt.Sprintf("render root %s did not build before the write: %v", rc.root, pair.beforeErr)}
+	case pair.afterErr != nil:
+		return []string{fmt.Sprintf("render root %s no longer builds with the write applied: %v",
+			rc.root, pair.afterErr)}
+	}
+	return compareRoot(rc, intents, seen, pair.was, pair.now)
+}
+
+// rootPair is one root's render before and after a write, keyed by the document each object came
+// from, and why either build failed.
+type rootPair struct {
+	was, now            map[chainKey]renderedObject
+	beforeErr, afterErr error
+}
+
+// renderPair builds root in both trees. A root that did not exist before renders nothing before.
+func renderPair(sources RenderSources, root string, existed bool) rootPair {
+	var p rootPair
+	var was []RenderedEvidence
+	if existed {
+		was, p.beforeErr = sources.Before.Render(root)
+	}
+	now, afterErr := sources.After.Render(root)
+	p.afterErr = afterErr
+	p.was, p.now = renderedByKey(objectsOf(was)), renderedByKey(objectsOf(now))
+	return p
+}
+
+// renders reports a root that renders one of keys, before or after the write. A root that failed
+// to build in either tree renders nothing to look at.
+func (p rootPair) renders(keys map[chainKey]struct{}) bool {
+	if p.beforeErr != nil || p.afterErr != nil {
+		return false
+	}
+	for key := range keys {
+		_, before := p.was[key]
+		_, after := p.now[key]
+		if before || after {
+			return true
+		}
+	}
+	return false
 }
 
 // rootComparison is which root is being checked and whether it is one this flush CREATED. The

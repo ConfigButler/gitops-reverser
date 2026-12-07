@@ -1,0 +1,44 @@
+A claim holds a Kustomization the tree does not declare
+The Kustomization was created on the cluster by hand, so the tree says nothing of what it applies:
+the claim binds nothing, Bind says the binding is not known, and so is whether it applies the
+folder. The Kustomization the tree declares for the folder is a different one.
+-- options --
+self: https://example.org/self.git
+applier: Kustomization flux-system/by-hand path=./apps
+-- expect --
+changed: flux-system/apps|ConfigMap||web
+unbound: Kustomization flux-system/by-hand
+applies: Kustomization flux-system/by-hand apps Unknown
+-- clusters/prod/sync.yaml --
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: self
+  namespace: flux-system
+spec:
+  url: https://example.org/self.git
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: apps
+  namespace: flux-system
+spec:
+  path: ./apps
+  sourceRef:
+    kind: GitRepository
+    name: self
+-- apps/web.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: web
+data:
+  color: blue
+-- commit: apps/web.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: web
+data:
+  color: green

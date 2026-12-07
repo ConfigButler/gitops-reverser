@@ -1,0 +1,71 @@
+A claim names a Kustomization that applies another folder
+A GitTarget writes apps/team-a, which the Kustomization app applies, and its claim holds infra,
+which applies infrastructure. The binding is proven: infra applies nothing under apps/team-a, and
+the folder that declares both Kustomizations is not one either applies.
+-- options --
+self: https://example.org/self.git
+applier: Kustomization flux-system/infra path=./infrastructure
+-- expect --
+changed: flux-system/app|ConfigMap|team-a|web
+bound: Kustomization flux-system/infra -> flux-system/infra
+applies: Kustomization flux-system/infra apps/team-a NotApplied
+applies: Kustomization flux-system/infra infrastructure Applied
+applies: Kustomization flux-system/infra clusters/prod NotApplied
+fallback: no
+-- clusters/prod/sync.yaml --
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: self
+  namespace: flux-system
+spec:
+  url: https://example.org/self.git
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: app
+  namespace: flux-system
+spec:
+  path: ./apps/team-a
+  sourceRef:
+    kind: GitRepository
+    name: self
+  targetNamespace: team-a
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: infra
+  namespace: flux-system
+spec:
+  path: ./infrastructure
+  sourceRef:
+    kind: GitRepository
+    name: self
+-- apps/team-a/web.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: web
+data:
+  color: blue
+-- infrastructure/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [issuer.yaml]
+-- infrastructure/issuer.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: issuer
+  namespace: cert-manager
+data:
+  email: ops@example.org
+-- commit: apps/team-a/web.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: web
+data:
+  color: green

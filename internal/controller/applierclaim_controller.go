@@ -442,13 +442,14 @@ func setClaimSource(claim configbutleraiv1alpha3.ApplierClaim, source *applier.S
 				},
 				URL:    source.URL,
 				Branch: source.Revision,
+				Path:   source.Path,
 			}
 		}
 	case *configbutleraiv1alpha3.ArgoCDClaim:
 		t.Status.Source = nil
 		if source != nil {
 			t.Status.Source = &configbutleraiv1alpha3.ArgoCDClaimSource{
-				RepoURL: source.URL, TargetRevision: source.Revision,
+				RepoURL: source.URL, TargetRevision: source.Revision, Path: source.Path,
 			}
 		}
 	}

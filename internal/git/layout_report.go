@@ -46,6 +46,7 @@ type LayoutReporter func(target itypes.ResourceReference, report LayoutReport)
 // resolves nothing and publishes nothing: the projection is keyed by "namespace/name", so an
 // empty half would file the report under a key no GitTarget reads.
 func (w *BranchWorker) reportLayout(ctx context.Context, batch *writeBatch, revision string) {
+	w.reportBinding(ctx, batch, revision)
 	if w.layoutReporter == nil || batch.target.name == "" || batch.target.namespace == "" {
 		return
 	}

@@ -125,7 +125,7 @@ func TestRenderChains_CycleIsBuiltAndRefused(t *testing.T) {
 	kusts := parseKustomizations(files)
 	require.Empty(t, renderRoots(kusts), "a cycle has no render root; that is the whole problem")
 
-	chains, _, failed, _ := renderChains(files, kusts)
+	chains, _, failed, _ := renderChains(NewTreeRenderer(files, TreeRenderOptions{}), kusts)
 
 	require.Empty(t, chains)
 	require.Len(t, failed, 1, "the cycle must produce exactly one refusal, not one per member")
@@ -163,7 +163,7 @@ func TestChainOf_DuplicateTransformationRecordsDoNotDuplicateEntries(t *testing.
 	require.Len(t, rendered[0].TransformedBy, 3,
 		"kustomize records one transformation per images: entry — if this changes, the dedupe below is why")
 
-	chain := chainOf(rendered[0], parseKustomizations(files))
+	chain := chainOf(evidenceOf(rendered)[0].TransformedBy, parseKustomizations(files))
 
 	require.NotNil(t, chain)
 	require.Len(t, chain.Images, 3, "three entries, not three records × three entries")

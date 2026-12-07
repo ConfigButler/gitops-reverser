@@ -171,19 +171,36 @@ func TestRenderRootsReading_FanIn(t *testing.T) {
 	}
 }
 
-// One root that fails anywhere in the tree may read any file after its first error, so no fan-in
-// of one is proven while it fails: the writer refuses as for a shared file. A gap that is not a
-// failing build, such as a deployer whose substitution fails, proves nothing about what a build
-// reads and leaves the fan-in proven.
-func TestRenderRootsReading_FailingRootAnywhereLeavesFanInUnproven(t *testing.T) {
-	broken := queryGraph(t, func(tree map[string]string) {
-		tree["apps/broken/kustomization.yaml"] = coverageKustomization + "resources: [missing.yaml]\n"
+// A root that fails stops reading at its first error, and may read a file it names after it, so no
+// fan-in of one is proven for such a file while it fails: the writer refuses as for a shared file.
+// The same holds when a kustomization it names cannot be parsed, which names nothing the graph can
+// see. A root that fails without naming the file, such as one with a missing resource elsewhere,
+// leaves the file's fan-in proven, and so does a gap that is not a failing build, such as a
+// deployer whose substitution fails.
+func TestRenderRootsReading_FailingRootThatMayReadTheFileLeavesFanInUnproven(t *testing.T) {
+	const file = "apps/web/staging/replicas.yaml"
+	naming := queryGraph(t, func(tree map[string]string) {
+		tree["apps/broken/kustomization.yaml"] = coverageKustomization +
+			"resources: [missing.yaml]\npatches:\n- path: ../web/staging/replicas.yaml\n"
 	})
-	a := broken.RenderRootsReading("apps/web/staging/replicas.yaml")
+	a := naming.RenderRootsReading(file)
 	assert.Equal(t, []string{"apps/web/staging"}, a.Items)
 	assert.False(t, a.Complete())
 	assert.False(t, a.AtMostOne())
 	assert.Equal(t, "build:apps/broken", a.Unknown[0].Node)
+
+	unparseable := queryGraph(t, func(tree map[string]string) {
+		tree["apps/broken/kustomization.yaml"] = coverageKustomization + "resources: [missing.yaml, ../garbled]\n"
+		tree["apps/garbled/kustomization.yaml"] = "resources: {not: a list}\n"
+	})
+	assert.False(t, unparseable.RenderRootsReading(file).AtMostOne())
+
+	elsewhere := queryGraph(t, func(tree map[string]string) {
+		tree["apps/broken/kustomization.yaml"] = coverageKustomization + "resources: [missing.yaml]\n"
+	})
+	b := elsewhere.RenderRootsReading(file)
+	assert.True(t, b.Complete(), "%v", b.Unknown)
+	assert.True(t, b.AtMostOne())
 
 	deployerGap := queryGraph(t, func(tree map[string]string) {
 		tree["clusters/staging/apps.yaml"] = queryDeployer("web-staging", "./apps/web/staging", "      bad-name: x\n") +
@@ -240,6 +257,44 @@ func TestRootsReached_GapAtTheDeployerAboveFallsBack(t *testing.T) {
 	assert.Equal(t, []string{"apps/api"}, b.OrElse(allRoots))
 }
 
+// Settle compares the renders of both trees and stops at an object that came out the same, so the
+// roots to compare are those whose render a change does alter. An edit to the base Deployment's
+// replicas is shadowed by the staging overlay's patch: staging renders what it rendered before,
+// and only production is compared. RootsReached, which does not look at the renders, names both.
+func TestRootsSettled_WhatAChangeLeavesToCompare(t *testing.T) {
+	before := coverageFiles(queryTree())
+	g := New(before, queryOptions())
+	cases := []struct {
+		name, file, from, to string
+		roots                []string
+	}{
+		{"a base value both overlays render", "apps/web/base/config.yaml", "blue", "red",
+			[]string{"apps/web/production", "apps/web/staging"}},
+		{"a base field the staging overlay shadows", "apps/web/base/deployment.yaml", "spec:\n",
+			"spec:\n  replicas: 5\n", []string{"apps/web/production"}},
+		{"another app", "apps/api/deployment.yaml", "app:1", "app:2", []string{"apps/api"}},
+		{"a deployer's name", "clusters/staging/apps.yaml", "name: api", "name: api-v2", []string{}},
+	}
+	for _, c := range cases {
+		after := g.Apply([]FileChange{{Path: c.file, Content: []byte(strings.Replace(
+			string(g.st.files.at(c.file).content), c.from, c.to, 1))}})
+		changed := g.ChangedNodes(Diff(before, after.Files()))
+		a := RootsSettled(changed, g, after)
+		assert.True(t, a.Complete(), "%s: %v", c.name, a.Unknown)
+		assert.Equal(t, c.roots, a.Items, c.name)
+	}
+}
+
+// The graph holds the render of a render target, object by object; a base only overlays include
+// is built when asked, and no query can say what a change does to its render.
+func TestHoldsRender_RenderTargetsOnly(t *testing.T) {
+	g := queryGraph(t, nil)
+	assert.True(t, g.HoldsRender("apps/web/staging"))
+	assert.True(t, g.HoldsRender("./apps/api"))
+	assert.False(t, g.HoldsRender("apps/web/base"))
+	assert.False(t, g.HoldsRender("apps/missing"))
+}
+
 // An overlay that stops including the base turns the base into a render root of its own. Only the
 // graph after the change holds that root, so the query takes both graphs.
 func TestRootsReached_BaseBecomesARoot(t *testing.T) {
@@ -278,6 +333,27 @@ func fallbackCases() []fallbackCase {
 	brokenStaging := staging(coverageKustomization + "resources: [missing.yaml, ../base]\n")
 	brokenElsewhere := queryTree()
 	brokenElsewhere["apps/broken/kustomization.yaml"] = coverageKustomization + "resources: [missing.yaml]\n"
+	brokenNaming := queryTree()
+	brokenNaming["apps/broken/kustomization.yaml"] = coverageKustomization +
+		"resources: [missing.yaml]\npatches:\n- path: ../web/staging/replicas.yaml\n"
+	brokenGarbled := queryTree()
+	brokenGarbled["apps/broken/kustomization.yaml"] = coverageKustomization + "resources: [missing.yaml, ../garbled]\n"
+	brokenGarbled["apps/garbled/kustomization.yaml"] = "resources: {not: a list}\n"
+	brokenMissing := queryTree()
+	brokenMissing["apps/broken/kustomization.yaml"] = coverageKustomization + "resources: [../shared/new.yaml]\n"
+	brokenMissingDir := queryTree()
+	brokenMissingDir["apps/broken/kustomization.yaml"] = coverageKustomization + "resources: [../shared]\n"
+	brokenGenerator := queryTree()
+	brokenGenerator["apps/broken/kustomization.yaml"] = coverageKustomization +
+		"resources: [missing.yaml]\ngenerators: [gen.yaml]\n"
+	brokenGenerator["apps/broken/gen.yaml"] = "apiVersion: builtin\nkind: ConfigMapGenerator\n" +
+		"metadata:\n  name: gen\nfiles: [../web/staging/replicas.yaml]\n"
+	brokenNamingBase := queryTree()
+	brokenNamingBase["apps/solo/base/kustomization.yaml"] = coverageKustomization + "resources: [config.yaml]\n"
+	brokenNamingBase["apps/solo/base/config.yaml"] = coverageConfigMap("solo-config", "", "blue")
+	brokenNamingBase["apps/solo/overlay/kustomization.yaml"] = coverageKustomization + "resources: [../base]\n"
+	brokenNamingBase["apps/broken/kustomization.yaml"] = coverageKustomization +
+		"resources: [missing.yaml, ../solo/base]\n"
 	badVariable := queryTree()
 	badVariable["clusters/staging/apps.yaml"] = queryDeployer("web-staging", "./apps/web/staging",
 		"      bad-name: x\n") + "---\n" + queryDeployer("api", "./apps/api", "")
@@ -303,8 +379,26 @@ func fallbackCases() []fallbackCase {
 			g := graph(badVariable)
 			return expectBranch(g.ReadScope("staging").OrElse(scan), g.ReadScope("staging").Items)
 		}},
-		{"a root failing anywhere refuses a write into a file one overlay reads", func() string {
-			return expectProof(graph(brokenElsewhere).RenderRootsReading("apps/web/staging/replicas.yaml"), false)
+		{"a failing root that names the file refuses a write into a file one overlay reads", func() string {
+			return expectProof(graph(brokenNaming).RenderRootsReading("apps/web/staging/replicas.yaml"), false)
+		}},
+		{"a failing root that names a garbled kustomization refuses a write into any file", func() string {
+			return expectProof(graph(brokenGarbled).RenderRootsReading("apps/web/staging/replicas.yaml"), false)
+		}},
+		{"a failing root that names a file the tree does not hold yet refuses creating it", func() string {
+			return expectProof(graph(brokenMissing).RenderRootsReading("apps/shared/new.yaml"), false)
+		}},
+		{"a failing root that names a folder the tree does not hold yet refuses creating a file in it", func() string {
+			return expectProof(graph(brokenMissingDir).RenderRootsReading("apps/shared/kustomization.yaml"), false)
+		}},
+		{"a failing root that names a base refuses an edit to the base's own kustomization", func() string {
+			return expectProof(graph(brokenNamingBase).RenderRootsReading("apps/solo/base/kustomization.yaml"), false)
+		}},
+		{"a failing root with a generator configuration refuses a write into any file", func() string {
+			return expectProof(graph(brokenGenerator).RenderRootsReading("apps/web/staging/replicas.yaml"), false)
+		}},
+		{"a root failing elsewhere still proves a fan-in of one", func() string {
+			return expectProof(graph(brokenElsewhere).RenderRootsReading("apps/web/staging/replicas.yaml"), true)
 		}},
 		{"a deployer's failing substitution still proves a fan-in of one", func() string {
 			return expectProof(graph(badVariable).RenderRootsReading("apps/web/staging/replicas.yaml"), true)
@@ -318,12 +412,61 @@ func fallbackCases() []fallbackCase {
 			return expectBranch(RootsReached(g.ChangedNodes(apiEdit(badVariable)), g).OrElse(allRoots),
 				[]string{"apps/api"})
 		}},
+		{"an edit an overlay shadows is compared in the other overlay alone", func() string {
+			g := graph(queryTree())
+			edit := []FileChange{{Path: "apps/web/base/deployment.yaml", Content: []byte(strings.Replace(
+				queryTree()["apps/web/base/deployment.yaml"], "spec:\n", "spec:\n  replicas: 5\n", 1))}}
+			return expectBranch(RootsSettled(g.ChangedNodes(edit), g, g.Apply(edit)).OrElse(allRoots),
+				[]string{"apps/web/production"})
+		}},
+		{"an edit that breaks a build is compared in every root", func() string {
+			g := graph(queryTree())
+			edit := []FileChange{{Path: "apps/web/staging/kustomization.yaml",
+				Content: []byte(coverageKustomization + "resources: [missing.yaml, ../base]\n")}}
+			return expectBranch(RootsSettled(g.ChangedNodes(edit), g, g.Apply(edit)).OrElse(allRoots), allRoots)
+		}},
 		{"a failing overlay elsewhere does not widen what an edit renders", func() string {
 			g := graph(brokenElsewhere)
 			return expectBranch(RootsReached(g.ChangedNodes(apiEdit(brokenElsewhere)), g).OrElse(allRoots),
 				[]string{"apps/api"})
 		}},
+		{"a kustomization appearing in a GitTarget's folder changes how its writer reads it", func() string {
+			return expectTargetReached(queryTree(), FileChange{Path: "apps/api/sub/kustomization.yaml",
+				Content: []byte(coverageKustomization + "resources: [extra.yaml]\n")}, "target:api", true)
+		}},
+		{"a kustomization removed from a GitTarget's folder changes how its writer reads it", func() string {
+			return expectTargetReached(queryTree(), FileChange{Path: "apps/api/kustomization.yaml", Removed: true},
+				"target:api", true)
+		}},
+		{"a plain file appearing in a GitTarget's folder leaves how its writer reads it alone", func() string {
+			return expectTargetReached(queryTree(), FileChange{Path: "apps/api/extra.yaml",
+				Content: []byte(coverageConfigMap("extra", "", "red"))}, "target:api", false)
+		}},
+		{"a rewrite of a whole folder changes every document in it", func() string {
+			tree := queryTree()
+			g := graph(tree)
+			edit := patchEdit(tree)
+			under := g.NodesUnder("apps/web/staging")
+			for _, n := range g.ChangedNodes(edit) {
+				if !slices.Contains(under, n) {
+					return fmt.Sprintf("NodesUnder(apps/web/staging) leaves out %s, which an edit there changes", n)
+				}
+			}
+			return ""
+		}},
 	}
+}
+
+// expectTargetReached says whether a change reaches a GitTarget's node, over the trees before and
+// after it, as want says.
+func expectTargetReached(tree map[string]string, change FileChange, target string, want bool) string {
+	before := New(coverageFiles(tree), queryOptions())
+	after := before.Apply([]FileChange{change})
+	reached, _ := Reach(before.ChangedNodes([]FileChange{change}), before, after)
+	if got := slices.Contains(reached, target); got != want {
+		return fmt.Sprintf("%s reached: %t, want %t", target, got, want)
+	}
+	return ""
 }
 
 func expectBranch(got, want []string) string {

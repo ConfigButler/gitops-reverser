@@ -32,7 +32,8 @@ import (
 // (apply_window.go). Four reasons ask for an attempt:
 //
 //   - ForeignCommit: an observation of the remote found the branch somewhere this worker did not
-//     push it. Every applier on the branch is asked.
+//     push it. The appliers whose deployers the move reaches are asked, and every applier when the
+//     move cannot be inspected (incoming.go).
 //   - Refusal: a refused edit on a target with spec.onRefusal: Reapply (refusal_reapply.go).
 //   - CatchUp: ownership, not safety, the same for Flux and Argo CD. An applier prunes only what it
 //     applied: an object the API created in its folder carries no owner labels and no tracking
@@ -72,9 +73,11 @@ type applyInbox struct {
 	// means the remote does not carry the branch.
 	known bool
 	tip   string
-	// foreign and converge are pending until the loop takes them onto the appliers.
+	// foreign and converge are pending until the loop takes them onto the appliers, and moves are
+	// the stretches of history the foreign observations moved over, for the loop to inspect.
 	foreign  bool
 	converge bool
+	moves    []incomingMove
 	// results are the reports of finished attempts, until the loop reads them.
 	results []ApplyResult
 }
@@ -98,27 +101,56 @@ func (d *applyInbox) observe(observed RemoteObservation) {
 	if observed.Commit == d.tip {
 		return
 	}
+	from := d.tip
 	d.tip = observed.Commit
-	if observed.By != ObservedByPush {
-		d.foreign = true
+	if observed.By == ObservedByPush {
+		return
+	}
+	d.foreign = true
+	switch n := len(d.moves); {
+	case n > 0 && d.moves[n-1].to == from:
+		// A move right after the last one: the two are one delta.
+		d.moves[n-1].to = observed.Commit
+	case n >= maxIncomingMoves:
+		d.moves = []incomingMove{{}}
+	default:
+		d.moves = append(d.moves, incomingMove{from: from, to: observed.Commit})
 	}
 }
 
-// take returns the pending reasons and clears them. The caller restores it if it cannot act on it.
-func (d *applyInbox) take() (string, bool, bool) {
+// inboxReasons is what the inbox holds pending: the last tip observed, whether a foreign commit and
+// a converge are pending, and the moves the foreign observations made.
+type inboxReasons struct {
+	tip      string
+	foreign  bool
+	converge bool
+	moves    []incomingMove
+}
+
+// take returns the pending reasons and clears them. The caller restores them if it cannot act on
+// them.
+func (d *applyInbox) take() inboxReasons {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	tip, foreign, converge := d.tip, d.foreign, d.converge
-	d.foreign, d.converge = false, false
-	return tip, foreign, converge
+	r := inboxReasons{tip: d.tip, foreign: d.foreign, converge: d.converge, moves: d.moves}
+	d.foreign, d.converge, d.moves = false, false, nil
+	return r
 }
 
 // restore puts back what take returned, for a caller that could not act on it.
-func (d *applyInbox) restore(foreign, converge bool) {
+func (d *applyInbox) restore(r inboxReasons) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.foreign = d.foreign || foreign
-	d.converge = d.converge || converge
+	d.foreign = d.foreign || r.foreign
+	d.converge = d.converge || r.converge
+	d.moves = append(append([]incomingMove(nil), r.moves...), d.moves...)
+}
+
+// pendingMoves is the moves pending, without taking them.
+func (d *applyInbox) pendingMoves() []incomingMove {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]incomingMove(nil), d.moves...)
 }
 
 // foreignPending reports whether a ForeignCommit is pending, without taking it.
@@ -365,19 +397,21 @@ func (l *branchWorkerEventLoop) writeBusy() bool {
 	return len(l.pendingCRs) > 0 || l.recovery.active || l.w.worktreeDirty()
 }
 
-// closeWindowForPushHint closes the open commit windows early when a Git host has said the branch may
-// have moved, so their writes are published, and replayed onto the move, now rather than when the
-// windows' timers allow. A window a CommitRequest holds is left to its save.
+// closeWindowForPushHint closes the open commit windows a push a Git host reported must not stay open
+// beside, so their writes are published, and replayed onto the move, now rather than when the windows'
+// timers allow: the windows whose edits an applier the push affects would overwrite when it applies
+// the push, and the windows whose touch the push reaches (closeWindowsForIncoming). The push was
+// fetched without a reset when it was reported (fetchPushNotice); one that could not be fetched or
+// inspected closes every window. A window a CommitRequest holds is left to its save.
 //
 // Only a branch with an applier is closed. Git never needs the close: a window published after the
 // move is rejected, fetches, and replays onto it, and its commit still says what the cluster runs.
-// What needs the close is the apply the move brings, which applies the applier's whole folder and
-// would revert edits a window still holds; the close is how a busy branch finds the move in time to
-// publish them first. On a branch no GitTarget names an applier for, nothing applies the move, so a
-// push to one folder does not split the commits of the people editing in others.
+// What needs the close is the apply the move brings; on a branch no GitTarget names an applier for,
+// nothing applies the move, so a push to one folder does not split the commits of the people editing
+// in others.
 func (l *branchWorkerEventLoop) closeWindowForPushHint() {
-	hinted := l.pushHinted
-	l.pushHinted = false
+	hinted, failed := l.pushHinted, l.hintFailed
+	l.pushHinted, l.hintFailed = false, ""
 	if !hinted || l.w.applyRequester == nil || len(l.windows.all()) == 0 {
 		return
 	}
@@ -386,14 +420,11 @@ func (l *branchWorkerEventLoop) closeWindowForPushHint() {
 			"branch", l.w.Branch)
 		return
 	}
-	for _, window := range l.windows.all() {
-		if window.pendingCR != nil {
-			continue
-		}
-		l.w.Log.Info("A Git host reported a push; closing the commit window to publish it now",
-			"branch", l.w.Branch)
-		l.finalizeWindow(window, windowFinalizeReasonForeignCommit)
+	in := coarseInspection(failed)
+	if failed == "" {
+		in = l.inspect(l.w.inbox.pendingMoves())
 	}
+	l.closeWindowsForIncoming(in)
 }
 
 // branchHasApplier reports whether a GitTarget on this branch names an applier it may ask, listed now:
@@ -449,14 +480,15 @@ func (l *branchWorkerEventLoop) serviceAppliers() {
 		l.armApplierTimer(now, wait)
 		return
 	}
-	if !l.flushed() {
+	if !l.flushed(due) {
 		// The publication wakes the loop when it lands (a push, or its retry); a save, a parent
 		// recovery or a dirty checkout end with a wake of their own.
 		l.armApplierTimer(now, wait)
 		return
 	}
 	// Publishing may have observed news: a rejected push fetches, and a foreign commit it found is
-	// pending for every applier now. The attempts carry it, for the tip that holds both sides.
+	// pending for the appliers it affects now. The attempts carry it, for the tip that holds both
+	// sides.
 	l.takeReasons()
 	tip := w.inbox.lastTip()
 	for _, state := range due {
@@ -534,31 +566,47 @@ func (w *BranchWorker) catchUpAfterOf(state *applierState) time.Duration {
 }
 
 // takeReasons moves the reasons the inbox holds onto the appliers listed now, and reports whether
-// any applier has work. A listing that fails leaves them in the inbox, and sets listRetryAt, when
-// the applier timer looks again; only a listing that succeeds clears it (followRecordedOperations
-// lists the same appliers first, every pass).
+// any applier has work. A ForeignCommit goes to the appliers the moves of the remote affect
+// (inspect), and to every applier when they cannot be inspected. A listing that fails leaves the
+// reasons in the inbox, and sets listRetryAt, when the applier timer looks again; only a listing that
+// succeeds clears it (followRecordedOperations lists the same appliers first, every pass).
 func (l *branchWorkerEventLoop) takeReasons() bool {
 	w := l.w
-	_, foreign, converge := w.inbox.take()
-	if !foreign && !converge && len(l.unsentRefusals) == 0 && len(l.savedCatchUps) == 0 && !l.appliersHaveWork() {
+	r := w.inbox.take()
+	if !r.foreign && !r.converge && len(l.unsentRefusals) == 0 && len(l.savedCatchUps) == 0 &&
+		!l.appliersHaveWork() {
 		return false
 	}
 	targets, err := w.appliersOnBranch(w.ctx)
 	if err != nil {
-		w.inbox.restore(foreign, converge)
+		w.inbox.restore(r)
 		w.Log.Error(err, "Cannot list the appliers on this branch; retrying", "branch", w.Branch)
 		l.listRetryAt = time.Now().Add(applierRetryInterval)
 		return false
 	}
 	l.listRetryAt = time.Time{}
 	l.syncAppliers(targets)
+	if r.foreign {
+		l.giveForeign(l.inspect(r.moves))
+	}
 	for _, state := range l.appliers {
-		state.foreign = state.foreign || foreign
-		state.converge = state.converge || converge
-		state.lag = state.lag && !converge
+		state.converge = state.converge || r.converge
+		state.lag = state.lag && !r.converge
 	}
 	l.takeSavedCatchUps()
 	return true
+}
+
+// giveForeign leaves a ForeignCommit pending for each applier the inspected moves affect.
+func (l *branchWorkerEventLoop) giveForeign(in *inspection) {
+	for _, ref := range l.sortedAppliers() {
+		if in.affects(ref.ApplierClaim) {
+			l.appliers[ref].foreign = true
+			continue
+		}
+		l.w.Log.V(1).Info("A foreign commit does not reach what the applier applies; it asks nothing of it",
+			"branch", l.w.Branch, "applier", ref.String(), "moves", in.key)
+	}
 }
 
 // dueAppliers is the appliers an attempt is due for now, in turn order, and the earliest time one
@@ -644,28 +692,143 @@ func revisionCommit(revision string) string {
 }
 
 // flushed makes the flush an apply needs (see serviceAppliers), and reports whether the writes up to
-// its mark are published, so the attempts may go. The first call of a flush closes the open window
-// and takes the mark; later calls only look whether the publication landed.
+// its mark are published, so the attempts may go. The first call of a flush closes the open windows
+// whose edits the due appliers' applies would overwrite (closeWindowsForApply) and takes the mark;
+// every call then looks again at the windows it left open where the answer may have changed
+// (recheckSpared), and reports whether the publication landed.
 //
 // From the mark on, every edit is recorded for its GitTarget (flushEdits), not for the appliers due
 // when the flush began: an applier that comes due while the flush waits for its publication is sent
 // in the same flush, and an edit decided before it came due is not in the commit it applies either.
-func (l *branchWorkerEventLoop) flushed() bool {
+func (l *branchWorkerEventLoop) flushed(due []*applierState) bool {
 	if l.writeBusy() {
 		return false
 	}
 	if !l.flushing {
-		l.finalizeOpenWindowWithReason(windowFinalizeReasonApplyDue)
+		resets := l.w.checkoutResets.Load()
+		spared := l.closeWindowsForApply(due, nil)
 		// A new mark publishes every edit decided before it, so those are in the commit the attempts
 		// apply: carried into their windows, they would withhold the apply's own write.
 		l.flushing, l.flushMark, l.flushEdits = true, l.decisions, map[itypes.ResourceReference]map[string]time.Time{}
+		l.flushSpared, l.flushChecked, l.flushResets = spared, map[ApplierRef]bool{}, resets
+		for _, state := range due {
+			l.flushChecked[state.ref] = true
+		}
 		if l.pendingUpTo(l.flushMark) {
 			l.w.Log.Info("An apply is due; publishing the pending writes first", "branch", l.w.Branch,
 				"pendingWrites", len(l.pendingWrites))
 			l.advance()
 		}
 	}
+	l.recheckSpared(due)
 	return !l.pendingUpTo(l.flushMark)
+}
+
+// recheckSpared looks again at the windows the flush left open, for the due appliers whose answer
+// may have changed since the last look: an applier come due since is looked at once, and every due
+// applier is looked at again when the checkout was reset since. A reset puts the checkout on a move
+// of the remote (a rejected publication replays onto it), and the attempts apply that move's tip,
+// whose scope the last look did not read. Nothing else changes the answer, so the windows are not
+// looked at, and replanned, on every wake.
+func (l *branchWorkerEventLoop) recheckSpared(due []*applierState) {
+	resets := l.w.checkoutResets.Load()
+	look := l.newlyDue(due)
+	if resets != l.flushResets {
+		look = due
+		l.flushResets = resets
+	}
+	if len(look) > 0 && len(l.flushSpared) > 0 {
+		l.flushSpared = l.closeWindowsForApply(look, l.flushSpared)
+	}
+}
+
+// newlyDue is the appliers of due the flush has not looked at the spared windows for yet, now marked
+// as looked at.
+func (l *branchWorkerEventLoop) newlyDue(due []*applierState) []*applierState {
+	var fresh []*applierState
+	for _, state := range due {
+		if !l.flushChecked[state.ref] {
+			l.flushChecked[state.ref] = true
+			fresh = append(fresh, state)
+		}
+	}
+	return fresh
+}
+
+// closeWindowsForApply closes, oldest first, the open windows whose edits the apply of one of the due
+// appliers would overwrite, and returns the windows it leaves open. A window a later call of the same
+// flush closes is decided after the mark: its edits are recorded as the flush's (recordFlushEdit), so
+// an apply that lands over them is withheld and repaired. among, when not nil, is the windows to look
+// at; nil looks at every open window.
+func (l *branchWorkerEventLoop) closeWindowsForApply(
+	due []*applierState, among map[*openWindow]bool,
+) map[*openWindow]bool {
+	var open []*openWindow
+	for _, window := range l.windows.all() {
+		if among == nil || among[window] {
+			open = append(open, window)
+		}
+	}
+	if len(open) == 0 {
+		return nil
+	}
+	scopes, coarse := l.applyScopes(due)
+	if coarse == "" {
+		l.replanWindows(open)
+	}
+	spared := map[*openWindow]bool{}
+	for _, window := range open {
+		why, closes := coarse, coarse != ""
+		if !closes {
+			why, closes = overwrittenBy(scopes, window.touch)
+		}
+		if !closes {
+			spared[window] = true
+			l.w.Log.Info("An apply is due; it overwrites nothing the commit window holds, which stays open",
+				"window", window.seq, "branch", l.w.Branch, "touch", window.touch.String())
+			continue
+		}
+		l.w.Log.Info("An apply is due; closing the commit window to publish it first",
+			"window", window.seq, "branch", l.w.Branch, "why", why)
+		if among != nil {
+			for _, event := range window.orderedEvents() {
+				l.recordFlushEdit(event)
+			}
+		}
+		l.finalizeWindow(window, windowFinalizeReasonApplyDue)
+	}
+	return spared
+}
+
+// overwrittenBy says which of scopes overwrites what a window with touch t holds, and what of it.
+func overwrittenBy(scopes []applyScope, t *touch) (string, bool) {
+	for _, s := range scopes {
+		if what, ok := s.meets(t); ok {
+			return fmt.Sprintf("the apply of %s overwrites %s", s.name, what), true
+		}
+	}
+	return "", false
+}
+
+// applyScopes is what the applies of the due appliers overwrite (flushScopeOf), or why that is not
+// known: every window then closes, as does every window while the worker holds one at a time.
+func (l *branchWorkerEventLoop) applyScopes(due []*applierState) ([]applyScope, string) {
+	if l.singleWindow {
+		return nil, "the worker holds one commit window at a time, and does not trust their plans"
+	}
+	view, err := l.w.currentView()
+	if err != nil {
+		return nil, "the checkout cannot be read: " + err.Error()
+	}
+	scopes := make([]applyScope, 0, len(due))
+	for _, state := range due {
+		s := l.w.flushScopeOf(state.ref.ApplierClaim, state.appliedRevision, view)
+		if s.all != "" {
+			return nil, fmt.Sprintf("what %s applies is not known: %s", s.name, s.all)
+		}
+		scopes = append(scopes, s)
+	}
+	return scopes, ""
 }
 
 // pendingUpTo reports whether a write decided up to mark is still pending.
@@ -681,7 +844,7 @@ func (l *branchWorkerEventLoop) pendingUpTo(mark uint64) bool {
 // endFlush ends the flush once its attempts went, or nothing is due any more: the edits recorded
 // since its mark are dropped with it, and the next flush records from its own mark.
 func (l *branchWorkerEventLoop) endFlush() {
-	l.flushing, l.flushEdits = false, nil
+	l.flushing, l.flushEdits, l.flushSpared, l.flushChecked, l.flushResets = false, nil, nil, nil, 0
 }
 
 // recordUnpublishedEdits records in the window of an attempt being sent the edits its commit does

@@ -727,8 +727,9 @@ func TestCommitRequestReconcile_TerminalWriteRetriesOnConflict(t *testing.T) {
 
 // windowClosedEarlyValues are every value git.FinalizeResult.WindowClosedEarly takes.
 var windowClosedEarlyValues = []string{
-	git.WindowClosedEarlyPathConflict, git.WindowClosedEarlyUnprovenFootprint, git.WindowClosedEarlyTargetChanged,
-	git.WindowClosedEarlySingleWindow, git.WindowClosedEarlyFootprintFallback, git.WindowClosedEarlyMessageChanged,
+	git.WindowClosedEarlyPathConflict, git.WindowClosedEarlyReaches, git.WindowClosedEarlyReachUnknown,
+	git.WindowClosedEarlyTargetChanged, git.WindowClosedEarlySingleWindow, git.WindowClosedEarlyPlanFallback,
+	git.WindowClosedEarlyMessageChanged,
 	git.WindowClosedEarlyAuthorLimit,
 }
 

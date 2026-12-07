@@ -74,8 +74,12 @@ func (g *Graph) ReadScope(target string) Answer {
 // GitTarget: the file's fan-in. A write into a file more than one root reads changes every one of
 // them.
 //
-// It is incomplete when any render root of the tree failed without having read the file: that
-// build stopped reading at its first error, and might have read the file after it.
+// It is incomplete when a render root failed without having read the file but may read it: that
+// build stopped reading at its first error, and might have read the file after it. A failed build
+// reads no more than its kustomization, and the kustomizations it names, declare; so it may read
+// the file when it is one of those kustomizations or one of them names it, or when one of them
+// cannot be read or parsed, and says nothing about what it names. A root failing elsewhere in the tree, such as one with a remote base,
+// leaves the fan-in of every file it does not name proven.
 func (g *Graph) RenderRootsReading(file string) Answer {
 	var roots []string
 	var unknown []Gap
@@ -85,7 +89,7 @@ func (g *Graph) RenderRootsReading(file string) Answer {
 			roots = append(roots, root)
 			continue
 		}
-		if r.err != nil && !fault(faultFailedReadsComplete) {
+		if r.err != nil && !fault(faultFailedReadsComplete) && g.mayRead(root, file) {
 			unknown = append(unknown, Gap{
 				Node:   string(KindBuild) + ":" + root,
 				Reason: fmt.Sprintf("build %s fails before it is known whether it reads %s: %v", root, file, r.err),
@@ -93,6 +97,72 @@ func (g *Graph) RenderRootsReading(file string) Answer {
 		}
 	}
 	return Answer{Items: roots, Unknown: unknown}
+}
+
+// mayRead reports whether the build of root may read file, from what its kustomization and every
+// kustomization it names declare: the file is one of those kustomizations; one of them names the
+// file, or a directory it is under that the tree does not hold yet; one of them cannot be read or parsed; or one of them names an input whose
+// own reads the graph does not list (a generator, transformer or validator configuration, a Helm
+// chart), which may read any file.
+func (g *Graph) mayRead(root, file string) bool {
+	if fault(faultFailedReadsAnywhere) {
+		return true
+	}
+	return g.declaresRead(root, file, map[string]bool{})
+}
+
+// declaresRead is mayRead for the build of dir and every build it names, each visited once.
+func (g *Graph) declaresRead(dir, file string, seen map[string]bool) bool {
+	if seen[dir] {
+		return false
+	}
+	seen[dir] = true
+	if g.ownDeclarationMayRead(dir, file) {
+		return true
+	}
+	f := g.st.frags.at(fragDecl + dir)
+	if f == nil || (f.opensOther && !fault(faultOtherInputsReadNothing)) {
+		return true
+	}
+	for _, r := range f.named {
+		if g.namesFile(r, file) || (r.isBuild && g.declaresRead(r.entry, file, seen)) {
+			return true
+		}
+	}
+	return false
+}
+
+// ownDeclarationMayRead reports a build that may read file by its kustomization alone: the file is
+// that kustomization, or the kustomization cannot be read or parsed, and says nothing about what it
+// names.
+func (g *Graph) ownDeclarationMayRead(dir, file string) bool {
+	if own, ok := g.st.builds.get(dir); ok && own == file && !fault(faultOwnKustomizationUnread) {
+		return true
+	}
+	return !fault(faultUnparseableDeclaresNothing) && g.declarationUnknown(dir)
+}
+
+// namesFile reports an entry that names file: the file itself, or a folder the tree does not hold
+// yet that the file will be in.
+func (g *Graph) namesFile(r buildRead, file string) bool {
+	missing := !r.isBuild && !g.st.files.has(r.entry)
+	if missing && fault(faultMissingNamesNothing) {
+		return false
+	}
+	return r.entry == file || (missing && pathWithin(file, r.entry))
+}
+
+// declarationUnknown reports a build whose kustomization cannot be read or parsed: what it names is
+// not known.
+func (g *Graph) declarationUnknown(dir string) bool {
+	unknown := func(gap Gap) bool {
+		return strings.Contains(gap.Reason, unparseableKustomization) || strings.Contains(gap.Reason, unreadableContent)
+	}
+	if slices.ContainsFunc(g.st.gaps.at(string(KindBuild)+":"+dir), unknown) {
+		return true
+	}
+	file, ok := g.st.builds.get(dir)
+	return ok && slices.ContainsFunc(g.st.gaps.at(string(KindFile)+":"+file), unknown)
 }
 
 // RootsReached is the render roots a change reaches in any of the given graphs: the roots whose
@@ -122,6 +192,41 @@ func RootsReached(changed []string, graphs ...*Graph) Answer {
 	return Answer{Items: sortedKeys(roots), Unknown: distinctGaps(gaps)}
 }
 
+// RootsSettled is the builds whose output a change can alter, as Settle walks it over the graphs
+// of the tree before and after the change: the build of every rendered object the walk reaches,
+// and every build whose status as a render target it reaches. A rendered object both renders
+// produce the same is settled, and names no build: an overlay that shadows an edited field
+// renders what it rendered before. These are the roots to compare to verify the change. Items are
+// build directories as the graph keys them; a build the graph holds no render of (HoldsRender) is
+// never among them, since what it renders is not in the graph.
+//
+// It is incomplete when the walk reaches a gap: the graph cannot prove which builds the change
+// leaves alone.
+func RootsSettled(changed []string, before, after *Graph) Answer {
+	reached, _, gaps := Settle(changed, before, after)
+	roots := map[string]struct{}{}
+	for _, n := range reached {
+		if !strings.HasPrefix(n, string(KindRendered)+":") && !strings.HasSuffix(n, renderTargetSuffix) {
+			continue
+		}
+		if dir, ok := rootOf(n); ok {
+			roots[dir] = struct{}{}
+		}
+	}
+	if fault(faultSettledRootsIgnoreGaps) {
+		gaps = nil
+	}
+	return Answer{Items: sortedKeys(roots), Unknown: distinctGaps(gaps)}
+}
+
+// HoldsRender reports a directory whose build the graph drew: a render target, or a directory a
+// deployer applies. The graph holds what such a build renders, object by object; any other
+// directory is built only when asked (Render), and no query can say what a change does to it.
+func (g *Graph) HoldsRender(dir string) bool {
+	f := g.st.frags.at(fragRender + cleanPath(dir))
+	return f != nil && f.res != nil
+}
+
 // rootOf reads the build directory off a build, render-target or rendered node.
 func rootOf(node string) (string, bool) {
 	if key, ok := strings.CutPrefix(node, string(KindRendered)+":"); ok {
@@ -129,7 +234,7 @@ func rootOf(node string) (string, bool) {
 		return dir, found
 	}
 	if key, ok := strings.CutPrefix(node, string(KindBuild)+":"); ok {
-		return strings.TrimSuffix(key, " (as a render target)"), true
+		return strings.TrimSuffix(key, renderTargetSuffix), true
 	}
 	return "", false
 }

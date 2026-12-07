@@ -19,7 +19,7 @@ import (
 // otherAuthors: Join"), one test per row, and the rows of spec.commit.window.concurrency "Serial". Under
 // Join, another person's write joins a window only when it is related to it: by its change key, or by
 // an object the window holds under a key that agrees. Every object of the fixture is a file of its own,
-// so footprints are proven, except where a row says otherwise.
+// so writes are planned, except where a row says otherwise.
 
 // newJoinSequence is a sequence fixture whose GitTarget lets related writes join (otherAuthors "Join").
 func newJoinSequence(t *testing.T, slug string) *sequenceFixture {
@@ -183,19 +183,19 @@ func TestSequence_J5_DifferentKeysOnOneObjectNeverJoin(t *testing.T) {
 	assert.Equal(t, []string{"b"}, commits[1].trailer("Change"))
 }
 
-// J6: where writes cannot be proven apart (here a placement template, as a kustomize folder or a file
-// of several objects), unrelated writes never join: the open window closes first, as under Separate.
-func TestSequence_J6_AnUnprovenLayoutClosesAndNeverJoins(t *testing.T) {
+// J6: where unrelated writes change one file (here two new objects a placement default puts in one
+// file), they never join: the open window closes first, as under Separate.
+func TestSequence_J6_WritesThatChangeOneFileCloseAndNeverJoin(t *testing.T) {
 	s := newJoinSequence(t, "seq-j6")
 	bumpGitTarget(s.echoFixture, echoTarget, func(target *configv1alpha3.GitTarget) {
-		target.Spec.Placement = &configv1alpha3.GitTargetPlacementSpec{Default: "{namespace}/{kind}/{name}.yaml"}
+		target.Spec.Placement = &configv1alpha3.GitTargetPlacementSpec{Default: "{namespace}/all.yaml"}
 	})
 
-	s.writeAs("alice", "", "x", "x2")
+	s.writeAs("alice", "", "n1", "a1")
 	alices := s.open()
 	s.at(time.Second)
-	s.writeAs("carol", "", "z", "z2")
-	assert.Equal(t, configv1alpha3.CommitWindowCloseUnprovenFootprint, s.closeReasonOf(alices))
+	s.writeAs("carol", "", "n2", "c1")
+	assert.Equal(t, configv1alpha3.CommitWindowClosePathConflict, s.closeReasonOf(alices))
 	assert.Equal(t, "carol", s.open().Author)
 	assert.Empty(t, s.open().coAuthors, "uncertainty is no relationship")
 	s.at(10 * time.Second)

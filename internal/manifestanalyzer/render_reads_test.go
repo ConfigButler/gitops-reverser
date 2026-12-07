@@ -106,11 +106,15 @@ func TestTreeRenderer_RenderRecorded(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, objects, len(want), dir)
 		assert.Equal(t, want[0].Object, objects[0].Object, dir)
-		if dir == "prod" {
-			require.NotNil(t, objects[0].Overrides)
-			assert.Equal(t, want[0].Overrides, objects[0].Overrides, "the tag is attributed as Render attributes it")
-		} else {
-			assert.Nil(t, objects[0].Overrides, "a build that reads no dyed kustomization is not dyed")
+		require.NotNil(t, objects[0].Overrides, dir)
+		assert.Equal(t, want[0].Overrides, objects[0].Overrides, "%s: attributed as Render attributes it", dir)
+		if dir == "plain" {
+			// A build that reads no dyed kustomization is not dyed again: it carries its render and
+			// no entry.
+			require.NotEmpty(t, objects[0].Overrides.Images)
+			for _, image := range objects[0].Overrides.Images {
+				assert.Nil(t, image.Tag)
+			}
 		}
 	}
 
@@ -146,4 +150,40 @@ func TestTreeRenderer_RenderWithRecorded(t *testing.T) {
 	})
 	require.Error(t, err)
 	assert.Contains(t, failed.Files, "app/kustomization.yaml")
+}
+
+// Whether an images: entry's newName is attributed is decided per build, from the entries the
+// build reads: a rename chain in another folder leaves this folder's renames attributed, and one in
+// the build's own kustomizations leaves them unattributed.
+func TestTreeRenderer_RenameChainElsewhereLeavesNamesAttributed(t *testing.T) {
+	deployment := "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n" +
+		"  template:\n    spec:\n      containers:\n      - name: web\n        image: app:1\n"
+	files := []manifestedit.FileContent{
+		{Path: "renamed/kustomization.yaml", Content: []byte("resources: [deployment.yaml]\nimages:\n" +
+			"- name: app\n  newName: mirror/app\n")},
+		{Path: "renamed/deployment.yaml", Content: []byte(deployment)},
+		{Path: "chained/kustomization.yaml", Content: []byte("resources: [deployment.yaml]\nimages:\n" +
+			"- name: app\n  newName: other\n- name: other\n  newTag: \"2\"\n")},
+		{Path: "chained/deployment.yaml", Content: []byte(deployment)},
+	}
+	nameEntry := func(r *TreeRenderer, dir string) *ImageOverride {
+		objects, err := r.Render(dir)
+		require.NoError(t, err)
+		require.Len(t, objects, 1)
+		require.NotNil(t, objects[0].Overrides)
+		for _, image := range objects[0].Overrides.Images {
+			return image.Name
+		}
+		t.Fatalf("%s renders no image", dir)
+		return nil
+	}
+	r := NewTreeRenderer(files, TreeRenderOptions{})
+	entry := nameEntry(r, "renamed")
+	require.NotNil(t, entry, "a chain in another folder leaves the rename attributed")
+	assert.Equal(t, "renamed/kustomization.yaml", entry.Source)
+	assert.Nil(t, nameEntry(r, "chained"), "a chain the build reads leaves its rename unattributed")
+
+	_, reads, err := r.RenderRecorded("renamed")
+	require.NoError(t, err)
+	assert.NotContains(t, reads.Files, "chained/kustomization.yaml")
 }

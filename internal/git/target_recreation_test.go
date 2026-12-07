@@ -16,13 +16,12 @@ import (
 )
 
 // A GitTarget deleted and created again under its name starts again at the same generation, with
-// another spec. A footprint is proven against the GitTarget's UID as well as its generation, so no
-// proof of the old GitTarget is used for the new one: not its cached index, not an open window's
-// proof, not the check before a commit. Without the UID, a GitTarget recreated as an overlay was
-// proven with its predecessor's plain folder, and the base's window stayed open beside it.
+// another spec. A window's touch is planned against the GitTarget's UID as well as its generation, so
+// no plan of the old GitTarget is used for the new one. Without the UID, a GitTarget recreated as an
+// overlay was judged with its predecessor's plain folder, and the base's window stayed open beside it.
 
-// recreateAt deletes the fixture's GitTarget name, at generation 1 with UID "old-<name>", once its
-// footprint is proven and cached, and creates it again at path with UID "new-<name>" and the same
+// recreateAt deletes the fixture's GitTarget name, at generation 1 with UID "old-<name>", once a
+// write of it is planned, and creates it again at path with UID "new-<name>" and the same
 // generation. It hands the loop the TargetChange the reconcile then sends.
 func recreateAt(f *echoFixture, name, path string, prove Event) {
 	f.t.Helper()
@@ -30,8 +29,9 @@ func recreateAt(f *echoFixture, name, path string, prove Event) {
 	require.NoError(f.t, f.worker.Client.Get(f.worker.ctx, keyOf(name), &old))
 	old.Generation, old.UID = 1, types.UID("old-"+name)
 	require.NoError(f.t, f.worker.Client.Update(f.worker.ctx, &old))
-	before := f.loop.proveEvents(name, "default", []Event{prove})
-	require.False(f.t, before.everywhere, "precondition: the old GitTarget's folder is proven self-contained")
+	before := f.loop.touchOf(name, "default", []Event{prove})
+	require.Empty(f.t, before.coarse, "precondition: the old GitTarget's write is planned")
+	require.Equal(f.t, "old-"+name, before.revision.uid)
 	require.NoError(f.t, f.worker.Client.Delete(f.worker.ctx, &old))
 
 	fresh := old.DeepCopy()
@@ -40,9 +40,8 @@ func recreateAt(f *echoFixture, name, path string, prove Event) {
 	f.loop.handleQueueItem(WorkItem{TargetChange: targetChangeOf(fresh)})
 }
 
-// The recreated GitTarget's folder reads outside its spec.path, so its writes are unknown everywhere;
-// the old GitTarget's cached index, of a self-contained folder, is not reused.
-func TestTargetRecreation_TheOldIndexIsNotReused(t *testing.T) {
+// The recreated GitTarget's writes are planned in its new folder, against its new UID.
+func TestTargetRecreation_AWriteIsPlannedForTheNewGitTarget(t *testing.T) {
 	f := newAdmissionFixture(t, "recreation-index", map[string]string{
 		"overlay/kustomization.yaml": kustomizationOf("../" + echoTarget),
 		echoTarget + "/kustomization.yaml": kustomizationOf(
@@ -50,15 +49,12 @@ func TestTargetRecreation_TheOldIndexIsNotReused(t *testing.T) {
 	})
 	recreateAt(f, echoTarget, "overlay", echoEvent("x", "x2"))
 
-	after := f.loop.proveEvents(echoTarget, "default", []Event{echoEvent("x", "x2")})
-	assert.True(t, after.everywhere, "the recreated GitTarget reads another folder, got %s", after.String())
+	after := f.loop.touchOf(echoTarget, "default", []Event{echoEvent("x", "x2")})
 	rev, ok := f.loop.currentRevision(echoTarget, "default")
 	require.True(t, ok)
 	assert.Equal(t, "new-"+echoTarget, rev.uid)
-	assert.False(t, f.worker.provenOnCheckout(ResolvedTargetMetadata{Name: echoTarget, Namespace: "default"},
-		footprintRevision{uid: "old-" + echoTarget, generation: rev.generation, resets: rev.resets,
-			commits: rev.commits}),
-		"a commit proven against the old GitTarget is not checked as if proven against the new one")
+	assert.Equal(t, rev, after.revision, "planned against the new GitTarget")
+	assert.Contains(t, after.reads, "target:default/"+echoTarget)
 }
 
 // The resync lifecycle: team-b is recreated as an overlay over team-a while alice's window edits the

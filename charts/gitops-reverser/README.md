@@ -247,7 +247,7 @@ nodeSelector:
 | `resources.requests.cpu` | CPU request | `10m` |
 | `resources.requests.memory` | Memory request | `256Mi` |
 | `resources.limits.cpu` | CPU limit | `1000m` |
-| `resources.limits.memory` | Memory limit | `1Gi` |
+| `resources.limits.memory` | Memory limit. The manager keeps its Go heap under 90% of it; set `GOMEMLIMIT` in `env` to choose another soft limit | `1Gi` |
 
 See [`values.yaml`](values.yaml) for complete configuration options.
 

@@ -105,8 +105,9 @@ func TestReset_DiscardsEveryKindOfLeftover(t *testing.T) {
 // Every case above produces a worktree status entry, which is how discardWorktreeLeftovers finds
 // it. A write that dies between MkdirAll and WriteFile produces none: Git does not track empty
 // directories, so the folder is invisible to status, survives the reset, and sits in the worktree
-// while the state machine reports it clean. scanWorktreeSubtree walks the real filesystem, so a
-// directory Git does not have is a difference somebody eventually trips over.
+// while the state machine reports it clean. The writer plans over the index, not the disk, but every
+// write still goes through the disk, so a directory Git does not have is a difference somebody
+// eventually trips over.
 //
 // The cleanup therefore belongs at the failure, where the set of directories this write created is
 // still known, rather than being carried across the reset boundary.

@@ -154,6 +154,12 @@ type FluxClaimSource struct {
 	// +optional
 	Branch string `json:"branch,omitempty"`
 
+	// Path is the Kustomization's spec.path as written: the folder of the
+	// repository it applies. Where the repository declares a Kustomization of
+	// this name once per cluster, it tells which declaration this cluster runs.
+	// +optional
+	Path string `json:"path,omitempty"`
+
 	// Why information only (decision 2 of 2026-10-17 in docs/design/apply-trigger.md): one
 	// GitRepository for several Kustomizations is a normal setup, and an object no applier claim names
 	// applies a folder that has no promise of protection anyway.

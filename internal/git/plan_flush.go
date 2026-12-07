@@ -20,6 +20,7 @@ import (
 	sigsyaml "sigs.k8s.io/yaml"
 
 	v1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
+	"github.com/ConfigButler/gitops-reverser/internal/depgraph"
 	"github.com/ConfigButler/gitops-reverser/internal/git/manifestedit"
 	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 	"github.com/ConfigButler/gitops-reverser/internal/manifestreport"
@@ -69,7 +70,11 @@ func (w *BranchWorker) planEventsToWorktree(
 	pruneMode v1alpha3.PruneMode,
 ) (bool, []bool, error) {
 	root := worktree.Filesystem().Root()
-	planned, err := w.planBatch(ctx, root, base, events, policy, namespaces, pruneMode,
+	view, err := w.worktreeView(worktree)
+	if err != nil {
+		return false, nil, err
+	}
+	planned, err := w.planBatch(ctx, view, base, events, policy, namespaces, pruneMode,
 		func(batch *writeBatch) { w.scanLayout(ctx, batch, worktree) })
 	if err != nil {
 		return false, nil, err
@@ -78,6 +83,7 @@ func (w *BranchWorker) planEventsToWorktree(
 	// and every base it reads. The write jail (writeSubdir) is enforced inside the batch, so
 	// a planned write outside spec.path is refused even though the scan reached past it.
 	changed, err := planned.batch.flush(ctx, worktree, root, planned.scope.renderBase)
+	w.takeCommittedView(planned.batch, err)
 	return changed, planned.changedBy, err
 }
 
@@ -91,19 +97,20 @@ type plannedBatch struct {
 	changedBy []bool
 }
 
-// planBatch scans the GitTarget subtree at base under root, and folds the events into a write
-// batch. It reads root and writes nothing; layout, when set, is called with the batch once the
+// planBatch scans the GitTarget subtree at base in a view of the tree, and folds the events into a
+// write batch. It writes nothing; layout, when set, is called with the batch once the
 // folder is accepted, to publish what its shape resolved to.
 func (w *BranchWorker) planBatch(
 	ctx context.Context,
-	root, base string,
+	view *treeView,
+	base string,
 	events []Event,
 	policy *manifestanalyzer.PlacementPolicy,
 	namespaces namespacePolicy,
 	pruneMode v1alpha3.PruneMode,
 	layout func(*writeBatch),
 ) (plannedBatch, error) {
-	scoped, err := scanRenderScope(root, base)
+	scoped, err := scanRenderScope(view, base)
 	if err != nil {
 		return plannedBatch{}, err
 	}
@@ -111,7 +118,7 @@ func (w *BranchWorker) planBatch(
 	// Every event in a base shares one GitTarget (events are grouped by base), so they share
 	// one source cluster; resolve this subtree's GVK->GVR against that cluster's registry.
 	mapper := w.mapperForCluster(clusterIDForEvents(events))
-	batch := newWriteBatch(ctx, w.contentWriter, mapper, scoped.scan, policy, namespaces, scoped.writeSubdir)
+	batch := newWriteBatch(ctx, w.contentWriter, mapper, scoped, policy, namespaces)
 	batch.pruneMode = pruneMode
 	batch.target = placementTargetForEvents(events)
 	if err := batch.refusal(); err != nil {
@@ -233,6 +240,17 @@ type writeBatch struct {
 	// scan is the folder scan the store was built from, kept so a re-entry can rebuild the store
 	// over the batch's staged files (see stagedRender).
 	scan manifestanalyzer.FolderScan
+	// view is the tree the scan was read from, and renderBase where in it the scan is anchored
+	// (slash, "" for its root). The store takes its builds from the view, and the fan-in of a
+	// planned write is counted over it.
+	view       *treeView
+	renderBase string
+	// ignored reports a file of the tree the GitTarget's .gittargetignore excludes: a build that
+	// reads one fails (treeView.builds).
+	ignored func(file string) bool
+	// committed is the view of the tree this batch would commit, once fanInPrecondition built it:
+	// the candidate the worker's view takes over when the batch is flushed.
+	committed *treeView
 	// layout is what the scan resolved about this folder's shape. It is published as
 	// status.placement, and createNew reads it: a folder covering several render roots has no
 	// single one to place a new document into, so placing one is refused rather than guessed.
@@ -326,11 +344,15 @@ func newWriteBatch(
 	ctx context.Context,
 	writer eventContentWriter,
 	mapper typeset.Lookup,
-	scan manifestanalyzer.FolderScan,
+	scoped renderScopeResult,
 	policy *manifestanalyzer.PlacementPolicy,
 	namespaces namespacePolicy,
-	writeSubdir string,
 ) *writeBatch {
+	scan := scoped.scan
+	if scoped.view == nil {
+		// A batch over a scan alone, as the CLI and tests build one: the scan is the whole tree.
+		scoped.view = viewOfFiles(scan.RenderFiles())
+	}
 	// The writer allowlist retains build directives (kustomization.yaml) and the operator's
 	// own .sops.yaml bootstrap config outside the managed model — these are auxiliary input,
 	// not documents to materialise or to mis-refuse as standalone non-KRM. Every other KRM
@@ -338,8 +360,7 @@ func newWriteBatch(
 	// placement. The scan also carries the foreign-content view and the active
 	// .gittargetignore, so the structure-only acceptance gate (run by writeBatch.refusal) and
 	// the write-plan precondition (run by writeBatch.flush) read both from the store.
-	store := manifestanalyzer.BuildStoreFromScan(ctx, scan, mapper, manifestanalyzer.WriterAllowlist(),
-		manifestanalyzer.WithDeclaredNamespace(namespaces.declaredNamespace()))
+	store := folderStore(ctx, scoped, mapper, namespaces)
 	// Surface the store's build-time warnings (ambiguous namespace or override
 	// context, scope mismatches) once per batch: these drive silent fallbacks —
 	// e.g. an ambiguous override chain falls back to write-through — and without
@@ -361,14 +382,17 @@ func newWriteBatch(
 		buffers:       map[string]*fileBuffer{},
 		policy:        policy,
 		namespaces:    namespaces,
-		writeSubdir:   writeSubdir,
+		writeSubdir:   scoped.writeSubdir,
+		renderBase:    scoped.renderBase,
+		view:          scoped.view,
+		ignored:       scoped.ignored,
 		scan:          scan,
 	}
 	// Resolved with the store rather than by each caller, so no write path can reach createNew
 	// with an unresolved layout and place a new document into a folder that has no single root
 	// to place it in. Publishing it is a separate step (scanLayout), because only the paths that
 	// know which GitTarget they serve can publish.
-	batch.layout = manifestanalyzer.ResolveLayout(store, writeSubdir)
+	batch.layout = manifestanalyzer.ResolveLayout(store, scoped.writeSubdir)
 	return batch
 }
 
@@ -554,10 +578,37 @@ func (wb *writeBatch) stagedRender(ctx context.Context) func() {
 	scan := wb.scan
 	scan.YAMLFiles, scan.InputFiles = wb.stagedFiles()
 	staged := manifestanalyzer.BuildStoreFromScan(ctx, scan, wb.mapper, manifestanalyzer.WriterAllowlist(),
-		manifestanalyzer.WithDeclaredNamespace(wb.namespaces.declaredNamespace()))
+		manifestanalyzer.WithDeclaredNamespace(wb.namespaces.declaredNamespace()),
+		manifestanalyzer.WithBuilds(wb.stagedView().builds(wb.renderBase, wb.ignored)))
 	store, docLoc := wb.store, wb.docLoc
 	wb.store, wb.docLoc = staged, staged.DocumentLocations()
 	return func() { wb.store, wb.docLoc = store, docLoc }
+}
+
+// stagedView is the view of the tree this batch would commit: the batch's view with its staged
+// buffers applied, a candidate the checkout's view never becomes.
+func (wb *writeBatch) stagedView() *treeView {
+	return &treeView{
+		graph: wb.view.graph.Apply(wb.bufferChanges()), links: wb.view.links, unheld: wb.view.unheld,
+		stores: wb.view.stores,
+	}
+}
+
+// bufferChanges is what the batch writes and removes, as changes to the tree from its root, in
+// path order.
+func (wb *writeBatch) bufferChanges() []depgraph.FileChange {
+	var changes []depgraph.FileChange
+	for _, rel := range sortedBufferKeys(wb.buffers) {
+		buf := wb.buffers[rel]
+		p := cleanSlash(path.Join(wb.renderBase, rel))
+		switch {
+		case buf.deleted():
+			changes = append(changes, depgraph.FileChange{Path: p, Removed: true})
+		case buf.dirty():
+			changes = append(changes, depgraph.FileChange{Path: p, Content: buf.current})
+		}
+	}
+	return changes
 }
 
 // stagedFiles splits the batch's tree into the scan's two views: the YAML files the store models,
@@ -1105,8 +1156,8 @@ func (wb *writeBatch) patchExisting(
 		desired = desired.DeepCopy()
 		desired.SetNamespace("")
 	}
-	projected, overrideEdits, err := projectThroughKustomize(
-		manifestreport.Project(desired), buf.current, idx, dm, wb.overlayAuthorKustomization(filePath))
+	projected, overrideEdits, err := wb.projectThroughKustomize(
+		manifestreport.Project(desired), filePath, buf.current, idx, dm)
 	if err != nil {
 		var fidelity *renderFidelityRefusedError
 		if errors.As(err, &fidelity) {
@@ -1166,13 +1217,15 @@ func (wb *writeBatch) patchExisting(
 //
 // A plain document uses its parsed Git object as its render. A kustomize document uses the
 // DocumentModel's local render. In both cases, a rendered ${...} value that differs in live is
-// refused before source-form projection can write the live expansion back into Git.
-func projectThroughKustomize(
+// refused before source-form projection can write the live expansion back into Git, unless the
+// deployer that applies the document is known to substitute it into exactly the live value: then
+// the live value is the substitution, and the token stays (substitutionPrediction).
+func (wb *writeBatch) projectThroughKustomize(
 	projected *unstructured.Unstructured,
+	filePath string,
 	content []byte,
 	idx int,
 	dm *manifestanalyzer.DocumentModel,
-	authorInto string,
 ) (*unstructured.Unstructured, []manifestanalyzer.OverrideEdit, error) {
 	gitRaw, parsed := gitDocRawObject(content, idx)
 	if !parsed {
@@ -1182,13 +1235,23 @@ func projectThroughKustomize(
 	if dm.Rendered != nil {
 		rendered = dm.Rendered.Object
 	}
-	if divergences := manifestanalyzer.RenderTokenDivergences(rendered, projected.Object); len(divergences) > 0 {
-		return nil, nil, &renderFidelityRefusedError{Divergences: divergences}
+	divergences := manifestanalyzer.RenderTokenDivergences(rendered, projected.Object)
+	deployer := ""
+	if len(divergences) > 0 {
+		var predicted map[string]interface{}
+		predicted, deployer = wb.substitutionPrediction(filePath, gitRaw, idx)
+		if predicted != nil {
+			divergences = manifestanalyzer.RenderTokenDivergencesPredicted(rendered, projected.Object, predicted)
+		}
+	}
+	if len(divergences) > 0 {
+		return nil, nil, &renderFidelityRefusedError{Divergences: divergences, Deployer: deployer}
 	}
 	if dm.Rendered == nil {
 		return projected, nil, nil
 	}
-	return manifestanalyzer.SplitDesiredForOverrides(gitRaw, projected, dm.Rendered, authorInto)
+	return manifestanalyzer.SplitDesiredForOverrides(gitRaw, projected, dm.Rendered,
+		wb.overlayAuthorKustomization(filePath))
 }
 
 // overlayAuthorKustomization is the kustomization the writer may author a NEW images:/replicas:
@@ -1211,6 +1274,9 @@ func (wb *writeBatch) overlayAuthorKustomization(filePath string) string {
 // and object identity are available to make a normal write-boundary refusal.
 type renderFidelityRefusedError struct {
 	Divergences []manifestanalyzer.RenderDivergence
+	// Deployer names the deployer that substitutes the document, when the tree predicts what it
+	// lands (RenderDivergence.Substituted).
+	Deployer string
 }
 
 func (e *renderFidelityRefusedError) Error() string {
@@ -1242,6 +1308,26 @@ func sourceFormRefusal(
 	}
 }
 
+// renderDivergenceMessage says why a live value cannot be written over a rendered token: it is
+// not what the folder renders, or, when the deployer's substitution is known, not what it lands
+// either, so it is an edit of a value the folder holds as a token.
+func renderDivergenceMessage(
+	filePath string, id manifestedit.Identity, divergence manifestanalyzer.RenderDivergence, deployer string,
+) string {
+	if divergence.Substituted && strings.Contains(divergence.Predicted, divergence.Token) {
+		return fmt.Sprintf("%s/%s in %s: %s applies the token %q at %s as it is, and live holds another "+
+			"value: an edit of the field cannot be written back over its token",
+			id.Kind, id.Name, filePath, deployer, divergence.Token, divergence.Field)
+	}
+	if divergence.Substituted {
+		return fmt.Sprintf("%s/%s in %s: %s substitutes the token %q at %s as %q, and live holds another "+
+			"value: an edit of a substituted field cannot be written back over its token",
+			id.Kind, id.Name, filePath, deployer, divergence.Token, divergence.Field, divergence.Predicted)
+	}
+	return fmt.Sprintf("%s/%s in %s: rendered token %q at %s does not match live",
+		id.Kind, id.Name, filePath, divergence.Token, divergence.Field)
+}
+
 func renderFidelityRefusal(
 	filePath string,
 	id manifestedit.Identity,
@@ -1259,8 +1345,7 @@ func renderFidelityRefusal(
 			Actor:    manifestanalyzer.ActorPlatformOperator,
 			Field:    divergence.Field,
 			Token:    divergence.Token,
-			Message: fmt.Sprintf("%s/%s in %s: rendered token %q at %s does not match live",
-				id.Kind, id.Name, filePath, divergence.Token, divergence.Field),
+			Message:  renderDivergenceMessage(filePath, id, divergence, fidelity.Deployer),
 		})
 	}
 	return &manifestanalyzer.AcceptanceRefusedError{Issues: issues}
@@ -1287,7 +1372,8 @@ func (wb *writeBatch) renderPrecondition() error {
 	verifyOptions := manifestanalyzer.VerifyOptions{
 		NamespaceSuppliedDownstream: wb.namespaces.declaresNamespaceFree(),
 	}
-	if err := manifestanalyzer.VerifyBatchRenders(before, wb.files(), wb.intents, verifyOptions); err != nil {
+	err := manifestanalyzer.VerifyBatchRenders(before, wb.files(), wb.intents, wb.renderSources(), verifyOptions)
+	if err != nil {
 		if errors.As(err, &refused) {
 			issues := make([]manifestanalyzer.AcceptanceIssue, 0, len(refused.Reasons))
 			for _, reason := range refused.Reasons {
@@ -1305,6 +1391,37 @@ func (wb *writeBatch) renderPrecondition() error {
 		return err
 	}
 	return nil
+}
+
+// renderSources is where the render check takes its builds, and which of the folder's roots it
+// compares: the view's builds before the write and the candidate's after it, compared in the roots
+// whose render Settle finds the write can change. A root the graph holds no render of in either
+// tree (a folder only another folder's overlay includes) is compared whatever the write touched,
+// and a gap the write reaches compares every root. The roots that render a governed intent are
+// added by the check itself (VerifyBatchRenders).
+func (wb *writeBatch) renderSources() manifestanalyzer.RenderSources {
+	if wb.committed == nil {
+		wb.committed = wb.stagedView()
+	}
+	before, after := wb.view.graph, wb.committed.graph
+	sources := manifestanalyzer.RenderSources{
+		Before: wb.view.builds(wb.renderBase, wb.ignored),
+		After:  wb.committed.builds(wb.renderBase, wb.ignored),
+	}
+	roots := depgraph.RootsSettled(before.ChangedNodes(wb.bufferChanges()), before, after)
+	if !roots.Complete() {
+		return sources
+	}
+	settled := make(map[string]struct{}, len(roots.Items))
+	for _, dir := range roots.Items {
+		settled[dir] = struct{}{}
+	}
+	sources.Reached = func(root string) bool {
+		dir := treeDir(wb.renderBase, root)
+		_, reached := settled[dir]
+		return reached || !before.HoldsRender(dir) || !after.HoldsRender(dir)
+	}
+	return sources
 }
 
 // intend records what one document of this flush must render to, so the oracle can tell a
@@ -1909,9 +2026,13 @@ func (wb *writeBatch) writePathEscapesScope(rel string) bool {
 }
 
 // fanInPrecondition enforces the L2 write-boundary invariant: never write through into a source
-// file that more than one kustomize render root reaches. Any file two roots read is refused for
-// in-place editing, whether or not an images/replicas entry is at stake. It fires only on an
-// actual planned write, so a base reached by a single overlay is edited through normally.
+// file that more than one kustomize render root reaches. The roots are counted over the whole tree,
+// every GitTarget's folder included, from what each build read (depgraph RenderRootsReading), in the
+// tree before the batch and in the tree it would commit: a batch that creates a kustomization, or
+// lists a file in one, can give the file it edits a second reader. Any file two roots read is refused
+// for in-place editing, whether or not an images/replicas entry is at stake, and so is a file whose
+// count the graph cannot prove, because a build that may read it fails. It fires only on an actual
+// planned write, so a base reached by a single overlay is edited through normally.
 func (wb *writeBatch) fanInPrecondition() error {
 	var issues []manifestanalyzer.AcceptanceIssue
 	for _, rel := range sortedBufferKeys(wb.buffers) {
@@ -1919,7 +2040,15 @@ func (wb *writeBatch) fanInPrecondition() error {
 		if !buf.dirty() && !buf.deleted() {
 			continue
 		}
-		if wb.store.OverridesAmbiguousAt(rel) || wb.store.ReachedByMultipleRenderRoots(rel) {
+		file := cleanSlash(path.Join(wb.renderBase, rel))
+		shared := !wb.view.graph.RenderRootsReading(file).AtMostOne()
+		if !shared && buf.dirty() {
+			if wb.committed == nil {
+				wb.committed = wb.stagedView()
+			}
+			shared = !wb.committed.graph.RenderRootsReading(file).AtMostOne()
+		}
+		if shared {
 			issues = append(issues, manifestanalyzer.AcceptanceIssue{
 				Kind: manifestanalyzer.IssueWriteFanIn,
 				Path: rel,
@@ -1930,7 +2059,7 @@ func (wb *writeBatch) fanInPrecondition() error {
 				Solvable: false,
 				Message: fmt.Sprintf(
 					"planned write to %q would edit in place a source file that more than one kustomize render "+
-						"root reaches (write-fan-in must be 1); refusing rather than "+
+						"root reaches, before or after this write (write-fan-in must be 1); refusing rather than "+
 						"writing the change through into context shared by multiple render roots",
 					rel),
 			})
@@ -2027,79 +2156,6 @@ func removeCreatedDirs(created []string) {
 		}
 		_ = os.Remove(dir)
 	}
-}
-
-// scanWorktreeSubtree walks the GitTarget subtree into a FolderScan, applying the SAME
-// ClassifyEntry policy the analyzer uses so the live writer and a dry-run scan agree.
-//
-// A missing base directory yields an empty scan. Unlike the analyzer scan, a mid-walk read error
-// is FATAL: planning against a partial view would re-create an unreadable managed file it skipped
-// and churn the mirror. Symlinks under absBase are never followed; the caller checks the
-// directories above it (scanRenderScope).
-func scanWorktreeSubtree(absBase string) (manifestanalyzer.FolderScan, error) {
-	ignore, ignoreIssues := loadWorktreeGitTargetIgnore(absBase)
-	scan := manifestanalyzer.FolderScan{Ignore: ignore, IgnoreIssues: ignoreIssues}
-
-	walkErr := filepath.WalkDir(absBase, func(p string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if p == absBase {
-			return nil
-		}
-		rel, relErr := filepath.Rel(absBase, p)
-		if relErr != nil {
-			return relErr
-		}
-		rel = filepath.ToSlash(rel)
-		switch manifestanalyzer.ClassifyEntry(rel, d, ignore) {
-		case manifestanalyzer.RoleSkipDir:
-			return filepath.SkipDir
-		case manifestanalyzer.RoleManagedYAML:
-			content, readErr := os.ReadFile(p) //nolint:gosec // scanning the GitTarget worktree subtree is the feature
-			if readErr != nil {
-				return readErr
-			}
-			scan.YAMLFiles = append(scan.YAMLFiles, manifestedit.FileContent{Path: rel, Content: content})
-		case manifestanalyzer.RoleOperatorArtifact, manifestanalyzer.RoleBenignPassenger:
-			scan.NonYAML = append(scan.NonYAML, rel)
-		case manifestanalyzer.RoleForeignFile:
-			scan.NonYAML = append(scan.NonYAML, rel)
-			scan.Foreign = append(scan.Foreign, manifestanalyzer.ForeignEntry{
-				Path: rel, Kind: manifestanalyzer.ForeignFile,
-			})
-		case manifestanalyzer.RoleForeignSymlink:
-			scan.Foreign = append(scan.Foreign, manifestanalyzer.ForeignEntry{
-				Path: rel, Kind: manifestanalyzer.ForeignSymlink,
-			})
-		case manifestanalyzer.RoleIgnored, manifestanalyzer.RoleDescend:
-			// Ignored content is never read; a normal directory is simply descended.
-		}
-		return nil
-	})
-	if walkErr != nil && !os.IsNotExist(walkErr) {
-		return manifestanalyzer.FolderScan{}, walkErr
-	}
-	sort.Slice(scan.YAMLFiles, func(i, j int) bool { return scan.YAMLFiles[i].Path < scan.YAMLFiles[j].Path })
-	sort.Strings(scan.NonYAML)
-	sort.Slice(scan.Foreign, func(i, j int) bool { return scan.Foreign[i].Path < scan.Foreign[j].Path })
-	return scan, nil
-}
-
-// loadWorktreeGitTargetIgnore reads and parses the one honoured .gittargetignore at the
-// subtree root. A missing file is the common case and yields a nil matcher with no issues.
-func loadWorktreeGitTargetIgnore(absBase string) (*manifestanalyzer.IgnoreMatcher, []manifestanalyzer.AcceptanceIssue) {
-	path := filepath.Join(absBase, manifestanalyzer.GitTargetIgnoreFileName)
-	// Only a regular file is read: a symlinked ignore file is never followed (checkout_boundary.go),
-	// and the walk refuses it as a foreign symlink. The directories above absBase are the caller's.
-	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
-		return nil, nil
-	}
-	content, err := os.ReadFile(path)
-	if err != nil {
-		return nil, nil
-	}
-	return manifestanalyzer.LoadGitTargetIgnore(content)
 }
 
 // groupEventsByBaseWithIndex buckets events by their sanitized GitTarget base path, preserving

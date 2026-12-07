@@ -168,23 +168,7 @@ flowchart LR
   n36 -->|"produces"| n67
   n37 -->|"produces: origin (traced)"| n70
   n38 -->|"produces: origin (traced)"| n72
-  n39 -.->|"controls-discovery: the source it applies from: this tree or another"| n0
-  n39 -.->|"controls-discovery: the source it applies from: this tree or another"| n1
-  n39 -.->|"controls-discovery: the source it applies from: this tree or another"| n2
-  n39 -->|"reads: spec.sourceRef (held in the tree)"| n28
-  n39 -->|"reads: spec.sourceRef (held in the tree)"| n29
-  n39 -.->|"controls-discovery: the source it applies from: this tree or another"| n3
-  n39 -->|"reads: spec.sourceRef (held in the tree)"| n30
-  n39 -->|"reads: spec.sourceRef (held in the tree)"| n31
-  n39 -->|"reads: spec.chart.spec.sourceRef (held in the tree)"| n32
-  n39 -.->|"controls-discovery: the source it applies from: this tree or another"| n4
-  n39 -.->|"controls-discovery: the source it applies from: this tree or another"| n5
-  n39 -.->|"controls-discovery: the source it applies from: this tree or another"| n6
-  n39 -.->|"controls-discovery: applied by a deployer: applied by hand without …"| n67
   n39 -->|"produces"| n68
-  n39 -.->|"controls-discovery: the source it applies from: this tree or another"| n7
-  n39 -.->|"controls-discovery: the source it applies from: this tree or another"| n8
-  n39 -.->|"controls-discovery: the source it applies from: this tree or another"| n9
   n4 -->|"applies: spec.path"| n31
   n4 -->|"produces: declares"| n32
   n40 -->|"produces"| n69
@@ -217,7 +201,22 @@ flowchart LR
   n65 -->|"produces: applied"| n1
   n66 -->|"produces: applied"| n2
   n67 -->|"produces: applied"| n4
-  n68 -->|"produces: applied"| n5
+  n68 -.->|"controls-discovery: the source it applies from: this tree or another"| n0
+  n68 -.->|"controls-discovery: the source it applies from: this tree or another"| n1
+  n68 -.->|"controls-discovery: the source it applies from: this tree or another"| n2
+  n68 -->|"reads: spec.sourceRef (held in the tree)"| n28
+  n68 -->|"reads: spec.sourceRef (held in the tree)"| n29
+  n68 -.->|"controls-discovery: the source it applies from: this tree or another"| n3
+  n68 -->|"reads: spec.sourceRef (held in the tree)"| n30
+  n68 -->|"reads: spec.sourceRef (held in the tree)"| n31
+  n68 -->|"reads: spec.chart.spec.sourceRef (held in the tree)"| n32
+  n68 -.->|"controls-discovery: the source it applies from: this tree or another"| n4
+  n68 -->|"controls-discovery: the source it applies from: this tree or another<br/>produces: applied"| n5
+  n68 -.->|"controls-discovery: the source it applies from: this tree or another"| n6
+  n68 -.->|"controls-discovery: applied by a deployer: applied by hand without …"| n67
+  n68 -.->|"controls-discovery: the source it applies from: this tree or another"| n7
+  n68 -.->|"controls-discovery: the source it applies from: this tree or another"| n8
+  n68 -.->|"controls-discovery: the source it applies from: this tree or another"| n9
   n69 -->|"produces: declares"| n28
   n69 -.->|"may-influence: the deployer's definition"| n5
   n69 -->|"may-influence: the deployer's definition<br/>produces: applied"| n6
@@ -250,7 +249,9 @@ flowchart LR
 Files whose content more than one build or deployer consumes.
 
 ```text
+file:clusters/edge-eu/apps.yaml -> builds [clusters/edge-eu], deployers [deployer:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system deployer:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend deployer:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-secrets deployer:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics deployer:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics]
 file:clusters/edge-eu/flux-system/gotk-sync.yaml -> builds [clusters/edge-eu], deployers [deployer:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system deployer:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend deployer:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-secrets deployer:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics deployer:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics]
+file:clusters/edge-eu/infrastructure.yaml -> builds [clusters/edge-eu], deployers [deployer:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system deployer:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend deployer:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-secrets deployer:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics deployer:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metrics > HelmRelease.helm.toolkit.fluxcd.io/monitoring/metrics]
 file:infrastructure/secrets/cluster-secrets.yaml -> builds [infrastructure/secrets], deployers [deployer:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/frontend deployer:build:clusters/edge-eu > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-secrets]
 ```
 

@@ -75,8 +75,8 @@ type dyeMark struct {
 // the nonces back. One plan covers the whole scan, so it is built once and reused for every
 // render root.
 type dyePlan struct {
-	// replace is the dyed kustomization content, by slash path — the overlay handed to
-	// renderRootWith.
+	// replace is the dyed kustomization content, by slash path — the overlay the TreeRenderer
+	// builds the dyed tree with.
 	replace map[string][]byte
 	// byNonce maps a nonce back to the entry that carries it.
 	byNonce map[string]dyeMark
@@ -99,11 +99,17 @@ type dyePlan struct {
 // withBuildMetadata already does, so YAML quoting is the encoder's problem rather than ours.
 // It has to be: `newTag: y` is a YAML BOOLEAN, and kustomize's own Unmarshal rejects it.
 func planDye(files []manifestedit.FileContent) *dyePlan {
+	return planDyeNames(files, dyeingNamesIsSafe(allImageOverrides(files)))
+}
+
+// planDyeNames is planDye with whether newName is dyed decided by the caller: a renderer that dyes
+// names decides per build, from the entries the build reads (TreeRenderer.attributed).
+func planDyeNames(files []manifestedit.FileContent, namesDyed bool) *dyePlan {
 	plan := &dyePlan{
 		replace:        map[string][]byte{},
 		byNonce:        map[string]dyeMark{},
 		byReplicaCount: map[int64]dyeMark{},
-		namesDyed:      dyeingNamesIsSafe(allImageOverrides(files)),
+		namesDyed:      namesDyed,
 	}
 
 	next := 0

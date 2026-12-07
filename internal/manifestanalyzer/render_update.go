@@ -66,6 +66,7 @@ func (r *TreeRenderer) Update(changes []FileChange) {
 		r.dyed.update(touched, r.content, r.dye.replace)
 	}
 	r.dyeChanged = nil
+	r.noNames, r.dyedNoNames = nil, nil
 }
 
 // reparse parses again the kustomizations the touched files change: their own, and any that reads
@@ -148,11 +149,14 @@ type dyedFile struct {
 // the kustomization, its first nonce and the names rule are as they were (planDye). It notes the
 // files whose dyed content changed.
 func (r *TreeRenderer) replanDye() {
+	r.refreshDyeFiles()
 	plan := &dyePlan{
 		replace:        r.dye.replace,
 		byNonce:        map[string]dyeMark{},
 		byReplicaCount: map[int64]dyeMark{},
-		namesDyed:      dyeingNamesIsSafe(r.refreshDyeFiles()),
+		// Names are always dyed in this plan; a build whose entries form a rename chain is attributed
+		// with namesUndyed instead (attributed).
+		namesDyed: true,
 	}
 	if r.dyeChanged == nil {
 		r.dyeChanged = map[string]struct{}{}
@@ -180,10 +184,9 @@ func (r *TreeRenderer) replanDye() {
 	r.dye = plan
 }
 
-// refreshDyeFiles keeps a dye per kustomization file, new for a file whose content changed, and
-// returns every images: entry of the tree (allImageOverrides).
-func (r *TreeRenderer) refreshDyeFiles() []ImageOverride {
-	var images []ImageOverride
+// refreshDyeFiles keeps a dye per kustomization file, new for a file whose content changed, with
+// the file's images: entries.
+func (r *TreeRenderer) refreshDyeFiles() {
 	held := make(map[string]struct{}, len(r.kustFiles))
 	for _, p := range r.kustFiles {
 		held[p] = struct{}{}
@@ -193,14 +196,12 @@ func (r *TreeRenderer) refreshDyeFiles() []ImageOverride {
 			cached = &dyedFile{sum: sum, start: -1, images: fileImageOverrides(p, r.content[p])}
 			r.dyeFiles[p] = cached
 		}
-		images = append(images, cached.images...)
 	}
 	for p := range r.dyeFiles {
 		if _, ok := held[p]; !ok {
 			delete(r.dyeFiles, p)
 		}
 	}
-	return images
 }
 
 // setDyed sets one file's dyed content in replace, nil for none, and notes it when it changed.

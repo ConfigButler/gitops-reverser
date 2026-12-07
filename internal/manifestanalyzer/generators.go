@@ -136,27 +136,6 @@ func parseFileSource(source string) (string, string, bool) {
 	}
 }
 
-// KustomizationGeneratorInputs returns the local files a kustomization's configMapGenerator
-// entries read, relative to its own directory. The live writer follows them alongside
-// KustomizationBuildRefs, so a base outside spec.path is rendered with its generator inputs.
-func KustomizationGeneratorInputs(content []byte) []string {
-	var k kustypes.Kustomization
-	if err := k.Unmarshal(content); err != nil {
-		return nil
-	}
-	k.FixKustomization()
-	var out []string
-	for _, g := range k.ConfigMapGenerator {
-		for _, source := range g.FileSources {
-			if _, file, ok := parseFileSource(source); ok {
-				out = append(out, file)
-			}
-		}
-		out = append(out, g.EnvSources...)
-	}
-	return out
-}
-
 // AttachGeneratorInputs moves every file a configMapGenerator reads into scan.InputFiles: out of
 // YAMLFiles, so a settings file is never indexed as a manifest or refused as non-KRM YAML, and
 // out of Foreign, so a .env or .properties file is not refused as foreign content. read returns a

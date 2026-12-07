@@ -33,14 +33,14 @@ run names each mutation that missed.
 | [3-expanded/argocd-cluster-inputs](3-expanded/argocd-cluster-inputs.md) | 46 | 40 | 0 | 0 | 44 | 2 | 0 | 0 | 40 | 4 of 44 |
 | [3-expanded/argocd-multicluster-matrix](3-expanded/argocd-multicluster-matrix.md) | 106 | 11 | 0 | 0 | 85 | 9 | 12 | 0 | 11 | 2 of 13 |
 | [3-expanded/flux-cluster-inputs](3-expanded/flux-cluster-inputs.md) | 157 | 152 | 20 | 24 | 92 | 21 | 0 | 0 | 69 | 416 of 1090 |
-| [3-expanded/flux-helmrelease](3-expanded/flux-helmrelease.md) | 158 | 153 | 14 | 6 | 136 | 2 | 0 | 0 | 63 | 839 of 1842 |
+| [3-expanded/flux-helmrelease](3-expanded/flux-helmrelease.md) | 158 | 153 | 11 | 5 | 142 | 0 | 0 | 0 | 63 | 851 of 1854 |
 | [3-expanded/flux-resourceset-inline](3-expanded/flux-resourceset-inline.md) | 11 | 8 | 0 | 0 | 10 | 1 | 0 | 0 | 8 | 2 of 10 |
 | [3-expanded/flux-resourceset-pull-requests](3-expanded/flux-resourceset-pull-requests.md) | 17 | 8 | 0 | 0 | 16 | 1 | 0 | 0 | 8 | 4 of 12 |
-| [4-machine-written/flux-image-automation](4-machine-written/flux-image-automation.md) | 90 | 87 | 14 | 24 | 28 | 24 | 0 | 0 | 25 | 111 of 284 |
+| [4-machine-written/flux-image-automation](4-machine-written/flux-image-automation.md) | 90 | 87 | 11 | 26 | 28 | 25 | 0 | 0 | 25 | 123 of 296 |
 | [5-opaque/sops-encrypted](5-opaque/sops-encrypted.md) | 65 | 49 | 23 | 15 | 0 | 24 | 3 | 0 | 4 | 38 of 138 |
 | [6-hostile/mixed-and-hostile](6-hostile/mixed-and-hostile.md) | 112 | 9 | 0 | 0 | 87 | 11 | 14 | 0 | 9 | 2 of 11 |
-| **Total** | 1941 | 1311 | 323 | 239 | 1108 | 224 | 47 | 0 | 511 | 3405 of 7867 |
-| Total, settled by re-rendering | 1941 | 1311 | 522 | 74 | 976 | 237 | 132 | 0 | 511 | 699 of 5161 |
+| **Total** | 1941 | 1311 | 317 | 240 | 1114 | 223 | 47 | 0 | 511 | 3429 of 7891 |
+| Total, settled by re-rendering | 1941 | 1311 | 519 | 65 | 990 | 235 | 132 | 0 | 511 | 783 of 5245 |
 
 The settled row traverses the same mutations with `Settle`: the reached builds are rendered in
 both revisions, and the walk stops at every object that came out the same. A settled object

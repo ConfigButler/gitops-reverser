@@ -805,6 +805,14 @@ func denyVerb(verb string) AccessCheck {
 	}
 }
 
+// TestArgoCDValidate_ReportsTheSource: a verdict carries the repository, revision and folder the
+// Application syncs, for the GitTargets naming the claim to check what they write against.
+func TestArgoCDValidate_ReportsTheSource(t *testing.T) {
+	verdict := pinnedArgo(newArgoSource(manualApp())).Validate(context.Background(), platformApp)
+	require.True(t, verdict.OK, verdict.Message)
+	assert.Equal(t, &Source{URL: testRepoURL, Revision: testBranch, Path: "apps"}, verdict.Source)
+}
+
 // TestArgoCDValidate_AsksForUpdateAndPatch: a request is an update of the Application, and holding
 // its automated sync off a server-side apply, a patch, so those are the access checked, on that
 // object.

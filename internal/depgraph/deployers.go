@@ -420,30 +420,77 @@ func (b *builder) opaque(dep, evidence string) string {
 	return exp
 }
 
-// objectRef resolves a reference to a ConfigMap, Secret or other object: to the document or
-// rendered object that holds it when the tree has one, or to a cluster node when it does not.
-// The tree holding it does not prove the cluster object is that one; it proves only that Git
-// can supply it, and the evidence says so.
-func (b *builder) objectRef(kind, namespace, name string) (string, bool) {
-	var best string
-	bestScore := -1
+// objectRef resolves a reference that reader reads to a ConfigMap, Secret or other object: to the
+// document or rendered object that holds it when the tree has one, or to a cluster node when it
+// does not. The tree holding it does not prove the cluster object is that one; it proves only that
+// Git can supply it, and the evidence says so.
+//
+// The tree may hold more than one object of the name: one per cluster root, or a document and the
+// object a build renders from it. One candidate is the answer. Of several, the one in the
+// deployment context of the instance being drawn is: the object its entry itself holds (a render
+// target's own render, or the file applied by hand), which is the cluster that runs the instance.
+// Candidates of equal content are one answer, whichever is taken. Any other choice is not known:
+// every candidate is an input of reader, and reader carries a gap. An applier claim that binds a
+// deployer settles whether it reads this tree (Options.Appliers); which declaration of a source
+// the cluster holds, no binding says.
+func (b *builder) objectRef(kind, namespace, name, reader string) (string, bool) {
+	var ids []string
 	for _, id := range b.lookup(kind, name) {
 		obj := b.s.objects.at(id).obj
 		if namespace != "" && obj.GetNamespace() != "" && obj.GetNamespace() != namespace {
 			continue
 		}
-		score := sharedDirDepth(b.near, fileOf(id))
-		if score > bestScore || (score == bestScore && id < best) {
-			best, bestScore = id, score
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		if namespace == "" {
+			namespace = "<deployer namespace>"
+		}
+		return b.g.node(KindCluster, fmt.Sprintf("%s/%s/%s", kind, namespace, name)), false
+	}
+	sort.Strings(ids)
+	if own := b.inContext(ids); len(own) == 1 {
+		return own[0], true
+	}
+	if b.sameContent(ids) || fault(faultAmbiguousReferenceResolved) {
+		for _, id := range ids[1:] {
+			b.g.edge(id, reader, EdgeReads, fmt.Sprintf("%s %s/%s: a copy of equal content", kind, namespace, name))
+		}
+		return ids[0], true
+	}
+	for _, id := range ids[1:] {
+		b.g.edge(id, reader, EdgeReads, fmt.Sprintf("%s %s/%s: one of %d candidates", kind, namespace, name, len(ids)))
+	}
+	b.g.gapf(reader, "%s: %s %s/%s names %d objects of the tree (%s), and which one its cluster holds is not known",
+		reader, kind, namespace, name, len(ids), strings.Join(ids, ", "))
+	return ids[0], true
+}
+
+// inContext is the candidates in the deployment context of the instance being drawn: those its
+// entry holds, a render target's own render or the document's own file.
+func (b *builder) inContext(ids []string) []string {
+	var out []string
+	for _, id := range ids {
+		if fileOf(id) == b.near {
+			out = append(out, id)
 		}
 	}
-	if best != "" {
-		return best, true
+	return out
+}
+
+// sameContent reports candidates that all hold the same object, read as inputs.
+func (b *builder) sameContent(ids []string) bool {
+	first := ""
+	for i, id := range ids {
+		b.object(id)
+		digest, _ := b.digestOf(id)
+		if i == 0 {
+			first = digest
+		} else if digest != first {
+			return false
+		}
 	}
-	if namespace == "" {
-		namespace = "<deployer namespace>"
-	}
-	return b.g.node(KindCluster, fmt.Sprintf("%s/%s/%s", kind, namespace, name)), false
+	return true
 }
 
 // fileOf is the file a document or rendered object comes from: the document's own file, or for a
@@ -458,18 +505,6 @@ func fileOf(id string) string {
 	return file
 }
 
-// sharedDirDepth counts the leading directories two paths share.
-func sharedDirDepth(a, b string) int {
-	as, bs := strings.Split(slashDir(a), "/"), strings.Split(slashDir(b), "/")
-	n := 0
-	for n < len(as) && n < len(bs) && as[n] == bs[n] {
-		n++
-	}
-	return n
-}
-
-// nested reads a map without copying it: a rendered object holds Go ints, which the copying
-// unstructured.NestedMap refuses. Callers only read it.
 func nested(obj map[string]any, fields ...string) map[string]any {
 	v, _, _ := unstructured.NestedFieldNoCopy(obj, fields...)
 	m, _ := v.(map[string]any)
@@ -497,7 +532,7 @@ func (b *builder) clusterRef(deployer, kind, namespace, name, field string) {
 	if name == "" {
 		return
 	}
-	ref, inTree := b.objectRef(kind, namespace, name)
+	ref, inTree := b.objectRef(kind, namespace, name, deployer)
 	b.g.edge(ref, deployer, EdgeReads, field+refNote(inTree))
 }
 
@@ -650,6 +685,13 @@ type transformed struct {
 	used  map[string]string
 	runs  substitutionRuns
 	known bool
+	// fromCluster says a variable the object reads is not set inline while the deployer reads
+	// substituteFrom sources: the cluster's object of that name supplies it, whatever the tree
+	// holds under the name, so what lands is not predicted from the tree.
+	fromCluster bool
+	// rewritten says the deployer rewrites what it applies in a way the graph does not compute:
+	// Flux patches, images, commonMetadata, a name prefix or suffix.
+	rewritten bool
 }
 
 // transform is what xf makes of one object.
@@ -658,6 +700,12 @@ func (b *builder) transform(src *unstructured.Unstructured, xf transform) transf
 	var t transformed
 	t.eff, t.ok = b.effective(src, xf)
 	t.used, t.runs, t.known = substitutionInputs(src, xf)
+	t.rewritten = (xf.childSpecUnknown != "" || xf.identityUnknown != "") && !fault(faultPredictionIgnoresSets)
+	for v := range t.used {
+		if _, inline := xf.inline[v]; !inline && len(xf.sources) > 0 && !fault(faultSourcesPredicted) {
+			t.fromCluster = true
+		}
+	}
 	return t
 }
 
@@ -686,7 +734,8 @@ func (xf transform) key() string {
 	if fault(faultTransformKeyWithoutVars) {
 		vars = nil
 	}
-	return canonicalJSON([]any{xf.namespace, xf.fillOnly, xf.substitute, vars, xf.unresolved, xf.runs})
+	return canonicalJSON([]any{xf.namespace, xf.fillOnly, xf.substitute, vars, xf.unresolved, xf.runs, xf.inline,
+		substSourcesSig(xf.sources), xf.childSpecUnknown, xf.identityUnknown})
 }
 
 // applyOne draws one object as a deployer applies it. set is the set the object is applied in,
@@ -854,21 +903,23 @@ func (b *builder) fluxKustomization(in instance) {
 	if srcNS == "" {
 		srcNS = ns
 	}
-	src, inTree := b.objectRef(srcKind, srcNS, srcName)
+	src, inTree := b.objectRef(srcKind, srcNS, srcName, dep)
 	b.g.edge(src, dep, EdgeReads, "spec.sourceRef"+refNote(inTree))
 	b.cur.in.source = src
 	in.source = src
 
 	var outputs []string
-	if b.sourceIsSelf(srcKind, srcNS, srcName) {
-		if filters := sourceFilters(b.object(src)); filters != "" {
+	bound := b.bind(in, dep)
+	if bound || b.sourceIsSelf(srcKind, src, inTree) {
+		if filters := sourceFilters(b.objectIfHeld(src, inTree)); filters != "" {
 			b.g.gapf(dep, "%s: source %s filters the files it serves (%s)", dep, srcName, filters)
 		}
 		ignoreMissing, _, _ := unstructured.NestedBool(spec, "ignoreMissingComponents")
 		outputs = b.applyFluxPath(dep, strings.TrimPrefix(path.Clean(nestedStr(spec, "path")), "/"),
 			nestedStringList(spec, "components"), ignoreMissing)
 	} else {
-		b.g.gapf(dep, "%s: source %s/%s is not one of this tree's URLs", dep, srcKind, srcName)
+		b.g.gapf(dep, "%s: source %s/%s is not one of this tree's URLs, and no observed applier binds it", dep,
+			srcKind, srcName)
 		b.opaque(dep, "out-of-tree source")
 	}
 	xf := b.fluxTransform(dep, spec, ns)
@@ -898,7 +949,7 @@ func (b *builder) fluxTransform(dep string, spec map[string]any, ns string) tran
 		b.fluxVariables(dep, spec, ns, &xf)
 	}
 	if name := nestedStr(spec, "decryption", "secretRef", "name"); name != "" {
-		key, inTree := b.objectRef("Secret", ns, name)
+		key, inTree := b.objectRef("Secret", ns, name, dep)
 		b.g.edge(key, dep, EdgeReads, "spec.decryption.secretRef"+refNote(inTree))
 		xf.decryptKey = key
 	}
@@ -912,7 +963,7 @@ func (b *builder) fluxVariables(dep string, spec map[string]any, ns string, xf *
 	xf.substitute = true
 	xf.vars = map[string]string{}
 	for i, ref := range nestedList(spec, "postBuild", "substituteFrom") {
-		from, inTree := b.objectRef(nestedStr(ref, "kind"), ns, nestedStr(ref, "name"))
+		from, inTree := b.objectRef(nestedStr(ref, "kind"), ns, nestedStr(ref, "name"), dep)
 		field := fmt.Sprintf("spec.postBuild.substituteFrom[%d]", i)
 		if opt, _, _ := unstructured.NestedBool(ref, "optional"); opt {
 			field += " optional"
@@ -1022,16 +1073,68 @@ func (b *builder) remoteCluster(dep string, spec map[string]any, ns string) {
 	}
 }
 
-// sourceIsSelf reports whether a Flux source object addresses this tree.
-func (b *builder) sourceIsSelf(kind, namespace, name string) bool {
-	if kind != "GitRepository" {
-		return false
-	}
-	ref, inTree := b.objectRef(kind, namespace, name)
-	if !inTree {
+// sourceIsSelf reports whether a Flux source, resolved to ref, addresses this tree.
+func (b *builder) sourceIsSelf(kind, ref string, inTree bool) bool {
+	if kind != "GitRepository" || !inTree {
 		return false
 	}
 	return b.isSelf(nestedStr(b.object(ref).Object, "spec", "url"))
+}
+
+// objectIfHeld is the object a reference resolved to, read as an input, or nil for one the tree
+// does not hold.
+func (b *builder) objectIfHeld(ref string, inTree bool) *unstructured.Unstructured {
+	if !inTree {
+		return nil
+	}
+	return b.object(ref)
+}
+
+// bind draws the observed appliers that bind an instance (Options.Appliers) onto its deployer
+// node dep, and reports whether one does. An applier binds the instance the cluster runs under its
+// kind, namespace and name, and under its path when its path was observed. Read as an input, so a
+// change in what is observed draws the instance again.
+func (b *builder) bind(in instance, dep string) bool {
+	if in.obj == nil {
+		return false // an Application an ApplicationSet generates: no claim names one
+	}
+	kind := applierKindOf(in.obj)
+	if kind == "" {
+		return false
+	}
+	key := kind + "/" + in.obj.GetNamespace() + "/" + in.obj.GetName()
+	named := b.appliers[key]
+	b.g.read(tokApplier+key, appliersValue(named))
+	bound := false
+	for _, a := range named {
+		if a.Path != "" && cleanPath(a.Path) != appliesDir(in.obj) && !fault(faultBindingIgnoresPath) {
+			continue
+		}
+		evidence := "observed applying this tree, not held by an applier claim"
+		if a.Held {
+			evidence = "held by an applier claim, observed applying this tree"
+		}
+		if a.Path != "" {
+			evidence += " from " + cleanPath(a.Path)
+		}
+		b.g.edge(b.g.node(KindApplier, key), dep, EdgeControlsDiscovery, evidence)
+		bound = true
+	}
+	return bound && !fault(faultBindingKeepsURL)
+}
+
+// applierKindOf is the kind an observed applier of this object names (Applier.Kind), "" for an
+// object no applier claim or listing names.
+func applierKindOf(obj *unstructured.Unstructured) string {
+	switch deployerKind(obj) {
+	case groupFluxKustomize + "/Kustomization":
+		return "Kustomization"
+	case fluxHelmGroup + "/HelmRelease":
+		return "HelmRelease"
+	case groupArgo + "/Application":
+		return "Application"
+	}
+	return ""
 }
 
 // applyFluxPath lists what a Flux Kustomization builds from dir: the build of dir when it holds a
@@ -1222,17 +1325,19 @@ func (b *builder) fluxHelmRelease(in instance) {
 	dep := b.deployerOf(in)
 	spec := nested(in.obj.Object, "spec")
 	ns := in.obj.GetNamespace()
+	b.bind(in, dep)
 	release := b.opaque(dep, "chart render")
 	if kind := nestedStr(spec, "chartRef", "kind"); kind != "" {
-		ref, inTree := b.objectRef(kind, nestedStr(spec, "chartRef", "namespace"), nestedStr(spec, "chartRef", "name"))
+		ref, inTree := b.objectRef(kind, nestedStr(spec, "chartRef", "namespace"), nestedStr(spec, "chartRef", "name"),
+			dep)
 		b.g.edge(ref, dep, EdgeReads, "spec.chartRef"+refNote(inTree))
 	}
 	if chart := nested(spec, "chart", "spec"); chart != nil {
 		srcKind := nestedStr(chart, "sourceRef", "kind")
 		srcNS := nestedStr(chart, "sourceRef", "namespace")
-		ref, inTree := b.objectRef(srcKind, srcNS, nestedStr(chart, "sourceRef", "name"))
+		ref, inTree := b.objectRef(srcKind, srcNS, nestedStr(chart, "sourceRef", "name"), dep)
 		b.g.edge(ref, dep, EdgeReads, "spec.chart.spec.sourceRef"+refNote(inTree))
-		if b.sourceIsSelf(srcKind, srcNS, nestedStr(chart, "sourceRef", "name")) {
+		if b.sourceIsSelf(srcKind, ref, inTree) {
 			dir := strings.TrimPrefix(path.Clean(nestedStr(chart, "chart")), "/")
 			if b.isChart(dir) {
 				b.g.edge("chart:"+dir, dep, EdgeReads, "spec.chart.spec.chart")
@@ -1247,7 +1352,7 @@ func (b *builder) fluxHelmRelease(in instance) {
 		b.g.edge(dep, release, EdgeSupplies, "spec.values")
 	}
 	for i, ref := range nestedList(spec, "valuesFrom") {
-		from, inTree := b.objectRef(nestedStr(ref, "kind"), ns, nestedStr(ref, "name"))
+		from, inTree := b.objectRef(nestedStr(ref, "kind"), ns, nestedStr(ref, "name"), release)
 		field := fmt.Sprintf("spec.valuesFrom[%d]", i)
 		if tp := nestedStr(ref, "targetPath"); tp != "" {
 			field += " targetPath " + tp
@@ -1275,7 +1380,7 @@ func (b *builder) fluxSource(d sourceDoc) {
 			"spec.ref.semver resolves against the registry at reconcile time")
 	}
 	if name := nestedStr(spec, "secretRef", "name"); name != "" {
-		ref, inTree := b.objectRef("Secret", d.obj.GetNamespace(), name)
+		ref, inTree := b.objectRef("Secret", d.obj.GetNamespace(), name, d.id)
 		b.g.edge(ref, d.id, EdgeReads, "spec.secretRef"+refNote(inTree))
 	}
 }
@@ -1294,7 +1399,7 @@ func (b *builder) fluxImage(d sourceDoc) {
 			b.g.edge(b.g.node(KindExternal, "registry "+image), d.id, EdgeReads, "spec.image (tags at scan time)")
 		}
 		if name := nestedStr(spec, "secretRef", "name"); name != "" {
-			ref, inTree := b.objectRef("Secret", ns, name)
+			ref, inTree := b.objectRef("Secret", ns, name, d.id)
 			b.g.edge(ref, d.id, EdgeReads, "spec.secretRef"+refNote(inTree))
 		}
 	case "ImagePolicy":
@@ -1312,7 +1417,7 @@ func (b *builder) fluxImage(d sourceDoc) {
 
 // imagePolicy: a policy supplies every line that carries its marker.
 func (b *builder) imagePolicy(d sourceDoc, spec map[string]any, ns string) {
-	ref, inTree := b.objectRef("ImageRepository", ns, nestedStr(spec, "imageRepositoryRef", "name"))
+	ref, inTree := b.objectRef("ImageRepository", ns, nestedStr(spec, "imageRepositoryRef", "name"), d.id)
 	b.g.edge(ref, d.id, EdgeReads, "spec.imageRepositoryRef"+refNote(inTree))
 	key := ns + ":" + d.obj.GetName()
 	for _, f := range b.filesUnder(".") {
@@ -1330,7 +1435,7 @@ func (b *builder) fluxResourceSet(in instance) {
 	dep := b.deployerOf(in)
 	out := b.opaque(dep, "spec.resources x spec.inputs")
 	for i, ref := range nestedList(in.obj.Object, "spec", "inputsFrom") {
-		from, inTree := b.objectRef(nestedStr(ref, "kind"), in.obj.GetNamespace(), nestedStr(ref, "name"))
+		from, inTree := b.objectRef(nestedStr(ref, "kind"), in.obj.GetNamespace(), nestedStr(ref, "name"), out)
 		b.g.edge(from, out, EdgeSupplies, fmt.Sprintf("spec.inputsFrom[%d]", i)+refNote(inTree))
 	}
 }
@@ -1343,7 +1448,7 @@ func (b *builder) fluxInputProvider(d sourceDoc) {
 		b.g.gapf(d.id, "%s reads its inputs from %s: the input set is not in the tree", d.id, url)
 	}
 	if name := nestedStr(spec, "secretRef", "name"); name != "" {
-		ref, inTree := b.objectRef("Secret", d.obj.GetNamespace(), name)
+		ref, inTree := b.objectRef("Secret", d.obj.GetNamespace(), name, d.id)
 		b.g.edge(ref, d.id, EdgeReads, "spec.secretRef"+refNote(inTree))
 	}
 }
@@ -1367,9 +1472,12 @@ func (b *builder) argoApplication(in instance, dep string, app map[string]any) {
 			refs[ref] = nestedStr(src, "repoURL")
 		}
 	}
+	// A binding observes the Application's one source applying this tree; an applier claim holds
+	// no Application of several sources.
+	bound := len(sources) == 1 && b.bind(in, dep)
 	var outputs []string
 	for i, src := range sources {
-		outputs = append(outputs, b.argoSource(dep, src, refs, fmt.Sprintf("source[%d]", i))...)
+		outputs = append(outputs, b.argoSource(dep, src, refs, fmt.Sprintf("source[%d]", i), bound)...)
 	}
 	// A directory source drew the manifest generation: what fails it fails every source.
 	if gen := argoGenerationID(dep); b.g.has(gen) {
@@ -1381,6 +1489,18 @@ func (b *builder) argoApplication(in instance, dep string, app map[string]any) {
 	}
 	dest := nested(spec, "destination")
 	b.argoDestination(dep, dest)
+	b.argoBuildEnv(dep, spec)
+	xf := transform{field: "spec.source", fillOnly: true}
+	if ns := nestedStr(dest, "namespace"); !strings.Contains(ns, "{{") {
+		xf.namespace = ns
+	}
+	xf.params = canonicalJSON(map[string]any{"destination": dest})
+	b.applyAll(in, dep, outputs, xf)
+}
+
+// argoBuildEnv draws the build environment variables an Application's spec names: the destination
+// supplies two, the Application the rest.
+func (b *builder) argoBuildEnv(dep string, spec map[string]any) {
 	raw, _ := yaml.Marshal(spec)
 	for _, m := range dedupeSorted(sortedMatches(argoBuildEnv, raw)) {
 		switch m {
@@ -1393,12 +1513,6 @@ func (b *builder) argoApplication(in instance, dep string, app map[string]any) {
 			b.g.edge(dep, dep, EdgeSupplies, "$"+m+" (build environment)")
 		}
 	}
-	xf := transform{field: "spec.source", fillOnly: true}
-	if ns := nestedStr(dest, "namespace"); !strings.Contains(ns, "{{") {
-		xf.namespace = ns
-	}
-	xf.params = canonicalJSON(map[string]any{"destination": dest})
-	b.applyAll(in, dep, outputs, xf)
 }
 
 func sortedMatches(re *regexp.Regexp, raw []byte) []string {
@@ -1411,7 +1525,9 @@ func sortedMatches(re *regexp.Regexp, raw []byte) []string {
 }
 
 // argoSource draws one source of an Application and lists what it applies from this tree.
-func (b *builder) argoSource(dep string, src map[string]any, refs map[string]string, field string) []string {
+func (b *builder) argoSource(
+	dep string, src map[string]any, refs map[string]string, field string, bound bool,
+) []string {
 	repo := nestedStr(src, "repoURL")
 	if chart := nestedStr(src, "chart"); chart != "" {
 		ext := b.g.node(KindExternal, "helm:"+repo+"/"+chart+"@"+nestedStr(src, "targetRevision"))
@@ -1424,7 +1540,7 @@ func (b *builder) argoSource(dep string, src map[string]any, refs map[string]str
 	var outputs []string
 	srcPath := nestedStr(src, "path")
 	if srcPath != "" {
-		if b.isSelf(repo) {
+		if bound || b.isSelf(repo) {
 			outputs = b.argoPath(dep, path.Clean(srcPath), src, field)
 		} else {
 			b.g.edge(b.g.node(KindExternal, repo+"//"+srcPath), dep, EdgeReads, field+".path")

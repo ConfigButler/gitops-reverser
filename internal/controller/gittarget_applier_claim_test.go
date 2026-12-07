@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	meta "github.com/fluxcd/pkg/apis/meta"
+	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -17,6 +18,10 @@ import (
 
 	configbutleraiv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 	"github.com/ConfigButler/gitops-reverser/internal/applier"
+	"github.com/ConfigButler/gitops-reverser/internal/depgraph"
+	"github.com/ConfigButler/gitops-reverser/internal/git"
+	"github.com/ConfigButler/gitops-reverser/internal/types"
+	"github.com/ConfigButler/gitops-reverser/internal/watch"
 )
 
 // claimTarget is the GitTarget team-a/checkout mirroring through the KubeProvider
@@ -234,4 +239,58 @@ func TestObserveApplierClaim_AFailedReadKeepsThePublishedVerdict(t *testing.T) {
 		claimDestination(),
 	)
 	assert.Equal(t, metav1.ConditionTrue, verdict.value.Status, "the published verdict stands")
+}
+
+// TestObserveApplierClaim_TheTreeSaysWhetherTheFolderIsApplied: once the claim's applier applies
+// this repository and branch, the branch's tree says whether it applies spec.path. A proven no
+// needs a human, as a source mismatch does; a report about a claim the GitTarget no longer names is
+// not read.
+func TestObserveApplierClaim_TheTreeSaysWhetherTheFolderIsApplied(t *testing.T) {
+	cases := []struct {
+		name        string
+		report      git.BindingReport
+		wantStatus  metav1.ConditionStatus
+		wantReason  string
+		wantMessage string
+		wantStalled bool
+	}{
+		{name: "the applier applies another folder",
+			report: git.BindingReport{Claim: "FluxClaim/checkout", Verdict: depgraph.FolderNotApplied,
+				Message: "Kustomization flux-system/checkout is declared at clusters/prod/sync.yaml, and applies " +
+					"nothing under apps"},
+			wantStatus: metav1.ConditionFalse, wantReason: ReasonPathNotApplied, wantStalled: true,
+			wantMessage: "FluxClaim team-a/checkout: Kustomization flux-system/checkout is declared at"},
+		{name: "the applier applies the folder",
+			report: git.BindingReport{Claim: "FluxClaim/checkout", Verdict: depgraph.FolderApplied,
+				Message: "Kustomization flux-system/checkout is declared at clusters/prod/sync.yaml, and applies apps"},
+			wantStatus: metav1.ConditionTrue, wantReason: ReasonSucceeded, wantMessage: "and applies apps"},
+		{name: "the tree does not declare the applier",
+			report: git.BindingReport{Claim: "FluxClaim/checkout", Verdict: depgraph.FolderUnknown,
+				Message: "the tree declares no Kustomization of that name"},
+			wantStatus: metav1.ConditionTrue, wantReason: ReasonSucceeded,
+			wantMessage: "the tree declares no Kustomization of that name"},
+		{name: "a report about a claim the GitTarget named before",
+			report:     git.BindingReport{Claim: "FluxClaim/previous", Verdict: depgraph.FolderNotApplied},
+			wantStatus: metav1.ConditionTrue, wantReason: ReasonSucceeded},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			manager := &watch.Manager{Log: logr.Discard()}
+			target := claimTarget(true)
+			manager.ReportApplierBinding(types.NewResourceReference(target.Name, target.Namespace), tc.report)
+			r := &GitTargetReconciler{
+				Client:      claimTestClient(t, readyClaim(metav1.ConditionTrue, ReasonSucceeded, false, "main")),
+				EventRouter: &watch.EventRouter{WatchManager: manager},
+			}
+			st := beginStatus(nil, nil, target)
+
+			verdict, present := r.observeApplierClaim(context.Background(), st, target, claimDestination())
+
+			require.True(t, present)
+			assert.Equal(t, tc.wantStatus, verdict.value.Status, verdict.value.Message)
+			assert.Equal(t, tc.wantReason, verdict.value.Reason)
+			assert.Contains(t, verdict.value.Message, tc.wantMessage)
+			assert.Equal(t, tc.wantStalled, verdict.stalled)
+		})
+	}
 }

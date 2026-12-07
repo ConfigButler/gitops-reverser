@@ -10,7 +10,9 @@ import (
 
 	configbutleraiv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 	"github.com/ConfigButler/gitops-reverser/internal/applier"
+	"github.com/ConfigButler/gitops-reverser/internal/depgraph"
 	"github.com/ConfigButler/gitops-reverser/internal/git"
+	"github.com/ConfigButler/gitops-reverser/internal/types"
 )
 
 // GitTargetConditionApplierClaimReady reports whether spec.applierClaimRef names an applier claim that is
@@ -21,6 +23,11 @@ const GitTargetConditionApplierClaimReady = "ApplierClaimReady"
 // ReasonApplierClaimNotFound is ApplierClaimReady=False for a GitTarget naming an applier claim that does
 // not exist in its namespace.
 const ReasonApplierClaimNotFound = "ApplierClaimNotFound"
+
+// ReasonPathNotApplied is ApplierClaimReady=False for a GitTarget whose claim holds an applier the
+// branch's tree shows applying other folders, none under spec.path: asking it to apply would not
+// publish what the GitTarget writes.
+const ReasonPathNotApplied = "PathNotApplied"
 
 // applierClaimVerdict is the ApplierClaimReady value, and whether waiting will not clear it.
 type applierClaimVerdict struct {
@@ -107,12 +114,38 @@ func (r *GitTargetReconciler) applierClaimVerdict(
 			}
 		}
 	}
-	return applierClaimVerdict{value: conditionValue{
-		Status: metav1.ConditionTrue,
-		Reason: ReasonSucceeded,
-		Message: fmt.Sprintf("%s holds %s %s, which applies this repository and branch",
-			name, applierClaim.ApplierKind(), applierClaim.Applier()),
-	}}
+	message := fmt.Sprintf("%s holds %s %s, which applies this repository and branch",
+		name, applierClaim.ApplierKind(), applierClaim.Applier())
+	if binding, ok := r.applierBinding(target); ok {
+		if binding.Verdict == depgraph.FolderNotApplied {
+			return applierClaimVerdict{
+				value: conditionValue{
+					Status:  metav1.ConditionFalse,
+					Reason:  ReasonPathNotApplied,
+					Message: name + ": " + binding.Message,
+				},
+				stalled: true,
+			}
+		}
+		message += "; " + binding.Message
+	}
+	return applierClaimVerdict{
+		value: conditionValue{Status: metav1.ConditionTrue, Reason: ReasonSucceeded, Message: message},
+	}
+}
+
+// applierBinding is what the branch's tree last said about the applier the GitTarget's claim holds
+// and its folder, when it said something about the claim the GitTarget names now.
+func (r *GitTargetReconciler) applierBinding(target *configbutleraiv1alpha3.GitTarget) (git.BindingReport, bool) {
+	if r.EventRouter == nil || r.EventRouter.WatchManager == nil {
+		return git.BindingReport{}, false
+	}
+	report, ok := r.EventRouter.WatchManager.ApplierBindingForGitTarget(
+		types.NewResourceReference(target.Name, target.Namespace))
+	if !ok || report.Claim == "" || report.Claim != git.ClaimName(target.Spec.ApplierClaimRef) {
+		return git.BindingReport{}, false
+	}
+	return report, true
 }
 
 // applierClaimReadiness contributes ApplierClaimReady to the trio. An applier claim that applies another

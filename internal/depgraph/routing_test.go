@@ -5,6 +5,7 @@ package depgraph
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -63,9 +64,10 @@ func reach(g *Graph, changed []string) []string {
 	return sortedKeys(set)
 }
 
-// A GitTarget is reached by what changes how it reads its folder: a file appearing or going away
-// under it, or its root .gittargetignore. A value change of a document in the folder is not such
-// a change, so two windows editing two documents of one folder stay apart.
+// A GitTarget is reached by what changes how the writer reads its folder: its root .gittargetignore,
+// and a kustomization coming or going under it. A plain file coming, and a value change of a
+// document, are not such changes, so two windows that each add a file, or edit a document, of one
+// folder stay apart.
 func TestTargets(t *testing.T) {
 	opts := Options{Targets: []Target{{Name: "a", Path: "teams/a"}, {Name: "b", Path: "teams/b"}}}
 	before := targetTree(nil)
@@ -80,7 +82,9 @@ func TestTargets(t *testing.T) {
 		{"ignore file added", targetTree(map[string]string{"teams/a/.gittargetignore": "settings.yaml\n"}),
 			[]string{"target:a"}},
 		{"new file in b", targetTree(map[string]string{"teams/b/extra.yaml": coverageConfigMap("x", "team-b", "red")}),
-			[]string{"target:b"}},
+			nil},
+		{"kustomization added in b", targetTree(map[string]string{"teams/b/kustomization.yaml": coverageKustomization +
+			"resources: [settings.yaml]\n"}), []string{"target:b"}},
 		{"value change in a", coverageFiles(map[string]string{
 			"teams/a/settings.yaml": coverageConfigMap("settings", "team-a", "green"),
 			"teams/b/settings.yaml": coverageConfigMap("settings", "team-b", "blue"),
@@ -88,8 +92,9 @@ func TestTargets(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var targets []string
-			for _, n := range reach(g, changedNodes(before, c.after)) {
-				if g.Nodes()[n] == KindTarget {
+			reached, _ := Reach(changedNodes(before, c.after), g, New(c.after, opts))
+			for _, n := range reached {
+				if strings.HasPrefix(n, string(KindTarget)+":") {
 					targets = append(targets, n)
 				}
 			}

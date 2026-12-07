@@ -455,11 +455,12 @@ type PendingWrite struct {
 	// (window_recorder.go). Nil for every other write, and once the outcome is recorded.
 	// Loop-goroutine only.
 	window *windowRef
-	// footprint is the footprint of the window the write closed, when that window was ever open
-	// beside another, proven again on the tree its first commit is planned on (proveBeforeCommit):
-	// that commit may change no file outside it (footprint.go). Nil for every other write.
+	// planCheck says the window the write closed was ever open beside another, so its first commit
+	// is checked against plan: the window's plan, made again on the tree that commit is made on
+	// (planBeforeCommit, commit_plan_check.go). Nil while no plan of that tree is made.
 	// Loop-goroutine only.
-	footprint *footprint
+	planCheck bool
+	plan      *commitPlan
 
 	// CommitSHA is the hash of the commit this write created, captured in
 	// executePendingWrite and refreshed when the write is re-executed on a

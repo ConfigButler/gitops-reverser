@@ -34,6 +34,11 @@ type TreeRenderer struct {
 	// patchReaders maps a file to the directories whose kustomization reads it as a patch.
 	patchReaders map[string]map[string]struct{}
 	dye          *dyePlan
+	// noNames is the dye with no newName dyed, for a build whose images: entries form a rename
+	// chain (dyeingNamesIsSafe); dyedNoNames is the tree prepared with it. Both are made the first
+	// time such a build is attributed, and dropped by every Update.
+	noNames     *dyePlan
+	dyedNoNames *preparedTree
 	// dyeFiles is each kustomization's own dye; dyeChanged the files whose dyed content the last
 	// Update changed.
 	dyeFiles   map[string]*dyedFile
@@ -52,7 +57,7 @@ type preparedTree struct {
 	input []manifestedit.FileContent
 	kusts map[string]*kustomizationDoc
 	fSys  filesys.FileSystem
-	// err is why the tree could not be written; every render reports it, as renderRootWith
+	// err is why the tree could not be written; every render reports it, as renderParsed
 	// would for each root.
 	err error
 	// roots maps a directory to its kustomization files and their content.
@@ -127,8 +132,10 @@ type RenderedEvidence struct {
 	// TransformedBy lists, innermost base first, which kustomization file configured which
 	// builtin transformer that touched the object.
 	TransformedBy []Transformation
-	// Overrides says which images: and replicas: entries supply the object's values. Nil when
-	// the build has none, or when the dyed render could not attribute them.
+	// Overrides is the object's render, and which images: and replicas: entries supply its
+	// values. A build with no entries still carries the render, naming no entry. Nil for an
+	// object with no source document (GeneratedBy), and for every object of a build the dyed
+	// render could not attribute: the dyed build failed, or its objects did not align.
 	Overrides *RenderedOverrides
 }
 
@@ -211,6 +218,11 @@ func (r *TreeRenderer) render(dir string, replace map[string][]byte) ([]rendered
 			r.dyed = prepareTree(replacedFiles(r.files(), replace), r.parsed)
 		}
 		return r.dyed.render(dir)
+	case r.noNames != nil && sameReplacement(replace, r.noNames.replace):
+		if r.dyedNoNames == nil {
+			r.dyedNoNames = prepareTree(replacedFiles(r.files(), replace), r.parsed)
+		}
+		return r.dyedNoNames.render(dir)
 	}
 	input := replacedFiles(r.files(), replace)
 	return renderParsed(input, r.parsedWith(input, replace), dir)
@@ -256,12 +268,6 @@ func (r *TreeRenderer) Unmodelled(dir string) []string {
 	return nil
 }
 
-// DyesImageNames reports whether Render attributes the newName of an images: entry. It does only
-// while no entry's newName matches the name of another entry anywhere in the tree (a rename
-// chain), so a kustomization anywhere can change it: a caller that keeps what a build rendered
-// treats it as an input of every build.
-func (r *TreeRenderer) DyesImageNames() bool { return r.dye.namesDyed }
-
 // RenderTargets lists the directories a build is invoked on: every render root, and every
 // kustomization no root reaches. Sorted. A Component is never one: kustomize applies it only
 // inside the build that includes it.
@@ -279,26 +285,55 @@ func (r *TreeRenderer) RenderTargets() []string {
 
 // Render builds dir and attributes the images: and replicas: values of what it produces.
 func (r *TreeRenderer) Render(dir string) ([]RenderedEvidence, error) {
-	objects, err := r.render(dir, nil)
+	objects, reads, err := r.plainTree().recorded(dir)
 	if err != nil {
 		return nil, err
 	}
-	return r.attributed(dir, objects), nil
+	return r.attributed(dir, objects, reads), nil
 }
 
 // attributed is the evidence of a plain build of dir, with the images: and replicas: values the
-// dyed build attributes.
-func (r *TreeRenderer) attributed(dir string, objects []renderedObject) []RenderedEvidence {
-	var attribution map[chainKey]*RenderedOverrides
-	if len(r.dye.replace) > 0 {
-		dyed, dyeErr := r.render(dir, r.dye.replace)
-		attribution = attributeRoot(objects, dyed, dyeErr, r.dye)
+// dyed build attributes. Each object with a source document carries its render, unless the dyed
+// build fails or does not align, when none does; a build that reads no dyed kustomization is not
+// built again, and its objects carry their render and name no entry.
+//
+// Whether an entry's newName is attributed is decided per build, from the images: entries of the
+// kustomizations it read: dyeing names is unsafe only where one of them renames to a name another
+// of them matches (dyeingNamesIsSafe), and an entry the build never reads cannot match in it.
+func (r *TreeRenderer) attributed(dir string, objects []renderedObject, reads BuildReads) []RenderedEvidence {
+	attribution := attributeRoot(objects, objects, nil, r.dye)
+	if readsAny(reads, r.dye.replace) {
+		plan := r.dye
+		if !dyeingNamesIsSafe(r.imagesRead(reads)) {
+			plan = r.namesUndyed()
+		}
+		dyed, dyeErr := r.render(dir, plan.replace)
+		attribution = attributeRoot(objects, dyed, dyeErr, plan)
 	}
 	out := evidenceOf(objects)
 	for i, o := range objects {
 		out[i].Overrides = attribution[renderedKey(o)]
 	}
 	return out
+}
+
+// imagesRead is the images: entries of the kustomizations a build read.
+func (r *TreeRenderer) imagesRead(reads BuildReads) []ImageOverride {
+	var out []ImageOverride
+	for _, p := range reads.Files {
+		if f := r.dyeFiles[p]; f != nil {
+			out = append(out, f.images...)
+		}
+	}
+	return out
+}
+
+// namesUndyed is the dye plan with no newName dyed, made on first use.
+func (r *TreeRenderer) namesUndyed() *dyePlan {
+	if r.noNames == nil {
+		r.noNames = planDyeNames(r.files(), false)
+	}
+	return r.noNames
 }
 
 // RenderWith builds dir over a counterfactual tree: replace substitutes content for the paths
@@ -310,6 +345,24 @@ func (r *TreeRenderer) RenderWith(dir string, replace map[string][]byte) ([]Rend
 		return nil, err
 	}
 	return evidenceOf(objects), nil
+}
+
+// objectsOf is evidenceOf turned back: the rendered objects the evidence describes, for the
+// comparisons this package keys by the document an object came from.
+func objectsOf(evidence []RenderedEvidence) []renderedObject {
+	out := make([]renderedObject, len(evidence))
+	for i, e := range evidence {
+		out[i] = renderedObject{
+			Object:      e.Object,
+			OriginPath:  e.OriginPath,
+			GeneratedIn: e.GeneratedIn,
+			GeneratedBy: transformation(e.GeneratedBy),
+		}
+		for _, t := range e.TransformedBy {
+			out[i].TransformedBy = append(out[i].TransformedBy, transformation(t))
+		}
+	}
+	return out
 }
 
 func evidenceOf(objects []renderedObject) []RenderedEvidence {

@@ -636,3 +636,27 @@ sops:
 	assert.Empty(t, inv.Records, "a file without readable identity must be skipped")
 	assert.NotEmpty(t, diags)
 }
+
+// A large file, such as a CustomResourceDefinition of most of a megabyte, splits in time and memory
+// that grow with its size, not its square: each document's body is the run of the file it holds,
+// so splitting allocates no copy per line. Building bodies line by line made one CRD delete in a
+// folder of large CRDs take seconds, and the split must still give back every byte.
+func TestSplitDocuments_LargeFileAllocatesNoCopyPerLine(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nspec:\n")
+	b.WriteString("  description: |\n    --- not a separator inside a block\n")
+	for i := range 20000 {
+		b.WriteString("    line ")
+		b.WriteString(strings.Repeat("x", i%40))
+		b.WriteString("\n")
+	}
+	b.WriteString("---\napiVersion: v1\nkind: ConfigMap\n")
+	content := b.String()
+
+	docs := splitDocuments(content)
+	require.Len(t, docs, 2)
+	assert.Equal(t, content, joinDocuments(docs), "the split keeps every byte")
+
+	allocs := testing.AllocsPerRun(5, func() { splitDocuments(content) })
+	assert.Less(t, allocs, 100.0, "splitting allocates the line index and the documents, not a body per line")
+}

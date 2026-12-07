@@ -107,12 +107,6 @@ type ManifestStore struct {
 	// directory that is not a render root.
 	RenderedInventory map[string]RenderedTypes
 
-	// reachedByMultipleRoots is the set of resource-file paths (slash) that more than one
-	// render root reaches through the resources graph — the generalised write-fan-in
-	// signal, exposed via ReachedByMultipleRenderRoots. Computed once at build time from
-	// the kustomization graph; empty for a subtree with zero or one render root.
-	reachedByMultipleRoots map[string]struct{}
-
 	// renderInputs is every file some kustomization lists under resources:, and renderedDocuments
 	// is every source document a render root turned into a rendered object, keyed by its origin
 	// path, kind and name. Together they answer Renders.
@@ -433,8 +427,12 @@ func buildStore(
 	kusts := parseKustomizations(yamlFiles)
 	resourceFiles := resourceFilePaths(yamlFiles)
 	nsAssignments := kustomizeNamespaceAssignments(kusts, resourceFiles)
-	// The render reads the generator inputs too; the store models only the YAML files.
-	ovAssignments, renderedInventory, renderFailures, generated := renderChains(scan.RenderFiles(), kusts)
+	// The builds read the generator inputs too; the store models only the YAML files.
+	builds := settings.builds
+	if builds == nil {
+		builds = NewTreeRenderer(scan.RenderFiles(), TreeRenderOptions{})
+	}
+	ovAssignments, renderedInventory, renderFailures, generated := renderChains(builds, kusts)
 
 	store := &ManifestStore{
 		FilesByPath:        map[string]*FileModel{},
@@ -457,11 +455,10 @@ func buildStore(
 		// The generalised write-fan-in set: files more than one render root reaches. It
 		// is derived from the same kustomization graph renderRoots reads, so a base
 		// shared by two overlays is flagged whether or not an override entry is at stake.
-		RenderedInventory:      renderedInventory,
-		reachedByMultipleRoots: renderRootFanIn(kusts),
-		renderInputs:           reachedResourceFiles(kusts),
-		renderedDocuments:      renderedDocumentsOf(ovAssignments),
-		GeneratorInputs:        pathSet(scan.InputFiles),
+		RenderedInventory: renderedInventory,
+		renderInputs:      reachedResourceFiles(kusts),
+		renderedDocuments: renderedDocumentsOf(ovAssignments),
+		GeneratorInputs:   pathSet(scan.InputFiles),
 		// A generator input is out of the YAML files, so the values files it may be are looked
 		// for among the render's.
 		generated: generatedObjects(generated, kusts, helmValueFileRefs(scan.RenderFiles())),
@@ -550,6 +547,7 @@ type StoreOption func(*storeSettings)
 
 type storeSettings struct {
 	declaredNamespace string
+	builds            Builds
 }
 
 // WithDeclaredNamespace attributes every namespace-less document that no kustomization governs to
@@ -559,6 +557,13 @@ type storeSettings struct {
 // true. An empty ns is the default: attribute nothing.
 func WithDeclaredNamespace(ns string) StoreOption {
 	return func(st *storeSettings) { st.declaredNamespace = ns }
+}
+
+// WithBuilds takes the builds of the store's render targets from builds, in the scan's coordinates,
+// instead of from a renderer over the scan's own files. The writer passes the dependency graph's
+// renderer, which builds over the whole tree and has built most of them already.
+func WithBuilds(builds Builds) StoreOption {
+	return func(st *storeSettings) { st.builds = builds }
 }
 
 // DocumentLocations returns the (file path, document index) of every managed
