@@ -51,10 +51,7 @@ func (r *TreeRenderer) RenderRecorded(dir string) ([]RenderedEvidence, BuildRead
 	if err != nil {
 		return nil, reads, err
 	}
-	if !readsAny(reads, r.dye.replace) {
-		return evidenceOf(objects), reads, nil
-	}
-	return r.attributed(dir, objects), reads, nil
+	return r.attributed(dir, objects, readsAny(reads, r.dye.replace)), reads, nil
 }
 
 // readsAny reports whether a build read any of the given files.

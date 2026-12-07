@@ -48,8 +48,10 @@ func TestRefuseSymlinkIn(t *testing.T) {
 	}
 }
 
-// A configMapGenerator input reached through a symlinked directory above spec.path is never read.
-func TestScanRenderScope_RefusesAnInputThroughASymlink(t *testing.T) {
+// A configMapGenerator input reached through a symlinked directory above spec.path is never read:
+// a view holds a symlink as a link, never as the content it points at, so the build does not find
+// the input and fails.
+func TestScanRenderScope_NeverReadsAnInputThroughASymlink(t *testing.T) {
 	root := t.TempDir()
 	outside := outsideDir(t, "data.txt", "SYNTHETIC-OUTSIDE-CONTENT")
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "apps/demo"), 0o750))
@@ -58,8 +60,9 @@ func TestScanRenderScope_RefusesAnInputThroughASymlink(t *testing.T) {
 		"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\n"+
 			"configMapGenerator:\n- name: demo\n  files:\n  - ../../external/data.txt\n"), 0o600))
 
-	scoped, err := scanRenderScope(root, "apps/demo")
-	require.ErrorIs(t, err, errThroughSymlink)
+	scoped, err := scanRenderScope(viewOfDir(t, root), "apps/demo")
+	require.NoError(t, err)
+	require.Error(t, scoped.view.graph.Render("apps/demo").Err, "the build does not find the input")
 	for _, file := range scoped.scan.InputFiles {
 		assert.NotEqual(t, "SYNTHETIC-OUTSIDE-CONTENT", string(file.Content), file.Path)
 	}
@@ -73,6 +76,7 @@ func TestFlush_RefusesASpecPathUnderASymlink(t *testing.T) {
 	outside := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(outside, "target"), 0o750))
 	require.NoError(t, os.Symlink(outside, filepath.Join(root, "linked")))
+	stageWorktree(t, worktree)
 
 	writer := newContentWriter(types.SensitiveResourcePolicy{})
 	gate := &BranchWorker{contentWriter: writer}
@@ -145,20 +149,24 @@ func TestBootstrap_RefusesAPathThroughASymlink(t *testing.T) {
 
 // A .gittargetignore that is a symlink is not read: its target may be anywhere the process can reach.
 // The folder scan refuses the link itself as a foreign symlink.
-func TestLoadWorktreeGitTargetIgnore_DoesNotFollowASymlink(t *testing.T) {
+func TestScanSubtree_DoesNotFollowAGitTargetIgnoreSymlink(t *testing.T) {
 	outside := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(outside, "ignore"), []byte("*.yaml\n"), 0o600))
 	base := t.TempDir()
 	require.NoError(t, os.Symlink(filepath.Join(outside, "ignore"),
 		filepath.Join(base, manifestanalyzer.GitTargetIgnoreFileName)))
 
-	matcher, issues := loadWorktreeGitTargetIgnore(base)
-	assert.Nil(t, matcher, "the link's target was not read")
-	assert.Empty(t, issues)
+	scan, err := viewOfDir(t, base).scanSubtree("")
+	require.NoError(t, err)
+	assert.Nil(t, scan.Ignore, "the link's target was not read")
+	assert.Empty(t, scan.IgnoreIssues)
+	require.Len(t, scan.Foreign, 1)
+	assert.Equal(t, manifestanalyzer.ForeignSymlink, scan.Foreign[0].Kind)
 
 	require.NoError(t, os.Remove(filepath.Join(base, manifestanalyzer.GitTargetIgnoreFileName)))
 	require.NoError(t, os.WriteFile(filepath.Join(base, manifestanalyzer.GitTargetIgnoreFileName),
 		[]byte("*.yaml\n"), 0o600))
-	matcher, _ = loadWorktreeGitTargetIgnore(base)
-	assert.NotNil(t, matcher, "a regular ignore file is read")
+	scan, err = viewOfDir(t, base).scanSubtree("")
+	require.NoError(t, err)
+	assert.NotNil(t, scan.Ignore, "a regular ignore file is read")
 }

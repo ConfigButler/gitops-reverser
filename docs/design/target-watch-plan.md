@@ -265,12 +265,11 @@ What is missing is a producer. The only place a `ResyncRequest` is constructed
 today always sets a scope, so the whole-target branch is reachable code with no
 caller.
 
-**The walk itself is already paid for.** The branch worker holds no resident
-index of the repository; it keeps a checked-out worktree, and every write batch
-already walks the whole GitTarget subtree with `scanWorktreeSubtree` and rebuilds
-the manifest store from it. A sweep therefore costs about what an ordinary write
-batch costs on the Git side. The new expense is the union gather from the
-cluster, not the file walk.
+**The walk itself is already paid for.** The branch worker holds the dependency
+graph of its tree in memory, and every write batch already reads the whole
+GitTarget subtree from it (`scanRenderScope`) and rebuilds the manifest store. A
+sweep therefore costs about what an ordinary write batch costs on the Git side.
+The new expense is the union gather from the cluster, not the file walk.
 
 ### The guard everything rests on
 

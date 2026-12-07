@@ -529,7 +529,7 @@ func TestOverlayAuthors_DeletePatch_RefusesOnPathCollision(t *testing.T) {
 func newTestWriteBatch(t *testing.T) *writeBatch {
 	t.Helper()
 	writer := newContentWriter(types.SensitiveResourcePolicy{})
-	return newWriteBatch(context.Background(), writer, nil, manifestanalyzer.FolderScan{}, nil, namespacePolicy{}, "")
+	return newWriteBatch(context.Background(), writer, nil, renderScopeResult{}, nil, namespacePolicy{})
 }
 
 func TestAppendYAMLDocument(t *testing.T) {

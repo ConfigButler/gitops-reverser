@@ -106,11 +106,15 @@ func TestTreeRenderer_RenderRecorded(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, objects, len(want), dir)
 		assert.Equal(t, want[0].Object, objects[0].Object, dir)
-		if dir == "prod" {
-			require.NotNil(t, objects[0].Overrides)
-			assert.Equal(t, want[0].Overrides, objects[0].Overrides, "the tag is attributed as Render attributes it")
-		} else {
-			assert.Nil(t, objects[0].Overrides, "a build that reads no dyed kustomization is not dyed")
+		require.NotNil(t, objects[0].Overrides, dir)
+		assert.Equal(t, want[0].Overrides, objects[0].Overrides, "%s: attributed as Render attributes it", dir)
+		if dir == "plain" {
+			// A build that reads no dyed kustomization is not dyed again: it carries its render and
+			// no entry.
+			require.NotEmpty(t, objects[0].Overrides.Images)
+			for _, image := range objects[0].Overrides.Images {
+				assert.Nil(t, image.Tag)
+			}
 		}
 	}
 

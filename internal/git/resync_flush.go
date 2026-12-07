@@ -314,8 +314,11 @@ func (w *BranchWorker) refuseUnsafeWorktree(
 	base string,
 	target ResolvedTargetMetadata,
 ) error {
-	root := worktree.Filesystem().Root()
-	scoped, err := scanRenderScope(root, base)
+	view, err := w.worktreeView(worktree)
+	if err != nil {
+		return err
+	}
+	scoped, err := scanRenderScope(view, base)
 	if err != nil {
 		return err
 	}
@@ -323,7 +326,7 @@ func (w *BranchWorker) refuseUnsafeWorktree(
 	// scan does, so the target's declared policy is carried in rather than passed as nil.
 	batch := newWriteBatch(
 		ctx, w.contentWriter, w.mapperForCluster(target.SourceCluster),
-		scoped.scan, target.Placement, target.Namespaces, scoped.writeSubdir)
+		scoped, target.Placement, target.Namespaces)
 	batch.target = placementTarget{namespace: target.Namespace, name: target.Name}
 	if err := batch.refusal(); err != nil {
 		return err
@@ -445,7 +448,11 @@ func (w *BranchWorker) resyncBatch(
 	target ResolvedTargetMetadata,
 ) (*writeBatch, resyncScoped, error) {
 	root := worktree.Filesystem().Root()
-	scoped, err := scanRenderScope(root, base)
+	view, err := w.worktreeView(worktree)
+	if err != nil {
+		return nil, resyncScoped{}, err
+	}
+	scoped, err := scanRenderScope(view, base)
 	if err != nil {
 		return nil, resyncScoped{}, err
 	}
@@ -454,10 +461,9 @@ func (w *BranchWorker) resyncBatch(
 		ctx,
 		w.contentWriter,
 		w.mapperForCluster(target.SourceCluster),
-		scoped.scan,
+		scoped,
 		target.Placement,
 		target.Namespaces,
-		scoped.writeSubdir,
 	)
 	// The resync's events are synthesised from the desired snapshot and carry no GitTarget
 	// identity of their own, so the placement metrics take it from the resolved metadata. A

@@ -40,8 +40,7 @@ The operator is intentionally the opposite of Argo/Flux — it does not scan a
 repo to find apps. A `GitTarget` is told **exactly one** subtree:
 `spec.path` is required, `MinLength=1`, has no default, and is immutable
 (`api/v1alpha3/gittarget_types.go`); every scan is hard-scoped to
-`filepath.Join(root, spec.path)` (`scanWorktreeSubtree`,
-`internal/git/plan_flush.go`); and overlap between `GitTarget`s is actively
+`spec.path` (`scanSubtree`, `internal/git/tree_view.go`); and overlap between `GitTarget`s is actively
 refused to preserve one-owner-per-folder (`checkForConflicts`,
 `internal/controller/gittarget_path_overlap.go`).
 

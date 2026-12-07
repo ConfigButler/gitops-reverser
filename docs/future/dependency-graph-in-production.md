@@ -1,9 +1,9 @@
 # The dependency graph in production: implementation plan
 
 Status: plan, 2026-12-07. Step 0 is built: the package draws the graph by pieces, and an update
-costs what its change reaches. Nothing on the production path uses the graph yet. The package is
+costs what its change reaches. Step 1 is built: the writer plans over the graph. The package is
 [internal/depgraph](../../internal/depgraph/graph.go), with the API, rules and evidence described
-in [Spike 2.0](spike-2-0-dependency-graph.md). Steps 1 to 6 are to be built.
+in [Spike 2.0](spike-2-0-dependency-graph.md). Steps 2 to 6 are to be built.
 
 ## The short answer
 
@@ -183,62 +183,47 @@ output; all 39 faults are caught.
 
 ### Step 1: the worker owns the graph, and the writer reads through it
 
-This is the step that removes the repeated folder walks.
+Built. This is the step that removes the repeated folder walks.
 
-Adds:
+Delivered:
 
-- `graphView` in `branchWorkerEventLoop`, built before the first decision and caught up by
-  `l.view()`.
-- `planBatch` takes its scope from the view: the files under `spec.path`, filtered by
-  `.gittargetignore`, plus `ReadScope(target)`. `renderBase` and `writeSubdir` are computed from
-  that set as today. A symlink is refused from the tree entry's mode, which Git records.
-- The `ManifestStore` for a `GitTarget` is kept on the view, keyed by the blob hashes of its scope,
-  so the layout rescan in `refresh.go` (`handleRefreshRequest`), both scans of a resync in
-  `resync_flush.go` and the footprint scan until step 3 use the one built for the flush. Every
-  caller of `scanRenderScope` moves to the view in this step.
-- The store renders through the view's renderer. `buildStore` takes the objects, the override
-  attribution, the inventory, the failures and the generated objects of each root from the
-  `TreeRenderer`, which already renders plain and dyed builds and attributes override entries.
-- Fan-in counts from `RenderRootsReading`. The refusal (`fanInPrecondition`) is unchanged. An
-  incomplete answer counts as more than one.
+- **The worker's view is its index.** `checkoutView` ([tree_view.go](../../internal/git/tree_view.go))
+  holds the graph of the tree the next commit records, and catches it up by the files whose blob
+  differs from the index: no hook per transition, and a staged bootstrap file or another folder's
+  flush in the same write is in it. A symlink or submodule is a link, never content.
+- **The scan comes from the view.** `scanRenderScope` lists the files under `spec.path` from the
+  view, classified by `ClassifyEntry` as before, and adds what the folder's builds read outside
+  it, as kustomize recorded it. The builds are those the store renders: the folder's own render
+  targets, which the view holds when they are render targets of the tree, and builds once
+  otherwise (a folder under a base another folder's overlay reads).
+- **One renderer.** The `ManifestStore` takes its builds through `WithBuilds`, from the view's
+  renderer, anchored at `renderBase`. A re-entering object (`stagedRender`) builds over a candidate
+  view, and a candidate (`planCandidate`) is planned over a view of its own, in memory.
+- **Fan-in from the graph.** `fanInPrecondition` asks `RenderRootsReading` over the whole tree.
+  An incomplete answer counts as more than one. It is incomplete only when a failing root may read
+  the file: its kustomizations name it, or one of them cannot be parsed. A plain rule (any failing
+  root anywhere) would have refused every write in a repository holding one remote base.
 
-Deletes:
+Deleted: the read-scope walk and its disk helpers in `render_scope.go` and `plan_flush.go`
+(`resolveReadScope`, `reachableTargets`, `scanWorktreeSubtree`, `loadWorktreeGitTargetIgnore`),
+the hand-listed references `KustomizationBuildRefs` and `KustomizationGeneratorInputs`, both fan-in
+signals (`ReachedByMultipleRenderRoots` with `renderRootFanIn`, and `OverridesAmbiguousAt`), the
+render loop of `renderChains`, and the scratch directory of `planCandidate`.
 
-- The read-scope walk in [render_scope.go](../../internal/git/render_scope.go): `scanRenderScope`,
-  `resolveReadScope`, `reachableTargets`, `attachGeneratorInputs` and the disk helpers they use
-  (about 330 of 404 lines). The graph's recorded reads replace a hand-followed `resources` and
-  `patches` graph; they also cover `components`, `configurations`, generators and replacements,
-  which the walk does not follow.
-- The hand-listed generator inputs in
-  [generators.go](../../internal/manifestanalyzer/generators.go): `KustomizationGeneratorInputs`,
-  `AttachGeneratorInputs` and `generatorInputSet` (about 120 lines). What a generator reads is what
-  the build read.
-- Both fan-in signals: `ReachedByMultipleRenderRoots` and `renderRootFanIn`
-  ([render_scope.go](../../internal/manifestanalyzer/render_scope.go), about 45 lines), and
-  `OverridesAmbiguousAt` with the ambiguity diagnostic of
-  [overrides.go](../../internal/manifestanalyzer/overrides.go), which counts roots per file when an
-  override entry is at stake: a file that more than one root reads is refused whether or not one
-  is.
-- The render loop of `renderChains` in
-  [override_chain.go](../../internal/manifestanalyzer/override_chain.go): the store no longer
-  renders.
-- The scratch directory of `planCandidate` and `materializeTree`: a candidate is planned over the
-  view in memory.
+Kept, unlike the earlier text: `AttachGeneratorInputs`, which decides which read file is a
+generator input from the store's own model of its generators (the entries the writer writes
+through), not from a second list; and the ambiguity diagnostic, which says the store routes no edit
+through two disagreeing chains, a fact about routing rather than a fan-in count.
 
-Behavior change: the fan-in count now sees render roots in every `GitTarget`. With one target per
-overlay, a base outside the overlay's folder is already read-only by the write jail, so nothing
-changes there. What changes is a base inside one target's folder that another target's overlay
-also reads: an in-place edit of it is now refused, where today only the footprint's "unknown
-everywhere" keeps the two targets apart. The pull request says so; there are no users to
-migrate. Where such an edit should go instead is the subject of
-[edit destinations](spike/dependency-graph-edit-destinations.md). Its proposal of a separate
-`GitTarget` for a base does not lower this count: the overlays still read the base, so a global
-count keeps refusing the write. Whether an explicit shared edit is governed by a policy of its own
-is an open decision, recorded there; this step does not depend on it.
+Behavior change: the fan-in count sees render roots in every `GitTarget`. A base inside one
+target's folder that another target's overlay also reads is no longer edited in place, where
+today only the footprint's "unknown everywhere" keeps the two targets apart. Where such an edit
+should go instead is the subject of [edit destinations](spike/dependency-graph-edit-destinations.md).
+A reference that escapes the repository, goes through a symlink or names a remote base is refused
+by the failing build, not by the walk.
 
-Gate: the existing plan, resync, refresh and render-root-scoping tests pass unchanged except for
-the cross-target fan-in case, which gets a test of its own. The corpus layout tests produce the
-same scans, and the store's override chains equal today's for every fixture.
+Not done yet, and needed before the pull request is ready: the store kept on the view by the blob
+hashes of its scope, the update latency metric, and the fresh build measured at 20,000 files.
 
 ### Step 2: verification through `Settle`
 
@@ -449,7 +434,7 @@ runs Flux's code and follows Argo CD's repo server, and shares no helper with th
 | [footprint.go](../../internal/git/footprint.go) | ~600 of 693 | 3 | A violation type for the check before commit |
 | [window_admission.go](../../internal/git/window_admission.go) | ~200 of 300 | 3 | Admission, close and fall-back mechanics |
 | [git/render_scope.go](../../internal/git/render_scope.go) | ~330 of 404 | 1 | Re-keying a scan under `renderBase` |
-| [manifestanalyzer/render_scope.go](../../internal/manifestanalyzer/render_scope.go) | ~45 of 57 | 1 | `IsRemoteBaseEntry` |
+| `manifestanalyzer/render_scope.go` | 57 of 57 | 1 | Nothing: the file is gone |
 | [generators.go](../../internal/manifestanalyzer/generators.go) | ~120 of 268 | 1 | The generator entries the writer writes through |
 | `OverridesAmbiguousAt` and the ambiguity diagnostic in [overrides.go](../../internal/manifestanalyzer/overrides.go) | ~40 | 1 | Override chains per document |
 | The render loop of `renderChains` in [override_chain.go](../../internal/manifestanalyzer/override_chain.go) | ~40 | 1 | Chains read from the view's renders |

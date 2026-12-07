@@ -168,29 +168,6 @@ func parseKustomization(content []byte, path string, tree map[string][]byte) (*k
 	return doc, out
 }
 
-// KustomizationBuildRefs returns the local files a kustomization loads: its resources+bases graph
-// entries and its patch `path:` files, relative to its own directory. Remote and inline entries
-// name no local file, so they are omitted.
-//
-// The live writer follows these to resolve the exact files an overlay reads from OUTSIDE its
-// spec.path, so render-root scoping pulls in only what kustomize would load, never a whole sibling
-// directory. See docs/design/support-boundary/render-root-scoping.md §4.
-func KustomizationBuildRefs(content []byte) ([]string, []string, bool) {
-	var k kustypes.Kustomization
-	if err := k.Unmarshal(content); err != nil {
-		return nil, nil, false
-	}
-	k.FixKustomization()
-	resources := trimmedEntries(k.Resources)
-	var patches []string
-	for _, p := range k.Patches {
-		if patchPath := strings.TrimSpace(p.Path); patchPath != "" {
-			patches = append(patches, patchPath)
-		}
-	}
-	return resources, patches, true
-}
-
 // patchRefusals names every patch entry the operator will not tolerate. See the feature constants
 // for why each shape is its own answer rather than a generic "unsupported".
 func patchRefusals(entries []kustypes.Patch, dir string, tree map[string][]byte) []string {

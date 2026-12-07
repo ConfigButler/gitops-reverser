@@ -6,12 +6,11 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"os"
 	"path"
-	"path/filepath"
 	"sort"
 
 	"github.com/ConfigButler/gitops-reverser/api/v1alpha3"
+	"github.com/ConfigButler/gitops-reverser/internal/git/manifestedit"
 	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 )
 
@@ -24,7 +23,7 @@ import (
 // A candidate is planned by the code a commit is planned by (planBatch) and passes the checks a
 // commit passes (writeBatch.preconditions), so a candidate that differs from its commit is a bug in
 // neither the candidate nor the commit but in this boundary. It never touches the checkout: the
-// tree is copied into a scratch directory, planned there, and the directory removed.
+// tree is planned over a view of its own, in memory.
 //
 // Not covered yet, and so outside what a candidate may claim: the bootstrap files a folder's first
 // commit adds (staged outside the batch), and encrypted types (their bytes are new on every
@@ -52,7 +51,7 @@ type candidateOptions struct {
 	pruneMode  v1alpha3.PruneMode
 }
 
-// planCandidate plans events for the GitTarget at base over tree, in a scratch directory.
+// planCandidate plans events for the GitTarget at base over tree, in memory.
 func (w *BranchWorker) planCandidate(
 	ctx context.Context,
 	tree plannedTree,
@@ -60,19 +59,18 @@ func (w *BranchWorker) planCandidate(
 	events []Event,
 	opts candidateOptions,
 ) (candidate, error) {
-	root, err := os.MkdirTemp("", "gitops-reverser-candidate-*")
-	if err != nil {
-		return candidate{}, err
-	}
-	defer func() { _ = os.RemoveAll(root) }()
-	if err := materializeTree(root, tree); err != nil {
-		return candidate{}, err
+	files := make([]manifestedit.FileContent, 0, len(tree))
+	for rel, content := range tree {
+		if escapesRoot(cleanSlash(rel)) || path.IsAbs(rel) {
+			return candidate{}, fmt.Errorf("tree path %q escapes the tree", rel)
+		}
+		files = append(files, manifestedit.FileContent{Path: cleanSlash(rel), Content: content})
 	}
 	pruneMode := opts.pruneMode
 	if pruneMode == "" {
 		pruneMode = v1alpha3.PruneOnEvent
 	}
-	planned, err := w.planBatch(ctx, root, base, events, opts.policy, opts.namespaces, pruneMode, nil)
+	planned, err := w.planBatch(ctx, viewOfFiles(files), base, events, opts.policy, opts.namespaces, pruneMode, nil)
 	if err != nil {
 		return candidate{}, err
 	}
@@ -103,21 +101,4 @@ func (w *BranchWorker) planCandidate(
 	}
 	sort.Strings(out.reads)
 	return out, nil
-}
-
-// materializeTree writes tree under root.
-func materializeTree(root string, tree plannedTree) error {
-	for rel, content := range tree {
-		if escapesRoot(cleanSlash(rel)) || filepath.IsAbs(rel) {
-			return fmt.Errorf("tree path %q escapes the tree", rel)
-		}
-		full := filepath.Join(root, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(full), 0o750); err != nil {
-			return err
-		}
-		if err := os.WriteFile(full, content, 0o600); err != nil {
-			return err
-		}
-	}
-	return nil
 }

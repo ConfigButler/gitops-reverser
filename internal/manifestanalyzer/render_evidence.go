@@ -283,14 +283,15 @@ func (r *TreeRenderer) Render(dir string) ([]RenderedEvidence, error) {
 	if err != nil {
 		return nil, err
 	}
-	return r.attributed(dir, objects), nil
+	return r.attributed(dir, objects, true), nil
 }
 
 // attributed is the evidence of a plain build of dir, with the images: and replicas: values the
-// dyed build attributes.
-func (r *TreeRenderer) attributed(dir string, objects []renderedObject) []RenderedEvidence {
-	var attribution map[chainKey]*RenderedOverrides
-	if len(r.dye.replace) > 0 {
+// dyed build attributes. With nothing dyed, or dyed nothing the build reads, the dyed build is
+// the plain one, and is not run: each object then carries its render and no entry.
+func (r *TreeRenderer) attributed(dir string, objects []renderedObject, readsDye bool) []RenderedEvidence {
+	attribution := attributeRoot(objects, objects, nil, r.dye)
+	if readsDye && len(r.dye.replace) > 0 {
 		dyed, dyeErr := r.render(dir, r.dye.replace)
 		attribution = attributeRoot(objects, dyed, dyeErr, r.dye)
 	}

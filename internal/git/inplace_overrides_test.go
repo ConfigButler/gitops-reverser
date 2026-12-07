@@ -211,7 +211,13 @@ func TestApplyOverrideEdits_SkipLeavesBuffersUntouched(t *testing.T) {
 		{Path: "kustomization.yaml", Content: []byte(kust)},
 	}}
 	wb := newWriteBatch(
-		context.Background(), newContentWriter(types.SensitiveResourcePolicy{}), nil, scan, nil, namespacePolicy{}, "")
+		context.Background(),
+		newContentWriter(types.SensitiveResourcePolicy{}),
+		nil,
+		renderScopeResult{scan: scan},
+		nil,
+		namespacePolicy{},
+	)
 
 	fieldMissing := manifestanalyzer.OverrideEdit{
 		KustomizationPath: "kustomization.yaml",

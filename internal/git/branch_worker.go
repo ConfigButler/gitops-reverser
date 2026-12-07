@@ -332,6 +332,10 @@ type BranchWorker struct {
 	// admission check compares it with the current one. Protected by repoMu.
 	pushCycleRootGen uint64
 
+	// view is the dependency graph of the tree the checkout's index held when a decision last asked
+	// for it (checkoutView). Protected by repoMu.
+	view *treeView
+
 	// firsts surfaces the first successful commit and push at default verbosity.
 	firsts branchWorkerLogFirsts
 

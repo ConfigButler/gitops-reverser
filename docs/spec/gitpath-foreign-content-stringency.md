@@ -13,7 +13,7 @@
 >   `isBenignPassenger` — the closed benign-passenger set added 2026-07-15 under D-foreign-7).
 > - **Scan wiring** — `collectFiles`
 >   ([analyzer.go](../../internal/manifestanalyzer/analyzer.go)) and the writer's
->   `scanWorktreeSubtree` ([plan_flush.go](../../internal/git/plan_flush.go)) both produce a
+>   `scanSubtree` ([tree_view.go](../../internal/git/tree_view.go)) both produce a
 >   `FolderScan` carrying foreign entries + the matcher; the store carries them to the gate.
 > - **New refusals** — `IssueForeignFile` / `IssueForeignSymlink` / `IssueForeignSubmodule` /
 >   `IssueIgnoreShadowsManaged` in [acceptance.go](../../internal/manifestanalyzer/acceptance.go),

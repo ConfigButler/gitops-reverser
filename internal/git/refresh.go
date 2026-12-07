@@ -398,8 +398,12 @@ func (w *BranchWorker) rescanLayoutForTarget(ctx context.Context, req *RefreshRe
 		w.Log.V(1).Info("Refresh could not re-read the folder", "error", err.Error())
 		return
 	}
-	root := worktree.Filesystem().Root()
-	scoped, err := scanRenderScope(root, req.Path)
+	view, err := w.checkoutView(repo)
+	if err != nil {
+		w.Log.V(1).Info("Refresh could not re-read the folder", "error", err.Error())
+		return
+	}
+	scoped, err := scanRenderScope(view, req.Path)
 	if err != nil {
 		w.Log.V(1).Info("Refresh could not re-read the folder", "error", err.Error())
 		return
@@ -407,8 +411,7 @@ func (w *BranchWorker) rescanLayoutForTarget(ctx context.Context, req *RefreshRe
 	// The local mapper, deliberately, even for a target mirroring a remote cluster: what is
 	// resolved here is the folder's SHAPE, which is decided by the kustomizations in it and not
 	// by any cluster's type catalog.
-	batch := newWriteBatch(
-		ctx, w.contentWriter, w.mapper, scoped.scan, nil, namespacePolicy{}, scoped.writeSubdir)
+	batch := newWriteBatch(ctx, w.contentWriter, w.mapper, scoped, nil, namespacePolicy{})
 	batch.target = placementTarget{name: req.Target.Name, namespace: req.Target.Namespace}
 	if err := batch.refusal(); err != nil {
 		var refused *manifestanalyzer.AcceptanceRefusedError

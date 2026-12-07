@@ -725,6 +725,7 @@ func TestIncomingCommit_KustomizationLeavingOutTheFileChangesTheWindow(t *testin
 func TestPlannedView_HoldsRootsNoTargetNames(t *testing.T) {
 	h := newPairHarness(t, frontendBaseTarget, frontendOverlayTarget)
 	tree := baseOverlayTree("")
+	delete(tree, "apps/frontend/overlays/production/kustomization.yaml")
 	tree["apps/frontend/overlays/staging/kustomization.yaml"] = []byte("apiVersion: kustomize.config.k8s.io/v1beta1\n" +
 		"kind: Kustomization\nnamespace: staging\nresources:\n  - ../../base\n")
 	cand, err := h.plan(tree, frontendBaseTarget,
@@ -732,6 +733,32 @@ func TestPlannedView_HoldsRootsNoTargetNames(t *testing.T) {
 	require.NoError(t, err)
 	eff := effect(h.view(tree), h.view(cand.tree))
 	assert.Contains(t, eff, "tree#apps/frontend/overlays/staging|Deployment.apps|staging|web")
+}
+
+// The fan-in of a file counts the render roots of the whole tree, whichever GitTarget's folder they
+// are in: a base that one target writes and two overlays read is not edited in place, though no
+// root under the base's own folder reads it twice.
+func TestPlanCandidate_RefusesABaseTwoOverlaysElsewhereRead(t *testing.T) {
+	h := newPairHarness(t, frontendBaseTarget, frontendOverlayTarget)
+	tree := baseOverlayTree("")
+	_, err := h.plan(
+		tree,
+		frontendBaseTarget,
+		[]Event{deploymentEventIn("frontend-base", "ghcr.io/example/podinfo:6.5.0")},
+	)
+	require.NoError(t, err, "one overlay reads the base: a fan-in of one")
+
+	tree["apps/frontend/overlays/staging/kustomization.yaml"] = []byte("apiVersion: kustomize.config.k8s.io/v1beta1\n" +
+		"kind: Kustomization\nnamespace: staging\nresources:\n  - ../../base\n")
+	_, err = h.plan(
+		tree,
+		frontendBaseTarget,
+		[]Event{deploymentEventIn("frontend-base", "ghcr.io/example/podinfo:6.5.0")},
+	)
+	var refused *manifestanalyzer.AcceptanceRefusedError
+	require.ErrorAs(t, err, &refused)
+	assert.Equal(t, manifestanalyzer.IssueWriteFanIn, refused.Issues[0].Kind)
+	assert.Equal(t, "deployment.yaml", refused.Issues[0].Path)
 }
 
 // --- Isolation and parity ----------------------------------------------------------------------
@@ -805,22 +832,6 @@ func BenchmarkPlanCandidate(b *testing.B) {
 					}
 				}
 			})
-		}
-	}
-}
-
-// BenchmarkMaterializeTree measures the scratch copy alone, the part of a candidate
-// a plan that reads an in-memory tree would not pay.
-func BenchmarkMaterializeTree(b *testing.B) {
-	tree := plannedTree{}
-	for i := range 1000 {
-		name := fmt.Sprintf("cm-%04d", i)
-		tree["apps/web/"+name+".yaml"] = []byte(configMapDoc("web", name, map[string]string{"size": "small"}))
-	}
-	for b.Loop() {
-		root := b.TempDir()
-		if err := materializeTree(root, tree); err != nil {
-			b.Fatal(err)
 		}
 	}
 }

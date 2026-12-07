@@ -385,7 +385,8 @@ func (l *branchWorkerEventLoop) buildFootprintIndex(
 	}
 	mapper := l.w.mapperForCluster(clusterIDForEvents(events))
 	ix.store = manifestanalyzer.BuildStoreFromScan(l.w.ctx, scoped.scan, mapper, manifestanalyzer.WriterAllowlist(),
-		manifestanalyzer.WithDeclaredNamespace(md.Namespaces.declaredNamespace()))
+		manifestanalyzer.WithDeclaredNamespace(md.Namespaces.declaredNamespace()),
+		manifestanalyzer.WithBuilds(scoped.builds()))
 	for _, k := range ix.store.Kustomizations {
 		if k.Unsupported {
 			return ix.unknownInFolder("the folder holds a kustomization the writer does not model")
@@ -399,15 +400,20 @@ func (l *branchWorkerEventLoop) buildFootprintIndex(
 	return ix
 }
 
-// scanFolder scans the folder at base as the write plan does. A folder that does not exist yet, as
-// before a GitTarget's first commit, holds nothing and reads nothing.
+// scanFolder scans the folder at base as the write plan does, over the checkout's view. A folder
+// that does not exist yet, as before a GitTarget's first commit, holds nothing and reads nothing.
 func (l *branchWorkerEventLoop) scanFolder(root, base string) (renderScopeResult, error) {
 	l.w.repoMu.Lock()
 	defer l.w.repoMu.Unlock()
-	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(base))); errors.Is(err, os.ErrNotExist) {
-		return renderScopeResult{renderBase: base}, nil
+	repo, err := gogit.PlainOpen(root)
+	if err != nil {
+		return renderScopeResult{}, err
 	}
-	return scanRenderScope(root, base)
+	view, err := l.w.checkoutView(repo)
+	if err != nil {
+		return renderScopeResult{}, err
+	}
+	return scanRenderScope(view, base)
 }
 
 // generatorReadsOutside reports whether a configMapGenerator input, relative to the folder, is

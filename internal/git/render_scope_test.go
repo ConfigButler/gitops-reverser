@@ -149,7 +149,7 @@ func TestScanRenderScope_ResolvesOverlayBase(t *testing.T) {
 	root := worktree.Filesystem().Root()
 	seedOverlayWorktree(t, root)
 
-	scoped, err := scanRenderScope(root, overlayGitPath)
+	scoped, err := scanRenderScope(viewOfDir(t, root), overlayGitPath)
 	require.NoError(t, err)
 
 	assert.Equal(t, "apps/frontend", scoped.renderBase, "renderBase is the common ancestor of the overlay and its base")
@@ -176,7 +176,7 @@ func TestScanRenderScope_SelfContainedIsIdentity(t *testing.T) {
 	root := worktree.Filesystem().Root()
 	seedOverridesWorktree(t, root) // kustomization + apps/deployment.yaml, all in-subtree
 
-	scoped, err := scanRenderScope(root, "")
+	scoped, err := scanRenderScope(viewOfDir(t, root), "")
 	require.NoError(t, err)
 	assert.Empty(t, scoped.renderBase)
 	assert.Empty(t, scoped.writeSubdir)
@@ -245,7 +245,8 @@ func TestPlanFlush_Overlay_BaseFieldEditRefused(t *testing.T) {
 }
 
 // A base reference that climbs above the repository root is refused: the operator never reads
-// outside the repository it manages.
+// outside the repository it manages. The view holds nothing above the root, so the build fails,
+// reads nothing outside the folder, and the folder is refused.
 func TestScanRenderScope_RefusesBaseEscapingRepoRoot(t *testing.T) {
 	worktree := newWorktreeForTest(t)
 	root := worktree.Filesystem().Root()
@@ -255,9 +256,14 @@ func TestScanRenderScope_RefusesBaseEscapingRepoRoot(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o750))
 	require.NoError(t, os.WriteFile(full, []byte(kust), 0o600))
 
-	_, err := scanRenderScope(root, "app")
-	require.Error(t, err, "a base escaping the repository root must be refused")
-	assert.Contains(t, err.Error(), "escapes the repository root")
+	scoped, err := scanRenderScope(viewOfDir(t, root), "app")
+	require.NoError(t, err)
+	assert.Equal(t, "app", scoped.renderBase, "nothing outside the folder is read")
+	stageWorktree(t, worktree)
+	gate := &BranchWorker{contentWriter: newContentWriter(types.SensitiveResourcePolicy{})}
+	var refused *manifestanalyzer.AcceptanceRefusedError
+	require.ErrorAs(t, gate.refuseUnsafeWorktree(context.Background(), worktree, "app", ResolvedTargetMetadata{}),
+		&refused, "a base escaping the repository root must be refused")
 }
 
 func deploymentAndConfigMapMapper() typeset.Lookup {
@@ -333,7 +339,7 @@ func TestScanRenderScope_DualKustomizationFilesImportedBoth(t *testing.T) {
 	write("apps/frontend/base/kustomization.yml", k)
 	write("apps/frontend/base/deployment.yaml", overlayBaseDeploymentYAML)
 
-	scoped, err := scanRenderScope(root, "apps/frontend/overlays/production")
+	scoped, err := scanRenderScope(viewOfDir(t, root), "apps/frontend/overlays/production")
 	require.NoError(t, err)
 	got := map[string]bool{}
 	for _, f := range scoped.scan.YAMLFiles {
@@ -364,7 +370,7 @@ func TestScanRenderScope_DoesNotFollowKustomizationSymlink(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "apps/frontend/base"), 0o750))
 	require.NoError(t, os.Symlink(outside, filepath.Join(root, "apps/frontend/base/kustomization.yaml")))
 
-	scoped, err := scanRenderScope(root, "apps/frontend/overlays/production")
+	scoped, err := scanRenderScope(viewOfDir(t, root), "apps/frontend/overlays/production")
 	require.NoError(t, err)
 	for _, f := range scoped.scan.YAMLFiles {
 		assert.NotContains(t, string(f.Content), "SECRET-OUTSIDE-WORKTREE",
@@ -392,7 +398,7 @@ func TestScanRenderScope_TransitiveBaseAndForeignRekey(t *testing.T) {
 		"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\n"+
 			"namespace: production\nresources:\n  - ../../base\n")
 	write("apps/frontend/overlays/production/notes.txt", "operator note, not a manifest\n")
-	// A .yml (not .yaml) base kustomization, so readKustomization's fallback name is exercised.
+	// A .yml (not .yaml) base kustomization: kustomize reads it, so the read scope holds it.
 	write("apps/frontend/base/kustomization.yml",
 		"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\n"+
 			"resources:\n  - deployment.yaml\n  - ../shared\n")
@@ -403,7 +409,7 @@ func TestScanRenderScope_TransitiveBaseAndForeignRekey(t *testing.T) {
 	write("apps/frontend/shared/configmap.yaml",
 		"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: shared\ndata:\n  k: v\n")
 
-	scoped, err := scanRenderScope(root, "apps/frontend/overlays/production")
+	scoped, err := scanRenderScope(viewOfDir(t, root), "apps/frontend/overlays/production")
 	require.NoError(t, err)
 	assert.Equal(t, "apps/frontend", scoped.renderBase, "renderBase climbs to the ancestor of both bases")
 	assert.Equal(t, "overlays/production", scoped.writeSubdir)
@@ -449,7 +455,7 @@ func TestScanRenderScope_ExternalResourceFile(t *testing.T) {
 	write("apps/frontend/shared/extra.yaml",
 		"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: extra\ndata:\n  k: v\n")
 
-	scoped, err := scanRenderScope(root, "apps/frontend/overlays/production")
+	scoped, err := scanRenderScope(viewOfDir(t, root), "apps/frontend/overlays/production")
 	require.NoError(t, err)
 	assert.Equal(t, "apps/frontend", scoped.renderBase)
 
@@ -486,7 +492,7 @@ func TestScanRenderScope_UnrelatedBaseContentNotPulled(t *testing.T) {
 	write("apps/frontend/base/experimental/cm.yaml",
 		"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: exp\ndata:\n  k: v\n")
 
-	scoped, err := scanRenderScope(root, "apps/frontend/overlays/production")
+	scoped, err := scanRenderScope(viewOfDir(t, root), "apps/frontend/overlays/production")
 	require.NoError(t, err)
 	for _, f := range scoped.scan.YAMLFiles {
 		assert.NotContains(t, f.Path, "experimental",
@@ -494,9 +500,9 @@ func TestScanRenderScope_UnrelatedBaseContentNotPulled(t *testing.T) {
 	}
 }
 
-// A remote base is skipped when resolving read scope — it is refused before any build, never a
-// directory to scan — while a local base beside it is still followed.
-func TestScanRenderScope_SkipsRemoteBase(t *testing.T) {
+// A remote base is refused before the build reads anything, so the read scope is the folder alone,
+// and the folder is refused.
+func TestScanRenderScope_RemoteBaseReadsNothing(t *testing.T) {
 	worktree := newWorktreeForTest(t)
 	root := worktree.Filesystem().Root()
 	write := func(rel, content string) {
@@ -512,10 +518,15 @@ func TestScanRenderScope_SkipsRemoteBase(t *testing.T) {
 		"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - deployment.yaml\n")
 	write("apps/frontend/base/deployment.yaml", overlayBaseDeploymentYAML)
 
-	scoped, err := scanRenderScope(root, "apps/frontend/overlays/production")
-	require.NoError(t, err, "a remote base is skipped, not an error")
-	assert.Equal(t, "apps/frontend", scoped.renderBase)
-	assert.Equal(t, "overlays/production", scoped.writeSubdir)
+	scoped, err := scanRenderScope(viewOfDir(t, root), "apps/frontend/overlays/production")
+	require.NoError(t, err, "a remote base is no scan error")
+	assert.Equal(t, "apps/frontend/overlays/production", scoped.renderBase)
+	assert.Empty(t, scoped.writeSubdir)
+	stageWorktree(t, worktree)
+	gate := &BranchWorker{contentWriter: newContentWriter(types.SensitiveResourcePolicy{})}
+	var refused *manifestanalyzer.AcceptanceRefusedError
+	require.ErrorAs(t, gate.refuseUnsafeWorktree(context.Background(), worktree,
+		"apps/frontend/overlays/production", ResolvedTargetMetadata{}), &refused)
 }
 
 // The path helpers underpinning the re-root: common-ancestor, relative-under, and the
@@ -547,7 +558,7 @@ func TestRenderScopePathHelpers(t *testing.T) {
 // override entries at stake anywhere — is refused for in-place editing. The former check only
 // fired on override ambiguity, so this shared-base field write-through is exactly the hole
 // render-root scoping closes. spec.path is the common parent, so the shared base is in scope
-// and only ReachedByMultipleRenderRoots (not OverridesAmbiguousAt) can catch it.
+// and only the count of the roots that read it can catch it.
 func TestFanInPrecondition_RefusesSharedBaseWriteThroughWithoutOverrides(t *testing.T) {
 	writer := newContentWriter(types.SensitiveResourcePolicy{})
 	worktree := newWorktreeForTest(t)
