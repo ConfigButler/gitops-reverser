@@ -408,6 +408,12 @@ spec:
                     required:
                     - name
                     type: object
+                  path:
+                    description: |-
+                      Path is the Kustomization's spec.path as written: the folder of the
+                      repository it applies. Where the repository declares a Kustomization of
+                      this name once per cluster, it tells which declaration this cluster runs.
+                    type: string
                   url:
                     description: URL is the GitRepository's spec.url.
                     type: string

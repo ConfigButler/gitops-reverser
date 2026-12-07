@@ -372,6 +372,11 @@ spec:
                   an eligible GitTarget names this ArgoCDClaim, and that GitTarget must write
                   the repository it syncs, on the branch its targetRevision names.
                 properties:
+                  path:
+                    description: |-
+                      Path is the Application's spec.source.path as written: the folder of the
+                      repository it syncs.
+                    type: string
                   repoURL:
                     description: RepoURL is the Application's spec.source.repoURL.
                     type: string
