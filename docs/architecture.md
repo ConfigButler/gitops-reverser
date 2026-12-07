@@ -813,10 +813,10 @@ flowchart TD
     OURS -->|yes| DROP["Nothing to do"]
     OURS -->|"no, or cannot tell"| SEEN["Applier is behind"]
     SEEN --> PENDING{"Open window or<br/>pending writes?"}
-    PENDING -->|yes| FLUSH["Close the window, publish the pending writes at once:<br/>a rejected push fetches and replays them onto the foreign commit"]
+    PENDING -->|yes| FLUSH["Close the windows the apply overwrites, publish the pending writes at once:<br/>a rejected push fetches and replays them onto the foreign commit"]
     FLUSH --> FLUSHED
     PENDING -->|no| FLUSHED["Flushed: every write decided<br/>before the apply came due is published"]
-    FLUSHED --> REQ["Apply request to every applier on the branch,<br/>naming the tip, reason ForeignCommit"]
+    FLUSHED --> REQ["Apply request to every applier the commit reaches,<br/>naming the tip, reason ForeignCommit"]
 
     style DROP fill:#eeeeee,stroke:#9e9e9e
     style REQ fill:#fff3e0,stroke:#ff9800
@@ -825,8 +825,12 @@ flowchart TD
 A delivery is handled on the worker's own queue, so it is never judged while a push is in flight:
 the push has recorded its commit before the delivery is read. A rollback onto one of the worker's
 older commits is foreign, because the advertisement names a tip other than the last one observed.
-A delivery also closes the open commit window, unless a `CommitRequest` holds it, so its
-publication finds the move.
+On a busy branch a delivery fetches the commit without resetting the checkout, and the dependency
+graph says what it changes (`internal/git/incoming.go`): the appliers whose deployers the move from
+the last observed tip reaches are behind, and the open windows whose edits one of them would
+overwrite close, unless a `CommitRequest` holds them, so their publication finds the move. The
+other windows stay open. A move the worker cannot fetch or the graph cannot follow makes every
+applier behind and closes every window.
 
 A Git-side push usually reaches the worker through the flush itself: the push of the pending writes
 is rejected, the fetch finds a commit the worker did not push, the pending writes' decided actions

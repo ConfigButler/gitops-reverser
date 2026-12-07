@@ -1,0 +1,320 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package git
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/fluxcd/pkg/apis/meta"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
+	itypes "github.com/ConfigButler/gitops-reverser/internal/types"
+)
+
+// Commits arriving from the remote while the branch is busy (incoming.go), driven in a worker over a
+// real Git server: two GitTargets, teams/a and teams/b, each naming a FluxClaim that observed the
+// Kustomization it holds applying this repository, declared in clusters/kind/sync.yaml.
+
+// teamsFixture is a worker serving GitTargets team-a (teams/a) and team-b (teams/b), whose claims
+// hold the Kustomizations kustomizations names, and an outside clone to push from.
+type teamsFixture struct {
+	*echoFixture
+
+	requester *recordingRequester
+}
+
+// teamsKustomization is one Kustomization of the fixture's tree: its name, the folder it applies, and
+// the GitTargets whose claims hold it.
+type teamsKustomization struct {
+	name, path string
+	targets    []string
+}
+
+func teamFile(target, name string) string {
+	return "teams/" + strings.TrimPrefix(target, "team-") + "/default/configmaps/" + name + ".yaml"
+}
+
+// teamEvent is a live update of the ConfigMap name of target to value, by author.
+func teamEvent(target, author, name, value string) Event {
+	event := configMapTargetEvent(name, author, target)
+	event.Operation = string(itypes.OperationUpdate)
+	event.Object.Object["data"] = map[string]any{"key": value}
+	return event
+}
+
+func newTeamsFixture(t *testing.T, slug string, kustomizations ...teamsKustomization) *teamsFixture {
+	t.Helper()
+	files := map[string]string{
+		teamFile("team-a", "x"):  echoDocument("x", "x1"),
+		teamFile("team-a", "z"):  echoDocument("z", "z1"),
+		teamFile("team-b", "b1"): echoDocument("b1", "b10"),
+		teamFile("team-b", "b2"): echoDocument("b2", "b20"),
+	}
+	f := newEchoFixtureWith(t, slug, configv1alpha3.PruneOnEvent, nil, files)
+	var sync strings.Builder
+	fmt.Fprintf(&sync, "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: self\n"+
+		"  namespace: flux-system\nspec:\n  url: %s\n  ref:\n    branch: main\n", f.worker.repo.URL)
+	for _, k := range kustomizations {
+		fmt.Fprintf(&sync, "---\napiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n"+
+			"  name: %s\n  namespace: default\nspec:\n  path: %s\n  sourceRef:\n    kind: GitRepository\n"+
+			"    name: self\n    namespace: flux-system\n", k.name, k.path)
+	}
+	tf := &teamsFixture{echoFixture: f}
+	tf.pushFile("clusters/kind/sync.yaml", sync.String())
+	require.NoError(t, f.worker.Client.Delete(f.worker.ctx, &configv1alpha3.GitTarget{
+		ObjectMeta: metav1.ObjectMeta{Name: echoTarget, Namespace: "default"},
+	}))
+	createGitTargetWithPruneMode(t, f.worker, "team-a", "teams/a", configv1alpha3.PruneOnEvent)
+	createGitTargetWithPruneMode(t, f.worker, "team-b", "teams/b", configv1alpha3.PruneOnEvent)
+	for _, k := range kustomizations {
+		for _, target := range k.targets {
+			tf.nameObservedClaim(target, k)
+		}
+	}
+	tf.requester = &recordingRequester{manual: true}
+	f.worker.applyRequester = tf.requester
+	f.loop.stopTimers()
+	f.loop = newBranchWorkerEventLoop(f.worker, time.Hour)
+	t.Cleanup(f.loop.stopTimers)
+	require.NoError(t, f.worker.syncWithRemote(f.worker.ctx, fetchReasonForcedRecheck))
+	f.loop.followRecordedOperations(time.Now())
+	f.worker.inbox.take()
+	for _, state := range f.loop.appliers {
+		state.converge = false
+	}
+	holdPushes(f.loop)
+	return tf
+}
+
+// nameObservedClaim makes target name a FluxClaim of its own name holding k, observed applying this
+// repository's main at k's path.
+func (f *teamsFixture) nameObservedClaim(target string, k teamsKustomization) {
+	f.t.Helper()
+	claimName := target + "-claim"
+	claim := fluxClaim(claimName, func(c *configv1alpha3.FluxClaim) {
+		c.Namespace = "default"
+		c.Spec.KustomizationRef = meta.NamespacedObjectReference{Name: k.name}
+	})
+	// The fake client keeps the status a claim is created with: it serves no status subresource.
+	claim.Status.Source = &configv1alpha3.FluxClaimSource{
+		GitRepository: meta.NamespacedObjectReference{Namespace: "flux-system", Name: "self"},
+		URL:           f.worker.repo.URL, Branch: "main", Path: k.path,
+	}
+	require.NoError(f.t, f.worker.Client.Create(f.worker.ctx, claim))
+	var gt configv1alpha3.GitTarget
+	require.NoError(f.t, f.worker.Client.Get(f.worker.ctx, client.ObjectKey{Namespace: "default", Name: target}, &gt))
+	gt.Spec.ApplierClaimRef = testApplier(claimName)
+	require.NoError(f.t, f.worker.Client.Update(f.worker.ctx, &gt))
+}
+
+// pushFile commits one file to main from the outside clone.
+func (f *teamsFixture) pushFile(path, content string) {
+	f.t.Helper()
+	gitIn(f.t, f.clone, "pull", "--quiet", "--ff-only", "origin", "main")
+	full := filepath.Join(f.clone, path)
+	require.NoError(f.t, os.MkdirAll(filepath.Dir(full), 0o750))
+	require.NoError(f.t, os.WriteFile(full, []byte(content), 0o600))
+	gitIn(f.t, f.clone, "add", path)
+	gitIn(f.t, f.clone, "commit", "--quiet", "-m", "outside: "+path)
+	gitIn(f.t, f.clone, "push", "--quiet", "origin", "HEAD:main")
+}
+
+// write sends one live write, which opens or joins its author's window.
+func (f *teamsFixture) write(events ...Event) {
+	f.loop.handleQueueItem(WorkItem{Request: &WriteRequest{Events: events}})
+	f.loop.endWake(0)
+}
+
+// hint delivers a Git host's report of a push, and ends the wake.
+func (f *teamsFixture) hint() {
+	f.worker.EnqueuePushNotification("")
+	item := <-f.worker.eventQueue
+	f.loop.endWake(f.loop.dispatch(item))
+}
+
+// windowOf is the open window of target, or nil.
+func (f *teamsFixture) windowOf(target string) *openWindow {
+	for _, w := range f.loop.windows.all() {
+		if w.GitTarget == target {
+			return w
+		}
+	}
+	return nil
+}
+
+// appliersAsked is the Kustomizations the requests taken ask, by name, with their reasons.
+func appliersAsked(requests []ApplyRequest) map[string]configv1alpha3.ApplyReason {
+	out := map[string]configv1alpha3.ApplyReason{}
+	for _, req := range requests {
+		out[req.Applier.Name] = req.Reason
+	}
+	return out
+}
+
+var separateTeams = []teamsKustomization{
+	{name: "apps-a", path: "./teams/a", targets: []string{"team-a"}},
+	{name: "apps-b", path: "./teams/b", targets: []string{"team-b"}},
+}
+
+// TestIncoming_APushToOneTeamsFolderLeavesTheOtherTeamsWindowOpen: a push to team-a's folder affects
+// the Kustomization that applies it, which would overwrite alice's live edit of x, so her window
+// closes and is published before the apply is asked for, with a ForeignCommit to that applier alone.
+// Bob's window in team-b's folder stays open: neither the push nor the apply reaches it, and his edit
+// is published whole when his window closes.
+func TestIncoming_APushToOneTeamsFolderLeavesTheOtherTeamsWindowOpen(t *testing.T) {
+	f := newTeamsFixture(t, "incoming-one-team", separateTeams...)
+	f.write(teamEvent("team-a", "alice", "x", "x2"))
+	f.write(teamEvent("team-b", "bob", "b1", "b11"))
+	require.NotNil(t, f.windowOf("team-a"))
+	require.NotNil(t, f.windowOf("team-b"))
+
+	f.pushFile(teamFile("team-a", "z"), echoDocument("z", "z-outside"))
+	f.hint()
+
+	assert.Nil(t, f.windowOf("team-a"), "alice's window closed for the push")
+	assert.NotNil(t, f.windowOf("team-b"), "bob's window is left open")
+	asked := appliersAsked(f.requester.taken())
+	assert.Equal(t, map[string]configv1alpha3.ApplyReason{"apps-a": configv1alpha3.ApplyReasonForeignCommit}, asked,
+		"the push asks only the applier it reaches")
+	assert.Equal(t, echoDocument("x", "x2"), f.onMain(teamFile("team-a", "x")), "alice's edit is published first")
+	assert.Equal(t, echoDocument("z", "z-outside"), f.onMain(teamFile("team-a", "z")), "on top of the push")
+
+	f.loop.finalizeOpenWindowWithReason(windowFinalizeReasonIdleTimeout)
+	f.loop.pushPending()
+	assert.Equal(t, echoDocument("b1", "b11"), f.onMain(teamFile("team-b", "b1")), "bob's edit is published whole")
+}
+
+// TestIncoming_ASharedApplierClosesTheWindowOfEveryFolderItApplies: one Kustomization applies both
+// teams' folders. A push to team-a's folder affects it, and its apply would overwrite bob's live edit
+// in team-b's folder too: bob's window closes, and his edit is in the commit the apply is asked for.
+func TestIncoming_ASharedApplierClosesTheWindowOfEveryFolderItApplies(t *testing.T) {
+	f := newTeamsFixture(t, "incoming-shared", teamsKustomization{
+		name: "teams", path: "./teams", targets: []string{"team-a", "team-b"},
+	})
+	f.write(teamEvent("team-b", "bob", "b1", "b11"))
+	require.NotNil(t, f.windowOf("team-b"))
+
+	f.pushFile(teamFile("team-a", "z"), echoDocument("z", "z-outside"))
+	f.hint()
+
+	assert.Nil(t, f.windowOf("team-b"), "bob's window closed: the shared applier overwrites his folder")
+	requests := f.requester.taken()
+	require.Len(t, requests, 1)
+	assert.Equal(t, configv1alpha3.ApplyReasonForeignCommit, requests[0].Reason)
+	assert.Equal(t, gitIn(t, f.repoDir, "rev-parse", "main"), requests[0].Commit)
+	assert.Equal(t, echoDocument("b1", "b11"), f.onMain(teamFile("team-b", "b1")),
+		"bob's edit is in the commit the apply is asked for")
+}
+
+// TestIncoming_PushesReportedTogetherAreOneDelta: two pushes, to both folders, reported before the
+// worker looks, are one look and one delta: both appliers are affected, and both windows close.
+func TestIncoming_PushesReportedTogetherAreOneDelta(t *testing.T) {
+	f := newTeamsFixture(t, "incoming-coalesced", separateTeams...)
+	f.write(teamEvent("team-a", "alice", "x", "x2"))
+	f.write(teamEvent("team-b", "bob", "b1", "b11"))
+
+	f.pushFile(teamFile("team-a", "z"), echoDocument("z", "z-outside"))
+	f.worker.EnqueuePushNotification("")
+	f.pushFile(teamFile("team-b", "b2"), echoDocument("b2", "b2-outside"))
+	f.worker.EnqueuePushNotification("")
+	require.Len(t, f.worker.eventQueue, 1, "the second report folds into the look the first queued")
+	item := <-f.worker.eventQueue
+	f.loop.endWake(f.loop.dispatch(item))
+
+	assert.Empty(t, f.loop.windows.all(), "both windows closed")
+	// Both Kustomizations apply one GitRepository, which has one operation at a time: apps-a is asked
+	// first, and apps-b once apps-a's apply ends.
+	first := f.requester.taken()
+	require.Len(t, first, 1)
+	assert.Equal(t, configv1alpha3.ApplyReasonForeignCommit, first[0].Reason)
+	first[0].Report(ApplyResult{ID: first[0].ID, Outcome: ApplySucceeded, AppliedRevision: first[0].Commit})
+	f.loop.endWake(0)
+	second := f.requester.taken()
+	require.Len(t, second, 1)
+	assert.Equal(t, configv1alpha3.ApplyReasonForeignCommit, second[0].Reason)
+	assert.ElementsMatch(t, []string{"apps-a", "apps-b"}, []string{first[0].Applier.Name, second[0].Applier.Name})
+}
+
+// TestIncoming_APushThatCannotBeFetchedClosesEveryWindow: the remote cannot be reached when the push
+// is reported, so what it changed is not known: every window closes, as before the worker inspected
+// pushes. The move is found by the publication, and inspected then.
+func TestIncoming_APushThatCannotBeFetchedClosesEveryWindow(t *testing.T) {
+	f := newTeamsFixture(t, "incoming-unfetched", separateTeams...)
+	f.write(teamEvent("team-a", "alice", "x", "x2"))
+	f.write(teamEvent("team-b", "bob", "b1", "b11"))
+	outage := injectOutage(t)
+
+	f.pushFile(teamFile("team-a", "z"), echoDocument("z", "z-outside"))
+	outage.down = true
+	f.hint()
+
+	assert.Empty(t, f.loop.windows.all(), "every window closed")
+	assert.Empty(t, f.requester.taken(), "nothing observed, nothing asked")
+
+	outage.down = false
+	f.loop.pushPending()
+	f.loop.endWake(0)
+	assert.Equal(t, map[string]configv1alpha3.ApplyReason{"apps-a": configv1alpha3.ApplyReasonForeignCommit},
+		appliersAsked(f.requester.taken()), "the publication found the move, and it reaches team-a's applier alone")
+}
+
+// TestIncoming_AnApplyDueLeavesTheWindowsItDoesNotOverwriteOpen: a Repair comes due for team-a's
+// applier. Its apply overwrites alice's folder, not bob's, so the flush closes alice's window alone.
+func TestIncoming_AnApplyDueLeavesTheWindowsItDoesNotOverwriteOpen(t *testing.T) {
+	f := newTeamsFixture(t, "incoming-flush", separateTeams...)
+	f.write(teamEvent("team-a", "alice", "x", "x2"))
+	f.write(teamEvent("team-b", "bob", "b1", "b11"))
+
+	f.appliersNamed("apps-a").repair = true
+	f.loop.endWake(0)
+
+	assert.Nil(t, f.windowOf("team-a"), "the flush closed alice's window")
+	assert.NotNil(t, f.windowOf("team-b"), "and left bob's open")
+	assert.Equal(t, map[string]configv1alpha3.ApplyReason{"apps-a": configv1alpha3.ApplyReasonRepair},
+		appliersAsked(f.requester.taken()))
+}
+
+// TestIncoming_ACommitOfTheWorkersOwnIsNotPartOfTheMove: bob's earlier window is committed and held
+// back by the push cooldown when a push to team-a's folder arrives. The move is the remote's alone,
+// from the tip the worker observed to the new one, so it does not reach team-b's applier through
+// bob's commit: bob's open window stays open, and only team-a's applier is asked.
+func TestIncoming_ACommitOfTheWorkersOwnIsNotPartOfTheMove(t *testing.T) {
+	f := newTeamsFixture(t, "incoming-local", separateTeams...)
+	f.write(teamEvent("team-b", "bob", "b1", "b11"))
+	f.loop.finalizeOpenWindowWithReason(windowFinalizeReasonIdleTimeout)
+	f.loop.endWake(0)
+	require.Len(t, f.loop.pendingWrites, 1, "bob's commit waits for the cooldown")
+	f.write(teamEvent("team-b", "bob", "b2", "b21"))
+	f.write(teamEvent("team-a", "alice", "x", "x2"))
+
+	f.pushFile(teamFile("team-a", "z"), echoDocument("z", "z-outside"))
+	f.hint()
+
+	assert.Nil(t, f.windowOf("team-a"))
+	assert.NotNil(t, f.windowOf("team-b"), "bob's open window stays open")
+	assert.Equal(t, map[string]configv1alpha3.ApplyReason{"apps-a": configv1alpha3.ApplyReasonForeignCommit},
+		appliersAsked(f.requester.taken()))
+	assert.Equal(t, echoDocument("b1", "b11"), f.onMain(teamFile("team-b", "b1")),
+		"the flush published bob's commit, replayed onto the push")
+}
+
+// appliersNamed is the state of the applier the Kustomization name is.
+func (f *teamsFixture) appliersNamed(name string) *applierState {
+	f.t.Helper()
+	for ref, state := range f.loop.appliers {
+		if ref.Name == name {
+			return state
+		}
+	}
+	require.Failf(f.t, "no applier", "%s is not listed", name)
+	return nil
+}

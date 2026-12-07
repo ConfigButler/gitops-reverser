@@ -8,6 +8,7 @@ package git
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -41,10 +42,11 @@ func TestApplyInbox_FirstObservationIsABaseline(t *testing.T) {
 	var inbox applyInbox
 	inbox.observe(RemoteObservation{Commit: "aaa", By: ObservedByFetch})
 
-	tip, foreign, catchUp := inbox.take()
-	assert.Equal(t, "aaa", tip)
-	assert.False(t, foreign, "nothing says the applier has not applied what was there at startup")
-	assert.True(t, catchUp, "but nothing says it has, so a catch-up is pending")
+	r := inbox.take()
+	assert.Equal(t, "aaa", r.tip)
+	assert.False(t, r.foreign, "nothing says the applier has not applied what was there at startup")
+	assert.True(t, r.converge, "but nothing says it has, so a catch-up is pending")
+	assert.Empty(t, r.moves, "a baseline is no move")
 }
 
 func TestApplyInbox_ClassifiesEachMove(t *testing.T) {
@@ -67,10 +69,13 @@ func TestApplyInbox_ClassifiesEachMove(t *testing.T) {
 			inbox.take()
 
 			inbox.observe(tc.next)
-			tip, foreign, converge := inbox.take()
-			assert.Equal(t, tc.next.Commit, tip)
-			assert.Equal(t, tc.wantForeign, foreign)
-			assert.False(t, converge, "only the first observation converges")
+			r := inbox.take()
+			assert.Equal(t, tc.next.Commit, r.tip)
+			assert.Equal(t, tc.wantForeign, r.foreign)
+			assert.False(t, r.converge, "only the first observation converges")
+			if tc.wantForeign {
+				assert.Equal(t, []incomingMove{{from: "aaa", to: tc.next.Commit}}, r.moves)
+			}
 		})
 	}
 }
@@ -79,11 +84,40 @@ func TestApplyInbox_RestorePutsBackWhatWasTaken(t *testing.T) {
 	var inbox applyInbox
 	inbox.observe(RemoteObservation{Commit: "aaa", By: ObservedByFetch})
 	inbox.observe(RemoteObservation{Commit: "bbb", By: ObservedByFetch})
-	_, foreign, converge := inbox.take()
-	require.True(t, foreign)
+	r := inbox.take()
+	require.True(t, r.foreign)
+	inbox.observe(RemoteObservation{Commit: "ccc", By: ObservedByPush})
+	inbox.observe(RemoteObservation{Commit: "ddd", By: ObservedByFetch})
 
-	inbox.restore(foreign, converge)
+	inbox.restore(r)
 	assert.True(t, inbox.foreignPending())
+	assert.Equal(t, []incomingMove{{from: "aaa", to: "bbb"}, {from: "ccc", to: "ddd"}}, inbox.pendingMoves(),
+		"the moves taken come back before the one observed since")
+}
+
+// TestApplyInbox_MovesOneAfterAnotherAreOneDelta: a remote that moves twice before the worker looks is
+// one delta, from the tip before the first move to the tip after the last; a push of the worker's own
+// between two moves keeps them apart, so its commits are in neither.
+func TestApplyInbox_MovesOneAfterAnotherAreOneDelta(t *testing.T) {
+	var inbox applyInbox
+	inbox.observe(RemoteObservation{Commit: "aaa", By: ObservedByFetch})
+	inbox.take()
+
+	inbox.observe(RemoteObservation{Commit: "bbb", By: ObservedByFetch})
+	inbox.observe(RemoteObservation{Commit: "ccc", By: ObservedByFetch})
+	assert.Equal(t, []incomingMove{{from: "aaa", to: "ccc"}}, inbox.pendingMoves())
+
+	inbox.observe(RemoteObservation{Commit: "ours", By: ObservedByPush})
+	inbox.observe(RemoteObservation{Commit: "ddd", By: ObservedByFetch})
+	assert.Equal(t, []incomingMove{{from: "aaa", to: "ccc"}, {from: "ours", to: "ddd"}}, inbox.pendingMoves())
+
+	for i := range maxIncomingMoves {
+		inbox.observe(RemoteObservation{Commit: fmt.Sprintf("own-%d", i), By: ObservedByPush})
+		inbox.observe(RemoteObservation{Commit: fmt.Sprintf("theirs-%d", i), By: ObservedByFetch})
+	}
+	moves := inbox.pendingMoves()
+	require.NotEmpty(t, moves)
+	assert.Contains(t, moves, incomingMove{}, "past the bound, the moves are one unknown move")
 }
 
 // applierRef is the applier the applier claim testApplier(name) names holds, for a GitTarget in team-a.

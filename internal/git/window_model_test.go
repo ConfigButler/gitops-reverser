@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fluxcd/pkg/apis/meta"
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -68,6 +69,16 @@ import (
 // A write planned while the checkout does not hold every decided write touches its whole folder, and
 // depends on every other window of its GitTarget. Every push from outside, apply, resync and
 // restructuring stays in team-a's folder.
+//
+// In the two-target profile the applier is one the graph binds: clusters/kind/sync.yaml declares the
+// Kustomization team-a's claim holds, and the claim observed it applying this repository, at ./team-a,
+// or at ./ on even seeds, where it applies team-b's folder too (a shared applier). A Git host reports
+// each push from outside as it does in production, and the worker fetches it without a reset and
+// inspects it: the push affects the applier, which is due at once, and closes the windows whose objects
+// the applier applies, before the push or after it; the others stay open. An apply's flush closes the
+// windows whose objects the applier applies. Two pushes from outside may come before one report, which
+// the worker sees as one move. The other profiles report a push the worker cannot inspect, which
+// closes every window, as a push that could not be fetched does.
 //
 // The model shares no window code with the worker: only the event fixtures, the per-event charge
 // (eventRetainedCharge, attachCharge, a resync's charge, the pending-write overhead) and the
@@ -418,9 +429,13 @@ func (w *modelWindow) closeAt() (time.Time, windowFinalizeReason) {
 // charge is what keeping it costs, and committed says the checkout holds it. A write that changes
 // nothing and carries no save stays pending until it is committed, and then leaves no trace.
 type modelPending struct {
-	save      *modelSave
-	target    string
-	author    string
+	save   *modelSave
+	target string
+	author string
+	key    string
+	// edits are every edit of the window the write closed, changes or not: a write first committed
+	// after a fetch moved the checkout is planned from them (rebase).
+	edits     []modelEdit
 	message   string
 	resync    bool
 	changes   []modelEdit
@@ -472,6 +487,19 @@ type windowModel struct {
 	history map[string][]string
 
 	foreignUnseen, applyDue, hinted bool
+	// scoped says the applier is one the graph binds, and pushes from outside are reported as Git hosts
+	// report them (the two-target profile); shared says it applies team-b's folder too. inspected says
+	// the reported push was fetched, without a reset, and is inspected at the end of the wake.
+	// fetchedAhead says the worker observed a push its checkout does not hold yet, and observed is the
+	// remote as it last observed it. unseen is the paths the pushes from outside changed that the
+	// worker has not observed.
+	scoped, shared, inspected, fetchedAhead bool
+	observed                                modelTree
+	unseen                                  []string
+	// advertised says the worker observed the tip from an advertisement alone, its fetch having
+	// failed: the worker fetches shallow, so that commit is never in its checkout, and the next move
+	// from it cannot be inspected.
+	advertised bool
 	// bootstrapped is, by GitTarget, whether Git holds modelBootstrap in its folder, and bootstrapLocal
 	// whether the checkout does.
 	bootstrapped, bootstrapLocal map[string]bool
@@ -544,6 +572,11 @@ const (
 	reachFirstCommitBeside = "a GitTarget's first commit decided beside the other's window"
 	reachUnplannedInFolder = "a write planned before the checkout holds every decided write, as its folder"
 	reachResyncBeside      = "a resync of one GitTarget that leaves the other's window open"
+	reachHintSpares        = "a push hint that leaves a window open"
+	reachFlushSpares       = "an apply's flush that leaves a window open"
+	reachHintOverLocal     = "a push hint while a commit of the worker's own waits to be published"
+	reachCoalesced         = "two pushes from outside reported as one"
+	reachSharedCloses      = "a push to team-a's folder that closes team-b's window (a shared applier)"
 )
 
 func (m *windowModel) reached(what string) { m.reach[what]++ }
@@ -554,7 +587,7 @@ func (m *windowModel) several() bool { return len(m.windows) > 1 }
 func newWindowModel(now time.Time, tree modelTree) *windowModel {
 	m := &windowModel{
 		now: now, saves: map[string]*modelSave{},
-		remote: tree.clone(), known: tree.clone(), cluster: maps.Clone(tree.values),
+		remote: tree.clone(), known: tree.clone(), observed: tree.clone(), cluster: maps.Clone(tree.values),
 		history: map[string][]string{}, outcomes: map[string]modelOutcome{}, given: map[string]bool{},
 		landed: map[string]int{}, reach: map[string]int{}, withheld: map[string]string{},
 		closedKeys: map[string]bool{}, bootstrapped: map[string]bool{}, bootstrapLocal: map[string]bool{},
@@ -1021,8 +1054,8 @@ func (m *windowModel) close(w *modelWindow, reason windowFinalizeReason) {
 		m.reached(reachFirstCommitBeside)
 	}
 	// The write keeps the window's charge, less the save's own item: its message is the write's.
-	p := modelPending{save: w.save, target: w.target, author: w.author, changes: changes, checked: w.hadCompany,
-		charge: w.charge, changesTree: changesTree}
+	p := modelPending{save: w.save, target: w.target, author: w.author, key: w.key, changes: changes,
+		edits: w.edits(nil), checked: w.hadCompany, charge: w.charge, changesTree: changesTree}
 	if w.save != nil {
 		p.message = withTrailers(w.save.message, modelTrailers(changes, w.key, w.save))
 		p.charge -= pendingWriteOverheadBytes
@@ -1200,7 +1233,7 @@ func (m *windowModel) materialize() bool {
 			i++
 			continue
 		}
-		if (p.resync || (i == 0 && m.untrusted)) && !m.fetch(i > 0) {
+		if !m.fetchFirst(i, p) {
 			return false
 		}
 		p.committed = true
@@ -1218,7 +1251,27 @@ func (m *windowModel) materialize() bool {
 	return true
 }
 
-// fetch is the fetch a commit needs first, and reports whether it could be made. replay says
+// fetchFirst makes the fetch the commit of the decided write p at i needs first, if any, and
+// reports whether the commit may go on: a resync fetches first, and so does a write with nothing
+// committed before it on a base the worker cannot vouch for. The worker plans that write's commit
+// before the head-of-cycle fetch, so a fetch that resets the checkout leaves the plan of another
+// tree: the commit is not checked.
+func (m *windowModel) fetchFirst(i int, p *modelPending) bool {
+	if !p.resync && (i > 0 || !m.untrusted) {
+		return true
+	}
+	before := m.revision
+	if !m.fetch(i > 0) {
+		return false
+	}
+	if !p.resync && m.revision != before {
+		p.checked = false
+	}
+	return true
+}
+
+// fetch is the fetch a commit needs first, and reports whether it could be made: it finds the pushes
+// from outside the checkout does not hold, and resets onto them. replay says
 // committed writes are retained before it: the fetch then replays them, and marks the checkout reset
 // before the sync an outage fails, since a reset can fail with the branch ref already moved. A plain
 // fetch resets the checkout only once it lands.
@@ -1229,12 +1282,48 @@ func (m *windowModel) fetch(replay bool) bool {
 	if m.down {
 		return false
 	}
-	if m.foreignUnseen {
-		m.surprise = "a fetch before a commit would find the push from outside"
+	if m.foreignUnseen || m.fetchedAhead {
+		// The fetch resets onto the pushes from outside, and the decided writes are committed on them.
+		// One the worker had not observed is observed now, and makes the applier due.
+		m.applyDue = m.applyDue || m.foreignUnseen
+		m.foreignUnseen, m.fetchedAhead, m.unseen, m.advertised = false, false, nil, false
+		m.known, m.observed = m.remote.clone(), m.remote.clone()
+		for i := range m.pending {
+			m.rebase(&m.pending[i])
+		}
 	}
 	m.untrusted = false
 	m.reset()
 	return true
+}
+
+// rebase plans a decided write again over the tree the checkout holds now, once a fetch moved the
+// checkout under it, and the commit's message names the changes left. A write committed before is
+// replayed: an action the tree now holds is no change any more. A write never committed is planned
+// at its first commit, from every edit of its window: one that was no change when it was decided
+// may be one now. A save keeps every edit.
+func (m *windowModel) rebase(p *modelPending) {
+	var kept []modelEdit
+	p.changesTree = false
+	source := p.changes
+	if !p.committed {
+		source = p.edits
+	}
+	for _, edit := range source {
+		if changed := edit.value != m.known.values[edit.obj]; changed || p.save != nil {
+			kept = append(kept, edit)
+			p.changesTree = p.changesTree || changed
+		}
+		m.known.set(edit.obj, edit.value)
+	}
+	p.changes = kept
+	switch {
+	case p.resync:
+	case p.save != nil:
+		p.message = withTrailers(p.save.message, modelTrailers(kept, p.key, p.save))
+	default:
+		p.message = withTrailers(generatedMessage(kept, p.key), modelTrailers(kept, p.key, nil))
+	}
 }
 
 // reset is a reset of the checkout: every window's plan is of a tree before it.
@@ -1324,7 +1413,7 @@ func (m *windowModel) publish() {
 	for _, p := range m.pending {
 		commit := modelCommit{target: p.target, author: p.author, message: p.message, resync: p.resync,
 			files: map[string]modelFile{}, seqs: map[string]int{}}
-		commit.checked = p.checked && !m.foreignUnseen
+		commit.checked = p.checked && !m.foreignUnseen && !m.fetchedAhead
 		var paths []string
 		for _, edit := range p.changes {
 			changed := m.remote.set(edit.obj, edit.value)
@@ -1353,11 +1442,15 @@ func (m *windowModel) publish() {
 		}
 	}
 	m.pending = nil
-	if m.foreignUnseen {
-		m.foreignUnseen, m.applyDue = false, true
+	if m.foreignUnseen || m.fetchedAhead {
+		// The push is rejected, and replayed onto the move. A move the worker had not observed makes
+		// the applier due now; one it fetched made it due then.
+		m.applyDue = m.applyDue || m.foreignUnseen
+		m.foreignUnseen, m.fetchedAhead, m.unseen = false, false, nil
 		m.reset() // the replay
 	}
 	m.known = m.remote.clone()
+	m.observed, m.advertised = m.remote.clone(), false
 	m.bootstrapLocal = maps.Clone(m.bootstrapped)
 }
 
@@ -1370,18 +1463,117 @@ func (m *windowModel) endWake() bool {
 		m.attachWaiting()
 	}
 	if m.hinted {
-		m.hinted = false
-		if m.several() {
-			m.reached(reachHint)
-		}
-		for _, w := range slices.Clone(m.windows) {
-			if w.save == nil {
-				m.close(w, windowFinalizeReasonForeignCommit)
-			}
-		}
+		m.hint()
 	}
 	m.advance()
 	return m.serviceAppliers()
+}
+
+// hint closes the windows a push a Git host reported closes: those the inspected push must not find
+// open, or every window but a save's when the worker could not inspect it.
+func (m *windowModel) hint() {
+	m.hinted = false
+	if m.several() {
+		m.reached(reachHint)
+	}
+	if m.inspected {
+		m.inspected = false
+		m.closeForPush()
+		return
+	}
+	for _, w := range slices.Clone(m.windows) {
+		if w.save == nil {
+			m.close(w, windowFinalizeReasonForeignCommit)
+		}
+	}
+}
+
+// applies reports whether the applier applies target's folder.
+func (m *windowModel) applies(target string) bool { return target == echoTarget || m.shared }
+
+// planAll plans every window of windows again whose touch is of an older revision, or that has none,
+// as the worker does before it decides which windows a push or an apply closes.
+func (m *windowModel) planAll(windows []*modelWindow) {
+	for _, w := range windows {
+		if w.touch == nil || w.proofRev != m.revision {
+			w.touch, w.proofRev, w.hadCompany = m.plan(w.target, w.edits(nil)), m.revision, true
+		}
+	}
+}
+
+// overwritten reports whether the applier's apply overwrites w: it applies w's folder, and w touches
+// the whole folder or writes an object one of trees holds.
+func (m *windowModel) overwritten(w *modelWindow, trees ...modelTree) bool {
+	if !m.applies(w.target) {
+		return false
+	}
+	if w.touch.folder {
+		return true
+	}
+	for _, obj := range w.objs {
+		for _, t := range trees {
+			if t.loc(obj) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// closeForPush closes, oldest first, the windows a push from outside the worker fetched and inspected
+// must not find open: the applier, which every push to team-a's folder affects, applies the windows'
+// folder, and they write an object the checkout holds or the push leaves. No push changes what a
+// window touches otherwise: each changes documents of team-a's objects, never a kustomization or a
+// .gittargetignore. A save's window is left to its save.
+func (m *windowModel) closeForPush() {
+	after := m.known.clone()
+	for _, path := range m.unseen {
+		delete(after.files, path)
+		for _, obj := range m.remote.files[path] {
+			if at := after.loc(obj); at != "" {
+				after.files[at] = slices.DeleteFunc(after.files[at], func(o string) bool { return o == obj })
+			}
+		}
+	}
+	for _, path := range m.unseen {
+		if objs, ok := m.remote.files[path]; ok {
+			after.files[path] = slices.Clone(objs)
+			for _, obj := range objs {
+				after.values[obj] = m.remote.values[obj]
+			}
+		}
+	}
+	m.unseen = nil
+	var open []*modelWindow
+	for _, w := range m.windows {
+		if w.save == nil {
+			open = append(open, w)
+		}
+	}
+	m.planAll(open)
+	for _, w := range open {
+		if !m.overwritten(w, m.known, after) {
+			m.reached(reachHintSpares)
+			continue
+		}
+		if w.target == modelTeamB {
+			m.reached(reachSharedCloses)
+		}
+		m.close(w, windowFinalizeReasonForeignCommit)
+	}
+}
+
+// closeForApply closes, oldest first, the windows the apply's flush must publish first: the applier
+// applies their folder, and they write an object the checkout holds.
+func (m *windowModel) closeForApply() {
+	m.planAll(m.windows)
+	for _, w := range slices.Clone(m.windows) {
+		if !m.overwritten(w, m.known) {
+			m.reached(reachFlushSpares)
+			continue
+		}
+		m.close(w, windowFinalizeReasonApplyDue)
+	}
 }
 
 // serviceAppliers sends a due apply once no save is registered: the open windows close and the writes
@@ -1400,7 +1592,11 @@ func (m *windowModel) serviceAppliers() bool {
 		if m.several() {
 			m.reached(reachFlush)
 		}
-		m.closeAll(windowFinalizeReasonApplyDue)
+		if m.scoped {
+			m.closeForApply()
+		} else {
+			m.closeAll(windowFinalizeReasonApplyDue)
+		}
 		m.flushing, m.flushMark = true, m.decisions
 		if m.pendingUpTo(m.flushMark) {
 			m.advance()
@@ -1413,18 +1609,29 @@ func (m *windowModel) serviceAppliers() bool {
 		return false
 	}
 	m.flushing, m.applyDue = false, false
-	// The apply is of the tip the worker knows: a push it has not found yet is not in it. The applier
-	// applies team-a's folder alone.
-	cluster := maps.Clone(m.known.values)
-	for _, obj := range modelTeamBObjects {
-		delete(cluster, obj)
-		if value := m.cluster[obj]; value != "" {
-			cluster[obj] = value
+	m.apply()
+	return true
+}
+
+// apply puts the tip the worker knows on the cluster: a push it has not found yet is not in it, and
+// one it fetched without a reset is. The applier applies team-a's folder, and team-b's when it is
+// shared.
+func (m *windowModel) apply() {
+	tip := m.known
+	if m.fetchedAhead {
+		tip = m.observed
+	}
+	cluster := maps.Clone(tip.values)
+	if !m.shared {
+		for _, obj := range modelTeamBObjects {
+			delete(cluster, obj)
+			if value := m.cluster[obj]; value != "" {
+				cluster[obj] = value
+			}
 		}
 	}
 	m.cluster = cluster
-	m.applied = maps.Clone(m.known.values)
-	return true
+	m.applied = maps.Clone(tip.values)
 }
 
 // resync closes the windows, then decides, as the operator, every live object Git does not hold as it
@@ -1445,6 +1652,7 @@ func (m *windowModel) resync(charge int64) {
 		p.changes = append(p.changes, modelEdit{seq: m.editSeq, obj: obj, value: value})
 		p.changesTree = true
 	}
+	p.edits = p.changes
 	m.decide(p)
 }
 
@@ -1486,6 +1694,7 @@ func (m *windowModel) restart() {
 	m.known, m.bootstrapLocal = m.remote.clone(), maps.Clone(m.bootstrapped)
 	m.reset()
 	m.foreignUnseen, m.applyDue, m.hinted, m.flushing, m.untrusted = false, false, false, false, false
+	m.inspected, m.fetchedAhead, m.unseen, m.observed, m.advertised = false, false, nil, m.remote.clone(), false
 	m.lastPushAt, m.pushAt = time.Time{}, time.Time{}
 	m.endOutage()
 	m.seq = 0
@@ -1595,6 +1804,10 @@ func newWindowModelRunWith(t *testing.T, seed int64, twoTargets bool) *windowMod
 		createGitTargetWithPruneMode(t, f.worker, modelTeamB, modelTeamB, configv1alpha3.PruneOnEvent)
 	}
 	requester := f.withClaim()
+	shared := twoTargets && seed%2 == 0
+	if twoTargets {
+		bindModelApplier(t, f, shared)
+	}
 	r := &windowModelRun{t: t, seed: seed, f: f, requester: requester, rng: rand.New(rand.NewSource(seed)),
 		outage: injectOutage(t), firstSave: 1}
 	r.profile = []windowModelProfile{outageProfile, wideProfile, concurrentProfile}[seed%3]
@@ -1612,11 +1825,45 @@ func newWindowModelRunWith(t *testing.T, seed int64, twoTargets bool) *windowMod
 	r.start = r.clock.Now()
 	r.m = newWindowModel(r.start, tree)
 	r.m.scopes = twoTargets
+	r.m.scoped, r.m.shared = twoTargets, shared
 	for _, target := range []string{echoTarget, modelTeamB} {
 		r.m.bootstrapped[target] = gitIn(t, f.repoDir, "ls-tree", "--name-only", r.base, target+"/README.md") != ""
 	}
 	r.m.bootstrapLocal = maps.Clone(r.m.bootstrapped)
 	return r
+}
+
+// bindModelApplier declares, in clusters/kind/sync.yaml, the Kustomization team-a's claim holds,
+// applying ./team-a, or ./ when shared, from a GitRepository of this repository, and has the claim
+// observe it there. The worker fetches the declaration, and starts from it.
+func bindModelApplier(t *testing.T, f *echoFixture, shared bool) {
+	t.Helper()
+	path := "./" + echoTarget
+	if shared {
+		path = "./"
+	}
+	sync := fmt.Sprintf("apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: self\n"+
+		"  namespace: flux-system\nspec:\n  url: %s\n  ref:\n    branch: main\n---\n"+
+		"apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: %s\n"+
+		"  namespace: default\nspec:\n  path: %s\n  sourceRef:\n    kind: GitRepository\n    name: self\n"+
+		"    namespace: flux-system\n", f.worker.repo.URL, echoTarget, path)
+	gitIn(t, f.clone, "pull", "--quiet", "--ff-only", "origin", "main")
+	full := filepath.Join(f.clone, "clusters/kind/sync.yaml")
+	require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o750))
+	require.NoError(t, os.WriteFile(full, []byte(sync), 0o600))
+	gitIn(t, f.clone, "add", "clusters/kind/sync.yaml")
+	gitIn(t, f.clone, "commit", "--quiet", "-m", "outside: the applier")
+	gitIn(t, f.clone, "push", "--quiet", "origin", "HEAD:main")
+
+	var claim configv1alpha3.FluxClaim
+	require.NoError(t, f.worker.Client.Get(f.worker.ctx, keyOf(echoTarget), &claim))
+	claim.Status.Source = &configv1alpha3.FluxClaimSource{
+		GitRepository: meta.NamespacedObjectReference{Namespace: "flux-system", Name: "self"},
+		URL:           f.worker.repo.URL, Branch: "main", Path: path,
+	}
+	require.NoError(t, f.worker.Client.Update(f.worker.ctx, &claim))
+	require.NoError(t, f.worker.syncWithRemote(f.worker.ctx, fetchReasonForcedRecheck))
+	f.worker.inbox.take()
 }
 
 // pushFromOutside commits the files at paths, as tree holds them, from the outside clone: a path the
@@ -1637,6 +1884,7 @@ func (r *windowModelRun) pushFromOutside(tree modelTree, paths []string, message
 	}
 	gitIn(r.t, clone, "commit", "--quiet", "-m", message)
 	gitIn(r.t, clone, "push", "--quiet", "origin", "HEAD:main")
+	r.m.unseen = append(r.m.unseen, paths...)
 }
 
 func (r *windowModelRun) failf(format string, args ...any) {
@@ -1648,7 +1896,7 @@ func (r *windowModelRun) failf(format string, args ...any) {
 		}
 	}
 	tail := r.trace
-	if len(tail) > 40 {
+	if len(tail) > 40 && os.Getenv("WINDOW_MODEL_TRACE") == "" {
 		tail = tail[len(tail)-40:]
 	}
 	r.t.Fatalf("seed %d: %s\nlast steps:\n  %s", r.seed, fmt.Sprintf(format, args...), strings.Join(tail, "\n  "))
@@ -2055,26 +2303,83 @@ func (r *windowModelRun) register(req *AttachCommitRequest) {
 }
 
 // foreign pushes a commit from outside and reports it, as a Git host's push notice does. Pushes from
-// outside, merges, restructurings, resyncs, applies and late applier writes are all of team-a.
+// outside, merges, restructurings, resyncs, applies and late applier writes are all of team-a. In the
+// two-target profile, a third of the reports come after a second push.
 func (r *windowModelRun) foreign() {
-	if r.rng.Intn(100) < r.profile.merge && r.mergeOutside() {
-		return
+	pushes := 1
+	if r.m.scoped && r.rng.Intn(3) == 0 {
+		pushes = 2
+		r.m.reached(reachCoalesced)
 	}
-	obj := modelObjects[r.rng.Intn(len(modelObjects))]
-	r.values++
-	value := "outside" + strconv.Itoa(r.values)
-	r.notef("outside push %s=%q, hinted", obj, value)
-	path := r.m.remote.setOutside(obj, value)
-	r.pushFromOutside(r.m.remote, []string{path}, "outside: "+obj+"="+value)
-	r.m.foreignUnseen = true
-	r.f.loop.pushHinted = true
-	r.wake(nil, func() { r.m.hinted = true })
+	for range pushes {
+		if r.rng.Intn(100) < r.profile.merge && r.mergeOutsideUnreported() {
+			continue
+		}
+		obj := modelObjects[r.rng.Intn(len(modelObjects))]
+		r.values++
+		value := "outside" + strconv.Itoa(r.values)
+		r.notef("outside push %s=%q", obj, value)
+		path := r.m.remote.setOutside(obj, value)
+		r.pushFromOutside(r.m.remote, []string{path}, "outside: "+obj+"="+value)
+		r.m.foreignUnseen = true
+	}
+	r.report()
 }
 
-// mergeOutside moves, from outside, the document of one of x, w and z into the file another is alone
-// in, and reports it, when two of them are each alone in a file of their own: windows proven apart
-// before the move overlap once it is found.
-func (r *windowModelRun) mergeOutside() bool {
+// report delivers a Git host's report of the pushes from outside. In the two-target profile it goes
+// through the queue as in production: on a busy branch the worker fetches the push without a reset
+// and inspects it, unless the Git host cannot be reached; on an idle one it resets onto it. The other
+// profiles report a push the worker cannot inspect.
+func (r *windowModelRun) report() {
+	if !r.m.scoped {
+		r.notef("hinted")
+		r.f.loop.pushHinted = true
+		r.wake(nil, func() { r.m.hinted = true })
+		return
+	}
+	r.notef("reported")
+	r.f.worker.EnqueuePushNotification("")
+	item := <-r.f.worker.eventQueue
+	r.wake(&item, r.m.report)
+}
+
+// report is the worker's look at the remote for a push notice.
+func (m *windowModel) report() {
+	busy := len(m.windows) > 0 || len(m.pending) > 0
+	switch {
+	case busy && m.down:
+		// The push cannot be fetched: every window closes, and the publication finds the move.
+		m.hinted = true
+	case busy:
+		if slices.ContainsFunc(m.pending, func(p modelPending) bool { return p.committed }) {
+			m.reached(reachHintOverLocal)
+		}
+		// A move from a tip the worker never fetched cannot be read: every window closes.
+		m.hinted, m.inspected, m.fetchedAhead, m.foreignUnseen = true, !m.advertised, true, false
+		m.observed, m.advertised = m.remote.clone(), false
+		if !m.inspected {
+			m.unseen = nil
+		}
+		m.applyDue = true
+	case m.down:
+		// Idle, the advertisement shows the move, and the reset onto it fails: base trust goes.
+		m.fetchedAhead, m.foreignUnseen, m.unseen, m.untrusted, m.advertised = true, false, nil, true, true
+		m.observed = m.remote.clone()
+		m.applyDue = true
+	default:
+		// Idle, the refresher resets onto the move.
+		m.foreignUnseen, m.fetchedAhead, m.unseen, m.untrusted, m.advertised = false, false, nil, false, false
+		m.known, m.observed = m.remote.clone(), m.remote.clone()
+		m.bootstrapLocal = maps.Clone(m.bootstrapped)
+		m.reset()
+		m.applyDue = true
+	}
+}
+
+// mergeOutsideUnreported moves, from outside, the document of one of x, w and z into the file another
+// is alone in, when two of them are each alone in a file of their own, and reports whether it could:
+// windows proven apart before the move overlap once it is found. foreign reports it.
+func (r *windowModelRun) mergeOutsideUnreported() bool {
 	var alone []string
 	for _, obj := range modelObjects[:3] {
 		if at := r.m.remote.loc(obj); at != "" && len(r.m.remote.files[at]) == 1 && at == echoFile(obj) {
@@ -2085,17 +2390,19 @@ func (r *windowModelRun) mergeOutside() bool {
 		return false
 	}
 	r.rng.Shuffle(len(alone), func(i, j int) { alone[i], alone[j] = alone[j], alone[i] })
-	r.merge(alone[0], alone[1])
+	r.notef("outside push moves %s into %s's file", alone[1], alone[0])
+	r.pushFromOutside(r.m.remote, r.m.remote.merge(alone[0], alone[1]), "outside: move "+alone[1]+" in with "+
+		alone[0])
+	r.m.foreignUnseen = true
 	return true
 }
 
 // merge moves, from outside, obj's document into the file into's is alone in, and reports it.
 func (r *windowModelRun) merge(into, obj string) {
-	r.notef("outside push moves %s into %s's file, hinted", obj, into)
+	r.notef("outside push moves %s into %s's file", obj, into)
 	r.pushFromOutside(r.m.remote, r.m.remote.merge(into, obj), "outside: move "+obj+" in with "+into)
 	r.m.foreignUnseen = true
-	r.f.loop.pushHinted = true
-	r.wake(nil, func() { r.m.hinted = true })
+	r.report()
 }
 
 // restructure is a push from outside that moves bob's document into alice's file while each has a
@@ -2264,7 +2571,7 @@ func (r *windowModelRun) step() {
 		// A resync that waits for its retry fetches before it commits, and a push from outside found
 		// by that fetch discards it: the model does not cover that.
 		step = stepWrite
-	case step == stepResync && (r.m.foreignUnseen || r.m.applyDue):
+	case step == stepResync && (r.m.foreignUnseen || r.m.applyDue || r.m.fetchedAhead):
 		step = stepWrite
 	}
 	map[modelStep]func(){
@@ -2366,6 +2673,9 @@ func (r *windowModelRun) check(what string) {
 func (r *windowModelRun) checkWindows(what string) {
 	r.t.Helper()
 	loop, m := r.f.loop, r.m
+	if os.Getenv("WINDOW_MODEL_DEBUG") != "" {
+		r.notef("DEBUG %s: worker %s | model %s", what, r.workerWindows(), m.describeWindows())
+	}
 	if got, want := r.workerWindows(), m.describeWindows(); got != want {
 		r.failf("%s: the open windows differ:\n  worker %s\n  model  %s", what, got, want)
 	}
@@ -2558,7 +2868,17 @@ func (r *windowModelRun) checkCommits(what string) {
 		}
 	}
 	if len(published) != len(r.m.commits) {
-		r.failf("%s: the worker published %d commits; the model %d", what, len(published), len(r.m.commits))
+		var got, want []string
+		for _, hash := range published[r.checked:] {
+			got = append(got, gitIn(r.t, r.f.repoDir, "log", "-1", "--format=%an %s", hash)+" "+
+				strings.Join(splitLines(gitIn(r.t, r.f.repoDir, "diff-tree", "--no-commit-id", "--name-only", "-r",
+					hash)), ","))
+		}
+		for _, c := range r.m.commits[min(r.checked, len(r.m.commits)):] {
+			want = append(want, c.author+" "+strings.Join(c.paths, ","))
+		}
+		r.failf("%s: the worker published %d commits; the model %d\n  worker since the last check %v\n  "+
+			"model %v", what, len(published), len(r.m.commits), got, want)
 	}
 	for i := r.checked; i < len(published); i++ {
 		r.checkCommit(what, published[i], r.m.commits[i])
@@ -2878,7 +3198,8 @@ var keyedReachFloors = []string{
 // targetsReachFloors are the situations the two-target search must reach across its seeds.
 var targetsReachFloors = []string{
 	reachTwoTargets, reachConflictInTarget, reachUnknownBeside, reachFirstCommitBeside, reachPathConflict,
-	reachShutdown, reachFlush, reachUnplannedInFolder, reachResyncBeside,
+	reachShutdown, reachFlush, reachUnplannedInFolder, reachResyncBeside, reachHintSpares, reachFlushSpares,
+	reachHintOverLocal, reachCoalesced, reachSharedCloses,
 }
 
 // TestWindowModel_TwoGitTargetsFollowTheReferenceModel runs the two-target profile through a worker and

@@ -128,8 +128,12 @@ requests instead.
 ## Flush, then apply
 
 Every apply GitOps Reverser asks for goes out after a **flush**. When an apply comes due, the branch
-worker closes the open commit window, so its edits become a decided write, and takes the **flush
-mark**: the last write decided so far. It publishes the writes up to the mark at once, without
+worker closes the open commit windows whose edits the apply would overwrite, so their edits become
+decided writes, and takes the **flush mark**: the last write decided so far. A window holds edits the
+apply overwrites when the applier applies an object it writes; the repository's dependency graph says
+which objects each applier applies. A window of a folder the applier does not apply stays open. When
+the graph cannot say (the repository does not declare the applier, or what it applies reaches
+something the graph does not model), every window closes. It publishes the writes up to the mark at once, without
 waiting for the push cooldown, and asks for the tip that publication produced. Every edit decided
 before the apply is therefore in the commit it applies.
 
@@ -156,11 +160,17 @@ Three states still hold an apply back, because in them no flush can be made: a c
 the apply waits for it), a missing parent branch being recovered, and a checkout a failed write left
 dirty. In the last two the branch worker cannot say what is published.
 
-A foreign commit is applied after the same flush. A push webhook closes the open window at once;
-without one, the flush's own push is rejected and its fetch finds the commit. Either way the pending
-writes are applied onto the foreign commit and pushed, and the applier is asked once, for the commit
-that holds both sides. It is never asked for the foreign commit on its own first. The applied commit
-holds the API side's values, so applying it reverts nothing:
+A foreign commit is applied after the same flush. A push webhook makes the branch worker fetch the
+commit at once, without touching its checkout, and ask the dependency graph what it changes: the
+appliers whose deployers it reaches are asked to apply it, and so is every applier no claim holds,
+which applies every revision the moment it arrives. The open windows whose edits one of those
+appliers would overwrite, before the commit or after it, close at once, and so do the windows whose
+plan the commit changes; the others stay open. A commit that cannot be fetched or that the graph
+cannot follow closes every window and asks every applier. Without a webhook, the flush's own push is
+rejected and its fetch finds the commit, which is judged the same way. Either way the pending writes
+are applied onto the foreign commit and pushed, and each applier is asked once, for the commit that
+holds both sides. It is never asked for the foreign commit on its own first. The applied commit holds
+the API side's values, so applying it reverts nothing:
 
 ```mermaid
 sequenceDiagram
@@ -173,7 +183,7 @@ sequenceDiagram
     Note over Rev,API: Alice's edit W is live, in an open commit window
     Bob->>Git: push F
     Git-->>Rev: push webhook: the branch is at F
-    Rev->>Rev: close the window, fetch F, replay W onto F
+    Rev->>Rev: fetch F, close the windows F's applier would overwrite, replay W onto F
     Rev->>Git: compare-and-swap push F + W
     Rev->>App: apply request: commit F + W, reason ForeignCommit
     App->>API: apply F + W
@@ -184,7 +194,7 @@ sequenceDiagram
 
 | Reason | When | Which applier |
 | --- | --- | --- |
-| `ForeignCommit` | The branch gained a commit GitOps Reverser did not push | Every applier declared on the branch |
+| `ForeignCommit` | The branch gained a commit GitOps Reverser did not push | The appliers whose deployers the commit reaches; every applier when the commit cannot be followed |
 | `Refusal` | An edit was refused and the target has `onRefusal: Reapply` | The refusing target's applier |
 | `Repair` | An apply reverted an API edit made after the flush; Git kept the edit | That applier |
 | `CatchUp` | To **adopt**: the API created an object in a folder the applier applies, or a resync added an object to Git. To **converge**: once when the operator starts, and once when a `GitTarget` first names the applier claim | To adopt, that folder's applier; to converge, every applier on the branch at start, and the newly named one |

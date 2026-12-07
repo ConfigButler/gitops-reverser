@@ -3,9 +3,10 @@
 Status: plan, 2026-12-07. Step 0 is built: the package draws the graph by pieces, and an update
 costs what its change reaches. Step 1 is built: the writer plans over the graph. Step 3 is built:
 window admission asks the graph which windows depend on each other. Step 4 is built: deployers bind
-to the appliers the claims observe. Step 6 is built: the token fence asks the graph what a deployer
-substitutes. The package is [internal/depgraph](../../internal/depgraph/graph.go), with the API,
-rules and evidence described in [Spike 2.0](spike-2-0-dependency-graph.md). Steps 2 and 5 are to be
+to the appliers the claims observe. Step 5 is built: a commit arriving from the remote closes the
+windows and asks the appliers it reaches. Step 6 is built: the token fence asks the graph what a
+deployer substitutes. The package is [internal/depgraph](../../internal/depgraph/graph.go), with the
+API, rules and evidence described in [Spike 2.0](spike-2-0-dependency-graph.md). Step 2 is to be
 built.
 
 ## The short answer
@@ -409,35 +410,121 @@ the same `GitRepository`, two clusters told apart by path and a source under ano
 
 ### Step 5: incoming commits and appliers
 
-Adds:
+Built (pull request #527).
 
-- **Inspection without reset.** Today `handleRefreshRequest` skips a busy checkout. A push hint on
-  a busy checkout now fetches the remote objects and reads the new tip's tree, without resetting
-  the worktree or local commits. The incoming delta is the diff between the previous remote basis
-  and the new tip. A coalesced hint covering several commits is one delta.
-- **Affected appliers.** The deployers the incoming delta reaches, mapped to the `FluxClaim` and
-  `ArgoCDClaim` that name them, plus every unheld applier of the source (step 4). Each affected
-  applier's **apply scope** is everything it applies (`AppliedBy`), not only what changed: a
-  commit to app A can trigger an applier that also applies app B, and reapplying B's unchanged Git
-  output overwrites B's uncommitted live edits.
-- **Scoped closes.** A window closes for the push when its touch set meets an affected applier's
-  apply scope, or when the incoming delta reaches what it touches. Other windows stay open.
-- **Scoped reasons.** `takeReasons` and `flushed` close windows too, so scoping only
-  `closeWindowForPushHint` would let the later apply flush close the windows the hint spared. They
-  carry the inspected revision and the affected appliers. A `ForeignCommit` goes to those appliers
-  only. A pending reason survives a coalesced or failed inspection until it is handled.
-- A failed fetch, a gap, or an applier the graph cannot bind closes and re-arms as today, for that
-  observation.
+Delivered:
 
-Deletes:
+- **Inspection without a reset** ([incoming.go](../../internal/git/incoming.go)). A push notice on a
+  busy branch fetches the remote's objects (`fetchReasonInspection`) and records where the branch is,
+  without resetting the worktree or its local commits. Every observation of a commit the worker did
+  not push records a move, from the tip observed before it to the new one, so the worker's own
+  unpushed commits are in no move. Moves observed one after another are one delta; a push of the
+  worker's own between two keeps them apart. A coalesced push notice is therefore one delta.
+- **The delta over the checkout's view.** Each side of the delta is the checkout's view with the
+  delta's paths as that side holds them (`deltaTouch`), so the same inspection works whether the
+  checkout is still before the move (a push notice) or already on it (a rejected push replayed, an
+  idle refresh). It reaches what `Settle` reaches over the two sides.
+- **Affected appliers from the graph** (`depgraph.Incoming`). An applier a claim holds is affected
+  when the delta reaches a deployer it binds, in the tree before the move or after it; an applier
+  no claim holds is affected by every move; one the graph cannot bind is affected, with everything
+  as its scope. An affected applier's scope (`ApplyScope`) is everything it applies on both sides,
+  by object identity, and the documents and rendered objects that produce it.
+- **Scoped closes.** A push notice closes a window when an affected applier's apply overwrites
+  what it holds (an object it writes, or a document or rendered object it changes, is in the scope),
+  or when the delta reaches what the window touches or reads (`dependenceOf`). Every window is planned
+  against the current revision first. The other windows stay open, and say so in the log
+  (`PushSparesWindow`).
+- **Scoped reasons.** The inbox keeps the moves with the pending `ForeignCommit`; `takeReasons`
+  inspects them (one inspection per list of moves, shared with the push notice of the same wake) and
+  leaves a `ForeignCommit` pending for the affected appliers only. `flushed` closes the windows whose
+  edits the due appliers' applies overwrite; the windows it spares are looked at again, once, for an
+  applier that comes due later in the same flush, and a window closed then has its edits recorded as
+  the flush's, so an apply landing over them is withheld and repaired.
+- **A step-4 cost found by the measurement.** Every update looked each observed applier's key up
+  in the whole list of appliers (`appliersNamed`), and every deployer's binding did the same: with
+  2,000 appliers an update spent about 200 ms there. The appliers are indexed by key once per update.
+- **What stays coarse.** A failed fetch, a move whose side the worker never fetched (an advertisement
+  whose reset failed: fetches are shallow), a delta that reaches a gap, a link changed, an applier the
+  tree does not declare, and a worker holding one window at a time close every window and affect
+  every applier, as before. A branch with no applier closes nothing, as before.
 
-- The close-every-window loop of `closeWindowForPushHint`, and the distribution of a foreign
-  observation to every applier on the branch.
+Deleted: the close-every-window loop of `closeWindowForPushHint`, the branch-wide `ForeignCommit`
+distribution of `takeReasons`, the close-every-window call of `flushed`, and the busy push notice that
+only set a flag: 28 lines of code (56 with their comments) in
+[applier_claim.go](../../internal/git/applier_claim.go) and [refresh.go](../../internal/git/refresh.go).
+[incoming.go](../../internal/git/incoming.go) (524 lines, about half of them comments) and
+[depgraph/incoming.go](../../internal/depgraph/incoming.go) (195) replace them.
 
-Gate: the window model with incoming commits while local commits are pending, a shared applier
-(a commit to A re-arms the applier that also applies B, and B's window closes with its edits
-published first), and coalesced hints; a spared window keeps its edits through the whole flow.
-A new e2e spec: a push to one team's folder leaves another team's window open.
+Deviations, each with its reason:
+
+- **The delta is applied over the checkout's view, not over a view of the remote basis.** The
+  windows are planned over the checkout, so their touches and the delta's name the same nodes, and a
+  separate basis view would be a candidate of a candidate, which builds a renderer of its own. Where a
+  local commit and the delta change one file, the delta's side replaces the local change, so both
+  count as changed: wider, never narrower.
+- **Base trust stays as it was after the inspection fetch.** Invalidating it would turn the next
+  commit into a fetch and reset, a second publication flow; the push, rejected, replays onto the
+  move, as before. A flag (`checkoutLags`) tells the refresher that the checkout lags the
+  observation, so an idle branch resets at once.
+- **The flush is scoped too, and per applier.** The plan named `flushed`; a window spared at the
+  first call of a flush is looked at again only for an applier not looked at yet, so a flush that
+  waits for its publication does not plan its spared windows again on every wake.
+- **A window meets a scope by what it writes, not by what its change reaches.** An apply overwrites
+  live objects, and a window's live edits are of the objects it writes. Matching its reach would make
+  every create in a folder Flux generates a kustomization for meet the scope: the set's membership is
+  forced, and reaches every object of the set. A dependence through the reach is the delta's question,
+  which `dependenceOf` asks.
+- **The graph says what an applier applies, the claims say which applier.** `Incoming` and
+  `ApplyScope` are graph queries with faults of their own; the worker maps a claim to its observed
+  applier (`observedApplierOf`) as step 4 does.
+
+Not done: a `.sops.yaml` in a folder Flux generates a kustomization for is a document Flux cannot
+decode, so the graph marks the generated build as a gap, and an encrypted `GitTarget` applied that way
+gets the coarse answer. source-controller leaves `**/.sops.yaml` out of the artifact by default
+(`sourceignore.ExcludeExtra`), and neither the graph nor the output model reads source ignores yet.
+The e2e spec's `GitTarget`s encrypt nothing for that reason.
+
+Gate, met:
+
+- The window model with incoming commits
+  ([window_pair_model_test.go](../../internal/git/window_pair_model_test.go),
+  `TestWindowPairGraph_IncomingCommitsCloseTheWindowsTheirAppliersOverwrite`): over a tree whose
+  `Kustomization`s include one that applies two `GitTarget`s' folders and one no claim holds, with a
+  local commit pending in about half the scenarios and two incoming commits seen as one in half, the
+  graph closes every window the reference closes. The reference shares nothing with the graph: an
+  applier is affected when what its `GitTarget`s' renders deploy differs between the two tips, and
+  overwrites a window that writes an object it deploys before or after the replay; a commit
+  influences a window when, planned again over the replayed tree, the window commits another change.
+  At 200 scenarios the reference closes 309 of 685 windows, the graph 393, and spares 292. The
+  appliers a `ForeignCommit` goes to are checked as well, inspected before the move and after the
+  replay.
+- The worker's reference model ([window_model_test.go](../../internal/git/window_model_test.go)):
+  in the two-target profile the claim's `Kustomization` is declared in the tree and observed, applying
+  team-a's folder, or the whole repository on even seeds (a shared applier). Git hosts report each
+  push through the queue, as in production; the model closes, after a push, the windows whose objects
+  the checkout or the push hold in a folder the applier applies, and after a flush those the checkout
+  holds. 200 seeds pass, reaching a push notice that spares a window (105 times), a flush that spares
+  one (212), a push notice while a commit of the worker's own waits (108), two pushes reported as one
+  (166) and a shared applier closing team-b's window for a push to team-a (79). The other profiles
+  report pushes the worker cannot inspect, which close every window, and pass at 60 seeds.
+- Worker tests over a real Git server ([incoming_test.go](../../internal/git/incoming_test.go)): a
+  push to one team's folder leaves the other team's window open and asks only its applier; a shared
+  applier closes both; two pushes reported together are one delta; a push that cannot be fetched
+  closes every window and is inspected once the publication finds it; a flush leaves the windows it
+  does not overwrite open; a commit of the worker's own is not part of the move.
+- e2e ([incoming_commits_e2e_test.go](../../test/e2e/incoming_commits_e2e_test.go)): a push to team-a's
+  folder closes alice's window with `ForeignCommit`, asks team-a's `Kustomization` alone, and leaves
+  bob's window in team-b's folder open; his save is one commit.
+- Faults, each caught by a described scenario
+  ([incoming-commit-and-its-appliers](../../internal/depgraph/testdata/scenarios/applier-bindings/incoming-commit-and-its-appliers.txtar)):
+  a scope without the documents that produce what the applier applies, an applier bound in the tree
+  before the change alone, and an unheld applier affected only when reached. Every described scenario
+  also checks each changed output against the output model: the applier binding its deployer is
+  affected, and its scope overwrites the object.
+- Cost of one inspection, every staging `Kustomization` held by a claim: 6 ms at 222 apps and 19 ms
+  at 2,222, plus reading the move from the repository (24 ms and 228 ms with every object loose);
+  checking a window against it takes microseconds
+  ([measurements](spike/dependency-graph-performance.md#an-incoming-commit)).
 
 ### Step 6: substitution from the graph
 
@@ -484,8 +571,7 @@ Step 0 came first because everything after it pays the update cost on every comm
 the base of the rest: once the writer reads from the view, a candidate is cheap, and steps 2 and 3
 are queries over candidates. Steps 2 and 3 are independent of each other. Step 4's bindings come
 before step 5 narrows any applier; step 5 also needs step 3's touch sets, so step 3 was built
-before it, with steps 4 to 6. Until step 5, a push closes the windows of every applier, as before.
-Step 6 can come at any point after step 1.
+before it, with steps 4 to 6. Step 6 can come at any point after step 1.
 
 ### Pull requests
 
@@ -517,7 +603,8 @@ The tests that decide a step:
   `Reach` and `Settle` must cover each one. This catches a dependency that both builders miss, so
   it stays separate from the equality check.
 - **The window model.** Every set of windows the graph calls independent composes in every close
-  order. Extended in step 5 with incoming commits, shared appliers and coalesced hints.
+  order, and every window an incoming commit's appliers would overwrite closes, with shared appliers,
+  local commits and coalesced push notices (step 5).
 - **The worker invariant.** At every decision in the worker tests, the view's tree is the tree the
   decision is about, across every transition listed [above](#one-invariant-instead-of-a-hook-per-transition).
 - **Faults.** Every rule, old and new, has a fault the tests catch.
@@ -545,7 +632,7 @@ runs Flux's code and follows Argo CD's repo server, and shares no helper with th
 | [render_verify.go](../../internal/manifestanalyzer/render_verify.go) | ~80 of 332 | 2 | The comparison of a root against intents |
 | `renderRoot` in [kustomize_render.go](../../internal/manifestanalyzer/kustomize_render.go) | ~20 | 2 | The build helpers the `TreeRenderer` uses |
 | The nearest-candidate choice in `objectRef` ([deployers.go](../../internal/depgraph/deployers.go)) | 20, deleted | 4 | Lookup by kind and name, in the deployment context |
-| `closeWindowForPushHint` and branch-wide reasons in [applier_claim.go](../../internal/git/applier_claim.go) | ~100 | 5 | Scoped closes and reasons |
+| `closeWindowForPushHint` and branch-wide reasons in [applier_claim.go](../../internal/git/applier_claim.go) | 28, deleted | 5 | Scoped closes and reasons ([incoming.go](../../internal/git/incoming.go)) |
 
 About 1,650 lines. The estimates are per function, not measured; each pull request states the
 count it deleted.

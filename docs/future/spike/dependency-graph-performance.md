@@ -201,6 +201,38 @@ grows with the repository around the folder. Twenty open windows after a commit 
 files and 330 ms under one kustomization of 100 resources, on the worker goroutine. A window is
 planned again only when the checkout's revision moved since its last plan.
 
+## An incoming commit
+
+A push a Git host reports while the branch is busy is fetched without a reset and inspected
+(step 5 of [the plan](../dependency-graph-in-production.md#step-5-incoming-commits-and-appliers)):
+the move is read from the repository's objects, its two sides are drawn as candidates of the
+checkout's view, `Settle` says what it reaches, and `Incoming` judges every applier the claims
+observe. `TestMeasureCheckoutView` measures it on the path production takes, over a Git repository
+of 222 and 2,222 apps with every staging `Kustomization` held by a claim, for a pushed value edit in
+one app's base; `TestMeasureGraph` measures the graph's part alone (`DEPGRAPH_MEASURE=1
+DEPGRAPH_MEASURE_APPS=222,2222`, 16 cores):
+
+| Apps | Files | Read the move | Inspect | Of which `Incoming` | Appliers affected | One window checked |
+| --- | --- | --- | --- | --- | --- | --- |
+| 222 | 2,002 | 24 ms | 6 ms | 0.4 ms | 1 | 4 µs |
+| 2,222 | 20,002 | 228 ms | 19 ms | 5.7 ms | 1 | 6 µs |
+
+| Apps | Appliers | Candidate | `Settle` | `Incoming` | Scope of the affected applier |
+| --- | --- | --- | --- | --- | --- |
+| 222 | 222 | 5.3 ms | 13 µs | 0.7 ms | 19 nodes |
+| 2,222 | 2,222 | 8.5 ms | 21 µs | 11 ms | 19 nodes |
+
+The inspection costs what an update costs, plus a binding per applier: `Incoming` binds each
+observed applier in the tree before and after the move, which grows with the number of appliers
+and stays in milliseconds at 2,222. Checking an open window against the inspection is a set lookup.
+Reading the move is the diff of the two commits' trees, on a repository whose objects are all loose,
+as a fresh commit leaves them; it is the one part that grows with the repository.
+
+The first measurement of the inspection found a quadratic in step 4's binding: every update looked
+each observed applier's key up in the whole list (`appliersNamed`), as did each deployer's binding.
+With 2,000 appliers that was about 200 ms an update, and a candidate took 332 ms at 2,222 apps. The
+appliers are indexed by key once per update now.
+
 ## Still to measure
 
 - **A complete flush,** today's against a graph-backed one, for a narrow and a whole-repository

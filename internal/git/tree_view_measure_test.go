@@ -15,6 +15,8 @@ import (
 	gogit "github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing/object"
 	"github.com/stretchr/testify/require"
+
+	"github.com/ConfigButler/gitops-reverser/internal/depgraph"
 )
 
 // TestMeasureCheckoutView prints what the worker's view costs on the path production takes: the
@@ -42,6 +44,73 @@ func TestMeasureCheckoutView(t *testing.T) {
 	for _, apps := range sizes {
 		t.Log(measureCheckoutView(t, apps))
 	}
+	t.Log("A push of one value edit, inspected without a reset, every staging Kustomization held by a claim:")
+	t.Log("| Apps | Read the move | Inspect | Of which Incoming | Affected | Window check |")
+	t.Log("| --- | --- | --- | --- | --- | --- |")
+	for _, apps := range sizes {
+		t.Log(measureInspection(t, apps))
+	}
+}
+
+// measureInspection times one inspection of a pushed value edit on the path a push hint takes: the
+// move read from the repository's objects, its touch over the checkout's view (which holds the tree
+// before the push), and every claim's applier judged; and one window checked against it.
+func measureInspection(t *testing.T, apps int) string {
+	t.Helper()
+	worktree := newWorktreeForTest(t)
+	root := worktree.Filesystem().Root()
+	require.NoError(t, materializeTree(root, measureTree(apps)))
+	stageWorktree(t, worktree)
+	sign := &gogit.CommitOptions{Author: &object.Signature{Name: "t", Email: "t@example.com"}}
+	from, err := worktree.Commit("seed", sign)
+	require.NoError(t, err)
+	repo, err := gogit.PlainOpen(root)
+	require.NoError(t, err)
+
+	w := pairWorker()
+	w.repo = RepoIdentity{URL: "https://example.org/monorepo.git"}
+	held := map[ApplierClaimRef]*depgraph.Applier{}
+	for a := range apps {
+		app := fmt.Sprintf("app-%03d", a)
+		applier := depgraph.Applier{Kind: "Kustomization", Namespace: "flux-system", Name: app,
+			Path: "./apps/" + app + "/staging", Held: true}
+		w.appliers = append(w.appliers, applier)
+		held[ApplierClaimRef{Kind: "FluxClaim", Namespace: app, Name: app}] = &applier
+	}
+	view, err := w.checkoutView(repo)
+	require.NoError(t, err)
+
+	edited := "apps/app-000/base/cm-0.yaml"
+	require.NoError(t, os.WriteFile(filepath.Join(root, edited),
+		[]byte(configMapDoc("app-000", "cm-0", map[string]string{"color": "red"})), 0o600))
+	_, err = worktree.Add(edited)
+	require.NoError(t, err)
+	to, err := worktree.Commit("the push", sign)
+	require.NoError(t, err)
+
+	start := time.Now()
+	delta, err := incomingChangesIn(repo, from.String(), to.String())
+	require.NoError(t, err)
+	read := time.Since(start)
+	start = time.Now()
+	in := inspectDeltas(view, []incomingDelta{delta}, held, nil)
+	inspect := time.Since(start)
+	require.Empty(t, in.coarse)
+	t1 := in.touches[0]
+	start = time.Now()
+	depgraph.Incoming(sortedKeys(t1.reaches), t1.before, t1.after)
+	incoming := time.Since(start)
+
+	window := w.planTouch(view, ResolvedTargetMetadata{Name: "app-001", Namespace: "apps", Path: "apps/app-001/base"},
+		[]Event{configMapWrite("app-001", "cm-0", map[string]string{"color": "green"})}, viewRevision{})
+	window.objects = []string{depgraph.ObjectIdentity("v1", "ConfigMap", "app-001", "cm-0")}
+	start = time.Now()
+	_, closes := in.closes(window)
+	check := time.Since(start)
+	require.False(t, closes, "a push to app-000 leaves app-001's window open")
+	return fmt.Sprintf("| %d | %s | %s | %s | %d | %s |", apps, read.Round(time.Microsecond),
+		inspect.Round(time.Millisecond), incoming.Round(time.Microsecond), len(in.held),
+		check.Round(time.Microsecond))
 }
 
 func measureCheckoutView(t *testing.T, apps int) string {

@@ -264,6 +264,11 @@ type BranchWorker struct {
 	//
 	// See the package's design note in docs/design/push-notification-and-reconcile-trigger.md, Part 1.
 	baseTrustedState atomic.Bool
+	// checkoutLags records that a push was fetched without a reset (fetchPushNotice): the remote is
+	// ahead of the checkout, whatever base trust says. Base trust stays as it was, so a publication
+	// goes on as before, and its push, rejected, replays onto the move; the refresher reads this so an
+	// idle branch resets onto the move at once. A reset or a push that lands clears it.
+	checkoutLags atomic.Bool
 
 	// checkoutApplied is how many of the loop's retained writes the checkout holds: the checkout is
 	// the projection of the pending writes, its root plus one commit per write in
@@ -1231,8 +1236,18 @@ type branchWorkerEventLoop struct {
 	// last one succeeded (followRecordedOperations, takeReasons).
 	listRetryAt time.Time
 	// pushHinted records that a Git host reported a push while the branch was busy. The wake closes
-	// the open window so its publication finds the move (closeWindowForPushHint).
+	// the open windows the push must not find open (closeWindowForPushHint); hintFailed says why the
+	// push could not be fetched, which closes every window.
 	pushHinted bool
+	hintFailed string
+	// inspected is the last inspection of the remote's moves, kept for the next question about the
+	// same moves (incoming.go).
+	inspected *inspection
+	// flushSpared is the windows the flush left open, which a later call of it closes when an applier
+	// come due since would overwrite them, and flushChecked the appliers it looked at them for
+	// (flushed).
+	flushSpared  map[*openWindow]bool
+	flushChecked map[ApplierRef]bool
 	// decisions numbers the decided writes (PendingWrite.decision). flushing is set while an apply is
 	// due and waits for the writes up to flushMark, the last decision when it came due, to be
 	// published (serviceAppliers). flushEdits holds the API-side edits decided since the mark, by
@@ -2179,6 +2194,9 @@ func (w *BranchWorker) checkoutHolds(n int) bool { return w.checkoutApplied.Load
 // resetting, so it learns where the remote is without making the worktree match.
 func (w *BranchWorker) setBaseTrusted(trusted bool) {
 	w.baseTrustedState.Store(trusted)
+	if trusted {
+		w.checkoutLags.Store(false)
+	}
 }
 
 // invalidateBase records that the worktree can no longer be assumed to sit at the remote tip.

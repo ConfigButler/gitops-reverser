@@ -75,6 +75,10 @@ type touch struct {
 	coarse string
 	// paths are the files the plan changes, slash from the tree root, sorted.
 	paths []string
+	// objects are the identities of the objects its events write, as depgraph.ObjectIdentity spells
+	// them: an apply that overwrites one of them overwrites the window's live edit, whatever the
+	// plan changes in Git.
+	objects []string
 }
 
 // everythingTouch is the coarsest answer: a touch that depends on every other.
@@ -209,10 +213,29 @@ func (l *branchWorkerEventLoop) touchOf(name, namespace string, events []Event) 
 	if err != nil {
 		return everythingTouch("the checkout cannot be read: "+err.Error(), rev)
 	}
+	var t *touch
 	if !l.checkoutCurrent() || l.w.worktreeDirty() {
-		return folderTouch(view, md, rev, "the checkout does not hold every decided write yet", false)
+		t = folderTouch(view, md, rev, "the checkout does not hold every decided write yet", false)
+	} else {
+		t = l.w.planTouch(view, md, events, rev)
 	}
-	return l.w.planTouch(view, md, events, rev)
+	t.objects = eventObjects(events)
+	return t
+}
+
+// eventObjects are the identities of the objects events write, sorted: a delete that carries no
+// object is known by the document its plan removes.
+func eventObjects(events []Event) []string {
+	var out []string
+	for _, e := range events {
+		if e.Object == nil {
+			continue
+		}
+		out = append(out, depgraph.ObjectIdentity(e.Object.GetAPIVersion(), e.Object.GetKind(),
+			e.Object.GetNamespace(), e.Object.GetName()))
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // currentRevision is the revision a touch of the GitTarget is computed against now, and whether
@@ -284,6 +307,33 @@ func changeTouch(g *depgraph.Graph, changes []depgraph.FileChange) *touch {
 	}
 	t.gaps = gaps
 	for _, c := range changes {
+		t.paths = append(t.paths, c.Path)
+	}
+	slices.Sort(t.paths)
+	return t
+}
+
+// deltaTouch is what a change between two trees touches and reaches, over the graph g of a tree
+// that may hold either side of it, or a change of its own beside it: the graph of each side is g with
+// the change's paths as that side holds them, which is g itself where g holds that side already. An
+// incoming commit is inspected this way whether the checkout is still before it (fetched without a
+// reset) or already on it (reset or replayed onto it). from and to name the same paths.
+func deltaTouch(g *depgraph.Graph, from, to []depgraph.FileChange) *touch {
+	before, after := g.Candidate(from), g.Candidate(to)
+	t := &touch{before: before, after: after, touched: map[string]struct{}{}, reads: map[string]struct{}{},
+		reaches: map[string]struct{}{}}
+	t.changed = before.ChangedNodes(to)
+	reached, _, gaps := depgraph.Settle(t.changed, before, after)
+	for _, n := range t.changed {
+		if !depgraph.IsMembershipNode(n) {
+			t.touched[n] = struct{}{}
+		}
+	}
+	for _, n := range reached {
+		t.reaches[n] = struct{}{}
+	}
+	t.gaps = gaps
+	for _, c := range to {
 		t.paths = append(t.paths, c.Path)
 	}
 	slices.Sort(t.paths)
