@@ -1,29 +1,36 @@
 # The dependency graph in production: implementation plan
 
-Status: plan, 2026-12-06. Step 0 is built: the package draws the graph by pieces, and an update
+Status: plan, 2026-12-07. Step 0 is built: the package draws the graph by pieces, and an update
 costs what its change reaches. Nothing on the production path uses the graph yet. The package is
 [internal/depgraph](../../internal/depgraph/graph.go), with the API, rules and evidence described
 in [Spike 2.0](spike-2-0-dependency-graph.md). Steps 1 to 6 are to be built.
 
 ## The short answer
 
-Today six parts of the operator each answer a piece of one question, "what does this change
-reach?", with their own approximation: a path-prefix footprint, a hand-followed read scope, a
-per-folder fan-in count, a render of every root, a token heuristic, and "everything" for a push.
-The plan makes the dependency graph the one place that answers it, kept in memory per branch
-worker and updated by the pieces each change reaches. Each step puts the graph in charge of one
-decision and deletes the approximation it replaces in the same pull request. Tests, not a period
-of running both, decide whether a step is ready.
+Today several parts of the operator each answer a piece of one question, "what does this change
+reach?", with their own approximation: a path-prefix footprint, a hand-followed read scope, two
+per-folder fan-in signals, a hand-listed set of generator inputs, a render of every root by the
+store and again by verification, a token heuristic, and "everything" for a push. The plan makes
+the dependency graph the one place that answers it, kept in memory per branch worker and updated
+by the pieces each change reaches. Each step puts the graph in charge of one decision and deletes
+the approximation it replaces in the same pull request. Tests, not a period of running both,
+decide whether a step is ready.
 
-What the graph does not replace are the policies over its answers: the write jail, the fan-in
-refusal, same-object serialization, `concurrency: Serial`, CommitRequest holds, apply barriers,
-withheld fields and the replay after a rejected push. They stay, and ask the graph instead of
-their own models.
+The end state: no production code outside the graph decides what a change reaches, which files a
+build reads, which roots read a file, or what an applier applies, and only the graph's renderer
+renders. [Every model of the question](#every-model-of-the-question) lists each piece of code
+that answers it today and the step that removes it.
 
-About 1,450 production lines go (see [what goes](#what-goes)), and five call sites that walk or
-render a folder again stop doing so. The graph package is about 4,500 lines, so the codebase does
-not shrink by much. What shrinks is the number of models of one question, and the number of
-windows and appliers serialized or disturbed without cause.
+What the graph does not replace are the policies over its answers (the write jail, the fan-in
+refusal, placement, same-object serialization, `concurrency: Serial`, CommitRequest holds, apply
+barriers, withheld fields and the replay after a rejected push) and observations of the cluster
+(field-manager ownership, the objects that apply a `GitRepository`). The policies stay and ask the
+graph. An observation a decision needs becomes an input to the graph.
+
+About 1,650 production lines go (see [what goes](#what-goes)), and every call site that walks or
+renders a folder again stops doing so. The graph package is about 7,100 lines, so the codebase
+grows. What shrinks is the number of models of the question, to one, and the number of windows and
+appliers serialized or disturbed without cause.
 
 ## Decisions
 
@@ -54,14 +61,21 @@ windows and appliers serialized or disturbed without cause.
    One definition of what a window touches replaces a mapping from events to nodes that would have
    to agree with planning.
 6. **A gap is an answer.** Where the graph runs out of evidence it says so, and that one decision
-   takes today's conservative branch: serialize, render every root, close every window. This is
-   the graph's own "I cannot prove this", not a second system running beside it.
+   takes its coarsest answer: serialize, compare every root of the `GitTarget`, close every
+   window. The coarsest answer is computed by the same code from the same view, with the touch set
+   or the root set widened to everything; no old function is kept for it. A shape the graph does
+   not model is unsupported precision, not a second system running beside the graph.
 7. **Only the worker goroutine builds, updates and renders.** No asynchronous builds: with a single
    owner and incremental updates there is nothing to hand off. `TreeRenderer` is not safe for
    concurrent use, and does not need to be. A finished view is immutable, so a view the worker
    publishes may be read on another goroutine, as the
    [GUI queries](spike/dependency-graph-edit-destinations.md#graph-queries-for-a-gui) propose; a query
    that renders goes through the worker's queue.
+8. **One renderer.** The view's `TreeRenderer` is the only code that runs kustomize on the write
+   path. The `ManifestStore` asks it for the roots of its scope, verification compares the renders
+   the views hold, and `renderRoot` goes.
+9. **Two pull requests.** Steps 1 to 3 are one pull request, and steps 4 to 6 the other; see
+   [pull requests](#pull-requests).
 
 ## The graph in the worker
 
@@ -136,8 +150,9 @@ builder. The tests that hold them equal are an update against a fresh build over
 
 ## Implementation plan
 
-Each step is one pull request. Each lists what it adds, what it deletes, and the tests that must
-pass before it merges. `task lint`, `task test` and a green e2e run in CI apply to all of them.
+Each step lists what it adds, what it deletes, and the tests that must pass. A step is one commit
+or a few inside its [pull request](#pull-requests), and passes `task lint` and `task test` on its
+own, so the pull request can be read step by step. A green e2e run in CI gates each pull request.
 
 ### Step 0: finish the package
 
@@ -178,19 +193,35 @@ Adds:
   `.gittargetignore`, plus `ReadScope(target)`. `renderBase` and `writeSubdir` are computed from
   that set as today. A symlink is refused from the tree entry's mode, which Git records.
 - The `ManifestStore` for a `GitTarget` is kept on the view, keyed by the blob hashes of its scope,
-  so the layout rescan in `refresh.go` and both scans of a resync use the one built for the flush.
+  so the layout rescan in `refresh.go` (`handleRefreshRequest`), both scans of a resync in
+  `resync_flush.go` and the footprint scan until step 3 use the one built for the flush. Every
+  caller of `scanRenderScope` moves to the view in this step.
+- The store renders through the view's renderer. `buildStore` takes the objects, the override
+  attribution, the inventory, the failures and the generated objects of each root from the
+  `TreeRenderer`, which already renders plain and dyed builds and attributes override entries.
 - Fan-in counts from `RenderRootsReading`. The refusal (`fanInPrecondition`) is unchanged. An
   incomplete answer counts as more than one.
 
 Deletes:
 
 - The read-scope walk in [render_scope.go](../../internal/git/render_scope.go): `scanRenderScope`,
-  `resolveReadScope`, `reachableTargets` and the disk helpers they use (about 330 of 404 lines).
-  The graph's recorded reads replace a hand-followed `resources` and `patches` graph; they also
-  cover `components`, `configurations`, generators and replacements, which the walk does not
-  follow.
-- `ReachedByMultipleRenderRoots` and `renderRootFanIn`
-  ([render_scope.go](../../internal/manifestanalyzer/render_scope.go), about 45 lines).
+  `resolveReadScope`, `reachableTargets`, `attachGeneratorInputs` and the disk helpers they use
+  (about 330 of 404 lines). The graph's recorded reads replace a hand-followed `resources` and
+  `patches` graph; they also cover `components`, `configurations`, generators and replacements,
+  which the walk does not follow.
+- The hand-listed generator inputs in
+  [generators.go](../../internal/manifestanalyzer/generators.go): `KustomizationGeneratorInputs`,
+  `AttachGeneratorInputs` and `generatorInputSet` (about 120 lines). What a generator reads is what
+  the build read.
+- Both fan-in signals: `ReachedByMultipleRenderRoots` and `renderRootFanIn`
+  ([render_scope.go](../../internal/manifestanalyzer/render_scope.go), about 45 lines), and
+  `OverridesAmbiguousAt` with the ambiguity diagnostic of
+  [overrides.go](../../internal/manifestanalyzer/overrides.go), which counts roots per file when an
+  override entry is at stake: a file that more than one root reads is refused whether or not one
+  is.
+- The render loop of `renderChains` in
+  [override_chain.go](../../internal/manifestanalyzer/override_chain.go): the store no longer
+  renders.
 - The scratch directory of `planCandidate` and `materializeTree`: a candidate is planned over the
   view in memory.
 
@@ -207,7 +238,7 @@ is an open decision, recorded there; this step does not depend on it.
 
 Gate: the existing plan, resync, refresh and render-root-scoping tests pass unchanged except for
 the cross-target fan-in case, which gets a test of its own. The corpus layout tests produce the
-same scans.
+same scans, and the store's override chains equal today's for every fixture.
 
 ### Step 2: verification through `Settle`
 
@@ -230,6 +261,9 @@ Deletes:
 - The loop over every render target in `VerifyBatchRenders`, and its `renderRoot` calls, which
   parse and write the whole scan once per root. This is the cost that grows with the square of
   the folder ([measurements](spike/dependency-graph-performance.md#against-todays-write-path)).
+- `renderRoot` in [kustomize_render.go](../../internal/manifestanalyzer/kustomize_render.go), which
+  has no caller left. `RenderedView`, used only by the window pair tests, moves to them and
+  renders through a `TreeRenderer`.
 
 Gate: the `render_verify` unit tests with the new inputs; every write intent that is governed
 is found in a compared root; the corpus coverage test shows every output a mutation changes is
@@ -248,19 +282,24 @@ Adds:
 - **The check before commit** compares the commit's delta with the window's planned delta over the
   same view. A difference closes the window into the conservative path, as a footprint violation
   does today.
+- **A resync's touch set** is every file under its `GitTarget`'s scope, and its read set that
+  scope's `ReadScope`. `closeWindowsBeforeResync` keeps open the windows of other `GitTarget`s that
+  are independent of it by the same query, instead of `windowsApartFromResync`'s footprints.
 - **A close reason names the chain** (`Explain`) instead of `unproven_footprint`.
 
 Deletes:
 
 - [footprint.go](../../internal/git/footprint.go) almost entirely (about 600 of 693 lines):
   `footprint`, `footprintIndex`, the per-target index rebuilt after every own commit,
-  `proveBeforeCommit`'s staged-path check.
+  `generatorReadsOutside`, `proveBeforeCommit`'s staged-path check.
 - The proof half of [window_admission.go](../../internal/git/window_admission.go) (about 150 of
-  300 lines): reproving, overlap reasons from path prefixes.
+  300 lines): `reprove`, `reproveWindows`, `extendedFootprint`, `windowsApartFromResync`, and the
+  overlap reasons from path prefixes (`overlapCloseReason`).
 
 Gate:
 
-- The window model (`window_pair_model_test.go`) runs in the regular suite with more scenarios:
+- The window model ([window_pair_model_test.go](../../internal/git/window_pair_model_test.go))
+  runs in the regular suite with more scenarios:
   sets of windows the graph calls pairwise independent compose in every close order, and no pair
   the reference calls dependent is skipped.
 - `window_admission_test.go` keeps its cases. The ones that expect `unproven_footprint` for two
@@ -282,15 +321,22 @@ Adds:
   output model resolve the same name differently (a bootstrap's source in a tree with two
   clusters, and a self-applied copy whose source moved namespace with it). Until bindings are
   claims, an applier the graph cannot bind is never narrowed.
+- **Unheld appliers are an input.** A `Kustomization` or `HelmRelease` that applies the claim's
+  `GitRepository` and that no claim holds applies every new revision the moment it arrives.
+  [flux_applied_by.go](../../internal/applier/flux_applied_by.go) lists them from the cluster for
+  `status.source.alsoAppliedBy`. That listing is an observation the graph cannot make from Git, so
+  it stays, and the graph takes it as an option: an unheld applier is affected by every push, and
+  one whose deployer the tree does not hold is a gap.
 - Actual substitution observations from a cluster stay outside the supported subset until they
   are modeled: a binding says which deployer applies a folder, not what the cluster's
   `substituteFrom` sources hold.
 
-Deletes: [flux_applied_by.go](../../internal/applier/flux_applied_by.go) narrows to the appliers
-that apply the same folder; the rest of its listing goes.
+Deletes: for a deployer's source, the nearest-candidate choice of `objectRef` (`sharedDirDepth`)
+in the graph's [deployers.go](../../internal/depgraph/deployers.go). No production code outside
+the graph decides a binding today, so this step removes a heuristic, not an old model.
 
-Gate: scenarios with a claim naming the wrong `Kustomization`, a renamed one, and one the
-tree does not hold.
+Gate: scenarios with a claim naming the wrong `Kustomization`, a renamed one, one the tree does
+not hold, and an unheld applier of the same `GitRepository`.
 
 ### Step 5: incoming commits and appliers
 
@@ -301,9 +347,10 @@ Adds:
   the worktree or local commits. The incoming delta is the diff between the previous remote basis
   and the new tip. A coalesced hint covering several commits is one delta.
 - **Affected appliers.** The deployers the incoming delta reaches, mapped to the `FluxClaim` and
-  `ArgoCDClaim` that name them. Each affected applier's **apply scope** is everything it applies
-  (`AppliedBy`), not only what changed: a commit to app A can trigger an applier that also applies
-  app B, and reapplying B's unchanged Git output overwrites B's uncommitted live edits.
+  `ArgoCDClaim` that name them, plus every unheld applier of the source (step 4). Each affected
+  applier's **apply scope** is everything it applies (`AppliedBy`), not only what changed: a
+  commit to app A can trigger an applier that also applies app B, and reapplying B's unchanged Git
+  output overwrites B's uncommitted live edits.
 - **Scoped closes.** A window closes for the push when its touch set meets an affected applier's
   apply scope, or when the incoming delta reaches what it touches. Other windows stay open.
 - **Scoped reasons.** `takeReasons` and `flushed` close windows too, so scoping only
@@ -350,6 +397,27 @@ are queries over candidates. Steps 2 and 3 are independent of each other. Step 4
 before step 5 narrows any applier; step 5 also needs step 3's touch sets. Until step 4, a push
 closes the windows of every applier, as today. Step 6 can come at any point after step 1.
 
+### Pull requests
+
+Two pull requests, split where the graph's inputs change:
+
+1. **The write path asks the graph: steps 1, 2 and 3.** Git is the only input. When it merges, no
+   decision on the write path uses a footprint, a folder walk, a hand-listed read or a render of
+   its own. Most of the deletions are here.
+2. **Appliers ask the graph: steps 4, 5 and 6.** The inputs from the cluster arrive: claim
+   bindings, unheld appliers, fetched remote tips and substitution. It adds behavior (scoped
+   closes, inspection without a reset) and a new e2e spec.
+
+Why steps 1 to 3 are not three pull requests: `scanRenderScope`, which step 1 deletes, also feeds
+the footprint index, which step 3 deletes. Merged alone, step 1 would rewire footprints to the view
+only for step 3 to delete them, or would leave the walk in place, and either way two models would
+run on the write path between merges, which decision 1 rules out. Why not one pull request for all
+six: the second half needs the first half's touch sets settled and its e2e changes green, and a
+change that fails in one half would hold the other for every 30-minute CI round.
+
+Each pull request starts from `main`. The second is stacked on the first only if the first has not
+merged when the second is ready for review.
+
 ## Tests instead of a shadow phase
 
 The tests that decide a step:
@@ -379,15 +447,57 @@ runs Flux's code and follows Argo CD's repo server, and shares no helper with th
 | Code | Lines | Step | What remains |
 | --- | --- | --- | --- |
 | [footprint.go](../../internal/git/footprint.go) | ~600 of 693 | 3 | A violation type for the check before commit |
-| [window_admission.go](../../internal/git/window_admission.go) | ~150 of 300 | 3 | Admission, close and fall-back mechanics |
+| [window_admission.go](../../internal/git/window_admission.go) | ~200 of 300 | 3 | Admission, close and fall-back mechanics |
 | [git/render_scope.go](../../internal/git/render_scope.go) | ~330 of 404 | 1 | Re-keying a scan under `renderBase` |
 | [manifestanalyzer/render_scope.go](../../internal/manifestanalyzer/render_scope.go) | ~45 of 57 | 1 | `IsRemoteBaseEntry` |
+| [generators.go](../../internal/manifestanalyzer/generators.go) | ~120 of 268 | 1 | The generator entries the writer writes through |
+| `OverridesAmbiguousAt` and the ambiguity diagnostic in [overrides.go](../../internal/manifestanalyzer/overrides.go) | ~40 | 1 | Override chains per document |
+| The render loop of `renderChains` in [override_chain.go](../../internal/manifestanalyzer/override_chain.go) | ~40 | 1 | Chains read from the view's renders |
+| [planned_candidate.go](../../internal/git/planned_candidate.go) | ~40 of 123 | 1 | Planning over a view |
 | [render_verify.go](../../internal/manifestanalyzer/render_verify.go) | ~80 of 332 | 2 | The comparison of a root against intents |
-| [planned_candidate.go](../../internal/git/planned_candidate.go) | ~40 of 122 | 1 | Planning over a view |
+| `renderRoot` in [kustomize_render.go](../../internal/manifestanalyzer/kustomize_render.go) | ~20 | 2 | The build helpers the `TreeRenderer` uses |
+| The nearest-candidate choice in `objectRef` ([deployers.go](../../internal/depgraph/deployers.go)) | ~25 | 4 | Lookup by kind and name |
 | `closeWindowForPushHint` and branch-wide reasons in [applier_claim.go](../../internal/git/applier_claim.go) | ~100 | 5 | Scoped closes and reasons |
-| [flux_applied_by.go](../../internal/applier/flux_applied_by.go) | ~100 of 206 | 4 | Appliers of the same folder |
 
-The estimates are per function, not measured; each pull request states the count it deleted.
+About 1,650 lines. The estimates are per function, not measured; each pull request states the
+count it deleted.
+
+## Every model of the question
+
+Each row is a question the operator answers today outside the graph, the code that answers it,
+and what answers it when the plan is done.
+
+| Question | Answered today by | Answered by | Step |
+| --- | --- | --- | --- |
+| Which files a `GitTarget`'s builds read | `scanRenderScope`, `resolveReadScope`, `reachableTargets`: `resources` and `patches` only | `ReadScope` | 1 |
+| Which files a generator reads | `KustomizationGeneratorInputs`, `AttachGeneratorInputs`, `generatorReadsOutside` | The build's recorded reads | 1 |
+| How many roots read a file | `ReachedByMultipleRenderRoots`, `renderRootFanIn`, `OverridesAmbiguousAt` | `RenderRootsReading` | 1 |
+| What a root renders, and which entry supplies a value | `renderChains` for the store, `renderRoot` per root for verification | The view's `TreeRenderer` | 1, 2 |
+| Which roots a write is checked in | Every root of the `GitTarget` (`VerifyBatchRenders`) | `Settle` over the view and the candidate, plus the roots that render an intent | 2 |
+| What a window touches and reaches | `footprint`, `footprintIndex`, path prefixes | The plan's changed nodes, `Reach` | 3 |
+| Which windows a resync reaches | `windowsApartFromResync` | `ReadScope` and `Reach` | 3 |
+| Which deployer a source reference names | Nearest candidate by directory (`objectRef`) | The `FluxClaim` or `ArgoCDClaim` binding | 4 |
+| What an incoming commit reaches | Everything (`closeWindowForPushHint`, branch-wide reasons) | `Reach` over the remote basis diff, `AppliedBy` | 5 |
+| Which variable fills a token in a live field | Nothing: any difference at a token is refused | The graph's substitution; `RenderTokenDivergences` compares | 6 |
+
+What stays outside the graph, and why:
+
+- **Which kustomizations are roots**: `renderRoots` and `renderTargets` in
+  [override_chain.go](../../internal/manifestanalyzer/override_chain.go). The `TreeRenderer`
+  decides its roots with them, so this is the graph's definition, which the store and layout share.
+- **Placement and layout**: `ResolveLayout`, `GoverningKustomization` and `bootstrapKustomization`
+  decide where a new document goes and which kustomization it joins. That is policy over the
+  store, which the view supplies; it says nothing about what a change reaches.
+- **Write policies**: the write jail (`writePathEscapesScope`), the fan-in refusal
+  (`fanInPrecondition`), same-object serialization, `concurrency: Serial`, holds, barriers and
+  withheld fields. They ask the graph.
+- **Cluster observations**: field-manager ownership
+  ([apply_ownership.go](../../internal/git/apply_ownership.go)) and the unheld appliers of a
+  `GitRepository` ([flux_applied_by.go](../../internal/applier/flux_applied_by.go)). Git cannot
+  answer them. The second becomes a graph input in step 4.
+- **The onboarding scan**: `reachedResourceFilesFrom` in
+  [scan_repo.go](../../internal/manifestanalyzer/scan_repo.go) serves the repository discovery
+  command, not the operator. Moving it to the graph is a follow-up outside these two pull requests.
 
 ## Costs and budgets
 
@@ -407,22 +517,25 @@ The current figures are in the [performance document](spike/dependency-graph-per
 - **Queue latency.** An update runs on the worker goroutine, so its time is time later events wait.
   Record it per update as a metric from step 1.
 
-## What stays conservative
+## What the graph does not model
 
-These are gaps today ([what is modeled](spike-2-0-dependency-graph.md#flux-and-argo-cd-what-is-modeled-and-what-is-assumed)).
-A change that reaches one takes today's answer for that decision:
+This section lists repository shapes, not code. No old function keeps running for them: the graph
+marks each one as a gap ([what is modeled](spike-2-0-dependency-graph.md#flux-and-argo-cd-what-is-modeled-and-what-is-assumed)),
+and a change that reaches a gap gets the coarsest answer of the same query
+([decision 6](#decisions)): serialize, compare every root of the `GitTarget`, close every window.
+The shapes are:
 
 - Helm charts, Flux `ResourceSet`s, Argo CD config management plugins and Jsonnet, kustomize options
   other than components on an Argo CD source, `.argocd-source` overrides, `ApplicationSet`
   generators other than Git directories, a parent's Flux `patches` that may rewrite a child, remote
-  bases, unbound sources, and files no consumer reads.
+  bases, unbound sources, and files no reader reads.
 - Cluster and external inputs (`substituteFrom`, live Secrets, other repositories) until their
   observations are modeled. A Git update never makes them known.
 - A repository with an Argo CD config management plugin falls back on every change: the plugin may
   read any file.
 
 Over the layout corpus, half of all changes reach a gap. Each gap modeled later is precision
-gained, never a correctness fix: the conservative answer is always available.
+gained, never a correctness fix: the coarsest answer is always available.
 
 The graph models kustomize-controller with default options as `fluxcd/pkg/kustomize` v1.46
 describes it, and a listed subset of Argo CD. A controller option such as strict substitution, or
