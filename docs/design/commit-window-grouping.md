@@ -83,9 +83,9 @@ Under `Join`, another person's write joins your window when it is related to it:
 | --- | --- |
 | The same change key | It joins, whatever object it touches (U22) |
 | The same object, and the keys agree (equal, or one of them has none) | It joins. A key it carries names your window if it has none (U23) |
-| The same object, under a different key | No join: your window closes first, `PathConflict` where the files are proven, `UnprovenFootprint` where they are not (U26) |
+| The same object, under a different key | No join: your window closes first, `PathConflict` (U26) |
 | Different objects, proven apart | No join: a window each, side by side (U19, U20) |
-| Different objects that cannot be proven apart (a kustomize folder, a shared file) | No join: your window closes first (`UnprovenFootprint`) (U15, U16) |
+| Different objects whose changes depend on each other (two creates under one kustomization, an overlay and its base) | No join: your window closes first (`PathConflict`, `Reaches`) (U15, U16) |
 
 Four rules make the table predictable:
 
@@ -185,8 +185,8 @@ is in a file of its own, so footprints are proven, except in J6.
 | J2 | Alice (key `a`, object `x`) and Dave (key `b`, object `z`) alternate six writes | Two windows side by side; two commits, one per key. No `ChangeKeyChanged` | Each closes 5s after its own last write |
 | J3 | Alice writes `x` with key `k`; Bob writes `z` with key `k`; Alice saves `k` | One window: author Alice, Bob a co-author. One commit of both, under Alice's message | Closes 2s after the attach |
 | J4 | Alice writes `x`, no key; Bob writes `x`, no key | One window, Bob a co-author; one commit | Closes 5s after Bob's write |
-| J5 | Alice writes `x` with key `a`; Bob writes `x` with key `b` | No join: Alice's window closes first (`PathConflict` here, with `x` in a file of its own; `UnprovenFootprint` in a kustomize folder), and Bob's opens under `b`. Two commits | Alice's closes at Bob's write |
-| J6 | Where writes cannot be proven apart (a kustomize folder, a shared file; the test uses a placement template): Alice writes `x`; Carol writes the unrelated `z` | No join: Alice's window closes first (`UnprovenFootprint`), as under `Separate`. Two commits | Alice's closes at Carol's write |
+| J5 | Alice writes `x` with key `a`; Bob writes `x` with key `b` | No join: Alice's window closes first (`PathConflict`: both write `x`), and Bob's opens under `b`. Two commits | Alice's closes at Bob's write |
+| J6 | Where unrelated writes change one file (the test puts two new objects in one file with a placement default): Alice writes `n1`; Carol writes the unrelated `n2` | No join: Alice's window closes first (`PathConflict`), as under `Separate`. Two commits | Alice's closes at Carol's write |
 | J7 | Bob's window holds `y`, no key; Alice's window has key `k` and holds `x`; Bob writes `z` with key `k` | Bob's window closes first (`JoinedAnotherWindow`) and commits `y`. Bob joins Alice's window: one commit of `x` and `z`, Bob a co-author | Bob's window closes at his write |
 | J8 | Bob's save waits; Alice writes `x` with a commit message (a save is filed for it); Bob writes `x`, before or after Alice's filed request attaches | Bob joins the window, which carries the save Alice's write filed. His save is refused at once with `SaveInProgress`, naming it. The window commits under Alice's message, Bob a co-author | At Bob's write, in either order. #515 left it waiting, to end `WindowMismatch` |
 | J9 | Alice's window holds `o3`; Bob applies `o1`, `o2`, `o3`, `o4` without a key | `o1` and `o2` open Bob's window. `o3` takes Bob into Alice's window, which closes his (`JoinedAnotherWindow`, a commit of `o1` and `o2`). `o4` follows him there. Two commits | An apply that touches someone's open change is split where it reaches it |
@@ -251,7 +251,7 @@ write could overlap yours, which the footprint rules of
 | --- | --- |
 | An object in a file of its own, in a plain folder | Stays open beside theirs |
 | An object your window holds | Closes first (`PathConflict`) |
-| Into a file of several objects, a kustomize folder, or a placement template | Closes first (`UnprovenFootprint`): overlap cannot be ruled out |
+| Into a change the other window's depends on, in the dependency graph | Closes first (`PathConflict`, `Reaches`, `ReachUnknown`) |
 
 So with one object per file, people work side by side. In a kustomize repository, many real ones
 included, `Separate` in practice means one person at a time. Under `Join` the same table holds for

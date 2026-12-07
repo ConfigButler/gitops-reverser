@@ -13,7 +13,7 @@
 >   `isBenignPassenger` — the closed benign-passenger set added 2026-07-15 under D-foreign-7).
 > - **Scan wiring** — `collectFiles`
 >   ([analyzer.go](../../internal/manifestanalyzer/analyzer.go)) and the writer's
->   `scanWorktreeSubtree` ([plan_flush.go](../../internal/git/plan_flush.go)) both produce a
+>   `scanSubtree` ([tree_view.go](../../internal/git/tree_view.go)) both produce a
 >   `FolderScan` carrying foreign entries + the matcher; the store carries them to the gate.
 > - **New refusals** — `IssueForeignFile` / `IssueForeignSymlink` / `IssueForeignSubmodule` /
 >   `IssueIgnoreShadowsManaged` in [acceptance.go](../../internal/manifestanalyzer/acceptance.go),
@@ -213,6 +213,13 @@ lives at the GitTarget path root and lists patterns the operator must **never re
 `.yaml`/`.yml`. A file matching `.gittargetignore` is dropped at scan time (role 4 in §3): it does not become
 managed KRM, it is not classified, and it cannot trigger a foreign-content refusal. It is, from the
 operator's point of view, simply not there.
+
+"Never read" governs what the operator makes of the file, not which bytes it holds. The checkout holds
+the whole branch, and the write path's dependency graph (`internal/depgraph`) holds the content of every
+file in the tree, ignored ones included, so that it can count every build that reads a file. An ignored
+file is never scanned, classified, planned, edited or written. A build of the GitTarget that reads one
+fails, naming it, and the folder is refused, as it was when the renderer saw only the scanned files: the
+operator does not reason about a render that depends on a file it was told to leave alone.
 
 ```gitignore
 # <spec.path>/.gittargetignore  — same syntax as .gitignore

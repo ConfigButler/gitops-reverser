@@ -14,8 +14,8 @@ one commit, which is most of what the cooldown was invented to do. Is the cooldo
 place, and would removing it simplify the worker?
 
 **The short answer.** One window closing on its own idle timer is already spaced past the cooldown
-(§2). The cooldown batches the commits that land close together anyway: windows closed early (an
-overlapping or unproven footprint, a changed `GitTarget`, the buffer limit, `idleTimeout: 0s`), and
+(§2). The cooldown batches the commits that land close together anyway: windows closed early (a
+write the window depends on, a changed `GitTarget`, the buffer limit, `idleTimeout: 0s`), and
 windows open side by side, of one `GitTarget` or of several, whose idle timers run out within
 seconds of each other (§3). Removing the success wait would remove `lastPushAt`, `pushTimer` and their scheduling
 branch; the retry timer and the retained-write machinery stay. Whether that is worth the extra
@@ -101,7 +101,7 @@ when it cannot sit beside them:
 | Source | Close reason |
 | --- | --- |
 | A change of the window's `GitTarget` spec, seen when the next write arrives | `target-changed` |
-| A write, or an open window, whose footprint cannot be proven | `unproven-footprint` |
+| A write, or an open window, whose change the graph cannot tell apart from the other's | `reach-unknown` |
 | A worker that fell back to one window at a time | `single-window`, after `footprint-fallback` |
 | Overlapping footprints | `path-conflict` |
 | The retained-byte budget | `buffer-limit` |
