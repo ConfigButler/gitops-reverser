@@ -111,9 +111,17 @@ func docFile(id string) string {
 	return file
 }
 
-// updateTargets draws every GitTarget again when the targets changed.
+// updateTargets draws every GitTarget again when the targets changed, and a GitTarget whose
+// kustomizations came or went otherwise.
 func (b *builder) updateTargets() {
 	if _, changed := b.dirty[tokTargets]; !changed {
+		b.redrawStale(fragTarget, func(name string, old *frag) {
+			for _, t := range b.s.opts.Targets {
+				if t.Name == name {
+					b.install(b.drawFrag(fragTarget+t.Name, old, func(*frag) { b.target(t) }))
+				}
+			}
+		})
 		return
 	}
 	for _, t := range b.old.opts.Targets {

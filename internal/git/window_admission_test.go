@@ -4,7 +4,6 @@ package git
 
 import (
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,15 +15,17 @@ import (
 	"github.com/stretchr/testify/require"
 
 	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
+	"github.com/ConfigButler/gitops-reverser/internal/depgraph"
 	"github.com/ConfigButler/gitops-reverser/internal/telemetry"
 	itypes "github.com/ConfigButler/gitops-reverser/internal/types"
 )
 
-// The tests here pin docs/design/concurrent-author-windows.md: a window per author while their
-// footprints are proven not to overlap, and serial everywhere else.
+// The tests here pin docs/design/concurrent-author-windows.md: a window per author while neither
+// window's change reaches what the other touches in the dependency graph (window_touch.go), and
+// serial everywhere else.
 
 // newAdmissionFixture is an echo fixture whose folder the worker has bootstrapped with a commit of its
-// own, so writes there can be proven, and whose windows stay open for an hour unless something closes
+// own, so a write there adds no bootstrap file, and whose windows stay open for an hour unless something closes
 // them. Pushes are held.
 func newAdmissionFixture(t *testing.T, slug string, files map[string]string) *echoFixture {
 	t.Helper()
@@ -60,9 +61,9 @@ func TestWindowAdmission_AuthorsOfDisjointFilesKeepAWindowEach(t *testing.T) {
 
 	open := f.loop.windows.all()
 	require.Equal(t, []string{"alice", "bob"}, authorsOf(open), "oldest first")
-	require.NotNil(t, open[0].footprint)
-	assert.Equal(t, []string{echoFile("x")}, open[0].footprint.paths)
-	assert.Equal(t, []string{echoFile("z")}, open[1].footprint.paths)
+	require.NotNil(t, open[0].touch)
+	assert.Equal(t, []string{echoFile("x")}, open[0].touch.paths)
+	assert.Equal(t, []string{echoFile("z")}, open[1].touch.paths)
 	assert.Less(t, open[0].seq, open[1].seq)
 
 	// Bob's window closes first; commits land in close order.
@@ -105,7 +106,6 @@ func TestWindowAdmission_AWriteToAFileAnotherWindowHoldsClosesThatWindowFirst(t 
 // reason git_commit_windows_total counts that window under; one whose window closes on its own timer is
 // told nothing, since it was not cut short.
 func TestWindowAdmission_ARequestWhoseWindowAnotherWriteClosedIsToldWhy(t *testing.T) {
-	shared := echoDocument("s1", "a") + "---\n" + echoDocument("s2", "b")
 	for _, tc := range []struct {
 		name  string
 		files map[string]string
@@ -123,10 +123,13 @@ func TestWindowAdmission_ARequestWhoseWindowAnotherWriteClosedIsToldWhy(t *testi
 			want:  WindowClosedEarlyPathConflict,
 		},
 		{
-			name:  "another author writes a file that cannot be proven apart",
-			files: map[string]string{echoTarget + "/default/configmaps/shared.yaml": shared},
-			other: func(f *echoFixture) { f.writeBy("carol", "s1", "c") },
-			want:  WindowClosedEarlyUnprovenFootprint,
+			// Behind the decided writes, a write touches its whole folder, the window's file with it.
+			name: "another author writes while the checkout must be brought back",
+			other: func(f *echoFixture) {
+				f.worker.markWorktreeDirty("a test")
+				f.writeBy("carol", "z", "z2")
+			},
+			want: WindowClosedEarlyReachUnknown,
 		},
 		{
 			// Alone: a spec change closes a window whether or not another is open beside it. Carol's,
@@ -188,16 +191,16 @@ func TestWindowFinalizeReason_ClosedEarly(t *testing.T) {
 		windowFinalizeReasonUnspecified, windowFinalizeReasonIdleTimeout, windowFinalizeReasonMaxDuration,
 		windowFinalizeReasonAttachNext, windowFinalizeReasonResyncBeforeApply, windowFinalizeReasonBufferLimit,
 		windowFinalizeReasonShutdown, windowFinalizeReasonForeignCommit, windowFinalizeReasonApplyDue,
-		windowFinalizeReasonPathConflict, windowFinalizeReasonFootprintFallback, windowFinalizeReasonTargetChanged,
-		windowFinalizeReasonUnprovenFootprint, windowFinalizeReasonSingleWindow,
+		windowFinalizeReasonPathConflict, windowFinalizeReasonPlanFallback, windowFinalizeReasonTargetChanged,
+		windowFinalizeReasonReaches, windowFinalizeReasonReachUnknown, windowFinalizeReasonSingleWindow,
 	} {
 		if reason.closedEarly() {
 			early = append(early, reason.metricLabel())
 		}
 	}
 	assert.ElementsMatch(t, []string{
-		WindowClosedEarlyPathConflict, WindowClosedEarlyUnprovenFootprint, WindowClosedEarlyTargetChanged,
-		WindowClosedEarlySingleWindow, WindowClosedEarlyFootprintFallback,
+		WindowClosedEarlyPathConflict, WindowClosedEarlyReaches, WindowClosedEarlyReachUnknown,
+		WindowClosedEarlyTargetChanged, WindowClosedEarlySingleWindow, WindowClosedEarlyPlanFallback,
 	}, early)
 }
 
@@ -238,23 +241,27 @@ func teamBEvent(author, value string) Event {
 	return event
 }
 
-func TestWindowAdmission_AWriteThatCannotBeProvenStaysSerial(t *testing.T) {
+// G1: two documents of one file keep a window each, beside a window of a file of its own, and the
+// file ends with both edits.
+func TestWindowAdmission_TwoDocumentsOfOneFileKeepAWindowEach(t *testing.T) {
 	shared := echoDocument("s1", "a") + "---\n" + echoDocument("s2", "b")
-	f := newAdmissionFixture(t, "admission-unproven",
-		map[string]string{echoTarget + "/default/configmaps/shared.yaml": shared})
+	sharedFile := echoTarget + "/default/configmaps/shared.yaml"
+	f := newAdmissionFixture(t, "admission-one-file", map[string]string{sharedFile: shared})
 
 	f.writeBy("alice", "x", "x2")
 	f.writeBy("bob", "s1", "c")
+	f.writeBy("carol", "s2", "d")
 
 	open := f.loop.windows.all()
-	require.Equal(t, []string{"bob"}, authorsOf(open), "a document in a shared file closes every other window")
-	require.NotNil(t, open[0].footprint)
-	assert.False(t, open[0].footprint.known())
-	assert.Equal(t, "alice", f.loop.pendingWrites[len(f.loop.pendingWrites)-1].Author())
+	require.Equal(t, []string{"alice", "bob", "carol"}, authorsOf(open), "no window closed")
+	assert.Equal(t, []string{sharedFile}, open[1].touch.paths)
+	assert.Equal(t, []string{sharedFile}, open[2].touch.paths)
 
-	// And an unknown window closes before a write is admitted beside it.
-	f.writeBy("carol", "z", "z2")
-	assert.Equal(t, []string{"carol"}, authorsOf(f.loop.windows.all()))
+	f.loop.finalizeOpenWindowWithReason(windowFinalizeReasonShutdown)
+	f.loop.endWake(0)
+	f.loop.pushPending()
+	assert.False(t, f.loop.singleWindow, "every commit matched its plan")
+	assert.Equal(t, echoDocument("s1", "c")+"---\n"+echoDocument("s2", "d"), f.onMain(sharedFile))
 }
 
 func TestWindowAdmission_AWorkerThatFellBackHoldsOneWindow(t *testing.T) {
@@ -286,17 +293,17 @@ func TestWindowAdmission_ClosingOneWindowArmsTheTimerForTheOthers(t *testing.T) 
 	assert.Equal(t, bobAt, f.loop.commitTimerAt)
 }
 
-// TestWindowAdmission_ADocumentAtItsOwnPathIsProvenWhereItLives pins an existing object outside the
-// built-in path: alone in its file, that file is its footprint, and its author keeps a window beside
+// TestWindowAdmission_ADocumentAtItsOwnPathIsPlannedWhereItLives pins an existing object outside the
+// built-in path: its plan changes the file that holds it, and its author keeps a window beside
 // another's.
-func TestWindowAdmission_ADocumentAtItsOwnPathIsProvenWhereItLives(t *testing.T) {
+func TestWindowAdmission_ADocumentAtItsOwnPathIsPlannedWhereItLives(t *testing.T) {
 	custom := echoTarget + "/custom/named.yaml"
 	f := newAdmissionFixture(t, "admission-custom-path", map[string]string{custom: echoDocument("named", "v1")})
 	f.writeBy("alice", "named", "v2")
 	f.writeBy("bob", "z", "z2")
 
 	require.Equal(t, []string{"alice", "bob"}, authorsOf(f.loop.windows.all()))
-	assert.Equal(t, []string{custom}, f.loop.windows.all()[0].footprint.paths)
+	assert.Equal(t, []string{custom}, f.loop.windows.all()[0].touch.paths)
 	f.publishAny()
 	assert.Equal(t, echoDocument("named", "v2"), f.onMain(custom))
 	assert.Equal(t, echoDocument("z", "z2"), f.onMain(echoFile("z")))
@@ -304,7 +311,7 @@ func TestWindowAdmission_ADocumentAtItsOwnPathIsProvenWhereItLives(t *testing.T)
 
 // TestWindowAdmission_ThePushCooldownKeepsWindowsSideBySide pins the commit of a decided write ahead of
 // its push: while the cooldown holds the push, the checkout already holds the write, so a later write
-// is still proven and opens beside the windows left open.
+// is still planned and opens beside the windows left open.
 func TestWindowAdmission_ThePushCooldownKeepsWindowsSideBySide(t *testing.T) {
 	f := newAdmissionFixture(t, "admission-cooldown", nil)
 	f.loop.cooldownHoldsSaves = false
@@ -429,8 +436,8 @@ func TestWindowAdmission_WindowsOfTwoGitTargetsStayOpenSideBySide(t *testing.T) 
 	open := f.loop.windows.all()
 	require.Equal(t, []string{"alice", "bob"}, authorsOf(open))
 	assert.Equal(t, []string{echoTarget, "team-b"}, []string{open[0].GitTarget, open[1].GitTarget})
-	assert.Equal(t, []string{echoFile("x")}, open[0].footprint.paths)
-	assert.Equal(t, []string{teamBFile()}, open[1].footprint.paths)
+	assert.Equal(t, []string{echoFile("x")}, open[0].touch.paths)
+	assert.Equal(t, []string{teamBFile()}, open[1].touch.paths)
 
 	f.loop.finalizeOpenWindowWithReason(windowFinalizeReasonShutdown)
 	f.loop.endWake(0)
@@ -451,11 +458,11 @@ func changedFiles(t *testing.T, repo, rev string) []string {
 	return splitLines(gitIn(t, repo, "diff-tree", "--no-commit-id", "--name-only", "-r", rev))
 }
 
-// TestWindowAdmission_AFootprintBugIsRefusedOnTheRealPath drives a footprint bug through the loop: two
-// windows open side by side, the index is corrupted so x is proven at z's path, and alice's window
-// closes on its timer. Her commit is checked before it is made, refused, and undone; her save fails,
-// the worker falls back, and a resync is asked for.
-func TestWindowAdmission_AFootprintBugIsRefusedOnTheRealPath(t *testing.T) {
+// TestWindowAdmission_APlanBugIsRefusedOnTheRealPath drives a plan bug through the loop: two windows
+// open side by side, alice's plan names z's file instead of x's, and her window closes on its timer.
+// Her commit is checked before it is made, refused, and undone; her save fails, the worker falls back,
+// and a resync is asked for.
+func TestWindowAdmission_APlanBugIsRefusedOnTheRealPath(t *testing.T) {
 	f := newAdmissionFixture(t, "admission-violation-path", nil)
 	var asked []itypes.ResourceReference
 	f.worker.resyncRecheck = func(target itypes.ResourceReference) { asked = append(asked, target) }
@@ -466,15 +473,7 @@ func TestWindowAdmission_AFootprintBugIsRefusedOnTheRealPath(t *testing.T) {
 	require.Len(t, open, 2)
 	require.NotNil(t, open[0].pendingCR, "alice's save rides her window")
 	head := gitIn(t, f.worker.repoPath(), "rev-parse", "HEAD")
-
-	ix := f.loop.footprints[itypes.NewResourceReference(echoTarget, "default")]
-	require.NotNil(t, ix)
-	for dm, ref := range ix.docLoc {
-		if strings.HasSuffix(ref.FilePath, "configmaps/x.yaml") {
-			ref.FilePath = strings.TrimSuffix(ref.FilePath, "x.yaml") + "z.yaml"
-			ix.docLoc[dm] = ref
-		}
-	}
+	f.loop.mistakePlan = func(plan *commitPlan) { plan.paths = []string{echoFile("z")} }
 
 	open[0].timers.maxAt = time.Now().Add(-time.Millisecond)
 	f.loop.closeOrArmWindow()
@@ -490,9 +489,10 @@ func TestWindowAdmission_AFootprintBugIsRefusedOnTheRealPath(t *testing.T) {
 	assert.Contains(t, res.Err.Error(), echoFile("x"))
 }
 
-// TestWindowAdmission_ACommitThatAddsOrDeletesAFileOutsideItsFootprintIsRefused: the check reads
-// every staged change, a file added or deleted as much as one modified.
-func TestWindowAdmission_ACommitThatAddsOrDeletesAFileOutsideItsFootprintIsRefused(t *testing.T) {
+// TestWindowAdmission_ACommitThatAddsOrDeletesAFileOutsideItsPlanIsRefused: the check reads every
+// staged change, a file added or deleted as much as one modified, and names the planned file the
+// commit leaves alone.
+func TestWindowAdmission_ACommitThatAddsOrDeletesAFileOutsideItsPlanIsRefused(t *testing.T) {
 	deleted := echoEvent("x", "x1")
 	deleted.Operation = string(itypes.OperationDelete)
 	created := echoEvent("w", "w1")
@@ -508,123 +508,91 @@ func TestWindowAdmission_ACommitThatAddsOrDeletesAFileOutsideItsFootprintIsRefus
 			f := newAdmissionFixture(t, "admission-violation-"+strings.ReplaceAll(name, " ", "-"), nil)
 			pendingWrite, err := f.worker.buildGroupedPendingWrite(f.worker.ctx, []Event{tc.event})
 			require.NoError(t, err)
-			rev, ok := f.loop.currentRevision(echoTarget, "default")
-			require.True(t, ok)
-			pendingWrite.footprint = &footprint{paths: []string{echoFile("z")}, revision: rev}
+			pendingWrite.planCheck = true
+			pendingWrite.plan = wrongPlan(f, echoFile("z"))
 
 			err = f.worker.commitPendingWrites([]PendingWrite{*pendingWrite})
-			var violation *footprintViolationError
+			var violation *planViolationError
 			require.ErrorAs(t, err, &violation)
-			assert.Equal(t, []string{tc.outside}, violation.outside)
+			assert.Equal(t, []string{tc.outside}, violation.unplanned)
+			assert.Equal(t, []string{echoFile("z")}, violation.missing)
 		})
 	}
 }
 
-// TestFootprint_UnknownReasons pins every reason a write's footprint is unknown, and so serial, as
-// proveEvents says it.
-func TestFootprint_UnknownReasons(t *testing.T) {
+// wrongPlan is a plan of the checkout as it is that names paths, as a plan bug would.
+func wrongPlan(f *echoFixture, paths ...string) *commitPlan {
+	return &commitPlan{paths: paths, resets: f.worker.checkoutResets.Load(), commits: f.worker.checkoutCommits.Load()}
+}
+
+// A plan is made for each layout the footprint rules could not prove, and names exactly what the
+// commit changes: the commit passes its check.
+func TestWindowTouch_PlansWhatTheCommitChanges(t *testing.T) {
 	kustomization := func(body string) string {
 		return "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\n" + body
 	}
-	deleted := echoEvent("gone", "g")
-	deleted.Operation = string(itypes.OperationDelete)
 	created := echoEvent("fresh", "f1")
 	created.Operation = string(itypes.OperationCreate)
-	patch := deploymentScalePatch("api", 3)
-	patch.GitTargetName, patch.GitTargetNamespace = echoTarget, "default"
-	secret := echoEvent("s", "s1")
-	secret.Identifier.Resource = "secrets"
-	secret.Object.SetKind("Secret")
-
 	for name, tc := range map[string]struct {
 		files     map[string]string
 		placement *configv1alpha3.GitTargetPlacementSpec
 		event     Event
-		why       string
-		// everywhere says the cause reaches outside the folder; every other is inside it.
-		everywhere bool
 	}{
-		"a field patch":     {event: patch, why: "a field patch"},
-		"an encrypted type": {event: secret, why: "an encrypted type"},
-		"a generated object": {
+		"a document under a kustomization": {
 			files: map[string]string{echoTarget + "/kustomization.yaml": kustomization(
-				"configMapGenerator:\n- name: fresh\n  literals:\n  - a=b\n  options:\n    disableNameSuffixHash: true\n")},
-			event: created, why: "an object a configMapGenerator renders",
+				"resources:\n- default/configmaps/x.yaml\n")},
+			event: echoEvent("x", "x2"),
 		},
-		"useKustomize": {
-			placement: &configv1alpha3.GitTargetPlacementSpec{UseKustomize: true},
-			event:     created, why: "placement.useKustomize is on",
+		"a create under a kustomization": {
+			files: map[string]string{echoTarget + "/kust/kustomization.yaml": kustomization("resources:\n- k.yaml\n"),
+				echoTarget + "/kust/k.yaml": echoDocument("k", "k1")},
+			event: created,
+		},
+		"a document in a file with others": {
+			files: map[string]string{echoFile("x"): echoDocument("x", "x1") + "---\n" + echoDocument("v", "v1")},
+			event: echoEvent("x", "x2"),
 		},
 		"placement.default": {
 			placement: &configv1alpha3.GitTargetPlacementSpec{Default: "{namespace}/all.yaml"},
-			event:     created, why: "placement.default is set",
+			event:     created,
 		},
 		"a read outside spec.path": {
 			files: map[string]string{
-				echoTarget + "/kustomization.yaml": kustomization("resources:\n- ../shared\n"),
+				echoTarget + "/kustomization.yaml": kustomization("resources:\n- ../shared\n- default/configmaps/x.yaml\n"),
 				"shared/kustomization.yaml":        kustomization("resources:\n- cm.yaml\n"),
 				"shared/cm.yaml":                   echoDocument("shared", "s"),
 			},
-			event: created, why: "the folder reads files outside spec.path", everywhere: true,
-		},
-		"a generator input outside spec.path": {
-			files: map[string]string{
-				echoTarget + "/kustomization.yaml": kustomization(
-					"configMapGenerator:\n- name: g\n  files:\n  - ../shared/data.txt\n"),
-				"shared/data.txt": "data\n",
-			},
-			event: created, why: "the folder reads files outside spec.path", everywhere: true,
-		},
-		"a folder that feeds a generator": {
-			files: map[string]string{
-				echoTarget + "/kustomization.yaml": kustomization("configMapGenerator:\n- name: g\n  files:\n  - data.txt\n"),
-				echoTarget + "/data.txt":           "data\n",
-			},
-			event: created, why: "the folder feeds a configMapGenerator",
-		},
-		"an unsupported kustomization": {
-			files: map[string]string{echoTarget + "/kustomization.yaml": kustomization(
-				"secretGenerator:\n- name: s\n  literals:\n  - a=b\n")},
-			event: created, why: "the folder holds a kustomization the writer does not model",
-		},
-		"a delete of an object no document holds": {
-			files: map[string]string{
-				echoTarget + "/kust/kustomization.yaml": kustomization("resources:\n- k.yaml\n"),
-				echoTarget + "/kust/k.yaml":             echoDocument("k", "k1"),
-			},
-			event: deleted, why: "a delete of an object no document holds, in a folder with a kustomization",
-		},
-		"a new document at a taken path": {
-			files: map[string]string{echoFile("fresh"): "note: not a manifest\n"},
-			event: created, why: "a new document at a path that is taken",
+			event: echoEvent("x", "x2"),
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			files := map[string]string{
-				echoTarget + "/README.md":                  "readme\n",
-				echoTarget + "/" + gitTargetIgnoreFileName: "\n",
-			}
-			maps.Copy(files, tc.files)
-			f := newEchoFixtureWith(t, "footprint-"+strings.ReplaceAll(name, " ", "-"),
-				configv1alpha3.PruneOnEvent, map[string]string{"x": "x1"}, files)
+			f := newAdmissionFixture(t, "touch-"+strings.ReplaceAll(name, " ", "-"), tc.files)
 			if tc.placement != nil {
-				var target configv1alpha3.GitTarget
-				require.NoError(t, f.worker.Client.Get(f.worker.ctx, keyOf(echoTarget), &target))
-				target.Spec.Placement = tc.placement
-				require.NoError(t, f.worker.Client.Update(f.worker.ctx, &target))
+				bumpGitTarget(
+					f,
+					echoTarget,
+					func(target *configv1alpha3.GitTarget) { target.Spec.Placement = tc.placement },
+				)
 			}
-			got := f.loop.proveEvents(echoTarget, "default", []Event{tc.event})
-			assert.False(t, got.known())
-			assert.Equal(t, tc.why, got.unknown)
-			assert.Equal(t, tc.everywhere, got.everywhere)
-			if !tc.everywhere {
-				assert.Equal(t, echoTarget, got.folder, "an unknown inside the folder names it")
-			}
+			got := f.loop.touchOf(echoTarget, "default", []Event{tc.event})
+			require.Empty(t, got.coarse, "planned")
+			require.NotEmpty(t, got.paths)
+
+			pendingWrite, err := f.worker.buildGroupedPendingWrite(f.worker.ctx, []Event{tc.event})
+			require.NoError(t, err)
+			pendingWrite.planCheck = true
+			pendingWrite.plan = wrongPlan(f, got.paths...)
+			require.NoError(
+				t,
+				f.worker.commitPendingWrites([]PendingWrite{*pendingWrite}),
+				"the commit matches the plan",
+			)
+			assert.Equal(t, got.paths, changedFiles(t, f.worker.repoPath(), "HEAD"))
 		})
 	}
 }
 
-func TestWindowAdmission_ACommitOutsideItsFootprintIsRefusedAndTheWorkerFallsBack(t *testing.T) {
+func TestWindowAdmission_ACommitOutsideItsPlanIsRefusedAndTheWorkerFallsBack(t *testing.T) {
 	f := newAdmissionFixture(t, "admission-violation", nil)
 	var asked []itypes.ResourceReference
 	f.worker.resyncRecheck = func(target itypes.ResourceReference) { asked = append(asked, target) }
@@ -632,17 +600,16 @@ func TestWindowAdmission_ACommitOutsideItsFootprintIsRefusedAndTheWorkerFallsBac
 
 	pendingWrite, err := f.worker.buildGroupedPendingWrite(f.worker.ctx, []Event{echoEvent("x", "x9")})
 	require.NoError(t, err)
-	rev, ok := f.loop.currentRevision(echoTarget, "default")
-	require.True(t, ok)
-	// A proof that names the wrong file, as a footprint bug would.
-	pendingWrite.footprint = &footprint{paths: []string{echoFile("z")}, revision: rev}
+	// A plan that names the wrong file, as a plan bug would.
+	pendingWrite.planCheck = true
+	pendingWrite.plan = wrongPlan(f, echoFile("z"))
 	id := commitRequestID{Namespace: "default", Name: crName, UID: "uid-" + crName}
 	pendingWrite.CommitRequest = &id
 
 	err = f.worker.commitPendingWrites([]PendingWrite{*pendingWrite})
-	var violation *footprintViolationError
+	var violation *planViolationError
 	require.ErrorAs(t, err, &violation)
-	assert.Equal(t, []string{echoFile("x")}, violation.outside)
+	assert.Equal(t, []string{echoFile("x")}, violation.unplanned)
 	require.ErrorIs(t, err, errWriteFailed, "terminal for the write")
 	assert.Equal(t, head, gitIn(t, f.worker.repoPath(), "rev-parse", "HEAD"), "nothing was committed")
 	assert.Empty(t, gitIn(t, f.worker.repoPath(), "status", "--porcelain"), "and the worktree was undone")
@@ -656,11 +623,11 @@ func TestWindowAdmission_ACommitOutsideItsFootprintIsRefusedAndTheWorkerFallsBac
 	res, resolved := outcome(t, f.worker)
 	require.True(t, resolved)
 	require.Error(t, res.Err)
-	assert.Contains(t, res.Err.Error(), echoFile("x"), "the save says which path broke the footprint")
+	assert.Contains(t, res.Err.Error(), echoFile("x"), "the save says which path broke the plan")
 }
 
 // TestWindowAdmission_AFallbackLeavesOneWindowOpen pins the fallback closing the windows the wrong
-// rules admitted side by side: every one but the newest, oldest first, with footprint_fallback.
+// plans admitted side by side: every one but the newest, oldest first, with plan_fallback.
 func TestWindowAdmission_AFallbackLeavesOneWindowOpen(t *testing.T) {
 	f := newAdmissionFixture(t, "admission-fallback-closes", nil)
 	reader := captureInfo(f.worker)
@@ -673,7 +640,7 @@ func TestWindowAdmission_AFallbackLeavesOneWindowOpen(t *testing.T) {
 	refused, err := f.worker.buildGroupedPendingWrite(f.worker.ctx, []Event{echoEvent("w", "w1")})
 	require.NoError(t, err)
 	f.loop.pendingWrites = append(f.loop.pendingWrites, *refused)
-	violation := &footprintViolationError{outside: []string{echoFile("w")}, footprint: footprint{}}
+	violation := &planViolationError{unplanned: []string{echoFile("w")}}
 	f.loop.settleFailed(len(f.loop.pendingWrites)-1, fmt.Errorf("%w: %w", errWriteFailed, violation))
 
 	require.True(t, f.loop.singleWindow)
@@ -681,7 +648,7 @@ func TestWindowAdmission_AFallbackLeavesOneWindowOpen(t *testing.T) {
 	require.Len(t, f.loop.pendingWrites, decided+2, "alice's and bob's windows are decided")
 	assert.Equal(t, "alice", f.loop.pendingWrites[decided].Author(), "oldest first")
 	assert.Equal(t, "bob", f.loop.pendingWrites[decided+1].Author())
-	assert.Len(t, reader.matching(`"msg"="Finalizing open commit window" "reason"="footprint-fallback"`), 2)
+	assert.Len(t, reader.matching(`"msg"="Finalizing open commit window" "reason"="plan-fallback"`), 2)
 }
 
 // TestWindowAdmission_TheGaugesShowConcurrencyAndAFallback pins what an operator sees of concurrent
@@ -715,7 +682,7 @@ func TestWindowAdmission_TheGaugesShowConcurrencyAndAFallback(t *testing.T) {
 	refused, err := f.worker.buildGroupedPendingWrite(f.worker.ctx, []Event{echoEvent("w", "w1")})
 	require.NoError(t, err)
 	f.loop.pendingWrites = append(f.loop.pendingWrites, *refused)
-	violation := &footprintViolationError{outside: []string{echoFile("w")}, footprint: footprint{}}
+	violation := &planViolationError{unplanned: []string{echoFile("w")}}
 	f.loop.settleFailed(len(f.loop.pendingWrites)-1, fmt.Errorf("%w: %w", errWriteFailed, violation))
 	f.loop.publishLoopState(0)
 
@@ -723,50 +690,47 @@ func TestWindowAdmission_TheGaugesShowConcurrencyAndAFallback(t *testing.T) {
 	assert.Equal(t, int64(1), gauge(telemetry.GaugeGitCommitWindowsSingle), "the fallback lasts")
 }
 
-func TestFootprint_OverlapUnionAndOutside(t *testing.T) {
-	a := footprint{paths: []string{"a/1", "a/2"}}
-	b := footprint{paths: []string{"b/1"}}
-	everywhere := unknownEverywhere("why", footprintRevision{})
-	inA := unknownIn("a", "why", footprintRevision{})
-	inB := unknownIn("b", "why", footprintRevision{})
-	inAB := unknownIn("ab", "why", footprintRevision{})
-	inSub := unknownIn("a/sub", "why", footprintRevision{})
-	inRoot := unknownIn("", "why", footprintRevision{})
+// The reason two touches depend on each other: a node both change, a reach into what the other
+// touches, a gap, or a touch that depends on everything; and none for touches apart.
+func TestDependenceOf_Reasons(t *testing.T) {
+	set := func(nodes ...string) map[string]struct{} {
+		out := map[string]struct{}{}
+		for _, n := range nodes {
+			out[n] = struct{}{}
+		}
+		return out
+	}
+	planned := func(touched, reaches []string) *touch {
+		return &touch{touched: set(touched...), reaches: set(append(touched, reaches...)...)}
+	}
+	base := planned([]string{"doc:base/d.yaml#Deployment.apps/web"}, []string{"rendered:overlay|Deployment.apps|p|web"})
+	overlay := planned(
+		[]string{"doc:overlay/p.yaml#Deployment.apps/web", "rendered:overlay|Deployment.apps|p|web"},
+		nil,
+	)
+	other := planned([]string{"doc:other/c.yaml#ConfigMap/o/c"}, nil)
+	gapped := planned([]string{"doc:remote/c.yaml#ConfigMap/r/c"}, nil)
+	gapped.gaps = []depgraph.Gap{{Node: "build:remote", Reason: "a remote base"}}
 
-	assert.False(t, a.overlaps(b))
-	assert.True(t, a.overlaps(footprint{paths: []string{"a/2"}}))
-	assert.True(t, a.overlaps(everywhere), "unknown everywhere overlaps everything")
-	assert.True(t, everywhere.overlaps(footprint{}))
-	assert.True(t, everywhere.overlaps(inB))
-	assert.True(t, inA.overlaps(a), "unknown in a folder overlaps what is inside it")
-	assert.True(t, a.overlaps(inA))
-	assert.False(t, inA.overlaps(b), "and nothing outside it")
-	assert.False(t, inA.overlaps(footprint{}))
-	assert.False(t, inA.overlaps(inB), "sibling folders do not overlap")
-	assert.False(t, inA.overlaps(inAB), "a folder is not a prefix of a sibling's name")
-	assert.True(t, inA.overlaps(inSub), "nested folders do")
-	assert.True(t, inSub.overlaps(inA))
-	assert.True(t, inRoot.overlaps(b), "the root folder holds every path")
-	assert.True(t, inRoot.overlaps(inB))
+	dep, ok := dependenceOf(base, overlay)
+	require.True(t, ok)
+	assert.Equal(t, windowFinalizeReasonReaches, dep.reason)
+	dep, ok = dependenceOf(overlay, overlay)
+	require.True(t, ok)
+	assert.Equal(t, windowFinalizeReasonPathConflict, dep.reason)
+	dep, ok = dependenceOf(other, gapped)
+	require.True(t, ok)
+	assert.Equal(t, windowFinalizeReasonReachUnknown, dep.reason)
+	assert.Contains(t, dep.why, "a remote base")
+	dep, ok = dependenceOf(everythingTouch("the GitTarget cannot be read", viewRevision{}), other)
+	require.True(t, ok)
+	assert.Equal(t, windowFinalizeReasonReachUnknown, dep.reason)
+	_, ok = dependenceOf(base, other)
+	assert.False(t, ok, "touches apart")
 
-	assert.Equal(t, []string{"a/1", "a/2", "b/1"}, a.union(b).paths)
-	assert.False(t, a.union(inA).known())
-	assert.Equal(t, inA, a.union(inA))
-	assert.Equal(t, inA, inA.union(a))
-	assert.True(t, inA.union(everywhere).everywhere, "the wider unknown wins")
-	assert.True(t, everywhere.union(inA).everywhere)
-
-	assert.Equal(t, []string{"a/3"}, a.outside([]string{"a/1", "a/3"}))
-	assert.Equal(t, []string{"b/1", "ab/1"}, inA.outside([]string{"a/1", "a/x/y", "b/1", "ab/1"}))
-	assert.True(t, inA.checkable())
-	assert.True(t, a.checkable())
-	assert.False(t, everywhere.checkable(), "a footprint that reaches everywhere allows any commit")
-
-	assert.Equal(t, "[a/1 a/2]", a.String())
-	assert.Equal(t, "unknown everywhere: why", everywhere.String())
-	assert.Equal(t, "unknown in a/: why", inA.String())
-	assert.Equal(t, "unknown in /: why", inRoot.String())
-	assert.Equal(t, "unproven", footprintString(nil))
+	assert.Equal(t, "unplanned", (*touch)(nil).String())
+	assert.Equal(t, "everything: why", everythingTouch("why", viewRevision{}).String())
+	assert.Equal(t, "[a/x.yaml]", (&touch{paths: []string{"a/x.yaml"}}).String())
 }
 
 // TestWindowAdmission_AGitTargetChangeClosesItsWindows: a spec change closes every window of the
@@ -786,7 +750,7 @@ func TestWindowAdmission_AGitTargetChangeClosesItsWindows(t *testing.T) {
 	f.writeBy("carol", "q", "q3")
 
 	assert.Equal(t, []string{"carol"}, authorsOf(f.loop.windows.all()),
-		"the open windows were proven under the old spec, and close before carol's write")
+		"the open windows were planned under the old spec, and close before carol's write")
 	for _, author := range []string{"alice", "bob"} {
 		assert.Len(t, reader.matching(`"msg"="Finalizing open commit window" "reason"="target-changed" `+
 			`"windowAuthor"="`+author+`"`), 1, author)
@@ -797,12 +761,12 @@ func TestWindowAdmission_AGitTargetChangeClosesItsWindows(t *testing.T) {
 	assert.Equal(t, WindowClosedEarlyTargetChanged, result.WindowClosedEarly)
 }
 
-// TestWindowAdmission_AResetProvesTheOpenWindowsAgain pins the resets in a footprint's revision. A push
+// TestWindowAdmission_AResetPlansTheOpenWindowsAgain pins the resets in a touch's revision. A push
 // from outside makes carol's held write a no-op and moves z's document in with x's; the replay onto
 // it resets the checkout and commits nothing, so only the reset says the tree changed. The next write
-// proves alice's and bob's windows again, finds both in one file, and closes them. With the resets left
-// out, the index of the tree before the reset was reused, and both stayed open on one file.
-func TestWindowAdmission_AResetProvesTheOpenWindowsAgain(t *testing.T) {
+// plans alice's and bob's windows again: both now edit one file, a document each, and stay open. With
+// the resets left out, bob's touch would still name the file z left.
+func TestWindowAdmission_AResetPlansTheOpenWindowsAgain(t *testing.T) {
 	f := newAdmissionFixture(t, "admission-reset", nil)
 	f.loop.pushPending() // the bootstrap write; the cooldown holds every push after it
 	f.writeBy("alice", "x", "x2")
@@ -813,8 +777,9 @@ func TestWindowAdmission_AResetProvesTheOpenWindowsAgain(t *testing.T) {
 	f.loop.finalizeWindow(open[2], windowFinalizeReasonIdleTimeout)
 	f.loop.endWake(0)
 	require.Len(t, f.loop.pendingWrites, 1, "precondition: the cooldown holds carol's commit")
-	// Proven on the tree carol's commit made, so only the reset below can make these proofs stale.
+	// Planned on the tree carol's commit made, so only the reset below can make these plans stale.
 	f.writeBy("alice", "x", "x3")
+	require.Equal(t, []string{echoFile("z")}, open[1].touch.paths, "precondition: bob's plan of the tree before")
 
 	gitIn(t, f.clone, "pull", "--quiet", "--ff-only", "origin", "main")
 	write := func(path, content string) {
@@ -833,8 +798,14 @@ func TestWindowAdmission_AResetProvesTheOpenWindowsAgain(t *testing.T) {
 	require.Equal(t, commits, f.worker.checkoutCommits.Load(), "precondition: and committed nothing")
 
 	f.writeBy("dave", "q", "q4")
-	assert.Equal(t, []string{"dave"}, authorsOf(f.loop.windows.all()),
-		"proven again on the tree the reset brought, alice's and bob's windows share a file")
+	assert.Equal(t, []string{"alice", "bob", "dave"}, authorsOf(f.loop.windows.all()),
+		"two documents of one file stay side by side")
+	assert.Equal(
+		t,
+		[]string{echoFile("x")},
+		open[1].touch.paths,
+		"bob's window was planned on the tree the reset brought",
+	)
 }
 
 // TestWindowAdmission_AWindowAnAttachClosedTakesNoRequest pins the guard in
@@ -865,4 +836,58 @@ func TestWindowAdmission_AWindowAnAttachClosedTakesNoRequest(t *testing.T) {
 	assert.True(t, alice.attached, "alice's request takes her window")
 	assert.Equal(t, []string{"alice"}, authorsOf(f.loop.windows.all()), "and the attach closed bob's, which was due")
 	assert.False(t, bob.attached, "bob's request takes no window that is gone: it waits for his next")
+}
+
+// TestWindowAdmission_ANewRevisionClosesWindowsThatNowDependOnEachOther pins the close after a replan.
+// Alice deletes x and bob deletes z, each a file of its own, so their windows are planned apart. A push
+// from outside moves z's document in with x's, and the replay onto it resets the checkout. Dave's
+// write plans both windows again on the new tree: each delete now changes which documents x's file
+// holds, so both change it, and both close, oldest first, with path_conflict, before dave's opens.
+func TestWindowAdmission_ANewRevisionClosesWindowsThatNowDependOnEachOther(t *testing.T) {
+	f := newAdmissionFixture(t, "admission-replan-closes", nil)
+	reader := captureInfo(f.worker)
+	deleteBy := func(author, name string) {
+		event := echoEvent(name, name+"1")
+		event.Operation = string(itypes.OperationDelete)
+		event.UserInfo.Username = author
+		f.loop.handleQueueItem(WorkItem{Request: &WriteRequest{Events: []Event{event}}})
+	}
+	f.loop.pushPending() // the bootstrap write; the cooldown holds every push after it
+	deleteBy("alice", "x")
+	deleteBy("bob", "z")
+	f.writeBy("carol", "q", "q3")
+	open := f.loop.windows.all()
+	require.Equal(t, []string{"alice", "bob", "carol"}, authorsOf(open), "precondition: two deletes apart")
+	f.loop.finalizeWindow(open[2], windowFinalizeReasonIdleTimeout)
+	f.loop.endWake(0)
+	require.Len(t, f.loop.pendingWrites, 1, "precondition: the cooldown holds carol's commit")
+
+	gitIn(t, f.clone, "pull", "--quiet", "--ff-only", "origin", "main")
+	write := func(path, content string) {
+		require.NoError(t, os.WriteFile(filepath.Join(f.clone, path), []byte(content), 0o600))
+	}
+	write(echoFile("q"), echoDocument("q", "q3"))
+	write(echoFile("x"), echoDocument("x", "x1")+"---\n"+echoDocument("z", "z1"))
+	gitIn(t, f.clone, "rm", "--quiet", echoFile("z"))
+	gitIn(t, f.clone, "add", "-A")
+	gitIn(t, f.clone, "commit", "--quiet", "-m", "outside: q3, and z in with x")
+	gitIn(t, f.clone, "push", "--quiet", "origin", "HEAD:main")
+	resets := f.worker.checkoutResets.Load()
+	f.loop.pushPending()
+	require.Greater(t, f.worker.checkoutResets.Load(), resets, "precondition: the replay reset the checkout")
+
+	f.writeBy("dave", "w", "w2")
+	assert.Equal(t, []string{"dave"}, authorsOf(f.loop.windows.all()))
+	merged := `"why"="both change file:` + echoFile("x") + `"`
+	for _, author := range []string{"alice", "bob"} {
+		var closes []string
+		for _, line := range reader.matching(`"msg"="Commit window depends on another open window; finalizing it"`) {
+			if strings.Contains(line, `"windowAuthor"="`+author+`"`) &&
+				strings.Contains(line, `"reason"="path-conflict"`) {
+				closes = append(closes, line)
+			}
+		}
+		require.Len(t, closes, 1, author)
+		assert.Contains(t, closes[0], merged, "the close names the file both change")
+	}
 }

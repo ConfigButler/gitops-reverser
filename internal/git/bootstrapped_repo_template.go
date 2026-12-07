@@ -18,6 +18,7 @@ import (
 	gogit "github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/format/index"
+	"github.com/go-git/go-git/v6/plumbing/object"
 )
 
 const (
@@ -273,4 +274,21 @@ func discardStagedAddition(worktree *gogit.Worktree, gitPath string) error {
 		return fmt.Errorf("failed to remove bootstrap file %s: %w", gitPath, err)
 	}
 	return nil
+}
+
+// headTree is the tree of the commit HEAD names in the repository at root.
+func headTree(root string) (*object.Tree, error) {
+	repo, err := gogit.PlainOpen(root)
+	if err != nil {
+		return nil, err
+	}
+	head, err := repo.Head()
+	if err != nil {
+		return nil, err
+	}
+	commit, err := repo.CommitObject(head.Hash())
+	if err != nil {
+		return nil, err
+	}
+	return commit.Tree()
 }

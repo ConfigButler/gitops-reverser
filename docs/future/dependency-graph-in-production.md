@@ -1,11 +1,12 @@
 # The dependency graph in production: implementation plan
 
 Status: plan, 2026-12-07. Step 0 is built: the package draws the graph by pieces, and an update
-costs what its change reaches. Step 1 is built: the writer plans over the graph. Step 4 is built:
-deployers bind to the appliers the claims observe. Step 6 is built: the token fence asks the graph
-what a deployer substitutes. The package is
-[internal/depgraph](../../internal/depgraph/graph.go), with the API, rules and evidence described
-in [Spike 2.0](spike-2-0-dependency-graph.md). Steps 2, 3 and 5 are to be built.
+costs what its change reaches. Step 1 is built: the writer plans over the graph. Step 3 is built:
+window admission asks the graph which windows depend on each other. Step 4 is built: deployers bind
+to the appliers the claims observe. Step 6 is built: the token fence asks the graph what a deployer
+substitutes. The package is [internal/depgraph](../../internal/depgraph/graph.go), with the API,
+rules and evidence described in [Spike 2.0](spike-2-0-dependency-graph.md). Steps 2 and 5 are to be
+built.
 
 ## The short answer
 
@@ -76,7 +77,7 @@ appliers serialized or disturbed without cause.
 8. **One renderer.** The view's `TreeRenderer` is the only code that runs kustomize on the write
    path. The `ManifestStore` asks it for the roots of its scope, verification compares the renders
    the views hold, and `renderRoot` goes.
-9. **Two pull requests.** Steps 1 to 3 are one pull request, and steps 4 to 6 the other; see
+9. **Two pull requests.** Steps 1 and 2 are one pull request, and steps 3 to 6 the other; see
    [pull requests](#pull-requests).
 
 ## The graph in the worker
@@ -270,42 +271,88 @@ reaching nothing past the unchanged render.
 
 ### Step 3: window admission from the graph
 
-Adds:
+Built (pull request #527).
 
-- **A window's touch set** is the changed nodes of its plan over the current view, plus the
-  identities of its events, so a no-op intent still counts (as decided in #505).
-- **Two windows are independent** when neither reaches what the other touches, over the current
-  view and each candidate. Same-object serialization and `concurrency: Serial` apply first, as
-  today.
-- **The check before commit** compares the commit's delta with the window's planned delta over the
-  same view. A difference closes the window into the conservative path, as a footprint violation
-  does today.
-- **A resync's touch set** is every file under its `GitTarget`'s scope, and its read set that
-  scope's `ReadScope`. `closeWindowsBeforeResync` keeps open the windows of other `GitTarget`s that
-  are independent of it by the same query, instead of `windowsApartFromResync`'s footprints.
-- **A close reason names the chain** (`Explain`) instead of `unproven_footprint`.
+Delivered:
 
-Deletes:
+- **One definition of what a write touches** ([window_touch.go](../../internal/git/window_touch.go)).
+  A window's touch is its plan, made in memory over the worker's view as its commit makes it, the
+  folder's missing bootstrap files included. It touches the nodes the plan changes, the identities
+  of its events, and the documents and rendered objects of the objects they name, so a no-op intent
+  still counts (#505). It reads its `GitTarget`. It reaches what `Settle` reaches from the changed
+  nodes over the view and the plan's candidate. A directory's membership and subtree are reached,
+  never touched: two writes that each add a file of their own change nothing in common.
+- **Two windows are independent** when neither reaches what the other touches or reads. A node
+  both change closes with `path_conflict`; a reach closes with the new reason `reaches`, and the
+  log names the chain `Explain` gives (`doc:team-a/deployment.yaml#Deployment.apps/web -produces->
+  rendered:team-b|Deployment.apps|production|web`); a gap closes with `reach_unknown`. Same-object
+  serialization and `concurrency: Serial` apply first, as before. Every plan is made before any
+  window closes: the write alone, the write with each window it may join, and every open window
+  whose plan is of an older revision.
+- **The check before commit** plans the closing window again over the view of the tree its first
+  commit is made on, and compares the files the commit stages with the files the plan changes, both
+  ways. A difference refuses the commit, holds one window at a time from then on, and asks for a
+  resync (`plan_fallback`, which replaces `footprint_fallback`).
+- **A resync** touches every file and document of its `GitTarget`'s folder, reads its `ReadScope`,
+  and reaches its `GitTarget`. `closeWindowsBeforeResync` keeps open the windows of other
+  `GitTarget`s that do not depend on it.
+- **A gap is an answer.** A write planned while the checkout does not hold every decided write, or
+  that the writer refuses, takes the resync's touch of its folder, and depends on every other window
+  of its `GitTarget` (`reach_unknown`). A `GitTarget` or checkout that cannot be read depends on
+  everything.
+- **The graph names the worker's `GitTarget`s** (`Options.Targets`), listed with the observed
+  appliers. Without them every file a `GitTarget` writes is a gap: nothing is known to read it.
+- **In the graph:** a `GitTarget` reads its root `.gittargetignore` and the kustomization files at
+  and under its folder, which decide where the writer places and edits documents, and no longer the
+  folder's membership. `Candidate` applies a plan and leaves the lineage's renderer with the view,
+  so twenty windows' candidates do not build twenty renderers. `NodesUnder` is a folder's nodes,
+  for a resync's touch. Two faults, each caught: a kustomization ignored by its `GitTarget`, and a
+  folder's touch without its documents.
 
-- [footprint.go](../../internal/git/footprint.go) almost entirely (about 600 of 693 lines):
-  `footprint`, `footprintIndex`, the per-target index rebuilt after every own commit,
-  `generatorReadsOutside`, `proveBeforeCommit`'s staged-path check.
-- The proof half of [window_admission.go](../../internal/git/window_admission.go) (about 150 of
-  300 lines): `reprove`, `reproveWindows`, `extendedFootprint`, `windowsApartFromResync`, and the
-  overlap reasons from path prefixes (`overlapCloseReason`).
+Deleted: `footprint.go` whole (702 lines: `footprint`,
+`footprintIndex`, the per-target index, `generatorReadsOutside`, the staged-path check of
+`proveBeforeCommit`), and the proof half of
+[window_admission.go](../../internal/git/window_admission.go) (147 lines: `reprove`,
+`reproveWindows`, `extendedFootprint`, `windowsApartFromResync`, `overlapCloseReason`): 849
+lines. The check before commit is [commit_plan_check.go](../../internal/git/commit_plan_check.go)
+(164 lines), written against a plan.
 
-Gate:
+Deviations, each with its reason:
+
+- **A `GitTarget` does not read its folder's membership.** The spike's window model drew an edge
+  from the folder to the `GitTarget`, which every window reads, so each create and delete depended
+  on every window of its `GitTarget`. Creating two Deployments in one folder, the concurrent-authors
+  e2e flagship, would have been serial, where the footprint rules kept it apart. A file coming or
+  going changes its own documents, which a window touches by name; what changes how the writer reads
+  the folder is the ignore file and the kustomizations, and the target reads exactly those.
+- **A touch reads as well as touches.** Every window reads its `GitTarget`; were that a touch, any
+  two windows of one `GitTarget` would share it and close each other.
+- **The coarsest answer is the folder, not everything,** while the checkout does not hold every
+  decided write: the writer refuses a write that escapes `spec.path`, and `GitTarget`s never nest.
+  Everything would close the windows of other `GitTarget`s that the footprint rules kept open.
+- **The check compares paths, not bytes:** an encrypted type is new bytes on every write.
+- **The chain is in the log line, not on the `CommitWindow`:** the record keeps its reason, and a
+  `CommitRequest`'s message says what the reason means.
+
+Gate, met:
 
 - The window model ([window_pair_model_test.go](../../internal/git/window_pair_model_test.go))
-  runs in the regular suite with more scenarios:
-  sets of windows the graph calls pairwise independent compose in every close order, and no pair
-  the reference calls dependent is skipped.
-- `window_admission_test.go` keeps its cases. The ones that expect `unproven_footprint` for two
-  documents of one file (G1), for two files under one kustomization (G2), and for an overlay
-  window beside a window in a folder the overlay does not read, now expect concurrent windows. An
-  overlay window and a window on the base it reads stay serialized.
-- The concurrent-authors e2e specs are updated the same way.
-- Planning cost: an in-memory plan per open window per commit, measured at 100 resources.
+  asks the production query, runs in the regular suite at 32 scenarios (16 before), and at 200
+  (`DEPGRAPH_MODEL_SCENARIOS=200`) skips 677 of 855 pairs, none the reference calls dependent;
+  all 241 sets of three or more windows it skips compose in every close order, and it skips 559 of
+  685 incoming commits, none that influences the window.
+- `window_admission_test.go` keeps its cases. Two documents of one file (G1), two files under one
+  kustomization (G2), and an overlay beside a folder it does not read keep a window each; an overlay
+  window and a window on the base it reads stay serialized, with `reaches` and the chain.
+- The worker's reference model ([window_model_test.go](../../internal/git/window_model_test.go))
+  decides dependence by the graph's rules in its own terms, and every profile passes. A replan that
+  finds two open windows dependent is pinned by a unit test: the search meets it too rarely to
+  require.
+- The concurrent-authors e2e specs: the overlay spec expects `Reaches`; the others keep their
+  expectations.
+- Planning cost: 4 ms per open window per commit for 100 resources in plain files, 16 ms under one
+  kustomization, whatever the size of the repository
+  ([measurements](spike/dependency-graph-performance.md#window-admission)).
 
 ### Step 4: the applier binding is checked
 
@@ -436,26 +483,25 @@ object predicted through a set that may fail) are caught.
 Step 0 came first because everything after it pays the update cost on every commit. Step 1 is
 the base of the rest: once the writer reads from the view, a candidate is cheap, and steps 2 and 3
 are queries over candidates. Steps 2 and 3 are independent of each other. Step 4's bindings come
-before step 5 narrows any applier; step 5 also needs step 3's touch sets. Until step 4, a push
-closes the windows of every applier, as today. Step 6 can come at any point after step 1.
+before step 5 narrows any applier; step 5 also needs step 3's touch sets, so step 3 was built
+before it, with steps 4 to 6. Until step 5, a push closes the windows of every applier, as before.
+Step 6 can come at any point after step 1.
 
 ### Pull requests
 
 Two pull requests, split where the graph's inputs change:
 
-1. **The write path asks the graph: steps 1, 2 and 3.** Git is the only input. When it merges, no
-   decision on the write path uses a footprint, a folder walk, a hand-listed read or a render of
-   its own. Most of the deletions are here.
-2. **Appliers ask the graph: steps 4, 5 and 6.** The inputs from the cluster arrive: claim
-   bindings, unheld appliers, fetched remote tips and substitution. It adds behavior (scoped
-   closes, inspection without a reset) and a new e2e spec.
+1. **The write path asks the graph: steps 1 and 2** (#526). Git is the only input.
+2. **Windows and appliers ask the graph: steps 3 to 6** (#527). Step 3 decides window admission;
+   steps 4 to 6 bring the inputs from the cluster: claim bindings, unheld appliers, fetched remote
+   tips and substitution. It adds behavior (concurrent windows where the footprints were serial,
+   scoped closes, inspection without a reset) and a new e2e spec.
 
-Why steps 1 to 3 are not three pull requests: `scanRenderScope`, which step 1 deletes, also feeds
-the footprint index, which step 3 deletes. Merged alone, step 1 would rewire footprints to the view
-only for step 3 to delete them, or would leave the walk in place, and either way two models would
-run on the write path between merges, which decision 1 rules out. Why not one pull request for all
-six: the second half needs the first half's touch sets settled and its e2e changes green, and a
-change that fails in one half would hold the other for every 30-minute CI round.
+Step 3 moved from the first pull request to the second: nobody was building it beside step 1, and
+step 5 needs its touch sets. It lands with the steps that use them, and the first pull request
+merges without it, so between the merges the footprint rules decide admission over the view step 1
+built. Why not one pull request for all six: a change that fails in one half would hold the other
+for every 30-minute CI round.
 
 Each pull request starts from `main`. The second is stacked on the first only if the first has not
 merged when the second is ready for review.
@@ -488,8 +534,8 @@ runs Flux's code and follows Argo CD's repo server, and shares no helper with th
 
 | Code | Lines | Step | What remains |
 | --- | --- | --- | --- |
-| [footprint.go](../../internal/git/footprint.go) | ~600 of 693 | 3 | A violation type for the check before commit |
-| [window_admission.go](../../internal/git/window_admission.go) | ~200 of 300 | 3 | Admission, close and fall-back mechanics |
+| `footprint.go` | 702 of 702, deleted | 3 | Nothing: the check before commit is `commit_plan_check.go`, against a plan |
+| [window_admission.go](../../internal/git/window_admission.go) | 147 of 300, deleted | 3 | Admission, close and fall-back mechanics |
 | [git/render_scope.go](../../internal/git/render_scope.go) | ~330 of 404 | 1 | Re-keying a scan under `renderBase` |
 | `manifestanalyzer/render_scope.go` | 57 of 57 | 1 | Nothing: the file is gone |
 | [generators.go](../../internal/manifestanalyzer/generators.go) | ~120 of 268 | 1 | The generator entries the writer writes through |
@@ -516,8 +562,8 @@ and what answers it when the plan is done.
 | How many roots read a file | `ReachedByMultipleRenderRoots`, `renderRootFanIn`, `OverridesAmbiguousAt` | `RenderRootsReading` | 1 |
 | What a root renders, and which entry supplies a value | `renderChains` for the store, `renderRoot` per root for verification | The view's `TreeRenderer` | 1, 2 |
 | Which roots a write is checked in | Every root of the `GitTarget` (`VerifyBatchRenders`) | `Settle` over the view and the candidate, plus the roots that render an intent | 2 |
-| What a window touches and reaches | `footprint`, `footprintIndex`, path prefixes | The plan's changed nodes, `Reach` | 3 |
-| Which windows a resync reaches | `windowsApartFromResync` | `ReadScope` and `Reach` | 3 |
+| What a window touches and reaches | `footprint`, `footprintIndex`, path prefixes, until step 3 | The plan's changed nodes, `Settle` | 3 |
+| Which windows a resync reaches | `windowsApartFromResync`, until step 3 | `ReadScope` and `Reach` | 3 |
 | Which deployer a source reference names | Nearest candidate by directory (`objectRef`), until step 4 | The `FluxClaim` or `ArgoCDClaim` binding, and the deployment context | 4 |
 | What an incoming commit reaches | Everything (`closeWindowForPushHint`, branch-wide reasons) | `Reach` over the remote basis diff, `AppliedBy` | 5 |
 | Which variable fills a token in a live field | Nothing: any difference at a token is refused | The graph's substitution; `RenderTokenDivergences` compares | 6 |

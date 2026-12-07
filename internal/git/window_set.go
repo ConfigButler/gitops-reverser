@@ -12,8 +12,8 @@ import (
 // commitWindows is the set of commit windows a branch worker holds open, and what they are charged.
 // Every path that reads a window says which one it means, or all of them.
 //
-// Several windows may be open side by side while their footprints are proven not to overlap
-// (footprint.go, docs/design/concurrent-author-windows.md). A person is in at most one open window per
+// Several windows may be open side by side while neither depends on the other in the dependency
+// graph (window_touch.go, docs/design/concurrent-author-windows.md). A person is in at most one open window per
 // GitTarget, whatever change keys their writes carry: a write of another key than their window's closes
 // that window first (closeBeforeJoining), and the next one opens. Where writers share windows
 // (window_sharing.go), another person's write joins a window it is related to, by its change key or an

@@ -370,7 +370,43 @@ func fallbackCases() []fallbackCase {
 			return expectBranch(RootsReached(g.ChangedNodes(apiEdit(brokenElsewhere)), g).OrElse(allRoots),
 				[]string{"apps/api"})
 		}},
+		{"a kustomization appearing in a GitTarget's folder changes how its writer reads it", func() string {
+			return expectTargetReached(queryTree(), FileChange{Path: "apps/api/sub/kustomization.yaml",
+				Content: []byte(coverageKustomization + "resources: [extra.yaml]\n")}, "target:api", true)
+		}},
+		{"a kustomization removed from a GitTarget's folder changes how its writer reads it", func() string {
+			return expectTargetReached(queryTree(), FileChange{Path: "apps/api/kustomization.yaml", Removed: true},
+				"target:api", true)
+		}},
+		{"a plain file appearing in a GitTarget's folder leaves how its writer reads it alone", func() string {
+			return expectTargetReached(queryTree(), FileChange{Path: "apps/api/extra.yaml",
+				Content: []byte(coverageConfigMap("extra", "", "red"))}, "target:api", false)
+		}},
+		{"a rewrite of a whole folder changes every document in it", func() string {
+			tree := queryTree()
+			g := graph(tree)
+			edit := patchEdit(tree)
+			under := g.NodesUnder("apps/web/staging")
+			for _, n := range g.ChangedNodes(edit) {
+				if !slices.Contains(under, n) {
+					return fmt.Sprintf("NodesUnder(apps/web/staging) leaves out %s, which an edit there changes", n)
+				}
+			}
+			return ""
+		}},
 	}
+}
+
+// expectTargetReached says whether a change reaches a GitTarget's node, over the trees before and
+// after it, as want says.
+func expectTargetReached(tree map[string]string, change FileChange, target string, want bool) string {
+	before := New(coverageFiles(tree), queryOptions())
+	after := before.Apply([]FileChange{change})
+	reached, _ := Reach(before.ChangedNodes([]FileChange{change}), before, after)
+	if got := slices.Contains(reached, target); got != want {
+		return fmt.Sprintf("%s reached: %t, want %t", target, got, want)
+	}
+	return ""
 }
 
 func expectBranch(got, want []string) string {

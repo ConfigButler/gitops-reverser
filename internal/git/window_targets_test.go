@@ -21,8 +21,8 @@ import (
 )
 
 // The tests here pin G3 of docs/future/commit-window-use-cases.md: windows of different GitTargets on
-// one branch stay open side by side, because a footprint that cannot be proven still knows its folder,
-// and two GitTargets of a branch never share one.
+// one branch stay open side by side unless one reaches what the other touches in the dependency graph
+// (window_touch.go), and so do windows of one GitTarget that change different documents or files.
 
 // kustomizationOf is a kustomization listing resources.
 func kustomizationOf(resources ...string) string {
@@ -42,46 +42,37 @@ func teamBDelete(author string) Event {
 	return event
 }
 
-// footprintOf is the footprint of the open window of author in target.
-func footprintOf(t *testing.T, f *echoFixture, author, target string) footprint {
+// touchOfWindow is what the open window of author in target touches, as last planned.
+func touchOfWindow(t *testing.T, f *echoFixture, author, target string) *touch {
 	t.Helper()
 	for _, w := range f.loop.windows.all() {
 		if w.Author == author && w.GitTarget == target {
-			require.NotNil(t, w.footprint, "%s's window in %s was proven", author, target)
-			return *w.footprint
+			require.NotNil(t, w.touch, "%s's window in %s was planned", author, target)
+			return w.touch
 		}
 	}
 	require.Failf(t, "no window", "%s has no open window in %s", author, target)
-	return footprint{}
+	return nil
 }
 
-// Unknown footprints of two GitTargets stay open side by side: each is unknown inside its own folder,
-// and the folders are siblings. Both layouts that make a write unknown inside its folder are covered:
-// a kustomization listing the document, and a file holding several documents.
-func TestWindowTargets_UnknownFootprintsOfTwoTargetsStayOpen(t *testing.T) {
-	for name, tc := range map[string]struct {
-		files map[string]string
-		why   string
-	}{
+// Windows of two GitTargets stay open side by side in the layouts the footprint rules could not prove:
+// a kustomization listing the document, and a file holding several documents. Each is planned, and
+// each commit stays in its folder.
+func TestWindowTargets_KustomizeAndSharedFileLayoutsOfTwoTargetsStayOpen(t *testing.T) {
+	for name, files := range map[string]map[string]string{
 		"a kustomize layout in each target": {
-			files: map[string]string{
-				echoTarget + "/kustomization.yaml": kustomizationOf("default/configmaps/x.yaml",
-					"default/configmaps/z.yaml", "default/configmaps/q.yaml"),
-				"team-b/kustomization.yaml":        kustomizationOf("default/configmaps/b.yaml"),
-				"team-b/default/configmaps/b.yaml": teamBDocument("b0"),
-			},
-			why: "a document under a kustomization",
+			echoTarget + "/kustomization.yaml": kustomizationOf("default/configmaps/x.yaml",
+				"default/configmaps/z.yaml", "default/configmaps/q.yaml"),
+			"team-b/kustomization.yaml":        kustomizationOf("default/configmaps/b.yaml"),
+			"team-b/default/configmaps/b.yaml": teamBDocument("b0"),
 		},
 		"a shared file in each target": {
-			files: map[string]string{
-				echoTarget + "/default/configmaps/x.yaml": echoDocument("x", "x1") + "---\n" + echoDocument("v", "v1"),
-				"team-b/default/configmaps/b.yaml":        teamBDocument("b0") + "---\n" + echoDocument("other", "o"),
-			},
-			why: "a document in a file with others",
+			echoTarget + "/default/configmaps/x.yaml": echoDocument("x", "x1") + "---\n" + echoDocument("v", "v1"),
+			"team-b/default/configmaps/b.yaml":        teamBDocument("b0") + "---\n" + echoDocument("other", "o"),
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := newAdmissionFixture(t, "targets-unknown-"+strings.ReplaceAll(name, " ", "-"), tc.files)
+			f := newAdmissionFixture(t, "targets-layouts-"+strings.ReplaceAll(name, " ", "-"), files)
 			bootstrapTeamB(f)
 
 			f.writeBy("alice", "x", "x2")
@@ -89,66 +80,65 @@ func TestWindowTargets_UnknownFootprintsOfTwoTargetsStayOpen(t *testing.T) {
 			f.writeBy("alice", "x", "x3")
 
 			require.Equal(t, []string{"alice", "bob"}, authorsOf(f.loop.windows.all()))
-			alice, bob := footprintOf(t, f, "alice", echoTarget), footprintOf(t, f, "bob", "team-b")
-			assert.Equal(t, unknownIn(echoTarget, tc.why, alice.revision), alice)
-			assert.Equal(t, unknownIn("team-b", tc.why, bob.revision), bob)
+			alice, bob := touchOfWindow(t, f, "alice", echoTarget), touchOfWindow(t, f, "bob", "team-b")
+			assert.Equal(t, []string{echoFile("x")}, alice.paths)
+			assert.Equal(t, []string{teamBFile()}, bob.paths)
+			assert.Empty(t, alice.coarse+bob.coarse, "both are planned")
 
 			f.loop.finalizeOpenWindowWithReason(windowFinalizeReasonShutdown)
 			f.loop.endWake(0)
 			f.loop.pushPending()
-			assert.False(t, f.loop.singleWindow, "both commits passed the check of their folder")
+			assert.False(t, f.loop.singleWindow, "both commits matched their plans")
 			assert.Equal(t, []string{"alice", "bob"},
 				splitLines(gitIn(t, f.repoDir, "log", "--reverse", "--format=%an", "-2", "main")))
 			for _, file := range changedFiles(t, f.repoDir, "main~1") {
-				assert.True(t, pathInFolder(file, echoTarget), file)
+				assert.True(t, pathWithin(file, echoTarget), file)
 			}
 			for _, file := range changedFiles(t, f.repoDir, "main") {
-				assert.True(t, pathInFolder(file, "team-b"), file)
+				assert.True(t, pathWithin(file, "team-b"), file)
 			}
 		})
 	}
 }
 
-// Within one GitTarget an unknown footprint still closes the windows beside it: they share the folder.
-func TestWindowTargets_AnUnknownFootprintStillClosesItsOwnTargetsWindows(t *testing.T) {
-	f := newAdmissionFixture(t, "targets-unknown-same-target", map[string]string{
-		echoTarget + "/kustomization.yaml": kustomizationOf("default/configmaps/x.yaml"),
+// G2: two files under one kustomization keep a window each: neither edit reaches the other's
+// document, and each commit changes only its file.
+func TestWindowTargets_TwoFilesUnderOneKustomizationKeepAWindowEach(t *testing.T) {
+	f := newAdmissionFixture(t, "targets-two-files-one-kustomization", map[string]string{
+		echoTarget + "/kustomization.yaml": kustomizationOf("default/configmaps/x.yaml", "default/configmaps/z.yaml"),
 	})
-	reader := captureInfo(f.worker)
 	bootstrapTeamB(f)
 	f.writeWindow(teamBEvent("bob", "b2"))
 	f.writeBy("carol", "z", "z2")
 	f.writeBy("alice", "x", "x2")
 
-	assert.Equal(t, []string{"bob", "alice"}, authorsOf(f.loop.windows.all()),
-		"alice's unknown write closes carol's window in her folder, and leaves bob's in team-b")
-	assert.Len(t, reader.matching(`"msg"="Finalizing open commit window" "reason"="unproven-footprint" `+
-		`"windowAuthor"="carol"`), 1)
+	assert.Equal(t, []string{"bob", "carol", "alice"}, authorsOf(f.loop.windows.all()))
+	f.loop.finalizeOpenWindowWithReason(windowFinalizeReasonShutdown)
+	f.loop.endWake(0)
+	f.loop.pushPending()
+	assert.False(t, f.loop.singleWindow, "every commit matched its plan")
+	assert.Equal(t, []string{echoFile("z")}, changedFiles(t, f.repoDir, "main~1"), "carol's commit")
+	assert.Equal(t, []string{echoFile("x")}, changedFiles(t, f.repoDir, "main"), "alice's commit")
 }
 
-// A folder that reads files outside spec.path stays serial: its footprint is unknown everywhere, and
-// closes the windows of every other GitTarget on the branch.
-func TestWindowTargets_AFolderThatReadsOutsideStaysSerial(t *testing.T) {
-	f := newAdmissionFixture(t, "targets-reads-outside", map[string]string{
+// An overlay window stays open beside a window in a folder the overlay does not read: team-b builds
+// over shared/, and alice and carol write in team-a.
+func TestWindowTargets_AnOverlayStaysBesideAFolderItDoesNotRead(t *testing.T) {
+	f := newAdmissionFixture(t, "targets-reads-elsewhere", map[string]string{
 		"team-b/kustomization.yaml":        kustomizationOf("../shared", "default/configmaps/b.yaml"),
 		"team-b/default/configmaps/b.yaml": teamBDocument("b0"),
 		"shared/kustomization.yaml":        kustomizationOf("cm.yaml"),
 		"shared/cm.yaml":                   echoDocument("shared", "s"),
 	})
-	reader := captureInfo(f.worker)
 	bootstrapTeamB(f)
 	f.writeBy("alice", "x", "x2")
 	f.writeBy("carol", "z", "z2")
 	f.writeWindow(teamBEvent("bob", "b2"))
 
-	assert.Equal(t, []string{"bob"}, authorsOf(f.loop.windows.all()))
-	for _, author := range []string{"alice", "carol"} {
-		assert.Len(t, reader.matching(`"msg"="Finalizing open commit window" "reason"="unproven-footprint" `+
-			`"windowAuthor"="`+author+`"`), 1, author)
-	}
-	bob := footprintOf(t, f, "bob", "team-b")
-	assert.True(t, bob.everywhere)
-	assert.Equal(t, "the folder reads files outside spec.path", bob.unknown)
+	assert.Equal(t, []string{"alice", "carol", "bob"}, authorsOf(f.loop.windows.all()))
+	bob := touchOfWindow(t, f, "bob", "team-b")
+	assert.Equal(t, []string{teamBFile()}, bob.paths)
+	assert.Empty(t, bob.gaps)
 }
 
 // A GitTarget's first commit adds its bootstrap files, all inside its folder, so it opens beside
@@ -161,20 +151,19 @@ func TestWindowTargets_AFirstCommitWithItsBootstrapFilesOpensBeside(t *testing.T
 	f.writeWindow(teamBEvent("bob", "b1"))
 
 	require.Equal(t, []string{"alice", "carol", "bob"}, authorsOf(f.loop.windows.all()))
-	bob := footprintOf(t, f, "bob", "team-b")
-	assert.False(t, bob.everywhere)
-	assert.Equal(t, "team-b", bob.folder)
-	assert.Contains(t, bob.unknown, "bootstrap file")
+	bob := touchOfWindow(t, f, "bob", "team-b")
+	assert.Contains(t, bob.paths, "team-b/"+gitTargetIgnoreFileName, "the plan holds the bootstrap files")
+	assert.Contains(t, bob.paths, teamBFile())
 
 	f.loop.finalizeOpenWindowWithReason(windowFinalizeReasonShutdown)
 	f.loop.endWake(0)
 	f.loop.pushPending()
-	require.False(t, f.loop.singleWindow, "bob's first commit stayed inside team-b")
+	require.False(t, f.loop.singleWindow, "bob's first commit matched its plan")
 	first := changedFiles(t, f.repoDir, "main")
 	assert.Contains(t, first, "team-b/"+gitTargetIgnoreFileName, "the bootstrap files commit with it")
 	assert.Contains(t, first, teamBFile())
 	for _, file := range first {
-		assert.True(t, pathInFolder(file, "team-b"), file)
+		assert.True(t, pathWithin(file, "team-b"), file)
 	}
 }
 
@@ -195,13 +184,13 @@ func TestWindowTargets_TheBootstrapFilesLandInsideTheFolder(t *testing.T) {
 	require.Contains(t, staged, "deep/team-c/"+sopsConfigFileName)
 	require.Contains(t, staged, "deep/team-c/"+gitTargetIgnoreFileName)
 	for _, file := range staged {
-		assert.True(t, pathInFolder(file, "deep/team-c"), file)
+		assert.True(t, pathWithin(file, "deep/team-c"), file)
 	}
 }
 
 // A write that changes nothing takes back the bootstrap files it staged: the index is shared by every
 // GitTarget of the branch, and they would ride the next commit, another GitTarget's, out of the folder
-// its window was proven in, and refuse it.
+// its window was planned in, and refuse it.
 func TestWindowTargets_AWriteThatChangesNothingLeavesNoBootstrapFileStaged(t *testing.T) {
 	f := newAdmissionFixture(t, "targets-bootstrap-leftover", nil)
 	createGitTargetWithPruneMode(t, f.worker, "team-b", "team-b", configv1alpha3.PruneOnEvent)
@@ -218,7 +207,7 @@ func TestWindowTargets_AWriteThatChangesNothingLeavesNoBootstrapFileStaged(t *te
 	f.loop.finalizeOpenWindowWithReason(windowFinalizeReasonShutdown)
 	f.loop.endWake(0)
 	f.loop.pushPending()
-	assert.False(t, f.loop.singleWindow, "alice's and carol's commits passed their checks")
+	assert.False(t, f.loop.singleWindow, "alice's and carol's commits matched their plans")
 	assert.Equal(t, echoDocument("x", "x2"), f.onMain(echoFile("x")))
 	assert.Equal(t, echoDocument("z", "z2"), f.onMain(echoFile("z")))
 }
@@ -276,13 +265,13 @@ func TestWindowTargets_KeyedWindowsAcrossTargets(t *testing.T) {
 	require.Len(t, open, 2)
 	assert.Equal(t, []string{echoTarget, "team-b"}, []string{open[0].GitTarget, open[1].GitTarget})
 	assert.Equal(t, []string{"release-1", "release-1"}, []string{open[0].ChangeKey, open[1].ChangeKey})
-	assert.Equal(t, []string{echoFile("x"), echoFile("z")}, open[0].footprint.paths)
+	assert.Equal(t, []string{echoFile("x"), echoFile("z")}, open[0].touch.paths)
 }
 
-// The check before a commit knows the folder of an unknown footprint: a commit that writes outside
-// it is refused on the real path, and the worker falls back to one window at a time.
-func TestWindowTargets_AFolderScopedCommitOutsideItsFolderIsRefused(t *testing.T) {
-	f := newAdmissionFixture(t, "targets-scoped-violation", map[string]string{
+// A commit that differs from its window's plan is refused on the real path, and the worker falls back
+// to one window at a time.
+func TestWindowTargets_ACommitThatDiffersFromItsPlanIsRefused(t *testing.T) {
+	f := newAdmissionFixture(t, "targets-plan-violation", map[string]string{
 		echoTarget + "/kustomization.yaml": kustomizationOf("default/configmaps/x.yaml"),
 	})
 	var asked []itypes.ResourceReference
@@ -291,13 +280,10 @@ func TestWindowTargets_AFolderScopedCommitOutsideItsFolderIsRefused(t *testing.T
 	f.writeBy("alice", "x", "x2")
 	f.writeWindow(teamBEvent("bob", "b2"))
 	require.Equal(t, []string{"alice", "bob"}, authorsOf(f.loop.windows.all()))
-	require.Equal(t, echoTarget, footprintOf(t, f, "alice", echoTarget).folder)
 	head := gitIn(t, f.worker.repoPath(), "rev-parse", "HEAD")
 
-	// A footprint bug: team-a's index names another folder, so alice's proof says she writes there.
-	ix := f.loop.footprints[itypes.NewResourceReference(echoTarget, "default")]
-	require.NotNil(t, ix)
-	ix.base = "elsewhere"
+	// A plan bug: alice's plan names another folder.
+	f.loop.mistakePlan = func(plan *commitPlan) { plan.paths = []string{"elsewhere/x.yaml"} }
 
 	f.loop.finalizeWindow(f.loop.windows.all()[0], windowFinalizeReasonIdleTimeout)
 	f.loop.endWake(0)
@@ -308,52 +294,39 @@ func TestWindowTargets_AFolderScopedCommitOutsideItsFolderIsRefused(t *testing.T
 	assert.Equal(t, []itypes.ResourceReference{itypes.NewResourceReference(echoTarget, "default")}, asked)
 }
 
-// A write proven while the checkout does not hold every decided write is unknown inside its folder
-// when the GitTarget's last index, at the same generation and with no reset since, reached nothing
-// outside it, and unknown everywhere otherwise.
-func TestWindowTargets_AnUnplannedProofKeepsTheFolderItsIndexKnew(t *testing.T) {
+// A write planned while the checkout does not hold every decided write touches its whole folder: the
+// tree its commit is made on is not known yet. It still leaves another GitTarget's windows alone.
+func TestWindowTargets_AWriteBeforeTheCheckoutHoldsEveryDecidedWriteTouchesItsFolder(t *testing.T) {
 	f := newAdmissionFixture(t, "targets-unplanned", nil)
-	target := itypes.NewResourceReference(echoTarget, "default")
-	const why = "the checkout does not hold every decided write yet"
-	unplanned := func() footprint {
-		return f.loop.proveOn(echoTarget, "default", []Event{echoEvent("x", "x9")}, false)
-	}
+	bootstrapTeamB(f)
+	f.writeWindow(teamBEvent("bob", "b2"))
+	f.writeBy("carol", "z", "z2")
+	f.loop.finalizeWindow(f.loop.windows.all()[1], windowFinalizeReasonIdleTimeout)
+	require.False(t, f.loop.checkoutCurrent(), "precondition: carol's write is decided, not committed")
 
-	delete(f.loop.footprints, target)
-	got := unplanned()
-	assert.True(t, got.everywhere, "no index: nothing says the folder stays inside")
-	assert.Equal(t, why, got.unknown)
-
-	planned := f.loop.proveEvents(echoTarget, "default", []Event{echoEvent("x", "x9")})
-	require.True(t, planned.known())
-	got = unplanned()
-	assert.Equal(t, unknownIn(echoTarget, why, got.revision), got, "the index found the folder self-contained")
-
-	f.loop.footprints[target].everywhere = true
-	assert.True(t, unplanned().everywhere, "an index that reaches outside")
-
-	f.loop.footprints[target].everywhere = false
-	f.worker.checkoutResets.Add(1)
-	assert.True(t, unplanned().everywhere, "a reset since the index")
+	got := f.loop.touchOf(echoTarget, "default", []Event{echoEvent("x", "x9")})
+	assert.Equal(t, "the checkout does not hold every decided write yet", got.coarse)
+	assert.Contains(t, got.touched, "file:"+echoFile("q"), "every file of the folder")
+	bob := touchOfWindow(t, f, "bob", "team-b")
+	_, dependent := dependenceOf(got, bob)
+	assert.False(t, dependent, "team-b's window is apart from team-a's folder")
 }
 
-// The causes of an unknown footprint that no folder bounds: a GitTarget that cannot be read or
-// resolved, and a repository that is not checked out.
-func TestWindowTargets_CausesThatReachEverywhere(t *testing.T) {
-	f := newAdmissionFixture(t, "targets-everywhere", nil)
+// The causes of a touch that depends on everything: a GitTarget that cannot be read, and a repository
+// that is not checked out.
+func TestWindowTargets_CausesThatReachEverything(t *testing.T) {
+	f := newAdmissionFixture(t, "targets-everything", nil)
 
-	missing := f.loop.proveEvents("no-such-target", "default", []Event{echoEvent("x", "x9")})
-	assert.True(t, missing.everywhere)
-	assert.Equal(t, "the GitTarget cannot be read", missing.unknown)
+	missing := f.loop.touchOf("no-such-target", "default", []Event{echoEvent("x", "x9")})
+	assert.True(t, missing.everything)
+	assert.Equal(t, "the GitTarget cannot be read", missing.coarse)
 
-	rev, ok := f.loop.currentRevision(echoTarget, "default")
-	require.True(t, ok)
 	dotGit := filepath.Join(f.worker.repoPath(), ".git")
 	require.NoError(t, os.Rename(dotGit, dotGit+"-away"))
-	ix := f.loop.buildFootprintIndex(itypes.NewResourceReference(echoTarget, "default"), rev, nil)
+	away := f.loop.touchOf(echoTarget, "default", []Event{echoEvent("x", "x9")})
 	require.NoError(t, os.Rename(dotGit+"-away", dotGit))
-	assert.True(t, ix.everywhere)
-	assert.Equal(t, "the repository is not checked out", ix.unknown)
+	assert.True(t, away.everything)
+	assert.Contains(t, away.coarse, "the repository is not checked out")
 }
 
 // discardUncommittedBootstrapIn, as a resync that changes nothing calls it: it takes back the
@@ -397,19 +370,21 @@ func TestWindowTargets_AnotherTargetsWindowIsNoMismatch(t *testing.T) {
 	assert.Equal(t, FinalizeNoOpenWindow, result.Outcome)
 }
 
-// A folder that reads another folder's files is unknown everywhere whatever else makes its writes
-// unknown: what it reads is decided before any cause inside it. Placement settings and a missing
-// bootstrap file used to be decided first, which scoped the overlay's footprint to its own folder and
-// let it collect beside the base it reads.
-func TestWindowTargets_AFolderThatReadsOutsideIsGlobalWhateverElseHoldsIt(t *testing.T) {
+// A folder that reads another folder's files stays beside a window of a folder it does not read,
+// whatever its placement, and on its first commit.
+func TestWindowTargets_AFolderThatReadsElsewhereStaysBesideWhateverItsPlacement(t *testing.T) {
 	for _, mode := range []string{"useKustomize", "placement.default", "a missing bootstrap file"} {
 		t.Run(mode, func(t *testing.T) {
-			f := newAdmissionFixture(t, "targets-reads-outside-"+strings.ReplaceAll(mode, " ", "-"), map[string]string{
-				"team-b/kustomization.yaml":        kustomizationOf("../shared", "default/configmaps/b.yaml"),
-				"team-b/default/configmaps/b.yaml": teamBDocument("b0"),
-				"shared/kustomization.yaml":        kustomizationOf("cm.yaml"),
-				"shared/cm.yaml":                   echoDocument("shared", "s"),
-			})
+			f := newAdmissionFixture(
+				t,
+				"targets-reads-elsewhere-"+strings.ReplaceAll(mode, " ", "-"),
+				map[string]string{
+					"team-b/kustomization.yaml":        kustomizationOf("../shared", "default/configmaps/b.yaml"),
+					"team-b/default/configmaps/b.yaml": teamBDocument("b0"),
+					"shared/kustomization.yaml":        kustomizationOf("cm.yaml"),
+					"shared/cm.yaml":                   echoDocument("shared", "s"),
+				},
+			)
 			if mode == "a missing bootstrap file" {
 				createGitTargetWithPruneMode(t, f.worker, "team-b", "team-b", configv1alpha3.PruneOnEvent)
 			} else {
@@ -426,10 +401,10 @@ func TestWindowTargets_AFolderThatReadsOutsideIsGlobalWhateverElseHoldsIt(t *tes
 			f.writeBy("alice", "x", "x2")
 			f.writeWindow(teamBEvent("bob", "b2"))
 
-			require.Equal(t, []string{"bob"}, authorsOf(f.loop.windows.all()), "bob's write closes alice's window")
-			bob := footprintOf(t, f, "bob", "team-b")
-			assert.True(t, bob.everywhere)
-			assert.Equal(t, "the folder reads files outside spec.path", bob.unknown)
+			require.Equal(t, []string{"alice", "bob"}, authorsOf(f.loop.windows.all()))
+			for _, p := range touchOfWindow(t, f, "bob", "team-b").paths {
+				assert.True(t, pathWithin(p, "team-b"), p)
+			}
 		})
 	}
 }
@@ -447,6 +422,7 @@ func TestWindowTargets_AnOverlayEditLandsAfterTheBaseEditItReads(t *testing.T) {
 		"team-b/kustomization.yaml":        overlay,
 	})
 	f.worker.mapper = deploymentAndConfigMapMapper()
+	reader := captureInfo(f.worker)
 	bumpGitTarget(f, echoTarget, func(target *configv1alpha3.GitTarget) { target.Spec.SerializeNamespace = new(bool) })
 	createGitTargetWithPruneMode(t, f.worker, "team-b", "team-b", configv1alpha3.PruneOnEvent)
 
@@ -463,6 +439,9 @@ func TestWindowTargets_AnOverlayEditLandsAfterTheBaseEditItReads(t *testing.T) {
 		f.writeWindow(edit)
 	}
 	require.Equal(t, []string{"bob"}, authorsOf(f.loop.windows.all()), "the overlay's write closed the base's window")
+	closes := reader.matching(`"reason"="reaches" "why"=`)
+	require.Len(t, closes, 1, "closed because one change reaches the other")
+	assert.Contains(t, closes[0], "-produces-> rendered:team-b|Deployment.apps|production|", "the log names the chain")
 
 	f.loop.finalizeOpenWindowWithReason(windowFinalizeReasonShutdown)
 	f.loop.endWake(0)

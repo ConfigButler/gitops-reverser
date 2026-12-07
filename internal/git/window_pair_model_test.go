@@ -34,7 +34,8 @@ import (
 //
 // The writes include no-op intents (the value Git already holds), deletes, recreates after a
 // delete, and creates that append to a kustomization. Every scenario is drawn from its seed, so a
-// failure names the seed that reproduces it. DEPGRAPH_MODEL_SCENARIOS raises the count.
+// failure names the seed that reproduces it. It runs in the regular suite, 32 scenarios by default;
+// DEPGRAPH_MODEL_SCENARIOS raises the count.
 
 // modelWrite is one write a window can hold.
 type modelWrite struct {
@@ -180,7 +181,7 @@ type modelStats struct {
 }
 
 func modelScenarioCount(t *testing.T) int {
-	n := 16
+	n := 32
 	if v := os.Getenv("DEPGRAPH_MODEL_SCENARIOS"); v != "" {
 		parsed, err := strconv.Atoi(v)
 		require.NoError(t, err)

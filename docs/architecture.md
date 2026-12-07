@@ -1557,10 +1557,10 @@ share windows, several open side by side unless the target collects one at a tim
 
 - a write joins the open window of its group, or opens one; a write of another change key than the
   window's closes it first (`change_key_changed`), and a keyed write names a window without a key;
-- a write closes another window first only when the two may change one file (`path_conflict`,
-  `unproven_footprint`); a write of another GitTarget, whose folder is its own, closes none by itself
-  unless a footprint reaches outside its folder (a folder that reads files outside `spec.path`, or a
-  write the worker cannot place at all);
+- a write closes another window first only when one of them reaches what the other changes or
+  reads, in the dependency graph of the tree (`path_conflict`, `reaches`, `reach_unknown`;
+  `window_touch.go`); a write of another GitTarget closes none by itself unless its change reaches
+  that folder, as an edit of a base reaches the overlay that reads it;
 - repeated writes to the same Git path inside a window use last write wins.
 
 The window finalizes when its `idleTimeout` passes with no new matching event, its `maxDuration` runs

@@ -482,8 +482,8 @@ func TestSaveFiling_AWriteMessageLeavesSavesOfOtherWindowsWaiting(t *testing.T) 
 }
 
 // Another message closes only its own window. The close comes after the write's proof, like every
-// close before a write: closing it first left the checkout without the decided write, so the write's
-// footprint was unknown, and another author's window beside it closed as unproven.
+// close before a write: closing it first left the checkout without the decided write, so the write
+// touched its whole folder, and another author's window beside it closed.
 func TestSaveFiling_AnotherMessageLeavesAnotherAuthorsWindowOpen(t *testing.T) {
 	f, filer := newFilingFixture(t, "filing-beside-bob")
 	f.writeWindow(carrying(attributedEcho("x", "x2"), "first", MessageFromCommitMessage))

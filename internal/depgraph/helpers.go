@@ -330,6 +330,12 @@ const (
 	faultSourcesPredicted = "sources-predicted"
 	// faultPredictionIgnoresSets predicts an object a deployer applies in a set that fails.
 	faultPredictionIgnoresSets = "prediction-ignores-sets"
+	// faultTargetIgnoresKustomizations leaves the kustomizations under a GitTarget's folder out of
+	// what decides how the writer reads it.
+	faultTargetIgnoresKustomizations = "target-ignores-kustomizations"
+	// faultNodesUnderSkipsDocuments leaves the documents out of what a change under a folder
+	// changes.
+	faultNodesUnderSkipsDocuments = "nodes-under-skips-documents"
 )
 
 // The reasons of the gaps that say a kustomization's declaration is not known.

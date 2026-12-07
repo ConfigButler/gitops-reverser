@@ -49,13 +49,15 @@ func ClaimName(ref *v1alpha3.ApplierClaimReference) string {
 	return ref.Kind + "/" + ref.Name
 }
 
-// observedAppliers are the appliers the claims of this branch's GitTargets observe applying its
-// repository and branch: the applier each claim holds, with the path it applies, and each object
-// a FluxClaim lists as applying its GitRepository besides (status.source.alsoAppliedBy). A
-// listing that fails keeps the appliers observed last: a view that forgot them would bind nothing.
-func (w *BranchWorker) observedAppliers() []depgraph.Applier {
+// graphInputs are what the worker tells the graph about the cluster: the GitTargets that write
+// through the branch, each with its folder, and the appliers their claims observe applying its
+// repository and branch: the applier each claim holds, with the path it applies, and each object a
+// FluxClaim lists as applying its GitRepository besides (status.source.alsoAppliedBy). A listing
+// that fails keeps what was listed last: a view that forgot them would bind nothing, and would read
+// every GitTarget's files as unconsumed.
+func (w *BranchWorker) graphInputs() ([]depgraph.Target, []depgraph.Applier) {
 	if w.Client == nil {
-		return nil
+		return w.targets, w.appliers
 	}
 	ctx := w.ctx
 	if ctx == nil {
@@ -63,39 +65,60 @@ func (w *BranchWorker) observedAppliers() []depgraph.Applier {
 	}
 	var targets v1alpha3.GitTargetList
 	if err := w.Client.List(ctx, &targets); err != nil {
-		w.Log.V(1).
-			Info("Cannot list the GitTargets for the appliers they observe; keeping the last", "error", err.Error())
-		return w.appliers
+		w.Log.V(1).Info("Cannot list the GitTargets for the graph; keeping the last", "error", err.Error())
+		return w.targets, w.appliers
 	}
+	var branchTargets []depgraph.Target
 	byKey := map[string]depgraph.Applier{}
+	appliersKnown := true
 	for i := range targets.Items {
 		target := &targets.Items[i]
-		if !target.DeletionTimestamp.IsZero() || target.Spec.ApplierClaimRef == nil ||
-			!WritesThrough(target, w.GitBranch) {
+		if !target.DeletionTimestamp.IsZero() || !WritesThrough(target, w.GitBranch) {
 			continue
 		}
-		claim, err := ResolveApplierClaim(ctx, w.Client, target)
-		if err != nil {
-			w.Log.V(1).Info("Cannot read an applier claim; keeping the appliers observed last", "error", err.Error())
-			return w.appliers
-		}
-		held, ok := w.observedApplier(claim)
-		if !ok {
-			continue
-		}
-		byKey[held.Key()+"\x00"+held.Path] = held
-		for _, other := range unheldAppliers(claim) {
-			if _, known := byKey[other.Key()+"\x00"]; !known {
-				byKey[other.Key()+"\x00"] = other
-			}
+		branchTargets = append(branchTargets, depgraph.Target{
+			Name: target.Namespace + "/" + target.Name, Path: sanitizePath(target.Spec.Path),
+		})
+		if appliersKnown {
+			appliersKnown = w.addObservedAppliers(ctx, target, byKey)
 		}
 	}
-	out := make([]depgraph.Applier, 0, len(byKey))
-	for _, key := range sortedKeys(byKey) {
-		out = append(out, byKey[key])
+	sort.Slice(branchTargets, func(i, j int) bool { return branchTargets[i].Name < branchTargets[j].Name })
+	w.targets = branchTargets
+	if appliersKnown {
+		out := make([]depgraph.Applier, 0, len(byKey))
+		for _, key := range sortedKeys(byKey) {
+			out = append(out, byKey[key])
+		}
+		w.appliers = out
 	}
-	w.appliers = out
-	return out
+	return w.targets, w.appliers
+}
+
+// addObservedAppliers adds to byKey the appliers target's claim observes, and reports whether its
+// claim could be read: one that cannot keeps the appliers observed last.
+func (w *BranchWorker) addObservedAppliers(
+	ctx context.Context, target *v1alpha3.GitTarget, byKey map[string]depgraph.Applier,
+) bool {
+	if target.Spec.ApplierClaimRef == nil {
+		return true
+	}
+	claim, err := ResolveApplierClaim(ctx, w.Client, target)
+	if err != nil {
+		w.Log.V(1).Info("Cannot read an applier claim; keeping the appliers observed last", "error", err.Error())
+		return false
+	}
+	held, ok := w.observedApplier(claim)
+	if !ok {
+		return true
+	}
+	byKey[held.Key()+"\x00"+held.Path] = held
+	for _, other := range unheldAppliers(claim) {
+		if _, known := byKey[other.Key()+"\x00"]; !known {
+			byKey[other.Key()+"\x00"] = other
+		}
+	}
+	return true
 }
 
 // observedApplier is the applier a claim holds, when the claim observed it applying this

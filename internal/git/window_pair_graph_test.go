@@ -19,146 +19,50 @@ import (
 
 // Which pairs of open windows need a replan, decided by the dependency graph and held to the
 // replanning reference (docs/future/spike-2-0-dependency-graph.md, "Window selection and the window
-// model"). This is the decision window admission is to take from the graph (step 3 of
-// docs/future/dependency-graph-in-production.md).
+// model"). This is the decision window admission takes from the graph (step 3 of
+// docs/future/dependency-graph-in-production.md): the tests ask the production query
+// (window_touch.go), over a view of the tree they plan on.
 //
 // The reference (window_pair_test.go) replans each window over the tree the other leaves
 // and calls a pair independent when each commits the same change in both orders and both orders
 // deploy what the queue order deploys. The graph check decides, from the base tree's dependency
-// graph and each window's plan alone, whether that replan is needed at all:
+// graph and each window's plan alone, whether that replan is needed at all: whether either window
+// reaches what the other touches (dependenceOf).
 //
-//   - what a window touches: the documents (or, failing that, the files) its plan changes, the
-//     objects its events name as the base tree deploys them, and the identities of those events;
-//   - what a window reaches: what it touches plus everything the graph says a change to its changed
-//     nodes can affect.
-//
-// The check is needed when either window reaches what the other touches. The safety property is the
-// one the proposal names: the graph never skips a pair the reference calls dependent. The cost of
-// a wrong "check" is only the replan the reference would have done anyway.
+// The safety property is the one the proposal names: the graph never skips a pair the reference
+// calls dependent. The cost of a wrong "check" is only the replan the reference would have done
+// anyway.
 
-// graphTouch is what one window (or an incoming commit) touches and reaches in the base graph,
-// and the gaps its reach runs into: where the graph has no complete answer.
-type graphTouch struct {
-	changed, touched, reaches map[string]struct{}
-	gaps                      []depgraph.Gap
+// pairGraphNamespace is the namespace the harness's GitTargets are named in, in the graph and in
+// the metadata a plan reads.
+const pairGraphNamespace = "pairs"
+
+// metadata is the GitTarget a pair target stands for, as a plan reads it.
+func (t pairTarget) metadata() ResolvedTargetMetadata {
+	return ResolvedTargetMetadata{
+		Name: t.path, Namespace: pairGraphNamespace, Path: t.path,
+		Placement: t.opts.policy, Namespaces: t.opts.namespaces, PruneMode: t.opts.pruneMode,
+	}
 }
 
-// touchOf reads one window's plan alone (base -> after) against the base tree's graph and the
-// graph of the tree the plan leaves: a structure change can create a dependency only the later
-// revision holds, and an object the plan re-renders unchanged is settled, so the window does not
-// reach through it (depgraph.Settle).
-func touchOf(g *depgraph.Graph, opts depgraph.Options, base, after plannedTree, target *pairTarget,
-	events []Event,
-) graphTouch {
-	out := graphTouch{
-		changed: map[string]struct{}{},
-		touched: map[string]struct{}{},
-		reaches: map[string]struct{}{},
-	}
-	changed := g.ChangedNodes(depgraph.Diff(treeFiles(base), treeFiles(after)))
-	for _, n := range changed {
-		out.changed[n] = struct{}{}
-		// "Everything under a directory" is an address for a consumer that may read any file there
-		// (an Argo CD plugin), not something a write touches: every change names file:./**.
-		if !strings.HasSuffix(n, "/**") {
-			out.touched[n] = struct{}{}
-		}
-	}
-	reached, _, gaps := depgraph.Settle(changed, g, depgraph.New(treeFiles(after), opts))
-	for _, n := range reached {
-		out.reaches[n] = struct{}{}
-	}
-	out.gaps = gaps
-	if target != nil {
-		// A window depends on how its target reads its folder: a commit adding a .gittargetignore
-		// or a file there reaches the target node.
-		out.touched["target:"+target.path] = struct{}{}
-	}
-	for _, e := range events {
-		// The intent's identity stays touched even when the plan alone changes nothing: an empty
-		// candidate keeps its dependencies (the #505 lost-intent case).
-		id := fmt.Sprintf("event:%s/%s/%s", e.Object.GetKind(), e.Object.GetNamespace(), e.Object.GetName())
-		out.touched[id] = struct{}{}
-		out.reaches[id] = struct{}{}
-		if target == nil {
-			continue
-		}
-		for _, n := range objectNodes(g, target.path, e) {
-			out.touched[n] = struct{}{}
-			out.reaches[n] = struct{}{}
-		}
-	}
-	return out
+// viewOver is the view of a tree with the harness's GitTargets, as a branch worker's view holds it.
+func (h pairHarness) viewOver(tree plannedTree) *treeView {
+	return &treeView{graph: depgraph.New(treeFiles(tree), graphOptions(h.targets))}
 }
 
-// objectNodes are the graph nodes that stand for the object an event names, as the GitTarget at
-// path deploys it: a rendered object of a build under path, or a document of a file under path.
-// A namespace on either side must agree; a document without one (a namespace-free base) matches.
-func objectNodes(g *depgraph.Graph, targetPath string, e Event) []string {
-	kind, ns, name := qualifiedKind(e.Object.GetAPIVersion(), e.Object.GetKind()), e.Object.GetNamespace(),
-		e.Object.GetName()
-	var out []string
-	for id, k := range g.Nodes() {
-		scope, nk, nns, nname, ok := objectIdentity(id, k)
-		if ok && nk == kind && nname == name && (nns == "" || nns == ns) && pathWithin(scope, targetPath) {
-			out = append(out, id)
-		}
-	}
-	slices.Sort(out)
-	return out
+// windowTouch is what one window touches and reaches over view, planned as the worker plans it: one
+// write per object, the last.
+func (h pairHarness) windowTouch(view *treeView, w pairWindow) *touch {
+	return h.w.planTouch(view, w.target.metadata(), lastWritePerObject(w.events), viewRevision{})
 }
 
-// objectIdentity reads the scope (build directory or file), kind, namespace and name off a
-// rendered or document node ID.
-func objectIdentity(id string, k depgraph.NodeKind) (string, string, string, string, bool) {
-	if k == depgraph.KindRendered {
-		parts := strings.Split(strings.TrimPrefix(id, "rendered:"), "|")
-		if len(parts) != 4 {
-			return "", "", "", "", false
-		}
-		return parts[0], parts[1], parts[2], parts[3], true
+// dependent reports whether two touches depend on each other, and why.
+func dependent(a, b *touch) (bool, []string) {
+	dep, ok := dependenceOf(a, b)
+	if !ok {
+		return false, nil
 	}
-	if k != depgraph.KindDocument {
-		return "", "", "", "", false
-	}
-	file, rest, _ := strings.Cut(strings.TrimPrefix(id, "doc:"), "#")
-	parts := strings.Split(rest, "/")
-	if len(parts) == 2 {
-		return file, parts[0], "", parts[1], true
-	}
-	if len(parts) == 3 {
-		return file, parts[0], parts[1], parts[2], true
-	}
-	return "", "", "", "", false
-}
-
-// qualifiedKind is the kind as the graph keys it: "Deployment.apps", or "ConfigMap" for core.
-func qualifiedKind(apiVersion, kind string) string {
-	if group, _, ok := strings.Cut(apiVersion, "/"); ok {
-		return kind + "." + group
-	}
-	return kind
-}
-
-// graphCheckNeeded reports whether either side reaches what the other touches, and where. A side
-// whose reach runs into a gap is always checked: the graph cannot prove what it leaves alone.
-func graphCheckNeeded(a, b graphTouch) (bool, []string) {
-	var why []string
-	for _, gap := range append(append([]depgraph.Gap(nil), a.gaps...), b.gaps...) {
-		why = append(why, "gap: "+gap.Reason)
-	}
-	for n := range a.reaches {
-		if _, ok := b.touched[n]; ok {
-			why = append(why, n)
-		}
-	}
-	for n := range b.reaches {
-		if _, ok := a.touched[n]; ok {
-			why = append(why, n)
-		}
-	}
-	slices.Sort(why)
-	return len(why) > 0, slices.Compact(why)
+	return true, []string{string(dep.reason) + ": " + dep.why}
 }
 
 func treeFiles(tree plannedTree) []manifestedit.FileContent {
@@ -170,31 +74,27 @@ func treeFiles(tree plannedTree) []manifestedit.FileContent {
 }
 
 // graphPair is the graph check for two windows over base, with the time it took (the graph build
-// and both traversals; each window's plan alone is what a window keeps cached anyway).
+// and both plans and traversals).
 func (h pairHarness) graphPair(base plannedTree, a, b pairWindow) (bool, []string, time.Duration) {
 	h.t.Helper()
-	candA, err := h.plan(base, a.target, a.events)
+	_, err := h.plan(base, a.target, a.events)
 	require.NoError(h.t, err)
-	candB, err := h.plan(base, b.target, b.events)
+	_, err = h.plan(base, b.target, b.events)
 	require.NoError(h.t, err)
 	start := time.Now()
-	opts := graphOptions(h.targets)
-	g := depgraph.New(treeFiles(base), opts)
-	need, why := graphCheckNeeded(
-		touchOf(g, opts, base, candA.tree, &a.target, a.events),
-		touchOf(g, opts, base, candB.tree, &b.target, b.events))
+	view := h.viewOver(base)
+	need, why := dependent(h.windowTouch(view, a), h.windowTouch(view, b))
 	return need, why, time.Since(start)
 }
 
 // graphIncoming is the graph check for an incoming commit (before -> after) and one window.
 func (h pairHarness) graphIncoming(before, after plannedTree, w pairWindow) (bool, []string) {
 	h.t.Helper()
-	cand, err := h.plan(before, w.target, w.events)
+	_, err := h.plan(before, w.target, w.events)
 	require.NoError(h.t, err)
-	opts := graphOptions(h.targets)
-	g := depgraph.New(treeFiles(before), opts)
-	return graphCheckNeeded(touchOf(g, opts, before, after, nil, nil),
-		touchOf(g, opts, before, cand.tree, &w.target, w.events))
+	view := h.viewOver(before)
+	incoming := changeTouch(view.graph, depgraph.Diff(treeFiles(before), treeFiles(after)))
+	return dependent(incoming, h.windowTouch(view, w))
 }
 
 // selectionCase is one pair of windows, with the graph's expected selection when it is pinned.
@@ -210,11 +110,11 @@ type selectionCase struct {
 
 func ptr(b bool) *bool { return &b }
 
-// graphOptions names the harness's GitTargets to the graph, each by its path.
+// graphOptions names the harness's GitTargets to the graph, as a branch worker names its own.
 func graphOptions(targets []pairTarget) depgraph.Options {
 	var opts depgraph.Options
 	for _, t := range targets {
-		opts.Targets = append(opts.Targets, depgraph.Target{Name: t.path, Path: t.path})
+		opts.Targets = append(opts.Targets, depgraph.Target{Name: targetName(t.metadata()), Path: t.path})
 	}
 	return opts
 }

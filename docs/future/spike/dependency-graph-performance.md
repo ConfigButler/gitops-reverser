@@ -179,6 +179,28 @@ the builds it renders and the objects it transforms are pinned for a value edit,
 and a new file, and the nodes and edges it draws are equal at both sizes. After every update in
 every scenario, generated sequence and corpus mutation, the graph equals `New` over the same tree.
 
+## Window admission
+
+Window admission plans every open window in memory over the worker's view, with its candidate and
+what it reaches (`planTouch`), once per new revision of the checkout: the cost is one plan per open
+window per commit. `TestMeasureWindowPlan`
+([window_touch_measure_test.go](../../../internal/git/window_touch_measure_test.go)) measures one
+window's plan for a `GitTarget` of 100 resources, inside repositories of 0 and 222 apps
+(`DEPGRAPH_MEASURE=1`, 16 cores):
+
+| Apps around | Layout of the 100 resources | One window's plan | Of which the candidate and reach | Pairs checked, 20 windows |
+| --- | --- | --- | --- | --- |
+| 0 | plain files | 4.6 ms | 0.24 ms | 0.10 ms |
+| 0 | one kustomization | 16.8 ms | 12.1 ms | 0.14 ms |
+| 222 | plain files | 3.8 ms | 0.05 ms | 0.09 ms |
+| 222 | one kustomization | 16.2 ms | 11.3 ms | 0.13 ms |
+
+The plan itself is the writer's scan and plan of the folder, a few milliseconds for 100 files.
+Under a kustomization the candidate renders the build again, which is most of the cost. Neither
+grows with the repository around the folder. Twenty open windows after a commit cost 80 ms in plain
+files and 330 ms under one kustomization of 100 resources, on the worker goroutine. A window is
+planned again only when the checkout's revision moved since its last plan.
+
 ## Still to measure
 
 - **A complete flush,** today's against a graph-backed one, for a narrow and a whole-repository

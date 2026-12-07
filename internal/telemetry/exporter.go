@@ -254,8 +254,8 @@ var (
 	GitWritesDroppedTotal metric.Int64Counter
 	// GitCommitWindowsTotal counts closed commit windows, labelled by {gittarget_namespace,
 	// gittarget_name, close_reason, timer_source}. close_reason says what ended the window
-	// (idle_timeout, max_duration, attach_next, path_conflict, unproven_footprint, other_target,
-	// single_window, footprint_fallback, message_changed, change_key_changed, author_limit,
+	// (idle_timeout, max_duration, attach_next, path_conflict, reaches, reach_unknown, other_target,
+	// single_window, plan_fallback, message_changed, change_key_changed, author_limit,
 	// joined_another_window, serial, buffer_limit,
 	// resync_before_apply, shutdown, foreign_commit
 	// for a Git host's push notice, apply_due for the flush before an apply); timer_source says whose timers were in effect: the GitTarget's,

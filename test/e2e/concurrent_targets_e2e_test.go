@@ -261,10 +261,10 @@ var _ = Describe("Concurrent Targets", Label("concurrent-authors", "commit-reque
 	})
 
 // Concurrent Targets: an overlay and its base. A GitTarget whose folder reads files outside its
-// spec.path (an overlay over ../base) depends on the windows of the GitTarget that owns those files:
-// its footprint is unknown everywhere, whatever else makes it unknown, so a write there closes the
-// base's window first. The overlay target also declares placement.useKustomize and starts without
-// its bootstrap files, the two causes that used to be decided before the read outside.
+// spec.path (an overlay over ../base) depends on the windows that change those files: in the
+// dependency graph, the base's edit reaches the object the overlay renders and its write names, so
+// that write closes the base's window first, with close reason Reaches. The overlay target also
+// declares placement.useKustomize and starts without its bootstrap files, which its plan holds.
 //
 // Alice edits the base's image, then bob edits the overlay's image twice, ending at the image Git's
 // base held before alice. Were the two windows side by side, bob's last edit would be a no-op against
@@ -399,8 +399,8 @@ var _ = Describe("Concurrent Targets: an overlay and its base", Label("concurren
 			reasons, err := kubectlRunInNamespace(baseNs, "get", "commitwindows",
 				"-o", "jsonpath={range .items[*]}{.status.closeReason}{\"\\n\"}{end}")
 			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(nonEmptyTrimmedLines(reasons)).To(ContainElement("UnprovenFootprint"),
-				"bob's write, whose folder reads the base, closed alice's window")
+			g.Expect(nonEmptyTrimmedLines(reasons)).To(ContainElement("Reaches"),
+				"alice's base edit reaches what bob's overlay write names, so bob's write closed her window")
 		}, time.Minute, 2*time.Second).Should(Succeed())
 	})
 })

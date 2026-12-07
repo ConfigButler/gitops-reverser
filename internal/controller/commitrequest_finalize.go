@@ -310,13 +310,15 @@ func windowClosedEarlyNote(closedEarly string) string {
 	switch closedEarly {
 	case git.WindowClosedEarlyPathConflict:
 		return "another author's write touched a file it held"
-	case git.WindowClosedEarlyUnprovenFootprint:
-		return "another author wrote while the files of that write, or of this window, could not be proven apart"
+	case git.WindowClosedEarlyReaches:
+		return "another author's write reaches what it changed, or its change reaches that write"
+	case git.WindowClosedEarlyReachUnknown:
+		return "another author wrote where what either change reaches could not be told"
 	case git.WindowClosedEarlyTargetChanged:
 		return "the GitTarget's spec changed while it was open"
 	case git.WindowClosedEarlySingleWindow:
 		return "another author wrote while the branch worker holds one window at a time"
-	case git.WindowClosedEarlyFootprintFallback:
+	case git.WindowClosedEarlyPlanFallback:
 		return "the branch worker fell back to one window at a time"
 	case git.WindowClosedEarlyMessageChanged:
 		return "a write of the same change carried another commit message"

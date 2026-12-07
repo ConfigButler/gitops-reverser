@@ -590,6 +590,12 @@ func (wb *writeBatch) stagedRender(ctx context.Context) func() {
 // stagedView is the view of the tree this batch would commit: the batch's view with its staged
 // buffers applied, a candidate the checkout's view never becomes.
 func (wb *writeBatch) stagedView() *treeView {
+	return &treeView{graph: wb.view.graph.Apply(wb.bufferChanges()), links: wb.view.links, unheld: wb.view.unheld}
+}
+
+// bufferChanges is what the batch writes and removes, as changes to the tree from its root, in
+// path order.
+func (wb *writeBatch) bufferChanges() []depgraph.FileChange {
 	var changes []depgraph.FileChange
 	for _, rel := range sortedBufferKeys(wb.buffers) {
 		buf := wb.buffers[rel]
@@ -601,7 +607,7 @@ func (wb *writeBatch) stagedView() *treeView {
 			changes = append(changes, depgraph.FileChange{Path: p, Content: buf.current})
 		}
 	}
-	return &treeView{graph: wb.view.graph.Apply(changes), links: wb.view.links, unheld: wb.view.unheld}
+	return changes
 }
 
 // stagedFiles splits the batch's tree into the scan's two views: the YAML files the store models,

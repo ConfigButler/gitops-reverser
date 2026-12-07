@@ -124,3 +124,9 @@ func TestBindingOf_SaysNothingOfAClaimObservingAnotherRepository(t *testing.T) {
 	assert.Equal(t, BindingReport{}, l.w.bindingOf(t.Context(), target, g, "apps/web"),
 		"ApplierClaimReady reports a source mismatch on its own")
 }
+
+// observedAppliers are the appliers graphInputs hands the graph.
+func (w *BranchWorker) observedAppliers() []depgraph.Applier {
+	_, appliers := w.graphInputs()
+	return appliers
+}

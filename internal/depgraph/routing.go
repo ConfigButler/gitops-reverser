@@ -290,20 +290,35 @@ func stripProvenance(obj *unstructured.Unstructured) *unstructured.Unstructured 
 	return out
 }
 
-// target draws a GitTarget the caller names, with what changes how it reads its folder.
+// target draws a GitTarget the caller names, with what changes how the writer reads its folder:
+// the root .gittargetignore, which decides what the folder holds, and every kustomization at or
+// under the folder, which decides where a document is placed and what governs it. A plain file
+// coming or going changes only its own documents, which a write of them touches by name, so the
+// folder's membership is not an input of the target: two writes that each add a file of their
+// own do not depend on each other through it.
 func (b *builder) target(t Target) {
 	dir := strings.Trim(t.Path, "/")
 	if dir == "" {
 		dir = "."
 	}
 	target := b.g.node(KindTarget, t.Name)
-	b.g.edge(b.g.node(KindFile, dir+"/"), target, EdgeControlsDiscovery,
-		"a file appearing or going away under the folder")
 	ignore := manifestanalyzer.GitTargetIgnoreFileName
 	if dir != "." {
 		ignore = dir + "/" + ignore
 	}
 	b.g.edge(b.g.node(KindFile, ignore), target, EdgeControlsDiscovery, "the root .gittargetignore")
+	if fault(faultTargetIgnoresKustomizations) {
+		return
+	}
+	builds := b.buildsUnder(dir)
+	if _, ok := b.buildOf(dir); ok {
+		builds = append([]string{dir}, builds...)
+	}
+	for _, k := range builds {
+		file, _ := b.buildOf(k)
+		b.g.edge(b.g.node(KindFile, file), target, EdgeControlsDiscovery,
+			"a kustomization under the folder places and governs what the writer writes")
+	}
 }
 
 // unconsumedSig is what decides the gap of a file of documents: whether anything reads it.

@@ -141,8 +141,10 @@ type BranchWorker struct {
 	// projected onto the ApplierClaimReady condition (applier_binding.go). Set by the WorkerManager
 	// before Start, alongside layoutReporter; nil drops the projection.
 	bindingReporter BindingReporter
-	// appliers are the appliers this branch's claims were observed to run when the view was last
-	// caught up, kept for a listing that fails (observedAppliers). Owned by the loop, under repoMu.
+	// targets are the GitTargets that write through this branch, and appliers the appliers their
+	// claims were observed to run, when the view was last caught up, kept for a listing that fails
+	// (graphInputs). Owned by the loop, under repoMu.
+	targets  []depgraph.Target
 	appliers []depgraph.Applier
 
 	// remoteReporter delivers each confirmed observation of the branch's remote state to the
@@ -175,7 +177,7 @@ type BranchWorker struct {
 	// loop last published it, for the apply_appliers_held gauge (barrier.go).
 	heldAppliers atomic.Int64
 	// openWindows is how many commit windows the loop holds open, and singleWindow whether it holds
-	// one at a time since a footprint fallback, as the loop last published them, for the
+	// one at a time since a plan fallback, as the loop last published them, for the
 	// git_commit_windows_open and git_commit_windows_single gauges.
 	openWindows  atomic.Int64
 	singleWindow atomic.Bool
@@ -280,8 +282,8 @@ type BranchWorker struct {
 	// See docs/design/gittarget-branch-worker-pending-writes.md.
 	checkoutApplied atomic.Int64
 	// checkoutResets and checkoutCommits count the resets of the checkout and the commits the worker
-	// made on it. With the GitTarget's generation they name the revision a window's footprint is
-	// proven against (footprint.go).
+	// made on it. With the GitTarget's generation they name the revision a window's touch is
+	// planned against (window_touch.go).
 	checkoutResets  atomic.Uint64
 	checkoutCommits atomic.Uint64
 
@@ -466,21 +468,25 @@ const (
 	windowFinalizeReasonShutdown          windowFinalizeReason = "shutdown"
 	windowFinalizeReasonForeignCommit     windowFinalizeReason = "foreign-commit"
 	windowFinalizeReasonApplyDue          windowFinalizeReason = "apply-due"
-	// windowFinalizeReasonPathConflict closes a window whose footprint a write, or a proof against a
-	// newer revision, finds overlapping another window's: it commits before the write that overlaps
-	// it (footprint.go).
+	// windowFinalizeReasonPathConflict closes a window that changes what a write, or another open
+	// window planned against a newer revision, changes: it commits before the write (window_touch.go).
 	windowFinalizeReasonPathConflict windowFinalizeReason = "path-conflict"
-	// windowFinalizeReasonFootprintFallback closes the windows open side by side when a commit outside
-	// its footprint makes the worker fall back to one window at a time (fallBackToSingleWindow).
-	windowFinalizeReasonFootprintFallback windowFinalizeReason = "footprint-fallback"
+	// windowFinalizeReasonReaches closes a window whose change reaches what a write touches, or that a
+	// write's change reaches, in the dependency graph: an overlay window beside a write of the base it
+	// reads (window_touch.go).
+	windowFinalizeReasonReaches windowFinalizeReason = "reaches"
+	// windowFinalizeReasonReachUnknown closes a window the graph cannot tell apart from a write: a
+	// reach that meets a gap, a GitTarget that cannot be read (window_touch.go).
+	windowFinalizeReasonReachUnknown windowFinalizeReason = "reach-unknown"
+	// windowFinalizeReasonPlanFallback closes the windows open side by side when a commit that differs
+	// from its window's plan makes the worker fall back to one window at a time
+	// (fallBackToSingleWindow).
+	windowFinalizeReasonPlanFallback windowFinalizeReason = "plan-fallback"
 	// windowFinalizeReasonTargetChanged closes every open window of a GitTarget that opened under
 	// another spec of it, when the GitTarget reconcile reports the new one (handleTargetChange).
 	windowFinalizeReasonTargetChanged windowFinalizeReason = "target-changed"
-	// windowFinalizeReasonUnprovenFootprint closes a window before a write of another author when the
-	// write's footprint, or the window's, cannot be proven, so the two may touch the same file.
-	windowFinalizeReasonUnprovenFootprint windowFinalizeReason = "unproven-footprint"
 	// windowFinalizeReasonSingleWindow closes a window before a write of another author once the worker
-	// holds one window at a time, after a footprint fallback.
+	// holds one window at a time, after a plan fallback.
 	windowFinalizeReasonSingleWindow windowFinalizeReason = "single-window"
 	// windowFinalizeReasonMessageChanged closes a window that saves one message before a write that
 	// carries another (save_filing.go): a window has one message, so that write starts the next.
@@ -506,8 +512,9 @@ const (
 // or its owner. A request attached to such a window is told so.
 func (r windowFinalizeReason) closedEarly() bool {
 	switch r {
-	case windowFinalizeReasonPathConflict, windowFinalizeReasonTargetChanged, windowFinalizeReasonUnprovenFootprint,
-		windowFinalizeReasonSingleWindow, windowFinalizeReasonFootprintFallback, windowFinalizeReasonMessageChanged,
+	case windowFinalizeReasonPathConflict, windowFinalizeReasonTargetChanged, windowFinalizeReasonReaches,
+		windowFinalizeReasonReachUnknown, windowFinalizeReasonSingleWindow, windowFinalizeReasonPlanFallback,
+		windowFinalizeReasonMessageChanged,
 		windowFinalizeReasonAuthorLimit, windowFinalizeReasonChangeKeyChanged, windowFinalizeReasonJoinedAnotherWindow,
 		windowFinalizeReasonSerial:
 		return true
@@ -1127,13 +1134,11 @@ func (w *BranchWorker) processEvents() {
 type branchWorkerEventLoop struct {
 	// windows holds the live commit-shaped event windows and what they are charged. A window is
 	// finalized when its idle or max-duration timer runs out, and eagerly when a write cannot be
-	// admitted beside it (an unproven or overlapping footprint, a changed GitTarget), on resync
-	// arrivals, byte-cap trips, an attach: Next, and shutdown.
+	// admitted beside it (a dependence in the graph, a changed GitTarget), on resync arrivals,
+	// byte-cap trips, an attach: Next, and shutdown.
 	windows commitWindows
-	// footprints are the placement indexes footprints are proven with, by GitTarget, and
-	// singleWindow is set once a commit changed a file outside its window's footprint: from then on
-	// the worker holds one window at a time (footprint.go).
-	footprints   map[itypes.ResourceReference]*footprintIndex
+	// singleWindow is set once a commit changed other files than its window's plan: from then on
+	// the worker holds one window at a time (commit_plan_check.go).
 	singleWindow bool
 
 	w *BranchWorker
@@ -1155,7 +1160,10 @@ type branchWorkerEventLoop struct {
 	// cooldownHoldsSaves keeps a save's push behind the cooldown, like any other push. A test seam,
 	// for tests that inspect a save's write before it is published; never set otherwise.
 	cooldownHoldsSaves bool
-	commitTimer        *time.Timer
+	// mistakePlan changes the plan a commit is checked against, as a bug in the plan would. A test
+	// seam, for tests of the check before a commit; never set otherwise.
+	mistakePlan func(*commitPlan)
+	commitTimer *time.Timer
 	// commitTimerAt is the worker-clock time commitTimer is armed for, while it is armed. The timer
 	// itself runs on real time; tests that step the clock deliver its wake at this time.
 	commitTimerAt time.Time
@@ -1472,7 +1480,7 @@ func (l *branchWorkerEventLoop) appendLiveEvent(event Event) {
 				"changeKey", event.ChangeKey,
 				"gitTarget", event.GitTargetNamespace+"/"+event.GitTargetName,
 				"resource", event.Identifier.String(),
-				"footprint", footprintString(proven),
+				"touch", proven.String(),
 				"decision", decisionWindowOpened)
 			// One window, one GitTarget: snapshot that target's timers now, so a later edit to the
 			// target never moves a deadline already running.
@@ -1494,11 +1502,13 @@ func (l *branchWorkerEventLoop) appendLiveEvent(event Event) {
 				"window", window.seq,
 				"branch", l.w.Branch,
 				"resource", event.Identifier.String(),
-				"footprint", footprintString(proven),
+				"touch", proven.String(),
 				"decision", decisionWriteJoinedWindow)
 			named = l.nameWindow(window, event)
 		}
-		window.footprint = proven
+		// Nil without company: the window's plan is made again, with this write, once it has some.
+		window.touch = proven
+		window.hadCompany = window.hadCompany || proven != nil
 		// The window keeps one event per path, so a replaced one stops being charged, and the one it
 		// keeps is charged with the records it took over.
 		stored, replaced, ok := window.add(event)
@@ -1846,7 +1856,9 @@ func (l *branchWorkerEventLoop) finalizeWindow(window *openWindow, reason window
 		pendingWrite.window = ref
 	}
 	l.carryRequestOnWrite(pendingWrite, pendingCR)
-	pendingWrite.footprint = l.closingFootprint(window)
+	// A window that was ever open beside another is checked before its commit against its plan,
+	// made again on the tree the commit is made on (planBeforeCommit).
+	pendingWrite.planCheck = window.hadCompany
 
 	l.windows.remove(window)
 	l.decide(*pendingWrite)
@@ -1857,7 +1869,7 @@ func (l *branchWorkerEventLoop) finalizeWindow(window *openWindow, reason window
 		"windowTarget", windowTarget,
 		"window", window.seq,
 		"branch", l.w.Branch,
-		"footprint", footprintString(pendingWrite.footprint),
+		"planCheck", pendingWrite.planCheck,
 		"events", len(events),
 		"pendingWrites", len(l.pendingWrites))
 }
@@ -1881,17 +1893,6 @@ func (l *branchWorkerEventLoop) closeChangeWindow(window *openWindow) {
 		return
 	}
 	l.changes.closed(window)
-}
-
-// closingFootprint marks the closing window's write for the check before its commit when the window
-// was ever open beside another: its footprint, proven again on the tree the commit is planned on
-// (proveBeforeCommit). Nil for a window never proven.
-func (l *branchWorkerEventLoop) closingFootprint(window *openWindow) *footprint {
-	if window.footprint == nil {
-		return nil
-	}
-	f := *window.footprint
-	return &f
 }
 
 // carryRequestOnWrite carries the attached CommitRequest onto the write so its result follows the
@@ -3240,7 +3241,8 @@ func (r windowFinalizeReason) metricLabel() string {
 	case windowFinalizeReasonIdleTimeout, windowFinalizeReasonMaxDuration, windowFinalizeReasonAttachNext,
 		windowFinalizeReasonBufferLimit, windowFinalizeReasonResyncBeforeApply, windowFinalizeReasonShutdown,
 		windowFinalizeReasonForeignCommit, windowFinalizeReasonApplyDue, windowFinalizeReasonPathConflict,
-		windowFinalizeReasonFootprintFallback, windowFinalizeReasonTargetChanged, windowFinalizeReasonUnprovenFootprint,
+		windowFinalizeReasonPlanFallback, windowFinalizeReasonTargetChanged, windowFinalizeReasonReaches,
+		windowFinalizeReasonReachUnknown,
 		windowFinalizeReasonSingleWindow, windowFinalizeReasonMessageChanged, windowFinalizeReasonAuthorLimit,
 		windowFinalizeReasonChangeKeyChanged, windowFinalizeReasonJoinedAnotherWindow, windowFinalizeReasonSerial,
 		windowFinalizeReasonUnspecified:
