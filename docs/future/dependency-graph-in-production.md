@@ -1,8 +1,9 @@
 # The dependency graph in production
 
-Status, 2026-12-07: every step is built, in one pull request. It is not ready to merge: step 5 has
-a suspected defect and two graph findings open, and the pull request holds more files than the
-review bot reads. [Before the merge](#before-the-merge) lists every open item, and [after the
+Status, 2026-12-08: every step is built, in one pull request. Every step 5 finding is fixed, and so
+is every finding of the reviews of steps 3 to 6, each with a test that fails without its fix. The
+pull request holds more files than the review bot reads, so steps 3 to 6 were reviewed by hand.
+[Before the merge](#before-the-merge) lists what changed for each finding, and [after the
 merge](#after-the-merge) the follow-ups.
 
 The package is [internal/depgraph](../../internal/depgraph/graph.go). Its API, rules and evidence
@@ -39,7 +40,7 @@ graph. An observation a decision needs becomes an input to the graph.
 | 2 | Which roots verification compares | Built |
 | 3 | Which windows depend on each other | Built |
 | 4 | Which deployers an applier binds | Built |
-| 5 | Which windows and appliers an incoming commit reaches | Built; findings open |
+| 5 | Which windows and appliers an incoming commit reaches | Built |
 | 6 | What a deployer substitutes, for the token fence | Built |
 
 Steps 1 to 6 are one pull request.
@@ -48,10 +49,10 @@ Steps 1 to 6 are one pull request.
 
 ### Windows and appliers
 
-Both step 5 defects the review found are fixed, each with its reproduction as a worker test in
-[incoming_test.go](../../internal/git/incoming_test.go), and both shapes are in both models. Each
-lost the same guarantee: a window is spared from an apply only when the apply cannot overwrite what
-the window holds.
+Every step 5 finding is fixed, each pinned by a worker test in
+[incoming_test.go](../../internal/git/incoming_test.go) and, where a window model can draw the shape,
+by the model too. Each concerned one guarantee: a window is spared from an apply only when the apply
+cannot overwrite what the window holds.
 
 - **A flush looks again at a spared window when the publication changes the tree**
   ([applier_claim.go](../../internal/git/applier_claim.go), `recheckSpared`). A rejected publication
@@ -59,51 +60,83 @@ the window holds.
   the new tip overwrites. The flush records the checkout's resets when it looks at the spared
   windows, and looks again, for every due applier, whenever a reset happened since. It looks only
   then, or for an applier newly due, so the spared windows are not planned again on every wake.
-- **A flush reads what the applier applied last**
-  ([incoming.go](../../internal/git/incoming.go), `flushScopeOf`). A pruning apply deletes what the
-  applier applied last and the new tip no longer holds, whichever commits came between. The flush's
-  scope of an applier is what it applies in the checkout's view, together with what it applies in
-  the commit its last operation applied, read as a candidate of the view from the diff between that
-  commit and `HEAD`. An applied revision that is empty, or a commit the checkout does not hold (one
-  seen only advertised, the clone being shallow), makes the scope everything, and every window
-  closes. This replaces the fix the review proposed, which took the move's first tree as the tree
-  before: that tree is what the applier applied only when it applied exactly that commit.
+- **A flush reads what the applier applied last** ([incoming.go](../../internal/git/incoming.go),
+  `flushScopeOf`). A pruning apply deletes what the applier applied last and the new tip no longer
+  holds, whichever commits came between. The flush's scope of an applier is what it applies in the
+  checkout's view, together with what it applies in each commit it may have applied last, read as
+  a candidate of the view from the diff between that commit and `HEAD`. Those commits are the one
+  its last successful apply reported, or, when the worker saw none end, the one the applier's own
+  status names, which both claims publish as `status.source.appliedRevision`; and every commit an
+  apply that ran and failed since may have applied in part. A commit not known, or one the checkout
+  does not hold (one seen only advertised, the clone being shallow), makes the scope everything, and
+  every window closes. So does an applier its claim reports it does not hold (`InControl` not
+  `True`): it applies on its own.
+- **An apply window guards every edit its commit does not hold**
+  ([apply_window.go](../../internal/git/apply_window.go), `judgeBeyondTargets`). The flush checks the
+  tip it sends, but the applier applies what its source holds when it reconciles, and a push from
+  outside in between can widen that over a spared window. An attempt's window records, from the
+  send, the edits of every open commit window and every edit decided after the flush mark, of every
+  `GitTarget`, and while it is open every live edit, of every `GitTarget`. A write by the applier's
+  managers alone over one of them is withheld, whichever folder the object is in, with a `Repair`
+  for that applier and for each applier that covers the object: Flux's field manager is every
+  `Kustomization`'s.
+- **A move that adds an object a window writes depends on the window**
+  ([window_touch.go](../../internal/git/window_touch.go), `writesDocumentOf`). A move that adds an
+  object at a path of its own in a window's folder touches a document the window does not, and the
+  window's create of that object becomes an edit of it. A change's touch carries the identity of the
+  object each changed document holds, and depends on a window that writes one of them in its
+  folder.
+- **The window pair model's reference reads the local commit.** An applier is affected when what it
+  deploys differs between the checkout and the replayed tip, not between the remote's two tips: the
+  local commit mirrors live edits the cluster runs, so a move the commit undoes or shadows changes
+  nothing there. The model's failures past 200 scenarios were each such a move. It passes at 400.
 
-Open items:
+- **The worker's reference model pushes removals from outside.** A push from outside now removes an
+  object as a person does: its file goes with its last document, and the file's `resources:` entry
+  with it. The two-target profile reaches a flush that closes a window only the tree applied last
+  holds at its default seeds, and requires it.
+- **A new file in a kustomize root whose `resources:` key is empty is registered.** Removing the last
+  entry by hand leaves `resources:` with no value, a YAML null; the writer skipped the entry and
+  committed the file unregistered, so kustomize never rendered it. The removals above found it. The
+  key is there, so the writer now treats it as an empty list
+  ([kustomization.go](../../internal/git/manifestedit/kustomization.go), `resourcesSequence`).
 
-1. **Suspected, needs a test: an apply that lands a revision the flush did not check.** A spared
-   window's edits were decided before the flush's mark, so they are not in `flushEdits`, and an
-   apply that lands over them is not withheld. If a commit from outside lands between the send and
-   the applier's reconcile and widens its scope, nothing looks at the spared window again. Recording
-   the spared windows' edits for the flush is not enough on its own: `flushEdits` is keyed by
-   `GitTarget`, and an attempt records only its own applier's `GitTarget`s, so an apply of another
-   folder's applier that overwrites a spared window's object would still not be withheld.
-2. **A window that creates an object a commit from outside adds elsewhere** (graph, step 3 and step
-   5). A window that creates `team-b/extra` touches its own new file and the object's `event:` node;
-   a commit that adds the same object at another path touches that path's `doc:` node. Nothing joins
-   the two, so the graph skips the commit, and the window commits a create where the writer would
-   now edit the pushed document. The window pair model finds it once its alphabet holds a create of
-   an object an incoming commit adds. Give a commit's touch the identities of the objects its changed
-   documents hold, and compare them with the window's objects.
-3. **The window pair model fails past 200 scenarios** at this branch's tip, before the fixes above:
-   at 400, seeds 217, 291, 304, 331 and 354. In all five the inspection does not affect an applier
-   whose deployment the commits change (`web` in 217 and 331, `frontend` in the others). In seed 331
-   the graph also leaves two web windows open that the reference closes. A draw with a local commit
-   that deletes `web/two` beside a move that changes it fails the same way, which points at a
-   reference that ignores the local commit; each seed still needs a look before that is assumed.
-4. **What the flush reads of an applier's last apply is what this worker asked for.** The applied
-   revision comes from the operations the worker requested, recorded on the claim. Until one
-   succeeds, after a start or a failure, every flush of that applier closes every window. An apply
-   the applier made on its own interval, of a commit between that revision and the tip, is not read:
-   an object it applied that both that revision and the tip lack is pruned unseen. Reading the
-   applier's own `status.lastAppliedRevision` would close both.
-5. **The worker's reference model pushes no removal from outside.** The prune shape reaches it only
-   through a delete of the worker's own, published after the last apply. Removals from outside
-   expose model gaps first (a no-op write of a removed object, a kustomization entry after a
-   removal); the worker tests and the window pair model, which reaches the shape in every run, pin
-   it meanwhile.
-6. **Review.** The review bot skips the pull request: it holds more files than its limit of 100.
-   Steps 3, 4 and 6 have had no review beyond their author's. Review them by hand before the merge.
+### Steps 3, 4 and 6
+
+The review bot skips the pull request: it holds more files than its limit of 100. Two reviews by
+hand found these, each now fixed and pinned by a test:
+
+- **A binding is not proven past a failing build** (step 4,
+  [appliers.go](../../internal/depgraph/appliers.go), `feedingGaps`). A build that fails, such as
+  one over a remote base, puts its gap on the build that feeds the deployer, not on the deployer.
+  The binding looked complete and empty: `AppliesFolder` answered `NotApplied`, stalling a
+  `GitTarget` the applier does apply, and a flush spared windows the apply could overwrite. `Bind`
+  now counts the gaps of what feeds a bound deployer, up through its builds. A folder that holds
+  only a kustomization or bootstrap files has nothing to apply yet: no proven "no" there either.
+  Scenario `applier-bindings/bound-applier-whose-build-fails` and two faults.
+- **A write that cannot be planned touches its folder as a resync does** (step 3,
+  `coarseWriteTouch`). The coarse touch of a write planned before the checkout holds every decided
+  write left out what the folder's builds read outside it, and the write's own objects, so it was
+  narrower than the plan it stood for: an edit of a base another `GitTarget`'s overlay renders, or
+  a second write of the same object, was called independent of it.
+- **An empty commit for `CommitEmpty` changes no file.** It kept the bootstrap files a write would
+  bring, which its window's plan did not list: the check before commit refused it and the worker
+  fell back to one window at a time.
+- **A withheld apply over another folder's edit keeps what the edit was**
+  ([withheld_fields.go](../../internal/git/withheld_fields.go), `editRecorded`). The edit's
+  accepted version was dropped while no applier covering its folder had a window open, so the
+  fields the apply reverted were not recorded, and the next edit of the object carried them into
+  Git. The worker test follows the object through a second edit and its publication.
+- **A flush reads both the commit the worker saw applied and the one the claim reports**
+  (`lastApplies`). An applier can apply a revision nobody asked this worker for, such as an Argo CD
+  sync started by hand, with automated sync still off.
+- **A substitution is predicted only from a deployer the `GitTarget`'s claim binds** (step 6,
+  [substitution_fence.go](../../internal/git/substitution_fence.go)). Without one, the tree cannot
+  say which deployer runs in the `GitTarget`'s cluster: one only the cluster holds, or another
+  cluster's declaration, may substitute another value, and a live edit equal to the tree's
+  prediction would be lost. A typed value (`replicas: 3` from `${REPLICAS}`) can be the
+  substitution. A write that keeps a substituted token is verified against a render that keeps it,
+  so a folder with a kustomization of its own accepts it.
 
 ## After the merge
 
@@ -121,10 +154,11 @@ Open items:
   value over the push. The worker's reference model mirrors this behavior today, which records the
   bug but does not show it is safe. Fix it in its own pull request, move the reference model to the
   intended behavior, and keep a regression case.
-- **A memory budget per worker.** Retained memory is about 37 KB per file, and a build peaks at
-  about twice that. A 20,000-file repository does not fit a 1 GiB pod: with `GOMEMLIMIT=921MiB` its
-  build peaks at 1,181 MB. Three workers starting together on it peak at 4.2 GB. Set a budget per
-  worker from these figures, and stagger fresh builds.
+- **A memory budget per worker.** A known limitation until then: retained memory is about 37 KB per
+  file, and a build peaks at about twice that. A 20,000-file repository does not fit a 1 GiB pod:
+  with `GOMEMLIMIT=921MiB` its build peaks at 1,181 MB, and the soft limit does not change that.
+  Three workers starting together on it peak at 4.2 GB. Set a budget per worker from these figures,
+  and stagger fresh builds.
 - **A deployer edit at 20,000 files takes 5.3 s** on the worker goroutine: it renders the cluster
   root again, and every event waits for it.
 - **Comparing the index with the view is linear** in the index: 11 ms at 20,000 files, at every
@@ -402,8 +436,9 @@ Delivered:
   reaches its `GitTarget`. `closeWindowsBeforeResync` keeps open the windows of other `GitTarget`s
   that do not depend on it.
 - **The coarse answers.** A write planned while the checkout does not hold every decided write, or
-  that the writer refuses, takes a resync's touch of its folder and depends on every other window of
-  its `GitTarget` (`reach_unknown`). A `GitTarget` or checkout that cannot be read depends on
+  that the writer refuses, takes a resync's touch of its folder, what its builds read outside it
+  included, with the write's own objects, and depends on every other window of its `GitTarget`
+  (`reach_unknown`). A `GitTarget` or checkout that cannot be read depends on
   everything.
 - **In the graph:** `Options.Targets` names the worker's `GitTarget`s; without them every file a
   `GitTarget` writes is a gap. A `GitTarget` reads its root `.gittargetignore` and the kustomization
@@ -479,8 +514,7 @@ and in `flux-bootstrap` for a source two clusters declare differently. Five faul
 
 ### Step 5: incoming commits and appliers
 
-Built. The two defects the review found are fixed; findings open
-([before the merge](#windows-and-appliers)).
+Built. The review's findings are fixed ([before the merge](#windows-and-appliers)).
 
 Delivered:
 
@@ -502,6 +536,9 @@ Delivered:
   view and in the commit each applied last (`flushScopeOf`); a spared window is looked at again,
   once, for an applier that comes due later in the same flush, and for every due applier after a
   reset of the checkout (`recheckSpared`).
+- **The apply window guards every unpublished edit**, of every `GitTarget`: the applier applies
+  what its source holds when it reconciles, which can be newer than the tip the flush checked
+  ([before the merge](#windows-and-appliers)).
 - **A cost found by the measurement:** step 4 looked every observed applier up in the whole list, at
   every update and every binding. The appliers are now indexed by key once per update (332 ms to
   8.5 ms for a candidate at 2,222 appliers).
@@ -518,7 +555,12 @@ Deviations, each with its reason:
 
 - **The delta is read over the checkout's view** ([candidates](#candidates)). Where a local commit
   and the delta change one file, the delta's side replaces the local change, so both count as
-  changed: wider, never narrower.
+  changed. A local commit can still hide a remote change from an applier: one that deletes a
+  document, with its kustomization entry, which the move edits. The applier is then not affected,
+  which is right because the local commit mirrors a live edit the cluster runs already, and its
+  replay onto the move keeps the deletion: what the applier deploys does not differ between the
+  checkout and the replayed tip. The window pair model's reference compares exactly those, and
+  `TestWindowPairGraph_AMoveTheLocalCommitUndoesAsksNothingOfItsApplier` pins the shapes.
 - **Base trust stays as it was after the inspection fetch.** Invalidating it would turn the next
   commit into a fetch and reset, a second publication flow; the push, rejected, replays onto the
   move, as before. A flag (`checkoutLags`) tells the refresher to reset an idle branch at once.
@@ -529,7 +571,7 @@ Deviations, each with its reason:
 - **The graph says what an applier applies; the claims say which applier.** The worker maps a claim
   to its observed applier (`observedApplierOf`).
 
-Gate, met; the open findings are listed [before the merge](#windows-and-appliers):
+Gate, met:
 
 - The window pair model with incoming commits
   (`TestWindowPairGraph_IncomingCommitsCloseTheWindowsTheirAppliersOverwrite`), over a tree with a
@@ -538,19 +580,23 @@ Gate, met; the open findings are listed [before the merge](#windows-and-appliers
   393, and it spares 292. The reference shares nothing with the graph. Each scenario also checks the
   flush that follows when the publication finds the move: over the replayed checkout and the tree
   before the move, every window an affected applier's apply overwrites or prunes closes. Every run
-  must reach a pruned window (6 at the default 32 scenarios); leaving out the tree applied last
-  fails 6 of them. A move that widens what an applier applies over a window has no floor: inside
-  one folder it means a window creating an object the move adds, which hits open item 2.
+  must reach a pruned window; leaving out the tree applied last fails those scenarios. Two commits
+  of the alphabet add an object a window creates, at a path of its own, which widens what an
+  applier applies over the window: a run of 200 scenarios or more must reach a flush that closes
+  such a window. The incoming commit is part of the window admission model too, which finds that
+  window's create depends on the commit only through the identity join.
 - The worker's reference model, two-target profile: the applier is declared in the tree and applies
   team-a's folder, or the whole repository on even seeds, and pushes are reported through the queue.
   It reads the tree the applier applied last, which is unreadable while the commit was seen only
   advertised, and looks again at the spared windows after a replay. Three seeds in twelve start with
   a push nobody reports that adds a spared window's object while the flush waits for a retry: the
-  flush must close that window. 100 seeds pass; the other profiles pass at 60. Without the second
-  look, seeds 3 and 7 fail; without the tree applied last, seed 6 fails.
-- Worker tests over a real Git server ([incoming_test.go](../../internal/git/incoming_test.go)), ten
-  cases, among them the review's two reproductions, an applier whose last apply is not known, and one
-  that last applied an older commit.
+  flush must close that window. A fifth of the pushes from outside remove an object. 100 seeds
+  pass; the other profiles pass at 60. Without the second look, or without the tree applied last,
+  seeds fail.
+- Worker tests over a real Git server ([incoming_test.go](../../internal/git/incoming_test.go)),
+  sixteen cases: among them each finding's reproduction, an applier whose last apply is not known,
+  one that last applied an older commit, one whose claim publishes what it applied, one its claim
+  does not hold, and a failed apply.
 - e2e ([incoming_commits_e2e_test.go](../../test/e2e/incoming_commits_e2e_test.go)): a push to
   team-a's folder closes alice's window with `ForeignCommit`, asks team-a's `Kustomization` alone,
   and leaves bob's window in team-b's folder open.
@@ -573,17 +619,20 @@ Delivered:
   variables), the substitution is known to run or not, the deployer rewrites nothing the graph does
   not compute (`patches`, `images`, `commonMetadata`, a name prefix), and no gap feeds it, up the
   chain of deployers. An object an Argo CD manifest generation applies is not predicted.
-- **The fence asks it** ([substitution_fence.go](../../internal/git/substitution_fence.go)). A live
-  value equal to the prediction is the substitution: no divergence, and Git keeps `${...}`. A live
-  value that differs from the prediction too is refused by name. Without a prediction, the old
-  refusal stands.
+- **The fence asks it** ([substitution_fence.go](../../internal/git/substitution_fence.go)), for a
+  `GitTarget` whose claim binds the deployer: only the claim says which deployer runs in the
+  `GitTarget`'s cluster. A live value equal to the prediction, a typed one included, is the
+  substitution: no divergence, Git keeps `${...}`, and the write is verified against a render that
+  keeps the token. A live value that differs from the prediction too is refused by name. Without a
+  prediction, or without a claim, the old refusal stands.
 - **`substituteFrom` stays a cluster input.** A token a source fills keeps the old refusal.
 
 Deleted: nothing. `RenderTokenDivergences` stays as the field comparison and gains a prediction
 (`RenderTokenDivergencesPredicted`).
 
-Gate, met: writer tests for an inline variable, an edit over it, a `substituteFrom` variable, a
-disabled substitution and a folder no deployer substitutes. Every predicted object equals what the
+Gate, met: writer tests for an inline variable, in a plain folder and in one with a kustomization,
+an edit over it, a `substituteFrom` variable, a disabled substitution, a folder no deployer
+substitutes and a `GitTarget` that names no claim. Every predicted object equals what the
 output model deploys in every described scenario and corpus mutation. Two faults, each caught.
 
 ## Tests that decide a step
@@ -597,7 +646,7 @@ output model deploys in every described scenario and corpus mutation. Two faults
 - **The window model.** Every set of windows the graph calls independent composes in every close
   order, and every window an incoming commit's appliers would overwrite closes: with shared
   appliers, local commits, coalesced push notices, and moves the publication discovers, where the
-  flush must close what the apply prunes. A scope that grows waits for open item 2 of [windows and appliers](#windows-and-appliers).
+  flush must close what the apply prunes, and what a move adds to what the apply overwrites.
 - **The worker's reference model.** Decides dependence in its own terms. Where it mirrors a known
   bug, the bug is listed [after the merge](#after-the-merge), not taken as safe.
 - **Faults.** Every rule has a fault the tests catch.
@@ -645,7 +694,7 @@ appliers serialized or disturbed without cause.
 | What a window touches and reaches | `footprint`, `footprintIndex`, path prefixes | The plan's changed nodes, `Settle` | 3, done |
 | Which windows a resync reaches | `windowsApartFromResync` | The read scope and `Reach` | 3, done |
 | Which deployer a source reference names | Nearest candidate by directory | The claim's binding, and the deployment context | 4, done |
-| What an incoming commit reaches | Everything | `Incoming` and `ApplyScope` over the move | 5, done; findings open |
+| What an incoming commit reaches | Everything | `Incoming` and `ApplyScope` over the move | 5, done |
 | Which variable fills a token in a live field | Nothing: any difference at a token was refused | `AppliedOf` | 6, done |
 
 What stays outside the graph, and why:
