@@ -92,6 +92,7 @@ func main() {
 		"auditBindAddress", cfg.auditBindAddress,
 		"auditInsecure", cfg.auditInsecure)
 	setupLog.Info("Sensitive resource policy", "resources", cfg.sensitiveResources.Entries())
+	applyMemoryLimit()
 
 	// Initialize metrics
 	setupCtx := ctrl.SetupSignalHandler()

@@ -71,6 +71,12 @@ spec:
           valueFrom:
             fieldRef:
               fieldPath: metadata.namespace
+        # The manager keeps the Go heap under 90% of this limit (GOMEMLIMIT, when set, wins).
+        - name: GITOPS_REVERSER_MEMORY_LIMIT
+          valueFrom:
+            resourceFieldRef:
+              containerName: manager
+              resource: limits.memory
         - name: REDIS_PASSWORD
           valueFrom:
             secretKeyRef:
