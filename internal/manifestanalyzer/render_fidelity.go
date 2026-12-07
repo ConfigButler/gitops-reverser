@@ -4,6 +4,7 @@ package manifestanalyzer
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"sort"
 	"strconv"
@@ -117,28 +118,60 @@ func isScalar(v interface{}) bool {
 }
 
 // sameScalar reports two scalars equal, a number whatever its Go type: a prediction parsed from
-// YAML and a live object decoded from JSON spell 3 as int64 and float64.
+// YAML and a live object decoded from JSON can spell 3 as int64 and float64. Two integers compare
+// exactly, as do two floats. An integer and a float compare only where a float64 holds every integer
+// exactly, up to 2^53 either way: past it, adjacent integers share a float64, and the float may be
+// one that a distinct integer was rounded to, so the two are not proven equal.
 func sameScalar(a, b interface{}) bool {
 	if !isScalar(a) || !isScalar(b) {
 		return false
 	}
-	an, aNumber := number(a)
-	bn, bNumber := number(b)
-	if aNumber || bNumber {
-		return aNumber && bNumber && an == bn
+	ai, aInt := integer(a)
+	bi, bInt := integer(b)
+	af, aFloat := float(a)
+	bf, bFloat := float(b)
+	switch {
+	case aInt && bInt:
+		return ai == bi
+	case aFloat && bFloat:
+		return af == bf
+	case aInt && bFloat:
+		return integerIsFloat(ai, bf)
+	case aFloat && bInt:
+		return integerIsFloat(bi, af)
 	}
 	return a == b
 }
 
-// number is a numeric scalar as a float64, and whether it is one.
-func number(v interface{}) (float64, bool) {
+// maxExactFloatInteger is 2^53: every integer up to it, either way, is a float64 of its own.
+const maxExactFloatInteger = 1 << 53
+
+// integerIsFloat reports whether f is exactly the integer i, both within the range a float64 holds
+// every integer of.
+func integerIsFloat(i int64, f float64) bool {
+	if i > maxExactFloatInteger || i < -maxExactFloatInteger ||
+		math.IsNaN(f) || math.Abs(f) > maxExactFloatInteger || f != math.Trunc(f) {
+		return false
+	}
+	return int64(f) == i
+}
+
+// integer is an integer scalar as an int64, and whether it is one.
+func integer(v interface{}) (int64, bool) {
 	switch n := v.(type) {
 	case int:
-		return float64(n), true
+		return int64(n), true
 	case int32:
-		return float64(n), true
+		return int64(n), true
 	case int64:
-		return float64(n), true
+		return n, true
+	}
+	return 0, false
+}
+
+// float is a floating-point scalar as a float64, and whether it is one.
+func float(v interface{}) (float64, bool) {
+	switch n := v.(type) {
 	case float32:
 		return float64(n), true
 	case float64:
