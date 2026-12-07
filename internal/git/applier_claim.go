@@ -694,8 +694,8 @@ func revisionCommit(revision string) string {
 // flushed makes the flush an apply needs (see serviceAppliers), and reports whether the writes up to
 // its mark are published, so the attempts may go. The first call of a flush closes the open windows
 // whose edits the due appliers' applies would overwrite (closeWindowsForApply) and takes the mark;
-// later calls only look whether the publication landed, and close a window left open that an applier
-// come due since would overwrite: once per applier.
+// every call then looks again at the windows it left open where the answer may have changed
+// (recheckSpared), and reports whether the publication landed.
 //
 // From the mark on, every edit is recorded for its GitTarget (flushEdits), not for the appliers due
 // when the flush began: an applier that comes due while the flush waits for its publication is sent
@@ -705,11 +705,12 @@ func (l *branchWorkerEventLoop) flushed(due []*applierState) bool {
 		return false
 	}
 	if !l.flushing {
+		resets := l.w.checkoutResets.Load()
 		spared := l.closeWindowsForApply(due, nil)
 		// A new mark publishes every edit decided before it, so those are in the commit the attempts
 		// apply: carried into their windows, they would withhold the apply's own write.
 		l.flushing, l.flushMark, l.flushEdits = true, l.decisions, map[itypes.ResourceReference]map[string]time.Time{}
-		l.flushSpared, l.flushChecked = spared, map[ApplierRef]bool{}
+		l.flushSpared, l.flushChecked, l.flushResets = spared, map[ApplierRef]bool{}, resets
 		for _, state := range due {
 			l.flushChecked[state.ref] = true
 		}
@@ -718,10 +719,27 @@ func (l *branchWorkerEventLoop) flushed(due []*applierState) bool {
 				"pendingWrites", len(l.pendingWrites))
 			l.advance()
 		}
-	} else if fresh := l.newlyDue(due); len(fresh) > 0 && len(l.flushSpared) > 0 {
-		l.flushSpared = l.closeWindowsForApply(fresh, l.flushSpared)
 	}
+	l.recheckSpared(due)
 	return !l.pendingUpTo(l.flushMark)
+}
+
+// recheckSpared looks again at the windows the flush left open, for the due appliers whose answer
+// may have changed since the last look: an applier come due since is looked at once, and every due
+// applier is looked at again when the checkout was reset since. A reset puts the checkout on a move
+// of the remote (a rejected publication replays onto it), and the attempts apply that move's tip,
+// whose scope the last look did not read. Nothing else changes the answer, so the windows are not
+// looked at, and replanned, on every wake.
+func (l *branchWorkerEventLoop) recheckSpared(due []*applierState) {
+	resets := l.w.checkoutResets.Load()
+	look := l.newlyDue(due)
+	if resets != l.flushResets {
+		look = due
+		l.flushResets = resets
+	}
+	if len(look) > 0 && len(l.flushSpared) > 0 {
+		l.flushSpared = l.closeWindowsForApply(look, l.flushSpared)
+	}
 }
 
 // newlyDue is the appliers of due the flush has not looked at the spared windows for yet, now marked
@@ -792,8 +810,8 @@ func overwrittenBy(scopes []applyScope, t *touch) (string, bool) {
 	return "", false
 }
 
-// applyScopes is what the applies of the due appliers overwrite, in the checkout's view, or why that
-// is not known: every window then closes, as does every window while the worker holds one at a time.
+// applyScopes is what the applies of the due appliers overwrite (flushScopeOf), or why that is not
+// known: every window then closes, as does every window while the worker holds one at a time.
 func (l *branchWorkerEventLoop) applyScopes(due []*applierState) ([]applyScope, string) {
 	if l.singleWindow {
 		return nil, "the worker holds one commit window at a time, and does not trust their plans"
@@ -804,7 +822,7 @@ func (l *branchWorkerEventLoop) applyScopes(due []*applierState) ([]applyScope, 
 	}
 	scopes := make([]applyScope, 0, len(due))
 	for _, state := range due {
-		s := l.w.scopeOfApplier(state.ref.ApplierClaim, view)
+		s := l.w.flushScopeOf(state.ref.ApplierClaim, state.appliedRevision, view)
 		if s.all != "" {
 			return nil, fmt.Sprintf("what %s applies is not known: %s", s.name, s.all)
 		}
@@ -826,7 +844,7 @@ func (l *branchWorkerEventLoop) pendingUpTo(mark uint64) bool {
 // endFlush ends the flush once its attempts went, or nothing is due any more: the edits recorded
 // since its mark are dropped with it, and the next flush records from its own mark.
 func (l *branchWorkerEventLoop) endFlush() {
-	l.flushing, l.flushEdits, l.flushSpared, l.flushChecked = false, nil, nil, nil
+	l.flushing, l.flushEdits, l.flushSpared, l.flushChecked, l.flushResets = false, nil, nil, nil, 0
 }
 
 // recordUnpublishedEdits records in the window of an attempt being sent the edits its commit does

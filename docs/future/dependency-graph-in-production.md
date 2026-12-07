@@ -2,9 +2,9 @@
 
 Status, 2026-12-07: steps 0, 1, 3, 4, 5 and 6 are built; step 2 is not. Neither pull request is
 ready to merge. #526 (steps 1 and 2) still needs step 2, two items of step 1 and four review
-findings, two of them in the write boundary. #527 (steps 3 to 6) has two confirmed defects in step
-5, each of which lets an apply overwrite an author's unpublished edit, and no automated review: the
-pull request holds more files than the review bot reads. [Before the merges](#before-the-merges)
+findings, two of them in the write boundary. #527 (steps 3 to 6) has its two confirmed step 5
+defects fixed, a suspected one and two new graph findings open, and no automated review: the pull
+request holds more files than the review bot reads. [Before the merges](#before-the-merges)
 lists every open item, and [after the merges](#after-the-merges) the follow-ups.
 
 The package is [internal/depgraph](../../internal/depgraph/graph.go). Its API, rules and evidence
@@ -42,7 +42,7 @@ graph. An observation a decision needs becomes an input to the graph.
 | 2 | Which roots verification compares | Not built | #526 |
 | 3 | Which windows depend on each other | Built | #527 |
 | 4 | Which deployers an applier binds | Built | #527 |
-| 5 | Which windows and appliers an incoming commit reaches | Built; two defects open | #527 |
+| 5 | Which windows and appliers an incoming commit reaches | Built; findings open | #527 |
 | 6 | What a deployer substitutes, for the token fence | Built | #527 |
 
 Pull request #527 is stacked on #526. CI is green on both at their last code commit.
@@ -85,44 +85,60 @@ Pull request #527 is stacked on #526. CI is green on both at their last code com
 
 ### #527: windows and appliers
 
-Two defects, each reproduced over the real Git server fixtures. Both lose the same guarantee: a
-window is spared from an apply only when the apply cannot overwrite what the window holds.
+Both step 5 defects the review found are fixed, each with its reproduction as a worker test in
+[incoming_test.go](../../internal/git/incoming_test.go), and both shapes are in both models. Each
+lost the same guarantee: a window is spared from an apply only when the apply cannot overwrite what
+the window holds.
 
-1. **A flush does not look again at a spared window when the publication changes the tree**
-   ([applier_claim.go](../../internal/git/applier_claim.go), `flushed` and `newlyDue`). A repair
-   flush for applier `apps-a` closes Alice's window and spares Bob's: nothing `apps-a` applies is
-   Bob's. Publishing Alice's commit is rejected, and the replay lands on a commit from outside that
-   adds Bob's object to the folder `apps-a` applies. The flush sends the apply without asking again,
-   because `flushChecked` marks each applier as looked at once per flush, and the apply overwrites
-   Bob's unpublished edit. Fix: the flush records the revision it checked each applier against, and
-   checks the spared windows again whenever the revision it is about to send differs. Checking on
-   every wake would plan the spared windows again on every wake, which the per-applier check exists
-   to avoid.
-2. **A move the publication discovers loses its "before" scope**
-   ([applier_claim.go](../../internal/git/applier_claim.go), `takeReasons` and `giveForeign`;
-   [incoming.go](../../internal/git/incoming.go)). With one applier (`prune: true`) applying both
-   teams' folders, Bob edits `b1` while a commit from outside deletes `b1`'s manifest. Alice's
-   publication finds the deletion. The inspection says correctly that Bob's window must close,
-   because the applier's scope before the move holds `b1`. But `giveForeign` keeps only which
-   appliers are affected. The flush that follows computes its scope from the current tree, where
-   `b1` is gone, and sends the pruning apply with Bob's window open. Fix: a move found by the
-   publication closes the windows its inspection closes, as a push notice's move does. The fix
-   must also cover a wider case: what a pruning apply deletes is what the applier applied last,
-   not what the move's first tree held. When the applier's applied revision is older than the
-   move's first commit, its scope before is that revision's, and when the worker cannot read that
-   revision, the answer is the coarse one.
-3. **Suspected, needs a test: an apply that lands a revision the flush did not check.** A spared
+- **A flush looks again at a spared window when the publication changes the tree**
+  ([applier_claim.go](../../internal/git/applier_claim.go), `recheckSpared`). A rejected publication
+  replays onto a commit from outside, which can put a spared window's object in what the apply of
+  the new tip overwrites. The flush records the checkout's resets when it looks at the spared
+  windows, and looks again, for every due applier, whenever a reset happened since. It looks only
+  then, or for an applier newly due, so the spared windows are not planned again on every wake.
+- **A flush reads what the applier applied last**
+  ([incoming.go](../../internal/git/incoming.go), `flushScopeOf`). A pruning apply deletes what the
+  applier applied last and the new tip no longer holds, whichever commits came between. The flush's
+  scope of an applier is what it applies in the checkout's view, together with what it applies in
+  the commit its last operation applied, read as a candidate of the view from the diff between that
+  commit and `HEAD`. An applied revision that is empty, or a commit the checkout does not hold (one
+  seen only advertised, the clone being shallow), makes the scope everything, and every window
+  closes. This replaces the fix the review proposed, which took the move's first tree as the tree
+  before: that tree is what the applier applied only when it applied exactly that commit.
+
+Open items:
+
+1. **Suspected, needs a test: an apply that lands a revision the flush did not check.** A spared
    window's edits were decided before the flush's mark, so they are not in `flushEdits`, and an
-   apply that lands over them is not withheld. Before step 5 there were no such windows: a flush
-   closed every window and published its edits. If a commit from outside lands between the send and
+   apply that lands over them is not withheld. If a commit from outside lands between the send and
    the applier's reconcile and widens its scope, nothing looks at the spared window again. Recording
-   the spared windows' edits for the flush, as the edits decided after the mark are, would make the
-   withheld-field record catch every such apply, whatever revision lands.
-4. **Model coverage.** Neither the window pair model nor the worker's reference model reaches a move
-   that the publication discovers in combination with a scope that grows or an object that is
-   pruned. Both defects passed every model at 200 scenarios. Add both shapes to both models, and
-   keep the two reproductions as worker tests.
-5. **Review.** The review bot skips #527: 125 files, over its limit of 100. Steps 3, 4 and 6 have
+   the spared windows' edits for the flush is not enough on its own: `flushEdits` is keyed by
+   `GitTarget`, and an attempt records only its own applier's `GitTarget`s, so an apply of another
+   folder's applier that overwrites a spared window's object would still not be withheld.
+2. **A window that creates an object a commit from outside adds elsewhere** (graph, step 3 and step
+   5). A window that creates `team-b/extra` touches its own new file and the object's `event:` node;
+   a commit that adds the same object at another path touches that path's `doc:` node. Nothing joins
+   the two, so the graph skips the commit, and the window commits a create where the writer would
+   now edit the pushed document. The window pair model finds it once its alphabet holds a create of
+   an object an incoming commit adds. Give a commit's touch the identities of the objects its changed
+   documents hold, and compare them with the window's objects.
+3. **The window pair model fails past 200 scenarios** at this branch's tip, before the fixes above:
+   at 400, seeds 217, 291, 304, 331 and 354. In four of them the inspection does not affect an
+   applier whose deployment the commits change, with a local commit beside the move. In seed 331 the
+   graph also leaves two web windows open that the reference closes. Each needs a look: a reference
+   that ignores the local commit, or a graph that misses a reach.
+4. **What the flush reads of an applier's last apply is what this worker asked for.** The applied
+   revision comes from the operations the worker requested, recorded on the claim. Until one
+   succeeds, after a start or a failure, every flush of that applier closes every window. An apply
+   the applier made on its own interval, of a commit between that revision and the tip, is not read:
+   an object it applied that both that revision and the tip lack is pruned unseen. Reading the
+   applier's own `status.lastAppliedRevision` would close both.
+5. **The worker's reference model pushes no removal from outside.** The prune shape reaches it only
+   through a delete of the worker's own, published after the last apply. Removals from outside
+   expose model gaps first (a no-op write of a removed object, a kustomization entry after a
+   removal); the worker tests and the window pair model, which reaches the shape in every run, pin
+   it meanwhile.
+6. **Review.** The review bot skips #527: 125 files, over its limit of 100. Steps 3, 4 and 6 have
    had no review beyond their author's. Review them by hand before the merge, or split the pull
    request.
 
@@ -494,8 +510,10 @@ Delivered:
   it writes, or when the delta reaches what the window touches or reads. The other windows stay
   open, and the log says so (`PushSparesWindow`).
 - **Scoped reasons and flushes.** `takeReasons` leaves a `ForeignCommit` pending for the affected
-  appliers only. `flushed` closes the windows the due appliers' applies overwrite; a spared window is
-  looked at again, once, for an applier that comes due later in the same flush.
+  appliers only. `flushed` closes the windows the due appliers' applies overwrite, in the checkout's
+  view and in the commit each applied last (`flushScopeOf`); a spared window is looked at again,
+  once, for an applier that comes due later in the same flush, and for every due applier after a
+  reset of the checkout (`recheckSpared`).
 - **A cost found by the measurement:** step 4 looked every observed applier up in the whole list, at
   every update and every binding. The appliers are now indexed by key once per update (332 ms to
   8.5 ms for a candidate at 2,222 appliers).
@@ -523,19 +541,27 @@ Deviations, each with its reason:
 - **The graph says what an applier applies; the claims say which applier.** The worker maps a claim
   to its observed applier (`observedApplierOf`).
 
-Gate, met for push notices; publication-discovered moves are not covered
-([before the merges](#527-windows-and-appliers), item 4):
+Gate, met; the open findings are listed [before the merges](#527-windows-and-appliers):
 
 - The window pair model with incoming commits
   (`TestWindowPairGraph_IncomingCommitsCloseTheWindowsTheirAppliersOverwrite`), over a tree with a
   shared applier and an unheld one, a pending local commit in about half the scenarios and two
   commits seen as one in half: at 200 scenarios the reference closes 309 of 685 windows, the graph
-  393, and it spares 292. The reference shares nothing with the graph.
+  393, and it spares 292. The reference shares nothing with the graph. Each scenario also checks the
+  flush that follows when the publication finds the move: over the replayed checkout and the tree
+  before the move, every window an affected applier's apply overwrites or prunes closes. Every run
+  must reach a pruned window (6 at the default 32 scenarios); leaving out the tree applied last
+  fails 6 of them.
 - The worker's reference model, two-target profile: the applier is declared in the tree and applies
   team-a's folder, or the whole repository on even seeds, and pushes are reported through the queue.
-  200 seeds pass; the other profiles pass at 60.
-- Worker tests over a real Git server ([incoming_test.go](../../internal/git/incoming_test.go)), six
-  cases.
+  It reads the tree the applier applied last, which is unreadable while the commit was seen only
+  advertised, and looks again at the spared windows after a replay. Three seeds in twelve start with
+  a push nobody reports that adds a spared window's object while the flush waits for a retry: the
+  flush must close that window. 100 seeds pass; the other profiles pass at 60. Without the second
+  look, seeds 3 and 7 fail; without the tree applied last, seed 6 fails.
+- Worker tests over a real Git server ([incoming_test.go](../../internal/git/incoming_test.go)), ten
+  cases, among them the review's two reproductions, an applier whose last apply is not known, and one
+  that last applied an older commit.
 - e2e ([incoming_commits_e2e_test.go](../../test/e2e/incoming_commits_e2e_test.go)): a push to
   team-a's folder closes alice's window with `ForeignCommit`, asks team-a's `Kustomization` alone,
   and leaves bob's window in team-b's folder open.
@@ -629,7 +655,7 @@ one once step 2 lands, and the number of windows and appliers serialized or dist
 | What a window touches and reaches | `footprint`, `footprintIndex`, path prefixes | The plan's changed nodes, `Settle` | 3, done |
 | Which windows a resync reaches | `windowsApartFromResync` | The read scope and `Reach` | 3, done |
 | Which deployer a source reference names | Nearest candidate by directory | The claim's binding, and the deployment context | 4, done |
-| What an incoming commit reaches | Everything | `Incoming` and `ApplyScope` over the move | 5, done; two defects open |
+| What an incoming commit reaches | Everything | `Incoming` and `ApplyScope` over the move | 5, done; findings open |
 | Which variable fills a token in a live field | Nothing: any difference at a token was refused | `AppliedOf` | 6, done |
 
 What stays outside the graph, and why:

@@ -88,8 +88,10 @@ func newTeamsFixture(t *testing.T, slug string, kustomizations ...teamsKustomiza
 	require.NoError(t, f.worker.syncWithRemote(f.worker.ctx, fetchReasonForcedRecheck))
 	f.loop.followRecordedOperations(time.Now())
 	f.worker.inbox.take()
+	// The startup converge is taken as answered: each applier applied the tip the worker starts on.
 	for _, state := range f.loop.appliers {
 		state.converge = false
+		state.appliedRevision = "main@sha1:" + f.worker.inbox.lastTip()
 	}
 	holdPushes(f.loop)
 	return tf
@@ -305,6 +307,114 @@ func TestIncoming_ACommitOfTheWorkersOwnIsNotPartOfTheMove(t *testing.T) {
 		appliersAsked(f.requester.taken()))
 	assert.Equal(t, echoDocument("b1", "b11"), f.onMain(teamFile("team-b", "b1")),
 		"the flush published bob's commit, replayed onto the push")
+}
+
+// TestIncoming_AMoveThePublicationFindsIsReadBeforeTheApplyGoes: a Repair comes due for team-a's
+// applier, and the flush leaves bob's window open: team-a's folder does not hold his object. The
+// publication of alice's window is rejected by a push nobody reported, which adds bob's object to
+// team-a's folder, and replays onto it. The apply goes for that tip, which overwrites bob's live
+// edit: his window closes before the attempt is sent.
+func TestIncoming_AMoveThePublicationFindsIsReadBeforeTheApplyGoes(t *testing.T) {
+	f := newTeamsFixture(t, "incoming-flush-replayed", separateTeams...)
+	f.write(teamEvent("team-a", "alice", "x", "x2"))
+	f.write(teamEvent("team-b", "bob", "b1", "b11"))
+	f.pushFile(teamFile("team-a", "b1"), echoDocument("b1", "b10"))
+
+	f.appliersNamed("apps-a").repair = true
+	f.loop.endWake(0)
+
+	requests := f.requester.taken()
+	require.Len(t, requests, 1)
+	require.Equal(t, "apps-a", requests[0].Applier.Name)
+	require.Equal(t, echoDocument("b1", "b10"), f.onMain(teamFile("team-a", "b1")), "the attempt applies the push")
+	assert.Nil(t, f.windowOf("team-b"), "the apply of the replayed tip overwrites bob's live edit")
+}
+
+// TestIncoming_APruningApplyClosesTheWindowsOfWhatItAppliedLast: one Kustomization applies both
+// teams' folders. A push nobody reported deletes bob's object from team-b's folder; alice's
+// publication is rejected by it and replays onto it. The ForeignCommit's apply prunes what the
+// applier applied last and the new tip no longer holds, bob's object among it, though the checkout's
+// tree no longer has it: his window closes.
+func TestIncoming_APruningApplyClosesTheWindowsOfWhatItAppliedLast(t *testing.T) {
+	f := newTeamsFixture(t, "incoming-prune", teamsKustomization{
+		name: "teams", path: "./teams", targets: []string{"team-a", "team-b"},
+	})
+	require.True(t, revisionNamesCommit(f.appliersNamed("teams").appliedRevision, f.worker.inbox.lastTip()),
+		"the applier last applied the tip before the removal")
+	f.write(teamEvent("team-a", "alice", "x", "x2"))
+	f.write(teamEvent("team-b", "bob", "b1", "b11"))
+	gitIn(t, f.clone, "pull", "--quiet", "--ff-only", "origin", "main")
+	gitIn(t, f.clone, "rm", "--quiet", teamFile("team-b", "b1"))
+	gitIn(t, f.clone, "commit", "--quiet", "-m", "outside: remove b1")
+	gitIn(t, f.clone, "push", "--quiet", "origin", "HEAD:main")
+
+	f.loop.finalizeWindow(f.windowOf("team-a"), windowFinalizeReasonIdleTimeout)
+	f.loop.pushPending()
+	f.loop.endWake(0)
+
+	requests := f.requester.taken()
+	require.Len(t, requests, 1)
+	assert.Equal(t, "teams", requests[0].Applier.Name)
+	assert.Equal(t, configv1alpha3.ApplyReasonForeignCommit, requests[0].Reason)
+	assert.Nil(t, f.windowOf("team-b"), "the apply prunes bob's object, which his window edits")
+}
+
+// TestIncoming_AnApplierWhoseLastApplyIsNotKnownClosesEveryWindow: what team-a's applier applied last
+// is not known, so neither is what its apply prunes: the flush for its Repair closes bob's window too.
+func TestIncoming_AnApplierWhoseLastApplyIsNotKnownClosesEveryWindow(t *testing.T) {
+	f := newTeamsFixture(t, "incoming-applied-unknown", separateTeams...)
+	f.write(teamEvent("team-a", "alice", "x", "x2"))
+	f.write(teamEvent("team-b", "bob", "b1", "b11"))
+
+	f.appliersNamed("apps-a").appliedRevision = ""
+	f.appliersNamed("apps-a").repair = true
+	f.loop.endWake(0)
+
+	assert.Empty(t, f.loop.windows.all(), "every window closed")
+	assert.Equal(t, map[string]configv1alpha3.ApplyReason{"apps-a": configv1alpha3.ApplyReasonRepair},
+		appliersAsked(f.requester.taken()))
+}
+
+// TestIncoming_AnApplyPrunesWhatTheCommitItAppliedLastHeld: a push put bob's object b3 in team-a's
+// folder, and a later one moved it to team-b's, where bob edits it. Team-a's applier is due for a
+// Repair. Had it last applied the commit between the two pushes, its apply of the tip prunes b3,
+// though neither the checkout's tree nor the last push puts b3 in team-a's folder: bob's window
+// closes. Had it applied the tip, it prunes nothing of bob's, and his window stays open.
+func TestIncoming_AnApplyPrunesWhatTheCommitItAppliedLastHeld(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		appliedFirst bool
+		closes       bool
+	}{
+		{name: "applied the commit that put b3 in team-a's folder", appliedFirst: true, closes: true},
+		{name: "applied the tip", appliedFirst: false, closes: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTeamsFixture(t, "incoming-applied-older", separateTeams...)
+			f.pushFile(teamFile("team-a", "b3"), echoDocument("b3", "b30"))
+			require.NoError(t, f.worker.syncWithRemote(f.worker.ctx, fetchReasonForcedRecheck))
+			first := f.worker.inbox.lastTip()
+			gitIn(t, f.clone, "mv", teamFile("team-a", "b3"), teamFile("team-b", "b3"))
+			gitIn(t, f.clone, "commit", "--quiet", "-m", "outside: move b3 to team-b")
+			gitIn(t, f.clone, "push", "--quiet", "origin", "HEAD:main")
+			require.NoError(t, f.worker.syncWithRemote(f.worker.ctx, fetchReasonForcedRecheck))
+			f.worker.inbox.take()
+			applied := f.worker.inbox.lastTip()
+			if tc.appliedFirst {
+				applied = first
+			}
+			f.appliersNamed("apps-a").appliedRevision = "main@sha1:" + applied
+			f.write(teamEvent("team-b", "bob", "b3", "b31"))
+			require.NotNil(t, f.windowOf("team-b"))
+
+			f.appliersNamed("apps-a").repair = true
+			f.loop.endWake(0)
+
+			assert.Equal(t, map[string]configv1alpha3.ApplyReason{"apps-a": configv1alpha3.ApplyReasonRepair},
+				appliersAsked(f.requester.taken()))
+			assert.Equal(t, tc.closes, f.windowOf("team-b") == nil, "bob's window closed")
+		})
+	}
 }
 
 // appliersNamed is the state of the applier the Kustomization name is.

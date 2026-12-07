@@ -517,6 +517,13 @@ type windowModel struct {
 	// applied is what the last apply put on the cluster, and withheld the values of applier writes kept
 	// out of Git, by object.
 	applied, withheld map[string]string
+	// appliedTree is the tree the applier last applied, which its next apply prunes what of the
+	// checkout no longer holds: the flush reads both (closeForApply).
+	appliedTree modelTree
+	// appliedUnreadable says the tip applied last is one the worker saw only advertised: it fetches
+	// shallow, so the commit is not in its checkout until a fetch finds the remote still on it, which
+	// a push from outside since (pushedSinceApply) rules out. The flush then closes every window.
+	appliedUnreadable, pushedSinceApply bool
 
 	// The publication. lastPushAt is the last push that landed, pushAt the cooldown's timer while it
 	// is armed, and retryAt and backoff the retry schedule while a failed attempt waits for its next.
@@ -528,6 +535,10 @@ type windowModel struct {
 	// flushing is an apply that waits for the writes decided up to flushMark to be published.
 	flushing             bool
 	flushMark, decisions int
+	// flushSpared is the windows the flush left open, and flushResets the checkout's resets when it
+	// last looked at them: a replay since makes it look again. resets counts the checkout's resets.
+	flushSpared         map[*modelWindow]bool
+	flushResets, resets int
 
 	pending  []modelPending
 	commits  []modelCommit
@@ -577,6 +588,9 @@ const (
 	reachHintOverLocal     = "a push hint while a commit of the worker's own waits to be published"
 	reachCoalesced         = "two pushes from outside reported as one"
 	reachSharedCloses      = "a push to team-a's folder that closes team-b's window (a shared applier)"
+	reachFlushPrunes       = "an apply's flush that closes a window only the tree applied last holds"
+	reachFlushRechecks     = "an apply's flush that looks again at the windows it spared after a replay"
+	reachRecheckCloses     = "an apply's flush that closes a window it spared, once a replay widens the apply"
 )
 
 func (m *windowModel) reached(what string) { m.reach[what]++ }
@@ -587,7 +601,8 @@ func (m *windowModel) several() bool { return len(m.windows) > 1 }
 func newWindowModel(now time.Time, tree modelTree) *windowModel {
 	m := &windowModel{
 		now: now, saves: map[string]*modelSave{},
-		remote: tree.clone(), known: tree.clone(), observed: tree.clone(), cluster: maps.Clone(tree.values),
+		remote: tree.clone(), known: tree.clone(), observed: tree.clone(), appliedTree: tree.clone(),
+		cluster: maps.Clone(tree.values),
 		history: map[string][]string{}, outcomes: map[string]modelOutcome{}, given: map[string]bool{},
 		landed: map[string]int{}, reach: map[string]int{}, withheld: map[string]string{},
 		closedKeys: map[string]bool{}, bootstrapped: map[string]bool{}, bootstrapLocal: map[string]bool{},
@@ -1288,6 +1303,7 @@ func (m *windowModel) fetch(replay bool) bool {
 		m.applyDue = m.applyDue || m.foreignUnseen
 		m.foreignUnseen, m.fetchedAhead, m.unseen, m.advertised = false, false, nil, false
 		m.known, m.observed = m.remote.clone(), m.remote.clone()
+		m.fetchedTip()
 		for i := range m.pending {
 			m.rebase(&m.pending[i])
 		}
@@ -1329,6 +1345,7 @@ func (m *windowModel) rebase(p *modelPending) {
 // reset is a reset of the checkout: every window's plan is of a tree before it.
 func (m *windowModel) reset() {
 	m.revision++
+	m.resets++
 }
 
 // commitDecided commits what the wake decided. While a failed attempt waits for its retry, a commit
@@ -1448,6 +1465,7 @@ func (m *windowModel) publish() {
 		m.applyDue = m.applyDue || m.foreignUnseen
 		m.foreignUnseen, m.fetchedAhead, m.unseen = false, false, nil
 		m.reset() // the replay
+		m.fetchedTip()
 	}
 	m.known = m.remote.clone()
 	m.observed, m.advertised = m.remote.clone(), false
@@ -1563,16 +1581,53 @@ func (m *windowModel) closeForPush() {
 	}
 }
 
-// closeForApply closes, oldest first, the windows the apply's flush must publish first: the applier
-// applies their folder, and they write an object the checkout holds.
-func (m *windowModel) closeForApply() {
-	m.planAll(m.windows)
-	for _, w := range slices.Clone(m.windows) {
-		if !m.overwritten(w, m.known) {
+// closeForApply closes, oldest first, the windows among the open ones the apply's flush must publish
+// first, and returns those it leaves open: the applier applies their folder, and they write an object
+// the checkout holds, or the tree it applied last, which a pruning apply deletes when the checkout no
+// longer holds it. among nil looks at every open window.
+func (m *windowModel) closeForApply(among map[*modelWindow]bool) map[*modelWindow]bool {
+	var open []*modelWindow
+	for _, w := range m.windows {
+		if among == nil || among[w] {
+			open = append(open, w)
+		}
+	}
+	if m.appliedUnreadable {
+		for _, w := range open {
+			m.close(w, windowFinalizeReasonApplyDue)
+		}
+		return nil
+	}
+	m.planAll(open)
+	spared := map[*modelWindow]bool{}
+	for _, w := range open {
+		if !m.overwritten(w, m.known, m.appliedTree) {
 			m.reached(reachFlushSpares)
+			spared[w] = true
 			continue
 		}
+		if !m.overwritten(w, m.known) {
+			m.reached(reachFlushPrunes)
+		}
 		m.close(w, windowFinalizeReasonApplyDue)
+	}
+	return spared
+}
+
+// recheckSpared looks again at the windows the flush left open once the checkout was reset since it
+// last looked: a replay onto a push from outside changes what the apply of the tip overwrites.
+func (m *windowModel) recheckSpared() {
+	if m.resets == m.flushResets {
+		return
+	}
+	m.flushResets = m.resets
+	if len(m.flushSpared) > 0 && m.scoped {
+		m.reached(reachFlushRechecks)
+		before := len(m.windows)
+		m.flushSpared = m.closeForApply(m.flushSpared)
+		if len(m.windows) < before {
+			m.reached(reachRecheckCloses)
+		}
 	}
 }
 
@@ -1592,16 +1647,19 @@ func (m *windowModel) serviceAppliers() bool {
 		if m.several() {
 			m.reached(reachFlush)
 		}
+		resets := m.resets
+		m.flushSpared = nil
 		if m.scoped {
-			m.closeForApply()
+			m.flushSpared = m.closeForApply(nil)
 		} else {
 			m.closeAll(windowFinalizeReasonApplyDue)
 		}
-		m.flushing, m.flushMark = true, m.decisions
+		m.flushing, m.flushMark, m.flushResets = true, m.decisions, resets
 		if m.pendingUpTo(m.flushMark) {
 			m.advance()
 		}
 	}
+	m.recheckSpared()
 	if m.pendingUpTo(m.flushMark) {
 		if !m.retryAt.IsZero() {
 			m.reached(reachApplyWaits)
@@ -1632,6 +1690,16 @@ func (m *windowModel) apply() {
 	}
 	m.cluster = cluster
 	m.applied = maps.Clone(tip.values)
+	m.appliedTree = tip.clone()
+	m.appliedUnreadable, m.pushedSinceApply = m.advertised, m.foreignUnseen
+}
+
+// fetchedTip is a fetch of the remote's tip: the tip applied last is in the checkout once a fetch
+// finds the remote still on it.
+func (m *windowModel) fetchedTip() {
+	if !m.pushedSinceApply {
+		m.appliedUnreadable = false
+	}
 }
 
 // resync closes the windows, then decides, as the operator, every live object Git does not hold as it
@@ -1691,7 +1759,8 @@ func (m *windowModel) closeBeforeResync(target string) {
 // no window, save, pending write or schedule. Window numbers start again.
 func (m *windowModel) restart() {
 	m.pending, m.saves, m.given = nil, map[string]*modelSave{}, map[string]bool{}
-	m.known, m.bootstrapLocal = m.remote.clone(), maps.Clone(m.bootstrapped)
+	m.known, m.bootstrapLocal, m.appliedTree = m.remote.clone(), maps.Clone(m.bootstrapped), m.remote.clone()
+	m.appliedUnreadable, m.pushedSinceApply = false, false
 	m.reset()
 	m.foreignUnseen, m.applyDue, m.hinted, m.flushing, m.untrusted = false, false, false, false, false
 	m.inspected, m.fetchedAhead, m.unseen, m.observed, m.advertised = false, false, nil, m.remote.clone(), false
@@ -1864,6 +1933,7 @@ func bindModelApplier(t *testing.T, f *echoFixture, shared bool) {
 	require.NoError(t, f.worker.Client.Update(f.worker.ctx, &claim))
 	require.NoError(t, f.worker.syncWithRemote(f.worker.ctx, fetchReasonForcedRecheck))
 	f.worker.inbox.take()
+	f.echoApplier().appliedRevision = f.worker.inbox.lastTip()
 }
 
 // pushFromOutside commits the files at paths, as tree holds them, from the outside clone: a path the
@@ -1883,6 +1953,7 @@ func (r *windowModelRun) pushFromOutside(tree modelTree, paths []string, message
 		gitIn(r.t, clone, "add", path)
 	}
 	gitIn(r.t, clone, "commit", "--quiet", "-m", message)
+	r.m.pushedSinceApply = true
 	gitIn(r.t, clone, "push", "--quiet", "origin", "HEAD:main")
 	r.m.unseen = append(r.m.unseen, paths...)
 }
@@ -2357,6 +2428,7 @@ func (m *windowModel) report() {
 		// A move from a tip the worker never fetched cannot be read: every window closes.
 		m.hinted, m.inspected, m.fetchedAhead, m.foreignUnseen = true, !m.advertised, true, false
 		m.observed, m.advertised = m.remote.clone(), false
+		m.fetchedTip()
 		if !m.inspected {
 			m.unseen = nil
 		}
@@ -2372,6 +2444,7 @@ func (m *windowModel) report() {
 		m.known, m.observed = m.remote.clone(), m.remote.clone()
 		m.bootstrapLocal = maps.Clone(m.bootstrapped)
 		m.reset()
+		m.fetchedTip()
 		m.applyDue = true
 	}
 }
@@ -2431,6 +2504,34 @@ func (r *windowModelRun) restructure() {
 	r.advance(modelCooldown) // the push replays onto the move; carol's save holds the apply
 	r.check("restructure: the replay")
 	r.writeAs("carol", "", "z", r.freshValue("z"), "write", false)
+}
+
+// recreateBesideAnApply is a flush that spares a window, and then finds, publishing what it must, a
+// push nobody reported that puts the window's object in what the apply overwrites. Carol deletes z,
+// and an apply prunes it. Bob's edit of w is committed during an outage and waits for its retry.
+// Alice recreates z, a push from outside adds z, unreported, and an apply comes due: the flush spares
+// alice's window, whose z neither the checkout nor the tree applied last holds, and waits for bob's
+// retry. The push rejects it, and it replays onto the push, so the flush looks again before the
+// apply goes: z is in team-a's folder now, and alice's window closes.
+func (r *windowModelRun) recreateBesideAnApply() {
+	r.writeAs("carol", "", "z", "", "delete", false)
+	r.advance(modelIdle + time.Second) // carol's window closes, and its push is made at once
+	r.apply()
+	r.check("recreate: the delete is applied")
+	r.toggleOutage()
+	r.writeAs("bob", "", "w", r.freshValue("w"), "write", false)
+	r.advance(modelIdle + time.Second) // bob's window closes, and its push fails
+	r.check("recreate: a commit waits for its retry")
+	r.toggleOutage()
+	r.writeAs("alice", "", "z", r.freshValue("z"), "write", false)
+	r.values++
+	value := "outside" + strconv.Itoa(r.values)
+	r.notef("outside push %s=%q, unreported", "z", value)
+	r.pushFromOutside(r.m.remote, []string{r.m.remote.setOutside("z", value)}, "outside: z="+value)
+	r.m.foreignUnseen = true
+	r.apply()
+	r.check("recreate: the flush waits for the retry")
+	r.advance(time.Minute) // the retry is rejected by the push, and replays onto it
 }
 
 // apply makes an apply due for the folder's applier (a Repair).
@@ -2553,10 +2654,12 @@ func (r *windowModelRun) restart() {
 	r.t.Cleanup(loop.stopTimers)
 	loop.defaultWindow = commitWindowDefaults{idleTimeout: modelIdle, maxDuration: modelMax}
 	loop.followRecordedOperations(time.Now())
-	// As at the start: the converges a new worker leaves pending are answered already.
+	// As at the start: the converges a new worker leaves pending are answered already, and the
+	// applier applied the tip.
 	w.inbox.take()
 	for _, state := range loop.appliers {
 		state.converge = false
+		state.appliedRevision = w.inbox.lastTip()
 	}
 	r.f.worker, r.f.loop = w, loop
 	r.exited, r.firstSave = false, r.saves+1
@@ -2614,6 +2717,10 @@ func (r *windowModelRun) run(steps int) {
 	if r.profile.name == outageProfile.name {
 		r.restructure()
 		r.check("restructure")
+	}
+	if r.profile.name == targetsProfile.name && r.seed%4 == 3 {
+		r.recreateBesideAnApply()
+		r.check("recreate beside an apply")
 	}
 	for range steps {
 		r.step()
@@ -3199,7 +3306,7 @@ var keyedReachFloors = []string{
 var targetsReachFloors = []string{
 	reachTwoTargets, reachConflictInTarget, reachUnknownBeside, reachFirstCommitBeside, reachPathConflict,
 	reachShutdown, reachFlush, reachUnplannedInFolder, reachResyncBeside, reachHintSpares, reachFlushSpares,
-	reachHintOverLocal, reachCoalesced, reachSharedCloses,
+	reachHintOverLocal, reachCoalesced, reachSharedCloses, reachFlushRechecks, reachRecheckCloses,
 }
 
 // TestWindowModel_TwoGitTargetsFollowTheReferenceModel runs the two-target profile through a worker and
@@ -3229,6 +3336,10 @@ func TestWindowModel_TwoGitTargetsFollowTheReferenceModel(t *testing.T) {
 	for _, what := range targetsReachFloors {
 		t.Logf("reached %d times: %s", reach[what], what)
 	}
+	// Pushes from outside never remove a document, so only a delete of the worker's own, published
+	// after the last apply, leaves the tree applied last holding what the checkout does not: rare,
+	// and logged. The worker's tests and the window pair model pin the shape.
+	t.Logf("reached %d times: %s", reach[reachFlushPrunes], reachFlushPrunes)
 	if t.Failed() || seeds < defaultSeeds || steps < 60 {
 		return
 	}

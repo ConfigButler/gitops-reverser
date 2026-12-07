@@ -603,6 +603,10 @@ func drawIncomingScenario(seed uint64, commits []string) incomingScenario {
 type incomingStats struct {
 	scenarios, locals, coalesced, coarse                  int
 	windows, mustClose, closed, spared, sparedBeyondReach int
+	// flushMustClose counts the windows the flush after a move the publication found must close,
+	// flushPrunes those only the applier's apply of what it applied last overwrites (it prunes them),
+	// and flushGrows those only the move put in what the applier applies.
+	flushMustClose, flushPrunes, flushGrows int
 }
 
 // An incoming commit closes every window an applier it affects would overwrite, and every window it
@@ -634,6 +638,11 @@ func TestWindowPairGraph_IncomingCommitsCloseTheWindowsTheirAppliersOverwrite(t 
 	assert.Positive(t, stats.sparedBeyondReach, "the graph must spare a window beside an affected applier")
 	assert.Positive(t, stats.locals, "the model must reach a local commit")
 	assert.Positive(t, stats.coalesced, "the model must reach two commits seen as one")
+	t.Logf("a move the publication found: the flush must close %d windows, %d of them pruned, %d of them in "+
+		"what the move added to an applier", stats.flushMustClose, stats.flushPrunes, stats.flushGrows)
+	// A move widens what an applier applies over a window only by adding an object the window
+	// creates, which the graph does not yet tie to the window (the plan's open items): no floor.
+	assert.Positive(t, stats.flushPrunes, "the model must reach a flush whose apply prunes a window's object")
 }
 
 // modelIncomingAppliers checks one scenario: every window the reference closes, the graph closes.
@@ -669,6 +678,50 @@ func (h pairHarness) modelIncomingAppliers(base plannedTree, s incomingScenario,
 	}
 	for _, w := range windows {
 		h.checkIncomingWindow(w, checkout, replayed, s, in, moved, stats)
+	}
+	h.checkFlushAfterReplay(windows, base, replayed, s, moved, stats)
+}
+
+// checkFlushAfterReplay checks the flush that follows when the publication finds the move instead:
+// the checkout is replayed onto it, and each held applier the move affects is due for a
+// ForeignCommit, last applied at the remote's tip before the move. Its apply of the replayed tip
+// overwrites what it deploys there, and prunes what it deployed before the move: the flush's scope
+// (the replayed view, and the commit applied last read over it, as flushScopeOf reads it) must close
+// every window that writes one of those.
+func (h pairHarness) checkFlushAfterReplay(windows []pairWindow, base, replayed plannedTree, s incomingScenario,
+	moved map[string]bool, stats *incomingStats,
+) {
+	view := h.appliedViewOver(replayed, s.appliers)
+	applied := view.graph.Candidate(depgraph.Diff(treeFiles(replayed), treeFiles(base)))
+	for _, w := range windows {
+		if _, err := h.plan(replayed, w.target, w.events); err != nil {
+			continue
+		}
+		objects := eventObjects(lastWritePerObject(w.events))
+		touch := h.windowTouch(view, w)
+		touch.objects = objects
+		for _, a := range s.appliers {
+			if !a.held || !moved[a.name] {
+				continue
+			}
+			after, before := deploysAnyOf(h.deployedBy(replayed, a), objects),
+				deploysAnyOf(h.deployedBy(base, a), objects)
+			if !after && !before {
+				continue
+			}
+			stats.flushMustClose++
+			if !after {
+				stats.flushPrunes++
+			}
+			if !before {
+				stats.flushGrows++
+			}
+			scope := scopeOverGraphs(a.name, a.observed(), view.graph, applied)
+			what, closes := scope.meets(touch)
+			assert.True(h.t, closes,
+				"the flush for %s leaves %s open, which its apply overwrites (deployed after the move: %v, "+
+					"before: %v), in %s (%s)", a.name, w.name, after, before, s, what)
+		}
 	}
 }
 

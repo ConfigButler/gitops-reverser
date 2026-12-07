@@ -311,12 +311,7 @@ func scopeOf(name string, a depgraph.Applier, answers []map[depgraph.Applier]dep
 			return applyScope{name: name, all: r.Why}, true
 		case r.Affected:
 			affected = true
-			for id, n := range r.Scope.Objects {
-				s.scope.Objects[id] = n
-			}
-			for n := range r.Scope.Nodes {
-				s.scope.Nodes[n] = struct{}{}
-			}
+			mergeScope(s.scope, r.Scope)
 		}
 	}
 	return s, affected
@@ -335,21 +330,91 @@ func (w *BranchWorker) observedApplierOf(ref ApplierClaimRef) (depgraph.Applier,
 	return w.observedApplier(claim)
 }
 
-// scopeOfApplier is what one applier's apply overwrites in the checkout's view, for a flush: the
-// applier its claim holds, bound in the view. One the claim has not observed, or the view cannot
-// bind, overwrites everything.
-func (w *BranchWorker) scopeOfApplier(ref ApplierClaimRef, view *treeView) applyScope {
-	name := ref.String()
+// flushScopeOf is what the apply a flush sends to one applier overwrites: what it applies in the
+// checkout's view, and what it applies in the commit it last applied, applied. A pruning apply
+// deletes what the applier applied last and the new revision no longer holds, which is what that
+// commit holds, whichever commits came between. A commit not known, or one the checkout cannot read,
+// leaves the scope unknown: everything.
+func (w *BranchWorker) flushScopeOf(ref ApplierClaimRef, applied string, view *treeView) applyScope {
 	applier, observed := w.observedApplierOf(ref)
 	if !observed {
-		return applyScope{name: name, all: "its applier claim has not observed the applier applying this " +
-			"repository and branch"}
+		return unobservedScope(ref)
 	}
-	b := view.graph.Bind(applier)
-	if !b.Complete() {
-		return applyScope{name: name, all: b.Unknown[0].Reason}
+	before, why := w.appliedGraph(view, applied)
+	if why != "" {
+		return applyScope{name: ref.String(), all: why}
 	}
-	return applyScope{name: name, scope: view.graph.ApplyScope(b)}
+	return scopeOverGraphs(ref.String(), applier, view.graph, before)
+}
+
+// unobservedScope is the scope of an applier its claim has not observed: everything.
+func unobservedScope(ref ApplierClaimRef) applyScope {
+	return applyScope{name: ref.String(), all: "its applier claim has not observed the applier applying this " +
+		"repository and branch"}
+}
+
+// scopeOverGraphs is what applier applies in any of graphs, a nil one skipped: everything when one of
+// them cannot bind it.
+func scopeOverGraphs(name string, applier depgraph.Applier, graphs ...*depgraph.Graph) applyScope {
+	s := applyScope{name: name, scope: depgraph.ApplyScope{Objects: map[string]string{}, Nodes: map[string]struct{}{}}}
+	for _, g := range graphs {
+		if g == nil {
+			continue
+		}
+		b := g.Bind(applier)
+		if !b.Complete() {
+			return applyScope{name: name, all: b.Unknown[0].Reason}
+		}
+		mergeScope(s.scope, g.ApplyScope(b))
+	}
+	return s
+}
+
+// appliedGraph is the graph of the commit an applier's revision names, as a candidate of the
+// checkout's view: the view with every path that differs between that commit and the checkout's
+// HEAD as the commit holds it. Nil when it is HEAD; why says why it cannot be read.
+func (w *BranchWorker) appliedGraph(view *treeView, revision string) (*depgraph.Graph, string) {
+	commit := revisionCommit(revision)
+	if commit == "" {
+		return nil, "the commit it applied last is not known, and its apply prunes what that commit holds"
+	}
+	delta, err := w.changesToHead(commit)
+	if err != nil {
+		return nil, fmt.Sprintf("the commit it applied last, %s, cannot be read: %v", short(commit), err)
+	}
+	if len(delta.from) == 0 {
+		return nil, ""
+	}
+	return view.graph.Candidate(delta.from), ""
+}
+
+// changesToHead is what differs between a commit and the checkout's HEAD, as incomingChanges reads a
+// move from the commit to HEAD.
+func (w *BranchWorker) changesToHead(commit string) (incomingDelta, error) {
+	w.repoMu.Lock()
+	defer w.repoMu.Unlock()
+	repo, err := gogit.PlainOpen(w.repoPath())
+	if err != nil {
+		return incomingDelta{}, err
+	}
+	head, err := repo.Head()
+	if err != nil {
+		return incomingDelta{}, fmt.Errorf("read HEAD: %w", err)
+	}
+	if head.Hash().String() == commit {
+		return incomingDelta{}, nil
+	}
+	return incomingChangesIn(repo, commit, head.Hash().String())
+}
+
+// mergeScope adds src's objects and nodes to dst.
+func mergeScope(dst, src depgraph.ApplyScope) {
+	for id, n := range src.Objects {
+		dst.Objects[id] = n
+	}
+	for n := range src.Nodes {
+		dst.Nodes[n] = struct{}{}
+	}
 }
 
 // incomingChanges is what the remote's move from one commit to another changes, both sides of every

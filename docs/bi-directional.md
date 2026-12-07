@@ -130,12 +130,16 @@ requests instead.
 Every apply GitOps Reverser asks for goes out after a **flush**. When an apply comes due, the branch
 worker closes the open commit windows whose edits the apply would overwrite, so their edits become
 decided writes, and takes the **flush mark**: the last write decided so far. A window holds edits the
-apply overwrites when the applier applies an object it writes; the repository's dependency graph says
-which objects each applier applies. A window of a folder the applier does not apply stays open. When
-the graph cannot say (the repository does not declare the applier, or what it applies reaches
-something the graph does not model), every window closes. It publishes the writes up to the mark at once, without
+apply overwrites when the applier applies an object it writes, in the tip or in the commit it applied
+last: a pruning apply deletes what that commit held and the tip no longer does. The repository's
+dependency graph says which objects each applier applies. A window of a folder the applier does not
+apply stays open. When the graph cannot say (the repository does not declare the applier, what it
+applies reaches something the graph does not model, or the commit it applied last is not known or
+cannot be read), every window closes. It publishes the writes up to the mark at once, without
 waiting for the push cooldown, and asks for the tip that publication produced. Every edit decided
-before the apply is therefore in the commit it applies.
+before the apply is therefore in the commit it applies. When that publication is rejected and lands
+on a commit from outside, the tip changes, and so can what the apply overwrites: the windows the
+flush left open are looked at again before the apply goes.
 
 An edit decided after the mark does not hold the apply back. It is recorded in the applier's apply
 window from the mark on, so an apply that writes over it is withheld from Git and repaired
@@ -167,10 +171,11 @@ which applies every revision the moment it arrives. The open windows whose edits
 appliers would overwrite, before the commit or after it, close at once, and so do the windows whose
 plan the commit changes; the others stay open. A commit that cannot be fetched or that the graph
 cannot follow closes every window and asks every applier. Without a webhook, the flush's own push is
-rejected and its fetch finds the commit, which is judged the same way. Either way the pending writes
-are applied onto the foreign commit and pushed, and each applier is asked once, for the commit that
-holds both sides. It is never asked for the foreign commit on its own first. The applied commit holds
-the API side's values, so applying it reverts nothing:
+rejected and its fetch finds the commit: the appliers it reaches are asked the same way, and the
+flush closes the windows their applies overwrite, in the new tip or in the commit each applied last.
+Either way the pending writes are applied onto the foreign commit and pushed, and each applier is
+asked once, for the commit that holds both sides. It is never asked for the foreign commit on its own
+first. The applied commit holds the API side's values, so applying it reverts nothing:
 
 ```mermaid
 sequenceDiagram

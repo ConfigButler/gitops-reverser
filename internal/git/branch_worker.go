@@ -1244,10 +1244,11 @@ type branchWorkerEventLoop struct {
 	// same moves (incoming.go).
 	inspected *inspection
 	// flushSpared is the windows the flush left open, which a later call of it closes when an applier
-	// come due since would overwrite them, and flushChecked the appliers it looked at them for
-	// (flushed).
+	// would overwrite them, flushChecked the appliers it looked at them for, and flushResets the
+	// checkout's resets at the last look (recheckSpared).
 	flushSpared  map[*openWindow]bool
 	flushChecked map[ApplierRef]bool
+	flushResets  uint64
 	// decisions numbers the decided writes (PendingWrite.decision). flushing is set while an apply is
 	// due and waits for the writes up to flushMark, the last decision when it came due, to be
 	// published (serviceAppliers). flushEdits holds the API-side edits decided since the mark, by
