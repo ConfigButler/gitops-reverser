@@ -16,7 +16,9 @@ another approach fits better.
   want every change reviewable, attributed, and in their own Git repository. Start with
   [offer your users an API, with every change in Git](for-application-teams.md).
 
-Both continue with **Get started** below.
+Both continue with **Get started** below. If you work under the CRA, NIS2 or DORA,
+[your settings deserve a pipeline too](articles/settings-deserve-a-pipeline.md) maps what those
+rules ask of configuration changes.
 
 ## 1. Get started
 

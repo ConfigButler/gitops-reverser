@@ -152,6 +152,7 @@ even where source material does. Proposed guides are named by task, not by filen
 | `kcp-workspaces.md` | Get started: supporting guides | Exists: kcp workspace mirroring and shared-stream attribution |
 | Normal Kubernetes change | Make changes | Missing: expand the quick-start example into create, update, delete, and refusal outcomes |
 | `articles/explain-your-change.md` | Make changes: say why on the write | Exists: the `commit-message` annotation, `change-cause` as fallback, and the limits; written to publish as is |
+| `articles/settings-deserve-a-pipeline.md` | Homepage: why it matters | Exists: what the CRA, NIS2, DORA, the AI Act and the Product Liability Directive ask of configuration changes, with links to the texts; written to publish as is |
 | `demo/commit-window.md` | Make changes: group and explain | Exists: the worked task guide |
 | `commit-messages.md` | Reference, linked from grouped changes | Exists: template reference |
 | Collaboration on a shared branch | Make changes | Missing: publication semantics and multi-author examples |
