@@ -161,13 +161,26 @@ spec:
 		foreign := func(g Gomega, team string) int {
 			return strings.Count(gitTargetEventMessages(g, ns, targets[team], "ApplyRequested"), "(ForeignCommit)")
 		}
-		foreignBefore := map[string]int{"a": foreign(Default, "a"), "b": foreign(Default, "b")}
 
 		By("the windows Flux's first applies opened have closed")
 		ensurePrometheusClient()
 		waitForMetricWithTimeout(
 			fmt.Sprintf(`max(gitopsreverser_git_commit_windows_open{gitbranch_namespace=%q}) or vector(0)`, ns),
 			func(v float64) bool { return v == 0 }, "no commit window open", 4*time.Minute)
+
+		By("both Kustomizations applied the tip: no apply from the setup is still to come")
+		// A claim that took control after the setup's move leaves that move's apply to a retry, and a
+		// commit of the worker's own leaves a catch-up: either would come due during the spec and close
+		// bob's window for its own apply.
+		Eventually(func(g Gomega) {
+			head := remoteBranchHead(g, repo.CheckoutDir)
+			for _, team := range teams {
+				op := readClaimOperation(g, ns, fluxClaimResource, claims[team])
+				g.Expect(op.Phase).To(Equal("Succeeded"), "team-%s's last apply", team)
+				g.Expect(op.Commit).To(Equal(head), "team-%s's Kustomization applied the tip", team)
+			}
+		}, 4*time.Minute, 3*time.Second).Should(Succeed())
+		foreignBefore := map[string]int{"a": foreign(Default, "a"), "b": foreign(Default, "b")}
 
 		By("alice edits team-a's Deployment, and bob team-b's")
 		alice.kubectl(ns, "", "set", "image", "deployment/"+seeds["a"], "pause=registry.k8s.io/pause:3.9")
