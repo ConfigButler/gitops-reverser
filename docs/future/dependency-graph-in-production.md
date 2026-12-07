@@ -450,9 +450,9 @@ Delivered:
 
 Deleted: the close-every-window loop of `closeWindowForPushHint`, the branch-wide `ForeignCommit`
 distribution of `takeReasons`, the close-every-window call of `flushed`, and the busy push notice that
-only set a flag: 28 lines of code (56 with their comments) in
+only set a flag: 32 lines of code (56 with comments and blank lines) in
 [applier_claim.go](../../internal/git/applier_claim.go) and [refresh.go](../../internal/git/refresh.go).
-[incoming.go](../../internal/git/incoming.go) (524 lines, about half of them comments) and
+[incoming.go](../../internal/git/incoming.go) (523 lines, about half of them comments) and
 [depgraph/incoming.go](../../internal/depgraph/incoming.go) (195) replace them.
 
 Deviations, each with its reason:
@@ -632,7 +632,7 @@ runs Flux's code and follows Argo CD's repo server, and shares no helper with th
 | [render_verify.go](../../internal/manifestanalyzer/render_verify.go) | ~80 of 332 | 2 | The comparison of a root against intents |
 | `renderRoot` in [kustomize_render.go](../../internal/manifestanalyzer/kustomize_render.go) | ~20 | 2 | The build helpers the `TreeRenderer` uses |
 | The nearest-candidate choice in `objectRef` ([deployers.go](../../internal/depgraph/deployers.go)) | 20, deleted | 4 | Lookup by kind and name, in the deployment context |
-| `closeWindowForPushHint` and branch-wide reasons in [applier_claim.go](../../internal/git/applier_claim.go) | 28, deleted | 5 | Scoped closes and reasons ([incoming.go](../../internal/git/incoming.go)) |
+| `closeWindowForPushHint` and branch-wide reasons in [applier_claim.go](../../internal/git/applier_claim.go) | 32, deleted | 5 | Scoped closes and reasons ([incoming.go](../../internal/git/incoming.go)) |
 
 About 1,650 lines. The estimates are per function, not measured; each pull request states the
 count it deleted.
