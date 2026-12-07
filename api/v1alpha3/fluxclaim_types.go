@@ -160,6 +160,11 @@ type FluxClaimSource struct {
 	// +optional
 	Path string `json:"path,omitempty"`
 
+	// AppliedRevision is the Kustomization's status.lastAppliedRevision, as
+	// last read: the revision it applied last, whoever asked for the apply.
+	// +optional
+	AppliedRevision string `json:"appliedRevision,omitempty"`
+
 	// Why information only (decision 2 of 2026-10-17 in docs/design/apply-trigger.md): one
 	// GitRepository for several Kustomizations is a normal setup, and an object no applier claim names
 	// applies a folder that has no promise of protection anyway.

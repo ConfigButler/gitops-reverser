@@ -361,10 +361,13 @@ func TestFluxValidate_Reasons(t *testing.T) {
 }
 
 // TestFluxValidate_ReportsTheSource: what the Kustomization applies is reported whatever the
-// verdict, once the GitRepository could be read, so a GitTarget can judge it.
+// verdict, once the GitRepository could be read, so a GitTarget can judge it, with the revision it
+// applied last, for a branch worker that saw no apply of it end.
 func TestFluxValidate_ReportsTheSource(t *testing.T) {
+	ks := kustomizationObj(fluxSystemNS, "checkout", gitRepoSourceRef("platform"))
+	_ = unstructured.SetNestedField(ks.Object, "main@sha1:"+testCommit, "status", "lastAppliedRevision")
 	client := newSourceClient(
-		kustomizationObj(fluxSystemNS, "checkout", gitRepoSourceRef("platform")),
+		ks,
 		gitRepositoryObj(fluxSystemNS, "platform", testRepoURL, branchRef(testBranch), ""),
 	)
 	flux := pinnedFlux(client)
@@ -373,7 +376,7 @@ func TestFluxValidate_ReportsTheSource(t *testing.T) {
 	assert.Equal(t, ReasonForbidden, got.Reason)
 	assert.Equal(t, &Source{
 		GitRepository: types.NamespacedName{Namespace: fluxSystemNS, Name: "platform"},
-		URL:           testRepoURL, Revision: testBranch, Path: "./apps",
+		URL:           testRepoURL, Revision: testBranch, Path: "./apps", AppliedRevision: "main@sha1:" + testCommit,
 	}, got.Source)
 }
 

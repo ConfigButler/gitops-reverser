@@ -390,6 +390,11 @@ spec:
                       type: object
                     type: array
                     x-kubernetes-list-type: atomic
+                  appliedRevision:
+                    description: |-
+                      AppliedRevision is the Kustomization's status.lastAppliedRevision, as
+                      last read: the revision it applied last, whoever asked for the apply.
+                    type: string
                   branch:
                     description: Branch is the GitRepository's spec.ref.branch.
                     type: string

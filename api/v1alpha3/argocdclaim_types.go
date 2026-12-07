@@ -164,6 +164,11 @@ type ArgoCDClaimSource struct {
 	// repository it syncs.
 	// +optional
 	Path string `json:"path,omitempty"`
+
+	// AppliedRevision is the revision the Application's last sync applied,
+	// its status.operationState.syncResult.revision, as last read.
+	// +optional
+	AppliedRevision string `json:"appliedRevision,omitempty"`
 }
 
 // +kubebuilder:object:root=true

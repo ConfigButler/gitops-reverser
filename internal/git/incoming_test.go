@@ -417,6 +417,169 @@ func TestIncoming_AnApplyPrunesWhatTheCommitItAppliedLastHeld(t *testing.T) {
 	}
 }
 
+// TestIncoming_AnApplyOfARevisionTheFlushDidNotCheckIsWithheldOverASparedWindow: a Repair comes due
+// for team-a's applier, and the flush leaves bob's window open: the tip it is sent for puts nothing of
+// his in team-a's folder. Before the applier reconciles, a push nobody reported adds bob's object to
+// team-a's folder, and the applier applies that revision. Its write of bob's object, over his
+// unpublished edit, is the apply arriving late, from another folder's applier: it is withheld, bob's
+// window keeps his edit, and a Repair puts it back once it is published.
+func TestIncoming_AnApplyOfARevisionTheFlushDidNotCheckIsWithheldOverASparedWindow(t *testing.T) {
+	f := newTeamsFixture(t, "incoming-unchecked-revision", separateTeams...)
+	f.write(teamEvent("team-a", "alice", "x", "x2"))
+	f.write(teamEvent("team-b", "bob", "b1", "b11"))
+
+	f.appliersNamed("apps-a").repair = true
+	f.loop.endWake(0)
+	require.Len(t, f.requester.taken(), 1)
+	require.NotNil(t, f.windowOf("team-b"), "the flush spares bob's window")
+	f.pushFile(teamFile("team-a", "b1"), echoDocument("b1", "b10"))
+
+	over := teamEvent("team-b", "bob", "b1", "b10")
+	over.LastFieldManagers = []string{FluxFieldManager}
+	over.LastFieldManagedAt = time.Now().Add(time.Hour)
+	assert.True(t, f.loop.withholdLateApply(over), "the apply over bob's unpublished edit is withheld")
+	assert.True(t, f.appliersNamed("apps-a").repair, "a Repair of the applier whose apply it was")
+	assert.True(t, f.appliersNamed("apps-b").repair, "and of the applier of bob's folder, which shares its manager")
+
+	// An object nobody edited is the apply landing, from whichever applier: mirrored as before.
+	landing := teamEvent("team-b", "bob", "b2", "b20")
+	landing.LastFieldManagers = []string{FluxFieldManager}
+	landing.LastFieldManagedAt = time.Now().Add(time.Hour)
+	assert.False(t, f.loop.withholdLateApply(landing), "an object of bob's folder nobody edited")
+}
+
+// TestIncoming_AnEditMadeWhileAnApplyIsOutIsWithheldFromAnyApplier: an edit to team-b's folder made
+// after team-a's applier was sent is in no commit that applier applies. Should the revision it applies
+// hold the object, its write over the edit is withheld like one of team-b's own applier.
+func TestIncoming_AnEditMadeWhileAnApplyIsOutIsWithheldFromAnyApplier(t *testing.T) {
+	f := newTeamsFixture(t, "incoming-edit-during-apply", separateTeams...)
+	f.appliersNamed("apps-a").repair = true
+	f.loop.endWake(0)
+	require.Len(t, f.requester.taken(), 1)
+
+	f.write(teamEvent("team-b", "bob", "b1", "b11"))
+	over := teamEvent("team-b", "bob", "b1", "b10")
+	over.LastFieldManagers = []string{FluxFieldManager}
+	over.LastFieldManagedAt = time.Now().Add(time.Hour)
+	assert.True(t, f.loop.withholdLateApply(over), "the apply over bob's edit is withheld")
+	assert.True(t, f.appliersNamed("apps-a").repair)
+}
+
+// TestIncoming_AFlushReadsWhatTheApplierReportsItAppliedLast: this worker saw no apply of team-a's
+// applier end, so it reads the revision the applier's own status names, as its claim publishes it.
+// Naming the tip, the apply prunes nothing of bob's, and his window stays open; naming a commit the
+// checkout does not hold, what the apply prunes is not known, and every window closes.
+func TestIncoming_AFlushReadsWhatTheApplierReportsItAppliedLast(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		applied func(f *teamsFixture) string
+		closes  bool
+	}{
+		{name: "the tip", applied: func(f *teamsFixture) string { return "main@sha1:" + f.worker.inbox.lastTip() }},
+		{name: "a commit the checkout does not hold", closes: true,
+			applied: func(*teamsFixture) string { return "main@sha1:" + strings.Repeat("e", 40) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTeamsFixture(t, "incoming-applier-status", separateTeams...)
+			f.write(teamEvent("team-a", "alice", "x", "x2"))
+			f.write(teamEvent("team-b", "bob", "b1", "b11"))
+			applied := tc.applied(f)
+			f.updateClaim("team-a", func(c *configv1alpha3.FluxClaim) { c.Status.Source.AppliedRevision = applied })
+
+			f.appliersNamed("apps-a").appliedRevision = ""
+			f.appliersNamed("apps-a").repair = true
+			f.loop.endWake(0)
+
+			assert.Nil(t, f.windowOf("team-a"))
+			assert.Equal(t, tc.closes, f.windowOf("team-b") == nil, "bob's window closed")
+		})
+	}
+}
+
+// TestIncoming_AnApplierItsClaimDoesNotHoldClosesEveryWindow: team-a's claim reports it does not hold
+// its Kustomization, which then applies on its own, whatever this worker saw it apply last: the
+// flush for its Repair closes bob's window too.
+func TestIncoming_AnApplierItsClaimDoesNotHoldClosesEveryWindow(t *testing.T) {
+	f := newTeamsFixture(t, "incoming-not-held", separateTeams...)
+	f.write(teamEvent("team-a", "alice", "x", "x2"))
+	f.write(teamEvent("team-b", "bob", "b1", "b11"))
+	f.updateClaim("team-a", func(c *configv1alpha3.FluxClaim) {
+		c.Status.Conditions = []metav1.Condition{{Type: claimConditionInControl, Status: metav1.ConditionFalse,
+			Reason: "Releasing", LastTransitionTime: metav1.Now()}}
+	})
+
+	f.appliersNamed("apps-a").repair = true
+	f.loop.endWake(0)
+
+	assert.Empty(t, f.loop.windows.all(), "every window closed")
+}
+
+// TestIncoming_AFailedApplyMayHaveAppliedItsCommit: team-a's applier was asked to apply a commit that
+// put bob's object b3 in team-a's folder, and its apply failed: it may have applied b3 all the same.
+// A later push moves b3 to team-b's folder, where bob edits it. The Repair's apply prunes b3 if it
+// was applied, so bob's window closes. Once an apply succeeds, the failed one no longer counts.
+func TestIncoming_AFailedApplyMayHaveAppliedItsCommit(t *testing.T) {
+	f := newTeamsFixture(t, "incoming-failed-apply", separateTeams...)
+	f.pushFile(teamFile("team-a", "b3"), echoDocument("b3", "b30"))
+	require.NoError(t, f.worker.syncWithRemote(f.worker.ctx, fetchReasonForcedRecheck))
+	f.worker.inbox.take()
+	f.appliersNamed("apps-a").repair = true
+	f.loop.endWake(0)
+	sent := f.requester.taken()
+	require.Len(t, sent, 1)
+	sent[0].Report(ApplyResult{ID: sent[0].ID, Outcome: ApplyFailed})
+	f.loop.endWake(0)
+	require.NotEmpty(t, f.appliersNamed("apps-a").attempted, "the failed apply's commit is recorded")
+
+	gitIn(t, f.clone, "pull", "--quiet", "--ff-only", "origin", "main")
+	gitIn(t, f.clone, "mv", teamFile("team-a", "b3"), teamFile("team-b", "b3"))
+	gitIn(t, f.clone, "commit", "--quiet", "-m", "outside: move b3 to team-b")
+	gitIn(t, f.clone, "push", "--quiet", "origin", "HEAD:main")
+	require.NoError(t, f.worker.syncWithRemote(f.worker.ctx, fetchReasonForcedRecheck))
+	f.worker.inbox.take()
+	f.write(teamEvent("team-b", "bob", "b3", "b31"))
+	require.NotNil(t, f.windowOf("team-b"))
+
+	state := f.appliersNamed("apps-a")
+	state.retryAt = time.Time{}
+	f.loop.endWake(0)
+	require.Len(t, f.requester.taken(), 1)
+	assert.Nil(t, f.windowOf("team-b"), "the apply may prune b3, which bob's window edits")
+}
+
+// TestIncoming_APushThatAddsAnObjectAWindowCreatesClosesIt: alice creates ConfigMap extra in team-a's
+// folder, which no applier applies, and a push adds the same object there at a path of its own. Her
+// create now edits the pushed document, so her window closes for the push, though the push touches
+// no node her window does. Bob's window, in team-b's folder, stays open.
+func TestIncoming_APushThatAddsAnObjectAWindowCreatesClosesIt(t *testing.T) {
+	f := newTeamsFixture(t, "incoming-same-object", separateTeams[1])
+	create := teamEvent("team-a", "alice", "extra", "alice")
+	create.Operation = string(itypes.OperationCreate)
+	f.write(create)
+	f.write(teamEvent("team-b", "bob", "b1", "b11"))
+	require.NotNil(t, f.windowOf("team-a"))
+
+	f.pushFile("teams/a/pushed.yaml", echoDocument("extra", "carol"))
+	f.hint()
+
+	assert.Nil(t, f.windowOf("team-a"), "alice's window closed for the push")
+	assert.NotNil(t, f.windowOf("team-b"), "bob's window is left open")
+	f.loop.pushPending()
+	assert.Equal(t, echoDocument("extra", "alice"), f.onMain("teams/a/pushed.yaml"),
+		"her create is published as an edit of the pushed document")
+}
+
+// updateClaim changes the FluxClaim target names, status included: the fake client serves no status
+// subresource.
+func (f *teamsFixture) updateClaim(target string, mutate func(*configv1alpha3.FluxClaim)) {
+	f.t.Helper()
+	var claim configv1alpha3.FluxClaim
+	require.NoError(f.t, f.worker.Client.Get(f.worker.ctx, client.ObjectKey{Namespace: "default",
+		Name: target + "-claim"}, &claim))
+	mutate(&claim)
+	require.NoError(f.t, f.worker.Client.Update(f.worker.ctx, &claim))
+}
+
 // appliersNamed is the state of the applier the Kustomization name is.
 func (f *teamsFixture) appliersNamed(name string) *applierState {
 	f.t.Helper()

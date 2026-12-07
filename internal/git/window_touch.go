@@ -79,6 +79,11 @@ type touch struct {
 	// them: an apply that overwrites one of them overwrites the window's live edit, whatever the
 	// plan changes in Git.
 	objects []string
+	// folder is the GitTarget folder a window's or a resync's touch writes in, slash from the tree
+	// root; documents are, for a change of the tree that is no plan (an incoming commit), the files
+	// of the documents it changes, by the identity of the object each holds.
+	folder    string
+	documents map[string][]string
 }
 
 // everythingTouch is the coarsest answer: a touch that depends on every other.
@@ -109,8 +114,9 @@ type dependence struct {
 }
 
 // dependenceOf says whether two touches depend on each other, and why: when either reaches what the
-// other touches or reads. A node both change is a path_conflict; a change of one that reaches what
-// the other touches or reads is reaches, named by the chain the graph explains. A touch that depends
+// other touches or reads. A node both change is a path_conflict, as is a change of a document, in a
+// window's folder, of an object the window writes; a change of one that reaches what the other
+// touches or reads is reaches, named by the chain the graph explains. A touch that depends
 // on everything, a reach into a gap, and a dependence of a touch that is a whole folder's rather than
 // a plan's are reach_unknown, named by why the graph cannot say more.
 func dependenceOf(a, b *touch) (dependence, bool) {
@@ -120,20 +126,8 @@ func dependenceOf(a, b *touch) (dependence, bool) {
 	case b.everything:
 		return dependence{windowFinalizeReasonReachUnknown, b.coarse}, true
 	}
-	coarse := func(why string) dependence {
-		if a.coarse != "" {
-			return dependence{windowFinalizeReasonReachUnknown, a.coarse + ": " + why}
-		}
-		if b.coarse != "" {
-			return dependence{windowFinalizeReasonReachUnknown, b.coarse + ": " + why}
-		}
-		return dependence{}
-	}
-	if n, ok := firstShared(a.touched, b.touched); ok {
-		if dep := coarse("both change " + n); dep.reason != "" {
-			return dep, true
-		}
-		return dependence{windowFinalizeReasonPathConflict, "both change " + n}, true
+	if why, ok := sharedChange(a, b); ok {
+		return coarseOr(a, b, dependence{windowFinalizeReasonPathConflict, why}), true
 	}
 	if gaps := slices.Concat(a.gaps, b.gaps); len(gaps) > 0 {
 		return dependence{windowFinalizeReasonReachUnknown,
@@ -145,16 +139,36 @@ func dependenceOf(a, b *touch) (dependence, bool) {
 		if !ok {
 			n, ok = firstShared(from.reaches, to.reads)
 		}
-		if !ok {
-			continue
+		if ok {
+			return coarseOr(a, b, dependence{windowFinalizeReasonReaches, from.chainTo(n)}), true
 		}
-		chain := from.chainTo(n)
-		if dep := coarse(chain); dep.reason != "" {
-			return dep, true
-		}
-		return dependence{windowFinalizeReasonReaches, chain}, true
 	}
 	return dependence{}, false
+}
+
+// sharedChange names what two touches both change: a node, or an object one writes whose document,
+// in its folder, the other changes.
+func sharedChange(a, b *touch) (string, bool) {
+	if n, ok := firstShared(a.touched, b.touched); ok {
+		return "both change " + n, true
+	}
+	for _, pair := range [][2]*touch{{a, b}, {b, a}} {
+		if id, ok := writesDocumentOf(pair[0], pair[1]); ok {
+			return "both write " + id, true
+		}
+	}
+	return "", false
+}
+
+// coarseOr is dep, unless either touch is a whole folder's rather than a plan's: then the
+// dependence is reach_unknown, named by why the touch is coarse.
+func coarseOr(a, b *touch, dep dependence) dependence {
+	for _, t := range []*touch{a, b} {
+		if t.coarse != "" {
+			return dependence{windowFinalizeReasonReachUnknown, t.coarse + ": " + dep.why}
+		}
+	}
+	return dep
 }
 
 // firstShared is the first node, in sorted order, of a that b holds.
@@ -284,6 +298,7 @@ func (w *BranchWorker) planTouch(view *treeView, md ResolvedTargetMetadata, even
 			t.reaches[n] = struct{}{}
 		}
 	}
+	t.objects, t.folder = eventObjects(events), base
 	return t
 }
 
@@ -310,6 +325,7 @@ func changeTouch(g *depgraph.Graph, changes []depgraph.FileChange) *touch {
 		t.paths = append(t.paths, c.Path)
 	}
 	slices.Sort(t.paths)
+	t.documents = documentObjects(t.changed)
 	return t
 }
 
@@ -337,7 +353,47 @@ func deltaTouch(g *depgraph.Graph, from, to []depgraph.FileChange) *touch {
 		t.paths = append(t.paths, c.Path)
 	}
 	slices.Sort(t.paths)
+	t.documents = documentObjects(t.changed)
 	return t
+}
+
+// documentObjects are the files of the document nodes among nodes, by the identity of the object
+// each holds, as depgraph.ObjectIdentity spells it.
+func documentObjects(nodes []string) map[string][]string {
+	out := map[string][]string{}
+	for _, n := range nodes {
+		if !strings.HasPrefix(n, string(depgraph.KindDocument)+":") {
+			continue
+		}
+		if file, kind, ns, name, ok := objectIdentity(n); ok {
+			id := kind + "|" + ns + "|" + name
+			out[id] = append(out[id], file)
+		}
+	}
+	return out
+}
+
+// writesDocumentOf is an object window writes that change changes a document of in window's folder:
+// one of the same kind and name, in the same namespace, or in any when the document names none (the
+// build, or the cluster, gives it one). The writer finds an object's document in its folder, so a
+// change that adds one there, at a path of its own, turns the window's create into an edit of it,
+// though the two touch no node in common.
+func writesDocumentOf(change, window *touch) (string, bool) {
+	if len(change.documents) == 0 || len(window.objects) == 0 {
+		return "", false
+	}
+	for _, id := range window.objects {
+		kind, rest, _ := strings.Cut(id, "|")
+		_, name, _ := strings.Cut(rest, "|")
+		for _, key := range []string{id, kind + "||" + name} {
+			for _, file := range change.documents[key] {
+				if pathWithin(file, window.folder) {
+					return id, true
+				}
+			}
+		}
+	}
+	return "", false
 }
 
 // folderTouch is the coarsest touch a GitTarget's write has short of everything: every file of its
@@ -349,7 +405,7 @@ func folderTouch(view *treeView, md ResolvedTargetMetadata, rev viewRevision, wh
 	g := view.graph
 	base := sanitizePath(md.Path)
 	t := &touch{
-		revision: rev, before: g, coarse: why,
+		revision: rev, before: g, coarse: why, folder: base,
 		touched: map[string]struct{}{}, reads: map[string]struct{}{}, reaches: map[string]struct{}{},
 	}
 	t.changed = g.NodesUnder(base)

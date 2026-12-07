@@ -884,7 +884,8 @@ func (f *Flux) Validate(ctx context.Context, ref types.NamespacedName) Verdict {
 	url, _, _ := unstructured.NestedString(source.Object, "spec", "url")
 	branch, _, _ := unstructured.NestedString(source.Object, "spec", "ref", "branch")
 	path, _, _ := unstructured.NestedString(ks.Object, "spec", "path")
-	read := &Source{GitRepository: sourceRef, URL: url, Revision: branch, Path: path}
+	read := &Source{GitRepository: sourceRef, URL: url, Revision: branch, Path: path,
+		AppliedRevision: statusString(ks, "lastAppliedRevision")}
 	if msg := sourceUnsupported(source, sourceRef); msg != "" {
 		return Verdict{Reason: ReasonUnsupportedSource, Message: msg, Source: read}
 	}

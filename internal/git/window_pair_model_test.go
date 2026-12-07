@@ -351,6 +351,11 @@ func modelIncomingCommits(base plannedTree) map[string]plannedTree {
 			kust+"all.yaml\n"),
 		"team-b new file": withFile(base, "teams/b/extra.yaml",
 			configMapDoc("team-b", "extra", map[string]string{"color": "red"})),
+		"team-a extra at a path of its own": withFile(base, "teams/a/pushed.yaml",
+			configMapDoc("team-a", "extra", map[string]string{"owner": "carol"})),
+		"web new-a at a path of its own": withFile(withFile(base, "apps/web/pushed.yaml",
+			configMapDoc("web", "new-a", map[string]string{"owner": "carol"})),
+			"apps/web/kustomization.yaml", kust+"one.yaml\n  - two.yaml\n  - pushed.yaml\n"),
 		"team-a x changed": withFile(base, "teams/a/all.yaml",
 			configMapDoc("team-a", "x", map[string]string{"color": "pink"})+"---\n"+
 				configMapDoc("team-a", "y", map[string]string{"color": "blue"})),
@@ -611,12 +616,13 @@ type incomingStats struct {
 
 // An incoming commit closes every window an applier it affects would overwrite, and every window it
 // influences; it leaves the others open. The reference is independent of the graph: an applier is
-// affected when what it deploys differs between the remote's tips (a held one), or always (an unheld
-// one), and it overwrites a window that writes an object it deploys before or after the replay; a
-// commit influences a window when, replanned over the replayed tree, the window commits another
-// change. The checkout may hold a write of the worker's own not pushed yet: the delta is the
-// remote's alone, and the replay puts the write back on the new tip. Two commits arriving before the
-// worker looks are one delta.
+// affected when what it deploys differs between the checkout and the replayed tip (a held one), or
+// always (an unheld one), and it overwrites a window that writes an object it deploys before or after
+// the replay; a commit influences a window when, replanned over the replayed tree, the window commits
+// another change. The checkout may hold a write of the worker's own not pushed yet: the delta is the
+// remote's alone, and the replay puts the write back on the new tip. That write mirrors live edits,
+// so the cluster runs what the checkout deploys, and a move the write undoes or shadows changes
+// nothing it runs. Two commits arriving before the worker looks are one delta.
 func TestWindowPairGraph_IncomingCommitsCloseTheWindowsTheirAppliersOverwrite(t *testing.T) {
 	if testing.Short() {
 		t.Skip("plans every window over every tree of each scenario")
@@ -640,9 +646,14 @@ func TestWindowPairGraph_IncomingCommitsCloseTheWindowsTheirAppliersOverwrite(t 
 	assert.Positive(t, stats.coalesced, "the model must reach two commits seen as one")
 	t.Logf("a move the publication found: the flush must close %d windows, %d of them pruned, %d of them in "+
 		"what the move added to an applier", stats.flushMustClose, stats.flushPrunes, stats.flushGrows)
-	// A move widens what an applier applies over a window only by adding an object the window
-	// creates, which the graph does not yet tie to the window (the plan's open items): no floor.
 	assert.Positive(t, stats.flushPrunes, "the model must reach a flush whose apply prunes a window's object")
+	// A move widens what an applier applies over a window by adding an object the window creates,
+	// at a path of its own: two commits of the alphabet in a hundred draws, so the floor holds for
+	// a run long enough to meet one.
+	if stats.scenarios >= 200 {
+		assert.Positive(t, stats.flushGrows, "the model must reach a flush whose apply the move widened over a "+
+			"window")
+	}
 }
 
 // modelIncomingAppliers checks one scenario: every window the reference closes, the graph closes.
@@ -671,10 +682,11 @@ func (h pairHarness) modelIncomingAppliers(base plannedTree, s incomingScenario,
 	}
 	// The same move inspected once the checkout is on the new tip, the replay made: the appliers a
 	// ForeignCommit goes to are decided then.
-	h.checkAffected(base, after, s, in, inspectDeltas(h.appliedViewOver(replayed, s.appliers), delta, held, unheld))
+	h.checkAffected(checkout, replayed, s, in,
+		inspectDeltas(h.appliedViewOver(replayed, s.appliers), delta, held, unheld))
 	moved := map[string]bool{}
 	for _, a := range s.appliers {
-		moved[a.name] = !a.held || !maps.Equal(h.deployedBy(base, a), h.deployedBy(after, a))
+		moved[a.name] = !a.held || !maps.Equal(h.deployedBy(checkout, a), h.deployedBy(replayed, a))
 	}
 	for _, w := range windows {
 		h.checkIncomingWindow(w, checkout, replayed, s, in, moved, stats)
@@ -774,10 +786,12 @@ func observedAppliers(appliers []modelApplier) (map[ApplierClaimRef]*depgraph.Ap
 }
 
 // checkAffected checks that each inspection affects every held applier whose deployment the move
-// changes.
-func (h pairHarness) checkAffected(base, after plannedTree, s incomingScenario, inspections ...*inspection) {
+// changes: what it deploys in the checkout, whose local commit mirrors live edits the cluster runs
+// already, against what it deploys once the replay put that commit on the move. A move whose change
+// the local commit undoes, or shadows, asks nothing of the applier.
+func (h pairHarness) checkAffected(checkout, replayed plannedTree, s incomingScenario, inspections ...*inspection) {
 	for _, a := range s.appliers {
-		if !a.held || maps.Equal(h.deployedBy(base, a), h.deployedBy(after, a)) {
+		if !a.held || maps.Equal(h.deployedBy(checkout, a), h.deployedBy(replayed, a)) {
 			continue
 		}
 		for _, in := range inspections {

@@ -12,6 +12,8 @@ import (
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/filemode"
 	"github.com/go-git/go-git/v6/plumbing/object"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
@@ -320,31 +322,83 @@ func scopeOf(name string, a depgraph.Applier, answers []map[depgraph.Applier]dep
 // observedApplierOf is the applier the claim ref names holds, when the claim observed it applying
 // this worker's repository and branch.
 func (w *BranchWorker) observedApplierOf(ref ApplierClaimRef) (depgraph.Applier, bool) {
+	return w.observedApplier(w.claimNamed(ref))
+}
+
+// claimNamed is the applier claim ref names, nil when it cannot be read.
+func (w *BranchWorker) claimNamed(ref ApplierClaimRef) configv1alpha3.ApplierClaim {
 	claim := configv1alpha3.NewApplierClaim(ref.Kind)
 	if claim == nil || w.Client == nil {
-		return depgraph.Applier{}, false
+		return nil
 	}
 	if err := w.Client.Get(w.ctx, client.ObjectKey{Namespace: ref.Namespace, Name: ref.Name}, claim); err != nil {
-		return depgraph.Applier{}, false
+		return nil
 	}
-	return w.observedApplier(claim)
+	return claim
 }
 
 // flushScopeOf is what the apply a flush sends to one applier overwrites: what it applies in the
-// checkout's view, and what it applies in the commit it last applied, applied. A pruning apply
+// checkout's view, and what it applies in each commit it may have applied last. A pruning apply
 // deletes what the applier applied last and the new revision no longer holds, which is what that
-// commit holds, whichever commits came between. A commit not known, or one the checkout cannot read,
-// leaves the scope unknown: everything.
-func (w *BranchWorker) flushScopeOf(ref ApplierClaimRef, applied string, view *treeView) applyScope {
-	applier, observed := w.observedApplierOf(ref)
+// commit holds, whichever commits came between. The commits are the one its last apply that
+// succeeded applied (applied), as this worker saw it end, or as its claim publishes the applier's own
+// status when this worker saw none end; and those an attempt that did not succeed since may have
+// applied in part (attempted). A commit not known, or one the checkout cannot read, leaves the scope
+// unknown: everything. So does an applier its claim does not hold: it applies on its own.
+func (w *BranchWorker) flushScopeOf(ref ApplierClaimRef, applied string, attempted []string,
+	view *treeView,
+) applyScope {
+	claim := w.claimNamed(ref)
+	applier, observed := w.observedApplier(claim)
 	if !observed {
 		return unobservedScope(ref)
 	}
-	before, why := w.appliedGraph(view, applied)
-	if why != "" {
+	if why := appliesOnItsOwn(claim); why != "" {
 		return applyScope{name: ref.String(), all: why}
 	}
-	return scopeOverGraphs(ref.String(), applier, view.graph, before)
+	if applied == "" {
+		applied = claimAppliedRevision(claim)
+	}
+	graphs := []*depgraph.Graph{view.graph}
+	for _, revision := range append([]string{applied}, attempted...) {
+		before, why := w.appliedGraph(view, revision)
+		if why != "" {
+			return applyScope{name: ref.String(), all: why}
+		}
+		graphs = append(graphs, before)
+	}
+	return scopeOverGraphs(ref.String(), applier, graphs...)
+}
+
+// claimConditionInControl is an applier claim's InControl condition, which its reconciler sets
+// (applier.ApplierClaimConditionInControl; the applier package imports this one).
+const claimConditionInControl = "InControl"
+
+// appliesOnItsOwn says why the applier a claim holds may apply without being asked: the claim reports
+// it does not hold it (InControl not True). Empty while it holds it, or reports nothing.
+func appliesOnItsOwn(claim configv1alpha3.ApplierClaim) string {
+	cond := meta.FindStatusCondition(*claim.StatusConditions(), claimConditionInControl)
+	if cond == nil || cond.Status == metav1.ConditionTrue {
+		return ""
+	}
+	return fmt.Sprintf("its applier claim does not hold the applier (InControl %s, %s), which applies on its own",
+		cond.Status, cond.Reason)
+}
+
+// claimAppliedRevision is the revision a claim last read its applier as having applied, "" when it
+// read none.
+func claimAppliedRevision(claim configv1alpha3.ApplierClaim) string {
+	switch c := claim.(type) {
+	case *configv1alpha3.FluxClaim:
+		if c.Status.Source != nil {
+			return c.Status.Source.AppliedRevision
+		}
+	case *configv1alpha3.ArgoCDClaim:
+		if c.Status.Source != nil {
+			return c.Status.Source.AppliedRevision
+		}
+	}
+	return ""
 }
 
 // unobservedScope is the scope of an applier its claim has not observed: everything.
@@ -372,7 +426,8 @@ func scopeOverGraphs(name string, applier depgraph.Applier, graphs ...*depgraph.
 
 // appliedGraph is the graph of the commit an applier's revision names, as a candidate of the
 // checkout's view: the view with every path that differs between that commit and the checkout's
-// HEAD as the commit holds it. Nil when it is HEAD; why says why it cannot be read.
+// HEAD as the commit holds it. Nil when it is HEAD, or holds HEAD's tree; why says why it cannot be
+// read.
 func (w *BranchWorker) appliedGraph(view *treeView, revision string) (*depgraph.Graph, string) {
 	commit := revisionCommit(revision)
 	if commit == "" {

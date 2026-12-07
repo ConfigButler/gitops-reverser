@@ -372,6 +372,11 @@ spec:
                   an eligible GitTarget names this ArgoCDClaim, and that GitTarget must write
                   the repository it syncs, on the branch its targetRevision names.
                 properties:
+                  appliedRevision:
+                    description: |-
+                      AppliedRevision is the revision the Application's last sync applied,
+                      its status.operationState.syncResult.revision, as last read.
+                    type: string
                   path:
                     description: |-
                       Path is the Application's spec.source.path as written: the folder of the

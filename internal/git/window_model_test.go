@@ -68,7 +68,9 @@ import (
 // targets stay open side by side, and a write of one target never closes the other's windows by itself.
 // A write planned while the checkout does not hold every decided write touches its whole folder, and
 // depends on every other window of its GitTarget. Every push from outside, apply, resync and
-// restructuring stays in team-a's folder.
+// restructuring stays in team-a's folder. A push from outside edits an object's document, adds one,
+// moves one into another's file, or removes one as a person does: its file goes with its last
+// document, and the file's resources: entry with it.
 //
 // In the two-target profile the applier is one the graph binds: clusters/kind/sync.yaml declares the
 // Kustomization team-a's claim holds, and the claim observed it applying this repository, at ./team-a,
@@ -587,6 +589,7 @@ const (
 	reachFlushSpares       = "an apply's flush that leaves a window open"
 	reachHintOverLocal     = "a push hint while a commit of the worker's own waits to be published"
 	reachCoalesced         = "two pushes from outside reported as one"
+	reachRemovedOutside    = "a push from outside removes an object"
 	reachSharedCloses      = "a push to team-a's folder that closes team-b's window (a shared applier)"
 	reachFlushPrunes       = "an apply's flush that closes a window only the tree applied last holds"
 	reachFlushRechecks     = "an apply's flush that looks again at the windows it spared after a replay"
@@ -2387,6 +2390,9 @@ func (r *windowModelRun) foreign() {
 			continue
 		}
 		obj := modelObjects[r.rng.Intn(len(modelObjects))]
+		if r.rng.Intn(100) < modelRemovals && r.removeOutside(obj) {
+			continue
+		}
 		r.values++
 		value := "outside" + strconv.Itoa(r.values)
 		r.notef("outside push %s=%q", obj, value)
@@ -2395,6 +2401,24 @@ func (r *windowModelRun) foreign() {
 		r.m.foreignUnseen = true
 	}
 	r.report()
+}
+
+// modelRemovals is the percentage of pushes from outside that remove an object's document.
+const modelRemovals = 20
+
+// removeOutside pushes, from outside, the removal of obj's document, as a person removes it: the file
+// goes with its last document, and its resources: entry with the file. It reports whether the remote
+// held obj.
+func (r *windowModelRun) removeOutside(obj string) bool {
+	paths := r.m.remote.set(obj, "")
+	if len(paths) == 0 {
+		return false
+	}
+	r.notef("outside push removes %s", obj)
+	r.pushFromOutside(r.m.remote, paths, "outside: remove "+obj)
+	r.m.foreignUnseen = true
+	r.m.reached(reachRemovedOutside)
+	return true
 }
 
 // report delivers a Git host's report of the pushes from outside. In the two-target profile it goes
@@ -3294,7 +3318,7 @@ func envInt(name string, fallback int) int {
 var reachFloors = []string{
 	reachShutdown, reachFlush, reachHint, reachAttachNext, reachReaches, reachPathConflict, reachFailedPush,
 	reachCooldown, reachRetryWait, reachDeferred, reachReplay, reachPressure, reachApplyWaits, reachRestart,
-	reachOverdue, reachStaleApply,
+	reachOverdue, reachStaleApply, reachRemovedOutside,
 }
 
 // keyedReachFloors are the situations the keyed search must reach across its seeds.
@@ -3307,6 +3331,7 @@ var targetsReachFloors = []string{
 	reachTwoTargets, reachConflictInTarget, reachUnknownBeside, reachFirstCommitBeside, reachPathConflict,
 	reachShutdown, reachFlush, reachUnplannedInFolder, reachResyncBeside, reachHintSpares, reachFlushSpares,
 	reachHintOverLocal, reachCoalesced, reachSharedCloses, reachFlushRechecks, reachRecheckCloses,
+	reachRemovedOutside, reachFlushPrunes,
 }
 
 // TestWindowModel_TwoGitTargetsFollowTheReferenceModel runs the two-target profile through a worker and
@@ -3336,10 +3361,6 @@ func TestWindowModel_TwoGitTargetsFollowTheReferenceModel(t *testing.T) {
 	for _, what := range targetsReachFloors {
 		t.Logf("reached %d times: %s", reach[what], what)
 	}
-	// Pushes from outside never remove a document, so only a delete of the worker's own, published
-	// after the last apply, leaves the tree applied last holding what the checkout does not: rare,
-	// and logged. The worker's tests and the window pair model pin the shape.
-	t.Logf("reached %d times: %s", reach[reachFlushPrunes], reachFlushPrunes)
 	if t.Failed() || seeds < defaultSeeds || steps < 60 {
 		return
 	}

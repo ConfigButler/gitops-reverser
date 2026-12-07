@@ -5,6 +5,7 @@ package git
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -290,6 +291,11 @@ type applierState struct {
 	// reported it, recovered on restart from the applier claim's status.operation. A converge of the commit
 	// it names asks nothing.
 	appliedRevision string
+	// attempted is the revisions an operation that ran and did not succeed may have applied in part
+	// since: the commit it was asked for, and the revision the applier reported. The next one that
+	// succeeds clears them. A flush reads what they hold as well (flushScopeOf): a pruning apply
+	// deletes what the applier applied last, whichever apply that was.
+	attempted []string
 	// inflight is the attempt whose report has not ended it yet. While it is out, nothing else is
 	// sent to this applier: a reason that becomes pending meanwhile waits for it.
 	inflight *inflightAttempt
@@ -822,7 +828,7 @@ func (l *branchWorkerEventLoop) applyScopes(due []*applierState) ([]applyScope, 
 	}
 	scopes := make([]applyScope, 0, len(due))
 	for _, state := range due {
-		s := l.w.flushScopeOf(state.ref.ApplierClaim, state.appliedRevision, view)
+		s := l.w.flushScopeOf(state.ref.ApplierClaim, state.appliedRevision, state.attempted, view)
 		if s.all != "" {
 			return nil, fmt.Sprintf("what %s applies is not known: %s", s.name, s.all)
 		}
@@ -848,19 +854,28 @@ func (l *branchWorkerEventLoop) endFlush() {
 }
 
 // recordUnpublishedEdits records in the window of an attempt being sent the edits its commit does
-// not hold, which the apply may overwrite: those decided after the flush mark, and the live events
-// held for a GitTarget's render fidelity. Every live event of a held GitTarget is held, in order, so
-// the last one held of an object is its last accepted version.
+// not hold, which the apply may overwrite: those decided after the flush mark, the live events held
+// for a GitTarget's render fidelity, and the edits of the commit windows still open, which the flush
+// left open because the tip it checked does not apply them. They are recorded for every GitTarget,
+// not only the applier's: the revision the applier applies may be newer than the tip it is sent for,
+// and hold more (judgeBeyondTargets). Every live event of a held GitTarget is held, in order, so the
+// last one held of an object is its last accepted version.
 func (l *branchWorkerEventLoop) recordUnpublishedEdits(state *applierState) {
-	for _, target := range state.targets {
-		for key, at := range l.flushEdits[target.ref] {
+	for _, edits := range l.flushEdits {
+		for key, at := range edits {
 			state.window.recordEdit(key, at)
 		}
-		if held := l.held[target.ref]; held != nil {
-			for _, h := range held.events {
-				state.window.recordEdit(objectKey(h.event.Identifier), h.event.LastFieldManagedAt)
-				l.keepAccepted(h.event)
-			}
+	}
+	for _, held := range l.held {
+		for _, h := range held.events {
+			state.window.recordEdit(objectKey(h.event.Identifier), h.event.LastFieldManagedAt)
+			l.keepAccepted(h.event)
+		}
+	}
+	for _, window := range l.windows.all() {
+		for _, event := range window.orderedEvents() {
+			state.window.recordEdit(objectKey(event.Identifier), event.LastFieldManagedAt)
+			l.keepAccepted(event)
 		}
 	}
 }
@@ -951,6 +966,10 @@ func (l *branchWorkerEventLoop) listApplier(ref ApplierRef, named []branchTarget
 	state := l.appliers[ref]
 	if state == nil {
 		state = &applierState{ref: ref, named: map[k8stypes.UID]bool{}, appliedRevision: lastApplied(named)}
+		recorded, _ := recordedStatus(&applierState{targets: named})
+		if recorded != nil && recorded.Phase == v1alpha3.ApplyOperationFailed {
+			state.noteAttempted(recorded.Commit, recorded.AppliedRevision)
+		}
 		l.appliers[ref] = state
 	}
 	state.targets = named
@@ -958,6 +977,19 @@ func (l *branchWorkerEventLoop) listApplier(ref ApplierRef, named []branchTarget
 		if !state.named[target.uid] {
 			state.named[target.uid], state.converge, state.lag = true, true, false
 		}
+	}
+}
+
+// noteAttempted records the revisions an operation that ran and did not succeed may have applied:
+// the commit it was asked for, and the revision the applier reported, each once.
+func (s *applierState) noteAttempted(revisions ...string) {
+	for _, revision := range revisions {
+		commit := revisionCommit(revision)
+		if commit == "" || revisionNamesCommit(s.appliedRevision, commit) ||
+			slices.ContainsFunc(s.attempted, func(r string) bool { return revisionNamesCommit(r, commit) }) {
+			continue
+		}
+		s.attempted = append(s.attempted, revision)
 	}
 }
 
@@ -1121,7 +1153,7 @@ func (l *branchWorkerEventLoop) settleApplyResults(now time.Time) {
 		l.settleWindowOf(state, attempt, res.Outcome, now)
 		switch res.Outcome {
 		case ApplySucceeded:
-			state.failures, state.retryAt = 0, time.Time{}
+			state.failures, state.retryAt, state.attempted = 0, time.Time{}, nil
 			state.appliedRevision = res.AppliedRevision
 			if state.appliedRevision == "" && state.operation != nil {
 				state.appliedRevision = state.operation.Commit
@@ -1144,19 +1176,31 @@ func (l *branchWorkerEventLoop) settleApplyResults(now time.Time) {
 		case ApplyFailed, ApplyRequestFailed, ApplyRejected, ApplyDropped:
 		case ApplyRequested, ApplyRunning, ApplySettling, ApplyUnresolved:
 		}
-		state.failures++
-		state.retryAt = now.Add(applierRetryDelay(state.failures, res.Outcome == ApplyRejected))
-		l.restoreAttempt(state, attempt)
-		l.retrySaves(attempt.saves, errString(res.Err))
-		l.lookIfSourceMoved(state, res)
-		message := "An apply attempt did not deliver; deciding it again after its backoff"
-		if res.Outcome == ApplyFailed {
-			message = "The applier did not complete the apply; deciding it again after its backoff"
-		}
-		l.w.Log.Info(message,
-			"branch", l.w.Branch, "applier", state.ref.String(), "outcome", string(res.Outcome),
-			"failures", state.failures, "retryIn", state.retryAt.Sub(now), "error", errString(res.Err))
+		l.settleApplyFailure(state, attempt, res, now)
 	}
+}
+
+// settleApplyFailure settles an attempt that ended without succeeding and was not only stale: it gives back
+// what the attempt carried, and its applier waits out its backoff. An operation that ran may have
+// applied part of its commit, which the next flush reads (attempted).
+func (l *branchWorkerEventLoop) settleApplyFailure(
+	state *applierState, attempt *inflightAttempt, res ApplyResult, now time.Time,
+) {
+	if res.Outcome.Operated() && state.operation != nil {
+		state.noteAttempted(state.operation.Commit, res.AppliedRevision)
+	}
+	state.failures++
+	state.retryAt = now.Add(applierRetryDelay(state.failures, res.Outcome == ApplyRejected))
+	l.restoreAttempt(state, attempt)
+	l.retrySaves(attempt.saves, errString(res.Err))
+	l.lookIfSourceMoved(state, res)
+	message := "An apply attempt did not deliver; deciding it again after its backoff"
+	if res.Outcome == ApplyFailed {
+		message = "The applier did not complete the apply; deciding it again after its backoff"
+	}
+	l.w.Log.Info(message,
+		"branch", l.w.Branch, "applier", state.ref.String(), "outcome", string(res.Outcome),
+		"failures", state.failures, "retryIn", state.retryAt.Sub(now), "error", errString(res.Err))
 }
 
 // lookIfSourceMoved takes an applier's source holding another commit than the tip the worker knows
