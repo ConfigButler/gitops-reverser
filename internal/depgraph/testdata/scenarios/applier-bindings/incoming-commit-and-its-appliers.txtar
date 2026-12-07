@@ -1,0 +1,140 @@
+A commit arriving from the remote affects the appliers whose deployers it reaches
+Two claims hold team-a and team-b, each applying its own folder; team-a's overlay renders a base
+outside it. A third Kustomization, infra, is held by no claim, and a fourth the tree does not
+declare. A commit to team-b's folder affects team-b alone of the held ones. A commit that adds an
+object to team-a's overlay affects team-a, whose scope then holds the new object and the base it
+renders. A commit to a file nothing applies affects no held applier. The unheld infra, which
+applies every revision the moment it arrives, and the undeclared applier, which nothing can say
+anything about, are affected by every commit.
+-- options --
+self: https://example.org/self.git
+applier: Kustomization flux-system/team-a path=./apps/team-a
+applier: Kustomization flux-system/team-b path=./apps/team-b
+applier: Kustomization flux-system/infra path=./infra unheld
+applier: Kustomization flux-system/elsewhere unheld
+-- expect --
+affected: Kustomization flux-system/team-b yes
+affected: Kustomization flux-system/team-a no
+affected: Kustomization flux-system/infra yes
+affected: Kustomization flux-system/elsewhere unknown
+overwrites: Kustomization flux-system/team-b doc:apps/team-b/api.yaml
+-- expect 2 --
+affected: Kustomization flux-system/team-a yes
+affected: Kustomization flux-system/team-b no
+overwrites: Kustomization flux-system/team-a doc:apps/base/web.yaml
+overwrites: Kustomization flux-system/team-a doc:apps/team-a/extra.yaml
+-- expect 3 --
+affected: Kustomization flux-system/team-a no
+affected: Kustomization flux-system/team-b no
+affected: Kustomization flux-system/infra yes
+affected: Kustomization flux-system/elsewhere unknown
+-- clusters/prod/sync.yaml --
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: self
+  namespace: flux-system
+spec:
+  url: https://example.org/self.git
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: team-a
+  namespace: flux-system
+spec:
+  path: ./apps/team-a
+  sourceRef:
+    kind: GitRepository
+    name: self
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: team-b
+  namespace: flux-system
+spec:
+  path: ./apps/team-b
+  sourceRef:
+    kind: GitRepository
+    name: self
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: infra
+  namespace: flux-system
+spec:
+  path: ./infra
+  sourceRef:
+    kind: GitRepository
+    name: self
+-- apps/base/web.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: web
+  namespace: team-a
+data:
+  color: blue
+-- apps/base/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - web.yaml
+-- apps/team-a/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../base
+-- apps/team-b/api.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: api
+  namespace: team-b
+data:
+  color: blue
+-- infra/namespaces.yaml --
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: team-a
+-- notes/plan.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: plan
+  namespace: default
+data:
+  step: one
+-- commit: apps/team-b/api.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: api
+  namespace: team-b
+data:
+  color: green
+-- commit 2: apps/team-a/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../base
+  - extra.yaml
+-- commit 2: apps/team-a/extra.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: extra
+  namespace: team-a
+data:
+  color: red
+-- commit 3: notes/plan.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: plan
+  namespace: default
+data:
+  step: two

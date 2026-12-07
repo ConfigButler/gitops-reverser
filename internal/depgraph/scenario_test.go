@@ -48,7 +48,14 @@ import (
 //	                           <ns>/<name> <folder> Applied|NotApplied|Unknown"; and about what a
 //	                           deployer substitutes: "predicted: <file> <Kind>/<name> yes|no"
 //	                           (AppliedOf predicts every deployer that applies the document, or
-//	                           not)
+//	                           not); and about what the commit, as one arriving from the remote,
+//	                           does to an applier of the options: "affected: <Kind> <ns>/<name>
+//	                           yes|no|unknown" and "overwrites: <Kind> <ns>/<name> <a substring
+//	                           of a node of its apply scope>"
+//
+// Every commit is also checked as an incoming one against the output model: an output that
+// changes, deployed by a deployer an applier binds, is applied by an affected applier whose
+// scope overwrites the object.
 
 // scenario is one parsed scenario file.
 type scenario struct {
@@ -74,6 +81,8 @@ type scenarioExpect struct {
 	bound, unbound, applies []string
 	// predicted is about what AppliedOf predicts, each line as written.
 	predicted []string
+	// affected and overwrites are about what Incoming says of an applier, each line as written.
+	affected, overwrites []string
 }
 
 // parseScenario reads one scenario file.
@@ -167,6 +176,7 @@ func parseExpect(text string) (scenarioExpect, error) {
 		lists := map[string]*[]string{
 			"changed": &e.changed, "unchanged": &e.unchanged, "unreached": &e.unreached,
 			"bound": &e.bound, "unbound": &e.unbound, "applies": &e.applies, "predicted": &e.predicted,
+			"affected": &e.affected, "overwrites": &e.overwrites,
 		}
 		switch {
 		case !ok:
@@ -235,6 +245,7 @@ func runScenario(sc scenario) ([]string, []commitResult) {
 		problems = append(problems, checkExpect(n, c.expect, s, len(gaps) > 0)...)
 		problems = append(problems, checkBindings(n, c.expect, gAfter)...)
 		problems = append(problems, checkPredictions(n, c.expect, gAfter, after)...)
+		problems = append(problems, checkIncoming(n, c.expect, Incoming(settledReach, g, gAfter), s.changed)...)
 		g, files, before = gAfter, afterFiles, after
 	}
 	return problems, results
@@ -589,3 +600,90 @@ func scenarioReport(scenarios []scenario, results [][]commitResult) []byte {
 
 // scenarioFiles turns a scenario's tree into files, for the other tests that play scenarios.
 func scenarioFiles(tree map[string]string) []manifestedit.FileContent { return coverageFiles(tree) }
+
+// checkIncoming checks the commit's "affected:" and "overwrites:" lines against what Incoming says
+// of the commit as one arriving from the remote, and every changed output a bound deployer deploys
+// against the output model: the applier binding that deployer is affected, and its scope overwrites
+// the object.
+func checkIncoming(n int, e scenarioExpect, incoming []IncomingApplier, changed []string) []string {
+	var out []string
+	find := func(kind, ref string) (IncomingApplier, bool) {
+		ns, name, _ := strings.Cut(ref, "/")
+		for _, in := range incoming {
+			if in.Applier.Kind == kind && in.Applier.Namespace == ns && in.Applier.Name == name {
+				return in, true
+			}
+		}
+		return IncomingApplier{}, false
+	}
+	for _, line := range e.affected {
+		fields := strings.Fields(line)
+		in, ok := find(fields[0], fields[1])
+		if got := affectedAnswer(in, ok); got != fields[2] {
+			out = append(out, fmt.Sprintf("commit %d: expected %s %s affected %s; it is %s (%s)", n, fields[0],
+				fields[1], fields[2], got, in.Why))
+		}
+	}
+	for _, line := range e.overwrites {
+		fields := strings.Fields(line)
+		in, _ := find(fields[0], fields[1])
+		nodes := sortedKeys(in.Scope.Nodes)
+		if !slices.ContainsFunc(nodes, func(k string) bool { return strings.Contains(k, fields[2]) }) {
+			out = append(out, fmt.Sprintf("commit %d: expected %s %s to overwrite a node matching %q; its scope is %v",
+				n, fields[0], fields[1], fields[2], nodes))
+		}
+	}
+	return append(out, incomingAgainstModel(n, incoming, changed)...)
+}
+
+// affectedAnswer is what an "affected:" line says of an applier Incoming answered for: yes, no or
+// unknown.
+func affectedAnswer(in IncomingApplier, found bool) string {
+	switch {
+	case !found:
+		return "not an applier of the options"
+	case len(in.Unknown) > 0:
+		return "unknown"
+	case in.Affected:
+		return "yes"
+	}
+	return "no"
+}
+
+// incomingAgainstModel lists every changed output a deployer deploys whose applier, bound and
+// proven, Incoming does not affect with a scope that overwrites the object.
+func incomingAgainstModel(n int, incoming []IncomingApplier, changed []string) []string {
+	var out []string
+	for _, key := range changed {
+		dep, identity, ok := deployedOutput(key)
+		if !ok {
+			continue
+		}
+		for _, in := range incoming {
+			if !in.boundTo(dep) || len(in.Unknown) > 0 {
+				continue
+			}
+			if !in.Affected || in.Scope.Overwrites(identity) == "" {
+				out = append(out, fmt.Sprintf("commit %d: %s changes, and %s %s/%s, which applies it, is affected %t "+
+					"with a scope that does not overwrite it", n, key, in.Applier.Kind, in.Applier.Namespace,
+					in.Applier.Name, in.Affected))
+			}
+		}
+	}
+	return out
+}
+
+// deployedOutput reads the deployer node and the object identity off an output key of a deployed
+// object, "deployed:<chain>|<Kind.group>|<namespace>|<name>".
+func deployedOutput(key string) (string, string, bool) {
+	rest, ok := strings.CutPrefix(key, "deployed:")
+	if !ok {
+		return "", "", false
+	}
+	parts := strings.Split(rest, "|")
+	if len(parts) <= identityParts {
+		return "", "", false
+	}
+	return string(KindDeployer) + ":" + strings.Join(parts[:len(parts)-identityParts], "|"),
+		strings.Join(parts[len(parts)-identityParts:], "|"), true
+}

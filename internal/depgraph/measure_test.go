@@ -243,6 +243,46 @@ func TestMeasureGraph(t *testing.T) {
 		t.Logf("traced origins: multiDoc=%t, 50 apps of 5 ConfigMaps: build %s", multiDoc,
 			time.Since(start).Round(time.Millisecond))
 	}
+	t.Log("An incoming value edit, with every staging Kustomization observed as an applier:")
+	t.Log("| Apps | Appliers | Candidate | Settle | Incoming | Affected | Scope of the affected |")
+	t.Log("| --- | --- | --- | --- | --- | --- | --- |")
+	for _, apps := range measureSizes(t) {
+		t.Log(measureIncomingRow(apps, measureRepo(apps, 5, false)))
+	}
+}
+
+// measureIncomingRow times what inspecting one incoming value edit costs the graph: the candidate of
+// the tree after it, Settle over both, and Incoming over every observed applier.
+func measureIncomingRow(apps int, files []manifestedit.FileContent) string {
+	opts := measureOptions()
+	for a := range apps {
+		app := fmt.Sprintf("app-%03d", a)
+		opts.Appliers = append(opts.Appliers, Applier{Kind: "Kustomization", Namespace: "flux-system", Name: app,
+			Path: "./apps/" + app + "/staging", Held: true})
+	}
+	g := New(files, opts)
+	after := oneValueChange(files)
+	changes := Diff(files, after)
+	start := time.Now()
+	cand := g.Candidate(changes)
+	candidate := time.Since(start)
+	changed := g.ChangedNodes(changes)
+	start = time.Now()
+	reached, _, _ := Settle(changed, g, cand)
+	settleTook := time.Since(start)
+	start = time.Now()
+	answers := Incoming(reached, g, cand)
+	incoming := time.Since(start)
+	affected, scope := 0, 0
+	for _, a := range answers {
+		if a.Affected {
+			affected++
+			scope += len(a.Scope.Nodes)
+		}
+	}
+	return fmt.Sprintf("| %d | %d | %s | %s | %s | %d | %d nodes |", apps, len(opts.Appliers),
+		candidate.Round(time.Microsecond), settleTook.Round(time.Microsecond), incoming.Round(time.Microsecond),
+		affected, scope)
 }
 
 // deployerEdit changes one deployer in the file that declares every app's deployer of a cluster.

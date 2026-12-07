@@ -336,6 +336,15 @@ const (
 	// faultNodesUnderSkipsDocuments leaves the documents out of what a change under a folder
 	// changes.
 	faultNodesUnderSkipsDocuments = "nodes-under-skips-documents"
+	// faultScopeWithoutProducers leaves the documents and rendered objects that become what an
+	// applier applies out of its apply scope.
+	faultScopeWithoutProducers = "scope-without-producers"
+	// faultIncomingBeforeOnly binds an applier an incoming change affects in the tree before the
+	// change alone.
+	faultIncomingBeforeOnly = "incoming-before-only"
+	// faultUnheldOnlyWhenReached affects an applier no claim holds only when the change reaches a
+	// deployer it binds.
+	faultUnheldOnlyWhenReached = "unheld-only-when-reached"
 )
 
 // The reasons of the gaps that say a kustomization's declaration is not known.

@@ -80,6 +80,13 @@ func faultCases() []faultCase {
 		{[]string{faultFolderByDeclaration},
 			"a folder that declares a deployer, or holds what it reads, is not a folder it applies"},
 
+		// What a commit arriving from the remote does to the appliers.
+		{[]string{faultScopeWithoutProducers},
+			"an applier's apply overwrites the documents and rendered objects that become what it applies"},
+		{[]string{faultIncomingBeforeOnly},
+			"an incoming change affects an applier, and its scope, in the tree after the change as well"},
+		{[]string{faultUnheldOnlyWhenReached}, "an applier no claim holds is affected by every incoming change"},
+
 		// What a deployer lands, predicted for the writer's token fence.
 		{[]string{faultSourcesPredicted},
 			"a variable a substituteFrom source supplies is the cluster's, not predicted from the tree"},
