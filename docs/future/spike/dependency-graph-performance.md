@@ -108,14 +108,16 @@ allocation; an update now inserts in place into a list it made itself. Before th
 files retained 443 MB and allocated 12.8 GB, and 20,000 files did not build in a 12 GiB container.
 
 [The worker's view](../../../internal/git/tree_view_measure_test.go) on the path production takes,
-built from a Git repository's objects and index, whose tree holds no substitution tokens:
+built from a Git repository's objects and index. The tree is the one above without substitution:
+each cluster declares the `GitRepository` its `Kustomization`s name, at the worker's own URL, so
+every deployer is bound and builds.
 
 | Files | First view | Retained heap | Edit caught up | Index unchanged | Scan of one app |
 | --- | --- | --- | --- | --- | --- |
-| 2,002 | 1.2 s | 47 MB | 5 ms | 1 ms | 169 µs |
-| 20,002 | 22.8 s | 480 MB | 27 ms | 11 ms | 1.3 ms |
+| 2,006 | 1.4 s | 70 MB | 6 ms | 1 ms | 173 µs |
+| 20,006 | 25.1 s | 708 MB | 34 ms | 13 ms | 1.4 ms |
 
-Comparing the index with the view and listing a folder's files still scan the whole tree: 11 ms and
+Comparing the index with the view and listing a folder's files still scan the whole tree: 13 ms and
 about 1 ms at 20,000 files.
 
 ## How an update takes pieces over

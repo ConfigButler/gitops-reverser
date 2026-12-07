@@ -44,6 +44,9 @@ func TestMeasureCheckoutView(t *testing.T) {
 	}
 }
 
+// measureSelfURL is the URL of the measured worker's repository.
+const measureSelfURL = "https://example.org/monorepo.git"
+
 func measureCheckoutView(t *testing.T, apps int) string {
 	t.Helper()
 	worktree := newWorktreeForTest(t)
@@ -59,17 +62,18 @@ func measureCheckoutView(t *testing.T, apps int) string {
 	repo, err := gogit.PlainOpen(root)
 	require.NoError(t, err)
 
-	w := &BranchWorker{repo: RepoIdentity{URL: "https://example.org/monorepo.git"}}
+	w := &BranchWorker{repo: RepoIdentity{URL: measureSelfURL}}
 	runtime.GC()
 	var before runtime.MemStats
 	runtime.ReadMemStats(&before)
 	start := time.Now()
-	_, err = w.checkoutView(repo)
+	view, err := w.checkoutView(repo)
 	require.NoError(t, err)
 	first := time.Since(start)
 	runtime.GC()
 	var held runtime.MemStats
 	runtime.ReadMemStats(&held)
+	require.Empty(t, view.graph.Gaps(), "every Kustomization of the measured tree is bound and builds")
 
 	edited := "apps/app-000/base/cm-0.yaml"
 	require.NoError(t, os.WriteFile(filepath.Join(root, edited),
@@ -77,7 +81,7 @@ func measureCheckoutView(t *testing.T, apps int) string {
 	_, err = worktree.Add(edited)
 	require.NoError(t, err)
 	start = time.Now()
-	view, err := w.checkoutView(repo)
+	view, err = w.checkoutView(repo)
 	require.NoError(t, err)
 	edit := time.Since(start)
 
@@ -97,10 +101,18 @@ func measureCheckoutView(t *testing.T, apps int) string {
 }
 
 // measureTree is the measured repository: apps apps, nine files each, and four files per cluster.
+// Each cluster declares the GitRepository its Kustomizations name, at measureSelfURL, as Flux's
+// bootstrap does, so every Kustomization is bound and its build is part of what is measured.
 func measureTree(apps int) plannedTree {
 	const kust = "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\n"
 	tree := plannedTree{}
 	for _, env := range []string{"staging", "production"} {
+		tree["clusters/"+env+"/flux-system/kustomization.yaml"] = []byte(kust + "resources: [sync.yaml]\n")
+		tree["clusters/"+env+"/flux-system/sync.yaml"] = []byte("apiVersion: source.toolkit.fluxcd.io/v1\n" +
+			"kind: GitRepository\nmetadata:\n  name: flux-system\n  namespace: flux-system\nspec:\n  url: " +
+			measureSelfURL + "\n---\napiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\n" +
+			"metadata:\n  name: flux-system\n  namespace: flux-system\nspec:\n  path: ./clusters/" + env +
+			"\n  sourceRef:\n    kind: GitRepository\n    name: flux-system\n")
 		var deployers []string
 		for a := range apps {
 			app := fmt.Sprintf("app-%03d", a)
@@ -109,7 +121,7 @@ func measureTree(apps int) plannedTree {
 				"\n  sourceRef:\n    kind: GitRepository\n    name: flux-system\n  targetNamespace: "+app+"-"+env+"\n")
 		}
 		tree["clusters/"+env+"/apps.yaml"] = []byte(strings.Join(deployers, "---\n"))
-		tree["clusters/"+env+"/kustomization.yaml"] = []byte(kust + "resources: [apps.yaml]\n")
+		tree["clusters/"+env+"/kustomization.yaml"] = []byte(kust + "resources: [flux-system, apps.yaml]\n")
 	}
 	for a := range apps {
 		app := fmt.Sprintf("app-%03d", a)
