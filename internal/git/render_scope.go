@@ -43,6 +43,9 @@ type renderScopeResult struct {
 	writeSubdir string
 	// view is the tree the scan was read from. The store takes its builds from it.
 	view *treeView
+	// readsKnown says every build of the folder succeeded, so scan holds everything they read. A
+	// failed build stopped reading at its error, and may read any file of the tree after it.
+	readsKnown bool
 }
 
 // builds is where the store of this scope takes its builds from: the view's renderer, anchored at
@@ -51,7 +54,14 @@ func (r renderScopeResult) builds() manifestanalyzer.Builds {
 	if r.view == nil {
 		return nil
 	}
-	return r.view.builds(r.renderBase)
+	return r.view.builds(r.renderBase, r.ignored)
+}
+
+// ignored reports a file of the tree, slash from its root, that the folder's .gittargetignore
+// excludes. The matcher is relative to spec.path.
+func (r renderScopeResult) ignored(file string) bool {
+	base := cleanSlash(path.Join(r.renderBase, r.writeSubdir))
+	return r.scan.Ignore != nil && pathWithin(file, base) && r.scan.Ignore.Match(relUnder(base, file), false)
 }
 
 // scanRenderScope resolves the read scope of the GitTarget subtree at base (slash-relative
@@ -62,6 +72,7 @@ func (r renderScopeResult) builds() manifestanalyzer.Builds {
 // from OUTSIDE spec.path, and re-keys the whole set relative to their common ancestor. A subtree
 // that reads no out-of-scope file returns the plain scan.
 func scanRenderScope(v *treeView, base string) (renderScopeResult, error) {
+	base = cleanSlash(base)
 	if link := v.linkAbove(base); link != "" {
 		return renderScopeResult{}, symlinkRefusal(base, linkAboveError(base, link))
 	}
@@ -70,7 +81,7 @@ func scanRenderScope(v *treeView, base string) (renderScopeResult, error) {
 		return renderScopeResult{}, err
 	}
 
-	readFiles := v.readScope(base, specScan.YAMLFiles)
+	readFiles, readsKnown := v.readScope(base, specScan.YAMLFiles)
 	renderBase := base
 	if len(readFiles) > 0 {
 		// renderBase is the lowest ancestor of spec.path and every out-of-scope file the build
@@ -85,14 +96,13 @@ func scanRenderScope(v *treeView, base string) (renderScopeResult, error) {
 		if readErr != nil {
 			return renderScopeResult{}, fmt.Errorf("read %s: %w", f, readErr)
 		}
-		key := relUnder(renderBase, f)
-		// A YAML file joins the documents the store models; any other file is listed, and is
-		// read in when a configMapGenerator names it (below).
-		if path.Ext(f) == ".yaml" || path.Ext(f) == ".yml" {
-			scan.YAMLFiles = append(scan.YAMLFiles, manifestedit.FileContent{Path: key, Content: content})
-		} else {
-			scan.NonYAML = append(scan.NonYAML, key)
-		}
+		// Every file the build read joins the files the store reads, whatever its extension: a
+		// strategic-merge patch named labels.patch is a document the store must see. The ones a
+		// configMapGenerator reads move to its render inputs (below).
+		scan.YAMLFiles = append(
+			scan.YAMLFiles,
+			manifestedit.FileContent{Path: relUnder(renderBase, f), Content: content},
+		)
 	}
 	sortScan(&scan)
 	// The files a configMapGenerator reads move out of the documents the store models into its
@@ -101,7 +111,9 @@ func scanRenderScope(v *treeView, base string) (renderScopeResult, error) {
 		content, held, readErr := v.file(cleanSlash(path.Join(renderBase, rel)))
 		return content, held && readErr == nil
 	})
-	return renderScopeResult{scan: scan, renderBase: renderBase, writeSubdir: writeSubdir, view: v}, nil
+	return renderScopeResult{
+		scan: scan, renderBase: renderBase, writeSubdir: writeSubdir, view: v, readsKnown: readsKnown,
+	}, nil
 }
 
 // rekeyScan lifts a spec.path-relative scan into render coordinates by prefixing every

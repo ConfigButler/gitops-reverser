@@ -301,6 +301,15 @@ func fallbackCases() []fallbackCase {
 	brokenGarbled := queryTree()
 	brokenGarbled["apps/broken/kustomization.yaml"] = coverageKustomization + "resources: [missing.yaml, ../garbled]\n"
 	brokenGarbled["apps/garbled/kustomization.yaml"] = "resources: {not: a list}\n"
+	brokenMissing := queryTree()
+	brokenMissing["apps/broken/kustomization.yaml"] = coverageKustomization + "resources: [../shared/new.yaml]\n"
+	brokenMissingDir := queryTree()
+	brokenMissingDir["apps/broken/kustomization.yaml"] = coverageKustomization + "resources: [../shared]\n"
+	brokenGenerator := queryTree()
+	brokenGenerator["apps/broken/kustomization.yaml"] = coverageKustomization +
+		"resources: [missing.yaml]\ngenerators: [gen.yaml]\n"
+	brokenGenerator["apps/broken/gen.yaml"] = "apiVersion: builtin\nkind: ConfigMapGenerator\n" +
+		"metadata:\n  name: gen\nfiles: [../web/staging/replicas.yaml]\n"
 	badVariable := queryTree()
 	badVariable["clusters/staging/apps.yaml"] = queryDeployer("web-staging", "./apps/web/staging",
 		"      bad-name: x\n") + "---\n" + queryDeployer("api", "./apps/api", "")
@@ -331,6 +340,15 @@ func fallbackCases() []fallbackCase {
 		}},
 		{"a failing root that names a garbled kustomization refuses a write into any file", func() string {
 			return expectProof(graph(brokenGarbled).RenderRootsReading("apps/web/staging/replicas.yaml"), false)
+		}},
+		{"a failing root that names a file the tree does not hold yet refuses creating it", func() string {
+			return expectProof(graph(brokenMissing).RenderRootsReading("apps/shared/new.yaml"), false)
+		}},
+		{"a failing root that names a folder the tree does not hold yet refuses creating a file in it", func() string {
+			return expectProof(graph(brokenMissingDir).RenderRootsReading("apps/shared/kustomization.yaml"), false)
+		}},
+		{"a failing root with a generator configuration refuses a write into any file", func() string {
+			return expectProof(graph(brokenGenerator).RenderRootsReading("apps/web/staging/replicas.yaml"), false)
 		}},
 		{"a root failing elsewhere still proves a fan-in of one", func() string {
 			return expectProof(graph(brokenElsewhere).RenderRootsReading("apps/web/staging/replicas.yaml"), true)

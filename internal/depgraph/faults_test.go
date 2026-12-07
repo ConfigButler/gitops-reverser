@@ -86,8 +86,6 @@ func faultCases() []faultCase {
 		{[]string{faultTransformKeyWithoutVars},
 			"Apply reuses what a deployer made of an object only under the same variables"},
 		{[]string{faultParsedByPath}, "Apply reuses a file's documents only while its bytes are the same"},
-		{[]string{faultDyePolicyUnread},
-			"Apply reuses a build's attribution only while a rename chain anywhere in the tree is as it was"},
 		{[]string{faultKeepsRemovedFiles}, "Apply drops the files a change removes"},
 		{[]string{faultEdgeListsInPlace}, "Apply leaves the graph it started from as it was"},
 
@@ -98,6 +96,10 @@ func faultCases() []faultCase {
 			"a failed build reads no more than its kustomizations name: a root failing elsewhere proves nothing"},
 		{[]string{faultUnparseableDeclaresNothing},
 			"a failed build that names a kustomization it cannot parse may read any file"},
+		{[]string{faultOtherInputsReadNothing},
+			"a failed build whose generator configuration may read any file may read the one written"},
+		{[]string{faultMissingNamesNothing},
+			"a failed build that names a file the tree does not hold yet reads it once it is written"},
 		{[]string{faultEveryGapUnknown}, "a gap outside a target's builds leaves its read scope complete"},
 		{[]string{faultRootsIgnoreGaps}, "an edit that reaches a gap renders every root again"},
 	}

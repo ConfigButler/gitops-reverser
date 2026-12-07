@@ -262,7 +262,14 @@ func (b *builder) declFrag(dir string) *frag {
 		f.cross = crossObjectFeatures(raw)
 		for _, r := range kustomizationReads(&kt) {
 			b.buildReads(f, dir, file, buildID, r.entry, r.field)
+			if target := manifestanalyzer.KustomizeEntryPath(dir, r.entry); target != "" &&
+				!manifestanalyzer.IsRemoteKustomizeEntry(r.entry) {
+				_, isBuild := b.s.builds.get(target)
+				f.named = append(f.named, buildRead{entry: target, field: r.field, isBuild: isBuild})
+			}
+			f.opensOther = f.opensOther || opensOtherFiles(r.field)
 		}
+		f.opensOther = f.opensOther || len(kt.HelmCharts) > 0
 		for _, h := range kt.HelmCharts {
 			ext := b.g.node(KindExternal, "helm:"+h.Repo+"/"+h.Name+"@"+h.Version)
 			b.g.edge(ext, buildID, EdgeReads, "helmCharts")
@@ -271,6 +278,12 @@ func (b *builder) declFrag(dir string) *frag {
 			b.g.edge(buildID, buildID, EdgeMayInfluence, "unmodelled: "+strings.Join(features, ","))
 		}
 	})
+}
+
+// opensOtherFiles reports a kustomization field whose files list inputs of their own that the graph
+// does not follow: a generator, transformer or validator configuration may name any file.
+func opensOtherFiles(field string) bool {
+	return field == "generators/transformers" || field == "validators"
 }
 
 // buildRead is one local entry a kustomization reads, with the field that names it. isBuild says
@@ -478,15 +491,6 @@ func (b *builder) readBuild(r *renderResult) {
 	}
 }
 
-// readAttribution records the tree-wide decision the render attribution of a plain build reads
-// besides its files: whether the dye names images (TreeRenderer.DyesImageNames). A kustomization
-// the build never opens decides it.
-func (b *builder) readAttribution() {
-	if !fault(faultDyePolicyUnread) {
-		b.g.read(tokDyesNames, boolValue(b.s.dyesNames))
-	}
-}
-
 // digestsOf is the content digest of every rendered object, in order.
 func digestsOf(objects []manifestanalyzer.RenderedEvidence) []string {
 	out := make([]string, len(objects))
@@ -505,7 +509,6 @@ func (b *builder) render(f *frag, dir string) {
 	r.digests = digestsOf(r.objects)
 	f.res = r
 	b.readBuild(r)
-	b.readAttribution()
 	b.addRecordedReads(buildID, r.reads)
 	if r.err != nil {
 		b.g.gapf(buildID, "build %s fails: %v", dir, r.err)

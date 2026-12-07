@@ -174,9 +174,6 @@ const (
 	tokSelf = "opt:self"
 	// tokTargets is the GitTargets: "opt:targets".
 	tokTargets = "opt:targets"
-	// tokDyesNames is whether the renderer attributes an images: entry's newName, a decision over
-	// every kustomization of the tree: "dye:names".
-	tokDyesNames = "dye:names"
 	// tokAlways is never the same: a piece that reads it is drawn again on every update.
 	tokAlways = "always"
 )

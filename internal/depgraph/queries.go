@@ -100,29 +100,59 @@ func (g *Graph) RenderRootsReading(file string) Answer {
 }
 
 // mayRead reports whether the build of root may read file, from what its kustomization and every
-// kustomization it names declare: one of them names the file, or one of them cannot be read or
-// parsed.
+// kustomization it names declare: one of them names the file, or a directory it is under that the
+// tree does not hold yet; one of them cannot be read or parsed; or one of them names an input whose
+// own reads the graph does not list (a generator, transformer or validator configuration, a Helm
+// chart), which may read any file.
 func (g *Graph) mayRead(root, file string) bool {
 	if fault(faultFailedReadsAnywhere) {
 		return true
 	}
-	buildID := string(KindBuild) + ":" + root
-	declared := append(g.Sources(buildID, EdgeReads, EdgeControlsDiscovery), buildID)
-	for _, n := range declared {
-		if n == string(KindFile)+":"+file {
-			return true
-		}
-		if !fault(faultUnparseableDeclaresNothing) && slices.ContainsFunc(g.st.gaps.at(n), declarationUnknown) {
+	return g.declaresRead(root, file, map[string]bool{})
+}
+
+// declaresRead is mayRead for the build of dir and every build it names, each visited once.
+func (g *Graph) declaresRead(dir, file string, seen map[string]bool) bool {
+	if seen[dir] {
+		return false
+	}
+	seen[dir] = true
+	if !fault(faultUnparseableDeclaresNothing) && g.declarationUnknown(dir) {
+		return true
+	}
+	f := g.st.frags.at(fragDecl + dir)
+	if f == nil || (f.opensOther && !fault(faultOtherInputsReadNothing)) {
+		return true
+	}
+	for _, r := range f.named {
+		if g.namesFile(r, file) || (r.isBuild && g.declaresRead(r.entry, file, seen)) {
 			return true
 		}
 	}
 	return false
 }
 
-// declarationUnknown reports a gap that says what a kustomization names is not known: it cannot be
-// read, or not parsed.
-func declarationUnknown(gap Gap) bool {
-	return strings.Contains(gap.Reason, unparseableKustomization) || strings.Contains(gap.Reason, unreadableContent)
+// namesFile reports an entry that names file: the file itself, or a folder the tree does not hold
+// yet that the file will be in.
+func (g *Graph) namesFile(r buildRead, file string) bool {
+	missing := !r.isBuild && !g.st.files.has(r.entry)
+	if missing && fault(faultMissingNamesNothing) {
+		return false
+	}
+	return r.entry == file || (missing && pathWithin(file, r.entry))
+}
+
+// declarationUnknown reports a build whose kustomization cannot be read or parsed: what it names is
+// not known.
+func (g *Graph) declarationUnknown(dir string) bool {
+	unknown := func(gap Gap) bool {
+		return strings.Contains(gap.Reason, unparseableKustomization) || strings.Contains(gap.Reason, unreadableContent)
+	}
+	if slices.ContainsFunc(g.st.gaps.at(string(KindBuild)+":"+dir), unknown) {
+		return true
+	}
+	file, ok := g.st.builds.get(dir)
+	return ok && slices.ContainsFunc(g.st.gaps.at(string(KindFile)+":"+file), unknown)
 }
 
 // RootsReached is the render roots a change reaches in any of the given graphs: the roots whose

@@ -402,6 +402,7 @@ func (w *BranchWorker) planResyncToWorktree(
 	stats.PruneMode = target.PruneMode
 	// Anchored at renderBase; the write jail (writeSubdir) is enforced inside the flush.
 	changed, err := batch.flush(ctx, worktree, scoped.root, scoped.renderBase)
+	w.takeCommittedView(batch, err)
 	return stats, changed, actions, err
 }
 
@@ -430,6 +431,7 @@ func (w *BranchWorker) applyResyncActionsToWorktree(
 	}
 	stats.PruneMode = target.PruneMode
 	changed, err := batch.flush(ctx, worktree, scoped.root, scoped.renderBase)
+	w.takeCommittedView(batch, err)
 	return stats, changed, err
 }
 

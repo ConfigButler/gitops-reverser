@@ -34,6 +34,9 @@ type treeView struct {
 	// links are the tree's entries that are not regular files, symlinks and submodules, by slash
 	// path. The graph holds no content for them, and the writer never reads or writes through one.
 	links map[string]filemode.FileMode
+	// unheld are the tree's files whose Git path the graph cannot hold as it is: a path with a
+	// backslash, which the graph would read as a separator. A scan names each as foreign content.
+	unheld map[string]struct{}
 }
 
 // checkoutView is the view of the tree the checkout's next commit records: its index, which holds
@@ -54,18 +57,23 @@ func (w *BranchWorker) checkoutView(repo *gogit.Repository) (*treeView, error) {
 	}
 
 	links := map[string]filemode.FileMode{}
+	unheld := map[string]struct{}{}
 	staged := map[string]struct{}{}
 	var changes []depgraph.FileChange
 	for _, e := range idx.Entries {
 		if e.Stage != 0 {
 			return nil, fmt.Errorf("the index holds a merge conflict at %s", e.Name)
 		}
-		if e.Mode != filemode.Regular && e.Mode != filemode.Executable {
+		switch {
+		case e.Mode != filemode.Regular && e.Mode != filemode.Executable:
 			links[e.Name] = e.Mode
+			continue
+		case strings.Contains(e.Name, `\`):
+			unheld[e.Name] = struct{}{}
 			continue
 		}
 		staged[e.Name] = struct{}{}
-		if blob, held := g.Blob(e.Name); !held || blob != e.Hash.String() {
+		if blob, held := g.Blob(e.Name); !held || blob != e.Hash.String() || unread(g, e.Name) {
 			changes = append(changes, depgraph.FileChange{Path: e.Name, Blob: e.Hash.String()})
 		}
 	}
@@ -74,8 +82,25 @@ func (w *BranchWorker) checkoutView(repo *gogit.Repository) (*treeView, error) {
 			changes = append(changes, depgraph.FileChange{Path: p, Removed: true})
 		}
 	}
-	w.view = &treeView{graph: g.Apply(changes), links: links}
+	w.view = &treeView{graph: g.Apply(changes), links: links, unheld: unheld}
 	return w.view, nil
+}
+
+// takeCommittedView makes the view of the tree a flushed batch committed to the index the worker's
+// view, when the batch built one. The next checkoutView then catches up from it by the files whose
+// content it holds by blob instead of from the view before the batch, and the renderer, which goes on
+// with the graph built last, is not built again over the whole tree.
+func (w *BranchWorker) takeCommittedView(batch *writeBatch, flushErr error) {
+	if flushErr == nil && batch.committed != nil {
+		w.view = batch.committed
+	}
+}
+
+// unread reports a file of the graph whose blob could not be read. Naming the blob again reads it
+// again, so a read that failed once is retried at the next view, not kept until the file changes.
+func unread(g *depgraph.Graph, p string) bool {
+	_, _, err := g.File(p)
+	return err != nil
 }
 
 // worktreeView is the checkout view of the repository a worktree belongs to. The caller owns
@@ -162,6 +187,11 @@ func (v *treeView) scanSubtree(base string) (manifestanalyzer.FolderScan, error)
 			entries = append(entries, p)
 		}
 	}
+	for p := range v.unheld {
+		if pathWithin(p, base) {
+			entries = append(entries, p)
+		}
+	}
 	skipped := map[string]bool{}
 	for _, p := range entries {
 		rel := relUnder(base, p)
@@ -183,6 +213,14 @@ func (v *treeView) addEntry(
 	p, rel string,
 	ignore *manifestanalyzer.IgnoreMatcher,
 ) error {
+	if _, ok := v.unheld[p]; ok {
+		scan.NonYAML = append(scan.NonYAML, rel)
+		scan.Foreign = append(
+			scan.Foreign,
+			manifestanalyzer.ForeignEntry{Path: rel, Kind: manifestanalyzer.ForeignFile},
+		)
+		return nil
+	}
 	mode, link := v.links[p]
 	if !link {
 		mode = filemode.Regular
@@ -254,23 +292,40 @@ func (v *treeView) gitTargetIgnore(base string) (
 // opened while building a directory the store builds (manifestanalyzer.RenderTargets), a base,
 // a patch, a component or a generator input. The builds are the view's: the render targets of the
 // tree are already built, and any other is built once, now. Sorted, slash, from the tree root.
-func (v *treeView) readScope(base string, specFiles []manifestedit.FileContent) []string {
+//
+// complete is false when one of the builds fails: kustomize stops reading at its first error, so
+// what it read is not all it reads.
+func (v *treeView) readScope(base string, specFiles []manifestedit.FileContent) ([]string, bool) {
 	read := map[string]struct{}{}
+	complete := true
 	for _, dir := range manifestanalyzer.RenderTargets(specFiles) {
-		for _, f := range v.graph.Render(treeDir(base, dir)).Reads.Files {
+		r := v.graph.Render(treeDir(base, dir))
+		complete = complete && r.Err == nil
+		for _, f := range r.Reads.Files {
 			if !pathWithin(f, base) {
 				read[f] = struct{}{}
 			}
 		}
 	}
-	return sortedKeys(read)
+	return sortedKeys(read), complete
 }
 
-// builds is the view's builds, anchored at renderBase, for a store keyed relative to it.
-func (v *treeView) builds(renderBase string) manifestanalyzer.Builds {
+// builds is the view's builds, anchored at renderBase, for a store keyed relative to it. A build
+// that reads an ignored file fails, naming it: the operator never reads a file its
+// GitTarget's .gittargetignore excludes, so a build that needs one is one it cannot reason about.
+func (v *treeView) builds(renderBase string, ignored func(file string) bool) manifestanalyzer.Builds {
 	return manifestanalyzer.BuildsUnder(renderBase, func(dir string) ([]manifestanalyzer.RenderedEvidence, error) {
 		r := v.graph.Render(dir)
-		return r.Objects, r.Err
+		if r.Err != nil {
+			return nil, r.Err
+		}
+		for _, f := range r.Reads.Files {
+			if ignored != nil && ignored(f) {
+				return nil, fmt.Errorf("build %s reads %s, which %s excludes: an ignored file is never read",
+					dir, f, manifestanalyzer.GitTargetIgnoreFileName)
+			}
+		}
+		return r.Objects, nil
 	})
 }
 

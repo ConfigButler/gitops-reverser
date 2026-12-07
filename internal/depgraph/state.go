@@ -44,9 +44,6 @@ type state struct {
 
 	// rend is the renderer of this lineage of graphs, and which state it renders (rendererSlot).
 	rend *rendererSlot
-	// dyesNames is the renderer's DyesImageNames: a decision over every kustomization of the tree
-	// that every build's attribution reads (tokDyesNames).
-	dyesNames bool
 
 	// The assembled graph.
 	nodes   pmap[nodeCount]
@@ -158,6 +155,11 @@ type frag struct {
 	reads []buildRead
 	comps []string
 	cross []string
+	// named is every local entry the kustomization names, found in the tree or not, and whether it
+	// names an input whose own reads the graph does not list (a generator, transformer or validator
+	// configuration, a Helm chart). A failed build reads no more than this (Graph.mayRead).
+	named      []buildRead
+	opensOther bool
 	// render
 	spec  renderSpec
 	res   *renderResult

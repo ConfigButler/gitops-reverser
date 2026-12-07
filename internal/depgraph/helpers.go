@@ -214,8 +214,6 @@ const (
 	faultNoConfigurations = "no-configurations"
 	// faultNoRecordedReads ignores what kustomize recorded reading.
 	faultNoRecordedReads = "no-recorded-reads"
-	// faultDyePolicyUnread keeps a build's render attribution when whether the dye names images changed.
-	faultDyePolicyUnread = "dye-policy-unread"
 	// faultShallowComponents looks for cross-object features one component deep.
 	faultShallowComponents = "shallow-components"
 	// faultSourceDeclarations never follows a deployer that another deployer applies.
@@ -300,6 +298,12 @@ const (
 	// faultSharedEdgeDropped takes a node or an edge out of the graph when any one of the pieces
 	// that draw it goes.
 	faultSharedEdgeDropped = "shared-edge-dropped"
+	// faultOtherInputsReadNothing takes a generator, transformer or validator configuration, or a
+	// Helm chart, a failed build names as reading nothing of its own.
+	faultOtherInputsReadNothing = "other-inputs-read-nothing"
+	// faultMissingNamesNothing takes an entry a failed build names that the tree does not hold as
+	// naming nothing.
+	faultMissingNamesNothing = "missing-names-nothing"
 	// faultEdgeListsInPlace inserts and drops edges in place in every edge list, the ones a graph
 	// before the update still holds included.
 	faultEdgeListsInPlace = "edge-lists-in-place"

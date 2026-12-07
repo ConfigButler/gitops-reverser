@@ -170,9 +170,9 @@ Delivered:
   documents and the objects render targets produce, never among what a deployer renders for
   itself. No golden changed.
 - **Faults for the piece-wise builder:** a lookup that missed, a directory listing, a node or edge
-  two pieces share, an input that changed value, and the renderer's one tree-wide decision
-  (whether a rename chain anywhere stops it attributing image names). Each is caught by a
-  described scenario.
+  two pieces share, and an input that changed value. Each is caught by a described scenario.
+  (Step 1 made the renderer decide per build whether it attributes image names, from the
+  kustomizations the build reads, so that decision is no longer an input of every build.)
 - **A flatness test on drawing:** the nodes and edges an update draws are equal at 10 and 100
   apps for a value edit, a deployer edit and a new file.
 - **A race test:** reading a graph while `Apply` builds the next one leaves the first unchanged.
@@ -199,10 +199,18 @@ Delivered:
 - **One renderer.** The `ManifestStore` takes its builds through `WithBuilds`, from the view's
   renderer, anchored at `renderBase`. A re-entering object (`stagedRender`) builds over a candidate
   view, and a candidate (`planCandidate`) is planned over a view of its own, in memory.
-- **Fan-in from the graph.** `fanInPrecondition` asks `RenderRootsReading` over the whole tree.
-  An incomplete answer counts as more than one. It is incomplete only when a failing root may read
-  the file: its kustomizations name it, or one of them cannot be parsed. A plain rule (any failing
-  root anywhere) would have refused every write in a repository holding one remote base.
+- **Fan-in from the graph.** `fanInPrecondition` asks `RenderRootsReading` over the whole tree,
+  before the batch and in the tree the batch would commit, so a kustomization the batch creates or
+  an entry it adds counts. An incomplete answer counts as more than one. It is incomplete only when
+  a failing root may read the file: its kustomizations name it or a folder it will be in, one of
+  them cannot be parsed, or one of them names a generator, transformer or validator configuration
+  or a Helm chart, whose own reads the graph does not list. A plain rule (any failing root
+  anywhere) would have refused every write in a repository holding one remote base.
+- **A build that reads an ignored file fails**, naming it: the scan leaves out what
+  `.gittargetignore` excludes, and the store's builds read the whole tree, so they must agree.
+- **Image names are attributed per build.** Whether the dye may trace an `images:` entry's
+  `newName` is decided from the entries of the kustomizations the build reads, so a rename chain
+  in another folder no longer stops this folder's attribution.
 
 Deleted: the read-scope walk and its disk helpers in `render_scope.go` and `plan_flush.go`
 (`resolveReadScope`, `reachableTargets`, `scanWorktreeSubtree`, `loadWorktreeGitTargetIgnore`),
@@ -216,8 +224,9 @@ through), not from a second list; and the ambiguity diagnostic, which says the s
 through two disagreeing chains, a fact about routing rather than a fan-in count.
 
 Behavior change: the fan-in count sees render roots in every `GitTarget`. A base inside one
-target's folder that another target's overlay also reads is no longer edited in place, where
-today only the footprint's "unknown everywhere" keeps the two targets apart. Where such an edit
+target's folder that two or more render roots read, wherever they are, is no longer edited in
+place, where today only the footprint's "unknown everywhere" keeps the two targets apart. A base
+one overlay elsewhere reads keeps a fan-in of one, and is edited through. Where such an edit
 should go instead is the subject of [edit destinations](spike/dependency-graph-edit-destinations.md).
 A reference that escapes the repository, goes through a symlink or names a remote base is refused
 by the failing build, not by the walk.

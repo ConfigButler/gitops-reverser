@@ -83,6 +83,7 @@ func (w *BranchWorker) planEventsToWorktree(
 	// and every base it reads. The write jail (writeSubdir) is enforced inside the batch, so
 	// a planned write outside spec.path is refused even though the scan reached past it.
 	changed, err := planned.batch.flush(ctx, worktree, root, planned.scope.renderBase)
+	w.takeCommittedView(planned.batch, err)
 	return changed, planned.changedBy, err
 }
 
@@ -244,6 +245,12 @@ type writeBatch struct {
 	// planned write is counted over it.
 	view       *treeView
 	renderBase string
+	// ignored reports a file of the tree the GitTarget's .gittargetignore excludes: a build that
+	// reads one fails (treeView.builds).
+	ignored func(file string) bool
+	// committed is the view of the tree this batch would commit, once fanInPrecondition built it:
+	// the candidate the worker's view takes over when the batch is flushed.
+	committed *treeView
 	// layout is what the scan resolved about this folder's shape. It is published as
 	// status.placement, and createNew reads it: a folder covering several render roots has no
 	// single one to place a new document into, so placing one is refused rather than guessed.
@@ -380,6 +387,7 @@ func newWriteBatch(
 		writeSubdir:   scoped.writeSubdir,
 		renderBase:    scoped.renderBase,
 		view:          scoped.view,
+		ignored:       scoped.ignored,
 		scan:          scan,
 	}
 	// Resolved with the store rather than by each caller, so no write path can reach createNew
@@ -573,7 +581,7 @@ func (wb *writeBatch) stagedRender(ctx context.Context) func() {
 	scan.YAMLFiles, scan.InputFiles = wb.stagedFiles()
 	staged := manifestanalyzer.BuildStoreFromScan(ctx, scan, wb.mapper, manifestanalyzer.WriterAllowlist(),
 		manifestanalyzer.WithDeclaredNamespace(wb.namespaces.declaredNamespace()),
-		manifestanalyzer.WithBuilds(wb.stagedView().builds(wb.renderBase)))
+		manifestanalyzer.WithBuilds(wb.stagedView().builds(wb.renderBase, wb.ignored)))
 	store, docLoc := wb.store, wb.docLoc
 	wb.store, wb.docLoc = staged, staged.DocumentLocations()
 	return func() { wb.store, wb.docLoc = store, docLoc }
@@ -593,7 +601,7 @@ func (wb *writeBatch) stagedView() *treeView {
 			changes = append(changes, depgraph.FileChange{Path: p, Content: buf.current})
 		}
 	}
-	return &treeView{graph: wb.view.graph.Apply(changes), links: wb.view.links}
+	return &treeView{graph: wb.view.graph.Apply(changes), links: wb.view.links, unheld: wb.view.unheld}
 }
 
 // stagedFiles splits the batch's tree into the scan's two views: the YAML files the store models,
@@ -1946,11 +1954,12 @@ func (wb *writeBatch) writePathEscapesScope(rel string) bool {
 
 // fanInPrecondition enforces the L2 write-boundary invariant: never write through into a source
 // file that more than one kustomize render root reaches. The roots are counted over the whole tree,
-// every GitTarget's folder included, from what each build read (depgraph RenderRootsReading). Any
-// file two roots read is refused for in-place editing, whether or not an images/replicas entry is
-// at stake, and so is a file whose count the graph cannot prove, because a build that may read it
-// fails. It fires only on an actual planned write, so a base reached by a single overlay is edited
-// through normally.
+// every GitTarget's folder included, from what each build read (depgraph RenderRootsReading), in the
+// tree before the batch and in the tree it would commit: a batch that creates a kustomization, or
+// lists a file in one, can give the file it edits a second reader. Any file two roots read is refused
+// for in-place editing, whether or not an images/replicas entry is at stake, and so is a file whose
+// count the graph cannot prove, because a build that may read it fails. It fires only on an actual
+// planned write, so a base reached by a single overlay is edited through normally.
 func (wb *writeBatch) fanInPrecondition() error {
 	var issues []manifestanalyzer.AcceptanceIssue
 	for _, rel := range sortedBufferKeys(wb.buffers) {
@@ -1958,7 +1967,15 @@ func (wb *writeBatch) fanInPrecondition() error {
 		if !buf.dirty() && !buf.deleted() {
 			continue
 		}
-		if !wb.view.graph.RenderRootsReading(cleanSlash(path.Join(wb.renderBase, rel))).AtMostOne() {
+		file := cleanSlash(path.Join(wb.renderBase, rel))
+		shared := !wb.view.graph.RenderRootsReading(file).AtMostOne()
+		if !shared && buf.dirty() {
+			if wb.committed == nil {
+				wb.committed = wb.stagedView()
+			}
+			shared = !wb.committed.graph.RenderRootsReading(file).AtMostOne()
+		}
+		if shared {
 			issues = append(issues, manifestanalyzer.AcceptanceIssue{
 				Kind: manifestanalyzer.IssueWriteFanIn,
 				Path: rel,
@@ -1969,7 +1986,7 @@ func (wb *writeBatch) fanInPrecondition() error {
 				Solvable: false,
 				Message: fmt.Sprintf(
 					"planned write to %q would edit in place a source file that more than one kustomize render "+
-						"root reaches (write-fan-in must be 1); refusing rather than "+
+						"root reaches, before or after this write (write-fan-in must be 1); refusing rather than "+
 						"writing the change through into context shared by multiple render roots",
 					rel),
 			})

@@ -370,6 +370,9 @@ func (l *branchWorkerEventLoop) buildFootprintIndex(
 	case scoped.writeSubdir != "" || generatorReadsOutside(scoped.scan.InputFiles):
 		// Outside: what the folder renders depends on files another folder holds.
 		return ix.unknownEverywhere("the folder reads files outside spec.path")
+	case !scoped.readsKnown:
+		// Outside: a build that fails stopped reading at its error, and may read any file after it.
+		return ix.unknownEverywhere("a build of the folder fails, so what it reads is not known")
 	}
 
 	// Every cause from here on is inside the folder: the write plan refuses a write that escapes

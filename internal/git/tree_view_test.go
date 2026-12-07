@@ -3,9 +3,11 @@
 package git
 
 import (
+	"context"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	gogit "github.com/go-git/go-git/v6"
@@ -15,6 +17,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/ConfigButler/gitops-reverser/internal/git/manifestedit"
+	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
+	"github.com/ConfigButler/gitops-reverser/internal/types"
 )
 
 // viewOfDir is the view of a directory on disk, as the tests lay a tree out: its regular files,
@@ -124,4 +128,156 @@ func TestCheckoutView_IsTheIndex(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, scoped.scan.Foreign, 1, "the link is foreign content of the folder")
 	assert.Equal(t, "link.yaml", scoped.scan.Foreign[0].Path)
+}
+
+// A blob the view could not read is read again at the next view, not kept failed until its file
+// changes: the folder recovers once the object is back.
+func TestCheckoutView_RetriesABlobItCouldNotRead(t *testing.T) {
+	worktree := newWorktreeForTest(t)
+	root := worktree.Filesystem().Root()
+	repo, err := gogit.PlainOpen(root)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "apps"), 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "apps", "a.yaml"),
+		[]byte(configMapDoc("apps", "a", map[string]string{"k": "1"})), 0o600))
+	hash, err := worktree.Add("apps/a.yaml")
+	require.NoError(t, err)
+	object := filepath.Join(root, ".git", "objects", hash.String()[:2], hash.String()[2:])
+	require.NoError(t, os.Rename(object, object+".away"))
+
+	w := &BranchWorker{}
+	view, err := w.checkoutView(repo)
+	require.NoError(t, err)
+	_, _, readErr := view.file("apps/a.yaml")
+	require.Error(t, readErr, "the blob is missing")
+
+	require.NoError(t, os.Rename(object+".away", object))
+	view, err = w.checkoutView(repo)
+	require.NoError(t, err)
+	content, held, readErr := view.file("apps/a.yaml")
+	require.NoError(t, readErr)
+	require.True(t, held)
+	assert.Contains(t, string(content), "name: a")
+}
+
+// A Git path with a backslash is one file on Linux; the graph would read the backslash as a
+// separator. The view holds such a file apart, and a scan of its folder names it as foreign
+// content instead of reading it at another path.
+func TestCheckoutView_HoldsABackslashPathApart(t *testing.T) {
+	worktree := newWorktreeForTest(t)
+	root := worktree.Filesystem().Root()
+	repo, err := gogit.PlainOpen(root)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "app"), 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "app", `a\b.yaml`),
+		[]byte(configMapDoc("app", "b", nil)), 0o600))
+	stageWorktree(t, worktree)
+
+	w := &BranchWorker{}
+	view, err := w.checkoutView(repo)
+	require.NoError(t, err)
+	assert.Empty(t, view.graph.FilesUnder(""))
+	view, err = w.checkoutView(repo)
+	require.NoError(t, err)
+	assert.Empty(t, view.graph.FilesUnder(""), "the next view holds it apart the same way")
+
+	scoped, err := scanRenderScope(view, "app")
+	require.NoError(t, err)
+	assert.Empty(t, scoped.scan.YAMLFiles)
+	require.Len(t, scoped.scan.Foreign, 1)
+	assert.Equal(t, `a\b.yaml`, scoped.scan.Foreign[0].Path)
+}
+
+// The folder a GitTarget names is normalized before it is checked: "./linked/target" is under the
+// symlink "linked" as much as "linked/target" is.
+func TestScanRenderScope_NormalizesTheFolderBeforeTheLinkCheck(t *testing.T) {
+	view := viewOfFiles(nil)
+	view.links = map[string]filemode.FileMode{"linked": filemode.Symlink}
+	_, err := scanRenderScope(view, "./linked/target")
+	var refused *manifestanalyzer.AcceptanceRefusedError
+	require.ErrorAs(t, err, &refused)
+	assert.Equal(t, manifestanalyzer.IssueForeignSymlink, refused.Issues[0].Kind)
+}
+
+// A file kustomize reads is in the scan whatever its extension: a strategic-merge patch named
+// labels.patch is a document the store must see.
+func TestScanRenderScope_KeepsAPatchWithAnyExtension(t *testing.T) {
+	view := viewOfFiles([]manifestedit.FileContent{
+		{
+			Path:    "app/kustomization.yaml",
+			Content: []byte("resources: [cm.yaml]\npatches:\n- path: ../shared/labels.patch\n"),
+		},
+		{Path: "app/cm.yaml", Content: []byte(configMapDoc("app", "cm", nil))},
+		{Path: "shared/labels.patch", Content: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\n" +
+			"  namespace: app\n  labels:\n    team: a\n")},
+	})
+	scoped, err := scanRenderScope(view, "app")
+	require.NoError(t, err)
+	var paths []string
+	for _, f := range scoped.scan.YAMLFiles {
+		paths = append(paths, f.Path)
+	}
+	assert.Contains(t, paths, "shared/labels.patch")
+	assert.True(t, scoped.readsKnown)
+}
+
+// A build that fails stopped reading at its error, so the scope does not hold all it reads.
+func TestScanRenderScope_AFailingBuildLeavesTheReadsUnknown(t *testing.T) {
+	view := viewOfFiles([]manifestedit.FileContent{
+		{Path: "app/kustomization.yaml", Content: []byte("resources: [missing.yaml, ../base]\n")},
+		{Path: "base/kustomization.yaml", Content: []byte("resources: [cm.yaml]\n")},
+		{Path: "base/cm.yaml", Content: []byte(configMapDoc("app", "cm", nil))},
+	})
+	scoped, err := scanRenderScope(view, "app")
+	require.NoError(t, err)
+	assert.False(t, scoped.readsKnown)
+}
+
+// A build that reads a file the GitTarget's .gittargetignore excludes is one the operator does not
+// reason about: the scan leaves the file out, so the store's build of it fails, naming it, and the
+// folder is refused.
+func TestNewWriteBatch_RefusesABuildThatReadsAnIgnoredFile(t *testing.T) {
+	view := viewOfFiles([]manifestedit.FileContent{
+		{Path: "app/.gittargetignore", Content: []byte("hidden.yaml\n")},
+		{Path: "app/kustomization.yaml", Content: []byte("resources: [cm.yaml, hidden.yaml]\n")},
+		{Path: "app/cm.yaml", Content: []byte(configMapDoc("app", "cm", nil))},
+		{Path: "app/hidden.yaml", Content: []byte(configMapDoc("app", "hidden", nil))},
+	})
+	scoped, err := scanRenderScope(view, "app")
+	require.NoError(t, err)
+	batch := newWriteBatch(context.Background(), newContentWriter(types.SensitiveResourcePolicy{}), nil,
+		scoped, nil, namespacePolicy{})
+	require.Error(t, batch.refusal())
+	var messages []string
+	for _, d := range batch.store.Diagnostics {
+		messages = append(messages, d.Message)
+	}
+	assert.Contains(t, strings.Join(messages, "\n"), "app/hidden.yaml, which .gittargetignore excludes")
+}
+
+// The fan-in of a file is counted in the tree the batch would commit as well: a batch that edits a
+// file one root reads and lists it in a second kustomization gives it a second reader, and is
+// refused.
+func TestFanInPrecondition_CountsTheReadersTheBatchAdds(t *testing.T) {
+	kust := "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\n"
+	view := viewOfFiles([]manifestedit.FileContent{
+		{Path: "other/kustomization.yaml", Content: []byte(kust + "resources: [../app/shared.yaml]\n")},
+		{Path: "app/kustomization.yaml", Content: []byte(kust + "resources: [own.yaml]\n")},
+		{Path: "app/own.yaml", Content: []byte(configMapDoc("app", "own", nil))},
+		{Path: "app/shared.yaml", Content: []byte(configMapDoc("app", "shared", map[string]string{"k": "1"}))},
+	})
+	scoped, err := scanRenderScope(view, "app")
+	require.NoError(t, err)
+	batch := newWriteBatch(context.Background(), newContentWriter(types.SensitiveResourcePolicy{}), nil,
+		scoped, nil, namespacePolicy{})
+	at := func(p string) string { return relUnder(scoped.renderBase, p) }
+	batch.buffer(at("app/shared.yaml")).current = []byte(configMapDoc("app", "shared", map[string]string{"k": "2"}))
+	require.NoError(t, batch.fanInPrecondition(), "one root reads the file before the batch and after it")
+
+	batch.buffer(at("app/kustomization.yaml")).current = []byte(kust + "resources: [own.yaml, shared.yaml]\n")
+	batch.committed = nil
+	var refused *manifestanalyzer.AcceptanceRefusedError
+	require.ErrorAs(t, batch.fanInPrecondition(), &refused)
+	assert.Equal(t, manifestanalyzer.IssueWriteFanIn, refused.Issues[0].Kind)
+	assert.Equal(t, at("app/shared.yaml"), refused.Issues[0].Path)
 }

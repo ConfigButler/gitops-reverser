@@ -122,8 +122,6 @@ func (b *builder) value(token string) string {
 		return joined(b.s.opts.SelfURLs)
 	case tokTargets:
 		return targetsValue(b.s.opts.Targets)
-	case tokDyesNames:
-		return boolValue(b.s.dyesNames)
 	}
 	panic("depgraph: no value for token " + token)
 }
@@ -628,10 +626,6 @@ func (b *builder) takeRenderer(changed []string) {
 	slot.at = b.s
 	b.s.rend = slot
 	b.renderer = slot.r
-	b.s.dyesNames = slot.r.DyesImageNames()
-	if b.s.dyesNames != b.old.dyesNames {
-		b.markDirty(tokDyesNames)
-	}
 }
 
 // refreshBuilds takes over from the renderer which directories hold a kustomization, for the

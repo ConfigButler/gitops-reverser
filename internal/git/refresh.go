@@ -403,7 +403,7 @@ func (w *BranchWorker) rescanLayoutForTarget(ctx context.Context, req *RefreshRe
 		w.Log.V(1).Info("Refresh could not re-read the folder", "error", err.Error())
 		return
 	}
-	scoped, err := scanRenderScope(view, req.Path)
+	scoped, err := scanRenderScope(view, sanitizePath(req.Path))
 	if err != nil {
 		w.Log.V(1).Info("Refresh could not re-read the folder", "error", err.Error())
 		return
