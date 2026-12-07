@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
+	"github.com/ConfigButler/gitops-reverser/internal/depgraph"
 	"github.com/ConfigButler/gitops-reverser/internal/sanitize"
 	"github.com/ConfigButler/gitops-reverser/internal/telemetry"
 	itypes "github.com/ConfigButler/gitops-reverser/internal/types"
@@ -135,6 +136,14 @@ type BranchWorker struct {
 	// status.placement and the LayoutResolved condition. Set by the WorkerManager before Start,
 	// alongside pathRefusal; a nil reporter only drops the projection.
 	layoutReporter LayoutReporter
+
+	// bindingReporter publishes whether the applier a GitTarget's claim holds applies its folder,
+	// projected onto the ApplierClaimReady condition (applier_binding.go). Set by the WorkerManager
+	// before Start, alongside layoutReporter; nil drops the projection.
+	bindingReporter BindingReporter
+	// appliers are the appliers this branch's claims were observed to run when the view was last
+	// caught up, kept for a listing that fails (observedAppliers). Owned by the loop, under repoMu.
+	appliers []depgraph.Applier
 
 	// remoteReporter delivers each confirmed observation of the branch's remote state to the
 	// worker manager, which keeps it for every GitTarget on the branch. Set by the WorkerManager

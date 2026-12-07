@@ -382,7 +382,7 @@ func (w *BranchWorker) rescanLayoutForTarget(ctx context.Context, req *RefreshRe
 	// Nothing to read for, either because the target has no folder of its own or because neither
 	// projection is wired (the CLI, and tests). The scan is local work, but it is not free, and a
 	// verdict nobody receives is not worth taking the repository lock for.
-	if req.Path == "" || (w.layoutReporter == nil && w.scanAcceptance == nil) {
+	if req.Path == "" || (w.layoutReporter == nil && w.scanAcceptance == nil && w.bindingReporter == nil) {
 		return
 	}
 	w.repoMu.Lock()

@@ -213,6 +213,20 @@ func dirOfKustomization(p string) string {
 	return ""
 }
 
+// DeployerName names a deployer node as its cluster names the object, "<Kind> <namespace>/<name>",
+// with where the tree declares it.
+func (g *Graph) DeployerName(dep string) string {
+	chain := strings.TrimPrefix(dep, string(KindDeployer)+":")
+	identity := chain[strings.LastIndex(chain, " > ")+1:]
+	if i := strings.LastIndex(identity, "#"); i >= 0 {
+		identity = identity[i+1:]
+	}
+	identity = strings.TrimSpace(strings.TrimPrefix(identity, ">"))
+	kindGroup, ref, _ := strings.Cut(identity, "/")
+	kind, _, _ := strings.Cut(kindGroup, ".")
+	return fmt.Sprintf("%s %s (declared at %s)", kind, ref, declarationOf(g, dep))
+}
+
 // declarationOf names where a deployer is declared: the file of its document, or the build that
 // renders it.
 func declarationOf(g *Graph, dep string) string {

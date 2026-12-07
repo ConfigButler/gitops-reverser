@@ -1,9 +1,10 @@
 # The dependency graph in production: implementation plan
 
 Status: plan, 2026-12-07. Step 0 is built: the package draws the graph by pieces, and an update
-costs what its change reaches. Step 1 is built: the writer plans over the graph. The package is
+costs what its change reaches. Step 1 is built: the writer plans over the graph. Step 4 is built:
+deployers bind to the appliers the claims observe. The package is
 [internal/depgraph](../../internal/depgraph/graph.go), with the API, rules and evidence described
-in [Spike 2.0](spike-2-0-dependency-graph.md). Steps 2 to 6 are to be built.
+in [Spike 2.0](spike-2-0-dependency-graph.md). Steps 2, 3, 5 and 6 are to be built.
 
 ## The short answer
 
@@ -307,32 +308,56 @@ Gate:
 
 ### Step 4: the applier binding is checked
 
-Adds:
+Built (pull request #527).
 
-- A `GitTarget` whose applier claim names an applier that does not apply its folder gets a condition. The
-  graph's `applies` and `controls-discovery` edges say what each applier applies.
-- Deployers bind through `FluxClaim` and `ArgoCDClaim`, not through URLs and the nearest
-  candidate in the tree. Sparing a window in step 5 needs evidence of which applier applies what,
-  and nearest-file resolution is a heuristic: the spike's tests found two places where it and the
-  output model resolve the same name differently (a bootstrap's source in a tree with two
-  clusters, and a self-applied copy whose source moved namespace with it). Until bindings are
-  claims, an applier the graph cannot bind is never narrowed.
-- **Unheld appliers are an input.** A `Kustomization` or `HelmRelease` that applies the claim's
-  `GitRepository` and that no claim holds applies every new revision the moment it arrives.
-  [flux_applied_by.go](../../internal/applier/flux_applied_by.go) lists them from the cluster for
-  `status.source.alsoAppliedBy`. That listing is an observation the graph cannot make from Git, so
-  it stays, and the graph takes it as an option: an unheld applier is affected by every push, and
-  one whose deployer the tree does not hold is a gap.
-- Actual substitution observations from a cluster stay outside the supported subset until they
-  are modeled: a binding says which deployer applies a folder, not what the cluster's
-  `substituteFrom` sources hold.
+Delivered:
 
-Deletes: for a deployer's source, the nearest-candidate choice of `objectRef` (`sharedDirDepth`)
-in the graph's [deployers.go](../../internal/depgraph/deployers.go). No production code outside
-the graph decides a binding today, so this step removes a heuristic, not an old model.
+- **Observed appliers are an option of the graph** (`Options.Appliers`). The worker lists them
+  when it catches its view up ([applier_binding.go](../../internal/git/applier_binding.go)): the
+  applier each claim of the branch's `GitTarget`s holds, when the claim observed it applying this
+  repository and branch, and every object a `FluxClaim` lists in `status.source.alsoAppliedBy`,
+  which no claim holds. A change of them redraws only the deployers of their names.
+- **An applier binds the deployers the tree declares for it**, by kind, namespace and name, and by
+  the path the claim observed (`status.source.path`, new on both claims). A bound deployer reads
+  this tree whatever URL its source spells. `Bind` is an applier's apply scope, and is incomplete
+  when the tree declares no deployer for it or a bound deployer carries a gap.
+- **The binding is checked.** `AppliesFolder` says whether an applier applies what a `GitTarget`
+  writes: what its content becomes reaches what the applier applies, or Flux generates the
+  applier's build from a directory at or above the folder. A folder that only declares the
+  deployer, or holds what it reads, does not count. A proven no makes `ApplierClaimReady`
+  `False`, reason `PathNotApplied`, stalled, naming the deployers that do apply the folder; an
+  unknown answer (an applier the tree does not declare, a gap, an empty folder) leaves the
+  condition as the cluster checks set it, with the reason in its message.
+- **References without the nearest candidate.** A reference resolves to its one candidate, to the
+  one in the deployer's deployment context (its entry's render, or the file applied by hand), or
+  to any of several of equal content. Any other choice is a gap, with every candidate an input.
 
-Gate: scenarios with a claim naming the wrong `Kustomization`, a renamed one, one the tree does
-not hold, and an unheld applier of the same `GitRepository`.
+Deleted: the nearest-candidate choice of `objectRef` (`sharedDirDepth`, about 20 lines). No
+production code outside the graph decided a binding, so nothing else goes.
+
+Deviations, each with its reason:
+
+- **The claims publish the path.** The plan bound by the claims alone, but a claim names an
+  applier by kind, namespace and name, and the common Flux layout declares `flux-system/apps` once
+  per cluster root. Without the path the binding would be every declaration of the name.
+- **No new condition type.** `ApplierClaimReady` already promised that the applier applies the
+  `GitTarget`'s repository and branch; the folder is the same promise, and a wrong folder is
+  stalled for the same reason a wrong branch is.
+- **The deployment context replaces "lookup by kind and name".** Lookup alone made every
+  per-cluster `GitRepository` ambiguous. The context rule is the output model's own; over the
+  corpus it costs a little precision (exact `Reach` answers from 323 to 317 of 1,941 mutations,
+  where copies of equal content now all read into the deployer) and misses nothing.
+- **Unheld appliers are an input, and nothing consumes them yet.** "Affected by every push" is a
+  question of step 5; `Bind` already reports one the tree does not declare as a gap.
+
+Not done: substitution observations from a cluster stay outside the supported subset; a binding
+says which deployer applies a folder, not what the cluster's `substituteFrom` sources hold.
+
+Gate, met: scenarios in
+[applier-bindings](../../internal/depgraph/testdata/scenarios/applier-bindings) for a claim
+naming the wrong `Kustomization`, a renamed one, one the tree does not hold, an unheld applier of
+the same `GitRepository`, two clusters told apart by path and a source under another URL, and in
+`flux-bootstrap` for a source two clusters declare differently. Five faults, each caught.
 
 ### Step 5: incoming commits and appliers
 
@@ -452,7 +477,7 @@ runs Flux's code and follows Argo CD's repo server, and shares no helper with th
 | [planned_candidate.go](../../internal/git/planned_candidate.go) | ~40 of 123 | 1 | Planning over a view |
 | [render_verify.go](../../internal/manifestanalyzer/render_verify.go) | ~80 of 332 | 2 | The comparison of a root against intents |
 | `renderRoot` in [kustomize_render.go](../../internal/manifestanalyzer/kustomize_render.go) | ~20 | 2 | The build helpers the `TreeRenderer` uses |
-| The nearest-candidate choice in `objectRef` ([deployers.go](../../internal/depgraph/deployers.go)) | ~25 | 4 | Lookup by kind and name |
+| The nearest-candidate choice in `objectRef` ([deployers.go](../../internal/depgraph/deployers.go)) | 20, deleted | 4 | Lookup by kind and name, in the deployment context |
 | `closeWindowForPushHint` and branch-wide reasons in [applier_claim.go](../../internal/git/applier_claim.go) | ~100 | 5 | Scoped closes and reasons |
 
 About 1,650 lines. The estimates are per function, not measured; each pull request states the
@@ -472,7 +497,7 @@ and what answers it when the plan is done.
 | Which roots a write is checked in | Every root of the `GitTarget` (`VerifyBatchRenders`) | `Settle` over the view and the candidate, plus the roots that render an intent | 2 |
 | What a window touches and reaches | `footprint`, `footprintIndex`, path prefixes | The plan's changed nodes, `Reach` | 3 |
 | Which windows a resync reaches | `windowsApartFromResync` | `ReadScope` and `Reach` | 3 |
-| Which deployer a source reference names | Nearest candidate by directory (`objectRef`) | The `FluxClaim` or `ArgoCDClaim` binding | 4 |
+| Which deployer a source reference names | Nearest candidate by directory (`objectRef`), until step 4 | The `FluxClaim` or `ArgoCDClaim` binding, and the deployment context | 4 |
 | What an incoming commit reaches | Everything (`closeWindowForPushHint`, branch-wide reasons) | `Reach` over the remote basis diff, `AppliedBy` | 5 |
 | Which variable fills a token in a live field | Nothing: any difference at a token is refused | The graph's substitution; `RenderTokenDivergences` compares | 6 |
 
@@ -490,7 +515,7 @@ What stays outside the graph, and why:
 - **Cluster observations**: field-manager ownership
   ([apply_ownership.go](../../internal/git/apply_ownership.go)) and the unheld appliers of a
   `GitRepository` ([flux_applied_by.go](../../internal/applier/flux_applied_by.go)). Git cannot
-  answer them. The second becomes a graph input in step 4.
+  answer them. The second is a graph input since step 4 (`Options.Appliers`).
 - **The onboarding scan**: `reachedResourceFilesFrom` in
   [scan_repo.go](../../internal/manifestanalyzer/scan_repo.go) serves the repository discovery
   command, not the operator. Moving it to the graph is a follow-up outside these two pull requests.

@@ -175,6 +175,9 @@ func main() {
 	// healthy; the resync path already reports its own refusals through the router.
 	workerManager.SetPathRefusalReporter(watchMgr.ReportGitPathRefusal)
 	workerManager.SetLayoutReporter(watchMgr.ReportLayoutResolved)
+	// Whether the applier a GitTarget's claim holds applies its folder, as the branch's tree says:
+	// folded into ApplierClaimReady.
+	workerManager.SetBindingReporter(watchMgr.ReportApplierBinding)
 	// The read-only twin of the refusal reporter: the refresher re-reads an idle target's folder,
 	// and a folder somebody else broke in Git produces no Kubernetes event to notice it by.
 	workerManager.SetScanAcceptanceReporter(watchMgr.ReportGitPathScan)

@@ -112,11 +112,13 @@ func (m *Manager) tearDownGitTarget(gitDest types.ResourceReference) {
 	m.mutateWatchPlane(func(s *watchPlaneState) bool {
 		_, hadPass := s.passes[gitDest.Key()]
 		_, hadLayout := s.layouts[gitDest.Key()]
-		if !hadPass && !hadLayout {
+		_, hadBinding := s.bindings[gitDest.Key()]
+		if !hadPass && !hadLayout && !hadBinding {
 			return false
 		}
 		delete(s.passes, gitDest.Key())
 		delete(s.layouts, gitDest.Key())
+		delete(s.bindings, gitDest.Key())
 		return true
 	})
 }

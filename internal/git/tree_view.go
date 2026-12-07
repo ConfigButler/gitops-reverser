@@ -48,7 +48,7 @@ func (w *BranchWorker) checkoutView(repo *gogit.Repository) (*treeView, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the index: %w", err)
 	}
-	opts := depgraph.Options{SelfURLs: selfURLs(w.repo.URL), Read: blobReader(repo)}
+	opts := depgraph.Options{SelfURLs: selfURLs(w.repo.URL), Appliers: w.observedAppliers(), Read: blobReader(repo)}
 	var g *depgraph.Graph
 	if w.view == nil {
 		g = depgraph.Empty(opts)
