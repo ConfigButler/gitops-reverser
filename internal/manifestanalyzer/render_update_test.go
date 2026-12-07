@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/ConfigButler/gitops-reverser/internal/git/manifestedit"
 )
@@ -113,3 +114,22 @@ func filesOfTree(tree map[string]string) []manifestedit.FileContent {
 }
 
 func ptr(s string) *string { return &s }
+
+// A rendered object holds only the types an unstructured object may hold, so a caller can copy it.
+// kustomize's resources decode an integer as a Go int, which DeepCopy refuses with a panic.
+func TestTreeRenderer_RenderedObjectsCanBeCopied(t *testing.T) {
+	const kust = "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\n"
+	r := NewTreeRenderer(filesOfTree(map[string]string{
+		"app/kustomization.yaml": kust + "resources: [deploy.yaml]\n",
+		"app/deploy.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  replicas: 2\n" +
+			"  template:\n    spec:\n      containers:\n      - name: app\n        ports:\n        - containerPort: 8080\n",
+	}), TreeRenderOptions{})
+	objects, _, err := r.RenderRecorded("app")
+	require.NoError(t, err)
+	require.Len(t, objects, 1)
+	assert.NotPanics(t, func() { objects[0].Object.DeepCopy() })
+	replicas, found, err := unstructured.NestedInt64(objects[0].Object.Object, "spec", "replicas")
+	require.NoError(t, err)
+	assert.True(t, found)
+	assert.Equal(t, int64(2), replicas)
+}

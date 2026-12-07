@@ -26,6 +26,7 @@ select{max-width:min(440px,100%)}
 input{width:200px}
 button{font:inherit;font-size:14px;color:var(--ink);background:var(--bg);border:1px solid var(--rule);border-radius:6px;padding:6px 12px;min-height:40px;cursor:pointer}
 button:hover{border-color:var(--mute)}
+button:disabled{opacity:.4;cursor:default}
 button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--teal);outline-offset:1px}
 button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
 .steps{display:flex;gap:4px;flex-wrap:wrap}
@@ -78,7 +79,7 @@ svg.focus .e.on{opacity:.95;stroke-width:2}
 </head>
 <body>
 <header>
-  <h1>Dependency graph explorer</h1>
+  <h1 id="title">Dependency graph explorer</h1>
   <select id="pick" aria-label="Graph"></select>
   <div class="steps" id="steps" role="group" aria-label="Revision"></div>
   <input id="find" type="search" placeholder="Find a node" aria-label="Find a node">
@@ -113,7 +114,10 @@ const svg = $("svg"), vp = $("vp"), stage = $("stage"), side = $("side");
 let gi = 0, si = 0, sel = null, view = null, cam = {k: 1, x: 0, y: 0};
 const hidden = new Set();
 
-if (!DATA) { side.textContent = "No graph data: generate this page with TestExplorer."; return; }
+if (!DATA) { side.textContent = "No graph data: run cmd/depgraph-explorer to draw a repository."; return; }
+$("title").textContent = DATA.title || "Dependency graph explorer";
+if (DATA.source) $("title").title = "From " + DATA.source;
+$("pick").hidden = DATA.graphs.length < 2;
 
 // The picker, grouped as the tests group the graphs.
 const groups = {};
@@ -225,25 +229,31 @@ function panel(nUp, nDown) {
     if (n.kind === "file") { const p = sel.slice(5); h.push(`<h3>Content</h3>${p in v.files ? `<pre>${esc(v.files[p])}</pre>` : `<p class="ev">A directory, or a file this revision does not hold.</p>`}`); }
     h.push(`<p style="margin-top:14px"><span class="link" data-go="">Back to the ${v.cm ? "commit" : "graph"}</span></p>`);
   } else {
-    h.push(`<h2>${esc(v.g.title)}</h2><p class="id">${esc(v.g.name)}</p>${v.g.about ? `<p>${esc(v.g.about)}</p>` : ""}`);
+    h.push(`<h2>${esc(v.g.title)}</h2><p class="id">${esc(DATA.source ? DATA.source : v.g.name)}</p>${v.g.about ? `<p>${esc(v.g.about)}</p>` : ""}`);
+    if (v.st.message) h.push(`<p><span class="id">${esc(v.st.label)}</span> ${esc(v.st.message)}</p>`);
     h.push(`<div class="figs"><div><b>${v.st.nodes.length}</b><span>nodes</span></div><div><b>${v.st.edges.length}</b><span>edges</span></div><div><b>${(v.st.gaps || []).length}</b><span>gaps</span></div></div>`);
     if (v.cm) {
-      const c = v.cm, extra = c.rechecked.filter(o => !c.changed.includes(o));
+      const c = v.cm, md = c.model, extra = md ? md.rechecked.filter(o => !md.changed.includes(o)) : [];
       h.push(`<h3>${esc(v.st.label)}: what it touched</h3><ul class="list">${Object.entries(v.st.files).map(([p, s]) => `<li class="id">${s === null ? "deleted " : "wrote "}<span class="link" data-go="file:${esc(p)}">${esc(p)}</span></li>`).join("")}</ul>`);
-      h.push(`<p style="margin-top:8px">Class <span class="class">${esc(c.class)}</span>: ${esc({exact: "Settle reached exactly what changed.", widened: "Settle re-checks some outputs that did not change.", fallback: "the commit reaches a gap the tree had: the caller falls back.", breaks: "the commit opens a gap.", none: "nothing changed and nothing is re-checked."}[c.class] || "")}</p>`);
-      h.push(`<div class="figs"><div><b>${c.changed.length}</b><span>outputs changed</span></div><div><b>${extra.length}</b><span>re-checked, unchanged</span></div><div><b>${c.missed.length}</b><span>missed</span></div></div>`);
+      if (md) {
+        h.push(`<p style="margin-top:8px">Class <span class="class">${esc(md.class)}</span>: ${esc({exact: "Settle reached exactly what changed.", widened: "Settle re-checks some outputs that did not change.", fallback: "the commit reaches a gap the tree had: the caller falls back.", breaks: "the commit opens a gap.", none: "nothing changed and nothing is re-checked."}[md.class] || "")}</p>`);
+        h.push(`<div class="figs"><div><b>${md.changed.length}</b><span>outputs changed</span></div><div><b>${extra.length}</b><span>re-checked, unchanged</span></div><div><b>${md.missed.length}</b><span>missed</span></div></div>`);
+      } else {
+        h.push(`<div class="figs" style="margin-top:8px"><div><b>${c.changedNodes.length}</b><span>nodes changed</span></div><div><b>${c.reached.length}</b><span>reached</span></div><div><b>${c.settled.length}</b><span>settled</span></div></div>`);
+      }
       h.push(`<h3>What Apply did (pieces drawn again)</h3><div class="figs"><div><b>${c.work.filesParsed}</b><span>files parsed</span></div><div><b>${c.work.buildsRendered}</b><span>builds rendered</span></div><div><b>${c.work.objectsTransformed}</b><span>objects transformed</span></div><div><b>${c.work.drawn}</b><span>nodes and edges drawn</span></div></div>`);
       h.push(`<h3>Changed nodes: where the commit starts (${c.changedNodes.length})</h3>${linkList(c.changedNodes)}`);
-      h.push(`<h3>Outputs that changed, by the output model</h3>${textList(c.changed)}`);
+      if (md) h.push(`<h3>Outputs that changed, by the output model</h3>${textList(md.changed)}`);
       if (extra.length) h.push(`<h3>Re-checked without a change</h3>${textList(extra)}`);
-      if (c.missed.length) h.push(`<h3>Missed</h3>${textList(c.missed)}`);
+      if (md && md.missed.length) h.push(`<h3>Missed</h3>${textList(md.missed)}`);
       h.push(`<h3>Settled: the walk stopped here (${c.settled.length})</h3>${linkList(c.settled)}`);
       if (c.gaps.length) h.push(`<h3>Gaps the commit reaches</h3>${textList(c.gaps)}`);
-      if (c.expect && c.expect.length) h.push(`<h3>The scenario expects</h3>${textList(c.expect)}`);
+      if (md && md.expect && md.expect.length) h.push(`<h3>The scenario expects</h3>${textList(md.expect)}`);
     } else if (v.g.states.length > 1) {
-      h.push(`<p style="margin-top:10px">This scenario has ${v.g.states.length - 1} commit${v.g.states.length > 2 ? "s" : ""}: step through them above to see what each one reaches.</p>`);
+      h.push(`<p style="margin-top:10px">${v.g.states.length - 1} commit${v.g.states.length > 2 ? "s" : ""} follow: step through them above, or with the arrow keys, to see what each one reaches.</p>`);
     }
-    if ((v.st.gaps || []).length) h.push(`<h3>Gaps: where evidence runs out</h3><ul class="list">${v.st.gaps.map(([n, why]) => `<li><span class="link id" data-go="${esc(n)}">${esc(n)}</span><div class="ev">${esc(why)}</div></li>`).join("")}</ul>`);
+    const gaps = v.st.gaps || [], shown = gaps.slice(0, 150);
+    if (gaps.length) h.push(`<h3>Gaps: where evidence runs out (${gaps.length})</h3><ul class="list">${shown.map(([n, why]) => `<li><span class="link id" data-go="${esc(n)}">${esc(n)}</span><div class="ev">${esc(why)}</div></li>`).join("")}</ul>${gaps.length > shown.length ? `<p class="ev">And ${gaps.length - shown.length} more: find a node to see its own.</p>` : ""}`);
   }
   h.push(`<h3>Marks</h3><div class="key"><span><span class="box" style="border-color:var(--red);background:var(--redbg)"></span> changed</span><span><span class="box" style="border-color:var(--teal);background:var(--tealbg)"></span> reached</span><span><span class="box" style="border-color:var(--teal);border-style:dashed"></span> settled</span><span><span class="box" style="border-color:var(--red);border-style:dashed"></span> removed</span><span><svg width="12" height="12"><circle class="gapdot" cx="6" cy="6" r="5"/></svg> gap</span><span>+ new</span></div>`);
   h.push(`<h3>Edges: click to hide a kind</h3><div class="key">${Object.keys(EDGE).map(k => `<label title="${esc(EDGE_ABOUT[k])}"><input type="checkbox" data-kind="${k}" ${hidden.has(k) ? "" : "checked"} style="width:auto;min-height:0"><span class="sw" style="background:${EDGE[k]}"></span>${k}</label>`).join("")}</div>`);
@@ -256,9 +266,12 @@ function fit(now) { const W = stage.clientWidth, H = stage.clientHeight; cam.k =
 function centreOn(id) { const n = view.byId.get(id); if (!n) return; const W = stage.clientWidth, H = stage.clientHeight; cam.k = Math.max(cam.k, 0.8); cam.x = W / 2 - (n.x + NW / 2) * cam.k; cam.y = H / 2 - (n.y + NH / 2) * cam.k; apply(); }
 function zoomAt(f, px, py) { const k = Math.min(3, Math.max(0.1, cam.k * f)); cam.x = px - (px - cam.x) * k / cam.k; cam.y = py - (py - cam.y) * k / cam.k; cam.k = k; apply(true); }
 
+// steps are a button per revision, or for a long history a list between two arrows.
 function steps() {
-  const g = DATA.graphs[gi];
-  $("steps").innerHTML = g.states.map((s, i) => `<button data-s="${i}" aria-pressed="${i === si}">${esc(s.label)}</button>`).join("");
+  const g = DATA.graphs[gi], name = (s, i) => (i ? "" : "Tree ") + s.label + (s.message ? ": " + s.message : "");
+  $("steps").innerHTML = g.states.length <= 8
+    ? g.states.map((s, i) => `<button data-s="${i}" aria-pressed="${i === si}" title="${esc(s.message || "")}">${esc(s.label)}</button>`).join("")
+    : `<button data-s="${si - 1}" aria-label="Previous commit" ${si ? "" : "disabled"}>←</button><select id="rev" aria-label="Revision">${g.states.map((s, i) => `<option value="${i}" ${i === si ? "selected" : ""}>${esc(name(s, i).slice(0, 90))}</option>`).join("")}</select><button data-s="${si + 1}" aria-label="Next commit" ${si < g.states.length - 1 ? "" : "disabled"}>→</button>`;
 }
 function show(g, s, keepSel) {
   gi = g; si = Math.min(s, DATA.graphs[g].states.length - 1); if (!keepSel) sel = null;
@@ -271,11 +284,18 @@ function fromHash() {
   const i = DATA.graphs.findIndex(g => slug(g.name) === (m ? m[1] : ""));
   if (i >= 0) return show(i, m && m[2] ? +m[2] : 0);
   const start = DATA.graphs.findIndex(g => g.name === "sequences/deployer-added-edited-removed");
-  show(Math.max(0, start), 1);
+  show(Math.max(0, start), start >= 0 ? 1 : 0);
 }
 
 $("pick").addEventListener("change", e => show(+e.target.value, 0));
-$("steps").addEventListener("click", e => { const b = e.target.closest("button"); if (b) show(gi, +b.dataset.s, true); });
+$("steps").addEventListener("click", e => { const b = e.target.closest("button"); if (b && !b.disabled) show(gi, +b.dataset.s, true); });
+$("steps").addEventListener("change", e => { if (e.target.id === "rev") show(gi, +e.target.value, true); });
+document.addEventListener("keydown", e => {
+  if (e.target.closest && e.target.closest("input,select,textarea")) return;
+  const n = DATA.graphs[gi].states.length;
+  if (e.key === "ArrowRight" && si < n - 1) show(gi, si + 1, true);
+  if (e.key === "ArrowLeft" && si > 0) show(gi, si - 1, true);
+});
 side.addEventListener("click", e => { const t = e.target.closest("[data-go]"); if (!t) return; sel = t.dataset.go || null; if (sel && !view.byId.has(sel)) sel = null; focus(); if (sel) centreOn(sel); });
 side.addEventListener("change", e => { const k = e.target.dataset && e.target.dataset.kind; if (!k) return; if (e.target.checked) hidden.delete(k); else hidden.add(k); draw(); });
 $("find").addEventListener("input", e => { const q = e.target.value.trim().toLowerCase(); vp.querySelectorAll(".n").forEach(el => el.classList.toggle("match", !!q && el.dataset.id.toLowerCase().includes(q))); });

@@ -355,6 +355,7 @@ func collectRendered(resMap resmap.ResMap, rootDir string) ([]renderedObject, er
 		if err != nil {
 			return nil, fmt.Errorf("reading rendered resource: %w", err)
 		}
+		jsonNumbers(m)
 		obj := &unstructured.Unstructured{Object: m}
 		ro := renderedObject{
 			Object:        obj,
@@ -371,6 +372,39 @@ func collectRendered(resMap resmap.ResMap, rootDir string) ([]renderedObject, er
 		out = append(out, ro)
 	}
 	return out, nil
+}
+
+// jsonNumbers puts the numbers of a map decoded from YAML in the types an unstructured object
+// holds, in place: kustomize decodes an integer as a Go int, which DeepCopy and the Nested*Int64
+// helpers refuse.
+func jsonNumbers(m map[string]interface{}) {
+	for k, e := range m {
+		m[k] = jsonValue(e)
+	}
+}
+
+// jsonValue is one decoded value with its numbers as jsonNumbers puts them.
+func jsonValue(v interface{}) interface{} {
+	switch t := v.(type) {
+	case map[string]interface{}:
+		jsonNumbers(t)
+		return t
+	case []interface{}:
+		for i, e := range t {
+			t[i] = jsonValue(e)
+		}
+		return t
+	case int:
+		return int64(t)
+	case int32:
+		return int64(t)
+	case uint64:
+		return float64(t)
+	case float32:
+		return float64(t)
+	default:
+		return v
+	}
 }
 
 // originOf reads the source file an object was rendered from, normalised from
