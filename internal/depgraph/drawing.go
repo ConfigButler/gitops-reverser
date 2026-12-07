@@ -3,6 +3,7 @@
 package depgraph
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"sort"
 	"strings"
@@ -88,8 +89,23 @@ func (d *drawing) fingerprint(id, sum string) {
 
 // read records an input and the value seen.
 func (d *drawing) read(token, value string) {
-	d.reading[token] = value
+	d.reading[token] = keptValue(value)
 }
+
+// keptValue is how a drawing keeps the value of an input it read: as it is when short, and as a
+// digest when long. A value is only ever compared, and some are long: the documents of a file that
+// declares one deployer per app list every app, and each of those deployers reads that list, so
+// keeping the list itself would hold the square of the file.
+func keptValue(value string) string {
+	if len(value) <= keptValueMax {
+		return value
+	}
+	sum := sha256.Sum256([]byte(value))
+	return "sha256:" + string(sum[:])
+}
+
+// keptValueMax is the longest value a drawing keeps as it is.
+const keptValueMax = 64
 
 // seal ends drawing: nothing is drawn into a sealed drawing, so a later graph may share it.
 func (d *drawing) seal() *drawing {

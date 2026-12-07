@@ -233,7 +233,7 @@ func (b *builder) readsChanged(d *drawing) bool {
 		if _, ok := b.dirty[r.token]; !ok {
 			continue
 		}
-		if dirtyOnly(r.token) || (b.value(r.token) != r.value && !fault(faultValueBlind)) {
+		if dirtyOnly(r.token) || (keptValue(b.value(r.token)) != r.value && !fault(faultValueBlind)) {
 			return true
 		}
 	}

@@ -89,6 +89,7 @@ func faultCases() []faultCase {
 		{[]string{faultDyePolicyUnread},
 			"Apply reuses a build's attribution only while a rename chain anywhere in the tree is as it was"},
 		{[]string{faultKeepsRemovedFiles}, "Apply drops the files a change removes"},
+		{[]string{faultEdgeListsInPlace}, "Apply leaves the graph it started from as it was"},
 
 		// What the writer's queries promise.
 		{[]string{faultFailedReadsComplete},

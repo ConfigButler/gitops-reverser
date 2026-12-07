@@ -300,6 +300,9 @@ const (
 	// faultSharedEdgeDropped takes a node or an edge out of the graph when any one of the pieces
 	// that draw it goes.
 	faultSharedEdgeDropped = "shared-edge-dropped"
+	// faultEdgeListsInPlace inserts and drops edges in place in every edge list, the ones a graph
+	// before the update still holds included.
+	faultEdgeListsInPlace = "edge-lists-in-place"
 	// faultValueBlind takes a piece over when an input it read changed value, as long as the input
 	// has one.
 	faultValueBlind = "value-blind"

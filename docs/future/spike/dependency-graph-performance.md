@@ -50,6 +50,12 @@ The numbers come from a 16-core devcontainer with nothing else running.
 | 10 | 98 | 548 | 1,522 | 70 ms | 3.4 MB | 4 ms | 5 ms | 5 MB | 12 µs | 71 ms | 5 ms |
 | 50 | 458 | 2,628 | 7,362 | 337 ms | 16.1 MB | 4 ms | 15 ms | 5 MB | 17 µs | 648 ms | 4 ms |
 | 200 | 1,808 | 10,428 | 29,262 | 1.35 s | 69.9 MB | 4 ms | 69 ms | 6 MB | 38 µs | 7.7 s | 4 ms |
+| 222 | 2,006 | 11,572 | 32,474 | 1.53 s | 73.1 MB | 5 ms | 82 ms | 6 MB | 24 µs | not run | 4 ms |
+| 2,222 | 20,006 | 115,572 | 324,474 | 26.6 s | 732 MB | 10 ms | 5.3 s | 17 MB | 53 µs | not run | 5 ms |
+
+The 10 to 200 rows were measured before two fixes, the 222 and 2,222 rows after them (see
+[memory](#memory)). Today's whole-tree check grows with the square of the folder and is not run past
+200 apps.
 
 Before drawing by pieces, at 200 apps: a value edit took 130 ms, a deployer edit 199 ms, an update
 allocated 122 MB, and the graph retained 25 MB.
@@ -68,6 +74,49 @@ Reading the table:
   count of its owners), and the renderer with its prepared filesystems. A heap profile at 200 apps
   attributes about a third to the parsed objects and the files' content, and most of the rest to
   edges and their indexes.
+
+## Memory
+
+`TestMeasureBuildMemory` builds the graph once, and three times at once, as three branch workers
+starting together do. `DEPGRAPH_MEASURE_APPS=222,2222` runs the 2,000 and 20,000 file repositories.
+
+| Files | Builds at a time | Build | Retained heap | Allocated | Peak heap | GC pause, total |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2,006 | 1 | 1.6 s | 73 MB | 2.1 GB | 143 MB | 6 ms |
+| 2,006 | 3 | 2.2 s | 219 MB | 6.2 GB | 411 MB | 16 ms |
+| 4,004 | 1 | 3.3 s | 146 MB | 4.4 GB | 284 MB | 9 ms |
+| 8,000 | 1 | 7.7 s | 292 MB | 9.4 GB | 560 MB | 10 ms |
+| 20,006 | 1 | 26.9 s | 732 MB | 27.8 GB | 1,451 MB | 12 ms |
+| 20,006 | 3 | 39.3 s | 2,197 MB | 83.4 GB | 4,168 MB | 24 ms |
+
+On one core (`GOMAXPROCS=1`), a 20,006 file build takes 49 s and peaks at 1,964 MB. With the soft
+limit a 1 GiB container gets (`GOMEMLIMIT=921MiB`), it takes 100 s and still peaks at 1,181 MB.
+
+What this says:
+
+- **Retained memory is linear: about 37 KB per file,** per branch worker that holds the graph.
+- **The peak is about twice what is retained** while a graph is built, and builds started together
+  add up.
+- **A build allocates about 1.1 MB per file**, a little more per file as the repository grows. It is
+  garbage, collected in short pauses, but it is the collector's work on a CPU-limited controller.
+
+Two fixes came out of these measurements. Retained memory grew with the square of a file declaring
+one deployer per app: every deployer recorded as an input the list of every document in its file.
+A drawing now keeps a long input value as its digest. And every new edge copied its node's whole
+edge list, so a node with an edge per app (a cluster root) cost the square of the apps in
+allocation; an update now inserts in place into a list it made itself. Before the fixes, 8,000
+files retained 443 MB and allocated 12.8 GB, and 20,000 files did not build in a 12 GiB container.
+
+[The worker's view](../../../internal/git/tree_view_measure_test.go) on the path production takes,
+built from a Git repository's objects and index, whose tree holds no substitution tokens:
+
+| Files | First view | Retained heap | Edit caught up | Index unchanged | Scan of one app |
+| --- | --- | --- | --- | --- | --- |
+| 2,002 | 1.2 s | 47 MB | 5 ms | 1 ms | 169 µs |
+| 20,002 | 22.8 s | 480 MB | 27 ms | 11 ms | 1.3 ms |
+
+Comparing the index with the view and listing a folder's files still scan the whole tree: 11 ms and
+about 1 ms at 20,000 files.
 
 ## How an update takes pieces over
 
@@ -134,9 +183,6 @@ every scenario, generated sequence and corpus mutation, the graph equals `New` o
 
 - **A complete flush,** today's against a graph-backed one, for a narrow and a whole-repository
   `GitTarget`: scan, plan, verification and commit together.
-- **A fresh build at 2,000 and 20,000 files.** It runs once per worker start, before the first
-  decision.
-- **Retained and peak heap with several branch workers,** with the before, current and candidate
-  views a decision holds at once, and the collector's pauses.
+- **The before, current and candidate views a decision holds at once,** in a running worker.
 - **Queue latency:** an update runs on the worker's goroutine, so its time is time every later
   event waits.

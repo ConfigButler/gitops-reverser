@@ -4,6 +4,7 @@ package depgraph
 
 import (
 	"crypto/sha256"
+	"slices"
 	"sort"
 	"strings"
 
@@ -243,6 +244,10 @@ func edgeKey(e Edge) string {
 type assembler struct {
 	s     *state
 	dirty func(token string)
+	// ownOut and ownIn are the nodes whose edge lists this assembly made: no graph before it holds
+	// them, so it inserts and drops in place. Copying a list on every edge would cost the square of
+	// a node's edges, and a cluster root that applies every app has an edge per app.
+	ownOut, ownIn map[string]struct{}
 }
 
 func (a *assembler) add(d *drawing) {
@@ -314,8 +319,8 @@ func (a *assembler) incEdge(e Edge) {
 	if n > 0 {
 		return
 	}
-	a.s.out = a.s.out.set(e.From, insertedEdge(a.s.out.at(e.From), e, outLess))
-	a.s.in = a.s.in.set(e.To, insertedEdge(a.s.in.at(e.To), e, inLess))
+	a.s.out = a.insert(a.s.out, &a.ownOut, e.From, e, outLess)
+	a.s.in = a.insert(a.s.in, &a.ownIn, e.To, e, inLess)
 	a.noteOut(e.From)
 	if file, ok := wholeFile(e); ok {
 		for _, d := range a.s.fileDocs(file) {
@@ -336,8 +341,8 @@ func (a *assembler) decEdge(e Edge) {
 		return
 	}
 	a.s.edges = a.s.edges.del(key)
-	a.s.out = dropEdge(a.s.out, e.From, e)
-	a.s.in = dropEdge(a.s.in, e.To, e)
+	a.s.out = a.drop(a.s.out, a.ownOut, e.From, e)
+	a.s.in = a.drop(a.s.in, a.ownIn, e.To, e)
 	a.noteOut(e.From)
 	if file, ok := wholeFile(e); ok {
 		for _, d := range a.s.fileDocs(file) {
@@ -349,7 +354,7 @@ func (a *assembler) decEdge(e Edge) {
 // redoWholeFile moves the edges a file's documents draw for its whole-file reads from the
 // documents it held to the ones it holds.
 func (a *assembler) redoWholeFile(file string, before, after []string) {
-	for _, e := range a.s.out.at(string(KindFile) + ":" + file) {
+	for _, e := range slices.Clone(a.s.out.at(string(KindFile) + ":" + file)) {
 		if _, ok := wholeFile(e); !ok {
 			continue
 		}
@@ -424,6 +429,43 @@ func inLess(a, b Edge) bool {
 		return a.Kind < b.Kind
 	}
 	return a.Evidence < b.Evidence
+}
+
+// insert adds e to node's sorted edge list in m: in place when this assembly made the list, into a
+// copy it then owns otherwise.
+func (a *assembler) insert(
+	m pmap[[]Edge], own *map[string]struct{}, node string, e Edge, less func(a, b Edge) bool,
+) pmap[[]Edge] {
+	edges := m.at(node)
+	if _, owned := (*own)[node]; !owned && !fault(faultEdgeListsInPlace) {
+		if *own == nil {
+			*own = map[string]struct{}{}
+		}
+		(*own)[node] = struct{}{}
+		return m.set(node, insertedEdge(edges, e, less))
+	}
+	i := sort.Search(len(edges), func(i int) bool { return !less(edges[i], e) })
+	edges = append(edges, Edge{})
+	copy(edges[i+1:], edges[i:])
+	edges[i] = e
+	return m.set(node, edges)
+}
+
+// drop takes e out of node's edge list in m: in place when this assembly made the list.
+func (a *assembler) drop(m pmap[[]Edge], own map[string]struct{}, node string, e Edge) pmap[[]Edge] {
+	if _, owned := own[node]; !owned && !fault(faultEdgeListsInPlace) {
+		return dropEdge(m, node, e)
+	}
+	edges := m.at(node)
+	i := slices.Index(edges, e)
+	switch {
+	case i < 0:
+		return m
+	case len(edges) == 1:
+		delete(own, node)
+		return m.del(node)
+	}
+	return m.set(node, slices.Delete(edges, i, i+1))
 }
 
 func insertedEdge(edges []Edge, e Edge, less func(a, b Edge) bool) []Edge {

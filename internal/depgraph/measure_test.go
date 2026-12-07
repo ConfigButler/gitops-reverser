@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"runtime/metrics"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -230,7 +233,7 @@ func TestMeasureGraph(t *testing.T) {
 	t.Log("| Apps | Files | Nodes | Edges | Build | Retained heap | Update, value edit | " +
 		"Update, deployer edit | Allocated per update | Settle | Today's check, whole tree | Today's check, one app |")
 	t.Log("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
-	for _, apps := range []int{10, 50, 200} {
+	for _, apps := range measureSizes(t) {
 		t.Log(measureRow(apps, measureRepo(apps, 5, false)))
 	}
 	for _, multiDoc := range []bool{false, true} {
@@ -275,13 +278,17 @@ func measureRow(apps int, files []manifestedit.FileContent) string {
 	start = time.Now()
 	Settle(changed, g, gAfter)
 	settleTook := time.Since(start)
-	today := timeRenderCheck(files, after, "")
+	// Today's check grows with the square of the folder: past 200 apps it takes minutes, and is left out.
+	today := "-"
+	if apps <= wholeTreeCheckApps {
+		today = timeRenderCheck(files, after, "").Round(time.Millisecond).String()
+	}
 	oneApp := timeRenderCheck(files, after, "apps/app-000/")
 	runtime.KeepAlive(g)
 	return fmt.Sprintf("| %d | %d | %d | %d | %s | %.1f MB | %s | %s | %.0f MB | %s | %s | %s |", apps, len(files),
 		len(g.Nodes()), len(g.Edges()), build.Round(time.Millisecond), float64(retained)/(1<<20),
 		valueEdit.Round(time.Millisecond), deployer.Round(time.Millisecond), float64(allocated)/(1<<20),
-		settleTook.Round(time.Microsecond), today.Round(time.Millisecond), oneApp.Round(time.Millisecond))
+		settleTook.Round(time.Microsecond), today, oneApp.Round(time.Millisecond))
 }
 
 // timeRenderCheck times today's render verification of a flush (VerifyBatchRenders) over the files
@@ -325,4 +332,102 @@ func medianUpdate(prev *Graph, files, after []manifestedit.FileContent) (time.Du
 	}
 	sort.Slice(took, func(i, j int) bool { return took[i] < took[j] })
 	return took[runs/2], allocated
+}
+
+// wholeTreeCheckApps is the largest repository TestMeasureGraph times today's whole-tree check on.
+const wholeTreeCheckApps = 200
+
+// measureSizes are the repository sizes the measurements run, in apps of nine files each:
+// DEPGRAPH_MEASURE_APPS, such as "222,2222" for about 2,000 and 20,000 files, or 10, 50 and 200.
+func measureSizes(t *testing.T) []int {
+	t.Helper()
+	raw := os.Getenv("DEPGRAPH_MEASURE_APPS")
+	if raw == "" {
+		return []int{10, 50, 200}
+	}
+	var out []int
+	for _, field := range strings.Split(raw, ",") {
+		n, err := strconv.Atoi(strings.TrimSpace(field))
+		require.NoError(t, err, "DEPGRAPH_MEASURE_APPS")
+		out = append(out, n)
+	}
+	return out
+}
+
+// TestMeasureBuildMemory prints what a fresh build costs in memory: what the graph keeps, what the
+// build allocates on the way, the heap's peak, and the collector's work; once for one build, and
+// once for three at a time, as three branch workers starting together build theirs
+// (DEPGRAPH_MEASURE_ONE_BUILD=1 leaves the three out). It runs only when DEPGRAPH_MEASURE is set.
+// Run it with GOMAXPROCS=1 as well, and with GOMEMLIMIT to see a soft limit hold the peak.
+func TestMeasureBuildMemory(t *testing.T) {
+	if os.Getenv("DEPGRAPH_MEASURE") == "" {
+		t.Skip("set DEPGRAPH_MEASURE=1 to measure")
+	}
+	t.Logf("GOMAXPROCS=%d GOMEMLIMIT=%q", runtime.GOMAXPROCS(0), os.Getenv("GOMEMLIMIT"))
+	t.Log("| Apps | Files | Builds at a time | Build | Retained heap | Allocated | Peak heap | GC cycles | GC pause |")
+	t.Log("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+	for _, apps := range measureSizes(t) {
+		files := measureRepo(apps, 5, false)
+		parallels := []int{1, 3}
+		if os.Getenv("DEPGRAPH_MEASURE_ONE_BUILD") != "" {
+			parallels = parallels[:1]
+		}
+		for _, parallel := range parallels {
+			t.Log(measureBuilds(apps, files, parallel))
+		}
+	}
+}
+
+// measureBuilds builds the graph of files parallel times at once, and keeps every one.
+func measureBuilds(apps int, files []manifestedit.FileContent, parallel int) string {
+	graphs := make([]*Graph, parallel)
+	runtime.GC()
+	var before runtime.MemStats
+	runtime.ReadMemStats(&before)
+	start := time.Now()
+	peak := peakHeapDuring(func() {
+		var wg sync.WaitGroup
+		for i := range graphs {
+			wg.Go(func() { graphs[i] = New(files, measureOptions()) })
+		}
+		wg.Wait()
+	})
+	took := time.Since(start)
+	var after runtime.MemStats
+	runtime.ReadMemStats(&after)
+	runtime.GC()
+	var held runtime.MemStats
+	runtime.ReadMemStats(&held)
+	runtime.KeepAlive(graphs)
+	mb := func(b float64) float64 { return b / (1 << 20) }
+	return fmt.Sprintf("| %d | %d | %d | %s | %.0f MB | %.0f MB | %.0f MB | %d | %s |", apps, len(files), parallel,
+		took.Round(time.Millisecond), mb(float64(held.HeapAlloc)-float64(before.HeapAlloc)),
+		mb(float64(after.TotalAlloc-before.TotalAlloc)), mb(float64(peak)), after.NumGC-before.NumGC,
+		time.Duration(after.PauseTotalNs-before.PauseTotalNs).Round(time.Microsecond))
+}
+
+// peakHeapDuring runs fn and returns the largest heap it saw, in bytes: the heap's objects, live
+// and not yet collected, sampled every millisecond.
+func peakHeapDuring(fn func()) uint64 {
+	sample := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
+	var peak uint64
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		tick := time.NewTicker(time.Millisecond)
+		defer tick.Stop()
+		for {
+			metrics.Read(sample)
+			peak = max(peak, sample[0].Value.Uint64())
+			select {
+			case <-done:
+				return
+			case <-tick.C:
+			}
+		}
+	})
+	fn()
+	close(done)
+	wg.Wait()
+	return peak
 }
