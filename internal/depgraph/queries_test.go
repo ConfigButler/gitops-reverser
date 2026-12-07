@@ -171,19 +171,36 @@ func TestRenderRootsReading_FanIn(t *testing.T) {
 	}
 }
 
-// One root that fails anywhere in the tree may read any file after its first error, so no fan-in
-// of one is proven while it fails: the writer refuses as for a shared file. A gap that is not a
-// failing build, such as a deployer whose substitution fails, proves nothing about what a build
-// reads and leaves the fan-in proven.
-func TestRenderRootsReading_FailingRootAnywhereLeavesFanInUnproven(t *testing.T) {
-	broken := queryGraph(t, func(tree map[string]string) {
-		tree["apps/broken/kustomization.yaml"] = coverageKustomization + "resources: [missing.yaml]\n"
+// A root that fails stops reading at its first error, and may read a file it names after it, so no
+// fan-in of one is proven for such a file while it fails: the writer refuses as for a shared file.
+// The same holds when a kustomization it names cannot be parsed, which names nothing the graph can
+// see. A root that fails without naming the file, such as one with a missing resource elsewhere,
+// leaves the file's fan-in proven, and so does a gap that is not a failing build, such as a
+// deployer whose substitution fails.
+func TestRenderRootsReading_FailingRootThatMayReadTheFileLeavesFanInUnproven(t *testing.T) {
+	const file = "apps/web/staging/replicas.yaml"
+	naming := queryGraph(t, func(tree map[string]string) {
+		tree["apps/broken/kustomization.yaml"] = coverageKustomization +
+			"resources: [missing.yaml]\npatches:\n- path: ../web/staging/replicas.yaml\n"
 	})
-	a := broken.RenderRootsReading("apps/web/staging/replicas.yaml")
+	a := naming.RenderRootsReading(file)
 	assert.Equal(t, []string{"apps/web/staging"}, a.Items)
 	assert.False(t, a.Complete())
 	assert.False(t, a.AtMostOne())
 	assert.Equal(t, "build:apps/broken", a.Unknown[0].Node)
+
+	unparseable := queryGraph(t, func(tree map[string]string) {
+		tree["apps/broken/kustomization.yaml"] = coverageKustomization + "resources: [missing.yaml, ../garbled]\n"
+		tree["apps/garbled/kustomization.yaml"] = "resources: {not: a list}\n"
+	})
+	assert.False(t, unparseable.RenderRootsReading(file).AtMostOne())
+
+	elsewhere := queryGraph(t, func(tree map[string]string) {
+		tree["apps/broken/kustomization.yaml"] = coverageKustomization + "resources: [missing.yaml]\n"
+	})
+	b := elsewhere.RenderRootsReading(file)
+	assert.True(t, b.Complete(), "%v", b.Unknown)
+	assert.True(t, b.AtMostOne())
 
 	deployerGap := queryGraph(t, func(tree map[string]string) {
 		tree["clusters/staging/apps.yaml"] = queryDeployer("web-staging", "./apps/web/staging", "      bad-name: x\n") +
@@ -278,6 +295,12 @@ func fallbackCases() []fallbackCase {
 	brokenStaging := staging(coverageKustomization + "resources: [missing.yaml, ../base]\n")
 	brokenElsewhere := queryTree()
 	brokenElsewhere["apps/broken/kustomization.yaml"] = coverageKustomization + "resources: [missing.yaml]\n"
+	brokenNaming := queryTree()
+	brokenNaming["apps/broken/kustomization.yaml"] = coverageKustomization +
+		"resources: [missing.yaml]\npatches:\n- path: ../web/staging/replicas.yaml\n"
+	brokenGarbled := queryTree()
+	brokenGarbled["apps/broken/kustomization.yaml"] = coverageKustomization + "resources: [missing.yaml, ../garbled]\n"
+	brokenGarbled["apps/garbled/kustomization.yaml"] = "resources: {not: a list}\n"
 	badVariable := queryTree()
 	badVariable["clusters/staging/apps.yaml"] = queryDeployer("web-staging", "./apps/web/staging",
 		"      bad-name: x\n") + "---\n" + queryDeployer("api", "./apps/api", "")
@@ -303,8 +326,14 @@ func fallbackCases() []fallbackCase {
 			g := graph(badVariable)
 			return expectBranch(g.ReadScope("staging").OrElse(scan), g.ReadScope("staging").Items)
 		}},
-		{"a root failing anywhere refuses a write into a file one overlay reads", func() string {
-			return expectProof(graph(brokenElsewhere).RenderRootsReading("apps/web/staging/replicas.yaml"), false)
+		{"a failing root that names the file refuses a write into a file one overlay reads", func() string {
+			return expectProof(graph(brokenNaming).RenderRootsReading("apps/web/staging/replicas.yaml"), false)
+		}},
+		{"a failing root that names a garbled kustomization refuses a write into any file", func() string {
+			return expectProof(graph(brokenGarbled).RenderRootsReading("apps/web/staging/replicas.yaml"), false)
+		}},
+		{"a root failing elsewhere still proves a fan-in of one", func() string {
+			return expectProof(graph(brokenElsewhere).RenderRootsReading("apps/web/staging/replicas.yaml"), true)
 		}},
 		{"a deployer's failing substitution still proves a fan-in of one", func() string {
 			return expectProof(graph(badVariable).RenderRootsReading("apps/web/staging/replicas.yaml"), true)

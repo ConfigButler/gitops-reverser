@@ -616,9 +616,7 @@ func (b *builder) updateBuilds(changed []string) {
 func (b *builder) takeRenderer(changed []string) {
 	slot := b.old.rend
 	if slot == nil || slot.at != b.old {
-		slot = &rendererSlot{r: manifestanalyzer.NewTreeRenderer(b.s.sortedFiles(), manifestanalyzer.TreeRenderOptions{
-			NotABuild: func(_ string, content []byte) bool { return isFluxKustomizationCR(content) },
-		})}
+		slot = &rendererSlot{r: manifestanalyzer.NewTreeRenderer(b.s.sortedFiles(), treeRenderOptions())}
 	} else {
 		updates := make([]manifestanalyzer.FileChange, len(changed))
 		for i, p := range changed {

@@ -74,8 +74,12 @@ func (g *Graph) ReadScope(target string) Answer {
 // GitTarget: the file's fan-in. A write into a file more than one root reads changes every one of
 // them.
 //
-// It is incomplete when any render root of the tree failed without having read the file: that
-// build stopped reading at its first error, and might have read the file after it.
+// It is incomplete when a render root failed without having read the file but may read it: that
+// build stopped reading at its first error, and might have read the file after it. A failed build
+// reads no more than its kustomization, and the kustomizations it names, declare; so it may read
+// the file when one of them names it, or when one of them cannot be read or parsed, and says
+// nothing about what it names. A root failing elsewhere in the tree, such as one with a remote base,
+// leaves the fan-in of every file it does not name proven.
 func (g *Graph) RenderRootsReading(file string) Answer {
 	var roots []string
 	var unknown []Gap
@@ -85,7 +89,7 @@ func (g *Graph) RenderRootsReading(file string) Answer {
 			roots = append(roots, root)
 			continue
 		}
-		if r.err != nil && !fault(faultFailedReadsComplete) {
+		if r.err != nil && !fault(faultFailedReadsComplete) && g.mayRead(root, file) {
 			unknown = append(unknown, Gap{
 				Node:   string(KindBuild) + ":" + root,
 				Reason: fmt.Sprintf("build %s fails before it is known whether it reads %s: %v", root, file, r.err),
@@ -93,6 +97,32 @@ func (g *Graph) RenderRootsReading(file string) Answer {
 		}
 	}
 	return Answer{Items: roots, Unknown: unknown}
+}
+
+// mayRead reports whether the build of root may read file, from what its kustomization and every
+// kustomization it names declare: one of them names the file, or one of them cannot be read or
+// parsed.
+func (g *Graph) mayRead(root, file string) bool {
+	if fault(faultFailedReadsAnywhere) {
+		return true
+	}
+	buildID := string(KindBuild) + ":" + root
+	declared := append(g.Sources(buildID, EdgeReads, EdgeControlsDiscovery), buildID)
+	for _, n := range declared {
+		if n == string(KindFile)+":"+file {
+			return true
+		}
+		if !fault(faultUnparseableDeclaresNothing) && slices.ContainsFunc(g.st.gaps.at(n), declarationUnknown) {
+			return true
+		}
+	}
+	return false
+}
+
+// declarationUnknown reports a gap that says what a kustomization names is not known: it cannot be
+// read, or not parsed.
+func declarationUnknown(gap Gap) bool {
+	return strings.Contains(gap.Reason, unparseableKustomization) || strings.Contains(gap.Reason, unreadableContent)
 }
 
 // RootsReached is the render roots a change reaches in any of the given graphs: the roots whose

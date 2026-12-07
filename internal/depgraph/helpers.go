@@ -283,6 +283,12 @@ const (
 	faultKeepsRemovedFiles = "keeps-removed-files"
 	// faultFailedReadsComplete treats what a failed build read before its error as all it reads.
 	faultFailedReadsComplete = "failed-reads-complete"
+	// faultFailedReadsAnywhere lets a failed build count as possibly reading any file of the tree,
+	// whatever its kustomizations name.
+	faultFailedReadsAnywhere = "failed-reads-anywhere"
+	// faultUnparseableDeclaresNothing takes a kustomization that cannot be read or parsed as one
+	// that names nothing.
+	faultUnparseableDeclaresNothing = "unparseable-declares-nothing"
 	// faultEveryGapUnknown makes every gap of the tree an answer's unknown, wherever it is.
 	faultEveryGapUnknown = "every-gap-unknown"
 	// faultRootsIgnoreGaps answers RootsReached as complete whatever gap the change reaches.
@@ -297,6 +303,12 @@ const (
 	// faultValueBlind takes a piece over when an input it read changed value, as long as the input
 	// has one.
 	faultValueBlind = "value-blind"
+)
+
+// The reasons of the gaps that say a kustomization's declaration is not known.
+const (
+	unparseableKustomization = "unparseable kustomization"
+	unreadableContent        = "its content could not be read"
 )
 
 //nolint:gochecknoglobals // a test hook: only TestFaultsAreCaught sets it, one fault at a time

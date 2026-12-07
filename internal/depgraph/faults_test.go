@@ -93,6 +93,10 @@ func faultCases() []faultCase {
 		// What the writer's queries promise.
 		{[]string{faultFailedReadsComplete},
 			"what a failed build read before its error is not all it reads: scope and fan-in are unknown"},
+		{[]string{faultFailedReadsAnywhere},
+			"a failed build reads no more than its kustomizations name: a root failing elsewhere proves nothing"},
+		{[]string{faultUnparseableDeclaresNothing},
+			"a failed build that names a kustomization it cannot parse may read any file"},
 		{[]string{faultEveryGapUnknown}, "a gap outside a target's builds leaves its read scope complete"},
 		{[]string{faultRootsIgnoreGaps}, "an edit that reaches a gap renders every root again"},
 	}

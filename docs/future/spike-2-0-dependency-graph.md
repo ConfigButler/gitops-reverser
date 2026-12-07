@@ -86,9 +86,10 @@ The API a caller uses:
 
 The three writer's queries return an `Answer` that carries the gaps making it incomplete, so "none"
 and "unknown" are different answers. A failed build makes its target's scope unknown, because
-kustomize stops reading at the first error. A root failing anywhere leaves every fan-in unproven. A
-change that reaches a gap renders every root. `AtMostOne` and `OrElse` are the decisions a caller
-takes from an answer.
+kustomize stops reading at the first error. A failing root leaves unproven the fan-in of every file
+its kustomizations name, and of every file when one of them cannot be parsed; a file it does not
+name keeps a proven fan-in. A change that reaches a gap renders every root. `AtMostOne` and
+`OrElse` are the decisions a caller takes from an answer.
 
 To explore the graph interactively, run the
 [explorer](../../cmd/depgraph-explorer/README.md): `task depgraph-explorer -- <repository>` serves

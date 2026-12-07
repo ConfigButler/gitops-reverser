@@ -77,7 +77,7 @@ func (b *builder) fileFrag(p string, entry fileEntry, old *frag) *frag {
 		f.sum = entry.sum
 		fileID := b.g.node(KindFile, p)
 		if entry.unread != "" {
-			b.g.gapf(fileID, "%s: its content could not be read: %s", p, entry.unread)
+			b.g.gapf(fileID, "%s: "+unreadableContent+": %s", p, entry.unread)
 		}
 		seen := map[string]struct{}{}
 		for _, d := range parseDocuments(p, entry.content) {
@@ -255,7 +255,7 @@ func (b *builder) declFrag(dir string) *frag {
 		raw, _ := b.content(file)
 		var kt kustypes.Kustomization
 		if err := kt.Unmarshal(raw); err != nil {
-			b.g.gapf(buildID, "%s: unparseable kustomization: %v", file, err)
+			b.g.gapf(buildID, "%s: "+unparseableKustomization+": %v", file, err)
 			return
 		}
 		kt.FixKustomization()
