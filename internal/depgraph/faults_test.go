@@ -71,6 +71,15 @@ func faultCases() []faultCase {
 		{[]string{faultNoSkipMarker}, "a directory file holding the skip-rendering marker is not applied"},
 		{[]string{faultPluginPathOnly}, "a config management plugin or Jsonnet may read any file of the repository"},
 
+		// What an applier observed on a cluster binds.
+		{[]string{faultAmbiguousReferenceResolved},
+			"a reference the tree holds twice, differently, outside the deployer's own context is a gap"},
+		{[]string{faultBindingIgnoresPath}, "an applier observed applying one path binds only the declaration of it"},
+		{[]string{faultBindingKeepsURL}, "a bound deployer reads this tree, whatever URL its source spells"},
+		{[]string{faultUnboundComplete}, "an applier the tree declares no deployer for is a gap, not an empty scope"},
+		{[]string{faultFolderByDeclaration},
+			"a folder that declares a deployer, or holds what it reads, is not a folder it applies"},
+
 		// Where the graph stops.
 		{[]string{faultNoOpaqueGap}, "output a controller materialises without a file (a ResourceSet) is a gap"},
 		{[]string{faultNoForcedSettle}, "Settle never settles a node whose existence changed"},

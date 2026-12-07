@@ -184,7 +184,23 @@ flowchart LR
   n10 -->|"produces: declares"| n43
   n100 -->|"produces: applied"| n13
   n101 -->|"produces: applied"| n5
-  n102 -->|"produces: applied"| n6
+  n102 -.->|"controls-discovery: the source it applies from: this tree or another"| n0
+  n102 -.->|"controls-discovery: the source it applies from: this tree or another"| n1
+  n102 -.->|"controls-discovery: the source it applies from: this tree or another"| n10
+  n102 -.->|"controls-discovery: the source it applies from: this tree or another"| n11
+  n102 -.->|"controls-discovery: applied by a deployer: applied by hand without …"| n116
+  n102 -.->|"controls-discovery: the source it applies from: this tree or another"| n2
+  n102 -.->|"controls-discovery: the source it applies from: this tree or another"| n3
+  n102 -.->|"controls-discovery: the source it applies from: this tree or another"| n4
+  n102 -->|"reads: spec.sourceRef (held in the tree)"| n40
+  n102 -->|"reads: spec.sourceRef (held in the tree)"| n41
+  n102 -->|"reads: spec.sourceRef (held in the tree)"| n42
+  n102 -->|"reads: spec.sourceRef (held in the tree)"| n43
+  n102 -.->|"controls-discovery: the source it applies from: this tree or another"| n5
+  n102 -->|"controls-discovery: the source it applies from: this tree or another<br/>produces: applied"| n6
+  n102 -.->|"controls-discovery: the source it applies from: this tree or another"| n7
+  n102 -.->|"controls-discovery: the source it applies from: this tree or another"| n8
+  n102 -.->|"controls-discovery: the source it applies from: this tree or another"| n9
   n103 -->|"produces: applied"| n7
   n104 -.->|"may-influence: the deployer's definition"| n10
   n104 -.->|"controls-discovery: the bootstrap: a root of its own without it"| n103
@@ -201,7 +217,23 @@ flowchart LR
   n106 -->|"produces: applied"| n10
   n107 -->|"produces: applied"| n11
   n108 -->|"produces: applied"| n17
-  n109 -->|"produces: applied"| n18
+  n109 -.->|"controls-discovery: applied by a deployer: applied by hand without …"| n116
+  n109 -.->|"controls-discovery: the source it applies from: this tree or another"| n12
+  n109 -.->|"controls-discovery: the source it applies from: this tree or another"| n13
+  n109 -.->|"controls-discovery: the source it applies from: this tree or another"| n14
+  n109 -.->|"controls-discovery: the source it applies from: this tree or another"| n15
+  n109 -.->|"controls-discovery: the source it applies from: this tree or another"| n16
+  n109 -.->|"controls-discovery: the source it applies from: this tree or another"| n17
+  n109 -->|"controls-discovery: the source it applies from: this tree or another<br/>produces: applied"| n18
+  n109 -.->|"controls-discovery: the source it applies from: this tree or another"| n19
+  n109 -.->|"controls-discovery: the source it applies from: this tree or another"| n20
+  n109 -.->|"controls-discovery: the source it applies from: this tree or another"| n21
+  n109 -.->|"controls-discovery: the source it applies from: this tree or another"| n22
+  n109 -.->|"controls-discovery: the source it applies from: this tree or another"| n23
+  n109 -->|"reads: spec.sourceRef (held in the tree)"| n45
+  n109 -->|"reads: spec.sourceRef (held in the tree)"| n46
+  n109 -->|"reads: spec.sourceRef (held in the tree)"| n47
+  n109 -->|"reads: spec.sourceRef (held in the tree)"| n48
   n11 -->|"applies: spec.path"| n40
   n110 -->|"produces: applied"| n19
   n111 -.->|"controls-discovery: the bootstrap: a root of its own without it"| n110
@@ -224,6 +256,8 @@ flowchart LR
   n116 -->|"produces: applied"| n3
   n117 -->|"produces: applied"| n16
   n117 -->|"produces: applied"| n4
+  n117 -->|"reads: HelmRepository flux-system/ingress-nginx: a cop…"| n44
+  n117 -->|"reads: HelmRepository flux-system/ingress-nginx: a cop…"| n49
   n12 -->|"applies: spec.path"| n46
   n13 -->|"applies: spec.path"| n46
   n14 -->|"applies: spec.path"| n47
@@ -314,24 +348,7 @@ flowchart LR
   n54 -->|"produces"| n103
   n55 -->|"produces"| n101
   n56 -->|"produces"| n107
-  n57 -.->|"controls-discovery: the source it applies from: this tree or another"| n0
-  n57 -.->|"controls-discovery: the source it applies from: this tree or another"| n1
-  n57 -.->|"controls-discovery: the source it applies from: this tree or another"| n10
   n57 -->|"produces"| n102
-  n57 -.->|"controls-discovery: the source it applies from: this tree or another"| n11
-  n57 -.->|"controls-discovery: applied by a deployer: applied by hand without …"| n116
-  n57 -.->|"controls-discovery: the source it applies from: this tree or another"| n2
-  n57 -.->|"controls-discovery: the source it applies from: this tree or another"| n3
-  n57 -.->|"controls-discovery: the source it applies from: this tree or another"| n4
-  n57 -->|"reads: spec.sourceRef (held in the tree)"| n40
-  n57 -->|"reads: spec.sourceRef (held in the tree)"| n41
-  n57 -->|"reads: spec.sourceRef (held in the tree)"| n42
-  n57 -->|"reads: spec.sourceRef (held in the tree)"| n43
-  n57 -.->|"controls-discovery: the source it applies from: this tree or another"| n5
-  n57 -.->|"controls-discovery: the source it applies from: this tree or another"| n6
-  n57 -.->|"controls-discovery: the source it applies from: this tree or another"| n7
-  n57 -.->|"controls-discovery: the source it applies from: this tree or another"| n8
-  n57 -.->|"controls-discovery: the source it applies from: this tree or another"| n9
   n58 -->|"produces"| n104
   n59 -->|"produces: origin (traced)"| n105
   n6 -->|"applies: spec.path"| n40
@@ -340,23 +357,6 @@ flowchart LR
   n62 -->|"produces"| n108
   n63 -->|"produces"| n114
   n64 -->|"produces"| n109
-  n64 -.->|"controls-discovery: applied by a deployer: applied by hand without …"| n116
-  n64 -.->|"controls-discovery: the source it applies from: this tree or another"| n12
-  n64 -.->|"controls-discovery: the source it applies from: this tree or another"| n13
-  n64 -.->|"controls-discovery: the source it applies from: this tree or another"| n14
-  n64 -.->|"controls-discovery: the source it applies from: this tree or another"| n15
-  n64 -.->|"controls-discovery: the source it applies from: this tree or another"| n16
-  n64 -.->|"controls-discovery: the source it applies from: this tree or another"| n17
-  n64 -.->|"controls-discovery: the source it applies from: this tree or another"| n18
-  n64 -.->|"controls-discovery: the source it applies from: this tree or another"| n19
-  n64 -.->|"controls-discovery: the source it applies from: this tree or another"| n20
-  n64 -.->|"controls-discovery: the source it applies from: this tree or another"| n21
-  n64 -.->|"controls-discovery: the source it applies from: this tree or another"| n22
-  n64 -.->|"controls-discovery: the source it applies from: this tree or another"| n23
-  n64 -->|"reads: spec.sourceRef (held in the tree)"| n45
-  n64 -->|"reads: spec.sourceRef (held in the tree)"| n46
-  n64 -->|"reads: spec.sourceRef (held in the tree)"| n47
-  n64 -->|"reads: spec.sourceRef (held in the tree)"| n48
   n65 -->|"produces"| n111
   n66 -->|"produces: origin (traced)"| n112
   n67 -->|"produces: origin (traced)"| n113
@@ -409,8 +409,14 @@ Files whose content more than one build or deployer consumes.
 ```text
 file:apps/base/frontend/deployment.yaml -> builds [apps/production apps/staging], deployers [deployer:build:clusters/production > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps deployer:build:clusters/staging > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps]
 file:apps/base/frontend/service.yaml -> builds [apps/production apps/staging], deployers [deployer:build:clusters/production > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps deployer:build:clusters/staging > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps]
+file:clusters/production/apps.yaml -> builds [clusters/production], deployers [deployer:build:clusters/production > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system deployer:build:clusters/production > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps deployer:build:clusters/production > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-configs deployer:build:clusters/production > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure]
+file:clusters/production/flux-system/gotk-components.yaml -> builds [clusters/production], deployers [deployer:build:clusters/production > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system deployer:build:clusters/production > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps deployer:build:clusters/production > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-configs deployer:build:clusters/production > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure]
 file:clusters/production/flux-system/gotk-sync.yaml -> builds [clusters/production], deployers [deployer:build:clusters/production > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system deployer:build:clusters/production > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps deployer:build:clusters/production > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-configs deployer:build:clusters/production > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure]
+file:clusters/production/infrastructure.yaml -> builds [clusters/production], deployers [deployer:build:clusters/production > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system deployer:build:clusters/production > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps deployer:build:clusters/production > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-configs deployer:build:clusters/production > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure]
+file:clusters/staging/apps.yaml -> builds [clusters/staging], deployers [deployer:build:clusters/staging > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system deployer:build:clusters/staging > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps deployer:build:clusters/staging > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-configs deployer:build:clusters/staging > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure]
+file:clusters/staging/flux-system/gotk-components.yaml -> builds [clusters/staging], deployers [deployer:build:clusters/staging > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system deployer:build:clusters/staging > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps deployer:build:clusters/staging > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-configs deployer:build:clusters/staging > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure]
 file:clusters/staging/flux-system/gotk-sync.yaml -> builds [clusters/staging], deployers [deployer:build:clusters/staging > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system deployer:build:clusters/staging > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps deployer:build:clusters/staging > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-configs deployer:build:clusters/staging > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure]
+file:clusters/staging/infrastructure.yaml -> builds [clusters/staging], deployers [deployer:build:clusters/staging > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system deployer:build:clusters/staging > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps deployer:build:clusters/staging > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-configs deployer:build:clusters/staging > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure]
 file:infrastructure/configs/cluster-issuers.yaml -> builds [infrastructure/configs], deployers [deployer:build:clusters/production > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-configs deployer:build:clusters/staging > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infra-configs]
 file:infrastructure/controllers/ingress-nginx.yaml -> builds [infrastructure/controllers], deployers [deployer:build:clusters/production > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure deployer:build:clusters/production > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure > HelmRelease.helm.toolkit.fluxcd.io/ingress-nginx/ingress-nginx deployer:build:clusters/staging > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure deployer:build:clusters/staging > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/infrastructure > HelmRelease.helm.toolkit.fluxcd.io/ingress-nginx/ingress-nginx]
 ```

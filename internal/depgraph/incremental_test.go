@@ -71,7 +71,18 @@ func TestWithOptions_IsTheGraphNewBuildsUnderThem(t *testing.T) {
 		Target{Name: "everything", Path: "."})
 	unbound := queryOptions()
 	unbound.SelfURLs = nil
-	for name, opts := range map[string]Options{"targets": moved, "self URLs": unbound} {
+	observed := queryOptions()
+	observed.Appliers = []Applier{
+		{Kind: "Kustomization", Namespace: "flux-system", Name: "api", Path: "./apps/api", Held: true},
+		{Kind: "Kustomization", Namespace: "flux-system", Name: "by-hand"},
+	}
+	observedElsewhere := queryOptions()
+	observedElsewhere.SelfURLs = nil
+	observedElsewhere.Appliers = observed.Appliers
+	for name, opts := range map[string]Options{
+		"targets": moved, "self URLs": unbound, "observed appliers": observed,
+		"observed appliers without self URLs": observedElsewhere,
+	} {
 		t.Run(name, func(t *testing.T) {
 			after := g.WithOptions(opts)
 			assert.Empty(t, graphDiff(after, New(files, opts)))
@@ -80,6 +91,8 @@ func TestWithOptions_IsTheGraphNewBuildsUnderThem(t *testing.T) {
 		})
 	}
 	assert.Same(t, g, g.WithOptions(queryOptions()), "the same options change nothing")
+	assert.Empty(t, graphDiff(g.WithOptions(observed).WithOptions(before), New(files, before)),
+		"an applier no longer observed binds nothing")
 }
 
 // A graph is read on other goroutines (the GUI queries) while the worker builds the next one from

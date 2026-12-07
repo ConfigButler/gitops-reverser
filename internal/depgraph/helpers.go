@@ -310,6 +310,21 @@ const (
 	// faultValueBlind takes a piece over when an input it read changed value, as long as the input
 	// has one.
 	faultValueBlind = "value-blind"
+	// faultAmbiguousReferenceResolved takes the first of several candidates for a reference as the
+	// answer, with no gap, even when they differ.
+	faultAmbiguousReferenceResolved = "ambiguous-reference-resolved"
+	// faultBindingIgnoresPath binds every declaration of an applier's name, whatever path the
+	// cluster was observed to apply.
+	faultBindingIgnoresPath = "binding-ignores-path"
+	// faultBindingKeepsURL decides whether a bound deployer reads this tree from its source's URL,
+	// as an unbound one is decided.
+	faultBindingKeepsURL = "binding-keeps-url"
+	// faultUnboundComplete answers an applier the tree declares no deployer for as one that
+	// applies nothing.
+	faultUnboundComplete = "unbound-complete"
+	// faultFolderByDeclaration counts a folder that holds a deployer's declaration, or what it
+	// reads, as a folder it applies.
+	faultFolderByDeclaration = "folder-by-declaration"
 )
 
 // The reasons of the gaps that say a kustomization's declaration is not known.

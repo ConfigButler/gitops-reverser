@@ -1,0 +1,70 @@
+An applier no claim holds applies the same GitRepository
+The claim holds team-a, which applies apps/team-a. A second Kustomization, all-apps, applies apps
+from the same GitRepository and no claim holds it, so it applies each revision the moment it
+arrives. Both are bound, and both apply apps/team-a. A third applier of the source, which the
+tree does not declare, binds nothing.
+-- options --
+self: https://example.org/self.git
+applier: Kustomization flux-system/team-a path=./apps/team-a
+applier: Kustomization flux-system/all-apps path=./apps unheld
+applier: Kustomization flux-system/elsewhere unheld
+-- expect --
+changed: flux-system/team-a|ConfigMap|team-a|web
+changed: flux-system/all-apps|ConfigMap||web
+bound: Kustomization flux-system/team-a -> flux-system/team-a
+bound: Kustomization flux-system/all-apps -> flux-system/all-apps
+applies: Kustomization flux-system/all-apps apps/team-a Applied
+applies: Kustomization flux-system/team-a apps/team-b NotApplied
+unbound: Kustomization flux-system/elsewhere
+-- clusters/prod/sync.yaml --
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: self
+  namespace: flux-system
+spec:
+  url: https://example.org/self.git
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: team-a
+  namespace: flux-system
+spec:
+  path: ./apps/team-a
+  sourceRef:
+    kind: GitRepository
+    name: self
+  targetNamespace: team-a
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: all-apps
+  namespace: flux-system
+spec:
+  path: ./apps
+  sourceRef:
+    kind: GitRepository
+    name: self
+-- apps/team-a/web.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: web
+data:
+  color: blue
+-- apps/team-b/api.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: api
+data:
+  color: blue
+-- commit: apps/team-a/web.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: web
+data:
+  color: green

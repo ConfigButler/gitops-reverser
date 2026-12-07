@@ -1,0 +1,71 @@
+Two cluster roots declare the same Kustomization, and the claim's path picks one
+Production and staging each declare flux-system/apps, applying apps/production and apps/staging.
+A claim on staging's observed path ./apps/staging binds staging's declaration alone, so it applies
+apps/staging and not apps/production, although both declarations share its name.
+-- options --
+self: https://example.org/self.git
+applier: Kustomization flux-system/apps path=./apps/staging
+-- expect --
+changed: flux-system/apps|ConfigMap||web
+bound: Kustomization flux-system/apps -> clusters/staging
+applies: Kustomization flux-system/apps apps/staging Applied
+applies: Kustomization flux-system/apps apps/production NotApplied
+-- clusters/production/sync.yaml --
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: self
+  namespace: flux-system
+spec:
+  url: https://example.org/self.git
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: apps
+  namespace: flux-system
+spec:
+  path: ./apps/production
+  sourceRef:
+    kind: GitRepository
+    name: self
+-- clusters/staging/sync.yaml --
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: self
+  namespace: flux-system
+spec:
+  url: https://example.org/self.git
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: apps
+  namespace: flux-system
+spec:
+  path: ./apps/staging
+  sourceRef:
+    kind: GitRepository
+    name: self
+-- apps/production/web.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: web
+data:
+  color: blue
+-- apps/staging/web.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: web
+data:
+  color: blue
+-- commit: apps/staging/web.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: web
+data:
+  color: green

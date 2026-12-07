@@ -174,6 +174,9 @@ const (
 	tokSelf = "opt:self"
 	// tokTargets is the GitTargets: "opt:targets".
 	tokTargets = "opt:targets"
+	// tokApplier is the observed appliers of one kind, namespace and name:
+	// "opt:applier:<Kind>/<namespace>/<name>".
+	tokApplier = "opt:applier:"
 	// tokAlways is never the same: a piece that reads it is drawn again on every update.
 	tokAlways = "always"
 )

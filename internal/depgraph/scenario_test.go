@@ -34,16 +34,23 @@ import (
 //
 //	The first line is the title; the rest of the comment says what the scenario is about.
 //	-- options --              self: <url> (one line per URL that addresses this tree)
+//	                           applier: <Kind> <namespace>/<name> [path=<dir>] [unheld]: an applier
+//	                           a cluster is observed to run from this tree (Options.Appliers)
 //	-- <path> --               a file of the tree before the first commit
 //	-- commit[ N]: <path> --   the file's content after commit N (1 when omitted)
 //	-- delete[ N]: <path> --   the file is deleted in commit N
 //	-- expect[ N] --           lines of "changed:", "unchanged:", "unreached:" (a substring of an
-//	                           output key) and "fallback: yes|no"
+//	                           output key) and "fallback: yes|no"; about an applier of the options,
+//	                           in the graph after the commit: "bound: <Kind> <ns>/<name> -> <a
+//	                           substring of a deployer it binds>", "unbound: <Kind> <ns>/<name>"
+//	                           (it binds nothing, and Bind says so), and "applies: <Kind>
+//	                           <ns>/<name> <folder> Applied|NotApplied|Unknown"
 
 // scenario is one parsed scenario file.
 type scenario struct {
 	name, title, about string
 	self               []string
+	appliers           []Applier
 	tree               map[string]string
 	commits            []scenarioCommit
 }
@@ -59,6 +66,8 @@ type scenarioCommit struct {
 type scenarioExpect struct {
 	changed, unchanged, unreached []string
 	fallback                      string
+	// bound, unbound and applies are about the appliers of the options, each line as written.
+	bound, unbound, applies []string
 }
 
 // parseScenario reads one scenario file.
@@ -97,11 +106,7 @@ func (sc *scenario) section(f txtar.File) error {
 	arg = strings.TrimSpace(arg)
 	switch {
 	case f.Name == "options":
-		for _, line := range strings.Split(string(f.Data), "\n") {
-			if url, ok := strings.CutPrefix(strings.TrimSpace(line), "self:"); ok {
-				sc.self = append(sc.self, strings.TrimSpace(url))
-			}
-		}
+		return sc.options(string(f.Data))
 	case kind == "commit" && hasArg:
 		sc.commit(n).files[arg] = string(f.Data)
 	case kind == "delete" && hasArg:
@@ -115,6 +120,23 @@ func (sc *scenario) section(f txtar.File) error {
 		sc.commit(n).expect = e
 	default:
 		sc.tree[f.Name] = string(f.Data)
+	}
+	return nil
+}
+
+// options reads the options section: the URLs that address the tree, and the observed appliers.
+func (sc *scenario) options(text string) error {
+	for _, line := range strings.Split(text, "\n") {
+		if url, ok := strings.CutPrefix(strings.TrimSpace(line), "self:"); ok {
+			sc.self = append(sc.self, strings.TrimSpace(url))
+		}
+		if spec, ok := strings.CutPrefix(strings.TrimSpace(line), "applier:"); ok {
+			a, err := parseApplier(spec)
+			if err != nil {
+				return err
+			}
+			sc.appliers = append(sc.appliers, a)
+		}
 	}
 	return nil
 }
@@ -136,15 +158,15 @@ func parseExpect(text string) (scenarioExpect, error) {
 		}
 		key, value, ok := strings.Cut(line, ":")
 		value = strings.TrimSpace(value)
+		lists := map[string]*[]string{
+			"changed": &e.changed, "unchanged": &e.unchanged, "unreached": &e.unreached,
+			"bound": &e.bound, "unbound": &e.unbound, "applies": &e.applies,
+		}
 		switch {
 		case !ok:
 			return e, fmt.Errorf("expect line %q: want <key>: <value>", line)
-		case key == "changed":
-			e.changed = append(e.changed, value)
-		case key == "unchanged":
-			e.unchanged = append(e.unchanged, value)
-		case key == "unreached":
-			e.unreached = append(e.unreached, value)
+		case lists[key] != nil:
+			*lists[key] = append(*lists[key], value)
 		case key == "fallback" && (value == "yes" || value == "no"):
 			e.fallback = value
 		default:
@@ -172,7 +194,7 @@ func runScenario(sc scenario) ([]string, []commitResult) {
 		}
 		problems = append(problems, fmt.Sprintf("commit %d%s: ", n, about)+fmt.Sprintf(format, args...))
 	}
-	opts := Options{SelfURLs: sc.self}
+	opts := Options{SelfURLs: sc.self, Appliers: sc.appliers}
 	tree := sc.tree
 	files := coverageFiles(tree)
 	g := New(files, opts)
@@ -205,6 +227,7 @@ func runScenario(sc scenario) ([]string, []commitResult) {
 		results = append(results, commitResult{changed: s.changed, missed: s.missed, rechecked: s.rechecked,
 			settled: settled, gaps: gaps, class: s.class})
 		problems = append(problems, checkExpect(n, c.expect, s, len(gaps) > 0)...)
+		problems = append(problems, checkBindings(n, c.expect, gAfter)...)
 		g, files, before = gAfter, afterFiles, after
 	}
 	return problems, results
@@ -241,6 +264,71 @@ func checkExpect(n int, e scenarioExpect, s mutationResult, fallback bool) []str
 	}
 	if e.fallback == "no" && fallback {
 		out = append(out, fmt.Sprintf("commit %d: expected no gap, the graph falls back", n))
+	}
+	return out
+}
+
+// parseApplier reads "<Kind> <namespace>/<name> [path=<dir>] [unheld]".
+func parseApplier(spec string) (Applier, error) {
+	fields := strings.Fields(spec)
+	if len(fields) < 2 {
+		return Applier{}, fmt.Errorf("applier %q: want <Kind> <namespace>/<name>", spec)
+	}
+	ns, name, ok := strings.Cut(fields[1], "/")
+	if !ok {
+		return Applier{}, fmt.Errorf("applier %q: want <namespace>/<name>", spec)
+	}
+	a := Applier{Kind: fields[0], Namespace: ns, Name: name, Held: true}
+	for _, f := range fields[2:] {
+		switch {
+		case strings.HasPrefix(f, "path="):
+			a.Path = strings.TrimPrefix(f, "path=")
+		case f == "unheld":
+			a.Held = false
+		default:
+			return Applier{}, fmt.Errorf("applier %q: unknown %q", spec, f)
+		}
+	}
+	return a, nil
+}
+
+// checkBindings checks a commit's expectations about the appliers against the graph after it.
+func checkBindings(n int, e scenarioExpect, g *Graph) []string {
+	var out []string
+	applier := func(kind, ref string) Applier {
+		ns, name, _ := strings.Cut(ref, "/")
+		for _, a := range g.st.opts.Appliers {
+			if a.Kind == kind && a.Namespace == ns && a.Name == name {
+				return a
+			}
+		}
+		return Applier{Kind: kind, Namespace: ns, Name: name}
+	}
+	for _, line := range e.bound {
+		head, want, _ := strings.Cut(line, "->")
+		fields := strings.Fields(head)
+		b := g.Bind(applier(fields[0], fields[1]))
+		want = strings.TrimSpace(want)
+		if !slices.ContainsFunc(b.Deployers, func(d string) bool { return strings.Contains(d, want) }) {
+			out = append(out, fmt.Sprintf("commit %d: expected %s to bind a deployer matching %q; it binds %v", n,
+				strings.TrimSpace(head), want, b.Deployers))
+		}
+	}
+	for _, line := range e.unbound {
+		fields := strings.Fields(line)
+		b := g.Bind(applier(fields[0], fields[1]))
+		if len(b.Deployers) > 0 || b.Complete() {
+			out = append(out, fmt.Sprintf("commit %d: expected %s to bind nothing, and Bind to say so; it binds %v, "+
+				"unknown %v", n, line, b.Deployers, b.Unknown))
+		}
+	}
+	for _, line := range e.applies {
+		fields := strings.Fields(line)
+		got := g.AppliesFolder(applier(fields[0], fields[1]), fields[2])
+		if string(got.Verdict) != fields[3] {
+			out = append(out, fmt.Sprintf("commit %d: expected %s %s to be %s for %s; it is %s (%s)", n,
+				fields[0], fields[1], fields[3], fields[2], got.Verdict, got.Reason))
+		}
 	}
 	return out
 }
@@ -348,8 +436,10 @@ var scenarioFolders = map[string]string{
 	"argo-directory":     "an Argo CD directory source: which files it applies, and when it fails",
 	"argo-source-type":   "how Argo CD decides whether a folder is a directory, a kustomization or a chart",
 	"argo-app-of-apps":   "Applications that apply Applications",
-	"outside-the-model":  "plugins, charts, remote bases, ResourceSets: a change reaching one falls back",
-	"sequences":          "several commits in a row, each built from the graph before it",
+	"applier-bindings": "which deployers an applier observed on a cluster binds, and whether it applies a " +
+		"GitTarget's folder",
+	"outside-the-model": "plugins, charts, remote bases, ResourceSets: a change reaching one falls back",
+	"sequences":         "several commits in a row, each built from the graph before it",
 }
 
 // TestScenarios plays every described scenario, and writes what each commit did to

@@ -123,6 +123,9 @@ func (b *builder) value(token string) string {
 	case tokTargets:
 		return targetsValue(b.s.opts.Targets)
 	}
+	if key, ok := strings.CutPrefix(token, tokApplier); ok {
+		return appliersValue(appliersNamed(b.s.opts.Appliers, key))
+	}
 	panic("depgraph: no value for token " + token)
 }
 
@@ -202,6 +205,31 @@ func appliesDirValue(obj *unstructured.Unstructured) string {
 		return ""
 	}
 	return deployerKind(obj) + "\x00" + appliesDir(obj)
+}
+
+// appliersValue is what a list of observed appliers says, in an order that does not depend on the
+// caller's.
+func appliersValue(appliers []Applier) string {
+	out := make([]string, len(appliers))
+	for i, a := range appliers {
+		out[i] = a.Key() + "\x01" + cleanPath(a.Path) + "\x01" + boolValue(a.Held)
+		if a.Path == "" {
+			out[i] = a.Key() + "\x01\x01" + boolValue(a.Held)
+		}
+	}
+	sort.Strings(out)
+	return joined(out)
+}
+
+// appliersNamed is the observed appliers with one key.
+func appliersNamed(appliers []Applier, key string) []Applier {
+	var out []Applier
+	for _, a := range appliers {
+		if a.Key() == key {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 func targetsValue(targets []Target) string {
@@ -413,6 +441,15 @@ func (b *builder) optionsChanged(before, after Options) {
 	}
 	if targetsValue(before.Targets) != targetsValue(after.Targets) {
 		b.markDirty(tokTargets)
+	}
+	keys := map[string]struct{}{}
+	for _, a := range append(append([]Applier(nil), before.Appliers...), after.Appliers...) {
+		keys[a.Key()] = struct{}{}
+	}
+	for key := range keys {
+		if appliersValue(appliersNamed(before.Appliers, key)) != appliersValue(appliersNamed(after.Appliers, key)) {
+			b.markDirty(tokApplier + key)
+		}
 	}
 }
 

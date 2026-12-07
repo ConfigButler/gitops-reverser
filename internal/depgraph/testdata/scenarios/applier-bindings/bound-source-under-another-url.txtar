@@ -1,0 +1,43 @@
+A claim binds a Kustomization whose source spells the repository another way
+The GitRepository names the repository by its SSH URL, which is not one of the URLs the operator
+addresses the tree by. Read from the tree alone, the Kustomization applies another repository.
+The claim observed it applying this tree, so the binding decides: it applies apps.
+-- options --
+self: https://example.org/self.git
+applier: Kustomization flux-system/apps path=./apps
+-- expect --
+bound: Kustomization flux-system/apps -> flux-system/apps
+applies: Kustomization flux-system/apps apps Applied
+-- clusters/prod/sync.yaml --
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: self
+  namespace: flux-system
+spec:
+  url: ssh://git@example.org/self.git
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: apps
+  namespace: flux-system
+spec:
+  path: ./apps
+  sourceRef:
+    kind: GitRepository
+    name: self
+-- apps/web.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: web
+data:
+  color: blue
+-- commit: apps/web.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: web
+data:
+  color: green
