@@ -1,4 +1,4 @@
-# depgraph-explorer
+# `depgraph-explorer`
 
 `depgraph-explorer` draws the dependency graph of a GitOps repository as an interactive page in
 your browser. The graph says what each file of the repository feeds: the kustomize builds that
@@ -12,7 +12,7 @@ It reads the repository and writes nothing to it. It needs no cluster.
 
 From a checkout of this repository, with Go installed:
 
-```sh
+```bash
 go run ./cmd/depgraph-explorer ~/src/my-gitops-repo
 ```
 
@@ -20,7 +20,7 @@ Then open <http://127.0.0.1:8484/>. Stop it with Ctrl+C.
 
 To write the page to a file instead, and open it without a server:
 
-```sh
+```bash
 go run ./cmd/depgraph-explorer --out /tmp/graph.html ~/src/my-gitops-repo
 ```
 

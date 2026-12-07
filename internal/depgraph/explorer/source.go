@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"os"
 	"path"
-	"path/filepath"
 	"sort"
 	"strings"
 
@@ -85,11 +84,20 @@ func FromGit(dir string, opts GitOptions) (Data, error) {
 	return Data{
 		Title:  "Dependency graph explorer",
 		Source: dir + " at " + ref,
-		Graphs: []Graph{{
-			Name: "history", Group: "Repository", Title: ref,
-			About:  fmt.Sprintf("%d commits of %s, oldest first, from the tree of %s.", len(history)-1, ref, short(base)),
-			States: states,
-		}},
+		Graphs: []Graph{
+			{
+				Name:  "history",
+				Group: "Repository",
+				Title: ref,
+				About: fmt.Sprintf(
+					"%d commits of %s, oldest first, from the tree of %s.",
+					len(history)-1,
+					ref,
+					short(base),
+				),
+				States: states,
+			},
+		},
 	}, nil
 }
 
@@ -202,26 +210,27 @@ func FromDir(dir string, opts depgraph.Options) (Data, error) {
 }
 
 func readDir(dir string) ([]manifestedit.FileContent, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, fmt.Errorf("reading %s: %w", dir, err)
+	}
+	defer root.Close()
 	var out []manifestedit.FileContent
-	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+	err = fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if d.IsDir() && d.Name() == ".git" {
-			return filepath.SkipDir
+			return fs.SkipDir
 		}
 		if !d.Type().IsRegular() {
 			return nil
 		}
-		content, err := os.ReadFile(p)
+		content, err := root.ReadFile(p)
 		if err != nil {
 			return err
 		}
-		rel, err := filepath.Rel(dir, p)
-		if err != nil {
-			return err
-		}
-		out = append(out, manifestedit.FileContent{Path: path.Clean(filepath.ToSlash(rel)), Content: content})
+		out = append(out, manifestedit.FileContent{Path: path.Clean(p), Content: content})
 		return nil
 	})
 	if err != nil {

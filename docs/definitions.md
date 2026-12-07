@@ -244,6 +244,15 @@ Not "sha", which names an algorithm Git is in the middle of changing, and not "r
 identifier that may be a tag, a chart version or a composite like `main@sha1:<hash>`. If this project
 ever needs that composite, `revision` is the word waiting for it.
 
+**Document.** One YAML document in a file of the tree, the text between `---` separators, as Git
+holds it. An **object** is what the Kubernetes API holds, or would: a live object on a source
+cluster, or a rendered or applied object. Most documents are objects written down, but the two do
+not pair one to one: a patch is a document that becomes no object of its own, a `List`, or a base
+that two overlays build, becomes several, a document holding `${var}` becomes an object only after
+substitution, and one that does not parse becomes none. Not "resource", which Kubernetes uses for
+an API type (`deployments`, see **Resource collection**) and kustomize for any entry of
+`resources:`, a file or a directory.
+
 **Placement.** Where in the folder a document lands, and what governs it. Resolved by a scan, and
 reported in `status.placement` with a **mode**: `Plain` (no kustomization), `KustomizeRoot` (one
 kustomization, self-contained) or `KustomizeOverlay` (one kustomization that also renders a base
@@ -674,4 +683,5 @@ outage.
 | shared endpoint (for `/audit-webhook`) | bare endpoint | the stream is what is shared; the endpoint is the path with no route |
 | change (for one file a commit changed) | file change, `FileChange` | a change is what a person saves as one |
 | bound, binding (for a deployer that reads this tree) | reads this tree, self URL | **Bound** names an applier claim with an eligible `GitTarget` |
+| resource (for a YAML document or one object) | document, object | Kubernetes' resource is an API type, and kustomize's `resources:` lists files and directories |
 | consumer (for what reads a file or folder) | reader, or the build, deployer or `GitTarget` by name | consumer names the object a grant admits |

@@ -98,7 +98,10 @@ func CorpusFixtures(t testing.TB) []CorpusFixture {
 		require.NoError(t, err)
 		files, err := ReadTreeFiles(os.DirFS(dir))
 		require.NoError(t, err)
-		out = append(out, CorpusFixture{Name: filepath.ToSlash(rel), Graph: New(files, Options{SelfURLs: corpusSelfURLs})})
+		out = append(
+			out,
+			CorpusFixture{Name: filepath.ToSlash(rel), Graph: New(files, Options{SelfURLs: corpusSelfURLs})},
+		)
 	}
 	return out
 }

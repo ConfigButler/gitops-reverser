@@ -62,7 +62,7 @@ func TestParse(t *testing.T) {
 
 	for _, args := range [][]string{{"a", "b"}, {"--commits", "-1"}, {"--nope"}} {
 		_, err := parse(args, io.Discard)
-		assert.Error(t, err, "%v", args)
+		require.Error(t, err, "%v", args)
 	}
 	c, err = parse([]string{"--target", "web"}, io.Discard)
 	require.NoError(t, err)

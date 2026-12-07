@@ -43,13 +43,23 @@ import (
 	"github.com/ConfigButler/gitops-reverser/internal/depgraph/explorer"
 )
 
+const (
+	defaultCommits  = 20
+	headerTimeout   = 10 * time.Second
+	shutdownTimeout = 5 * time.Second
+)
+
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	if err := run(ctx, os.Args[1:], os.Stdout); err != nil {
+	if err := runUntilSignal(); err != nil {
 		fmt.Fprintln(os.Stderr, "depgraph-explorer:", err)
 		os.Exit(1)
 	}
+}
+
+func runUntilSignal() error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return run(ctx, os.Args[1:], os.Stdout)
 }
 
 // listFlag is a flag that may be given more than once.
@@ -69,7 +79,7 @@ func parse(args []string, stderr io.Writer) (config, error) {
 	var c config
 	fs := flag.NewFlagSet("depgraph-explorer", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	fs.IntVar(&c.commits, "commits", 20, "how many commits to step through")
+	fs.IntVar(&c.commits, "commits", defaultCommits, "how many commits to step through")
 	fs.StringVar(&c.ref, "ref", "", "whose history: a branch, tag or hash (default HEAD)")
 	fs.BoolVar(&c.worktree, "worktree", false, "draw the files on disk instead, with no history")
 	fs.Var(&c.selfURLs, "self-url", "a Git URL that addresses this repository (repeatable)")
@@ -146,9 +156,16 @@ func run(ctx context.Context, args []string, log io.Writer) error {
 	for _, g := range data.Graphs {
 		revisions += len(g.States)
 	}
-	fmt.Fprintf(log, "drew %d revisions of %s in %s\n", revisions, data.Source, time.Since(start).Round(time.Millisecond))
+	fmt.Fprintf(
+		log,
+		"drew %d revisions of %s in %s\n",
+		revisions,
+		data.Source,
+		time.Since(start).Round(time.Millisecond),
+	)
 	if c.out != "" {
-		if err := os.WriteFile(c.out, page, 0o600); err != nil {
+		err := os.WriteFile(c.out, page, 0o600) //nolint:gosec // the path is the user's own --out
+		if err != nil {
 			return err
 		}
 		fmt.Fprintf(log, "wrote %s\n", c.out)
@@ -162,14 +179,14 @@ func handler(page []byte) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write(page)
+		_, _ = w.Write(page) //nolint:gosec // the page is ours; every value in its data is escaped where it is shown
 	})
 	return mux
 }
 
 // serve answers requests with the page until ctx ends.
 func serve(ctx context.Context, addr string, page []byte, log io.Writer) error {
-	srv := &http.Server{Addr: addr, Handler: handler(page), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Addr: addr, Handler: handler(page), ReadHeaderTimeout: headerTimeout}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
 	fmt.Fprintf(log, "open http://%s/ (Ctrl+C to stop)\n", addr)
@@ -177,7 +194,7 @@ func serve(ctx context.Context, addr string, page []byte, log io.Writer) error {
 	case err := <-errc:
 		return err
 	case <-ctx.Done():
-		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		shutdown, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
 		return srv.Shutdown(shutdown)
 	}

@@ -147,6 +147,7 @@ Optional, and deliberately unable to affect *what* is written. It only names the
 | SSH and kubeconfig | [`internal/ssh/`](../internal/ssh/), [`internal/kubeconfig/`](../internal/kubeconfig/) | host-key handling, and the reject-not-strip kubeconfig safety check |
 | Gitea client | [`internal/giteaclient/`](../internal/giteaclient/) | helper used by the e2e lab |
 | `manifest-analyzer` CLI | [`cmd/manifest-analyzer/`](../cmd/manifest-analyzer/) | standalone read-only consumer of the analyzer library |
+| `depgraph-explorer` | [`cmd/depgraph-explorer/`](../cmd/depgraph-explorer/README.md), [`internal/depgraph/explorer/`](../internal/depgraph/explorer/) | serves the dependency graph of a repository's recent commits as an interactive page |
 | Mutation capture lab | [`cmd/mutation-capture-lab/`](../cmd/mutation-capture-lab/), [`internal/mutationlab/`](../internal/mutationlab/) | records real API mutations for test corpora |
 
 ## What watches a Kubernetes API server
