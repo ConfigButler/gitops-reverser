@@ -124,5 +124,7 @@ The scenarios are grouped by what a repository does:
 | [sequences/deployer-added-edited-removed](sequences/deployer-added-edited-removed.txtar) | Add a deployer, edit what it applies, remove it | 1 | 3 | 0 | exact |
 |  |  | 2 | 2 | 0 | exact |
 |  |  | 3 | 3 | 0 | exact |
+| [sequences/image-rename-chain-appears](sequences/image-rename-chain-appears.txtar) | An unrelated kustomization makes an image rename a chain, and back | 1 | 0 | 0 | none |
+|  |  | 2 | 0 | 0 | none |
 | [sequences/patched-path-then-edit](sequences/patched-path-then-edit.txtar) | Move an Application by patch, then edit its new folder | 1 | 3 | 0 | exact |
 |  |  | 2 | 1 | 0 | exact |

@@ -26,7 +26,7 @@ func TestApply_LeavesTheGraphBeforeAsItWas(t *testing.T) {
 	g := New(before, queryOptions())
 	edges, gaps := slices.Clone(g.Edges()), slices.Clone(g.Gaps())
 
-	after := g.Apply([]Change{
+	after := g.Apply([]FileChange{
 		{Path: "apps/web/base/config.yaml", Content: []byte(coverageConfigMap("web-config", "", "red"))},
 		{Path: "apps/api/deployment.yaml", Removed: true},
 		{Path: "apps/api/config.yaml", Content: []byte(coverageConfigMap("api-config", "", "green"))},
@@ -50,20 +50,20 @@ func TestApply_LeavesTheGraphBeforeAsItWas(t *testing.T) {
 func TestApply_ChangesThatChangeNothing(t *testing.T) {
 	tree := queryTree()
 	g := New(coverageFiles(tree), queryOptions())
-	same := []Change{
+	same := []FileChange{
 		{Path: "apps/web/base/config.yaml", Content: []byte(tree["apps/web/base/config.yaml"])},
 		{Path: "apps/never/there.yaml", Removed: true},
 	}
 	assert.Same(t, g, g.Apply(same))
 	assert.Empty(t, g.ChangedNodes(same))
 
-	writtenBack := []Change{
+	writtenBack := []FileChange{
 		{Path: "apps/web/base/config.yaml", Content: []byte(coverageConfigMap("web-config", "", "red"))},
 		{Path: "apps/web/base/config.yaml", Content: []byte(tree["apps/web/base/config.yaml"])},
 	}
 	assert.Same(t, g, g.Apply(writtenBack))
 
-	removedThenRestored := []Change{
+	removedThenRestored := []FileChange{
 		{Path: "apps/api/deployment.yaml", Removed: true},
 		{Path: "apps/api/deployment.yaml", Content: []byte(coverageDeployment("api", "api-config-2"))},
 	}
@@ -93,8 +93,8 @@ func TestDiff_ApplyReachesTheOtherTree(t *testing.T) {
 	after["apps/worker/kustomization.yaml"] = coverageKustomization + "resources: [../web/base]\n"
 
 	changes := Diff(coverageFiles(before), coverageFiles(after))
-	edit := func(p string) Change { return Change{Path: p, Content: []byte(after[p])} }
-	assert.Equal(t, []Change{
+	edit := func(p string) FileChange { return FileChange{Path: p, Content: []byte(after[p])} }
+	assert.Equal(t, []FileChange{
 		edit("apps/web/production/kustomization.yaml"),
 		edit("apps/web/staging/kustomization.yaml"),
 		{Path: "apps/web/staging/replicas.yaml", Removed: true},
@@ -114,11 +114,11 @@ func TestApply_WorkIsWhatTheChangeReaches(t *testing.T) {
 	g := New(coverageFiles(tree), queryOptions())
 	assert.Equal(t, Work{FilesParsed: 6, BuildsRendered: 3, ObjectsTransformed: 3}, counted(g.Work()))
 
-	patch := g.Apply([]Change{{Path: "apps/web/staging/replicas.yaml",
+	patch := g.Apply([]FileChange{{Path: "apps/web/staging/replicas.yaml",
 		Content: []byte(strings.Replace(tree["apps/web/staging/replicas.yaml"], "replicas: 2", "replicas: 3", 1))}})
 	assert.Equal(t, Work{FilesParsed: 1, BuildsRendered: 1, ObjectsTransformed: 1}, counted(patch.Work()))
 
-	base := g.Apply([]Change{{Path: "apps/web/base/config.yaml",
+	base := g.Apply([]FileChange{{Path: "apps/web/base/config.yaml",
 		Content: []byte(coverageConfigMap("web-config", "", "red"))}})
 	assert.Equal(t, Work{FilesParsed: 1, BuildsRendered: 2, ObjectsTransformed: 1}, counted(base.Work()),
 		"both overlays render again; Flux applies only the staging overlay's ConfigMap")

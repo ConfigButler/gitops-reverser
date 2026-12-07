@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/rand"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 
@@ -109,7 +110,7 @@ func TestApply_ReadingWhileTheNextGraphIsBuilt(t *testing.T) {
 		}()
 	}
 	for i := range 20 {
-		next := g.Apply([]Change{{
+		next := g.Apply([]FileChange{{
 			Path:    "apps/web/base/config.yaml",
 			Content: []byte(coverageConfigMap("web-config", "", fmt.Sprintf("color-%d", i))),
 		}})
@@ -122,7 +123,7 @@ func TestApply_ReadingWhileTheNextGraphIsBuilt(t *testing.T) {
 
 // A caller over a Git object store names each file's blob instead of carrying its content. The
 // graph reads only the files a change adds or edits, a blob the file already holds is no change,
-// and a blob it cannot read is a gap at the file.
+// and a blob it cannot read is a gap at the file, until a change naming it again reads it.
 func TestApply_ChangesThatNameABlob(t *testing.T) {
 	tree := queryTree()
 	store := map[string][]byte{}
@@ -136,31 +137,76 @@ func TestApply_ChangesThatNameABlob(t *testing.T) {
 		}
 		return content, nil
 	}
-	var changes []Change
+	var changes []FileChange
 	for _, p := range sortedKeys(tree) {
 		store["blob-"+p] = []byte(tree[p])
-		changes = append(changes, Change{Path: p, Blob: "blob-" + p})
+		changes = append(changes, FileChange{Path: p, Blob: "blob-" + p})
 	}
 	g := Empty(opts).Apply(changes)
 	assert.Empty(t, graphDiff(g, New(coverageFiles(tree), queryOptions())))
 	assert.Len(t, read, len(tree), "every file read once")
 
 	read = nil
-	assert.Same(t, g, g.Apply([]Change{{Path: "apps/web/base/config.yaml", Blob: "blob-apps/web/base/config.yaml"}}),
-		"the blob the file holds is no change")
+	assert.Same(
+		t,
+		g,
+		g.Apply([]FileChange{{Path: "apps/web/base/config.yaml", Blob: "blob-apps/web/base/config.yaml"}}),
+		"the blob the file holds is no change",
+	)
 	assert.Empty(t, read)
 
 	edited := coverageConfigMap("web-config", "", "green")
 	store["blob-edited"] = []byte(edited)
-	after := g.Apply([]Change{{Path: "apps/web/base/config.yaml", Blob: "blob-edited"}})
+	after := g.Apply([]FileChange{{Path: "apps/web/base/config.yaml", Blob: "blob-edited"}})
 	tree["apps/web/base/config.yaml"] = edited
 	assert.Empty(t, graphDiff(after, New(coverageFiles(tree), queryOptions())))
 	assert.Equal(t, []string{"blob-edited"}, read, "only the edited file is read")
 
-	missing := after.Apply([]Change{{Path: "apps/api/extra.yaml", Blob: "blob-missing"}})
-	assert.Contains(t, missing.GapsReached([]string{"file:apps/api/extra.yaml"}),
-		Gap{Node: "file:apps/api/extra.yaml",
-			Reason: "apps/api/extra.yaml: its content could not be read: blob blob-missing is not in the store"})
+	retry := []FileChange{{Path: "apps/api/extra.yaml", Blob: "blob-missing"}}
+	missing := after.Apply(retry)
+	unreadGap := Gap{Node: "file:apps/api/extra.yaml",
+		Reason: "apps/api/extra.yaml: its content could not be read: blob blob-missing is not in the store"}
+	assert.Contains(t, missing.GapsReached([]string{"file:apps/api/extra.yaml"}), unreadGap)
+
+	read = nil
+	still := missing.Apply(retry)
+	assert.Equal(t, []string{"blob-missing"}, read, "a blob that could not be read is read again")
+	assert.Contains(t, still.GapsReached([]string{"file:apps/api/extra.yaml"}), unreadGap)
+
+	extra := coverageConfigMap("api-extra", "", "red")
+	store["blob-missing"] = []byte(extra)
+	recovered := still.Apply(retry)
+	tree["apps/api/extra.yaml"] = extra
+	assert.Empty(t, graphDiff(recovered, New(coverageFiles(tree), queryOptions())),
+		"once the blob reads, the graph is the one New builds over its content")
+}
+
+// The reader is an option like the others: a graph given one by WithOptions reads the blobs of the
+// changes that follow, and is otherwise the graph it was.
+func TestWithOptions_ANewReader(t *testing.T) {
+	tree := queryTree()
+	opts := queryOptions()
+	opts.Read = func(blob string) ([]byte, error) { return []byte(tree[strings.TrimPrefix(blob, "blob-")]), nil }
+	var changes []FileChange
+	for _, p := range sortedKeys(tree) {
+		changes = append(changes, FileChange{Path: p, Blob: "blob-" + p})
+	}
+	unread := queryOptions()
+	g := Empty(unread).WithOptions(opts).Apply(changes)
+	assert.Empty(t, graphDiff(g, New(coverageFiles(tree), unread)))
+
+	half := New(coverageFiles(tree), unread)
+	withReader := half.WithOptions(opts)
+	assert.Zero(t, withReader.Work(), "a new reader draws nothing")
+	assert.Empty(t, graphDiff(withReader, half))
+	tree["apps/web/base/config.yaml"] = coverageConfigMap("web-config", "", "green")
+	edited := withReader.Apply(
+		[]FileChange{{Path: "apps/web/base/config.yaml", Blob: "blob-apps/web/base/config.yaml"}},
+	)
+	assert.Empty(t, graphDiff(edited, New(coverageFiles(tree), unread)))
+	assert.Empty(t, graphDiff(half.Apply([]FileChange{{Path: "apps/web/base/config.yaml",
+		Content: []byte(tree["apps/web/base/config.yaml"])}}), edited),
+		"the graph WithOptions started from still updates")
 }
 
 // A piece that applies an object is taken over when its transform's signature is the same, so every

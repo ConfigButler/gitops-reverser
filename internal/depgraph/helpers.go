@@ -46,7 +46,7 @@ func isYAMLPath(p string) bool {
 }
 
 // isManifestPath reports a file the graph reads documents from: YAML, and JSON, which kustomize
-// resources and Argo CD directory sources read as well. Each consumer still applies its own
+// resources and Argo CD directory sources read as well. Each reader still applies its own
 // rule: Flux's generated kustomization takes only YAML.
 func isManifestPath(p string) bool {
 	return isYAMLPath(p) || path.Ext(p) == ".json"
@@ -214,6 +214,8 @@ const (
 	faultNoConfigurations = "no-configurations"
 	// faultNoRecordedReads ignores what kustomize recorded reading.
 	faultNoRecordedReads = "no-recorded-reads"
+	// faultDyePolicyUnread keeps a build's render attribution when whether the dye names images changed.
+	faultDyePolicyUnread = "dye-policy-unread"
 	// faultShallowComponents looks for cross-object features one component deep.
 	faultShallowComponents = "shallow-components"
 	// faultSourceDeclarations never follows a deployer that another deployer applies.

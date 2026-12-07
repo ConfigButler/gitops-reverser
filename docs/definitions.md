@@ -249,7 +249,9 @@ reported in `status.placement` with a **mode**: `Plain` (no kustomization), `Kus
 kustomization, self-contained) or `KustomizeOverlay` (one kustomization that also renders a base
 outside the folder).
 
-**Render root.** The kustomization directory that governs new documents in a folder.
+**Render root.** The kustomization directory that governs new documents in a folder: one no other
+kustomization in the folder includes. Over a whole tree, as the dependency graph scans it, the
+render roots are the kustomizations no other includes anywhere.
 **Read-only base.** A kustomization directory the folder renders but may never write to.
 
 **Refusal.** A write the operator declined to make, named for its cause
@@ -385,6 +387,62 @@ verified before its body is parsed, and a verified delivery is only a hint (see 
 `gitopsreverser_receiver_deliveries_total` counts deliveries by `outcome`, and
 `GitBranch.status.lastPushNoticeAt` records when one last reached the branch. The **audit webhook**
 sends requests too; call those audit requests, so "delivery" stays with the push webhook.
+
+## The dependency graph
+
+The graph (`internal/depgraph`) is analysis: none of its words is in the API. They are fixed here
+because the [production plan](future/dependency-graph-in-production.md) brings them into the
+branch worker, beside the write side's words, where the clashes would cost most.
+
+**Dependency graph.** What one Git tree deploys, and what decides it: a node per file, document,
+build, deployer and `GitTarget`, and per object a build renders or a deployer applies, and an edge
+from each input to what it can change. One graph describes one tree under its options: its self
+URLs and its `GitTarget`s. "The graph" once the subject is clear; not "dependency tree", since one
+file can feed many builds.
+
+**Build.** One kustomize build: a directory that holds a kustomization, built alone or included
+by another. **Render target.** A build the graph renders as its own: every render root, and every
+kustomization no render root reaches. A `Component` is never one.
+
+**Rendered object.** One object a build produces, before any deployer touches it. **Applied
+object.** One object as a deployer applies it, after that deployer's own transforms
+(`targetNamespace`, substitution), keyed by the deployer's chain.
+
+**Deployer.** A Flux or Argo CD object that applies, renders, generates or writes from the tree: a
+`Kustomization`, an `Application`, a `HelmRelease`, an `ApplicationSet`, a `ResourceSet`, an
+`ImageUpdateAutomation`. Every applier is a deployer; the graph's word is wider because it must
+follow all of them. Say "applier" for what an applier claim names. A deployer that another
+deployer applies runs in a **chain**, and is keyed by it.
+
+**Self URL.** A Git URL the caller says addresses the tree (`Options.SelfURLs`). A deployer whose
+source URL is one reads this tree; any other source is external. A tree cannot prove which URL it
+is served at, so the caller names them. Not "bound", which names an applier claim with an
+eligible `GitTarget`.
+
+**File change.** One file a commit changed, as the graph takes it: a path with its new content or
+blob, or its removal (`FileChange`). Not "change", which names what a person saves as one.
+
+**Gap.** A place the graph has no evidence: a build that fails, a source it cannot resolve, output
+a controller makes without a file. A change that reaches a gap gets no narrow answer, and its
+caller **falls back** to what it does without the graph. A gap is not a refusal: it refuses
+nothing, and only widens what the caller checks.
+
+**Reach.** What a change can affect: the nodes it changed and every dependent of them, walked in
+the graphs before and after it as one. **Settle** is reach with an early stop: a document or
+rendered object both graphs hold with the same content is **settled**, and the walk does not pass
+it.
+
+**Read scope.** The files a `GitTarget`'s builds read, inside its folder and outside it
+(`ReadScope`). **Fan-in.** How many render roots read a file (`RenderRootsReading`); more than one
+refuses an in-place write.
+
+**Output model.** What a tree deploys, computed without the graph by Flux's and Argo CD's own
+rules, in the tests only. Every graph answer is checked against it; the operator never runs it.
+
+**Piece.** What `Apply` draws again: a file, a build, a deployer as one chain runs it, one object.
+A piece records every input it read with the value it saw, and one whose inputs kept their values
+is taken over from the graph before. A word for the code and the graph's design documents, never
+for the API.
 
 ## Attribution
 
@@ -614,3 +672,6 @@ outage.
 | consumer (for what applies a `GitRepository`) | what applies it, `alsoAppliedBy` | consumer names the object a grant admits |
 | push notification, push hook | push webhook, delivery | the host configures a push webhook, and it sends deliveries |
 | shared endpoint (for `/audit-webhook`) | bare endpoint | the stream is what is shared; the endpoint is the path with no route |
+| change (for one file a commit changed) | file change, `FileChange` | a change is what a person saves as one |
+| bound, binding (for a deployer that reads this tree) | reads this tree, self URL | **Bound** names an applier claim with an eligible `GitTarget` |
+| consumer (for what reads a file or folder) | reader, or the build, deployer or `GitTarget` by name | consumer names the object a grant admits |

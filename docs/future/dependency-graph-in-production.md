@@ -118,7 +118,7 @@ this at each decision. Nothing is cached past the identity check.
 Built in step 0; [the performance document](spike/dependency-graph-performance.md#how-an-update-takes-pieces-over)
 describes the mechanism and its cost. In short:
 
-- **Input:** the changed paths, each with its new content or the blob that holds it (`Change`). A
+- **Input:** the changed paths, each with its new content or the blob that holds it (`FileChange`). A
   change to the blob a file already holds is no change; the graph reads the content of a changed
   file through `Options.Read`.
 - **Pieces:** a file, one document, a kustomization, a build, one rendered object, a deployer
@@ -147,21 +147,24 @@ Delivered:
 
 - **Drawing by pieces**, with recorded inputs, persistent maps and the renderer patched in place
   ([updating by pieces](#updating-by-pieces)). `Apply` keeps its signature.
-- **Content on demand:** a `Change` names a blob instead of carrying bytes, and `Empty(opts)` is
-  the graph a caller applies a Git tree's entries to.
-- **An options delta:** `WithOptions`.
+- **Content on demand:** a `FileChange` names a blob instead of carrying bytes, and `Empty(opts)` is
+  the graph a caller applies a Git tree's entries to. A blob that could not be read is a gap at
+  its file, and a change naming it again reads it again.
+- **An options delta:** `WithOptions`, which also hands the graph a new reader.
 - **References that do not depend on run order:** a lookup by kind and name resolves among the
   documents and the objects render targets produce, never among what a deployer renders for
   itself. No golden changed.
 - **Faults for the piece-wise builder:** a lookup that missed, a directory listing, a node or edge
-  two pieces share, and an input that changed value. Each is caught by a described scenario.
+  two pieces share, an input that changed value, and the renderer's one tree-wide decision
+  (whether a rename chain anywhere stops it attributing image names). Each is caught by a
+  described scenario.
 - **A flatness test on drawing:** the nodes and edges an update draws are equal at 10 and 100
   apps for a value edit, a deployer edit and a new file.
 - **A race test:** reading a graph while `Apply` builds the next one leaves the first unchanged.
 
-Gate, met: `Apply` equals `New` after every commit of the 81 described scenarios, of 2,000
+Gate, met: `Apply` equals `New` after every commit of the 82 described scenarios, of 2,000
 generated sequences, and of the 1,941 corpus mutations; the output model covers every changed
-output; all 38 faults are caught.
+output; all 39 faults are caught.
 
 ### Step 1: the worker owns the graph, and the writer reads through it
 
@@ -271,7 +274,7 @@ Gate:
 
 Adds:
 
-- A `GitTarget` whose claim names an applier that does not apply its folder gets a condition. The
+- A `GitTarget` whose applier claim names an applier that does not apply its folder gets a condition. The
   graph's `applies` and `controls-discovery` edges say what each applier applies.
 - Deployers bind through `FluxClaim` and `ArgoCDClaim`, not through URLs and the nearest
   candidate in the tree. Sparing a window in step 5 needs evidence of which applier applies what,

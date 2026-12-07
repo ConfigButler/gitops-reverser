@@ -161,7 +161,7 @@ const maxChainDepth = 8
 
 // applies records that the running deployer applies key: a build ("build:<dir>") or a document.
 // What keeps key from being an entry is the deployer's declaration and, when it has one, the
-// source it applies from: a deployer bound to another tree applies none of this one
+// source it applies from: a deployer whose source is another tree applies none of this one
 // (drawPromotion).
 func (b *builder) applies(key string) {
 	by := []string{b.cur.in.decl}
@@ -556,7 +556,7 @@ type transform struct {
 	// decryptKey is the node of the SOPS key that decrypts encrypted objects.
 	decryptKey string
 	// source is the node of the source a deployer applies from: it decides whether each applied
-	// object exists at all, since a source bound elsewhere applies none of this tree.
+	// object exists at all, since a source that is another tree applies none of this one.
 	source string
 	// params are the transform's own inputs, beyond the object and the variables it uses: an
 	// applied object is unchanged when its object, its variables and these are.
@@ -868,7 +868,7 @@ func (b *builder) fluxKustomization(in instance) {
 		outputs = b.applyFluxPath(dep, strings.TrimPrefix(path.Clean(nestedStr(spec, "path")), "/"),
 			nestedStringList(spec, "components"), ignoreMissing)
 	} else {
-		b.g.gapf(dep, "%s: source %s/%s is not bound to this tree", dep, srcKind, srcName)
+		b.g.gapf(dep, "%s: source %s/%s is not one of this tree's URLs", dep, srcKind, srcName)
 		b.opaque(dep, "out-of-tree source")
 	}
 	xf := b.fluxTransform(dep, spec, ns)

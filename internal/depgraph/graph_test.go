@@ -46,7 +46,7 @@ func depGraphOf(t *testing.T, fixture string) *Graph {
 func TestCorpus(t *testing.T) {
 	root := filepath.Join("..", "..", "test", "fixtures", "gitops-layouts")
 	var index []string
-	for _, dir := range dirsAtDepth(t, root, 2) {
+	for _, dir := range fixtureDirs(t, root) {
 		rel, err := filepath.Rel(root, dir)
 		require.NoError(t, err)
 		rel = filepath.ToSlash(rel)
@@ -296,11 +296,12 @@ func TestChangedNodes(t *testing.T) {
 	}, changedNodes(before, after))
 }
 
-// dirsAtDepth lists the directories exactly depth levels below root.
-func dirsAtDepth(t testing.TB, root string, depth int) []string {
+// fixtureDirs lists the fixtures of the layout corpus: the directories two levels below root, a
+// tier and a fixture.
+func fixtureDirs(t testing.TB, root string) []string {
 	t.Helper()
 	dirs := []string{root}
-	for range depth {
+	for range 2 {
 		var next []string
 		for _, d := range dirs {
 			entries, err := os.ReadDir(d)

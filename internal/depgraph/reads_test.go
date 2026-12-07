@@ -77,7 +77,7 @@ func recordedReadProblems(t testing.TB) []string {
 		}
 	}
 	root := filepath.Join("..", "..", "test", "fixtures", "gitops-layouts")
-	for _, dir := range dirsAtDepth(t, root, 2) {
+	for _, dir := range fixtureDirs(t, root) {
 		files, err := ReadTreeFiles(os.DirFS(dir))
 		if err != nil {
 			t.Fatal(err)

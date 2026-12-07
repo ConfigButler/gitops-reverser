@@ -19,8 +19,8 @@ package depgraph
 // state no Git commit controls.
 //
 // It is deliberately shallow outside kustomize: a deployer's fields are read with unstructured
-// lookups, not with the Flux or Argo CD Go types, and a binding between a deployer and this tree
-// is ASSUMED from the URLs the caller names. Both are recorded on the edge, never hidden.
+// lookups, not with the Flux or Argo CD Go types, and whether a deployer reads this tree is
+// ASSUMED from the URLs the caller names. Both are recorded on the edge, never hidden.
 //
 // A caller holds one Graph per tree. New builds it; Apply returns the graph of the tree after a
 // commit, drawing again only the pieces the commit reaches (drawing.go); ChangedNodes, Reach and
@@ -157,8 +157,8 @@ func (g *Graph) Edges() []Edge {
 }
 
 // Gaps names every place the graph knows it is missing evidence, each at the node where the
-// evidence runs out: a build that failed, a binding that could not be resolved, an input set that
-// cannot be enumerated, a file no consumer is known to read. A change whose reach includes a gap's
+// evidence runs out: a build that failed, a source that could not be resolved, an input set that
+// cannot be enumerated, a file nothing is known to read. A change whose reach includes a gap's
 // node has no complete answer; see GapsReached. Sorted by node, then reason. The slice is the
 // graph's own.
 func (g *Graph) Gaps() []Gap {
@@ -185,17 +185,17 @@ type Gap struct {
 // Options names what the tree is, which a tree cannot say about itself.
 type Options struct {
 	// SelfURLs are the Git URLs that address this tree. A deployer whose source URL is one
-	// of them is bound to the tree; every other URL is external. An empty list binds none.
+	// of them reads this tree; every other URL is external. An empty list names none.
 	SelfURLs []string
 	// Targets are the GitTargets that read folders of this tree.
 	Targets []Target
-	// Read returns the content of a blob, for a Change that names one instead of carrying its
+	// Read returns the content of a blob, for a FileChange that names one instead of carrying its
 	// content. It is called only for the files a change adds or edits. Nil reads nothing: such a
 	// change must carry its content.
 	Read func(blob string) ([]byte, error)
 }
 
-// Target is a GitTarget as the graph sees it: a consumer of one folder.
+// Target is a GitTarget as the graph sees it: a reader of one folder.
 //
 // The graph draws only what changes how the target interprets its folder: a file appearing or
 // going away under it, and its root .gittargetignore. It draws no edge from the documents in the
@@ -223,26 +223,26 @@ func New(files []manifestedit.FileContent, opts Options) *Graph {
 	for _, f := range files {
 		last[filepathToSlash(f.Path)] = f.Content
 	}
-	changes := make([]Change, 0, len(last))
+	changes := make([]FileChange, 0, len(last))
 	for _, p := range sortedKeys(last) {
-		changes = append(changes, Change{Path: p, Content: last[p]})
+		changes = append(changes, FileChange{Path: p, Content: last[p]})
 	}
 	return advance(emptyState(), changes, opts)
 }
 
 // Empty is the graph of the empty tree under opts: what a caller over a Git object store applies
-// the entries of a tree to, each a Change that names its blob.
+// the entries of a tree to, each a FileChange that names its blob.
 func Empty(opts Options) *Graph {
 	return advance(emptyState(), nil, opts)
 }
 
-// Change is one file a commit changed: its content after the commit, or its removal. A change
+// FileChange is one file a commit changed: its content after the commit, or its removal. One
 // whose content equals the file's content before is not a change, and is ignored.
 //
 // A caller over a Git object store names the file's blob instead of its content: the blob is then
 // the file's identity, so a change to the blob the file already holds is no change, and the graph
 // reads the content through Options.Read.
-type Change struct {
+type FileChange struct {
 	// Path is the file's slash path, relative to the tree root.
 	Path string
 	// Content is the file's content after the change; unused when Removed, and read through
@@ -258,17 +258,17 @@ type Change struct {
 
 // Diff is the changes that turn one list of files into another, sorted by path: for a caller that
 // holds both revisions as lists rather than as a Git diff.
-func Diff(before, after []manifestedit.FileContent) []Change {
+func Diff(before, after []manifestedit.FileContent) []FileChange {
 	old, cur := contentByPath(before), contentByPath(after)
-	var out []Change
+	var out []FileChange
 	for _, p := range sortedKeys(cur) {
 		if c, existed := old[p]; !existed || !bytes.Equal(c, cur[p]) {
-			out = append(out, Change{Path: p, Content: cur[p]})
+			out = append(out, FileChange{Path: p, Content: cur[p]})
 		}
 	}
 	for _, p := range sortedKeys(old) {
 		if _, kept := cur[p]; !kept {
-			out = append(out, Change{Path: p, Removed: true})
+			out = append(out, FileChange{Path: p, Removed: true})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
@@ -289,7 +289,7 @@ func (g *Graph) Files() []manifestedit.FileContent {
 // an input a piece read without recording it shows up as a difference, which every scenario,
 // generated sequence and corpus mutation checks. Work counts what it parsed, rendered, transformed
 // and drew, and that does not grow with the tree.
-func (g *Graph) Apply(changes []Change) *Graph {
+func (g *Graph) Apply(changes []FileChange) *Graph {
 	changes = g.effective(changes)
 	if len(changes) == 0 {
 		return g
@@ -298,24 +298,37 @@ func (g *Graph) Apply(changes []Change) *Graph {
 }
 
 // WithOptions returns the graph of the same tree under other options: other GitTargets, other URLs
-// that address the tree. It draws again only what the options decide.
+// that address the tree, another reader. It draws again only what the options decide. Options that
+// differ only in Read draw nothing: the graph returned holds g's drawing, and reads the blobs of
+// later changes through the new reader. Readers cannot be compared: with no reader on either side,
+// equal options return g itself.
 func (g *Graph) WithOptions(opts Options) *Graph {
-	if joined(opts.SelfURLs) == joined(g.st.opts.SelfURLs) &&
-		targetsValue(opts.Targets) == targetsValue(g.st.opts.Targets) {
+	if joined(opts.SelfURLs) != joined(g.st.opts.SelfURLs) ||
+		targetsValue(opts.Targets) != targetsValue(g.st.opts.Targets) {
+		return advance(g.st, nil, opts)
+	}
+	if opts.Read == nil && g.st.opts.Read == nil {
 		return g
 	}
-	return advance(g.st, nil, opts)
+	s := *g.st
+	s.opts = opts
+	if s.rend != nil && s.rend.at == g.st {
+		// The same tree: the lineage's renderer goes on with the new graph, as it would after an
+		// Apply.
+		s.rend.at = &s
+	}
+	return &Graph{st: &s}
 }
 
 // effective drops the changes that change nothing: a file written with the bytes it holds, a
 // removal of a file the tree does not hold. The last change to a path wins.
-func (g *Graph) effective(changes []Change) []Change {
-	last := map[string]Change{}
+func (g *Graph) effective(changes []FileChange) []FileChange {
+	last := map[string]FileChange{}
 	for _, c := range changes {
 		c.Path = filepathToSlash(c.Path)
 		last[c.Path] = c
 	}
-	var out []Change
+	var out []FileChange
 	for _, p := range sortedKeys(last) {
 		c := last[p]
 		old, existed := g.st.files.get(p)
@@ -330,8 +343,12 @@ func (g *Graph) effective(changes []Change) []Change {
 }
 
 // sameContent reports a change that leaves a file's content as it is: the same blob, or the same
-// bytes.
-func sameContent(old fileEntry, c Change) bool {
+// bytes. A file whose blob could not be read is never the same: a change naming it again is how a
+// caller retries the read.
+func sameContent(old fileEntry, c FileChange) bool {
+	if old.unread != "" {
+		return false
+	}
 	if c.Blob != "" && old.blob != "" {
 		return c.Blob == old.blob
 	}

@@ -256,33 +256,49 @@ func fileImageOverrides(p string, content []byte) []ImageOverride {
 }
 
 // update writes the touched files into a prepared tree, with replace layered over them, and
-// takes away the ones the tree no longer holds, with any directory left empty.
+// takes away the ones the tree no longer holds, with any directory left empty. It takes away
+// first: a file can take the place of a directory, as item does of item/cm.yaml, and the cleanup
+// of the emptied directory would otherwise remove the file written there.
 func (t *preparedTree) update(touched map[string]struct{}, content, replace map[string][]byte) {
 	if t.err != nil {
 		return
 	}
-	for _, p := range sortedSet(touched) {
-		full := path.Join(renderMountPoint, p)
+	paths := sortedSet(touched)
+	for _, p := range paths {
+		if _, held := content[p]; !held {
+			t.remove(p)
+		}
+	}
+	for _, p := range paths {
 		c, held := content[p]
-		if dyed, ok := replace[p]; ok && held {
+		if !held {
+			continue
+		}
+		if dyed, ok := replace[p]; ok {
 			c = dyed
 		}
 		if isKustomizationFile(p) {
-			t.roots[slashDir(p)] = kustomizationFilesOf(t.roots[slashDir(p)], p, c, held)
+			t.roots[slashDir(p)] = kustomizationFilesOf(t.roots[slashDir(p)], p, c, true)
 		}
-		if held {
-			if err := t.fSys.WriteFile(full, c); err != nil {
-				t.err = err
-			}
-			continue
+		if err := t.fSys.WriteFile(path.Join(renderMountPoint, p), c); err != nil {
+			t.err = err
 		}
-		_ = t.fSys.RemoveAll(full)
-		for dir := path.Dir(full); dir != renderMountPoint && dir != "/" && dir != "."; dir = path.Dir(dir) {
-			if entries, err := t.fSys.ReadDir(dir); err != nil || len(entries) > 0 {
-				break
-			}
-			_ = t.fSys.RemoveAll(dir)
+	}
+}
+
+// remove takes a file away from a prepared tree, and every directory above it that it leaves
+// empty.
+func (t *preparedTree) remove(p string) {
+	full := path.Join(renderMountPoint, p)
+	if isKustomizationFile(p) {
+		t.roots[slashDir(p)] = kustomizationFilesOf(t.roots[slashDir(p)], p, nil, false)
+	}
+	_ = t.fSys.RemoveAll(full)
+	for dir := path.Dir(full); dir != renderMountPoint && dir != "/" && dir != "."; dir = path.Dir(dir) {
+		if entries, err := t.fSys.ReadDir(dir); err != nil || len(entries) > 0 {
+			break
 		}
+		_ = t.fSys.RemoveAll(dir)
 	}
 }
 

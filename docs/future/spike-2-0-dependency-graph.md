@@ -73,7 +73,7 @@ The API a caller uses:
 | Call | What it does |
 | --- | --- |
 | `New(files, opts)`, `Empty(opts)` | Builds a graph; the graph of the empty tree, to apply a Git tree's entries to |
-| `(*Graph).Apply(changes)` | Returns the graph after a commit, given the files the commit changed (`Change`: a path and its new content or blob, or its removal). It draws again only the pieces whose inputs changed, and shares the rest. The graph before stays as it was. Equal to `New` over the new tree |
+| `(*Graph).Apply(changes)` | Returns the graph after a commit, given the files the commit changed (`FileChange`: a path and its new content or blob, or its removal). It draws again only the pieces whose inputs changed, and shares the rest. The graph before stays as it was. Equal to `New` over the new tree |
 | `(*Graph).WithOptions(opts)` | The same tree under other `GitTarget`s or self URLs |
 | `Nodes`, `Edges`, `Gaps`, `Files` | The whole graph, for an export or a test |
 | `(*Graph).ChangedNodes(changes)`, `Diff(before, after)` | The nodes a change names; `Diff` turns two file lists into changes |
@@ -229,9 +229,9 @@ falls back for one `GitTarget` or one window, not for the repository.
 
 | Check | Size | Result |
 | --- | --- | --- |
-| [Described scenarios](#described-scenarios) | 81 | All pass |
+| [Described scenarios](#described-scenarios) | 82 | All pass |
 | [Generated structures](#generated-structures) | 40 by default, 2,000 on demand | All pass |
-| [Faults](#faults) | 38 | Every one caught |
+| [Faults](#faults) | 39 | Every one caught |
 | [Change coverage over the corpus](#change-coverage-over-the-corpus) | 1,941 mutations | No miss by `Reach` or `Settle`; `Apply` equal to `New` after each |
 | [Window pairs](#window-selection-and-the-window-model) | 36 pairs, 855 drawn pairs, 685 incoming commits | No unsafe skip |
 
@@ -376,7 +376,7 @@ feature goes into the output model first, so the graph is measured against it.
 
 | File | What it holds |
 | --- | --- |
-| [graph.go](../../internal/depgraph/graph.go) | Node and edge kinds, `Graph`, `Options`, `New`, `Change`, `Diff`, `Apply`, `Work`, `Reach`, `Settle`, and the traversals |
+| [graph.go](../../internal/depgraph/graph.go) | Node and edge kinds, `Graph`, `Options`, `New`, `FileChange`, `Diff`, `Apply`, `Work`, `Reach`, `Settle`, and the traversals |
 | [queries.go](../../internal/depgraph/queries.go) | The writer's queries and `Answer` |
 | [sources.go](../../internal/depgraph/sources.go) | Files, documents, builds, `ChangedNodes`, renders, recorded reads, builds with appended components |
 | [routing.go](../../internal/depgraph/routing.go) | Provenance against dependency: per-object fields, cross-object builds, traced origins, `GitTarget`s |
@@ -389,6 +389,7 @@ feature goes into the output model first, so the graph is measured against it.
 | [queries_test.go](../../internal/depgraph/queries_test.go), [apply_test.go](../../internal/depgraph/apply_test.go) | The queries and the callers' fallbacks; `Apply`, and the work an update does |
 | [graph_test.go](../../internal/depgraph/graph_test.go), [routing_test.go](../../internal/depgraph/routing_test.go), [reach_test.go](../../internal/depgraph/reach_test.go) | Corpus drawings and unit tests of each rule |
 | [report_test.go](../../internal/depgraph/report_test.go), [mermaid_test.go](../../internal/depgraph/mermaid_test.go) | The text export, and the drawing with `View` to mark a traversal |
+| [explorer_test.go](../../internal/depgraph/explorer_test.go) | The graph explorer: one HTML page with every scenario, commit by commit, and every corpus fixture. `DEPGRAPH_EXPLORER=<file.html> go test ./internal/depgraph -run TestExplorer` writes it |
 | [measure_test.go](../../internal/depgraph/measure_test.go) | The synthetic repository and benchmarks |
 | [window_pair_test.go](../../internal/git/window_pair_test.go), [window_pair_graph_test.go](../../internal/git/window_pair_graph_test.go), [window_pair_model_test.go](../../internal/git/window_pair_model_test.go) | Window pairs by planning, by the graph, and the randomized window model |
 

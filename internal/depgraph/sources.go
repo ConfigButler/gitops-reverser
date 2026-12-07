@@ -59,7 +59,7 @@ func dirNode(dir string) string {
 }
 
 // subtreeNode is the node of everything under a directory: what any change to a file under it,
-// its content included, reaches. A consumer whose reads the graph does not know, such as an Argo
+// its content included, reaches. A reader whose reads the graph does not know, such as an Argo
 // CD plugin, depends on the whole subtree it could read.
 func subtreeNode(dir string) string {
 	return string(KindFile) + ":" + dir + "/**"
@@ -134,13 +134,13 @@ func documentBodies(content []byte) [][]byte {
 //   - the whole file as well when it holds no documents (a build file, a generator input), when
 //     its bytes changed but its documents did not (a comment, an unparsed part), or when the set
 //     of document identities in it changed (a document added, removed or renamed): an identity
-//     change is a structure change, which the file's consumers must see; and when either
+//     change is a structure change, which the file's readers must see; and when either
 //     revision holds a document that does not parse (unparsedPart);
 //   - for a file that appeared or went away, the file and every directory above it, so a
-//     consumer of a directory's membership (a GitTarget, a Flux path without a kustomization,
+//     reader of a directory's membership (a GitTarget, a Flux path without a kustomization,
 //     an Argo CD directory source or generator) is reached;
 //   - for every changed file, the subtree of every directory above it (subtreeNode).
-func (g *Graph) ChangedNodes(changes []Change) []string {
+func (g *Graph) ChangedNodes(changes []FileChange) []string {
 	set := map[string]struct{}{}
 	for _, c := range g.effective(changes) {
 		entry, existed := g.st.files.get(c.Path)
@@ -173,7 +173,7 @@ func addChangedFile(set map[string]struct{}, p string, before, after []byte, app
 }
 
 // unparsedPart reports a manifest file holding a document the graph does not read as an object:
-// one that does not parse, or has no kind. Whether such a document fails its consumer (an Argo CD
+// one that does not parse, or has no kind. Whether such a document fails its reader (an Argo CD
 // directory, Flux's generated kustomization) depends on all of the file, so a change to the file
 // is a change to the file itself, not only to the documents that parse.
 func unparsedPart(p string, content []byte) bool {
@@ -475,6 +475,15 @@ func (b *builder) readBuild(r *renderResult) {
 	}
 }
 
+// readAttribution records the tree-wide decision the render attribution of a plain build reads
+// besides its files: whether the dye names images (TreeRenderer.DyesImageNames). A kustomization
+// the build never opens decides it.
+func (b *builder) readAttribution() {
+	if !fault(faultDyePolicyUnread) {
+		b.g.read(tokDyesNames, boolValue(b.s.dyesNames))
+	}
+}
+
 // digestsOf is the content digest of every rendered object, in order.
 func digestsOf(objects []manifestanalyzer.RenderedEvidence) []string {
 	out := make([]string, len(objects))
@@ -493,6 +502,7 @@ func (b *builder) render(f *frag, dir string) {
 	r.digests = digestsOf(r.objects)
 	f.res = r
 	b.readBuild(r)
+	b.readAttribution()
 	b.addRecordedReads(buildID, r.reads)
 	if r.err != nil {
 		b.g.gapf(buildID, "build %s fails: %v", dir, r.err)

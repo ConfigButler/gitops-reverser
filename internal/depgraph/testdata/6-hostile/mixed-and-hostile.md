@@ -78,7 +78,7 @@ What the graph knows it is missing.
 application.yaml: no build, deployer or GitTarget is known to read it
 crossplane/composition.yaml: no build, deployer or GitTarget is known to read it
 deployer:kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps materialises output the graph does not model (out-of-tree source)
-deployer:kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps: source GitRepository/gitops is not bound to this tree
+deployer:kustomization.yaml#Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps: source GitRepository/gitops is not one of this tree's URLs
 kro/resourcegraphdefinition.yaml: no build, deployer or GitTarget is known to read it
 mixed/bundle.yaml: no build, deployer or GitTarget is known to read it
 mixed/deployment.json: no build, deployer or GitTarget is known to read it

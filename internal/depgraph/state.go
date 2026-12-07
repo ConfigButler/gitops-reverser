@@ -43,6 +43,9 @@ type state struct {
 
 	// rend is the renderer of this lineage of graphs, and which state it renders (rendererSlot).
 	rend *rendererSlot
+	// dyesNames is the renderer's DyesImageNames: a decision over every kustomization of the tree
+	// that every build's attribution reads (tokDyesNames).
+	dyesNames bool
 
 	// The assembled graph.
 	nodes   pmap[nodeCount]
@@ -56,7 +59,7 @@ type state struct {
 // prepared, and an update patches it with the changed files (TreeRenderer.Update), so it renders
 // the tree of one state at a time: at. An update from that state takes it over; an update from any
 // other state, such as a second candidate built from the same graph, builds a renderer of its own.
-// Only one goroutine builds the graphs of a lineage (Graph.Apply).
+// Only one goroutine builds the graphs of a lineage (Graph.Apply, Graph.WithOptions).
 type rendererSlot struct {
 	r  *manifestanalyzer.TreeRenderer
 	at *state
@@ -77,14 +80,14 @@ func newFileEntry(content []byte) fileEntry {
 }
 
 // entryOf is the file a change leaves: its content as given, or read from its blob.
-func entryOf(c Change, read func(string) ([]byte, error)) fileEntry {
+func entryOf(c FileChange, read func(string) ([]byte, error)) fileEntry {
 	if c.Content == nil && c.Blob != "" {
 		if read == nil {
-			return fileEntry{sum: "blob:" + c.Blob, blob: c.Blob, unread: "no reader for blob " + c.Blob}
+			return unreadEntry(c.Blob, "no reader for blob "+c.Blob)
 		}
 		content, err := read(c.Blob)
 		if err != nil {
-			return fileEntry{sum: "blob:" + c.Blob, blob: c.Blob, unread: err.Error()}
+			return unreadEntry(c.Blob, err.Error())
 		}
 		c.Content = content
 	}
@@ -93,6 +96,12 @@ func entryOf(c Change, read func(string) ([]byte, error)) fileEntry {
 		e.sum, e.blob = "blob:"+c.Blob, c.Blob
 	}
 	return e
+}
+
+// unreadEntry is a file whose blob could not be read. Its identity is not the blob's: once the
+// blob reads, the file's content changes, and with it every piece that read the file.
+func unreadEntry(blob, reason string) fileEntry {
+	return fileEntry{sum: "unread:" + blob + "\x00" + reason, blob: blob, unread: reason}
 }
 
 // objRec is an object a reference can resolve to: a document or a rendered object.
@@ -357,7 +366,7 @@ func (a *assembler) noteOut(from string) {
 	}
 }
 
-// wholeFile reports an edge from a file a consumer reads as a whole (a patch kustomize recorded
+// wholeFile reports an edge from a file a reader reads as a whole (a patch kustomize recorded
 // reading, a chart template, a values file), and the file. A change to one document of a file is
 // named by the document, not the file (ChangedNodes), so an edge from the file alone would never
 // be walked: every document of the file draws the same edge. A file read as resources is not read

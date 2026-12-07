@@ -256,6 +256,12 @@ func (r *TreeRenderer) Unmodelled(dir string) []string {
 	return nil
 }
 
+// DyesImageNames reports whether Render attributes the newName of an images: entry. It does only
+// while no entry's newName matches the name of another entry anywhere in the tree (a rename
+// chain), so a kustomization anywhere can change it: a caller that keeps what a build rendered
+// treats it as an input of every build.
+func (r *TreeRenderer) DyesImageNames() bool { return r.dye.namesDyed }
+
 // RenderTargets lists the directories a build is invoked on: every render root, and every
 // kustomization no root reaches. Sorted. A Component is never one: kustomize applies it only
 // inside the build that includes it.

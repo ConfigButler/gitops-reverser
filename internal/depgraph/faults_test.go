@@ -86,6 +86,8 @@ func faultCases() []faultCase {
 		{[]string{faultTransformKeyWithoutVars},
 			"Apply reuses what a deployer made of an object only under the same variables"},
 		{[]string{faultParsedByPath}, "Apply reuses a file's documents only while its bytes are the same"},
+		{[]string{faultDyePolicyUnread},
+			"Apply reuses a build's attribution only while a rename chain anywhere in the tree is as it was"},
 		{[]string{faultKeepsRemovedFiles}, "Apply drops the files a change removes"},
 
 		// What the writer's queries promise.

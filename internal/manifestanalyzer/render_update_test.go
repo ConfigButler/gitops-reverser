@@ -18,7 +18,7 @@ import (
 // attribution, and what each build read. Each commit changes one thing the renderer keeps: a
 // kustomization (and with it the dye's nonces of every later one), a patch file whose presence
 // decides a refusal, a file whose removal empties its directory, a kustomization that becomes a
-// Component.
+// Component, a file that takes the place of a directory and the other way round.
 func TestTreeRenderer_UpdateRendersWhatAFreshRendererRenders(t *testing.T) {
 	const kust = "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\n"
 	const deploy = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  replicas: 1\n" +
@@ -46,6 +46,12 @@ func TestTreeRenderer_UpdateRendersWhatAFreshRendererRenders(t *testing.T) {
 		// The file comes back, and b's images go.
 		{"extra/cm/one.yaml": ptr("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: one\n"),
 			"b/kustomization.yaml": ptr(kust + "resources: [../base]\n")},
+		// A file takes the place of the directory that held it: extra/cm/one.yaml becomes extra/cm.
+		{"extra/cm/one.yaml": nil, "extra/cm": ptr("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: one\n"),
+			"extra/kustomization.yaml": ptr(kust + "resources: [cm]\n")},
+		// And a directory takes the place of the file.
+		{"extra/cm": nil, "extra/cm/two.yaml": ptr("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: two\n"),
+			"extra/kustomization.yaml": ptr(kust + "resources: [cm/two.yaml]\n")},
 	}
 	kept := NewTreeRenderer(filesOfTree(tree), TreeRenderOptions{})
 	renderAll(kept) // prepare both filesystems, so the updates patch them

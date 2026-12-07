@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dependency graph explorer</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Libre+Caslon+Text:wght@400;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a technical diagram for the people who build the graph
+   IDEA a printed wiring chart: columns of parts, every connection labelled, the circuit a commit lights up
+   PICTURE the graph itself, laid out in layers from Git to what gets applied, with a commit's reach drawn on it
+   COLOUR white ground, ink #14161a, deep teal #0b5d63 for reach, crimson #c8102e for what a commit changed
+   TYPE Libre Caslon Text for the title, Inter for everything else
+   LAYOUT one screen: a bar of pickers on top, the graph filling the rest, a ruled column of facts on the right; stacked below 900px */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d1416);--ink:light-dark(#14161a,#e6ecee);--mute:light-dark(#5b636b,#93a0a6);--rule:light-dark(#dfe3e6,#24323a);--panel:light-dark(#f6f8f9,#111c20);--teal:light-dark(#0b5d63,#4fb3b9);--tealbg:light-dark(#d8eeef,#12393c);--red:light-dark(#c8102e,#ff6b7f);--redbg:light-dark(#fbe3e7,#4a1720)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,sans-serif;overflow:hidden;display:grid;grid-template-rows:auto minmax(0,1fr)}
+header{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;padding:12px max(16px,2vw);border-bottom:1px solid var(--rule)}
+h1{font:700 26px/1.05 "Libre Caslon Text",Georgia,serif;letter-spacing:-.02em;margin:0 8px 0 0}
+select,input{font:inherit;font-size:16px;color:var(--ink);background:var(--bg);border:1px solid var(--rule);border-radius:6px;padding:8px 10px;min-height:40px}
+select{max-width:min(440px,100%)}
+input{width:200px}
+button{font:inherit;font-size:14px;color:var(--ink);background:var(--bg);border:1px solid var(--rule);border-radius:6px;padding:6px 12px;min-height:40px;cursor:pointer}
+button:hover{border-color:var(--mute)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--teal);outline-offset:1px}
+button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.steps{display:flex;gap:4px;flex-wrap:wrap}
+main{display:grid;grid-template-columns:minmax(0,1fr) 380px;min-height:0}
+#stage{position:relative;overflow:hidden;cursor:grab;touch-action:none}
+#stage.drag{cursor:grabbing}
+#stage svg{position:absolute;inset:0;width:100%;height:100%;display:block}
+.zoom{position:absolute;right:12px;bottom:12px;display:flex;gap:4px}
+.zoom button{min-width:44px;background:color-mix(in srgb,var(--bg) 92%,transparent)}
+aside{border-left:1px solid var(--rule);background:var(--panel);overflow:auto;padding:16px 18px 40px}
+aside h2{font:700 19px/1.2 "Libre Caslon Text",Georgia,serif;margin:0 0 6px}
+aside h3{font-size:13px;font-weight:600;color:var(--mute);margin:18px 0 6px;border-top:1px solid var(--rule);padding-top:12px}
+aside p{margin:0 0 8px}
+.id{font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere}
+ul.list{list-style:none;margin:0;padding:0}
+ul.list li{padding:4px 0;border-bottom:1px solid var(--rule);font-size:13px;overflow-wrap:anywhere}
+ul.list li:last-child{border-bottom:0}
+.link{color:var(--teal);cursor:pointer;text-decoration:underline;text-underline-offset:2px}
+.ev{color:var(--mute)}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(7em,1fr));gap:8px}
+.figs div{background:var(--bg);border:1px solid var(--rule);border-radius:6px;padding:6px 8px}
+.figs b{display:block;font-size:20px;font-variant-numeric:tabular-nums}
+.figs span{font-size:13px;color:var(--mute)}
+pre{font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--bg);border:1px solid var(--rule);border-radius:6px;padding:8px 10px;overflow:auto;max-height:420px;margin:0}
+.key{display:flex;flex-wrap:wrap;gap:6px 12px;font-size:13px}
+.key label{display:flex;gap:6px;align-items:center;cursor:pointer;min-height:28px}
+.sw{width:18px;height:3px;border-radius:2px;display:inline-block}
+.box{width:14px;height:14px;border-radius:3px;display:inline-block;border:1.5px solid}
+.class{font-weight:600}
+svg text{font:13px Inter,system-ui,sans-serif;fill:var(--ink);pointer-events:none}
+svg .colh{font-weight:600;fill:var(--mute)}
+.n rect{stroke-width:1.2;cursor:pointer}
+.n.sel rect{stroke-width:3}
+.e{fill:none;stroke-width:1.3;opacity:.55}
+svg.focus .n:not(.on){opacity:.22}
+svg.focus .e:not(.on){opacity:.06}
+svg.focus .e.on{opacity:.95;stroke-width:2}
+.n.changed rect{stroke:var(--red)!important;stroke-width:3;fill:var(--redbg)!important}
+.n.reached rect{fill:var(--tealbg)!important;stroke:var(--teal)!important;stroke-width:2}
+.n.settled rect{stroke:var(--teal)!important;stroke-dasharray:4 3;stroke-width:2}
+.n.gone rect{fill:none!important;stroke:var(--red)!important;stroke-dasharray:3 3}
+.n.gone text{fill:var(--red);text-decoration:line-through}
+.e.gone{stroke:var(--red)!important;stroke-dasharray:4 4;opacity:.8}
+.e.hot{opacity:.9;stroke-width:2}
+.n.match rect{stroke:var(--ink)!important;stroke-width:3}
+.gapdot{fill:var(--red)}
+@media(max-width:900px){body{overflow:auto;display:block}main{grid-template-columns:minmax(0,1fr)}#stage{height:70vh}aside{border-left:0;border-top:1px solid var(--rule)}input{width:100%}}
+@media(prefers-reduced-motion:no-preference){#vp{transition:transform .25s ease}#stage.drag #vp,#vp.now{transition:none}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Dependency graph explorer</h1>
+  <select id="pick" aria-label="Graph"></select>
+  <div class="steps" id="steps" role="group" aria-label="Revision"></div>
+  <input id="find" type="search" placeholder="Find a node" aria-label="Find a node">
+</header>
+<main>
+  <div id="stage">
+    <svg id="svg" aria-label="The dependency graph"><defs><marker id="arr" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L8,4 L0,8 z" fill="context-stroke"/></marker></defs><g id="vp"></g></svg>
+    <div class="zoom"><button id="zin" aria-label="Zoom in">+</button><button id="zout" aria-label="Zoom out">−</button><button id="zfit">Fit</button></div>
+  </div>
+  <aside id="side" aria-live="polite"></aside>
+</main>
+<script>
+const DATA = /*GRAPH-DATA*/null;
+(() => {
+const COLS = [["Outside the tree", ["cluster", "external"]], ["Files", ["file"]], ["Documents", ["doc"]],
+  ["Builds and charts", ["build", "chart"]], ["Deployers and GitTargets", ["deployer", "target"]],
+  ["Rendered objects", ["rendered"]], ["Applied and expanded", ["applied", "expanded"]]];
+const KIND_FILL = {file: "#eef1f4", doc: "#ffffff", build: "#dbeafe", chart: "#dbeafe", deployer: "#ede9fe",
+  target: "#e0e7ff", rendered: "#dcfce7", applied: "#fef3c7", expanded: "#fde68a", cluster: "#f1f5f9", external: "#f1f5f9"};
+const KIND_STROKE = {file: "#64748b", doc: "#64748b", build: "#2563eb", chart: "#2563eb", deployer: "#7c3aed",
+  target: "#4338ca", rendered: "#16a34a", applied: "#b45309", expanded: "#b45309", cluster: "#94a3b8", external: "#94a3b8"};
+const EDGE = {contains: "#94a3b8", reads: "#2563eb", produces: "#334155", supplies: "#0b5d63",
+  "may-influence": "#d97706", applies: "#7c3aed", "controls-discovery": "#64748b", writes: "#c8102e"};
+const EDGE_ABOUT = {contains: "a file holds a document", reads: "a build or deployer reads it",
+  produces: "it becomes this object", supplies: "a field's value comes from it", "may-influence": "a transformer may change it",
+  applies: "a deployer applies it", "controls-discovery": "whether it exists or is found", writes: "a controller writes it back"};
+const NW = 236, NH = 28, GAP = 8, CGAP = 110, TOP = 46, PAD = 30;
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+const slug = s => s.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "").toLowerCase();
+const svg = $("svg"), vp = $("vp"), stage = $("stage"), side = $("side");
+let gi = 0, si = 0, sel = null, view = null, cam = {k: 1, x: 0, y: 0};
+const hidden = new Set();
+
+if (!DATA) { side.textContent = "No graph data: generate this page with TestExplorer."; return; }
+
+// The picker, grouped as the tests group the graphs.
+const groups = {};
+DATA.graphs.forEach((g, i) => (groups[g.group] = groups[g.group] || []).push(i));
+$("pick").innerHTML = Object.keys(groups).map(name => `<optgroup label="${esc(name)}">` +
+  groups[name].map(i => `<option value="${i}">${esc(DATA.graphs[i].name.replace(/^[^/]*\//, ""))}${DATA.graphs[i].states.length > 1 ? " (" + (DATA.graphs[i].states.length - 1) + " commits)" : ""}</option>`).join("") +
+  "</optgroup>").join("");
+
+function label(id, kind) {
+  const key = id.slice(id.indexOf(":") + 1);
+  const tail = s => s.length > 31 ? "…" + s.slice(-30) : s;
+  const obj = s => { const p = s.split("|").slice(-3); return p.length === 3 ? p[0].split(".")[0] + " " + (p[1] ? p[1] + "/" : "") + p[2] : s; };
+  if (kind === "doc" || kind === "deployer") { const h = key.split("#"); const o = (h[1] || h[0]).split("/"); return tail(o[0].split(".")[0] + " " + o.slice(1).filter(Boolean).join("/")); }
+  if (kind === "rendered" || kind === "applied") return tail(obj(key));
+  return tail(key);
+}
+
+// filesAt is the tree of a revision: the first state's files with each commit's laid over them.
+function filesAt(g, upto) {
+  const out = {};
+  for (let i = 0; i <= upto; i++) for (const [p, c] of Object.entries(g.states[i].files || {})) { if (c === null) delete out[p]; else out[p] = c; }
+  return out;
+}
+
+function build() {
+  const g = DATA.graphs[gi], st = g.states[si], cm = st.commit;
+  const prev = si > 0 ? new Set(g.states[si - 1].nodes.map(n => n[0])) : null;
+  const nodes = st.nodes.map(([id, kind]) => ({id, kind, added: prev && !prev.has(id)}))
+    .concat((st.removedNodes || []).map(([id, kind]) => ({id, kind, gone: true})));
+  const edges = st.edges.map(e => ({from: e[0], to: e[1], kind: e[2], ev: e[3]}))
+    .concat((st.removedEdges || []).map(e => ({from: e[0], to: e[1], kind: e[2], ev: e[3], gone: true})));
+  const byId = new Map(nodes.map(n => [n.id, n]));
+  const colOf = k => COLS.findIndex(c => c[1].includes(k));
+  const used = [...new Set(nodes.map(n => colOf(n.kind)))].sort((a, b) => a - b);
+  const cols = used.map(c => nodes.filter(n => colOf(n.kind) === c).sort((a, b) => a.id < b.id ? -1 : 1));
+  cols.forEach((c, ci) => c.forEach((n, i) => { n.c = ci; n.i = i; }));
+  const nb = new Map(nodes.map(n => [n.id, []]));
+  for (const e of edges) if (byId.has(e.from) && byId.has(e.to)) { nb.get(e.from).push(byId.get(e.to)); nb.get(e.to).push(byId.get(e.from)); }
+  // Order each column by the mean position of its neighbours, sweeping both ways.
+  for (let sweep = 0; sweep < 8; sweep++) {
+    const order = sweep % 2 ? [...cols.keys()].reverse() : [...cols.keys()];
+    for (const ci of order) {
+      const c = cols[ci];
+      for (const n of c) { const ns = nb.get(n.id).filter(m => m.c !== ci); n.b = ns.length ? ns.reduce((s, m) => s + m.i / Math.max(1, cols[m.c].length) * c.length, 0) / ns.length : n.i; }
+      c.sort((a, b) => a.b - b.b || (a.id < b.id ? -1 : 1)); c.forEach((n, i) => { n.i = i; });
+    }
+  }
+  const tallest = Math.max(...cols.map(c => c.length));
+  cols.forEach((c, ci) => { const off = (tallest - c.length) * (NH + GAP) / 2; c.forEach(n => { n.x = PAD + ci * (NW + CGAP); n.y = TOP + off + n.i * (NH + GAP); }); });
+  const marks = cm ? {changed: new Set(cm.changedNodes), reached: new Set(cm.reached), settled: new Set(cm.settled)} : null;
+  const gaps = new Map(); for (const [node, why] of st.gaps || []) (gaps.get(node) || gaps.set(node, []).get(node)).push(why);
+  view = {g, st, cm, nodes, edges, byId, cols, used, marks, gaps, files: filesAt(g, si),
+    w: PAD * 2 + cols.length * NW + (cols.length - 1) * CGAP, h: TOP + tallest * (NH + GAP) + PAD};
+  draw();
+}
+
+function edgePath(a, b) {
+  const y1 = a.y + NH / 2, y2 = b.y + NH / 2;
+  if (b.c > a.c) { const x1 = a.x + NW, x2 = b.x - 2, d = (x2 - x1) / 2; return `M${x1},${y1} C${x1 + d},${y1} ${x2 - d},${y2} ${x2},${y2}`; }
+  if (b.c < a.c) { const x1 = a.x, x2 = b.x + NW + 2, d = Math.max(60, (x1 - x2) / 2); return `M${x1},${y1} C${x1 - d},${y1} ${x2 + d},${y2} ${x2},${y2}`; }
+  const x = a.x + NW, bend = 40 + Math.min(80, Math.abs(y2 - y1) / 4); return `M${x},${y1} C${x + bend},${y1} ${x + bend},${y2} ${x + 2},${y2}`;
+}
+
+function draw() {
+  const v = view, out = [];
+  v.cols.forEach((c, ci) => out.push(`<text class="colh" x="${PAD + ci * (NW + CGAP)}" y="${TOP - 18}">${esc(COLS[v.used[ci]][0])} (${c.filter(n => !n.gone).length})</text>`));
+  v.edges.forEach((e, i) => {
+    const a = v.byId.get(e.from), b = v.byId.get(e.to);
+    if (!a || !b || hidden.has(e.kind)) return;
+    const hot = v.marks && v.marks.reached.has(e.from) && (v.marks.reached.has(e.to) || v.marks.settled.has(e.to)) && !e.gone;
+    out.push(`<path class="e${e.gone ? " gone" : ""}${hot ? " hot" : ""}" data-i="${i}" d="${edgePath(a, b)}" stroke="${EDGE[e.kind] || "#888"}" marker-end="url(#arr)"><title>${esc(e.from + " → " + e.to + " (" + e.kind + (e.ev ? ": " + e.ev : "") + ")")}</title></path>`);
+  });
+  for (const n of v.nodes) {
+    const m = v.marks, cls = ["n", n.gone ? "gone" : "", m && m.changed.has(n.id) ? "changed" : "", m && m.reached.has(n.id) && !m.changed.has(n.id) ? "reached" : "", m && m.settled.has(n.id) ? "settled" : ""].filter(Boolean).join(" ");
+    out.push(`<g class="${cls}" data-id="${esc(n.id)}" transform="translate(${n.x},${n.y})"><rect width="${NW}" height="${NH}" rx="5" fill="${KIND_FILL[n.kind] || "#fff"}" stroke="${KIND_STROKE[n.kind] || "#888"}"/>` +
+      `<text x="9" y="${NH / 2 + 4.5}">${esc((n.added ? "+ " : "") + label(n.id, n.kind))}</text>` +
+      (v.gaps.has(n.id) ? `<circle class="gapdot" cx="${NW - 9}" cy="${NH / 2}" r="4.5"/>` : "") + `<title>${esc(n.id)}</title></g>`);
+  }
+  vp.innerHTML = out.join("");
+  if (sel && !v.byId.has(sel)) sel = null;
+  focus();
+}
+
+// focus lights what the selected node depends on and what it reaches.
+function focus() {
+  svg.classList.toggle("focus", !!sel);
+  vp.querySelectorAll(".on,.sel").forEach(el => el.classList.remove("on", "sel"));
+  if (!sel) return panel();
+  const v = view, up = new Set([sel]), down = new Set([sel]);
+  const walk = (set, dir) => { const q = [...set]; while (q.length) { const id = q.pop(); for (const e of v.edges) { if (hidden.has(e.kind) || e.gone) continue; const [s, t] = dir ? [e.from, e.to] : [e.to, e.from]; if (s === id && !set.has(t)) { set.add(t); q.push(t); } } } };
+  walk(up, false); walk(down, true);
+  vp.querySelectorAll(".n").forEach(el => { const id = el.dataset.id; if (up.has(id) || down.has(id)) el.classList.add("on"); if (id === sel) el.classList.add("sel"); });
+  vp.querySelectorAll(".e").forEach(el => { const e = v.edges[+el.dataset.i]; if ((up.has(e.from) && up.has(e.to)) || (down.has(e.from) && down.has(e.to))) el.classList.add("on"); });
+  panel(up.size - 1, down.size - 1);
+}
+
+const linkList = ids => ids.length ? `<ul class="list">${ids.map(id => `<li class="id"><span class="link" data-go="${esc(id)}">${esc(id)}</span></li>`).join("")}</ul>` : `<p class="ev">None.</p>`;
+const textList = items => items.length ? `<ul class="list">${items.map(s => `<li class="id">${esc(s)}</li>`).join("")}</ul>` : `<p class="ev">None.</p>`;
+
+function panel(nUp, nDown) {
+  const v = view, h = [];
+  if (sel) {
+    const n = v.byId.get(sel), ins = v.edges.filter(e => e.to === sel), outs = v.edges.filter(e => e.from === sel);
+    h.push(`<h2>${esc(label(sel, n.kind))}</h2><p class="id">${esc(sel)}</p><p>${esc(n.kind)}${n.gone ? ", removed by this commit" : n.added ? ", new in this commit" : ""}. Depends on ${nUp} node${nUp === 1 ? "" : "s"}, reaches ${nDown}.</p>`);
+    if (v.marks) h.push(`<p>${v.marks.changed.has(sel) ? "Changed by the commit." : v.marks.settled.has(sel) ? "Settled: re-rendered, and came out the same." : v.marks.reached.has(sel) ? "Reached by the commit." : "Not reached by the commit."}</p>`);
+    if (v.gaps.has(sel)) h.push(`<h3>Gaps here</h3>${textList(v.gaps.get(sel))}`);
+    const edgeRows = (list, end) => list.length ? `<ul class="list">${list.map(e => `<li><span class="sw" style="background:${EDGE[e.kind]}"></span> ${esc(e.kind)}${e.gone ? " (removed)" : ""} <span class="link id" data-go="${esc(e[end])}">${esc(e[end])}</span>${e.ev ? `<div class="ev">${esc(e.ev)}</div>` : ""}</li>`).join("")}</ul>` : `<p class="ev">None.</p>`;
+    h.push(`<h3>Inputs: what can change it (${ins.length})</h3>${edgeRows(ins, "from")}<h3>Dependents: what it can change (${outs.length})</h3>${edgeRows(outs, "to")}`);
+    if (n.kind === "file") { const p = sel.slice(5); h.push(`<h3>Content</h3>${p in v.files ? `<pre>${esc(v.files[p])}</pre>` : `<p class="ev">A directory, or a file this revision does not hold.</p>`}`); }
+    h.push(`<p style="margin-top:14px"><span class="link" data-go="">Back to the ${v.cm ? "commit" : "graph"}</span></p>`);
+  } else {
+    h.push(`<h2>${esc(v.g.title)}</h2><p class="id">${esc(v.g.name)}</p>${v.g.about ? `<p>${esc(v.g.about)}</p>` : ""}`);
+    h.push(`<div class="figs"><div><b>${v.st.nodes.length}</b><span>nodes</span></div><div><b>${v.st.edges.length}</b><span>edges</span></div><div><b>${(v.st.gaps || []).length}</b><span>gaps</span></div></div>`);
+    if (v.cm) {
+      const c = v.cm, extra = c.rechecked.filter(o => !c.changed.includes(o));
+      h.push(`<h3>${esc(v.st.label)}: what it touched</h3><ul class="list">${Object.entries(v.st.files).map(([p, s]) => `<li class="id">${s === null ? "deleted " : "wrote "}<span class="link" data-go="file:${esc(p)}">${esc(p)}</span></li>`).join("")}</ul>`);
+      h.push(`<p style="margin-top:8px">Class <span class="class">${esc(c.class)}</span>: ${esc({exact: "Settle reached exactly what changed.", widened: "Settle re-checks some outputs that did not change.", fallback: "the commit reaches a gap the tree had: the caller falls back.", breaks: "the commit opens a gap.", none: "nothing changed and nothing is re-checked."}[c.class] || "")}</p>`);
+      h.push(`<div class="figs"><div><b>${c.changed.length}</b><span>outputs changed</span></div><div><b>${extra.length}</b><span>re-checked, unchanged</span></div><div><b>${c.missed.length}</b><span>missed</span></div></div>`);
+      h.push(`<h3>What Apply did (pieces drawn again)</h3><div class="figs"><div><b>${c.work.filesParsed}</b><span>files parsed</span></div><div><b>${c.work.buildsRendered}</b><span>builds rendered</span></div><div><b>${c.work.objectsTransformed}</b><span>objects transformed</span></div><div><b>${c.work.drawn}</b><span>nodes and edges drawn</span></div></div>`);
+      h.push(`<h3>Changed nodes: where the commit starts (${c.changedNodes.length})</h3>${linkList(c.changedNodes)}`);
+      h.push(`<h3>Outputs that changed, by the output model</h3>${textList(c.changed)}`);
+      if (extra.length) h.push(`<h3>Re-checked without a change</h3>${textList(extra)}`);
+      if (c.missed.length) h.push(`<h3>Missed</h3>${textList(c.missed)}`);
+      h.push(`<h3>Settled: the walk stopped here (${c.settled.length})</h3>${linkList(c.settled)}`);
+      if (c.gaps.length) h.push(`<h3>Gaps the commit reaches</h3>${textList(c.gaps)}`);
+      if (c.expect && c.expect.length) h.push(`<h3>The scenario expects</h3>${textList(c.expect)}`);
+    } else if (v.g.states.length > 1) {
+      h.push(`<p style="margin-top:10px">This scenario has ${v.g.states.length - 1} commit${v.g.states.length > 2 ? "s" : ""}: step through them above to see what each one reaches.</p>`);
+    }
+    if ((v.st.gaps || []).length) h.push(`<h3>Gaps: where evidence runs out</h3><ul class="list">${v.st.gaps.map(([n, why]) => `<li><span class="link id" data-go="${esc(n)}">${esc(n)}</span><div class="ev">${esc(why)}</div></li>`).join("")}</ul>`);
+  }
+  h.push(`<h3>Marks</h3><div class="key"><span><span class="box" style="border-color:var(--red);background:var(--redbg)"></span> changed</span><span><span class="box" style="border-color:var(--teal);background:var(--tealbg)"></span> reached</span><span><span class="box" style="border-color:var(--teal);border-style:dashed"></span> settled</span><span><span class="box" style="border-color:var(--red);border-style:dashed"></span> removed</span><span><svg width="12" height="12"><circle class="gapdot" cx="6" cy="6" r="5"/></svg> gap</span><span>+ new</span></div>`);
+  h.push(`<h3>Edges: click to hide a kind</h3><div class="key">${Object.keys(EDGE).map(k => `<label title="${esc(EDGE_ABOUT[k])}"><input type="checkbox" data-kind="${k}" ${hidden.has(k) ? "" : "checked"} style="width:auto;min-height:0"><span class="sw" style="background:${EDGE[k]}"></span>${k}</label>`).join("")}</div>`);
+  h.push(`<p class="ev" style="margin-top:12px">Click a node to light what it depends on and what it reaches. Drag to pan, scroll to zoom.</p>`);
+  side.innerHTML = h.join("");
+}
+
+function apply(t) { vp.style.transform = `translate(${cam.x}px,${cam.y}px) scale(${cam.k})`; vp.style.transformOrigin = "0 0"; if (t) { vp.classList.add("now"); requestAnimationFrame(() => vp.classList.remove("now")); } }
+function fit(now) { const W = stage.clientWidth, H = stage.clientHeight; cam.k = Math.min(1.4, Math.max(0.15, Math.min(W / view.w, H / view.h))); cam.x = (W - view.w * cam.k) / 2; cam.y = Math.max(0, (H - view.h * cam.k) / 2); apply(now); }
+function centreOn(id) { const n = view.byId.get(id); if (!n) return; const W = stage.clientWidth, H = stage.clientHeight; cam.k = Math.max(cam.k, 0.8); cam.x = W / 2 - (n.x + NW / 2) * cam.k; cam.y = H / 2 - (n.y + NH / 2) * cam.k; apply(); }
+function zoomAt(f, px, py) { const k = Math.min(3, Math.max(0.1, cam.k * f)); cam.x = px - (px - cam.x) * k / cam.k; cam.y = py - (py - cam.y) * k / cam.k; cam.k = k; apply(true); }
+
+function steps() {
+  const g = DATA.graphs[gi];
+  $("steps").innerHTML = g.states.map((s, i) => `<button data-s="${i}" aria-pressed="${i === si}">${esc(s.label)}</button>`).join("");
+}
+function show(g, s, keepSel) {
+  gi = g; si = Math.min(s, DATA.graphs[g].states.length - 1); if (!keepSel) sel = null;
+  $("pick").value = String(gi); steps(); build(); fit(true);
+  const h = slug(DATA.graphs[gi].name) + (si ? "-c" + si : "");
+  if (location.hash.slice(1) !== h) history.replaceState(null, "", "#" + h);
+}
+function fromHash() {
+  const h = location.hash.slice(1), m = h.match(/^(.*?)(?:-c(\d+))?$/);
+  const i = DATA.graphs.findIndex(g => slug(g.name) === (m ? m[1] : ""));
+  if (i >= 0) return show(i, m && m[2] ? +m[2] : 0);
+  const start = DATA.graphs.findIndex(g => g.name === "sequences/deployer-added-edited-removed");
+  show(Math.max(0, start), 1);
+}
+
+$("pick").addEventListener("change", e => show(+e.target.value, 0));
+$("steps").addEventListener("click", e => { const b = e.target.closest("button"); if (b) show(gi, +b.dataset.s, true); });
+side.addEventListener("click", e => { const t = e.target.closest("[data-go]"); if (!t) return; sel = t.dataset.go || null; if (sel && !view.byId.has(sel)) sel = null; focus(); if (sel) centreOn(sel); });
+side.addEventListener("change", e => { const k = e.target.dataset && e.target.dataset.kind; if (!k) return; if (e.target.checked) hidden.delete(k); else hidden.add(k); draw(); });
+$("find").addEventListener("input", e => { const q = e.target.value.trim().toLowerCase(); vp.querySelectorAll(".n").forEach(el => el.classList.toggle("match", !!q && el.dataset.id.toLowerCase().includes(q))); });
+$("find").addEventListener("keydown", e => { if (e.key !== "Enter") return; const el = vp.querySelector(".n.match"); if (el) { sel = el.dataset.id; focus(); centreOn(sel); } });
+$("zin").onclick = () => zoomAt(1.25, stage.clientWidth / 2, stage.clientHeight / 2);
+$("zout").onclick = () => zoomAt(0.8, stage.clientWidth / 2, stage.clientHeight / 2);
+$("zfit").onclick = () => fit();
+stage.addEventListener("wheel", e => { e.preventDefault(); const r = stage.getBoundingClientRect(); zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX - r.left, e.clientY - r.top); }, {passive: false});
+let drag = null;
+stage.addEventListener("pointerdown", e => { if (e.target.closest(".zoom")) return; drag = {x: e.clientX, y: e.clientY, cx: cam.x, cy: cam.y, moved: false, node: e.target.closest(".n")}; stage.setPointerCapture(e.pointerId); });
+stage.addEventListener("pointermove", e => { if (!drag) return; const dx = e.clientX - drag.x, dy = e.clientY - drag.y; if (!drag.moved && Math.hypot(dx, dy) < 4) return; drag.moved = true; stage.classList.add("drag"); cam.x = drag.cx + dx; cam.y = drag.cy + dy; apply(); });
+stage.addEventListener("pointerup", () => { if (drag && !drag.moved) { sel = drag.node ? (drag.node.dataset.id === sel ? null : drag.node.dataset.id) : null; focus(); } drag = null; stage.classList.remove("drag"); });
+window.addEventListener("hashchange", fromHash);
+const fitter = new ResizeObserver(() => view && fit(true)); fitter.observe(stage);
+fromHash();
+})();
+</script>
+</body>
+</html>

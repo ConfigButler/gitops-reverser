@@ -208,7 +208,7 @@ func TestRootsReached_WhatAChangeMakesToRenderAgain(t *testing.T) {
 		{"clusters/staging/apps.yaml", "name: api", "name: api-v2", []string{}},
 	}
 	for _, c := range cases {
-		after := g.Apply([]Change{{Path: c.file, Content: []byte(strings.Replace(
+		after := g.Apply([]FileChange{{Path: c.file, Content: []byte(strings.Replace(
 			string(g.st.files.at(c.file).content), c.from, c.to, 1))}})
 		a := RootsReached(g.ChangedNodes(Diff(before, after.Files())), g, after)
 		assert.True(t, a.Complete(), "%s: %v", c.file, a.Unknown)
@@ -226,14 +226,14 @@ func TestRootsReached_GapAtTheDeployerAboveFallsBack(t *testing.T) {
 		"---\n" + queryDeployer("api", "./apps/api", "")
 	g := New(coverageFiles(tree), queryOptions())
 
-	staging := g.ChangedNodes([]Change{{Path: "apps/web/staging/replicas.yaml",
+	staging := g.ChangedNodes([]FileChange{{Path: "apps/web/staging/replicas.yaml",
 		Content: []byte(strings.Replace(tree["apps/web/staging/replicas.yaml"], "replicas: 2", "replicas: 3", 1))}})
 	a := RootsReached(staging, g)
 	assert.False(t, a.Complete())
 	assert.Contains(t, a.Unknown[0].Reason, "bad-name")
 	assert.Equal(t, allRoots, a.OrElse(allRoots))
 
-	api := g.ChangedNodes([]Change{{Path: "apps/api/deployment.yaml",
+	api := g.ChangedNodes([]FileChange{{Path: "apps/api/deployment.yaml",
 		Content: []byte(strings.Replace(tree["apps/api/deployment.yaml"], "app:1", "app:2", 1))}})
 	b := RootsReached(api, g)
 	require.True(t, b.Complete(), "%v", b.Unknown)
@@ -246,7 +246,7 @@ func TestRootsReached_BaseBecomesARoot(t *testing.T) {
 	g := queryGraph(t, nil)
 	tree := queryTree()
 	content := coverageKustomization + "resources: [../../api]\n"
-	changes := []Change{
+	changes := []FileChange{
 		{Path: "apps/web/staging/kustomization.yaml", Content: []byte(content)},
 		{Path: "apps/web/production/kustomization.yaml", Content: []byte(content)},
 	}
@@ -281,12 +281,12 @@ func fallbackCases() []fallbackCase {
 	badVariable := queryTree()
 	badVariable["clusters/staging/apps.yaml"] = queryDeployer("web-staging", "./apps/web/staging",
 		"      bad-name: x\n") + "---\n" + queryDeployer("api", "./apps/api", "")
-	patchEdit := func(tree map[string]string) []Change {
-		return []Change{{Path: "apps/web/staging/replicas.yaml",
+	patchEdit := func(tree map[string]string) []FileChange {
+		return []FileChange{{Path: "apps/web/staging/replicas.yaml",
 			Content: []byte(strings.Replace(tree["apps/web/staging/replicas.yaml"], "replicas: 2", "replicas: 3", 1))}}
 	}
-	apiEdit := func(tree map[string]string) []Change {
-		return []Change{{Path: "apps/api/deployment.yaml",
+	apiEdit := func(tree map[string]string) []FileChange {
+		return []FileChange{{Path: "apps/api/deployment.yaml",
 			Content: []byte(strings.Replace(tree["apps/api/deployment.yaml"], "app:1", "app:2", 1))}}
 	}
 	graph := func(tree map[string]string) *Graph { return New(coverageFiles(tree), queryOptions()) }

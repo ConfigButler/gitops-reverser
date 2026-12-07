@@ -125,7 +125,7 @@ func (g *Graph) edgeLines() []string {
 }
 
 // sharedSources lists the files whose CONTENT more than one build renders or more than one
-// deployer consumes: the files a write must coordinate across consumers.
+// deployer reads: the files a write must coordinate across readers.
 func (g *Graph) sharedSources() []string {
 	var out []string
 	for _, id := range sortedKeys(g.Nodes()) {

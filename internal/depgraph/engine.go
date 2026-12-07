@@ -74,7 +74,7 @@ func emptyState() *state {
 }
 
 // advance builds the state after changes. changes must be effective (Graph.effective).
-func advance(old *state, changes []Change, opts Options) *Graph {
+func advance(old *state, changes []FileChange, opts Options) *Graph {
 	s := *old
 	s.opts = opts
 	b := &builder{
@@ -122,6 +122,8 @@ func (b *builder) value(token string) string {
 		return joined(b.s.opts.SelfURLs)
 	case tokTargets:
 		return targetsValue(b.s.opts.Targets)
+	case tokDyesNames:
+		return boolValue(b.s.dyesNames)
 	}
 	panic("depgraph: no value for token " + token)
 }
@@ -418,7 +420,7 @@ func (b *builder) optionsChanged(before, after Options) {
 
 // applyTree writes the changes into the tree and marks what each changes. It returns the
 // changed paths, sorted.
-func (b *builder) applyTree(changes []Change) []string {
+func (b *builder) applyTree(changes []FileChange) []string {
 	var paths []string
 	for _, c := range changes {
 		p := filepathToSlash(c.Path)
@@ -628,6 +630,10 @@ func (b *builder) takeRenderer(changed []string) {
 	slot.at = b.s
 	b.s.rend = slot
 	b.renderer = slot.r
+	b.s.dyesNames = slot.r.DyesImageNames()
+	if b.s.dyesNames != b.old.dyesNames {
+		b.markDirty(tokDyesNames)
+	}
 }
 
 // refreshBuilds takes over from the renderer which directories hold a kustomization, for the
