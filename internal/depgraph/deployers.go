@@ -1103,7 +1103,7 @@ func (b *builder) bind(in instance, dep string) bool {
 		return false
 	}
 	key := kind + "/" + in.obj.GetNamespace() + "/" + in.obj.GetName()
-	named := appliersNamed(b.s.opts.Appliers, key)
+	named := b.appliers[key]
 	b.g.read(tokApplier+key, appliersValue(named))
 	bound := false
 	for _, a := range named {

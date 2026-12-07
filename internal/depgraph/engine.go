@@ -60,6 +60,9 @@ type builder struct {
 	// entriesChanged says an entry, or what a deployer applies, changed: which entries are kept,
 	// and what keeps the others from being entries, are decided again.
 	entriesChanged bool
+	// appliers are the observed appliers of the options, by key: looked up once per deployer, and
+	// once per key in optionsChanged, so a list of thousands costs what it holds, not its square.
+	appliers map[string][]Applier
 }
 
 // instCtx is the deployer instance being drawn.
@@ -83,6 +86,7 @@ func advance(old *state, changes []FileChange, opts Options) *Graph {
 		pending: map[string]int{},
 	}
 	b.asm = &assembler{s: b.s, dirty: b.markDirty}
+	b.appliers = appliersByKey(opts.Appliers)
 	// A failed build is drawn again on every update (readBuild).
 	b.markDirty(tokAlways)
 	b.optionsChanged(old.opts, opts)
@@ -124,7 +128,7 @@ func (b *builder) value(token string) string {
 		return targetsValue(b.s.opts.Targets)
 	}
 	if key, ok := strings.CutPrefix(token, tokApplier); ok {
-		return appliersValue(appliersNamed(b.s.opts.Appliers, key))
+		return appliersValue(b.appliers[key])
 	}
 	panic("depgraph: no value for token " + token)
 }
@@ -221,13 +225,12 @@ func appliersValue(appliers []Applier) string {
 	return joined(out)
 }
 
-// appliersNamed is the observed appliers with one key.
-func appliersNamed(appliers []Applier, key string) []Applier {
-	var out []Applier
+// appliersByKey is the observed appliers by key, each list in the order given.
+func appliersByKey(appliers []Applier) map[string][]Applier {
+	out := make(map[string][]Applier, len(appliers))
 	for _, a := range appliers {
-		if a.Key() == key {
-			out = append(out, a)
-		}
+		key := a.Key()
+		out[key] = append(out[key], a)
 	}
 	return out
 }
@@ -442,12 +445,17 @@ func (b *builder) optionsChanged(before, after Options) {
 	if targetsValue(before.Targets) != targetsValue(after.Targets) {
 		b.markDirty(tokTargets)
 	}
-	keys := map[string]struct{}{}
-	for _, a := range append(append([]Applier(nil), before.Appliers...), after.Appliers...) {
-		keys[a.Key()] = struct{}{}
+	if appliersValue(before.Appliers) == appliersValue(after.Appliers) {
+		return
 	}
-	for key := range keys {
-		if appliersValue(appliersNamed(before.Appliers, key)) != appliersValue(appliersNamed(after.Appliers, key)) {
+	was := appliersByKey(before.Appliers)
+	for key, named := range b.appliers {
+		if appliersValue(was[key]) != appliersValue(named) {
+			b.markDirty(tokApplier + key)
+		}
+	}
+	for key := range was {
+		if _, kept := b.appliers[key]; !kept {
 			b.markDirty(tokApplier + key)
 		}
 	}
