@@ -327,6 +327,12 @@ const (
 	// faultUnboundComplete answers an applier the tree declares no deployer for as one that
 	// applies nothing.
 	faultUnboundComplete = "unbound-complete"
+	// faultBindIgnoresFeedingGaps counts only a bound deployer's own gaps, not those of the builds it
+	// applies.
+	faultBindIgnoresFeedingGaps = "bind-ignores-feeding-gaps"
+	// faultFolderContentByAnyFile takes a folder holding only a kustomization or bootstrap files as
+	// one with something to apply.
+	faultFolderContentByAnyFile = "folder-content-by-any-file"
 	// faultFolderByDeclaration counts a folder that holds a deployer's declaration, or what it
 	// reads, as a folder it applies.
 	faultFolderByDeclaration = "folder-by-declaration"

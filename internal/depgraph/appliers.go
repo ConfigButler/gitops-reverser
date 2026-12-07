@@ -5,6 +5,7 @@ package depgraph
 import (
 	"fmt"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -45,11 +46,39 @@ func (g *Graph) Bind(a Applier) Binding {
 	}
 	for _, dep := range out.Deployers {
 		out.Applies = append(out.Applies, g.AppliedBy(dep)...)
-		out.Unknown = append(out.Unknown, g.st.gaps.at(dep)...)
+		out.Unknown = append(out.Unknown, g.feedingGaps(dep)...)
 	}
 	out.Applies = dedupeSorted(sortedCopy(out.Applies))
 	out.Unknown = distinctGaps(out.Unknown)
 	return out
+}
+
+// feedingGaps are the gaps of a deployer and of what feeds it: the builds it applies, and the
+// builds, generated sets and documents those are drawn from, followed up through builds, and the
+// declaration or source it is drawn from. A build that fails, such as one over a remote base, renders
+// nothing the graph can list: the deployer may apply what its binding does not name.
+func (g *Graph) feedingGaps(dep string) []Gap {
+	if fault(faultBindIgnoresFeedingGaps) {
+		return g.st.gaps.at(dep)
+	}
+	gaps := slices.Clone(g.st.gaps.at(dep))
+	seen := map[string]struct{}{dep: {}}
+	queue := []string{dep}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, e := range g.inEdges(cur) {
+			if _, ok := seen[e.From]; ok {
+				continue
+			}
+			seen[e.From] = struct{}{}
+			gaps = append(gaps, g.st.gaps.at(e.From)...)
+			if g.Kind(e.From) == KindBuild {
+				queue = append(queue, e.From)
+			}
+		}
+	}
+	return gaps
 }
 
 // unboundReason says why an applier binds no deployer of the tree.
@@ -121,9 +150,9 @@ func (g *Graph) AppliesFolder(a Applier, dir string) FolderAnswer {
 		answer.Verdict, answer.Reason = FolderUnknown, binding.Unknown[0].Reason
 		return answer
 	}
-	if len(g.FilesUnder(dir)) == 0 {
+	if !g.holdsContent(dir) {
 		answer.Verdict = FolderUnknown
-		answer.Reason = fmt.Sprintf("%s holds no file yet, and nothing %s %s/%s applies generates from it", dir,
+		answer.Reason = fmt.Sprintf("%s holds no manifest yet, and nothing %s %s/%s applies generates from it", dir,
 			a.Kind, a.Namespace, a.Name)
 		return answer
 	}
@@ -131,6 +160,24 @@ func (g *Graph) AppliesFolder(a Applier, dir string) FolderAnswer {
 	answer.Reason = fmt.Sprintf("%s %s/%s is declared at %s, and applies nothing under %s", a.Kind, a.Namespace,
 		a.Name, declarationOf(g, binding.Deployers[0]), dir)
 	return answer
+}
+
+// holdsContent reports whether a folder holds a file with something to apply: a file other than a
+// kustomization, which lists what a build applies rather than being it, and the files a GitTarget's
+// bootstrap writes. A folder holding only those applies nothing yet, whoever applies it.
+func (g *Graph) holdsContent(dir string) bool {
+	if fault(faultFolderContentByAnyFile) {
+		return len(g.FilesUnder(dir)) > 0
+	}
+	for _, f := range g.FilesUnder(dir) {
+		switch path.Base(f) {
+		case "kustomization.yaml", "kustomization.yml", "Kustomization", ".gittargetignore", "README.md",
+			".sops.yaml":
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 // deployersApplying is the deployers that apply a file under dir, or would apply one written

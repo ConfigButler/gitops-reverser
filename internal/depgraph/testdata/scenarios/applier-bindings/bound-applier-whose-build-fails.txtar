@@ -1,0 +1,75 @@
+A claim holds a Kustomization whose build fails
+The held Kustomization applies ./apps, whose kustomization lists the GitTarget's folder apps/web
+beside a remote base. The graph does not model remote bases, so the build is a gap and renders
+nothing the graph can list: what the Kustomization applies is not known, and neither is whether it
+applies apps/web. A proven "no" would stall the GitTarget that it does apply. The same holds for a
+folder that holds only a kustomization listing nothing yet: the writer registers what it writes
+there, so nothing proves the Kustomization does not apply it.
+-- options --
+self: https://example.org/self.git
+applier: Kustomization flux-system/apps path=./apps
+applier: Kustomization flux-system/empty path=./empty
+-- expect --
+applies: Kustomization flux-system/apps apps/web Unknown
+applies: Kustomization flux-system/empty empty Unknown
+-- clusters/prod/sync.yaml --
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: self
+  namespace: flux-system
+spec:
+  url: https://example.org/self.git
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: apps
+  namespace: flux-system
+spec:
+  path: ./apps
+  sourceRef:
+    kind: GitRepository
+    name: self
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: empty
+  namespace: flux-system
+spec:
+  path: ./empty
+  sourceRef:
+    kind: GitRepository
+    name: self
+-- apps/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - web
+  - https://github.com/org/other//config/default?ref=v1
+-- apps/web/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - web.yaml
+-- apps/web/web.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: web
+data:
+  color: blue
+-- empty/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: []
+-- empty/.gittargetignore --
+# nothing ignored
+-- commit: apps/web/web.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: web
+data:
+  color: green

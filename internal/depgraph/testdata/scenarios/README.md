@@ -26,6 +26,7 @@ The scenarios are grouped by what a repository does:
 | Scenario | What it is about | Commit | Changed | Re-checked without change | Class |
 | --- | --- | --- | --- | --- | --- |
 | [applier-bindings/applier-the-tree-does-not-hold](applier-bindings/applier-the-tree-does-not-hold.txtar) | A claim holds a Kustomization the tree does not declare | 1 | 1 | 0 | exact |
+| [applier-bindings/bound-applier-whose-build-fails](applier-bindings/bound-applier-whose-build-fails.txtar) | A claim holds a Kustomization whose build fails | 1 | 0 | 0 | none |
 | [applier-bindings/bound-source-under-another-url](applier-bindings/bound-source-under-another-url.txtar) | A claim binds a Kustomization whose source spells the repository another way | 1 | 0 | 1 | widened |
 | [applier-bindings/claim-names-the-wrong-kustomization](applier-bindings/claim-names-the-wrong-kustomization.txtar) | A claim names a Kustomization that applies another folder | 1 | 1 | 0 | exact |
 | [applier-bindings/incoming-commit-and-its-appliers](applier-bindings/incoming-commit-and-its-appliers.txtar) | A commit arriving from the remote affects the appliers whose deployers it reaches | 1 | 1 | 0 | exact |

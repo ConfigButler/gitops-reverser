@@ -77,6 +77,10 @@ func faultCases() []faultCase {
 		{[]string{faultBindingIgnoresPath}, "an applier observed applying one path binds only the declaration of it"},
 		{[]string{faultBindingKeepsURL}, "a bound deployer reads this tree, whatever URL its source spells"},
 		{[]string{faultUnboundComplete}, "an applier the tree declares no deployer for is a gap, not an empty scope"},
+		{[]string{faultBindIgnoresFeedingGaps},
+			"a bound applier whose build fails applies what the graph cannot list: its binding is not known"},
+		{[]string{faultFolderContentByAnyFile},
+			"a folder holding only a kustomization or bootstrap files has nothing to apply yet: no proven no"},
 		{[]string{faultFolderByDeclaration},
 			"a folder that declares a deployer, or holds what it reads, is not a folder it applies"},
 
