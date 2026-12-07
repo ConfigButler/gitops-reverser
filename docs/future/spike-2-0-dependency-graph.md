@@ -90,7 +90,13 @@ kustomize stops reading at the first error. A root failing anywhere leaves every
 change that reaches a gap renders every root. `AtMostOne` and `OrElse` are the decisions a caller
 takes from an answer.
 
-Every graph the tests build is drawn, indexed in
+To explore the graph interactively, run the
+[explorer](../../cmd/depgraph-explorer/README.md): `task depgraph-explorer -- <repository>` serves
+the graph of a repository's recent commits, each with what it changed, what that reaches and where
+it settles, and `task depgraph-explorer-scenarios` writes the same page over every described
+scenario, with the output model's verdict per commit, and every corpus fixture.
+
+Every graph the tests build is also drawn in Markdown, indexed in
 [corpus.md](../../internal/depgraph/testdata/corpus.md) with a
 [legend](../../internal/depgraph/testdata/README.md#how-to-read-a-drawing). Start with these:
 

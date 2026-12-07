@@ -677,6 +677,22 @@ tasks:
     cmds:
       - bash hack/gitops-layouts-baseline.sh
 
+  depgraph-explorer:
+    desc: 'Serve the dependency graph of a repository''s recent commits on 127.0.0.1:8484. Pass the repository and flags after --, flags first, e.g. task depgraph-explorer -- --commits 5 ~/src/fleet'
+    # See cmd/depgraph-explorer/README.md. With no arguments it draws this repository.
+    interactive: true
+    cmds:
+      - go run ./cmd/depgraph-explorer {{.CLI_ARGS}}
+
+  depgraph-explorer-scenarios:
+    desc: 'Write the dependency graph explorer over every depgraph scenario and corpus fixture to bin/depgraph-explorer.html (OUT=<file> to change)'
+    vars:
+      OUT: '{{.OUT | default (print .ROOT_DIR "/bin/depgraph-explorer.html")}}'
+    cmds:
+      - mkdir -p "$(dirname '{{.OUT}}')"
+      - DEPGRAPH_EXPLORER='{{.OUT}}' go test ./internal/depgraph -run '^TestExplorer$' -count=1
+      - echo "open {{.OUT}} in a browser"
+
   build:
     desc: Build manager binary
     deps:

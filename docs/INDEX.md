@@ -233,7 +233,8 @@ and why the window keeps its name.
 [`spike-2-0-dependency-graph.md`](future/spike-2-0-dependency-graph.md) is the finished dependency
 graph spike (`internal/depgraph`, not called by production code): one answer to "what can this change
 reach?" across kustomize builds and the Flux and Argo CD deployers of a tree, with the rules, what is
-modeled, and the tests that hold it. [`dependency-graph-in-production.md`](future/dependency-graph-in-production.md)
+modeled, and the tests that hold it; [`depgraph-explorer`](../cmd/depgraph-explorer/README.md) draws
+it for any repository as an interactive page. [`dependency-graph-in-production.md`](future/dependency-graph-in-production.md)
 is the plan to put it on the write path one decision at a time, each step deleting the approximation
 it replaces. The spike's knowledge, performance and edit-destinations documents are in
 [`future/spike/`](future/spike/).

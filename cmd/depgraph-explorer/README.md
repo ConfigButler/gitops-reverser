@@ -16,7 +16,15 @@ From a checkout of this repository, with Go installed:
 go run ./cmd/depgraph-explorer ~/src/my-gitops-repo
 ```
 
-Then open <http://127.0.0.1:8484/>. Stop it with Ctrl+C.
+Then open <http://127.0.0.1:8484/>. Stop it with Ctrl+C. `task depgraph-explorer` runs the same,
+with the flags and the repository after `--`, flags first:
+
+```bash
+task depgraph-explorer -- --commits 5 ~/src/my-gitops-repo
+```
+
+`task depgraph-explorer-scenarios` writes the same page over the graph's own test scenarios, commit
+by commit, and the layout corpus, to `bin/depgraph-explorer.html`.
 
 To write the page to a file instead, and open it without a server:
 
