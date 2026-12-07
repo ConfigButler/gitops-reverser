@@ -325,6 +325,11 @@ const (
 	// faultFolderByDeclaration counts a folder that holds a deployer's declaration, or what it
 	// reads, as a folder it applies.
 	faultFolderByDeclaration = "folder-by-declaration"
+	// faultSourcesPredicted predicts a variable a substituteFrom source supplies from the object of
+	// that name the tree holds.
+	faultSourcesPredicted = "sources-predicted"
+	// faultPredictionIgnoresSets predicts an object a deployer applies in a set that fails.
+	faultPredictionIgnoresSets = "prediction-ignores-sets"
 )
 
 // The reasons of the gaps that say a kustomization's declaration is not known.

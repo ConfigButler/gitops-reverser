@@ -80,6 +80,12 @@ func faultCases() []faultCase {
 		{[]string{faultFolderByDeclaration},
 			"a folder that declares a deployer, or holds what it reads, is not a folder it applies"},
 
+		// What a deployer lands, predicted for the writer's token fence.
+		{[]string{faultSourcesPredicted},
+			"a variable a substituteFrom source supplies is the cluster's, not predicted from the tree"},
+		{[]string{faultPredictionIgnoresSets},
+			"an object applied in a set that may fail, or by a deployer whose parent has a gap, is not predicted"},
+
 		// Where the graph stops.
 		{[]string{faultNoOpaqueGap}, "output a controller materialises without a file (a ResourceSet) is a gap"},
 		{[]string{faultNoForcedSettle}, "Settle never settles a node whose existence changed"},

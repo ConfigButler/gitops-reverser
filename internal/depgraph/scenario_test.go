@@ -3,6 +3,7 @@
 package depgraph
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -44,7 +45,10 @@ import (
 //	                           in the graph after the commit: "bound: <Kind> <ns>/<name> -> <a
 //	                           substring of a deployer it binds>", "unbound: <Kind> <ns>/<name>"
 //	                           (it binds nothing, and Bind says so), and "applies: <Kind>
-//	                           <ns>/<name> <folder> Applied|NotApplied|Unknown"
+//	                           <ns>/<name> <folder> Applied|NotApplied|Unknown"; and about what a
+//	                           deployer substitutes: "predicted: <file> <Kind>/<name> yes|no"
+//	                           (AppliedOf predicts every deployer that applies the document, or
+//	                           not)
 
 // scenario is one parsed scenario file.
 type scenario struct {
@@ -68,6 +72,8 @@ type scenarioExpect struct {
 	fallback                      string
 	// bound, unbound and applies are about the appliers of the options, each line as written.
 	bound, unbound, applies []string
+	// predicted is about what AppliedOf predicts, each line as written.
+	predicted []string
 }
 
 // parseScenario reads one scenario file.
@@ -160,7 +166,7 @@ func parseExpect(text string) (scenarioExpect, error) {
 		value = strings.TrimSpace(value)
 		lists := map[string]*[]string{
 			"changed": &e.changed, "unchanged": &e.unchanged, "unreached": &e.unreached,
-			"bound": &e.bound, "unbound": &e.unbound, "applies": &e.applies,
+			"bound": &e.bound, "unbound": &e.unbound, "applies": &e.applies, "predicted": &e.predicted,
 		}
 		switch {
 		case !ok:
@@ -228,6 +234,7 @@ func runScenario(sc scenario) ([]string, []commitResult) {
 			settled: settled, gaps: gaps, class: s.class})
 		problems = append(problems, checkExpect(n, c.expect, s, len(gaps) > 0)...)
 		problems = append(problems, checkBindings(n, c.expect, gAfter)...)
+		problems = append(problems, checkPredictions(n, c.expect, gAfter, after)...)
 		g, files, before = gAfter, afterFiles, after
 	}
 	return problems, results
@@ -331,6 +338,85 @@ func checkBindings(n int, e scenarioExpect, g *Graph) []string {
 		}
 	}
 	return out
+}
+
+// checkPredictions checks the commit's "predicted:" lines, and that every object AppliedOf
+// predicts is the object the output model deploys: Flux's own substitution decides what lands.
+func checkPredictions(n int, e scenarioExpect, g *Graph, model outputSet) []string {
+	out := predictionsAgainstModel(n, g, model)
+	for _, line := range e.predicted {
+		fields := strings.Fields(line)
+		if got := predictedAnswer(g, fields[0], fields[1]); got != fields[2] {
+			out = append(out, fmt.Sprintf("commit %d: expected %s %s predicted %s; it is %q", n, fields[0], fields[1],
+				fields[2], got))
+		}
+	}
+	return out
+}
+
+// predictionsAgainstModel lists every predicted object the model does not deploy as predicted.
+func predictionsAgainstModel(n int, g *Graph, model outputSet) []string {
+	var out []string
+	for _, f := range g.FilesUnder("") {
+		for i, d := range fragDocs(g, f) {
+			for _, a := range g.AppliedOf(f, d.obj, i) {
+				if !a.Predicted || boundByObservation(g, a.Deployer) {
+					continue // the model knows no applier claims
+				}
+				if got, ok := modelDeploys(model, a); !ok {
+					out = append(out, fmt.Sprintf("commit %d: %s predicts %s as %s; the model deploys %s", n,
+						a.Deployer, d.id, canonical(a.Object.Object), got))
+				}
+			}
+		}
+	}
+	return out
+}
+
+// modelDeploys reports whether the model deploys a predicted object as predicted, with what it
+// deploys.
+func modelDeploys(model outputSet, a Applied) (string, bool) {
+	chain := strings.TrimPrefix(a.Deployer, string(KindDeployer)+":")
+	key := "deployed:" + chain + "|" + qualifiedKind(a.Object) + "|" + a.Object.GetNamespace() + "|" +
+		a.Object.GetName()
+	var deployed struct {
+		Object map[string]any `json:"object"`
+	}
+	got, ok := model[key]
+	if !ok || json.Unmarshal([]byte(got.value), &deployed) != nil {
+		return got.value, false
+	}
+	return got.value, canonical(deployed.Object) == canonical(a.Object.Object)
+}
+
+// predictedAnswer is "yes" when AppliedOf predicts every deployer that applies the document of
+// file with the identity "<Kind>/<name>", "no" when it does not, and "" for no such document.
+func predictedAnswer(g *Graph, file, identity string) string {
+	answer := ""
+	for i, d := range fragDocs(g, file) {
+		if d.obj.GetKind()+"/"+d.obj.GetName() != identity {
+			continue
+		}
+		applied := g.AppliedOf(file, d.obj, i)
+		answer = "yes"
+		if len(applied) == 0 || slices.ContainsFunc(applied, func(a Applied) bool { return !a.Predicted }) {
+			answer = "no"
+		}
+	}
+	return answer
+}
+
+// boundByObservation reports a deployer an observed applier binds.
+func boundByObservation(g *Graph, dep string) bool {
+	return slices.ContainsFunc(g.inEdges(dep), func(e Edge) bool { return g.Kind(e.From) == KindApplier })
+}
+
+// fragDocs is the documents of a file as the graph parsed them, in file order.
+func fragDocs(g *Graph, file string) []sourceDoc {
+	if f := g.st.frags.at(fragFile + file); f != nil {
+		return f.docs
+	}
+	return nil
 }
 
 func applyCommit(tree map[string]string, c scenarioCommit) map[string]string {

@@ -2,9 +2,10 @@
 
 Status: plan, 2026-12-07. Step 0 is built: the package draws the graph by pieces, and an update
 costs what its change reaches. Step 1 is built: the writer plans over the graph. Step 4 is built:
-deployers bind to the appliers the claims observe. The package is
+deployers bind to the appliers the claims observe. Step 6 is built: the token fence asks the graph
+what a deployer substitutes. The package is
 [internal/depgraph](../../internal/depgraph/graph.go), with the API, rules and evidence described
-in [Spike 2.0](spike-2-0-dependency-graph.md). Steps 2, 3, 5 and 6 are to be built.
+in [Spike 2.0](spike-2-0-dependency-graph.md). Steps 2, 3 and 5 are to be built.
 
 ## The short answer
 
@@ -393,22 +394,42 @@ A new e2e spec: a push to one team's folder leaves another team's window open.
 
 ### Step 6: substitution from the graph
 
-Adds:
+Built (pull request #527).
 
-- The render-versus-live fence asks the graph which deployer substitutes a folder, and which
-  variable fills which token. An inline `postBuild.substitute` value predicts the live value, so
-  a live field equal to the substituted token is not a divergence. A live field that differs from
-  the prediction is an edit that cannot be written back over a token, and is refused by name.
-- Variables from `substituteFrom` are cluster inputs. They stay unobserved, and a token they fill
-  keeps today's behavior.
+Delivered:
 
-Deletes: little code. `RenderTokenDivergences` stays as the field comparison. The gain is
-precision, and it covers a case no test covers today: a substituted folder (such as
-`flux-cluster-inputs/apps/frontend`, whose Deployment carries `${region}`) written back over its
-token.
+- **What a deployer lands, per document.** `AppliedOf` lists, for one document, the object each
+  deployer applies of it: through the builds that render it, with the deployer's namespace and
+  substitution. It is `Predicted` when the tree alone decides that object: every variable the
+  object reads is set inline (or no source supplies variables), the substitution is known to run
+  or not, the deployer rewrites nothing the graph does not compute (`patches`, `images`,
+  `commonMetadata`, a name prefix), and no gap feeds it, up the chain of deployers that apply it.
+  An object an Argo CD manifest generation applies is not predicted: the generation fails as one,
+  and the graph does not compute whether it does.
+- **The fence asks it** ([substitution_fence.go](../../internal/git/substitution_fence.go)). When
+  a live value differs from a rendered `${...}` scalar, the writer asks the view. A live value
+  equal to the prediction is the substitution: no divergence, and the token is put back into the
+  projection, so Git keeps `${...}`. A live value that differs from the prediction too is refused
+  by name: "Kustomization flux-system/region (declared at ...) substitutes the token "${REGION}" at
+  data.value as "eu-west", and live holds another value". A deployer that applies the token as it
+  is (no substitution, or `kustomize.toolkit.fluxcd.io/substitute: disabled`) is named the same
+  way. Without a prediction, today's refusal stands.
+- **`substituteFrom` stays a cluster input.** A variable a source supplies is the cluster's,
+  whatever the tree holds under that name, so a token it fills keeps today's refusal. This is the
+  case of `flux-cluster-inputs/apps/frontend`, whose `${region}` comes from `cluster-info`.
 
-Gate: scenarios for inline variables, `substituteFrom`, a disabled substitution, and a folder no
-deployer substitutes.
+Deleted: nothing. `RenderTokenDivergences` stays as the field comparison, and gains a prediction
+(`RenderTokenDivergencesPredicted`).
+
+Not done: a generated ConfigMap's input (`configMapGenerator`) keeps today's fence; the graph has
+no document for a generated object to ask about.
+
+Gate, met: writer tests for an inline variable (accepted, token kept), an edit over it (refused by
+name), a `substituteFrom` variable, a disabled substitution and a folder no deployer substitutes
+([substitution_fence_test.go](../../internal/git/substitution_fence_test.go)). Every predicted
+object equals what the output model deploys, Flux's own substitution, in every described
+scenario and every corpus mutation. Two faults (a source's variable predicted from the tree, an
+object predicted through a set that may fail) are caught.
 
 ### Order
 

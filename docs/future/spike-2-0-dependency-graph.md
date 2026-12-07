@@ -243,7 +243,7 @@ falls back for one `GitTarget` or one window, not for the repository.
 | --- | --- | --- |
 | [Described scenarios](#described-scenarios) | 89 | All pass |
 | [Generated structures](#generated-structures) | 40 by default, 2,000 on demand | All pass |
-| [Faults](#faults) | 48 | Every one caught |
+| [Faults](#faults) | 50 | Every one caught |
 | [Change coverage over the corpus](#change-coverage-over-the-corpus) | 1,941 mutations | No miss by `Reach` or `Settle`; `Apply` equal to `New` after each |
 | [Window pairs](#window-selection-and-the-window-model) | 36 pairs, 855 drawn pairs, 685 incoming commits | No unsafe skip |
 

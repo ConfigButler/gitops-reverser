@@ -149,6 +149,8 @@ type mutationResult struct {
 	gap string
 	// updateDiff is how the graph Apply builds from the graph before differs from New's.
 	updateDiff []string
+	// mispredicted is every object AppliedOf predicts that the model does not deploy as predicted.
+	mispredicted []string
 }
 
 func (r *mutationResult) extra() int {
@@ -192,6 +194,7 @@ func measureMutation(g *Graph, before outputSet, beforeFiles []manifestedit.File
 	r.classify(g.GapsReached(reachedIDs), gaps)
 
 	r.updateDiff = graphDiff(g.Apply(Diff(beforeFiles, afterFiles)), gAfter)
+	r.mispredicted = checkPredictions(1, scenarioExpect{}, gAfter, after)
 
 	settledIDs, _, settleGaps := Settle(changed, g, gAfter)
 	s := mutationResult{name: m.name}
@@ -391,6 +394,7 @@ func TestCorpusCoverage(t *testing.T) {
 					assert.Empty(t, r.missed, "%s: changed outputs the graph does not cover", r.name)
 					assert.Empty(t, fc.settled[i].missed, "%s: a node settled although its output changed", r.name)
 					assert.Empty(t, r.updateDiff, "%s: Apply differs from New", r.name)
+					assert.Empty(t, r.mispredicted, "%s: a predicted object is not what the model deploys", r.name)
 				}
 			})
 		}

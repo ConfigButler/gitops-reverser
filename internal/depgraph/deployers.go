@@ -685,6 +685,13 @@ type transformed struct {
 	used  map[string]string
 	runs  substitutionRuns
 	known bool
+	// fromCluster says a variable the object reads is not set inline while the deployer reads
+	// substituteFrom sources: the cluster's object of that name supplies it, whatever the tree
+	// holds under the name, so what lands is not predicted from the tree.
+	fromCluster bool
+	// rewritten says the deployer rewrites what it applies in a way the graph does not compute:
+	// Flux patches, images, commonMetadata, a name prefix or suffix.
+	rewritten bool
 }
 
 // transform is what xf makes of one object.
@@ -693,6 +700,12 @@ func (b *builder) transform(src *unstructured.Unstructured, xf transform) transf
 	var t transformed
 	t.eff, t.ok = b.effective(src, xf)
 	t.used, t.runs, t.known = substitutionInputs(src, xf)
+	t.rewritten = (xf.childSpecUnknown != "" || xf.identityUnknown != "") && !fault(faultPredictionIgnoresSets)
+	for v := range t.used {
+		if _, inline := xf.inline[v]; !inline && len(xf.sources) > 0 && !fault(faultSourcesPredicted) {
+			t.fromCluster = true
+		}
+	}
 	return t
 }
 
@@ -721,7 +734,8 @@ func (xf transform) key() string {
 	if fault(faultTransformKeyWithoutVars) {
 		vars = nil
 	}
-	return canonicalJSON([]any{xf.namespace, xf.fillOnly, xf.substitute, vars, xf.unresolved, xf.runs})
+	return canonicalJSON([]any{xf.namespace, xf.fillOnly, xf.substitute, vars, xf.unresolved, xf.runs, xf.inline,
+		substSourcesSig(xf.sources), xf.childSpecUnknown, xf.identityUnknown})
 }
 
 // applyOne draws one object as a deployer applies it. set is the set the object is applied in,

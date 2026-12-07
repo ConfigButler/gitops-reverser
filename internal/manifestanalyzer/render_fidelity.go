@@ -16,6 +16,11 @@ var renderTokenPattern = regexp.MustCompile(`\$\{[^{}]+\}`)
 type RenderDivergence struct {
 	Field string
 	Token string
+	// Predicted is what the deployer that substitutes the field makes of the token, when one is
+	// known (RenderTokenDivergencesPredicted): the live value differs from it too, so it is an edit
+	// over the token. Empty with Substituted false when no prediction was made.
+	Predicted   string
+	Substituted bool
 }
 
 // RenderTokenDivergences returns every rendered ${...} scalar whose matching live field is absent
@@ -23,58 +28,107 @@ type RenderDivergence struct {
 // participate, and a token kustomize overwrote in the render is not considered. Only ${...} is a
 // token; native Kubernetes $(...) syntax is deliberately outside this predicate.
 func RenderTokenDivergences(rendered, live map[string]interface{}) []RenderDivergence {
+	return RenderTokenDivergencesPredicted(rendered, live, nil)
+}
+
+// RenderTokenDivergencesPredicted is RenderTokenDivergences with a prediction: predicted is the
+// object as the deployer that applies it lands it, substitution and all, when the tree alone says
+// what that is (docs/future/dependency-graph-in-production.md, step 6). A live value equal to the
+// prediction at a token's place is the substitution, not an edit: it is no divergence, and the
+// token is put back in live, so a source form built from live keeps the token and never writes the
+// expansion into Git. A live value that differs from the prediction too is an edit over the token,
+// and the divergence carries the prediction. A nil predicted object predicts nothing.
+func RenderTokenDivergencesPredicted(rendered, live, predicted map[string]interface{}) []RenderDivergence {
 	var out []RenderDivergence
-	walkRenderTokens(rendered, live, "", &out)
+	w := tokenWalk{out: &out, predicting: predicted != nil}
+	w.walk(rendered, live, predicted, "")
 	return out
 }
 
-func walkRenderTokens(rendered, live interface{}, field string, out *[]RenderDivergence) {
+// tokenWalk walks a rendered object beside its live object and its prediction.
+type tokenWalk struct {
+	out        *[]RenderDivergence
+	predicting bool
+}
+
+// walk compares one rendered value with live and predicted, and reports whether live, a scalar,
+// is to be replaced by the rendered token: the prediction explains it.
+func (w tokenWalk) walk(rendered, live, predicted interface{}, field string) bool {
 	switch rendered := rendered.(type) {
 	case string:
-		match := renderTokenPattern.FindString(rendered)
-		if match == "" {
-			return
-		}
-		liveValue, livePresent := live.(string)
-		if !livePresent || liveValue != rendered {
-			*out = append(*out, RenderDivergence{Field: field, Token: match})
-		}
+		return w.scalar(rendered, live, predicted, field)
 	case map[string]interface{}:
 		liveMap, _ := live.(map[string]interface{})
+		predictedMap, _ := predicted.(map[string]interface{})
 		keys := make([]string, 0, len(rendered))
 		for key := range rendered {
 			keys = append(keys, key)
 		}
 		sort.Strings(keys)
 		for _, key := range keys {
-			liveValue := interface{}(nil)
+			var liveValue, predictedValue interface{}
 			if liveMap != nil {
 				liveValue = liveMap[key]
 			}
-			walkRenderTokens(rendered[key], liveValue, joinRenderFidelityField(field, key), out)
+			if predictedMap != nil {
+				predictedValue = predictedMap[key]
+			}
+			if w.walk(rendered[key], liveValue, predictedValue, joinRenderFidelityField(field, key)) {
+				liveMap[key] = rendered[key]
+			}
 		}
 	case []interface{}:
-		walkRenderTokenList(rendered, live, field, out)
+		w.list(rendered, live, predicted, field)
 	}
+	return false
 }
 
-func walkRenderTokenList(rendered []interface{}, live interface{}, field string, out *[]RenderDivergence) {
+// scalar compares one rendered scalar: only one holding a ${...} token is checked.
+func (w tokenWalk) scalar(rendered string, live, predicted interface{}, field string) bool {
+	match := renderTokenPattern.FindString(rendered)
+	if match == "" {
+		return false
+	}
+	liveValue, livePresent := live.(string)
+	if livePresent && liveValue == rendered {
+		return false
+	}
+	predictedValue, predictedPresent := predicted.(string)
+	if w.predicting && predictedPresent && livePresent && liveValue == predictedValue {
+		return true
+	}
+	divergence := RenderDivergence{Field: field, Token: match}
+	if w.predicting && predictedPresent {
+		divergence.Predicted, divergence.Substituted = predictedValue, true
+	}
+	*w.out = append(*w.out, divergence)
+	return false
+}
+
+func (w tokenWalk) list(rendered []interface{}, live, predicted interface{}, field string) {
 	liveList, _ := live.([]interface{})
+	predictedList, _ := predicted.([]interface{})
 	renderedByName, renderedNamed := renderFidelityNamedList(rendered)
 	liveByName, liveNamed := renderFidelityNamedList(liveList)
+	predictedByName, _ := renderFidelityNamedList(predictedList)
 	if renderedNamed && liveNamed {
 		for _, item := range rendered {
 			name := renderFidelityName(item)
-			walkRenderTokens(renderedByName[name], liveByName[name], renderFidelityListField(field, name), out)
+			w.walk(renderedByName[name], liveByName[name], predictedByName[name], renderFidelityListField(field, name))
 		}
 		return
 	}
 	for index, item := range rendered {
-		var liveItem interface{}
+		var liveItem, predictedItem interface{}
 		if index < len(liveList) {
 			liveItem = liveList[index]
 		}
-		walkRenderTokens(item, liveItem, renderFidelityListField(field, strconv.Itoa(index)), out)
+		if index < len(predictedList) {
+			predictedItem = predictedList[index]
+		}
+		if w.walk(item, liveItem, predictedItem, renderFidelityListField(field, strconv.Itoa(index))) {
+			liveList[index] = item
+		}
 	}
 }
 

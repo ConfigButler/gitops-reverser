@@ -1149,8 +1149,8 @@ func (wb *writeBatch) patchExisting(
 		desired = desired.DeepCopy()
 		desired.SetNamespace("")
 	}
-	projected, overrideEdits, err := projectThroughKustomize(
-		manifestreport.Project(desired), buf.current, idx, dm, wb.overlayAuthorKustomization(filePath))
+	projected, overrideEdits, err := wb.projectThroughKustomize(
+		manifestreport.Project(desired), filePath, buf.current, idx, dm)
 	if err != nil {
 		var fidelity *renderFidelityRefusedError
 		if errors.As(err, &fidelity) {
@@ -1210,13 +1210,15 @@ func (wb *writeBatch) patchExisting(
 //
 // A plain document uses its parsed Git object as its render. A kustomize document uses the
 // DocumentModel's local render. In both cases, a rendered ${...} value that differs in live is
-// refused before source-form projection can write the live expansion back into Git.
-func projectThroughKustomize(
+// refused before source-form projection can write the live expansion back into Git, unless the
+// deployer that applies the document is known to substitute it into exactly the live value: then
+// the live value is the substitution, and the token stays (substitutionPrediction).
+func (wb *writeBatch) projectThroughKustomize(
 	projected *unstructured.Unstructured,
+	filePath string,
 	content []byte,
 	idx int,
 	dm *manifestanalyzer.DocumentModel,
-	authorInto string,
 ) (*unstructured.Unstructured, []manifestanalyzer.OverrideEdit, error) {
 	gitRaw, parsed := gitDocRawObject(content, idx)
 	if !parsed {
@@ -1226,13 +1228,23 @@ func projectThroughKustomize(
 	if dm.Rendered != nil {
 		rendered = dm.Rendered.Object
 	}
-	if divergences := manifestanalyzer.RenderTokenDivergences(rendered, projected.Object); len(divergences) > 0 {
-		return nil, nil, &renderFidelityRefusedError{Divergences: divergences}
+	divergences := manifestanalyzer.RenderTokenDivergences(rendered, projected.Object)
+	deployer := ""
+	if len(divergences) > 0 {
+		var predicted map[string]interface{}
+		predicted, deployer = wb.substitutionPrediction(filePath, gitRaw, idx)
+		if predicted != nil {
+			divergences = manifestanalyzer.RenderTokenDivergencesPredicted(rendered, projected.Object, predicted)
+		}
+	}
+	if len(divergences) > 0 {
+		return nil, nil, &renderFidelityRefusedError{Divergences: divergences, Deployer: deployer}
 	}
 	if dm.Rendered == nil {
 		return projected, nil, nil
 	}
-	return manifestanalyzer.SplitDesiredForOverrides(gitRaw, projected, dm.Rendered, authorInto)
+	return manifestanalyzer.SplitDesiredForOverrides(gitRaw, projected, dm.Rendered,
+		wb.overlayAuthorKustomization(filePath))
 }
 
 // overlayAuthorKustomization is the kustomization the writer may author a NEW images:/replicas:
@@ -1255,6 +1267,9 @@ func (wb *writeBatch) overlayAuthorKustomization(filePath string) string {
 // and object identity are available to make a normal write-boundary refusal.
 type renderFidelityRefusedError struct {
 	Divergences []manifestanalyzer.RenderDivergence
+	// Deployer names the deployer that substitutes the document, when the tree predicts what it
+	// lands (RenderDivergence.Substituted).
+	Deployer string
 }
 
 func (e *renderFidelityRefusedError) Error() string {
@@ -1286,6 +1301,26 @@ func sourceFormRefusal(
 	}
 }
 
+// renderDivergenceMessage says why a live value cannot be written over a rendered token: it is
+// not what the folder renders, or, when the deployer's substitution is known, not what it lands
+// either, so it is an edit of a value the folder holds as a token.
+func renderDivergenceMessage(
+	filePath string, id manifestedit.Identity, divergence manifestanalyzer.RenderDivergence, deployer string,
+) string {
+	if divergence.Substituted && strings.Contains(divergence.Predicted, divergence.Token) {
+		return fmt.Sprintf("%s/%s in %s: %s applies the token %q at %s as it is, and live holds another "+
+			"value: an edit of the field cannot be written back over its token",
+			id.Kind, id.Name, filePath, deployer, divergence.Token, divergence.Field)
+	}
+	if divergence.Substituted {
+		return fmt.Sprintf("%s/%s in %s: %s substitutes the token %q at %s as %q, and live holds another "+
+			"value: an edit of a substituted field cannot be written back over its token",
+			id.Kind, id.Name, filePath, deployer, divergence.Token, divergence.Field, divergence.Predicted)
+	}
+	return fmt.Sprintf("%s/%s in %s: rendered token %q at %s does not match live",
+		id.Kind, id.Name, filePath, divergence.Token, divergence.Field)
+}
+
 func renderFidelityRefusal(
 	filePath string,
 	id manifestedit.Identity,
@@ -1303,8 +1338,7 @@ func renderFidelityRefusal(
 			Actor:    manifestanalyzer.ActorPlatformOperator,
 			Field:    divergence.Field,
 			Token:    divergence.Token,
-			Message: fmt.Sprintf("%s/%s in %s: rendered token %q at %s does not match live",
-				id.Kind, id.Name, filePath, divergence.Token, divergence.Field),
+			Message:  renderDivergenceMessage(filePath, id, divergence, fidelity.Deployer),
 		})
 	}
 	return &manifestanalyzer.AcceptanceRefusedError{Issues: issues}
