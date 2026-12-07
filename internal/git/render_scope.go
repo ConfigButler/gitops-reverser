@@ -46,6 +46,9 @@ type renderScopeResult struct {
 	// readsKnown says every build of the folder succeeded, so scan holds everything they read. A
 	// failed build stopped reading at its error, and may read any file of the tree after it.
 	readsKnown bool
+	// storeKey is a digest of everything the folder's store reads from the tree (scopeKey), and
+	// "" when that is not known: the store is then built for every batch.
+	storeKey string
 }
 
 // builds is where the store of this scope takes its builds from: the view's renderer, anchored at
@@ -83,7 +86,8 @@ func scanRenderScope(v *treeView, base string) (renderScopeResult, error) {
 		return renderScopeResult{}, err
 	}
 
-	readFiles, readsKnown := v.readScope(base, specScan.YAMLFiles)
+	reads := v.readScope(base, specScan.YAMLFiles)
+	readFiles, readsKnown := reads.files, reads.complete
 	renderBase := base
 	if len(readFiles) > 0 {
 		// renderBase is the lowest ancestor of spec.path and every out-of-scope file the build
@@ -115,6 +119,7 @@ func scanRenderScope(v *treeView, base string) (renderScopeResult, error) {
 	})
 	return renderScopeResult{
 		scan: scan, renderBase: renderBase, writeSubdir: writeSubdir, view: v, readsKnown: readsKnown,
+		storeKey: v.scopeKey(base, reads),
 	}, nil
 }
 

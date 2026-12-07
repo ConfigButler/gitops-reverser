@@ -80,6 +80,16 @@ func treeRenderOptions() manifestanalyzer.TreeRenderOptions {
 	}
 }
 
+// Digest is an opaque digest of one file's content, and whether the tree holds the file: two
+// files with the same digest hold the same bytes. A file whose blob could not be read has none.
+func (g *Graph) Digest(p string) (string, bool) {
+	e, ok := g.st.files.get(filepathToSlash(p))
+	if !ok || e.unread != "" {
+		return "", ok
+	}
+	return e.sum, true
+}
+
 // Blob is the blob a file of the tree was read from, when the change that wrote it named one, and
 // whether the tree holds the file.
 func (g *Graph) Blob(p string) (string, bool) {

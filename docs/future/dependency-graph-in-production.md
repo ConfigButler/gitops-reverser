@@ -1,8 +1,8 @@
 # The dependency graph in production: implementation plan
 
-Status, 2026-12-07: step 0 is merged (#523). Steps 1 and 2 are built in #526, and step 1's four
-review findings are fixed; two items of step 1 are open: the store kept on the view, and the update
-latency metric. Steps 3 to 6 are built in #527, which is stacked on #526.
+Status, 2026-12-07: step 0 is merged (#523). Steps 1 and 2 are built in #526, with no item open:
+step 1's four review findings are fixed, its store is kept on the view, and every view update is
+timed. Steps 3 to 6 are built in #527, which is stacked on #526.
 The package is [internal/depgraph](../../internal/depgraph/graph.go), with the API, rules and
 evidence described in [Spike 2.0](spike-2-0-dependency-graph.md).
 
@@ -239,8 +239,15 @@ an edit to it is refused while that root fails (fault `own-kustomization-unread`
 reads a file under an ignored folder fails, whatever a negation of the file's own path says; and a
 file the graph cannot hold is asked about the ignore rules before it is called foreign.
 
-Open, and needed before the pull request is ready: the store kept on the view by the blob hashes
-of its scope, and the update latency metric.
+- **The store is kept on the view** ([store_cache.go](../../internal/git/store_cache.go)). A
+  worker's views share one store per folder, keyed by a digest of everything the store reads: the
+  folder's files by content, the files its builds read outside it, the files of every directory
+  they looked into, its links, the declared namespace, and the type mapping with its revision. A
+  write elsewhere keeps the store; a folder whose build fails, or a mapping that cannot say when
+  its answers change, builds it for every batch.
+- **Every view update is timed:** `git_view_update_duration_seconds`, `update` being `fresh` for a
+  worker's first view and `incremental` for each catch-up
+  ([interpreting metrics](../interpreting-metrics.md)).
 
 ### Step 2: verification through `Settle`
 
@@ -541,7 +548,7 @@ The current figures are in the [performance document](spike/dependency-graph-per
   core. The event buffer's byte budget does not count graph memory; a graph budget per worker is
   set from those measurements.
 - **Queue latency.** An update runs on the worker goroutine, so its time is time later events wait.
-  Record it per update as a metric from step 1.
+  `git_view_update_duration_seconds` records it per update.
 
 ## What the graph does not model
 

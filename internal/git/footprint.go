@@ -387,9 +387,7 @@ func (l *branchWorkerEventLoop) buildFootprintIndex(
 		return ix.unknownInFolder("the folder feeds a configMapGenerator")
 	}
 	mapper := l.w.mapperForCluster(clusterIDForEvents(events))
-	ix.store = manifestanalyzer.BuildStoreFromScan(l.w.ctx, scoped.scan, mapper, manifestanalyzer.WriterAllowlist(),
-		manifestanalyzer.WithDeclaredNamespace(md.Namespaces.declaredNamespace()),
-		manifestanalyzer.WithBuilds(scoped.builds()))
+	ix.store = folderStore(l.w.ctx, scoped, mapper, md.Namespaces)
 	for _, k := range ix.store.Kustomizations {
 		if k.Unsupported {
 			return ix.unknownInFolder("the folder holds a kustomization the writer does not model")

@@ -15,9 +15,11 @@ import (
 	"github.com/go-git/go-git/v6/plumbing/object"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	k8stypes "k8s.io/apimachinery/pkg/types"
 
 	"github.com/ConfigButler/gitops-reverser/internal/git/manifestedit"
 	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
+	"github.com/ConfigButler/gitops-reverser/internal/telemetry"
 	"github.com/ConfigButler/gitops-reverser/internal/types"
 )
 
@@ -158,6 +160,31 @@ func TestCheckoutView_RetriesABlobItCouldNotRead(t *testing.T) {
 	require.NoError(t, readErr)
 	require.True(t, held)
 	assert.Contains(t, string(content), "name: a")
+}
+
+// Every view update is timed, the first view apart from the catch-ups after it: an update runs on
+// the worker goroutine, and its time is time later events wait.
+func TestCheckoutView_RecordsEveryUpdate(t *testing.T) {
+	reader, err := telemetry.InitTestExporter()
+	require.NoError(t, err)
+	worktree := newWorktreeForTest(t)
+	repo, err := gogit.PlainOpen(worktree.Filesystem().Root())
+	require.NoError(t, err)
+	w := &BranchWorker{GitBranch: k8stypes.NamespacedName{Namespace: "default", Name: "view-update-metric"}}
+
+	count := func(update string) uint64 {
+		n, _ := telemetry.CollectHistogramCount(reader, "gitopsreverser_git_view_update_duration_seconds",
+			map[string]string{"gitbranch_name": "view-update-metric", "update": update})
+		return n
+	}
+	_, err = w.checkoutView(repo)
+	require.NoError(t, err)
+	_, err = w.checkoutView(repo)
+	require.NoError(t, err)
+	_, err = w.checkoutView(repo)
+	require.NoError(t, err)
+	assert.Equal(t, uint64(1), count(viewUpdateFresh))
+	assert.Equal(t, uint64(2), count(viewUpdateIncremental))
 }
 
 // A Git path with a backslash is one file on Linux; the graph would read the backslash as a

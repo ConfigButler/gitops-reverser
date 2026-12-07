@@ -360,9 +360,7 @@ func newWriteBatch(
 	// placement. The scan also carries the foreign-content view and the active
 	// .gittargetignore, so the structure-only acceptance gate (run by writeBatch.refusal) and
 	// the write-plan precondition (run by writeBatch.flush) read both from the store.
-	store := manifestanalyzer.BuildStoreFromScan(ctx, scan, mapper, manifestanalyzer.WriterAllowlist(),
-		manifestanalyzer.WithDeclaredNamespace(namespaces.declaredNamespace()),
-		manifestanalyzer.WithBuilds(scoped.builds()))
+	store := folderStore(ctx, scoped, mapper, namespaces)
 	// Surface the store's build-time warnings (ambiguous namespace or override
 	// context, scope mismatches) once per batch: these drive silent fallbacks —
 	// e.g. an ambiguous override chain falls back to write-through — and without
@@ -590,7 +588,10 @@ func (wb *writeBatch) stagedRender(ctx context.Context) func() {
 // stagedView is the view of the tree this batch would commit: the batch's view with its staged
 // buffers applied, a candidate the checkout's view never becomes.
 func (wb *writeBatch) stagedView() *treeView {
-	return &treeView{graph: wb.view.graph.Apply(wb.stagedChanges()), links: wb.view.links, unheld: wb.view.unheld}
+	return &treeView{
+		graph: wb.view.graph.Apply(wb.stagedChanges()), links: wb.view.links, unheld: wb.view.unheld,
+		stores: wb.view.stores,
+	}
 }
 
 // stagedChanges are the batch's staged buffers as changes to the view's tree: what this batch

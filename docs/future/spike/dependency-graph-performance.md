@@ -189,5 +189,6 @@ every scenario, generated sequence and corpus mutation, the graph equals `New` o
 - **A complete flush,** today's against a graph-backed one, for a narrow and a whole-repository
   `GitTarget`: scan, plan, verification and commit together.
 - **The before, current and candidate views a decision holds at once,** in a running worker.
-- **Queue latency:** an update runs on the worker's goroutine, so its time is time every later
-  event waits.
+- **Queue latency in a running worker:** an update runs on the worker's goroutine, so its time is
+  time every later event waits. `git_view_update_duration_seconds` records it per update; no
+  figures from a running cluster are collected yet.

@@ -3,6 +3,7 @@
 package git
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -10,14 +11,18 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"time"
 
 	gogit "github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/filemode"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 
 	"github.com/ConfigButler/gitops-reverser/internal/depgraph"
 	"github.com/ConfigButler/gitops-reverser/internal/git/manifestedit"
 	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
+	"github.com/ConfigButler/gitops-reverser/internal/telemetry"
 )
 
 // The writer plans over a view of the tree, not over the checkout on disk: the dependency graph
@@ -37,6 +42,9 @@ type treeView struct {
 	// unheld are the tree's files whose Git path the graph cannot hold as it is: a path with a
 	// backslash, which the graph would read as a separator. A scan names each as foreign content.
 	unheld map[string]struct{}
+	// stores are the folders' stores, shared by every view of one worker (storeCache). Nil for a
+	// view made from files alone, whose stores are built for each batch.
+	stores *storeCache
 }
 
 // checkoutView is the view of the tree the checkout's next commit records: its index, which holds
@@ -44,16 +52,51 @@ type treeView struct {
 // flush). It catches up the view the worker holds by the files whose blob differs, so it costs what
 // changed since the last view, not what the repository holds. The caller owns repoMu.
 func (w *BranchWorker) checkoutView(repo *gogit.Repository) (*treeView, error) {
+	started := time.Now()
+	update := viewUpdateIncremental
+	if w.view == nil {
+		update = viewUpdateFresh
+	}
+	view, err := w.catchUpView(repo)
+	if err == nil {
+		w.recordViewUpdate(update, started)
+	}
+	return view, err
+}
+
+// The kinds of view update the update duration metric tells apart.
+const (
+	viewUpdateFresh       = "fresh"
+	viewUpdateIncremental = "incremental"
+)
+
+// recordViewUpdate records the time one view update took.
+func (w *BranchWorker) recordViewUpdate(update string, started time.Time) {
+	if telemetry.GitViewUpdateDurationSeconds == nil {
+		return
+	}
+	ctx := w.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	telemetry.GitViewUpdateDurationSeconds.Record(ctx, time.Since(started).Seconds(),
+		metric.WithAttributes(w.gitBranchAttrs(attribute.String("update", update))...))
+}
+
+// catchUpView is checkoutView's work: the view caught up with the index.
+func (w *BranchWorker) catchUpView(repo *gogit.Repository) (*treeView, error) {
 	idx, err := repo.Storer.Index()
 	if err != nil {
 		return nil, fmt.Errorf("read the index: %w", err)
 	}
 	opts := depgraph.Options{SelfURLs: selfURLs(w.repo.URL), Read: blobReader(repo)}
 	var g *depgraph.Graph
+	stores := newStoreCache()
 	if w.view == nil {
 		g = depgraph.Empty(opts)
 	} else {
 		g = w.view.graph.WithOptions(opts)
+		stores = w.view.stores
 	}
 
 	links := map[string]filemode.FileMode{}
@@ -82,7 +125,7 @@ func (w *BranchWorker) checkoutView(repo *gogit.Repository) (*treeView, error) {
 			changes = append(changes, depgraph.FileChange{Path: p, Removed: true})
 		}
 	}
-	w.view = &treeView{graph: g.Apply(changes), links: links, unheld: unheld}
+	w.view = &treeView{graph: g.Apply(changes), links: links, unheld: unheld, stores: stores}
 	return w.view, nil
 }
 
@@ -304,26 +347,39 @@ func (v *treeView) gitTargetIgnore(base string) (
 	return matcher, issues, nil
 }
 
-// readScope is the files outside base that the builds of the folder read: every file kustomize
-// opened while building a directory the store builds (manifestanalyzer.RenderTargets), a base,
-// a patch, a component or a generator input. The builds are the view's: the render targets of the
-// tree are already built, and any other is built once, now. Sorted, slash, from the tree root.
-//
-// complete is false when one of the builds fails: kustomize stops reading at its first error, so
-// what it read is not all it reads.
-func (v *treeView) readScope(base string, specFiles []manifestedit.FileContent) ([]string, bool) {
-	read := map[string]struct{}{}
-	complete := true
+// readScope is what the builds of the folder read outside base: every file kustomize opened while
+// building a directory the store builds (manifestanalyzer.RenderTargets), a base, a patch, a
+// component or a generator input, and every directory it looked into. The builds are the view's:
+// the render targets of the tree are already built, and any other is built once, now.
+func (v *treeView) readScope(base string, specFiles []manifestedit.FileContent) buildScope {
+	read, probed := map[string]struct{}{}, map[string]struct{}{}
+	scope := buildScope{complete: true}
 	for _, dir := range manifestanalyzer.RenderTargets(specFiles) {
 		r := v.graph.Render(treeDir(base, dir))
-		complete = complete && r.Err == nil
+		scope.complete = scope.complete && r.Err == nil
 		for _, f := range r.Reads.Files {
 			if !pathWithin(f, base) {
 				read[f] = struct{}{}
 			}
 		}
+		for _, d := range r.Reads.Dirs {
+			if !pathWithin(d, base) {
+				probed[d] = struct{}{}
+			}
+		}
 	}
-	return sortedKeys(read), complete
+	scope.files, scope.dirs = sortedKeys(read), sortedKeys(probed)
+	return scope
+}
+
+// buildScope is what the builds of a folder read outside it.
+type buildScope struct {
+	// files are the files they read, and dirs the directories whose contents they looked at, a
+	// file appearing in one of which can change a build. Sorted, slash, from the tree root.
+	files, dirs []string
+	// complete is false when one of the builds fails: kustomize stops reading at its first error,
+	// so what it read is not all it reads.
+	complete bool
 }
 
 // builds is the view's builds, anchored at renderBase, for a store keyed relative to it. A build
