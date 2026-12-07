@@ -46,18 +46,19 @@ func depGraphOf(t *testing.T, fixture string) *Graph {
 func TestCorpus(t *testing.T) {
 	root := filepath.Join("..", "..", "test", "fixtures", "gitops-layouts")
 	var index []string
-	for _, dir := range dirsAtDepth(t, root, 2) {
+	for _, dir := range fixtureDirs(t, root) {
 		rel, err := filepath.Rel(root, dir)
 		require.NoError(t, err)
 		rel = filepath.ToSlash(rel)
 		t.Run(rel, func(t *testing.T) {
 			start := time.Now()
 			g := depGraphOf(t, rel)
-			t.Logf("%d nodes, %d edges in %s", len(g.Nodes), len(g.Edges), time.Since(start).Round(time.Millisecond))
+			t.Logf("%d nodes, %d edges in %s", len(g.Nodes()), len(g.Edges()),
+				time.Since(start).Round(time.Millisecond))
 			golden := filepath.Join("testdata", rel)
 			checkGolden(t, golden+".md", corpusPage(rel, g))
 			index = append(index, fmt.Sprintf("| [%s](%s.md) | %d | %d | %d | %d |",
-				rel, rel, len(g.Nodes), len(g.Edges), len(g.sharedSources()), len(incomplete(g))))
+				rel, rel, len(g.Nodes()), len(g.Edges()), len(g.sharedSources()), len(incomplete(g))))
 		})
 	}
 	checkGolden(t, filepath.Join("testdata", "corpus.md"), corpusIndex(index))
@@ -127,10 +128,10 @@ func TestOverlaysAndContainment(t *testing.T) {
 	g := depGraphOf(t, "2-rendered/kustomize-overlays")
 
 	base := "doc:apps/frontend/base/deployment.yaml#Deployment.apps/frontend"
-	require.Contains(t, g.Nodes, base)
+	require.Contains(t, g.Nodes(), base)
 	var overlays []string
 	for _, d := range g.Dependents(base) {
-		if g.Nodes[d] == KindRendered && strings.Contains(d, "|Deployment.apps|") {
+		if g.Nodes()[d] == KindRendered && strings.Contains(d, "|Deployment.apps|") {
 			overlays = append(overlays, d)
 		}
 	}
@@ -150,7 +151,7 @@ func TestOverlaysAndContainment(t *testing.T) {
 // suppliedBy lists the nodes one node supplies, with the evidence.
 func suppliedBy(g *Graph, from string) map[string]string {
 	out := map[string]string{}
-	for _, e := range g.Edges {
+	for _, e := range g.Edges() {
 		if e.From == from && e.Kind == EdgeSupplies {
 			out[e.To] = e.Evidence
 		}
@@ -168,10 +169,10 @@ func TestClusterInputs_InlineWins(t *testing.T) {
 		"cluster:ConfigMap/flux-system/cluster-vars",
 		"cluster:Secret/flux-system/cluster-secret-vars",
 	} {
-		require.Contains(t, g.Nodes, id)
+		require.Contains(t, g.Nodes(), id)
 		assert.Empty(t, suppliedBy(g, id), "%s cannot supply an inline variable", id)
 	}
-	assert.Contains(t, g.Nodes, "cluster:Secret/flux-system/ingress-nginx-secret-values",
+	assert.Contains(t, g.Nodes(), "cluster:Secret/flux-system/ingress-nginx-secret-values",
 		"the valuesFrom Secret is created out of band")
 }
 
@@ -212,7 +213,7 @@ func TestClusterInputs_PerToken(t *testing.T) {
 func nodeEndingWith(t *testing.T, g *Graph, kind NodeKind, suffix string) string {
 	t.Helper()
 	var found []string
-	for id, k := range g.Nodes {
+	for id, k := range g.Nodes() {
 		if k == kind && strings.HasSuffix(id, suffix) {
 			found = append(found, id)
 		}
@@ -226,11 +227,11 @@ func TestDirectoryGeneratorDiscovery(t *testing.T) {
 	g := depGraphOf(t, "3-expanded/argocd-applicationset-directories")
 
 	app := "deployer:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps[apps/frontend]"
-	require.Contains(t, g.Nodes, app)
+	require.Contains(t, g.Nodes(), app)
 	assert.Contains(t, g.Sources(app), "file:apps/frontend/")
 	assert.NotContains(
 		t,
-		g.Nodes,
+		g.Nodes(),
 		"deployer:bootstrap/applicationset.yaml#ApplicationSet.argoproj.io/argocd/apps[apps/disabled-example]",
 	)
 }
@@ -295,11 +296,12 @@ func TestChangedNodes(t *testing.T) {
 	}, changedNodes(before, after))
 }
 
-// dirsAtDepth lists the directories exactly depth levels below root.
-func dirsAtDepth(t testing.TB, root string, depth int) []string {
+// fixtureDirs lists the fixtures of the layout corpus: the directories two levels below root, a
+// tier and a fixture.
+func fixtureDirs(t testing.TB, root string) []string {
 	t.Helper()
 	dirs := []string{root}
-	for range depth {
+	for range 2 {
 		var next []string
 		for _, d := range dirs {
 			entries, err := os.ReadDir(d)

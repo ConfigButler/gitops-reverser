@@ -1,0 +1,448 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package depgraph
+
+import (
+	"crypto/sha256"
+	"sort"
+	"strings"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
+)
+
+// state is everything a Graph is: its tree, the pieces it was drawn from with what each read, the
+// indexes the pieces share, and the graph assembled from them. A state is never changed once a
+// Graph holds it: an update builds the next one in persistent maps, sharing what it leaves alone.
+type state struct {
+	opts Options
+	// files is the tree: path to content.
+	files pmap[fileEntry]
+	// frags is every piece of the builder in use, by ref: "<class>|<key>" (fragment classes).
+	frags pmap[*frag]
+	// deps indexes the frags by the tokens they read: what a changed input draws again.
+	deps pmap[pmap[struct{}]]
+
+	// What the frags share. Each is kept up to date as frags come and go.
+	objects    pmap[objRec]      // document or rendered object, by node ID
+	named      pmap[[]string]    // kind/name: the documents and render-target objects of that name
+	builds     pmap[string]      // directory: its kustomization file
+	roots      pmap[struct{}]    // render targets
+	fileReads  pmap[[]buildRead] // file: the builds whose kustomization names it
+	readers    pmap[[]buildRead] // build: the builds whose kustomization names it
+	components pmap[[]string]    // build: the component builds it includes
+	cross      pmap[[]string]    // build: its cross-object features, and objects without an origin
+	chains     pmap[string]      // build: crossObjectChain, as a token value
+	recordedBy pmap[[]string]    // file: the render targets kustomize recorded reading it
+	users      pmap[int]         // build key: how many deployer instances apply it
+	spawns     pmap[instance]    // chain: the instance its parent starts
+	covers     pmap[[]coverRec]  // build or document a deployer applies: who applies it
+	kept       pmap[bool]        // entry: applied by hand (keptEntries)
+	matched    pmap[int]         // .argocd-source file: how many Applications read it
+
+	// rend is the renderer of this lineage of graphs, and which state it renders (rendererSlot).
+	rend *rendererSlot
+	// dyesNames is the renderer's DyesImageNames: a decision over every kustomization of the tree
+	// that every build's attribution reads (tokDyesNames).
+	dyesNames bool
+
+	// The assembled graph.
+	nodes   pmap[nodeCount]
+	edges   pmap[int]
+	out, in pmap[[]Edge]
+	gaps    pmap[[]Gap]
+	content pmap[string]
+}
+
+// rendererSlot holds the renderer a lineage of graphs shares. The renderer keeps what it parsed and
+// prepared, and an update patches it with the changed files (TreeRenderer.Update), so it renders
+// the tree of one state at a time: at. An update from that state takes it over; an update from any
+// other state, such as a second candidate built from the same graph, builds a renderer of its own.
+// Only one goroutine builds the graphs of a lineage (Graph.Apply, Graph.WithOptions).
+type rendererSlot struct {
+	r  *manifestanalyzer.TreeRenderer
+	at *state
+}
+
+// fileEntry is one file of the tree: its content, the identity of the content, and the blob it
+// was read from when a change named one. unread says why the content could not be read.
+type fileEntry struct {
+	content []byte
+	sum     string
+	blob    string
+	unread  string
+}
+
+func newFileEntry(content []byte) fileEntry {
+	sum := sha256.Sum256(content)
+	return fileEntry{content: content, sum: string(sum[:])}
+}
+
+// entryOf is the file a change leaves: its content as given, or read from its blob.
+func entryOf(c FileChange, read func(string) ([]byte, error)) fileEntry {
+	content, unread := contentOf(c, read)
+	if unread != "" {
+		return unreadEntry(c.Blob, unread)
+	}
+	e := newFileEntry(content)
+	if c.Blob != "" {
+		e.sum, e.blob = "blob:"+c.Blob, c.Blob
+	}
+	return e
+}
+
+// contentOf is the content a change leaves: as given, or read from its blob. unread says why a
+// blob could not be read; the content is then nil.
+func contentOf(c FileChange, read func(string) ([]byte, error)) ([]byte, string) {
+	if c.Content != nil || c.Blob == "" {
+		return c.Content, ""
+	}
+	if read == nil {
+		return nil, "no reader for blob " + c.Blob
+	}
+	content, err := read(c.Blob)
+	if err != nil {
+		return nil, err.Error()
+	}
+	return content, ""
+}
+
+// unreadEntry is a file whose blob could not be read. Its identity is not the blob's: once the
+// blob reads, the file's content changes, and with it every piece that read the file.
+func unreadEntry(blob, reason string) fileEntry {
+	return fileEntry{sum: "unread:" + blob + "\x00" + reason, blob: blob, unread: reason}
+}
+
+// objRec is an object a reference can resolve to: a document or a rendered object.
+type objRec struct {
+	obj    *unstructured.Unstructured
+	digest string
+}
+
+type nodeCount struct {
+	kind  NodeKind
+	count int
+}
+
+// coverRec is one deployer instance applying a build or a document: what keeps it from being an
+// entry of its own (keptEntries, drawPromotion).
+type coverRec struct {
+	// key is what is applied: "build:<dir>", or a document node.
+	key          string
+	entry, chain string
+	// by are the nodes that decide it: the deployer's declaration, and its source when it has one.
+	by []string
+}
+
+// frag is one piece of the builder: a file, a build, a deployer instance, and so on (the classes
+// below). It owns its drawings, what its readers need from it, and the pieces of its drawing that
+// an update may take over one by one.
+type frag struct {
+	ref  string
+	head *drawing
+	// pieces are the parts drawn per object: what a build renders, what a deployer applies.
+	pieces []*piece
+	// base is what a deployer instance draws into the graph of the tree, in use whether or not its
+	// entry is applied by hand.
+	base *drawing
+	// entry is the entry a deployer instance belongs to: its head and pieces are in use only
+	// while that entry is kept.
+	entry string
+
+	// file
+	docs []sourceDoc
+	sum  string
+	// decl
+	reads []buildRead
+	comps []string
+	cross []string
+	// render
+	spec  renderSpec
+	res   *renderResult
+	ids   []string
+	notes []string
+	// entry
+	insts []instance
+	order string
+	// instance
+	in       *instance
+	covers   []coverRec
+	matched  []string
+	requests []string
+	// derived
+	sig string
+}
+
+// piece is the part of a frag drawn for one object, taken over by an update when its signature
+// and its reads are unchanged.
+type piece struct {
+	key   string
+	sig   string
+	d     *drawing
+	spawn *instance
+	// t and tkey are what a deployer's transform made of the object, and from what.
+	t    transformed
+	tkey string
+}
+
+// Fragment classes: the prefix of a frag's ref.
+const (
+	fragFile       = "file|"
+	fragDecl       = "decl|"
+	fragRender     = "render|"
+	fragChart      = "chart|"
+	fragDocDep     = "docdep|"
+	fragTarget     = "target|"
+	fragEntry      = "entry|"
+	fragInst       = "inst|"
+	fragRoute      = "route|"
+	fragUnconsumed = "unconsumed|"
+	fragChartGap   = "chartgap|"
+	fragOverride   = "override|"
+	fragPromotion  = "promotion|"
+)
+
+// drawings lists every drawing of a frag.
+func (f *frag) drawings() []*drawing {
+	var out []*drawing
+	if f.head != nil {
+		out = append(out, f.head)
+	}
+	for _, p := range f.pieces {
+		out = append(out, p.d)
+	}
+	if f.base != nil {
+		out = append(out, f.base)
+	}
+	return out
+}
+
+// inUse lists the drawings of a frag that are part of the graph: an instance's head and pieces
+// only while its entry is kept.
+func (f *frag) inUse(kept bool) []*drawing {
+	if f.entry == "" || kept {
+		return f.drawings()
+	}
+	if f.base == nil {
+		return nil
+	}
+	return []*drawing{f.base}
+}
+
+// ---------------------------------------------------------------------------------------------
+// Assembly: the graph is the union of the drawings in use. A node, edge or gap drawn by several
+// drawings stays while one of them is in use.
+
+func edgeKey(e Edge) string {
+	return e.From + "\x00" + string(e.Kind) + "\x00" + e.To + "\x00" + e.Evidence
+}
+
+// assembler applies drawings to a state's graph, and notes what changed for the pieces that
+// read the graph itself (tokOut).
+type assembler struct {
+	s     *state
+	dirty func(token string)
+}
+
+func (a *assembler) add(d *drawing) {
+	for _, n := range d.nodes {
+		c, _ := a.s.nodes.get(n.id)
+		a.s.nodes = a.s.nodes.set(n.id, nodeCount{kind: n.kind, count: c.count + 1})
+	}
+	for _, e := range d.edges {
+		a.incEdge(e)
+	}
+	for _, gap := range d.gaps {
+		a.s.gaps = a.s.gaps.set(gap.Node, insertedGap(a.s.gaps.at(gap.Node), gap))
+	}
+	for id, sum := range d.content {
+		a.s.content = a.s.content.set(id, sum)
+	}
+}
+
+func (a *assembler) remove(d *drawing) {
+	for _, n := range d.nodes {
+		c, _ := a.s.nodes.get(n.id)
+		if c.count <= 1 || fault(faultSharedEdgeDropped) {
+			a.s.nodes = a.s.nodes.del(n.id)
+			continue
+		}
+		a.s.nodes = a.s.nodes.set(n.id, nodeCount{kind: n.kind, count: c.count - 1})
+	}
+	for _, e := range d.edges {
+		a.decEdge(e)
+	}
+	for _, gap := range d.gaps {
+		rest := removedGap(a.s.gaps.at(gap.Node), gap)
+		if len(rest) == 0 {
+			a.s.gaps = a.s.gaps.del(gap.Node)
+			continue
+		}
+		a.s.gaps = a.s.gaps.set(gap.Node, rest)
+	}
+	for id := range d.content {
+		a.s.content = a.s.content.del(id)
+	}
+}
+
+// insertedGap is gaps, sorted by reason, with one more gap.
+func insertedGap(gaps []Gap, gap Gap) []Gap {
+	out := make([]Gap, 0, len(gaps)+1)
+	i := sort.Search(len(gaps), func(i int) bool { return gaps[i].Reason >= gap.Reason })
+	out = append(out, gaps[:i]...)
+	out = append(out, gap)
+	return append(out, gaps[i:]...)
+}
+
+// removedGap is gaps with one copy of gap fewer.
+func removedGap(gaps []Gap, gap Gap) []Gap {
+	for i, g := range gaps {
+		if g == gap {
+			return append(append([]Gap(nil), gaps[:i]...), gaps[i+1:]...)
+		}
+	}
+	return gaps
+}
+
+// incEdge adds one owner of an edge; the first owner puts it in the graph, with the edges its
+// documents draw when it comes from a file read whole (wholeFile).
+func (a *assembler) incEdge(e Edge) {
+	key := edgeKey(e)
+	n, _ := a.s.edges.get(key)
+	a.s.edges = a.s.edges.set(key, n+1)
+	if n > 0 {
+		return
+	}
+	a.s.out = a.s.out.set(e.From, insertedEdge(a.s.out.at(e.From), e, outLess))
+	a.s.in = a.s.in.set(e.To, insertedEdge(a.s.in.at(e.To), e, inLess))
+	a.noteOut(e.From)
+	if file, ok := wholeFile(e); ok {
+		for _, d := range a.s.fileDocs(file) {
+			a.incEdge(wholeFileEdge(d, e))
+		}
+	}
+}
+
+// decEdge drops one owner of an edge; the last one takes it out of the graph.
+func (a *assembler) decEdge(e Edge) {
+	key := edgeKey(e)
+	n, _ := a.s.edges.get(key)
+	if n > 1 && !fault(faultSharedEdgeDropped) {
+		a.s.edges = a.s.edges.set(key, n-1)
+		return
+	}
+	if n == 0 {
+		return
+	}
+	a.s.edges = a.s.edges.del(key)
+	a.s.out = dropEdge(a.s.out, e.From, e)
+	a.s.in = dropEdge(a.s.in, e.To, e)
+	a.noteOut(e.From)
+	if file, ok := wholeFile(e); ok {
+		for _, d := range a.s.fileDocs(file) {
+			a.decEdge(wholeFileEdge(d, e))
+		}
+	}
+}
+
+// redoWholeFile moves the edges a file's documents draw for its whole-file reads from the
+// documents it held to the ones it holds.
+func (a *assembler) redoWholeFile(file string, before, after []string) {
+	for _, e := range a.s.out.at(string(KindFile) + ":" + file) {
+		if _, ok := wholeFile(e); !ok {
+			continue
+		}
+		for _, d := range before {
+			a.decEdge(wholeFileEdge(d, e))
+		}
+		for _, d := range after {
+			a.incEdge(wholeFileEdge(d, e))
+		}
+	}
+}
+
+// noteOut marks what reads the edges leaving a node: the file whose documents it is part of, or
+// a chart.
+func (a *assembler) noteOut(from string) {
+	switch {
+	case strings.HasPrefix(from, string(KindFile)+":"):
+		a.dirty(tokOut + strings.TrimPrefix(from, string(KindFile)+":"))
+	case strings.HasPrefix(from, string(KindDocument)+":"):
+		file, _, _ := strings.Cut(strings.TrimPrefix(from, string(KindDocument)+":"), "#")
+		a.dirty(tokOut + file)
+	case strings.HasPrefix(from, string(KindChart)+":"):
+		a.dirty(tokOut + from)
+	}
+}
+
+// wholeFile reports an edge from a file a reader reads as a whole (a patch kustomize recorded
+// reading, a chart template, a values file), and the file. A change to one document of a file is
+// named by the document, not the file (ChangedNodes), so an edge from the file alone would never
+// be walked: every document of the file draws the same edge. A file read as resources is not read
+// whole: its documents are routed by provenance (routeFile).
+func wholeFile(e Edge) (string, bool) {
+	file, isFile := strings.CutPrefix(e.From, string(KindFile)+":")
+	if !isFile || e.Kind == EdgeContains || isResourceRead(e) || fault(faultNoWholeFileRouting) {
+		return "", false
+	}
+	return file, true
+}
+
+func wholeFileEdge(doc string, e Edge) Edge {
+	return Edge{From: doc, To: e.To, Kind: e.Kind, Evidence: e.Evidence + " (the file is read whole)"}
+}
+
+// fileDocs lists the document nodes of a file.
+func (s *state) fileDocs(file string) []string {
+	f, ok := s.frags.get(fragFile + file)
+	if !ok {
+		return nil
+	}
+	out := make([]string, len(f.docs))
+	for i, d := range f.docs {
+		out[i] = d.id
+	}
+	return out
+}
+
+func outLess(a, b Edge) bool {
+	if a.Kind != b.Kind {
+		return a.Kind < b.Kind
+	}
+	if a.To != b.To {
+		return a.To < b.To
+	}
+	return a.Evidence < b.Evidence
+}
+
+func inLess(a, b Edge) bool {
+	if a.From != b.From {
+		return a.From < b.From
+	}
+	if a.Kind != b.Kind {
+		return a.Kind < b.Kind
+	}
+	return a.Evidence < b.Evidence
+}
+
+func insertedEdge(edges []Edge, e Edge, less func(a, b Edge) bool) []Edge {
+	i := sort.Search(len(edges), func(i int) bool { return !less(edges[i], e) })
+	out := make([]Edge, 0, len(edges)+1)
+	out = append(out, edges[:i]...)
+	out = append(out, e)
+	return append(out, edges[i:]...)
+}
+
+func dropEdge(m pmap[[]Edge], node string, e Edge) pmap[[]Edge] {
+	edges := m.at(node)
+	for i, x := range edges {
+		if x == e {
+			if len(edges) == 1 {
+				return m.del(node)
+			}
+			return m.set(node, append(append([]Edge(nil), edges[:i]...), edges[i+1:]...))
+		}
+	}
+	return m
+}

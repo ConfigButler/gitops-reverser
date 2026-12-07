@@ -103,7 +103,7 @@ replicas:
 	require.Equal(t, "ghcr.io/example/app:2.0.0",
 		nestedOf(t, object, "spec", "template", "spec", "containers", "0", "image"),
 		"the images: entry wins; the patch's :patched never reaches the cluster")
-	require.Equal(t, 3, nestedOf(t, object, "spec", "replicas"),
+	require.Equal(t, int64(3), nestedOf(t, object, "spec", "replicas"),
 		"the replicas: entry wins; the patch's 7 never reaches the cluster")
 
 	var order []string

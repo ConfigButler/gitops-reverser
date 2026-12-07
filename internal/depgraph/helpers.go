@@ -46,7 +46,7 @@ func isYAMLPath(p string) bool {
 }
 
 // isManifestPath reports a file the graph reads documents from: YAML, and JSON, which kustomize
-// resources and Argo CD directory sources read as well. Each consumer still applies its own
+// resources and Argo CD directory sources read as well. Each reader still applies its own
 // rule: Flux's generated kustomization takes only YAML.
 func isManifestPath(p string) bool {
 	return isYAMLPath(p) || path.Ext(p) == ".json"
@@ -214,6 +214,8 @@ const (
 	faultNoConfigurations = "no-configurations"
 	// faultNoRecordedReads ignores what kustomize recorded reading.
 	faultNoRecordedReads = "no-recorded-reads"
+	// faultDyePolicyUnread keeps a build's render attribution when whether the dye names images changed.
+	faultDyePolicyUnread = "dye-policy-unread"
 	// faultShallowComponents looks for cross-object features one component deep.
 	faultShallowComponents = "shallow-components"
 	// faultSourceDeclarations never follows a deployer that another deployer applies.
@@ -232,8 +234,6 @@ const (
 	faultNoEntryReads = "no-entry-reads"
 	// faultNoGeneratedSet treats a generated kustomization's members as unrelated objects.
 	faultNoGeneratedSet = "no-generated-set"
-	// faultStaleRenders lets Apply reuse a build only a provenance edge reaches.
-	faultStaleRenders = "stale-renders"
 	// faultNoRenderTargetStatus forgets that an included build's outputs exist only as a root.
 	faultNoRenderTargetStatus = "no-render-target-status"
 	// faultNoWholeFileRouting draws a whole-file read from the file alone, not its documents.
@@ -248,7 +248,8 @@ const (
 	faultPluginPathOnly = "plugin-path-only"
 	// faultNoComponentBuild forgets what a build with appended components reads.
 	faultNoComponentBuild = "no-component-build"
-	// faultTransformKeyWithoutVars keys a carried transform without the variables it substitutes.
+	// faultTransformKeyWithoutVars takes over what a transform made of an object without comparing the
+	// variables it substitutes.
 	faultTransformKeyWithoutVars = "transform-key-without-vars"
 	// faultDetectedTypeFirst lets what a folder holds win over a source's explicit directory type.
 	faultDetectedTypeFirst = "detected-type-first"
@@ -286,6 +287,16 @@ const (
 	faultEveryGapUnknown = "every-gap-unknown"
 	// faultRootsIgnoreGaps answers RootsReached as complete whatever gap the change reaches.
 	faultRootsIgnoreGaps = "roots-ignore-gaps"
+	// faultUnrecordedLookup records a lookup by kind and name only when it finds something.
+	faultUnrecordedLookup = "unrecorded-lookup"
+	// faultUnrecordedListing forgets that listing a directory reads which files it holds.
+	faultUnrecordedListing = "unrecorded-listing"
+	// faultSharedEdgeDropped takes a node or an edge out of the graph when any one of the pieces
+	// that draw it goes.
+	faultSharedEdgeDropped = "shared-edge-dropped"
+	// faultValueBlind takes a piece over when an input it read changed value, as long as the input
+	// has one.
+	faultValueBlind = "value-blind"
 )
 
 //nolint:gochecknoglobals // a test hook: only TestFaultsAreCaught sets it, one fault at a time

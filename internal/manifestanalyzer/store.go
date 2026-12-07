@@ -860,6 +860,11 @@ type kustomizationDoc struct {
 	// features names every unmodelled feature, sorted — the refusal, in the user's own words.
 	features    []string
 	unsupported bool // uses generators/components/remote bases/name(pre|suf)fix/an unauthorable patch/...
+	// patchInputs are the files its patches: entries name, resolved whether or not they exist: the
+	// files whose content decides its patch refusals.
+	patchInputs []string
+	// component says the file declares kind: Component (TreeRenderer.RenderTargets).
+	component bool
 }
 
 // kustomizeNamespaceAssignments walks each supported kustomization as a render root and

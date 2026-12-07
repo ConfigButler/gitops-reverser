@@ -1,0 +1,22 @@
+A file named Kustomization beside kustomization.yaml
+kustomize reads a kustomization under any of its three names, and refuses a directory holding two.
+The analyzer counts only kustomization.yaml and .yml as build files, so nothing but the directory
+kustomize probed for the third name says the build changed: it now fails.
+-- expect --
+changed: rendered:app|!error
+fallback: yes
+-- app/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [cm.yaml]
+-- app/cm.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: settings
+data:
+  color: blue
+-- commit: app/Kustomization --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [cm.yaml]

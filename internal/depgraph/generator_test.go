@@ -408,7 +408,7 @@ func TestGenerateTree_Variety(t *testing.T) {
 				seen[block] = true
 			}
 		}
-		if g := New(coverageFiles(tree), Options{SelfURLs: []string{genSelf}}); len(g.Nodes) == 0 {
+		if g := New(coverageFiles(tree), Options{SelfURLs: []string{genSelf}}); len(g.Nodes()) == 0 {
 			t.Errorf("seed %d: an empty graph", seed)
 		}
 	}

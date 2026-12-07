@@ -374,7 +374,7 @@ func TestCorpusCoverage(t *testing.T) {
 		t.Skip("renders every fixture once per mutation")
 	}
 	root := filepath.Join("..", "..", "test", "fixtures", "gitops-layouts")
-	dirs := dirsAtDepth(t, root, 2)
+	dirs := fixtureDirs(t, root)
 	all := make([]fixtureCoverage, len(dirs))
 	t.Run("fixtures", func(t *testing.T) {
 		for i, dir := range dirs {

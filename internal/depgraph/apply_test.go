@@ -24,15 +24,15 @@ import (
 func TestApply_LeavesTheGraphBeforeAsItWas(t *testing.T) {
 	before := coverageFiles(queryTree())
 	g := New(before, queryOptions())
-	edges, gaps := slices.Clone(g.Edges), slices.Clone(g.Gaps)
+	edges, gaps := slices.Clone(g.Edges()), slices.Clone(g.Gaps())
 
-	after := g.Apply([]Change{
+	after := g.Apply([]FileChange{
 		{Path: "apps/web/base/config.yaml", Content: []byte(coverageConfigMap("web-config", "", "red"))},
 		{Path: "apps/api/deployment.yaml", Removed: true},
 		{Path: "apps/api/config.yaml", Content: []byte(coverageConfigMap("api-config", "", "green"))},
 	})
-	assert.Equal(t, edges, g.Edges)
-	assert.Equal(t, gaps, g.Gaps)
+	assert.Equal(t, edges, g.Edges())
+	assert.Equal(t, gaps, g.Gaps())
 	assert.Equal(t, before, g.Files())
 	assert.Empty(t, graphDiff(g, New(before, queryOptions())))
 
@@ -50,20 +50,20 @@ func TestApply_LeavesTheGraphBeforeAsItWas(t *testing.T) {
 func TestApply_ChangesThatChangeNothing(t *testing.T) {
 	tree := queryTree()
 	g := New(coverageFiles(tree), queryOptions())
-	same := []Change{
+	same := []FileChange{
 		{Path: "apps/web/base/config.yaml", Content: []byte(tree["apps/web/base/config.yaml"])},
 		{Path: "apps/never/there.yaml", Removed: true},
 	}
 	assert.Same(t, g, g.Apply(same))
 	assert.Empty(t, g.ChangedNodes(same))
 
-	writtenBack := []Change{
+	writtenBack := []FileChange{
 		{Path: "apps/web/base/config.yaml", Content: []byte(coverageConfigMap("web-config", "", "red"))},
 		{Path: "apps/web/base/config.yaml", Content: []byte(tree["apps/web/base/config.yaml"])},
 	}
 	assert.Same(t, g, g.Apply(writtenBack))
 
-	removedThenRestored := []Change{
+	removedThenRestored := []FileChange{
 		{Path: "apps/api/deployment.yaml", Removed: true},
 		{Path: "apps/api/deployment.yaml", Content: []byte(coverageDeployment("api", "api-config-2"))},
 	}
@@ -93,8 +93,8 @@ func TestDiff_ApplyReachesTheOtherTree(t *testing.T) {
 	after["apps/worker/kustomization.yaml"] = coverageKustomization + "resources: [../web/base]\n"
 
 	changes := Diff(coverageFiles(before), coverageFiles(after))
-	edit := func(p string) Change { return Change{Path: p, Content: []byte(after[p])} }
-	assert.Equal(t, []Change{
+	edit := func(p string) FileChange { return FileChange{Path: p, Content: []byte(after[p])} }
+	assert.Equal(t, []FileChange{
 		edit("apps/web/production/kustomization.yaml"),
 		edit("apps/web/staging/kustomization.yaml"),
 		{Path: "apps/web/staging/replicas.yaml", Removed: true},
@@ -112,15 +112,15 @@ func TestDiff_ApplyReachesTheOtherTree(t *testing.T) {
 func TestApply_WorkIsWhatTheChangeReaches(t *testing.T) {
 	tree := queryTree()
 	g := New(coverageFiles(tree), queryOptions())
-	assert.Equal(t, Work{FilesParsed: 6, BuildsRendered: 3, ObjectsTransformed: 3}, g.Work())
+	assert.Equal(t, Work{FilesParsed: 6, BuildsRendered: 3, ObjectsTransformed: 3}, counted(g.Work()))
 
-	patch := g.Apply([]Change{{Path: "apps/web/staging/replicas.yaml",
+	patch := g.Apply([]FileChange{{Path: "apps/web/staging/replicas.yaml",
 		Content: []byte(strings.Replace(tree["apps/web/staging/replicas.yaml"], "replicas: 2", "replicas: 3", 1))}})
-	assert.Equal(t, Work{FilesParsed: 1, BuildsRendered: 1, ObjectsTransformed: 1}, patch.Work())
+	assert.Equal(t, Work{FilesParsed: 1, BuildsRendered: 1, ObjectsTransformed: 1}, counted(patch.Work()))
 
-	base := g.Apply([]Change{{Path: "apps/web/base/config.yaml",
+	base := g.Apply([]FileChange{{Path: "apps/web/base/config.yaml",
 		Content: []byte(coverageConfigMap("web-config", "", "red"))}})
-	assert.Equal(t, Work{FilesParsed: 1, BuildsRendered: 2, ObjectsTransformed: 1}, base.Work(),
+	assert.Equal(t, Work{FilesParsed: 1, BuildsRendered: 2, ObjectsTransformed: 1}, counted(base.Work()),
 		"both overlays render again; Flux applies only the staging overlay's ConfigMap")
 }
 
@@ -128,9 +128,8 @@ func TestApply_WorkIsWhatTheChangeReaches(t *testing.T) {
 // test is deterministic; TestMeasureGraph keeps the wall-clock rows. DEPGRAPH_MEASURE=1 adds the
 // 200 and 2,000 app pair the production plan names.
 //
-// What is flat today is what an update parses, renders and transforms. Drawing the graph again is
-// not: Apply still draws every node and edge, which is the piece-wise builder's job (see
-// docs/future/spike/dependency-graph-performance.md).
+// What an update parses, renders and transforms is pinned; what it draws, nodes and edges, is held
+// equal across the sizes: the pieces a change does not reach are taken over, not drawn again.
 func TestApply_WorkDoesNotGrowWithTheRepository(t *testing.T) {
 	sizes := [][2]int{{10, 100}}
 	if os.Getenv("DEPGRAPH_MEASURE") != "" {
@@ -156,17 +155,28 @@ func TestApply_WorkDoesNotGrowWithTheRepository(t *testing.T) {
 	}
 	for _, size := range sizes {
 		for _, e := range edits {
-			for _, apps := range size {
-				t.Run(fmt.Sprintf("%s/%d apps", e.name, apps), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s/%d and %d apps", e.name, size[0], size[1]), func(t *testing.T) {
+				var drawn []int
+				for _, apps := range size {
 					files := measureRepo(apps, 5, false)
 					g := New(files, measureOptions())
 					after := e.edit(files)
 					require.NotEmpty(t, Diff(files, after))
-					assert.Equal(t, e.want, g.Apply(Diff(files, after)).Work())
-				})
-			}
+					work := g.Apply(Diff(files, after)).Work()
+					assert.Equal(t, e.want, counted(work), "%d apps", apps)
+					drawn = append(drawn, work.Drawn)
+				}
+				assert.Positive(t, drawn[0])
+				assert.Equal(t, drawn[0], drawn[1], "nodes and edges drawn at %d and at %d apps", size[0], size[1])
+			})
 		}
 	}
+}
+
+// counted is what an update parsed, rendered and transformed, without what it drew.
+func counted(w Work) Work {
+	w.Drawn = 0
+	return w
 }
 
 // newFileInOneApp adds a ConfigMap to the first app's base, and lists it in the base's

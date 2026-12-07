@@ -71,6 +71,7 @@ The scenarios are grouped by what a repository does:
 | [flux-kustomization/patched-source-points-elsewhere](flux-kustomization/patched-source-points-elsewhere.txtar) | A patch points a deployer at another repository | 1 | 3 | 0 | breaks |
 | [flux-kustomization/path-folder-renamed](flux-kustomization/path-folder-renamed.txtar) | The folder a Flux path names is renamed | 1 | 4 | 0 | breaks |
 | [flux-kustomization/path-gains-a-kustomization](flux-kustomization/path-gains-a-kustomization.txtar) | A Flux path gains a kustomization | 1 | 2 | 1 | widened |
+| [flux-kustomization/source-appears-later](flux-kustomization/source-appears-later.txtar) | The source a Kustomization names appears in a later commit | 1 | 2 | 0 | fallback |
 | [flux-kustomization/spec-components-join-the-build](flux-kustomization/spec-components-join-the-build.txtar) | A Flux Kustomization's spec.components join its build | 1 | 2 | 0 | exact |
 |  |  | 2 | 1 | 0 | exact |
 | [flux-substitution/expressions-beyond-a-plain-variable](flux-substitution/expressions-beyond-a-plain-variable.txtar) | Flux expressions beyond ${name} read their variables too | 1 | 2 | 0 | exact |
@@ -87,6 +88,7 @@ The scenarios are grouped by what a repository does:
 | [kustomize-overlays/base-value-reaches-both-overlays](kustomize-overlays/base-value-reaches-both-overlays.txtar) | A base document changes; both overlays built on it re-render it. | 1 | 2 | 0 | exact |
 | [kustomize-overlays/configmap-renamed-under-a-prefix](kustomize-overlays/configmap-renamed-under-a-prefix.txtar) | namePrefix rewrites a Deployment's reference to a ConfigMap; renaming the ConfigMap changes the Deployment. | 1 | 3 | 0 | exact |
 | [kustomize-overlays/document-appended-to-a-file](kustomize-overlays/document-appended-to-a-file.txtar) | A third document is appended to a file the build reads. | 1 | 1 | 0 | exact |
+| [kustomize-overlays/kustomization-named-kustomization-alongside](kustomize-overlays/kustomization-named-kustomization-alongside.txtar) | A file named Kustomization beside kustomization.yaml | 1 | 2 | 0 | breaks |
 | [kustomize-overlays/kustomization-yml-alongside](kustomize-overlays/kustomization-yml-alongside.txtar) | A second kustomization file beside the first | 1 | 2 | 0 | breaks |
 | [kustomize-overlays/legacy-strategic-merge-patch](kustomize-overlays/legacy-strategic-merge-patch.txtar) | A patch named under the legacy patchesStrategicMerge field | 1 | 1 | 0 | exact |
 | [kustomize-overlays/namespace-prefix-labels-and-a-patch](kustomize-overlays/namespace-prefix-labels-and-a-patch.txtar) | A build with namespace, namePrefix, labels and a patch of another object; one resource changes. | 1 | 1 | 0 | exact |
@@ -122,5 +124,7 @@ The scenarios are grouped by what a repository does:
 | [sequences/deployer-added-edited-removed](sequences/deployer-added-edited-removed.txtar) | Add a deployer, edit what it applies, remove it | 1 | 3 | 0 | exact |
 |  |  | 2 | 2 | 0 | exact |
 |  |  | 3 | 3 | 0 | exact |
+| [sequences/image-rename-chain-appears](sequences/image-rename-chain-appears.txtar) | An unrelated kustomization makes an image rename a chain, and back | 1 | 0 | 0 | none |
+|  |  | 2 | 0 | 0 | none |
 | [sequences/patched-path-then-edit](sequences/patched-path-then-edit.txtar) | Move an Application by patch, then edit its new folder | 1 | 3 | 0 | exact |
 |  |  | 2 | 1 | 0 | exact |

@@ -314,7 +314,7 @@ func breakFile(p string) mutation {
 	return mutation{name: "break file " + p, apply: func(tree map[string][]byte) (map[string][]byte, bool) {
 		out := cloneTree(tree)
 		if path.Ext(p) == ".json" {
-			out[p] = append(bytes.TrimRight(tree[p], "}\n"), ',')
+			out[p] = append(bytes.Clone(bytes.TrimRight(tree[p], "}\n")), ',')
 			return out, true
 		}
 		out[p] = joinBodies(append(splitBodies(tree[p]), "- broken by "+mutationMarker+"\n"))

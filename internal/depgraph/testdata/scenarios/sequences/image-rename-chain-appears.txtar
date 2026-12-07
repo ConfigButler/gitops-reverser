@@ -1,0 +1,40 @@
+An unrelated kustomization makes an image rename a chain, and back
+The production overlay renames the image app to registry/app, and its newName supplies the
+Deployment's image. Commit 1 adds a kustomization in another folder whose images: entry names
+registry/app: the two entries now form a rename chain, and the renderer stops attributing newName
+anywhere in the tree. Commit 2 removes it again. Neither commit changes what the overlay renders,
+but both change which entry supplies its image: the overlay's build must be drawn again, though it
+never opens the file that decided it.
+-- options --
+self: https://example.org/self.git
+-- expect --
+-- expect 2 --
+-- apps/web/base/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [deployment.yaml]
+-- apps/web/base/deployment.yaml --
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  template:
+    spec:
+      containers:
+      - name: app
+        image: app:1
+-- apps/web/production/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [../base]
+images:
+- name: app
+  newName: registry/app
+-- commit: tools/mirror/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+images:
+- name: registry/app
+  newTag: "9"
+-- delete 2: tools/mirror/kustomization.yaml --

@@ -140,7 +140,7 @@ What the graph knows it is missing.
 
 ```text
 deployer:build:clusters/production > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps materialises output the graph does not model (out-of-tree source)
-deployer:build:clusters/production > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps: source GitRepository/flux-system is not bound to this tree
+deployer:build:clusters/production > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps: source GitRepository/flux-system is not one of this tree's URLs
 deployer:build:clusters/production > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/image-automation materialises output the graph does not model (out-of-tree source)
-deployer:build:clusters/production > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/image-automation: source GitRepository/flux-system is not bound to this tree
+deployer:build:clusters/production > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/image-automation: source GitRepository/flux-system is not one of this tree's URLs
 ```

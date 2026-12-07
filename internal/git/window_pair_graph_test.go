@@ -98,7 +98,7 @@ func objectNodes(g *depgraph.Graph, targetPath string, e Event) []string {
 	kind, ns, name := qualifiedKind(e.Object.GetAPIVersion(), e.Object.GetKind()), e.Object.GetNamespace(),
 		e.Object.GetName()
 	var out []string
-	for id, k := range g.Nodes {
+	for id, k := range g.Nodes() {
 		scope, nk, nns, nname, ok := objectIdentity(id, k)
 		if ok && nk == kind && nname == name && (nns == "" || nns == ns) && pathWithin(scope, targetPath) {
 			out = append(out, id)

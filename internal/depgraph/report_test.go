@@ -17,11 +17,11 @@ import (
 // meant to be diffed.
 func WriteReport(g *Graph) []byte {
 	nodeCounts := make(map[string]int)
-	for _, k := range g.Nodes {
+	for _, k := range g.Nodes() {
 		nodeCounts[string(k)]++
 	}
 	edgeCounts := make(map[string]int)
-	for _, e := range g.Edges {
+	for _, e := range g.Edges() {
 		edgeCounts[string(e.Kind)]++
 	}
 	var buf bytes.Buffer
@@ -54,20 +54,20 @@ func countLine(counts map[string]int) string {
 }
 
 func (g *Graph) outside(id string) bool {
-	return g.Nodes[id] == KindCluster || g.Nodes[id] == KindExternal
+	return g.Nodes()[id] == KindCluster || g.Nodes()[id] == KindExternal
 }
 
 // outsideInputs lists every input no commit controls, with the deployers and expanded output
 // a change in it reaches.
 func (g *Graph) outsideInputs() []string {
 	var out []string
-	for _, id := range sortedKeys(g.Nodes) {
+	for _, id := range sortedKeys(g.Nodes()) {
 		if !g.outside(id) {
 			continue
 		}
 		var reached []string
 		for _, d := range g.Dependents(id) {
-			if g.Nodes[d] == KindDeployer || g.Nodes[d] == KindExpanded {
+			if g.Nodes()[d] == KindDeployer || g.Nodes()[d] == KindExpanded {
 				reached = append(reached, d)
 			}
 		}
@@ -80,14 +80,14 @@ func (g *Graph) outsideInputs() []string {
 // tree that reach it or what it materialises.
 func (g *Graph) deployerLines() []string {
 	var out []string
-	for _, id := range sortedKeys(g.Nodes) {
-		if g.Nodes[id] != KindDeployer {
+	for _, id := range sortedKeys(g.Nodes()) {
+		if g.Nodes()[id] != KindDeployer {
 			continue
 		}
 		ext := g.outsideInputsOf(id)
 		applied := 0
-		for _, i := range g.in[id] {
-			if g.Edges[i].Kind == EdgeApplies {
+		for _, e := range g.inEdges(id) {
+			if e.Kind == EdgeApplies {
 				applied++
 			}
 		}
@@ -100,7 +100,7 @@ func (g *Graph) deployerLines() []string {
 func (g *Graph) outsideInputsOf(id string) []string {
 	ext := map[string]struct{}{}
 	for _, n := range append([]string{id}, g.Dependents(id, EdgeProduces)...) {
-		if n != id && g.Nodes[n] != KindExpanded {
+		if n != id && g.Nodes()[n] != KindExpanded {
 			continue
 		}
 		for _, src := range g.Sources(n) {
@@ -113,8 +113,8 @@ func (g *Graph) outsideInputsOf(id string) []string {
 }
 
 func (g *Graph) edgeLines() []string {
-	out := make([]string, 0, len(g.Edges))
-	for _, e := range g.Edges {
+	out := make([]string, 0, len(g.Edges()))
+	for _, e := range g.Edges() {
 		l := fmt.Sprintf("%s --%s--> %s", e.From, e.Kind, e.To)
 		if e.Evidence != "" {
 			l += "  [" + e.Evidence + "]"
@@ -125,11 +125,11 @@ func (g *Graph) edgeLines() []string {
 }
 
 // sharedSources lists the files whose CONTENT more than one build renders or more than one
-// deployer consumes: the files a write must coordinate across consumers.
+// deployer reads: the files a write must coordinate across readers.
 func (g *Graph) sharedSources() []string {
 	var out []string
-	for _, id := range sortedKeys(g.Nodes) {
-		if g.Nodes[id] != KindFile {
+	for _, id := range sortedKeys(g.Nodes()) {
+		if g.Nodes()[id] != KindFile {
 			continue
 		}
 		deployers, builds := g.contentReach(id)
@@ -151,17 +151,16 @@ func (g *Graph) contentReach(id string) ([]string, []string) {
 	for len(queue) > 0 {
 		cur := queue[0]
 		queue = queue[1:]
-		for _, i := range g.out[cur] {
-			e := g.Edges[i]
+		for _, e := range g.outEdges(cur) {
 			if _, ok := seen[e.To]; ok || !carriesContent(e) {
 				continue
 			}
 			seen[e.To] = struct{}{}
-			if g.Nodes[e.To] == KindDeployer {
+			if g.Nodes()[e.To] == KindDeployer {
 				deployers[e.To] = struct{}{}
 				continue
 			}
-			if g.Nodes[e.To] == KindRendered {
+			if g.Nodes()[e.To] == KindRendered {
 				root, _, _ := strings.Cut(strings.TrimPrefix(e.To, "rendered:"), "|")
 				builds[root] = struct{}{}
 			}

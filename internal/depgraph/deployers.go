@@ -4,7 +4,9 @@ package depgraph
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"path"
@@ -40,31 +42,26 @@ func clusterStateUses() []struct {
 	}
 }
 
-func (b *builder) addCharts() {
-	for _, f := range b.files {
-		p := filepathToSlash(f.Path)
-		if path.Base(p) != "Chart.yaml" {
+// chart draws a local chart: the files under its directory, and the cluster state its templates
+// read.
+func (b *builder) chart(dir string) {
+	chartID := b.g.node(KindChart, dir)
+	for _, f := range b.filesUnder(dir) {
+		q := f.Path
+		if !strings.HasPrefix(q, dir+"/") {
 			continue
 		}
-		dir := slashDir(p)
-		chartID := b.g.node(KindChart, dir)
-		for _, g := range b.files {
-			q := filepathToSlash(g.Path)
-			if !strings.HasPrefix(q, dir+"/") {
-				continue
-			}
-			b.g.edge(b.g.node(KindFile, q), chartID, EdgeReads, "chart file")
-			if !strings.Contains(q, "/templates/") {
-				continue
-			}
-			for _, use := range clusterStateUses() {
-				if use.pattern.Match(g.Content) {
-					b.g.edge(b.g.node(KindCluster, use.reads), chartID, EdgeReads, q)
-				}
+		b.g.edge(b.g.node(KindFile, q), chartID, EdgeReads, "chart file")
+		if !strings.Contains(q, "/templates/") {
+			continue
+		}
+		for _, use := range clusterStateUses() {
+			if use.pattern.Match(f.Content) {
+				b.g.edge(b.g.node(KindCluster, use.reads), chartID, EdgeReads, q)
 			}
 		}
-		b.depsOfChart(dir, chartID)
 	}
+	b.depsOfChart(dir, chartID)
 }
 
 // depsOfChart records a chart's dependencies: fetched from a repository at build time.
@@ -74,7 +71,8 @@ func (b *builder) depsOfChart(dir, chartID string) {
 			Name, Version, Repository string
 		} `json:"dependencies"`
 	}
-	if err := yaml.Unmarshal(b.tree[dir+"/Chart.yaml"], &chart); err != nil {
+	raw, _ := b.content(path.Join(dir, "Chart.yaml"))
+	if err := yaml.Unmarshal(raw, &chart); err != nil {
 		return
 	}
 	for _, d := range chart.Dependencies {
@@ -142,177 +140,151 @@ type instance struct {
 	near   string
 	depth  int
 	idents []string
+	// sig is what decides how the instance runs beyond its declaration's content: what its parent
+	// hands it (tokSpawn).
+	sig string
+}
+
+// withSig is an instance with its signature. A child's declaration is what its parent applies,
+// so its content is part of the signature; any other declaration the instance reads itself.
+func withSig(in instance) instance {
+	parts := []any{in.chain, in.entry, in.decl, in.near, in.depth, in.idents}
+	if strings.HasPrefix(in.decl, string(KindApplied)+":") {
+		parts = append(parts, contentDigest(in.obj))
+	}
+	in.sig = canonicalJSON(parts)
+	return in
 }
 
 // maxChainDepth bounds how many deployers deep a chain is followed.
 const maxChainDepth = 8
 
-// entryTree is the deployers one entry runs, drawn into a graph of their own. An entry that
-// another entry's deployers apply is not applied by hand after all; its tree is dropped.
-type entryTree struct {
-	key string
-	g   *Graph
-	// builds and docs are what the tree's deployers apply, with the declarations of the
-	// deployers that apply each: an entry among them is not one.
-	builds, docs map[string][]string
-	queue        []instance
-	// roots are the declarations the entry starts from.
-	roots []string
-	// in is the instance running; sets maps each of its outputs to the set it is applied in,
-	// when the deployer applies a set the graph does not build (a generated kustomization).
-	in   instance
-	sets map[string]string
+// applies records that the running deployer applies key: a build ("build:<dir>") or a document.
+// What keeps key from being an entry is the deployer's declaration and, when it has one, the
+// source it applies from: a deployer whose source is another tree applies none of this one
+// (drawPromotion).
+func (b *builder) applies(key string) {
+	by := []string{b.cur.in.decl}
+	if b.cur.in.source != "" && !fault(faultNoSourceBinding) {
+		by = append(by, b.cur.in.source)
+	}
+	b.cur.f.covers = append(b.cur.f.covers, coverRec{key: key, entry: b.cur.in.entry, chain: b.cur.in.chain, by: by})
 }
 
-// applies records that the running deployer applies key. What keeps key from being an entry is
-// the deployer's declaration and, when it has one, the source it applies from: a deployer bound
-// to another tree applies none of this one (addEntryPromotions).
-func (t *entryTree) applies(m map[string][]string, key string) {
-	m[key] = append(m[key], t.in.decl)
-	if t.in.source != "" && !fault(faultNoSourceBinding) {
-		m[key] = append(m[key], t.in.source)
+// chartGapSig is what decides the gap of a chart: whether a deployer in the tree renders it.
+func (b *builder) chartGapSig(dir string) string {
+	id := string(KindChart) + ":" + dir
+	b.g.read(tokOut+id, "")
+	for _, e := range b.s.out.at(id) {
+		if b.s.nodes.at(e.To).kind == KindDeployer {
+			return "1"
+		}
 	}
+	return ""
 }
 
-// addDeployers draws every deployer of the tree.
-//
-// Some objects describe themselves rather than deploy: sources, image automation, materialised
-// Secrets, input providers. Those are read from their documents. The deployers are run as
-// instances from their entries, the things applied by hand:
-//
-//   - every render target, as built: each deployer it renders starts a chain "build:<dir>";
-//   - every deployer document no build reads: it starts a chain named by its document.
-//
-// An entry that the deployers of another entry apply is not applied by hand, and is dropped.
-func (b *builder) addDeployers() {
-	b.addDocumentDeployers()
-	b.addEntryReads()
-	var trees []*entryTree
-	for _, e := range b.deployerEntries() {
-		trees = append(trees, b.runEntry(e))
-	}
-	kept := keptEntries(trees)
-	for _, t := range trees {
-		if kept[t.key] {
-			b.g.merge(t.g)
-		}
-	}
-	b.addEntryPromotions(trees, kept)
-	b.addArgoSourceOverrideGaps()
-	b.addUnrenderedCharts()
-}
-
-// addUnrenderedCharts records a gap at a chart no deployer in the tree renders: whoever installs
-// it does so from outside the tree, with values the graph cannot see.
-func (b *builder) addUnrenderedCharts() {
-	for _, id := range sortedKeys(b.g.Nodes) {
-		if b.g.Nodes[id] != KindChart {
-			continue
-		}
-		rendered := false
-		for _, e := range b.g.Edges {
-			if e.From == id && b.g.Nodes[e.To] == KindDeployer {
-				rendered = true
-				break
-			}
-		}
-		if !rendered {
-			b.g.gapf(id, "%s: no deployer in the tree renders this chart; it is installed from outside", id)
-		}
-	}
-}
-
-// addEntryPromotions draws, for every entry another entry's deployers apply, what keeps it from
-// being applied by hand: the deployers that apply it. A change that stops them applying it makes
-// it an entry again, with every deployer it starts; the edge is controls-discovery, since it
-// decides whether those deployers run as an entry at all.
-func (b *builder) addEntryPromotions(trees []*entryTree, kept map[string]bool) {
-	if fault(faultNoEntryPromotion) {
+// chartGap records a gap at a chart no deployer in the tree renders: whoever installs it does so
+// from outside the tree, with values the graph cannot see.
+func (b *builder) chartGap(dir string) {
+	if b.chartGapSig(dir) != "" {
 		return
 	}
-	for _, e := range trees {
-		if kept[e.key] {
-			continue
+	id := b.g.node(KindChart, dir)
+	b.g.gapf(id, "%s: no deployer in the tree renders this chart; it is installed from outside", id)
+}
+
+// drawPromotion draws, for an entry another entry's deployers apply, what keeps it from being
+// applied by hand: the deployers that apply it. A change that stops them applying it makes it an
+// entry again, with every deployer it starts; the edge is controls-discovery, since it decides
+// whether those deployers run as an entry at all.
+func (b *builder) drawPromotion(key string) {
+	ref := fragPromotion + key
+	var by []string
+	for _, c := range b.s.covers.at(coverKey(key)) {
+		if b.s.kept.at(c.entry) {
+			by = append(by, c.by...)
 		}
-		var by []string
-		for _, t := range trees {
-			if !kept[t.key] {
-				continue
-			}
-			if dir, ok := strings.CutPrefix(e.key, string(KindBuild)+":"); ok {
-				by = append(by, t.builds[dir]...)
-			} else {
-				by = append(by, t.docs[string(KindDocument)+":"+e.key]...)
-			}
+	}
+	var roots []string
+	for _, in := range b.s.frags.at(fragEntry + key).insts {
+		roots = append(roots, in.decl)
+	}
+	sort.Strings(by)
+	sig := joined(by) + "\x01" + joined(roots)
+	if fault(faultNoEntryPromotion) {
+		sig = ""
+	}
+	old := b.s.frags.at(ref)
+	if old != nil && old.sig == sig {
+		b.done[ref] = struct{}{}
+		return
+	}
+	f := b.drawFrag(ref, old, func(*frag) {
+		if fault(faultNoEntryPromotion) {
+			return
 		}
 		for _, from := range by {
-			for _, decl := range e.roots {
+			for _, decl := range roots {
 				b.g.edge(from, decl, EdgeControlsDiscovery, "applied by a deployer: applied by hand without it")
 			}
 		}
-	}
+	})
+	f.sig = sig
+	b.install(f)
 }
 
-// addEntryReads draws, for every deployer document a build reads, that the build decides whether
-// the document is an entry: a document no build reads is applied by hand.
-func (b *builder) addEntryReads() {
-	if fault(faultNoEntryReads) {
-		return
-	}
-	for _, d := range b.docs {
-		if deployerKind(d.obj) == "" {
-			continue
+// docEntry draws a deployer document as an entry: it is one when no build reads it, and then runs
+// one instance. A build that reads it decides that, so each such build reaches it.
+func (b *builder) docEntry(e *frag, key string, d sourceDoc, index int) {
+	b.fileDocsOf(d.file) // the document's place in its file orders the entries (keptEntries)
+	e.order = fmtOrder(d.file, index)
+	reads := b.fileReadsOf(d.file)
+	recorded := b.recordedByOf(d.file)
+	if !fault(faultNoEntryReads) {
+		for _, r := range reads {
+			b.g.edge(b.g.node(KindBuild, r.entry), d.id, EdgeControlsDiscovery,
+				"read by the build: applied by hand without it")
 		}
-		var dirs []string
-		for _, r := range b.fileReads[d.file] {
-			dirs = append(dirs, r.entry)
-		}
-		dirs = append(dirs, b.recordedBy[d.file]...)
-		for _, dir := range dirs {
+		for _, dir := range recorded {
 			b.g.edge(b.g.node(KindBuild, dir), d.id, EdgeControlsDiscovery,
 				"read by the build: applied by hand without it")
 		}
 	}
+	if len(reads) > 0 || len(recorded) > 0 {
+		return
+	}
+	e.insts = []instance{withSig(instance{
+		chain: key, entry: key, decl: d.id, obj: d.obj, near: d.file, idents: []string{identity(d.obj)},
+	})}
 }
 
-// entry is one thing applied by hand, with the deployers it starts.
-type entry struct {
-	key       string
-	instances []instance
-}
-
-func (b *builder) deployerEntries() []entry {
-	var out []entry
-	for _, d := range b.docs {
-		if deployerKind(d.obj) == "" || b.readByBuild(d.file) {
+// rootEntry draws a render target as an entry: each deployer it renders starts a chain
+// "build:<dir> > <identity>", unless the target has a bootstrap (selfApplying).
+func (b *builder) rootEntry(e *frag, dir string) {
+	key := string(KindBuild) + ":" + dir
+	e.order = "1\x00" + dir
+	f := b.s.frags.at(fragRender + dir)
+	b.g.read(tokRendered+dir, renderedValue(f))
+	if f == nil {
+		return
+	}
+	var all []instance
+	for _, id := range f.ids {
+		obj := b.s.objects.at(id).obj
+		b.g.read(tokAppliesDir+id, appliesDirValue(obj))
+		if obj == nil || deployerKind(obj) == "" {
 			continue
 		}
-		key := strings.TrimPrefix(d.id, string(KindDocument)+":")
-		out = append(out, entry{key: key, instances: []instance{{
-			chain: key, entry: key, decl: d.id, obj: d.obj, near: d.file, idents: []string{identity(d.obj)},
-		}}})
+		all = append(all, instance{
+			chain: key + " > " + identity(obj), entry: key, decl: id, obj: obj, near: dir + "/",
+			idents: []string{identity(obj)},
+		})
 	}
-	for _, dir := range b.targets {
-		key := string(KindBuild) + ":" + dir
-		e := entry{key: key}
-		for _, id := range b.rendered[dir] {
-			obj := b.objects[id]
-			if deployerKind(obj) == "" {
-				continue
-			}
-			e.instances = append(e.instances, instance{
-				chain: key + " > " + identity(obj), entry: key, decl: id, obj: obj, near: dir + "/",
-				idents: []string{identity(obj)},
-			})
-		}
-		all := e.instances
-		e.instances = selfApplying(dir, e.instances)
-		b.bootstrapDecides(all, e.instances)
-		if len(e.instances) > 0 {
-			out = append(out, e)
-		}
+	kept := selfApplying(dir, all)
+	b.bootstrapDecides(all, kept)
+	for _, in := range kept {
+		e.insts = append(e.insts, withSig(in))
 	}
-	return out
 }
 
 // selfApplying keeps, of the deployers a render target renders, the ones that apply the render
@@ -368,30 +340,7 @@ func appliesDir(obj *unstructured.Unstructured) string {
 	return p
 }
 
-// readByBuild reports a file some build reads, by its fields or as recorded while it built.
-func (b *builder) readByBuild(file string) bool {
-	return len(b.fileReads[file]) > 0 || len(b.recordedBy[file]) > 0
-}
-
-// runEntry runs the deployers of one entry, depth first, into a graph of its own.
-func (b *builder) runEntry(e entry) *entryTree {
-	t := &entryTree{key: e.key, g: newGraph(), builds: map[string][]string{}, docs: map[string][]string{}}
-	for _, in := range e.instances {
-		t.roots = append(t.roots, in.decl)
-	}
-	saved, savedTree := b.g, b.cur
-	b.g, b.cur = t.g, t
-	t.queue = append(t.queue, e.instances...)
-	for len(t.queue) > 0 {
-		in := t.queue[0]
-		t.queue = t.queue[1:]
-		t.in, t.sets = in, map[string]string{}
-		b.run(in)
-	}
-	b.g, b.cur = saved, savedTree
-	return t
-}
-
+// run draws one deployer instance.
 func (b *builder) run(in instance) {
 	b.near = in.near
 	switch deployerKind(in.obj) {
@@ -409,55 +358,38 @@ func (b *builder) run(in instance) {
 	}
 }
 
-// keptEntries decides which entries are applied by hand: every entry except one that another
-// kept entry's deployers apply. Two entries that apply each other are both kept.
-func keptEntries(trees []*entryTree) map[string]bool {
-	covers := func(t *entryTree, key string) bool {
-		if dir, ok := strings.CutPrefix(key, string(KindBuild)+":"); ok {
-			return len(t.builds[dir]) > 0
-		}
-		return len(t.docs[string(KindDocument)+":"+key]) > 0
+// describesItself names the kind of a document that describes what it reads and writes, whichever
+// entry applies it: sources, image automation, input providers, materialised Secrets. "" for any
+// other.
+func describesItself(obj *unstructured.Unstructured) string {
+	group := groupOf(obj.GetAPIVersion())
+	switch {
+	case group == groupFluxSource:
+		return "source"
+	case group == groupFluxImage:
+		return "image"
+	case group == groupFluxOperator && obj.GetKind() == "ResourceSetInputProvider":
+		return "input provider"
+	case group == "external-secrets.io" && obj.GetKind() == "ExternalSecret",
+		group == "bitnami.com" && obj.GetKind() == "SealedSecret":
+		return "materialised Secret"
 	}
-	kept := map[string]bool{}
-	for _, t := range trees {
-		kept[t.key] = true
-	}
-	for changed := true; changed; {
-		changed = false
-		for _, t := range trees {
-			if !kept[t.key] {
-				continue
-			}
-			for _, other := range trees {
-				if other.key != t.key && kept[other.key] && covers(other, t.key) && !covers(t, other.key) {
-					kept[t.key] = false
-					changed = true
-					break
-				}
-			}
-		}
-	}
-	return kept
+	return ""
 }
 
-// addDocumentDeployers reads the objects that describe themselves: what they read and what
-// they write. They are facts of the tree, whichever entry applies them.
-func (b *builder) addDocumentDeployers() {
-	byKind := map[string]func(sourceDoc){
-		groupFluxSource + "/*":                          b.fluxSource,
-		groupFluxImage + "/*":                           b.fluxImage,
-		groupFluxOperator + "/ResourceSetInputProvider": b.fluxInputProvider,
-		"external-secrets.io/ExternalSecret":            b.materialisedSecret,
-		"bitnami.com/SealedSecret":                      b.materialisedSecret,
-	}
-	for _, d := range b.docs {
-		b.near = d.file
-		group := groupOf(d.obj.GetAPIVersion())
-		if read, ok := byKind[group+"/"+d.obj.GetKind()]; ok {
-			read(d)
-		} else if read, ok := byKind[group+"/*"]; ok {
-			read(d)
-		}
+// documentDeployer draws a document that describes itself: what it reads and what it writes.
+func (b *builder) documentDeployer(d sourceDoc) {
+	b.near = d.file
+	d.obj = b.object(d.id)
+	switch describesItself(d.obj) {
+	case "source":
+		b.fluxSource(d)
+	case "image":
+		b.fluxImage(d)
+	case "input provider":
+		b.fluxInputProvider(d)
+	case "materialised Secret":
+		b.materialisedSecret(d)
 	}
 }
 
@@ -488,16 +420,6 @@ func (b *builder) opaque(dep, evidence string) string {
 	return exp
 }
 
-// isSelf reports whether a Git URL addresses this tree.
-func (b *builder) isSelf(url string) bool {
-	for _, s := range b.opts.SelfURLs {
-		if strings.TrimSuffix(url, ".git") == strings.TrimSuffix(s, ".git") {
-			return true
-		}
-	}
-	return false
-}
-
 // objectRef resolves a reference to a ConfigMap, Secret or other object: to the document or
 // rendered object that holds it when the tree has one, or to a cluster node when it does not.
 // The tree holding it does not prove the cluster object is that one; it proves only that Git
@@ -505,12 +427,12 @@ func (b *builder) isSelf(url string) bool {
 func (b *builder) objectRef(kind, namespace, name string) (string, bool) {
 	var best string
 	bestScore := -1
-	for _, id := range b.named[kind+"/"+name] {
-		obj := b.objects[id]
+	for _, id := range b.lookup(kind, name) {
+		obj := b.s.objects.at(id).obj
 		if namespace != "" && obj.GetNamespace() != "" && obj.GetNamespace() != namespace {
 			continue
 		}
-		score := sharedDirDepth(b.near, b.fileOf(id))
+		score := sharedDirDepth(b.near, fileOf(id))
 		if score > bestScore || (score == bestScore && id < best) {
 			best, bestScore = id, score
 		}
@@ -526,7 +448,7 @@ func (b *builder) objectRef(kind, namespace, name string) (string, bool) {
 
 // fileOf is the file a document or rendered object comes from: the document's own file, or for a
 // rendered object the directory that was built.
-func (b *builder) fileOf(id string) string {
+func fileOf(id string) string {
 	_, key, _ := strings.Cut(id, ":")
 	if strings.HasPrefix(id, string(KindRendered)+":") {
 		root, _, _ := strings.Cut(key, "|")
@@ -634,7 +556,7 @@ type transform struct {
 	// decryptKey is the node of the SOPS key that decrypts encrypted objects.
 	decryptKey string
 	// source is the node of the source a deployer applies from: it decides whether each applied
-	// object exists at all, since a source bound elsewhere applies none of this tree.
+	// object exists at all, since a source that is another tree applies none of this one.
 	source string
 	// params are the transform's own inputs, beyond the object and the variables it uses: an
 	// applied object is unchanged when its object, its variables and these are.
@@ -671,36 +593,57 @@ var fluxVarName = regexp.MustCompile(`^[_[:alpha:]][_[:alpha:][:digit:]]*$`)
 // same option, fluxStrictSubstitution.
 const fluxStrictSubstitution = false
 
-// recipe is how an applied object's fingerprint is made: from the fingerprint of what the
-// deployer applied, its transform's inputs and the variables the object uses. Fingerprinting
-// the inputs of a transform instead of its output needs no model of the transform: equal inputs
-// give an equal output, whatever the deployer does with them.
-type recipe struct {
-	from, params string
-	vars         map[string]string
-	// runs is whether the substitution runs, for an object it can change: with a variable set
-	// or not, the same object can come out different although no variable it uses changed.
-	runs  substitutionRuns
-	known bool
-}
+// An applied object's fingerprint is made from the fingerprint of what the deployer applied, its
+// transform's inputs and the variables the object uses (applyOne). Fingerprinting the inputs of a
+// transform instead of its output needs no model of the transform: equal inputs give an equal
+// output, whatever the deployer does with them.
 
-// applyAll draws what a deployer applies: one applied node per object, the object as it lands.
+// applyAll draws what a deployer applies: one piece per object, the object as it lands. A piece
+// is taken over from the instance drawn before when it applies the same object under the same
+// transform, and what the transform made of an object is taken over when the object's content
+// and the transform's settings are the same.
 func (b *builder) applyAll(in instance, dep string, outputs []string, xf transform) {
 	if xf.identityUnknown != "" {
 		b.g.gapf(dep, "%s: %s renames what it applies; the applied names are not modeled", dep, xf.identityUnknown)
 	}
-	xfKey := xf.key()
+	xfKey, xfSig := xf.key(), xf.signature()
+	seen := map[string]struct{}{}
 	for _, o := range outputs {
-		if src := b.objects[o]; src != nil {
-			b.applyOne(in, dep, o, src, xf, b.transformOf(o, src, xf, xfKey))
+		if _, dup := seen[o]; dup {
+			continue
 		}
+		seen[o] = struct{}{}
+		src := b.object(o)
+		if src == nil {
+			continue
+		}
+		key := dep + "|" + o
+		digest, digested := b.digestOf(o)
+		tkey := ""
+		if digested {
+			tkey = digest + "|" + xfKey
+		}
+		var t transformed
+		if old := b.prevPiece(key); old != nil && tkey != "" && old.tkey == tkey {
+			t = old.t
+		} else {
+			t = b.transform(src, xf)
+		}
+		set := b.cur.sets[o]
+		sig := canonicalJSON([]any{in.sig, dep, o, digest, xfSig, set, tkey})
+		if !digested {
+			sig = "" // an object that does not marshal is drawn again every time
+		}
+		b.drawPiece(key, sig, func(p *piece) {
+			p.t, p.tkey = t, tkey
+			b.applyOne(p, in, dep, o, src, set, xf, t)
+		})
 	}
 }
 
 // transformed is what a deployer's transform makes of one object: the object as it lands, and
-// what the substitution reads. It depends on nothing but the object's content and the
-// transform's settings, so Apply reuses it when both are the same, keyed by both: the object's
-// content digest and transform.key. Rendering, not this, is where Apply checks the graph.
+// what the substitution reads. It depends on nothing but the object's content and the transform's
+// settings, so it is taken over when both are the same (applyAll).
 type transformed struct {
 	eff   *unstructured.Unstructured
 	ok    bool
@@ -709,29 +652,31 @@ type transformed struct {
 	known bool
 }
 
-// transformOf is what xf makes of the object o, reused from an earlier graph when it holds the
-// same object under the same transform.
-func (b *builder) transformOf(o string, src *unstructured.Unstructured, xf transform, xfKey string) transformed {
-	sum, digested := b.digests[o]
-	if !digested {
-		return b.transform(src, xf)
-	}
-	key := sum + "|" + xfKey
-	t, ok := b.reuseTransforms[key]
-	if !ok {
-		t = b.transform(src, xf)
-	}
-	b.base.transforms[key] = t
-	return t
-}
-
 // transform is what xf makes of one object.
 func (b *builder) transform(src *unstructured.Unstructured, xf transform) transformed {
-	b.base.work.ObjectsTransformed++
+	b.work.ObjectsTransformed++
 	var t transformed
 	t.eff, t.ok = b.effective(src, xf)
 	t.used, t.runs, t.known = substitutionInputs(src, xf)
 	return t
+}
+
+// signature is every setting of the transform, as a piece's signature: two transforms with equal
+// signatures draw the same of the same object (TestTransformSignatureCoversEveryField).
+func (xf transform) signature() string {
+	return canonicalJSON([]any{
+		xf.field, xf.namespace, xf.fillOnly, xf.substitute, xf.vars, xf.inline, substSourcesSig(xf.sources),
+		xf.unresolved, xf.runs, xf.switchable, xf.decryptKey, xf.source, xf.params, xf.identityUnknown,
+		xf.childSpecUnknown,
+	})
+}
+
+func substSourcesSig(sources []substSource) []string {
+	out := make([]string, len(sources))
+	for i, s := range sources {
+		out[i] = s.node + "\x00" + s.field
+	}
+	return out
 }
 
 // key is every setting of the transform that changes what it makes of an object (effective,
@@ -744,17 +689,19 @@ func (xf transform) key() string {
 	return canonicalJSON([]any{xf.namespace, xf.fillOnly, xf.substitute, vars, xf.unresolved, xf.runs})
 }
 
-// applyOne draws one object as a deployer applies it.
-func (b *builder) applyOne(in instance, dep, o string, src *unstructured.Unstructured, xf transform, t transformed) {
+// applyOne draws one object as a deployer applies it. set is the set the object is applied in,
+// when the deployer applies a set the graph does not build.
+func (b *builder) applyOne(p *piece, in instance, dep, o string, src *unstructured.Unstructured, set string,
+	xf transform, t transformed,
+) {
 	eff := t.eff
 	if !t.ok {
 		b.g.gapf(dep, "%s: substitution fails for %s; the whole apply fails", dep, o)
 	}
 	a := b.g.node(KindApplied, in.chain+"|"+qualifiedKind(eff)+"|"+eff.GetNamespace()+"|"+eff.GetName())
-	b.addObject(a, eff, "")
 	b.g.edge(o, a, EdgeProduces, "applied")
 	b.g.edge(a, dep, EdgeApplies, xf.field)
-	if set, ok := b.cur.sets[o]; ok && !fault(faultNoGeneratedSet) {
+	if set != "" && !fault(faultNoGeneratedSet) {
 		b.g.edge(set, a, EdgeControlsDiscovery, "applied as one set")
 	}
 	if xf.source != "" && !fault(faultNoSourceBinding) {
@@ -769,8 +716,12 @@ func (b *builder) applyOne(in instance, dep, o string, src *unstructured.Unstruc
 	if _, encrypted := src.Object["sops"]; encrypted && xf.decryptKey != "" {
 		b.g.edge(xf.decryptKey, a, EdgeSupplies, "SOPS decryption key")
 	}
-	b.recipes[a] = recipe{from: o, params: xf.params, vars: t.used, runs: t.runs, known: t.known}
-	b.child(in, a, eff, xf)
+	if from, ok := b.digestOf(o); ok && t.known {
+		recipe := from + "\x00" + xf.params + "\x00" + canonicalJSON(t.used) + "\x00" + string(t.runs)
+		sum := sha256.Sum256([]byte(recipe))
+		b.g.fingerprint(a, hex.EncodeToString(sum[:]))
+	}
+	b.child(p, in, a, eff, xf)
 }
 
 // substitutionSourceEdges draws every substituteFrom source onto an applied object whose
@@ -830,7 +781,7 @@ func substitutionInputs(
 }
 
 // child starts the instance of a deployer that a deployer applies.
-func (b *builder) child(parent instance, a string, eff *unstructured.Unstructured, xf transform) {
+func (b *builder) child(p *piece, parent instance, a string, eff *unstructured.Unstructured, xf transform) {
 	if deployerKind(eff) == "" || fault(faultSourceDeclarations) {
 		return
 	}
@@ -855,7 +806,8 @@ func (b *builder) child(parent instance, a string, eff *unstructured.Unstructure
 	if spec, err := yaml.Marshal(nested(eff.Object, "spec")); err == nil && len(lookupsOf(spec)) > 0 {
 		b.g.gapf(dep, "%s: its spec carries variables the tree does not resolve", dep)
 	}
-	b.cur.queue = append(b.cur.queue, in)
+	in = withSig(in)
+	p.spawn = &in
 }
 
 // effective is an object as a deployer applies it: the namespace it lands in and the variables
@@ -905,17 +857,18 @@ func (b *builder) fluxKustomization(in instance) {
 	src, inTree := b.objectRef(srcKind, srcNS, srcName)
 	b.g.edge(src, dep, EdgeReads, "spec.sourceRef"+refNote(inTree))
 	b.cur.in.source = src
+	in.source = src
 
 	var outputs []string
 	if b.sourceIsSelf(srcKind, srcNS, srcName) {
-		if filters := sourceFilters(b.objects[src]); filters != "" {
+		if filters := sourceFilters(b.object(src)); filters != "" {
 			b.g.gapf(dep, "%s: source %s filters the files it serves (%s)", dep, srcName, filters)
 		}
 		ignoreMissing, _, _ := unstructured.NestedBool(spec, "ignoreMissingComponents")
 		outputs = b.applyFluxPath(dep, strings.TrimPrefix(path.Clean(nestedStr(spec, "path")), "/"),
 			nestedStringList(spec, "components"), ignoreMissing)
 	} else {
-		b.g.gapf(dep, "%s: source %s/%s is not bound to this tree", dep, srcKind, srcName)
+		b.g.gapf(dep, "%s: source %s/%s is not one of this tree's URLs", dep, srcKind, srcName)
 		b.opaque(dep, "out-of-tree source")
 	}
 	xf := b.fluxTransform(dep, spec, ns)
@@ -970,7 +923,7 @@ func (b *builder) fluxVariables(dep string, spec map[string]any, ns string, xf *
 			xf.unresolved = append(xf.unresolved, field)
 			continue
 		}
-		for k, v := range objectData(b.objects[from]) {
+		for k, v := range objectData(b.object(from)) {
 			xf.vars[k] = strings.ReplaceAll(v, "\n", "")
 		}
 	}
@@ -1078,7 +1031,7 @@ func (b *builder) sourceIsSelf(kind, namespace, name string) bool {
 	if !inTree {
 		return false
 	}
-	return b.isSelf(nestedStr(b.objects[ref].Object, "spec", "url"))
+	return b.isSelf(nestedStr(b.object(ref).Object, "spec", "url"))
 }
 
 // applyFluxPath lists what a Flux Kustomization builds from dir: the build of dir when it holds a
@@ -1088,7 +1041,7 @@ func (b *builder) applyFluxPath(dep, dir string, components []string, ignoreMiss
 	if dir == "" || dir == "." {
 		dir = "."
 	}
-	if _, ok := b.builds[dir]; ok {
+	if _, ok := b.buildOf(dir); ok {
 		return b.applyBuildOrComponents(dep, dir, components, ignoreMissing, "spec.path",
 			"spec.path with spec.components")
 	}
@@ -1120,11 +1073,11 @@ func (b *builder) applyFluxPath(dep, dir string, components []string, ignoreMiss
 	if !fault(faultNoGeneratedSet) {
 		b.invalidMembers(set, dir)
 	}
-	for _, d := range b.docs {
-		if !under(d.file, dir) || !isYAMLPath(d.file) || b.coveredByKustomization(d.file, dir) {
+	for _, d := range b.docsUnder(dir) {
+		if !isYAMLPath(d.file) || b.coveredByKustomization(d.file, dir) {
 			continue
 		}
-		b.cur.applies(b.cur.docs, d.id)
+		b.applies(d.id)
 		b.g.edge(d.id, set, EdgeMayInfluence, "a member of the generated kustomization")
 		outputs = append(outputs, d.id)
 	}
@@ -1140,9 +1093,9 @@ func (b *builder) applyFluxPath(dep, dir string, components []string, ignoreMiss
 // documents: a document that does not decode is not a node, so a file that gains one changes no
 // document the graph holds.
 func (b *builder) invalidMembers(set, dir string) {
-	for _, f := range b.files {
-		p := filepathToSlash(f.Path)
-		if !under(p, dir) || !isYAMLPath(p) || b.coveredByKustomization(p, dir) {
+	for _, f := range b.filesUnder(dir) {
+		p := f.Path
+		if !isYAMLPath(p) || b.coveredByKustomization(p, dir) {
 			continue
 		}
 		if !fault(faultNoMemberFiles) {
@@ -1179,44 +1132,61 @@ func (b *builder) applyBuildOrComponents(dep, dir string, components []string, i
 	return b.applyBuildWithComponents(dep, dir, components, ignoreMissing, componentsField)
 }
 
-// applyBuildWithComponents applies the build of dir with components appended (renderWithComponents).
+// applyBuildWithComponents applies the build of dir with components appended
+// (renderWithComponents). A component directory appearing or going away reaches the build, for a
+// controller that skips a missing component.
 func (b *builder) applyBuildWithComponents(dep, dir string, components []string, ignoreMissing bool,
 	field string,
 ) []string {
-	buildID, outputs := b.renderWithComponents(dir, components, ignoreMissing)
-	b.cur.applies(b.cur.builds, dir)
+	var kept []string
+	for _, c := range components {
+		if !ignoreMissing || b.dirExists(cleanPath(path.Join(dir, c))) {
+			kept = append(kept, c)
+		}
+	}
+	spec := renderSpec{dir: dir, components: kept, appended: true}
+	buildID := string(KindBuild) + ":" + spec.key()
+	for _, c := range components {
+		b.cur.f.base.edge(dirNode(cleanPath(path.Join(dir, c))), buildID, EdgeControlsDiscovery,
+			"a component it appends")
+	}
+	outputs := b.useRender(spec)
+	b.applies(string(KindBuild) + ":" + dir)
 	b.g.edge(buildID, dep, EdgeControlsDiscovery, field)
 	return outputs
 }
 
 func (b *builder) applyBuild(dep, dir, field string) []string {
-	outputs := b.render(dir)
-	b.cur.applies(b.cur.builds, dir)
+	outputs := b.useRender(renderSpec{dir: dir})
+	b.applies(string(KindBuild) + ":" + dir)
 	b.g.edge(b.g.node(KindBuild, dir), dep, EdgeControlsDiscovery, field)
 	return outputs
+}
+
+// useRender is what a build renders, drawn if no render target or deployer uses it yet, read as
+// an input of the deployer that applies it.
+func (b *builder) useRender(spec renderSpec) []string {
+	f := b.ensureRender(spec)
+	b.g.read(tokRendered+spec.key(), renderedValue(f))
+	key := spec.key()
+	for _, r := range b.cur.f.requests {
+		if r == key {
+			return f.ids
+		}
+	}
+	b.cur.f.requests = append(b.cur.f.requests, key)
+	return f.ids
 }
 
 func under(file, dir string) bool {
 	return dir == "." || strings.HasPrefix(file, dir+"/")
 }
 
-func (b *builder) dirExists(dir string) bool {
-	for p := range b.tree {
-		if under(p, dir) {
-			return true
-		}
-	}
-	return false
-}
-
 // topKustomizationsUnder lists the kustomization directories under dir that no other
 // kustomization directory under dir contains.
 func (b *builder) topKustomizationsUnder(dir string) []string {
 	var out []string
-	for _, k := range sortedKeys(b.builds) {
-		if k == dir || !under(k, dir) {
-			continue
-		}
+	for _, k := range b.buildsUnder(dir) {
 		nestedInAnother := false
 		for _, other := range out {
 			if under(k, other) {
@@ -1231,8 +1201,8 @@ func (b *builder) topKustomizationsUnder(dir string) []string {
 }
 
 func (b *builder) coveredByKustomization(file, dir string) bool {
-	for k := range b.builds {
-		if k != dir && under(k, dir) && under(file, k) {
+	for _, k := range b.buildsUnder(dir) {
+		if under(file, k) {
 			return true
 		}
 	}
@@ -1264,7 +1234,7 @@ func (b *builder) fluxHelmRelease(in instance) {
 		b.g.edge(ref, dep, EdgeReads, "spec.chart.spec.sourceRef"+refNote(inTree))
 		if b.sourceIsSelf(srcKind, srcNS, nestedStr(chart, "sourceRef", "name")) {
 			dir := strings.TrimPrefix(path.Clean(nestedStr(chart, "chart")), "/")
-			if _, ok := b.base.Nodes["chart:"+dir]; ok {
+			if b.isChart(dir) {
 				b.g.edge("chart:"+dir, dep, EdgeReads, "spec.chart.spec.chart")
 			}
 		}
@@ -1332,10 +1302,9 @@ func (b *builder) fluxImage(d sourceDoc) {
 	case "ImageUpdateAutomation":
 		dep := b.docDeployer(d)
 		dir := strings.TrimPrefix(path.Clean(nestedStr(spec, "update", "path")), "/")
-		for _, f := range b.files {
-			p := filepathToSlash(f.Path)
-			if under(p, dir) && imagePolicyMarker.Match(f.Content) {
-				b.g.edge(dep, b.g.node(KindFile, p), EdgeWrites, "spec.update.path "+dir)
+		for _, f := range b.filesUnder(dir) {
+			if imagePolicyMarker.Match(f.Content) {
+				b.g.edge(dep, b.g.node(KindFile, f.Path), EdgeWrites, "spec.update.path "+dir)
 			}
 		}
 	}
@@ -1346,7 +1315,7 @@ func (b *builder) imagePolicy(d sourceDoc, spec map[string]any, ns string) {
 	ref, inTree := b.objectRef("ImageRepository", ns, nestedStr(spec, "imageRepositoryRef", "name"))
 	b.g.edge(ref, d.id, EdgeReads, "spec.imageRepositoryRef"+refNote(inTree))
 	key := ns + ":" + d.obj.GetName()
-	for _, f := range b.files {
+	for _, f := range b.filesUnder(".") {
 		for _, m := range imagePolicyMarker.FindAllSubmatch(f.Content, -1) {
 			if string(m[1]) == key || strings.HasPrefix(string(m[1]), key+":") {
 				b.g.edge(d.id, b.g.node(KindFile, filepathToSlash(f.Path)), EdgeSupplies, "$imagepolicy "+string(m[1]))
@@ -1403,7 +1372,7 @@ func (b *builder) argoApplication(in instance, dep string, app map[string]any) {
 		outputs = append(outputs, b.argoSource(dep, src, refs, fmt.Sprintf("source[%d]", i))...)
 	}
 	// A directory source drew the manifest generation: what fails it fails every source.
-	if gen := argoGenerationID(dep); b.g.Nodes[gen] != "" {
+	if gen := argoGenerationID(dep); b.g.has(gen) {
 		for _, o := range outputs {
 			if _, inSet := b.cur.sets[o]; !inSet {
 				b.cur.sets[o] = gen
@@ -1518,11 +1487,6 @@ func cleanPath(p string) string {
 	return p
 }
 
-func (b *builder) isChart(dir string) bool {
-	_, ok := b.base.Nodes["chart:"+dir]
-	return ok
-}
-
 func nestedStringList(obj map[string]any, fields ...string) []string {
 	out, _, _ := unstructured.NestedStringSlice(obj, fields...)
 	return out
@@ -1540,7 +1504,7 @@ func (b *builder) argoValueFile(dep, entry, srcPath string, refs map[string]stri
 		entry = path.Join(srcPath, entry)
 	}
 	p := path.Clean(entry)
-	if _, ok := b.tree[p]; !ok {
+	if !b.exists(p) {
 		b.g.gapf(dep, "%s: %s %q is not in the tree", dep, field, entry)
 		return
 	}
@@ -1583,7 +1547,7 @@ func (b *builder) argoPath(dep, dir string, src map[string]any, field string) []
 // the folder is one: what Argo CD detects when no type is explicit, or what an explicit
 // kustomize or helm type renders.
 func (b *builder) argoDetected(dep, dir string, src map[string]any, field string) ([]string, bool) {
-	if _, ok := b.builds[dir]; ok {
+	if _, ok := b.buildOf(dir); ok {
 		ignoreMissing, _, _ := unstructured.NestedBool(src, "kustomize", "ignoreMissingComponents")
 		return b.applyBuildOrComponents(dep, dir, nestedStringList(src, "kustomize", "components"), ignoreMissing,
 			field+".path", field+".kustomize.components"), true
@@ -1652,7 +1616,7 @@ func (b *builder) argoDirectory(dep, dir string, src map[string]any, field strin
 		b.argoTypeFileEdges(dep, dir, gen, field)
 	}
 	var outputs []string
-	for _, p := range sortedKeys(b.tree) {
+	for _, p := range b.pathsUnder(dir) {
 		rel, selected := sel.selects(p)
 		if !selected {
 			continue
@@ -1690,7 +1654,7 @@ func (b *builder) argoTypeFileEdges(dep, dir, gen, field string) {
 	for _, name := range argoTypeFiles() {
 		p := path.Join(dir, name)
 		b.g.edge(b.g.node(KindFile, p), gen, EdgeControlsDiscovery, field+" type: a directory while "+name+" is absent")
-		if _, held := b.tree[p]; held {
+		if b.exists(p) {
 			b.g.gapf(dep, "%s: Argo CD builds %s with kustomize, which the graph does not", dep, p)
 		}
 	}
@@ -1708,8 +1672,9 @@ func (b *builder) argoSelectedFile(dep, gen, p, field string) []string {
 		b.g.gapf(dep, "%s: %s is evaluated as Jsonnet, which is not modeled", dep, p)
 		return nil
 	}
-	decoded := argoDecode(p, b.tree[p])
-	if decoded.outcome == argoFileApplies && !holdsDocuments(p, b.tree[p]) {
+	content, _ := b.content(p)
+	decoded := argoDecode(p, content)
+	if decoded.outcome == argoFileApplies && !holdsDocuments(p, content) {
 		decoded.unmodeled = "is applied as a manifest, which the graph reads as a kustomization"
 	}
 	if decoded.unmodeled != "" {
@@ -1721,10 +1686,11 @@ func (b *builder) argoSelectedFile(dep, gen, p, field string) []string {
 	if decoded.outcome == argoFileSkipped {
 		return nil
 	}
-	for _, id := range b.fileDocs[p] {
-		b.cur.applies(b.cur.docs, id)
+	docs := b.fileDocsOf(p)
+	for _, id := range docs {
+		b.applies(id)
 	}
-	return b.fileDocs[p]
+	return docs
 }
 
 // argoGeneration is the node of an Application's manifest generation, made with its edge onto
@@ -1853,34 +1819,29 @@ func argoDirectoryFile(p string) bool {
 }
 
 // argoSourceOverrides: .argocd-source.yaml and .argocd-source-<app>.yaml in an Application's
-// source path are merged over its spec.source, ahead of any file a reader looks at. The graph
-// does not merge them, so an Application that has one is a gap.
+// source path are merged over its spec.source, ahead of any file a reader looks at. The graph does
+// not merge them, so an Application that has one is a gap.
 func (b *builder) argoSourceOverrides(dep, dir string) {
 	name := dep[strings.LastIndex(dep, "/")+1:]
-	for _, f := range b.files {
-		p := filepathToSlash(f.Path)
-		base := path.Base(p)
-		if slashDir(p) != dir || (base != ".argocd-source.yaml" && base != ".argocd-source-"+name+".yaml") {
+	for _, base := range []string{".argocd-source-" + name + ".yaml", ".argocd-source.yaml"} {
+		p := path.Join(dir, base)
+		if !b.exists(p) {
 			continue
 		}
-		b.overridesMatched[p] = struct{}{}
+		b.cur.f.matched = append(b.cur.f.matched, p)
 		b.g.edge(b.g.node(KindFile, p), dep, EdgeSupplies, "merged over spec.source")
 		b.g.gapf(dep, "%s: %s is merged over spec.source; the merge is not modeled", dep, p)
 	}
 }
 
-// addArgoSourceOverrideGaps records an override file no Application reads: the graph cannot say
-// which Application it changes.
-func (b *builder) addArgoSourceOverrideGaps() {
-	for _, f := range b.files {
-		p := filepathToSlash(f.Path)
-		if !strings.HasPrefix(path.Base(p), ".argocd-source") {
-			continue
-		}
-		if _, ok := b.overridesMatched[p]; !ok {
-			b.g.gapf(b.g.node(KindFile, p), "%s overrides the spec.source of an Application the tree does not hold", p)
-		}
+// overrideGap records a gap at an override file no Application reads: the graph cannot say which
+// Application it changes.
+func (b *builder) overrideGap(p string) {
+	b.g.read(tokMatched+p, boolValue(b.s.matched.at(p) > 0))
+	if b.s.matched.at(p) > 0 {
+		return
 	}
+	b.g.gapf(b.g.node(KindFile, p), "%s overrides the spec.source of an Application the tree does not hold", p)
 }
 
 // argoGlob matches Argo CD's directory include and exclude (util/glob.Match): a gobwas glob
@@ -2029,8 +1990,8 @@ func (b *builder) argoDestination(dep string, dest map[string]any) {
 
 // clusterSecret finds an Argo CD cluster Secret in the tree by name or server.
 func (b *builder) clusterSecret(name, server string) string {
-	for _, d := range b.docs {
-		if d.obj.GetKind() != "Secret" || d.obj.GetLabels()["argocd.argoproj.io/secret-type"] != "cluster" {
+	for _, d := range b.docsOfKind("Secret") {
+		if d.obj.GetLabels()["argocd.argoproj.io/secret-type"] != "cluster" {
 			continue
 		}
 		data := nested(d.obj.Object, "stringData")
@@ -2152,7 +2113,7 @@ func (b *builder) argoGitGeneratorInputs(apps string, gen map[string]any, field 
 		pattern := nestedStr(file, "path")
 		b.g.edge(b.g.node(KindFile, staticDir(pattern)+"/"), apps, EdgeControlsDiscovery,
 			field+".files "+pattern+" (a new matching file creates an Application)")
-		for _, p := range sortedKeys(b.tree) {
+		for _, p := range b.pathsUnder(staticDir(pattern)) {
 			if ok, _ := path.Match(pattern, p); ok {
 				b.g.edge(
 					b.g.node(KindFile, p),
@@ -2193,25 +2154,14 @@ func matchesAny(patterns []string, dir string) bool {
 	return false
 }
 
-// allDirs lists every directory of the tree, sorted.
-func (b *builder) allDirs() []string {
-	set := map[string]struct{}{}
-	for p := range b.tree {
-		for dir := slashDir(p); dir != "." && dir != ""; dir = slashDir(dir) {
-			set[dir] = struct{}{}
-		}
-	}
-	return sortedKeys(set)
-}
-
 // argoClusterGenerator: the clusters generator yields one Application per registered cluster
 // Secret its selector matches. The tree can hold some of those Secrets; it can never prove it
 // holds all of them, because `argocd cluster add` registers one without a commit.
 func (b *builder) argoClusterGenerator(dep, apps string, template, gen map[string]any, field string) {
 	selector := nested(gen, "selector", "matchLabels")
-	for _, d := range b.docs {
+	for _, d := range b.docsOfKind("Secret") {
 		labels := d.obj.GetLabels()
-		if d.obj.GetKind() != "Secret" || labels["argocd.argoproj.io/secret-type"] != "cluster" {
+		if labels["argocd.argoproj.io/secret-type"] != "cluster" {
 			continue
 		}
 		match := true

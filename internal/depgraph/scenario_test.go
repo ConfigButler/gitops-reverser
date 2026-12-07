@@ -262,19 +262,19 @@ func applyCommit(tree map[string]string, c scenarioCommit) map[string]string {
 // graphDiff lists how two graphs differ: nodes, edges, gaps and fingerprints.
 func graphDiff(a, b *Graph) []string {
 	var out []string
-	for _, id := range sortedKeys(mergeKinds(a.Nodes, b.Nodes)) {
-		if a.Nodes[id] != b.Nodes[id] {
-			out = append(out, fmt.Sprintf("node %s: %q vs %q", id, a.Nodes[id], b.Nodes[id]))
+	for _, id := range sortedKeys(mergeKinds(a.Nodes(), b.Nodes())) {
+		if a.Nodes()[id] != b.Nodes()[id] {
+			out = append(out, fmt.Sprintf("node %s: %q vs %q", id, a.Nodes()[id], b.Nodes()[id]))
 		}
-		if a.content[id] != b.content[id] {
+		if a.st.content.at(id) != b.st.content.at(id) {
 			out = append(out, fmt.Sprintf("fingerprint of %s", id))
 		}
 	}
 	ae, be := map[Edge]struct{}{}, map[Edge]struct{}{}
-	for _, e := range a.Edges {
+	for _, e := range a.Edges() {
 		ae[e] = struct{}{}
 	}
-	for _, e := range b.Edges {
+	for _, e := range b.Edges() {
 		be[e] = struct{}{}
 	}
 	for e := range ae {
@@ -287,8 +287,8 @@ func graphDiff(a, b *Graph) []string {
 			out = append(out, fmt.Sprintf("edge only fresh: %v", e))
 		}
 	}
-	if fmt.Sprint(a.Gaps) != fmt.Sprint(b.Gaps) {
-		out = append(out, fmt.Sprintf("gaps: %v vs %v", a.Gaps, b.Gaps))
+	if fmt.Sprint(a.Gaps()) != fmt.Sprint(b.Gaps()) {
+		out = append(out, fmt.Sprintf("gaps: %v vs %v", a.Gaps(), b.Gaps()))
 	}
 	slices.Sort(out)
 	if len(out) > 20 {

@@ -70,7 +70,7 @@ func TestTargets(t *testing.T) {
 	opts := Options{Targets: []Target{{Name: "a", Path: "teams/a"}, {Name: "b", Path: "teams/b"}}}
 	before := targetTree(nil)
 	g := New(before, opts)
-	assert.Empty(t, g.Gaps, "every file is under a target")
+	assert.Empty(t, g.Gaps(), "every file is under a target")
 
 	for _, c := range []struct {
 		name  string
@@ -89,7 +89,7 @@ func TestTargets(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			var targets []string
 			for _, n := range reach(g, changedNodes(before, c.after)) {
-				if g.Nodes[n] == KindTarget {
+				if g.Nodes()[n] == KindTarget {
 					targets = append(targets, n)
 				}
 			}
@@ -146,10 +146,9 @@ func TestOriginFallbackLinksEveryCandidate(t *testing.T) {
 			coverageConfigMap("settings", "beta", "blue"),
 	})
 	bl := &builder{
-		g:        &Graph{Nodes: map[string]NodeKind{}},
+		s:        New(files, Options{}).st,
+		g:        newDrawing(),
 		renderer: manifestanalyzer.NewTreeRenderer(files, manifestanalyzer.TreeRenderOptions{}),
-		docs: parseDocuments("app/all.yaml", []byte(coverageConfigMap("settings", "alpha", "blue")+"---\n"+
-			coverageConfigMap("settings", "beta", "blue"))),
 	}
 	objects, err := bl.renderer.Render("app")
 	require.NoError(t, err)

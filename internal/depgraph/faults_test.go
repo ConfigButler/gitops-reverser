@@ -77,11 +77,17 @@ func faultCases() []faultCase {
 		{[]string{faultNoForcedChildren},
 			"when whether a deployer exists changed, so does whether everything it deploys exists"},
 
-		// What Apply carries over from the graph before.
-		{[]string{faultStaleRenders}, "Apply renders again a build whose rendered object the change reaches"},
+		// What Apply takes over from the graph before.
+		{[]string{faultValueBlind}, "Apply draws a piece again when an input it read changed value"},
+		{[]string{faultUnrecordedLookup},
+			"a reference that resolves to nothing depends on every object that could come to match it"},
+		{[]string{faultUnrecordedListing}, "a piece that lists a directory depends on every file that comes or goes"},
+		{[]string{faultSharedEdgeDropped}, "a node or edge two pieces draw stays in the graph while one of them does"},
 		{[]string{faultTransformKeyWithoutVars},
 			"Apply reuses what a deployer made of an object only under the same variables"},
 		{[]string{faultParsedByPath}, "Apply reuses a file's documents only while its bytes are the same"},
+		{[]string{faultDyePolicyUnread},
+			"Apply reuses a build's attribution only while a rename chain anywhere in the tree is as it was"},
 		{[]string{faultKeepsRemovedFiles}, "Apply drops the files a change removes"},
 
 		// What the writer's queries promise.

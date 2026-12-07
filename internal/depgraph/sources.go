@@ -3,10 +3,8 @@
 package depgraph
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"path"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -61,59 +59,50 @@ func dirNode(dir string) string {
 }
 
 // subtreeNode is the node of everything under a directory: what any change to a file under it,
-// its content included, reaches. A consumer whose reads the graph does not know, such as an Argo
+// its content included, reaches. A reader whose reads the graph does not know, such as an Argo
 // CD plugin, depends on the whole subtree it could read.
 func subtreeNode(dir string) string {
 	return string(KindFile) + ":" + dir + "/**"
 }
 
-// addDocuments adds a file node for every YAML file and a document node for every document
-// that carries a kind. A kustomization file is a build directive, not a document: addBuilds
-// gives it its own edge.
-func (b *builder) addDocuments() {
-	for _, f := range b.files {
-		p := filepathToSlash(f.Path)
-		if !holdsDocuments(p, f.Content) {
-			continue
-		}
-		fileID := b.g.node(KindFile, p)
-		seen := map[string]struct{}{}
-		for _, d := range b.parseFile(p, f.Content) {
-			if _, dup := seen[d.id]; dup {
-				b.g.gapf(fileID, "%s holds two documents with the identity %s", p, d.id)
-			}
-			seen[d.id] = struct{}{}
-			b.fileDocs[p] = append(b.fileDocs[p], d.id)
-			b.g.node(KindDocument, strings.TrimPrefix(d.id, string(KindDocument)+":"))
-			b.g.edge(fileID, d.id, EdgeContains, "")
-			b.docs = append(b.docs, d)
-			b.addObject(d.id, d.obj, d.digest)
-		}
+// fileFrag draws a file of documents: a file node, and a document node for every document that
+// carries a kind. A kustomization file is a build directive, not a document: declFrag gives it its
+// own edge. The frag of the file before is taken over when its bytes are the same.
+func (b *builder) fileFrag(p string, entry fileEntry, old *frag) *frag {
+	if old != nil && (old.sum == entry.sum || fault(faultParsedByPath)) {
+		return old
 	}
+	b.work.FilesParsed++
+	return b.drawFrag(fragFile+p, old, func(f *frag) {
+		f.sum = entry.sum
+		fileID := b.g.node(KindFile, p)
+		if entry.unread != "" {
+			b.g.gapf(fileID, "%s: its content could not be read: %s", p, entry.unread)
+		}
+		seen := map[string]struct{}{}
+		for _, d := range parseDocuments(p, entry.content) {
+			_, dup := seen[d.id]
+			seen[d.id] = struct{}{}
+			f.docs = append(f.docs, d)
+			// One piece per document: a file of many documents draws again only the ones that
+			// changed.
+			b.drawPiece(d.id, canonicalJSON([]any{d.digest, dup}), func(*piece) {
+				if dup {
+					b.g.gapf(fileID, "%s holds two documents with the identity %s", p, d.id)
+				}
+				b.g.node(KindDocument, strings.TrimPrefix(d.id, string(KindDocument)+":"))
+				b.g.edge(fileID, d.id, EdgeContains, "")
+				if d.digest != "" {
+					b.g.fingerprint(d.id, d.digest)
+				}
+			})
+		}
+	})
 }
 
 // holdsDocuments reports whether a file is read as documents: a manifest that is not a build file.
 func holdsDocuments(p string, content []byte) bool {
 	return isManifestPath(p) && (!isKustomizationFile(p) || isFluxKustomizationCR(content))
-}
-
-// parsedFile is the documents of one file, with a digest of the bytes they were parsed from.
-type parsedFile struct {
-	sum  [sha256.Size]byte
-	docs []sourceDoc
-}
-
-// parseFile is parseDocuments, reused from the graph Apply started from when the file's bytes
-// are the same.
-func (b *builder) parseFile(p string, content []byte) []sourceDoc {
-	sum := sha256.Sum256(content)
-	parsed, ok := b.reuseParsed[p]
-	if !ok || (parsed.sum != sum && !fault(faultParsedByPath)) {
-		parsed = parsedFile{sum: sum, docs: parseDocuments(p, content)}
-		b.base.work.FilesParsed++
-	}
-	b.g.parsed[p] = parsed
-	return parsed.docs
 }
 
 // parseDocuments reads every document of a file that carries a kind, with its node ID.
@@ -145,19 +134,23 @@ func documentBodies(content []byte) [][]byte {
 //   - the whole file as well when it holds no documents (a build file, a generator input), when
 //     its bytes changed but its documents did not (a comment, an unparsed part), or when the set
 //     of document identities in it changed (a document added, removed or renamed): an identity
-//     change is a structure change, which the file's consumers must see; and when either
+//     change is a structure change, which the file's readers must see; and when either
 //     revision holds a document that does not parse (unparsedPart);
 //   - for a file that appeared or went away, the file and every directory above it, so a
-//     consumer of a directory's membership (a GitTarget, a Flux path without a kustomization,
+//     reader of a directory's membership (a GitTarget, a Flux path without a kustomization,
 //     an Argo CD directory source or generator) is reached;
 //   - for every changed file, the subtree of every directory above it (subtreeNode).
-func (g *Graph) ChangedNodes(changes []Change) []string {
+//
+// A change that names only a blob is read through Options.Read, as Apply reads it. A blob that
+// cannot be read leaves no content to compare: the file and every document it held change.
+func (g *Graph) ChangedNodes(changes []FileChange) []string {
 	set := map[string]struct{}{}
 	for _, c := range g.effective(changes) {
-		before, existed := g.tree[c.Path]
+		entry, existed := g.st.files.get(c.Path)
+		before := entry.content
 		var after []byte
 		if !c.Removed {
-			after = c.Content
+			after, _ = contentOf(c, g.st.opts.Read)
 		}
 		addChangedFile(set, c.Path, before, after, existed == c.Removed)
 	}
@@ -183,7 +176,7 @@ func addChangedFile(set map[string]struct{}, p string, before, after []byte, app
 }
 
 // unparsedPart reports a manifest file holding a document the graph does not read as an object:
-// one that does not parse, or has no kind. Whether such a document fails its consumer (an Argo CD
+// one that does not parse, or has no kind. Whether such a document fails its reader (an Argo CD
 // directory, Flux's generated kustomization) depends on all of the file, so a change to the file
 // is a change to the file itself, not only to the documents that parse.
 func unparsedPart(p string, content []byte) bool {
@@ -249,23 +242,26 @@ func changedDocuments(p string, before, after []byte) ([]string, bool) {
 	return out, identityChanged
 }
 
-// addBuilds adds every kustomization directory and what it reads. It reads the kustomization
-// again with the kustomize types, because the analyzer's own parse keeps only what the writer
-// models, and a dependency graph must name every input, modelled or not.
-func (b *builder) addBuilds() {
-	for _, dir := range sortedKeys(b.builds) {
-		file := b.builds[dir]
+// declFrag draws a kustomization directory and what its kustomization names. It reads the
+// kustomization again with the kustomize types, because the analyzer's own parse keeps only what
+// the writer models, and a dependency graph must name every input, modelled or not.
+func (b *builder) declFrag(dir string) *frag {
+	saved := b.saveDrawing()
+	defer b.restoreDrawing(saved)
+	return b.drawFrag(fragDecl+dir, nil, func(f *frag) {
+		file, _ := b.buildOf(dir)
 		buildID := b.g.node(KindBuild, dir)
 		b.g.edge(b.g.node(KindFile, file), buildID, EdgeControlsDiscovery, "kustomization")
+		raw, _ := b.content(file)
 		var kt kustypes.Kustomization
-		if err := kt.Unmarshal(b.tree[file]); err != nil {
+		if err := kt.Unmarshal(raw); err != nil {
 			b.g.gapf(buildID, "%s: unparseable kustomization: %v", file, err)
-			continue
+			return
 		}
 		kt.FixKustomization()
-		b.crossObject[dir] = crossObjectFeatures(b.tree[file])
+		f.cross = crossObjectFeatures(raw)
 		for _, r := range kustomizationReads(&kt) {
-			b.buildReads(dir, buildID, r.entry, r.field)
+			b.buildReads(f, dir, file, buildID, r.entry, r.field)
 		}
 		for _, h := range kt.HelmCharts {
 			ext := b.g.node(KindExternal, "helm:"+h.Repo+"/"+h.Name+"@"+h.Version)
@@ -274,11 +270,15 @@ func (b *builder) addBuilds() {
 		if features := b.renderer.Unmodelled(dir); len(features) > 0 {
 			b.g.edge(buildID, buildID, EdgeMayInfluence, "unmodelled: "+strings.Join(features, ","))
 		}
-	}
+	})
 }
 
-// buildRead is one local entry a kustomization reads, with the field that names it.
-type buildRead struct{ entry, field string }
+// buildRead is one local entry a kustomization reads, with the field that names it. isBuild says
+// the entry is a kustomization directory, not a file.
+type buildRead struct {
+	entry, field string
+	isBuild      bool
+}
 
 // kustomizationReads lists every local entry a kustomization reads, in field order.
 func kustomizationReads(kt *kustypes.Kustomization) []buildRead {
@@ -361,7 +361,7 @@ func secretAsConfigMapArgs(in []kustypes.SecretArgs) []kustypes.ConfigMapArgs {
 
 // buildReads records that the build in dir reads one entry: a file, another build, or
 // something outside the tree.
-func (b *builder) buildReads(dir, buildID, entry, field string) {
+func (b *builder) buildReads(f *frag, dir, file, buildID, entry, field string) {
 	if manifestanalyzer.IsRemoteKustomizeEntry(entry) {
 		b.g.edge(b.g.node(KindExternal, "kustomize:"+entry), buildID, EdgeReads, field)
 		b.g.gapf(buildID, "build %s reads remote %s (%s); never fetched", dir, entry, field)
@@ -372,34 +372,42 @@ func (b *builder) buildReads(dir, buildID, entry, field string) {
 		b.g.gapf(buildID, "build %s: %s entry %q escapes the tree", dir, field, entry)
 		return
 	}
-	if _, isKust := b.builds[target]; isKust {
+	if _, isKust := b.buildOf(target); isKust {
 		b.g.edge(b.g.node(KindBuild, target), buildID, EdgeReads, field)
-		b.readers[target] = append(b.readers[target], buildRead{entry: dir, field: field})
+		f.reads = append(f.reads, buildRead{entry: target, field: field, isBuild: true})
 		if field == "components" {
-			b.componentsOf[dir] = append(b.componentsOf[dir], target)
+			f.comps = append(f.comps, target)
 		}
 		// The included build is not a root while this kustomization exists. When it goes away,
 		// or when a new one includes a root, the build's own outputs appear or disappear: its
 		// root status hangs off the presence of the including file, which its directory names.
 		b.g.edge(dirNode(dir), b.g.node(KindBuild, target), EdgeControlsDiscovery,
-			"included by "+b.builds[dir]+" ("+field+"): a root without it")
+			"included by "+file+" ("+field+"): a root without it")
 		// The including kustomization's content decides it as well: dropping the entry makes the
 		// included build a render target, whose objects are outputs of their own even when they
 		// render the same.
 		if !fault(faultNoRenderTargetStatus) {
-			b.g.edge(b.g.node(KindFile, b.builds[dir]), targetNode(target), EdgeControlsDiscovery,
-				"included by "+b.builds[dir]+" ("+field+"): a render target without it")
+			b.g.edge(b.g.node(KindFile, file), targetNode(target), EdgeControlsDiscovery,
+				"included by "+file+" ("+field+"): a render target without it")
 			b.g.edge(dirNode(dir), targetNode(target), EdgeControlsDiscovery,
-				"included by "+b.builds[dir]+" ("+field+"): a render target without it")
+				"included by "+file+" ("+field+"): a render target without it")
 		}
 		return
 	}
-	if _, ok := b.tree[target]; !ok {
+	// The analyzer reads a patch file to decide whether it models the patch (Unmodelled): its
+	// content is an input, where only the presence of any other file is.
+	var ok bool
+	if strings.HasPrefix(field, "patches") {
+		_, ok = b.content(target)
+	} else {
+		ok = b.exists(target)
+	}
+	if !ok {
 		b.g.gapf(buildID, "build %s: %s entry %q names nothing in the tree", dir, field, entry)
 		return
 	}
 	b.g.edge(b.g.node(KindFile, target), buildID, EdgeReads, field)
-	b.fileReads[target] = append(b.fileReads[target], buildRead{entry: dir, field: field})
+	f.reads = append(f.reads, buildRead{entry: target, field: field})
 }
 
 // targetNode stands for whether a build is a render target: what includes it decides that, and
@@ -414,24 +422,69 @@ type renderResult struct {
 	objects []manifestanalyzer.RenderedEvidence
 	// digests are the objects' content digests, in the same order.
 	digests []string
-	origins []origin
 	reads   manifestanalyzer.BuildReads
 	err     error
 }
 
-// renderOnce builds dir, or reuses the render of an earlier graph that Apply vouches for.
-func (b *builder) renderOnce(dir string) *renderResult {
-	if r, ok := b.reuse[dir]; ok {
-		return r
+// renderSpec says what to build: a kustomization directory, or one with components appended as a
+// controller appends them (renderWithComponents).
+type renderSpec struct {
+	dir        string
+	components []string
+	appended   bool
+}
+
+// key is the build's key: its directory, or "<dir> with components <a>,<b>".
+func (s renderSpec) key() string {
+	if !s.appended {
+		return s.dir
 	}
-	b.base.work.BuildsRendered++
-	r := &renderResult{}
-	r.objects, r.reads, r.err = b.renderer.RenderRecorded(dir)
-	r.digests = digestsOf(r.objects)
-	if r.err == nil {
-		r.origins = b.origins(dir, r.objects)
+	return s.dir + " with components " + strings.Join(s.components, ",")
+}
+
+func (s renderSpec) withComponents() bool { return s.appended }
+
+// renderFrag draws one build: what it produces, and what kustomize recorded reading. It is drawn
+// for every render target and for any directory a deployer applies directly, which Flux and Argo
+// CD build on its own even when another kustomization includes it. What it draws is a fact of the
+// tree, in use whichever deployer asked.
+func (b *builder) renderFrag(spec renderSpec, old *frag) *frag {
+	return b.drawFrag(fragRender+spec.key(), old, func(f *frag) {
+		f.spec = spec
+		if spec.withComponents() {
+			b.renderWithComponents(f, spec)
+			return
+		}
+		b.render(f, spec.dir)
+	})
+}
+
+// readBuild records what a build read as the frag's inputs. A build that fails stops reading at
+// its error, and one the analyzer refuses reads nothing: what it read is not all it depends on,
+// so it is drawn again on every update.
+func (b *builder) readBuild(r *renderResult) {
+	if !fault(faultNoRecordedReads) {
+		for _, f := range r.reads.Files {
+			b.g.read(tokContent+f, b.s.files.at(f).sum)
+		}
 	}
-	return r
+	if !fault(faultNoDirectoryProbes) {
+		for _, d := range r.reads.Dirs {
+			b.g.read(tokUnder+d, "")
+		}
+	}
+	if r.err != nil {
+		b.g.read(tokAlways, "")
+	}
+}
+
+// readAttribution records the tree-wide decision the render attribution of a plain build reads
+// besides its files: whether the dye names images (TreeRenderer.DyesImageNames). A kustomization
+// the build never opens decides it.
+func (b *builder) readAttribution() {
+	if !fault(faultDyePolicyUnread) {
+		b.g.read(tokDyesNames, boolValue(b.s.dyesNames))
+	}
 }
 
 // digestsOf is the content digest of every rendered object, in order.
@@ -443,96 +496,91 @@ func digestsOf(objects []manifestanalyzer.RenderedEvidence) []string {
 	return out
 }
 
-// render builds one directory once and adds what it produces. It is called for every render
-// root and again for any directory a deployer applies directly, which Flux and Argo CD build
-// on its own even when another kustomization includes it. What it draws is a fact of the tree,
-// so it is drawn into the base graph, whichever deployer asked.
-func (b *builder) render(dir string) []string {
-	if ids, done := b.rendered[dir]; done {
-		return ids
-	}
-	saved := b.g
-	b.g = b.base
-	defer func() { b.g = saved }()
-	b.rendered[dir] = nil
+// render builds one directory and draws what it produces, one piece per object.
+func (b *builder) render(f *frag, dir string) {
 	buildID := b.g.node(KindBuild, dir)
-	r := b.renderOnce(dir)
-	b.base.renders[dir] = r
-	b.addRecordedReads(dir, buildID, r.reads)
+	b.work.BuildsRendered++
+	r := &renderResult{}
+	r.objects, r.reads, r.err = b.renderer.RenderRecorded(dir)
+	r.digests = digestsOf(r.objects)
+	f.res = r
+	b.readBuild(r)
+	b.readAttribution()
+	b.addRecordedReads(buildID, r.reads)
 	if r.err != nil {
 		b.g.gapf(buildID, "build %s fails: %v", dir, r.err)
-		return nil
+		return
 	}
-	objects, origins := r.objects, r.origins
-	ids := make([]string, 0, len(objects))
-	for i, ro := range objects {
-		o := ro.Object
-		id := b.g.node(KindRendered, renderedKey(dir, o))
-		ids = append(ids, id)
-		b.addObject(id, o, r.digests[i])
-		b.g.edge(buildID, id, EdgeProduces, "")
-		b.g.edge(b.g.node(KindBuild, strings.TrimPrefix(targetNode(dir), string(KindBuild)+":")), id,
-			EdgeControlsDiscovery, "an output only while the build is a render target")
-		switch {
-		case ro.OriginPath != "":
-			for _, origin := range origins[i].docs {
-				b.g.edge(origin, id, EdgeProduces, origins[i].evidence)
-			}
-		case ro.GeneratedBy.ConfiguredIn != "":
-			b.g.edge(b.g.node(KindBuild, slashDir(ro.GeneratedBy.ConfiguredIn)), id, EdgeProduces,
-				generatorEvidence(ro.GeneratedBy.Kind))
-		default:
+	origins := b.origins(dir, r.objects)
+	for i, ro := range r.objects {
+		key := renderedKey(dir, ro.Object)
+		id := string(KindRendered) + ":" + key
+		f.ids = append(f.ids, id)
+		if ro.OriginPath == "" && ro.GeneratedBy.ConfiguredIn == "" {
 			// kustomize reports no origin (a patch removed the annotations, or a generator made
 			// it): which resource became this object is unknown, so every resource reaches it.
-			b.crossObject[dir] = append(b.crossObject[dir], "no origin reported for "+renderedKey(dir, o))
+			f.notes = append(f.notes, "no origin reported for "+key)
 		}
-		for _, t := range ro.TransformedBy {
-			b.g.edge(b.g.node(KindBuild, slashDir(t.ConfiguredIn)), id, EdgeMayInfluence, t.Kind)
-		}
-		b.addAttribution(id, ro.Overrides)
+		attribution := attributionOf(ro.Overrides)
+		sig := canonicalJSON([]any{dir, r.digests[i], ro.OriginPath, ro.GeneratedBy, ro.TransformedBy,
+			attributionSig(attribution), origins[i].docs, origins[i].evidence})
+		digest := r.digests[i]
+		b.drawPiece(id, sig, func(*piece) {
+			b.drawRendered(buildID, dir, key, ro, origins[i], attribution, digest)
+		})
 	}
-	b.rendered[dir] = ids
-	return ids
+}
+
+// drawRendered draws one object a build renders.
+func (b *builder) drawRendered(buildID, dir, key string, ro manifestanalyzer.RenderedEvidence, o origin,
+	attribution []attributed, digest string,
+) {
+	id := b.g.node(KindRendered, key)
+	if digest != "" {
+		b.g.fingerprint(id, digest)
+	}
+	b.g.edge(buildID, id, EdgeProduces, "")
+	b.g.edge(b.g.node(KindBuild, strings.TrimPrefix(targetNode(dir), string(KindBuild)+":")), id,
+		EdgeControlsDiscovery, "an output only while the build is a render target")
+	switch {
+	case ro.OriginPath != "":
+		for _, doc := range o.docs {
+			b.g.edge(doc, id, EdgeProduces, o.evidence)
+		}
+	case ro.GeneratedBy.ConfiguredIn != "":
+		b.g.edge(b.g.node(KindBuild, slashDir(ro.GeneratedBy.ConfiguredIn)), id, EdgeProduces,
+			generatorEvidence(ro.GeneratedBy.Kind))
+	}
+	for _, t := range ro.TransformedBy {
+		b.g.edge(b.g.node(KindBuild, slashDir(t.ConfiguredIn)), id, EdgeMayInfluence, t.Kind)
+	}
+	for _, a := range attribution {
+		b.g.edge(b.g.node(KindBuild, slashDir(a.source)), id, EdgeSupplies, a.evidence)
+	}
 }
 
 // renderWithComponents builds dir as a controller builds it with components appended to its
 // kustomization: Flux's spec.components, Argo CD's spec.source.kustomize.components. No
 // kustomization in the tree lists them, so this build is a node of its own, keyed by the
 // components. Every file it records reading is drawn onto it, and every document of such a file
-// reaches it whole (routeWholeFileReads): Settle re-renders the build and keeps what did not
-// change. A component directory appearing or going away reaches it as well, for a controller that
-// skips a missing component.
-func (b *builder) renderWithComponents(dir string, components []string, ignoreMissing bool) (string, []string) {
-	var kept []string
-	for _, c := range components {
-		if !ignoreMissing || b.dirExists(cleanPath(path.Join(dir, c))) {
-			kept = append(kept, c)
-		}
-	}
-	key := dir + " with components " + strings.Join(kept, ",")
-	saved := b.g
-	b.g = b.base
-	defer func() { b.g = saved }()
+// reaches it whole (wholeFile): Settle re-renders the build and keeps what did not change. A
+// component directory appearing or going away reaches it as well, for a controller that skips a
+// missing component: the deployer draws that (applyBuildWithComponents).
+func (b *builder) renderWithComponents(f *frag, spec renderSpec) {
+	key := spec.key()
 	buildID := b.g.node(KindBuild, key)
-	if ids, done := b.rendered[key]; done {
-		return buildID, ids
-	}
-	b.rendered[key] = nil
-	r := b.reuse[key]
-	if r == nil {
-		b.base.work.BuildsRendered++
-		r = &renderResult{}
-		replace := map[string][]byte{b.builds[dir]: withComponents(b.tree[b.builds[dir]], kept)}
-		r.objects, r.reads, r.err = b.renderer.RenderWithRecorded(dir, replace)
-		r.digests = digestsOf(r.objects)
-	}
-	b.base.renders[key] = r
-	for _, c := range components {
-		b.g.edge(dirNode(cleanPath(path.Join(dir, c))), buildID, EdgeControlsDiscovery, "a component it appends")
-	}
+	file, _ := b.buildOf(spec.dir)
+	raw, _ := b.content(file)
+	b.work.BuildsRendered++
+	r := &renderResult{}
+	replace := map[string][]byte{file: withComponents(raw, spec.components)}
+	r.objects, r.reads, r.err = b.renderer.RenderWithRecorded(spec.dir, replace)
+	r.digests = digestsOf(r.objects)
+	f.res = r
+	b.readBuild(r)
 	if !fault(faultNoComponentBuild) {
-		for _, f := range r.reads.Files {
-			b.g.edge(b.g.node(KindFile, f), buildID, EdgeReads, "read while building with the components (recorded)")
+		for _, file := range r.reads.Files {
+			b.g.edge(b.g.node(KindFile, file), buildID, EdgeReads, "read while building with the components (recorded)")
 		}
 		for _, d := range r.reads.Dirs {
 			b.g.edge(dirNode(d), buildID, EdgeControlsDiscovery, "probed while building (recorded)")
@@ -540,17 +588,20 @@ func (b *builder) renderWithComponents(dir string, components []string, ignoreMi
 	}
 	if r.err != nil {
 		b.g.gapf(buildID, "build %s fails: %v", key, r.err)
-		return buildID, nil
+		return
 	}
-	ids := make([]string, 0, len(r.objects))
 	for i, ro := range r.objects {
-		id := b.g.node(KindRendered, renderedKey(key, ro.Object))
-		ids = append(ids, id)
-		b.addObject(id, ro.Object, r.digests[i])
-		b.g.edge(buildID, id, EdgeProduces, "")
+		id := string(KindRendered) + ":" + renderedKey(key, ro.Object)
+		f.ids = append(f.ids, id)
+		digest := r.digests[i]
+		b.drawPiece(id, canonicalJSON([]any{key, digest}), func(*piece) {
+			b.g.node(KindRendered, strings.TrimPrefix(id, string(KindRendered)+":"))
+			if digest != "" {
+				b.g.fingerprint(id, digest)
+			}
+			b.g.edge(buildID, id, EdgeProduces, "")
+		})
 	}
-	b.rendered[key] = ids
-	return buildID, ids
 }
 
 // withComponents is a kustomization with components appended, as kustomize-controller and Argo
@@ -574,12 +625,11 @@ func withComponents(kustomization []byte, components []string) []byte {
 
 // addRecordedReads draws what kustomize recorded reading while it built dir: a file no field the
 // graph lists names, and every directory it probed, where a file appearing changes the build.
-func (b *builder) addRecordedReads(dir, buildID string, reads manifestanalyzer.BuildReads) {
+func (b *builder) addRecordedReads(buildID string, reads manifestanalyzer.BuildReads) {
 	if fault(faultNoRecordedReads) {
 		return
 	}
 	for _, f := range reads.Files {
-		b.recordedBy[f] = append(b.recordedBy[f], dir)
 		if b.drawnAsInput(f) {
 			continue
 		}
@@ -595,33 +645,53 @@ func (b *builder) addRecordedReads(dir, buildID string, reads manifestanalyzer.B
 
 // drawnAsInput reports a file the graph already draws as an input of some build.
 func (b *builder) drawnAsInput(file string) bool {
-	if len(b.fileReads[file]) > 0 {
+	if len(b.fileReadsOf(file)) > 0 {
 		return true
 	}
-	_, isBuildFile := b.builds[slashDir(file)]
+	_, isBuildFile := b.buildOf(slashDir(file))
 	return isBuildFile && isKustomizationFile(file)
 }
 
-// addAttribution draws the dye's answer: which images: or replicas: entry supplies a value.
-func (b *builder) addAttribution(id string, rd *manifestanalyzer.RenderedOverrides) {
-	if rd == nil {
-		return
+// attributed is one supplies edge the dye draws: the kustomization whose images: or replicas:
+// entry supplies a value, and which entry.
+type attributed struct{ source, evidence string }
+
+// attributionSig is attribution as a piece's signature.
+func attributionSig(attribution []attributed) []string {
+	out := make([]string, len(attribution))
+	for i, a := range attribution {
+		out[i] = a.source + "\x00" + a.evidence
 	}
-	slots := sortedKeys(rd.Images)
-	for _, slot := range slots {
+	return out
+}
+
+// attributionOf is the dye's answer: which images: or replicas: entry supplies a value.
+func attributionOf(rd *manifestanalyzer.RenderedOverrides) []attributed {
+	if rd == nil {
+		return nil
+	}
+	var out []attributed
+	for _, slot := range sortedKeys(rd.Images) {
 		img := rd.Images[slot]
 		// The analyzer keys a slot as "<list>\x00<container>"; a NUL in the evidence makes every
 		// export of it a binary file.
 		label := strings.ReplaceAll(slot, "\x00", "/")
-		for field, entry := range map[string]*manifestanalyzer.ImageOverride{"name": img.Name, "tag": img.Tag, "digest": img.Digest} {
-			if entry != nil {
-				b.g.edge(b.g.node(KindBuild, slashDir(entry.Source)), id, EdgeSupplies,
-					fmt.Sprintf("images[%d] %s of %s", entry.Index, field, label))
+		for _, field := range []struct {
+			name  string
+			entry *manifestanalyzer.ImageOverride
+		}{{"digest", img.Digest}, {"name", img.Name}, {"tag", img.Tag}} {
+			if field.entry != nil {
+				out = append(out, attributed{
+					source:   field.entry.Source,
+					evidence: fmt.Sprintf("images[%d] %s of %s", field.entry.Index, field.name, label),
+				})
 			}
 		}
 	}
 	if rd.Replicas != nil && rd.Replicas.Entry != nil {
-		b.g.edge(b.g.node(KindBuild, slashDir(rd.Replicas.Entry.Source)), id, EdgeSupplies,
-			fmt.Sprintf("replicas[%d]", rd.Replicas.Entry.Index))
+		out = append(out, attributed{
+			source: rd.Replicas.Entry.Source, evidence: fmt.Sprintf("replicas[%d]", rd.Replicas.Entry.Index),
+		})
 	}
+	return out
 }

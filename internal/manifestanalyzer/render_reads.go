@@ -28,10 +28,7 @@ type BuildReads struct {
 // A dependency graph that lists a kustomization's fields by hand misses a field it forgot. This
 // asks kustomize instead: whatever the build opened is an input, whichever field named it.
 func (r *TreeRenderer) Reads(dir string) (BuildReads, error) {
-	if r.plain == nil {
-		r.plain = prepareTree(r.files, r.parsed)
-	}
-	return r.plain.reads(dir)
+	return r.plainTree().reads(dir)
 }
 
 // ReadsWith records what a build of dir touches over a counterfactual tree, replace layered over
@@ -41,7 +38,7 @@ func (r *TreeRenderer) ReadsWith(dir string, replace map[string][]byte) (BuildRe
 	if len(replace) == 0 {
 		return r.Reads(dir)
 	}
-	input := replacedFiles(r.files, replace)
+	input := replacedFiles(r.files(), replace)
 	return prepareTree(input, r.parsedWith(input, replace)).reads(dir)
 }
 
@@ -50,10 +47,7 @@ func (r *TreeRenderer) ReadsWith(dir string, replace map[string][]byte) (BuildRe
 // build that read none of the kustomizations the dye rewrites is not dyed: it would read the
 // same bytes and render the same objects, with no dye to attribute, so its Overrides are nil.
 func (r *TreeRenderer) RenderRecorded(dir string) ([]RenderedEvidence, BuildReads, error) {
-	if r.plain == nil {
-		r.plain = prepareTree(r.files, r.parsed)
-	}
-	objects, reads, err := r.plain.recorded(dir)
+	objects, reads, err := r.plainTree().recorded(dir)
 	if err != nil {
 		return nil, reads, err
 	}
@@ -77,7 +71,7 @@ func readsAny(reads BuildReads, files map[string][]byte) bool {
 func (r *TreeRenderer) RenderWithRecorded(
 	dir string, replace map[string][]byte,
 ) ([]RenderedEvidence, BuildReads, error) {
-	input := replacedFiles(r.files, replace)
+	input := replacedFiles(r.files(), replace)
 	objects, reads, err := prepareTree(input, r.parsedWith(input, replace)).recorded(dir)
 	if err != nil {
 		return nil, reads, err
