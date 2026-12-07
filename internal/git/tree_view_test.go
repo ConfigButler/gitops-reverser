@@ -188,6 +188,29 @@ func TestCheckoutView_HoldsABackslashPathApart(t *testing.T) {
 	assert.Equal(t, `a\b.yaml`, scoped.scan.Foreign[0].Path)
 }
 
+// A file the graph cannot hold is still asked about the ignore rules first: an ignored file is
+// never read, so a backslash in its name does not refuse the folder.
+func TestCheckoutView_IgnoresABackslashPathTheIgnoreFileExcludes(t *testing.T) {
+	worktree := newWorktreeForTest(t)
+	root := worktree.Filesystem().Root()
+	repo, err := gogit.PlainOpen(root)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "app"), 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "app", ".gittargetignore"), []byte("*.txt\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "app", `old\notes.txt`), []byte("notes\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "app", `old\cm.yaml`),
+		[]byte(configMapDoc("app", "cm", nil)), 0o600))
+	stageWorktree(t, worktree)
+
+	view, err := (&BranchWorker{}).checkoutView(repo)
+	require.NoError(t, err)
+	scoped, err := scanRenderScope(view, "app")
+	require.NoError(t, err)
+	assert.NotContains(t, scoped.scan.NonYAML, `old\notes.txt`)
+	require.Len(t, scoped.scan.Foreign, 1, "the file the ignore file does not exclude is still foreign")
+	assert.Equal(t, `old\cm.yaml`, scoped.scan.Foreign[0].Path)
+}
+
 // The folder a GitTarget names is normalized before it is checked: "./linked/target" is under the
 // symlink "linked" as much as "linked/target" is.
 func TestScanRenderScope_NormalizesTheFolderBeforeTheLinkCheck(t *testing.T) {
@@ -253,6 +276,30 @@ func TestNewWriteBatch_RefusesABuildThatReadsAnIgnoredFile(t *testing.T) {
 		messages = append(messages, d.Message)
 	}
 	assert.Contains(t, strings.Join(messages, "\n"), "app/hidden.yaml, which .gittargetignore excludes")
+}
+
+// A negation cannot bring back a file under an ignored folder: the scan never descends the folder,
+// so a build that reads a file in it is refused like one that reads an ignored file.
+func TestNewWriteBatch_RefusesABuildThatReadsAFileUnderAnIgnoredFolder(t *testing.T) {
+	view := viewOfFiles([]manifestedit.FileContent{
+		{Path: "app/.gittargetignore", Content: []byte("scratch/\n!scratch/cm.yaml\n")},
+		{Path: "app/kustomization.yaml", Content: []byte("resources: [cm.yaml, scratch/cm.yaml]\n")},
+		{Path: "app/cm.yaml", Content: []byte(configMapDoc("app", "cm", nil))},
+		{Path: "app/scratch/cm.yaml", Content: []byte(configMapDoc("app", "scratch", nil))},
+	})
+	scoped, err := scanRenderScope(view, "app")
+	require.NoError(t, err)
+	for _, f := range scoped.scan.YAMLFiles {
+		require.NotEqual(t, "scratch/cm.yaml", f.Path, "the scan does not descend an ignored folder")
+	}
+	batch := newWriteBatch(context.Background(), newContentWriter(types.SensitiveResourcePolicy{}), nil,
+		scoped, nil, namespacePolicy{})
+	require.Error(t, batch.refusal())
+	var messages []string
+	for _, d := range batch.store.Diagnostics {
+		messages = append(messages, d.Message)
+	}
+	assert.Contains(t, strings.Join(messages, "\n"), "app/scratch/cm.yaml, which .gittargetignore excludes")
 }
 
 // The fan-in of a file is counted in the tree the batch would commit as well: a batch that edits a

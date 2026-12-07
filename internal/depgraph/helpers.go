@@ -301,6 +301,9 @@ const (
 	// faultOtherInputsReadNothing takes a generator, transformer or validator configuration, or a
 	// Helm chart, a failed build names as reading nothing of its own.
 	faultOtherInputsReadNothing = "other-inputs-read-nothing"
+	// faultOwnKustomizationUnread forgets that a failed build reads the kustomization file of every
+	// build it names, not only the files those kustomizations name.
+	faultOwnKustomizationUnread = "own-kustomization-unread"
 	// faultMissingNamesNothing takes an entry a failed build names that the tree does not hold as
 	// naming nothing.
 	faultMissingNamesNothing = "missing-names-nothing"

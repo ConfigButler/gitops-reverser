@@ -214,6 +214,9 @@ func (v *treeView) addEntry(
 	ignore *manifestanalyzer.IgnoreMatcher,
 ) error {
 	if _, ok := v.unheld[p]; ok {
+		if fileIgnored(rel, ignore) {
+			return nil // ignored content is never read, whether or not the graph can hold it
+		}
 		scan.NonYAML = append(scan.NonYAML, rel)
 		scan.Foreign = append(
 			scan.Foreign,
@@ -249,6 +252,19 @@ func (v *treeView) addEntry(
 		// Ignored content is never read.
 	}
 	return nil
+}
+
+// scanLeavesOut reports a file, at rel in a folder, that the folder's scan never reads by the
+// folder's .gittargetignore: the file is ignored, or a directory above it is.
+func (v *treeView) scanLeavesOut(rel string, ignore *manifestanalyzer.IgnoreMatcher) bool {
+	return v.underSkippedDir(rel, ignore, map[string]bool{}) || fileIgnored(rel, ignore)
+}
+
+// fileIgnored reports a file, at rel in a folder, that the folder's .gittargetignore excludes, as
+// ClassifyEntry decides: an operator artifact or a build directive is never ignored.
+func fileIgnored(rel string, ignore *manifestanalyzer.IgnoreMatcher) bool {
+	return manifestanalyzer.ClassifyEntry(rel, entryOf(rel, filemode.Regular), ignore) ==
+		manifestanalyzer.RoleIgnored
 }
 
 // underSkippedDir reports whether a directory above rel is one the scan does not descend: an

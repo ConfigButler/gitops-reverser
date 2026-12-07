@@ -98,6 +98,8 @@ func faultCases() []faultCase {
 			"a failed build that names a kustomization it cannot parse may read any file"},
 		{[]string{faultOtherInputsReadNothing},
 			"a failed build whose generator configuration may read any file may read the one written"},
+		{[]string{faultOwnKustomizationUnread},
+			"a failed build that names a base may read the base's own kustomization file"},
 		{[]string{faultMissingNamesNothing},
 			"a failed build that names a file the tree does not hold yet reads it once it is written"},
 		{[]string{faultEveryGapUnknown}, "a gap outside a target's builds leaves its read scope complete"},

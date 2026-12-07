@@ -1,9 +1,10 @@
 # The dependency graph in production: implementation plan
 
-Status: plan, 2026-12-07. Step 0 is built: the package draws the graph by pieces, and an update
-costs what its change reaches. Step 1 is built: the writer plans over the graph. The package is
-[internal/depgraph](../../internal/depgraph/graph.go), with the API, rules and evidence described
-in [Spike 2.0](spike-2-0-dependency-graph.md). Steps 2 to 6 are to be built.
+Status, 2026-12-07: step 0 is merged (#523). Step 1 is built in #526, and its four review findings
+are fixed; two items of it are open: the store kept on the view, and the update latency metric.
+Step 2 is not built; it is part of #526. Steps 3 to 6 are built in #527, which is stacked on #526.
+The package is [internal/depgraph](../../internal/depgraph/graph.go), with the API, rules and
+evidence described in [Spike 2.0](spike-2-0-dependency-graph.md).
 
 ## The short answer
 
@@ -233,8 +234,13 @@ should go instead is the subject of [edit destinations](spike/dependency-graph-e
 A reference that escapes the repository, goes through a symlink or names a remote base is refused
 by the failing build, not by the walk.
 
-Not done yet, and needed before the pull request is ready: the store kept on the view by the blob
-hashes of its scope, the update latency metric, and the fresh build measured at 20,000 files.
+Review fixes: a failing root that names a base may read the base's own `kustomization.yaml`, so
+an edit to it is refused while that root fails (fault `own-kustomization-unread`); a build that
+reads a file under an ignored folder fails, whatever a negation of the file's own path says; and a
+file the graph cannot hold is asked about the ignore rules before it is called foreign.
+
+Open, and needed before the pull request is ready: the store kept on the view by the blob hashes
+of its scope, and the update latency metric.
 
 ### Step 2: verification through `Settle`
 
@@ -503,8 +509,8 @@ The current figures are in the [performance document](spike/dependency-graph-per
   whatever the size of the repository. Met for a value edit (4 ms at 10 to 200 apps); an edit
   that reaches a cluster root renders the root again. The count-based flatness test holds it;
   wall-clock rows stay in `TestMeasureGraph` as information.
-- **Fresh build.** Once per worker start, on the worker goroutine, before the first decision.
-  Measure at 20,000 files before step 1 merges.
+- **Fresh build.** Once per worker start, on the worker goroutine, before the first decision: the
+  worker's first view takes 1.4 s at 2,006 files and 25 s at 20,006, and retains 708 MB.
 - **Memory.** The retained graph (70 MB at 200 apps, almost three times what the graph held before
   drawing by pieces), plus the previous view and candidates, which share pieces.
   Measure retained and peak heap with several branch workers, and the collector's pauses on one

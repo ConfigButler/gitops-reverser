@@ -77,8 +77,8 @@ func (g *Graph) ReadScope(target string) Answer {
 // It is incomplete when a render root failed without having read the file but may read it: that
 // build stopped reading at its first error, and might have read the file after it. A failed build
 // reads no more than its kustomization, and the kustomizations it names, declare; so it may read
-// the file when one of them names it, or when one of them cannot be read or parsed, and says
-// nothing about what it names. A root failing elsewhere in the tree, such as one with a remote base,
+// the file when it is one of those kustomizations or one of them names it, or when one of them
+// cannot be read or parsed, and says nothing about what it names. A root failing elsewhere in the tree, such as one with a remote base,
 // leaves the fan-in of every file it does not name proven.
 func (g *Graph) RenderRootsReading(file string) Answer {
 	var roots []string
@@ -100,8 +100,8 @@ func (g *Graph) RenderRootsReading(file string) Answer {
 }
 
 // mayRead reports whether the build of root may read file, from what its kustomization and every
-// kustomization it names declare: one of them names the file, or a directory it is under that the
-// tree does not hold yet; one of them cannot be read or parsed; or one of them names an input whose
+// kustomization it names declare: the file is one of those kustomizations; one of them names the
+// file, or a directory it is under that the tree does not hold yet; one of them cannot be read or parsed; or one of them names an input whose
 // own reads the graph does not list (a generator, transformer or validator configuration, a Helm
 // chart), which may read any file.
 func (g *Graph) mayRead(root, file string) bool {
@@ -117,7 +117,7 @@ func (g *Graph) declaresRead(dir, file string, seen map[string]bool) bool {
 		return false
 	}
 	seen[dir] = true
-	if !fault(faultUnparseableDeclaresNothing) && g.declarationUnknown(dir) {
+	if g.ownDeclarationMayRead(dir, file) {
 		return true
 	}
 	f := g.st.frags.at(fragDecl + dir)
@@ -130,6 +130,16 @@ func (g *Graph) declaresRead(dir, file string, seen map[string]bool) bool {
 		}
 	}
 	return false
+}
+
+// ownDeclarationMayRead reports a build that may read file by its kustomization alone: the file is
+// that kustomization, or the kustomization cannot be read or parsed, and says nothing about what it
+// names.
+func (g *Graph) ownDeclarationMayRead(dir, file string) bool {
+	if own, ok := g.st.builds.get(dir); ok && own == file && !fault(faultOwnKustomizationUnread) {
+		return true
+	}
+	return !fault(faultUnparseableDeclaresNothing) && g.declarationUnknown(dir)
 }
 
 // namesFile reports an entry that names file: the file itself, or a folder the tree does not hold

@@ -310,6 +310,12 @@ func fallbackCases() []fallbackCase {
 		"resources: [missing.yaml]\ngenerators: [gen.yaml]\n"
 	brokenGenerator["apps/broken/gen.yaml"] = "apiVersion: builtin\nkind: ConfigMapGenerator\n" +
 		"metadata:\n  name: gen\nfiles: [../web/staging/replicas.yaml]\n"
+	brokenNamingBase := queryTree()
+	brokenNamingBase["apps/solo/base/kustomization.yaml"] = coverageKustomization + "resources: [config.yaml]\n"
+	brokenNamingBase["apps/solo/base/config.yaml"] = coverageConfigMap("solo-config", "", "blue")
+	brokenNamingBase["apps/solo/overlay/kustomization.yaml"] = coverageKustomization + "resources: [../base]\n"
+	brokenNamingBase["apps/broken/kustomization.yaml"] = coverageKustomization +
+		"resources: [missing.yaml, ../solo/base]\n"
 	badVariable := queryTree()
 	badVariable["clusters/staging/apps.yaml"] = queryDeployer("web-staging", "./apps/web/staging",
 		"      bad-name: x\n") + "---\n" + queryDeployer("api", "./apps/api", "")
@@ -346,6 +352,9 @@ func fallbackCases() []fallbackCase {
 		}},
 		{"a failing root that names a folder the tree does not hold yet refuses creating a file in it", func() string {
 			return expectProof(graph(brokenMissingDir).RenderRootsReading("apps/shared/kustomization.yaml"), false)
+		}},
+		{"a failing root that names a base refuses an edit to the base's own kustomization", func() string {
+			return expectProof(graph(brokenNamingBase).RenderRootsReading("apps/solo/base/kustomization.yaml"), false)
 		}},
 		{"a failing root with a generator configuration refuses a write into any file", func() string {
 			return expectProof(graph(brokenGenerator).RenderRootsReading("apps/web/staging/replicas.yaml"), false)

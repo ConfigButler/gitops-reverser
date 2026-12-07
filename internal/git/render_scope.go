@@ -57,11 +57,13 @@ func (r renderScopeResult) builds() manifestanalyzer.Builds {
 	return r.view.builds(r.renderBase, r.ignored)
 }
 
-// ignored reports a file of the tree, slash from its root, that the folder's .gittargetignore
-// excludes. The matcher is relative to spec.path.
+// ignored reports a file of the tree, slash from its root, that the folder's scan leaves out by its
+// .gittargetignore: the file is excluded, or a directory above it is, so a negation of the file's
+// own path does not bring back a file under an excluded directory. The matcher is relative to
+// spec.path.
 func (r renderScopeResult) ignored(file string) bool {
 	base := cleanSlash(path.Join(r.renderBase, r.writeSubdir))
-	return r.scan.Ignore != nil && pathWithin(file, base) && r.scan.Ignore.Match(relUnder(base, file), false)
+	return r.scan.Ignore != nil && pathWithin(file, base) && r.view.scanLeavesOut(relUnder(base, file), r.scan.Ignore)
 }
 
 // scanRenderScope resolves the read scope of the GitTarget subtree at base (slash-relative
