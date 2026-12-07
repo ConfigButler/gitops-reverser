@@ -257,6 +257,44 @@ func TestRootsReached_GapAtTheDeployerAboveFallsBack(t *testing.T) {
 	assert.Equal(t, []string{"apps/api"}, b.OrElse(allRoots))
 }
 
+// Settle compares the renders of both trees and stops at an object that came out the same, so the
+// roots to compare are those whose render a change does alter. An edit to the base Deployment's
+// replicas is shadowed by the staging overlay's patch: staging renders what it rendered before,
+// and only production is compared. RootsReached, which does not look at the renders, names both.
+func TestRootsSettled_WhatAChangeLeavesToCompare(t *testing.T) {
+	before := coverageFiles(queryTree())
+	g := New(before, queryOptions())
+	cases := []struct {
+		name, file, from, to string
+		roots                []string
+	}{
+		{"a base value both overlays render", "apps/web/base/config.yaml", "blue", "red",
+			[]string{"apps/web/production", "apps/web/staging"}},
+		{"a base field the staging overlay shadows", "apps/web/base/deployment.yaml", "spec:\n",
+			"spec:\n  replicas: 5\n", []string{"apps/web/production"}},
+		{"another app", "apps/api/deployment.yaml", "app:1", "app:2", []string{"apps/api"}},
+		{"a deployer's name", "clusters/staging/apps.yaml", "name: api", "name: api-v2", []string{}},
+	}
+	for _, c := range cases {
+		after := g.Apply([]FileChange{{Path: c.file, Content: []byte(strings.Replace(
+			string(g.st.files.at(c.file).content), c.from, c.to, 1))}})
+		changed := g.ChangedNodes(Diff(before, after.Files()))
+		a := RootsSettled(changed, g, after)
+		assert.True(t, a.Complete(), "%s: %v", c.name, a.Unknown)
+		assert.Equal(t, c.roots, a.Items, c.name)
+	}
+}
+
+// The graph holds the render of a render target, object by object; a base only overlays include
+// is built when asked, and no query can say what a change does to its render.
+func TestHoldsRender_RenderTargetsOnly(t *testing.T) {
+	g := queryGraph(t, nil)
+	assert.True(t, g.HoldsRender("apps/web/staging"))
+	assert.True(t, g.HoldsRender("./apps/api"))
+	assert.False(t, g.HoldsRender("apps/web/base"))
+	assert.False(t, g.HoldsRender("apps/missing"))
+}
+
 // An overlay that stops including the base turns the base into a render root of its own. Only the
 // graph after the change holds that root, so the query takes both graphs.
 func TestRootsReached_BaseBecomesARoot(t *testing.T) {
@@ -373,6 +411,19 @@ func fallbackCases() []fallbackCase {
 			g := graph(badVariable)
 			return expectBranch(RootsReached(g.ChangedNodes(apiEdit(badVariable)), g).OrElse(allRoots),
 				[]string{"apps/api"})
+		}},
+		{"an edit an overlay shadows is compared in the other overlay alone", func() string {
+			g := graph(queryTree())
+			edit := []FileChange{{Path: "apps/web/base/deployment.yaml", Content: []byte(strings.Replace(
+				queryTree()["apps/web/base/deployment.yaml"], "spec:\n", "spec:\n  replicas: 5\n", 1))}}
+			return expectBranch(RootsSettled(g.ChangedNodes(edit), g, g.Apply(edit)).OrElse(allRoots),
+				[]string{"apps/web/production"})
+		}},
+		{"an edit that breaks a build is compared in every root", func() string {
+			g := graph(queryTree())
+			edit := []FileChange{{Path: "apps/web/staging/kustomization.yaml",
+				Content: []byte(coverageKustomization + "resources: [missing.yaml, ../base]\n")}}
+			return expectBranch(RootsSettled(g.ChangedNodes(edit), g, g.Apply(edit)).OrElse(allRoots), allRoots)
 		}},
 		{"a failing overlay elsewhere does not widen what an edit renders", func() string {
 			g := graph(brokenElsewhere)

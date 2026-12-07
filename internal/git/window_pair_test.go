@@ -114,7 +114,7 @@ func lastWritePerObject(events []Event) []Event {
 // edits, is compared as well.
 func (h pairHarness) view(tree plannedTree) map[string]string {
 	h.t.Helper()
-	whole, err := manifestanalyzer.RenderedView(treeFiles(tree))
+	whole, err := deployedView(treeFiles(tree))
 	require.NoError(h.t, err, "render of the whole tree")
 	out := make(map[string]string, len(whole))
 	for key, value := range whole {
@@ -129,7 +129,7 @@ func (h pairHarness) view(tree plannedTree) map[string]string {
 			files = append(files, manifestedit.FileContent{Path: relUnder(target.renderBase, p), Content: content})
 		}
 		sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
-		view, err := manifestanalyzer.RenderedView(files)
+		view, err := deployedView(files)
 		require.NoError(h.t, err, "render of %s", target.path)
 		writeSubdir := relUnder(target.renderBase, target.path)
 		for key, value := range view {

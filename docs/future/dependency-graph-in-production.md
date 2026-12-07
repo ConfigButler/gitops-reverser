@@ -1,8 +1,8 @@
 # The dependency graph in production: implementation plan
 
-Status, 2026-12-07: step 0 is merged (#523). Step 1 is built in #526, and its four review findings
-are fixed; two items of it are open: the store kept on the view, and the update latency metric.
-Step 2 is not built; it is part of #526. Steps 3 to 6 are built in #527, which is stacked on #526.
+Status, 2026-12-07: step 0 is merged (#523). Steps 1 and 2 are built in #526, and step 1's four
+review findings are fixed; two items of step 1 are open: the store kept on the view, and the update
+latency metric. Steps 3 to 6 are built in #527, which is stacked on #526.
 The package is [internal/depgraph](../../internal/depgraph/graph.go), with the API, rules and
 evidence described in [Spike 2.0](spike-2-0-dependency-graph.md).
 
@@ -244,7 +244,30 @@ of its scope, and the update latency metric.
 
 ### Step 2: verification through `Settle`
 
-Adds:
+Built (#526). Two choices go past the text below:
+
+- **Every checked intent, not only a governed one, brings its roots.** A root that renders an
+  object any intent with a desired object or a removal names is compared. An ungoverned write is
+  shadowed the same way: a label the build stamps back renders unchanged, and only the intent's
+  root refuses it (`TestPlanFlush_RefusesAChangeToABuildSuppliedField`). An unchecked intent (a
+  field patch, a sensitive document) has nothing to compare, and brings no root.
+- **A root the graph holds no render of is always compared.** The graph draws the builds of render
+  targets and of the folders deployers apply. A `GitTarget` folder that only another folder's
+  overlay includes is built when asked, and no query can say what a write does to its render, so
+  it is compared as before.
+
+The graph answers with `RootsSettled` (the builds of the rendered objects `Settle` reaches, and of
+any change to a render target's status) and `HoldsRender`. `VerifyBatchRenders` takes the store's
+`Builds` for both trees, from the view and the candidate, and a `Reached` predicate; nil compares
+every root. Fault `settled-roots-ignore-gaps` breaks the gap rule, and a fallback case catches it.
+`TestRenderPrecondition_RefusesAnEditTheOverlayShadows` refuses an edit the overlay's patch
+shadows, with `Settle` reaching no root, and fails with the wrong reason ("no render root renders
+it") when the intent's roots are not compared. The corpus coverage test requires every changed
+rendered output to be in a root `RootsSettled` names, or the answer to be incomplete.
+`RenderedView` is `deployedView` in the window pair tests, over a `TreeRenderer`, and the analyzer's
+tests render through one as well.
+
+Specified:
 
 - `renderPrecondition` builds the candidate view from the plan's buffers and calls
   `Settle(changed, view, candidate)`. The roots to compare are the union of two sets: the roots
@@ -262,7 +285,7 @@ Deletes:
 
 - The loop over every render target in `VerifyBatchRenders`, and its `renderRoot` calls, which
   parse and write the whole scan once per root. This is the cost that grows with the square of
-  the folder ([measurements](spike/dependency-graph-performance.md#against-todays-write-path)).
+  the folder ([measurements](spike/dependency-graph-performance.md#against-the-write-path-before-step-2)).
 - `renderRoot` in [kustomize_render.go](../../internal/manifestanalyzer/kustomize_render.go), which
   has no caller left. `RenderedView`, used only by the window pair tests, moves to them and
   renders through a `TreeRenderer`.
@@ -456,8 +479,9 @@ runs Flux's code and follows Argo CD's repo server, and shares no helper with th
 | `OverridesAmbiguousAt` and the ambiguity diagnostic in [overrides.go](../../internal/manifestanalyzer/overrides.go) | ~40 | 1 | Override chains per document |
 | The render loop of `renderChains` in [override_chain.go](../../internal/manifestanalyzer/override_chain.go) | ~40 | 1 | Chains read from the view's renders |
 | [planned_candidate.go](../../internal/git/planned_candidate.go) | ~40 of 123 | 1 | Planning over a view |
-| [render_verify.go](../../internal/manifestanalyzer/render_verify.go) | ~80 of 332 | 2 | The comparison of a root against intents |
-| `renderRoot` in [kustomize_render.go](../../internal/manifestanalyzer/kustomize_render.go) | ~20 | 2 | The build helpers the `TreeRenderer` uses |
+| The root loop of [render_verify.go](../../internal/manifestanalyzer/render_verify.go) | 28, with 101 added | 2 | The comparison of a root against intents, and the choice of roots |
+| `renderRoot` and `renderRootWith` in [kustomize_render.go](../../internal/manifestanalyzer/kustomize_render.go) | 36 | 2 | The build helpers the `TreeRenderer` uses |
+| `RenderedView` (`rendered_view.go`) | 147, the whole file, now in the window pair tests | 2 | Nothing in production |
 | The nearest-candidate choice in `objectRef` ([deployers.go](../../internal/depgraph/deployers.go)) | ~25 | 4 | Lookup by kind and name |
 | `closeWindowForPushHint` and branch-wide reasons in [applier_claim.go](../../internal/git/applier_claim.go) | ~100 | 5 | Scoped closes and reasons |
 
@@ -475,7 +499,7 @@ and what answers it when the plan is done.
 | Which files a generator reads | `KustomizationGeneratorInputs`, `AttachGeneratorInputs`, `generatorReadsOutside` | The build's recorded reads | 1 |
 | How many roots read a file | `ReachedByMultipleRenderRoots`, `renderRootFanIn`, `OverridesAmbiguousAt` | `RenderRootsReading` | 1 |
 | What a root renders, and which entry supplies a value | `renderChains` for the store, `renderRoot` per root for verification | The view's `TreeRenderer` | 1, 2 |
-| Which roots a write is checked in | Every root of the `GitTarget` (`VerifyBatchRenders`) | `Settle` over the view and the candidate, plus the roots that render an intent | 2 |
+| Which roots a write is checked in | Every root of the `GitTarget` (`VerifyBatchRenders`) | `RootsSettled` over the view and the candidate, plus the roots that render an intent | 2, done |
 | What a window touches and reaches | `footprint`, `footprintIndex`, path prefixes | The plan's changed nodes, `Reach` | 3 |
 | Which windows a resync reaches | `windowsApartFromResync` | `ReadScope` and `Reach` | 3 |
 | Which deployer a source reference names | Nearest candidate by directory (`objectRef`) | The `FluxClaim` or `ArgoCDClaim` binding | 4 |

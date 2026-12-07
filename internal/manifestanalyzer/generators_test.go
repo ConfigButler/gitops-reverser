@@ -562,16 +562,16 @@ func TestVerifyBatchRenders_GeneratedObjectsInTwoNamespaces(t *testing.T) {
 	removed := WriteIntent{SourcePath: "kustomization.yaml", Kind: "ConfigMap", Name: "menu", Namespace: "eu",
 		Removed: true}
 	require.NoError(t, VerifyBatchRenders(before, []manifestedit.FileContent{kustomization(us)},
-		[]WriteIntent{removed}, VerifyOptions{}))
+		[]WriteIntent{removed}, RenderSources{}, VerifyOptions{}))
 
 	written := liveConfigMap("us", "menu", map[string]interface{}{"A": "2"})
 	intent := WriteIntent{SourcePath: "kustomization.yaml", Kind: "ConfigMap", Name: "menu", Namespace: "us",
 		Desired: written, Governed: true}
 	after := []manifestedit.FileContent{kustomization(eu + "  - {name: menu, namespace: us, literals: [A=2]}\n")}
-	require.NoError(t, VerifyBatchRenders(before, after, []WriteIntent{intent}, VerifyOptions{}))
+	require.NoError(t, VerifyBatchRenders(before, after, []WriteIntent{intent}, RenderSources{}, VerifyOptions{}))
 
 	intent.Namespace = "eu"
 	written.SetNamespace("eu")
-	require.Error(t, VerifyBatchRenders(before, after, []WriteIntent{intent}, VerifyOptions{}),
+	require.Error(t, VerifyBatchRenders(before, after, []WriteIntent{intent}, RenderSources{}, VerifyOptions{}),
 		"eu did not move, and us moved without an intent")
 }

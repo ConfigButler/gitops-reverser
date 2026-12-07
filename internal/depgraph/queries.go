@@ -192,6 +192,41 @@ func RootsReached(changed []string, graphs ...*Graph) Answer {
 	return Answer{Items: sortedKeys(roots), Unknown: distinctGaps(gaps)}
 }
 
+// RootsSettled is the builds whose output a change can alter, as Settle walks it over the graphs
+// of the tree before and after the change: the build of every rendered object the walk reaches,
+// and every build whose status as a render target it reaches. A rendered object both renders
+// produce the same is settled, and names no build: an overlay that shadows an edited field
+// renders what it rendered before. These are the roots to compare to verify the change. Items are
+// build directories as the graph keys them; a build the graph holds no render of (HoldsRender) is
+// never among them, since what it renders is not in the graph.
+//
+// It is incomplete when the walk reaches a gap: the graph cannot prove which builds the change
+// leaves alone.
+func RootsSettled(changed []string, before, after *Graph) Answer {
+	reached, _, gaps := Settle(changed, before, after)
+	roots := map[string]struct{}{}
+	for _, n := range reached {
+		if !strings.HasPrefix(n, string(KindRendered)+":") && !strings.HasSuffix(n, renderTargetSuffix) {
+			continue
+		}
+		if dir, ok := rootOf(n); ok {
+			roots[dir] = struct{}{}
+		}
+	}
+	if fault(faultSettledRootsIgnoreGaps) {
+		gaps = nil
+	}
+	return Answer{Items: sortedKeys(roots), Unknown: distinctGaps(gaps)}
+}
+
+// HoldsRender reports a directory whose build the graph drew: a render target, or a directory a
+// deployer applies. The graph holds what such a build renders, object by object; any other
+// directory is built only when asked (Render), and no query can say what a change does to it.
+func (g *Graph) HoldsRender(dir string) bool {
+	f := g.st.frags.at(fragRender + cleanPath(dir))
+	return f != nil && f.res != nil
+}
+
 // rootOf reads the build directory off a build, render-target or rendered node.
 func rootOf(node string) (string, bool) {
 	if key, ok := strings.CutPrefix(node, string(KindRendered)+":"); ok {
@@ -199,7 +234,7 @@ func rootOf(node string) (string, bool) {
 		return dir, found
 	}
 	if key, ok := strings.CutPrefix(node, string(KindBuild)+":"); ok {
-		return strings.TrimSuffix(key, " (as a render target)"), true
+		return strings.TrimSuffix(key, renderTargetSuffix), true
 	}
 	return "", false
 }

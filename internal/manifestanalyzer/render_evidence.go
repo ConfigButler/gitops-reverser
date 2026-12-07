@@ -57,7 +57,7 @@ type preparedTree struct {
 	input []manifestedit.FileContent
 	kusts map[string]*kustomizationDoc
 	fSys  filesys.FileSystem
-	// err is why the tree could not be written; every render reports it, as renderRootWith
+	// err is why the tree could not be written; every render reports it, as renderParsed
 	// would for each root.
 	err error
 	// roots maps a directory to its kustomization files and their content.
@@ -345,6 +345,24 @@ func (r *TreeRenderer) RenderWith(dir string, replace map[string][]byte) ([]Rend
 		return nil, err
 	}
 	return evidenceOf(objects), nil
+}
+
+// objectsOf is evidenceOf turned back: the rendered objects the evidence describes, for the
+// comparisons this package keys by the document an object came from.
+func objectsOf(evidence []RenderedEvidence) []renderedObject {
+	out := make([]renderedObject, len(evidence))
+	for i, e := range evidence {
+		out[i] = renderedObject{
+			Object:      e.Object,
+			OriginPath:  e.OriginPath,
+			GeneratedIn: e.GeneratedIn,
+			GeneratedBy: transformation(e.GeneratedBy),
+		}
+		for _, t := range e.TransformedBy {
+			out[i].TransformedBy = append(out[i].TransformedBy, transformation(t))
+		}
+	}
+	return out
 }
 
 func evidenceOf(objects []renderedObject) []RenderedEvidence {

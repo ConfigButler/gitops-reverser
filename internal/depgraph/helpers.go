@@ -291,6 +291,8 @@ const (
 	faultEveryGapUnknown = "every-gap-unknown"
 	// faultRootsIgnoreGaps answers RootsReached as complete whatever gap the change reaches.
 	faultRootsIgnoreGaps = "roots-ignore-gaps"
+	// faultSettledRootsIgnoreGaps answers RootsSettled as complete whatever gap the change reaches.
+	faultSettledRootsIgnoreGaps = "settled-roots-ignore-gaps"
 	// faultUnrecordedLookup records a lookup by kind and name only when it finds something.
 	faultUnrecordedLookup = "unrecorded-lookup"
 	// faultUnrecordedListing forgets that listing a directory reads which files it holds.

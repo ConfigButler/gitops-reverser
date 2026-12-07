@@ -75,8 +75,8 @@ type dyeMark struct {
 // the nonces back. One plan covers the whole scan, so it is built once and reused for every
 // render root.
 type dyePlan struct {
-	// replace is the dyed kustomization content, by slash path — the overlay handed to
-	// renderRootWith.
+	// replace is the dyed kustomization content, by slash path — the overlay the TreeRenderer
+	// builds the dyed tree with.
 	replace map[string][]byte
 	// byNonce maps a nonce back to the entry that carries it.
 	byNonce map[string]dyeMark

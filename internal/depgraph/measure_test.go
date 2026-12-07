@@ -291,9 +291,9 @@ func measureRow(apps int, files []manifestedit.FileContent) string {
 		settleTook.Round(time.Microsecond), today, oneApp.Round(time.Millisecond))
 }
 
-// timeRenderCheck times today's render verification of a flush (VerifyBatchRenders) over the files
-// under prefix: a GitTarget's folder, which is all the writer scans. It renders every render root
-// of the folder before and after the write, whatever the write touched.
+// timeRenderCheck times the render verification of a flush (VerifyBatchRenders) over the files
+// under prefix, a GitTarget's folder, when every render root of the folder is compared: the answer
+// to a gap, which renders every root before and after the write through one renderer per tree.
 func timeRenderCheck(before, after []manifestedit.FileContent, prefix string) time.Duration {
 	under := func(files []manifestedit.FileContent) []manifestedit.FileContent {
 		var out []manifestedit.FileContent
@@ -306,7 +306,8 @@ func timeRenderCheck(before, after []manifestedit.FileContent, prefix string) ti
 		return out
 	}
 	start := time.Now()
-	_ = manifestanalyzer.VerifyBatchRenders(under(before), under(after), nil, manifestanalyzer.VerifyOptions{})
+	_ = manifestanalyzer.VerifyBatchRenders(under(before), under(after), nil,
+		manifestanalyzer.RenderSources{}, manifestanalyzer.VerifyOptions{})
 	return time.Since(start)
 }
 

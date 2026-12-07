@@ -45,7 +45,7 @@ The numbers come from a 16-core devcontainer with nothing else running.
 
 ## Results
 
-| Apps | Files | Nodes | Edges | Build | Retained heap | Update, value edit | Update, deployer edit | Allocated per update | Settle | Today's check, whole tree | Today's check, one app |
+| Apps | Files | Nodes | Edges | Build | Retained heap | Update, value edit | Update, deployer edit | Allocated per update | Settle | Check before step 2, whole tree | Check before step 2, one app |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 10 | 98 | 548 | 1,522 | 70 ms | 3.4 MB | 4 ms | 5 ms | 5 MB | 12 µs | 71 ms | 5 ms |
 | 50 | 458 | 2,628 | 7,362 | 337 ms | 16.1 MB | 4 ms | 15 ms | 5 MB | 17 µs | 648 ms | 4 ms |
@@ -54,8 +54,8 @@ The numbers come from a 16-core devcontainer with nothing else running.
 | 2,222 | 20,006 | 115,572 | 324,474 | 26.6 s | 732 MB | 10 ms | 5.3 s | 17 MB | 53 µs | not run | 5 ms |
 
 The 10 to 200 rows were measured before two fixes, the 222 and 2,222 rows after them (see
-[memory](#memory)). Today's whole-tree check grows with the square of the folder and is not run past
-200 apps.
+[memory](#memory)). The whole-tree check before step 2 grows with the square of the folder and is
+not run past 200 apps.
 
 Before drawing by pieces, at 200 apps: a value edit took 130 ms, a deployer edit 199 ms, an update
 allocated 122 MB, and the graph retained 25 MB.
@@ -162,14 +162,17 @@ and differ only in what they find to take over.
   builds a renderer over the whole tree. The worker moves along one lineage, so this happens when
   a planned commit is dropped.
 
-## Against today's write path
+## Against the write path before step 2
 
 `VerifyBatchRenders` in
 [render_verify.go](../../../internal/manifestanalyzer/render_verify.go) runs on every flush that
-routes a write through a kustomization. It renders every render target of the `GitTarget`'s folder
-before and after the write, and writes the whole scan into a fresh filesystem for every root, so
-it grows with the square of the folder: 7.7 s for the whole repository as one `GitTarget` at 200
-apps, 4 ms for one app's folder. The graph's update is 4 ms either way. The comparison covers
+routes a write through a kustomization. Before step 2 it rendered every render target of the
+`GitTarget`'s folder before and after the write, and wrote the whole scan into a fresh filesystem
+for every root, so it grew with the square of the folder: 7.7 s for the whole repository as one
+`GitTarget` at 200 apps, 4 ms for one app's folder. Since step 2 it compares the roots `Settle`
+reaches and the roots that render an intent, from the renders the view and the candidate hold;
+`TestMeasureGraph` times the answer to a gap, every root of the folder through one renderer per
+tree, which the columns above predate. The graph's update is 4 ms either way. The comparison covers
 only the render check, not a complete flush, which also walks and scans the folder several times
 ([the plan, step 1](../dependency-graph-in-production.md#step-1-the-worker-owns-the-graph-and-the-writer-reads-through-it)).
 

@@ -104,6 +104,8 @@ func faultCases() []faultCase {
 			"a failed build that names a file the tree does not hold yet reads it once it is written"},
 		{[]string{faultEveryGapUnknown}, "a gap outside a target's builds leaves its read scope complete"},
 		{[]string{faultRootsIgnoreGaps}, "an edit that reaches a gap renders every root again"},
+		{[]string{faultSettledRootsIgnoreGaps},
+			"an edit whose settled walk reaches a gap is compared in every root of its GitTarget"},
 	}
 }
 

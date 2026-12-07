@@ -590,6 +590,12 @@ func (wb *writeBatch) stagedRender(ctx context.Context) func() {
 // stagedView is the view of the tree this batch would commit: the batch's view with its staged
 // buffers applied, a candidate the checkout's view never becomes.
 func (wb *writeBatch) stagedView() *treeView {
+	return &treeView{graph: wb.view.graph.Apply(wb.stagedChanges()), links: wb.view.links, unheld: wb.view.unheld}
+}
+
+// stagedChanges are the batch's staged buffers as changes to the view's tree: what this batch
+// would commit.
+func (wb *writeBatch) stagedChanges() []depgraph.FileChange {
 	var changes []depgraph.FileChange
 	for _, rel := range sortedBufferKeys(wb.buffers) {
 		buf := wb.buffers[rel]
@@ -601,7 +607,7 @@ func (wb *writeBatch) stagedView() *treeView {
 			changes = append(changes, depgraph.FileChange{Path: p, Content: buf.current})
 		}
 	}
-	return &treeView{graph: wb.view.graph.Apply(changes), links: wb.view.links, unheld: wb.view.unheld}
+	return changes
 }
 
 // stagedFiles splits the batch's tree into the scan's two views: the YAML files the store models,
@@ -1331,7 +1337,8 @@ func (wb *writeBatch) renderPrecondition() error {
 	verifyOptions := manifestanalyzer.VerifyOptions{
 		NamespaceSuppliedDownstream: wb.namespaces.declaresNamespaceFree(),
 	}
-	if err := manifestanalyzer.VerifyBatchRenders(before, wb.files(), wb.intents, verifyOptions); err != nil {
+	err := manifestanalyzer.VerifyBatchRenders(before, wb.files(), wb.intents, wb.renderSources(), verifyOptions)
+	if err != nil {
 		if errors.As(err, &refused) {
 			issues := make([]manifestanalyzer.AcceptanceIssue, 0, len(refused.Reasons))
 			for _, reason := range refused.Reasons {
@@ -1349,6 +1356,37 @@ func (wb *writeBatch) renderPrecondition() error {
 		return err
 	}
 	return nil
+}
+
+// renderSources is where the render check takes its builds, and which of the folder's roots it
+// compares: the view's builds before the write and the candidate's after it, compared in the roots
+// whose render Settle finds the write can change. A root the graph holds no render of in either
+// tree (a folder only another folder's overlay includes) is compared whatever the write touched,
+// and a gap the write reaches compares every root. The roots that render a governed intent are
+// added by the check itself (VerifyBatchRenders).
+func (wb *writeBatch) renderSources() manifestanalyzer.RenderSources {
+	if wb.committed == nil {
+		wb.committed = wb.stagedView()
+	}
+	before, after := wb.view.graph, wb.committed.graph
+	sources := manifestanalyzer.RenderSources{
+		Before: wb.view.builds(wb.renderBase, wb.ignored),
+		After:  wb.committed.builds(wb.renderBase, wb.ignored),
+	}
+	roots := depgraph.RootsSettled(before.ChangedNodes(wb.stagedChanges()), before, after)
+	if !roots.Complete() {
+		return sources
+	}
+	settled := make(map[string]struct{}, len(roots.Items))
+	for _, dir := range roots.Items {
+		settled[dir] = struct{}{}
+	}
+	sources.Reached = func(root string) bool {
+		dir := treeDir(wb.renderBase, root)
+		_, reached := settled[dir]
+		return reached || !before.HoldsRender(dir) || !after.HoldsRender(dir)
+	}
+	return sources
 }
 
 // intend records what one document of this flush must render to, so the oracle can tell a

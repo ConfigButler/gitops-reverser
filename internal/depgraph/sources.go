@@ -426,8 +426,11 @@ func (b *builder) buildReads(f *frag, dir, file, buildID, entry, field string) {
 // targetNode stands for whether a build is a render target: what includes it decides that, and
 // each object it renders is an output only while it is one.
 func targetNode(dir string) string {
-	return string(KindBuild) + ":" + dir + " (as a render target)"
+	return string(KindBuild) + ":" + dir + renderTargetSuffix
 }
+
+// renderTargetSuffix ends the node of a build's status as a render target.
+const renderTargetSuffix = " (as a render target)"
 
 // renderResult is everything one build produced: its objects with their origins, and what
 // kustomize read while building it.
