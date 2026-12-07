@@ -45,7 +45,8 @@ graph. An observation a decision needs becomes an input to the graph.
 | 5 | Which windows and appliers an incoming commit reaches | Built; findings open | #527 |
 | 6 | What a deployer substitutes, for the token fence | Built | #527 |
 
-Pull request #527 is stacked on #526. CI is green on both at their last code commit.
+Pull request #527 is stacked on #526. CI is green on #526 at its last code commit; #527's last
+code commit (6fafb5ce, the step 5 fixes) is in CI.
 
 ## Before the merges
 
@@ -123,10 +124,11 @@ Open items:
    an object an incoming commit adds. Give a commit's touch the identities of the objects its changed
    documents hold, and compare them with the window's objects.
 3. **The window pair model fails past 200 scenarios** at this branch's tip, before the fixes above:
-   at 400, seeds 217, 291, 304, 331 and 354. In four of them the inspection does not affect an
-   applier whose deployment the commits change, with a local commit beside the move. In seed 331 the
-   graph also leaves two web windows open that the reference closes. Each needs a look: a reference
-   that ignores the local commit, or a graph that misses a reach.
+   at 400, seeds 217, 291, 304, 331 and 354. In all five the inspection does not affect an applier
+   whose deployment the commits change (`web` in 217 and 331, `frontend` in the others). In seed 331
+   the graph also leaves two web windows open that the reference closes. A draw with a local commit
+   that deletes `web/two` beside a move that changes it fails the same way, which points at a
+   reference that ignores the local commit; each seed still needs a look before that is assumed.
 4. **What the flush reads of an applier's last apply is what this worker asked for.** The applied
    revision comes from the operations the worker requested, recorded on the claim. Until one
    succeeds, after a start or a failure, every flush of that applier closes every window. An apply
@@ -492,7 +494,8 @@ and in `flux-bootstrap` for a source two clusters declare differently. Five faul
 
 ### Step 5: incoming commits and appliers
 
-Built (#527). Two defects open ([before the merges](#527-windows-and-appliers)).
+Built (#527). The two defects the review found are fixed; findings open
+([before the merges](#527-windows-and-appliers)).
 
 Delivered:
 
@@ -551,7 +554,8 @@ Gate, met; the open findings are listed [before the merges](#527-windows-and-app
   flush that follows when the publication finds the move: over the replayed checkout and the tree
   before the move, every window an affected applier's apply overwrites or prunes closes. Every run
   must reach a pruned window (6 at the default 32 scenarios); leaving out the tree applied last
-  fails 6 of them.
+  fails 6 of them. A move that widens what an applier applies over a window has no floor: inside
+  one folder it means a window creating an object the move adds, which hits open item 2.
 - The worker's reference model, two-target profile: the applier is declared in the tree and applies
   team-a's folder, or the whole repository on even seeds, and pushes are reported through the queue.
   It reads the tree the applier applied last, which is unreadable while the commit was seen only
@@ -608,8 +612,8 @@ output model deploys in every described scenario and corpus mutation. Two faults
   with the graph: tests that share the graph's assumptions pass with the graph's mistakes.
 - **The window model.** Every set of windows the graph calls independent composes in every close
   order, and every window an incoming commit's appliers would overwrite closes: with shared
-  appliers, local commits, coalesced push notices, and (to add) moves the publication discovers,
-  with a scope that grows and an object that is pruned.
+  appliers, local commits, coalesced push notices, and moves the publication discovers, where the
+  flush must close what the apply prunes. A scope that grows waits for open item 2 of #527.
 - **The worker's reference model.** Decides dependence in its own terms. Where it mirrors a known
   bug, the bug is listed [after the merges](#after-the-merges), not taken as safe.
 - **Faults.** Every rule has a fault the tests catch.
