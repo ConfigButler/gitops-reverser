@@ -108,6 +108,19 @@ dump_cluster_dns_diagnostics() {
         >&2 || true
 }
 
+# manager_logged reports whether the manager's current pod logged a line holding the
+# fixed string $1; the remaining arguments narrow the kubectl logs read. The whole log
+# is read before it is searched: piping kubectl into `grep -q` ends grep at the first
+# match, kubectl then dies of SIGPIPE while it is still writing a long log, and
+# pipefail turns the match into a failure. That made the warm-up report "never logged"
+# for a manager that had logged it.
+manager_logged() {
+    local needle="$1" logs
+    shift
+    logs="$(kubectl --context "${CTX}" -n "${NAMESPACE}" logs "${MANAGER_DEPLOY}" "$@" 2>/dev/null)" || return 1
+    grep -qF -- "${needle}" <<<"${logs}"
+}
+
 # warmup_audit_path drives a throwaway audited write on every iteration and waits
 # until the manager logs that it received an audit request. The kube-apiserver audit
 # webhook reconnects to the freshly restarted manager with backoff, so the first
@@ -115,8 +128,7 @@ dump_cluster_dns_diagnostics() {
 # Logs are read from the deployment's current pod (not a label selector) so a stale
 # terminating pod from before the restart cannot produce a false-positive match.
 warmup_audit_path() {
-    if kubectl --context "${CTX}" -n "${NAMESPACE}" logs "${MANAGER_DEPLOY}" \
-        --since=10m 2>/dev/null | grep -q "watch-first configured-author mode enabled"; then
+    if manager_logged "watch-first configured-author mode enabled" --since=10m; then
         echo "✅ Watch-first configured-author mode detected — audit warmup not required"
         return 0
     fi
@@ -131,8 +143,7 @@ warmup_audit_path() {
         # A fresh audited update each iteration keeps the webhook retrying.
         kubectl --context "${CTX}" -n "${WARMUP_NS}" annotate configmap audit-warmup \
             "gitops-reverser.io/ping=$(date +%s%N)" --overwrite >/dev/null 2>&1 || true
-        if kubectl --context "${CTX}" -n "${NAMESPACE}" logs "${MANAGER_DEPLOY}" \
-            --tail=-1 2>/dev/null | grep -q "Received first audit request"; then
+        if manager_logged "Received first audit request" --tail=-1; then
             echo "✅ Audit pipeline live — manager is receiving audit requests"
             return 0
         fi

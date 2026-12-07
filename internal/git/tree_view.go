@@ -311,8 +311,10 @@ func (v *treeView) readScope(base string, specFiles []manifestedit.FileContent) 
 }
 
 // builds is the view's builds, anchored at renderBase, for a store keyed relative to it. A build
-// that reads an ignored file fails, naming it: the operator never reads a file its
-// GitTarget's .gittargetignore excludes, so a build that needs one is one it cannot reason about.
+// that reads an ignored file fails, naming it: the scan never reads a file its GitTarget's
+// .gittargetignore excludes, so a build that needs one is one the writer cannot reason about. The
+// graph holds the file's content all the same, so its whole-tree reader count includes that build
+// (docs/spec/gitpath-foreign-content-stringency.md §4).
 func (v *treeView) builds(renderBase string, ignored func(file string) bool) manifestanalyzer.Builds {
 	return manifestanalyzer.BuildsUnder(renderBase, func(dir string) ([]manifestanalyzer.RenderedEvidence, error) {
 		r := v.graph.Render(dir)

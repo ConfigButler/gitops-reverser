@@ -208,6 +208,8 @@ Delivered:
   anywhere) would have refused every write in a repository holding one remote base.
 - **A build that reads an ignored file fails**, naming it: the scan leaves out what
   `.gittargetignore` excludes, and the store's builds read the whole tree, so they must agree.
+  The graph still holds the ignored file's content, so a build that reads it counts as a reader;
+  "never read" means never scanned, planned or written (the spec's §4 says so).
 - **Image names are attributed per build.** Whether the dye may trace an `images:` entry's
   `newName` is decided from the entries of the kustomizations the build reads, so a rename chain
   in another folder no longer stops this folder's attribution.

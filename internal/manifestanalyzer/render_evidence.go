@@ -132,8 +132,10 @@ type RenderedEvidence struct {
 	// TransformedBy lists, innermost base first, which kustomization file configured which
 	// builtin transformer that touched the object.
 	TransformedBy []Transformation
-	// Overrides says which images: and replicas: entries supply the object's values. Nil when
-	// the build has none, or when the dyed render could not attribute them.
+	// Overrides is the object's render, and which images: and replicas: entries supply its
+	// values. A build with no entries still carries the render, naming no entry. Nil for an
+	// object with no source document (GeneratedBy), and for every object of a build the dyed
+	// render could not attribute: the dyed build failed, or its objects did not align.
 	Overrides *RenderedOverrides
 }
 
@@ -291,8 +293,9 @@ func (r *TreeRenderer) Render(dir string) ([]RenderedEvidence, error) {
 }
 
 // attributed is the evidence of a plain build of dir, with the images: and replicas: values the
-// dyed build attributes. Each object carries its render; a build that reads no dyed kustomization
-// is not built again, and its objects carry no entry.
+// dyed build attributes. Each object with a source document carries its render, unless the dyed
+// build fails or does not align, when none does; a build that reads no dyed kustomization is not
+// built again, and its objects carry their render and name no entry.
 //
 // Whether an entry's newName is attributed is decided per build, from the images: entries of the
 // kustomizations it read: dyeing names is unsafe only where one of them renames to a name another

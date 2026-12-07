@@ -214,6 +214,13 @@ lives at the GitTarget path root and lists patterns the operator must **never re
 managed KRM, it is not classified, and it cannot trigger a foreign-content refusal. It is, from the
 operator's point of view, simply not there.
 
+"Never read" governs what the operator makes of the file, not which bytes it holds. The checkout holds
+the whole branch, and the write path's dependency graph (`internal/depgraph`) holds the content of every
+file in the tree, ignored ones included, so that it can count every build that reads a file. An ignored
+file is never scanned, classified, planned, edited or written. A build of the GitTarget that reads one
+fails, naming it, and the folder is refused, as it was when the renderer saw only the scanned files: the
+operator does not reason about a render that depends on a file it was told to leave alone.
+
 ```gitignore
 # <spec.path>/.gittargetignore  — same syntax as .gitignore
 # Files matching these patterns are NEVER read by the operator, even if they are YAML.

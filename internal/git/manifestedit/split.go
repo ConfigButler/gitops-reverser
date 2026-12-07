@@ -27,12 +27,19 @@ func splitDocuments(content string) []rawDoc {
 	inBlock := false
 	blockIndent := 0
 
-	addBody := func(line string) { cur.body += line }
+	// A document's body is the run of lines between two separators, so it is a slice of content,
+	// never a copy: building it line by line costs the square of a large file's size.
+	pos, bodyStart := 0, 0
+	closeDoc := func() rawDoc {
+		cur.body = content[bodyStart:pos]
+		return cur
+	}
 
 	for _, line := range lines {
+		lineStart := pos
+		pos += len(line)
 		if inBlock {
 			if isBlankLine(line) || leadingSpaces(line) > blockIndent {
-				addBody(line)
 				continue
 			}
 			inBlock = false // less indented: the block ended; reprocess this line
@@ -41,12 +48,16 @@ func splitDocuments(content string) []rawDoc {
 		if isSeparatorLine(line) {
 			// A separator with nothing at all before it just opens the first
 			// document; it does not create a spurious empty document 0.
-			if len(docs) == 0 && cur.sep == "" && cur.body == "" {
+			if len(docs) == 0 && cur.sep == "" && lineStart == bodyStart {
 				cur.sep = line
+				bodyStart = pos
 				continue
 			}
-			docs = append(docs, cur)
+			pos = lineStart
+			docs = append(docs, closeDoc())
+			pos += len(line)
 			cur = rawDoc{sep: line}
+			bodyStart = pos
 			continue
 		}
 
@@ -54,10 +65,9 @@ func splitDocuments(content string) []rawDoc {
 			inBlock = true
 			blockIndent = ind
 		}
-		addBody(line)
 	}
 
-	docs = append(docs, cur)
+	docs = append(docs, closeDoc())
 	return docs
 }
 

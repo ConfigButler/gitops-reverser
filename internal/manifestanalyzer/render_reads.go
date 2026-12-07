@@ -43,10 +43,12 @@ func (r *TreeRenderer) ReadsWith(dir string, replace map[string][]byte) (BuildRe
 }
 
 // RenderRecorded is Render and Reads in one build: the plain build runs over the recording
-// filesystem, so a caller that needs both pays for one build, and the dyed one Render adds. Every
-// object with a source document carries its render in Overrides. A build that read none of the
-// kustomizations the dye rewrites is not dyed again: it would read the same bytes and render the
-// same objects, so its Overrides name no entry.
+// filesystem, so a caller that needs both pays for one build, and the dyed one Render adds. An
+// object with a source document carries its render in Overrides when the build can be attributed;
+// a dyed build that fails, or renders objects that do not align with the plain build's, attributes
+// nothing, and every object's Overrides is nil. A build that read none of the kustomizations the
+// dye rewrites is not dyed again: it would read the same bytes and render the same objects, so
+// its Overrides carry the render and name no entry.
 func (r *TreeRenderer) RenderRecorded(dir string) ([]RenderedEvidence, BuildReads, error) {
 	objects, reads, err := r.plainTree().recorded(dir)
 	if err != nil {
