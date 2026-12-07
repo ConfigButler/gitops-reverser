@@ -181,6 +181,45 @@ func TestApply_ChangesThatNameABlob(t *testing.T) {
 		"once the blob reads, the graph is the one New builds over its content")
 }
 
+// ChangedNodes reads a change that names only a blob as Apply does: an edit of one document of a
+// file holding two names that document, not the file and its other document. A blob it cannot
+// read leaves nothing to compare, so the file and both documents change.
+func TestChangedNodes_ChangesThatNameABlob(t *testing.T) {
+	tree := queryTree()
+	const apps = "clusters/staging/apps.yaml"
+	edited := queryDeployer("web-staging", "./apps/web/staging", "") + "---\n" +
+		queryDeployer("api", "./apps/api", "      region: eu\n")
+	opts := queryOptions()
+	opts.Read = func(blob string) ([]byte, error) {
+		if blob != "blob-edited" {
+			return nil, fmt.Errorf("blob %s is not in the store", blob)
+		}
+		return []byte(edited), nil
+	}
+	g := New(coverageFiles(tree), opts)
+
+	byContent := g.ChangedNodes([]FileChange{{Path: apps, Content: []byte(edited)}})
+	assert.Equal(t, byContent, g.ChangedNodes([]FileChange{{Path: apps, Blob: "blob-edited"}}))
+	assert.NotContains(t, byContent, "file:"+apps, "the documents changed, not the file")
+	var docs []string
+	for _, id := range byContent {
+		if strings.HasPrefix(id, "doc:"+apps+"#") {
+			docs = append(docs, id)
+		}
+	}
+	require.Len(t, docs, 1, "only the api deployer changed")
+	assert.Contains(t, docs[0], "/api")
+
+	unread := g.ChangedNodes([]FileChange{{Path: apps, Blob: "blob-missing"}})
+	assert.Contains(t, unread, "file:"+apps)
+	assert.Subset(t, unread, byContent)
+	for _, id := range g.ChangedNodes([]FileChange{{Path: apps, Removed: true}}) {
+		if strings.HasPrefix(id, "doc:") {
+			assert.Contains(t, unread, id, "every document the file held")
+		}
+	}
+}
+
 // The reader is an option like the others: a graph given one by WithOptions reads the blobs of the
 // changes that follow, and is otherwise the graph it was.
 func TestWithOptions_ANewReader(t *testing.T) {

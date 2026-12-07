@@ -66,8 +66,12 @@ type State struct {
 	// Files are the files this revision wrote: every file of the tree the graph has a node for, and
 	// every file a commit changed. A removed file is null; a file the graph does not read is
 	// listed without its content.
-	Files  map[string]*string `json:"files"`
-	Commit *Commit            `json:"commit,omitempty"`
+	Files map[string]*string `json:"files"`
+	// NewlyRead are the files the commit left as they were that its graph reads and the graph
+	// before did not, such as a file a new generator names: no revision before showed their
+	// content.
+	NewlyRead map[string]*string `json:"newlyRead,omitempty"`
+	Commit    *Commit            `json:"commit,omitempty"`
 }
 
 // Commit is what one commit did to the graph.
@@ -140,30 +144,15 @@ const fileNode = string(depgraph.KindFile) + ":"
 const notRead = "(the graph does not read this file)"
 
 // CommitState is the revision a commit makes: the graph after it, with what it removed from the
-// graph before, the files it wrote, and what it reaches. after must be the graph of before's tree
-// with changes applied.
+// graph before, the files it wrote, the files its graph starts to read, and what it reaches. after
+// must be the graph of before's tree with changes applied.
 func CommitState(before, after *depgraph.Graph, changes []depgraph.FileChange, label string) State {
 	st := graphState(after)
 	st.Label = label
 	st.RemovedNodes, st.RemovedEdges = removed(before, after)
-	content := map[string][]byte{}
-	for _, f := range after.Files() {
-		content[f.Path] = f.Content
-	}
-	st.Files = map[string]*string{}
-	nodes := after.Nodes()
-	for _, c := range changes {
-		switch _, read := nodes[fileNode+c.Path]; {
-		case c.Removed:
-			st.Files[c.Path] = nil
-		case read:
-			st.Files[c.Path] = Text(content[c.Path])
-		default:
-			s := notRead
-			st.Files[c.Path] = &s
-		}
-	}
-	changed := before.ChangedNodes(changes)
+	var resolved []depgraph.FileChange
+	st.Files, st.NewlyRead, resolved = commitFiles(before, after, changes)
+	changed := before.ChangedNodes(resolved)
 	reached, settled, gaps := depgraph.Settle(changed, before, after)
 	var reasons []string
 	for _, gap := range gaps {
@@ -177,6 +166,50 @@ func CommitState(before, after *depgraph.Graph, changes []depgraph.FileChange, l
 			ObjectsTransformed: w.ObjectsTransformed, Drawn: w.Drawn},
 	}
 	return st
+}
+
+// commitFiles is what a commit's revision shows of its files: the files it wrote, and the files it
+// left as they were that the graph after reads and the graph before did not. It returns those
+// two, and the changes with the content the graph after read from their blobs, so ChangedNodes
+// need not read them a second time.
+func commitFiles(
+	before, after *depgraph.Graph, changes []depgraph.FileChange,
+) (map[string]*string, map[string]*string, []depgraph.FileChange) {
+	content := map[string][]byte{}
+	for _, f := range after.Files() {
+		content[f.Path] = f.Content
+	}
+	written := map[string]*string{}
+	nodes := after.Nodes()
+	resolved := make([]depgraph.FileChange, 0, len(changes))
+	for _, c := range changes {
+		switch _, read := nodes[fileNode+c.Path]; {
+		case c.Removed:
+			written[c.Path] = nil
+		case read:
+			written[c.Path] = Text(content[c.Path])
+		default:
+			s := notRead
+			written[c.Path] = &s
+		}
+		if !c.Removed && c.Content == nil {
+			c.Content = content[c.Path]
+		}
+		resolved = append(resolved, c)
+	}
+	var newlyRead map[string]*string
+	wasRead := before.Nodes()
+	for _, f := range after.Files() {
+		_, read := nodes[fileNode+f.Path]
+		_, readBefore := wasRead[fileNode+f.Path]
+		if _, ok := written[f.Path]; read && !readBefore && !ok {
+			if newlyRead == nil {
+				newlyRead = map[string]*string{}
+			}
+			newlyRead[f.Path] = Text(f.Content)
+		}
+	}
+	return written, newlyRead, resolved
 }
 
 func graphState(g *depgraph.Graph) State {

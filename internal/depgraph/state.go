@@ -81,21 +81,31 @@ func newFileEntry(content []byte) fileEntry {
 
 // entryOf is the file a change leaves: its content as given, or read from its blob.
 func entryOf(c FileChange, read func(string) ([]byte, error)) fileEntry {
-	if c.Content == nil && c.Blob != "" {
-		if read == nil {
-			return unreadEntry(c.Blob, "no reader for blob "+c.Blob)
-		}
-		content, err := read(c.Blob)
-		if err != nil {
-			return unreadEntry(c.Blob, err.Error())
-		}
-		c.Content = content
+	content, unread := contentOf(c, read)
+	if unread != "" {
+		return unreadEntry(c.Blob, unread)
 	}
-	e := newFileEntry(c.Content)
+	e := newFileEntry(content)
 	if c.Blob != "" {
 		e.sum, e.blob = "blob:"+c.Blob, c.Blob
 	}
 	return e
+}
+
+// contentOf is the content a change leaves: as given, or read from its blob. unread says why a
+// blob could not be read; the content is then nil.
+func contentOf(c FileChange, read func(string) ([]byte, error)) ([]byte, string) {
+	if c.Content != nil || c.Blob == "" {
+		return c.Content, ""
+	}
+	if read == nil {
+		return nil, "no reader for blob " + c.Blob
+	}
+	content, err := read(c.Blob)
+	if err != nil {
+		return nil, err.Error()
+	}
+	return content, ""
 }
 
 // unreadEntry is a file whose blob could not be read. Its identity is not the blob's: once the

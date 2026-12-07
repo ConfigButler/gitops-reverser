@@ -190,8 +190,8 @@ type Options struct {
 	// Targets are the GitTargets that read folders of this tree.
 	Targets []Target
 	// Read returns the content of a blob, for a FileChange that names one instead of carrying its
-	// content. It is called only for the files a change adds or edits. Nil reads nothing: such a
-	// change must carry its content.
+	// content. Apply and ChangedNodes call it only for the files a change adds or edits. Nil
+	// reads nothing: such a change must carry its content.
 	Read func(blob string) ([]byte, error)
 }
 

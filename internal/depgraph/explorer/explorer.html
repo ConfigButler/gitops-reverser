@@ -135,10 +135,14 @@ function label(id, kind) {
   return tail(key);
 }
 
-// filesAt is the tree of a revision: the first state's files with each commit's laid over them.
+// filesAt is the tree of a revision: the first state's files with each commit's laid over them,
+// and the files a commit's graph reads for the first time.
 function filesAt(g, upto) {
   const out = {};
-  for (let i = 0; i <= upto; i++) for (const [p, c] of Object.entries(g.states[i].files || {})) { if (c === null) delete out[p]; else out[p] = c; }
+  for (let i = 0; i <= upto; i++) {
+    Object.assign(out, g.states[i].newlyRead || {});
+    for (const [p, c] of Object.entries(g.states[i].files || {})) { if (c === null) delete out[p]; else out[p] = c; }
+  }
   return out;
 }
 
@@ -234,7 +238,7 @@ function panel(nUp, nDown) {
     h.push(`<div class="figs"><div><b>${v.st.nodes.length}</b><span>nodes</span></div><div><b>${v.st.edges.length}</b><span>edges</span></div><div><b>${(v.st.gaps || []).length}</b><span>gaps</span></div></div>`);
     if (v.cm) {
       const c = v.cm, md = c.model, extra = md ? md.rechecked.filter(o => !md.changed.includes(o)) : [];
-      h.push(`<h3>${esc(v.st.label)}: what it touched</h3><ul class="list">${Object.entries(v.st.files).map(([p, s]) => `<li class="id">${s === null ? "deleted " : "wrote "}<span class="link" data-go="file:${esc(p)}">${esc(p)}</span></li>`).join("")}</ul>`);
+      h.push(`<h3>${esc(v.st.label)}: what it touched</h3><ul class="list">${Object.entries(v.st.files).map(([p, s]) => `<li class="id">${s === null ? "deleted " : "wrote "}<span class="link" data-go="file:${esc(p)}">${esc(p)}</span></li>`).join("")}${Object.keys(v.st.newlyRead || {}).map(p => `<li class="id">now reads <span class="link" data-go="file:${esc(p)}">${esc(p)}</span></li>`).join("")}</ul>`);
       if (md) {
         h.push(`<p style="margin-top:8px">Class <span class="class">${esc(md.class)}</span>: ${esc({exact: "Settle reached exactly what changed.", widened: "Settle re-checks some outputs that did not change.", fallback: "the commit reaches a gap the tree had: the caller falls back.", breaks: "the commit opens a gap.", none: "nothing changed and nothing is re-checked."}[md.class] || "")}</p>`);
         h.push(`<div class="figs"><div><b>${md.changed.length}</b><span>outputs changed</span></div><div><b>${extra.length}</b><span>re-checked, unchanged</span></div><div><b>${md.missed.length}</b><span>missed</span></div></div>`);

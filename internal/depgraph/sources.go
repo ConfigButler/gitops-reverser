@@ -140,6 +140,9 @@ func documentBodies(content []byte) [][]byte {
 //     reader of a directory's membership (a GitTarget, a Flux path without a kustomization,
 //     an Argo CD directory source or generator) is reached;
 //   - for every changed file, the subtree of every directory above it (subtreeNode).
+//
+// A change that names only a blob is read through Options.Read, as Apply reads it. A blob that
+// cannot be read leaves no content to compare: the file and every document it held change.
 func (g *Graph) ChangedNodes(changes []FileChange) []string {
 	set := map[string]struct{}{}
 	for _, c := range g.effective(changes) {
@@ -147,7 +150,7 @@ func (g *Graph) ChangedNodes(changes []FileChange) []string {
 		before := entry.content
 		var after []byte
 		if !c.Removed {
-			after = c.Content
+			after, _ = contentOf(c, g.st.opts.Read)
 		}
 		addChangedFile(set, c.Path, before, after, existed == c.Removed)
 	}

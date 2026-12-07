@@ -32,11 +32,14 @@ func configMap(color string) string {
 	return "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: web\ndata:\n  color: " + color + "\n"
 }
 
-// history is a repository's commits, each the whole tree it leaves, oldest first.
-var history = []struct {
+// commit is one commit of a test repository: its message and the whole tree it leaves.
+type commit struct {
 	message string
 	tree    map[string]string
-}{
+}
+
+// history is a repository's commits, oldest first.
+var history = []commit{
 	{"base", map[string]string{
 		"apps/web/base/kustomization.yaml": kustomization + "resources: [config.yaml]\n",
 		"apps/web/base/config.yaml":        configMap("blue"),
@@ -56,7 +59,11 @@ var history = []struct {
 
 // gitRepo commits every entry of history to a new repository with an origin remote, and returns
 // its directory.
-func gitRepo(t *testing.T) string {
+func gitRepo(t *testing.T) string { return gitRepoOf(t, history) }
+
+// gitRepoOf commits each of commits to a new repository with an origin remote, and returns its
+// directory.
+func gitRepoOf(t *testing.T, commits []commit) string {
 	t.Helper()
 	dir := t.TempDir()
 	repo, err := gogit.PlainInit(dir, false)
@@ -67,7 +74,7 @@ func gitRepo(t *testing.T) string {
 	wt, err := repo.Worktree()
 	require.NoError(t, err)
 	written := map[string]bool{}
-	for i, c := range history {
+	for i, c := range commits {
 		for p := range written {
 			if _, kept := c.tree[p]; !kept {
 				_, err := wt.Remove(p)
@@ -124,7 +131,8 @@ func TestFromGit_StepsThroughTheHistory(t *testing.T) {
 	green := states[1].Commit
 	require.NotNil(t, green)
 	assert.Equal(t, map[string]*string{"apps/web/base/config.yaml": Text([]byte(configMap("green")))}, states[1].Files)
-	assert.Contains(t, green.ChangedNodes, "file:apps/web/base/config.yaml")
+	assert.Contains(t, green.ChangedNodes, "doc:apps/web/base/config.yaml#ConfigMap/web")
+	assert.NotContains(t, green.ChangedNodes, "file:apps/web/base/config.yaml", "the document changed")
 	assert.Contains(t, green.Reached, "rendered:apps/web/base|ConfigMap||web")
 	assert.Equal(t, 1, green.Work.FilesParsed, "Apply parses only the file the commit changed")
 	assert.Nil(t, green.Model)
@@ -134,6 +142,59 @@ func TestFromGit_StepsThroughTheHistory(t *testing.T) {
 	assert.Contains(t, overlay.Files, "README.md")
 	assert.Contains(t, overlay.RemovedNodes, [2]string{"build:apps/web/base (as a render target)", "build"},
 		"the base stops being a render target once the overlay includes it")
+}
+
+// A commit reads as a Git diff names it, by blob. An edit of one document of a file holding two
+// starts at that document, not at the file or its other document; and a file the commit left
+// alone that its graph starts to read, such as the input of a new generator, comes with its
+// content, which no revision before showed.
+func TestFromGit_ACommitReadByBlob(t *testing.T) {
+	const generated = kustomization + "resources: [config.yaml]\n" +
+		"configMapGenerator:\n- name: value\n  files: [value.txt]\n"
+	two := func(alpha, beta string) string {
+		return strings.ReplaceAll(configMap(alpha), "name: web", "name: alpha") + "---\n" +
+			strings.ReplaceAll(configMap(beta), "name: web", "name: beta")
+	}
+	dir := gitRepoOf(t, []commit{
+		{"base", map[string]string{
+			"app/kustomization.yaml": kustomization + "resources: [config.yaml]\n",
+			"app/config.yaml":        two("blue", "blue"),
+			"app/value.txt":          "forty-two\n",
+		}},
+		{"paint alpha green", map[string]string{
+			"app/kustomization.yaml": kustomization + "resources: [config.yaml]\n",
+			"app/config.yaml":        two("green", "blue"),
+			"app/value.txt":          "forty-two\n",
+		}},
+		{"generate from value.txt", map[string]string{
+			"app/kustomization.yaml": generated,
+			"app/config.yaml":        two("green", "blue"),
+			"app/value.txt":          "forty-two\n",
+		}},
+	})
+	data, err := FromGit(dir, GitOptions{Commits: 2})
+	require.NoError(t, err)
+	states := data.Graphs[0].States
+	require.Len(t, states, 3)
+	assert.NotContains(t, states[0].Files, "app/value.txt", "nothing reads value.txt yet")
+
+	painted := states[1].Commit
+	require.NotNil(t, painted)
+	var docs []string
+	for _, id := range painted.ChangedNodes {
+		if strings.HasPrefix(id, "doc:") {
+			docs = append(docs, id)
+		}
+	}
+	require.Len(t, docs, 1, "only alpha changed: %v", painted.ChangedNodes)
+	assert.Contains(t, docs[0], "alpha")
+	assert.NotContains(t, painted.ChangedNodes, "file:app/config.yaml", "the file kept its documents")
+	assert.Empty(t, states[1].NewlyRead)
+
+	generator := states[2]
+	assert.Contains(t, generator.Nodes, [2]string{"file:app/value.txt", "file"})
+	assert.Equal(t, map[string]*string{"app/value.txt": Text([]byte("forty-two\n"))}, generator.NewlyRead)
+	assert.NotContains(t, generator.Files, "app/value.txt", "the commit did not write it")
 }
 
 // Fewer commits than asked for start from the root commit's tree; options the caller names win
