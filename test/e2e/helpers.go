@@ -310,14 +310,22 @@ func createGitTargetWithOptions(
 	generateWhenMissing bool,
 	commit gitTargetCommitOptions,
 ) {
-	applyGitTarget(name, namespace, providerName, path, branch, "", encryptionSecretName, generateWhenMissing, commit)
+	applyGitTarget(name, namespace, providerName, path, branch, "", encryptionSecretName, generateWhenMissing, commit,
+		nil)
+}
+
+// createGitTargetIgnoring is createGitTarget with spec.ignoredFiles, set from the start: a folder its
+// patterns accept is never refused on the way.
+func createGitTargetIgnoring(name, namespace, providerName, path, branch string, ignoredFiles []string) {
+	applyGitTarget(name, namespace, providerName, path, branch, "", e2eEncryptionRefName, false,
+		gitTargetCommitOptions{Window: e2eCommitWindow}, ignoredFiles)
 }
 
 // createGitTargetWithParentBranch is createGitTarget whose GitBranch has spec.parentBranch; empty
 // omits it.
 func createGitTargetWithParentBranch(name, namespace, providerName, path, branch, parentBranch string) {
 	applyGitTarget(name, namespace, providerName, path, branch, parentBranch,
-		e2eEncryptionRefName, false, gitTargetCommitOptions{Window: e2eCommitWindow})
+		e2eEncryptionRefName, false, gitTargetCommitOptions{Window: e2eCommitWindow}, nil)
 }
 
 // e2eKubeProviderName is the KubeProvider every install path renders in the operator's namespace,
@@ -344,6 +352,7 @@ func applyGitTarget(
 	encryptionSecretName string,
 	generateWhenMissing bool,
 	commit gitTargetCommitOptions,
+	ignoredFiles []string,
 ) {
 	By(fmt.Sprintf("creating GitTarget '%s' in ns '%s' on GitBranch '%s' with path '%s'",
 		name, namespace, gitBranchName(providerName, branch), path))
@@ -363,6 +372,7 @@ func applyGitTarget(
 		LiveTemplate         string
 		ReconcileTemplate    string
 		KubeProviderRef      string
+		IgnoredFiles         []string
 	}{
 		Name:                 name,
 		Namespace:            namespace,
@@ -378,6 +388,7 @@ func applyGitTarget(
 		LiveTemplate:         commit.LiveTemplate,
 		ReconcileTemplate:    commit.ReconcileTemplate,
 		KubeProviderRef:      localKubeProviderRef(),
+		IgnoredFiles:         ignoredFiles,
 	}
 
 	err := applyFromTemplate("test/e2e/templates/gittarget.tmpl", data, namespace)

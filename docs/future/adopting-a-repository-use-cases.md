@@ -65,9 +65,10 @@ holds manifests, a `scripts/` folder and a `Makefile`.
       - Makefile
   ```
 
-  The folder is accepted with no commit to it. A `README.md`, `LICENSE` or `.gitignore` needs no
-  line. The operator's first commit holds what it mirrors, with the bootstrap files the folder
-  lacks: `README.md`, and `.sops.yaml` when the `GitTarget` encrypts.
+  The folder is accepted with no commit to it. Markdown, a `LICENSE` or a `.gitignore` needs no
+  line: default patterns, read before the list, ignore them (R12). The operator's first commit holds
+  what it mirrors, with the bootstrap files the folder lacks: `README.md`, and `.sops.yaml` when the
+  `GitTarget` encrypts.
 
 ### R2. A folder holds manifests beside a Helm chart
 
@@ -109,8 +110,8 @@ holds manifests, a `scripts/` folder and a `Makefile`.
 `apps/web` is an Argo CD directory source holding `deployment.json`.
 
 - **Today:** refused as a foreign file.
-- **After #532:** still refused, with the fix in the message: rewrite it as YAML, or name it in
-  `spec.ignoredFiles`. Refusing it keeps JSON support an addition that breaks nobody.
+- **After #532:** still refused, with the fix in the message: remove it, which rewriting it as YAML
+  does, or name it in `spec.ignoredFiles`. Refusing it keeps JSON support an addition that breaks nobody.
 - **Later:** `deployment.json` is a manifest. An edit of the Deployment in the cluster is
   written back into `deployment.json`, as JSON, with its key order and indent. A new object beside
   it is written as YAML.
@@ -191,6 +192,8 @@ The team keeps ConfigMap `shop/feature-flags` in `feature-flags.yaml` and edits 
 - **With `feature-flags.yaml` in `spec.ignoredFiles`:** the file is never managed, so no resync
   removes it, and the object is never watched, so nothing is written or refused. This is the
   supported way to keep a manifest by hand: leave the object out, and the file.
+- **With the pattern and without the `objectSelector`:** the object is still watched, and its first
+  resync is refused as a second copy, naming `feature-flags.yaml` (R4).
 - **Under the default prune mode, `OnEvent`,** a resync removes nothing, so the file survives
   without the pattern. It is still managed, though: if the object ever gains the label and later
   loses it, the operator mirrors that as a delete and removes the file. Name it in
@@ -252,6 +255,36 @@ take seconds. Meanwhile Alice edits a Deployment.
   found in any type. That fails the whole `GitTarget` at once, as today: the folder no longer
   renders what the cluster runs, and no write is trusted until a fresh measurement of every type.
 
+### R12. A team manages what the defaults ignore
+
+`apps/site` holds manifests, `LICENSE`, `docs/guide.md` and `docs/faq.md`. A later feature of the
+operator, or a team's own `configMapGenerator`, wants the Markdown as a website's ConfigMap.
+
+- **After #532:** default patterns are read before `spec.ignoredFiles`: `*.md`, `*.markdown`,
+  `LICENSE`, `COPYING`, `NOTICE`, `.gitignore`, `.gitattributes`, `.gitkeep` and similar. The folder
+  is accepted with no line, and the operator never reads those files. The operator's own
+  `README.md`, `.sops.yaml` and `kustomization.yaml` are never ignored, whatever the patterns say.
+- **Taking a default back:** a later line overrides an earlier one, as in any `.gitignore`. To take
+  one file back, name it:
+
+  ```yaml
+  spec:
+    path: apps/site
+    ignoredFiles:
+      - "!docs/guide.md"
+  ```
+
+  `docs/guide.md` is then read like any other file of the folder, so a `configMapGenerator` may read
+  it as an input, as it may read any other file the folder holds. `!*.md` takes
+  every Markdown file back at once; then a Markdown file nothing reads is a file of no known type,
+  and refuses the folder, naming it.
+- **What a build that reads an ignored file sees:** a `configMapGenerator` that reads
+  `docs/guide.md` while the default still ignores it refuses the folder, naming the default pattern
+  and the line that takes the file back.
+- **Why defaults, and not a schema default on the field:** a schema default is replaced when the
+  field is set, so a team adding `scripts/` would suddenly find its other Markdown refused. An entry
+  that repeats a default is harmless.
+
 ## What a refusal looks like
 
 Every refusal names the file or object, says what conflicts, and gives the fix. The `GitTarget`
@@ -260,18 +293,19 @@ refusals of the folder rule, after #532:
 
 | Refusal | Example message | Fix |
 | --- | --- | --- |
-| YAML that holds no manifest | `deployments/dev.yaml: holds no Kubernetes object; remove it, or name it in spec.ignoredFiles` | Remove the file, or list it |
-| A file of an unknown type | `deploy.sh: not a manifest, chart or known file; remove it, or name it in spec.ignoredFiles` | Remove the file, or list it |
-| A `.jsonnet` file | `app.jsonnet: Argo CD evaluates Jsonnet, which the operator cannot model; remove it, or name it in spec.ignoredFiles` | Move it out of the folder, or list it |
-| A second copy, in an ignored file | `Pod default/pod-x is declared in legacy-old.yaml, which spec.ignoredFiles names; remove the pattern so the operator owns the file, or leave the object out with the WatchRule's objectSelector` | One of the two |
-| A second copy, in an ignored JSON file | `ConfigMap shop/settings is declared in settings.json, which spec.ignoredFiles names; the operator does not manage JSON yet: rewrite it as YAML, or leave the object out with the WatchRule's objectSelector` | One of the two |
-| A chart at the folder root | `Chart.yaml: Argo CD renders this folder as a Helm chart; point the GitTarget at a folder beside the chart` | Change `spec.path` |
-| A write into a chart | `chart/templates/api.yaml: inside chart chart/, which the operator never writes` | Leave the object out with the `objectSelector` |
-| A pattern over a written path | `default/pods/pod-x.yaml: the operator writes this path, and spec.ignoredFiles entry "default/" hides it` | Narrow the pattern |
+| YAML that holds no manifest | `deployments/dev.yaml: YAML that holds no Kubernetes object; remove it, or name it in spec.ignoredFiles` | Remove the file, or list it |
+| A file of an unknown type, `.json` and `.jsonnet` included | `foreign file deploy.sh is not a managed manifest; remove it or name it in spec.ignoredFiles` | Remove the file, or list it |
+| Markdown a `!*.md` entry took back | `foreign file docs/guide.md is not a managed manifest; remove it or name it in spec.ignoredFiles` | Narrow the entry to the files something reads (R12) |
+| A build that reads a file a default pattern ignores | `build . reads docs/guide.md, which the default ignore pattern "*.md" (a spec.ignoredFiles entry "!docs/guide.md" takes it back) excludes: an ignored file is never read` | Add the entry |
+| A second copy, in an ignored file | `Pod default/pod-x is declared in legacy-old.yaml, which spec.ignoredFiles entry "legacy-*.yaml" ignores; writing it to default/pods/pod-x.yaml would put a second copy in the folder's build: remove the pattern so the operator owns the file, or leave the object out with the WatchRule's objectSelector` | One of the two |
+| A second copy, in an ignored JSON file | `ConfigMap shop/settings is declared in settings.json, which spec.ignoredFiles entry "*.json" ignores; writing it to shop/configmaps/settings.yaml would put a second copy in the folder's build: the operator does not manage JSON yet: rewrite the file as YAML, or leave the object out with the WatchRule's objectSelector` | One of the two |
+| A chart at the folder root | `the GitTarget path is a Helm chart, or inside one: Argo CD renders a chart's path as Helm, so manifests the operator writes there would never be applied; point spec.path at a folder beside the chart` | Change `spec.path` |
+| A write into a chart | `planned write path "chart/templates/api.yaml" is inside the Helm chart chart, which the operator never writes; leave the object out with the WatchRule's objectSelector` | Leave the object out with the `objectSelector` |
+| A pattern over a written path | `spec.ignoredFiles pattern "default/" shadows the managed write path default/pods/pod-x.yaml; the operator would be blind to its own file. Remove the pattern or move the resource out of its match` | Narrow the pattern |
 
-Today the message for YAML that holds no manifest is `YAML is not a Kubernetes manifest`, which
-names no fix. #532 gives every refusal of the folder rule its fix, and a test walks every refusal
-kind and fails on one without it.
+A second copy is published with reason `WriteBoundaryRefused`, a file the folder may not hold with
+`UnsupportedContent`. Every message names its fix: a test raises each refusal kind of the folder
+rule and fails on one without it.
 
 ## How we will know it works
 
