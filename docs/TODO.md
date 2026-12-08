@@ -181,9 +181,6 @@ Their argument for each is in [gitops-api-open-asks.md](future/gitops-api-open-a
 
 ## Support boundary and Git content
 
-- [ ] **Before merging #533: reject symlinked generator inputs in the scanner.** An ignored
-  `guide.md` symlink is followed by the post-walk input reader, and the folder reports accepted.
-  See the [reproducer and fix scope](future/dependency-graph-plan-and-backlog.md#before-merging-generator-inputs-preserve-the-scanners-filesystem-boundary).
 - [ ] **Adoption evidence after generator inputs:** compare the onboarding scan and runtime gate
   on the Argo CD and Flux homelab examples, record actionable refusals and window closures, then
   repeat on pinned repository snapshots. See the

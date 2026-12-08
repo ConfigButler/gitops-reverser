@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -253,7 +254,8 @@ func linkAboveError(base, link string) error {
 // kustomization the scan itself leaves out registers none.
 func (v *treeView) scanSubtree(base string, ignored []string) (manifestanalyzer.FolderScan, error) {
 	ignore, ignoreIssues := manifestanalyzer.ParseIgnorePatterns(ignored)
-	ignore = ignore.WithInputs(v.generatorInputs(base, ignore))
+	inputs := v.generatorInputs(base, ignore)
+	ignore = ignore.WithInputs(inputs)
 	scan := manifestanalyzer.FolderScan{Ignore: ignore, IgnoreIssues: ignoreIssues}
 	entries := v.graph.FilesUnder(base)
 	for p := range v.links {
@@ -283,9 +285,27 @@ func (v *treeView) scanSubtree(base string, ignored []string) (manifestanalyzer.
 			return manifestanalyzer.FolderScan{}, err
 		}
 	}
+	v.refuseLinkedInputs(&scan, base, inputs)
 	scan.Charts = manifestanalyzer.ScanCharts(charts, chartContents)
 	sortScan(&scan)
 	return scan, nil
+}
+
+// refuseLinkedInputs refuses the link at or above each generator input, relative to base, as the
+// onboarding scan does (manifestanalyzer.inputBoundary): the tree holds no file under a link, so the
+// build would fail on the input, and the refusal names the link a team can remove. A link the walk
+// already refused is not refused twice.
+func (v *treeView) refuseLinkedInputs(scan *manifestanalyzer.FolderScan, base string, inputs []string) {
+	for _, in := range inputs {
+		link := v.linkAbove(cleanSlash(path.Join(base, in)))
+		if link == "" || !pathWithin(link, base) {
+			continue
+		}
+		entry := manifestanalyzer.ForeignEntry{Path: relUnder(base, link), Kind: manifestanalyzer.ForeignSymlink}
+		if !slices.Contains(scan.Foreign, entry) {
+			scan.Foreign = append(scan.Foreign, entry)
+		}
+	}
 }
 
 // generatorInputs are the files, relative to base, that a configMapGenerator entry of a kustomization

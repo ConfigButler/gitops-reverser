@@ -106,6 +106,10 @@ base's outside the folder included when it reads a file inside it (`GeneratorInp
 all ask that matcher. The onboarding scan, which has no graph, reads the inputs its own parse finds
 (`AttachGeneratorInputs`), held to the graph's by a test over the layout corpus.
 
+An input is read only inside the folder. A link at the input, or at a folder above it, is refused as
+that link, and an input that is no regular file is refused before it is opened, though a pattern
+hides the path: both scans give that refusal, and neither reads through the link.
+
 A live edit of the generated ConfigMap lands in the file each key came from, as the render proves
 (`PlanGeneratedWrite` in [generator_write.go](../../internal/manifestanalyzer/generator_write.go)):
 

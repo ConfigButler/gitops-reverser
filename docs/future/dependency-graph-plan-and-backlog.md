@@ -14,20 +14,6 @@ The order of what follows: safe adoption, then refusals a team can fix from thei
 evidence from real repositories, and Helm last. Fully
 reversing Helm, writing a live change back through a chart or its values, is not expected soon.
 
-## Before merging generator inputs: preserve the scanner's filesystem boundary
-
-The review of #533 reproduced an ignored generator input following a symlink outside the
-repository. With `files: [guide.md]` and `guide.md` linked to an external file, the default Markdown
-ignore skips the link during the walk, but `AttachGeneratorInputs` reads it afterward through
-`fs.ReadFile`. The structure-only acceptance gate then reports the folder accepted. The runtime
-tree reader does not follow that link, so the onboarding advice also disagrees with the writer.
-
-Fix the filesystem input reader before extending adoption: reject symlinks in the input path and
-its ancestors, and reject non-regular inputs before opening them. Keep ordinary inputs under
-ignored directories readable. Add positive and negative regression cases for a regular ignored
-input, a linked input, and an input beneath a linked directory, and compare scanner and runtime
-refusals.
-
 ## Recommended next pull request: prove adoption on repository examples
 
 Run the onboarding scan and the write path over the

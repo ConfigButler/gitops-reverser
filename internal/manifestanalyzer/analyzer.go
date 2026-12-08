@@ -31,6 +31,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 
@@ -352,12 +353,71 @@ func collectFilesIgnoring(fsys fs.FS, ignored []string) FolderScan {
 	sort.Strings(scan.NonYAML)
 	sort.Strings(scan.Obsolete)
 	sort.Slice(scan.Foreign, func(i, j int) bool { return scan.Foreign[i].Path < scan.Foreign[j].Path })
-	AttachGeneratorInputs(&scan, func(p string) ([]byte, bool) {
+	attachInputsFS(&scan, fsys)
+	return scan
+}
+
+// attachInputsFS reads the scan's generator inputs from fsys, each only inside the folder
+// (inputBoundary), and registers them with its matcher.
+func attachInputsFS(scan *FolderScan, fsys fs.FS) {
+	var refused []ForeignEntry
+	AttachGeneratorInputs(scan, func(p string) ([]byte, bool) {
+		if entry, kind, outside := inputBoundary(fsys, p); outside {
+			refused = append(refused, ForeignEntry{Path: entry, Kind: kind})
+			return nil, false
+		}
 		content, err := fs.ReadFile(fsys, p)
 		return content, err == nil
 	})
-	registerInputs(&scan)
-	return scan
+	refuseInputs(scan, refused)
+	registerInputs(scan)
+}
+
+// inputBoundary is the check before a generator input the walk did not read is opened: the walk
+// never follows a link, and fs.ReadFile would. A link at the input, or at a folder above it, could
+// lead out of the folder, so the input is refused as that link, as the writer's own scan refuses
+// one (treeView.scanSubtree). An input that is not a regular file, such as a named pipe, is refused
+// before it is opened. A path the tree does not hold is not refused here: reading it fails, and the
+// build reports the missing file.
+//
+// Each step is read from its folder's listing, which reports a link as a link on any fs.FS, where
+// fs.Stat would follow it.
+func inputBoundary(fsys fs.FS, p string) (string, ForeignKind, bool) {
+	parts := strings.Split(filepathToSlash(p), "/")
+	for i, name := range parts {
+		parent := "."
+		if i > 0 {
+			parent = strings.Join(parts[:i], "/")
+		}
+		entries, err := fs.ReadDir(fsys, parent)
+		if err != nil {
+			return "", "", false
+		}
+		at := slices.IndexFunc(entries, func(e fs.DirEntry) bool { return e.Name() == name })
+		if at < 0 {
+			return "", "", false
+		}
+		here := strings.Join(parts[:i+1], "/")
+		mode := entries[at].Type()
+		switch {
+		case mode&fs.ModeSymlink != 0:
+			return here, ForeignSymlink, true
+		case i == len(parts)-1 && !mode.IsRegular():
+			return here, ForeignFile, true
+		}
+	}
+	return "", "", false
+}
+
+// refuseInputs records the inputs the scan would not read as the foreign entries they are, each
+// once, among those the walk found.
+func refuseInputs(scan *FolderScan, entries []ForeignEntry) {
+	for _, entry := range entries {
+		if !slices.Contains(scan.Foreign, entry) {
+			scan.Foreign = append(scan.Foreign, entry)
+		}
+	}
+	sort.Slice(scan.Foreign, func(i, j int) bool { return scan.Foreign[i].Path < scan.Foreign[j].Path })
 }
 
 // registerInputs registers a folder scan's generator inputs with its matcher: the scan is rooted at
