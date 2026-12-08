@@ -14,6 +14,43 @@ The order of what follows: safe adoption, then refusals a team can fix from thei
 evidence from real repositories, and Helm last. Fully
 reversing Helm, writing a live change back through a chart or its values, is not expected soon.
 
+## Before merging generator inputs: preserve the scanner's filesystem boundary
+
+The review of #533 reproduced an ignored generator input following a symlink outside the
+repository. With `files: [guide.md]` and `guide.md` linked to an external file, the default Markdown
+ignore skips the link during the walk, but `AttachGeneratorInputs` reads it afterward through
+`fs.ReadFile`. The structure-only acceptance gate then reports the folder accepted. The runtime
+tree reader does not follow that link, so the onboarding advice also disagrees with the writer.
+
+Fix the filesystem input reader before extending adoption: reject symlinks in the input path and
+its ancestors, and reject non-regular inputs before opening them. Keep ordinary inputs under
+ignored directories readable. Add positive and negative regression cases for a regular ignored
+input, a linked input, and an input beneath a linked directory, and compare scanner and runtime
+refusals.
+
+## Recommended next pull request: prove adoption on repository examples
+
+Run the onboarding scan and the write path over the
+[Argo CD](../../test/fixtures/layout-corpus/specific-examples/homelab-argocd/README.md) and
+[Flux](../../test/fixtures/layout-corpus/specific-examples/homelab-flux/README.md) examples. They
+already have layout tests; the next check connects the scan's advice to what a team can adopt and
+edit. These are worked fixtures, so follow them with pinned repository snapshots before drawing
+conclusions about adoption outside the corpus.
+
+The pull request is complete when it records:
+
+- Each proposed target's accepted or refused status, its generator inputs, and the action a team
+  can take for each refusal. Compare the onboarding result with the runtime folder gate.
+- One capture, one generator-input edit, and one shared-input refusal, with the exact files changed
+  or preserved. Add a fixture for each mismatch found.
+- Which incoming edits close a window through `reaches`, `reach_unknown`, `plan_fallback`, or
+  `foreign_commit`, distinguishing a necessary close from a model gap.
+
+Use those results to choose the next behavior change. Source ignores are the first candidate when
+Flux's generated build encounters `.sops.yaml`; model the artifact in the output model before
+changing the graph. Narrower generator routing needs a scenario whose answer changes. Helm values
+editing still needs source bindings and an explicit authoring decision.
+
 ## Backlog
 
 Groups in the order above. In no fixed order within a group.

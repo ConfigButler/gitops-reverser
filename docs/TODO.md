@@ -181,6 +181,13 @@ Their argument for each is in [gitops-api-open-asks.md](future/gitops-api-open-a
 
 ## Support boundary and Git content
 
+- [ ] **Before merging #533: reject symlinked generator inputs in the scanner.** An ignored
+  `guide.md` symlink is followed by the post-walk input reader, and the folder reports accepted.
+  See the [reproducer and fix scope](future/dependency-graph-plan-and-backlog.md#before-merging-generator-inputs-preserve-the-scanners-filesystem-boundary).
+- [ ] **Adoption evidence after generator inputs:** compare the onboarding scan and runtime gate
+  on the Argo CD and Flux homelab examples, record actionable refusals and window closures, then
+  repeat on pinned repository snapshots. See the
+  [next graph pull request](future/dependency-graph-plan-and-backlog.md#recommended-next-pull-request-prove-adoption-on-repository-examples).
 - [ ] **Scalar strategic-merge patch authoring**: an env var or a limit edited in one overlay is
   still refused, and since #419 the user sees the edit reverted. Decide "we author patches", then
   about two weeks. [patch-authoring.md](design/support-boundary/patch-authoring.md).
@@ -198,7 +205,7 @@ Their argument for each is in [gitops-api-open-asks.md](future/gitops-api-open-a
 - [ ] **Least privilege**: never mirror Secrets, permission-aware followability, an RBAC generator
   ([least-privilege-remaining-work.md](future/least-privilege-remaining-work.md)).
 - [ ] Support-boundary gaps: the `Generated{path}` claim, Argo `directory.exclude`, paths written by
-  ImageUpdateAutomation, the provenance and ownerReference gate, a Helm chart skipped as a unit, the
+  ImageUpdateAutomation, the provenance and ownerReference gate, the
   Overlay-Diverged trailer.
 
 ## E2E and CI
@@ -238,8 +245,7 @@ Their argument for each is in [gitops-api-open-asks.md](future/gitops-api-open-a
   built), [target-watch-plan.md](design/target-watch-plan.md) (queue depth is 1000, not 100),
   and the go-git version in [azure-devops-multi-ack.md](design/azure-devops-multi-ack.md).
 - [ ] **Wrong claims in design bodies**:
-  [acceptance-precision.md](design/support-boundary/acceptance-precision.md) says everything is
-  open; [admission-consent.md](design/support-boundary/admission-consent.md) says the preflight
+  [admission-consent.md](design/support-boundary/admission-consent.md) says the preflight
   "fails closed" (it was decided fail-open, and is not built);
   [multi-source-audit-ingress-hardening.md](design/multi-source-audit-ingress-hardening.md) says the
   server checks the named provider exists.
