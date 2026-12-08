@@ -27,9 +27,10 @@ One pull request, on `helm-chart-recognition`, because every part of it changes 
 hold or the `GitTarget` API, which is much harder to change once a release is out. There are no
 users, so nothing needs a migration. It goes in as one commit per part:
 
-1. **Helm charts are recognized and parsed.** A chart's files are never managed or written, need no
-   ignore pattern, and refuse no write. Their metadata, values and schema are parsed, and every
-   template is checked for `{{` ([charts](#charts)).
+1. **Helm charts are recognized and scanned.** A chart's files are never managed, written or placed
+   into, and need no ignore pattern. Their metadata, values and schema are parsed, and every
+   template is checked for `{{`, for the scan report. A file of a chart that does not parse is a
+   diagnostic in the report, never a refusal ([charts](#charts)).
 2. **No second copy of an ignored object.** A write that creates an object an ignored file already
    declares is refused, naming both files ([no second copy](#no-second-copy-of-an-ignored-object)).
 3. **`spec.ignoredFiles` replaces `.gittargetignore`**, which is deleted
@@ -52,13 +53,16 @@ Tests, each named by its use case:
   `spec.path` is refused with its own message; a `Chart.yaml` without `version` makes no chart
 - a template holding `{{` only in a quoted value is a template; one without `{{` is static
 - a watch event for a CRD a chart ships in `crds/`, or for an object of a static template, is
-  written as usual: a chart refuses no write
+  written as usual: chart membership adds no refusal; with `chart/` in `spec.ignoredFiles`, the same
+- a chart whose `values.yaml` or `values.schema.json` does not parse is a diagnostic in the scan
+  report, and the folder is accepted
 - a watch event for an object an ignored file declares is refused, naming both files, on a live
   write and on the first resync of a new `GitTarget`; a
   document without a namespace matches any namespace; an ignored file declaring an object the
   `WatchRule` leaves out refuses nothing
 - two watched types of a new `GitTarget` resync in either order, one of them in conflict: the other
-  commits, the refusal names the conflicting type, and a resync of that type after the fix clears it
+  commits, the refusal names the conflicting type, a live edit of the other type is held, and a
+  resync of the conflicting type after the fix clears the refusal and commits the held edit
 - an ignored JSON manifest declaring a watched object: the refusal says to rewrite it as YAML or
   leave the object out, never to remove the pattern
 - a write placed under a chart directory is refused
@@ -133,16 +137,17 @@ decode fails it once it looks like a manifest, and a `.jsonnet` file is evaluate
 | `kustomization.yaml`, `kustomization.yml` | Build directive: read and acted on, never ignorable |
 | `README.md`, `.sops.yaml` | Operator file, never ignorable |
 | A values file a release names, a file a `configMapGenerator` reads | Read-only input, or written through the generator |
-| Any file under a chart directory | Chart material: parsed, never managed or written, refuses no write |
+| Any file under a chart directory, ignored or not | Chart material: scanned, never managed, written or placed into |
 | `*.md`, `LICENSE`, `COPYING`, `NOTICE`, `.gitignore`, `.gitattributes`, `.gitkeep` and similar | Accepted, never read |
 | A file a `spec.ignoredFiles` pattern matches | Never managed; inspected only to [refuse a second copy](#no-second-copy-of-an-ignored-object) |
 | Any other `.yaml` or `.yml` | Refused |
 | Any other file, `.json` and `.jsonnet` included | Refused as foreign |
 | A symlink, a submodule | Refused: a writer could follow a link out of the folder |
 
-An operator file and a build directive are matched before the ignore patterns, so a pattern cannot
-hide the operator's own files or silence a kustomize refusal. The ignore patterns are matched next,
-so a team can leave out a chart or a manifest.
+An operator file, a build directive and a chart's file are matched before the ignore patterns, so a
+pattern cannot hide the operator's own files, silence a kustomize refusal, or change what a chart's
+file is: `chart/` in `spec.ignoredFiles` changes nothing. The ignore patterns are matched next, so a
+team can leave out a manifest.
 
 ### Unknown file types stay refused
 
@@ -189,7 +194,14 @@ The test for a template is `{{` anywhere in the file, and it is blunt on purpose
 every `{{`, one in a quoted string or a comment included. A file without one renders byte for byte
 as written, so its documents are the chart's known output, and it is what a later change could edit
 in place. Nothing edits a chart now. The scan report (`manifest-analyzer --mode scan-repo`) lists
-each chart's files with their roles, so the corpus shows how much of a chart is static.
+each chart with its files, their roles and which hold `{{`, the values its `values.yaml` sets, and
+whether it has a schema, so a team sees what its repository holds and the corpus shows how much of a
+chart is static.
+
+Only `Chart.yaml` decides a chart. Every other file of it is parsed for the report alone: a
+`values.yaml` or `values.schema.json` that does not parse, or a template that does not, is a
+diagnostic in the report, and changes nothing the operator does. Validating values against the
+schema is not part of the scan ([backlog](#helm-groundwork-not-helm-support)).
 
 The graph already draws every directory with a `Chart.yaml` as a chart node
 ([deployers.go](../../internal/depgraph/deployers.go)), with its files and dependencies as inputs and
@@ -211,12 +223,27 @@ file out of the chart Helm loads; and whether anything installs the chart at all
 tree. So "declared" decides nothing on the write path. Before any chart file is edited, the tests
 hold a disabled subchart and a file `.helmignore` excludes.
 
-#### Charts refuse no write, and the exception
+#### What chart membership decides, and what it does not
 
-A chart's file is not a plain manifest to any applier: a release renders it. So a CRD or static
-template in `chart/` does not say whether the object is deployed, and writing the object to Git
-does not put a second copy in any build. If nothing installs the chart, writing it is simply right.
-A chart's files therefore refuse no write.
+Chart membership keeps a file out of the writer: it is never managed, written or placed into. It
+decides nothing else. It does not authorize writing the chart's objects elsewhere, it does not
+establish who owns them, and it does not keep the chart out of a build:
+
+- **Flux's generated build reads every YAML file under a plain folder**, a chart's included
+  (`applyFluxPath` in [deployers.go](../../internal/depgraph/deployers.go) models it). Its
+  `Chart.yaml` and every template with `{{` fail that build. A folder Flux applies this way, with a
+  chart in it, is broken for Flux whatever the operator does; the operator accepting the folder does
+  not fix it. The shape that works is a `kustomization.yaml` that lists the folder's manifests and
+  leaves the chart out, which Flux then builds instead
+  ([adopting a repository, R2](adopting-a-repository-use-cases.md#r2-a-folder-holds-manifests-beside-a-helm-chart)).
+- **A kustomization may name a chart's static file in `resources:`.** The file is then a plain
+  manifest in that build.
+
+The ordinary checks stay authoritative for both: the graph models what each applier builds, and a
+write is verified against the builds it reaches, so a write that would put two copies of an object
+in one build fails there, chart or not. What chart membership does not do is add a refusal of its
+own: a chart's CRD or static template does not say whether anything installs the chart, so the
+second-copy check does not read chart files.
 
 **The exception, not handled now:** an object a Helm release installs belongs to that release.
 When a `WatchRule` watches it, the operator writes it to Git as a plain manifest, and the object has
@@ -232,7 +259,8 @@ anything relies on it.
 
 The check prevents a duplicate of an object an ignored file declares: the file sits in the folder,
 the applier reads it as a plain manifest, and a second file for the same object puts two copies in
-one build. A write that creates such an object is refused for live writes and resync, naming both
+one build. It reads ignored files outside charts only: a chart's file stays chart material whether
+or not a pattern matches it. A write that creates such an object is refused for live writes and resync, naming both
 files. The documents come from the graph (`ObjectsNamed`), which
 holds every file, ignored ones included. Without this check the writer writes a second file for the
 object, kustomize refuses a build that declares one object twice, and Flux stops applying the whole
@@ -243,10 +271,15 @@ every object of one watched type from the cluster, so an object that is live and
 declared only in an ignored file, is planned as a create and refused by the first resync of its
 type. That is not a promise about the whole first run: the operator resyncs each watched
 type on its own, and each resync commits on its own, so the ConfigMaps can be committed before the
-resync of the Services finds a conflict. A barrier across every type of a new
-`GitTarget` would make the first run all or nothing, at the cost of a coordination the worker does
-not have, and an answer for a type that cannot be read. It is not planned: a refusal names its type,
-and a successful resync of that type clears it
+resync of the Services finds a conflict. Live capture does not go on per type, though: the
+render-fidelity gate opens a `GitTarget`'s live writes only once every watched type has reported
+its first resync, so while one type's first resync is refused, live edits of every type are held.
+A held edit is committed with its author once the gate opens; held longer than 10 minutes, it is
+dropped and a fresh snapshot is asked for, which commits the state as the operator. A barrier across
+every type of a new `GitTarget` would make the first run all or nothing, at the cost of a
+coordination the worker does not have, and an answer for a type that cannot be read; live capture
+per type would be a change to the gate. Neither is planned: a refusal names its type, and a
+successful resync of that type clears it and opens the gate
 ([adopting a repository, R10](adopting-a-repository-use-cases.md#r10-adoption-finds-a-conflict-in-one-type)).
 
 **Keeping a manifest by hand takes two settings.** Leave its object out of the `WatchRule` with the
@@ -402,7 +435,7 @@ change written back through a chart or its values, is not expected soon.
     never "valid". A rejected value is reported, never refused.
   - **A chart in a folder an applier deploys as plain manifests:** reported. A template with actions
     does not decode, which fails Flux's generated build; a static one is applied twice.
-- **Objects a Helm release owns** ([the exception](#charts-refuse-no-write-and-the-exception)),
+- **Objects a Helm release owns** ([the exception](#what-chart-membership-decides-and-what-it-does-not)),
   judged from the live object rather than the tree. As far as we know, Helm 3 stamps the objects of
   a release with the `meta.helm.sh/release-name` annotation, and Flux's helm-controller uses the
   Helm SDK; Argo CD renders with `helm template`, so its objects carry Argo CD's tracking label

@@ -30,8 +30,9 @@ answer, and the two careful answers cost different things:
   applier to do ([reverting a refused edit](../configuration.md#reverting-a-refused-edit-speconrefusal)).
   The `GitTarget` reports it as `GitPathAccepted` `False` with the message, and
   `git_commit_failures_total{reason="refused"}` counts each refused window. A refused write holds
-  back only its own window or resync, and the rest of the `GitTarget` keeps committing (R10). A
-  refusal of the folder itself, such as a foreign file, holds back every write until it is fixed.
+  back its own window or resync. While a type's first resync is refused, it also holds the
+  `GitTarget`'s live capture, of every type, until that type resyncs (R10). A refusal of the folder
+  itself, such as a foreign file, holds back every write until it is fixed.
 
 Two things it does not promise:
 
@@ -74,10 +75,28 @@ holds manifests, a `scripts/` folder and a `Makefile`.
 
 - **Today:** the folder is refused: `Chart.yaml` and `values.yaml` as YAML that is not a manifest,
   each template with `{{` as invalid YAML, `_helpers.tpl` as a foreign file.
-- **After #532:** the folder is accepted with no line in `spec.ignoredFiles`. The operator never
-  writes under `chart/`. It reads the chart: which templates are static (no `{{`), and which objects
-  its CRDs and static templates declare. The chart refuses no write: whether anything installs it is
-  not in the tree, and writing one of its objects to Git puts no second copy in any build.
+- **After #532:** the folder is accepted with no line in `spec.ignoredFiles`, and a `chart/` line
+  would change nothing. The operator never writes or places anything under `chart/`. It scans the
+  chart for the report: which templates are static (no `{{`), which objects its CRDs and static
+  templates declare, the values it sets, and whether it has a schema. A chart file that does not
+  parse is a diagnostic in the report, not a refusal.
+- **What chart membership does not decide:** whether anything installs the chart, who owns its
+  objects, or whether the folder builds. Writing one of its objects to Git adds no refusal of its
+  own. Whether the folder builds is the applier's: if Flux applies `apps/shop` as a plain folder, its
+  generated build reads every YAML file under it, `chart/Chart.yaml` and the templates included, and
+  fails, whatever the operator does. The shape that works is a `kustomization.yaml` in `apps/shop`
+  that lists the manifests and leaves the chart out:
+
+  ```yaml
+  apiVersion: kustomize.config.k8s.io/v1beta1
+  kind: Kustomization
+  resources:
+    - deployment.yaml
+    - service.yaml
+  ```
+
+  Flux builds that kustomization instead of generating one, and the operator writes a new manifest
+  into it.
 - **The exception the team handles:** if the `WatchRule` watches objects the release installs, the
   operator writes them as plain manifests, and Helm and the folder's applier both claim them. The
   operator does not detect this now. Leave the release's objects out with the `objectSelector`, for
@@ -197,20 +216,24 @@ The order of the resyncs is not fixed. Had the Services resynced first, the refu
 first and the other two would still have committed.
 
 - **What the team sees:** a `GitTarget` that is half adopted. Git holds the ConfigMaps and
-  Deployments; it holds no Service; the condition says why. Live edits of ConfigMaps and
-  Deployments are committed as usual. A live edit whose window holds `shop/api` is refused with
-  that window, and its edits are lost until a resync of Services.
+  Deployments as their first resyncs found them; it holds no Service; the condition says why. Live
+  capture waits: the operator writes no live edit of any type until every watched type's first
+  resync has succeeded. A live edit of a ConfigMap is held, and committed with its author once the
+  Services resync. Held longer than 10 minutes, it is dropped, and the operator asks for a fresh
+  snapshot, which commits the state as the operator: the edit lands, its author does not.
 - **The extra work this brings:** the team decides who owns `shop/api`. Either it removes `legacy/`
   from `spec.ignoredFiles` and the operator owns the file, or it leaves the Service out with the
-  `objectSelector` and keeps the file. Then the next resync of Services commits and clears the
-  refusal. Until then, Services are not mirrored. A team that expected all or nothing finds a first
-  commit that holds part of the folder.
+  `objectSelector` and keeps the file. Then the next resync of Services commits, clears the
+  refusal, and opens live capture. Until then, Services are not mirrored and live edits wait, so a
+  conflict found at adoption is worth fixing within minutes. A team that expected all or nothing
+  finds a first commit that holds part of the folder.
 - **Why not all or nothing:** a first run that commits only once every type is clean needs a barrier
   across the `GitTarget`'s types, which the worker does not have: each type is listed, resynced and
   committed on its own. It also needs an answer for a type that cannot be read at all, such as a
-  CRD the cluster does not serve yet: hold every other type for it, or give up the guarantee. The
-  simpler promise holds instead: no conflicting write is ever committed, and each refusal names the
-  type a resync clears.
+  CRD the cluster does not serve yet: hold every other type for it, or give up the guarantee. Live
+  capture per type, so that one refused type holds back only its own edits, would be a change to the
+  render-fidelity gate. Neither is planned. The simpler promise holds instead: no conflicting write
+  is ever committed, and each refusal names the type a resync clears.
 
 ## What a refusal looks like
 
