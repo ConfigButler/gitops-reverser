@@ -78,7 +78,9 @@ holds manifests, a `scripts/` folder and a `Makefile`.
 `apps/web` is an Argo CD directory source holding `deployment.json`.
 
 - **Today:** refused as a foreign file.
-- **After #532:** `deployment.json` is a manifest. An edit of the Deployment in the cluster is
+- **After #532:** still refused, with the fix in the message: rewrite it as YAML, or name it in
+  `spec.ignoredFiles`. Refusing it keeps JSON support an addition that breaks nobody.
+- **Later:** `deployment.json` is a manifest. An edit of the Deployment in the cluster is
   written back into `deployment.json`, as JSON, with its key order and indent. A new object beside
   it is written as YAML.
 
@@ -147,15 +149,13 @@ refusals of the folder rule, after #532:
 
 | Refusal | Example message | Fix |
 | --- | --- | --- |
-| YAML or JSON that holds no manifest | `deployments/dev.yaml: holds no Kubernetes object; remove it, or name it in spec.ignoredFiles` | Remove the file, or list it |
+| YAML that holds no manifest | `deployments/dev.yaml: holds no Kubernetes object; remove it, or name it in spec.ignoredFiles` | Remove the file, or list it |
 | A file of an unknown type | `deploy.sh: not a manifest, chart or known file; remove it, or name it in spec.ignoredFiles` | Remove the file, or list it |
 | A `.jsonnet` file | `app.jsonnet: Argo CD evaluates Jsonnet, which the operator cannot model; remove it, or name it in spec.ignoredFiles` | Move it out of the folder, or list it |
 | A second copy | `Pod default/pod-x is declared in legacy-old.yaml, which spec.ignoredFiles names; remove the pattern so the operator owns the file, or leave the object out with the WatchRule's objectSelector` | One of the two |
 | A chart at the folder root | `Chart.yaml: Argo CD renders this folder as a Helm chart; point the GitTarget at a folder beside the chart` | Change `spec.path` |
 | A write into a chart | `chart/templates/api.yaml: inside chart chart/, which the operator never writes` | Leave the object out with the `objectSelector` |
 | A pattern over a written path | `default/pods/pod-x.yaml: the operator writes this path, and spec.ignoredFiles entry "default/" hides it` | Narrow the pattern |
-| A JSON file of several objects | `objects.json: holds 3 objects; Argo CD applies one per JSON file` | Split the file |
-| A Secret in a JSON file | `secret.json: holds a Secret, which the operator writes only as SOPS-encrypted YAML` | Move it to YAML, or list it |
 
 Today the message for YAML that holds no manifest is `YAML is not a Kubernetes manifest`, which
 names no fix. #532 gives every refusal of the folder rule its fix, and a test walks every refusal

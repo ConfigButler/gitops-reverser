@@ -17,7 +17,7 @@ assumptions in [knowledge](spike/dependency-graph-knowledge.md), and its costs i
 
 | Pull request | What it gives a team | Gates the release |
 | --- | --- | --- |
-| [The folder rule](#the-release-the-folder-rule-532), #532 | JSON manifests; a folder holding a Helm chart is accepted; no second copy of a declared object; a folder is adopted without a commit to it; no stale value over a push | Yes |
+| [The folder rule](#the-release-the-folder-rule-532), #532 | A folder holding a Helm chart is accepted; no second copy of a declared object; a folder is adopted without a commit to it; no stale value over a push | Yes |
 | [Helm charts in the graph](#after-the-release-helm-charts-in-the-graph) | What a release that renders a local chart may apply, the values it consumes, and its effective values checked against the schema | No |
 
 ### The release: the folder rule, #532
@@ -26,17 +26,15 @@ One pull request, on `helm-chart-recognition`, because every part of it changes 
 hold or the `GitTarget` API, which is much harder to change once a release is out. There are no
 users, so nothing needs a migration. It goes in as one commit per part:
 
-1. **JSON manifests.** A `.json` file is a manifest like a `.yaml` file
-   ([the folder rule](#the-folder-rule)).
-2. **Helm charts are recognized and parsed.** A chart's files are never managed or written, and need
+1. **Helm charts are recognized and parsed.** A chart's files are never managed or written, and need
    no ignore pattern. Their metadata, values and schema are parsed, and every template is checked
    for `{{` ([charts](#charts)).
-3. **No second copy of a declared object.** A write that creates an object a chart's static file or
+2. **No second copy of a declared object.** A write that creates an object a chart's static file or
    an ignored file already declares is refused, naming both files
    ([no second copy](#no-second-copy-of-a-declared-object)).
-4. **`spec.ignoredFiles` replaces `.gittargetignore`**, which is deleted
+3. **`spec.ignoredFiles` replaces `.gittargetignore`**, which is deleted
    ([below](#specignoredfiles-replaces-gittargetignore)).
-5. **No stale value over a push.** The worker refuses to replay a write that changes nothing onto a
+4. **No stale value over a push.** The worker refuses to replay a write that changes nothing onto a
    newer remote commit. But a write decided while the checkout lagged a push, and first committed
    after a fetch, commits its stale value over the push. The worker's reference model mirrors this
    today, which records the bug and does not show it is safe. The fix moves the model to the
@@ -53,9 +51,6 @@ Tests, each named by its use case:
 - a chart with a subchart, a packaged subchart and a `.helmignore`; a chart at the root of
   `spec.path` is refused with its own message; a `Chart.yaml` without `version` makes no chart
 - a template holding `{{` only in a quoted value is a template; one without `{{` is static
-- a JSON manifest is read, an edit of its object keeps the file JSON with its key order, and a new
-  object beside it is written as YAML; a JSON file with two objects, and one that holds no
-  Kubernetes object, are refused; a Secret in a JSON file is refused
 - a watch event for a CRD a chart ships in `crds/`, or for an object of a static template, is
   refused, naming the file, with and without a release rendering the chart; the same for an object
   an ignored file declares, on a live write and on a resync; a document without a namespace matches
@@ -93,7 +88,7 @@ spec:
   entries overriding earlier ones, `!` negating. The parser is go-git's own, fed from the list.
 - **A list, not one string.** CEL checks each entry, and an error names it. Order matters for
   negations, so the list is atomic (`+listType=atomic`).
-- **Patterns that match everything fail at admission:** `*`, `**`, `/`, `*.yaml`, `*.yml`, `*.json`.
+- **Patterns that match everything fail at admission:** `*`, `**`, `/`, `*.yaml`, `*.yml`.
   Whether a pattern matches a path the operator writes depends on the tree, so it stays a write-time
   check ([the shadowing invariant](#the-shadowing-invariant)).
 - **The patterns are an option of the graph.** The graph draws `.gittargetignore` as an input of its
@@ -166,15 +161,14 @@ decode fails it once it looks like a manifest, and a `.jsonnet` file is evaluate
 | File | Role |
 | --- | --- |
 | `.yaml`, `.yml` holding Kubernetes objects | Managed |
-| `.json` holding one Kubernetes object | Managed, edited as JSON |
 | `kustomization.yaml`, `kustomization.yml` | Build directive: read and acted on, never ignorable |
 | `README.md`, `.sops.yaml` | Operator file, never ignorable |
 | A values file a release names, a file a `configMapGenerator` reads | Read-only input, or written through the generator |
 | Any file under a chart directory | Chart material: parsed, never managed or written |
 | `*.md`, `LICENSE`, `COPYING`, `NOTICE`, `.gitignore`, `.gitattributes`, `.gitkeep` and similar | Accepted, never read |
 | A file a `spec.ignoredFiles` pattern matches | Never managed; inspected only to [refuse a second copy](#no-second-copy-of-a-declared-object) |
-| Any other `.yaml`, `.yml` or `.json` | Refused |
-| Any other file, `.jsonnet` included | Refused as foreign |
+| Any other `.yaml` or `.yml` | Refused |
+| Any other file, `.json` and `.jsonnet` included | Refused as foreign |
 | A symlink, a submodule | Refused: a writer could follow a link out of the folder |
 
 An operator file and a build directive are matched before the ignore patterns, so a pattern cannot
@@ -197,16 +191,9 @@ Jsonnet stays refused. Supporting it would mean evaluating `.jsonnet` files as A
 following their imports: a `.libsonnet` library is read only through an `import`, from anywhere in the
 repository, so it would need a role of its own.
 
-### JSON manifests
-
-- **One object per file**, as Argo CD requires. An array or several objects is refused.
-- **An edit keeps the file JSON.** The YAML parser reads JSON, and the editor writes a file it read
-  as JSON back as JSON, with the file's key order and indent.
-- **A new object is written as YAML** at its canonical path.
-- **A Secret in a JSON file is refused.** The writer encrypts a Secret with SOPS into a `.sops.yaml`
-  file and has no JSON form of it.
-- Flux's plain-folder generator does not read JSON. A JSON manifest in such a folder is mirrored but
-  not deployed; the graph knows which applier reads which file.
+JSON manifests wait, for the same reason: a `.json` file is refused today, so accepting it later
+breaks nobody ([backlog](#directions)). Inside a chart, `values.schema.json` is chart material like
+any chart file.
 
 ### Charts
 
@@ -444,6 +431,10 @@ Groups in the order above: adoption first, Helm writeback last. In no fixed orde
   reads, and a live change is written back into the files. The writer does this for a
   `configMapGenerator` entry already
   ([generator_write.go](../../internal/manifestanalyzer/generator_write.go)).
+- **JSON manifests,** for a folder Argo CD applies as a directory, which reads `*.json`; Flux's
+  plain-folder generator does not. The shape, when it comes: one object per file, as Argo CD
+  requires; an edit keeps the file JSON, with its key order and indent; a new object is written as
+  YAML; a Secret in a JSON file is refused, since the writer encrypts Secrets only as `.sops.yaml`.
 - **Jsonnet**, evaluated as Argo CD does, with `.libsonnet` libraries as import inputs.
 - **Refuse ignoring a deployed object:** allow a pattern over a file that declares objects only where
   no applier deploys it. "No applier deploys this" is hard to prove before an applier is bound, so
@@ -453,7 +444,6 @@ Groups in the order above: adoption first, Helm writeback last. In no fixed orde
 
 - Should the first write add `README.md` to a folder the team already owns?
 - How should the operator treat a file in the folder for an object the `WatchRule` excludes?
-- Should a Secret in a JSON file be supported, as SOPS-encrypted JSON?
 
 ## Costs
 
