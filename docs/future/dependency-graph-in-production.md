@@ -3,7 +3,7 @@
 Status, 2026-12-08: steps 1 to 6 are built in one pull request (#529), and CI is green on it.
 Step 7 (#530, stacked on #529) fixes the five defects found in them since: three let a window stay
 open or an applier's write through where it should not, and two refused or misjudged a `GitTarget`
-that works. Each fix has a test named by its use case that fails without it
+that works. Each fix has a test named by its use case that fails without it, and CI is green on it
 ([before the release](#before-the-release)). Step 8 takes the correctness follow-ups; the rest of
 [after the merge](#after-the-merge) is cost and precision.
 [Before the merge](#before-the-merge) records what #529 itself fixed.
@@ -51,149 +51,140 @@ Steps 1 to 6 are one pull request (#529). Steps 7 and 8 are one pull request eac
 
 ## Before the release
 
-Each defect below is one instance of a kind of mistake, so step 7 fixes the instance and searches
-the code for the others. Step 7 (#530) built every fix, and each has a test named by its use case
-that fails without it; a **Built** line under each defect says where the fix differs from the plan.
-Nothing is released from #529, so it can merge without them; the next release waits for #530.
+Step 7 (#530) fixed five defects found in steps 3 to 6 after #529 was built. Each was one instance
+of a kind of mistake, so each fix also checked the code for the others, and each has a test named by
+its use case that fails without the fix. Nothing is released from #529, so it can merge without
+them; the next release waits for #530.
 
-| # | Defect | What goes wrong | Where |
+| # | Defect | What went wrong | Fixed in |
 | --- | --- | --- | --- |
-| 1 | A `GitTarget` whose folder a higher root includes reads nothing outside it | A base edit counts as independent of the overlay's windows, and what the writer commits depends on the close order | `ReadScope` in [queries.go](../../internal/depgraph/queries.go), `folderTouch` in [window_touch.go](../../internal/git/window_touch.go) |
-| 2 | An apply window keys edits without the cluster | An edit of `Deployment/shop/api` in cluster A withholds Flux's write of the same identity in cluster B, and schedules repairs nobody needs | `judgeBeyondTargets` in [apply_window.go](../../internal/git/apply_window.go), `objectKey` |
-| 3 | A claim's applier counts as held whatever `InControl` says | An incoming commit outside the applier's folder spares a window that the applier, reconciling on its own, overwrites | `observedApplier` in [applier_binding.go](../../internal/git/applier_binding.go) |
-| 4 | A resync plans without the `GitTarget`'s applier | No substitution is predicted, so the first materialization of a folder with an inline `${REGION}` is refused by the fidelity check | `resyncBatch` in [resync_flush.go](../../internal/git/resync_flush.go) |
-| 5 | Appliers of one name share one graph node | With production and staging both running `flux-system/apps`, each binds both paths: staging "applies" production's folder, so `PathNotApplied` and apply scopes are wrong | `Bind` in [appliers.go](../../internal/depgraph/appliers.go), `appliersByKey` in [engine.go](../../internal/depgraph/engine.go) |
+| 1 | A `GitTarget` whose folder a higher root includes read nothing outside it | A base edit counted as independent of the overlay's windows, and what the writer committed depended on the close order | The graph's state and `ReadScope` ([engine.go](../../internal/depgraph/engine.go), [queries.go](../../internal/depgraph/queries.go)), `Settle` ([graph.go](../../internal/depgraph/graph.go)), `objectNodes` ([window_touch.go](../../internal/git/window_touch.go)) |
+| 2 | An apply window keyed edits without the cluster | An edit of `Deployment/shop/api` in cluster A withheld Flux's write of the same identity in cluster B, and scheduled repairs nobody needed | [apply_window.go](../../internal/git/apply_window.go), [withheld_fields.go](../../internal/git/withheld_fields.go), [applier_claim.go](../../internal/git/applier_claim.go) |
+| 3 | A claim's applier counted as held whatever `InControl` said | An incoming commit outside the applier's folder spared a window that the applier, reconciling on its own, overwrote | `observedApplier` in [applier_binding.go](../../internal/git/applier_binding.go), [incoming.go](../../internal/git/incoming.go) |
+| 4 | A resync planned without the `GitTarget`'s applier | No substitution was predicted, so the first materialization of a folder with an inline `${REGION}` was refused by the fidelity check | `targetWriteBatch` in [plan_flush.go](../../internal/git/plan_flush.go), [resync_flush.go](../../internal/git/resync_flush.go) |
+| 5 | Appliers of one name shared one graph node | With production and staging both running `flux-system/apps`, each bound both paths: staging "applied" production's folder, so `PathNotApplied` and apply scopes were wrong | `nodeKey` in [graph.go](../../internal/depgraph/graph.go), `Bind` in [appliers.go](../../internal/depgraph/appliers.go) |
 
 ### 1. A folder a higher root includes has the read scope of its own build
 
 `clusters/prod` includes `overlays/prod`, which includes `base`, and a `GitTarget` writes
-`overlays/prod`. `ReadScope` collects the reads of the render roots inside the folder, and
-`overlays/prod` is not a root of the tree: the scope is empty and complete. The writer does build
-`overlays/prod` on its own (the store builds a folder's render targets whether or not a higher root
-includes them, [step 1](#step-1-the-worker-owns-the-graph-and-the-writer-reads-through-it)), and
-that build reads `base`. So the coarse touch of a window in the overlay, and a resync of it, read
-nothing in `base`, and an edit there is independent of them. Replanning the overlay's window after
-the base edit changes what it commits.
+`overlays/prod`. `ReadScope` collected the reads of the render roots inside the folder, and
+`overlays/prod` is not a root of the tree, so the scope was empty and complete. The writer does
+build `overlays/prod` on its own, and that build reads `base`. So a window in the overlay, planned,
+coarse or a resync, touched or read nothing in `base`, an edit there was independent of it, and
+replanning the overlay's window after the base edit changed what it committed.
 
-- **Fix.** The graph draws the build of every `GitTarget`'s render targets, as the store makes them,
-  whether or not a higher root includes the folder; the graph has the targets (`Options.Targets`).
-  `ReadScope` reads those builds. Until a target's build is drawn, a folder holding a kustomization
-  that is not a root of the tree answers `Unknown`, so the touch depends on every window of its
-  `GitTarget` rather than on none.
-- **Siblings.** Every query that selects `g.roots()` by a `GitTarget`'s path: `ReadScope`,
-  `RootsSettled` and `HoldsRender` (step 2 compares a root it holds no render of; confirm that this
-  includes the folder's own build), and the precise touch: `Settle` from a window's planned nodes
-  reaches the higher root's render, not the folder's own build. Test both touches.
-- **Tests.** A base edit and a window in an overlay a cluster root includes are dependent, for the
-  precise touch, the coarse touch and a resync. The window pair model's tree gains a cluster root
-  that includes the overlay `GitTarget`, so its reference (the writer replanning) decides. Fault
-  `read-scope-roots-only`.
-- **Built.** The graph draws each `GitTarget`'s builds (`TreeRenderer.RenderTargetsUnder`) as a use,
-  not a root, so fan-in and reference resolution are unchanged; no interim `Unknown` was needed. A
-  window's touch holds its object as the folder's own build renders it (`TargetBuildObjects`).
-  `Settle` also settles a build's status as a render target that both revisions agree on: without
-  that, the overlay's own tag edit reached the base's newly drawn build, and the settled pair "the
-  overlay pins the tag" lost its precision. Verification compares such a build when `Settle` reaches
-  it, where before it compared it on every write. The pair model has the cluster root on odd seeds,
-  scripts the lost-intent pair under it on one seed in eight, with a floor, and fails without the
-  fix. A second fault, `target-builds-not-drawn`.
+- **Fix.** The graph draws the builds of each `GitTarget`'s folder alone, as the store makes them
+  (`TreeRenderer.RenderTargetsUnder`), whether or not a higher root includes the folder. Such a build
+  counts as a use, like a deployer's, not as a root, so fan-in (`RenderRootsReading`) and what a
+  reference resolves to are unchanged. `ReadScope` reads these builds, and a window's touch holds its
+  object as the folder's own build renders it (`TargetBuildObjects`).
+- **`Settle` settles a render-target status both revisions agree on.** A build's status as a render
+  target is a node of its own, and an edit to the kustomization that includes the build forces it.
+  With the base's build now drawn, the overlay's own tag edit reached the base's objects through
+  that node, and the settled pair "the overlay pins the tag" lost its precision. The node stands for
+  the status alone, so when both revisions hold the build as a root, or both do not, nothing
+  downstream changes through it.
+- **Siblings.** `RootsSettled` and `HoldsRender`: verification compares a build the graph holds no
+  render of on every write, which covered the folder's own build before; now it compares that build
+  when `Settle` reaches it. `RenderRootsReading` stays over roots, on purpose.
+- **Tests.** The lost-intent pair under a cluster root depends for the planned touch, the coarse
+  touch and a resync (`TestWindowTouch_AnOverlayAClusterRootIncludesReadsItsBaseForEveryTouch`, and a
+  named case of `TestWindowPairGraph_SkipsOnlyIndependentPairs`). The window pair model's tree has
+  the cluster root on odd seeds and scripts the lost-intent pair under it on one seed in eight, with a
+  floor; it fails without the fix. Faults `read-scope-roots-only` and `target-builds-not-drawn`.
 
 ### 2. Edits are keyed by cluster as well as object
 
 Several `GitTarget`s on one branch can watch several clusters, and the same identity can exist in
-each. Since #529, an apply window records the edits of every `GitTarget`, keyed by `objectKey`
-(group, resource, namespace, name), so a write by Flux in one cluster is judged against an edit
-made in another.
+each. Since #529, an apply window records the edits of every `GitTarget`, and they were keyed by
+`objectKey` (group, resource, namespace, name), so a write by Flux in one cluster was judged against
+an edit made in another.
 
-- **Fix.** A key that spans `GitTarget`s carries the source cluster. An applier judges only the
-  events of the cluster it applies to: the cluster of the `GitTarget`s that name its claim. A
-  repair goes only to the appliers of that cluster.
-- **Siblings.** `objectKey` has 15 callers in six files: `apply_window.go`, `withheld_fields.go`
-  (`editRecorded` crosses `GitTarget`s since #529), `applier_claim.go` (`flushEdits`),
-  `apply_ownership.go`, `render_fidelity_hold.go` and `resync_flush.go`. A key used within one
-  `GitTarget` needs no cluster, since a `GitTarget` watches one. Give cross-target maps a key type
-  that cannot be built without a cluster, so the next one cannot leave it out.
-- **Tests.** An edit in one cluster leaves another cluster's apply of the same identity alone, in
-  the apply window and in the withheld-field record; a worker test with two `GitTarget`s on one
-  branch, watching two clusters that hold the same `Deployment`. The worker's reference model draws
-  its two targets from two clusters on half its seeds.
-- **Built.** The key is `clusterObject`, built from an event or from a cluster and an `objectKey`.
-  An applier judges and records only the events of the clusters of the `GitTarget`s that name its
-  claim, as the watch names them on each event. Two clusters alone would not have caught the defect
-  in the reference model, whose applier writes only team-a's objects: it also draws a Flux write in
-  team-b's cluster over an edit there while team-a's applier is out, which the old key withheld. Two
-  clusters run on the seeds whose applier applies team-a's folder alone; a shared applier puts both
-  folders in one cluster.
+- **Fix.** A key that spans `GitTarget`s is a `clusterObject`, built from an event or from a cluster
+  and an `objectKey`, never from the object alone: the apply window's edits and carried edits, the
+  flush's edits, and the lookup that keeps an object's accepted version. An applier judges and
+  records only the events of the clusters of the `GitTarget`s that name its claim, as the watch names
+  them on each event (`Event.SourceCluster`). A repair goes only to appliers of that cluster.
+- **Siblings.** The other callers of `objectKey` (`apply_ownership.go`, `render_fidelity_hold.go`,
+  `resync_flush.go`, the withheld-field record) stay within one `GitTarget`, which watches one
+  cluster, and keep it.
+- **Tests.** `TestIncoming_AnEditInOneClusterLeavesAnotherClustersApplyAlone`: two `GitTarget`s on
+  one branch, two clusters holding the same object, the apply window and the withheld-field record.
+  The worker's reference model runs team-b on a second cluster on the seeds whose applier applies
+  team-a's folder alone (a shared applier puts both folders in one cluster), and draws a Flux write in
+  team-b's cluster over an edit there while team-a's applier is out, with a floor. Two clusters alone
+  would not have caught the defect, as that model's applier writes only team-a's objects. The old key
+  fails seed 7.
 
 ### 3. An applier its claim does not hold is not held
 
-`observedApplier` sets `Held: true` for every claim, including one whose `InControl` is `False`
-(releasing, or not yet holding). Such an applier reconciles every revision on its own interval.
-The flush already treats it so (`appliesOnItsOwn` makes its scope everything), but an incoming
-commit is judged by the graph, which then expects it to apply only when asked and only what the
-move reaches. A commit outside its folder spares a window it will overwrite, and no flush follows to
-close it.
+`observedApplier` set `Held: true` for every claim, including one whose `InControl` is `False`
+(releasing, or not yet holding). Such an applier reconciles every revision on its own interval. The
+flush already treated it so (`appliesOnItsOwn` makes its scope everything), but an incoming commit is
+judged by the graph, which expected it to apply only when asked and only what the move reaches. A
+commit outside its folder spared a window it then overwrote, and no flush followed to close it.
 
-- **Fix.** `Held` is the claim's `InControl` being `True`. An applier no claim holds is affected by
-  every move already (`depgraph.Incoming`), so the window closes. `Held` is part of the graph's
-  options (`appliersValue`), so a change of `InControl` redraws the binding at the next catch-up.
-- **Siblings.** The graph also reads `Held` to decide whether the observed path restricts the
-  binding (`deployers.go`, `appliers.go`). Split the two meanings: whether the worker decides when
-  the applier applies, and whether a path was observed. An applier released by its claim keeps its
-  path. Check every other place that assumes a claim's applier waits to be asked: the apply window's
-  judgment, the binding check behind `PathNotApplied`, and the reasons `takeReasons` leaves pending.
-- **Tests.** An incoming commit outside the folder of an applier whose claim reports
-  `InControl=False` closes the window in its folder; the same with `InControl` turning `True` again
-  spares it. Scenario: an applier released by its claim keeps its path binding.
-- **Built.** No split was needed: `Bind` already restricts by `Path` alone, and `Held` there only
-  words the evidence, so a released applier keeps its path. An applier its claim names is judged
-  once, with the claim, not again among the unheld ones. The apply window does not read `Held`.
-  `takeReasons` now leaves a `ForeignCommit` pending for a released applier on every move; its
-  request fails before it operates (`claimInControl`), as it did before for a move that reached it.
+- **Fix.** `Held` is the claim holding the applier: `InControl` `True`, or not reported. An applier no
+  claim holds is affected by every move (`depgraph.Incoming`), so the window closes. `Held` is part
+  of the graph's options, so a change of `InControl` redraws the binding at the next catch-up. An
+  applier a claim names is judged once, with its claim, not again among the unheld ones.
+- **Siblings.** The plan expected `Held` to also decide whether the observed path restricts the
+  binding. It does not: `Bind` restricts by `Path` alone, and `Held` only words the evidence, so a
+  released applier keeps its path and no split was needed. The apply window and `AppliesFolder` do
+  not read `Held`. `takeReasons` now leaves a `ForeignCommit` pending for a released applier on every
+  move; its request fails before it operates (`claimInControl`), as it did before for a move that
+  reached it ([after the merge](#after-the-merge)).
+- **Tests.** `TestIncoming_APushOutsideTheFolderOfAnApplierItsClaimReleasedClosesItsWindow`, which
+  also spares the next window once the claim holds the applier again. Scenario
+  `applier-bindings/applier-released-by-its-claim-keeps-its-path`.
 
 ### 4. A resync plans with the same batch as a live write
 
-A live write sets the batch's `target`, `applier` and `pruneMode` after `newWriteBatch`
-(`plan_flush.go`); `resyncBatch` sets only `target`. Without the applier, step 6 predicts no
-substitution, so a snapshot that renders `${REGION}` as `eu-west` fails the fidelity check, and a
-folder that is supported for live writes cannot be materialized.
+A live write set the batch's `target`, `applier` and `pruneMode` after `newWriteBatch`;
+`resyncBatch` set only `target`. Without the applier, step 6 predicted no substitution, so a
+snapshot that renders `${REGION}` as `eu-west` failed the fidelity check, and a folder that is
+supported for live writes could not be materialized.
 
-- **Fix.** One constructor makes the write batch of a `GitTarget`, used by live writes and resync,
-  and sets every field a plan reads. No caller sets one afterwards.
-- **Siblings.** Every field a plan reads that a caller sets after construction. The acceptance scan
-  at the top of a resync plans nothing and needs no applier; say so where it builds its batch.
-- **Tests.** A resync materializes a folder with an inline substitution; a resync of a folder whose
-  live value differs from the prediction is refused as the live path refuses it.
+- **Fix.** `targetWriteBatch` makes the write batch of a `GitTarget` that plans writes, live or
+  resync, and every field a plan reads about the `GitTarget` is set at construction (`batchTarget`).
+  The acceptance scans, which plan nothing, build theirs with `newWriteBatch` and ask for no applier.
+- **Siblings.** No other field a plan reads about its `GitTarget` is set after construction; the
+  fields set later are the batch's own state.
+- **Tests.** `TestSubstitutionFence_AResyncOfASubstitutedFolderKeepsTheToken` and
+  `TestSubstitutionFence_AResyncOverAnInlineVariableIsRefusedByName`.
 
 ### 5. An applier is bound by name and observed path
 
-The graph keys an applier node by kind, namespace and name (`Applier.Key()`), and indexes the
-observed appliers the same way (`appliersByKey`). Two clusters that both run `flux-system/apps`,
-each at its own path, share one node, and each binding gets both paths. Step 4's two-cluster
-scenario observed one applier, so it did not show this.
+The graph keyed an applier node by kind, namespace and name (`Applier.Key()`). Two clusters that
+both run `flux-system/apps`, each at its own path, shared one node, and each binding got both paths.
+Step 4's two-cluster scenario observed one applier, so it did not show this.
 
-- **Fix.** An observed applier's node, its index and its binding are keyed by kind, namespace, name
-  and observed path. An applier observed without a path keeps the bare key and binds every
-  declaration of its name, as today.
-- **Siblings.** Every use of `Applier.Key()`: `appliersByKey` and `appliersValue` in `engine.go`,
-  `Bind`, the incoming answers (`scopeOf` in `incoming.go`) and `addObservedAppliers`.
+- **Fix.** An observed applier's node, and `Bind`, are keyed by kind, namespace, name and the path it
+  was observed applying (`nodeKey`). An applier observed without a path keeps the bare key and binds
+  every declaration of its name, as before. The index (`appliersByKey`) stays by name: a deployer
+  finds the appliers of its name there, and reads them all.
+- **Siblings.** The incoming answers are keyed by the whole `Applier` value, path included, and
+  `addObservedAppliers` keys by path already.
 - **Tests.** Scenario `applier-bindings/two-clusters-run-the-same-applier-name`, with both
   observed: staging does not apply production's folder, and a move in production's folder affects
-  only production's applier. Fault `applier-node-ignores-path`.
-- **Built.** The node and `Bind` are keyed by path; the index stays by name, since a deployer finds
-  the appliers of its name there. A scenario names one of two appliers of one name by
-  `<ns>/<name>@<path>`.
+  only production's applier. A scenario names one of two appliers of one name by
+  `<ns>/<name>@<path>`. Fault `applier-node-ignores-path`.
 
 ### Also in step 7
 
-- **A task for the deep model run.** The window pair models pass at the default 32 scenarios in
-  `task test`. At 400 the composition model alone takes about 35 minutes, past `go test`'s default
-  ten-minute limit, which two separate runs hit. `task test-models-deep` runs both pair models at
-  400 scenarios with a 150-minute timeout.
+- **A task for the deep model run.** The window pair models run at 32 scenarios in `task test`. At
+  400 the composition model takes about 47 minutes, past `go test`'s default ten-minute limit.
+  `task test-models-deep` runs both pair models at 400 scenarios with a 150-minute timeout
+  (`SCENARIOS` and `TIMEOUT` change it).
 
-Gate: each defect's test fails without its fix; each new fault is caught; the window pair model,
-with a cluster root over an overlay `GitTarget`, passes at 32 and at 400 scenarios; the worker's
-reference model passes every profile, two clusters included; CI is green.
+Gate, met: each defect's test fails without its fix; the three new faults are caught; the worker's
+reference model passes every profile, two clusters included; e2e passes locally (147 specs) and CI
+is green. The window pair model passes at 32 scenarios and, at 400, skips 1,379 of 1,782 pairs, none
+the reference calls dependent, and all 492 sets of three or more windows it skips compose in every
+close order. The incoming-commits model passes at
+400 too: the reference closes 697 of 1,394 windows, the graph 788, and the flush after a move the
+publication finds closes all 528 windows it must, 51 of them pruned. `task test-models-deep` ran both
+in 70 minutes.
 
 ## Before the merge
 
@@ -244,7 +235,8 @@ cannot overwrite what the window holds.
   `GitTarget`, and while it is open every live edit, of every `GitTarget`. A write by the applier's
   managers alone over one of them is withheld, whichever folder the object is in, with a `Repair`
   for that applier and for each applier that covers the object: Flux's field manager is every
-  `Kustomization`'s.
+  `Kustomization`'s. Since step 7, only the edits and writes of the applier's own clusters count
+  ([defect 2](#2-edits-are-keyed-by-cluster-as-well-as-object)).
 - **A move that adds an object a window writes depends on the window**
   ([window_touch.go](../../internal/git/window_touch.go), `writesDocumentOf`). A move that adds an
   object at a path of its own in a window's folder touches a document the window does not, and the
@@ -323,6 +315,15 @@ Step 8, one pull request after step 7, takes the two follow-ups where a commit c
   `.gittargetignore` stays as it is decides the shape of this fix.
 
 The rest is precision and cost, in no fixed order:
+
+- **The cost of drawing every `GitTarget`'s builds** (step 7) is not measured. Before, the writer
+  built a folder a higher root includes once per batch; now the graph keeps that build and draws it
+  again when what it reads changes. Measure a fresh build, a base edit and memory for the common
+  layout of one cluster root over many overlay `GitTarget`s.
+- **A released applier is asked to apply on every move.** Since step 7 an applier whose claim does
+  not hold it is affected by every incoming commit, and `takeReasons` leaves a `ForeignCommit`
+  pending for it; the request fails before it operates and is retried. Asking nothing of an applier
+  its claim does not hold, until the claim holds it again and converges, would save the retries.
 
 - **Source ignores.** source-controller leaves `**/.sops.yaml` out of an artifact by default
   (`sourceignore.ExcludeExtra`), and a `GitRepository`'s `spec.ignore` or a `.sourceignore` file can
@@ -487,8 +488,7 @@ Delivered:
 - **The scan comes from the view.** `scanRenderScope` lists the files under `spec.path` from the
   view, classified by `ClassifyEntry` as before, and adds what the folder's builds read outside it,
   as kustomize recorded it. The builds are those the store renders: the folder's own render targets,
-  which the view holds when they are render targets of the tree, and builds made once otherwise (a
-  folder under a base another folder's overlay reads).
+  which the view holds whether or not a higher root includes the folder (since step 7).
 - **One renderer for the store.** The `ManifestStore` takes its builds through `WithBuilds`, from
   the view's renderer, anchored at `renderBase`. A re-entering object (`stagedRender`) builds over a
   candidate.
@@ -551,8 +551,8 @@ Built. Two choices go past the specification below:
   root refuses it (`TestPlanFlush_RefusesAChangeToABuildSuppliedField`). An unchecked intent (a
   field patch, a sensitive document) has nothing to compare, and brings no root.
 - **A root the graph holds no render of is always compared.** The graph draws the builds of render
-  targets and of the folders deployers apply. A `GitTarget` folder that only another folder's
-  overlay includes is built when asked, and no query can say what a write does to its render.
+  targets, of the folders deployers apply, and, since step 7, of every `GitTarget`'s folder. A build
+  it holds no render of is built when asked, and no query can say what a write does to its render.
 
 The graph answers with `RootsSettled` (the builds of the rendered objects `Settle` reaches, and of
 any change to a render target's status) and `HoldsRender`. `VerifyBatchRenders` takes the store's
@@ -706,8 +706,9 @@ Delivered:
   move, from the tip observed before it to the new one, so the worker's own unpushed commits are in
   no move. Moves observed one after another are one delta, so a coalesced push notice is one delta.
 - **Affected appliers from the graph** ([depgraph/incoming.go](../../internal/depgraph/incoming.go)).
-  An applier a claim holds is affected when the delta reaches a deployer it binds, before the move
-  or after it; an applier no claim holds is affected by every move; one the graph cannot bind is
+  An applier a claim holds (`InControl` not `False`, since step 7) is affected when the delta
+  reaches a deployer it binds, before the move or after it; an applier no claim holds is affected
+  by every move; one the graph cannot bind is
   affected, with everything as its scope. `ApplyScope` is everything an affected applier applies on
   both sides, by object identity, with the documents and rendered objects that produce it.
 - **Scoped closes.** A push notice closes a window when an affected applier's apply overwrites what
@@ -718,9 +719,9 @@ Delivered:
   view and in the commit each applied last (`flushScopeOf`); a spared window is looked at again,
   once, for an applier that comes due later in the same flush, and for every due applier after a
   reset of the checkout (`recheckSpared`).
-- **The apply window guards every unpublished edit**, of every `GitTarget`: the applier applies
-  what its source holds when it reconciles, which can be newer than the tip the flush checked
-  ([before the merge](#windows-and-appliers)).
+- **The apply window guards every unpublished edit**, of every `GitTarget` in the applier's
+  clusters: the applier applies what its source holds when it reconciles, which can be newer than
+  the tip the flush checked ([before the merge](#windows-and-appliers)).
 - **A cost found by the measurement:** step 4 looked every observed applier up in the whole list, at
   every update and every binding. The appliers are now indexed by key once per update (332 ms to
   8.5 ms for a candidate at 2,222 appliers).
@@ -821,11 +822,11 @@ The gate covered live writes only: a resync plans without the applier
 
 ### Step 7: the defects of steps 3 to 6
 
-Built in #530, stacked on #529. The five defects, the siblings each fix searches for, their tests and the
-gate are in [before the release](#before-the-release). Every one is a case the earlier gates did not
-draw: a `GitTarget` a higher root includes, two clusters on one branch, an applier its claim has
-released, a resync of a substituted folder, and two observed appliers of one name. The models gain
-the first two shapes, so the next change to these rules is checked against them.
+Built in #530, stacked on #529. The five defects, their fixes, the siblings each fix checked, their
+tests and the gate are in [before the release](#before-the-release). Every one was a case the earlier
+gates did not draw: a `GitTarget` a higher root includes, two clusters on one branch, an applier its
+claim has released, a resync of a substituted folder, and two observed appliers of one name. The
+models now draw the first two shapes, so the next change to these rules is checked against them.
 
 ### Step 8: the correctness follow-ups
 
@@ -849,7 +850,8 @@ that declares an object the operator writes ([after the merge](#after-the-merge)
   step 7 was a shape no model drew; a fix adds its shape to a model, or says why a described case
   is enough.
 - **The worker's reference model.** Decides dependence in its own terms. Where it mirrors a known
-  bug, the bug is listed [after the merge](#after-the-merge), not taken as safe.
+  bug, the bug is listed [after the merge](#after-the-merge), not taken as safe. From step 7 its two
+  `GitTarget`s watch two clusters on half its two-target seeds.
 - **Faults.** Every rule has a fault the tests catch.
 - **Flatness.** Count-based and deterministic: the work an isolated edit does does not grow with the
   number of unrelated apps.
