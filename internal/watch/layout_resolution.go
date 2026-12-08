@@ -4,6 +4,7 @@ package watch
 
 import (
 	"github.com/ConfigButler/gitops-reverser/internal/git"
+	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 	"github.com/ConfigButler/gitops-reverser/internal/types"
 )
 
@@ -23,9 +24,15 @@ func (m *Manager) ReportLayoutResolved(gitDest types.ResourceReference, report g
 		s.layouts[gitDest.Key()] = report
 		return true
 	})
-	if changed {
-		m.enqueueGitTargetReconcile(gitDest)
+	if !changed {
+		return
 	}
+	// Logged once per change, as the status is written: every scan reports the same files again.
+	for _, file := range report.ObsoleteFiles {
+		m.Log.Info("Warning: obsolete file in the GitTarget folder", "gitTarget", gitDest.String(),
+			"file", file, "detail", manifestanalyzer.ObsoleteFileMessage(file))
+	}
+	m.enqueueGitTargetReconcile(gitDest)
 }
 
 // LayoutForGitTarget returns the most recently resolved layout for a GitTarget, and whether one
@@ -57,7 +64,8 @@ func sameLayout(a, b git.LayoutReport) bool {
 	if a.Reason != b.Reason || a.Mode != b.Mode || a.RenderRoot != b.RenderRoot {
 		return false
 	}
-	return sameStrings(a.RenderRoots, b.RenderRoots) && sameStrings(a.ReadOnlyBases, b.ReadOnlyBases)
+	return sameStrings(a.RenderRoots, b.RenderRoots) && sameStrings(a.ReadOnlyBases, b.ReadOnlyBases) &&
+		sameStrings(a.ObsoleteFiles, b.ObsoleteFiles)
 }
 
 func sameStrings(a, b []string) bool {

@@ -566,6 +566,13 @@ type GitTargetPlacementStatus struct {
 	// +optional
 	ReadOnlyBases []string `json:"readOnlyBases,omitempty"`
 
+	// ObsoleteFiles are files in the folder the operator used to read and no
+	// longer does, relative to spec.path: a .gittargetignore, whose patterns
+	// are not applied. They refuse nothing. Move any active patterns to
+	// spec.ignoredFiles, then remove the file.
+	// +optional
+	ObsoleteFiles []string `json:"obsoleteFiles,omitempty"`
+
 	// ResolvedAtCommit is the commit at which this layout was first seen. It does
 	// not move while the layout stays the same, so a commit older than the branch
 	// head means the layout has not changed since. Empty until the branch has a

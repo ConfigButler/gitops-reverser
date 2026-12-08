@@ -73,6 +73,9 @@ type ManifestStore struct {
 	// acceptance gate refuses each one (foreignContentRefusals); the path is an
 	// operator-exclusive subtree. See docs/future/dependency-graph-plan-and-backlog.md, "The folder rule".
 	Foreign []ForeignEntry
+	// Obsolete are the files the operator used to read and no longer does, relative to spec.path
+	// (FolderScan.Obsolete).
+	Obsolete []string
 
 	// Charts are the Helm charts of the folder (charts.go), relative to spec.path. The writer
 	// never plans a path inside one. RootChart says spec.path itself is a chart: refused.
@@ -453,6 +456,7 @@ func buildStore(
 		IgnoreIssues:   scan.IgnoreIssues,
 		Charts:         scan.Charts,
 		RootChart:      scan.RootChart,
+		Obsolete:       scan.Obsolete,
 		Kustomizations: kustomizationInfos(kusts),
 		// The named read-only-context set: non-KRM values files a release (Argo Application or
 		// Flux HelmRelease) names by a locally matching path. It travels with the store so the

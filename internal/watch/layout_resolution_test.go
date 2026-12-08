@@ -84,3 +84,14 @@ func TestSameLayout_ChangedReadOnlyBasesAreAChange(t *testing.T) {
 
 	assert.False(t, sameLayout(prior, next))
 }
+
+// A leftover .gittargetignore appearing or going away reaches status: the GitTarget reports it so
+// someone moves its patterns and removes it.
+func TestSameLayout_AnObsoleteFileIsAChange(t *testing.T) {
+	prior := layoutReportFor(manifestanalyzer.LayoutNone, "", "9f3c1ab")
+	next := layoutReportFor(manifestanalyzer.LayoutNone, "", "9f3c1ab")
+	next.ObsoleteFiles = []string{".gittargetignore"}
+
+	assert.False(t, sameLayout(prior, next), "a leftover file appearing must reach status")
+	assert.False(t, sameLayout(next, prior), "a leftover file removed must reach status")
+}

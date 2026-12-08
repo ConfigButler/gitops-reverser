@@ -5,6 +5,7 @@ package manifestanalyzer
 import (
 	"context"
 	"io/fs"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -129,7 +130,7 @@ func TestDefaultIgnoredFiles_MatchDocsLicenseAndGitFilesOnly(t *testing.T) {
 	}
 	for _, p := range []string{
 		"LICENSE", "LICENSE.txt", "LICENCE", "COPYING", "NOTICE",
-		".gitignore", ".gitattributes", ".gitkeep", ".keep", ".gittargetignore",
+		".gitignore", ".gitattributes", ".gitkeep", ".keep",
 		"notes.md", "a/b/guide.markdown", "a/LICENSE",
 	} {
 		if !m.Match(p, false) {
@@ -192,14 +193,16 @@ func TestForeignContent_SymlinkRefused(t *testing.T) {
 	}
 }
 
-// TestForeignContent_ALeftoverGitTargetIgnoreIsIgnored: the patterns are the GitTarget's
+// TestForeignContent_ALeftoverGitTargetIgnoreIsReportedNotRefused: the patterns are the GitTarget's
 // spec.ignoredFiles, and the operator no longer reads a .gittargetignore. A copy the old bootstrap
-// left in a folder is ignored by a default pattern, so it refuses nothing, and its patterns are not
-// applied: the manifest it names is still modeled.
-func TestForeignContent_ALeftoverGitTargetIgnoreIsIgnored(t *testing.T) {
+// left in a folder refuses nothing and its patterns are not applied (the manifest it names is still
+// modeled), but the scan lists it, at any depth and whatever a pattern over the file says, so the
+// GitTarget can ask for it to be removed.
+func TestForeignContent_ALeftoverGitTargetIgnoreIsReportedNotRefused(t *testing.T) {
 	fsys := fstest.MapFS{
-		"deploy.yaml":      {Data: []byte(deployYAML)},
-		".gittargetignore": {Data: []byte("deploy.yaml\n")},
+		"deploy.yaml":          {Data: []byte(deployYAML)},
+		".gittargetignore":     {Data: []byte("deploy.yaml\n")},
+		"sub/.gittargetignore": {Data: []byte("*\n")},
 	}
 	store := BuildStore(context.Background(), fsys, nil)
 	if _, ok := store.FilesByPath["deploy.yaml"]; !ok {
@@ -207,6 +210,13 @@ func TestForeignContent_ALeftoverGitTargetIgnoreIsIgnored(t *testing.T) {
 	}
 	if len(store.Foreign) != 0 {
 		t.Fatalf("a leftover .gittargetignore must not be foreign; got %+v", store.Foreign)
+	}
+	want := []string{".gittargetignore", "sub/.gittargetignore"}
+	if got := collectFilesIgnoring(fsys, []string{".gittargetignore"}).Obsolete; !reflect.DeepEqual(got, want) {
+		t.Errorf("obsolete files = %v, want %v", got, want)
+	}
+	if got := ResolveLayout(store, "").ObsoleteFiles; !reflect.DeepEqual(got, want) {
+		t.Errorf("the layout resolution carries the obsolete files to the GitTarget; got %v", got)
 	}
 }
 

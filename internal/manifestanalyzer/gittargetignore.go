@@ -70,6 +70,10 @@ const (
 	// RoleOperatorArtifact is an accepted non-YAML operator artifact (README.md). It is
 	// listed in the report's non-YAML inventory but is never foreign.
 	RoleOperatorArtifact
+	// RoleObsoleteFile is a file the operator used to read and no longer does: a .gittargetignore,
+	// whose patterns spec.ignoredFiles replaced. It is never read and refuses nothing, but the scan
+	// lists it, so the GitTarget can say it is there.
+	RoleObsoleteFile
 	// RoleChartFile is a file of a Helm chart (charts.go): scanned for the report, never managed,
 	// written or refused. It is decided before the ignore patterns, so a pattern over a chart changes
 	// nothing.
@@ -121,6 +125,11 @@ func ClassifyEntryIn(rel string, d fs.DirEntry, ignore *IgnoreMatcher, charts *C
 			return RoleSkipDir
 		}
 		return RoleDescend
+	}
+	// An obsolete file is reported whatever the patterns say, so a pattern cannot hide that it is
+	// there.
+	if filepathBase(rel) == ObsoleteIgnoreFile {
+		return RoleObsoleteFile
 	}
 	// Operator artifacts and build directives are matched before the ignore filter.
 	if isRecognizedArtifact(rel) {
@@ -187,10 +196,18 @@ func DefaultIgnoredFiles() []string {
 		"LICENSE", "LICENSE.txt", "LICENCE", "LICENCE.txt",
 		"COPYING", "COPYING.txt", "NOTICE", "NOTICE.txt",
 		".gitignore", ".gitattributes", ".gitkeep", ".keep",
-		// The file spec.ignoredFiles replaced. The operator's bootstrap wrote it into folders, so one
-		// left behind is ignored; its patterns are no longer applied.
-		".gittargetignore",
 	}
+}
+
+// ObsoleteIgnoreFile is the file spec.ignoredFiles replaced. The operator's bootstrap wrote it into
+// folders, so one left behind is accepted, never read (its patterns are not applied), and reported
+// on the GitTarget, so its patterns can be moved to spec.ignoredFiles and the file deleted.
+const ObsoleteIgnoreFile = ".gittargetignore"
+
+// ObsoleteFileMessage is what the GitTarget says about an obsolete file at path.
+func ObsoleteFileMessage(path string) string {
+	return fmt.Sprintf("%s is obsolete and its patterns are no longer applied; move any active patterns to "+
+		"%s, then remove the file", path, IgnoredFilesField)
 }
 
 // IgnoreMatcher is a folder's ignore patterns, DefaultIgnoredFiles then spec.ignoredFiles: a go-git
@@ -385,7 +402,10 @@ type FolderScan struct {
 	RootChart bool
 	// InputFiles are the files a configMapGenerator reads, YAML or not: render inputs the writer
 	// may edit, never modelled as documents. See AttachGeneratorInputs.
-	InputFiles   []manifestedit.FileContent
+	InputFiles []manifestedit.FileContent
+	// Obsolete are the files the operator used to read and no longer does (RoleObsoleteFile),
+	// relative to spec.path in every coordinate system: they are reported, never written.
+	Obsolete     []string
 	NonYAML      []string
 	Foreign      []ForeignEntry
 	Ignore       *IgnoreMatcher

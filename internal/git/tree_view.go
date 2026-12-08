@@ -332,6 +332,8 @@ func (v *treeView) addEntry(
 		chartContents[rel] = content
 	case manifestanalyzer.RoleOperatorArtifact:
 		scan.NonYAML = append(scan.NonYAML, rel)
+	case manifestanalyzer.RoleObsoleteFile:
+		scan.Obsolete = append(scan.Obsolete, rel)
 	case manifestanalyzer.RoleForeignFile:
 		scan.NonYAML = append(scan.NonYAML, rel)
 		scan.Foreign = append(
@@ -481,6 +483,7 @@ func entryOf(rel string, mode filemode.FileMode) viewEntry {
 func sortScan(scan *manifestanalyzer.FolderScan) {
 	sort.Slice(scan.YAMLFiles, func(i, j int) bool { return scan.YAMLFiles[i].Path < scan.YAMLFiles[j].Path })
 	sort.Strings(scan.NonYAML)
+	sort.Strings(scan.Obsolete)
 	sort.Slice(scan.Foreign, func(i, j int) bool { return scan.Foreign[i].Path < scan.Foreign[j].Path })
 }
 

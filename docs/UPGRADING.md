@@ -24,17 +24,20 @@ spec:
     - "!legacy/keep.yaml"
 ```
 
-A `.gittargetignore` left in a folder is ignored by a default pattern, and its patterns are no
-longer applied: move them to `spec.ignoredFiles`, then delete the file. A pattern that matches every
-file or every manifest (`*`, `**`, `/`, `**/*`, `*.yaml`, `*.yml`, `**/*.yaml`, `**/*.yml`) is
-rejected when the `GitTarget` is applied. A refusal that named
+A `.gittargetignore` left in a folder refuses nothing, and its patterns are no longer applied.
+The `GitTarget` names it in `status.placement.obsoleteFiles` and in the `LayoutResolved` message,
+and the operator logs a warning: move any active patterns to `spec.ignoredFiles`, then delete the
+file.
+
+A pattern that matches every file or every manifest (`*`, `**`, `/`, `**/*`, `*.yaml`, `*.yml`,
+`**/*.yaml`, `**/*.yml`) is rejected when the `GitTarget` is applied. A refusal that named
 `.gittargetignore` names `spec.ignoredFiles`, and the operator is the one to fix it, since the
 patterns are the `GitTarget`'s. A Helm chart in the folder needs no pattern: its files are read,
 and never managed or written.
 
 Documentation, licenses and Git files need no entry either: default patterns, read before
 `spec.ignoredFiles`, ignore `*.md`, `*.markdown`, `LICENSE`, `LICENCE`, `COPYING`, `NOTICE` (each
-also with `.txt`), `.gitignore`, `.gitattributes`, `.gitkeep`, `.keep` and `.gittargetignore`. An entry overrides a
+also with `.txt`), `.gitignore`, `.gitattributes`, `.gitkeep` and `.keep`. An entry overrides a
 default as in any `.gitignore`: `!docs/guide.md` takes one file back, `!*.md` every Markdown file.
 A file a default ignores is never read, so a `configMapGenerator` that reads `docs/guide.md` refuses
 the folder until an entry takes the file back; the refusal names the entry to add. The operator's

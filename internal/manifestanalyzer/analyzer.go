@@ -314,11 +314,8 @@ func collectFilesIgnoring(fsys fs.FS, ignored []string) FolderScan {
 		case RoleSkipDir:
 			return fs.SkipDir
 		case RoleChartFile:
-			if content, readErr := fs.ReadFile(fsys, path); readErr == nil {
-				chartContents[path] = content
-			} else {
-				chartContents[path] = nil
-			}
+			// A chart file that cannot be read is listed with nothing read from it.
+			chartContents[path], _ = fs.ReadFile(fsys, path)
 		case RoleManagedYAML:
 			content, readErr := fs.ReadFile(fsys, path)
 			if readErr != nil {
@@ -331,6 +328,8 @@ func collectFilesIgnoring(fsys fs.FS, ignored []string) FolderScan {
 			scan.YAMLFiles = append(scan.YAMLFiles, manifestedit.FileContent{Path: path, Content: content})
 		case RoleOperatorArtifact:
 			scan.NonYAML = append(scan.NonYAML, path)
+		case RoleObsoleteFile:
+			scan.Obsolete = append(scan.Obsolete, path)
 		case RoleForeignFile:
 			scan.NonYAML = append(scan.NonYAML, path)
 			scan.Foreign = append(scan.Foreign, ForeignEntry{Path: path, Kind: ForeignFile})
@@ -351,6 +350,7 @@ func collectFilesIgnoring(fsys fs.FS, ignored []string) FolderScan {
 	scan.Charts = ScanCharts(charts, chartContents)
 	sort.Slice(scan.YAMLFiles, func(i, j int) bool { return scan.YAMLFiles[i].Path < scan.YAMLFiles[j].Path })
 	sort.Strings(scan.NonYAML)
+	sort.Strings(scan.Obsolete)
 	sort.Slice(scan.Foreign, func(i, j int) bool { return scan.Foreign[i].Path < scan.Foreign[j].Path })
 	AttachGeneratorInputs(&scan, func(p string) ([]byte, bool) {
 		content, err := fs.ReadFile(fsys, p)

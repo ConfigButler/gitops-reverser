@@ -85,7 +85,7 @@ Tests, each named by its use case:
 - a write placed under a chart directory is refused
 - a folder holding scripts is accepted by `spec.ignoredFiles` with no commit to the repository; a
   pattern that matches everything is rejected at admission; a pattern over a path the operator
-  writes refuses the flush; a `.gittargetignore` left in a folder is ignored by default
+  writes refuses the flush; a `.gittargetignore` left in a folder refuses nothing and is reported
 - the no-op edit committed after a fetch over a push is not committed
 - a license, docs and Git files are ignored with no entry; `!*.md` takes Markdown back, and a
   Markdown file nothing reads then refuses the folder; a build that reads a file a default ignores
@@ -128,8 +128,10 @@ spec:
   `GitTarget` today ([routing.go](../../internal/depgraph/routing.go)), so a commit that edits it
   closes the `GitTarget`'s windows. An edit of the `GitTarget` closes them already.
 
-All support for the file goes. The operator no longer reads it, and a copy left in a folder is
-ignored by a default pattern, so it refuses nothing. Deleted: the file loading (`LoadGitTargetIgnore`,
+All support for the file goes. The operator no longer reads it. A copy left in a folder, which the
+old bootstrap wrote, refuses nothing; the `GitTarget` names it in `status.placement.obsoleteFiles`
+and in its `LayoutResolved` message, and the operator logs a warning once, so its patterns get moved
+to `spec.ignoredFiles` and the file removed. Deleted: the file loading (`LoadGitTargetIgnore`,
 `loadRootGitTargetIgnore` in [gittargetignore.go](../../internal/manifestanalyzer/gittargetignore.go),
 and the view's `gitTargetIgnore` in [tree_view.go](../../internal/git/tree_view.go)), the root-file
 special case and the refusal of a nested copy in `ClassifyEntry`, the graph's edge from the file to
@@ -178,8 +180,7 @@ team can leave out a manifest.
 
 The ignore patterns start with defaults, read before `spec.ignoredFiles`: `*.md`, `*.markdown`,
 `LICENSE`, `LICENCE`, `COPYING`, `NOTICE` (each also with `.txt`), `.gitignore`, `.gitattributes`,
-`.gitkeep`, `.keep`, and `.gittargetignore`, which the operator's bootstrap used to write and
-whose patterns are no longer applied. A folder holding docs and a license needs no entry. They are patterns, not a
+`.gitkeep` and `.keep`. A folder holding docs and a license needs no entry. They are patterns, not a
 fixed role, so a later entry overrides one as in any `.gitignore`: `!*.md` takes Markdown back, for a
 feature that manages it, such as a folder's Markdown as a website's ConfigMap. An entry that repeats
 a default is harmless. The defaults are prepended in code, not set as a schema default on the field:

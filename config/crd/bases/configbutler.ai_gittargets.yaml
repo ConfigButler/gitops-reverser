@@ -881,6 +881,15 @@ spec:
                     - KustomizeRoot
                     - KustomizeOverlay
                     type: string
+                  obsoleteFiles:
+                    description: |-
+                      ObsoleteFiles are files in the folder the operator used to read and no
+                      longer does, relative to spec.path: a .gittargetignore, whose patterns
+                      are not applied. They refuse nothing. Move any active patterns to
+                      spec.ignoredFiles, then remove the file.
+                    items:
+                      type: string
+                    type: array
                   readOnlyBases:
                     description: |-
                       ReadOnlyBases are the kustomization directories this folder renders but may

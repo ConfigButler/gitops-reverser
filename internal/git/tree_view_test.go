@@ -384,3 +384,21 @@ func TestFanInPrecondition_CountsTheReadersTheBatchAdds(t *testing.T) {
 	assert.Equal(t, manifestanalyzer.IssueWriteFanIn, refused.Issues[0].Kind)
 	assert.Equal(t, at("app/shared.yaml"), refused.Issues[0].Path)
 }
+
+// The writer's scan lists a leftover .gittargetignore as the analyzer's does: it refuses nothing, and
+// the layout the GitTarget publishes names it.
+func TestScanRenderScope_ALeftoverGitTargetIgnoreIsReported(t *testing.T) {
+	view := viewOfFiles([]manifestedit.FileContent{
+		{Path: "app/cm.yaml", Content: []byte(configMapDoc("app", "cm", nil))},
+		{Path: "app/.gittargetignore", Content: []byte("cm.yaml\n")},
+	})
+	scoped, err := scanRenderScope(view, "app", nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{".gittargetignore"}, scoped.scan.Obsolete)
+	assert.Empty(t, scoped.scan.Foreign)
+	batch := newWriteBatch(context.Background(), newContentWriter(types.SensitiveResourcePolicy{}), nil,
+		scoped, batchTarget{})
+	require.NoError(t, batch.refusal())
+	assert.Equal(t, []string{".gittargetignore"},
+		manifestanalyzer.ResolveLayout(batch.store, batch.writeSubdir).ObsoleteFiles)
+}
