@@ -74,7 +74,8 @@ Tests, each named by its use case:
   refusal and commits the held edit
 - a live edit of one type while another type's first resync is still listing is committed without
   waiting; a divergence found in any type refuses every type's live edits
-- a `CommitRequest` whose window holds only clean types saves while another type is pending
+- a `CommitRequest` whose window holds only a clean type: the window commits, and the save fails
+  while another type is pending, then succeeds once every type is clean
 - an ignored JSON manifest declaring a watched object: the refusal says to rewrite it as YAML or
   leave the object out, never to remove the pattern
 - a write placed under a chart directory is refused
@@ -326,8 +327,11 @@ render-fidelity gate keeps a result per watched type (a scope) and reduces them 
   write, latches the whole `GitTarget` `False`, and every live write is refused, as today. That is
   the "things went wrong" case, and it stays target-wide.
 - **Has this edit's own type finished its first resync, clean?** If not, the edit is held, as
-  pending edits are held today, and committed with its author when that type reports clean. The
-  10-minute hold and the byte budget still bound it. Other types do not wait.
+  pending edits are held today, and committed with its author when that type reports clean, unless
+  a newer snapshot of that type supersedes it first; then the snapshot's commit carries the change,
+  without its author. An edit also waits behind an earlier held edit of the same object or the same
+  type, so neither is reordered. The 10-minute hold and the byte budget still bound it. Other types
+  do not wait.
 
 Why waiting per type is safe now: a write is verified against every build it reaches, and refused
 when it moves an object it did not set out to touch (step 2). So an edit of one type cannot
@@ -342,7 +346,7 @@ What waits, and for what:
 | A type's first resync is refused | Every type's live edits wait, and are dropped after 10 minutes | Only that type's edits wait |
 | A type cannot be read (RBAC denies it) | Every type's live edits wait until it can | Only that type's edits wait; the condition names it |
 | A replay or a write finds a render divergence | The whole `GitTarget` is refused | Unchanged |
-| A `CommitRequest` saves a window | Refused while any type is pending | Refused while a type its window holds is pending |
+| A `CommitRequest` saves a window | The save fails, and the window is dropped, while any type is pending | The window commits; the save fails while any type is pending or an edit is held, since an edit of its author may not be delivered yet |
 
 The `GitTarget`'s condition still reports the pending types by name, so a type that never finishes
 is visible. The code: `RenderFidelityGate` answers per scope

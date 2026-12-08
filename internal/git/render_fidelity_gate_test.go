@@ -464,3 +464,96 @@ func TestRenderFidelityGate_AnEmptyPlanCompletesAnInvalidation(t *testing.T) {
 	assert.Equal(t, RenderFidelityTrue, status.State)
 	assert.True(t, gate.AllowsWrites(target), "nothing to mirror is converged, before and after a replacement")
 }
+
+// TestRenderFidelityGate_AnEditWaitsOnlyForItsOwnCollection: a live edit waits for its own collection,
+// not for another one that is still listing. A write that names no collection, or a collection the
+// plan does not hold, is judged on the whole target.
+func TestRenderFidelityGate_AnEditWaitsOnlyForItsOwnCollection(t *testing.T) {
+	gate := NewRenderFidelityGate()
+	target := types.NewResourceReference("apps", "default")
+	configMaps := fidelityScope("", "configmaps")
+	secrets := fidelityScope("", "secrets")
+	_, revisions := restartAll(gate, target, configMaps, secrets)
+	_, applied := gate.RecordScopeClean(target, revisions[configMaps], configMaps)
+	require.True(t, applied)
+
+	status, closed := gate.ScopeStatus(target, configMaps)
+	assert.False(t, closed, "the clean collection captures")
+	assert.Equal(t, RenderFidelityUnknown, status.State, "the target as a whole is still measuring")
+	_, closed = gate.ScopeStatus(target, secrets)
+	assert.True(t, closed, "the listing collection waits")
+	_, closed = gate.ScopeStatus(target, types.CollectionKey{})
+	assert.True(t, closed, "a write of no collection waits for the whole target")
+	_, closed = gate.ScopeStatus(target, fidelityScope("apps", "deployments"))
+	assert.True(t, closed, "so does one of a collection the plan does not hold")
+
+	_, applied = gate.RecordScopeClean(target, revisions[secrets], secrets)
+	require.True(t, applied)
+	_, closed = gate.ScopeStatus(target, types.CollectionKey{})
+	assert.False(t, closed)
+}
+
+// TestRenderFidelityGate_ADivergenceClosesEveryCollection: a divergence anywhere says the folder no
+// longer renders what the cluster runs, so it closes the clean collections too.
+func TestRenderFidelityGate_ADivergenceClosesEveryCollection(t *testing.T) {
+	gate := NewRenderFidelityGate()
+	target := types.NewResourceReference("apps", "default")
+	configMaps := fidelityScope("", "configmaps")
+	secrets := fidelityScope("", "secrets")
+	_, revisions := restartAll(gate, target, configMaps, secrets)
+	gate.RecordScopeClean(target, revisions[configMaps], configMaps)
+
+	_, applied := gate.RecordScopeDivergence(target, revisions[secrets], secrets,
+		manifestanalyzer.RenderDivergence{Field: "data.region", Token: "${REGION}"})
+	require.True(t, applied)
+
+	status, closed := gate.ScopeStatus(target, configMaps)
+	assert.True(t, closed)
+	assert.Equal(t, RenderFidelityFalse, status.State)
+}
+
+// TestRenderFidelityGate_RestartingADivergedCollectionDoesNotReopenTheOthers: restarting the diverged
+// collection clears its result, and that alone must not reopen the clean ones: the divergence is
+// known until the restarted collection has measured clean, and the whole target with it.
+func TestRenderFidelityGate_RestartingADivergedCollectionDoesNotReopenTheOthers(t *testing.T) {
+	gate := NewRenderFidelityGate()
+	target := types.NewResourceReference("apps", "default")
+	configMaps := fidelityScope("", "configmaps")
+	secrets := fidelityScope("", "secrets")
+	_, revisions := restartAll(gate, target, configMaps, secrets)
+	gate.RecordScopeClean(target, revisions[configMaps], configMaps)
+	gate.RecordScopeDivergence(target, revisions[secrets], secrets,
+		manifestanalyzer.RenderDivergence{Field: "data.region", Token: "${REGION}"})
+
+	_, restarted := gate.Reconcile(target, []types.CollectionKey{configMaps, secrets}, []types.CollectionKey{secrets})
+	_, closed := gate.ScopeStatus(target, configMaps)
+	assert.True(t, closed, "the restart did not measure anything")
+
+	_, applied := gate.RecordScopeClean(target, restarted[secrets], secrets)
+	require.True(t, applied)
+	_, closed = gate.ScopeStatus(target, configMaps)
+	assert.False(t, closed, "the diverged collection measured clean")
+}
+
+// TestRenderFidelityGate_AWriteDivergenceStaysClosedUntilEveryCollectionMeasuresAgain: a divergence a
+// live write found belongs to no collection. The full restart that clears it reopens nothing until
+// every collection has reported clean again.
+func TestRenderFidelityGate_AWriteDivergenceStaysClosedUntilEveryCollectionMeasuresAgain(t *testing.T) {
+	gate := NewRenderFidelityGate()
+	target := types.NewResourceReference("apps", "default")
+	configMaps := fidelityScope("", "configmaps")
+	secrets := fidelityScope("", "secrets")
+	_, revisions := restartAll(gate, target, configMaps, secrets)
+	gate.RecordScopeClean(target, revisions[configMaps], configMaps)
+	gate.RecordScopeClean(target, revisions[secrets], secrets)
+	gate.Fail(target, manifestanalyzer.RenderDivergence{Field: "data.region", Token: "${REGION}"})
+
+	_, revisions = restartAll(gate, target, configMaps, secrets)
+	gate.RecordScopeClean(target, revisions[configMaps], configMaps)
+	_, closed := gate.ScopeStatus(target, configMaps)
+	assert.True(t, closed, "one collection measured; the write's divergence could be in the other")
+
+	gate.RecordScopeClean(target, revisions[secrets], secrets)
+	_, closed = gate.ScopeStatus(target, configMaps)
+	assert.False(t, closed)
+}

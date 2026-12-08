@@ -244,7 +244,10 @@ take seconds. Meanwhile Alice edits a Deployment.
   Alice's edit is held. If the Secrets take longer than 10 minutes, it is dropped, and a fresh
   snapshot commits the Deployment without her name.
 - **After #532:** Alice's edit waits only for the Deployments' own resync, seconds after the
-  restart, and is committed with her name. Only an edit of a Secret waits for the Secrets.
+  restart, and is committed with her name, unless that resync's snapshot already holds her change,
+  in which case the snapshot's commit carries it without her name. Only an edit of a Secret waits
+  for the Secrets. A save she asks for waits for every type, Secrets included: until then it fails,
+  since it cannot yet say it holds every edit she made.
 - **What still stops everything:** a render divergence, a rendered token whose live value differs,
   found in any type. That fails the whole `GitTarget` at once, as today: the folder no longer
   renders what the cluster runs, and no write is trusted until a fresh measurement of every type.

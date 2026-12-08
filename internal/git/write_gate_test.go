@@ -419,3 +419,50 @@ func TestWriteGate_ARenderGateClosingDuringFinalizeStopsTheWholeWindow(t *testin
 		})
 	}
 }
+
+// TestWriteGate_ASaveWaitsForEveryCollectionOfItsTarget: a live edit waits for its own collection
+// only, so a window of a clean collection commits while another collection is still listing. A save
+// says it holds every edit its author made, and an edit of the listing collection may be held, or
+// not delivered yet. So the window commits and the save fails, until every collection is clean.
+func TestWriteGate_ASaveWaitsForEveryCollectionOfItsTarget(t *testing.T) {
+	configMaps := fidelityScope("", "configmaps")
+	secrets := fidelityScope("", "secrets")
+	for _, tc := range []struct {
+		name         string
+		secretsClean bool
+	}{
+		{"another collection listing", false},
+		{"every collection clean", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			worker, serverRepo, loop := seededLoop(t)
+			before := remoteHead(t, serverRepo)
+			gate := NewRenderFidelityGate()
+			target := types.NewResourceReference(crTarget, "default")
+			_, revisions := restartAll(gate, target, configMaps, secrets)
+			gate.RecordScopeClean(target, revisions[configMaps], configMaps)
+			if tc.secretsClean {
+				gate.RecordScopeClean(target, revisions[secrets], secrets)
+			}
+			worker.renderFidelityGate = gate
+			req := requestFor("save", crTarget, false)
+
+			serviceAttach(loop, req)
+			event := configMapTargetEvent("new", "alice", crTarget)
+			event.SourceCollection = configMaps
+			loop.handleQueueItem(WorkItem{Request: &WriteRequest{Events: []Event{event}}})
+			require.NotNil(t, loop.windows.only(), "the clean collection's edit opens a window")
+			forceDueNamed(loop, req)
+			loop.pushPending()
+
+			assert.NotEqual(t, before, remoteHead(t, serverRepo), "the window committed")
+			res, ok := worker.LookupCommitRequestOutcome("default", req.Name, req.UID)
+			require.True(t, ok, "the request is resolved")
+			if tc.secretsClean {
+				assert.NoError(t, res.Err)
+				return
+			}
+			assert.ErrorIs(t, res.Err, errRenderFidelityClosed, "the save cannot say it holds every edit")
+		})
+	}
+}

@@ -13,16 +13,20 @@ import (
 // This file holds a GitTarget's live events while its render fidelity is pending, rather than drop
 // them (Fix 2 in docs/design/live-edit-dropped-while-render-fidelity-pending.md).
 //
-// The gate is per GitTarget and its scopes per collection, so one collection that is still
-// replaying (a new or restarted collection, every collection at operator start, a snapshot F3
-// discarded) closes live writes for all of them. A dropped event never comes back: the watch has
-// moved past it. So an event that meets a pending gate is judged at once, as on arrival (the
-// ownership check, the apply windows), and then HELD:
+// A live event waits for its own collection (RenderFidelityGate.ScopeStatus): a collection that is
+// still replaying (a new or restarted collection, every collection at operator start, a snapshot F3
+// discarded, a replay refused) closes its own events, not those of a collection that reported clean.
+// A dropped event never comes back: the watch has moved past it. So an event that meets a closed
+// collection is judged at once, as on arrival (the ownership check, the apply windows), and then
+// HELD:
 //
-//   - When the gate turns True, the GitTarget's held events are released in arrival order, before
-//     any later event of it, and committed with their authors. A create is noted for adoption then,
-//     not on arrival: an apply sent before the create is in a commit stamps nothing, and spends the
-//     adopt (F-c, which lost it outright: the gate returned before the create was noted at all).
+//   - When its collection reports clean, the event is released, in arrival order with the rest of
+//     the GitTarget's held events, and committed with its author. An event stays held behind an
+//     earlier held event of the same object or the same collection, and so does a later event that
+//     arrives while one is: one object's edits are never reordered. A create is noted for adoption
+//     on release, not on arrival: an apply sent before the create is in a commit stamps nothing,
+//     and spends the adopt (F-c, which lost it outright: the gate returned before the create was
+//     noted at all).
 //   - When it turns False, a divergence, they are dropped and counted, as before: that is the gate
 //     doing its job.
 //   - An applied snapshot of a collection supersedes the events of that collection held before it
@@ -53,9 +57,9 @@ const renderFidelityHoldLimit = 2 * snapshotHoldLimit
 // waking the loop.
 const renderFidelityRecheckInterval = time.Second
 
-// heldWrites is one GitTarget's live events held while its render fidelity is pending.
+// heldWrites is one GitTarget's live events held while their collections are pending.
 type heldWrites struct {
-	// since is when the first of them was held.
+	// since is when the oldest of them still held was held.
 	since  time.Time
 	events []heldEvent
 	// deletes counts the DELETEs among them.
@@ -66,6 +70,7 @@ type heldWrites struct {
 // appliers whose apply wrote over it while it was held: each has a Repair due once it reaches Git.
 type heldEvent struct {
 	seq           uint64
+	heldAt        time.Time
 	event         Event
 	charge        int64
 	overwrittenBy []ApplierRef
@@ -87,7 +92,7 @@ func (l *branchWorkerEventLoop) holdAtRenderFidelity(target itypes.ResourceRefer
 	}
 	l.heldSeq++
 	charge := eventRetainedCharge(&event)
-	held.events = append(held.events, heldEvent{seq: l.heldSeq, event: event, charge: charge})
+	held.events = append(held.events, heldEvent{seq: l.heldSeq, heldAt: l.w.now(), event: event, charge: charge})
 	if event.Operation == string(itypes.OperationDelete) {
 		held.deletes++
 	}
@@ -113,41 +118,86 @@ func (l *branchWorkerEventLoop) serviceHeldWrites() {
 	}
 }
 
-// serviceHeld settles one GitTarget's held events by its gate now: released once it is True,
-// dropped once it is False, given up once the hold reached its limit.
+// serviceHeld settles one GitTarget's held events by its gate now: each released once its own
+// collection is open, all dropped once the gate is False, given up once the oldest still held
+// reached the hold's limit.
 func (l *branchWorkerEventLoop) serviceHeld(target itypes.ResourceReference) {
 	held := l.held[target]
 	if held == nil {
 		return
 	}
-	status, closed := l.w.renderFidelityClosed(target.Name, target.Namespace)
-	switch {
-	case !closed:
-		l.releaseHeld(target, held)
-	case status.State == RenderFidelityFalse:
+	if status, _ := l.w.renderFidelityClosed(target.Name, target.Namespace); status.State == RenderFidelityFalse {
 		l.takeHeld(target)
 		for _, h := range held.events {
 			l.dropAtRenderFidelity(target, status, h.event.Identifier.String())
 		}
-	case l.w.now().Sub(held.since) >= renderFidelityHoldLimit:
+		return
+	}
+	l.releaseHeld(target, held)
+	if held = l.held[target]; held != nil && l.w.now().Sub(held.since) >= renderFidelityHoldLimit {
 		l.giveUpHold(target, "the GitTarget's render fidelity has been pending for "+
 			renderFidelityHoldLimit.String())
 	}
 }
 
-// releaseHeld commits a GitTarget's held events, in the order they were held.
+// releaseHeld commits the GitTarget's held events whose collection is open now, in the order they
+// were held. An event stays held while its collection is closed, and behind an earlier event of
+// the same object or the same collection still held, so neither is reordered.
 func (l *branchWorkerEventLoop) releaseHeld(target itypes.ResourceReference, held *heldWrites) {
-	l.takeHeld(target)
-	l.w.Log.Info("The GitTarget's render fidelity is established; committing the live writes held for it",
-		"gitTarget", target.String(), "writes", len(held.events),
-		"heldFor", l.w.now().Sub(held.since).Round(time.Millisecond).String())
+	keptObjects := map[string]bool{}
+	keptCollections := map[itypes.CollectionKey]bool{}
+	kept := held.events[:0]
+	released := 0
 	for _, h := range held.events {
+		key := objectKey(h.event.Identifier)
+		_, closed := l.w.collectionClosed(target, h.event.SourceCollection)
+		if closed || keptObjects[key] || keptCollections[h.event.SourceCollection] {
+			keptObjects[key] = true
+			keptCollections[h.event.SourceCollection] = true
+			kept = append(kept, h)
+			continue
+		}
+		released++
+		l.heldEventBytes -= h.charge
+		if h.event.Operation == string(itypes.OperationDelete) {
+			held.deletes--
+		}
 		if h.event.Operation == string(itypes.OperationCreate) {
 			l.noteCreated(h.event)
 		}
 		l.appendLiveEvent(h.event)
 		l.repairOverwritten(h)
 	}
+	if released == 0 {
+		return
+	}
+	l.w.Log.Info("Collections of the GitTarget reported clean; committing the live writes held for them",
+		"gitTarget", target.String(), "writes", released, "stillHeld", len(kept),
+		"heldFor", l.w.now().Sub(held.since).Round(time.Millisecond).String())
+	held.events = kept
+	if len(kept) == 0 {
+		delete(l.held, target)
+		return
+	}
+	held.since = kept[0].heldAt
+}
+
+// heldBehind reports whether a live event of a GitTarget must wait behind its held events: an
+// earlier event of the same object, or of the same collection, is still held. A collection that
+// opens releases its held events before any later event of it, and an object's edits keep their
+// order across collections, as when one object reaches the GitTarget through two collections.
+func (l *branchWorkerEventLoop) heldBehind(target itypes.ResourceReference, event Event) bool {
+	held := l.held[target]
+	if held == nil {
+		return false
+	}
+	key := objectKey(event.Identifier)
+	for _, h := range held.events {
+		if h.event.SourceCollection == event.SourceCollection || objectKey(h.event.Identifier) == key {
+			return true
+		}
+	}
+	return false
 }
 
 // giveUpHold drops a GitTarget's held events past the hold's bounds, and asks for a fresh snapshot of
@@ -205,6 +255,9 @@ func (l *branchWorkerEventLoop) supersedeHeld(req *ResyncRequest) {
 	held.events = kept
 	if superseded == 0 {
 		return
+	}
+	if len(kept) > 0 {
+		held.since = kept[0].heldAt
 	}
 	l.w.Log.V(1).Info("A snapshot superseded live writes held for its collection",
 		"gitTarget", target.String(), "scope", req.Scope.String(), "superseded", superseded,

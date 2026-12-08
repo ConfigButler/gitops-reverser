@@ -1625,7 +1625,7 @@ func (l *branchWorkerEventLoop) mirrors(event *Event) bool {
 	if keptOut {
 		return false
 	}
-	status, closed := l.w.renderFidelityClosed(event.GitTargetName, event.GitTargetNamespace)
+	status, closed := l.w.collectionClosed(target, event.SourceCollection)
 	if closed && status.State == RenderFidelityFalse {
 		l.dropAtRenderFidelity(target, status, event.Identifier.String())
 		return false
@@ -1639,7 +1639,7 @@ func (l *branchWorkerEventLoop) mirrors(event *Event) bool {
 	if l.withholdLateApply(*event) {
 		return false
 	}
-	if closed || l.held[target] != nil {
+	if closed || l.heldBehind(target, *event) {
 		// Its adoption waits with it (F-c): an apply before the create is in a commit stamps nothing.
 		l.holdAtRenderFidelity(target, *event, status)
 		return false
@@ -1821,10 +1821,11 @@ func (l *branchWorkerEventLoop) finalizeWindow(window *openWindow, reason window
 			}
 		}
 	}
-	// The render-fidelity gate drops the whole window, request or not: its events were planned
-	// against a render nobody has checked. Suspension is read from the write built below, because
-	// a suspended target still scans. See write_gate.go.
-	if err := l.w.targetWriteRefusal(targetName, targetNamespace, false); err != nil {
+	// The render-fidelity gate drops the whole window, request or not, when a collection one of its
+	// events came from is closed now: those events were planned against a render nobody has checked.
+	// Suspension is read from the write built below, because a suspended target still scans. See
+	// write_gate.go.
+	if err := l.windowWriteRefusal(window); err != nil {
 		l.w.Log.V(1).Info("Discarding open window while render fidelity is not established",
 			"reason", string(reason), "gitTarget", targetNamespace+"/"+targetName)
 		l.dropWindow(window, pendingCR, err)
@@ -1936,11 +1937,19 @@ func (l *branchWorkerEventLoop) carryRequestOnWrite(pendingWrite *PendingWrite, 
 func (l *branchWorkerEventLoop) gateBuiltWindow(
 	window *openWindow, pendingCR *commitRequestID, target ResolvedTargetMetadata, reason windowFinalizeReason,
 ) (*commitRequestID, bool) {
-	if err := l.w.targetWriteRefusal(target.Name, target.Namespace, false); err != nil {
+	if err := l.windowWriteRefusal(window); err != nil {
 		l.w.Log.V(1).Info("Discarding built window: render fidelity closed while it was finalized",
 			"reason", string(reason), "gitTarget", target.Namespace+"/"+target.Name)
 		l.dropWindow(window, pendingCR, err)
 		return nil, false
+	}
+	if pendingCR != nil {
+		if err := l.saveHeldBack(itypes.NewResourceReference(target.Name, target.Namespace)); err != nil {
+			// The window commits: its own collections are clean. The save fails, since an edit of
+			// it may still be held, or not yet delivered, by a collection that is not.
+			l.resolveCommitRequest(*pendingCR, FinalizeResult{Err: err})
+			return nil, true
+		}
 	}
 	if pendingCR != nil && target.Suspend {
 		l.resolveCommitRequest(*pendingCR, FinalizeResult{Err: errTargetSuspended})
