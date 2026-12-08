@@ -58,7 +58,10 @@ var classificationByKind = map[IssueKind][]Classification{
 	IssueWriteEscapesScope:    {{Solvable: true, Actor: ActorPlatformOperator}},
 	IssueChartAtRoot:          {{Solvable: true, Actor: ActorPlatformOperator}},
 	IssueWriteIntoChart:       {{Solvable: true, Actor: ActorPlatformOperator}},
-	IssueAmbiguousLayout:      {{Solvable: true, Actor: ActorPlatformOperator}},
+	// The team that owns the GitTarget and the WatchRule fixes it: drop the pattern, or leave the
+	// object out. For a file the operator cannot manage, rewriting it is the repository author's.
+	IssueSecondCopy:      {{Solvable: true, Actor: ActorPlatformOperator}},
+	IssueAmbiguousLayout: {{Solvable: true, Actor: ActorPlatformOperator}},
 	// The only kind here that is not about the repository at all: the folder is fine and the
 	// configuration pointed at it is not, so the actor is the one who owns both objects the fix
 	// touches (the GitTarget and the WatchRule).

@@ -584,7 +584,7 @@ func buildIssues(
 			case ClassNonKRM:
 				issues = append(issues, AcceptanceIssue{
 					Kind: IssueNonKRM, Path: f.Path, DocumentIndex: d.Index,
-					Message:  "YAML is not a Kubernetes manifest",
+					Message:  "YAML that holds no Kubernetes object; remove it, or name it in spec.ignoredFiles",
 					Solvable: true, Actor: ActorRepositoryAuthor,
 				})
 			case ClassInvalidYAML:

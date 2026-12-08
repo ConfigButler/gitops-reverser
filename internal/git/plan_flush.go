@@ -287,6 +287,24 @@ type writeBatch struct {
 	// touched records, while one event is applied, each file it touched with that file's bytes
 	// before the event. Nil when nothing is recorded. See beginEvent.
 	touched map[string]touchedFile
+	// creates are the objects this batch placed a new document for, each with its path, for
+	// secondCopyPrecondition.
+	creates []plannedCreate
+}
+
+// recordCreate keeps an object the batch placed a new document for, at path, for
+// secondCopyPrecondition. An event without an object places nothing to check.
+func (wb *writeBatch) recordCreate(object *unstructured.Unstructured, path string) {
+	if object != nil {
+		wb.creates = append(wb.creates, plannedCreate{object: object, path: path})
+	}
+}
+
+// plannedCreate is an object a batch placed a new document for: the live object, and the path of
+// the document, relative to the render anchor.
+type plannedCreate struct {
+	object *unstructured.Unstructured
+	path   string
 }
 
 // touchedFile is a file's bytes as they were before the event being applied touched it, and
@@ -811,6 +829,7 @@ func (wb *writeBatch) createNew(ctx context.Context, event Event) (upsertOutcome
 	// partition every new resource instead of double-counting the ones that resolved and
 	// then could not be written.
 	recordPlacement(ctx, wb.target, event.Identifier, placement.Source, placement.Append)
+	wb.recordCreate(live, placement.Path)
 
 	// AFTER the write, for the same reason the placement is counted here. placeNewDocument can
 	// still decline — a multi-document target it will not overwrite, or a new file that would
@@ -1977,6 +1996,9 @@ func (wb *writeBatch) preconditions() error {
 	if err := wb.chartPrecondition(); err != nil {
 		return err
 	}
+	if err := wb.secondCopyPrecondition(); err != nil {
+		return err
+	}
 	if err := wb.fanInPrecondition(); err != nil {
 		return err
 	}
@@ -2058,6 +2080,87 @@ func (wb *writeBatch) chartPrecondition() error {
 		return nil
 	}
 	return &manifestanalyzer.AcceptanceRefusedError{Issues: issues}
+}
+
+// secondCopyPrecondition refuses a batch that creates a document for an object a file the folder
+// ignores already declares: the applier reads an ignored file as a plain manifest, so the new file
+// would put a second copy of the object in one build, which kustomize refuses and Flux then stops
+// applying the whole folder over. Deleting the object would not help: the applier recreates it from
+// the ignored file. The documents come from the graph, which holds every file, ignored ones
+// included. A chart's file is chart material whatever the patterns say, so it is not read here. A
+// document without a namespace matches the object in any namespace, since an applier may set it.
+// See docs/future/dependency-graph-plan-and-backlog.md, "No second copy of an ignored object".
+func (wb *writeBatch) secondCopyPrecondition() error {
+	if len(wb.creates) == 0 || wb.view == nil || wb.ignored == nil {
+		return nil
+	}
+	base := cleanSlash(path.Join(wb.renderBase, wb.writeSubdir))
+	var issues []manifestanalyzer.AcceptanceIssue
+	seen := map[string]bool{}
+	for _, c := range wb.creates {
+		for _, file := range wb.ignoredDeclarations(base, c.object) {
+			key := c.path + "|" + file
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			issues = append(issues, secondCopyIssue(c, relUnder(wb.writeSubdir, c.path),
+				relUnder(base, file), wb.ignored(file)))
+		}
+	}
+	if len(issues) == 0 {
+		return nil
+	}
+	return &manifestanalyzer.AcceptanceRefusedError{Issues: issues}
+}
+
+// ignoredDeclarations are the files, slash from the tree root, under the folder at base that the
+// folder ignores and that declare obj: a document of the same group, kind and name, in obj's
+// namespace or in none. Sorted.
+func (wb *writeBatch) ignoredDeclarations(base string, obj *unstructured.Unstructured) []string {
+	kind, ns, name := qualifiedKind(obj.GetAPIVersion(), obj.GetKind()), obj.GetNamespace(), obj.GetName()
+	files := map[string]struct{}{}
+	for _, id := range wb.view.graph.ObjectsNamed(obj.GetKind(), name) {
+		if !strings.HasPrefix(id, string(depgraph.KindDocument)+":") {
+			continue
+		}
+		file, nk, nns, nname, ok := objectIdentity(id)
+		if !ok || nk != kind || nname != name || (nns != "" && nns != ns) || !pathWithin(file, base) {
+			continue
+		}
+		if _, inChart := wb.store.ChartDirOf(relUnder(base, file)); inChart {
+			continue
+		}
+		if wb.ignored(file) != "" {
+			files[file] = struct{}{}
+		}
+	}
+	return sortedKeys(files)
+}
+
+// secondCopyIssue is the refusal of a create whose object the ignored file declares. writePath and
+// file are relative to spec.path; by names the pattern that ignores the file. The fix depends on the
+// file: one the operator could manage loses its pattern, one it cannot (JSON, while it waits in the
+// backlog) is rewritten as YAML; either way the object can be left out of the WatchRule instead.
+func secondCopyIssue(c plannedCreate, writePath, file, by string) manifestanalyzer.AcceptanceIssue {
+	object := c.object.GetKind() + " " + c.object.GetName()
+	if ns := c.object.GetNamespace(); ns != "" {
+		object = c.object.GetKind() + " " + ns + "/" + c.object.GetName()
+	}
+	fix := "remove the pattern so the operator owns the file, or leave the object out with the " +
+		"WatchRule's objectSelector"
+	if path.Ext(file) == ".json" {
+		fix = "the operator does not manage JSON yet: rewrite the file as YAML, or leave the object out " +
+			"with the WatchRule's objectSelector"
+	}
+	return manifestanalyzer.AcceptanceIssue{
+		Kind:     manifestanalyzer.IssueSecondCopy,
+		Path:     c.path,
+		Solvable: true,
+		Actor:    manifestanalyzer.ActorPlatformOperator,
+		Message: fmt.Sprintf("%s is declared in %s, which %s ignores; writing it to %s would put a "+
+			"second copy in the folder's build: %s", object, file, by, writePath, fix),
+	}
 }
 
 // pathScopePrecondition enforces the L1 write-boundary invariant: every planned write stays

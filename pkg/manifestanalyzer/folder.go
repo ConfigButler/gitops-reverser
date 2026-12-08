@@ -60,6 +60,9 @@ const (
 	// IssueWriteIntoChart marks a planned write into a Helm chart's directory, which the operator
 	// never writes.
 	IssueWriteIntoChart IssueKind = "write-into-chart"
+	// IssueSecondCopy marks a write that would create an object a file named in spec.ignoredFiles
+	// already declares, which would put two copies of it in the folder's build.
+	IssueSecondCopy IssueKind = "second-copy"
 	// IssueAmbiguousLayout marks a GitTarget path covering more than one kustomize render root,
 	// so a new document has no single root to be placed into. It is a property of the observed
 	// folder rather than of the spec, so nothing can reject it before the folder is read; the

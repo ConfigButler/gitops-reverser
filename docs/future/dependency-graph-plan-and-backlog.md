@@ -326,6 +326,11 @@ That refuses more than needed, never less.
 The check also closes a case the path-based ignore check leaves open: a file moved by hand off its
 canonical path and ignored afterwards.
 
+The code: `secondCopyPrecondition` in [plan_flush.go](../../internal/git/plan_flush.go) runs with
+the other write-plan checks, over every document the batch creates, and refuses with
+`IssueSecondCopy`, naming the object, the ignored file, the pattern that ignores it and the path the
+operator would have written.
+
 ### Live capture per type
 
 **A live edit waits for its own type; a divergence fails the whole `GitTarget`.** The

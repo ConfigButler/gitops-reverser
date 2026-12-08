@@ -28,7 +28,7 @@ Reading rules:
 | Fixture | rc | Outcome | Accepted | Refused | Layouts | Unsupported constructs | Reported refusal signal |
 |---|---:|---|---:|---:|---|---|---|
 | 1-desired-state/argocd-app-of-apps | 0 | All reported candidates accepted | 4 | 0 | plain=4 | - | None |
-| 1-desired-state/argocd-plain | 0 | Partial | 1 | 1 | plain=2 | - | non-krm-yaml [solvable]: ci-metadata.yaml: YAML is not a Kubernetes manifest |
+| 1-desired-state/argocd-plain | 0 | Partial | 1 | 1 | plain=2 | - | non-krm-yaml [solvable]: ci-metadata.yaml: YAML that holds no Kubernetes object; remove it, or name it in spec.ignoredFiles |
 | 1-desired-state/flux-monorepo | 0 | All reported candidates accepted | 6 | 0 | kustomize-overlay=2, kustomize-single=4 | - | None |
 | 1-desired-state/repo-per-environment | 0 | All reported candidates accepted | 9 | 0 | plain=9 | - | None |
 | 2-rendered/argocd-external-helm | 0 | All reported candidates accepted | 3 | 0 | plain=3 | - | None |
@@ -38,7 +38,7 @@ Reading rules:
 | 2-rendered/kustomize-overlays | 0 | Partial | 1 | 3 | kustomize-single=1, refused-structural=3 | configMapGenerator-name-hash, namePrefix, nameSuffix, remote-base, secretGenerator | refused-structural [not solvable]: kustomization uses unsupported feature(s): remote-base<br>refused-structural [not solvable]: kustomization uses unsupported feature(s): configMapGenerator-name-hash, nameSuffix, secretGenerator (set disableNameSuffixHash: true in generatorOptions or on the entry)<br>refused-structural [not solvable]: kustomization uses unsupported feature(s): configMapGenerator-name-hash, namePrefix (set disableNameSuffixHash: true in generatorOptions or on the entry) |
 | 2-rendered/rendered-manifests | 0 | Partial | 3 | 2 | plain=3, refused-structural=2 | namePrefix | refused-structural [not solvable]: kustomization uses unsupported feature(s): namePrefix<br>refused-structural [not solvable]: kustomization uses unsupported feature(s): namePrefix |
 | 3-expanded/argocd-applicationset-directories | 0 | All reported candidates accepted | 5 | 0 | plain=5 | - | None |
-| 3-expanded/argocd-applicationset-files | 0 | No reported candidates accepted | 0 | 1 | plain=1 | - | non-krm-yaml [solvable]: deployments/dev/backend.yaml: YAML is not a Kubernetes manifest<br>non-krm-yaml [solvable]: deployments/dev/frontend.yaml: YAML is not a Kubernetes manifest<br>non-krm-yaml [solvable]: deployments/production/backend.yaml: YAML is not a Kubernetes manifest<br>non-krm-yaml [solvable]: deployments/production/frontend.yaml: YAML is not a Kubernetes manifest |
+| 3-expanded/argocd-applicationset-files | 0 | No reported candidates accepted | 0 | 1 | plain=1 | - | non-krm-yaml [solvable]: deployments/dev/backend.yaml: YAML that holds no Kubernetes object; remove it, or name it in spec.ignoredFiles<br>non-krm-yaml [solvable]: deployments/dev/frontend.yaml: YAML that holds no Kubernetes object; remove it, or name it in spec.ignoredFiles<br>non-krm-yaml [solvable]: deployments/production/backend.yaml: YAML that holds no Kubernetes object; remove it, or name it in spec.ignoredFiles<br>non-krm-yaml [solvable]: deployments/production/frontend.yaml: YAML that holds no Kubernetes object; remove it, or name it in spec.ignoredFiles |
 | 3-expanded/argocd-cluster-inputs | 0 | All reported candidates accepted | 2 | 0 | plain=2 | - | None |
 | 3-expanded/argocd-multicluster-matrix | 0 | All reported candidates accepted | 4 | 0 | plain=4 | - | None |
 | 3-expanded/flux-cluster-inputs | 0 | All reported candidates accepted | 4 | 0 | kustomize-single=4 | - | None |
@@ -68,7 +68,7 @@ Unsupported constructs: `none`.
 
 | Candidate | Layout | Accepted today | Namespace | rendered/editable/non-KRM | Refusal reasons |
 |---|---|---|---|---|---|
-| `apps/frontend` | `plain` | false | `frontend` | 6/6/1 | non-krm-yaml [solvable]: ci-metadata.yaml: YAML is not a Kubernetes manifest |
+| `apps/frontend` | `plain` | false | `frontend` | 6/6/1 | non-krm-yaml [solvable]: ci-metadata.yaml: YAML that holds no Kubernetes object; remove it, or name it in spec.ignoredFiles |
 | `argocd` | `plain` | true | `argocd` | 1/1/0 | none |
 
 ## 1-desired-state/flux-monorepo
@@ -204,7 +204,7 @@ Unsupported constructs: `none`.
 
 | Candidate | Layout | Accepted today | Namespace | rendered/editable/non-KRM | Refusal reasons |
 |---|---|---|---|---|---|
-| `.` | `plain` | false | `argocd` | 1/1/4 | non-krm-yaml [solvable]: deployments/dev/backend.yaml: YAML is not a Kubernetes manifest<br>non-krm-yaml [solvable]: deployments/dev/frontend.yaml: YAML is not a Kubernetes manifest<br>non-krm-yaml [solvable]: deployments/production/backend.yaml: YAML is not a Kubernetes manifest<br>non-krm-yaml [solvable]: deployments/production/frontend.yaml: YAML is not a Kubernetes manifest |
+| `.` | `plain` | false | `argocd` | 1/1/4 | non-krm-yaml [solvable]: deployments/dev/backend.yaml: YAML that holds no Kubernetes object; remove it, or name it in spec.ignoredFiles<br>non-krm-yaml [solvable]: deployments/dev/frontend.yaml: YAML that holds no Kubernetes object; remove it, or name it in spec.ignoredFiles<br>non-krm-yaml [solvable]: deployments/production/backend.yaml: YAML that holds no Kubernetes object; remove it, or name it in spec.ignoredFiles<br>non-krm-yaml [solvable]: deployments/production/frontend.yaml: YAML that holds no Kubernetes object; remove it, or name it in spec.ignoredFiles |
 
 ## 3-expanded/argocd-cluster-inputs
 
