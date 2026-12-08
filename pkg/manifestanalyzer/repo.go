@@ -161,9 +161,28 @@ type Candidate struct {
 	// Everything is empty for a render root kustomize could not build. What it renders is
 	// not knowable, and saying nothing is the honest answer.
 	RenderedTypes RenderedTypes `json:"renderedTypes"`
+	// GeneratorInputs are the files a configMapGenerator of the candidate's build reads, each
+	// with the kustomization and entry that read it, sorted by file. The operator reads them
+	// whatever spec.ignoredFiles says, so a Markdown file or one under an ignored folder needs no
+	// entry, and it writes a live edit of the generated ConfigMap back into them. A file a
+	// kustomization also lists under resources: is a resource, and is not among them.
+	GeneratorInputs []GeneratorInput `json:"generatorInputs,omitempty"`
 	// OverlapsWith lists candidate paths this one nests with. Two overlapping candidates
 	// can never both become GitTargets — a folder has exactly one owner.
 	OverlapsWith []string `json:"overlapsWith,omitempty"`
+}
+
+// GeneratorInput is one file a configMapGenerator entry reads.
+type GeneratorInput struct {
+	// File is the input, slash and relative to the repository root.
+	File string `json:"file"`
+	// Kustomization is the kustomization file that declares the entry.
+	Kustomization string `json:"kustomization"`
+	// Entry is the entry's name.
+	Entry string `json:"entry"`
+	// Field is "files" or "envs"; Key is the data key of a files: source.
+	Field string `json:"field"`
+	Key   string `json:"key,omitempty"`
 }
 
 // OverlapConflict records that Ancestor strictly contains Descendant.
@@ -396,6 +415,11 @@ func candidateFrom(cand internalanalyzer.RepoCandidate) Candidate {
 			ByNamespace:         cand.RenderedTypes.ByNamespace,
 			NamespaceUndeclared: cand.RenderedTypes.NamespaceUndeclared,
 		},
+	}
+	for _, in := range cand.GeneratorInputs {
+		out.GeneratorInputs = append(out.GeneratorInputs, GeneratorInput{
+			File: in.File, Kustomization: in.Kustomization, Entry: in.Entry, Field: in.Field, Key: in.Key,
+		})
 	}
 	for _, reason := range cand.RefusalReasons {
 		out.RefusalReasons = append(out.RefusalReasons, RefusalReason{

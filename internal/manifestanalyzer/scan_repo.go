@@ -152,10 +152,62 @@ type RepoCandidate struct {
 	// have to be served where this is applied, and the exact (type, namespace) pairs a
 	// watch rule can be written for. Empty for a render root kustomize could not build.
 	RenderedTypes RenderedTypes `json:"renderedTypes"`
+	// GeneratorInputs are the files a configMapGenerator of the candidate's build reads, each with
+	// the kustomization and entry that read it. Their role is decided before the ignore patterns:
+	// the operator reads them whatever spec.ignoredFiles says, and writes a live edit of the
+	// generated ConfigMap back into them. A file a kustomization also lists under resources: is a
+	// resource, and is not among them. Sorted by file.
+	GeneratorInputs []GeneratorInputReport `json:"generatorInputs,omitempty"`
 	// OverlapsWith lists other candidate paths this one nests with. Two overlapping
 	// candidates can never both be proposed (one-owner-per-folder); the conflict is
 	// reported, not resolved, in this cut.
 	OverlapsWith []string `json:"overlapsWith,omitempty"`
+}
+
+// GeneratorInputReport is one file a configMapGenerator entry reads.
+type GeneratorInputReport struct {
+	// File is the input, slash and relative to the repo root.
+	File string `json:"file"`
+	// Kustomization is the kustomization file that declares the entry.
+	Kustomization string `json:"kustomization"`
+	// Entry is the entry's name.
+	Entry string `json:"entry"`
+	// Field is "files" or "envs"; Key is the data key of a files: source.
+	Field string `json:"field"`
+	Key   string `json:"key,omitempty"`
+}
+
+// generatorInputsOf lists the generator inputs of the build at rootDir: every input of a
+// configMapGenerator entry of its kustomization, or of one its resources reach, that no
+// kustomization lists as a resource.
+func generatorInputsOf(rootDir string, kusts map[string]*kustomizationDoc) []GeneratorInputReport {
+	resources := reachedResourceFiles(kusts)
+	dirs := reachedKustomizationDirs(rootDir, kusts)
+	dirs[rootDir] = struct{}{}
+	var out []GeneratorInputReport
+	for _, dir := range sortedKeysOf(dirs) {
+		doc := kusts[dir]
+		if doc == nil {
+			continue
+		}
+		for _, e := range doc.configMapGenerators {
+			add := func(file, field, key string) {
+				if _, resource := resources[file]; !resource {
+					out = append(out, GeneratorInputReport{
+						File: file, Kustomization: e.KustomizationPath, Entry: e.Name, Field: field, Key: key,
+					})
+				}
+			}
+			for _, f := range e.Files {
+				add(f.Path, "files", f.Key)
+			}
+			for _, env := range e.Envs {
+				add(env, "envs", "")
+			}
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].File < out[j].File })
+	return out
 }
 
 // OverlapConflict records a nesting conflict between two candidates: ancestor strictly
@@ -285,6 +337,7 @@ func classifyRenderRoot(
 	// too, since "what does it read" is answerable from the resources graph whether or not
 	// the operator would adopt it.
 	c.ReadScope = readDirsOutside(rootDir, kusts)
+	c.GeneratorInputs = generatorInputsOf(rootDir, kusts)
 	// rendered/editable count only the documents the kustomization graph actually renders
 	// (its resources: entries), never parked YAML a kustomization does not reference.
 	rendered := reachedResourceFilesFrom(rootDir, kusts)
@@ -439,13 +492,20 @@ func overlayCandidateAcceptance(
 			scoped.Foreign = append(scoped.Foreign, fe)
 		}
 	}
+	// A configMapGenerator's inputs, the overlay's own or a base's, are what the build reads to
+	// generate its ConfigMaps.
+	for _, f := range scan.InputFiles {
+		if pathWithin(f.Path, rootDir) || setContains(reached, f.Path) {
+			scoped.InputFiles = append(scoped.InputFiles, f)
+		}
+	}
 	store := buildStore(ctx, scoped, nil, WriterAllowlist())
 	return Accept(store, AcceptancePolicy{Allowlist: WriterAllowlist()})
 }
 
 // renderScopePaths returns the files an overlay render root reaches through its resources and
-// patches graph: every referenced resource file, plus each reached kustomization's own file
-// and strategic-merge patch inputs. These are the exact build inputs kustomize loads, so the
+// patches graph: every referenced resource file, plus each reached kustomization's own file,
+// strategic-merge patch inputs and configMapGenerator inputs. These are the exact build inputs kustomize loads, so the
 // scoped acceptance store can render `../../base` without importing a base's unreferenced
 // content. Paths are scan-root-relative slash paths, matching the store's file keys.
 func renderScopePaths(rootDir string, kusts map[string]*kustomizationDoc) map[string]struct{} {
@@ -463,6 +523,11 @@ func renderScopePaths(rootDir string, kusts map[string]*kustomizationDoc) map[st
 		paths[doc.path] = struct{}{}
 		for _, patch := range doc.patches {
 			paths[patch] = struct{}{}
+		}
+		for _, e := range doc.configMapGenerators {
+			for _, in := range e.inputPaths() {
+				paths[in] = struct{}{}
+			}
 		}
 	}
 	return paths
@@ -928,28 +993,7 @@ func RenderRepoText(w io.Writer, rep RepoReport) {
 	fmt.Fprintf(w, "repo: %s\n", rep.Root)
 	fmt.Fprintf(w, "candidates: %d\n", len(rep.Candidates))
 	for _, c := range rep.Candidates {
-		status := "accepted"
-		if !c.AcceptedByOperator {
-			status = "refused"
-			if len(c.RefusalReasons) > 0 {
-				status = c.RefusalReasons[0].Code
-			}
-		}
-		ns := c.InferredNamespace
-		if ns == "" {
-			ns = "-"
-		}
-		fmt.Fprintf(w, "  %-40s %-18s %-10s ns=%-16s rendered=%d editable=%d\n",
-			c.Path, c.Layout, status, ns, c.Resources.Rendered, c.Resources.Editable)
-		if len(c.ReadScope) > 0 {
-			fmt.Fprintf(w, "      reads: %s\n", strings.Join(c.ReadScope, ", "))
-		}
-		if len(c.ReadBy) > 0 {
-			fmt.Fprintf(w, "      read by: %s\n", strings.Join(c.ReadBy, ", "))
-		}
-		if len(c.OverlapsWith) > 0 {
-			fmt.Fprintf(w, "      overlaps: %s\n", strings.Join(c.OverlapsWith, ", "))
-		}
+		renderCandidateText(w, c)
 	}
 	// The other half of the graph never appears above: candidates render from these folders
 	// and none of them is offered, so a reader who sees only the candidate list cannot tell
@@ -969,6 +1013,41 @@ func RenderRepoText(w io.Writer, rep RepoReport) {
 		fmt.Fprintf(w, " unsupported=[%s]", strings.Join(rep.Summary.UnsupportedConstructs, ", "))
 	}
 	fmt.Fprintln(w)
+}
+
+// renderCandidateText writes one candidate of the text report: its line, then what it reads, what
+// reads it, its generator inputs and what it overlaps.
+func renderCandidateText(w io.Writer, c RepoCandidate) {
+	status := "accepted"
+	if !c.AcceptedByOperator {
+		status = "refused"
+		if len(c.RefusalReasons) > 0 {
+			status = c.RefusalReasons[0].Code
+		}
+	}
+	ns := c.InferredNamespace
+	if ns == "" {
+		ns = "-"
+	}
+	fmt.Fprintf(w, "  %-40s %-18s %-10s ns=%-16s rendered=%d editable=%d\n",
+		c.Path, c.Layout, status, ns, c.Resources.Rendered, c.Resources.Editable)
+	if len(c.ReadScope) > 0 {
+		fmt.Fprintf(w, "      reads: %s\n", strings.Join(c.ReadScope, ", "))
+	}
+	if len(c.ReadBy) > 0 {
+		fmt.Fprintf(w, "      read by: %s\n", strings.Join(c.ReadBy, ", "))
+	}
+	for _, in := range c.GeneratorInputs {
+		source := in.Field
+		if in.Key != "" {
+			source += ": " + in.Key
+		}
+		fmt.Fprintf(w, "      input: %s, read by %s configMapGenerator %s (%s)\n", in.File, in.Kustomization,
+			in.Entry, source)
+	}
+	if len(c.OverlapsWith) > 0 {
+		fmt.Fprintf(w, "      overlaps: %s\n", strings.Join(c.OverlapsWith, ", "))
+	}
 }
 
 // renderChartsText lists the charts, with how many templates render as written.

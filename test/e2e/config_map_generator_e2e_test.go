@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -22,7 +23,10 @@ const (
 
 // A ConfigMap a configMapGenerator renders, edited through the API, is written back into the
 // generator's input file as a one-line diff, and Flux, building the folder from that commit, applies
-// the same object again. Deleting one through the API removes its generator entry and input file,
+// the same object again. An input a pattern would hide is an input all the same: coffee-site reads a
+// Markdown guide, which the default *.md matches, and an env file under the config folder the
+// GitTarget ignores for its scripts; a live edit of each key lands in its file, under the person who
+// made it. Deleting one through the API removes its generator entry and input file,
 // and Flux's next apply leaves it deleted. Flux applies the folder before the GitTarget exists, so the ConfigMap the
 // spec edits is the one Flux made, and Flux's next apply is what proves the write converges.
 var _ = Describe("Manager ConfigMap Generator", Label("manager", "config-map-generator", "flux"), Ordered, func() {
@@ -75,8 +79,10 @@ var _ = Describe("Manager ConfigMap Generator", Label("manager", "config-map-gen
 		}, configMapGeneratorTimeout, 2*time.Second).Should(Succeed())
 		uid := generatedFlagsUID(testNs)
 
-		By("pointing a GitTarget at the folder: the generator is adopted, not refused")
-		createValidatedGitTarget(targetName, testNs, providerName, configMapGeneratorGitPath)
+		By("pointing a GitTarget that ignores config/ at the folder: the generator is adopted, not refused")
+		createGitTargetIgnoring(targetName, testNs, providerName, configMapGeneratorGitPath, "main",
+			[]string{"config/"})
+		verifyResourceCondition("gittarget", targetName, testNs, "Validated", "True", "Succeeded", "")
 		applyGeneratedConfigMapWatchRule(ruleName, testNs, targetName)
 		waitForGitTargetGitPathAccepted(targetName, testNs)
 		waitForStreamsRunning(targetName, testNs)
@@ -131,6 +137,24 @@ var _ = Describe("Manager ConfigMap Generator", Label("manager", "config-map-gen
 			g.Expect(gitHead(repo.CheckoutDir)).To(Equal(written))
 		}, 20*time.Second, 4*time.Second).Should(Succeed())
 
+		By("editing the guide through the API: the Markdown file is rewritten, under its author")
+		guide := "# Coffee bar guide\n\nOrder at the counter, pay at the till.\n"
+		guideCommit := patchAndAwaitInputCommit(repo, testNs, "coffee-site", "guide.md", guide, written,
+			configMapGeneratorGitPath+"/guide.md")
+		Expect(os.ReadFile(filepath.Join(repo.CheckoutDir, configMapGeneratorGitPath, "guide.md"))).
+			To(Equal([]byte(guide)), "the whole file is the key's value")
+
+		By("recolouring the menu board through the API: its line of config/site.env, under its author")
+		siteEnv := configMapGeneratorGitPath + "/config/site.env"
+		boardCommit := patchAndAwaitInputCommit(repo, testNs, "coffee-site", "BOARD_COLOR", "green", guideCommit,
+			siteEnv)
+		diff, err = gitRun(repo.CheckoutDir, "show", "--format=", "--unified=0", boardCommit, "--", siteEnv)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(diffLines(diff)).To(Equal([]string{"-BOARD_COLOR=brown", "+BOARD_COLOR=green"}))
+		_, err = os.Stat(filepath.Join(repo.CheckoutDir, configMapGeneratorGitPath, "config/rotate.sh"))
+		Expect(err).NotTo(HaveOccurred(), "the script beside the input stays, ignored")
+		written = boardCommit
+
 		By("deleting coffee-menu through the API: its entry and menu.yaml leave the folder")
 		_, err = kubectlRunInNamespace(testNs, "delete", "configmap", "coffee-menu")
 		Expect(err).NotTo(HaveOccurred(), "failed to delete the generated ConfigMap")
@@ -157,6 +181,34 @@ var _ = Describe("Manager ConfigMap Generator", Label("manager", "config-map-gen
 		Expect(generatedFlag(Default, testNs, "ENABLE_VOUCHERS")).To(Equal("false"))
 	})
 })
+
+// inputEditor is the person who edits the generated ConfigMaps' inputs, as the commits name them.
+const inputEditor = "grace-hopper"
+
+// patchAndAwaitInputCommit sets one key of a generated ConfigMap as inputEditor, waits for the
+// commit after since, and requires it to change the input file alone, authored by inputEditor. It
+// returns the commit.
+func patchAndAwaitInputCommit(repo *RepoArtifacts, namespace, configMap, key, value, since, input string) string {
+	GinkgoHelper()
+	patch, err := json.Marshal(map[string]any{"data": map[string]string{key: value}})
+	Expect(err).NotTo(HaveOccurred())
+	_, err = kubectlRunInNamespace(namespace, "patch", "configmap", configMap, "--type=merge", "-p", string(patch),
+		"--as="+inputEditor, "--as-group=system:masters")
+	Expect(err).NotTo(HaveOccurred(), "failed to patch %s", configMap)
+	var commit string
+	Eventually(func(g Gomega) {
+		pullLatestRepoState(g, repo.CheckoutDir)
+		commit = gitHead(repo.CheckoutDir)
+		g.Expect(commit).NotTo(Equal(since))
+	}, configMapGeneratorTimeout, 2*time.Second).Should(Succeed())
+	changed, err := gitRun(repo.CheckoutDir, "show", "--format=", "--name-only", commit)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(strings.Fields(changed)).To(Equal([]string{input}), "the commit changes the input alone")
+	author, err := gitRun(repo.CheckoutDir, "log", "-1", "--pretty=%an <%ae>", commit)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(strings.TrimSpace(author)).To(Equal(fmt.Sprintf("%s <%s@noreply.cluster.local>", inputEditor, inputEditor)))
+	return commit
+}
 
 // applyGeneratedConfigMapWatchRule watches the ConfigMaps the fixture's generator labels, and no
 // other ConfigMap of the namespace.
