@@ -399,8 +399,9 @@ func (g *Graph) GeneratorInputs(dir string) []GeneratorInput {
 
 // Reader is one thing that reads a file, and how.
 type Reader struct {
-	// Node reads the file: a build ("build:<dir>"), a generator entry ("generator:..."), or a
-	// deployer ("deployer:...").
+	// Node reads the file: a build ("build:<dir>"), a generator entry ("generator:..."), a
+	// transformer that reads a configurations: file ("transformer:..."), or a deployer
+	// ("deployer:...").
 	Node string
 	// How is the field it reads the file under, as the graph records it: "resources",
 	// "patches[0]", "files: guide.md", "envs", "source[0].helm.valueFiles[0]", or "read while
@@ -408,8 +409,8 @@ type Reader struct {
 	How string
 }
 
-// ReadersOf lists what reads a file's content, sorted: every build, generator entry and deployer
-// with a reads or supplies edge from the file. A generator entry stands for its kustomization's
+// ReadersOf lists what reads a file's content, sorted: every build, generator entry, transformer and
+// deployer with a reads or supplies edge from the file. A generator entry stands for its kustomization's
 // build, so the build's own "generator <name>" read of the file is not listed beside it.
 //
 // It is what the graph draws, and the graph draws a release's values files only where it models

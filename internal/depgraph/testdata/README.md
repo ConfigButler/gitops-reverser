@@ -30,6 +30,7 @@ flowchart LR
   classDef doc fill:#ffffff,stroke:#64748b,color:#0f172a
   classDef build fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef generator fill:#cffafe,stroke:#0891b2,color:#0f172a
+  classDef transformer fill:#fef3c7,stroke:#d97706,color:#0f172a
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
   classDef rendered fill:#dcfce7,stroke:#16a34a,color:#0f172a
   classDef expanded fill:#fef9c3,stroke:#ca8a04,color:#0f172a
@@ -44,9 +45,10 @@ flowchart LR
       d["Kind name"]:::doc
     end
   end
-  subgraph builds["Builds, generators and charts"]
+  subgraph builds["Builds, generators, transformers and charts"]
     b["kustomize build<br/>dir"]:::build
     g["configMapGenerator name<br/>dir"]:::generator
+    t["ImageTagTransformer image<br/>dir"]:::transformer
   end
   subgraph deployers["Deployers"]
     dep["Kustomization, HelmRelease,<br/>Application, ..."]:::deployer
@@ -61,7 +63,9 @@ flowchart LR
   f -->|"reads: resources"| b
   d -->|"produces"| r
   b -->|"produces<br/>transforms: ..."| o
-  b ==>|"supplies: images[0] tag"| r
+  k -->|"contains: images[0]"| t
+  t ==>|"supplies: images[0] tag"| r
+  k -->|"contains: configMapGenerator[0]"| g
   i -->|"reads: files: nginx.conf"| g
   g -->|"generates"| r
   b -.->|"controls-discovery: spec.path"| dep
@@ -74,7 +78,8 @@ flowchart LR
 controls, the Git tree, builds, deployers, and the output that gets applied.
 
 **Colours.** Grey is a file, white a document, blue a build or a chart, cyan a generator entry
-(a `configMapGenerator` or `secretGenerator` entry, which the files it reads fill), purple a deployer, indigo a
+(a `configMapGenerator` or `secretGenerator` entry, which the files it reads fill), amber a
+transformer (an `images:` entry), purple a deployer, indigo a
 GitTarget, green a rendered object, yellow output a controller expands with no file (a chart
 release, generated Applications), red an input outside the tree.
 
@@ -104,9 +109,16 @@ count, a substitution variable). A dotted arrow is `may-influence` or `controls-
 source decides what is built or read, not a value. Parallel edges are one arrow with every label.
 
 **Generators.** A generator entry produces the objects the render proves it made: the object's
-origin names the kustomization, and its name allows no other entry of it. An object no entry is
-proven for, such as two entries one `namePrefix` renders into each other's names, has the build's
-arrow alone.
+origin names the kustomization (an entry that creates the object, or one that replaces a base's),
+and its name allows no other entry of it. An object no entry is proven for, such as two entries one
+`namePrefix` renders into each other's names, has the build's arrow alone.
+
+**Transformers.** An `images:` entry is drawn as the `ImageTagTransformer` kustomize runs for it,
+in amber, held by its kustomization (`contains: images[0]`). A `configurations:` file the
+kustomization names is read by it: such a file can give it paths beyond kustomize's own. It
+supplies the image values the dye proves it set, and it may influence every object kustomize
+records it touching, labeled `may rename` when a configured path is `metadata/name`. A name it may
+have rewritten proves no generator entry.
 
 **Build captions.** `unmodelled:` on a build lists kustomize features the writer does not model.
 

@@ -63,6 +63,7 @@ route needs.
 | `doc:<file>#<kind>/<ns>/<name>` | One document of a file |
 | `build:<dir>` | A kustomization: what kustomize builds or includes. A build a controller rewrites first is a node of its own, such as `build:app with components ../c` |
 | `generator:<dir>\|<kind>\|<ns>\|<name>` | One `configMapGenerator` or `secretGenerator` entry: the files it reads fill it, and it produces the objects the render proves it made |
+| `transformer:<dir>\|<builtin>\|<name>` | One builtin transformer a kustomization configures, as kustomize runs it: each `images:` entry is an `ImageTagTransformer`. Its `configurations:` files are read by it, it supplies the image values it sets, and it may rename an object when those files give it `metadata/name` |
 | `chart:<dir>` | A local Helm chart |
 | `rendered:<build>\|<kind>\|<ns>\|<name>` | An object a build produces |
 | `deployer:<chain>` | A Flux or Argo CD object as the cluster runs it |

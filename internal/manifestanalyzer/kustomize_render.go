@@ -117,6 +117,9 @@ type transformation struct {
 	ConfiguredIn string
 	// Kind is the builtin transformer, e.g. "ImageTagTransformer".
 	Kind string
+	// WritesName says its configured field specs write the object's metadata/name
+	// (Transformation.WritesName).
+	WritesName bool
 }
 
 // renderMountPoint is where the scanned tree is mounted in the in-memory
@@ -146,7 +149,11 @@ func renderParsed(
 	if err != nil {
 		return nil, fmt.Errorf("kustomize build: %w", err)
 	}
-	return collectRendered(resMap, rootDir)
+	objects, err := collectRendered(resMap, rootDir)
+	if err == nil {
+		markNameWriters(objects, kusts, fSys, rootDir)
+	}
+	return objects, err
 }
 
 // replacedFiles returns a copy of files with replace layered over it, keyed by slash path.

@@ -11,6 +11,7 @@ flowchart LR
   classDef doc fill:#ffffff,stroke:#64748b,color:#0f172a
   classDef build fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef generator fill:#cffafe,stroke:#0891b2,color:#0f172a
+  classDef transformer fill:#fef3c7,stroke:#d97706,color:#0f172a
   classDef chart fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
   classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
@@ -70,7 +71,7 @@ flowchart LR
       n48["OCIRepository flux-system/podinfo"]:::doc
     end
   end
-  subgraph builds["Builds, generators and charts"]
+  subgraph builds["Builds, generators, transformers and charts"]
     n15["kustomize build<br/>apps/frontend"]:::build
     n16["kustomize build<br/>apps/frontend (as a render target)"]:::build
     n17["kustomize build<br/>clusters/production"]:::build
@@ -224,6 +225,7 @@ flowchart LR
   n53 -->|"reads: spec.url"| n48
   n54 -->|"reads: resources"| n15
   n55 -.->|"defines"| n15
+  n55 -->|"contains: configMapGenerator[0]"| n69
   n56 -->|"reads: generator frontend-values"| n15
   n56 -->|"reads: files: values.yaml"| n69
   n57 -->|"reads: resources"| n17

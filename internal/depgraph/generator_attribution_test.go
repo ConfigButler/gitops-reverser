@@ -22,8 +22,10 @@ import (
 // graph's generator → rendered edges are held to it:
 //
 //   - an edge is sound: the object carries the entry's dye;
-//   - an entry its kustomization holds alone, of its kind and creating objects, is drawn at every
-//     root that renders it: nothing can make its attribution uncertain.
+//   - an entry its kustomization holds alone, of its kind and making objects, is drawn at every
+//     root that renders it: nothing can make its attribution uncertain. An entry makes the objects
+//     that carry its kustomization as their origin: it creates them, or it replaces a base's (a
+//     merge entry keeps the base's origin, a replace entry does not).
 //
 // It shares no rule with the graph: it reads the kustomizations as plain YAML and never asks
 // GeneratorEntryOf.
@@ -31,7 +33,7 @@ import (
 // dyeEntry is one entry the dye marked: where it is declared and what it is.
 type dyeEntry struct {
 	dir, kind, namespace, name string
-	// alone says the entry is the only one of its kind in its kustomization that creates objects.
+	// alone says the entry is the only one of its kind in its kustomization that makes objects.
 	alone bool
 }
 
@@ -74,10 +76,10 @@ func dyeKustomization(p, content string, entries map[string]dyeEntry) (string, b
 				list = append(list, m)
 			}
 		}
-		creating := 0
+		making := 0
 		for _, m := range list {
-			if createsObject(m) {
-				creating++
+			if makesObject(m) {
+				making++
 			}
 		}
 		for _, m := range list {
@@ -87,7 +89,7 @@ func dyeKustomization(p, content string, entries map[string]dyeEntry) (string, b
 			ns, _ := m["namespace"].(string)
 			name, _ := m["name"].(string)
 			entries[key] = dyeEntry{dir: slashDir(p), kind: field.kind, namespace: ns, name: name,
-				alone: creating == 1 && createsObject(m)}
+				alone: making == 1 && makesObject(m)}
 			dyed = true
 		}
 	}
@@ -95,10 +97,10 @@ func dyeKustomization(p, content string, entries map[string]dyeEntry) (string, b
 	return string(raw), dyed && err == nil
 }
 
-// createsObject reports an entry with behavior create, or none.
-func createsObject(m map[string]any) bool {
+// makesObject reports an entry with behavior create, none, or replace.
+func makesObject(m map[string]any) bool {
 	b, _ := m["behavior"].(string)
-	return b == "" || b == "create"
+	return b == "" || b == "create" || b == "replace"
 }
 
 // hashSuffix is kustomize's name hash at the end of a generated name.

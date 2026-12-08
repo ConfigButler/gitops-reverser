@@ -11,6 +11,7 @@ flowchart LR
   classDef doc fill:#ffffff,stroke:#64748b,color:#0f172a
   classDef build fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef generator fill:#cffafe,stroke:#0891b2,color:#0f172a
+  classDef transformer fill:#fef3c7,stroke:#d97706,color:#0f172a
   classDef chart fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
   classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
@@ -51,7 +52,7 @@ flowchart LR
     n30["src/frontend/overlays/production/kustomization.yaml"]:::file
     n31["src/frontend/overlays/staging/kustomization.yaml"]:::file
   end
-  subgraph builds["Builds, generators and charts"]
+  subgraph builds["Builds, generators, transformers and charts"]
     n3["kustomize build<br/>argocd/production.yaml#35;Application.argoproj.io/argocd/frontend-production (manifest generation)"]:::build
     n4["kustomize build<br/>src/frontend/base<br/>unmodelled: configMapGenerator-name-hash"]:::build
     n5["kustomize build<br/>src/frontend/overlays/production<br/>unmodelled: namePrefix"]:::build
@@ -59,6 +60,8 @@ flowchart LR
     n7["kustomize build<br/>src/frontend/overlays/staging<br/>unmodelled: namePrefix"]:::build
     n8["kustomize build<br/>src/frontend/overlays/staging (as a render target)"]:::build
     n32["configMapGenerator frontend-config<br/>src/frontend/base"]:::generator
+    n39["ImageTagTransformer ghcr.io/example-org/frontend<br/>src/frontend/overlays/production"]:::transformer
+    n40["ImageTagTransformer ghcr.io/example-org/frontend<br/>src/frontend/overlays/staging"]:::transformer
   end
   subgraph deployers["Deployers and GitTargets: what reads the tree"]
     n9["deployer: Application argocd/frontend-production<br/>argocd/production.yaml"]:::deployer
@@ -98,27 +101,34 @@ flowchart LR
   n24 -.->|"controls-discovery: source[0] type: a directory while kustomization…"| n3
   n25 -.->|"controls-discovery: source[0] type: a directory while kustomization…"| n3
   n27 -->|"reads: resources"| n4
+  n28 -->|"contains: configMapGenerator[0]"| n32
   n28 -.->|"defines"| n4
   n29 -->|"reads: resources"| n4
   n3 -.->|"controls-discovery: applied as one set"| n0
   n3 -.->|"controls-discovery: applied as one set"| n1
   n3 -.->|"controls-discovery: applied as one set"| n2
   n3 -.->|"controls-discovery: manifest generation fails as one"| n9
+  n30 -->|"contains: images[0]"| n39
   n30 -.->|"defines"| n5
+  n31 -->|"contains: images[0]"| n40
   n31 -.->|"defines"| n7
   n32 -->|"generates"| n33
   n32 -->|"generates"| n36
+  n39 -.->|"transforms: ImageTag"| n33
+  n39 ==>|"supplies: images[0] tag of containers/frontend<br/>transforms: ImageTag"| n34
+  n39 -.->|"transforms: ImageTag"| n35
   n4 -->|"generates"| n33
   n4 -->|"generates"| n36
   n4 -->|"reads: resources"| n5
   n4 -->|"reads: resources"| n7
-  n5 ==>|"supplies: images[0] tag of containers/frontend"| n34
-  n5 -->|"produces<br/>transforms: ImageTag, Namespace, Prefix"| o0
+  n40 -.->|"transforms: ImageTag"| n36
+  n40 ==>|"supplies: images[0] tag of containers/frontend<br/>transforms: ImageTag"| n37
+  n40 -.->|"transforms: ImageTag"| n38
+  n5 -->|"produces<br/>transforms: Namespace, Prefix"| o0
   n6 -.->|"controls-discovery: an output only while the build is a render targ…"| n33
   n6 -.->|"controls-discovery: an output only while the build is a render targ…"| n34
   n6 -.->|"controls-discovery: an output only while the build is a render targ…"| n35
-  n7 ==>|"supplies: images[0] tag of containers/frontend"| n37
-  n7 -->|"produces<br/>transforms: ImageTag, Namespace, Prefix"| o1
+  n7 -->|"produces<br/>transforms: Namespace, Prefix"| o1
   n8 -.->|"controls-discovery: an output only while the build is a render targ…"| n36
   n8 -.->|"controls-discovery: an output only while the build is a render targ…"| n37
   n8 -.->|"controls-discovery: an output only while the build is a render targ…"| n38

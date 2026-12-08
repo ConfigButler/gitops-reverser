@@ -18,6 +18,11 @@ func TestGeneratorEntryOf(t *testing.T) {
 	prefix := []Transformation{{ConfiguredIn: "app/kustomization.yaml", Kind: "PrefixTransformer"}}
 	namespace := []Transformation{{ConfiguredIn: "overlay/kustomization.yaml", Kind: "NamespaceTransformer"}}
 	labels := []Transformation{{ConfiguredIn: "app/kustomization.yaml", Kind: "LabelTransformer"}}
+	images := []Transformation{{ConfiguredIn: "app/kustomization.yaml", Kind: "ImageTagTransformer"}}
+	imagesOnNames := []Transformation{
+		{ConfiguredIn: "app/kustomization.yaml", Kind: "ImageTagTransformer", WritesName: true},
+	}
+	replace := GeneratorCandidate{Name: "settings", Replaces: true}
 	tests := []struct {
 		name          string
 		candidates    []GeneratorCandidate
@@ -82,6 +87,31 @@ func TestGeneratorEntryOf(t *testing.T) {
 			name:       "no entry creates an object",
 			candidates: []GeneratorCandidate{{Name: "site"}}, rendered: "site", proven: false,
 		},
+		{
+			name:       "a replace entry makes the object it replaces: it is not the creating entry's",
+			candidates: []GeneratorCandidate{replace, plain("sidecar")}, rendered: "settings",
+			want: 0, proven: true,
+		},
+		{
+			name:       "beside a replace entry, the creating entry is proven by its name",
+			candidates: []GeneratorCandidate{replace, plain("sidecar")}, rendered: "sidecar",
+			want: 1, proven: true,
+		},
+		{
+			name:       "beside a replace entry, a prefix leaves the creating entry unproven",
+			candidates: []GeneratorCandidate{replace, plain("sidecar")}, rendered: "prod-settings",
+			transformedBy: prefix, proven: false,
+		},
+		{
+			name:       "an images: entry keeps names with kustomize's own field specs",
+			candidates: []GeneratorCandidate{plain("site"), plain("prod-site")}, rendered: "prod-site",
+			transformedBy: images, want: 1, proven: true,
+		},
+		{
+			name:       "an images: entry whose configured field specs write the name may rename",
+			candidates: []GeneratorCandidate{plain("site"), plain("prod-site")}, rendered: "prod-site",
+			transformedBy: imagesOnNames, proven: false,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -124,6 +154,11 @@ func TestGeneratorCandidateOf(t *testing.T) {
 			name: "a merge entry creates nothing",
 			args: kustypes.GeneratorArgs{Name: "site", Behavior: "merge"}, global: off,
 			want: GeneratorCandidate{Name: "site"},
+		},
+		{
+			name: "a replace entry replaces",
+			args: kustypes.GeneratorArgs{Name: "site", Behavior: "replace"}, global: off,
+			want: GeneratorCandidate{Name: "site", Replaces: true},
 		},
 	}
 	for _, tt := range tests {

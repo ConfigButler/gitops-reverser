@@ -11,6 +11,7 @@ flowchart LR
   classDef doc fill:#ffffff,stroke:#64748b,color:#0f172a
   classDef build fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef generator fill:#cffafe,stroke:#0891b2,color:#0f172a
+  classDef transformer fill:#fef3c7,stroke:#d97706,color:#0f172a
   classDef chart fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
   classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
@@ -56,7 +57,7 @@ flowchart LR
       n18["Service frontend/frontend"]:::doc
     end
   end
-  subgraph builds["Builds, generators and charts"]
+  subgraph builds["Builds, generators, transformers and charts"]
     n6["kustomize build<br/>bootstrap/root.yaml#35;Application.argoproj.io/argocd/root (manifest generation)"]:::build
     n7["kustomize build<br/>bootstrap/root.yaml#35;Application.argoproj.io/argocd/root #gt; Application.argoproj.io/argocd/backend (manifest generation)"]:::build
     n8["kustomize build<br/>bootstrap/root.yaml#35;Application.argoproj.io/argocd/root #gt; Application.argoproj.io/argocd/frontend (manifest generation)"]:::build

@@ -27,10 +27,18 @@ type GeneratorCandidate struct {
 	// Hashed says kustomize appends the content hash to the name: neither the entry's options nor
 	// the kustomization's generatorOptions disable it.
 	Hashed bool
-	// Creates says the entry makes an object of its own (behavior create, or none). An entry with
-	// behavior merge or replace changes an object a base made, whose origin names the base.
+	// Creates says the entry makes an object of its own (behavior create, or none).
 	Creates bool
+	// Replaces says the entry has behavior replace: its object takes the place of one a base made,
+	// under the base object's name, and carries this kustomization as its origin, as a created one
+	// does. An entry with behavior merge keeps the base object's origin
+	// (kustomize's resWrangler.appendReplaceOrMerge), so the base's entry stays the one that made it.
+	Replaces bool
 }
+
+// makes reports an entry whose object carries its kustomization as the origin: one it creates, or
+// one it replaces.
+func (c GeneratorCandidate) makes() bool { return c.Creates || c.Replaces }
 
 // GeneratorCandidateOf is an entry of a generator field as GeneratorEntryOf matches it. global is
 // the kustomization's generatorOptions, nil when it has none.
@@ -43,6 +51,7 @@ func GeneratorCandidateOf(args kustypes.GeneratorArgs, global *kustypes.Generato
 		Namespace: args.Namespace,
 		Hashed:    !hashOff,
 		Creates:   args.Behavior == "" || args.Behavior == "create",
+		Replaces:  args.Behavior == "replace",
 	}
 }
 
@@ -51,28 +60,29 @@ func GeneratorCandidateOf(args kustypes.GeneratorArgs, global *kustypes.Generato
 // the kustomization its origin names, that rendered an object, with the transformations kustomize
 // recorded on it. ok is false when the render does not prove one entry.
 //
-// Two rules prove it. The kustomization holds one entry that creates an object: it is that one.
-// Or no transformation that may rename touched the object, and exactly one creating entry's name,
-// with its hash suffix when its hash is on, is the rendered name; two such entries of one name are
-// told apart by their own namespace when no transformation set one.
+// An entry makes the objects whose origin names its kustomization when it creates or replaces one
+// (GeneratorCandidate.Replaces). Two rules prove which. The kustomization holds one entry that
+// makes an object: it is that one. Or no transformation that may rename touched the object, and
+// exactly one making entry's name, with its hash suffix when its hash is on, is the rendered name;
+// two such entries of one name are told apart by their own namespace when no transformation set one.
 func GeneratorEntryOf(
 	candidates []GeneratorCandidate,
 	rendered *unstructured.Unstructured,
 	transformedBy []Transformation,
 ) (int, bool) {
-	var creating []int
+	var making []int
 	for i, c := range candidates {
-		if c.Creates {
-			creating = append(creating, i)
+		if c.makes() {
+			making = append(making, i)
 		}
 	}
 	switch {
-	case len(creating) == 1:
-		return creating[0], true
-	case len(creating) == 0 || mayRename(transformedBy):
+	case len(making) == 1:
+		return making[0], true
+	case len(making) == 0 || mayRename(transformedBy):
 		return 0, false
 	}
-	named := keep(creating, func(i int) bool { return renderedNameOf(candidates[i], rendered.GetName()) })
+	named := keep(making, func(i int) bool { return renderedNameOf(candidates[i], rendered.GetName()) })
 	if len(named) > 1 && !setsNamespace(transformedBy) {
 		named = keep(named, func(i int) bool { return candidates[i].Namespace == rendered.GetNamespace() })
 	}
@@ -119,17 +129,25 @@ func isContentHash(s string) bool {
 	return true
 }
 
-// mayRename reports a transformation that may have changed an object's name: anything but the
-// builtin transformers that never change one. A prefix or suffix, a patch, a replacement, a
-// ValueAdd and a plugin all may.
+// mayRename reports a transformation that may have changed an object's name: a builtin that
+// renames on its own (a prefix or suffix, a patch, a replacement, a ValueAdd, a plugin), or one
+// that does not but whose configured field specs write the name (Transformation.WritesName).
 func mayRename(transformedBy []Transformation) bool {
 	for _, t := range transformedBy {
-		switch t.Kind {
-		case "AnnotationsTransformer", "ImageTagTransformer", "LabelTransformer", "NamespaceTransformer",
-			"ReplicaCountTransformer", "SortOrderTransformer":
-		default:
+		if t.WritesName || !keepsNames(t.Kind) {
 			return true
 		}
+	}
+	return false
+}
+
+// keepsNames reports a builtin transformer that, with kustomize's own field specs, never writes
+// metadata/name.
+func keepsNames(kind string) bool {
+	switch kind {
+	case "AnnotationsTransformer", "ImageTagTransformer", "LabelTransformer", "NamespaceTransformer",
+		"ReplicaCountTransformer", "SortOrderTransformer":
+		return true
 	}
 	return false
 }

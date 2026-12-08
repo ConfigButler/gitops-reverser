@@ -881,6 +881,11 @@ type kustomizationDoc struct {
 	patchInputs []string
 	// component says the file declares kind: Component (TreeRenderer.RenderTargets).
 	component bool
+	// components are its components: entries, raw and relative to the file's dir.
+	components []string
+	// configurations are the files its configurations: entries name, resolved against the scan
+	// root: the field specs it adds to the builtin transformers (configuredNameSpecs).
+	configurations []string
 }
 
 // kustomizeNamespaceAssignments walks each supported kustomization as a render root and

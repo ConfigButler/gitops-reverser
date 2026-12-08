@@ -105,7 +105,11 @@ func (t *preparedTree) render(dir string) ([]renderedObject, error) {
 	if err != nil {
 		return nil, fmt.Errorf("kustomize build: %w", err)
 	}
-	return collectRendered(resMap, dir)
+	objects, err := collectRendered(resMap, dir)
+	if err == nil {
+		markNameWriters(objects, t.kusts, t.fSys, dir)
+	}
+	return objects, err
 }
 
 // TreeRenderOptions tune what counts as a build.
@@ -147,6 +151,11 @@ type Transformation struct {
 	ConfiguredIn string
 	// Kind is the builtin transformer, such as "ImageTagTransformer".
 	Kind string
+	// WritesName says the field specs the build gives this builtin write the object's
+	// metadata/name: a configurations: file of its kustomization, or of one it builds on, lists that
+	// path for the object's kind. An images: entry then renames the object whose name matches it.
+	// Never set for a builtin that renames on its own, such as a prefix.
+	WritesName bool
 }
 
 // NewTreeRenderer prepares the builds of a tree. Nothing renders until Render is called.

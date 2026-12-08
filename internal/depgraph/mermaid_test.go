@@ -8,7 +8,7 @@ package depgraph
 // for a reader: it lays the graph out in the layers of docs/future/spike-2-0-dependency-graph.md
 // ("What the graph is"), and it merges what would otherwise bury the structure:
 //
-//   - a file holding documents is a box around them, so "contains" is drawn as nesting;
+//   - a file holding documents is a box around them, so its "contains" edges are drawn as nesting;
 //   - the objects one build renders are one box, and that build's produces and transformer
 //     edges to them are one arrow to the box;
 //   - parallel edges between two nodes are one arrow carrying every label.
@@ -44,7 +44,9 @@ func mermaidLayers() []mermaidLayer {
 	return []mermaidLayer{
 		{"outside", "Outside the tree: no commit controls these", []NodeKind{KindCluster, KindExternal}},
 		{"git", "Git tree: files and the documents they hold", []NodeKind{KindFile, KindDocument}},
-		{"builds", "Builds, generators and charts", []NodeKind{KindBuild, KindGenerator, KindChart}},
+		{"builds", "Builds, generators, transformers and charts", []NodeKind{
+			KindBuild, KindGenerator, KindTransformer, KindChart,
+		}},
 		{"deployers", "Deployers and GitTargets: what reads the tree", []NodeKind{KindDeployer, KindTarget}},
 		{"output", "Output: what gets applied", []NodeKind{KindRendered, KindApplied, KindExpanded}},
 	}
@@ -56,6 +58,7 @@ const mermaidClasses = `  classDef file fill:#f1f5f9,stroke:#64748b,color:#0f172
   classDef doc fill:#ffffff,stroke:#64748b,color:#0f172a
   classDef build fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef generator fill:#cffafe,stroke:#0891b2,color:#0f172a
+  classDef transformer fill:#fef3c7,stroke:#d97706,color:#0f172a
   classDef chart fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
   classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
@@ -133,8 +136,8 @@ func (w *mermaidWriter) group() {
 		case KindRendered:
 			dir, _, _ := strings.Cut(strings.TrimPrefix(id, "rendered:"), "|")
 			w.outBox[dir] = append(w.outBox[dir], id)
-		case KindFile, KindBuild, KindGenerator, KindChart, KindDeployer, KindApplied, KindExpanded, KindCluster,
-			KindExternal, KindTarget, KindApplier:
+		case KindFile, KindBuild, KindGenerator, KindTransformer, KindChart, KindDeployer, KindApplied,
+			KindExpanded, KindCluster, KindExternal, KindTarget, KindApplier:
 		}
 	}
 	for i, id := range sortedKeys(w.nodes) {
@@ -180,8 +183,8 @@ func (w *mermaidWriter) writeMember(id string) {
 			w.writeBox(w.ids[id], strings.TrimPrefix(id, "file:"), docs)
 			return
 		}
-	case KindBuild, KindGenerator, KindChart, KindDeployer, KindApplied, KindExpanded, KindCluster, KindExternal,
-		KindTarget, KindApplier:
+	case KindBuild, KindGenerator, KindTransformer, KindChart, KindDeployer, KindApplied, KindExpanded,
+		KindCluster, KindExternal, KindTarget, KindApplier:
 	}
 	w.writeNode(id)
 }
@@ -242,8 +245,8 @@ func (w *mermaidWriter) label(id string) string {
 			caption += "<br/>" + mermaidText("unmodelled: "+features)
 		}
 		return caption
-	case KindGenerator:
-		return generatorLabel(key)
+	case KindGenerator, KindTransformer:
+		return entryLabel(NodeKind(kind), key)
 	case KindChart:
 		return "Helm chart<br/>" + mermaidText(key)
 	case KindTarget:
@@ -265,6 +268,26 @@ func generatorLabel(key string) string {
 	}
 	field := strings.ToLower(parts[1][:1]) + parts[1][1:] + "Generator"
 	return mermaidText(field+" "+joinNonEmpty(parts[2], parts[3])) + "<br/>" + mermaidText(parts[0])
+}
+
+// entryLabel is the caption of a node that stands for one entry of a kustomization: a generator
+// entry or a transformer.
+func entryLabel(kind NodeKind, key string) string {
+	if kind == KindTransformer {
+		return transformerLabel(key)
+	}
+	return generatorLabel(key)
+}
+
+// transformerLabel is a transformer node's caption: the builtin and the name it matches, then the
+// kustomization's directory.
+func transformerLabel(key string) string {
+	const transformerKeyParts = 3 // dir|builtin|name
+	parts := strings.Split(key, "|")
+	if len(parts) != transformerKeyParts {
+		return mermaidText(key)
+	}
+	return mermaidText(parts[1]+" "+parts[2]) + "<br/>" + mermaidText(parts[0])
 }
 
 // unmodelled reads a build's self-edge, which lists the kustomize features the analyzer does not
@@ -339,10 +362,12 @@ func (w *mermaidWriter) writeEdges() {
 	}
 }
 
-// endpoints maps a graph edge onto the drawing. Containment is the nesting itself, a build's own
-// self-edge is its caption, and a build's edges to the objects it renders go to their box.
+// endpoints maps a graph edge onto the drawing. A file's documents are nested in it, so their
+// containment is the nesting itself; a kustomization's generator entries and transformers are
+// drawn as nodes of their own, so it holds them with an arrow. A build's own self-edge is its
+// caption, and a build's edges to the objects it renders go to their box.
 func (w *mermaidWriter) endpoints(e Edge) (string, string, bool) {
-	if e.Kind == EdgeContains || e.From == e.To {
+	if (e.Kind == EdgeContains && w.nodes[e.To] == KindDocument) || e.From == e.To {
 		return "", "", false
 	}
 	from, to := w.ids[e.From], w.ids[e.To]

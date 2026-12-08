@@ -99,6 +99,7 @@ The scenarios are grouped by what a repository does:
 |  |  | 2 | 1 | 2 | widened |
 |  |  | 3 | 1 | 0 | exact |
 | [kustomize-generators/base-env-file-two-overlays-two-appliers](kustomize-generators/base-env-file-two-overlays-two-appliers.txtar) | An env file of a base, built by two overlays a Flux Kustomization each applies | 1 | 4 | 0 | exact |
+| [kustomize-generators/configured-image-field-spec-renames-a-generated-object](kustomize-generators/configured-image-field-spec-renames-a-generated-object.txtar) | An images: entry renames a generated object through a configured field spec | 1 | 1 | 0 | exact |
 | [kustomize-generators/entry-gains-an-input-then-it-is-edited](kustomize-generators/entry-gains-an-input-then-it-is-edited.txtar) | An entry gains an input, then the new input is edited | 1 | 1 | 0 | exact |
 |  |  | 2 | 1 | 0 | exact |
 | [kustomize-generators/env-file-renames-the-configmap](kustomize-generators/env-file-renames-the-configmap.txtar) | A generator's env file renames the ConfigMap a Deployment refers to | 1 | 3 | 0 | exact |
@@ -112,6 +113,7 @@ The scenarios are grouped by what a repository does:
 | [kustomize-generators/prefix-renders-one-entry-under-the-others-name](kustomize-generators/prefix-renders-one-entry-under-the-others-name.txtar) | namePrefix renders one entry under the other's name | 1 | 1 | 0 | exact |
 | [kustomize-generators/repeated-key-breaks-the-build-then-repaired](kustomize-generators/repeated-key-breaks-the-build-then-repaired.txtar) | An env file repeats a key its entry's literals supply, and is repaired | 1 | 3 | 0 | breaks |
 |  |  | 2 | 3 | 0 | fallback |
+| [kustomize-generators/replace-entry-beside-a-creating-entry](kustomize-generators/replace-entry-beside-a-creating-entry.txtar) | A replace entry beside a creating entry | 1 | 1 | 0 | exact |
 | [kustomize-generators/replacements-copy-a-generated-value](kustomize-generators/replacements-copy-a-generated-value.txtar) | An overlay's replacements copy a generated value into a Deployment | 1 | 2 | 0 | exact |
 | [kustomize-overlays/base-value-reaches-both-overlays](kustomize-overlays/base-value-reaches-both-overlays.txtar) | A base document changes; both overlays built on it re-render it. | 1 | 2 | 0 | exact |
 | [kustomize-overlays/configmap-renamed-under-a-prefix](kustomize-overlays/configmap-renamed-under-a-prefix.txtar) | namePrefix rewrites a Deployment's reference to a ConfigMap; renaming the ConfigMap changes the Deployment. | 1 | 3 | 0 | exact |
