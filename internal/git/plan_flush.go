@@ -257,10 +257,10 @@ type writeBatch struct {
 	// planned write is counted over it.
 	view       *treeView
 	renderBase string
-	// ignored names what leaves a file of the tree out of the GitTarget's folder, a default ignore
-	// pattern or a spec.ignoredFiles entry, "" for a file it does not: a build that reads one fails
-	// (treeView.builds).
-	ignored func(file string) string
+	// scanIgnored names what leaves a file of the tree out of the GitTarget's folder, a default
+	// ignore pattern or a spec.ignoredFiles entry, "" for a file it does not: a build that reads one
+	// fails (treeView.builds). Ask ignoredFile, which knows the inputs this batch adds.
+	scanIgnored func(file string) string
 	// committed is the view of the tree this batch would commit, once fanInPrecondition built it:
 	// the candidate the worker's view takes over when the batch is flushed.
 	committed *treeView
@@ -284,6 +284,10 @@ type writeBatch struct {
 	// a second removal of one (a live delete and a sweep, or a replay) is a no-op rather than an
 	// edit of an entry that is gone. See removeGenerated.
 	removedGenerated map[*manifestanalyzer.GeneratedObject]bool
+	// newInputs are the files this batch writes for a new key of a configMapGenerator entry and adds
+	// to its files:, keyed as buffers are. The folder's matcher registered the inputs the scan found,
+	// not these, so the shadow check takes them as the inputs they are.
+	newInputs map[string]bool
 	// touched records, while one event is applied, each file it touched with that file's bytes
 	// before the event. Nil when nothing is recorded. See beginEvent.
 	touched map[string]touchedFile
@@ -442,7 +446,7 @@ func newWriteBatch(
 		writeSubdir:   scoped.writeSubdir,
 		renderBase:    scoped.renderBase,
 		view:          scoped.view,
-		ignored:       scoped.ignored,
+		scanIgnored:   scoped.ignored,
 		scan:          scan,
 	}
 	// Resolved with the store rather than by each caller, so no write path can reach createNew
@@ -636,7 +640,7 @@ func (wb *writeBatch) stagedRender(ctx context.Context) func() {
 	scan.YAMLFiles, scan.InputFiles = wb.stagedFiles()
 	staged := manifestanalyzer.BuildStoreFromScan(ctx, scan, wb.mapper, manifestanalyzer.WriterAllowlist(),
 		manifestanalyzer.WithDeclaredNamespace(wb.namespaces.declaredNamespace()),
-		manifestanalyzer.WithBuilds(wb.stagedView().builds(wb.renderBase, wb.ignored)))
+		manifestanalyzer.WithBuilds(wb.stagedView().builds(wb.renderBase, wb.ignoredFile)))
 	store, docLoc := wb.store, wb.docLoc
 	wb.store, wb.docLoc = staged, staged.DocumentLocations()
 	return func() { wb.store, wb.docLoc = store, docLoc }
@@ -1480,8 +1484,8 @@ func (wb *writeBatch) renderSources() manifestanalyzer.RenderSources {
 	}
 	before, after := wb.view.graph, wb.committed.graph
 	sources := manifestanalyzer.RenderSources{
-		Before: wb.view.builds(wb.renderBase, wb.ignored),
-		After:  wb.committed.builds(wb.renderBase, wb.ignored),
+		Before: wb.view.builds(wb.renderBase, wb.ignoredFile),
+		After:  wb.committed.builds(wb.renderBase, wb.ignoredFile),
 	}
 	roots := depgraph.RootsSettled(before.ChangedNodes(wb.bufferChanges()), before, after)
 	if !roots.Complete() {
@@ -2028,6 +2032,9 @@ func (wb *writeBatch) ignoreShadowPrecondition() error {
 		// write scope before matching; a buffer outside the write jail is refused by the
 		// path-scope precondition and never reaches a legitimate ignore match here.
 		specRel := relUnder(wb.writeSubdir, rel)
+		if wb.newInputs[rel] {
+			continue // a generator input: no pattern matches one (IgnoreMatcher.WithInputs)
+		}
 		if pattern := wb.store.Ignore.MatchingPattern(specRel, false); pattern != "" {
 			issues = append(issues, manifestanalyzer.AcceptanceIssue{
 				Kind: manifestanalyzer.IssueIgnoreShadowsManaged,
@@ -2091,7 +2098,7 @@ func (wb *writeBatch) chartPrecondition() error {
 // document without a namespace matches the object in any namespace, since an applier may set it.
 // See docs/spec/gittarget-folder-rule.md, "No second copy of an ignored object".
 func (wb *writeBatch) secondCopyPrecondition() error {
-	if len(wb.creates) == 0 || wb.view == nil || wb.ignored == nil {
+	if len(wb.creates) == 0 || wb.view == nil || wb.scanIgnored == nil {
 		return nil
 	}
 	base := cleanSlash(path.Join(wb.renderBase, wb.writeSubdir))
@@ -2106,7 +2113,7 @@ func (wb *writeBatch) secondCopyPrecondition() error {
 			seen[key] = true
 			content, _, _ := wb.view.file(file)
 			issues = append(issues, secondCopyIssue(c, relUnder(wb.writeSubdir, c.path),
-				relUnder(base, file), wb.ignored(file), depgraph.HoldsList(file, content)))
+				relUnder(base, file), wb.ignoredFile(file), depgraph.HoldsList(file, content)))
 		}
 	}
 	if len(issues) == 0 {
@@ -2132,7 +2139,7 @@ func (wb *writeBatch) ignoredDeclarations(base string, obj *unstructured.Unstruc
 		if _, inChart := wb.store.ChartDirOf(relUnder(base, file)); inChart {
 			continue
 		}
-		if wb.ignored(file) != "" {
+		if wb.ignoredFile(file) != "" {
 			files[file] = struct{}{}
 		}
 	}

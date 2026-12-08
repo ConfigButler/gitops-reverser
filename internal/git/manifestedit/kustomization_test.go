@@ -516,3 +516,66 @@ func TestEditConfigMapGeneratorLiterals_KeepsComments(t *testing.T) {
 		})
 	}
 }
+
+// A files: edit keeps the author's comments, as a literals: edit does: an appended item takes the
+// comment below the list along, a removed item takes only its own, an emptied list drops the key,
+// and an entry with none gains one.
+func TestEditConfigMapGeneratorFiles_KeepsComments(t *testing.T) {
+	const in = `configMapGenerator:
+  - name: empty
+  - name: site
+    files:
+      # The pages of the site.
+      - docs/guide.md # the long one
+      - docs/faq.md
+    # Ask the writers before changing the docs.
+`
+	cases := map[string]struct {
+		id   string
+		edit FileSourceEdit
+		want string
+	}{
+		"append an item": {"site", FileSourceEdit{Source: "docs/contact.md"}, `configMapGenerator:
+  - name: empty
+  - name: site
+    files:
+      # The pages of the site.
+      - docs/guide.md # the long one
+      - docs/faq.md
+      - docs/contact.md
+    # Ask the writers before changing the docs.
+`},
+		"remove an item": {"site", FileSourceEdit{Source: "docs/guide.md", Remove: true}, `configMapGenerator:
+  - name: empty
+  - name: site
+    files:
+      - docs/faq.md
+    # Ask the writers before changing the docs.
+`},
+		"an item already listed is not listed twice": {"site", FileSourceEdit{Source: "docs/faq.md"}, in},
+		"an entry with no files: gains one": {"empty", FileSourceEdit{Source: "motd.txt"}, `configMapGenerator:
+  - name: empty
+    files:
+      - motd.txt
+  - name: site
+    files:
+      # The pages of the site.
+      - docs/guide.md # the long one
+      - docs/faq.md
+    # Ask the writers before changing the docs.
+`},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			res, diags := EditConfigMapGeneratorFiles("kustomization.yaml", []byte(in),
+				GeneratorEntryID{Name: tc.id}, []FileSourceEdit{tc.edit})
+			require.Contains(t, []EditMode{EditPatched, EditNoChange}, res.Mode, "%v", diags)
+			require.Equal(t, tc.want, string(res.Content))
+		})
+	}
+
+	res, diags := EditConfigMapGeneratorFiles("kustomization.yaml", []byte(in), GeneratorEntryID{Name: "site"},
+		[]FileSourceEdit{{Source: "docs/guide.md", Remove: true}, {Source: "docs/faq.md", Remove: true}})
+	require.Equal(t, EditPatched, res.Mode, "%v", diags)
+	require.NotContains(t, string(res.Content), "files:", "an emptied list drops the key")
+}

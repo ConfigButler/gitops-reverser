@@ -43,6 +43,12 @@ generator that reads `docs/guide.md`, or an env file under a folder an entry ign
 entry. The operator's own `README.md`, `.sops.yaml` and `kustomization.yaml` are never ignored
 either.
 
+A key added to a generated ConfigMap whose entry reads only `files:` is written to a new file named
+after the key, in the folder of those files (beside the kustomization for an entry with no inputs),
+and listed in `files:`; inputs in more than one folder, or a file or folder already at that path,
+refuse it. A removed `files:` key leaves `files:`, and its file is deleted when nothing else reads
+it. Both were refused before.
+
 An ignored file is not hidden from Flux or Argo CD, so a watched object it declares is refused
 rather than written a second time: the write or resync that would create it fails with reason
 `WriteBoundaryRefused`, naming the object and both files. Leave the object out with the

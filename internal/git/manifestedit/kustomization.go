@@ -5,6 +5,7 @@ package manifestedit
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -525,6 +526,56 @@ func EditConfigMapGeneratorLiterals(
 	return editGeneratorEntry(path, content, id, func(_, seq *yaml.Node, index int) error {
 		return applyLiteralEdits(seq.Content[index], edits)
 	})
+}
+
+// FileSourceEdit is one change to a configMapGenerator entry's files: list. Source is an item as
+// the list holds it ("guide.txt", or "key=path"): Remove drops the item that is exactly Source,
+// and otherwise Source is appended when the list does not hold it yet.
+type FileSourceEdit struct {
+	Source string
+	Remove bool
+}
+
+// EditConfigMapGeneratorFiles applies files: edits to the configMapGenerator entry id names,
+// preserving comments and the order of the other items, as EditConfigMapGeneratorLiterals does. An
+// emptied files: list drops the key; an entry with none gains one.
+func EditConfigMapGeneratorFiles(
+	path string,
+	content []byte,
+	id GeneratorEntryID,
+	edits []FileSourceEdit,
+) (EditResult, []Diagnostic) {
+	return editGeneratorEntry(path, content, id, func(_, seq *yaml.Node, index int) error {
+		return applyFileSourceEdits(seq.Content[index], edits)
+	})
+}
+
+// applyFileSourceEdits applies edits to one entry's files: list.
+func applyFileSourceEdits(entry *yaml.Node, edits []FileSourceEdit) error {
+	seq := nodeMapGet(entry, "files")
+	if seq == nil {
+		seq = &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+		entry.Content = append(entry.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "files"}, seq)
+	}
+	if seq.Kind != yaml.SequenceNode {
+		return errors.New("files is not a sequence")
+	}
+	for _, e := range edits {
+		i := slices.IndexFunc(seq.Content, func(n *yaml.Node) bool {
+			return n.Kind == yaml.ScalarNode && n.Value == e.Source
+		})
+		switch {
+		case e.Remove && i >= 0:
+			removeSequenceItem(seq, i)
+		case e.Remove, i >= 0:
+		default:
+			appendSequenceItem(seq, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: e.Source})
+		}
+	}
+	if len(seq.Content) == 0 {
+		nodeMapDelete(entry, "files")
+	}
+	return nil
 }
 
 // RemoveConfigMapGeneratorEntry drops the configMapGenerator entry id names. An emptied

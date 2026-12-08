@@ -276,18 +276,22 @@ func layoutCorpus() []corpusScenario {
 			patch:     "expected-flags-deleted.patch",
 		},
 		{
+			// A removed files: key: its item leaves files:, and the file goes, since nothing else
+			// reads it.
+			dir:   "shapes/9-kustomize-config-map-generator",
+			input: "menu-key-removed.yaml",
+			patch: "expected-menu-key-removed.patch",
+		},
+		{
+			// A new key on an entry that reads only files:: a new file named after the key, beside
+			// the entry's one input, joins files:.
+			dir:   "shapes/9-kustomize-config-map-generator",
+			input: "menu-key-added.yaml",
+			patch: "expected-menu-key-added.patch",
+		},
+		{
 			// The refusal halves of shape 9. Each change has no single input to land in, and a
 			// ConfigMap document beside the generator would collide with it in the build.
-			dir:    "shapes/9-kustomize-config-map-generator",
-			input:  "menu-key-removed.yaml",
-			status: "expected-menu-key-removed-status.yaml",
-		},
-		{
-			dir:    "shapes/9-kustomize-config-map-generator",
-			input:  "menu-key-added.yaml",
-			status: "expected-menu-key-added-status.yaml",
-		},
-		{
 			dir:    "shapes/9-kustomize-config-map-generator",
 			input:  "regions-key-added.yaml",
 			status: "expected-regions-key-added-status.yaml",

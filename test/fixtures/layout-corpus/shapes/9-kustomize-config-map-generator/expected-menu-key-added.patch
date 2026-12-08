@@ -1,0 +1,18 @@
+diff --git a/apps/coffee/currency b/apps/coffee/currency
+new file mode 100644
+--- /dev/null
++++ b/apps/coffee/currency
+@@ -0,0 +1 @@
++EUR
+\ No newline at end of file
+diff --git a/apps/coffee/kustomization.yaml b/apps/coffee/kustomization.yaml
+--- a/apps/coffee/kustomization.yaml
++++ b/apps/coffee/kustomization.yaml
+@@ -8,6 +8,7 @@   # The settings file people care about: the whole file is one data key.
+   - name: coffee-menu
+     files:
+       - menu.yaml
++      - currency
+   # One env file: every line is a data key.
+   - name: coffee-flags
+     envs:

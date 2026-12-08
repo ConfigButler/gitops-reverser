@@ -53,6 +53,8 @@ type ConfigMapGeneratorEntry struct {
 type GeneratorFileSource struct {
 	Key  string
 	Path string
+	// Source is the item as the files: list holds it ("pages/guide.txt", "guide=pages/guide.txt").
+	Source string
 }
 
 // ID names the entry in its kustomization: by its name and namespace, which an edit of the file
@@ -116,7 +118,7 @@ func generatorEntry(g kustypes.ConfigMapArgs, kustomizationPath, dir string) (Co
 		if !ok {
 			return ConfigMapGeneratorEntry{}, false
 		}
-		entry.Files = append(entry.Files, GeneratorFileSource{Key: key, Path: cleanJoin(dir, file)})
+		entry.Files = append(entry.Files, GeneratorFileSource{Key: key, Path: cleanJoin(dir, file), Source: source})
 	}
 	for _, env := range g.EnvSources {
 		entry.Envs = append(entry.Envs, cleanJoin(dir, env))

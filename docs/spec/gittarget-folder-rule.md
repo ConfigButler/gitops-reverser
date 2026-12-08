@@ -114,8 +114,8 @@ A live edit of the generated ConfigMap lands in the file each key came from, as 
 | A `files:` key's value | The whole file, byte for byte |
 | An `envs:` key's value | Its line, edited in place; comments, order and other lines keep their bytes |
 | A `literals:` key's value | Its `KEY=value` item in the kustomization |
-| A new key | The entry's env file when it has exactly one, else its `literals:` when it has some and no env file; otherwise refused, naming the entry |
-| A removed key | Its env line or literal goes. A removed `files:` key is refused: its value is the whole file |
+| A new key | The entry's env file when it has exactly one, else its `literals:` when it has some and no env file. Otherwise a new file named after the key, in the folder of the entry's `files:` inputs (beside the kustomization when it has none), added to `files:`. Refused when the entry has several env files, its `files:` inputs are in more than one folder, the key names an operator file, or the tree already holds a file or folder at that path |
+| A removed key | Its env line or literal goes. A `files:` key's item leaves `files:`, and its file goes with it unless something else reads it (`ReadersOf`) |
 | `binaryData`, anything outside `data` | Refused, naming the field |
 | A delete of the ConfigMap | The entry goes, with the inputs nothing else reads (`ReadersOf`) |
 

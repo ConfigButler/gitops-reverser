@@ -36,8 +36,8 @@ apps/shop/
 | `literals:` key changed | the item is edited in place: [`expected-branding-literal-changed.patch`](expected-branding-literal-changed.patch) |
 | key added, `literals:` and no `envs:` file | appended to `literals:`: [`expected-branding-key-added.patch`](expected-branding-key-added.patch) |
 | ConfigMap deleted | the entry and `flags.env` go: [`expected-flags-deleted.patch`](expected-flags-deleted.patch) |
-| `files:` key removed | refused: [`expected-menu-key-removed-status.yaml`](expected-menu-key-removed-status.yaml) |
-| key added, only `files:` sources | refused: [`expected-menu-key-added-status.yaml`](expected-menu-key-added-status.yaml) |
+| `files:` key removed | the item leaves `files:`, and `menu.yaml` goes, since nothing else reads it: [`expected-menu-key-removed.patch`](expected-menu-key-removed.patch) |
+| key added, only `files:` sources | a new file named after the key, beside the entry's input, joins `files:`: [`expected-menu-key-added.patch`](expected-menu-key-added.patch) |
 | key added, two `envs:` files | refused: [`expected-regions-key-added-status.yaml`](expected-regions-key-added-status.yaml) |
 | `binaryData` changed | refused: [`expected-branding-binary-changed-status.yaml`](expected-branding-binary-changed-status.yaml) |
 | label from the entry's `options:` changed | refused: [`expected-branding-label-changed-status.yaml`](expected-branding-label-changed-status.yaml) |
@@ -50,6 +50,8 @@ their bytes. A delete keeps an input file another entry, a resource or a patch a
 write goes through the re-render oracle: the folder is built again with the planned bytes, and the
 commit happens only when the generator then renders the live object.
 
-A refusal has the same cause each time: the change has no single input file to land in. Writing a
+A new key of a `files:` entry is refused when its inputs are in more than one folder, or when the
+tree already holds a file or folder at the new path. Every other refusal has the same cause: the
+change has no single input file to land in. Writing a
 ConfigMap document beside the generator instead would collide with the generated object in the
 build, so nothing is written.

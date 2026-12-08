@@ -1,0 +1,23 @@
+diff --git a/apps/coffee/kustomization.yaml b/apps/coffee/kustomization.yaml
+--- a/apps/coffee/kustomization.yaml
++++ b/apps/coffee/kustomization.yaml
+@@ -6,8 +6,6 @@   - deployment.yaml
+ configMapGenerator:
+   # The settings file people care about: the whole file is one data key.
+   - name: coffee-menu
+-    files:
+-      - menu.yaml
+   # One env file: every line is a data key.
+   - name: coffee-flags
+     envs:
+diff --git a/apps/coffee/menu.yaml b/apps/coffee/menu.yaml
+deleted file mode 100644
+--- a/apps/coffee/menu.yaml
++++ /dev/null
+@@ -1,6 +0,0 @@
+-# Prices in cents. Keep espresso the cheapest item.
+-products:
+-  - sku: espresso
+-    priceCents: 275
+-  - sku: flat-white
+-    priceCents: 395

@@ -175,7 +175,10 @@ func TestPlanFlush_ANewKeyOfAnEntryWithOneEnvFileLandsInIt(t *testing.T) {
 	assert.Equal(t, siteEnv+"SHADE=dark\n", treeBytes(t, root)["config/site.env"])
 }
 
-func TestPlanFlush_ANewKeyOfAFilesOnlyEntryIsRefusedNamingTheEntry(t *testing.T) {
+// A new key of an entry with no env file and no literals: becomes a file of its own in the folder of
+// the entry's files: inputs. nginx.conf and the guide under docs are in two folders, so there is no single
+// one to put it in, and the refusal names both.
+func TestPlanFlush_ANewKeyOfAFilesOnlyEntryInTwoFoldersIsRefusedNamingThem(t *testing.T) {
 	kustomization := strings.Replace(siteKustomization, "    envs:\n      - config/site.env\n", "", 1)
 	worktree, root := seedSiteWorktree(t, kustomization)
 	before := treeBytes(t, root)
@@ -186,9 +189,110 @@ func TestPlanFlush_ANewKeyOfAFilesOnlyEntryIsRefusedNamingTheEntry(t *testing.T)
 	_, err := flushEventsForTest(t, newContentWriter(types.SensitiveResourcePolicy{}), worktree, corpusMapper(),
 		siteEvent(data, "config/"))
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "site")
-	assert.Contains(t, err.Error(), "SHADE")
+	assert.Contains(t, err.Error(), `key "SHADE" is new`)
+	assert.Contains(t, err.Error(), "2 folders (., docs)")
 	assert.Empty(t, filesThatDiffer(before, treeBytes(t, root)))
+}
+
+// docsKustomization is an entry whose files: inputs are all in docs/, beside a second entry that
+// reads one of the same files.
+const docsKustomization = `apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: web
+configMapGenerator:
+  - name: site
+    files:
+      - docs/guide.md
+      - docs/faq.md
+  - name: mirror
+    files:
+      - docs/guide.md
+generatorOptions:
+  disableNameSuffixHash: true
+`
+
+// seedDocsWorktree writes the docs folder, and a file in it nothing reads.
+func seedDocsWorktree(t *testing.T, kustomization string) (*gogit.Worktree, string) {
+	t.Helper()
+	worktree := newWorktreeForTest(t)
+	root := worktree.Filesystem().Root()
+	seedFile(t, root, "kustomization.yaml", kustomization)
+	seedFile(t, root, "docs/guide.md", siteGuide)
+	seedFile(t, root, "docs/faq.md", "# FAQ\n")
+	seedFile(t, root, "docs/notes.md", "# Notes nothing reads\n")
+	commitCorpusWorktree(t, worktree, "seed a docs generator folder")
+	return worktree, root
+}
+
+// A new key of an entry whose files: inputs share one folder lands in a new file of that folder,
+// named after the key, which joins the entry's files:. The default "*.md" does not stop the write:
+// the file is a generator input from the moment it is planned.
+func TestPlanFlush_ANewKeyOfAFilesOnlyEntryBecomesAFileInItsFolder(t *testing.T) {
+	worktree, root := seedDocsWorktree(t, docsKustomization)
+	before := treeBytes(t, root)
+	data := map[string]interface{}{"guide.md": siteGuide, "faq.md": "# FAQ\n", "contact.md": "# Contact\n"}
+
+	_, err := flushEventsForTest(t, newContentWriter(types.SensitiveResourcePolicy{}), worktree, corpusMapper(),
+		siteEvent(data))
+	require.NoError(t, err)
+	after := treeBytes(t, root)
+	assert.Equal(t, []string{"docs/contact.md", "kustomization.yaml"}, filesThatDiffer(before, after))
+	assert.Equal(t, "# Contact\n", after["docs/contact.md"])
+	assert.Contains(t, after["kustomization.yaml"],
+		"      - docs/guide.md\n      - docs/faq.md\n      - docs/contact.md\n  - name: mirror\n")
+}
+
+// A new key whose file would take the place of one the tree holds is refused, though nothing reads
+// that file: notes.md stays the team's.
+func TestPlanFlush_ANewKeyNeverWritesOverAFileTheTreeHolds(t *testing.T) {
+	worktree, root := seedDocsWorktree(t, docsKustomization)
+	before := treeBytes(t, root)
+	data := map[string]interface{}{"guide.md": siteGuide, "faq.md": "# FAQ\n", "notes.md": "# Mine now\n"}
+
+	_, err := flushEventsForTest(t, newContentWriter(types.SensitiveResourcePolicy{}), worktree, corpusMapper(),
+		siteEvent(data))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `key "notes.md" is new, and docs/notes.md already exists`)
+	assert.Empty(t, filesThatDiffer(before, treeBytes(t, root)))
+}
+
+// An entry with no inputs at all puts a new key's file beside its kustomization.
+func TestPlanFlush_ANewKeyOfAnEntryWithNoInputsLandsBesideTheKustomization(t *testing.T) {
+	worktree, root := seedDocsWorktree(t, strings.Replace(docsKustomization,
+		"  - name: site\n    files:\n      - docs/guide.md\n      - docs/faq.md\n", "  - name: site\n", 1))
+	before := treeBytes(t, root)
+
+	_, err := flushEventsForTest(t, newContentWriter(types.SensitiveResourcePolicy{}), worktree, corpusMapper(),
+		siteEvent(map[string]interface{}{"motd.txt": "Welcome\n"}))
+	require.NoError(t, err)
+	after := treeBytes(t, root)
+	assert.Equal(t, []string{"kustomization.yaml", "motd.txt"}, filesThatDiffer(before, after))
+	assert.Equal(t, "Welcome\n", after["motd.txt"])
+	assert.Contains(t, after["kustomization.yaml"], "  - name: site\n    files:\n      - motd.txt\n")
+}
+
+// A removed files: key leaves the entry's files:, and its file goes with it when nothing else reads
+// it. faq.md goes; guide.md, which the entry mirror reads too, stays.
+func TestPlanFlush_ARemovedFilesKeyTakesItsFileWhenNothingElseReadsIt(t *testing.T) {
+	worktree, root := seedDocsWorktree(t, docsKustomization)
+	before := treeBytes(t, root)
+
+	_, err := flushEventsForTest(t, newContentWriter(types.SensitiveResourcePolicy{}), worktree, corpusMapper(),
+		siteEvent(map[string]interface{}{"guide.md": siteGuide}))
+	require.NoError(t, err)
+	after := treeBytes(t, root)
+	assert.Equal(t, []string{"docs/faq.md", "kustomization.yaml"}, filesThatDiffer(before, after))
+	assert.NotContains(t, after, "docs/faq.md")
+
+	before = after
+	empty := siteEvent(nil)
+	delete(empty.Object.Object, "data") // kustomize renders an entry with no inputs without data
+	_, err = flushEventsForTest(t, newContentWriter(types.SensitiveResourcePolicy{}), worktree, corpusMapper(),
+		empty)
+	require.NoError(t, err)
+	after = treeBytes(t, root)
+	assert.Equal(t, []string{"kustomization.yaml"}, filesThatDiffer(before, after), "mirror still reads guide.md")
+	assert.Contains(t, after["kustomization.yaml"], "  - name: site\n  - name: mirror\n")
 }
 
 func TestPlanFlush_AHashedEntryReadingMarkdownIsRefusedForItsHashAlone(t *testing.T) {

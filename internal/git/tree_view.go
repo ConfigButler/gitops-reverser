@@ -188,6 +188,32 @@ func blobReader(repo *gogit.Repository) func(string) ([]byte, error) {
 	}
 }
 
+// holds reports a path the view holds as a file of any kind, a link, a file the graph cannot hold, or
+// a folder of files.
+func (v *treeView) holds(p string) bool {
+	if _, held, _ := v.file(p); held {
+		return true
+	}
+	_, link := v.links[p]
+	_, unheld := v.unheld[p]
+	return link || unheld || len(v.graph.FilesUnder(p)) > 0 || v.underLinkOrUnheld(p)
+}
+
+// underLinkOrUnheld reports a link or a file the graph cannot hold under p, so p is a folder.
+func (v *treeView) underLinkOrUnheld(p string) bool {
+	for q := range v.links {
+		if pathWithin(q, p) && q != p {
+			return true
+		}
+	}
+	for q := range v.unheld {
+		if pathWithin(q, p) && q != p {
+			return true
+		}
+	}
+	return false
+}
+
 // file is the content of a file of the view: ok is false for a file it does not hold, and err says
 // why one it holds could not be read.
 func (v *treeView) file(p string) ([]byte, bool, error) {
