@@ -19,7 +19,7 @@ assumptions in [knowledge](spike/dependency-graph-knowledge.md), and its costs i
 
 | Pull request | What it gives a team | Gates the release |
 | --- | --- | --- |
-| [The folder rule](#the-release-the-folder-rule-532), #532 | A folder holding a Helm chart is accepted; no second copy of an object an ignored file declares; a folder is adopted without a commit to it; no stale value over a push; a live edit waits only for its own type | Yes |
+| [The folder rule](#the-release-the-folder-rule-532), #532 | A folder holding a Helm chart is accepted; no second copy of an object an ignored file declares; a folder is adopted without a commit to it, docs and a license ignored by default; no stale value over a push; a live edit waits only for its own type | Yes |
 
 ### The release: the folder rule, #532
 
@@ -48,6 +48,9 @@ users, so nothing needs a migration. It goes in as one commit per part:
    the state without its authors. After #532 a live edit waits only for its own type's first
    resync, and a divergence anywhere still fails the whole `GitTarget` at once
    ([live capture per type](#live-capture-per-type)).
+6. **Docs, licenses and Git files are default ignore patterns**, read before `spec.ignoredFiles`,
+   instead of a fixed role in code, so an entry takes one back: `!*.md` returns Markdown to a
+   feature that manages it ([the folder rule](#the-folder-rule)).
 
 Every refusal the folder rule adds or changes names the file or object, the conflict and the fix
 ([what a refusal looks like](adopting-a-repository-use-cases.md#what-a-refusal-looks-like)).
@@ -84,7 +87,13 @@ Tests, each named by its use case:
   pattern that matches everything is rejected at admission; a pattern over a path the operator
   writes refuses the flush; a `.gittargetignore` left in a folder is a foreign file
 - the no-op edit committed after a fetch over a push is not committed
+- a license, docs and Git files are ignored with no entry; `!*.md` takes Markdown back, and a
+  Markdown file nothing reads then refuses the folder; a build that reads a file a default ignores
+  is refused, naming the entry that takes it back
 - every refusal kind of the folder rule carries its fix in its message
+- end to end: a folder holding a license, docs, scripts and a chart is accepted with
+  `spec.ignoredFiles: [scripts/]` and mirrors a watched ConfigMap, then `!*.md` refuses it naming
+  `docs/guide.md`; a watched ConfigMap an ignored manifest declares is refused naming the file
 
 #### `spec.ignoredFiles` replaces `.gittargetignore`
 

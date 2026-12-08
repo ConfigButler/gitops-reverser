@@ -31,6 +31,20 @@ other. A pattern that matches every file or every manifest (`*`, `**`, `/`, `**/
 patterns are the `GitTarget`'s. A Helm chart in the folder needs no pattern: its files are read,
 and never managed or written.
 
+Documentation, licenses and Git files need no entry either: default patterns, read before
+`spec.ignoredFiles`, ignore `*.md`, `*.markdown`, `LICENSE`, `LICENCE`, `COPYING`, `NOTICE` (each
+also with `.txt`), `.gitignore`, `.gitattributes`, `.gitkeep` and `.keep`. An entry overrides a
+default as in any `.gitignore`: `!docs/guide.md` takes one file back, `!*.md` every Markdown file.
+A file a default ignores is never read, so a `configMapGenerator` that reads `docs/guide.md` refuses
+the folder until an entry takes the file back; the refusal names the entry to add. The operator's
+own `README.md`, `.sops.yaml` and `kustomization.yaml` are never ignored.
+
+An ignored file is not hidden from Flux or Argo CD, so a watched object it declares is refused
+rather than written a second time: the write or resync that would create it fails with reason
+`WriteBoundaryRefused`, naming the object and both files. Leave the object out with the
+`WatchRule`'s `objectSelector` to keep the file by hand, or remove the pattern so the operator owns
+the file.
+
 ## A window closes early only when the graph ties the two writes together
 
 Commit windows stay open side by side unless one window's change reaches what the other changes or
