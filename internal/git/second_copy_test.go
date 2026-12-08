@@ -278,6 +278,24 @@ func TestSecondCopy_AnIgnoredJSONManifestGetsTheRewriteAsYAMLFix(t *testing.T) {
 	assert.NotContains(t, msg, "remove the pattern")
 }
 
+// An ignored List declares its items: Flux, Argo CD and kustomize apply each item, so a watched item
+// is refused like a document of its own. The operator does not manage a List's items, so the fix is
+// to rewrite the file, never to remove the pattern.
+func TestSecondCopy_AnItemOfAnIgnoredListIsRefused(t *testing.T) {
+	worktree := newWorktreeForTest(t)
+	seedPlacedManifest(t, worktree, "legacy/list.yaml", "apiVersion: v1\nkind: List\nitems:\n"+
+		"- apiVersion: v1\n  kind: ConfigMap\n  metadata:\n    name: api\n    namespace: default\n"+
+		"  data:\n    color: blue\n")
+
+	_, err := resyncOfType(t, worktree, configMapsGVR, []string{"legacy/"}, desiredCM("api", "blue"))
+	issues := secondCopyIssues(t, err)
+	msg := issues[0].Message
+	assert.Contains(t, msg, "ConfigMap default/api is declared in legacy/list.yaml")
+	assert.Contains(t, msg, "rewrite the file as one document per object")
+	assert.NotContains(t, msg, "remove the pattern")
+	assertNotWritten(t, worktree, "default/configmaps/api.yaml")
+}
+
 // A chart's file is chart material whatever the patterns say: a chart's static template declaring the
 // object refuses nothing, with the chart named in spec.ignoredFiles or not.
 func TestSecondCopy_AChartsTemplateRefusesNothing(t *testing.T) {
@@ -310,7 +328,7 @@ func folderRuleKinds() []manifestanalyzer.IssueKind {
 func fixPhrases() []string {
 	return []string{
 		"remove it", "remove the pattern", "name it in spec.ignoredFiles", "name the file in spec.ignoredFiles",
-		"leave the object out", "point spec.path", "rewrite the file as YAML", "Remove the pattern",
+		"leave the object out", "point spec.path", "rewrite the file as", "Remove the pattern",
 		"remove it and name only specific files", "fix the YAML",
 	}
 }

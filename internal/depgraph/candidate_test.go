@@ -66,3 +66,27 @@ func TestObjectsNamedAndMembershipNodes(t *testing.T) {
 	assert.False(t, IsMembershipNode("file:apps/api/deployment.yaml"))
 	assert.False(t, IsMembershipNode("doc:apps/api/deployment.yaml#Deployment.apps/api"))
 }
+
+// A list is what an applier makes of it: kustomize, Flux and Argo CD apply the items of a kind
+// ending in "List" that holds an items array, nested lists included, never the list itself. So a
+// write of one of those objects finds the file that declares it, and the list is no object.
+func TestObjectsNamed_FindsTheItemsOfAList(t *testing.T) {
+	g := New(coverageFiles(map[string]string{
+		"legacy/list.yaml": "apiVersion: v1\nkind: List\nitems:\n" +
+			"- apiVersion: v1\n  kind: ConfigMap\n  metadata:\n    name: api\n    namespace: shop\n" +
+			"- apiVersion: v1\n  kind: ConfigMapList\n  items:\n" +
+			"  - apiVersion: v1\n    kind: ConfigMap\n    metadata:\n      name: nested\n      namespace: shop\n",
+		"legacy/not-a-list.yaml": "apiVersion: example.com/v1\nkind: Inventory\nmetadata:\n  name: inv\n" +
+			"items:\n- apiVersion: v1\n  kind: ConfigMap\n  metadata:\n    name: hidden\n",
+	}), Options{})
+
+	assert.Equal(t, []string{"doc:legacy/list.yaml#ConfigMap/shop/api"}, g.ObjectsNamed("ConfigMap", "api"))
+	assert.Equal(t, []string{"doc:legacy/list.yaml#ConfigMap/shop/nested"}, g.ObjectsNamed("ConfigMap", "nested"))
+	assert.Empty(t, g.ObjectsNamed("ConfigMap", "hidden"), "only a kind ending in List is expanded")
+	assert.Equal(t, []string{"doc:legacy/not-a-list.yaml#Inventory.example.com/inv"},
+		g.ObjectsNamed("Inventory", "inv"))
+
+	assert.True(t, HoldsList("legacy/list.yaml", []byte("kind: ConfigMapList\nitems: []\n")))
+	assert.False(t, HoldsList("legacy/not-a-list.yaml", []byte("kind: Inventory\nitems: []\n")))
+	assert.False(t, HoldsList("notes.txt", []byte("kind: List\nitems: []\n")))
+}

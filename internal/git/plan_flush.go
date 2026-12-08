@@ -2104,8 +2104,9 @@ func (wb *writeBatch) secondCopyPrecondition() error {
 				continue
 			}
 			seen[key] = true
+			content, _, _ := wb.view.file(file)
 			issues = append(issues, secondCopyIssue(c, relUnder(wb.writeSubdir, c.path),
-				relUnder(base, file), wb.ignored(file)))
+				relUnder(base, file), wb.ignored(file), depgraph.HoldsList(file, content)))
 		}
 	}
 	if len(issues) == 0 {
@@ -2139,19 +2140,24 @@ func (wb *writeBatch) ignoredDeclarations(base string, obj *unstructured.Unstruc
 }
 
 // secondCopyIssue is the refusal of a create whose object the ignored file declares. writePath and
-// file are relative to spec.path; by names the pattern that ignores the file. The fix depends on the
-// file: one the operator could manage loses its pattern, one it cannot (JSON, while it waits in the
-// backlog) is rewritten as YAML; either way the object can be left out of the WatchRule instead.
-func secondCopyIssue(c plannedCreate, writePath, file, by string) manifestanalyzer.AcceptanceIssue {
+// file are relative to spec.path; by names the pattern that ignores the file; list says the file
+// holds a list, whose items appliers apply. The fix depends on the file: one the operator could
+// manage loses its pattern, one it cannot is rewritten (JSON, while it waits in the backlog, as YAML;
+// a list as one document per object); either way the object can be left out of the WatchRule.
+func secondCopyIssue(c plannedCreate, writePath, file, by string, list bool) manifestanalyzer.AcceptanceIssue {
 	object := c.object.GetKind() + " " + c.object.GetName()
 	if ns := c.object.GetNamespace(); ns != "" {
 		object = c.object.GetKind() + " " + ns + "/" + c.object.GetName()
 	}
 	fix := "remove the pattern so the operator owns the file, or leave the object out with the " +
 		"WatchRule's objectSelector"
-	if path.Ext(file) == ".json" {
+	switch {
+	case path.Ext(file) == ".json":
 		fix = "the operator does not manage JSON yet: rewrite the file as YAML, or leave the object out " +
 			"with the WatchRule's objectSelector"
+	case list:
+		fix = "the operator does not manage the items of a List: rewrite the file as one document per " +
+			"object, or leave the object out with the WatchRule's objectSelector"
 	}
 	return manifestanalyzer.AcceptanceIssue{
 		Kind:     manifestanalyzer.IssueSecondCopy,
