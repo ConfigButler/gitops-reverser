@@ -97,9 +97,10 @@ func mapperKey(mapper typeset.Lookup) (string, bool) {
 }
 
 // scopeKey is a digest of everything a folder's store is built from: the scan (its files and their
-// contents, the ignore patterns, the charts, a chart above the folder; FolderScan.Digest), and the
-// directories its builds looked into outside the folder, each by the files it holds, since a file
-// appearing in one can change a build. It is "" when a build failed: what a failed build reads is
+// contents, the ignore patterns, the charts, a chart above the folder; FolderScan.Digest), every file
+// its builds read, by content, in the folder or outside it (a chart's file a kustomization lists is
+// read by the build and is no document of the scan), and every directory they looked into, by the
+// files it holds, since a file appearing in one can change a build. It is "" when a build failed: what a failed build reads is
 // not known. The type mapping and the declared namespace join it in folderStore: with the scan and
 // the builds, they are every argument of BuildStoreFromScan.
 func (v *treeView) scopeKey(scan manifestanalyzer.FolderScan, reads buildScope) string {
@@ -118,7 +119,11 @@ func (v *treeView) scopeKey(scan manifestanalyzer.FolderScan, reads buildScope) 
 		}
 	}
 	write("scan", digest)
-	for _, d := range reads.dirs {
+	for _, f := range reads.all {
+		content, _ := v.graph.Digest(f)
+		write("read", f, content)
+	}
+	for _, d := range reads.allDirs {
 		write("dir", d)
 		for _, f := range v.graph.FilesUnder(d) {
 			write(f)

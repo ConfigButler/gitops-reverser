@@ -402,30 +402,39 @@ func (v *treeView) underSkippedDir(
 // the render targets of the tree are already built, and any other is built once, now.
 func (v *treeView) readScope(base string, specFiles []manifestedit.FileContent) buildScope {
 	read, probed := map[string]struct{}{}, map[string]struct{}{}
+	all, allProbed := map[string]struct{}{}, map[string]struct{}{}
 	scope := buildScope{complete: true}
 	for _, dir := range manifestanalyzer.RenderTargets(specFiles) {
 		r := v.graph.Render(treeDir(base, dir))
 		scope.complete = scope.complete && r.Err == nil
 		for _, f := range r.Reads.Files {
+			all[f] = struct{}{}
 			if !pathWithin(f, base) {
 				read[f] = struct{}{}
 			}
 		}
 		for _, d := range r.Reads.Dirs {
+			allProbed[d] = struct{}{}
 			if !pathWithin(d, base) {
 				probed[d] = struct{}{}
 			}
 		}
 	}
 	scope.files, scope.dirs = sortedKeys(read), sortedKeys(probed)
+	scope.all, scope.allDirs = sortedKeys(all), sortedKeys(allProbed)
 	return scope
 }
 
-// buildScope is what the builds of a folder read outside it.
+// buildScope is what the builds of a folder read.
 type buildScope struct {
-	// files are the files they read, and dirs the directories whose contents they looked at, a
-	// file appearing in one of which can change a build. Sorted, slash, from the tree root.
+	// files are the files they read outside the folder, and dirs the directories outside it whose
+	// contents they looked at, a file appearing in one of which can change a build. Sorted, slash,
+	// from the tree root.
 	files, dirs []string
+	// all and allDirs are every file they read and every directory they looked into, in the folder
+	// or outside it: a chart's file a kustomization lists is read by the build and is no document of
+	// the scan. Sorted, slash, from the tree root.
+	all, allDirs []string
 	// complete is false when one of the builds fails: kustomize stops reading at its first error,
 	// so what it read is not all it reads.
 	complete bool
