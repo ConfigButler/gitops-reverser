@@ -149,6 +149,11 @@ type mutationResult struct {
 	gap string
 	// updateDiff is how the graph Apply builds from the graph before differs from New's.
 	updateDiff []string
+	// rootsMissed are the changed rendered outputs whose build RootsSettled does not name while it
+	// answers complete: what the writer's render check would not compare.
+	rootsMissed []string
+	// mispredicted is every object AppliedOf predicts that the model does not deploy as predicted.
+	mispredicted []string
 }
 
 func (r *mutationResult) extra() int {
@@ -192,12 +197,34 @@ func measureMutation(g *Graph, before outputSet, beforeFiles []manifestedit.File
 	r.classify(g.GapsReached(reachedIDs), gaps)
 
 	r.updateDiff = graphDiff(g.Apply(Diff(beforeFiles, afterFiles)), gAfter)
+	r.mispredicted = checkPredictions(1, scenarioExpect{}, gAfter, after)
 
 	settledIDs, _, settleGaps := Settle(changed, g, gAfter)
 	s := mutationResult{name: m.name}
 	s.compare(before, after, attribute(settleGaps, g, gAfter), setOf(settledIDs))
 	s.classify(g.GapsReached(settledIDs), settleGaps)
+	s.rootsMissed = rootsMissed(s.changed, RootsSettled(changed, g, gAfter))
 	return r, s, true
+}
+
+// rootsMissed are the changed rendered outputs whose build roots does not name. An incomplete
+// answer names every root, and misses nothing.
+func rootsMissed(changed []string, roots Answer) []string {
+	if !roots.Complete() {
+		return nil
+	}
+	var out []string
+	for _, key := range changed {
+		rest, rendered := strings.CutPrefix(key, "rendered:")
+		if !rendered {
+			continue
+		}
+		dir, _, _ := strings.Cut(rest, "|")
+		if !slices.Contains(roots.Items, dir) {
+			out = append(out, key)
+		}
+	}
+	return out
 }
 
 // compare records the outputs that changed, those the traversal does not cover, and those of the
@@ -390,7 +417,9 @@ func TestCorpusCoverage(t *testing.T) {
 				for i, r := range fc.results {
 					assert.Empty(t, r.missed, "%s: changed outputs the graph does not cover", r.name)
 					assert.Empty(t, fc.settled[i].missed, "%s: a node settled although its output changed", r.name)
+					assert.Empty(t, fc.settled[i].rootsMissed, "%s: changed outputs in a root not compared", r.name)
 					assert.Empty(t, r.updateDiff, "%s: Apply differs from New", r.name)
+					assert.Empty(t, r.mispredicted, "%s: a predicted object is not what the model deploys", r.name)
 				}
 			})
 		}

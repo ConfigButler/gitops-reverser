@@ -188,7 +188,7 @@ var _ = Describe("Concurrent Authors", Label("concurrent-authors", "commit-reque
 			}, time.Minute, 2*time.Second).Should(Succeed())
 		})
 
-		// The footprint rule: bob edits a Deployment alice created in her still-open window. If both
+		// One object, two windows: bob edits a Deployment alice created in her still-open window. If both
 		// windows stayed open and bob's closed first, alice's commit would put her older copy over
 		// bob's. So bob's write closes alice's window first (path_conflict): her commit lands first,
 		// under a generated message, and bob's save carries the newer copy, which Git ends with.

@@ -1,7 +1,13 @@
 # Design: one commit window per author, open at the same time
 
 Status: **built and ready to release.** Stages 1 to 3 are built (`internal/git/window_set.go`,
-`footprint.go`, `window_admission.go`), stage 4 was decided against, and stage 5 is proposed. Stage 2
+`window_admission.go`), stage 4 was decided against, and stage 5 is proposed. Which windows may stay
+open side by side is no longer decided by the footprints this page describes: the dependency graph
+decides it, from each window's plan (`window_touch.go`, step 3 of
+[the dependency graph in production](../future/dependency-graph-in-production.md#step-3-window-admission-from-the-graph)).
+Two windows stay apart unless one reaches what the other changes or reads. The close reasons are
+`path_conflict`, `reaches` and `reach_unknown`, and a commit is checked against its window's plan
+(`plan_fallback`). The rules below about revisions, close triggers, commit order and saves stand. Stage 2
 is on with no startup flag, so stage 3 gated the release; its last part, the outage e2e spec, passed in
 CI on PR #476. [How it is proven](#how-it-is-proven) lists the tests. Raised by
 gitops-api's review of the source-side save (PR #456):
@@ -243,13 +249,14 @@ unrelated push split a save that is protected today.
 | --- | --- | --- |
 | `foreign_commit` (`closeWindowForPushHint`) | every window **without** an attached `CommitRequest`, on a branch where a `GitTarget` names an applier | a window carrying a request stays open for its save; a branch with no applier closes nothing |
 | `apply_due` (`flushed`) | every window, when the flush begins and takes the flush mark | the flush does not begin while any request is registered (`writeBusy`) |
-| `resync_before_apply` | every window of the resynced `GitTarget`; a window of another `GitTarget` only when the proofs cannot keep it apart from the resynced folder, in either direction; every window when no proof is current | none |
+| `resync_before_apply` | every window of the resynced `GitTarget`; a window of another `GitTarget` when it depends on the resynced folder or what its builds read, in either direction; every window when the checkout does not hold every decided write | none |
 | `shutdown` | every window | none |
 | `buffer_limit` | every window | none |
-| `path_conflict` | the windows whose footprint the new write overlaps | none |
-| `footprint_fallback` | every window but the newest, when a commit outside its footprint makes the worker hold one window at a time | none |
+| `path_conflict` | the windows that change an object, a document or a file the new write changes | none |
+| `reaches` | the windows whose change reaches what the new write changes or reads, or that the write's change reaches | none |
+| `reach_unknown` | the windows the graph cannot tell apart from the new write | none |
+| `plan_fallback` | every window but the newest, when a commit that differs from its window's plan makes the worker hold one window at a time | none |
 | `target_changed` | every window of a `GitTarget` opened under an older spec, when its reconcile reports the new one | none |
-| `unproven_footprint` | a window whose footprint, or the write's, cannot be proven, and reaches the other's files | none |
 | `single_window` | every other window, once the worker holds one window at a time | none |
 | `idle_timeout`, `max_duration`, `attach_next` | that window only | none |
 

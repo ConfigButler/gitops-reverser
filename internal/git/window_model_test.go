@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fluxcd/pkg/apis/meta"
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -33,23 +34,25 @@ import (
 // real Git server, with the worker checked against it.
 //
 //   - After every step: the open windows, oldest first (each with its number, author, objects,
-//     attached save, deadline, charge and footprint), the pending writes in order (resync or not,
+//     attached save, deadline, charge and whether it is planned), the pending writes in order (resync or not,
 //     the save each carries, its charge, committed or not), the timers (commit, attach, push cooldown
 //     and retry), the registered saves (attached or waiting, and until when), the retained-byte
 //     charge, the close reasons so far, and every save's outcome are the model's.
 //   - Every commit the worker publishes is the one the model's closing window makes: its author, its
 //     message, every path it changes, and each file whole, its documents parsed. Per document, the
 //     writes that land do so in the order they were accepted, so an older write never lands after a
-//     newer one. A commit of a window that was open beside another changes no path outside the
-//     window's footprint, or outside its GitTarget's folder when the footprint is unknown there.
+//     newer one. A commit of a window that was open beside another is checked against its plan.
 //   - Every save settles exactly once, or is given back at shutdown.
 //   - Drained, Git holds the model's tree, path for path, and nothing is charged.
 //
 // The folder holds objects in three shapes: x, w and z each alone in its own file at the built-in
 // path; k in a kustomize root (kust/, which also takes every object created anew, since it is the
-// folder's one render root); and s1 and s2 in one shared file. The model proves footprints by its
-// own rules: an object alone in a file no kustomization governs has that file; anything else, a
-// create included, is unknown, and never opens beside another window. There is no object y: kustomize
+// folder's one render root); and s1 and s2 in one shared file. The model decides which windows depend
+// on each other by its own rules (modelTouch), the dependency graph's in the model's terms: two
+// windows depend when one writes an object the other writes, both change one document or one file,
+// or one changes what the other reads (the folder's kustomization or its .gittargetignore, which
+// decide how the folder is read, or the documents of a file whose set of documents it changes).
+// Documents of one file, and files of one kustomization, are apart. There is no object y: kustomize
 // reads a bare y as a boolean, so the render of the root refuses a ConfigMap named y once it lands
 // there.
 //
@@ -59,14 +62,25 @@ import (
 // back (injectOutage): a failed push keeps every write for the retry, which backs off from 10s to 5m.
 //
 // The two-target profile adds GitTarget team-b to the branch, with b1, b2 and b3 each alone in its own
-// file at the built-in path and no kustomization, so a create there is proven too. An author has one
+// file at the built-in path and no kustomization, so a create there lands alone. An author has one
 // window per GitTarget, whatever the change keys of their writes: a write of another key closes it first,
-// and a keyed write names a window without a key. An unknown footprint is unknown inside its GitTarget's folder,
-// so windows of the two targets stay open side by side whatever their footprints, and a write of one
-// target never closes the other's windows by itself. A proof made while the checkout does not hold
-// every decided write is unknown inside the folder only when the target was proven on a planned tree
-// since the checkout's last reset (the worker's index of it); otherwise it is unknown everywhere. Every
-// push from outside, apply, resync and restructuring stays in team-a's folder.
+// and a keyed write names a window without a key. Neither folder reads the other, so windows of the two
+// targets stay open side by side, and a write of one target never closes the other's windows by itself.
+// A write planned while the checkout does not hold every decided write touches its whole folder, and
+// depends on every other window of its GitTarget. Every push from outside, apply, resync and
+// restructuring stays in team-a's folder. A push from outside edits an object's document, adds one,
+// moves one into another's file, or removes one as a person does: its file goes with its last
+// document, and the file's resources: entry with it.
+//
+// In the two-target profile the applier is one the graph binds: clusters/kind/sync.yaml declares the
+// Kustomization team-a's claim holds, and the claim observed it applying this repository, at ./team-a,
+// or at ./ on even seeds, where it applies team-b's folder too (a shared applier). A Git host reports
+// each push from outside as it does in production, and the worker fetches it without a reset and
+// inspects it: the push affects the applier, which is due at once, and closes the windows whose objects
+// the applier applies, before the push or after it; the others stay open. An apply's flush closes the
+// windows whose objects the applier applies. Two pushes from outside may come before one report, which
+// the worker sees as one move. The other profiles report a push the worker cannot inspect, which
+// closes every window, as a push that could not be fetched does.
 //
 // The model shares no window code with the worker: only the event fixtures, the per-event charge
 // (eventRetainedCharge, attachCharge, a resync's charge, the pending-write overhead) and the
@@ -237,77 +251,71 @@ func (t *modelTree) file(path string) modelFile {
 	return f
 }
 
-// modelFootprint is a window's footprint by the model's rules: nil is a window never proven. An
-// unknown one may change any file inside folder, its GitTarget's, or any file at all when everywhere.
-type modelFootprint struct {
-	paths      []string
-	unknown    bool
-	folder     string
-	everywhere bool
-}
-
-func (f *modelFootprint) String() string {
-	switch {
-	case f == nil:
-		return "unproven"
-	case f.unknown:
-		return "unknown"
-	default:
-		return "[" + strings.Join(f.paths, " ") + "]"
-	}
-}
-
-// scoped is String with an unknown footprint's reach: everywhere, or the folder it is inside.
-func (f *modelFootprint) scoped() string {
-	switch {
-	case f == nil || !f.unknown:
-		return f.String()
-	case f.everywhere:
-		return "unknown everywhere"
-	default:
-		return "unknown in " + f.folder + "/"
-	}
-}
-
 // inFolder reports whether path is inside folder.
 func inFolder(path, folder string) bool { return strings.HasPrefix(path, folder+"/") }
 
-// reaches reports whether the unknown footprint f may change path.
-func (f *modelFootprint) reaches(path string) bool { return f.everywhere || inFolder(path, f.folder) }
-
-// overlaps reports whether two footprints may change one file: two known share a path, an unknown one
-// reaches a path of a known one, and two unknown ones overlap when either reaches everywhere or both
-// are of one folder (the model's folders are siblings).
-func (f *modelFootprint) overlaps(other modelFootprint) bool {
-	switch {
-	case f.unknown && other.unknown:
-		return f.everywhere || other.everywhere || f.folder == other.folder
-	case f.unknown:
-		return slices.ContainsFunc(other.paths, f.reaches)
-	case other.unknown:
-		return slices.ContainsFunc(f.paths, other.reaches)
-	}
-	for _, p := range f.paths {
-		if slices.Contains(other.paths, p) {
-			return true
-		}
-	}
-	return false
+// modelTouch is what a window's writes touch by the model's rules, the dependency graph's in the
+// model's terms. touched is what the plan changes, and the objects it writes: "obj:<o>" for every
+// object written; "doc:<file>#<o>" for a document the plan edits, adds or removes, and for the one
+// the tree holds of every object written; "file:<path>" for a file that comes or goes, or whose set
+// of documents changes, for the kustomization when its entries change, and for the bootstrap files
+// a first commit adds. A change reaches nothing past what it touches but its GitTarget's discovery:
+// a document a file keeps, whose set of documents changes around it, comes out the same, and nothing
+// past it changes. discovery says it changes what decides how its GitTarget's folder is read, the
+// kustomization or the .gittargetignore, which every window of the folder reads.
+// folder is a touch of the whole folder: the checkout does not hold every decided write, and it
+// depends on every other window of its GitTarget.
+type modelTouch struct {
+	target    string
+	folder    bool
+	touched   map[string]bool
+	discovery bool
 }
 
-// union is both footprints: unknown when either is, reaching everywhere when either does.
-func (f *modelFootprint) union(other modelFootprint) modelFootprint {
+func (t *modelTouch) String() string {
 	switch {
-	case f.unknown && other.unknown && other.everywhere && !f.everywhere:
-		return other
-	case f.unknown:
-		return *f
-	case other.unknown:
-		return other
+	case t == nil:
+		return "none"
+	case t.folder:
+		return "folder"
+	default:
+		return "planned"
 	}
-	paths := slices.Concat(f.paths, other.paths)
-	slices.Sort(paths)
-	return modelFootprint{paths: slices.Compact(paths), folder: f.folder}
+}
+
+// modelDependence is whether two touches depend on each other, with the close reason the worker gives:
+// path_conflict for something both change, reaches for a change of one that reaches what the other
+// reads, reach_unknown for a folder's touch. Touches of two GitTargets never depend: no
+// folder of the model reads another.
+func modelDependence(a, b *modelTouch) (windowFinalizeReason, bool) {
+	switch {
+	case a.target != b.target:
+		return "", false
+	case a.folder || b.folder:
+		return windowFinalizeReasonReachUnknown, true
+	}
+	for n := range a.touched {
+		if b.touched[n] {
+			return windowFinalizeReasonPathConflict, true
+		}
+	}
+	if a.discovery || b.discovery {
+		return windowFinalizeReasonReaches, true
+	}
+	return "", false
+}
+
+// strongerModelReason is the reason a window depending on several others closes with: path_conflict,
+// then reaches, then reach_unknown.
+func strongerModelReason(current, next windowFinalizeReason) windowFinalizeReason {
+	for _, reason := range []windowFinalizeReason{
+		windowFinalizeReasonPathConflict, windowFinalizeReasonReaches, windowFinalizeReasonReachUnknown,
+	} {
+		if current == reason || next == reason {
+			return reason
+		}
+	}
+	return current
 }
 
 // modelEdit is one accepted write: seq is the order the worker accepted it in, and value is the
@@ -385,9 +393,30 @@ type modelWindow struct {
 	maxAt       time.Time
 	lastWriteAt time.Time
 	charge      int64
-	footprint   *modelFootprint
-	// proofRev is the revision footprint was proven at.
-	proofRev int
+	touch       *modelTouch
+	// proofRev is the revision touch was planned at, and hadCompany says the window was ever open
+	// beside another: its commit is checked against its plan.
+	proofRev   int
+	hadCompany bool
+}
+
+// edits is the window's latest write of each object, in the order it first wrote them, and with
+// edit in place of its object's or after them all.
+func (w *modelWindow) edits(edit *modelEdit) []modelEdit {
+	var out []modelEdit
+	replaced := false
+	for _, obj := range w.objs {
+		if edit != nil && obj == edit.obj {
+			out = append(out, *edit)
+			replaced = true
+			continue
+		}
+		out = append(out, w.latest[obj])
+	}
+	if edit != nil && !replaced {
+		out = append(out, *edit)
+	}
+	return out
 }
 
 func (w *modelWindow) closeAt() (time.Time, windowFinalizeReason) {
@@ -397,18 +426,22 @@ func (w *modelWindow) closeAt() (time.Time, windowFinalizeReason) {
 	return w.maxAt, windowFinalizeReasonMaxDuration
 }
 
-// modelPending is a decided write a later push publishes. footprint is the proven footprint of the
-// window it closed, when that window had company. decision numbers it in the order it was decided,
+// modelPending is a decided write a later push publishes. checked says the window it closed had
+// company, so its commit is checked against its plan. decision numbers it in the order it was decided,
 // charge is what keeping it costs, and committed says the checkout holds it. A write that changes
 // nothing and carries no save stays pending until it is committed, and then leaves no trace.
 type modelPending struct {
-	save      *modelSave
-	target    string
-	author    string
+	save   *modelSave
+	target string
+	author string
+	key    string
+	// edits are every edit of the window the write closed, changes or not: a write first committed
+	// after a fetch moved the checkout is planned from them (rebase).
+	edits     []modelEdit
 	message   string
 	resync    bool
 	changes   []modelEdit
-	footprint *modelFootprint
+	checked   bool
 	decision  int
 	charge    int64
 	committed bool
@@ -427,8 +460,8 @@ type modelFile struct {
 }
 
 // modelCommit is a commit the worker must publish. A resync's message is not the model's to say.
-// bootstrap is the folder's first commit, which also adds modelBootstrap. footprint, when set, holds
-// every path the commit changes.
+// bootstrap is the folder's first commit, which also adds modelBootstrap. checked says the worker
+// checks it against its window's plan.
 type modelCommit struct {
 	target    string
 	author    string
@@ -438,7 +471,7 @@ type modelCommit struct {
 	paths     []string
 	files     map[string]modelFile
 	seqs      map[string]int
-	footprint *modelFootprint
+	checked   bool
 }
 
 type windowModel struct {
@@ -456,17 +489,26 @@ type windowModel struct {
 	history map[string][]string
 
 	foreignUnseen, applyDue, hinted bool
+	// scoped says the applier is one the graph binds, and pushes from outside are reported as Git hosts
+	// report them (the two-target profile); shared says it applies team-b's folder too. inspected says
+	// the reported push was fetched, without a reset, and is inspected at the end of the wake.
+	// fetchedAhead says the worker observed a push its checkout does not hold yet, and observed is the
+	// remote as it last observed it. unseen is the paths the pushes from outside changed that the
+	// worker has not observed.
+	scoped, shared, inspected, fetchedAhead bool
+	observed                                modelTree
+	unseen                                  []string
+	// advertised says the worker observed the tip from an advertisement alone, its fetch having
+	// failed: the worker fetches shallow, so that commit is never in its checkout, and the next move
+	// from it cannot be inspected.
+	advertised bool
 	// bootstrapped is, by GitTarget, whether Git holds modelBootstrap in its folder, and bootstrapLocal
 	// whether the checkout does.
 	bootstrapped, bootstrapLocal map[string]bool
-	// indexed is, by GitTarget, whether a write of it was proven on a planned tree since the checkout's
-	// last reset: the worker then knows its folder reaches nothing outside spec.path, and a proof while
-	// the checkout does not hold every decided write is unknown inside the folder, not everywhere.
-	indexed map[string]bool
-	// scopes describes an unknown footprint with its reach, for the two-target profile.
+	// scopes says the two-target profile runs.
 	scopes bool
-	// revision counts the checkout's resets and the commits the worker made on it: a window's footprint
-	// is proven again only once it moves, and until then takes every write's proof into it.
+	// revision counts the checkout's resets and the commits the worker made on it: a window is planned
+	// again only once it moves.
 	revision int
 	// surprise names a state the model does not cover, which the run reports.
 	surprise string
@@ -477,6 +519,13 @@ type windowModel struct {
 	// applied is what the last apply put on the cluster, and withheld the values of applier writes kept
 	// out of Git, by object.
 	applied, withheld map[string]string
+	// appliedTree is the tree the applier last applied, which its next apply prunes what of the
+	// checkout no longer holds: the flush reads both (closeForApply).
+	appliedTree modelTree
+	// appliedUnreadable says the tip applied last is one the worker saw only advertised: it fetches
+	// shallow, so the commit is not in its checkout until a fetch finds the remote still on it, which
+	// a push from outside since (pushedSinceApply) rules out. The flush then closes every window.
+	appliedUnreadable, pushedSinceApply bool
 
 	// The publication. lastPushAt is the last push that landed, pushAt the cooldown's timer while it
 	// is armed, and retryAt and backoff the retry schedule while a failed attempt waits for its next.
@@ -488,6 +537,10 @@ type windowModel struct {
 	// flushing is an apply that waits for the writes decided up to flushMark to be published.
 	flushing             bool
 	flushMark, decisions int
+	// flushSpared is the windows the flush left open, and flushResets the checkout's resets when it
+	// last looked at them: a replay since makes it look again. resets counts the checkout's resets.
+	flushSpared         map[*modelWindow]bool
+	flushResets, resets int
 
 	pending  []modelPending
 	commits  []modelCommit
@@ -504,8 +557,9 @@ const (
 	reachFlush        = "an apply's flush with several windows open"
 	reachHint         = "a push hint with several windows open"
 	reachAttachNext   = "attach: Next beside another author's window"
-	reachReproof      = "a reproof that finds open windows overlap"
+	reachReproof      = "a replan that finds open windows depend on each other"
 	reachPathConflict = "a path_conflict close"
+	reachReaches      = "a reaches close"
 	reachFailedPush   = "a failed push with several windows open"
 	reachCooldown     = "the cooldown holding writes with several windows open"
 	reachRetryWait    = "a retry waiting with several windows open"
@@ -527,11 +581,19 @@ const (
 	// The situations the two-target search must reach.
 	reachTwoTargets        = "windows of two GitTargets open at once"
 	reachConflictInTarget  = "a path_conflict inside one GitTarget beside the other's window"
-	reachUnknownBeside     = "an unknown footprint open beside the other GitTarget's window"
+	reachUnknownBeside     = "a folder's touch open beside the other GitTarget's window"
 	reachFirstCommitBeside = "a GitTarget's first commit decided beside the other's window"
-	reachUnplannedInFolder = "a write proven before the checkout holds every decided write, inside its folder"
-	reachUnplannedAnywhere = "a write proven before the checkout holds every decided write, everywhere"
+	reachUnplannedInFolder = "a write planned before the checkout holds every decided write, as its folder"
 	reachResyncBeside      = "a resync of one GitTarget that leaves the other's window open"
+	reachHintSpares        = "a push hint that leaves a window open"
+	reachFlushSpares       = "an apply's flush that leaves a window open"
+	reachHintOverLocal     = "a push hint while a commit of the worker's own waits to be published"
+	reachCoalesced         = "two pushes from outside reported as one"
+	reachRemovedOutside    = "a push from outside removes an object"
+	reachSharedCloses      = "a push to team-a's folder that closes team-b's window (a shared applier)"
+	reachFlushPrunes       = "an apply's flush that closes a window only the tree applied last holds"
+	reachFlushRechecks     = "an apply's flush that looks again at the windows it spared after a replay"
+	reachRecheckCloses     = "an apply's flush that closes a window it spared, once a replay widens the apply"
 )
 
 func (m *windowModel) reached(what string) { m.reach[what]++ }
@@ -542,11 +604,11 @@ func (m *windowModel) several() bool { return len(m.windows) > 1 }
 func newWindowModel(now time.Time, tree modelTree) *windowModel {
 	m := &windowModel{
 		now: now, saves: map[string]*modelSave{},
-		remote: tree.clone(), known: tree.clone(), cluster: maps.Clone(tree.values),
+		remote: tree.clone(), known: tree.clone(), observed: tree.clone(), appliedTree: tree.clone(),
+		cluster: maps.Clone(tree.values),
 		history: map[string][]string{}, outcomes: map[string]modelOutcome{}, given: map[string]bool{},
 		landed: map[string]int{}, reach: map[string]int{}, withheld: map[string]string{},
 		closedKeys: map[string]bool{}, bootstrapped: map[string]bool{}, bootstrapLocal: map[string]bool{},
-		indexed: map[string]bool{},
 	}
 	for obj, value := range tree.values {
 		m.history[obj] = []string{value}
@@ -563,7 +625,7 @@ func (m *windowModel) windowCharge() int64 {
 }
 
 // describeWindows is the open windows, oldest first: each one's number, author, how many objects it
-// holds, the save it carries, when and why it closes, what it is charged, and its footprint.
+// holds, the save it carries, when and why it closes, what it is charged, and whether it is planned.
 func (m *windowModel) describeWindows() string {
 	var out []string
 	for _, w := range m.windows {
@@ -572,12 +634,8 @@ func (m *windowModel) describeWindows() string {
 			saved = w.save.name
 		}
 		at, reason := w.closeAt()
-		footprint := w.footprint.String()
-		if m.scopes {
-			footprint = w.footprint.scoped()
-		}
-		out = append(out, fmt.Sprintf("#%d %s objs=%d save=%q closes in %s (%s) charge %d footprint %s", w.seq,
-			modelIn(w.target, w.author, w.key), len(w.objs), saved, at.Sub(m.now), reason, w.charge, footprint))
+		out = append(out, fmt.Sprintf("#%d %s objs=%d save=%q closes in %s (%s) charge %d touch %s", w.seq,
+			modelIn(w.target, w.author, w.key), len(w.objs), saved, at.Sub(m.now), reason, w.charge, w.touch))
 	}
 	if len(out) == 0 {
 		return "none"
@@ -655,24 +713,6 @@ func (m *windowModel) others(own *modelWindow) []*modelWindow {
 
 func (m *windowModel) waiting(s *modelSave) bool { return !s.attached && s.deadline.After(m.now) }
 
-// prove is the footprint of a write of obj with value admitted now: proven on the tree the checkout
-// holds, once it holds every decided write, and unknown while a decided write waits for a connection
-// to commit: inside its folder when the GitTarget was proven on a planned tree since the last reset,
-// and everywhere otherwise.
-func (m *windowModel) prove(obj, value string) modelFootprint {
-	target := modelTargetOf(obj)
-	if !m.holdsDecided() {
-		if m.scopes && m.indexed[target] {
-			m.reached(reachUnplannedInFolder)
-		} else if m.scopes {
-			m.reached(reachUnplannedAnywhere)
-		}
-		return modelFootprint{unknown: true, folder: target, everywhere: !m.indexed[target]}
-	}
-	m.indexed[target] = true
-	return m.proveOn(obj, value)
-}
-
 // holdsDecided reports whether the checkout holds every decided write.
 func (m *windowModel) holdsDecided() bool {
 	for _, p := range m.pending {
@@ -683,107 +723,107 @@ func (m *windowModel) holdsDecided() bool {
 	return true
 }
 
-// proveOn is the footprint of a write of obj with value on the tree that holds every decided write,
-// unknown inside obj's folder when it cannot be proven. Before the folder is bootstrapped every write
-// adds its bootstrap files. In team-b, which has no kustomization, a create lands alone at its
-// built-in path, and a delete of an object Git does not hold changes nothing.
-func (m *windowModel) proveOn(obj, value string) modelFootprint {
-	target := modelTargetOf(obj)
-	unknown := modelFootprint{unknown: true, folder: target}
-	at := m.known.loc(obj)
-	switch {
-	case !m.bootstrapLocal[target]:
-		return unknown
-	case at == "" && target == modelTeamB && value == "":
-		return modelFootprint{}
-	case at == "" && target == modelTeamB:
-		return modelFootprint{paths: []string{modelTeamBFile(obj)}}
-	case at == "", strings.HasPrefix(at, modelKustDir+"/"), len(m.known.files[at]) > 1:
-		return unknown
-	default:
-		return modelFootprint{paths: []string{at}}
+// plan is what a window of target holding edits touches, planned now on the tree the checkout holds,
+// once it holds every decided write, and the whole folder before.
+func (m *windowModel) plan(target string, edits []modelEdit) *modelTouch {
+	if !m.holdsDecided() {
+		if m.scopes {
+			m.reached(reachUnplannedInFolder)
+		}
+		return &modelTouch{target: target, folder: true}
 	}
+	t := &modelTouch{target: target, touched: map[string]bool{}}
+	tree := m.known.clone()
+	changes := false
+	for _, edit := range edits {
+		t.touched["obj:"+edit.obj] = true
+		if at := m.known.loc(edit.obj); at != "" {
+			t.touched["doc:"+at+"#"+edit.obj] = true
+		}
+		changes = t.plan(&tree, edit) || changes
+	}
+	if changes && !m.bootstrapLocal[target] {
+		for _, name := range modelBootstrap {
+			t.touched["file:"+target+"/"+name] = true
+		}
+		t.discovery = true // the .gittargetignore decides how the folder is read
+	}
+	return t
 }
 
-func (m *windowModel) proveWindow(w *modelWindow) modelFootprint {
-	f := modelFootprint{}
-	for _, obj := range w.objs {
-		f = f.union(m.prove(obj, w.latest[obj].value))
+// plan adds what one edit changes on tree to the touch, and reports whether it changes anything: the
+// object's document where it was and where it is, and a file that came, went, or holds another set
+// of documents, the kustomization among them.
+func (t *modelTouch) plan(tree *modelTree, edit modelEdit) bool {
+	before := tree.loc(edit.obj)
+	paths := tree.set(edit.obj, edit.value)
+	if len(paths) == 0 {
+		return false
 	}
-	return f
+	after := tree.loc(edit.obj)
+	for _, at := range []string{before, after} {
+		if at != "" {
+			t.touched["doc:"+at+"#"+edit.obj] = true
+		}
+	}
+	for _, path := range paths {
+		if path == modelKustFile || (path == before) != (path == after) {
+			t.touched["file:"+path] = true
+		}
+		t.discovery = t.discovery || path == modelKustFile
+	}
+	return true
 }
 
-// proveCommit is the footprint a closing window's commit is checked against: proven again on the tree
-// the commit is planned on, which holds every write decided before it.
-func (m *windowModel) proveCommit(w *modelWindow) modelFootprint {
-	f := modelFootprint{}
-	for _, obj := range w.objs {
-		f = f.union(m.proveOn(obj, w.latest[obj].value))
-	}
-	return f
-}
-
-// admit closes the windows a write of obj with value by author cannot sit beside, and returns the
-// footprint its window takes. Only an overlap closes a window: a write of the other GitTarget is no
-// reason by itself.
-func (m *windowModel) admit(author, key, obj, value string) *modelFootprint {
+// admit closes the windows a write of obj with value by author cannot sit beside, and returns what its
+// window then touches: nil while it has no company. Every plan is made first, while the checkout
+// holds every decided write: the write alone, and with the window it joins. Then the windows planned
+// against an older revision are planned again, and those that depend on each other close; then the
+// window of another key; then every window that depends on the write's.
+func (m *windowModel) admit(author, key, obj, value string) *modelTouch {
 	own := m.windowForWrite(author, obj)
 	if len(m.others(own)) == 0 {
 		m.closeForKey(own, key)
-		own = m.windowForWrite(author, obj)
-		if own == nil || own.footprint == nil {
-			return nil
-		}
-		write := m.prove(obj, value)
-		if own.proofRev != m.revision {
-			f := m.proveWindow(own)
-			own.footprint = &f
-		}
-		f := own.footprint.union(write)
-		return &f
+		return nil
 	}
-	write := m.prove(obj, value)
-	m.reprove()
+	target := modelTargetOf(obj)
+	edit := modelEdit{obj: obj, value: value}
+	write := m.plan(target, []modelEdit{edit})
+	var joined *modelTouch
+	if own != nil {
+		joined = m.plan(target, own.edits(&edit))
+	}
+	m.replan()
 	m.closeForKey(m.windowForWrite(author, obj), key)
 	own = m.windowForWrite(author, obj)
+	touch := write
+	if own != nil {
+		touch = joined
+	}
 	for _, other := range m.others(own) {
-		switch {
-		case !write.overlaps(*other.footprint):
-		case write.unknown || other.footprint.unknown:
-			m.close(other, windowFinalizeReasonUnprovenFootprint)
-		default:
-			m.close(other, windowFinalizeReasonPathConflict)
+		if reason, dependent := modelDependence(other.touch, touch); dependent {
+			m.close(other, reason)
 		}
 	}
-	if own == nil {
-		return &write
-	}
-	f := own.footprint.union(write)
-	return &f
+	return touch
 }
 
-// reprove proves every open window again whose footprint is of an older revision, and closes, oldest
-// first, the windows whose footprints overlap.
-func (m *windowModel) reprove() {
+// replan plans every open window again whose touch is of an older revision, or that has none, and
+// closes, oldest first, the windows that depend on another.
+func (m *windowModel) replan() {
 	for _, w := range m.windows {
-		if w.footprint != nil && w.proofRev == m.revision {
+		if w.touch != nil && w.proofRev == m.revision {
 			continue
 		}
-		f := m.proveWindow(w)
-		w.footprint, w.proofRev = &f, m.revision
+		w.touch, w.proofRev, w.hadCompany = m.plan(w.target, w.edits(nil)), m.revision, true
 	}
 	involved := map[*modelWindow]windowFinalizeReason{}
 	for i, a := range m.windows {
 		for _, b := range m.windows[i+1:] {
-			if !a.footprint.overlaps(*b.footprint) {
-				continue
+			if reason, dependent := modelDependence(a.touch, b.touch); dependent {
+				involved[a] = strongerModelReason(involved[a], reason)
+				involved[b] = strongerModelReason(involved[b], reason)
 			}
-			reason := windowFinalizeReasonUnprovenFootprint
-			if !a.footprint.unknown && !b.footprint.unknown {
-				reason = windowFinalizeReasonPathConflict
-			}
-			involved[a] = strongerOverlapReason(involved[a], reason)
-			involved[b] = strongerOverlapReason(involved[b], reason)
 		}
 	}
 	for _, w := range slices.Clone(m.windows) {
@@ -791,6 +831,15 @@ func (m *windowModel) reprove() {
 			m.reached(reachReproof)
 			m.close(w, reason)
 		}
+	}
+}
+
+// takeTouch is what the window touches once it holds a write: nil while it has no company.
+func (m *windowModel) takeTouch(w *modelWindow, touch *modelTouch) {
+	w.touch, w.proofRev = touch, m.revision
+	w.hadCompany = w.hadCompany || touch != nil
+	if touch != nil && touch.folder && m.targetsOpen() {
+		m.reached(reachUnknownBeside)
 	}
 }
 
@@ -802,7 +851,7 @@ func (m *windowModel) write(author, key string, edit modelEdit, pressure bool) {
 	if edit.value != "" {
 		m.history[edit.obj] = append(m.history[edit.obj], edit.value)
 	}
-	footprint := m.admit(author, key, edit.obj, edit.value)
+	touch := m.admit(author, key, edit.obj, edit.value)
 	w := m.windowForWrite(author, edit.obj)
 	opened := w == nil
 	m.noteKeyed(author, key, w)
@@ -820,10 +869,7 @@ func (m *windowModel) write(author, key string, edit modelEdit, pressure bool) {
 		}
 		m.windows = append(m.windows, w)
 	}
-	w.footprint, w.proofRev = footprint, m.revision
-	if footprint != nil && footprint.unknown && m.targetsOpen() {
-		m.reached(reachUnknownBeside)
-	}
+	m.takeTouch(w, touch)
 	if old, ok := w.latest[edit.obj]; ok {
 		w.charge -= old.charge()
 		edit.requests = modelKeepRequests(old.requests, edit.requests)
@@ -1002,8 +1048,7 @@ func (m *windowModel) resolve(s *modelSave, outcome FinalizeOutcome) {
 // close decides a window: the documents whose latest write differs from the checkout, in the order the
 // window first saw them. A window that changes nothing and carries no save leaves no trace. A save is
 // never trimmed: it decides every document it captured, so a replay onto a push the worker had not
-// seen re-asserts them (API wins for a save). A window once proven carries its footprint, proven again
-// on the checkout it commits on.
+// seen re-asserts them (API wins for a save). A window that had company is checked against its plan.
 func (m *windowModel) close(w *modelWindow, reason windowFinalizeReason) {
 	m.noteClose(w, reason)
 	// Read before w leaves the open windows: a first commit beside the other GitTarget's window.
@@ -1012,12 +1057,6 @@ func (m *windowModel) close(w *modelWindow, reason windowFinalizeReason) {
 	m.closes = append(m.closes, fmt.Sprintf("%s %s #%d", reason, modelIn(w.target, w.author, ""), w.seq))
 	if w.key != "" {
 		m.closedKeys[modelWho(w.author, w.key)] = true
-	}
-	var footprint *modelFootprint
-	if w.footprint != nil {
-		// Unknown on the tree the commit is planned on, the footprint is still the folder's.
-		f := m.proveCommit(w)
-		footprint = &f
 	}
 	var changes []modelEdit
 	changesTree := false
@@ -1033,8 +1072,8 @@ func (m *windowModel) close(w *modelWindow, reason windowFinalizeReason) {
 		m.reached(reachFirstCommitBeside)
 	}
 	// The write keeps the window's charge, less the save's own item: its message is the write's.
-	p := modelPending{save: w.save, target: w.target, author: w.author, changes: changes, footprint: footprint,
-		charge: w.charge, changesTree: changesTree}
+	p := modelPending{save: w.save, target: w.target, author: w.author, key: w.key, changes: changes,
+		edits: w.edits(nil), checked: w.hadCompany, charge: w.charge, changesTree: changesTree}
 	if w.save != nil {
 		p.message = withTrailers(w.save.message, modelTrailers(changes, w.key, w.save))
 		p.charge -= pendingWriteOverheadBytes
@@ -1047,6 +1086,8 @@ func (m *windowModel) close(w *modelWindow, reason windowFinalizeReason) {
 // noteClose counts the situations closing w for reason reaches.
 func (m *windowModel) noteClose(w *modelWindow, reason windowFinalizeReason) {
 	switch {
+	case reason == windowFinalizeReasonReaches:
+		m.reached(reachReaches)
 	case reason == windowFinalizeReasonPathConflict:
 		m.reached(reachPathConflict)
 		if slices.ContainsFunc(m.windows, func(o *modelWindow) bool { return o.target != w.target }) {
@@ -1210,7 +1251,7 @@ func (m *windowModel) materialize() bool {
 			i++
 			continue
 		}
-		if (p.resync || (i == 0 && m.untrusted)) && !m.fetch(i > 0) {
+		if !m.fetchFirst(i, p) {
 			return false
 		}
 		p.committed = true
@@ -1228,7 +1269,27 @@ func (m *windowModel) materialize() bool {
 	return true
 }
 
-// fetch is the fetch a commit needs first, and reports whether it could be made. replay says
+// fetchFirst makes the fetch the commit of the decided write p at i needs first, if any, and
+// reports whether the commit may go on: a resync fetches first, and so does a write with nothing
+// committed before it on a base the worker cannot vouch for. The worker plans that write's commit
+// before the head-of-cycle fetch, so a fetch that resets the checkout leaves the plan of another
+// tree: the commit is not checked.
+func (m *windowModel) fetchFirst(i int, p *modelPending) bool {
+	if !p.resync && (i > 0 || !m.untrusted) {
+		return true
+	}
+	before := m.revision
+	if !m.fetch(i > 0) {
+		return false
+	}
+	if !p.resync && m.revision != before {
+		p.checked = false
+	}
+	return true
+}
+
+// fetch is the fetch a commit needs first, and reports whether it could be made: it finds the pushes
+// from outside the checkout does not hold, and resets onto them. replay says
 // committed writes are retained before it: the fetch then replays them, and marks the checkout reset
 // before the sync an outage fails, since a reset can fail with the branch ref already moved. A plain
 // fetch resets the checkout only once it lands.
@@ -1239,18 +1300,55 @@ func (m *windowModel) fetch(replay bool) bool {
 	if m.down {
 		return false
 	}
-	if m.foreignUnseen {
-		m.surprise = "a fetch before a commit would find the push from outside"
+	if m.foreignUnseen || m.fetchedAhead {
+		// The fetch resets onto the pushes from outside, and the decided writes are committed on them.
+		// One the worker had not observed is observed now, and makes the applier due.
+		m.applyDue = m.applyDue || m.foreignUnseen
+		m.foreignUnseen, m.fetchedAhead, m.unseen, m.advertised = false, false, nil, false
+		m.known, m.observed = m.remote.clone(), m.remote.clone()
+		m.fetchedTip()
+		for i := range m.pending {
+			m.rebase(&m.pending[i])
+		}
 	}
 	m.untrusted = false
 	m.reset()
 	return true
 }
 
-// reset is a reset of the checkout: the worker's index of each GitTarget is of a tree before it.
+// rebase plans a decided write again over the tree the checkout holds now, once a fetch moved the
+// checkout under it, and the commit's message names the changes left. A write committed before is
+// replayed: an action the tree now holds is no change any more. A write never committed is planned
+// at its first commit, from every edit of its window: one that was no change when it was decided
+// may be one now. A save keeps every edit.
+func (m *windowModel) rebase(p *modelPending) {
+	var kept []modelEdit
+	p.changesTree = false
+	source := p.changes
+	if !p.committed {
+		source = p.edits
+	}
+	for _, edit := range source {
+		if changed := edit.value != m.known.values[edit.obj]; changed || p.save != nil {
+			kept = append(kept, edit)
+			p.changesTree = p.changesTree || changed
+		}
+		m.known.set(edit.obj, edit.value)
+	}
+	p.changes = kept
+	switch {
+	case p.resync:
+	case p.save != nil:
+		p.message = withTrailers(p.save.message, modelTrailers(kept, p.key, p.save))
+	default:
+		p.message = withTrailers(generatedMessage(kept, p.key), modelTrailers(kept, p.key, nil))
+	}
+}
+
+// reset is a reset of the checkout: every window's plan is of a tree before it.
 func (m *windowModel) reset() {
-	clear(m.indexed)
 	m.revision++
+	m.resets++
 }
 
 // commitDecided commits what the wake decided. While a failed attempt waits for its retry, a commit
@@ -1330,14 +1428,12 @@ func (m *windowModel) push() {
 
 // publish publishes the pending writes. A remote that moved behind the worker's back is found by the
 // push, which replays the decided changes onto it, and every applier is due for the foreign commit.
-// The footprint of a replayed write was proven on another tree, so it holds nothing about the commit.
+// The plan of a replayed write was made on another tree, so its commit is not checked.
 func (m *windowModel) publish() {
 	for _, p := range m.pending {
 		commit := modelCommit{target: p.target, author: p.author, message: p.message, resync: p.resync,
 			files: map[string]modelFile{}, seqs: map[string]int{}}
-		if !m.foreignUnseen {
-			commit.footprint = p.footprint
-		}
+		commit.checked = p.checked && !m.foreignUnseen && !m.fetchedAhead
 		var paths []string
 		for _, edit := range p.changes {
 			changed := m.remote.set(edit.obj, edit.value)
@@ -1366,11 +1462,16 @@ func (m *windowModel) publish() {
 		}
 	}
 	m.pending = nil
-	if m.foreignUnseen {
-		m.foreignUnseen, m.applyDue = false, true
+	if m.foreignUnseen || m.fetchedAhead {
+		// The push is rejected, and replayed onto the move. A move the worker had not observed makes
+		// the applier due now; one it fetched made it due then.
+		m.applyDue = m.applyDue || m.foreignUnseen
+		m.foreignUnseen, m.fetchedAhead, m.unseen = false, false, nil
 		m.reset() // the replay
+		m.fetchedTip()
 	}
 	m.known = m.remote.clone()
+	m.observed, m.advertised = m.remote.clone(), false
 	m.bootstrapLocal = maps.Clone(m.bootstrapped)
 }
 
@@ -1383,18 +1484,154 @@ func (m *windowModel) endWake() bool {
 		m.attachWaiting()
 	}
 	if m.hinted {
-		m.hinted = false
-		if m.several() {
-			m.reached(reachHint)
-		}
-		for _, w := range slices.Clone(m.windows) {
-			if w.save == nil {
-				m.close(w, windowFinalizeReasonForeignCommit)
-			}
-		}
+		m.hint()
 	}
 	m.advance()
 	return m.serviceAppliers()
+}
+
+// hint closes the windows a push a Git host reported closes: those the inspected push must not find
+// open, or every window but a save's when the worker could not inspect it.
+func (m *windowModel) hint() {
+	m.hinted = false
+	if m.several() {
+		m.reached(reachHint)
+	}
+	if m.inspected {
+		m.inspected = false
+		m.closeForPush()
+		return
+	}
+	for _, w := range slices.Clone(m.windows) {
+		if w.save == nil {
+			m.close(w, windowFinalizeReasonForeignCommit)
+		}
+	}
+}
+
+// applies reports whether the applier applies target's folder.
+func (m *windowModel) applies(target string) bool { return target == echoTarget || m.shared }
+
+// planAll plans every window of windows again whose touch is of an older revision, or that has none,
+// as the worker does before it decides which windows a push or an apply closes.
+func (m *windowModel) planAll(windows []*modelWindow) {
+	for _, w := range windows {
+		if w.touch == nil || w.proofRev != m.revision {
+			w.touch, w.proofRev, w.hadCompany = m.plan(w.target, w.edits(nil)), m.revision, true
+		}
+	}
+}
+
+// overwritten reports whether the applier's apply overwrites w: it applies w's folder, and w touches
+// the whole folder or writes an object one of trees holds.
+func (m *windowModel) overwritten(w *modelWindow, trees ...modelTree) bool {
+	if !m.applies(w.target) {
+		return false
+	}
+	if w.touch.folder {
+		return true
+	}
+	for _, obj := range w.objs {
+		for _, t := range trees {
+			if t.loc(obj) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// closeForPush closes, oldest first, the windows a push from outside the worker fetched and inspected
+// must not find open: the applier, which every push to team-a's folder affects, applies the windows'
+// folder, and they write an object the checkout holds or the push leaves. No push changes what a
+// window touches otherwise: each changes documents of team-a's objects, never a kustomization or a
+// .gittargetignore. A save's window is left to its save.
+func (m *windowModel) closeForPush() {
+	after := m.known.clone()
+	for _, path := range m.unseen {
+		delete(after.files, path)
+		for _, obj := range m.remote.files[path] {
+			if at := after.loc(obj); at != "" {
+				after.files[at] = slices.DeleteFunc(after.files[at], func(o string) bool { return o == obj })
+			}
+		}
+	}
+	for _, path := range m.unseen {
+		if objs, ok := m.remote.files[path]; ok {
+			after.files[path] = slices.Clone(objs)
+			for _, obj := range objs {
+				after.values[obj] = m.remote.values[obj]
+			}
+		}
+	}
+	m.unseen = nil
+	var open []*modelWindow
+	for _, w := range m.windows {
+		if w.save == nil {
+			open = append(open, w)
+		}
+	}
+	m.planAll(open)
+	for _, w := range open {
+		if !m.overwritten(w, m.known, after) {
+			m.reached(reachHintSpares)
+			continue
+		}
+		if w.target == modelTeamB {
+			m.reached(reachSharedCloses)
+		}
+		m.close(w, windowFinalizeReasonForeignCommit)
+	}
+}
+
+// closeForApply closes, oldest first, the windows among the open ones the apply's flush must publish
+// first, and returns those it leaves open: the applier applies their folder, and they write an object
+// the checkout holds, or the tree it applied last, which a pruning apply deletes when the checkout no
+// longer holds it. among nil looks at every open window.
+func (m *windowModel) closeForApply(among map[*modelWindow]bool) map[*modelWindow]bool {
+	var open []*modelWindow
+	for _, w := range m.windows {
+		if among == nil || among[w] {
+			open = append(open, w)
+		}
+	}
+	if m.appliedUnreadable {
+		for _, w := range open {
+			m.close(w, windowFinalizeReasonApplyDue)
+		}
+		return nil
+	}
+	m.planAll(open)
+	spared := map[*modelWindow]bool{}
+	for _, w := range open {
+		if !m.overwritten(w, m.known, m.appliedTree) {
+			m.reached(reachFlushSpares)
+			spared[w] = true
+			continue
+		}
+		if !m.overwritten(w, m.known) {
+			m.reached(reachFlushPrunes)
+		}
+		m.close(w, windowFinalizeReasonApplyDue)
+	}
+	return spared
+}
+
+// recheckSpared looks again at the windows the flush left open once the checkout was reset since it
+// last looked: a replay onto a push from outside changes what the apply of the tip overwrites.
+func (m *windowModel) recheckSpared() {
+	if m.resets == m.flushResets {
+		return
+	}
+	m.flushResets = m.resets
+	if len(m.flushSpared) > 0 && m.scoped {
+		m.reached(reachFlushRechecks)
+		before := len(m.windows)
+		m.flushSpared = m.closeForApply(m.flushSpared)
+		if len(m.windows) < before {
+			m.reached(reachRecheckCloses)
+		}
+	}
 }
 
 // serviceAppliers sends a due apply once no save is registered: the open windows close and the writes
@@ -1413,12 +1650,19 @@ func (m *windowModel) serviceAppliers() bool {
 		if m.several() {
 			m.reached(reachFlush)
 		}
-		m.closeAll(windowFinalizeReasonApplyDue)
-		m.flushing, m.flushMark = true, m.decisions
+		resets := m.resets
+		m.flushSpared = nil
+		if m.scoped {
+			m.flushSpared = m.closeForApply(nil)
+		} else {
+			m.closeAll(windowFinalizeReasonApplyDue)
+		}
+		m.flushing, m.flushMark, m.flushResets = true, m.decisions, resets
 		if m.pendingUpTo(m.flushMark) {
 			m.advance()
 		}
 	}
+	m.recheckSpared()
 	if m.pendingUpTo(m.flushMark) {
 		if !m.retryAt.IsZero() {
 			m.reached(reachApplyWaits)
@@ -1426,18 +1670,39 @@ func (m *windowModel) serviceAppliers() bool {
 		return false
 	}
 	m.flushing, m.applyDue = false, false
-	// The apply is of the tip the worker knows: a push it has not found yet is not in it. The applier
-	// applies team-a's folder alone.
-	cluster := maps.Clone(m.known.values)
-	for _, obj := range modelTeamBObjects {
-		delete(cluster, obj)
-		if value := m.cluster[obj]; value != "" {
-			cluster[obj] = value
+	m.apply()
+	return true
+}
+
+// apply puts the tip the worker knows on the cluster: a push it has not found yet is not in it, and
+// one it fetched without a reset is. The applier applies team-a's folder, and team-b's when it is
+// shared.
+func (m *windowModel) apply() {
+	tip := m.known
+	if m.fetchedAhead {
+		tip = m.observed
+	}
+	cluster := maps.Clone(tip.values)
+	if !m.shared {
+		for _, obj := range modelTeamBObjects {
+			delete(cluster, obj)
+			if value := m.cluster[obj]; value != "" {
+				cluster[obj] = value
+			}
 		}
 	}
 	m.cluster = cluster
-	m.applied = maps.Clone(m.known.values)
-	return true
+	m.applied = maps.Clone(tip.values)
+	m.appliedTree = tip.clone()
+	m.appliedUnreadable, m.pushedSinceApply = m.advertised, m.foreignUnseen
+}
+
+// fetchedTip is a fetch of the remote's tip: the tip applied last is in the checkout once a fetch
+// finds the remote still on it.
+func (m *windowModel) fetchedTip() {
+	if !m.pushedSinceApply {
+		m.appliedUnreadable = false
+	}
 }
 
 // resync closes the windows, then decides, as the operator, every live object Git does not hold as it
@@ -1458,13 +1723,14 @@ func (m *windowModel) resync(charge int64) {
 		p.changes = append(p.changes, modelEdit{seq: m.editSeq, obj: obj, value: value})
 		p.changesTree = true
 	}
+	p.edits = p.changes
 	m.decide(p)
 }
 
 // closeBeforeResync closes, oldest first, the windows a resync of target lands after: every window of
 // target, whoever's and whatever its key, and every window of the other GitTarget unless the checkout
-// holds every decided write and that window, proven again, stays apart from target's folder. No
-// folder of the model reads outside its own, so the resynced folder's footprint is unknown inside it.
+// holds every decided write: planned again, no window of the other GitTarget depends on target's
+// folder, since no folder of the model reads another.
 func (m *windowModel) closeBeforeResync(target string) {
 	apart := map[*modelWindow]bool{}
 	var others []*modelWindow
@@ -1474,14 +1740,13 @@ func (m *windowModel) closeBeforeResync(target string) {
 		}
 	}
 	if len(others) > 0 && m.holdsDecided() {
-		m.indexed[target] = true // the worker indexes the resynced folder to bound its footprint
-		resync := modelFootprint{unknown: true, folder: target}
+		resync := &modelTouch{target: target, folder: true}
 		for _, w := range others {
-			if w.footprint == nil || w.proofRev != m.revision {
-				f := m.proveWindow(w)
-				w.footprint, w.proofRev = &f, m.revision
+			if w.touch == nil || w.proofRev != m.revision {
+				w.touch, w.proofRev, w.hadCompany = m.plan(w.target, w.edits(nil)), m.revision, true
 			}
-			apart[w] = !resync.overlaps(*w.footprint)
+			_, dependent := modelDependence(resync, w.touch)
+			apart[w] = !dependent
 		}
 	}
 	for _, w := range slices.Clone(m.windows) {
@@ -1497,9 +1762,11 @@ func (m *windowModel) closeBeforeResync(target string) {
 // no window, save, pending write or schedule. Window numbers start again.
 func (m *windowModel) restart() {
 	m.pending, m.saves, m.given = nil, map[string]*modelSave{}, map[string]bool{}
-	m.known, m.bootstrapLocal = m.remote.clone(), maps.Clone(m.bootstrapped)
+	m.known, m.bootstrapLocal, m.appliedTree = m.remote.clone(), maps.Clone(m.bootstrapped), m.remote.clone()
+	m.appliedUnreadable, m.pushedSinceApply = false, false
 	m.reset()
 	m.foreignUnseen, m.applyDue, m.hinted, m.flushing, m.untrusted = false, false, false, false, false
+	m.inspected, m.fetchedAhead, m.unseen, m.observed, m.advertised = false, false, nil, m.remote.clone(), false
 	m.lastPushAt, m.pushAt = time.Time{}, time.Time{}
 	m.endOutage()
 	m.seq = 0
@@ -1609,6 +1876,10 @@ func newWindowModelRunWith(t *testing.T, seed int64, twoTargets bool) *windowMod
 		createGitTargetWithPruneMode(t, f.worker, modelTeamB, modelTeamB, configv1alpha3.PruneOnEvent)
 	}
 	requester := f.withClaim()
+	shared := twoTargets && seed%2 == 0
+	if twoTargets {
+		bindModelApplier(t, f, shared)
+	}
 	r := &windowModelRun{t: t, seed: seed, f: f, requester: requester, rng: rand.New(rand.NewSource(seed)),
 		outage: injectOutage(t), firstSave: 1}
 	r.profile = []windowModelProfile{outageProfile, wideProfile, concurrentProfile}[seed%3]
@@ -1626,11 +1897,46 @@ func newWindowModelRunWith(t *testing.T, seed int64, twoTargets bool) *windowMod
 	r.start = r.clock.Now()
 	r.m = newWindowModel(r.start, tree)
 	r.m.scopes = twoTargets
+	r.m.scoped, r.m.shared = twoTargets, shared
 	for _, target := range []string{echoTarget, modelTeamB} {
 		r.m.bootstrapped[target] = gitIn(t, f.repoDir, "ls-tree", "--name-only", r.base, target+"/README.md") != ""
 	}
 	r.m.bootstrapLocal = maps.Clone(r.m.bootstrapped)
 	return r
+}
+
+// bindModelApplier declares, in clusters/kind/sync.yaml, the Kustomization team-a's claim holds,
+// applying ./team-a, or ./ when shared, from a GitRepository of this repository, and has the claim
+// observe it there. The worker fetches the declaration, and starts from it.
+func bindModelApplier(t *testing.T, f *echoFixture, shared bool) {
+	t.Helper()
+	path := "./" + echoTarget
+	if shared {
+		path = "./"
+	}
+	sync := fmt.Sprintf("apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: self\n"+
+		"  namespace: flux-system\nspec:\n  url: %s\n  ref:\n    branch: main\n---\n"+
+		"apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: %s\n"+
+		"  namespace: default\nspec:\n  path: %s\n  sourceRef:\n    kind: GitRepository\n    name: self\n"+
+		"    namespace: flux-system\n", f.worker.repo.URL, echoTarget, path)
+	gitIn(t, f.clone, "pull", "--quiet", "--ff-only", "origin", "main")
+	full := filepath.Join(f.clone, "clusters/kind/sync.yaml")
+	require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o750))
+	require.NoError(t, os.WriteFile(full, []byte(sync), 0o600))
+	gitIn(t, f.clone, "add", "clusters/kind/sync.yaml")
+	gitIn(t, f.clone, "commit", "--quiet", "-m", "outside: the applier")
+	gitIn(t, f.clone, "push", "--quiet", "origin", "HEAD:main")
+
+	var claim configv1alpha3.FluxClaim
+	require.NoError(t, f.worker.Client.Get(f.worker.ctx, keyOf(echoTarget), &claim))
+	claim.Status.Source = &configv1alpha3.FluxClaimSource{
+		GitRepository: meta.NamespacedObjectReference{Namespace: "flux-system", Name: "self"},
+		URL:           f.worker.repo.URL, Branch: "main", Path: path,
+	}
+	require.NoError(t, f.worker.Client.Update(f.worker.ctx, &claim))
+	require.NoError(t, f.worker.syncWithRemote(f.worker.ctx, fetchReasonForcedRecheck))
+	f.worker.inbox.take()
+	f.echoApplier().appliedRevision = f.worker.inbox.lastTip()
 }
 
 // pushFromOutside commits the files at paths, as tree holds them, from the outside clone: a path the
@@ -1650,7 +1956,9 @@ func (r *windowModelRun) pushFromOutside(tree modelTree, paths []string, message
 		gitIn(r.t, clone, "add", path)
 	}
 	gitIn(r.t, clone, "commit", "--quiet", "-m", message)
+	r.m.pushedSinceApply = true
 	gitIn(r.t, clone, "push", "--quiet", "origin", "HEAD:main")
+	r.m.unseen = append(r.m.unseen, paths...)
 }
 
 func (r *windowModelRun) failf(format string, args ...any) {
@@ -1662,7 +1970,7 @@ func (r *windowModelRun) failf(format string, args ...any) {
 		}
 	}
 	tail := r.trace
-	if len(tail) > 40 {
+	if len(tail) > 40 && os.Getenv("WINDOW_MODEL_TRACE") == "" {
 		tail = tail[len(tail)-40:]
 	}
 	r.t.Fatalf("seed %d: %s\nlast steps:\n  %s", r.seed, fmt.Sprintf(format, args...), strings.Join(tail, "\n  "))
@@ -1921,7 +2229,7 @@ var (
 			stepApply: 4, stepResync: 3, stepOutage: 6, stepRestart: 1, stepStale: 2,
 		}}
 	// targetsProfile is the keyed one with a second GitTarget, team-b, on the branch: writes and saves
-	// of both, so windows of the two stay open side by side, unknown footprints and first commits
+	// of both, so windows of the two stay open side by side, folder touches and first commits
 	// included, while each still conflicts inside its own folder.
 	targetsProfile = windowModelProfile{name: "targets", own: 75, merge: 25, clock: 15 * time.Second,
 		keyed: true, targets: true,
@@ -2069,26 +2377,106 @@ func (r *windowModelRun) register(req *AttachCommitRequest) {
 }
 
 // foreign pushes a commit from outside and reports it, as a Git host's push notice does. Pushes from
-// outside, merges, restructurings, resyncs, applies and late applier writes are all of team-a.
+// outside, merges, restructurings, resyncs, applies and late applier writes are all of team-a. In the
+// two-target profile, a third of the reports come after a second push.
 func (r *windowModelRun) foreign() {
-	if r.rng.Intn(100) < r.profile.merge && r.mergeOutside() {
-		return
+	pushes := 1
+	if r.m.scoped && r.rng.Intn(3) == 0 {
+		pushes = 2
+		r.m.reached(reachCoalesced)
 	}
-	obj := modelObjects[r.rng.Intn(len(modelObjects))]
-	r.values++
-	value := "outside" + strconv.Itoa(r.values)
-	r.notef("outside push %s=%q, hinted", obj, value)
-	path := r.m.remote.setOutside(obj, value)
-	r.pushFromOutside(r.m.remote, []string{path}, "outside: "+obj+"="+value)
-	r.m.foreignUnseen = true
-	r.f.loop.pushHinted = true
-	r.wake(nil, func() { r.m.hinted = true })
+	for range pushes {
+		if r.rng.Intn(100) < r.profile.merge && r.mergeOutsideUnreported() {
+			continue
+		}
+		obj := modelObjects[r.rng.Intn(len(modelObjects))]
+		if r.rng.Intn(100) < modelRemovals && r.removeOutside(obj) {
+			continue
+		}
+		r.values++
+		value := "outside" + strconv.Itoa(r.values)
+		r.notef("outside push %s=%q", obj, value)
+		path := r.m.remote.setOutside(obj, value)
+		r.pushFromOutside(r.m.remote, []string{path}, "outside: "+obj+"="+value)
+		r.m.foreignUnseen = true
+	}
+	r.report()
 }
 
-// mergeOutside moves, from outside, the document of one of x, w and z into the file another is alone
-// in, and reports it, when two of them are each alone in a file of their own: windows proven apart
-// before the move overlap once it is found.
-func (r *windowModelRun) mergeOutside() bool {
+// modelRemovals is the percentage of pushes from outside that remove an object's document.
+const modelRemovals = 20
+
+// removeOutside pushes, from outside, the removal of obj's document, as a person removes it: the file
+// goes with its last document, and its resources: entry with the file. It reports whether the remote
+// held obj.
+func (r *windowModelRun) removeOutside(obj string) bool {
+	paths := r.m.remote.set(obj, "")
+	if len(paths) == 0 {
+		return false
+	}
+	r.notef("outside push removes %s", obj)
+	r.pushFromOutside(r.m.remote, paths, "outside: remove "+obj)
+	r.m.foreignUnseen = true
+	r.m.reached(reachRemovedOutside)
+	return true
+}
+
+// report delivers a Git host's report of the pushes from outside. In the two-target profile it goes
+// through the queue as in production: on a busy branch the worker fetches the push without a reset
+// and inspects it, unless the Git host cannot be reached; on an idle one it resets onto it. The other
+// profiles report a push the worker cannot inspect.
+func (r *windowModelRun) report() {
+	if !r.m.scoped {
+		r.notef("hinted")
+		r.f.loop.pushHinted = true
+		r.wake(nil, func() { r.m.hinted = true })
+		return
+	}
+	r.notef("reported")
+	r.f.worker.EnqueuePushNotification("")
+	item := <-r.f.worker.eventQueue
+	r.wake(&item, r.m.report)
+}
+
+// report is the worker's look at the remote for a push notice.
+func (m *windowModel) report() {
+	busy := len(m.windows) > 0 || len(m.pending) > 0
+	switch {
+	case busy && m.down:
+		// The push cannot be fetched: every window closes, and the publication finds the move.
+		m.hinted = true
+	case busy:
+		if slices.ContainsFunc(m.pending, func(p modelPending) bool { return p.committed }) {
+			m.reached(reachHintOverLocal)
+		}
+		// A move from a tip the worker never fetched cannot be read: every window closes.
+		m.hinted, m.inspected, m.fetchedAhead, m.foreignUnseen = true, !m.advertised, true, false
+		m.observed, m.advertised = m.remote.clone(), false
+		m.fetchedTip()
+		if !m.inspected {
+			m.unseen = nil
+		}
+		m.applyDue = true
+	case m.down:
+		// Idle, the advertisement shows the move, and the reset onto it fails: base trust goes.
+		m.fetchedAhead, m.foreignUnseen, m.unseen, m.untrusted, m.advertised = true, false, nil, true, true
+		m.observed = m.remote.clone()
+		m.applyDue = true
+	default:
+		// Idle, the refresher resets onto the move.
+		m.foreignUnseen, m.fetchedAhead, m.unseen, m.untrusted, m.advertised = false, false, nil, false, false
+		m.known, m.observed = m.remote.clone(), m.remote.clone()
+		m.bootstrapLocal = maps.Clone(m.bootstrapped)
+		m.reset()
+		m.fetchedTip()
+		m.applyDue = true
+	}
+}
+
+// mergeOutsideUnreported moves, from outside, the document of one of x, w and z into the file another
+// is alone in, when two of them are each alone in a file of their own, and reports whether it could:
+// windows proven apart before the move overlap once it is found. foreign reports it.
+func (r *windowModelRun) mergeOutsideUnreported() bool {
 	var alone []string
 	for _, obj := range modelObjects[:3] {
 		if at := r.m.remote.loc(obj); at != "" && len(r.m.remote.files[at]) == 1 && at == echoFile(obj) {
@@ -2099,17 +2487,19 @@ func (r *windowModelRun) mergeOutside() bool {
 		return false
 	}
 	r.rng.Shuffle(len(alone), func(i, j int) { alone[i], alone[j] = alone[j], alone[i] })
-	r.merge(alone[0], alone[1])
+	r.notef("outside push moves %s into %s's file", alone[1], alone[0])
+	r.pushFromOutside(r.m.remote, r.m.remote.merge(alone[0], alone[1]), "outside: move "+alone[1]+" in with "+
+		alone[0])
+	r.m.foreignUnseen = true
 	return true
 }
 
 // merge moves, from outside, obj's document into the file into's is alone in, and reports it.
 func (r *windowModelRun) merge(into, obj string) {
-	r.notef("outside push moves %s into %s's file, hinted", obj, into)
+	r.notef("outside push moves %s into %s's file", obj, into)
 	r.pushFromOutside(r.m.remote, r.m.remote.merge(into, obj), "outside: move "+obj+" in with "+into)
 	r.m.foreignUnseen = true
-	r.f.loop.pushHinted = true
-	r.wake(nil, func() { r.m.hinted = true })
+	r.report()
 }
 
 // restructure is a push from outside that moves bob's document into alice's file while each has a
@@ -2138,6 +2528,34 @@ func (r *windowModelRun) restructure() {
 	r.advance(modelCooldown) // the push replays onto the move; carol's save holds the apply
 	r.check("restructure: the replay")
 	r.writeAs("carol", "", "z", r.freshValue("z"), "write", false)
+}
+
+// recreateBesideAnApply is a flush that spares a window, and then finds, publishing what it must, a
+// push nobody reported that puts the window's object in what the apply overwrites. Carol deletes z,
+// and an apply prunes it. Bob's edit of w is committed during an outage and waits for its retry.
+// Alice recreates z, a push from outside adds z, unreported, and an apply comes due: the flush spares
+// alice's window, whose z neither the checkout nor the tree applied last holds, and waits for bob's
+// retry. The push rejects it, and it replays onto the push, so the flush looks again before the
+// apply goes: z is in team-a's folder now, and alice's window closes.
+func (r *windowModelRun) recreateBesideAnApply() {
+	r.writeAs("carol", "", "z", "", "delete", false)
+	r.advance(modelIdle + time.Second) // carol's window closes, and its push is made at once
+	r.apply()
+	r.check("recreate: the delete is applied")
+	r.toggleOutage()
+	r.writeAs("bob", "", "w", r.freshValue("w"), "write", false)
+	r.advance(modelIdle + time.Second) // bob's window closes, and its push fails
+	r.check("recreate: a commit waits for its retry")
+	r.toggleOutage()
+	r.writeAs("alice", "", "z", r.freshValue("z"), "write", false)
+	r.values++
+	value := "outside" + strconv.Itoa(r.values)
+	r.notef("outside push %s=%q, unreported", "z", value)
+	r.pushFromOutside(r.m.remote, []string{r.m.remote.setOutside("z", value)}, "outside: z="+value)
+	r.m.foreignUnseen = true
+	r.apply()
+	r.check("recreate: the flush waits for the retry")
+	r.advance(time.Minute) // the retry is rejected by the push, and replays onto it
 }
 
 // apply makes an apply due for the folder's applier (a Repair).
@@ -2260,10 +2678,12 @@ func (r *windowModelRun) restart() {
 	r.t.Cleanup(loop.stopTimers)
 	loop.defaultWindow = commitWindowDefaults{idleTimeout: modelIdle, maxDuration: modelMax}
 	loop.followRecordedOperations(time.Now())
-	// As at the start: the converges a new worker leaves pending are answered already.
+	// As at the start: the converges a new worker leaves pending are answered already, and the
+	// applier applied the tip.
 	w.inbox.take()
 	for _, state := range loop.appliers {
 		state.converge = false
+		state.appliedRevision = w.inbox.lastTip()
 	}
 	r.f.worker, r.f.loop = w, loop
 	r.exited, r.firstSave = false, r.saves+1
@@ -2278,7 +2698,7 @@ func (r *windowModelRun) step() {
 		// A resync that waits for its retry fetches before it commits, and a push from outside found
 		// by that fetch discards it: the model does not cover that.
 		step = stepWrite
-	case step == stepResync && (r.m.foreignUnseen || r.m.applyDue):
+	case step == stepResync && (r.m.foreignUnseen || r.m.applyDue || r.m.fetchedAhead):
 		step = stepWrite
 	}
 	map[modelStep]func(){
@@ -2321,6 +2741,10 @@ func (r *windowModelRun) run(steps int) {
 	if r.profile.name == outageProfile.name {
 		r.restructure()
 		r.check("restructure")
+	}
+	if r.profile.name == targetsProfile.name && r.seed%4 == 3 {
+		r.recreateBesideAnApply()
+		r.check("recreate beside an apply")
 	}
 	for range steps {
 		r.step()
@@ -2372,7 +2796,7 @@ func (r *windowModelRun) check(what string) {
 	r.checkCloses(what)
 	r.checkCommits(what)
 	if lines := r.logs.matching(decisionSingleWindowFallback); len(lines) > 0 {
-		r.failf("%s: the worker refused a commit outside its footprint: %s", what, lines[0])
+		r.failf("%s: the worker refused a commit that differs from its plan: %s", what, lines[0])
 	}
 }
 
@@ -2380,6 +2804,9 @@ func (r *windowModelRun) check(what string) {
 func (r *windowModelRun) checkWindows(what string) {
 	r.t.Helper()
 	loop, m := r.f.loop, r.m
+	if os.Getenv("WINDOW_MODEL_DEBUG") != "" {
+		r.notef("DEBUG %s: worker %s | model %s", what, r.workerWindows(), m.describeWindows())
+	}
 	if got, want := r.workerWindows(), m.describeWindows(); got != want {
 		r.failf("%s: the open windows differ:\n  worker %s\n  model  %s", what, got, want)
 	}
@@ -2464,8 +2891,7 @@ func (r *windowModelRun) describeTimer(armed bool, at time.Time) string {
 	return "in " + at.Sub(r.m.now).String()
 }
 
-// workerWindows describes the worker's open windows as describeWindows does the model's. An unknown
-// footprint's reason is the worker's to word.
+// workerWindows describes the worker's open windows as describeWindows does the model's.
 func (r *windowModelRun) workerWindows() string {
 	var out []string
 	for _, w := range r.f.loop.windows.all() {
@@ -2473,20 +2899,20 @@ func (r *windowModelRun) workerWindows() string {
 		if w.pendingCR != nil {
 			saved = w.pendingCR.Name
 		}
-		footprint := footprintString(w.footprint)
+		touch := "none"
 		switch {
-		case w.footprint == nil || w.footprint.known():
-		case !r.profile.targets:
-			footprint = "unknown"
-		case w.footprint.everywhere:
-			footprint = "unknown everywhere"
+		case w.touch == nil:
+		case w.touch.everything:
+			touch = "everything"
+		case w.touch.coarse != "":
+			touch = "folder"
 		default:
-			footprint = "unknown in " + w.footprint.folder + "/"
+			touch = "planned"
 		}
 		at, reason := w.closeAt()
-		out = append(out, fmt.Sprintf("#%d %s objs=%d save=%q closes in %s (%s) charge %d footprint %s", w.seq,
+		out = append(out, fmt.Sprintf("#%d %s objs=%d save=%q closes in %s (%s) charge %d touch %s", w.seq,
 			modelIn(w.GitTarget, w.Author, w.ChangeKey), len(w.pathOrder), saved, at.Sub(r.m.now), reason, w.bytes,
-			footprint))
+			touch))
 	}
 	if len(out) == 0 {
 		return "none"
@@ -2573,7 +2999,17 @@ func (r *windowModelRun) checkCommits(what string) {
 		}
 	}
 	if len(published) != len(r.m.commits) {
-		r.failf("%s: the worker published %d commits; the model %d", what, len(published), len(r.m.commits))
+		var got, want []string
+		for _, hash := range published[r.checked:] {
+			got = append(got, gitIn(r.t, r.f.repoDir, "log", "-1", "--format=%an %s", hash)+" "+
+				strings.Join(splitLines(gitIn(r.t, r.f.repoDir, "diff-tree", "--no-commit-id", "--name-only", "-r",
+					hash)), ","))
+		}
+		for _, c := range r.m.commits[min(r.checked, len(r.m.commits)):] {
+			want = append(want, c.author+" "+strings.Join(c.paths, ","))
+		}
+		r.failf("%s: the worker published %d commits; the model %d\n  worker since the last check %v\n  "+
+			"model %v", what, len(published), len(r.m.commits), got, want)
 	}
 	for i := r.checked; i < len(published); i++ {
 		r.checkCommit(what, published[i], r.m.commits[i])
@@ -2602,8 +3038,8 @@ func (r *windowModelRun) checkCommit(what, hash string, want modelCommit) {
 	if !slices.Equal(paths, wantPaths) {
 		r.failf("%s: commit %s by %s changes %v; the model's changes %v", what, hash[:8], author, paths, wantPaths)
 	}
-	if f := want.footprint; f != nil {
-		r.checkInFootprint(what, hash, author, paths, f)
+	if want.checked {
+		r.checkPlanChecked(what, hash, author)
 	}
 	for path, file := range want.files {
 		r.checkFile(what, hash, path, file)
@@ -2616,34 +3052,21 @@ func (r *windowModelRun) checkCommit(what, hash string, want modelCommit) {
 	}
 }
 
-// checkInFootprint fails unless every path the commit changes is in its window's footprint, or inside
-// the footprint's folder when it is unknown there, and the worker checked it so.
-func (r *windowModelRun) checkInFootprint(what, hash, author string, paths []string, f *modelFootprint) {
-	r.t.Helper()
-	for _, path := range paths {
-		if (!f.unknown && !slices.Contains(f.paths, path)) || (f.unknown && !f.reaches(path)) {
-			r.failf("%s: commit %s by %s changes %s, outside its window's footprint %s", what, hash[:8],
-				author, path, f.scoped())
-		}
-	}
-	r.checkFootprintChecked(what, hash, author, f)
-}
-
-// TestWindowModel_AFootprintCheckVouchesOnlyForItsOwnChange pins the model's evidence that a commit
-// was checked against its footprint. Alice's commit x2 is checked; bob's x3 and carol's return to x2
-// are made with the check skipped. Carol's commit has the tree alice's had, from another parent, so
-// matching the log by tree alone took alice's check as carol's.
-func TestWindowModel_AFootprintCheckVouchesOnlyForItsOwnChange(t *testing.T) {
-	f := newAdmissionFixture(t, "model-footprint-witness", nil)
+// TestWindowModel_APlanCheckVouchesOnlyForItsOwnChange pins the model's evidence that a commit was
+// checked against its plan. Alice's commit x2 is checked; bob's x3 and carol's return to x2 are made
+// with the check skipped. Carol's commit has the tree alice's had, from another parent, so matching the
+// log by tree alone took alice's check as carol's.
+func TestWindowModel_APlanCheckVouchesOnlyForItsOwnChange(t *testing.T) {
+	f := newAdmissionFixture(t, "model-plan-witness", nil)
 	f.loop.pushPending()
 	logs := captureInfo(f.worker)
-	f.writeBy("sentinel", "z", "z2") // company, so every window after it is proven
+	f.writeBy("sentinel", "z", "z2") // company, so every window after it is planned
 	commit := func(author, value string, skipCheck bool) string {
 		f.writeBy(author, "x", value)
 		windows := f.loop.windows.all()
 		require.Len(t, windows, 2)
 		if skipCheck {
-			windows[1].footprint = nil
+			windows[1].hadCompany = false
 		}
 		f.loop.lastPushAt = time.Time{}
 		f.loop.finalizeWindow(windows[1], windowFinalizeReasonIdleTimeout)
@@ -2656,35 +3079,35 @@ func TestWindowModel_AFootprintCheckVouchesOnlyForItsOwnChange(t *testing.T) {
 	unchecked := commit("carol", "x2", true)
 	require.Equal(t, gitIn(t, f.repoDir, "rev-parse", checked+"^{tree}"),
 		gitIn(t, f.repoDir, "rev-parse", unchecked+"^{tree}"), "precondition: carol returns to alice's tree")
-	require.Len(t, logs.matching(decisionFootprintChecked), 1, "precondition: only alice's commit was checked")
+	require.Len(t, logs.matching(decisionCommitPlanChecked), 1, "precondition: only alice's commit was checked")
 
 	r := &windowModelRun{t: t, f: f, logs: logs}
-	require.True(t, r.footprintChecked(checked))
-	require.False(t, r.footprintChecked(unchecked), "alice's check is not evidence for carol's commit")
+	require.True(t, r.planChecked(checked))
+	require.False(t, r.planChecked(unchecked), "alice's check is not evidence for carol's commit")
 }
 
-// checkFootprintChecked fails unless the worker checked the commit against its window's footprint
-// itself: one that skipped it would let a footprint bug through unrefused.
-func (r *windowModelRun) checkFootprintChecked(what, hash, author string, f *modelFootprint) {
+// checkPlanChecked fails unless the worker checked the commit against its window's plan itself: one
+// that skipped it would let a plan bug through unrefused.
+func (r *windowModelRun) checkPlanChecked(what, hash, author string) {
 	r.t.Helper()
-	if !r.footprintChecked(hash) {
-		r.failf("%s: commit %s by %s had a footprint %s, and the worker did not check it (%s)", what,
-			hash[:8], author, f, decisionFootprintChecked)
+	if !r.planChecked(hash) {
+		r.failf("%s: commit %s by %s closed a window that had company, and the worker did not check it "+
+			"against its plan (%s)", what, hash[:8], author, decisionCommitPlanChecked)
 	}
 }
 
-// footprintChecked reports whether the worker logged a footprint check of the commit's change. It is
-// matched by the commit's tree and its parent's: a rebuild of the prefix onto the same parent (a
-// resync's fetch) makes the checked commit again, under another hash, while a later commit that
-// returns to a checked tree from another parent is another change.
-func (r *windowModelRun) footprintChecked(hash string) bool {
+// planChecked reports whether the worker logged a plan check of the commit's change. It is matched by
+// the commit's tree and its parent's: a rebuild of the prefix onto the same parent (a resync's fetch)
+// makes the checked commit again, under another hash, while a later commit that returns to a checked
+// tree from another parent is another change.
+func (r *windowModelRun) planChecked(hash string) bool {
 	r.t.Helper()
 	tree := gitIn(r.t, r.f.repoDir, "rev-parse", hash+"^{tree}")
 	parentTree := plumbing.ZeroHash.String()
 	if gitIn(r.t, r.f.repoDir, "rev-list", "--parents", "-n", "1", hash) != hash {
 		parentTree = gitIn(r.t, r.f.repoDir, "rev-parse", hash+"^^{tree}")
 	}
-	return len(r.logs.matching(`"tree"="`+tree+`" "parentTree"="`+parentTree+`" "footprint"=`)) > 0
+	return len(r.logs.matching(`"tree"="`+tree+`" "parentTree"="`+parentTree+`" "plan"=`)) > 0
 }
 
 // checkFile compares the file at path in rev, parsed, with what the model says it holds: the
@@ -2888,11 +3311,14 @@ func envInt(name string, fallback int) int {
 }
 
 // reachFloors are the situations the search must reach across its seeds, at the default size or larger,
-// or a pass says nothing about them.
+// or a pass says nothing about them. A replan that finds open windows depend on each other is not
+// among them: by the graph's rules two windows planned apart come to depend on each other only when a
+// push from outside restructures what both change, which the search meets too rarely to require.
+// TestWindowAdmission_ANewRevisionClosesWindowsThatNowDependOnEachOther pins it.
 var reachFloors = []string{
-	reachShutdown, reachFlush, reachHint, reachAttachNext, reachReproof, reachPathConflict, reachFailedPush,
+	reachShutdown, reachFlush, reachHint, reachAttachNext, reachReaches, reachPathConflict, reachFailedPush,
 	reachCooldown, reachRetryWait, reachDeferred, reachReplay, reachPressure, reachApplyWaits, reachRestart,
-	reachOverdue, reachStaleApply,
+	reachOverdue, reachStaleApply, reachRemovedOutside,
 }
 
 // keyedReachFloors are the situations the keyed search must reach across its seeds.
@@ -2903,7 +3329,9 @@ var keyedReachFloors = []string{
 // targetsReachFloors are the situations the two-target search must reach across its seeds.
 var targetsReachFloors = []string{
 	reachTwoTargets, reachConflictInTarget, reachUnknownBeside, reachFirstCommitBeside, reachPathConflict,
-	reachShutdown, reachFlush, reachUnplannedInFolder, reachUnplannedAnywhere, reachResyncBeside,
+	reachShutdown, reachFlush, reachUnplannedInFolder, reachResyncBeside, reachHintSpares, reachFlushSpares,
+	reachHintOverLocal, reachCoalesced, reachSharedCloses, reachFlushRechecks, reachRecheckCloses,
+	reachRemovedOutside, reachFlushPrunes,
 }
 
 // TestWindowModel_TwoGitTargetsFollowTheReferenceModel runs the two-target profile through a worker and

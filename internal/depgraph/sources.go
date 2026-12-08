@@ -77,7 +77,7 @@ func (b *builder) fileFrag(p string, entry fileEntry, old *frag) *frag {
 		f.sum = entry.sum
 		fileID := b.g.node(KindFile, p)
 		if entry.unread != "" {
-			b.g.gapf(fileID, "%s: its content could not be read: %s", p, entry.unread)
+			b.g.gapf(fileID, "%s: "+unreadableContent+": %s", p, entry.unread)
 		}
 		seen := map[string]struct{}{}
 		for _, d := range parseDocuments(p, entry.content) {
@@ -255,14 +255,21 @@ func (b *builder) declFrag(dir string) *frag {
 		raw, _ := b.content(file)
 		var kt kustypes.Kustomization
 		if err := kt.Unmarshal(raw); err != nil {
-			b.g.gapf(buildID, "%s: unparseable kustomization: %v", file, err)
+			b.g.gapf(buildID, "%s: "+unparseableKustomization+": %v", file, err)
 			return
 		}
 		kt.FixKustomization()
 		f.cross = crossObjectFeatures(raw)
 		for _, r := range kustomizationReads(&kt) {
 			b.buildReads(f, dir, file, buildID, r.entry, r.field)
+			if target := manifestanalyzer.KustomizeEntryPath(dir, r.entry); target != "" &&
+				!manifestanalyzer.IsRemoteKustomizeEntry(r.entry) {
+				_, isBuild := b.s.builds.get(target)
+				f.named = append(f.named, buildRead{entry: target, field: r.field, isBuild: isBuild})
+			}
+			f.opensOther = f.opensOther || opensOtherFiles(r.field)
 		}
+		f.opensOther = f.opensOther || len(kt.HelmCharts) > 0
 		for _, h := range kt.HelmCharts {
 			ext := b.g.node(KindExternal, "helm:"+h.Repo+"/"+h.Name+"@"+h.Version)
 			b.g.edge(ext, buildID, EdgeReads, "helmCharts")
@@ -271,6 +278,12 @@ func (b *builder) declFrag(dir string) *frag {
 			b.g.edge(buildID, buildID, EdgeMayInfluence, "unmodelled: "+strings.Join(features, ","))
 		}
 	})
+}
+
+// opensOtherFiles reports a kustomization field whose files list inputs of their own that the graph
+// does not follow: a generator, transformer or validator configuration may name any file.
+func opensOtherFiles(field string) bool {
+	return field == "generators/transformers" || field == "validators"
 }
 
 // buildRead is one local entry a kustomization reads, with the field that names it. isBuild says
@@ -413,8 +426,11 @@ func (b *builder) buildReads(f *frag, dir, file, buildID, entry, field string) {
 // targetNode stands for whether a build is a render target: what includes it decides that, and
 // each object it renders is an output only while it is one.
 func targetNode(dir string) string {
-	return string(KindBuild) + ":" + dir + " (as a render target)"
+	return string(KindBuild) + ":" + dir + renderTargetSuffix
 }
+
+// renderTargetSuffix ends the node of a build's status as a render target.
+const renderTargetSuffix = " (as a render target)"
 
 // renderResult is everything one build produced: its objects with their origins, and what
 // kustomize read while building it.
@@ -478,15 +494,6 @@ func (b *builder) readBuild(r *renderResult) {
 	}
 }
 
-// readAttribution records the tree-wide decision the render attribution of a plain build reads
-// besides its files: whether the dye names images (TreeRenderer.DyesImageNames). A kustomization
-// the build never opens decides it.
-func (b *builder) readAttribution() {
-	if !fault(faultDyePolicyUnread) {
-		b.g.read(tokDyesNames, boolValue(b.s.dyesNames))
-	}
-}
-
 // digestsOf is the content digest of every rendered object, in order.
 func digestsOf(objects []manifestanalyzer.RenderedEvidence) []string {
 	out := make([]string, len(objects))
@@ -505,7 +512,6 @@ func (b *builder) render(f *frag, dir string) {
 	r.digests = digestsOf(r.objects)
 	f.res = r
 	b.readBuild(r)
-	b.readAttribution()
 	b.addRecordedReads(buildID, r.reads)
 	if r.err != nil {
 		b.g.gapf(buildID, "build %s fails: %v", dir, r.err)

@@ -7,6 +7,26 @@ guidance that the changelog's breaking-change entries link to.
 We are pre-1.0, so breaking changes bump the **minor** version (release-please is configured with
 `bump-minor-pre-major`) rather than the major. Read the relevant entry before upgrading across it.
 
+## A window closes early only when the graph ties the two writes together
+
+Commit windows stay open side by side unless one window's change reaches what the other changes or
+reads, in the dependency graph of the branch's tree. Two documents of one file, two files under one
+kustomization, and an overlay beside a folder it does not read each keep a window now.
+
+The close reasons say why. `UnprovenFootprint` is gone, on a `CommitWindow`'s `status.closeReason`
+and as `close_reason="unproven_footprint"` on `gitopsreverser_git_commit_windows_total`. Two
+values replace it:
+
+- `Reaches` (`reaches`): one change reaches what the other changes, such as an edit of a base and
+  an edit of the overlay that renders it. The branch worker's log names the chain.
+- `ReachUnknown` (`reach_unknown`): the graph cannot tell the two apart, such as a write whose reach
+  meets a remote base, or one made while the checkout does not hold every decided write.
+
+`FootprintFallback` is now `PlanFallback` (`plan_fallback`): a commit that changes other files than
+its window's plan makes the worker hold one window at a time. A query or alert on an old value
+matches nothing; replace it with the new ones. A `CommitRequest`'s `Ready` message names the new
+reasons too.
+
 ## Commit window timers are capped at five minutes
 
 `GitTarget.spec.commit.window.idleTimeout` and `maxDuration` accept at most `5m`, down from

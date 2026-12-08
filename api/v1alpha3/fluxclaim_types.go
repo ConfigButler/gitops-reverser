@@ -154,6 +154,24 @@ type FluxClaimSource struct {
 	// +optional
 	Branch string `json:"branch,omitempty"`
 
+	// Path is the Kustomization's spec.path as written: the folder of the
+	// repository it applies. Where the repository declares a Kustomization of
+	// this name once per cluster, it tells which declaration this cluster runs.
+	// +optional
+	Path string `json:"path,omitempty"`
+
+	// AppliedRevision is the Kustomization's status.lastAppliedRevision, as
+	// last read: the revision it applied last, whoever asked for the apply.
+	// +optional
+	AppliedRevision string `json:"appliedRevision,omitempty"`
+
+	// AttemptedRevision is the Kustomization's status.lastAttemptedRevision
+	// while its Ready condition is not "True": the revision of a reconcile
+	// that did not succeed, and may have applied part of it. Empty once a
+	// reconcile succeeds.
+	// +optional
+	AttemptedRevision string `json:"attemptedRevision,omitempty"`
+
 	// Why information only (decision 2 of 2026-10-17 in docs/design/apply-trigger.md): one
 	// GitRepository for several Kustomizations is a normal setup, and an object no applier claim names
 	// applies a folder that has no promise of protection anyway.

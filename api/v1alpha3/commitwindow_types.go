@@ -287,7 +287,7 @@ type CommitWindowRequestRef struct {
 }
 
 // CommitWindowCloseReason is why a window closed.
-// +kubebuilder:validation:Enum=IdleTimeout;MaxDuration;AttachNext;PathConflict;UnprovenFootprint;TargetChanged;SingleWindow;FootprintFallback;MessageChanged;ChangeKeyChanged;AuthorLimit;JoinedAnotherWindow;Serial;BufferLimit;ResyncBeforeApply;ForeignCommit;ApplyDue;Shutdown
+// +kubebuilder:validation:Enum=IdleTimeout;MaxDuration;AttachNext;PathConflict;Reaches;ReachUnknown;TargetChanged;SingleWindow;PlanFallback;MessageChanged;ChangeKeyChanged;AuthorLimit;JoinedAnotherWindow;Serial;BufferLimit;ResyncBeforeApply;ForeignCommit;ApplyDue;Shutdown
 type CommitWindowCloseReason string
 
 const (
@@ -297,20 +297,25 @@ const (
 	CommitWindowCloseMaxDuration CommitWindowCloseReason = "MaxDuration"
 	// CommitWindowCloseAttachNext means a CommitRequest asked for the next window.
 	CommitWindowCloseAttachNext CommitWindowCloseReason = "AttachNext"
-	// CommitWindowClosePathConflict means another window's write touched its files.
+	// CommitWindowClosePathConflict means another window's write changed a
+	// file or an object it changes.
 	CommitWindowClosePathConflict CommitWindowCloseReason = "PathConflict"
-	// CommitWindowCloseUnprovenFootprint means its files could not be told apart
-	// from another author's write.
-	CommitWindowCloseUnprovenFootprint CommitWindowCloseReason = "UnprovenFootprint"
+	// CommitWindowCloseReaches means its change reaches what another window's
+	// write changes, or that write's change reaches its own: an overlay and
+	// the base it reads.
+	CommitWindowCloseReaches CommitWindowCloseReason = "Reaches"
+	// CommitWindowCloseReachUnknown means what its change, or another
+	// window's write, reaches could not be told.
+	CommitWindowCloseReachUnknown CommitWindowCloseReason = "ReachUnknown"
 	// CommitWindowCloseTargetChanged means its GitTarget's spec changed while
 	// it was open.
 	CommitWindowCloseTargetChanged CommitWindowCloseReason = "TargetChanged"
 	// CommitWindowCloseSingleWindow means another author wrote while the branch
 	// holds one window at a time.
 	CommitWindowCloseSingleWindow CommitWindowCloseReason = "SingleWindow"
-	// CommitWindowCloseFootprintFallback means the branch fell back to one window
-	// at a time.
-	CommitWindowCloseFootprintFallback CommitWindowCloseReason = "FootprintFallback"
+	// CommitWindowClosePlanFallback means the branch fell back to one window at
+	// a time.
+	CommitWindowClosePlanFallback CommitWindowCloseReason = "PlanFallback"
 	// CommitWindowCloseMessageChanged means a write carried another commit
 	// message than the one the window saves.
 	CommitWindowCloseMessageChanged CommitWindowCloseReason = "MessageChanged"
@@ -469,11 +474,11 @@ type CommitWindowStatus struct {
 	//
 	// - "IdleTimeout", "MaxDuration": its timers ran out.
 	// - "AttachNext": a CommitRequest asked for the next window.
-	// - "PathConflict", "UnprovenFootprint", "SingleWindow",
-	//   "FootprintFallback": a write outside the window closed it early.
+	// - "PathConflict", "Reaches", "ReachUnknown", "SingleWindow",
+	//   "PlanFallback": a write outside the window closed it early.
 	// - "TargetChanged": its GitTarget's spec changed while it was open.
 	// - "ResyncBeforeApply": a resync of its GitTarget, or of another one
-	//   whose folder could not be proven apart from its window.
+	//   whose folder its change reaches, or that reaches it.
 	// - "BufferLimit", "ForeignCommit", "ApplyDue", "Shutdown": the branch
 	//   closed every window it held.
 	// +optional

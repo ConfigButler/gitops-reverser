@@ -127,14 +127,13 @@ func (l *branchWorkerEventLoop) forgetAccepted(now time.Time) {
 	}
 }
 
-// editRecorded reports whether an open apply window of an applier that covers the object's
-// GitTarget, or the flush in progress for that GitTarget, records an edit of the object.
+// editRecorded reports whether an open apply window, or the flush in progress for the object's
+// GitTarget, records an edit of the object. Any applier's window counts, whichever folders it covers:
+// the revision it applies may hold the object (judgeBeyondTargets).
 func (l *branchWorkerEventLoop) editRecorded(key withheldKey, now time.Time) bool {
 	for _, state := range l.appliers {
 		window := state.window
-		if !window.open(now) || !slices.ContainsFunc(state.targets, func(target branchTarget) bool {
-			return target.ref == key.GitTarget
-		}) {
+		if !window.open(now) {
 			continue
 		}
 		if _, edited := window.edited[key.Object]; edited {

@@ -19,7 +19,8 @@ package depgraph
 // state no Git commit controls.
 //
 // It is deliberately shallow outside kustomize: a deployer's fields are read with unstructured
-// lookups, not with the Flux or Argo CD Go types, and whether a deployer reads this tree is
+// lookups, not with the Flux or Argo CD Go types. Whether a deployer reads this tree is what an
+// applier claim observed on the cluster (Options.Appliers) when one binds it, and otherwise is
 // ASSUMED from the URLs the caller names. Both are recorded on the edge, never hidden.
 //
 // A caller holds one Graph per tree. New builds it; Apply returns the graph of the tree after a
@@ -74,6 +75,9 @@ const (
 	KindExternal NodeKind = "external"
 	// KindTarget is a GitTarget the caller names: the operator itself, reading a folder.
 	KindTarget NodeKind = "target"
+	// KindApplier is an applier a cluster is observed to run (Options.Appliers): it binds the
+	// deployers the tree declares for it. Keyed "<Kind>/<namespace>/<name>".
+	KindApplier NodeKind = "applier"
 )
 
 // EdgeKind is the relationship an edge records. From is always the side whose change can
@@ -189,6 +193,11 @@ type Options struct {
 	SelfURLs []string
 	// Targets are the GitTargets that read folders of this tree.
 	Targets []Target
+	// Appliers are the appliers a cluster is observed to run from this tree: the ones an applier
+	// claim holds, and the ones it lists as applying the claim's source besides. Each binds the
+	// deployers the tree declares under its kind, namespace and name (and its path, when observed),
+	// and a deployer it binds reads this tree whatever URL its source names. See Bind.
+	Appliers []Applier
 	// Read returns the content of a blob, for a FileChange that names one instead of carrying its
 	// content. Apply and ChangedNodes call it only for the files a change adds or edits. Nil
 	// reads nothing: such a change must carry its content.
@@ -207,6 +216,30 @@ type Target struct {
 	// Path is the folder the target reads, relative to the tree root.
 	Path string
 }
+
+// Applier is an applier a cluster runs from this tree, as observed on the cluster, not read from
+// the tree: a Flux Kustomization or HelmRelease, or an Argo CD Application.
+//
+// The tree may declare an applier more than once (one cluster root per cluster, each declaring
+// flux-system/flux-system), and may not declare it at all (an Application created by hand). The
+// observation is what decides which declaration a cluster runs: by kind, namespace and name, and
+// by path when the claim read it.
+type Applier struct {
+	// Kind is "Kustomization", "HelmRelease" or "Application".
+	Kind string
+	// Namespace and Name name the object in its cluster.
+	Namespace, Name string
+	// Path is the folder it applies, as its cluster runs it: a Kustomization's spec.path or an
+	// Application's spec.source.path. Empty when not observed: the applier then binds every
+	// declaration of its name.
+	Path string
+	// Held says an applier claim holds it. An applier no claim holds applies each new revision of
+	// its source the moment it arrives.
+	Held bool
+}
+
+// Key names the applier: "<Kind>/<namespace>/<name>".
+func (a Applier) Key() string { return a.Kind + "/" + a.Namespace + "/" + a.Name }
 
 // sourceDoc is one parsed YAML document with the node that stands for it.
 type sourceDoc struct {
@@ -304,7 +337,8 @@ func (g *Graph) Apply(changes []FileChange) *Graph {
 // equal options return g itself.
 func (g *Graph) WithOptions(opts Options) *Graph {
 	if joined(opts.SelfURLs) != joined(g.st.opts.SelfURLs) ||
-		targetsValue(opts.Targets) != targetsValue(g.st.opts.Targets) {
+		targetsValue(opts.Targets) != targetsValue(g.st.opts.Targets) ||
+		appliersValue(opts.Appliers) != appliersValue(g.st.opts.Appliers) {
 		return advance(g.st, nil, opts)
 	}
 	if opts.Read == nil && g.st.opts.Read == nil {

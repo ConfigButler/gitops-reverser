@@ -125,42 +125,11 @@ type transformation struct {
 // write jail is enforced in the writer (L1) and is not this function's job.
 const renderMountPoint = "/scan"
 
-// renderRoot builds one render root with kustomize and returns every object it
-// produces, carrying provenance. rootDir is slash-relative to the scan root, and
-// files are the scan's YAML files, which become an in-memory filesystem — so the
-// build never touches the real disk, never executes a plugin, and never reaches the
-// network.
-func renderRoot(files []manifestedit.FileContent, rootDir string) ([]renderedObject, error) {
-	return renderRootWith(files, rootDir, nil)
-}
-
-// renderRootWith is renderRoot over a COUNTERFACTUAL tree: replace layers in-memory
-// content for any scanned path, and the build sees that instead of what the scan holds.
-//
-// It is the whole new API this workstream needs, and every question we ask kustomize is
-// this call with a different overlay:
-//
-//   - dye an entry and see where the nonce lands       -> attribution;
-//   - apply a proposed write and see what it renders   -> verification.
-//
-// The point is that the counterfactual goes through the SAME sandbox, the same refusals
-// and the same kustomize invocation as the real render. A question answered by a
-// different renderer than the one that produces the answer we ship is not an answer.
-//
-// files is never mutated: callers hold the scan, and a probe must not be able to corrupt it.
-// See docs/design/support-boundary/render-attribution.md §7.
-func renderRootWith(
-	files []manifestedit.FileContent,
-	rootDir string,
-	replace map[string][]byte,
-) ([]renderedObject, error) {
-	input := replacedFiles(files, replace)
-	return renderParsed(input, parseKustomizations(input), rootDir)
-}
-
-// renderParsed is renderRootWith for a caller that already holds kusts, the kustomizations of
-// input as parseKustomizations reads them. A caller rendering many roots of one tree parses it
-// once instead of once per root.
+// renderParsed builds one render root with kustomize and returns every object it produces,
+// carrying provenance. rootDir is slash-relative to the tree, input is the tree, which becomes an
+// in-memory filesystem, so the build never touches the real disk, never executes a plugin, and
+// never reaches the network; kusts are input's kustomizations as parseKustomizations reads them.
+// The TreeRenderer calls it for a counterfactual tree, one with some files replaced.
 func renderParsed(
 	input []manifestedit.FileContent,
 	kusts map[string]*kustomizationDoc,

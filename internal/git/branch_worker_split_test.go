@@ -185,6 +185,8 @@ func setupCommitPushSplitWorkerSeeded(t *testing.T, seed bool) (*BranchWorker, *
 		BranchWorkerLimits{},
 	)
 	worker.ctx = ctx
+	// The GitBranch the fixture's GitTargets name (createPlainGitTarget): the graph reads their folders.
+	worker.GitBranch = testGitBranch(worker.GitProviderRef, "default", worker.Branch)
 	return worker, serverRepo, remoteURL
 }
 

@@ -196,8 +196,24 @@ func (r *echoRun) eventuallyEverywhere(name, value string, budget time.Duration)
 }
 
 // consistentlyEverywhere holds that main and the cluster both keep value for the ConfigMap name.
+//
+// It first waits until the applier has no apply in flight while both hold value. An apply still
+// running can land an older commit over an API edit the cluster already shows: GitOps Reverser
+// withholds that write, keeps the edit in Git, and the next apply puts it back. The hold starts
+// once that has settled, so it tests that nothing reverts the value afterwards, not which side of
+// an in-flight apply the first read fell on. The branch worker writes a completed phase only
+// after it has observed the apply, so a completed operation has already landed what it applied.
 func (r *echoRun) consistentlyEverywhere(name, value string) {
 	GinkgoHelper()
+	Eventually(func(g Gomega) {
+		op := r.applier.operation(g)
+		g.Expect(op.Phase).To(BeElementOf("", "Succeeded", "Failed"),
+			"the applier's apply of %s must complete before the hold", op.Commit)
+		committed, _ := r.committedValue(g, name)
+		g.Expect(committed).To(Equal(value), "Git")
+		live, _ := r.liveValue(g, name)
+		g.Expect(live).To(Equal(value), "the cluster")
+	}, echoApplyBudget, time.Second).Should(Succeed())
 	Consistently(func(g Gomega) {
 		committed, _ := r.committedValue(g, name)
 		g.Expect(committed).To(Equal(value), "Git must keep %s", value)

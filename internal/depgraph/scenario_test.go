@@ -3,6 +3,7 @@
 package depgraph
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -34,16 +35,33 @@ import (
 //
 //	The first line is the title; the rest of the comment says what the scenario is about.
 //	-- options --              self: <url> (one line per URL that addresses this tree)
+//	                           applier: <Kind> <namespace>/<name> [path=<dir>] [unheld]: an applier
+//	                           a cluster is observed to run from this tree (Options.Appliers)
 //	-- <path> --               a file of the tree before the first commit
 //	-- commit[ N]: <path> --   the file's content after commit N (1 when omitted)
 //	-- delete[ N]: <path> --   the file is deleted in commit N
 //	-- expect[ N] --           lines of "changed:", "unchanged:", "unreached:" (a substring of an
-//	                           output key) and "fallback: yes|no"
+//	                           output key) and "fallback: yes|no"; about an applier of the options,
+//	                           in the graph after the commit: "bound: <Kind> <ns>/<name> -> <a
+//	                           substring of a deployer it binds>", "unbound: <Kind> <ns>/<name>"
+//	                           (it binds nothing, and Bind says so), and "applies: <Kind>
+//	                           <ns>/<name> <folder> Applied|NotApplied|Unknown"; and about what a
+//	                           deployer substitutes: "predicted: <file> <Kind>/<name> yes|no"
+//	                           (AppliedOf predicts every deployer that applies the document, or
+//	                           not); and about what the commit, as one arriving from the remote,
+//	                           does to an applier of the options: "affected: <Kind> <ns>/<name>
+//	                           yes|no|unknown" and "overwrites: <Kind> <ns>/<name> <a substring
+//	                           of a node of its apply scope>"
+//
+// Every commit is also checked as an incoming one against the output model: an output that
+// changes, deployed by a deployer an applier binds, is applied by an affected applier whose
+// scope overwrites the object.
 
 // scenario is one parsed scenario file.
 type scenario struct {
 	name, title, about string
 	self               []string
+	appliers           []Applier
 	tree               map[string]string
 	commits            []scenarioCommit
 }
@@ -59,6 +77,12 @@ type scenarioCommit struct {
 type scenarioExpect struct {
 	changed, unchanged, unreached []string
 	fallback                      string
+	// bound, unbound and applies are about the appliers of the options, each line as written.
+	bound, unbound, applies []string
+	// predicted is about what AppliedOf predicts, each line as written.
+	predicted []string
+	// affected and overwrites are about what Incoming says of an applier, each line as written.
+	affected, overwrites []string
 }
 
 // parseScenario reads one scenario file.
@@ -97,11 +121,7 @@ func (sc *scenario) section(f txtar.File) error {
 	arg = strings.TrimSpace(arg)
 	switch {
 	case f.Name == "options":
-		for _, line := range strings.Split(string(f.Data), "\n") {
-			if url, ok := strings.CutPrefix(strings.TrimSpace(line), "self:"); ok {
-				sc.self = append(sc.self, strings.TrimSpace(url))
-			}
-		}
+		return sc.options(string(f.Data))
 	case kind == "commit" && hasArg:
 		sc.commit(n).files[arg] = string(f.Data)
 	case kind == "delete" && hasArg:
@@ -115,6 +135,23 @@ func (sc *scenario) section(f txtar.File) error {
 		sc.commit(n).expect = e
 	default:
 		sc.tree[f.Name] = string(f.Data)
+	}
+	return nil
+}
+
+// options reads the options section: the URLs that address the tree, and the observed appliers.
+func (sc *scenario) options(text string) error {
+	for _, line := range strings.Split(text, "\n") {
+		if url, ok := strings.CutPrefix(strings.TrimSpace(line), "self:"); ok {
+			sc.self = append(sc.self, strings.TrimSpace(url))
+		}
+		if spec, ok := strings.CutPrefix(strings.TrimSpace(line), "applier:"); ok {
+			a, err := parseApplier(spec)
+			if err != nil {
+				return err
+			}
+			sc.appliers = append(sc.appliers, a)
+		}
 	}
 	return nil
 }
@@ -136,15 +173,16 @@ func parseExpect(text string) (scenarioExpect, error) {
 		}
 		key, value, ok := strings.Cut(line, ":")
 		value = strings.TrimSpace(value)
+		lists := map[string]*[]string{
+			"changed": &e.changed, "unchanged": &e.unchanged, "unreached": &e.unreached,
+			"bound": &e.bound, "unbound": &e.unbound, "applies": &e.applies, "predicted": &e.predicted,
+			"affected": &e.affected, "overwrites": &e.overwrites,
+		}
 		switch {
 		case !ok:
 			return e, fmt.Errorf("expect line %q: want <key>: <value>", line)
-		case key == "changed":
-			e.changed = append(e.changed, value)
-		case key == "unchanged":
-			e.unchanged = append(e.unchanged, value)
-		case key == "unreached":
-			e.unreached = append(e.unreached, value)
+		case lists[key] != nil:
+			*lists[key] = append(*lists[key], value)
 		case key == "fallback" && (value == "yes" || value == "no"):
 			e.fallback = value
 		default:
@@ -172,7 +210,7 @@ func runScenario(sc scenario) ([]string, []commitResult) {
 		}
 		problems = append(problems, fmt.Sprintf("commit %d%s: ", n, about)+fmt.Sprintf(format, args...))
 	}
-	opts := Options{SelfURLs: sc.self}
+	opts := Options{SelfURLs: sc.self, Appliers: sc.appliers}
 	tree := sc.tree
 	files := coverageFiles(tree)
 	g := New(files, opts)
@@ -205,6 +243,9 @@ func runScenario(sc scenario) ([]string, []commitResult) {
 		results = append(results, commitResult{changed: s.changed, missed: s.missed, rechecked: s.rechecked,
 			settled: settled, gaps: gaps, class: s.class})
 		problems = append(problems, checkExpect(n, c.expect, s, len(gaps) > 0)...)
+		problems = append(problems, checkBindings(n, c.expect, gAfter)...)
+		problems = append(problems, checkPredictions(n, c.expect, gAfter, after)...)
+		problems = append(problems, checkIncoming(n, c.expect, Incoming(settledReach, g, gAfter), s.changed)...)
 		g, files, before = gAfter, afterFiles, after
 	}
 	return problems, results
@@ -243,6 +284,150 @@ func checkExpect(n int, e scenarioExpect, s mutationResult, fallback bool) []str
 		out = append(out, fmt.Sprintf("commit %d: expected no gap, the graph falls back", n))
 	}
 	return out
+}
+
+// parseApplier reads "<Kind> <namespace>/<name> [path=<dir>] [unheld]".
+func parseApplier(spec string) (Applier, error) {
+	fields := strings.Fields(spec)
+	if len(fields) < 2 {
+		return Applier{}, fmt.Errorf("applier %q: want <Kind> <namespace>/<name>", spec)
+	}
+	ns, name, ok := strings.Cut(fields[1], "/")
+	if !ok {
+		return Applier{}, fmt.Errorf("applier %q: want <namespace>/<name>", spec)
+	}
+	a := Applier{Kind: fields[0], Namespace: ns, Name: name, Held: true}
+	for _, f := range fields[2:] {
+		switch {
+		case strings.HasPrefix(f, "path="):
+			a.Path = strings.TrimPrefix(f, "path=")
+		case f == "unheld":
+			a.Held = false
+		default:
+			return Applier{}, fmt.Errorf("applier %q: unknown %q", spec, f)
+		}
+	}
+	return a, nil
+}
+
+// checkBindings checks a commit's expectations about the appliers against the graph after it.
+func checkBindings(n int, e scenarioExpect, g *Graph) []string {
+	var out []string
+	applier := func(kind, ref string) Applier {
+		ns, name, _ := strings.Cut(ref, "/")
+		for _, a := range g.st.opts.Appliers {
+			if a.Kind == kind && a.Namespace == ns && a.Name == name {
+				return a
+			}
+		}
+		return Applier{Kind: kind, Namespace: ns, Name: name}
+	}
+	for _, line := range e.bound {
+		head, want, _ := strings.Cut(line, "->")
+		fields := strings.Fields(head)
+		b := g.Bind(applier(fields[0], fields[1]))
+		want = strings.TrimSpace(want)
+		if !slices.ContainsFunc(b.Deployers, func(d string) bool { return strings.Contains(d, want) }) {
+			out = append(out, fmt.Sprintf("commit %d: expected %s to bind a deployer matching %q; it binds %v", n,
+				strings.TrimSpace(head), want, b.Deployers))
+		}
+	}
+	for _, line := range e.unbound {
+		fields := strings.Fields(line)
+		b := g.Bind(applier(fields[0], fields[1]))
+		if len(b.Deployers) > 0 || b.Complete() {
+			out = append(out, fmt.Sprintf("commit %d: expected %s to bind nothing, and Bind to say so; it binds %v, "+
+				"unknown %v", n, line, b.Deployers, b.Unknown))
+		}
+	}
+	for _, line := range e.applies {
+		fields := strings.Fields(line)
+		got := g.AppliesFolder(applier(fields[0], fields[1]), fields[2])
+		if string(got.Verdict) != fields[3] {
+			out = append(out, fmt.Sprintf("commit %d: expected %s %s to be %s for %s; it is %s (%s)", n,
+				fields[0], fields[1], fields[3], fields[2], got.Verdict, got.Reason))
+		}
+	}
+	return out
+}
+
+// checkPredictions checks the commit's "predicted:" lines, and that every object AppliedOf
+// predicts is the object the output model deploys: Flux's own substitution decides what lands.
+func checkPredictions(n int, e scenarioExpect, g *Graph, model outputSet) []string {
+	out := predictionsAgainstModel(n, g, model)
+	for _, line := range e.predicted {
+		fields := strings.Fields(line)
+		if got := predictedAnswer(g, fields[0], fields[1]); got != fields[2] {
+			out = append(out, fmt.Sprintf("commit %d: expected %s %s predicted %s; it is %q", n, fields[0], fields[1],
+				fields[2], got))
+		}
+	}
+	return out
+}
+
+// predictionsAgainstModel lists every predicted object the model does not deploy as predicted.
+func predictionsAgainstModel(n int, g *Graph, model outputSet) []string {
+	var out []string
+	for _, f := range g.FilesUnder("") {
+		for i, d := range fragDocs(g, f) {
+			for _, a := range g.AppliedOf(f, d.obj, i) {
+				if !a.Predicted || boundByObservation(g, a.Deployer) {
+					continue // the model knows no applier claims
+				}
+				if got, ok := modelDeploys(model, a); !ok {
+					out = append(out, fmt.Sprintf("commit %d: %s predicts %s as %s; the model deploys %s", n,
+						a.Deployer, d.id, canonical(a.Object.Object), got))
+				}
+			}
+		}
+	}
+	return out
+}
+
+// modelDeploys reports whether the model deploys a predicted object as predicted, with what it
+// deploys.
+func modelDeploys(model outputSet, a Applied) (string, bool) {
+	chain := strings.TrimPrefix(a.Deployer, string(KindDeployer)+":")
+	key := "deployed:" + chain + "|" + qualifiedKind(a.Object) + "|" + a.Object.GetNamespace() + "|" +
+		a.Object.GetName()
+	var deployed struct {
+		Object map[string]any `json:"object"`
+	}
+	got, ok := model[key]
+	if !ok || json.Unmarshal([]byte(got.value), &deployed) != nil {
+		return got.value, false
+	}
+	return got.value, canonical(deployed.Object) == canonical(a.Object.Object)
+}
+
+// predictedAnswer is "yes" when AppliedOf predicts every deployer that applies the document of
+// file with the identity "<Kind>/<name>", "no" when it does not, and "" for no such document.
+func predictedAnswer(g *Graph, file, identity string) string {
+	answer := ""
+	for i, d := range fragDocs(g, file) {
+		if d.obj.GetKind()+"/"+d.obj.GetName() != identity {
+			continue
+		}
+		applied := g.AppliedOf(file, d.obj, i)
+		answer = "yes"
+		if len(applied) == 0 || slices.ContainsFunc(applied, func(a Applied) bool { return !a.Predicted }) {
+			answer = "no"
+		}
+	}
+	return answer
+}
+
+// boundByObservation reports a deployer an observed applier binds.
+func boundByObservation(g *Graph, dep string) bool {
+	return slices.ContainsFunc(g.inEdges(dep), func(e Edge) bool { return g.Kind(e.From) == KindApplier })
+}
+
+// fragDocs is the documents of a file as the graph parsed them, in file order.
+func fragDocs(g *Graph, file string) []sourceDoc {
+	if f := g.st.frags.at(fragFile + file); f != nil {
+		return f.docs
+	}
+	return nil
 }
 
 func applyCommit(tree map[string]string, c scenarioCommit) map[string]string {
@@ -348,8 +533,10 @@ var scenarioFolders = map[string]string{
 	"argo-directory":     "an Argo CD directory source: which files it applies, and when it fails",
 	"argo-source-type":   "how Argo CD decides whether a folder is a directory, a kustomization or a chart",
 	"argo-app-of-apps":   "Applications that apply Applications",
-	"outside-the-model":  "plugins, charts, remote bases, ResourceSets: a change reaching one falls back",
-	"sequences":          "several commits in a row, each built from the graph before it",
+	"applier-bindings": "which deployers an applier observed on a cluster binds, and whether it applies a " +
+		"GitTarget's folder",
+	"outside-the-model": "plugins, charts, remote bases, ResourceSets: a change reaching one falls back",
+	"sequences":         "several commits in a row, each built from the graph before it",
 }
 
 // TestScenarios plays every described scenario, and writes what each commit did to
@@ -413,3 +600,90 @@ func scenarioReport(scenarios []scenario, results [][]commitResult) []byte {
 
 // scenarioFiles turns a scenario's tree into files, for the other tests that play scenarios.
 func scenarioFiles(tree map[string]string) []manifestedit.FileContent { return coverageFiles(tree) }
+
+// checkIncoming checks the commit's "affected:" and "overwrites:" lines against what Incoming says
+// of the commit as one arriving from the remote, and every changed output a bound deployer deploys
+// against the output model: the applier binding that deployer is affected, and its scope overwrites
+// the object.
+func checkIncoming(n int, e scenarioExpect, incoming []IncomingApplier, changed []string) []string {
+	var out []string
+	find := func(kind, ref string) (IncomingApplier, bool) {
+		ns, name, _ := strings.Cut(ref, "/")
+		for _, in := range incoming {
+			if in.Applier.Kind == kind && in.Applier.Namespace == ns && in.Applier.Name == name {
+				return in, true
+			}
+		}
+		return IncomingApplier{}, false
+	}
+	for _, line := range e.affected {
+		fields := strings.Fields(line)
+		in, ok := find(fields[0], fields[1])
+		if got := affectedAnswer(in, ok); got != fields[2] {
+			out = append(out, fmt.Sprintf("commit %d: expected %s %s affected %s; it is %s (%s)", n, fields[0],
+				fields[1], fields[2], got, in.Why))
+		}
+	}
+	for _, line := range e.overwrites {
+		fields := strings.Fields(line)
+		in, _ := find(fields[0], fields[1])
+		nodes := sortedKeys(in.Scope.Nodes)
+		if !slices.ContainsFunc(nodes, func(k string) bool { return strings.Contains(k, fields[2]) }) {
+			out = append(out, fmt.Sprintf("commit %d: expected %s %s to overwrite a node matching %q; its scope is %v",
+				n, fields[0], fields[1], fields[2], nodes))
+		}
+	}
+	return append(out, incomingAgainstModel(n, incoming, changed)...)
+}
+
+// affectedAnswer is what an "affected:" line says of an applier Incoming answered for: yes, no or
+// unknown.
+func affectedAnswer(in IncomingApplier, found bool) string {
+	switch {
+	case !found:
+		return "not an applier of the options"
+	case len(in.Unknown) > 0:
+		return "unknown"
+	case in.Affected:
+		return "yes"
+	}
+	return "no"
+}
+
+// incomingAgainstModel lists every changed output a deployer deploys whose applier, bound and
+// proven, Incoming does not affect with a scope that overwrites the object.
+func incomingAgainstModel(n int, incoming []IncomingApplier, changed []string) []string {
+	var out []string
+	for _, key := range changed {
+		dep, identity, ok := deployedOutput(key)
+		if !ok {
+			continue
+		}
+		for _, in := range incoming {
+			if !in.boundTo(dep) || len(in.Unknown) > 0 {
+				continue
+			}
+			if !in.Affected || in.Scope.Overwrites(identity) == "" {
+				out = append(out, fmt.Sprintf("commit %d: %s changes, and %s %s/%s, which applies it, is affected %t "+
+					"with a scope that does not overwrite it", n, key, in.Applier.Kind, in.Applier.Namespace,
+					in.Applier.Name, in.Affected))
+			}
+		}
+	}
+	return out
+}
+
+// deployedOutput reads the deployer node and the object identity off an output key of a deployed
+// object, "deployed:<chain>|<Kind.group>|<namespace>|<name>".
+func deployedOutput(key string) (string, string, bool) {
+	rest, ok := strings.CutPrefix(key, "deployed:")
+	if !ok {
+		return "", "", false
+	}
+	parts := strings.Split(rest, "|")
+	if len(parts) <= identityParts {
+		return "", "", false
+	}
+	return string(KindDeployer) + ":" + strings.Join(parts[:len(parts)-identityParts], "|"),
+		strings.Join(parts[len(parts)-identityParts:], "|"), true
+}

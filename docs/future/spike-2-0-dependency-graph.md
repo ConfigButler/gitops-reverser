@@ -33,8 +33,10 @@ What the spike does not settle:
   take today's conservative answer. Each gap that gets a model adds precision, never safety.
 - **The Argo CD subset has not been checked against a running repo server.** The model follows its
   source code and its libraries.
-- **References resolve to the nearest candidate in the tree.** Binding deployers through `FluxClaim`
-  and `ArgoCDClaim` is step 4 of the production plan.
+- **A reference two declarations answer differently is a gap.** A reference resolves to the one
+  candidate in the tree, or to the one in the deployer's own deployment context; the claims
+  (`FluxClaim`, `ArgoCDClaim`) bind deployers to what a cluster runs
+  ([step 4](dependency-graph-in-production.md#step-4-the-applier-binding-is-checked)).
 
 ## The question
 
@@ -86,9 +88,10 @@ The API a caller uses:
 
 The three writer's queries return an `Answer` that carries the gaps making it incomplete, so "none"
 and "unknown" are different answers. A failed build makes its target's scope unknown, because
-kustomize stops reading at the first error. A root failing anywhere leaves every fan-in unproven. A
-change that reaches a gap renders every root. `AtMostOne` and `OrElse` are the decisions a caller
-takes from an answer.
+kustomize stops reading at the first error. A failing root leaves unproven the fan-in of every file
+its kustomizations name, and of every file when one of them cannot be parsed; a file it does not
+name keeps a proven fan-in. A change that reaches a gap renders every root. `AtMostOne` and
+`OrElse` are the decisions a caller takes from an answer.
 
 To explore the graph interactively, run the
 [explorer](../../cmd/depgraph-explorer/README.md): `task depgraph-explorer -- <repository>` serves
@@ -221,10 +224,13 @@ deployers included, so nothing beneath it is applied by hand. "Applied by hand" 
 bootstrap of an installation; a simulation of one installation needs its actual bootstrap and its
 claims (`FluxClaim`, `ArgoCDClaim`) instead.
 
-References are resolved differently on purpose: the graph takes the nearest candidate among the
-documents and the objects render targets produce, the model the candidate its entry's own build
-holds first. The graph does not look among what a deployer renders for itself, so a reference does
-not depend on the order deployers run in. Where the two disagree a test fails.
+References are resolved differently on purpose. The graph takes the one candidate among the
+documents and the objects render targets produce, or the one its entry holds itself (a render
+target's own render, the file applied by hand); candidates of equal content are one answer, and
+any other choice is a gap with every candidate an input. The model takes the candidate its entry's
+own build holds, then the first it finds. The graph does not look among what a deployer renders
+for itself, so a reference does not depend on the order deployers run in. Where the two disagree
+a test fails.
 
 ## Evidence
 
@@ -235,9 +241,9 @@ falls back for one `GitTarget` or one window, not for the repository.
 
 | Check | Size | Result |
 | --- | --- | --- |
-| [Described scenarios](#described-scenarios) | 82 | All pass |
+| [Described scenarios](#described-scenarios) | 89 | All pass |
 | [Generated structures](#generated-structures) | 40 by default, 2,000 on demand | All pass |
-| [Faults](#faults) | 39 | Every one caught |
+| [Faults](#faults) | 50 | Every one caught |
 | [Change coverage over the corpus](#change-coverage-over-the-corpus) | 1,941 mutations | No miss by `Reach` or `Settle`; `Apply` equal to `New` after each |
 | [Window pairs](#window-selection-and-the-window-model) | 36 pairs, 855 drawn pairs, 685 incoming commits | No unsafe skip |
 
@@ -307,14 +313,14 @@ the layout corpus in every way the mutation generator knows, one change at a tim
 | --- | --- | --- |
 | Mutations | 1,941 | 1,941 |
 | Changed an output | 1,311 | 1,311 |
-| Exact: re-checks only outputs that changed | 323 | 522 |
-| Widened: re-checks some unchanged outputs too | 239 | 74 |
-| Fallback: reaches a gap the tree already had | 1,108 | 976 |
-| Breaks: opens a gap itself | 224 | 237 |
+| Exact: re-checks only outputs that changed | 317 | 519 |
+| Widened: re-checks some unchanged outputs too | 240 | 65 |
+| Fallback: reaches a gap the tree already had | 1,114 | 990 |
+| Breaks: opens a gap itself | 223 | 235 |
 | Neither changes nor re-checks anything | 47 | 132 |
 | Changed an unobserved output | 511 | 511 |
 | Missed | 0 | 0 |
-| Unchanged outputs re-checked | 3,405 of 7,867 | 699 of 5,161 |
+| Unchanged outputs re-checked | 3,429 of 7,891 | 783 of 5,245 |
 
 These are counts of what gets selected, not measured render savings. Most of `Settle`'s widening
 comes from rule 7: a deployer whose existence is in question settles nothing beneath it.

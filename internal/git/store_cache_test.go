@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package git
+
+import (
+	"context"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	"github.com/ConfigButler/gitops-reverser/internal/git/manifestedit"
+	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
+	"github.com/ConfigButler/gitops-reverser/internal/typeset"
+)
+
+// storeCacheTree is a folder app whose overlay reads a base outside it, and an unrelated folder.
+func storeCacheTree(edit func(map[string]string)) []manifestedit.FileContent {
+	tree := map[string]string{
+		"app/kustomization.yaml":  "resources: [../base, cm.yaml]\n",
+		"app/cm.yaml":             configMapDoc("app", "cm", map[string]string{"color": "blue"}),
+		"base/kustomization.yaml": "resources: [shared.yaml]\n",
+		"base/shared.yaml":        configMapDoc("app", "shared", nil),
+		"other/cm.yaml":           configMapDoc("other", "cm", nil),
+	}
+	if edit != nil {
+		edit(tree)
+	}
+	files := make([]manifestedit.FileContent, 0, len(tree))
+	for p, content := range tree {
+		files = append(files, manifestedit.FileContent{Path: p, Content: []byte(content)})
+	}
+	return files
+}
+
+// storeOf is the store a batch of the folder app builds over files, in a view sharing stores.
+func storeOf(t *testing.T, stores *storeCache, files []manifestedit.FileContent, mapper typeset.Lookup,
+) *manifestanalyzer.ManifestStore {
+	t.Helper()
+	view := viewOfFiles(files)
+	view.stores = stores
+	scoped, err := scanRenderScope(view, "app")
+	require.NoError(t, err)
+	return folderStore(context.Background(), scoped, mapper, namespacePolicy{})
+}
+
+// revisionedLookup is a type mapping that knows no type and says when its answers change.
+type revisionedLookup struct{ revision uint64 }
+
+func (l *revisionedLookup) Ready() bool { return true }
+func (l *revisionedLookup) ByGVK(schema.GroupVersionKind) (typeset.TypeRecord, bool) {
+	return typeset.TypeRecord{}, false
+}
+func (l *revisionedLookup) Revision() uint64 { return l.revision }
+
+// A batch whose folder reads what it read before takes the store the last batch built: a write in
+// another folder leaves it alone. An edit in the folder, in a base it renders, or a new answer from
+// the type mapping builds a new one.
+func TestFolderStore_KeptWhileTheScopeIsUnchanged(t *testing.T) {
+	stores := newStoreCache()
+	mapper := &revisionedLookup{revision: 1}
+	first := storeOf(t, stores, storeCacheTree(nil), mapper)
+
+	assert.Same(t, first, storeOf(t, stores, storeCacheTree(nil), mapper), "nothing changed")
+	elsewhere := storeOf(t, stores, storeCacheTree(func(tree map[string]string) {
+		tree["other/cm.yaml"] = configMapDoc("other", "cm", map[string]string{"color": "red"})
+	}), mapper)
+	assert.Same(t, first, elsewhere, "a write in another folder")
+
+	baseEdit := func(tree map[string]string) {
+		tree["base/shared.yaml"] = configMapDoc("app", "shared", map[string]string{"color": "red"})
+	}
+	inBase := storeOf(t, stores, storeCacheTree(baseEdit), mapper)
+	assert.NotSame(t, first, inBase, "an edit in a base the folder renders")
+
+	folderEdit := func(tree map[string]string) {
+		baseEdit(tree)
+		tree["app/cm.yaml"] = configMapDoc("app", "cm", map[string]string{"color": "red"})
+	}
+	inFolder := storeOf(t, stores, storeCacheTree(folderEdit), mapper)
+	assert.NotSame(t, inBase, inFolder, "an edit in the folder")
+
+	mapper.revision = 2
+	assert.NotSame(t, inFolder, storeOf(t, stores, storeCacheTree(folderEdit), mapper),
+		"a new answer from the type mapping")
+}
+
+// A build that fails stopped reading at its error, so what the store reads is not known: the
+// store is built for every batch.
+func TestFolderStore_AFailingBuildBuildsEveryTime(t *testing.T) {
+	stores := newStoreCache()
+	broken := storeCacheTree(func(tree map[string]string) {
+		tree["base/kustomization.yaml"] = "resources: [shared.yaml, missing.yaml]\n"
+	})
+	first := storeOf(t, stores, broken, nil)
+	assert.NotSame(t, first, storeOf(t, stores, broken, nil))
+}
+
+// A type mapping that cannot say when its answers change is never cached.
+func TestFolderStore_AMappingWithoutARevisionBuildsEveryTime(t *testing.T) {
+	stores := newStoreCache()
+	var mapper typeset.Lookup = typeset.NewRegistry()
+	_, revisioned := mapper.(interface{ Revision() uint64 })
+	require.True(t, revisioned, "the registry production uses says when its answers change")
+
+	plain := struct{ typeset.Lookup }{mapper}
+	first := storeOf(t, stores, storeCacheTree(nil), plain)
+	assert.NotSame(t, first, storeOf(t, stores, storeCacheTree(nil), plain))
+}

@@ -630,7 +630,7 @@ those boundaries do not need a more precise overlap test to be useful.
 ### Today: a prediction, proven where it is cheap
 
 At arrival, a write gets a footprint: the files it may change
-([internal/git/footprint.go](../../internal/git/footprint.go)). Rules prove it only where that is
+(`internal/git/footprint.go`, since deleted). Rules prove it only where that is
 cheap and certain: the document is alone in its file, no kustomization governs it, no placement
 template, the bootstrap files are in place, a whole object of a type that is not encrypted.
 Everywhere else the footprint is unknown, and covers the whole `GitTarget` folder, or the whole
@@ -795,7 +795,7 @@ with hand-written multi-document files. The k8s-trail room is the worst case: ev
 a few shared files, so every second write closes another person's window.
 
 **Why it is serial today:** the footprint unit is the **file** (`footprint.paths` in
-[internal/git/footprint.go](../../internal/git/footprint.go)). `aloneIn` proves a write only when
+`internal/git/footprint.go`, since deleted). `aloneIn` proves a write only when
 its document is the only one in its file, and `wholeTargetUnproven` gives up on the whole target
 when `placement.default` is set. Two windows that both write one file could commit in either order,
 and at file granularity the worker cannot tell whether the second commit carries an older copy of

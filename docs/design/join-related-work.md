@@ -55,9 +55,9 @@ For a write by one person, while another person's window is open in a `Join` tar
 | --- | --- |
 | The same change key | The write joins the window, whatever object it touches (U22, U25) |
 | The same object, and the keys agree (equal, or one of them has none) | The write joins the window. A key the write carries names a window that has none (U23, U24) |
-| The same object, under a different key | No join: the window closes first, `PathConflict` where the files are proven, `UnprovenFootprint` where they are not (U26) |
+| The same object, under a different key | No join: the window closes first, `PathConflict` (U26) |
 | Different objects, proven apart | No join: each person keeps a window, side by side (U19, U20) |
-| Different objects that cannot be proven apart (a kustomize folder, a shared file) | No join: the window closes first (`UnprovenFootprint`), as under `Separate` (U15, U16) |
+| Different objects whose changes depend on each other (two creates under one kustomization, an overlay and its base) | No join: the window closes first (`PathConflict`, `Reaches`), as under `Separate` (U15, U16) |
 
 **A key decides before an object does.** Two different keys never share a window, even on one
 object. A write whose key matches one window and whose object another window holds joins the
@@ -126,7 +126,7 @@ admit(write):
     if d refuses the write: close d; d := own              # MessageChanged, AuthorLimit
     else: close own; join d                                 # JoinedAnotherWindow
   if d is own and refuses the write: close it; d := none   # ChangeKeyChanged, MessageChanged
-  close every other window the write overlaps              # PathConflict, UnprovenFootprint
+  close every other window the write overlaps              # PathConflict, Reaches, ReachUnknown
   if d is none and the target is Serial: close its window  # Serial
   join d, or open a window
 ```

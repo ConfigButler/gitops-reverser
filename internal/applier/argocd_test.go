@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -802,6 +803,71 @@ func TestArgoCDValidate_Reasons(t *testing.T) {
 func denyVerb(verb string) AccessCheck {
 	return func(_ context.Context, attrs authorizationv1.ResourceAttributes) (bool, error) {
 		return attrs.Verb != verb, nil
+	}
+}
+
+// TestArgoCDValidate_ReportsTheSource: a verdict carries the repository, revision and folder the
+// Application syncs, for the GitTargets naming the claim to check what they write against, and the
+// revision its last sync applied.
+func TestArgoCDValidate_ReportsTheSource(t *testing.T) {
+	app := manualApp()
+	_ = unstructured.SetNestedField(app.Object, argoPhaseSucceeded, "status", "operationState", "phase")
+	_ = unstructured.SetNestedField(app.Object, testCommit, "status", "operationState", "syncResult", "revision")
+	verdict := pinnedArgo(newArgoSource(app)).Validate(context.Background(), platformApp)
+	require.True(t, verdict.OK, verdict.Message)
+	assert.Equal(t, &Source{URL: testRepoURL, Revision: testBranch, Path: "apps", AppliedRevision: testCommit},
+		verdict.Source)
+}
+
+// TestApplicationRevisions_AFailedSyncDoesNotDisplaceTheLastThatSucceeded: the operation state holds
+// the latest sync only. While it has not succeeded, the revision it names is the one it attempted,
+// which it may have applied part of, and the last sync that succeeded is read from status.history,
+// which the controller appends to only for a sync that succeeded.
+func TestApplicationRevisions_AFailedSyncDoesNotDisplaceTheLastThatSucceeded(t *testing.T) {
+	succeeded, failed, asked := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	history := []any{
+		map[string]any{"id": int64(1), "revision": strings.Repeat("0", 40)},
+		map[string]any{"id": int64(2), "revision": succeeded},
+	}
+	for _, tc := range []struct {
+		name                string
+		phase, synced, asks string
+		history             []any
+		applied, attempted  string
+	}{
+		{name: "a sync that succeeded", phase: argoPhaseSucceeded, synced: succeeded, history: history,
+			applied: succeeded},
+		{name: "a sync that failed", phase: argoPhaseFailed, synced: failed, history: history,
+			applied: succeeded, attempted: failed},
+		{name: "a sync that errored", phase: argoPhaseError, synced: failed, history: history,
+			applied: succeeded, attempted: failed},
+		{name: "a sync still running", phase: argoPhaseRunning, synced: failed, history: history,
+			applied: succeeded, attempted: failed},
+		{name: "a sync that failed before it resolved its revision", phase: argoPhaseFailed, asks: asked,
+			history: history, applied: succeeded, attempted: asked},
+		{name: "a failed first sync", phase: argoPhaseFailed, synced: failed, attempted: failed},
+		{name: "no sync at all", history: history, applied: succeeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := manualApp()
+			if tc.phase != "" {
+				_ = unstructured.SetNestedField(app.Object, tc.phase, "status", "operationState", "phase")
+			}
+			if tc.synced != "" {
+				_ = unstructured.SetNestedField(app.Object, tc.synced,
+					"status", "operationState", "syncResult", "revision")
+			}
+			if tc.asks != "" {
+				_ = unstructured.SetNestedField(app.Object, tc.asks,
+					"status", "operationState", "operation", "sync", "revision")
+			}
+			if tc.history != nil {
+				_ = unstructured.SetNestedSlice(app.Object, tc.history, "status", "history")
+			}
+			applied, attempted := applicationRevisions(app)
+			assert.Equal(t, tc.applied, applied, "applied")
+			assert.Equal(t, tc.attempted, attempted, "attempted")
+		})
 	}
 }
 

@@ -14,6 +14,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/ConfigButler/gitops-reverser/internal/depgraph"
 )
 
 // A randomized model of open windows, checked against processing every write in arrival order
@@ -34,7 +36,8 @@ import (
 //
 // The writes include no-op intents (the value Git already holds), deletes, recreates after a
 // delete, and creates that append to a kustomization. Every scenario is drawn from its seed, so a
-// failure names the seed that reproduces it. DEPGRAPH_MODEL_SCENARIOS raises the count.
+// failure names the seed that reproduces it. It runs in the regular suite, 32 scenarios by default;
+// DEPGRAPH_MODEL_SCENARIOS raises the count.
 
 // modelWrite is one write a window can hold.
 type modelWrite struct {
@@ -180,7 +183,7 @@ type modelStats struct {
 }
 
 func modelScenarioCount(t *testing.T) int {
-	n := 16
+	n := 32
 	if v := os.Getenv("DEPGRAPH_MODEL_SCENARIOS"); v != "" {
 		parsed, err := strconv.Atoi(v)
 		require.NoError(t, err)
@@ -348,6 +351,11 @@ func modelIncomingCommits(base plannedTree) map[string]plannedTree {
 			kust+"all.yaml\n"),
 		"team-b new file": withFile(base, "teams/b/extra.yaml",
 			configMapDoc("team-b", "extra", map[string]string{"color": "red"})),
+		"team-a extra at a path of its own": withFile(base, "teams/a/pushed.yaml",
+			configMapDoc("team-a", "extra", map[string]string{"owner": "carol"})),
+		"web new-a at a path of its own": withFile(withFile(base, "apps/web/pushed.yaml",
+			configMapDoc("web", "new-a", map[string]string{"owner": "carol"})),
+			"apps/web/kustomization.yaml", kust+"one.yaml\n  - two.yaml\n  - pushed.yaml\n"),
 		"team-a x changed": withFile(base, "teams/a/all.yaml",
 			configMapDoc("team-a", "x", map[string]string{"color": "pink"})+"---\n"+
 				configMapDoc("team-a", "y", map[string]string{"color": "blue"})),
@@ -450,4 +458,460 @@ func TestDeployedKey(t *testing.T) {
 	assert.Equal(t, "files|ConfigMap.|a|x", deployedKey("teams/a/settings.yaml|ConfigMap.|a|x"))
 	assert.Equal(t, "files|ConfigMap.|a|x", deployedKey("teams/a/sub/x.yml|ConfigMap.|a|x"))
 	assert.Equal(t, "apps/web|ConfigMap.|web|one", deployedKey("apps/web|ConfigMap.|web|one"))
+}
+
+// --- Incoming commits and their appliers (step 5) ---------------------------------------------
+
+// The appliers of the model's tree, as a cluster runs them from it: frontend applies the overlay,
+// web its kustomize folder, and teams both teams' folders, so a commit to one team's folder makes it
+// overwrite the other's live edits. base, held by no claim, applies the base on its own, and applies
+// every revision the moment it arrives. Each is declared in clusters/kind/sync.yaml, and observed at
+// the path it applies.
+type modelApplier struct {
+	name, path string
+	held       bool
+	// targets are the GitTargets whose renders it applies: the reference's model of what it applies.
+	targets []pairTarget
+}
+
+var modelAppliers = []modelApplier{
+	{name: "frontend", path: "./apps/frontend/overlays/production", held: true,
+		targets: []pairTarget{frontendOverlayTarget}},
+	{name: "web", path: "./apps/web", held: true, targets: []pairTarget{webTarget}},
+	{name: "teams", path: "./teams", held: true, targets: []pairTarget{teamATarget, teamBTarget}},
+	{name: "base", path: "./apps/frontend/base", targets: []pairTarget{frontendBaseTarget}},
+}
+
+const modelSelfURL = "https://example.org/self.git"
+
+// appliedModelTree is graphModelTree with the appliers declared, and the name of ConfigMap y quoted:
+// YAML reads a bare y as a boolean, so Flux's generated build of the teams would fail on it.
+func appliedModelTree(pin string) plannedTree {
+	tree := quoteY(graphModelTree(pin))
+	var b strings.Builder
+	fmt.Fprintf(&b, "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: self\n"+
+		"  namespace: flux-system\nspec:\n  url: %s\n", modelSelfURL)
+	for _, a := range modelAppliers {
+		fmt.Fprintf(&b, "---\napiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n"+
+			"  name: %s\n  namespace: flux-system\nspec:\n  path: %s\n  sourceRef:\n    kind: GitRepository\n"+
+			"    name: self\n", a.name, a.path)
+	}
+	tree["clusters/kind/sync.yaml"] = []byte(b.String())
+	return tree
+}
+
+// quoteY quotes the name of every ConfigMap named y in tree.
+func quoteY(tree plannedTree) plannedTree {
+	out := maps.Clone(tree)
+	for p, content := range out {
+		out[p] = []byte(strings.ReplaceAll(string(content), "  name: y\n", "  name: \"y\"\n"))
+	}
+	return out
+}
+
+// observed is the applier as a claim observes it, for the graph.
+func (a modelApplier) observed() depgraph.Applier {
+	return depgraph.Applier{Kind: "Kustomization", Namespace: "flux-system", Name: a.name, Path: a.path, Held: a.held}
+}
+
+// claim names the claim that holds a held applier.
+func (a modelApplier) claim() ApplierClaimRef {
+	return ApplierClaimRef{Kind: "FluxClaim", Namespace: pairGraphNamespace, Name: a.name}
+}
+
+// appliedViewOver is the view of a tree with the harness's GitTargets and the appliers observed.
+func (h pairHarness) appliedViewOver(tree plannedTree, appliers []modelApplier) *treeView {
+	opts := graphOptions(h.targets)
+	opts.SelfURLs = []string{modelSelfURL}
+	for _, a := range appliers {
+		opts.Appliers = append(opts.Appliers, a.observed())
+	}
+	return &treeView{graph: depgraph.New(treeFiles(tree), opts)}
+}
+
+// deployedBy is what an applier applies of a tree, by the reference's model of it: the objects its
+// GitTargets' renders deploy, each with what it deploys, by identity ("<Kind>.<group>|<ns>|<name>").
+func (h pairHarness) deployedBy(tree plannedTree, a modelApplier) map[string]string {
+	view := h.view(tree)
+	out := map[string]string{}
+	for _, target := range a.targets {
+		for key, value := range view {
+			rest, ok := strings.CutPrefix(key, target.path+"#")
+			if !ok {
+				continue
+			}
+			_, identity, _ := strings.Cut(rest, "|")
+			kind, objRest, _ := strings.Cut(identity, "|")
+			out[strings.TrimSuffix(kind, ".")+"|"+objRest] = value
+		}
+	}
+	return out
+}
+
+// deploysAnyOf reports whether an applier deploying deployed writes one of objects: an object it
+// deploys without a namespace lands wherever the cluster puts it, so it matches any namespace.
+func deploysAnyOf(deployed map[string]string, objects []string) bool {
+	for _, id := range objects {
+		if _, ok := deployed[id]; ok {
+			return true
+		}
+		kind, rest, _ := strings.Cut(id, "|")
+		_, name, _ := strings.Cut(rest, "|")
+		if _, ok := deployed[kind+"||"+name]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// incomingScenario is a drawn situation for incoming commits: windows open over a checkout that may
+// hold a write of the worker's own not pushed yet, and one or two commits of others arriving before
+// the worker looks, which it sees as one move.
+type incomingScenario struct {
+	modelScenario
+
+	local    *modelWrite
+	commits  []string
+	appliers []modelApplier
+}
+
+func (s incomingScenario) String() string {
+	local := "none"
+	if s.local != nil {
+		local = s.local.name
+	}
+	var appliers []string
+	for _, a := range s.appliers {
+		appliers = append(appliers, a.name)
+	}
+	return fmt.Sprintf("%s; local commit %s; incoming %q; appliers %v", s.modelScenario, local, s.commits, appliers)
+}
+
+func drawIncomingScenario(seed uint64, commits []string) incomingScenario {
+	s := incomingScenario{modelScenario: drawScenario(seed)}
+	r := rand.New(rand.NewPCG(seed, 0x1c0de))
+	if r.IntN(2) == 0 {
+		alphabet := modelAlphabet()
+		s.local = &alphabet[r.IntN(len(alphabet))]
+	}
+	for range 1 + r.IntN(2) {
+		s.commits = append(s.commits, commits[r.IntN(len(commits))])
+	}
+	s.appliers = modelAppliers[:3]
+	if r.IntN(2) == 0 {
+		s.appliers = modelAppliers
+	}
+	if seed%8 == 3 {
+		s = widenedOverAWindow(s, seed)
+	}
+	return s
+}
+
+// widenedOverAWindow scripts the scenario so a commit widens what an applier applies over a window: the
+// window creates an object, and the commit adds the same object at a path of its own in the folder,
+// so the create becomes an edit of what the apply writes. Drawn freely, the shape is two commits of
+// the alphabet in a hundred, and a window that creates the object besides: a run of the default
+// scenario count would seldom meet it, so one scenario in eight is this shape, team-a's and web's in
+// turn, and the floor holds at every count.
+func widenedOverAWindow(s incomingScenario, seed uint64) incomingScenario {
+	shapes := []struct{ create, commit string }{
+		{create: "team-a create extra", commit: "team-a extra at a path of its own"},
+		{create: "web create new-a", commit: "web new-a at a path of its own"},
+	}
+	shape := shapes[seed/8%2]
+	for _, m := range modelAlphabet() {
+		if m.name == shape.create {
+			s.windows[0] = pairWindow{name: "w0 " + m.name, target: m.target, events: []Event{m.event}}
+		}
+	}
+	s.queue = interleave(rand.New(rand.NewPCG(seed, 0x9e0)), s.windows)
+	s.local, s.commits = nil, []string{shape.commit}
+	return s
+}
+
+// incomingStats sums what the incoming model found.
+type incomingStats struct {
+	scenarios, locals, coalesced, coarse                  int
+	windows, mustClose, closed, spared, sparedBeyondReach int
+	// flushMustClose counts the windows the flush after a move the publication found must close,
+	// flushPrunes those only the applier's apply of what it applied last overwrites (it prunes them),
+	// and flushGrows those only the move put in what the applier applies.
+	flushMustClose, flushPrunes, flushGrows int
+}
+
+// An incoming commit closes every window an applier it affects would overwrite, and every window it
+// influences; it leaves the others open. The reference is independent of the graph: an applier is
+// affected when what it deploys differs between the checkout and the replayed tip (a held one), or
+// always (an unheld one), and it overwrites a window that writes an object it deploys before or after
+// the replay; a commit influences a window when, replanned over the replayed tree, the window commits
+// another change. The checkout may hold a write of the worker's own not pushed yet: the delta is the
+// remote's alone, and the replay puts the write back on the new tip. That write mirrors live edits,
+// so the cluster runs what the checkout deploys, and a move the write undoes or shadows changes
+// nothing it runs. Two commits arriving before the worker looks are one delta.
+func TestWindowPairGraph_IncomingCommitsCloseTheWindowsTheirAppliersOverwrite(t *testing.T) {
+	if testing.Short() {
+		t.Skip("plans every window over every tree of each scenario")
+	}
+	var stats incomingStats
+	for seed := range uint64(modelScenarioCount(t)) {
+		h := newPairHarness(t, modelTargets...)
+		probe := appliedModelTree("")
+		s := drawIncomingScenario(seed, slices.Sorted(maps.Keys(modelIncomingCommits(probe))))
+		base := appliedModelTree(s.pin)
+		s.modelScenario = h.withoutRefusedWindows(base, s.modelScenario, &modelStats{})
+		h.modelIncomingAppliers(base, s, &stats)
+	}
+	t.Logf("scenarios %d (%d with a local commit, %d with two commits seen as one, %d inspections coarse); "+
+		"windows %d: the reference closes %d, the graph closes %d and spares %d (%d of them in reach of an "+
+		"applier the commit affects)", stats.scenarios, stats.locals, stats.coalesced, stats.coarse, stats.windows,
+		stats.mustClose, stats.closed, stats.spared, stats.sparedBeyondReach)
+	assert.Positive(t, stats.spared, "the graph must spare a window, or the model checks nothing")
+	assert.Positive(t, stats.sparedBeyondReach, "the graph must spare a window beside an affected applier")
+	assert.Positive(t, stats.locals, "the model must reach a local commit")
+	assert.Positive(t, stats.coalesced, "the model must reach two commits seen as one")
+	t.Logf("a move the publication found: the flush must close %d windows, %d of them pruned, %d of them in "+
+		"what the move added to an applier", stats.flushMustClose, stats.flushPrunes, stats.flushGrows)
+	assert.Positive(t, stats.flushPrunes, "the model must reach a flush whose apply prunes a window's object")
+	// A move widens what an applier applies over a window by adding an object the window creates, at
+	// a path of its own: one scenario in eight is that shape (widenedOverAWindow).
+	assert.Positive(t, stats.flushGrows, "the model must reach a flush whose apply the move widened over a window")
+}
+
+// modelIncomingAppliers checks one scenario: every window the reference closes, the graph closes.
+func (h pairHarness) modelIncomingAppliers(base plannedTree, s incomingScenario, stats *incomingStats) {
+	after := h.incomingAfter(base, s, stats)
+	checkout, replayed := h.withLocalCommit(base, after, s, stats)
+	var windows []pairWindow
+	for _, w := range s.windows {
+		if _, err := h.plan(checkout, w.target, w.events); err == nil {
+			windows = append(windows, w)
+		}
+	}
+	if len(windows) == 0 {
+		return
+	}
+	stats.scenarios++
+	view := h.appliedViewOver(checkout, s.appliers)
+	held, unheld := observedAppliers(s.appliers)
+	delta := []incomingDelta{{
+		from: depgraph.Diff(treeFiles(after), treeFiles(base)), to: depgraph.Diff(treeFiles(base), treeFiles(after)),
+	}}
+	in := inspectDeltas(view, delta, held, unheld)
+	if in.coarse != "" {
+		stats.coarse++
+		h.t.Logf("seed %d: the inspection is coarse: %s", s.seed, in.coarse)
+	}
+	// The same move inspected once the checkout is on the new tip, the replay made: the appliers a
+	// ForeignCommit goes to are decided then.
+	h.checkAffected(checkout, replayed, s, in,
+		inspectDeltas(h.appliedViewOver(replayed, s.appliers), delta, held, unheld))
+	moved := map[string]bool{}
+	for _, a := range s.appliers {
+		moved[a.name] = !a.held || !maps.Equal(h.deployedBy(checkout, a), h.deployedBy(replayed, a))
+	}
+	for _, w := range windows {
+		h.checkIncomingWindow(w, checkout, replayed, s, in, moved, stats)
+	}
+	h.checkFlushAfterReplay(windows, base, replayed, s, moved, stats)
+}
+
+// checkFlushAfterReplay checks the flush that follows when the publication finds the move instead:
+// the checkout is replayed onto it, and each held applier the move affects is due for a
+// ForeignCommit, last applied at the remote's tip before the move. Its apply of the replayed tip
+// overwrites what it deploys there, and prunes what it deployed before the move: the flush's scope
+// (the replayed view, and the commit applied last read over it, as flushScopeOf reads it) must close
+// every window that writes one of those.
+func (h pairHarness) checkFlushAfterReplay(windows []pairWindow, base, replayed plannedTree, s incomingScenario,
+	moved map[string]bool, stats *incomingStats,
+) {
+	view := h.appliedViewOver(replayed, s.appliers)
+	applied := view.graph.Candidate(depgraph.Diff(treeFiles(replayed), treeFiles(base)))
+	for _, w := range windows {
+		if _, err := h.plan(replayed, w.target, w.events); err != nil {
+			continue
+		}
+		objects := eventObjects(lastWritePerObject(w.events))
+		touch := h.windowTouch(view, w)
+		touch.objects = objects
+		for _, a := range s.appliers {
+			if !a.held || !moved[a.name] {
+				continue
+			}
+			after, before := deploysAnyOf(h.deployedBy(replayed, a), objects),
+				deploysAnyOf(h.deployedBy(base, a), objects)
+			if !after && !before {
+				continue
+			}
+			stats.flushMustClose++
+			if !after {
+				stats.flushPrunes++
+			}
+			if !before {
+				stats.flushGrows++
+			}
+			scope := scopeOverGraphs(a.name, a.observed(), view.graph, applied)
+			what, closes := scope.meets(touch)
+			assert.True(h.t, closes,
+				"the flush for %s leaves %s open, which its apply overwrites (deployed after the move: %v, "+
+					"before: %v), in %s (%s)", a.name, w.name, after, before, s, what)
+		}
+	}
+}
+
+// incomingAfter is the remote's tree once the scenario's commits arrived, one after another.
+func (h pairHarness) incomingAfter(base plannedTree, s incomingScenario, stats *incomingStats) plannedTree {
+	commits := modelIncomingCommits(base)
+	for name, tree := range commits {
+		commits[name] = quoteY(tree)
+	}
+	after := base
+	for _, name := range s.commits {
+		after = applyChanges(after, depgraph.Diff(treeFiles(base), treeFiles(commits[name])))
+	}
+	if len(s.commits) > 1 {
+		stats.coalesced++
+	}
+	return after
+}
+
+// withLocalCommit is the checkout before the move and the tree its replay leaves after it: with the
+// scenario's local write committed on each, when both plan it.
+func (h pairHarness) withLocalCommit(base, after plannedTree, s incomingScenario, stats *incomingStats) (
+	plannedTree, plannedTree,
+) {
+	if s.local == nil {
+		return base, after
+	}
+	local, errLocal := h.plan(base, s.local.target, []Event{s.local.event})
+	replay, errReplay := h.plan(after, s.local.target, []Event{s.local.event})
+	if errLocal != nil || errReplay != nil {
+		return base, after
+	}
+	stats.locals++
+	return local.tree, replay.tree
+}
+
+// observedAppliers is the scenario's appliers as a worker hands them to an inspection.
+func observedAppliers(appliers []modelApplier) (map[ApplierClaimRef]*depgraph.Applier, []depgraph.Applier) {
+	held := map[ApplierClaimRef]*depgraph.Applier{}
+	var unheld []depgraph.Applier
+	for _, a := range appliers {
+		observed := a.observed()
+		if a.held {
+			held[a.claim()] = &observed
+		} else {
+			unheld = append(unheld, observed)
+		}
+	}
+	return held, unheld
+}
+
+// checkAffected checks that each inspection affects every held applier whose deployment the move
+// changes: what it deploys in the checkout, whose local commit mirrors live edits the cluster runs
+// already, against what it deploys once the replay put that commit on the move. A move whose change
+// the local commit undoes, or shadows, asks nothing of the applier.
+func (h pairHarness) checkAffected(checkout, replayed plannedTree, s incomingScenario, inspections ...*inspection) {
+	for _, a := range s.appliers {
+		if !a.held || maps.Equal(h.deployedBy(checkout, a), h.deployedBy(replayed, a)) {
+			continue
+		}
+		for _, in := range inspections {
+			assert.True(h.t, in.affects(a.claim()),
+				"the graph does not affect %s, whose deployment the commits change, in %s", a.name, s)
+		}
+	}
+}
+
+// checkIncomingWindow checks one window: when the reference closes it, the graph does.
+func (h pairHarness) checkIncomingWindow(w pairWindow, checkout, replayed plannedTree, s incomingScenario,
+	in *inspection, moved map[string]bool, stats *incomingStats,
+) {
+	stats.windows++
+	objects := eventObjects(lastWritePerObject(w.events))
+	var overwrittenBy []string
+	for _, a := range s.appliers {
+		if moved[a.name] && (deploysAnyOf(h.deployedBy(checkout, a), objects) ||
+			deploysAnyOf(h.deployedBy(replayed, a), objects)) {
+			overwrittenBy = append(overwrittenBy, a.name)
+		}
+	}
+	ref := h.incoming(checkout, replayed, w)
+	must := len(overwrittenBy) > 0 || ref.influenced()
+	touch := h.windowTouch(h.appliedViewOver(checkout, s.appliers), w)
+	touch.objects = objects
+	why, closes := in.closes(touch)
+	switch {
+	case must:
+		stats.mustClose++
+	case !closes && len(in.held)+len(in.unheld) > 0:
+		stats.sparedBeyondReach++
+	}
+	if closes {
+		stats.closed++
+	} else {
+		stats.spared++
+	}
+	assert.True(h.t, closes || !must,
+		"the graph leaves %s open, which the reference closes (overwritten by %v; %v) in %s (graph: %s)",
+		w.name, overwrittenBy, ref, s, why)
+}
+
+// applyChanges is tree with changes made.
+func applyChanges(tree plannedTree, changes []depgraph.FileChange) plannedTree {
+	out := maps.Clone(tree)
+	for _, c := range changes {
+		if c.Removed {
+			delete(out, c.Path)
+			continue
+		}
+		out[c.Path] = c.Content
+	}
+	return out
+}
+
+// TestWindowPairGraph_AMoveTheLocalCommitUndoesAsksNothingOfItsApplier: a move changes what an
+// applier deploys between the remote's two tips, but the worker's local commit, which mirrors a live
+// edit the cluster runs already, undoes or shadows that change once it is replayed onto the move.
+// What the applier deploys does not differ between the checkout and the replayed tip, so the move
+// asks nothing of it, and the reference does not require it. The graph spares the applier where it
+// can tell, and affects it otherwise. Both are the shapes the
+// model's reference once got wrong by comparing the remote's tips.
+func TestWindowPairGraph_AMoveTheLocalCommitUndoesAsksNothingOfItsApplier(t *testing.T) {
+	for _, tc := range []struct {
+		name, local, commit, applier string
+		// spared says the graph sees it too; where it does not, it affects the applier, which costs
+		// an apply and is never narrower than the reference.
+		spared bool
+	}{
+		{"a local delete of what the move changes", "web delete two", "web two huge", "web", true},
+		{"a local overlay pin over the base tag the move changes", "overlay 6.3.0", "base tag 6.5.0", "frontend",
+			false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newPairHarness(t, modelTargets...)
+			base := appliedModelTree("")
+			i := slices.IndexFunc(modelAlphabet(), func(w modelWrite) bool { return w.name == tc.local })
+			require.GreaterOrEqual(t, i, 0)
+			local := modelAlphabet()[i]
+			s := incomingScenario{local: &local, commits: []string{tc.commit}, appliers: modelAppliers[:3]}
+			var stats incomingStats
+			after := h.incomingAfter(base, s, &stats)
+			checkout, replayed := h.withLocalCommit(base, after, s, &stats)
+			require.Equal(t, 1, stats.locals, "both trees plan the local write")
+			a := modelAppliers[slices.IndexFunc(modelAppliers, func(m modelApplier) bool { return m.name == tc.applier })]
+
+			assert.False(t, maps.Equal(h.deployedBy(base, a), h.deployedBy(after, a)),
+				"the move changes what the applier deploys from the remote's tips")
+			assert.True(t, maps.Equal(h.deployedBy(checkout, a), h.deployedBy(replayed, a)),
+				"and nothing the cluster runs once the local commit is replayed onto it")
+			held, unheld := observedAppliers(s.appliers)
+			delta := []incomingDelta{{
+				from: depgraph.Diff(treeFiles(after), treeFiles(base)),
+				to:   depgraph.Diff(treeFiles(base), treeFiles(after)),
+			}}
+			in := inspectDeltas(h.appliedViewOver(checkout, s.appliers), delta, held, unheld)
+			require.Empty(t, in.coarse)
+			assert.Equal(t, !tc.spared, in.affects(a.claim()), "whether the graph affects %s", a.name)
+		})
+	}
 }

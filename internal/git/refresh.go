@@ -36,8 +36,8 @@ type RefreshRequest struct {
 	// branch free: its pushes renew the record continuously.
 	MaxAge time.Duration
 	// PushNotice marks a refresh a Git host asked for by reporting a push. It always reaches the
-	// remote on an idle branch, and on a busy one it closes the open window so the publication
-	// finds the move. See EnqueuePushNotification.
+	// remote on an idle branch, and on a busy one it fetches the push without a reset and closes the
+	// open windows the push must not find open. See EnqueuePushNotification.
 	PushNotice bool
 	// After is the commit a push notice named, or empty. It is never trusted as the branch's tip;
 	// it only spares an open window a notice that names the tip already observed (see
@@ -78,15 +78,16 @@ func (w *BranchWorker) EnqueueRefresh(req *RefreshRequest) bool {
 	}
 }
 
-// noteBusyPushNotice records a push notice that reached a busy branch, so the wake closes the open
-// window (closeWindowForPushHint): the publication it is about to make reads the remote anyway,
-// closing the window makes that happen now, and its rejection, if the branch moved, starts the
-// replay. A notice naming the tip already observed is the late report of a push already seen,
-// usually this worker's own, and is no reason to cut a window short.
-func (l *branchWorkerEventLoop) noteBusyPushNotice(req *RefreshRequest, observed RemoteObservation, known bool) {
+// noteBusyPushNotice inspects a push notice that reached a busy branch: it fetches the push without a
+// reset (fetchPushNotice), and the wake closes the open windows the push must not find open
+// (closeWindowForPushHint). A notice naming the tip already observed is the late report of a push
+// already seen, usually this worker's own, and is no reason to fetch or to cut a window short.
+func (l *branchWorkerEventLoop) noteBusyPushNotice(
+	req *RefreshRequest, provider *configv1alpha3.GitProvider, observed RemoteObservation, known bool,
+) {
 	namesSeenTip := known && req.After != "" && req.After == observed.Commit
 	if req.PushNotice && !namesSeenTip {
-		l.pushHinted = true
+		l.fetchPushNotice(provider)
 	}
 }
 
@@ -129,9 +130,10 @@ func (l *branchWorkerEventLoop) handleRefreshRequest(req *RefreshRequest) {
 	// 3. Not idle, so not the target this exists for. A reset here would destroy retained
 	// commits, and the worktree may hold a partial write — which is also why this is the one exit
 	// that does not re-read the folder: a layout resolved from a half-written tree is worse than
-	// a slightly old one. A target mid-cycle is writing, and a write publishes its own layout.
+	// a slightly old one. A target mid-cycle is writing, and a write publishes its own layout. A
+	// push notice is fetched without a reset, for the wake to inspect.
 	if len(l.pendingWrites) > 0 || l.windows.anyOpen() || w.worktreeDirty() {
-		l.noteBusyPushNotice(req, observed, known)
+		l.noteBusyPushNotice(req, provider, observed, known)
 		w.Log.V(1).Info("Skipping refresh: this branch is mid-cycle",
 			"branch", w.Branch, "gitTarget", req.Target.String())
 		return
@@ -181,7 +183,7 @@ func (l *branchWorkerEventLoop) handleRefreshRequest(req *RefreshRequest) {
 // (the rescan reads nothing, and the first publication clones), and a HEAD already at the
 // observed revision is not behind it.
 func (w *BranchWorker) checkoutMayLagObservation(revision string) bool {
-	if w.baseTrusted() {
+	if w.baseTrusted() && !w.checkoutLags.Load() {
 		return false
 	}
 	repo, err := gogit.PlainOpen(w.repoPath())
@@ -382,7 +384,7 @@ func (w *BranchWorker) rescanLayoutForTarget(ctx context.Context, req *RefreshRe
 	// Nothing to read for, either because the target has no folder of its own or because neither
 	// projection is wired (the CLI, and tests). The scan is local work, but it is not free, and a
 	// verdict nobody receives is not worth taking the repository lock for.
-	if req.Path == "" || (w.layoutReporter == nil && w.scanAcceptance == nil) {
+	if req.Path == "" || (w.layoutReporter == nil && w.scanAcceptance == nil && w.bindingReporter == nil) {
 		return
 	}
 	w.repoMu.Lock()
@@ -398,8 +400,12 @@ func (w *BranchWorker) rescanLayoutForTarget(ctx context.Context, req *RefreshRe
 		w.Log.V(1).Info("Refresh could not re-read the folder", "error", err.Error())
 		return
 	}
-	root := worktree.Filesystem().Root()
-	scoped, err := scanRenderScope(root, req.Path)
+	view, err := w.checkoutView(repo)
+	if err != nil {
+		w.Log.V(1).Info("Refresh could not re-read the folder", "error", err.Error())
+		return
+	}
+	scoped, err := scanRenderScope(view, sanitizePath(req.Path))
 	if err != nil {
 		w.Log.V(1).Info("Refresh could not re-read the folder", "error", err.Error())
 		return
@@ -407,8 +413,7 @@ func (w *BranchWorker) rescanLayoutForTarget(ctx context.Context, req *RefreshRe
 	// The local mapper, deliberately, even for a target mirroring a remote cluster: what is
 	// resolved here is the folder's SHAPE, which is decided by the kustomizations in it and not
 	// by any cluster's type catalog.
-	batch := newWriteBatch(
-		ctx, w.contentWriter, w.mapper, scoped.scan, nil, namespacePolicy{}, scoped.writeSubdir)
+	batch := newWriteBatch(ctx, w.contentWriter, w.mapper, scoped, nil, namespacePolicy{})
 	batch.target = placementTarget{name: req.Target.Name, namespace: req.Target.Namespace}
 	if err := batch.refusal(); err != nil {
 		var refused *manifestanalyzer.AcceptanceRefusedError

@@ -9,6 +9,8 @@ changed: flux-system/app|ConfigMap|prod|first
 unchanged: |ConfigMap|prod|second
 unreached: flux-system/app|ConfigMap|prod|second
 fallback: no
+# The cluster's ConfigMap vars supplies the variable, whatever the tree holds of that name.
+predicted: app/first.yaml ConfigMap/first no
 -- clusters/prod/kustomization.yaml --
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization

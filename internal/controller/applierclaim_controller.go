@@ -440,15 +440,19 @@ func setClaimSource(claim configbutleraiv1alpha3.ApplierClaim, source *applier.S
 				GitRepository: meta.NamespacedObjectReference{
 					Namespace: source.GitRepository.Namespace, Name: source.GitRepository.Name,
 				},
-				URL:    source.URL,
-				Branch: source.Revision,
+				URL:               source.URL,
+				Branch:            source.Revision,
+				Path:              source.Path,
+				AppliedRevision:   source.AppliedRevision,
+				AttemptedRevision: source.AttemptedRevision,
 			}
 		}
 	case *configbutleraiv1alpha3.ArgoCDClaim:
 		t.Status.Source = nil
 		if source != nil {
 			t.Status.Source = &configbutleraiv1alpha3.ArgoCDClaimSource{
-				RepoURL: source.URL, TargetRevision: source.Revision,
+				RepoURL: source.URL, TargetRevision: source.Revision, Path: source.Path,
+				AppliedRevision: source.AppliedRevision, AttemptedRevision: source.AttemptedRevision,
 			}
 		}
 	}

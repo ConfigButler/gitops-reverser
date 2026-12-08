@@ -125,32 +125,6 @@ func TestKustomizeOverridesCorpus_AmbiguousImages(t *testing.T) {
 	}
 }
 
-// TestOverridesAmbiguousAt pins the store-side signal the writer's write-fan-in
-// precondition consults: the shared document TWO render roots reach with differing
-// chains reports ambiguous, a build directive / unknown path does not, and a store
-// with no ambiguous chain never reports it.
-//
-// The fixture is ambiguous-images, not the diamond: the diamond does not build at
-// all now, so it is refused before any write is planned, while ambiguous-images
-// builds cleanly from both roots and disagrees — which is exactly the shape the
-// fan-in guard exists for.
-func TestOverridesAmbiguousAt(t *testing.T) {
-	shared := corpusStore(t, "unsupported/ambiguous-images")
-	if !shared.OverridesAmbiguousAt("shared.yaml") {
-		t.Errorf("the document two roots reach with differing chains must report ambiguous")
-	}
-	if shared.OverridesAmbiguousAt("kustomization.yaml") {
-		t.Errorf("a build directive is not an ambiguous managed write path")
-	}
-	if shared.OverridesAmbiguousAt("no/such/file.yaml") {
-		t.Errorf("an unknown path must not report ambiguous")
-	}
-	clean := corpusStore(t, "supported/images-overlay")
-	if clean.OverridesAmbiguousAt("deployment.yaml") {
-		t.Errorf("a single unambiguous chain must never report ambiguous")
-	}
-}
-
 // hasRenderFailure reports whether the store recorded a kustomize build failure.
 func hasRenderFailure(store *ManifestStore) bool {
 	for _, d := range store.Diagnostics {
@@ -276,7 +250,7 @@ spec:
 		{Path: "kustomization.yaml", Content: []byte("resources:\n  - deployment.yaml\n")},
 	}
 
-	assignments, _, failed, _ := renderChains(files, parseKustomizations(files))
+	assignments, _, failed, _ := renderChains(NewTreeRenderer(files, TreeRenderOptions{}), parseKustomizations(files))
 	require.Empty(t, failed)
 
 	a := assignments[chainKey{originPath: "deployment.yaml", kind: "Deployment", name: "web"}]

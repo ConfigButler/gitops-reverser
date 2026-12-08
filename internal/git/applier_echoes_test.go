@@ -308,10 +308,11 @@ func (f *echoFixture) withClaim() *recordingRequester {
 	f.t.Cleanup(f.loop.stopTimers)
 	f.loop.followRecordedOperations(time.Now())
 	// The converges the start and the naming left pending, answered already: these tests drive
-	// other reasons.
+	// other reasons. The applier applied the tip the worker starts on.
 	f.worker.inbox.take()
 	for _, state := range f.loop.appliers {
 		state.converge = false
+		state.appliedRevision = f.worker.inbox.lastTip()
 	}
 	return requester
 }

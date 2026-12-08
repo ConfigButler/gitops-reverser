@@ -133,7 +133,7 @@ func (w *mermaidWriter) group() {
 			dir, _, _ := strings.Cut(strings.TrimPrefix(id, "rendered:"), "|")
 			w.outBox[dir] = append(w.outBox[dir], id)
 		case KindFile, KindBuild, KindChart, KindDeployer, KindApplied, KindExpanded, KindCluster, KindExternal,
-			KindTarget:
+			KindTarget, KindApplier:
 		}
 	}
 	for i, id := range sortedKeys(w.nodes) {
@@ -179,7 +179,8 @@ func (w *mermaidWriter) writeMember(id string) {
 			w.writeBox(w.ids[id], strings.TrimPrefix(id, "file:"), docs)
 			return
 		}
-	case KindBuild, KindChart, KindDeployer, KindApplied, KindExpanded, KindCluster, KindExternal, KindTarget:
+	case KindBuild, KindChart, KindDeployer, KindApplied, KindExpanded, KindCluster, KindExternal, KindTarget,
+		KindApplier:
 	}
 	w.writeNode(id)
 }
@@ -244,6 +245,8 @@ func (w *mermaidWriter) label(id string) string {
 		return "Helm chart<br/>" + mermaidText(key)
 	case KindTarget:
 		return "GitTarget<br/>" + mermaidText(key)
+	case KindApplier:
+		return "observed applier<br/>" + mermaidText(key)
 	case KindFile, KindCluster, KindExternal:
 	}
 	return mermaidText(key)

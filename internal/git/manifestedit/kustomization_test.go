@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -198,6 +199,22 @@ func TestAppendKustomizationResource_IdempotentWhenAlreadyListed(t *testing.T) {
 	}
 	if string(res.Content) != kustomizationFixture {
 		t.Errorf("a no-op must leave the bytes byte-identical")
+	}
+}
+
+// TestAppendKustomizationResource_AnEmptyResourcesKeyIsAnEmptyList: removing a kustomization's last
+// resources: entry by hand leaves the key with no value, a YAML null. The key is there, so the entry
+// is appended to it; a skip would leave the new file in the kustomize root, unrendered.
+func TestAppendKustomizationResource_AnEmptyResourcesKeyIsAnEmptyList(t *testing.T) {
+	for _, content := range []string{
+		"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n",
+		"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources: ~\nnamespace: app\n",
+	} {
+		res, diags := AppendKustomizationResource("kustomization.yaml", []byte(content), "w.yaml")
+		require.Equal(t, EditPatched, res.Mode, "diagnostics %+v", diags)
+		assert.Contains(t, string(res.Content), "resources:\n  - w.yaml\n")
+		removed, _ := RemoveKustomizationResource("kustomization.yaml", []byte(content), "w.yaml")
+		assert.Equal(t, EditNoChange, removed.Mode, "an empty list holds no entry to remove")
 	}
 }
 

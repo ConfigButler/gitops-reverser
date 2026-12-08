@@ -160,9 +160,16 @@ func TestPlanFlush_DeleteInsideARenderRootIsVerified(t *testing.T) {
 	root := worktree.Filesystem().Root()
 	seedDeleteWorktree(t, worktree, deleteKustomizationYAML)
 
-	scan, err := scanWorktreeSubtree(root)
+	scan, err := viewOfDir(t, root).scanSubtree("")
 	require.NoError(t, err)
-	batch := newWriteBatch(context.Background(), writer, configMapMapper(), scan, nil, namespacePolicy{}, "")
+	batch := newWriteBatch(
+		context.Background(),
+		writer,
+		configMapMapper(),
+		renderScopeResult{scan: scan},
+		nil,
+		namespacePolicy{},
+	)
 	batch.applyDelete(context.Background(), deleteConfigMapEvent("delete-me"))
 
 	assert.True(t, batch.putToKustomize,

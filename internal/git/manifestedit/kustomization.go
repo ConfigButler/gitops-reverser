@@ -150,8 +150,8 @@ func AppendKustomizationResource(path string, content []byte, entry string) (Edi
 	}
 	target := docs[idx].body
 
-	section := nodeMapGet(root, "resources")
-	if section == nil || section.Kind != yaml.SequenceNode {
+	section := resourcesSequence(root)
+	if section == nil {
 		return skip("kustomization %s has no resources sequence", path)
 	}
 	for _, item := range section.Content {
@@ -175,6 +175,27 @@ func AppendKustomizationResource(path string, content []byte, entry string) (Edi
 	}
 	docs[idx].body = body
 	return EditResult{Content: []byte(joinDocuments(docs)), Mode: EditPatched}, nil
+}
+
+// resourcesSequence is the resources: sequence of a kustomization document, nil when it has none. A
+// resources: key with no value, which is what removing its last entry by hand leaves, is the empty
+// sequence: it becomes one in place, so an entry can be appended. The key is there; nothing is
+// invented.
+func resourcesSequence(root *yaml.Node) *yaml.Node {
+	section := nodeMapGet(root, "resources")
+	switch {
+	case isNullNode(section):
+		section.Kind, section.Tag, section.Value, section.Style = yaml.SequenceNode, "!!seq", "", 0
+		return section
+	case section == nil || section.Kind != yaml.SequenceNode:
+		return nil
+	}
+	return section
+}
+
+// isNullNode reports whether n is a YAML null: a key with no value, "~" or "null".
+func isNullNode(n *yaml.Node) bool {
+	return n != nil && n.Kind == yaml.ScalarNode && n.Tag == "!!null"
 }
 
 // AppendKustomizationOverride AUTHORS a new images:/replicas: override entry in a
@@ -427,6 +448,9 @@ func RemoveKustomizationResource(path string, content []byte, entry string) (Edi
 	target := docs[idx].body
 
 	section := nodeMapGet(root, "resources")
+	if isNullNode(section) {
+		return EditResult{Content: content, Mode: EditNoChange}, nil
+	}
 	if section == nil || section.Kind != yaml.SequenceNode {
 		return skip("kustomization %s has no resources sequence", path)
 	}

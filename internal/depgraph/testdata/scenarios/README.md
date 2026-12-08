@@ -10,6 +10,7 @@ reached, `breaks` when the commit opens one, `none`).
 
 The scenarios are grouped by what a repository does:
 
+- `applier-bindings/`: which deployers an applier observed on a cluster binds, and whether it applies a GitTarget's folder
 - `argo-app-of-apps/`: Applications that apply Applications
 - `argo-directory/`: an Argo CD directory source: which files it applies, and when it fails
 - `argo-source-type/`: how Argo CD decides whether a folder is a directory, a kustomization or a chart
@@ -24,6 +25,17 @@ The scenarios are grouped by what a repository does:
 
 | Scenario | What it is about | Commit | Changed | Re-checked without change | Class |
 | --- | --- | --- | --- | --- | --- |
+| [applier-bindings/applier-the-tree-does-not-hold](applier-bindings/applier-the-tree-does-not-hold.txtar) | A claim holds a Kustomization the tree does not declare | 1 | 1 | 0 | exact |
+| [applier-bindings/bound-applier-whose-build-fails](applier-bindings/bound-applier-whose-build-fails.txtar) | A claim holds a Kustomization whose build fails | 1 | 0 | 0 | none |
+| [applier-bindings/bound-source-under-another-url](applier-bindings/bound-source-under-another-url.txtar) | A claim binds a Kustomization whose source spells the repository another way | 1 | 0 | 1 | widened |
+| [applier-bindings/claim-names-the-wrong-kustomization](applier-bindings/claim-names-the-wrong-kustomization.txtar) | A claim names a Kustomization that applies another folder | 1 | 1 | 0 | exact |
+| [applier-bindings/incoming-commit-and-its-appliers](applier-bindings/incoming-commit-and-its-appliers.txtar) | A commit arriving from the remote affects the appliers whose deployers it reaches | 1 | 1 | 0 | exact |
+|  |  | 2 | 2 | 0 | exact |
+|  |  | 3 | 0 | 0 | fallback |
+| [applier-bindings/path-tells-two-clusters-apart](applier-bindings/path-tells-two-clusters-apart.txtar) | Two cluster roots declare the same Kustomization, and the claim's path picks one | 1 | 1 | 0 | exact |
+| [applier-bindings/renamed-kustomization](applier-bindings/renamed-kustomization.txtar) | The Kustomization a claim holds is renamed in Git | 1 | 1 | 0 | exact |
+|  |  | 2 | 2 | 0 | exact |
+| [applier-bindings/unheld-applier-of-the-same-source](applier-bindings/unheld-applier-of-the-same-source.txtar) | An applier no claim holds applies the same GitRepository | 1 | 2 | 1 | widened |
 | [argo-app-of-apps/applied-build-starts-failing](argo-app-of-apps/applied-build-starts-failing.txtar) | The build an Application applies starts failing | 1 | 6 | 0 | breaks |
 | [argo-app-of-apps/patch-moves-an-application](argo-app-of-apps/patch-moves-an-application.txtar) | A kustomize patch moves an Application to another path | 1 | 1 | 0 | exact |
 | [argo-app-of-apps/root-application-removed](argo-app-of-apps/root-application-removed.txtar) | The root Application of an app-of-apps is deleted | 1 | 3 | 0 | exact |
@@ -54,6 +66,7 @@ The scenarios are grouped by what a repository does:
 |  |  | 2 | 2 | 0 | fallback |
 | [flux-bootstrap/bootstrap-removed](flux-bootstrap/bootstrap-removed.txtar) | The bootstrap Kustomization is removed from the cluster root | 1 | 7 | 1 | widened |
 | [flux-bootstrap/parent-loses-its-source](flux-bootstrap/parent-loses-its-source.txtar) | A parent Kustomization's source is renamed away, and the child document it applied is on its own | 1 | 5 | 0 | breaks |
+| [flux-bootstrap/source-declared-twice-and-differs](flux-bootstrap/source-declared-twice-and-differs.txtar) | A Kustomization applied by hand names a source two clusters declare differently | 1 | 1 | 0 | fallback |
 | [flux-bootstrap/source-points-at-another-repository](flux-bootstrap/source-points-at-another-repository.txtar) | The bootstrap's GitRepository points at another repository | 1 | 10 | 1 | breaks |
 | [flux-bootstrap/target-namespace-renames-the-namespace](flux-bootstrap/target-namespace-renames-the-namespace.txtar) | A bootstrap's targetNamespace renames the Namespace object it applies | 1 | 16 | 1 | breaks |
 | [flux-bootstrap/two-clusters-same-source-name](flux-bootstrap/two-clusters-same-source-name.txtar) | Two cluster roots hold a GitRepository of the same name, and one points elsewhere | 1 | 7 | 0 | breaks |

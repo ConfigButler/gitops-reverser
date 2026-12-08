@@ -129,30 +129,35 @@ func markReachable(kusts map[string]*kustomizationDoc, dir string, covered map[s
 	}
 }
 
-// renderChains renders every render root and returns, per rendered document, the
-// override chain governing it — or an ambiguity marker when more than one render
-// root reaches the same document with DIFFERENT chains, which is the fan-in > 1 case
-// we refuse to route through.
+// Builds is where a store takes what its render targets build to: the objects a directory
+// renders, with the evidence kustomize leaves on them and the images: and replicas: entries that
+// supply their values. A TreeRenderer is one; the writer's is the dependency graph's renderer, so
+// the store never runs kustomize itself. Paths are relative to the scan root.
+type Builds interface {
+	Render(dir string) ([]RenderedEvidence, error)
+}
+
+// renderChains takes the build of every render target and returns, per rendered document, the
+// override chain governing it: a single chain, or none when more than one render root reaches the
+// same document with DIFFERENT chains, the fan-in > 1 case no edit is routed through.
 //
 // It also returns what each root RENDERS TO — which type lands in which namespace, from
 // the objects kustomize actually produced — because that is a question only a real build
-// can answer and this is the one place a build already happens. A `namespace:` transformer
-// moves every object it covers, so what a folder's files declare and what it renders to
-// are different answers whenever a layout transform is involved.
+// can answer. A `namespace:` transformer moves every object it covers, so what a folder's files
+// declare and what it renders to are different answers whenever a layout transform is involved.
 //
 // It also returns every object a configMapGenerator produced, per root, for generatedObjects.
 //
 // It also returns, per kustomization path, the roots that FAILED to build. Those
 // must refuse the folder, and it is important to see why a silent skip would be
 // unsafe rather than merely unhelpful: a root that does not build yields no chain,
-// so no ambiguity is recorded, so the write-fan-in guard never fires — and the
-// writer would then write straight through into a base shared by two render paths.
+// so nothing routes through it and nothing tells the writer what the folder deploys.
 // A diamond (one root reaching a base through two overlays) is exactly this shape:
 // kustomize refuses it with "may not add resource with an already registered id",
 // which means Flux cannot deploy the folder either. If kustomize cannot build it, we
 // cannot reason about it, and we say so.
 func renderChains(
-	files []manifestedit.FileContent,
+	builds Builds,
 	kusts map[string]*kustomizationDoc,
 ) (map[chainKey]*overrideAssignment, map[string]RenderedTypes, map[string]string, []generatedRender) {
 	out := map[chainKey]*overrideAssignment{}
@@ -160,24 +165,14 @@ func renderChains(
 	failed := map[string]string{}
 	var generated []generatedRender
 
-	// One dye plan for the whole scan, so the nonces are stable across roots and a base
-	// reached by two overlays is dyed identically in both. Building it costs no render.
-	plan := planDye(files)
-
 	for _, rootDir := range renderTargets(kusts) {
-		rendered, err := renderRoot(files, rootDir)
+		rendered, err := builds.Render(rootDir)
 		if err != nil {
 			if doc := kusts[rootDir]; doc != nil {
 				failed[doc.path] = err.Error()
 			}
 			continue
 		}
-		// BASELINE FIRST, THEN DYE. The real render is what we ship; the dyed one is only
-		// ever a question we ask about it. A dyed build that fails where the real one
-		// succeeded means the dye perturbed something that is not a pure sink, and the
-		// answer is then no attribution — never a fallback to a second guess.
-		dyed, dyeErr := renderRootWith(files, rootDir, plan.replace)
-		attribution := attributeRoot(rendered, dyed, dyeErr, plan)
 		inventory[rootDir] = inventoryOf(rendered)
 
 		for _, ro := range rendered {
@@ -194,7 +189,7 @@ func renderChains(
 				kind:       ro.Object.GetKind(),
 				name:       ro.Object.GetName(),
 			}
-			record(out, key, chainOf(ro, kusts), attribution[key])
+			record(out, key, chainOf(ro.TransformedBy, kusts), ro.Overrides)
 		}
 	}
 	return out, inventory, failed, generated
@@ -207,7 +202,7 @@ func renderChains(
 // a folder rendering Deployment into frontend and Service into backend would read as four
 // combinations, two of which describe nothing, and a consumer generating one watch rule per
 // pair would authorize watches that match no object in the repository.
-func inventoryOf(rendered []renderedObject) RenderedTypes {
+func inventoryOf(rendered []RenderedEvidence) RenderedTypes {
 	byNamespace := map[string]map[string]struct{}{}
 	undeclared := map[string]struct{}{}
 	for _, ro := range rendered {
@@ -272,10 +267,10 @@ func sortedKeysOfSet(set map[string]struct{}) []string {
 // them all the same origin: a kustomization with three images: entries stamps three
 // byte-identical records, and each record would otherwise contribute that file's whole
 // entry list again.
-func chainOf(ro renderedObject, kusts map[string]*kustomizationDoc) *KustomizeOverrides {
+func chainOf(transformedBy []Transformation, kusts map[string]*kustomizationDoc) *KustomizeOverrides {
 	ov := &KustomizeOverrides{}
-	seen := map[transformation]struct{}{}
-	for _, tr := range ro.TransformedBy {
+	seen := map[Transformation]struct{}{}
+	for _, tr := range transformedBy {
 		if _, dup := seen[tr]; dup {
 			continue
 		}

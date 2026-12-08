@@ -109,8 +109,8 @@ type FinalizeResult struct {
 	Held string
 	// WindowClosedEarly is the close reason, as git_commit_windows_total's close_reason names it, of a
 	// window this request was attached to that a write outside it closed before the window's own
-	// timers ran out: "path_conflict", "unproven_footprint", "other_target", "single_window" or
-	// "footprint_fallback". The author's edits after that write are not in this request's commit.
+	// timers ran out: "path_conflict", "reaches", "reach_unknown", "single_window" or
+	// "plan_fallback". The author's edits after that write are not in this request's commit.
 	// Empty when the window closed for any other reason.
 	WindowClosedEarly string
 	// Timing is when the worker reached each stage of the request, for
@@ -151,16 +151,17 @@ type CommitRequestTiming struct {
 // The values of FinalizeResult.WindowClosedEarly: the close_reason of git_commit_windows_total for a
 // window a write outside it, or a change of its GitTarget, closed early.
 const (
-	WindowClosedEarlyPathConflict      = "path_conflict"
-	WindowClosedEarlyUnprovenFootprint = "unproven_footprint"
-	WindowClosedEarlyTargetChanged     = "target_changed"
-	WindowClosedEarlySingleWindow      = "single_window"
-	WindowClosedEarlyFootprintFallback = "footprint_fallback"
-	WindowClosedEarlyMessageChanged    = "message_changed"
-	WindowClosedEarlyChangeKeyChanged  = "change_key_changed"
-	WindowClosedEarlyJoinedAnother     = "joined_another_window"
-	WindowClosedEarlySerial            = "serial"
-	WindowClosedEarlyAuthorLimit       = "author_limit"
+	WindowClosedEarlyPathConflict     = "path_conflict"
+	WindowClosedEarlyReaches          = "reaches"
+	WindowClosedEarlyReachUnknown     = "reach_unknown"
+	WindowClosedEarlyTargetChanged    = "target_changed"
+	WindowClosedEarlySingleWindow     = "single_window"
+	WindowClosedEarlyPlanFallback     = "plan_fallback"
+	WindowClosedEarlyMessageChanged   = "message_changed"
+	WindowClosedEarlyChangeKeyChanged = "change_key_changed"
+	WindowClosedEarlyJoinedAnother    = "joined_another_window"
+	WindowClosedEarlySerial           = "serial"
+	WindowClosedEarlyAuthorLimit      = "author_limit"
 )
 
 // AttachCommitRequest is the "attach this CommitRequest to the author's window, with its

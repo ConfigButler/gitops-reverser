@@ -415,14 +415,14 @@ func TestApplyAttempt_ANewFlushMarkStartsTheEditsOver(t *testing.T) {
 		Identifier: itypes.ResourceIdentifier{Resource: "configmaps", Namespace: "team-a", Name: "x"},
 	}
 
-	require.True(t, loop.flushed())
+	require.True(t, loop.flushed(nil))
 	loop.recordFlushEdit(edit)
-	require.True(t, loop.flushed())
+	require.True(t, loop.flushed(nil))
 	assert.Len(t, loop.flushEdits[alpha], 1, "the flush in progress keeps what it recorded")
 
 	loop.endFlush()
 	loop.recordFlushEdit(edit)
 	assert.Empty(t, loop.flushEdits[alpha], "no flush, no record")
-	require.True(t, loop.flushed())
+	require.True(t, loop.flushed(nil))
 	assert.Empty(t, loop.flushEdits[alpha], "a new mark published them")
 }

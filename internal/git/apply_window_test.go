@@ -135,7 +135,8 @@ func TestApplyWindow_OnlyAWithheldWriteIsKeptFromTheCommitWindow(t *testing.T) {
 }
 
 // TestApplyWindow_WhatIsNeverWithheld: the applier's write is mirrored when it could be the edit
-// itself, when it is a delete, and for a folder another applier (or none) applies. Its write to an
+// itself, when it is a delete, and for a folder another applier (or none) applies when nobody edited
+// the object since the attempt. Its write to an
 // object nobody edited since the attempt is not mirrored, and leaves no Repair: it is the apply
 // itself, writing what Git holds (F1).
 func TestApplyWindow_WhatIsNeverWithheld(t *testing.T) {
@@ -143,6 +144,8 @@ func TestApplyWindow_WhatIsNeverWithheld(t *testing.T) {
 	require.NoError(t, err)
 	loop, _ := sentAttempt(t)
 
+	assert.False(t, loop.withholdLateApply(windowEvent("bravo", "2", FluxFieldManager)),
+		"bravo's folder is not the applier's, and nobody edited the object since the attempt")
 	assert.True(t, loop.withholdLateApply(windowEvent("alpha", "2", FluxFieldManager)),
 		"an object nobody edited since the attempt: the apply writes what Git holds, and is not mirrored")
 	assert.False(t, loop.appliers[applierRef("alpha")].repair, "nothing to put back")
@@ -157,10 +160,23 @@ func TestApplyWindow_WhatIsNeverWithheld(t *testing.T) {
 	deleted.Operation = string(itypes.OperationDelete)
 	assert.False(t, loop.withholdLateApply(deleted), "a delete does not say who deleted")
 
-	assert.False(t, loop.withholdLateApply(windowEvent("bravo", "3", "kubectl-edit")))
-	assert.False(t, loop.withholdLateApply(windowEvent("bravo", "2", FluxFieldManager)),
-		"bravo's folder is not the applier's")
 	assert.Equal(t, int64(0), collisions(t, reader, collisionWithheld))
+}
+
+// TestApplyWindow_AnEditOfAnotherFolderIsGuardedToo: the revision the applier applies may be newer
+// than the one it was sent for and hold objects of a folder it does not apply. An edit made there
+// while the attempt is out is recorded in the window, and the applier's write alone over it is
+// withheld, with a Repair pending.
+func TestApplyWindow_AnEditOfAnotherFolderIsGuardedToo(t *testing.T) {
+	reader, err := telemetry.InitTestExporter()
+	require.NoError(t, err)
+	loop, _ := sentAttempt(t)
+
+	assert.False(t, loop.withholdLateApply(windowEvent("bravo", "3", "kubectl-edit")), "the edit is mirrored")
+	assert.True(t, loop.withholdLateApply(windowEvent("bravo", "2", FluxFieldManager)),
+		"the applier's write over it is not")
+	assert.True(t, loop.appliers[applierRef("alpha")].repair)
+	assert.Equal(t, int64(1), collisions(t, reader, collisionWithheld))
 }
 
 // TestApplyWindow_NoWindowBeforeAnAttempt: without an attempt out, the applier applies on its own

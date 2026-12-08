@@ -193,6 +193,18 @@ type Source struct {
 	// Revision is the branch a GitRepository follows, or an Application's targetRevision as
 	// written.
 	Revision string
+	// Path is the folder of the repository the applier applies: a Kustomization's spec.path, an
+	// Application's spec.source.path.
+	Path string
+	// AppliedRevision is the revision the applier applied last, whoever asked for it: a
+	// Kustomization's status.lastAppliedRevision, the revision of an Application's last sync that
+	// succeeded.
+	AppliedRevision string
+	// AttemptedRevision is the revision of the applier's last operation while it has not succeeded,
+	// which may have applied part of it: a Kustomization's status.lastAttemptedRevision while it is not
+	// Ready, the revision of an Application's sync that is running, failed or errored. Empty once one
+	// succeeds.
+	AttemptedRevision string
 }
 
 // Started is the operation one Request started, may have started (Unconfirmed), or read back from

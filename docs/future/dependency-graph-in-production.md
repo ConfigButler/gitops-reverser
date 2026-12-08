@@ -1,126 +1,280 @@
-# The dependency graph in production: implementation plan
+# The dependency graph in production
 
-Status: plan, 2026-12-06. Step 0 is built: the package draws the graph by pieces, and an update
-costs what its change reaches. Nothing on the production path uses the graph yet. The package is
-[internal/depgraph](../../internal/depgraph/graph.go), with the API, rules and evidence described
-in [Spike 2.0](spike-2-0-dependency-graph.md). Steps 1 to 6 are to be built.
+Status, 2026-12-08: every step is built, in one pull request. Every step 5 finding is fixed, and so
+is every finding of the reviews of steps 3 to 6, each with a test that fails without its fix. The
+pull request holds more files than the review bot reads, so steps 3 to 6 were reviewed by hand.
+[Before the merge](#before-the-merge) lists what changed for each finding, and [after the
+merge](#after-the-merge) the follow-ups.
+
+The package is [internal/depgraph](../../internal/depgraph/graph.go). Its API, rules and evidence
+are described in [Spike 2.0](spike-2-0-dependency-graph.md), and its costs in
+[the performance document](spike/dependency-graph-performance.md).
 
 ## The short answer
 
-Today six parts of the operator each answer a piece of one question, "what does this change
-reach?", with their own approximation: a path-prefix footprint, a hand-followed read scope, a
-per-folder fan-in count, a render of every root, a token heuristic, and "everything" for a push.
-The plan makes the dependency graph the one place that answers it, kept in memory per branch
-worker and updated by the pieces each change reaches. Each step puts the graph in charge of one
-decision and deletes the approximation it replaces in the same pull request. Tests, not a period
-of running both, decide whether a step is ready.
+Several parts of the operator each answered a piece of one question, "what does this change
+reach?", with their own approximation: a path-prefix footprint, a hand-followed read scope, two
+per-folder fan-in signals, a hand-listed set of generator inputs, a render of every root by the
+store and again by verification, a token heuristic, and "everything" for a push. The plan makes the
+dependency graph the one place that answers it, kept in memory per branch worker and updated by the
+pieces each change reaches. Each step puts the graph in charge of one decision and deletes the
+approximation it replaces in the same pull request. Tests decide whether a step is ready, not a
+period of running both.
 
-What the graph does not replace are the policies over its answers: the write jail, the fan-in
-refusal, same-object serialization, `concurrency: Serial`, CommitRequest holds, apply barriers,
-withheld fields and the replay after a rejected push. They stay, and ask the graph instead of
-their own models.
+The end state: no production code outside the graph decides what a change reaches, which files a
+build reads, which roots read a file, or what an applier applies, and only the graph's renderer
+renders.
 
-About 1,450 production lines go (see [what goes](#what-goes)), and five call sites that walk or
-render a folder again stop doing so. The graph package is about 4,500 lines, so the codebase does
-not shrink by much. What shrinks is the number of models of one question, and the number of
-windows and appliers serialized or disturbed without cause.
+What the graph does not replace are the policies over its answers (the write jail, the fan-in
+refusal, placement, same-object serialization, `concurrency: Serial`, CommitRequest holds, apply
+barriers, withheld fields and the replay after a rejected push) and observations of the cluster
+(field-manager ownership, the objects that apply a `GitRepository`). The policies stay and ask the
+graph. An observation a decision needs becomes an input to the graph.
+
+## Where it stands
+
+| Step | What the graph decides | State |
+| --- | --- | --- |
+| 0 | Nothing yet: the graph updates by pieces | Merged (#523) |
+| 1 | The writer's reads, the store's builds, fan-in | Built |
+| 2 | Which roots verification compares | Built |
+| 3 | Which windows depend on each other | Built |
+| 4 | Which deployers an applier binds | Built |
+| 5 | Which windows and appliers an incoming commit reaches | Built |
+| 6 | What a deployer substitutes, for the token fence | Built |
+
+Steps 1 to 6 are one pull request.
+
+## Before the merge
+
+### Windows and appliers
+
+Every step 5 finding is fixed, each pinned by a worker test in
+[incoming_test.go](../../internal/git/incoming_test.go) and, where a window model can draw the shape,
+by the model too. Each concerned one guarantee: a window is spared from an apply only when the apply
+cannot overwrite what the window holds.
+
+- **A flush looks again at a spared window when the publication changes the tree**
+  ([applier_claim.go](../../internal/git/applier_claim.go), `recheckSpared`). A rejected publication
+  replays onto a commit from outside, which can put a spared window's object in what the apply of
+  the new tip overwrites. The flush records the checkout's resets when it looks at the spared
+  windows, and looks again, for every due applier, whenever a reset happened since. It looks only
+  then, or for an applier newly due, so the spared windows are not planned again on every wake.
+- **A flush reads what the applier applied last** ([incoming.go](../../internal/git/incoming.go),
+  `flushScopeOf`). A pruning apply deletes what the applier applied last and the new tip no longer
+  holds, whichever commits came between. The flush's scope of an applier is what it applies in the
+  checkout's view, together with what it applies in each commit it may have applied last, read as
+  a candidate of the view from the diff between that commit and `HEAD`. Those commits are the one
+  its last successful apply reported, or, when the worker saw none end, the one the applier's own
+  status names, which both claims publish as `status.source.appliedRevision`. A commit not known, or
+  one the checkout does not hold (one seen only advertised, the clone being shallow), makes the scope
+  everything, and every window closes. So does an applier its claim reports it does not hold
+  (`InControl` not `True`): it applies on its own.
+- **After an apply that did not succeed, what the applier holds is not known until one does**
+  (`unsettled`, `claimUnsettled`). A failed operation may have applied part of a revision no status
+  names: Flux writes the inventory before the health checks and moves `lastAppliedRevision` only once
+  they pass, and it applies the artifact its source holds, which can be newer than the commit asked
+  for. Each failure can add to the inventory, which the next apply prunes from. So no finite list of
+  revisions is the scope. Every flush for that applier closes every window until an apply succeeds.
+  This happens when the worker sees an operation fail, after a restart whose recorded operation did
+  not succeed, and while the claim reads a failed or running operation
+  (`status.source.attemptedRevision`; for Argo CD, `appliedRevision` comes from `status.history`, so a
+  failed sync no longer displaces the last one that succeeded). A failed attempt of the commit the
+  worker saw applied leaves nothing else, and spares the windows as before.
+- **A flush looks again when what an applier's scope is read from changes** (`recheckSpared`,
+  `scopeInputs`). While a publication waits, the claim can read another applied revision, such as
+  one from an Argo CD sync started by hand, with no checkout reset. The flush keeps, per due
+  applier, what it read the scope from, and looks at the spared windows again when that changes.
+  The last look comes before the attempts go.
+- **An apply window guards every edit its commit does not hold**
+  ([apply_window.go](../../internal/git/apply_window.go), `judgeBeyondTargets`). The flush checks the
+  tip it sends, but the applier applies what its source holds when it reconciles, and a push from
+  outside in between can widen that over a spared window. An attempt's window records, from the
+  send, the edits of every open commit window and every edit decided after the flush mark, of every
+  `GitTarget`, and while it is open every live edit, of every `GitTarget`. A write by the applier's
+  managers alone over one of them is withheld, whichever folder the object is in, with a `Repair`
+  for that applier and for each applier that covers the object: Flux's field manager is every
+  `Kustomization`'s.
+- **A move that adds an object a window writes depends on the window**
+  ([window_touch.go](../../internal/git/window_touch.go), `writesDocumentOf`). A move that adds an
+  object at a path of its own in a window's folder touches a document the window does not, and the
+  window's create of that object becomes an edit of it. A change's touch carries the identity of the
+  object each changed document holds, and depends on a window that writes one of them in its
+  folder.
+- **The window pair model's reference reads the local commit.** An applier is affected when what it
+  deploys differs between the checkout and the replayed tip, not between the remote's two tips: the
+  local commit mirrors live edits the cluster runs, so a move the commit undoes or shadows changes
+  nothing there. The model's failures past 200 scenarios were each such a move. It passes at 400.
+
+- **The worker's reference model pushes removals from outside.** A push from outside now removes an
+  object as a person does: its file goes with its last document, and the file's `resources:` entry
+  with it. The two-target profile reaches a flush that closes a window only the tree applied last
+  holds at its default seeds, and requires it.
+- **A new file in a kustomize root whose `resources:` key is empty is registered.** Removing the last
+  entry by hand leaves `resources:` with no value, a YAML null; the writer skipped the entry and
+  committed the file unregistered, so kustomize never rendered it. The removals above found it. The
+  key is there, so the writer now treats it as an empty list
+  ([kustomization.go](../../internal/git/manifestedit/kustomization.go), `resourcesSequence`).
+
+### Steps 3, 4 and 6
+
+The review bot skips the pull request: it holds more files than its limit of 100. Two reviews by
+hand found these, each now fixed and pinned by a test:
+
+- **A binding is not proven past a failing build** (step 4,
+  [appliers.go](../../internal/depgraph/appliers.go), `feedingGaps`). A build that fails, such as
+  one over a remote base, puts its gap on the build that feeds the deployer, not on the deployer.
+  The binding looked complete and empty: `AppliesFolder` answered `NotApplied`, stalling a
+  `GitTarget` the applier does apply, and a flush spared windows the apply could overwrite. `Bind`
+  now counts the gaps of what feeds a bound deployer, up through its builds. A folder that holds
+  only a kustomization or bootstrap files has nothing to apply yet: no proven "no" there either.
+  Scenario `applier-bindings/bound-applier-whose-build-fails` and two faults.
+- **A write that cannot be planned touches its folder as a resync does** (step 3,
+  `coarseWriteTouch`). The coarse touch of a write planned before the checkout holds every decided
+  write left out what the folder's builds read outside it, and the write's own objects, so it was
+  narrower than the plan it stood for: an edit of a base another `GitTarget`'s overlay renders, or
+  a second write of the same object, was called independent of it.
+- **An empty commit for `CommitEmpty` changes no file.** It kept the bootstrap files a write would
+  bring, which its window's plan did not list: the check before commit refused it and the worker
+  fell back to one window at a time.
+- **A withheld apply over another folder's edit keeps what the edit was**
+  ([withheld_fields.go](../../internal/git/withheld_fields.go), `editRecorded`). The edit's
+  accepted version was dropped while no applier covering its folder had a window open, so the
+  fields the apply reverted were not recorded, and the next edit of the object carried them into
+  Git. The worker test follows the object through a second edit and its publication.
+- **A flush reads both the commit the worker saw applied and the one the claim reports**
+  (`lastApplies`). An applier can apply a revision nobody asked this worker for, such as an Argo CD
+  sync started by hand, with automated sync still off.
+- **A substitution is predicted only from a deployer the `GitTarget`'s claim binds** (step 6,
+  [substitution_fence.go](../../internal/git/substitution_fence.go)). Without one, the tree cannot
+  say which deployer runs in the `GitTarget`'s cluster: one only the cluster holds, or another
+  cluster's declaration, may substitute another value, and a live edit equal to the tree's
+  prediction would be lost. A typed value (`replicas: 3` from `${REPLICAS}`) can be the
+  substitution. A write that keeps a substituted token is verified against a render that keeps it,
+  so a folder with a kustomization of its own accepts it. A number matches only exactly: two
+  integers compare as integers, and an integer and a float compare only up to 2^53, past which a
+  float64 cannot tell adjacent integers apart.
+
+## After the merge
+
+- **Source ignores.** source-controller leaves `**/.sops.yaml` out of an artifact by default
+  (`sourceignore.ExcludeExtra`), and a `GitRepository`'s `spec.ignore` or a `.sourceignore` file can
+  change what it leaves out. Neither the graph nor the output model reads source ignores, so a
+  `.sops.yaml` in a folder Flux generates a kustomization for is a document Flux cannot decode, the
+  generated build is a gap, and an encrypted `GitTarget` applied that way gets the coarse answer of
+  every step. Model the defaults, `.sourceignore` and the `spec.ignore` of a `GitRepository` the
+  tree declares, in the output model first, then in the graph. A `GitRepository` the tree does not
+  declare stays a cluster input, and a gap. The step 5 e2e spec encrypts nothing until then.
+- **A no-op edit committed over a commit from outside.** This is older than this pull request. The
+  worker refuses to replay a write that changes nothing onto a newer remote commit, but a write
+  decided while the checkout lagged a push, and first committed after a fetch, commits its stale
+  value over the push. The worker's reference model mirrors this behavior today, which records the
+  bug but does not show it is safe. Fix it in its own pull request, move the reference model to the
+  intended behavior, and keep a regression case.
+- **A memory budget per worker.** A known limitation until then: retained memory is about 37 KB per
+  file, and a build peaks at about twice that. A 20,000-file repository does not fit a 1 GiB pod:
+  with `GOMEMLIMIT=921MiB` its build peaks at 1,181 MB, and the soft limit does not change that.
+  Three workers starting together on it peak at 4.2 GB. Set a budget per worker from these figures,
+  and stagger fresh builds.
+- **A deployer edit at 20,000 files takes 5.3 s** on the worker goroutine: it renders the cluster
+  root again, and every event waits for it.
+- **Comparing the index with the view is linear** in the index: 11 ms at 20,000 files, at every
+  catch-up, even when nothing changed.
+- **`planCandidate` has no production caller.** It builds a whole graph from its files, without
+  the worker's options. Move it to the tests that use it.
+- **The onboarding scan** (`reachedResourceFilesFrom` in
+  [scan_repo.go](../../internal/manifestanalyzer/scan_repo.go)) serves the repository discovery
+  command, not the operator, and still walks kustomizations on its own.
+- **Edit destinations:** where an edit to a base that two or more roots read should go instead of
+  being refused ([edit destinations](spike/dependency-graph-edit-destinations.md)).
+- **A generated ConfigMap's input** (`configMapGenerator`) keeps the old token fence: the graph has
+  no document for a generated object to ask about.
+- **Substitution observed from a cluster:** a `substituteFrom` source stays outside the supported
+  subset.
 
 ## Decisions
 
 1. **The graph leads, with no shadow phase and no feature flag.** Where the graph answers a
-   dependency question, the code that approximated that answer goes in the same pull request.
+   dependency question, the code that approximated the answer goes in the same pull request.
    Running both would put two implementations on the write path for evidence that cannot decide
    the question: agreement with today's conservative answer does not prove a selective answer
-   safe. The evidence that can (the output model, the window model, the faults) runs before merge.
-2. **One graph per branch worker, in memory, updated by pieces.** A view is immutable: an update
+   safe. The evidence that can decide it (the output model, the window model, the faults) runs
+   before the merge.
+2. **One graph per branch worker, in memory, updated by pieces.** A graph is immutable: an update
    returns a new one that shares what the change left alone, and costs what the change reaches, not
-   what the repository holds. With the graph on the write path from the first step,
-   every commit pays for an update, so this was step 0 and not an optimization for later: a
-   whole-graph update cost more than today's render check for a narrow `GitTarget`. A value edit
-   now takes 4 ms at any size of repository
-   ([measurements](spike/dependency-graph-performance.md#the-answer)).
-3. **A view is identified by its Git tree and its interpretation inputs, and caught up on demand.**
-   Every worker transition ends with the checkout on some tree. If a decision asks for the view of
-   the tree it runs on, and the graph diffs from the tree it holds, no transition needs a hook, and
-   a forgotten transition cannot leave a stale view. A rollback is a diff back to a tree the
-   previous view already describes. The interpretation inputs are the `GitTarget`s, the self URLs
-   and the applier bindings; a Git-only update never makes an unobserved cluster input known.
+   what the repository holds. A value edit takes 4 to 10 ms from 10 to 2,222 apps
+   ([measurements](spike/dependency-graph-performance.md#results)).
+3. **The view is the tree the next commit records, caught up on demand.** The worker's view is its
+   index, compared by blob with the graph it holds whenever a decision asks for it, so no
+   transition needs a hook and a forgotten transition cannot leave a stale view. The graph's options
+   (the worker's `GitTarget`s, its self URLs and the observed appliers) are given at every catch-up;
+   a change of them redraws only what they decide. A Git-only update never makes an unobserved
+   cluster input known.
 4. **Trees change the graph; events change intent.** A live event updates a window's plan. The
-   graph moves only when a tree is committed or fetched. A planned write gets a candidate view of
-   its own until its commit lands.
-5. **The writer reads the tree through the graph, and a window's touch set is its plan.** No folder
-   walk and no scratch directory: planning a window is an in-memory operation over the view the
-   graph describes, and its output is the exact set of files and documents the commit will change.
-   One definition of what a window touches replaces a mapping from events to nodes that would have
-   to agree with planning.
+   graph moves only when a tree is staged, committed or fetched. A planned write is a candidate
+   graph of its own.
+5. **The writer reads the tree through the graph, and a window's touch is its plan.** Planning a
+   window is an in-memory operation over the view, and its output is the exact set of files and
+   documents the commit will change. One definition of what a window touches replaces a mapping
+   from events to nodes that would have to agree with planning.
 6. **A gap is an answer.** Where the graph runs out of evidence it says so, and that one decision
-   takes today's conservative branch: serialize, render every root, close every window. This is
-   the graph's own "I cannot prove this", not a second system running beside it.
-7. **Only the worker goroutine builds, updates and renders.** No asynchronous builds: with a single
-   owner and incremental updates there is nothing to hand off. `TreeRenderer` is not safe for
-   concurrent use, and does not need to be. A finished view is immutable, so a view the worker
-   publishes may be read on another goroutine, as the
-   [GUI queries](spike/dependency-graph-edit-destinations.md#graph-queries-for-a-gui) propose; a query
-   that renders goes through the worker's queue.
+   takes its coarsest answer: serialize, compare every root of the `GitTarget`, close every
+   window, affect every applier. The coarsest answer comes from the same code over the same view,
+   with the touch or the root set widened; no old function is kept for it. A shape the graph does
+   not model costs precision, never correctness.
+7. **Only the worker goroutine builds, updates and renders.** `TreeRenderer` is not safe for
+   concurrent use and does not need to be. A finished graph is immutable, so a published view may
+   be read on another goroutine; a query that renders goes through the worker's queue.
+8. **One renderer.** The view's `TreeRenderer` is the only code that runs kustomize on the write
+   path.
+9. **One pull request.** The steps were built in two, split where the graph's inputs change: Git
+   alone for steps 1 and 2, the cluster for steps 3 to 6. Kept apart, every fix to the first had to
+   be merged into the second, and the second was too large for the review bot to read on its own
+   either; one pull request merges both halves together.
 
 ## The graph in the worker
 
-### One view per tree
+### The view
 
-```go
-// graphView is the dependency graph of one Git tree, as the worker interprets it. It is
-// immutable: an update returns a new view that shares the fragments the change left alone.
-type graphView struct {
-    tree   plumbing.Hash   // the tree the view describes
-    interp string          // digest of the GitTargets, self URLs and applier bindings it was built under
-    graph  *depgraph.Graph
-}
-```
+[tree_view.go](../../internal/git/tree_view.go) holds the view: the graph of one tree, the tree's
+symlinks and submodules (links, never content), and the files whose Git path the graph cannot hold
+(a path with a backslash).
 
-The branch worker's event loop holds the current view and the one before it. A decision calls
-`l.view()`, which:
+`checkoutView` makes the view of the checkout's index, which holds `HEAD`'s tree and whatever a
+write has staged since: a folder's bootstrap files, another folder's flush in the same write. It
+walks the index entries, hands the graph every file whose blob differs from the one it holds (and
+every file it holds that the index no longer does), and applies them as one update. The graph reads
+a changed file's content from the object store by its blob. A merge conflict in the index is an
+error. After a commit, `takeCommittedView` installs the graph the write already built, so the next
+catch-up starts from it and the renderer is not built again.
 
-1. reads the tree of `HEAD`. A dirty worktree has no tree to name, and today's code already
-   refuses to prove anything on one (`unknownEverywhere` while `worktreeDirty`); that stays.
-2. returns the current view when its tree and interpretation digest match;
-3. swaps in the previous view when that one matches, which is what a rollback or a refused replay
-   produces;
-4. otherwise diffs the current view's tree against `HEAD`'s with `object.DiffTree`, which skips
-   every subtree whose hash is equal, and applies that delta;
-5. applies an interpretation change as an options delta: a `GitTarget` added, removed or moved
-   replaces target fragments; a change of self URLs or bindings rebuilds the deployer fragments.
+The view is built from scratch on the worker goroutine before the worker's first decision. Nothing
+is persisted; restart recovery stays in memory.
 
-The worker's other trees are views derived the same way and not installed:
+### Candidates
 
-- **Remote basis:** the tree of the last fetched remote tip. Incoming changes are the diff between
-  the previous remote basis and a newly fetched one, which keeps the worker's own unpushed commits
-  out of them.
-- **Candidate:** a planned write. `Apply(delta)` applies the plan's buffers as a delta. The
-  candidate answers verification and admission. When the commit lands, its tree is the
-  candidate's tree, and the candidate becomes the current view without another diff. The graphs a
-  worker builds share one renderer, which follows the lineage: a second candidate from the same
-  view builds a renderer of its own.
+`Graph.Candidate` applies a plan's files to a view and leaves the renderer with the view, so twenty
+open windows do not build twenty renderers. A window's touch, the check before commit, a
+re-entering object and an incoming commit each use a candidate.
 
-The view is built from scratch on the worker goroutine before the worker's first decision. Restart
-recovery stays in memory, as decided for the rest of the worker; nothing is persisted.
+An incoming commit is read over the checkout's view, not over a view of the remote's tree: each
+side of the move is a candidate of the checkout's view with the move's paths as that side holds
+them. Windows are planned over the checkout too, so their touches and the move's name the same
+nodes.
 
-### One invariant instead of a hook per transition
+### One invariant
 
 **Whenever a decision uses the graph, the view's tree is the tree the decision is about.** For a
-decision on the checkout that is `HEAD`'s tree; for an incoming commit it is the fetched tree; for a
-candidate it is the planned tree. The worker tests drive every transition (commit, failed commit,
-batch rollback, refused replay, push, rejected push, fetch and reset, force-push, deleted branch,
-parent switch, idle refresh, configuration change, observation, worker replacement) and assert
-this at each decision. Nothing is cached past the identity check.
+decision on the checkout that is the index; for a planned write it is the candidate; for an
+incoming commit it is each side of the move. The catch-up compares the whole index at every call,
+so the invariant holds without a hook per transition.
 
 ### Updating by pieces
 
-Built in step 0; [the performance document](spike/dependency-graph-performance.md#how-an-update-takes-pieces-over)
-describes the mechanism and its cost. In short:
+Built in step 0 ([how an update takes pieces over](spike/dependency-graph-performance.md#how-an-update-takes-pieces-over)):
 
-- **Input:** the changed paths, each with its new content or the blob that holds it (`FileChange`). A
-  change to the blob a file already holds is no change; the graph reads the content of a changed
-  file through `Options.Read`.
+- **Input:** the changed paths, each with its new content or the blob that holds it (`FileChange`).
+  A change to the blob a file already holds is no change.
 - **Pieces:** a file, one document, a kustomization, a build, one rendered object, a deployer
   instance, one object it applies, a `GitTarget`, and the derived routing and gaps each own what
   they draw. A node or edge two pieces draw stays while one of them does.
@@ -128,302 +282,491 @@ describes the mechanism and its cost. In short:
   included. An update draws again the pieces that read a token whose value changed.
 - **Renderer:** `TreeRenderer.Update` parses again only the kustomizations a change touches and
   patches its prepared filesystems.
-- **Options:** `WithOptions` draws again what the `GitTarget`s or self URLs decide.
+- **Options:** `WithOptions` draws again what the `GitTarget`s, self URLs or appliers decide.
 - **No sort on update.** `Nodes`, `Edges` and `Gaps` sort when a caller exports them.
 
 `New` is an update from the empty graph, so the reference and the incremental path share one
-builder. The tests that hold them equal are an update against a fresh build over the same tree.
+builder.
 
-## Implementation plan
+## The steps
 
-Each step is one pull request. Each lists what it adds, what it deletes, and the tests that must
-pass before it merges. `task lint`, `task test` and a green e2e run in CI apply to all of them.
+Each step is one commit or a few, and passes `task lint` and `task test` on its own, so a pull
+request reads step by step. A green e2e run in CI gates the pull request.
 
 ### Step 0: finish the package
 
-Built (pull request #523). No production caller yet.
+Merged (#523).
 
-Delivered:
-
-- **Drawing by pieces**, with recorded inputs, persistent maps and the renderer patched in place
-  ([updating by pieces](#updating-by-pieces)). `Apply` keeps its signature.
+- **Drawing by pieces**, with recorded inputs, persistent maps and the renderer patched in place.
 - **Content on demand:** a `FileChange` names a blob instead of carrying bytes, and `Empty(opts)` is
-  the graph a caller applies a Git tree's entries to. A blob that could not be read is a gap at
-  its file, and a change naming it again reads it again.
+  the graph a caller applies a Git tree's entries to. A blob that could not be read is a gap at its
+  file, and a change naming it again reads it again.
 - **An options delta:** `WithOptions`, which also hands the graph a new reader.
 - **References that do not depend on run order:** a lookup by kind and name resolves among the
-  documents and the objects render targets produce, never among what a deployer renders for
-  itself. No golden changed.
-- **Faults for the piece-wise builder:** a lookup that missed, a directory listing, a node or edge
-  two pieces share, an input that changed value, and the renderer's one tree-wide decision
-  (whether a rename chain anywhere stops it attributing image names). Each is caught by a
-  described scenario.
-- **A flatness test on drawing:** the nodes and edges an update draws are equal at 10 and 100
-  apps for a value edit, a deployer edit and a new file.
+  documents and the objects render targets produce, never among what a deployer renders for itself.
+- **A flatness test:** the nodes and edges an update draws are equal at 10 and 100 apps for a value
+  edit, a deployer edit and a new file.
 - **A race test:** reading a graph while `Apply` builds the next one leaves the first unchanged.
 
-Gate, met: `Apply` equals `New` after every commit of the 82 described scenarios, of 2,000
-generated sequences, and of the 1,941 corpus mutations; the output model covers every changed
-output; all 39 faults are caught.
+Gate, met: `Apply` equals `New` after every commit of the 82 described scenarios, of 2,000 generated
+sequences and of the 1,941 corpus mutations; the output model covers every changed output; all 39
+faults are caught.
 
 ### Step 1: the worker owns the graph, and the writer reads through it
 
-This is the step that removes the repeated folder walks.
+Built.
 
-Adds:
+Delivered:
 
-- `graphView` in `branchWorkerEventLoop`, built before the first decision and caught up by
-  `l.view()`.
-- `planBatch` takes its scope from the view: the files under `spec.path`, filtered by
-  `.gittargetignore`, plus `ReadScope(target)`. `renderBase` and `writeSubdir` are computed from
-  that set as today. A symlink is refused from the tree entry's mode, which Git records.
-- The `ManifestStore` for a `GitTarget` is kept on the view, keyed by the blob hashes of its scope,
-  so the layout rescan in `refresh.go` and both scans of a resync use the one built for the flush.
-- Fan-in counts from `RenderRootsReading`. The refusal (`fanInPrecondition`) is unchanged. An
-  incomplete answer counts as more than one.
+- **The worker's view is its index** ([the view](#the-view)).
+- **The scan comes from the view.** `scanRenderScope` lists the files under `spec.path` from the
+  view, classified by `ClassifyEntry` as before, and adds what the folder's builds read outside it,
+  as kustomize recorded it. The builds are those the store renders: the folder's own render targets,
+  which the view holds when they are render targets of the tree, and builds made once otherwise (a
+  folder under a base another folder's overlay reads).
+- **One renderer for the store.** The `ManifestStore` takes its builds through `WithBuilds`, from
+  the view's renderer, anchored at `renderBase`. A re-entering object (`stagedRender`) builds over a
+  candidate.
+- **Fan-in from the graph.** `fanInPrecondition` asks `RenderRootsReading` over the whole tree,
+  before the batch and in the tree the batch would commit, so a kustomization the batch creates or an
+  entry it adds counts. An incomplete answer counts as more than one. It is incomplete only when a
+  failing root may read the file: its kustomizations name the file or a folder it will be in, one of
+  them cannot be parsed, or one names a generator, transformer or validator configuration or a Helm
+  chart, whose own reads the graph does not list. A plain rule (any failing root anywhere) would
+  refuse every write in a repository holding one remote base.
+- **A build that reads an ignored file fails**, naming it: the scan leaves out what
+  `.gittargetignore` excludes, and the store's builds read the whole tree, so they must agree. The
+  graph still holds the ignored file's content, so a build that reads it counts as a reader; "never
+  read" means never scanned, planned or written.
+- **Image names are attributed per build**, from the `images:` entries of the kustomizations the
+  build reads, so a rename chain in another folder no longer stops this folder's attribution.
+- **Memory linear in the repository.** Measuring 2,000 and 20,000 files found two quadratics: a long
+  input value kept whole (now its digest), and an edge list copied for every new edge (now inserted
+  in place). Before the fixes 20,000 files did not build in 12 GiB.
+- **The manager keeps its heap under 90% of the container's memory limit** (`GOMEMLIMIT`, from the
+  downward API).
+- **The store is kept on the view** ([store_cache.go](../../internal/git/store_cache.go)). A
+  worker's views share one store per folder, keyed by a digest of everything the store reads: the
+  folder's files by content, the files its builds read outside it, the files of every directory
+  they looked into, its links, the declared namespace, and the type mapping with its revision. A
+  write elsewhere keeps the store; a folder whose build fails, or a mapping that cannot say when
+  its answers change, builds it for every batch.
+- **Every view update is timed:** `git_view_update_duration_seconds`, `update` being `fresh` for a
+  worker's first view and `incremental` for each catch-up
+  ([interpreting metrics](../interpreting-metrics.md)).
+- **Review fixes.** A failing root that names a base may read the base's own `kustomization.yaml`,
+  so an edit to it is refused while that root fails (fault `own-kustomization-unread`). A build
+  that reads a file under an ignored folder fails, whatever a negation of the file's own path says.
+  A file the graph cannot hold is asked about the ignore rules before it is called foreign.
 
-Deletes:
+Deleted: the read-scope walk and its disk helpers (`resolveReadScope`, `reachableTargets`,
+`scanWorktreeSubtree`, `loadWorktreeGitTargetIgnore`), the hand-listed references
+`KustomizationBuildRefs` and `KustomizationGeneratorInputs`, both fan-in signals
+(`ReachedByMultipleRenderRoots` with `renderRootFanIn`, and `OverridesAmbiguousAt`), the render loop
+of `renderChains`, `manifestanalyzer/render_scope.go`, and the scratch directory of
+`planCandidate`.
 
-- The read-scope walk in [render_scope.go](../../internal/git/render_scope.go): `scanRenderScope`,
-  `resolveReadScope`, `reachableTargets` and the disk helpers they use (about 330 of 404 lines).
-  The graph's recorded reads replace a hand-followed `resources` and `patches` graph; they also
-  cover `components`, `configurations`, generators and replacements, which the walk does not
-  follow.
-- `ReachedByMultipleRenderRoots` and `renderRootFanIn`
-  ([render_scope.go](../../internal/manifestanalyzer/render_scope.go), about 45 lines).
-- The scratch directory of `planCandidate` and `materializeTree`: a candidate is planned over the
-  view in memory.
+Kept: `AttachGeneratorInputs`, which decides which read file is a generator input from the store's
+own model of its generators (the entries the writer writes through); and the ambiguity diagnostic,
+which says the store routes no edit through two disagreeing chains, a fact about routing rather
+than a fan-in count.
 
-Behavior change: the fan-in count now sees render roots in every `GitTarget`. With one target per
-overlay, a base outside the overlay's folder is already read-only by the write jail, so nothing
-changes there. What changes is a base inside one target's folder that another target's overlay
-also reads: an in-place edit of it is now refused, where today only the footprint's "unknown
-everywhere" keeps the two targets apart. The pull request says so; there are no users to
-migrate. Where such an edit should go instead is the subject of
-[edit destinations](spike/dependency-graph-edit-destinations.md). Its proposal of a separate
-`GitTarget` for a base does not lower this count: the overlays still read the base, so a global
-count keeps refusing the write. Whether an explicit shared edit is governed by a policy of its own
-is an open decision, recorded there; this step does not depend on it.
-
-Gate: the existing plan, resync, refresh and render-root-scoping tests pass unchanged except for
-the cross-target fan-in case, which gets a test of its own. The corpus layout tests produce the
-same scans.
+Behavior change: the fan-in count sees render roots in every `GitTarget`. A base that two or more
+render roots read, wherever they are, is no longer edited in place. A base one overlay elsewhere
+reads keeps a fan-in of one and is edited through. A reference that escapes the repository, goes
+through a symlink or names a remote base is refused by the failing build, not by a walk.
 
 ### Step 2: verification through `Settle`
 
-Adds:
+Built. Two choices go past the specification below:
 
-- `renderPrecondition` builds the candidate view from the plan's buffers and calls
-  `Settle(changed, view, candidate)`. The roots to compare are the union of two sets: the roots
-  that render an object a governed write intent names, and the roots that render a reached object.
-  `compareRoot` compares those roots' renders, which both views already hold, against the write
+- **Every checked intent, not only a governed one, brings its roots.** A root that renders an
+  object any intent with a desired object or a removal names is compared. An ungoverned write is
+  shadowed the same way: a label the build stamps back renders unchanged, and only the intent's
+  root refuses it (`TestPlanFlush_RefusesAChangeToABuildSuppliedField`). An unchecked intent (a
+  field patch, a sensitive document) has nothing to compare, and brings no root.
+- **A root the graph holds no render of is always compared.** The graph draws the builds of render
+  targets and of the folders deployers apply. A `GitTarget` folder that only another folder's
+  overlay includes is built when asked, and no query can say what a write does to its render.
+
+The graph answers with `RootsSettled` (the builds of the rendered objects `Settle` reaches, and of
+any change to a render target's status) and `HoldsRender`. `VerifyBatchRenders` takes the store's
+`Builds` for both trees, from the view and the candidate, and a `Reached` predicate; nil compares
+every root. Fault `settled-roots-ignore-gaps` breaks the gap rule, and a fallback case catches it.
+`TestRenderPrecondition_RefusesAnEditTheOverlayShadows` refuses an edit the overlay's patch
+shadows, with `Settle` reaching no root, and fails with the wrong reason ("no render root renders
+it") when the intent's roots are not compared. The corpus coverage test requires every changed
+rendered output to be in a root `RootsSettled` names, or the answer to be incomplete.
+
+Specified:
+
+- `renderPrecondition` builds the candidate from the plan's files and calls
+  `Settle(changed, view, candidate)`. The roots to compare are the union of two sets: the roots that
+  render an object a governed write intent names, and the roots that render a reached object.
+  `compareRoot` compares those roots' renders, which both graphs already hold, against the write
   intents.
 - The intent-bearing roots are compared even when `Settle` stops early. An unchanged render is
   exactly what an overlay that shadows the edited field produces: the commit changes nothing the
   cluster sees, and today's check refuses it because the intended value is not in the render.
   Selecting roots from reached objects alone would let that write through. An intent whose object
   no root renders keeps today's refusal.
-- A gap reached compares every root of the `GitTarget`, as today, still from the views' renders.
+- A gap reached compares every root of the `GitTarget`, as today, still from the graphs' renders.
 
 Deletes:
 
-- The loop over every render target in `VerifyBatchRenders`, and its `renderRoot` calls, which
-  parse and write the whole scan once per root. This is the cost that grows with the square of
-  the folder ([measurements](spike/dependency-graph-performance.md#against-todays-write-path)).
+- The loop over every render target in `VerifyBatchRenders`
+  ([render_verify.go](../../internal/manifestanalyzer/render_verify.go)) and its `renderRoot` calls,
+  which parse and write the whole scan once per root
+  ([measurements](spike/dependency-graph-performance.md#against-the-write-path-before-step-2)).
+- `renderRoot` in [kustomize_render.go](../../internal/manifestanalyzer/kustomize_render.go).
+  `RenderedView`, its only other caller and used only by the window pair tests, moves to those tests
+  and renders through a `TreeRenderer`.
 
-Gate: the `render_verify` unit tests with the new inputs; every write intent that is governed
-is found in a compared root; the corpus coverage test shows every output a mutation changes is
-in a compared root; a scenario where an overlay shadows the edited field is refused, with `Settle`
-reaching nothing past the unchanged render.
+Gate, met: the `render_verify` unit tests with the new inputs; every governed write intent is found in a
+compared root; the corpus coverage test shows every output a mutation changes is in a compared root;
+a scenario where an overlay shadows the edited field is refused, with `Settle` reaching nothing past
+the unchanged render.
 
 ### Step 3: window admission from the graph
 
-Adds:
+Built.
 
-- **A window's touch set** is the changed nodes of its plan over the current view, plus the
-  identities of its events, so a no-op intent still counts (as decided in #505).
-- **Two windows are independent** when neither reaches what the other touches, over the current
-  view and each candidate. Same-object serialization and `concurrency: Serial` apply first, as
-  today.
-- **The check before commit** compares the commit's delta with the window's planned delta over the
-  same view. A difference closes the window into the conservative path, as a footprint violation
-  does today.
-- **A close reason names the chain** (`Explain`) instead of `unproven_footprint`.
+Delivered:
 
-Deletes:
+- **One definition of what a write touches** ([window_touch.go](../../internal/git/window_touch.go)).
+  A window's touch is its plan, made in memory over the view as its commit makes it, the folder's
+  missing bootstrap files included. It touches the nodes the plan changes, the identities of its
+  events, and the documents and rendered objects of the objects they name, so a no-op intent still
+  counts (#505). It reads its `GitTarget`. It reaches what `Settle` reaches from the changed nodes
+  over the view and the plan's candidate. A directory's membership and subtree are reached, never
+  touched: two writes that each add a file of their own change nothing in common.
+- **Two windows are independent** when neither reaches what the other touches or reads. A node both
+  change closes with `path_conflict`; a reach closes with `reaches`, and the log names the chain
+  `Explain` gives; a gap closes with `reach_unknown`. Same-object serialization and
+  `concurrency: Serial` apply first. Every plan is made before any window closes: the write alone,
+  the write with each window it may join, and every open window planned on an older revision.
+- **The check before commit** ([commit_plan_check.go](../../internal/git/commit_plan_check.go))
+  plans the closing window again over the view of the tree its first commit is made on, and compares
+  the files the commit stages with the files the plan changes, both ways. A difference refuses the
+  commit, holds one window at a time from then on, and asks for a resync (`plan_fallback`).
+- **A resync** touches every file and document of its `GitTarget`'s folder, reads its read scope and
+  reaches its `GitTarget`. `closeWindowsBeforeResync` keeps open the windows of other `GitTarget`s
+  that do not depend on it.
+- **The coarse answers.** A write planned while the checkout does not hold every decided write, or
+  that the writer refuses, takes a resync's touch of its folder, what its builds read outside it
+  included, with the write's own objects, and depends on every other window of its `GitTarget`
+  (`reach_unknown`). A `GitTarget` or checkout that cannot be read depends on
+  everything.
+- **In the graph:** `Options.Targets` names the worker's `GitTarget`s; without them every file a
+  `GitTarget` writes is a gap. A `GitTarget` reads its root `.gittargetignore` and the kustomization
+  files at and under its folder, not its folder's membership. `NodesUnder` lists a folder's nodes,
+  for a resync's touch.
 
-- [footprint.go](../../internal/git/footprint.go) almost entirely (about 600 of 693 lines):
-  `footprint`, `footprintIndex`, the per-target index rebuilt after every own commit,
-  `proveBeforeCommit`'s staged-path check.
-- The proof half of [window_admission.go](../../internal/git/window_admission.go) (about 150 of
-  300 lines): reproving, overlap reasons from path prefixes.
+Deleted: `footprint.go` (702 lines) and the proof half of
+[window_admission.go](../../internal/git/window_admission.go) (147 lines: `reprove`,
+`reproveWindows`, `extendedFootprint`, `windowsApartFromResync`, `overlapCloseReason`). The close
+reasons `UnprovenFootprint` and `FootprintFallback` became `Reaches`, `ReachUnknown` and
+`PlanFallback`.
 
-Gate:
+Deviations, each with its reason:
 
-- The window model (`window_pair_model_test.go`) runs in the regular suite with more scenarios:
-  sets of windows the graph calls pairwise independent compose in every close order, and no pair
-  the reference calls dependent is skipped.
-- `window_admission_test.go` keeps its cases. The ones that expect `unproven_footprint` for two
-  documents of one file (G1), for two files under one kustomization (G2), and for an overlay
-  window beside a window in a folder the overlay does not read, now expect concurrent windows. An
-  overlay window and a window on the base it reads stay serialized.
-- The concurrent-authors e2e specs are updated the same way.
-- Planning cost: an in-memory plan per open window per commit, measured at 100 resources.
+- **A `GitTarget` does not read its folder's membership.** Were the folder an input of the
+  `GitTarget`, which every window reads, each create and delete would depend on every window of its
+  `GitTarget`, and two Deployments created in one folder (the concurrent-authors e2e flagship) would
+  be serial. What changes how the writer reads the folder is the ignore file and the kustomizations,
+  and the target reads exactly those.
+- **A touch reads as well as touches.** Every window reads its `GitTarget`; were that a touch, any
+  two windows of one `GitTarget` would close each other.
+- **The coarse answer is the folder, not everything,** while the checkout does not hold every
+  decided write: the writer refuses a write that escapes `spec.path`, and `GitTarget`s never nest.
+- **The check compares paths, not bytes:** an encrypted file is new bytes on every write.
+- **The chain is in the log line, not on the `CommitWindow`.**
+
+Gate, met: the window pair model ([window_pair_model_test.go](../../internal/git/window_pair_model_test.go))
+asks the production query; at 200 scenarios it skips 677 of 855 pairs, none the reference calls
+dependent, and all 241 sets of three or more windows it skips compose in every close order. The
+cases of `window_admission_test.go` hold. The worker's reference model
+([window_model_test.go](../../internal/git/window_model_test.go)) passes every profile. The
+concurrent-authors e2e overlay spec expects `Reaches`. Planning costs 4 ms per open window per
+commit for 100 resources in plain files and 16 ms under one kustomization, whatever the size of the
+repository ([measurements](spike/dependency-graph-performance.md#window-admission)).
 
 ### Step 4: the applier binding is checked
 
-Adds:
+Built.
 
-- A `GitTarget` whose applier claim names an applier that does not apply its folder gets a condition. The
-  graph's `applies` and `controls-discovery` edges say what each applier applies.
-- Deployers bind through `FluxClaim` and `ArgoCDClaim`, not through URLs and the nearest
-  candidate in the tree. Sparing a window in step 5 needs evidence of which applier applies what,
-  and nearest-file resolution is a heuristic: the spike's tests found two places where it and the
-  output model resolve the same name differently (a bootstrap's source in a tree with two
-  clusters, and a self-applied copy whose source moved namespace with it). Until bindings are
-  claims, an applier the graph cannot bind is never narrowed.
-- Actual substitution observations from a cluster stay outside the supported subset until they
-  are modeled: a binding says which deployer applies a folder, not what the cluster's
-  `substituteFrom` sources hold.
+Delivered:
 
-Deletes: [flux_applied_by.go](../../internal/applier/flux_applied_by.go) narrows to the appliers
-that apply the same folder; the rest of its listing goes.
+- **Observed appliers are an option of the graph** (`Options.Appliers`), listed at each catch-up
+  ([applier_binding.go](../../internal/git/applier_binding.go)): the applier each claim of the
+  branch's `GitTarget`s holds, when the claim observed it applying this repository and branch, and
+  every object a `FluxClaim` lists in `status.source.alsoAppliedBy`, which no claim holds.
+- **An applier binds the deployers the tree declares for it** by kind, namespace and name, and by the
+  path the claim observed (`status.source.path`, new on both claims). A bound deployer reads this
+  tree whatever URL its source spells. `Bind` is incomplete when the tree declares no deployer for
+  the applier or a bound deployer carries a gap.
+- **The binding is checked.** `AppliesFolder` says whether an applier applies what a `GitTarget`
+  writes. A proven no makes `ApplierClaimReady` `False`, reason `PathNotApplied`, stalled, naming the
+  deployers that do apply the folder; an unknown answer leaves the condition as the cluster checks
+  set it, with the reason in its message.
+- **References without the nearest candidate.** A reference resolves to its one candidate, to the one
+  in the deployer's deployment context, or to any of several of equal content. Any other choice is a
+  gap, with every candidate an input.
 
-Gate: scenarios with a claim naming the wrong `Kustomization`, a renamed one, and one the
-tree does not hold.
+Deleted: the nearest-candidate choice of `objectRef` (`sharedDirDepth`, 20 lines).
+
+Deviations, each with its reason:
+
+- **The claims publish the path:** the common Flux layout declares `flux-system/apps` once per
+  cluster root, so kind, namespace and name alone would bind every declaration of the name.
+- **No new condition type:** a wrong folder is stalled for the same reason a wrong branch is.
+- **The deployment context replaces lookup by kind and name,** which made every per-cluster
+  `GitRepository` ambiguous. Over the corpus it costs a little precision (exact `Reach` answers from
+  323 to 317 of 1,941 mutations) and misses nothing.
+
+Gate, met: scenarios in [applier-bindings](../../internal/depgraph/testdata/scenarios/applier-bindings)
+for a claim naming the wrong `Kustomization`, a renamed one, one the tree does not hold, an unheld
+applier of the same `GitRepository`, two clusters told apart by path and a source under another URL,
+and in `flux-bootstrap` for a source two clusters declare differently. Five faults, each caught.
 
 ### Step 5: incoming commits and appliers
 
-Adds:
+Built. The review's findings are fixed ([before the merge](#windows-and-appliers)).
 
-- **Inspection without reset.** Today `handleRefreshRequest` skips a busy checkout. A push hint on
-  a busy checkout now fetches the remote objects and reads the new tip's tree, without resetting
-  the worktree or local commits. The incoming delta is the diff between the previous remote basis
-  and the new tip. A coalesced hint covering several commits is one delta.
-- **Affected appliers.** The deployers the incoming delta reaches, mapped to the `FluxClaim` and
-  `ArgoCDClaim` that name them. Each affected applier's **apply scope** is everything it applies
-  (`AppliedBy`), not only what changed: a commit to app A can trigger an applier that also applies
-  app B, and reapplying B's unchanged Git output overwrites B's uncommitted live edits.
-- **Scoped closes.** A window closes for the push when its touch set meets an affected applier's
-  apply scope, or when the incoming delta reaches what it touches. Other windows stay open.
-- **Scoped reasons.** `takeReasons` and `flushed` close windows too, so scoping only
-  `closeWindowForPushHint` would let the later apply flush close the windows the hint spared. They
-  carry the inspected revision and the affected appliers. A `ForeignCommit` goes to those appliers
-  only. A pending reason survives a coalesced or failed inspection until it is handled.
-- A failed fetch, a gap, or an applier the graph cannot bind closes and re-arms as today, for that
-  observation.
+Delivered:
 
-Deletes:
+- **Inspection without a reset** ([incoming.go](../../internal/git/incoming.go)). A push notice on a
+  busy branch fetches the remote's objects and records where the branch is, without resetting the
+  worktree or its local commits. Every observation of a commit the worker did not push records a
+  move, from the tip observed before it to the new one, so the worker's own unpushed commits are in
+  no move. Moves observed one after another are one delta, so a coalesced push notice is one delta.
+- **Affected appliers from the graph** ([depgraph/incoming.go](../../internal/depgraph/incoming.go)).
+  An applier a claim holds is affected when the delta reaches a deployer it binds, before the move
+  or after it; an applier no claim holds is affected by every move; one the graph cannot bind is
+  affected, with everything as its scope. `ApplyScope` is everything an affected applier applies on
+  both sides, by object identity, with the documents and rendered objects that produce it.
+- **Scoped closes.** A push notice closes a window when an affected applier's apply overwrites what
+  it writes, or when the delta reaches what the window touches or reads. The other windows stay
+  open, and the log says so (`PushSparesWindow`).
+- **Scoped reasons and flushes.** `takeReasons` leaves a `ForeignCommit` pending for the affected
+  appliers only. `flushed` closes the windows the due appliers' applies overwrite, in the checkout's
+  view and in the commit each applied last (`flushScopeOf`); a spared window is looked at again,
+  once, for an applier that comes due later in the same flush, and for every due applier after a
+  reset of the checkout (`recheckSpared`).
+- **The apply window guards every unpublished edit**, of every `GitTarget`: the applier applies
+  what its source holds when it reconciles, which can be newer than the tip the flush checked
+  ([before the merge](#windows-and-appliers)).
+- **A cost found by the measurement:** step 4 looked every observed applier up in the whole list, at
+  every update and every binding. The appliers are now indexed by key once per update (332 ms to
+  8.5 ms for a candidate at 2,222 appliers).
+- **What stays coarse.** A failed fetch, a move whose side the worker never fetched (fetches are
+  shallow), a delta that reaches a gap, a link changed, an applier the tree does not declare, and a
+  worker holding one window at a time close every window and affect every applier. A branch with no
+  applier closes nothing.
 
-- The close-every-window loop of `closeWindowForPushHint`, and the distribution of a foreign
-  observation to every applier on the branch.
+Deleted: the close-every-window loop of `closeWindowForPushHint`, the branch-wide `ForeignCommit`
+of `takeReasons`, the close-every-window call of `flushed`, and the busy push notice that only set a
+flag: 32 lines of code.
 
-Gate: the window model with incoming commits while local commits are pending, a shared applier
-(a commit to A re-arms the applier that also applies B, and B's window closes with its edits
-published first), and coalesced hints; a spared window keeps its edits through the whole flow.
-A new e2e spec: a push to one team's folder leaves another team's window open.
+Deviations, each with its reason:
+
+- **The delta is read over the checkout's view** ([candidates](#candidates)). Where a local commit
+  and the delta change one file, the delta's side replaces the local change, so both count as
+  changed. A local commit can still hide a remote change from an applier: one that deletes a
+  document, with its kustomization entry, which the move edits. The applier is then not affected,
+  which is right because the local commit mirrors a live edit the cluster runs already, and its
+  replay onto the move keeps the deletion: what the applier deploys does not differ between the
+  checkout and the replayed tip. The window pair model's reference compares exactly those, and
+  `TestWindowPairGraph_AMoveTheLocalCommitUndoesAsksNothingOfItsApplier` pins the shapes.
+- **Base trust stays as it was after the inspection fetch.** Invalidating it would turn the next
+  commit into a fetch and reset, a second publication flow; the push, rejected, replays onto the
+  move, as before. A flag (`checkoutLags`) tells the refresher to reset an idle branch at once.
+- **A window meets a scope by what it writes, not by what its change reaches.** An apply overwrites
+  live objects, and a window's live edits are of the objects it writes. Matching its reach would make
+  every create in a folder Flux generates a kustomization for meet the scope, since the set's
+  membership reaches every object of the set.
+- **The graph says what an applier applies; the claims say which applier.** The worker maps a claim
+  to its observed applier (`observedApplierOf`).
+
+Gate, met:
+
+- The window pair model with incoming commits
+  (`TestWindowPairGraph_IncomingCommitsCloseTheWindowsTheirAppliersOverwrite`), over a tree with a
+  shared applier and an unheld one, a pending local commit in about half the scenarios and two
+  commits seen as one in half: at 200 scenarios the reference closes 309 of 685 windows, the graph
+  393, and it spares 292. The reference shares nothing with the graph. Each scenario also checks the
+  flush that follows when the publication finds the move: over the replayed checkout and the tree
+  before the move, every window an affected applier's apply overwrites or prunes closes. Every run
+  must reach a pruned window; leaving out the tree applied last fails those scenarios. Two commits
+  of the alphabet add an object a window creates, at a path of its own, which widens what an
+  applier applies over the window: a run of 200 scenarios or more must reach a flush that closes
+  such a window. The incoming commit is part of the window admission model too, which finds that
+  window's create depends on the commit only through the identity join.
+- The worker's reference model, two-target profile: the applier is declared in the tree and applies
+  team-a's folder, or the whole repository on even seeds, and pushes are reported through the queue.
+  It reads the tree the applier applied last, which is unreadable while the commit was seen only
+  advertised, and looks again at the spared windows after a replay. Three seeds in twelve start with
+  a push nobody reports that adds a spared window's object while the flush waits for a retry: the
+  flush must close that window. A fifth of the pushes from outside remove an object. 100 seeds
+  pass; the other profiles pass at 60. Without the second look, or without the tree applied last,
+  seeds fail.
+- Worker tests over a real Git server ([incoming_test.go](../../internal/git/incoming_test.go)),
+  sixteen cases: among them each finding's reproduction, an applier whose last apply is not known,
+  one that last applied an older commit, one whose claim publishes what it applied, one its claim
+  does not hold, and a failed apply.
+- e2e ([incoming_commits_e2e_test.go](../../test/e2e/incoming_commits_e2e_test.go)): a push to
+  team-a's folder closes alice's window with `ForeignCommit`, asks team-a's `Kustomization` alone,
+  and leaves bob's window in team-b's folder open.
+- Three faults, each caught by
+  [incoming-commit-and-its-appliers](../../internal/depgraph/testdata/scenarios/applier-bindings/incoming-commit-and-its-appliers.txtar).
+  Every described scenario also checks each changed output against the output model.
+- One inspection costs 6 ms at 222 apps and 19 ms at 2,222, plus reading the move from the repository
+  (25 ms and 196 ms with every object loose)
+  ([measurements](spike/dependency-graph-performance.md#an-incoming-commit)).
 
 ### Step 6: substitution from the graph
 
-Adds:
+Built.
 
-- The render-versus-live fence asks the graph which deployer substitutes a folder, and which
-  variable fills which token. An inline `postBuild.substitute` value predicts the live value, so
-  a live field equal to the substituted token is not a divergence. A live field that differs from
-  the prediction is an edit that cannot be written back over a token, and is refused by name.
-- Variables from `substituteFrom` are cluster inputs. They stay unobserved, and a token they fill
-  keeps today's behavior.
+Delivered:
 
-Deletes: little code. `RenderTokenDivergences` stays as the field comparison. The gain is
-precision, and it covers a case no test covers today: a substituted folder (such as
-`flux-cluster-inputs/apps/frontend`, whose Deployment carries `${region}`) written back over its
-token.
+- **What a deployer lands, per document.** `AppliedOf` lists, for one document, the object each
+  deployer applies of it, with the deployer's namespace and substitution. It is `Predicted` when the
+  tree alone decides that object: every variable it reads is set inline (or no source supplies
+  variables), the substitution is known to run or not, the deployer rewrites nothing the graph does
+  not compute (`patches`, `images`, `commonMetadata`, a name prefix), and no gap feeds it, up the
+  chain of deployers. An object an Argo CD manifest generation applies is not predicted.
+- **The fence asks it** ([substitution_fence.go](../../internal/git/substitution_fence.go)), for a
+  `GitTarget` whose claim binds the deployer: only the claim says which deployer runs in the
+  `GitTarget`'s cluster. A live value equal to the prediction, a typed one included, is the
+  substitution: no divergence, Git keeps `${...}`, and the write is verified against a render that
+  keeps the token. A live value that differs from the prediction too is refused by name. Without a
+  prediction, or without a claim, the old refusal stands.
+- **`substituteFrom` stays a cluster input.** A token a source fills keeps the old refusal.
 
-Gate: scenarios for inline variables, `substituteFrom`, a disabled substitution, and a folder no
-deployer substitutes.
+Deleted: nothing. `RenderTokenDivergences` stays as the field comparison and gains a prediction
+(`RenderTokenDivergencesPredicted`).
 
-### Order
+Gate, met: writer tests for an inline variable, in a plain folder and in one with a kustomization,
+an edit over it, a `substituteFrom` variable, a disabled substitution, a folder no deployer
+substitutes and a `GitTarget` that names no claim. Every predicted object equals what the
+output model deploys in every described scenario and corpus mutation. Two faults, each caught.
 
-Step 0 came first because everything after it pays the update cost on every commit. Step 1 is
-the base of the rest: once the writer reads from the view, a candidate is cheap, and steps 2 and 3
-are queries over candidates. Steps 2 and 3 are independent of each other. Step 4's bindings come
-before step 5 narrows any applier; step 5 also needs step 3's touch sets. Until step 4, a push
-closes the windows of every applier, as today. Step 6 can come at any point after step 1.
-
-## Tests instead of a shadow phase
-
-The tests that decide a step:
+## Tests that decide a step
 
 - **Equality.** After every update in every described scenario, generated sequence and corpus
-  mutation, the incremental graph equals `New`: nodes, edges, fingerprints and gaps. This catches a
-  bad incremental update.
+  mutation, the incremental graph equals `New`: nodes, edges, fingerprints and gaps.
 - **The output model.** Flux's own generator and substitution decide which outputs a change alters;
-  `Reach` and `Settle` must cover each one. This catches a dependency that both builders miss, so
-  it stays separate from the equality check.
+  `Reach` and `Settle` must cover each one. This catches a dependency both builders miss, so it stays
+  separate from equality. It runs Flux's code, follows Argo CD's repo server, and shares no helper
+  with the graph: tests that share the graph's assumptions pass with the graph's mistakes.
 - **The window model.** Every set of windows the graph calls independent composes in every close
-  order. Extended in step 5 with incoming commits, shared appliers and coalesced hints.
-- **The worker invariant.** At every decision in the worker tests, the view's tree is the tree the
-  decision is about, across every transition listed [above](#one-invariant-instead-of-a-hook-per-transition).
-- **Faults.** Every rule, old and new, has a fault the tests catch.
-- **Flatness.** Count-based, deterministic: the work an isolated edit does does not grow with the
+  order, and every window an incoming commit's appliers would overwrite closes: with shared
+  appliers, local commits, coalesced push notices, and moves the publication discovers, where the
+  flush must close what the apply prunes, and what a move adds to what the apply overwrites.
+- **The worker's reference model.** Decides dependence in its own terms. Where it mirrors a known
+  bug, the bug is listed [after the merge](#after-the-merge), not taken as safe.
+- **Faults.** Every rule has a fault the tests catch.
+- **Flatness.** Count-based and deterministic: the work an isolated edit does does not grow with the
   number of unrelated apps.
-- **The existing suites.** Unit tests of the code a step replaces keep their cases where the
-  behavior holds, and change their expectation where the step changes behavior on purpose. e2e
-  runs unchanged except for the specs a step names.
+- **The existing suites.** Unit tests of the code a step replaces keep their cases where the behavior
+  holds, and change their expectation where the step changes behavior on purpose. e2e runs
+  unchanged except for the specs a step names.
 
-Tests that share the graph's assumptions pass with the graph's mistakes. The output model therefore
-runs Flux's code and follows Argo CD's repo server, and shares no helper with the graph.
+## What went
 
-## What goes
+Lines removed from production code, as the branches hold them:
 
-| Code | Lines | Step | What remains |
+| Code | Lines removed | Step |
+| --- | --- | --- |
+| `footprint.go` | 702, the whole file | 3 |
+| The proof half of [window_admission.go](../../internal/git/window_admission.go) | 147 | 3 |
+| [git/render_scope.go](../../internal/git/render_scope.go) | 246 (64 added) | 1 |
+| [plan_flush.go](../../internal/git/plan_flush.go) | 90 (73 added) | 1 |
+| `manifestanalyzer/render_scope.go` | 57, the whole file | 1 |
+| [planned_candidate.go](../../internal/git/planned_candidate.go) | 29 (10 added) | 1 |
+| [override_chain.go](../../internal/manifestanalyzer/override_chain.go) | 26 (21 added) | 1 |
+| [generators.go](../../internal/manifestanalyzer/generators.go) | 21 | 1 |
+| [overrides.go](../../internal/manifestanalyzer/overrides.go) | 19 | 1 |
+| The nearest-candidate choice in `objectRef` | 20 | 4 |
+| `closeWindowForPushHint` and the branch-wide reasons | 32 | 5 |
+| The root loop of [render_verify.go](../../internal/manifestanalyzer/render_verify.go) | 28 (101 added, the choice of roots) | 2 |
+| `renderRoot` and `renderRootWith` | 36 | 2 |
+| `RenderedView`, now `deployedView` in the window pair tests | 147, the whole file | 2 |
+
+About 1,600 lines, against an estimate of 1,650: step 1 kept `AttachGeneratorInputs`, which the
+estimate counted. The graph package holds about 8,300 lines of production code, so the codebase
+grows. What shrinks is the number of models of the question, to one, and the number of windows and
+appliers serialized or disturbed without cause.
+
+## Every model of the question
+
+| Question | Answered before by | Answered now by | Step |
 | --- | --- | --- | --- |
-| [footprint.go](../../internal/git/footprint.go) | ~600 of 693 | 3 | A violation type for the check before commit |
-| [window_admission.go](../../internal/git/window_admission.go) | ~150 of 300 | 3 | Admission, close and fall-back mechanics |
-| [git/render_scope.go](../../internal/git/render_scope.go) | ~330 of 404 | 1 | Re-keying a scan under `renderBase` |
-| [manifestanalyzer/render_scope.go](../../internal/manifestanalyzer/render_scope.go) | ~45 of 57 | 1 | `IsRemoteBaseEntry` |
-| [render_verify.go](../../internal/manifestanalyzer/render_verify.go) | ~80 of 332 | 2 | The comparison of a root against intents |
-| [planned_candidate.go](../../internal/git/planned_candidate.go) | ~40 of 122 | 1 | Planning over a view |
-| `closeWindowForPushHint` and branch-wide reasons in [applier_claim.go](../../internal/git/applier_claim.go) | ~100 | 5 | Scoped closes and reasons |
-| [flux_applied_by.go](../../internal/applier/flux_applied_by.go) | ~100 of 206 | 4 | Appliers of the same folder |
+| Which files a `GitTarget`'s builds read | `resolveReadScope`, `reachableTargets`: `resources` and `patches` only | The builds' recorded reads, from the view | 1, done |
+| Which files a generator reads | `KustomizationGeneratorInputs`, `generatorReadsOutside` | The build's recorded reads | 1, done |
+| How many roots read a file | `ReachedByMultipleRenderRoots`, `renderRootFanIn`, `OverridesAmbiguousAt` | `RenderRootsReading` | 1, done |
+| What a root renders, for the store | `renderChains` | The view's `TreeRenderer` | 1, done |
+| Which roots a write is checked in | Every root of the `GitTarget`, `renderRoot` per root | `RootsSettled`, plus the roots that render an intent | 2, done |
+| What a window touches and reaches | `footprint`, `footprintIndex`, path prefixes | The plan's changed nodes, `Settle` | 3, done |
+| Which windows a resync reaches | `windowsApartFromResync` | The read scope and `Reach` | 3, done |
+| Which deployer a source reference names | Nearest candidate by directory | The claim's binding, and the deployment context | 4, done |
+| What an incoming commit reaches | Everything | `Incoming` and `ApplyScope` over the move | 5, done |
+| Which variable fills a token in a live field | Nothing: any difference at a token was refused | `AppliedOf` | 6, done |
 
-The estimates are per function, not measured; each pull request states the count it deleted.
+What stays outside the graph, and why:
+
+- **Which kustomizations are roots:** `renderRoots` and `renderTargets` in
+  [override_chain.go](../../internal/manifestanalyzer/override_chain.go). The `TreeRenderer` decides
+  its roots with them, so this is the graph's own definition, which the store and layout share.
+- **Placement and layout:** `ResolveLayout`, `GoverningKustomization` and `bootstrapKustomization`
+  decide where a new document goes. That is policy over the store, which the view supplies.
+- **Write policies:** the write jail, the fan-in refusal, same-object serialization,
+  `concurrency: Serial`, holds, barriers and withheld fields. They ask the graph.
+- **Cluster observations:** field-manager ownership
+  ([apply_ownership.go](../../internal/git/apply_ownership.go)) and the unheld appliers of a
+  `GitRepository` ([flux_applied_by.go](../../internal/applier/flux_applied_by.go)). The second is
+  a graph input (`Options.Appliers`).
+- **The onboarding scan**, until its follow-up.
 
 ## Costs and budgets
 
-The current figures are in the [performance document](spike/dependency-graph-performance.md#results).
+The figures are in [the performance document](spike/dependency-graph-performance.md#results).
 
-- **Update.** Target: an isolated edit costs what it reaches, in single-digit milliseconds,
-  whatever the size of the repository. Met for a value edit (4 ms at 10 to 200 apps); an edit
-  that reaches a cluster root renders the root again. The count-based flatness test holds it;
-  wall-clock rows stay in `TestMeasureGraph` as information.
-- **Fresh build.** Once per worker start, on the worker goroutine, before the first decision.
-  Measure at 20,000 files before step 1 merges.
-- **Memory.** The retained graph (70 MB at 200 apps, almost three times what the graph held before
-  drawing by pieces), plus the previous view and candidates, which share pieces.
-  Measure retained and peak heap with several branch workers, and the collector's pauses on one
-  core. The event buffer's byte budget does not count graph memory; a graph budget per worker is
-  set from those measurements.
+- **Update.** An isolated edit costs what it reaches: a value edit takes 4 to 10 ms from 10 to 2,222
+  apps. An edit that reaches a cluster root renders the root again: 82 ms at 222 apps, 5.3 s at
+  2,222. The count-based flatness test holds the first; the second is a follow-up.
+- **Catch-up.** Comparing the index with the view takes 1 ms at 2,000 files and 13 ms at 20,000.
+- **Fresh build.** Once per worker start, on the worker goroutine: the worker's first view takes
+  1.4 s at 2,006 files and 25 s at 20,006, and retains 708 MB. In the graph package: 1.6 s at
+  2,006 files and 27 s at 20,006; on one core 49 s, and 100 s under a 1 GiB container's soft limit.
+- **Memory.** Retained memory is about 37 KB per file (73 MB at 2,006 files, 732 MB at 20,006), and a
+  build peaks at about twice that. Builds started together add up: three at 20,006 files peak at
+  4.2 GB. The event buffer's byte budget does not count graph memory; a budget per worker is a
+  follow-up.
 - **Queue latency.** An update runs on the worker goroutine, so its time is time later events wait.
-  Record it per update as a metric from step 1.
+  `git_view_update_duration_seconds` records it per update.
 
-## What stays conservative
+## What the graph does not model
 
-These are gaps today ([what is modeled](spike-2-0-dependency-graph.md#flux-and-argo-cd-what-is-modeled-and-what-is-assumed)).
-A change that reaches one takes today's answer for that decision:
+These are repository shapes, not code. No old function keeps running for them: the graph marks each
+as a gap ([what is modeled](spike-2-0-dependency-graph.md#flux-and-argo-cd-what-is-modeled-and-what-is-assumed)),
+and a change that reaches a gap gets the coarsest answer of the same query ([decision 6](#decisions)).
 
 - Helm charts, Flux `ResourceSet`s, Argo CD config management plugins and Jsonnet, kustomize options
   other than components on an Argo CD source, `.argocd-source` overrides, `ApplicationSet`
   generators other than Git directories, a parent's Flux `patches` that may rewrite a child, remote
-  bases, unbound sources, and files no consumer reads.
+  bases, unbound sources, and files no reader reads.
+- Source ignores: source-controller's default excludes, `.sourceignore` and `spec.ignore`. A
+  `.sops.yaml` in a folder Flux generates a kustomization for is the case that matters today.
 - Cluster and external inputs (`substituteFrom`, live Secrets, other repositories) until their
   observations are modeled. A Git update never makes them known.
 - A repository with an Argo CD config management plugin falls back on every change: the plugin may
   read any file.
 
-Over the layout corpus, half of all changes reach a gap. Each gap modeled later is precision
-gained, never a correctness fix: the conservative answer is always available.
+Over the layout corpus, half of all changes reach a gap. Each gap modeled later is precision gained,
+never a correctness fix.
 
-The graph models kustomize-controller with default options as `fluxcd/pkg/kustomize` v1.46
-describes it, and a listed subset of Argo CD. A controller option such as strict substitution, or
-an Argo CD feature outside the subset, goes into the output model first, then into the graph.
+The graph models kustomize-controller with default options as `fluxcd/pkg/kustomize` v1.46 describes
+it, and a listed subset of Argo CD. A controller option such as strict substitution, or an Argo CD
+feature outside the subset, goes into the output model first, then into the graph.

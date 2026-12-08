@@ -95,10 +95,13 @@ type openWindow struct {
 	// seq is the window's place in the order windows opened (commitWindows.windowSeq): its ID in the
 	// log lines, unique for the life of the worker and never a metric label.
 	seq uint64
-	// footprint is the Git files the window's writes may change, as last proven (footprint.go). Nil
-	// until the window is first open beside another: a window that never had company needs no proof.
-	// Once proven it covers every write the window collects, so its commit can be checked.
-	footprint *footprint
+	// touch is what the window's writes touch and reach, as last planned (window_touch.go). Nil while
+	// the window has no company, and after it collected a write with none: it is planned again,
+	// with every write it holds, when it next has company.
+	touch *touch
+	// hadCompany says the window was open beside another at some point: its commit is checked
+	// against its plan (commit_plan_check.go).
+	hadCompany bool
 	// bytes is what the window is charged: its events, and its attached request's message. The set's
 	// windowBytes is the sum of every open window's.
 	bytes int64

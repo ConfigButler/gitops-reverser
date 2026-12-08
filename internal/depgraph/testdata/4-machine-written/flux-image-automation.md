@@ -114,6 +114,7 @@ flowchart LR
   n30 -.->|"defines"| n4
   n33 -->|"produces: declares"| n8
   n34 -->|"produces: declares"| n9
+  n36 -->|"reads: ImageRepository flux-system/frontend: a copy of…"| n15
   n4 -->|"produces<br/>transforms: Namespace"| o2
   n5 -.->|"controls-discovery: an output only while the build is a render targ…"| n35
   n5 -.->|"controls-discovery: an output only while the build is a render targ…"| n36
@@ -132,6 +133,7 @@ Files whose content more than one build or deployer consumes.
 ```text
 file:infrastructure/image-automation/imagepolicy.yaml -> builds [apps/frontend infrastructure/image-automation], deployers []
 file:infrastructure/image-automation/imagerepository.yaml -> builds [apps/frontend infrastructure/image-automation], deployers []
+file:infrastructure/image-automation/imageupdateautomation.yaml -> builds [apps/frontend infrastructure/image-automation], deployers []
 ```
 
 ## Incomplete evidence
@@ -140,7 +142,7 @@ What the graph knows it is missing.
 
 ```text
 deployer:build:clusters/production > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps materialises output the graph does not model (out-of-tree source)
-deployer:build:clusters/production > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps: source GitRepository/flux-system is not one of this tree's URLs
+deployer:build:clusters/production > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apps: source GitRepository/flux-system is not one of this tree's URLs, and no observed applier binds it
 deployer:build:clusters/production > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/image-automation materialises output the graph does not model (out-of-tree source)
-deployer:build:clusters/production > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/image-automation: source GitRepository/flux-system is not one of this tree's URLs
+deployer:build:clusters/production > Kustomization.kustomize.toolkit.fluxcd.io/flux-system/image-automation: source GitRepository/flux-system is not one of this tree's URLs, and no observed applier binds it
 ```

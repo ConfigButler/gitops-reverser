@@ -71,6 +71,32 @@ func faultCases() []faultCase {
 		{[]string{faultNoSkipMarker}, "a directory file holding the skip-rendering marker is not applied"},
 		{[]string{faultPluginPathOnly}, "a config management plugin or Jsonnet may read any file of the repository"},
 
+		// What an applier observed on a cluster binds.
+		{[]string{faultAmbiguousReferenceResolved},
+			"a reference the tree holds twice, differently, outside the deployer's own context is a gap"},
+		{[]string{faultBindingIgnoresPath}, "an applier observed applying one path binds only the declaration of it"},
+		{[]string{faultBindingKeepsURL}, "a bound deployer reads this tree, whatever URL its source spells"},
+		{[]string{faultUnboundComplete}, "an applier the tree declares no deployer for is a gap, not an empty scope"},
+		{[]string{faultBindIgnoresFeedingGaps},
+			"a bound applier whose build fails applies what the graph cannot list: its binding is not known"},
+		{[]string{faultFolderContentByAnyFile},
+			"a folder holding only a kustomization or bootstrap files has nothing to apply yet: no proven no"},
+		{[]string{faultFolderByDeclaration},
+			"a folder that declares a deployer, or holds what it reads, is not a folder it applies"},
+
+		// What a commit arriving from the remote does to the appliers.
+		{[]string{faultScopeWithoutProducers},
+			"an applier's apply overwrites the documents and rendered objects that become what it applies"},
+		{[]string{faultIncomingBeforeOnly},
+			"an incoming change affects an applier, and its scope, in the tree after the change as well"},
+		{[]string{faultUnheldOnlyWhenReached}, "an applier no claim holds is affected by every incoming change"},
+
+		// What a deployer lands, predicted for the writer's token fence.
+		{[]string{faultSourcesPredicted},
+			"a variable a substituteFrom source supplies is the cluster's, not predicted from the tree"},
+		{[]string{faultPredictionIgnoresSets},
+			"an object applied in a set that may fail, or by a deployer whose parent has a gap, is not predicted"},
+
 		// Where the graph stops.
 		{[]string{faultNoOpaqueGap}, "output a controller materialises without a file (a ResourceSet) is a gap"},
 		{[]string{faultNoForcedSettle}, "Settle never settles a node whose existence changed"},
@@ -86,15 +112,29 @@ func faultCases() []faultCase {
 		{[]string{faultTransformKeyWithoutVars},
 			"Apply reuses what a deployer made of an object only under the same variables"},
 		{[]string{faultParsedByPath}, "Apply reuses a file's documents only while its bytes are the same"},
-		{[]string{faultDyePolicyUnread},
-			"Apply reuses a build's attribution only while a rename chain anywhere in the tree is as it was"},
 		{[]string{faultKeepsRemovedFiles}, "Apply drops the files a change removes"},
+		{[]string{faultEdgeListsInPlace}, "Apply leaves the graph it started from as it was"},
 
 		// What the writer's queries promise.
 		{[]string{faultFailedReadsComplete},
 			"what a failed build read before its error is not all it reads: scope and fan-in are unknown"},
+		{[]string{faultFailedReadsAnywhere},
+			"a failed build reads no more than its kustomizations name: a root failing elsewhere proves nothing"},
+		{[]string{faultUnparseableDeclaresNothing},
+			"a failed build that names a kustomization it cannot parse may read any file"},
+		{[]string{faultOtherInputsReadNothing},
+			"a failed build whose generator configuration may read any file may read the one written"},
+		{[]string{faultOwnKustomizationUnread},
+			"a failed build that names a base may read the base's own kustomization file"},
+		{[]string{faultMissingNamesNothing},
+			"a failed build that names a file the tree does not hold yet reads it once it is written"},
 		{[]string{faultEveryGapUnknown}, "a gap outside a target's builds leaves its read scope complete"},
 		{[]string{faultRootsIgnoreGaps}, "an edit that reaches a gap renders every root again"},
+		{[]string{faultSettledRootsIgnoreGaps},
+			"an edit whose settled walk reaches a gap is compared in every root of its GitTarget"},
+		{[]string{faultTargetIgnoresKustomizations},
+			"a kustomization coming or going under a GitTarget's folder changes how its writer reads it"},
+		{[]string{faultNodesUnderSkipsDocuments}, "a rewrite of a whole folder changes every document in it"},
 	}
 }
 

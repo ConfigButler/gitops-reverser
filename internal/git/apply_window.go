@@ -286,23 +286,11 @@ func (l *branchWorkerEventLoop) withholdLateApply(event Event) bool {
 	now := time.Now()
 	recorded := false
 	for _, ref := range l.sortedAppliers() {
-		applier := l.appliers[ref]
-		if !applier.covers(event) {
-			continue
+		withheld, judged := l.judgeLive(l.appliers[ref], event, now)
+		if withheld {
+			return true
 		}
-		switch {
-		case applier.window.open(now):
-			if l.judgeInWindow(applier, event, now) {
-				return true
-			}
-			recorded = true
-		case event.Operation != string(itypes.OperationDelete):
-			if _, alone := ref.writtenBy(event.LastFieldManagers); alone {
-				// No apply this worker asked for is landing: an echo after the grace, or an apply
-				// somebody else started. It is mirrored as an edit, and counted (C3).
-				l.recordApplyEcho(echoLate)
-			}
-		}
+		recorded = recorded || judged
 	}
 	// Decided after the flush mark, so not in the commit the flush's attempts apply: their windows
 	// hold it from the start (S1).
@@ -311,6 +299,26 @@ func (l *branchWorkerEventLoop) withholdLateApply(event Event) bool {
 		l.keepAccepted(event)
 	}
 	return false
+}
+
+// judgeLive judges one live event against one applier: against its open apply window, whether it
+// covers the event's GitTarget or not, or, with no window open, as an echo of an apply nobody asked
+// for. It reports whether the event is not to be mirrored, and whether a window recorded it.
+func (l *branchWorkerEventLoop) judgeLive(applier *applierState, event Event, now time.Time) (bool, bool) {
+	covers := applier.covers(event)
+	switch {
+	case applier.window.open(now) && covers:
+		return l.judgeInWindow(applier, event, now), true
+	case applier.window.open(now):
+		return l.judgeBeyondTargets(applier, event, now)
+	case covers && event.Operation != string(itypes.OperationDelete):
+		if _, alone := applier.ref.writtenBy(event.LastFieldManagers); alone {
+			// No apply this worker asked for is landing: an echo after the grace, or an apply
+			// somebody else started. It is mirrored as an edit, and counted (C3).
+			l.recordApplyEcho(echoLate)
+		}
+	}
+	return false, false
 }
 
 // judgeInWindow judges one live event against the open apply window of an applier that covers it,
@@ -367,6 +375,49 @@ func (l *branchWorkerEventLoop) judgeInWindow(applier *applierState, event Event
 		return true
 	}
 	return false
+}
+
+// judgeBeyondTargets judges a live event of a GitTarget the applier does not apply against its open
+// apply window, and reports whether it is not to be mirrored, and whether the window recorded it.
+// The revision the applier applies may hold the object all the same: one pushed after the flush
+// checked the tip it was sent for, before the applier reconciled, can move the object into what it
+// applies. So the window records every edit, of any GitTarget, and the applier's write alone over
+// one it recorded is the apply arriving late, withheld as in judgeInWindow. Any other write of the
+// applier's managers is left to the windows of the appliers that cover the object: alone over an
+// object nobody edited, it is an apply landing, theirs or this one's, and writes what Git holds.
+//
+// A Flux applier's manager is every Kustomization's, so the write may be another applier's, one
+// covering the object and applying on its own interval: the Repair goes to it as well.
+func (l *branchWorkerEventLoop) judgeBeyondTargets(applier *applierState, event Event, now time.Time) (bool, bool) {
+	window := applier.window
+	key := objectKey(event.Identifier)
+	byApplier, byApplierAlone := applier.ref.writtenBy(event.LastFieldManagers)
+	written := event.LastFieldManagedAt
+	editedAt, editedSince := window.editedSince(key, now, written)
+	switch {
+	case !byApplier || event.Operation == string(itypes.OperationDelete):
+		window.recordEdit(key, written)
+	case !byApplierAlone:
+		if editedSince {
+			l.recordApplyWindowCollision(applier, window, event, collisionAmbiguous)
+		}
+		window.recordEdit(key, written)
+	case !editedSince:
+		return false, false
+	case written.Before(editedAt):
+		window.recordEdit(key, written)
+	default:
+		l.recordApplyWindowCollision(applier, window, event, collisionWithheld)
+		l.recordWithheld(event)
+		for _, ref := range l.sortedAppliers() {
+			state := l.appliers[ref]
+			if (state == applier || state.covers(event)) && !l.repairOnRelease(ref, event) {
+				state.repair = true
+			}
+		}
+		return true, true
+	}
+	return false, true
 }
 
 // recordApplyEcho counts one write of an applier's own that the apply window judged, by outcome.

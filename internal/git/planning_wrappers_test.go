@@ -24,6 +24,9 @@ func (w *BranchWorker) flushEventsToWorktree(
 	namespaces namespacePolicy,
 	pruneMode v1alpha3.PruneMode,
 ) (bool, error) {
+	if err := worktree.AddWithOptions(&gogit.AddOptions{All: true}); err != nil {
+		return false, err
+	}
 	changed, _, err := w.planEventsToWorktree(ctx, worktree, base, events, policy, namespaces, pruneMode)
 	return changed, err
 }
@@ -36,6 +39,9 @@ func (w *BranchWorker) applyPendingWriteEvents(
 	events []Event,
 	targets map[pendingTargetKey]ResolvedTargetMetadata,
 ) (bool, error) {
+	if err := worktree.AddWithOptions(&gogit.AddOptions{All: true}); err != nil {
+		return false, err
+	}
 	changed, _, err := w.planPendingWriteEvents(ctx, repo, worktree, events, targets)
 	return changed, err
 }
@@ -50,6 +56,9 @@ func (w *BranchWorker) applyResyncToWorktree(
 	desired []manifestanalyzer.DesiredResource,
 	scope *ResyncScope,
 ) (ResyncStats, bool, error) {
+	if err := worktree.AddWithOptions(&gogit.AddOptions{All: true}); err != nil {
+		return ResyncStats{}, false, err
+	}
 	stats, changed, _, err := w.planResyncToWorktree(ctx, worktree, base, target, desired, scope, nil)
 	return stats, changed, err
 }
