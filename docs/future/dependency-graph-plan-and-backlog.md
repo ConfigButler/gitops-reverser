@@ -28,18 +28,21 @@ generatorOptions:
   disableNameSuffixHash: true
 ```
 
-The operator already writes a live edit of `site` back into the file each key came from
-([generator_write.go](../../internal/manifestanalyzer/generator_write.go), #455), and the render
-proves it. That works for `nginx.conf`. It breaks as soon as an ignore pattern matches an input:
+Someone edits the live `site` ConfigMap. The edit lands in the file each key came from: the whole
+of `nginx.conf` or `docs/guide.md` for a `files:` key, one line of `config/site.env` for an `envs:`
+key ([generator_write.go](../../internal/manifestanalyzer/generator_write.go), #455). The render
+proves it: the folder built with the planned bytes must give the live object. No plain manifest of
+`site` is ever written beside the generator, which would put a second copy in the build.
+
+That works for `nginx.conf`. It breaks as soon as an ignore pattern matches an input:
 
 - **`docs/guide.md` matches the default `*.md`**, so the scan never reads it, and the folder is
   refused: `build . reads docs/guide.md, which the default ignore pattern "*.md" (a spec.ignoredFiles
   entry "!docs/guide.md" takes it back) excludes`. The fix is an entry whose only purpose is to say
   what the kustomization already says.
 - **`config/` in `spec.ignoredFiles`**, for scripts the folder also keeps there, refuses the same
-  way, and the walk never descends `config/`, so the entry that takes `site.env` back must come after
-  it and match exactly.
-- **A write-through to a matched input** would also be refused by the
+  way, and the walk never descends `config/`.
+- **A write-through to a matched input** is refused by the
   [shadowing check](../spec/gittarget-folder-rule.md#the-shadowing-invariant), since the pattern
   matches a path the operator writes.
 
@@ -51,58 +54,150 @@ by construction: the kustomization registers it as used.
 **A file a `configMapGenerator` entry reads, through `files:` or `envs:`, is a generator input.
 Its role is decided before the ignore patterns, as `kustomization.yaml`'s is.** No default hides it,
 so it needs no entry, and an entry over it changes nothing, as `chart/` changes nothing for a chart.
-It is read, rendered, and written through when its entry supports write-through, under the rules
-that hold today:
+It is read, rendered, and written through under the rules that hold today:
+
+| Live change of the generated ConfigMap | Lands in |
+| --- | --- |
+| A `files:` key's value | The whole file, byte for byte |
+| An `envs:` key's value | Its line, edited in place; comments, order and other lines keep their bytes |
+| A `literals:` key's value | Its `KEY=value` item in the kustomization |
+| A new key | The entry's env file when it has exactly one, else its `literals:` when it has some and no env file; otherwise refused, naming the entry |
+| A removed key | Its env line or literal goes; a `files:` key, whose value is a whole file, has nothing to remove, so the render proof refuses it |
+| `binaryData`, anything outside `data` | Nothing: no input holds it, so the render proof refuses it |
+| A delete of the ConfigMap | The entry goes, with the inputs only it reads |
+
+The limits stay:
 
 - **Write-through needs the name hash off** (`disableNameSuffixHash`). A hashed entry still refuses
-  the folder, with that fix: its object is renamed on every content change, so no write reproduces
-  the edited object.
-- **An input inside a chart is read-only.** The chart rule wins: a live edit that would
-  change it is refused, naming the chart.
-- **An input outside `spec.path` is read-only.** The write jail wins.
-- **A file a kustomization also lists under `resources:` stays a resource**, as today.
+  the folder, with that fix: its object is renamed on every content change.
+- **An input inside a chart, or outside `spec.path`, is read-only.** The chart rule and the write
+  jail win: a live edit that would change it is refused, naming the file.
+- **An input more than one render root reads is read-only.** A base's generator built by two
+  overlays: the edit would change both, so it is refused, as for any shared file. Two checks say so
+  today: the analyzer's (`GeneratedObject.Roots`) and the fan-in check's; once the graph answers,
+  the analyzer's goes.
+- **A file a kustomization also lists under `resources:` stays a resource.**
 - **`secretGenerator` stays refused** (#455: SOPS inputs, Argo CD needs KSOPS).
 
-### The parts
+### In the graph
 
-1. **Inputs are known before the patterns apply.** Kustomizations are never ignorable, so the scan
-   reads them first, collects the inputs of their `configMapGenerator` entries, and only then
-   classifies. The `IgnoreMatcher` learns the folder's inputs and never matches one, as it never
-   matches an operator file today (`MatchingPattern`, `Describe`), so every caller agrees from one
-   place: the walk (`ClassifyEntryIn`), the store's builds (`treeView.builds`), the shadowing check,
-   the second-copy check, and the onboarding scan
-   ([analyzer.go](../../internal/manifestanalyzer/analyzer.go)). An input under an ignored directory
-   is read from the view by path (`AttachGeneratorInputs` already has the reader), since the walk
-   does not descend the directory. The matcher is relative to `spec.path` and the render scope to
-   its anchor ([render_scope.go](../../internal/git/render_scope.go)): one test per coordinate.
-2. **The scan report names each input and its reader:** the file, the kustomization and the entry
-   name. A team sees why a file it might have ignored is read.
-3. **Docs follow:** the role row and the ordering paragraph of
-   [the folder rule](../spec/gittarget-folder-rule.md#the-roles), R12 in
-   [adopting a repository](adopting-a-repository-use-cases.md#r12-a-team-manages-what-the-defaults-ignore)
+The graph draws a generator input today as `file:<input> → build:<dir>` (`reads`, evidence
+`generator <name>`), and the generated object as `build:<dir> → rendered:<root>|ConfigMap|…`
+(`produces`, evidence `configMapGenerator`), drawn where kustomize's `configuredIn` points. So an
+input edit reaches every object the build renders, and `Settle` re-renders them all to find the one
+that changed. The relationship between a file and the object it fills is in the analyzer
+(`GeneratedObject.Entry`, `inputUseCounts`), not in the graph. This pull request puts it in the
+graph, as step 9 of [the graph on the write path](../spec/dependency-graph-on-the-write-path.md):
+
+```text
+file:apps/site/kustomization.yaml ──contains──▶ generator:apps/site|ConfigMap||site
+file:apps/site/nginx.conf ──reads "files: nginx.conf"──▶ generator:apps/site|ConfigMap||site
+file:apps/site/config/site.env ──reads "envs"──────────▶ generator:apps/site|ConfigMap||site
+generator:apps/site|ConfigMap||site ──produces──▶ rendered:<every root that renders it>|ConfigMap||site
+```
+
+1. **A generator node per entry**, `KindGenerator`, keyed by the kustomization's directory, the
+   kind (`ConfigMap`, or `Secret` for a `secretGenerator`) and the entry's namespace and name. The
+   declaration frag draws it and its input edges (`kustomizationReads` in
+   [sources.go](../../internal/depgraph/sources.go)), one `reads` edge per input file, the evidence
+   naming the field and the key. The render frag draws `generator → rendered` for every object
+   kustomize says the generator made (`GeneratedBy`), matched to its entry with the analyzer's own
+   rule (`generatorEntryFor`, exported), never a second one. An object no single entry explains
+   keeps today's `build → rendered` edge alone.
+2. **An input reaches the build only when it can change more than its object.** With the hash off
+   and `behavior` create, a value edit changes the generated object and nothing else, unless a build
+   on the way has a cross-object feature (`replacements`, `vars`, a plugin: `chainOf`, as
+   `routeFile` draws for a document). So the input's edge goes to the generator only, and the
+   generator draws `may-influence` to each such build. With the hash on, or `behavior` merge or
+   replace, the input keeps its edge to the build as well: a rename rewrites every reference. A
+   gap stays an answer (rule 6): an entry whose sources do not parse keeps the build edge.
+3. **Reads are unchanged.** `ReadScope`, `RenderRootsReading` and the fan-in check read kustomize's
+   recorded and declared reads, not edges, so they count an input's readers as today.
+4. **Two queries.** `GeneratorInputs(dir)` lists every input of every generator under a folder,
+   with its kustomization, entry, field and key: the registration the writer asks before it applies
+   the ignore patterns. `ReadersOf(file)` lists who reads a file and how (a resource, a patch, a
+   generator entry, a release's values file): it replaces `inputUseCounts` and
+   `GeneratedObject.SharedInputs` in the analyzer, which count the same thing on their own (rule 1).
+5. **The graph knows no ignore pattern.** It holds every file, ignored or not, and draws the
+   `GitTarget` from its kustomizations only (`target` in
+   [routing.go](../../internal/depgraph/routing.go)). The rule above is the writer's.
+6. **The explorer and the Mermaid pages draw the new kind**
+   ([depgraph-explorer](../../cmd/depgraph-explorer/README.md)), so a team sees which file fills
+   which ConfigMap. The node table of [Spike 2.0](spike-2-0-dependency-graph.md#what-the-graph-is)
+   gains the row.
+
+### On the write path
+
+1. **The view asks the graph for the inputs before it classifies.** `scanSubtree` in
+   [tree_view.go](../../internal/git/tree_view.go) takes `GeneratorInputs(base)` and hands it to the
+   `IgnoreMatcher`, which never matches an input, as it never matches an operator file today
+   (`MatchingPattern`, `Describe`). Every caller then agrees from one place: the walk
+   (`ClassifyEntryIn`), the store's builds (`treeView.builds`), the shadowing check and the
+   second-copy check. An input under an ignored directory is read by path, since the walk does not
+   descend the directory. The matcher is relative to `spec.path` and the render scope to its anchor
+   ([render_scope.go](../../internal/git/render_scope.go)): one test per coordinate.
+2. **The onboarding scan agrees.** The CLI walks a checkout without a graph
+   ([analyzer.go](../../internal/manifestanalyzer/analyzer.go)), so `AttachGeneratorInputs` keeps
+   its own parse there, and a test holds the two to the same set over the corpus.
+3. **The scan report names each input and its reader:** the file, the kustomization and the entry.
+4. **Docs follow:** the role row and the ordering paragraph of
+   [the folder rule](../spec/gittarget-folder-rule.md#the-roles), step 9 in
+   [the graph on the write path](../spec/dependency-graph-on-the-write-path.md#what-each-step-decides),
+   R12 in [adopting a repository](adopting-a-repository-use-cases.md#r12-a-team-manages-what-the-defaults-ignore)
    and its row in the refusal table, the `ignoredFiles` row of
    [configuration.md](../configuration.md), and the defaults paragraph of
    [UPGRADING.md](../UPGRADING.md), which still tells a team to add the entry.
 
 ### Tests, each named by its use case
 
+The graph, held by its own tests ([the tests that decide a change](../spec/dependency-graph-on-the-write-path.md#tests-that-decide-a-change)):
+
+- **Described scenarios**, in `testdata/scenarios/kustomize-generators/`, each checked against the
+  output model, which runs kustomize itself:
+  - an edit of a `files:` input of an entry with the hash off changes its ConfigMap, and the
+    Deployment of the same build is `unreached`: no re-check, the precision this buys
+  - the same entry with the hash on changes the ConfigMap and the Deployment that names it
+  - an `envs:` input of a base, built by two overlays a Flux Kustomization each applies: both
+    overlays' ConfigMaps change, and both appliers are affected
+  - an overlay whose `replacements` copy a generated value into a Deployment: the Deployment changes
+  - one file read by two entries: both ConfigMaps change
+  - an entry gains an input, then the new input is edited: the first commit reaches the build, the
+    second the ConfigMap alone
+  - an input is deleted: the build breaks, and the commit says so
+  - an input named `docs/guide.md`: the graph draws it like any other file
+  - the existing `overlay-generator-merges-into-the-base` and `env-file-renames-the-configmap` keep
+    passing unchanged: merge and hash keep the build edge
+- **Generated structures:** `treeGen` gains `files:` and `envs:` inputs, the hash on or off at
+  random, and commits that edit them, so equality and coverage run over every combination.
+- **Faults**, each caught by a test: an input that reaches nothing; a hashed entry drawn as precise;
+  a generator node that misses a root which renders it.
+- **Queries:** `GeneratorInputs` names every input with its key and entry, and agrees with
+  `AttachGeneratorInputs` over the layout corpus; `ReadersOf` names an input two entries read, and
+  one a release also names as a values file.
+- **Equality:** after every scenario commit, `Apply` equals `New`, with the generator nodes.
+
+The writer ([generator_write_test.go](../../internal/git/generator_write_test.go),
+[tree_view_test.go](../../internal/git/tree_view_test.go)):
+
 - a generator that reads `docs/guide.md`, with no entry: the folder is accepted, and a live edit of
-  the generated ConfigMap's `guide.md` key rewrites the Markdown file. It replaces
+  the `guide.md` key rewrites `docs/guide.md`, with nothing else in the commit. It replaces
   `TestNewWriteBatch_ABuildThatReadsMarkdownNamesTheDefaultPattern`
 - an `envs:` file under a directory `spec.ignoredFiles` names: accepted, and a live edit of its key
   edits its line; a script beside it stays ignored
 - an entry naming the input exactly (`docs/guide.md`) changes nothing: accepted, written through
+- a new key on a files-only entry is refused, naming the entry; a new key on an entry with one env
+  file lands in that file
 - a Markdown file nothing reads, beside the input, stays ignored; with `!*.md`, it refuses the folder
   as today
 - a `resources:` file a pattern matches still refuses the build, naming the pattern
-- an input inside a chart: the folder is accepted, and a live edit that would change the input is
-  refused, naming the chart
-- an input outside `spec.path`: read, and a live edit that would change it is refused, naming the
-  file
+- an input inside a chart, outside `spec.path`, or read by two render roots: read, and a live edit
+  that would change it is refused, naming the file and why
+- a YAML input that holds a Kubernetes object is not read as a second copy
 - a hashed entry reading `docs/guide.md`: refused for the hash only, with its fix
-- the onboarding scan and the operator classify the same fixture the same way
-- end to end: a folder with `docs/guide.md` read by a generator and no `spec.ignoredFiles`; a live
-  edit of the ConfigMap lands in `docs/guide.md`, under its author
+
+End to end ([config_map_generator_e2e_test.go](../../test/e2e/config_map_generator_e2e_test.go)): a
+folder with `docs/guide.md` and `config/site.env` read by a generator, `config/` ignored for its
+scripts, and no other entry; a live edit of each key lands in its file, under its author.
 
 ### Not in this pull request
 
@@ -111,6 +206,9 @@ that hold today:
 - **A hashed generator as a read-only input.** Its inputs could be accepted without write-through,
   but a watched ConfigMap with a hashed name would then be written as a plain manifest beside the
   generator: a second copy by another route. It needs its own decision.
+- **The token fence for a generated object.** The fence asks `AppliedOf` for a document, and a
+  generated object has none. The generator node is what makes the question askable; asking it
+  stays in the [backlog](#precision).
 
 ## Backlog
 
@@ -201,8 +299,8 @@ Each item moves toward Helm one step, and each is its own decision.
   nothing of it until the claim holds it again saves the retries.
 - **Edit destinations:** where an edit to a base two or more roots read should go instead of being
   refused ([edit destinations](spike/dependency-graph-edit-destinations.md)).
-- **A generated ConfigMap's input** keeps the old token fence: the graph has no document for a
-  generated object to ask about.
+- **A generated ConfigMap's input** keeps the old token fence: the fence asks `AppliedOf` for a
+  document. Once the generator node is drawn, `AppliedOf` can take a generated object.
 - **Substitution from a cluster:** a `substituteFrom` source stays outside the supported subset.
 
 ### Cost
