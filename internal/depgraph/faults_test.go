@@ -75,6 +75,8 @@ func faultCases() []faultCase {
 		{[]string{faultAmbiguousReferenceResolved},
 			"a reference the tree holds twice, differently, outside the deployer's own context is a gap"},
 		{[]string{faultBindingIgnoresPath}, "an applier observed applying one path binds only the declaration of it"},
+		{[]string{faultApplierNodeIgnoresPath},
+			"two clusters running an applier of one name, each from its own folder, each bind their own"},
 		{[]string{faultBindingKeepsURL}, "a bound deployer reads this tree, whatever URL its source spells"},
 		{[]string{faultUnboundComplete}, "an applier the tree declares no deployer for is a gap, not an empty scope"},
 		{[]string{faultBindIgnoresFeedingGaps},

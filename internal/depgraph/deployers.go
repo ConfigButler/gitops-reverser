@@ -1117,7 +1117,7 @@ func (b *builder) bind(in instance, dep string) bool {
 		if a.Path != "" {
 			evidence += " from " + cleanPath(a.Path)
 		}
-		b.g.edge(b.g.node(KindApplier, key), dep, EdgeControlsDiscovery, evidence)
+		b.g.edge(b.g.node(KindApplier, a.nodeKey()), dep, EdgeControlsDiscovery, evidence)
 		bound = true
 	}
 	return bound && !fault(faultBindingKeepsURL)

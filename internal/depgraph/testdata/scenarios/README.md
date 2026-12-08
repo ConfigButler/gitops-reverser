@@ -36,6 +36,7 @@ The scenarios are grouped by what a repository does:
 | [applier-bindings/path-tells-two-clusters-apart](applier-bindings/path-tells-two-clusters-apart.txtar) | Two cluster roots declare the same Kustomization, and the claim's path picks one | 1 | 1 | 0 | exact |
 | [applier-bindings/renamed-kustomization](applier-bindings/renamed-kustomization.txtar) | The Kustomization a claim holds is renamed in Git | 1 | 1 | 0 | exact |
 |  |  | 2 | 2 | 0 | exact |
+| [applier-bindings/two-clusters-run-the-same-applier-name](applier-bindings/two-clusters-run-the-same-applier-name.txtar) | Two clusters run an applier of the same name, each from its own folder | 1 | 1 | 0 | exact |
 | [applier-bindings/unheld-applier-of-the-same-source](applier-bindings/unheld-applier-of-the-same-source.txtar) | An applier no claim holds applies the same GitRepository | 1 | 2 | 1 | widened |
 | [argo-app-of-apps/applied-build-starts-failing](argo-app-of-apps/applied-build-starts-failing.txtar) | The build an Application applies starts failing | 1 | 6 | 0 | breaks |
 | [argo-app-of-apps/patch-moves-an-application](argo-app-of-apps/patch-moves-an-application.txtar) | A kustomize patch moves an Application to another path | 1 | 1 | 0 | exact |

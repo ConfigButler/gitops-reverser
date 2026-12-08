@@ -321,6 +321,9 @@ const (
 	// faultBindingIgnoresPath binds every declaration of an applier's name, whatever path the
 	// cluster was observed to apply.
 	faultBindingIgnoresPath = "binding-ignores-path"
+	// faultApplierNodeIgnoresPath draws every observed applier of one name as one node, whatever
+	// path each was observed applying, so each binds what the others bind.
+	faultApplierNodeIgnoresPath = "applier-node-ignores-path"
 	// faultBindingKeepsURL decides whether a bound deployer reads this tree from its source's URL,
 	// as an unbound one is decided.
 	faultBindingKeepsURL = "binding-keeps-url"

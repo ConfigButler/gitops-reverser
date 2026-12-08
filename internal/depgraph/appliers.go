@@ -33,7 +33,7 @@ func (b Binding) Complete() bool { return len(b.Unknown) == 0 }
 // Bind is the binding of an applier of Options.Appliers. An applier the graph was not built with
 // binds nothing.
 func (g *Graph) Bind(a Applier) Binding {
-	id := string(KindApplier) + ":" + a.Key()
+	id := string(KindApplier) + ":" + a.nodeKey()
 	var out Binding
 	for _, e := range g.outEdges(id) {
 		if g.Kind(e.To) == KindDeployer {

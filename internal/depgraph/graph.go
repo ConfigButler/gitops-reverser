@@ -241,6 +241,16 @@ type Applier struct {
 // Key names the applier: "<Kind>/<namespace>/<name>".
 func (a Applier) Key() string { return a.Kind + "/" + a.Namespace + "/" + a.Name }
 
+// nodeKey names the applier's node: its key, and the path it was observed applying when one was.
+// Two clusters can each run an applier of one name from their own folder; each is its own node, and
+// binds its own declaration only.
+func (a Applier) nodeKey() string {
+	if a.Path == "" || fault(faultApplierNodeIgnoresPath) {
+		return a.Key()
+	}
+	return a.Key() + "@" + cleanPath(a.Path)
+}
+
 // sourceDoc is one parsed YAML document with the node that stands for it.
 type sourceDoc struct {
 	id     string
