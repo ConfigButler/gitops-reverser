@@ -122,10 +122,10 @@ The platform team adopts a monorepo of 20,000 files.
   about twice that while it builds. At 20,000 files the build peaks at 1,181 MB, past the chart's
   default 1 GiB limit, and the pod is killed and restarts into the same build. Several branches of
   one repository start their builds together, and their peaks add up.
-- **After #532:** fresh builds in one pod take turns, so only one build peaks at a time, and the
-  configuration guide says how much memory a repository of a given size needs, from measurements.
-- **Later:** a budget per worker, so a repository past it is reported on its `GitBranch` instead of
-  killing the pod.
+- **After #532:** unchanged. A repository of a few thousand files needs well under 1 GiB (73 MB
+  retained at 2,000 files); a much larger one needs a higher memory limit.
+- **Later:** a line in the configuration guide on sizing, and a budget per worker only if large
+  repositories show up.
 
 ### R8. A team edits Helm values
 

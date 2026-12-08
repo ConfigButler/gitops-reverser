@@ -17,7 +17,7 @@ assumptions in [knowledge](spike/dependency-graph-knowledge.md), and its costs i
 
 | Pull request | What it gives a team | Gates the release |
 | --- | --- | --- |
-| [The folder rule](#the-release-the-folder-rule-532), #532 | JSON manifests; a folder holding a Helm chart is accepted; no second copy of a declared object; a folder is adopted without a commit to it; no stale value over a push; a large repository starts within its memory | Yes |
+| [The folder rule](#the-release-the-folder-rule-532), #532 | JSON manifests; a folder holding a Helm chart is accepted; no second copy of a declared object; a folder is adopted without a commit to it; no stale value over a push | Yes |
 | [Helm charts in the graph](#after-the-release-helm-charts-in-the-graph) | What a release that renders a local chart may apply, the values it consumes, and its effective values checked against the schema | No |
 
 ### The release: the folder rule, #532
@@ -41,13 +41,6 @@ users, so nothing needs a migration. It goes in as one commit per part:
    after a fetch, commits its stale value over the push. The worker's reference model mirrors this
    today, which records the bug and does not show it is safe. The fix moves the model to the
    intended behavior and keeps a regression case.
-6. **A large repository starts within its memory.** A worker's first view of its repository retains
-   about 37 KB per file and peaks at about twice that while it builds, and builds started together
-   add up: three at 20,000 files peak at 4.2 GB, and one alone at 1,181 MB, past the chart's default
-   1 GiB limit, so the pod is killed and restarts into the same build. Fresh builds in one pod take
-   turns, so one build peaks at a time. The configuration guide gives the memory a pod needs: the
-   retained memory of every branch worker plus one build's peak, from measured figures, with the
-   largest repository the default limit holds, measured, not extrapolated.
 
 Every refusal the folder rule adds or changes names the file or object, the conflict and the fix
 ([what a refusal looks like](adopting-a-repository-use-cases.md#what-a-refusal-looks-like)).
@@ -73,7 +66,6 @@ Tests, each named by its use case:
   writes refuses the flush; a `.gittargetignore` left in a folder is a foreign file
 - the no-op edit committed after a fetch over a push is not committed
 - every refusal kind of the folder rule carries its fix in its message
-- two branch workers starting together do not build their first views at the same time
 
 #### `spec.ignoredFiles` replaces `.gittargetignore`
 
@@ -381,9 +373,10 @@ Groups in the order above: adoption first, Helm writeback last. In no fixed orde
 - **How often the careful answer interrupts.** The share of `git_commit_windows_total` closed by
   `reaches`, `reach_unknown`, `plan_fallback` and `foreign_commit`, on those repositories, before
   precision work is chosen.
-- **A memory budget per worker.** After #532 builds take turns and the sizing is documented. A
-  budget per worker would report a repository past it on its `GitBranch` instead of the pod being
-  killed.
+- **Sizing for large repositories.** A worker's view retains about 37 KB per file and peaks at
+  about twice that while it builds: 73 MB at 2,000 files, and at 20,000 files a 1,181 MB peak, past
+  the chart's default 1 GiB limit. A line in the configuration guide covers the large case; a budget
+  per worker, reported on its `GitBranch`, comes only if large repositories show up.
 
 ### Helm
 
