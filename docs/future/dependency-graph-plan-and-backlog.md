@@ -19,7 +19,7 @@ assumptions in [knowledge](spike/dependency-graph-knowledge.md), and its costs i
 
 | Pull request | What it gives a team | Gates the release |
 | --- | --- | --- |
-| [The folder rule](#the-release-the-folder-rule-532), #532 | A folder holding a Helm chart is accepted; no second copy of an object an ignored file declares; a folder is adopted without a commit to it; no stale value over a push | Yes |
+| [The folder rule](#the-release-the-folder-rule-532), #532 | A folder holding a Helm chart is accepted; no second copy of an object an ignored file declares; a folder is adopted without a commit to it; no stale value over a push; a live edit waits only for its own type | Yes |
 
 ### The release: the folder rule, #532
 
@@ -40,6 +40,14 @@ users, so nothing needs a migration. It goes in as one commit per part:
    after a fetch, commits its stale value over the push. The worker's reference model mirrors this
    today, which records the bug and does not show it is safe. The fix moves the model to the
    intended behavior and keeps a regression case.
+5. **Live capture waits per type, and fails for the whole target.** Today the render-fidelity gate
+   opens a `GitTarget`'s live writes only once every watched type has reported its first resync
+   ([render-fidelity.md](../design/support-boundary/render-fidelity.md) makes that denial
+   deliberately target-wide). One big list, or one type whose first resync is refused, holds the
+   live edits of every type; past 10 minutes they are dropped for a fresh snapshot, which commits
+   the state without its authors. After #532 a live edit waits only for its own type's first
+   resync, and a divergence anywhere still fails the whole `GitTarget` at once
+   ([live capture per type](#live-capture-per-type)).
 
 Every refusal the folder rule adds or changes names the file or object, the conflict and the fix
 ([what a refusal looks like](adopting-a-repository-use-cases.md#what-a-refusal-looks-like)).
@@ -61,8 +69,12 @@ Tests, each named by its use case:
   document without a namespace matches any namespace; an ignored file declaring an object the
   `WatchRule` leaves out refuses nothing
 - two watched types of a new `GitTarget` resync in either order, one of them in conflict: the other
-  commits, the refusal names the conflicting type, a live edit of the other type is held, and a
-  resync of the conflicting type after the fix clears the refusal and commits the held edit
+  commits, the refusal names the conflicting type, a live edit of the other type is committed at
+  once, a live edit of the conflicting type is held, and a resync of it after the fix clears the
+  refusal and commits the held edit
+- a live edit of one type while another type's first resync is still listing is committed without
+  waiting; a divergence found in any type refuses every type's live edits
+- a `CommitRequest` whose window holds only clean types saves while another type is pending
 - an ignored JSON manifest declaring a watched object: the refusal says to rewrite it as YAML or
   leave the object out, never to remove the pattern
 - a write placed under a chart directory is refused
@@ -271,15 +283,12 @@ every object of one watched type from the cluster, so an object that is live and
 declared only in an ignored file, is planned as a create and refused by the first resync of its
 type. That is not a promise about the whole first run: the operator resyncs each watched
 type on its own, and each resync commits on its own, so the ConfigMaps can be committed before the
-resync of the Services finds a conflict. Live capture does not go on per type, though: the
-render-fidelity gate opens a `GitTarget`'s live writes only once every watched type has reported
-its first resync, so while one type's first resync is refused, live edits of every type are held.
-A held edit is committed with its author once the gate opens; held longer than 10 minutes, it is
-dropped and a fresh snapshot is asked for, which commits the state as the operator. A barrier across
-every type of a new `GitTarget` would make the first run all or nothing, at the cost of a
-coordination the worker does not have, and an answer for a type that cannot be read; live capture
-per type would be a change to the gate. Neither is planned: a refusal names its type, and a
-successful resync of that type clears it and opens the gate
+resync of the Services finds a conflict. Live capture goes on per type too
+([live capture per type](#live-capture-per-type)): while the Services' first resync is refused,
+only live edits of Services wait. A barrier across every type of a new `GitTarget` would make the
+first run all or nothing, at the cost of a coordination the worker does not have, and an answer for
+a type that cannot be read. It is not planned: a refusal names its type, and a successful resync of
+that type clears it
 ([adopting a repository, R10](adopting-a-repository-use-cases.md#r10-adoption-finds-a-conflict-in-one-type)).
 
 **Keeping a manifest by hand takes two settings.** Leave its object out of the `WatchRule` with the
@@ -306,6 +315,44 @@ That refuses more than needed, never less.
 
 The check also closes a case the path-based ignore check leaves open: a file moved by hand off its
 canonical path and ignored afterwards.
+
+### Live capture per type
+
+**A live edit waits for its own type; a divergence fails the whole `GitTarget`.** The
+render-fidelity gate keeps a result per watched type (a scope) and reduces them to one state per
+`GitTarget`. Live writes change from asking that one state to asking two things:
+
+- **Is any type diverged?** A rendered token whose live value differs, found by a replay or by a
+  write, latches the whole `GitTarget` `False`, and every live write is refused, as today. That is
+  the "things went wrong" case, and it stays target-wide.
+- **Has this edit's own type finished its first resync, clean?** If not, the edit is held, as
+  pending edits are held today, and committed with its author when that type reports clean. The
+  10-minute hold and the byte budget still bound it. Other types do not wait.
+
+Why waiting per type is safe now: a write is verified against every build it reaches, and refused
+when it moves an object it did not set out to touch (step 2). So an edit of one type cannot
+silently change the render of a type that is still pending; the verification catches it where the
+target-wide wait used to prevent it.
+
+What waits, and for what:
+
+| Situation | Today | After #532 |
+| --- | --- | --- |
+| The operator restarts, and one type has a list of 5,000 objects | Every type's live edits wait for that list | Only that type's edits wait |
+| A type's first resync is refused | Every type's live edits wait, and are dropped after 10 minutes | Only that type's edits wait |
+| A type cannot be read (RBAC denies it) | Every type's live edits wait until it can | Only that type's edits wait; the condition names it |
+| A replay or a write finds a render divergence | The whole `GitTarget` is refused | Unchanged |
+| A `CommitRequest` saves a window | Refused while any type is pending | Refused while a type its window holds is pending |
+
+The `GitTarget`'s condition still reports the pending types by name, so a type that never finishes
+is visible. The code: `RenderFidelityGate` answers per scope
+([render_fidelity_gate.go](../../internal/git/render_fidelity_gate.go)), and its callers ask with the
+event's collection: `mirrors` in [branch_worker.go](../../internal/git/branch_worker.go), the hold in
+[render_fidelity_hold.go](../../internal/git/render_fidelity_hold.go), and `targetWriteRefusal` in
+[write_gate.go](../../internal/git/write_gate.go). The design pages that call the denial target-wide
+([render-fidelity.md](../design/support-boundary/render-fidelity.md),
+[live-edit-dropped-while-render-fidelity-pending.md](../design/live-edit-dropped-while-render-fidelity-pending.md))
+follow.
 
 ### The shadowing invariant
 

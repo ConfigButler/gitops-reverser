@@ -30,9 +30,9 @@ answer, and the two careful answers cost different things:
   applier to do ([reverting a refused edit](../configuration.md#reverting-a-refused-edit-speconrefusal)).
   The `GitTarget` reports it as `GitPathAccepted` `False` with the message, and
   `git_commit_failures_total{reason="refused"}` counts each refused window. A refused write holds
-  back its own window or resync. While a type's first resync is refused, it also holds the
-  `GitTarget`'s live capture, of every type, until that type resyncs (R10). A refusal of the folder
-  itself, such as a foreign file, holds back every write until it is fixed.
+  back its own window or resync, and while a type's first resync is refused, live edits of that type
+  wait for it; other types go on (R10). A refusal of the folder itself, such as a foreign file, or a
+  render divergence anywhere, holds back every write until it is fixed.
 
 Two things it does not promise:
 
@@ -216,24 +216,38 @@ The order of the resyncs is not fixed. Had the Services resynced first, the refu
 first and the other two would still have committed.
 
 - **What the team sees:** a `GitTarget` that is half adopted. Git holds the ConfigMaps and
-  Deployments as their first resyncs found them; it holds no Service; the condition says why. Live
-  capture waits: the operator writes no live edit of any type until every watched type's first
-  resync has succeeded. A live edit of a ConfigMap is held, and committed with its author once the
-  Services resync. Held longer than 10 minutes, it is dropped, and the operator asks for a fresh
-  snapshot, which commits the state as the operator: the edit lands, its author does not.
+  Deployments; it holds no Service; the condition says why. Live edits of ConfigMaps and
+  Deployments are committed as usual, with their authors.
+- **Today, before #532:** live capture waits for the whole `GitTarget`: a ConfigMap edit is held
+  until the Services resync, and held longer than 10 minutes it is dropped for a fresh snapshot,
+  which commits the change without its author. #532 makes the wait per type.
 - **The extra work this brings:** the team decides who owns `shop/api`. Either it removes `legacy/`
   from `spec.ignoredFiles` and the operator owns the file, or it leaves the Service out with the
-  `objectSelector` and keeps the file. Then the next resync of Services commits, clears the
-  refusal, and opens live capture. Until then, Services are not mirrored and live edits wait, so a
-  conflict found at adoption is worth fixing within minutes. A team that expected all or nothing
-  finds a first commit that holds part of the folder.
+  `objectSelector` and keeps the file. Then the next resync of Services commits and clears the
+  refusal. Until then, Services are not mirrored: a live edit of a Service is held, and dropped for a
+  fresh snapshot after 10 minutes. A team that expected all or nothing finds a first commit that
+  holds part of the folder.
 - **Why not all or nothing:** a first run that commits only once every type is clean needs a barrier
   across the `GitTarget`'s types, which the worker does not have: each type is listed, resynced and
   committed on its own. It also needs an answer for a type that cannot be read at all, such as a
-  CRD the cluster does not serve yet: hold every other type for it, or give up the guarantee. Live
-  capture per type, so that one refused type holds back only its own edits, would be a change to the
-  render-fidelity gate. Neither is planned. The simpler promise holds instead: no conflicting write
-  is ever committed, and each refusal names the type a resync clears.
+  CRD the cluster does not serve yet: hold every other type for it, or give up the guarantee. It is
+  not planned. The simpler promise holds instead: no conflicting write is ever committed, each
+  refusal names the type a resync clears, and nobody else's edit waits for it.
+
+### R11. The operator restarts, and one list is big
+
+The `GitTarget` watches ConfigMaps, Deployments and Secrets, and the namespace holds 5,000 Secrets.
+The operator restarts, and every type lists its objects again. The Secrets take minutes; the others
+take seconds. Meanwhile Alice edits a Deployment.
+
+- **Today:** every type's live edits wait until the last list, the Secrets, has been resynced.
+  Alice's edit is held. If the Secrets take longer than 10 minutes, it is dropped, and a fresh
+  snapshot commits the Deployment without her name.
+- **After #532:** Alice's edit waits only for the Deployments' own resync, seconds after the
+  restart, and is committed with her name. Only an edit of a Secret waits for the Secrets.
+- **What still stops everything:** a render divergence, a rendered token whose live value differs,
+  found in any type. That fails the whole `GitTarget` at once, as today: the folder no longer
+  renders what the cluster runs, and no write is trusted until a fresh measurement of every type.
 
 ## What a refusal looks like
 
