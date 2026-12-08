@@ -58,7 +58,8 @@ Tests, each named by its use case:
   `2-rendered/helm-chart`; [support-today.md](../../test/fixtures/gitops-layouts/support-today.md)
   is regenerated without the chart refusals
 - a chart with a subchart, a packaged subchart and a `.helmignore`; a chart at the root of
-  `spec.path` is refused with its own message; a `Chart.yaml` without `version` makes no chart
+  `spec.path`, or a `spec.path` inside a chart, is refused with its own message; a `Chart.yaml`
+  without `version` makes no chart
 - a template holding `{{` only in a quoted value is a template; one without `{{` is static
 - a watch event for a CRD a chart ships in `crds/`, or for an object of a static template, is
   written as usual: chart membership adds no refusal; with `chart/` in `spec.ignoredFiles`, the same
@@ -187,8 +188,8 @@ any chart file.
 A chart is a directory below `spec.path` holding a `Chart.yaml` that parses with `apiVersion`, `name`
 and `version` set. A file belongs to the innermost chart above it, so a subchart is a chart of its
 own. A `.helmignore` is not read: a file Helm leaves out is still chart material. A chart at the root
-of `spec.path` is refused, since Argo CD renders such a path as Helm and the operator's manifests
-there would never be applied.
+of `spec.path`, or a `spec.path` inside a chart, is refused, since Argo CD renders a chart's path as
+Helm and the operator's manifests there would never be applied.
 
 A file's role follows from its path, since Helm is an opinionated layout:
 

@@ -237,18 +237,64 @@ func (v *treeView) scanSubtree(base string) (manifestanalyzer.FolderScan, error)
 			entries = append(entries, p)
 		}
 	}
+	charts := v.chartsUnder(base, entries)
+	scan.RootChart = charts.RootChart() || v.insideChart(base)
+	chartContents := map[string][]byte{}
 	skipped := map[string]bool{}
 	for _, p := range entries {
 		rel := relUnder(base, p)
-		if rel == "" || v.underSkippedDir(rel, ignore, skipped) {
+		if rel == "" {
 			continue
 		}
-		if err := v.addEntry(&scan, p, rel, ignore); err != nil {
+		if _, inChart := charts.ChartOf(rel); !inChart && v.underSkippedDir(rel, ignore, skipped) {
+			continue
+		}
+		if err := v.addEntry(&scan, p, rel, ignore, charts, chartContents); err != nil {
 			return manifestanalyzer.FolderScan{}, err
 		}
 	}
+	scan.Charts = manifestanalyzer.ScanCharts(charts, chartContents)
 	sortScan(&scan)
 	return scan, nil
+}
+
+// insideChart reports whether a folder above base is a chart, so base is inside one: its files are
+// the chart's, and the operator does not write them.
+func (v *treeView) insideChart(base string) bool {
+	for base != "" && base != "." {
+		parent := path.Dir(base)
+		file := "Chart.yaml"
+		if parent != "." {
+			file = parent + "/" + file
+		}
+		set := manifestanalyzer.FindCharts([]string{"Chart.yaml"}, func(string) ([]byte, bool) {
+			content, held, err := v.file(file)
+			return content, held && err == nil
+		})
+		if set.RootChart() {
+			return true
+		}
+		base = parent
+	}
+	return false
+}
+
+// chartsUnder finds the charts among the view's entries under base, relative to base: every
+// Chart.yaml the view holds, whatever the ignore patterns say.
+func (v *treeView) chartsUnder(base string, entries []string) *manifestanalyzer.ChartSet {
+	var charts []string
+	for _, p := range entries {
+		if _, link := v.links[p]; link {
+			continue
+		}
+		if rel := relUnder(base, p); rel != "" && path.Base(rel) == "Chart.yaml" {
+			charts = append(charts, rel)
+		}
+	}
+	return manifestanalyzer.FindCharts(charts, func(rel string) ([]byte, bool) {
+		content, _, err := v.file(cleanSlash(path.Join(base, rel)))
+		return content, err == nil
+	})
 }
 
 // addEntry adds one entry of the view, at p in the tree and rel in the folder, to scan as its role
@@ -257,6 +303,8 @@ func (v *treeView) addEntry(
 	scan *manifestanalyzer.FolderScan,
 	p, rel string,
 	ignore *manifestanalyzer.IgnoreMatcher,
+	charts *manifestanalyzer.ChartSet,
+	chartContents map[string][]byte,
 ) error {
 	if _, ok := v.unheld[p]; ok {
 		if fileIgnored(rel, ignore) {
@@ -273,13 +321,17 @@ func (v *treeView) addEntry(
 	if !link {
 		mode = filemode.Regular
 	}
-	switch manifestanalyzer.ClassifyEntry(rel, entryOf(rel, mode), ignore) {
+	switch manifestanalyzer.ClassifyEntryIn(rel, entryOf(rel, mode), ignore, charts) {
 	case manifestanalyzer.RoleManagedYAML:
 		content, _, err := v.file(p)
 		if err != nil {
 			return fmt.Errorf("read %s: %w", p, err)
 		}
 		scan.YAMLFiles = append(scan.YAMLFiles, manifestedit.FileContent{Path: rel, Content: content})
+	case manifestanalyzer.RoleChartFile:
+		// For the report only: a chart file the view cannot read is listed with nothing read from it.
+		content, _, _ := v.file(p)
+		chartContents[rel] = content
 	case manifestanalyzer.RoleOperatorArtifact, manifestanalyzer.RoleBenignPassenger:
 		scan.NonYAML = append(scan.NonYAML, rel)
 	case manifestanalyzer.RoleForeignFile:

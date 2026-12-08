@@ -90,6 +90,12 @@ const (
 	// IssueForeignSubmodule marks a gitlink / git submodule under spec.path — content the
 	// operator cannot own or reason about.
 	IssueForeignSubmodule IssueKind = "foreign-submodule"
+	// IssueChartAtRoot marks a GitTarget path that is itself a Helm chart: Argo CD renders such a
+	// path as Helm, so the operator's plain manifests there would never be applied.
+	IssueChartAtRoot IssueKind = "chart-at-root"
+	// IssueWriteIntoChart marks a planned write into a Helm chart's directory: chart files are never
+	// written, as no file outside spec.path is.
+	IssueWriteIntoChart IssueKind = "write-into-chart"
 	// IssueIgnoreShadowsManaged marks a .gittargetignore that would blind the operator to a
 	// path it writes (§4.3): a catastrophic parse-time pattern, or — via the writer's
 	// write-plan precondition — an ignore pattern matching a planned write/edit/delete path.
@@ -244,6 +250,7 @@ func acceptWith(store *ManifestStore, policy AcceptancePolicy, includeMapping bo
 	// and resync via AcceptStructureOnly, dry-run scan via Accept) and never false-refuse
 	// on a discovery wobble.
 	issues = append(issues, foreignContentRefusals(store)...)
+	issues = append(issues, rootChartRefusals(store)...)
 	issues = append(issues, store.IgnoreIssues...)
 	if includeMapping {
 		issues = append(issues, mappingRefusals(store, policy)...)

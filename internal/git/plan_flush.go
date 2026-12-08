@@ -1964,6 +1964,9 @@ func (wb *writeBatch) preconditions() error {
 	if err := wb.pathScopePrecondition(); err != nil {
 		return err
 	}
+	if err := wb.chartPrecondition(); err != nil {
+		return err
+	}
 	if err := wb.fanInPrecondition(); err != nil {
 		return err
 	}
@@ -2009,6 +2012,37 @@ func (wb *writeBatch) ignoreShadowPrecondition() error {
 					manifestanalyzer.GitTargetIgnoreFileName, pattern, rel),
 			})
 		}
+	}
+	if len(issues) == 0 {
+		return nil
+	}
+	return &manifestanalyzer.AcceptanceRefusedError{Issues: issues}
+}
+
+// chartPrecondition refuses a planned write into a Helm chart of the folder: chart files are never
+// written, created or removed, as no file outside spec.path is. Placement never puts a new object in
+// a chart by design; this makes it a rule. A buffer is keyed relative to the render anchor, and the
+// store's charts relative to spec.path, so the path is translated back first, as the ignore check
+// does.
+func (wb *writeBatch) chartPrecondition() error {
+	var issues []manifestanalyzer.AcceptanceIssue
+	for _, rel := range sortedBufferKeys(wb.buffers) {
+		buf := wb.buffers[rel]
+		if !buf.dirty() && !buf.deleted() {
+			continue
+		}
+		chart, inChart := wb.store.ChartDirOf(relUnder(wb.writeSubdir, rel))
+		if !inChart {
+			continue
+		}
+		issues = append(issues, manifestanalyzer.AcceptanceIssue{
+			Kind:     manifestanalyzer.IssueWriteIntoChart,
+			Path:     rel,
+			Solvable: true,
+			Actor:    manifestanalyzer.ActorPlatformOperator,
+			Message: fmt.Sprintf("planned write path %q is inside the Helm chart %s, which the operator never "+
+				"writes; leave the object out with the WatchRule's objectSelector", rel, chart),
+		})
 	}
 	if len(issues) == 0 {
 		return nil

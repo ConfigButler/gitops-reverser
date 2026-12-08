@@ -287,7 +287,9 @@ func projectReport(store *ManifestStore, yamlFiles []manifestedit.FileContent, n
 // identically. An ignored entry — file, symlink, or whole subtree — is never read.
 func collectFiles(fsys fs.FS) FolderScan {
 	ignore, ignoreIssues := loadRootGitTargetIgnore(fsys)
-	scan := FolderScan{Ignore: ignore, IgnoreIssues: ignoreIssues}
+	charts := findChartsFS(fsys)
+	scan := FolderScan{Ignore: ignore, IgnoreIssues: ignoreIssues, RootChart: charts.RootChart()}
+	chartContents := map[string][]byte{}
 
 	walkErr := fs.WalkDir(fsys, ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -300,9 +302,15 @@ func collectFiles(fsys fs.FS) FolderScan {
 		if path == "." {
 			return nil
 		}
-		switch ClassifyEntry(path, d, ignore) {
+		switch ClassifyEntryIn(path, d, ignore, charts) {
 		case RoleSkipDir:
 			return fs.SkipDir
+		case RoleChartFile:
+			if content, readErr := fs.ReadFile(fsys, path); readErr == nil {
+				chartContents[path] = content
+			} else {
+				chartContents[path] = nil
+			}
 		case RoleManagedYAML:
 			content, readErr := fs.ReadFile(fsys, path)
 			if readErr != nil {
@@ -332,6 +340,7 @@ func collectFiles(fsys fs.FS) FolderScan {
 		)
 	}
 
+	scan.Charts = ScanCharts(charts, chartContents)
 	sort.Slice(scan.YAMLFiles, func(i, j int) bool { return scan.YAMLFiles[i].Path < scan.YAMLFiles[j].Path })
 	sort.Strings(scan.NonYAML)
 	sort.Slice(scan.Foreign, func(i, j int) bool { return scan.Foreign[i].Path < scan.Foreign[j].Path })
@@ -596,4 +605,26 @@ func identityRef(id manifestedit.Identity) string {
 // isYAMLFile reports whether a path is a YAML file by extension.
 func isYAMLFile(path string) bool {
 	return strings.HasSuffix(path, ".yaml") || strings.HasSuffix(path, ".yml")
+}
+
+// findChartsFS finds the charts of fsys: every Chart.yaml outside .git, whatever the ignore patterns
+// say, since a chart's files are chart material whether a pattern matches them or not.
+func findChartsFS(fsys fs.FS) *ChartSet {
+	var charts []string
+	_ = fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil //nolint:nilerr // the main walk reports unreadable entries
+		}
+		if d.IsDir() && filepathBase(p) == gitDirName {
+			return fs.SkipDir
+		}
+		if !d.IsDir() && d.Type()&fs.ModeSymlink == 0 && filepathBase(p) == chartFileName {
+			charts = append(charts, p)
+		}
+		return nil
+	})
+	return FindCharts(charts, func(p string) ([]byte, bool) {
+		content, err := fs.ReadFile(fsys, p)
+		return content, err == nil
+	})
 }

@@ -56,6 +56,8 @@ var classificationByKind = map[IssueKind][]Classification{
 	IssueForeignSubmodule:     {{Solvable: true, Actor: ActorRepositoryAuthor}},
 	IssueOutOfScope:           {{Solvable: true, Actor: ActorPlatformOperator}},
 	IssueWriteEscapesScope:    {{Solvable: true, Actor: ActorPlatformOperator}},
+	IssueChartAtRoot:          {{Solvable: true, Actor: ActorPlatformOperator}},
+	IssueWriteIntoChart:       {{Solvable: true, Actor: ActorPlatformOperator}},
 	IssueAmbiguousLayout:      {{Solvable: true, Actor: ActorPlatformOperator}},
 	// The only kind here that is not about the repository at all: the folder is fine and the
 	// configuration pointed at it is not, so the actor is the one who owns both objects the fix

@@ -74,6 +74,11 @@ type ManifestStore struct {
 	// operator-exclusive subtree. See docs/future/dependency-graph-plan-and-backlog.md, "The folder rule".
 	Foreign []ForeignEntry
 
+	// Charts are the Helm charts of the folder (charts.go), relative to spec.path. The writer
+	// never plans a path inside one. RootChart says spec.path itself is a chart: refused.
+	Charts    []ChartScan
+	RootChart bool
+
 	// Ignore is the active root .gittargetignore matcher (nil when the path carries none).
 	// It is consulted by the writer's write-plan precondition (§4.3) to assert that no path
 	// the operator writes is shadowed by an ignore pattern — the one unrecoverable case.
@@ -446,6 +451,8 @@ func buildStore(
 		Foreign:        scan.Foreign,
 		Ignore:         scan.Ignore,
 		IgnoreIssues:   scan.IgnoreIssues,
+		Charts:         scan.Charts,
+		RootChart:      scan.RootChart,
 		Kustomizations: kustomizationInfos(kusts),
 		// The named read-only-context set: non-KRM values files a release (Argo Application or
 		// Flux HelmRelease) names by a locally matching path. It travels with the store so the

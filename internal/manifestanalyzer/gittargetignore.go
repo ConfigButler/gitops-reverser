@@ -82,6 +82,10 @@ const (
 	// mere presence no longer refuses the whole folder — the reverser can adopt an existing
 	// repo without a human first hand-writing a .gittargetignore for its README and license.
 	RoleBenignPassenger
+	// RoleChartFile is a file of a Helm chart (charts.go): scanned for the report, never managed,
+	// written or refused. It is decided before the ignore patterns, so a pattern over a chart changes
+	// nothing.
+	RoleChartFile
 	// RoleForeignFile is a foreign non-YAML regular file: refused.
 	RoleForeignFile
 	// RoleForeignSymlink is a foreign symlink: refused.
@@ -104,6 +108,13 @@ const (
 // no longer refuse a folder yet remain user-suppressible — while every other unknown non-YAML
 // entry is refused unless an ignore pattern names it.
 func ClassifyEntry(rel string, d fs.DirEntry, ignore *IgnoreMatcher) EntryRole {
+	return ClassifyEntryIn(rel, d, ignore, nil)
+}
+
+// ClassifyEntryIn is ClassifyEntry in a folder whose charts are known: a file of a chart is
+// RoleChartFile, and a directory of one is always descended, whatever the ignore patterns say. A
+// symlink in a chart is still foreign: a writer could follow it out of the subtree.
+func ClassifyEntryIn(rel string, d fs.DirEntry, ignore *IgnoreMatcher, charts *ChartSet) EntryRole {
 	// Symlinks are foreign wherever they appear and whatever they are named — a writer
 	// could follow one out of the subtree. The only way to keep one is to ignore it.
 	if d.Type()&fs.ModeSymlink != 0 {
@@ -111,6 +122,9 @@ func ClassifyEntry(rel string, d fs.DirEntry, ignore *IgnoreMatcher) EntryRole {
 			return RoleIgnored
 		}
 		return RoleForeignSymlink
+	}
+	if role, inChart := chartEntryRole(rel, d, charts); inChart {
+		return role
 	}
 	if d.IsDir() {
 		if filepathBase(rel) == gitDirName {
@@ -144,6 +158,21 @@ func ClassifyEntry(rel string, d fs.DirEntry, ignore *IgnoreMatcher) EntryRole {
 		return RoleBenignPassenger
 	}
 	return RoleForeignFile
+}
+
+// chartEntryRole is the role of an entry inside a chart, and whether it is inside one: a file is
+// chart material, a directory is descended, whatever the ignore patterns say, and .git is skipped.
+func chartEntryRole(rel string, d fs.DirEntry, charts *ChartSet) (EntryRole, bool) {
+	if _, inChart := charts.ChartOf(rel); !inChart {
+		return 0, false
+	}
+	if !d.IsDir() {
+		return RoleChartFile, true
+	}
+	if filepathBase(rel) == gitDirName {
+		return RoleSkipDir, true
+	}
+	return RoleDescend, true
 }
 
 // isRecognizedArtifact reports whether a file is an operator artifact or build directive
@@ -364,6 +393,12 @@ func foreignMessage(f ForeignEntry) string {
 // and the acceptance gate identically.
 type FolderScan struct {
 	YAMLFiles []manifestedit.FileContent
+	// Charts are the Helm charts of the folder (charts.go), their directories relative to the
+	// scanned root: spec.path for the writer's scan, never re-keyed into render coordinates.
+	Charts []ChartScan
+	// RootChart says the scanned root is a chart, or (for the writer, which sees the folders above
+	// spec.path) inside one: refused.
+	RootChart bool
 	// InputFiles are the files a configMapGenerator reads, YAML or not: render inputs the writer
 	// may edit, never modelled as documents. See AttachGeneratorInputs.
 	InputFiles   []manifestedit.FileContent

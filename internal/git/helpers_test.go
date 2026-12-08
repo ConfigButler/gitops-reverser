@@ -131,7 +131,8 @@ func initLocalRepo(
 func commitFileChange(tb testing.TB, worktree *git.Worktree, repoFolder, file, content string) plumbing.Hash {
 	tb.Helper()
 
-	// Create file
+	// Create file, and the folders it sits in
+	require.NoError(tb, os.MkdirAll(filepath.Dir(filepath.Join(repoFolder, file)), 0o755))
 	err := os.WriteFile(filepath.Join(repoFolder, file), []byte(content), 0600)
 	require.NoError(tb, err)
 
