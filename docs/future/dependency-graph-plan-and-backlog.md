@@ -56,6 +56,10 @@ Tests, each named by its use case:
   an ignored file declares, on a live write and on the first resync of a new `GitTarget`; a
   document without a namespace matches any namespace; an ignored file declaring an object the
   `WatchRule` leaves out refuses nothing
+- two watched types of a new `GitTarget` resync in either order, one of them in conflict: the other
+  commits, the refusal names the conflicting type, and a resync of that type after the fix clears it
+- an ignored JSON manifest declaring a watched object: the refusal says to rewrite it as YAML or
+  leave the object out, never to remove the pattern
 - a write placed under a chart directory is refused
 - a folder holding scripts is accepted by `spec.ignoredFiles` with no commit to the repository; a
   pattern that matches everything is rejected at admission; a pattern over a path the operator
@@ -254,20 +258,34 @@ holds every file, ignored ones included. Without this check the writer writes a 
 object, kustomize refuses a build that declares one object twice, and Flux stops applying the whole
 folder. Deleting the object does not help: the applier recreates it from the other file.
 
-**It fires at adoption, not at the next edit.** A resync plans every object the operator watches,
-from the cluster. An object that is live and watched, and declared only in an ignored file or a
-chart, is planned as a create, and refused. So the first resync of a new `GitTarget` compares what
-the cluster holds with what the folder declares outside the files the writer manages, and the
-`GitTarget` reports every conflict before its first commit. A live edit meets the same check later.
+**Each conflict is found before its conflicting write, and usually at adoption.** A resync plans
+every object of one watched type from the cluster, so an object that is live and watched, and
+declared only in an ignored file or a chart, is planned as a create and refused by the first resync
+of its type. That is not a promise about the whole first run: the operator resyncs each watched
+type on its own, and each resync commits on its own, so the ConfigMaps can be committed before the
+resync of the CustomResourceDefinitions finds a conflict. A barrier across every type of a new
+`GitTarget` would make the first run all or nothing, at the cost of a coordination the worker does
+not have, and an answer for a type that cannot be read. It is not planned: a refusal names its type,
+and a successful resync of that type clears it
+([adopting a repository, R10](adopting-a-repository-use-cases.md#r10-adoption-finds-a-conflict-in-one-type)).
 
-**An object the `WatchRule` leaves out is the team's.** The operator never writes it, so a file that
-declares it, ignored or not, conflicts with nothing. That is the supported way to keep a manifest
-by hand: leave its object out with the `objectSelector`, and name the file in `spec.ignoredFiles`
-if it is not one the operator would read anyway.
+**Keeping a manifest by hand takes two settings.** Leave its object out of the `WatchRule` with the
+`objectSelector`, so the operator never writes it; and name its file in `spec.ignoredFiles`, so the
+operator never manages it. The first alone is not enough under `spec.prune.mode: Always`: a resync
+removes a managed document whose object it did not select, and the file is managed while it is not
+ignored. The second alone is not enough either: the object is still watched, and its write is
+refused as a second copy
+([adopting a repository, R9](adopting-a-repository-use-cases.md#r9-keep-a-manifest-by-hand)).
 
-For an ignored file the refusal offers the two fixes that match what the team meant: remove the
-pattern, so the operator owns the file, or exclude the object from the `WatchRule` with an
-`objectSelector`, so the team owns it. For a chart, only the second fixes it. An ignore pattern
+The refusal's fix depends on what the team meant and on what the operator can manage:
+
+- **An ignored file the operator could manage**, a YAML manifest: remove the pattern, so the operator
+  owns the file, or leave the object out with the `objectSelector`, so the team owns it.
+- **An ignored file the operator cannot manage**, such as a JSON manifest while JSON waits in the
+  backlog: removing the pattern only turns it into a foreign-file refusal. Rewrite it as YAML, or
+  leave the object out.
+- **A chart's file:** leave the object out. Ignoring the chart does not help, since the check reads
+  ignored files. An ignore pattern
 hides a file from the operator, never from Flux or Argo CD, and never hides the object: the field's
 description says so.
 
