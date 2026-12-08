@@ -478,6 +478,44 @@ func TestIncoming_AnEditMadeWhileAnApplyIsOutIsWithheldFromAnyApplier(t *testing
 	assert.True(t, f.appliersNamed("apps-a").repair)
 }
 
+// TestIncoming_AnEditInOneClusterLeavesAnotherClustersApplyAlone: team-a mirrors production and
+// team-b staging, both on one branch, and both clusters hold a ConfigMap x. Alice edits production's
+// x while apps-a's apply is out. Flux's write of staging's x is not apps-a's: apps-a applies to
+// production alone, and staging's x is another object. It is mirrored, nobody is asked for a Repair,
+// and the record of alice's edit keeps no accepted version of staging's x. The same write in
+// production is the apply arriving late over her edit, and is withheld.
+func TestIncoming_AnEditInOneClusterLeavesAnotherClustersApplyAlone(t *testing.T) {
+	f := newTeamsFixture(t, "incoming-two-clusters", separateTeams...)
+	f.setCluster("team-a", "production")
+	f.setCluster("team-b", "staging")
+	inCluster := func(event Event, provider string) Event {
+		event.SourceCluster = "default/" + provider
+		return event
+	}
+	byFlux := func(event Event) Event {
+		event.LastFieldManagers = []string{FluxFieldManager}
+		event.LastFieldManagedAt = time.Now().Add(time.Hour)
+		return event
+	}
+	f.appliersNamed("apps-a").repair = true
+	f.loop.endWake(0)
+	require.Len(t, f.requester.taken(), 1)
+	f.write(inCluster(teamEvent("team-a", "alice", "x", "x2"), "production"))
+
+	staging := byFlux(inCluster(teamEvent("team-b", "bob", "x", "x-staging"), "staging"))
+	assert.False(t, f.loop.withholdLateApply(staging), "staging's x is not the object alice edited")
+	assert.False(t, f.appliersNamed("apps-a").repair, "no Repair of production's applier")
+	assert.False(t, f.appliersNamed("apps-b").repair, "nor of staging's")
+
+	f.loop.keepAccepted(staging)
+	f.loop.forgetAccepted(time.Now())
+	assert.NotContains(t, f.loop.accepted, withheldKeyOf(staging),
+		"the record of alice's edit keeps no accepted version of staging's x")
+
+	production := byFlux(inCluster(teamEvent("team-a", "alice", "x", "x1"), "production"))
+	assert.True(t, f.loop.withholdLateApply(production), "production's apply over alice's edit is withheld")
+}
+
 // TestIncoming_AFlushReadsWhatTheApplierReportsItAppliedLast: this worker saw no apply of team-a's
 // applier end, so it reads the revision the applier's own status names, as its claim publishes it.
 // Naming the tip, the apply prunes nothing of bob's, and his window stays open; naming a commit the
@@ -851,6 +889,15 @@ func (f *teamsFixture) updateTeamAClaim(mutate func(*configv1alpha3.FluxClaim)) 
 		Name: "team-a-claim"}, &claim))
 	mutate(&claim)
 	require.NoError(f.t, f.worker.Client.Update(f.worker.ctx, &claim))
+}
+
+// setCluster makes target mirror the cluster of the KubeProvider default/provider.
+func (f *teamsFixture) setCluster(target, provider string) {
+	f.t.Helper()
+	var gt configv1alpha3.GitTarget
+	require.NoError(f.t, f.worker.Client.Get(f.worker.ctx, client.ObjectKey{Namespace: "default", Name: target}, &gt))
+	gt.Spec.KubeProviderRef = meta.NamespacedObjectReference{Name: provider}
+	require.NoError(f.t, f.worker.Client.Update(f.worker.ctx, &gt))
 }
 
 // appliersNamed is the state of the applier the Kustomization name is.

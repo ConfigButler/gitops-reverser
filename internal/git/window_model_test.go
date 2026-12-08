@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
@@ -112,6 +113,8 @@ var (
 	// one per author, each alone in its own file at the built-in path.
 	modelTeamB        = "team-b"
 	modelTeamBObjects = []string{"b1", "b2", "b3"}
+	// modelOtherCluster is the KubeProvider of team-b's cluster, when it is not team-a's.
+	modelOtherCluster = "staging"
 )
 
 // modelTargetOf is the GitTarget whose folder holds obj.
@@ -594,6 +597,7 @@ const (
 	reachFlushPrunes       = "an apply's flush that closes a window only the tree applied last holds"
 	reachFlushRechecks     = "an apply's flush that looks again at the windows it spared after a replay"
 	reachRecheckCloses     = "an apply's flush that closes a window it spared, once a replay widens the apply"
+	reachOtherClusterApply = "a Flux write in team-b's cluster over an edit there, while team-a's applier is out"
 )
 
 func (m *windowModel) reached(what string) { m.reach[what]++ }
@@ -1832,6 +1836,9 @@ type windowModelRun struct {
 	firstSave int
 	// sent records that an apply was sent since it was last cleared.
 	sent bool
+	// otherCluster says team-b mirrors another cluster than team-a, whose applier then applies to
+	// team-a's cluster alone.
+	otherCluster bool
 	// recorder is every worker's window recorder, and workers every worker the run started, so a save
 	// a worker before a restart resolved is still found.
 	recorder *recordingRecorder
@@ -1880,8 +1887,18 @@ func newWindowModelRunWith(t *testing.T, seed int64, twoTargets bool) *windowMod
 	if twoTargets {
 		bindModelApplier(t, f, shared)
 	}
+	// An applier applies to one cluster, so a shared one puts team-b in team-a's; otherwise team-b
+	// mirrors a cluster of its own.
+	otherCluster := twoTargets && !shared
+	if otherCluster {
+		var target configv1alpha3.GitTarget
+		require.NoError(t, f.worker.Client.Get(f.worker.ctx, client.ObjectKey{Namespace: "default", Name: modelTeamB},
+			&target))
+		target.Spec.KubeProviderRef = meta.NamespacedObjectReference{Name: modelOtherCluster}
+		require.NoError(t, f.worker.Client.Update(f.worker.ctx, &target))
+	}
 	r := &windowModelRun{t: t, seed: seed, f: f, requester: requester, rng: rand.New(rand.NewSource(seed)),
-		outage: injectOutage(t), firstSave: 1}
+		outage: injectOutage(t), firstSave: 1, otherCluster: otherCluster}
 	r.profile = []windowModelProfile{outageProfile, wideProfile, concurrentProfile}[seed%3]
 	if twoTargets {
 		r.profile = targetsProfile
@@ -2130,17 +2147,20 @@ func (r *windowModelRun) freshValue(obj string) string {
 }
 
 func (r *windowModelRun) event(author, key, obj, value string) Event {
+	var event Event
 	if value == "" {
-		event := configMapTargetEvent(obj, author, modelTargetOf(obj))
+		event = configMapTargetEvent(obj, author, modelTargetOf(obj))
 		event.Operation = "DELETE"
 		event.Object = nil
-		event.ChangeKey = key
-		return event
+	} else {
+		event = echoEvent(obj, value)
+		event.GitTargetName = modelTargetOf(obj)
+		event.UserInfo.Username = author
 	}
-	event := echoEvent(obj, value)
-	event.GitTargetName = modelTargetOf(obj)
-	event.UserInfo.Username = author
 	event.ChangeKey = key
+	if r.otherCluster && event.GitTargetName == modelTeamB {
+		event.SourceCluster = "default/" + modelOtherCluster
+	}
 	return event
 }
 
@@ -2315,7 +2335,15 @@ func (r *windowModelRun) record(obj, kind string) ObservedRequest {
 
 // writeAs is the live write of obj to value by author.
 func (r *windowModelRun) writeAs(author, key, obj, value, kind string, pressure bool) {
+	r.writeEvent(author, key, obj, value, kind, pressure, nil)
+}
+
+// writeEvent is writeAs, with the event changed by mutate first, when given.
+func (r *windowModelRun) writeEvent(author, key, obj, value, kind string, pressure bool, mutate func(*Event)) {
 	event := r.event(author, key, obj, value)
+	if mutate != nil {
+		mutate(&event)
+	}
 	bare := eventRetainedCharge(&event)
 	record := r.record(obj, kind)
 	event.Requests = []ObservedRequest{record}
@@ -2595,6 +2623,10 @@ func (r *windowModelRun) resync() {
 // the value the commit holds, arrives inside the apply's window. The worker keeps it out of Git, and
 // asks the applier for a Repair, which puts the edit back once it is published.
 func (r *windowModelRun) staleApply() {
+	if r.otherCluster && r.rng.Intn(2) == 0 {
+		r.otherClusterApply()
+		return
+	}
 	r.sent = false
 	r.apply()
 	who := r.rng.Intn(len(modelAuthors))
@@ -2608,13 +2640,39 @@ func (r *windowModelRun) staleApply() {
 	stale := r.m.applied[obj]
 	r.notef("the applier writes %s=%q late, over the edit", obj, stale)
 	event := echoEvent(obj, stale)
-	event.UserInfo.Username = "system:serviceaccount:flux-system:kustomize-controller"
+	event.UserInfo.Username = fluxServiceAccount
 	event.LastFieldManagers = []string{FluxFieldManager}
 	event.LastFieldManagedAt = time.Now().Add(time.Hour)
 	r.wake(&WorkItem{Request: &WriteRequest{Events: []Event{event}}}, func() {
 		r.m.reached(reachStaleApply)
 		r.m.withheld[obj] = stale
 		r.m.applyDue = true
+	})
+}
+
+// fluxServiceAccount is the user kustomize-controller writes as.
+const fluxServiceAccount = "system:serviceaccount:flux-system:kustomize-controller"
+
+// otherClusterApply is a write by Flux's manager in team-b's cluster, over an edit made there, while
+// team-a's applier, which applies to team-a's cluster alone, is out: another cluster's Flux applying
+// on its own. It is not team-a's applier's apply, whatever object it names, so it is mirrored as any
+// edit is, by its author.
+func (r *windowModelRun) otherClusterApply() {
+	r.sent = false
+	r.apply()
+	obj := modelTeamBObjects[r.rng.Intn(len(modelTeamBObjects))]
+	before := r.m.cluster[obj]
+	if !r.sent || before == "" {
+		return
+	}
+	r.check("apply")
+	r.writeAs("bob", "", obj, r.freshValue(obj), "write", false)
+	r.check("write")
+	r.notef("team-b's cluster's Flux writes %s=%q over the edit", obj, before)
+	r.m.reached(reachOtherClusterApply)
+	r.writeEvent(fluxServiceAccount, "", obj, before, "write", false, func(event *Event) {
+		event.LastFieldManagers = []string{FluxFieldManager}
+		event.LastFieldManagedAt = time.Now().Add(time.Hour)
 	})
 }
 
@@ -3331,7 +3389,7 @@ var targetsReachFloors = []string{
 	reachTwoTargets, reachConflictInTarget, reachUnknownBeside, reachFirstCommitBeside, reachPathConflict,
 	reachShutdown, reachFlush, reachUnplannedInFolder, reachResyncBeside, reachHintSpares, reachFlushSpares,
 	reachHintOverLocal, reachCoalesced, reachSharedCloses, reachFlushRechecks, reachRecheckCloses,
-	reachRemovedOutside, reachFlushPrunes,
+	reachRemovedOutside, reachFlushPrunes, reachOtherClusterApply,
 }
 
 // TestWindowModel_TwoGitTargetsFollowTheReferenceModel runs the two-target profile through a worker and

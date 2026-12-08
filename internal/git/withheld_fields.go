@@ -66,6 +66,13 @@ func withheldKeyOf(event Event) withheldKey {
 	}
 }
 
+// acceptedVersion is an object's last accepted version, nil for its absence, and the source cluster
+// it was observed in: an apply window records edits by cluster.
+type acceptedVersion struct {
+	object  *unstructured.Unstructured
+	cluster string
+}
+
 // withheldObject is the record of one object: the GitTarget it is mirrored for and the object, which
 // a resync and an applier claim's removal match it by, and its fields.
 type withheldObject struct {
@@ -108,42 +115,43 @@ func (l *branchWorkerEventLoop) keepAccepted(event Event) {
 		return
 	}
 	if l.accepted == nil {
-		l.accepted = map[withheldKey]*unstructured.Unstructured{}
+		l.accepted = map[withheldKey]acceptedVersion{}
 	}
 	if deleted {
-		l.accepted[key] = nil
+		l.accepted[key] = acceptedVersion{cluster: event.SourceCluster}
 		return
 	}
-	l.accepted[key] = event.Object.DeepCopy()
+	l.accepted[key] = acceptedVersion{object: event.Object.DeepCopy(), cluster: event.SourceCluster}
 }
 
 // forgetAccepted drops the last accepted versions of the objects no open apply window and no flush
 // records an edit of: a write to one of those is never withheld (judgeInWindow).
 func (l *branchWorkerEventLoop) forgetAccepted(now time.Time) {
-	for key := range l.accepted {
-		if !l.editRecorded(key, now) {
+	for key, version := range l.accepted {
+		if !l.editRecorded(key, version.cluster, now) {
 			delete(l.accepted, key)
 		}
 	}
 }
 
 // editRecorded reports whether an open apply window, or the flush in progress for the object's
-// GitTarget, records an edit of the object. Any applier's window counts, whichever folders it covers:
-// the revision it applies may hold the object (judgeBeyondTargets).
-func (l *branchWorkerEventLoop) editRecorded(key withheldKey, now time.Time) bool {
+// GitTarget, records an edit of the object in cluster. Any applier's window counts, whichever folders
+// it covers: the revision it applies may hold the object (judgeBeyondTargets).
+func (l *branchWorkerEventLoop) editRecorded(key withheldKey, cluster string, now time.Time) bool {
+	object := clusterObject{cluster: cluster, object: key.Object}
 	for _, state := range l.appliers {
 		window := state.window
 		if !window.open(now) {
 			continue
 		}
-		if _, edited := window.edited[key.Object]; edited {
+		if _, edited := window.edited[object]; edited {
 			return true
 		}
-		if _, carried := window.carried[key.Object]; carried && window.carrying(now) {
+		if _, carried := window.carried[object]; carried && window.carrying(now) {
 			return true
 		}
 	}
-	_, edited := l.flushEdits[key.GitTarget][key.Object]
+	_, edited := l.flushEdits[key.GitTarget][object]
 	return edited
 }
 
@@ -156,10 +164,11 @@ func (l *branchWorkerEventLoop) editRecorded(key withheldKey, now time.Time) boo
 // withheld apply holds the accepted value, differs in nothing, and keeps its record.
 func (l *branchWorkerEventLoop) recordWithheld(event Event) {
 	key := withheldKeyOf(event)
-	accepted, kept := l.accepted[key]
+	version, kept := l.accepted[key]
 	if !kept || event.Object == nil {
 		return
 	}
+	accepted := version.object
 	var reverted []withheldField
 	if accepted == nil {
 		reverted = []withheldField{{

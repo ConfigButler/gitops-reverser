@@ -208,6 +208,17 @@ type branchTarget struct {
 	group string
 	// folder is the GitTarget's spec.path, sanitized: the folder its applier is asked to apply.
 	folder string
+	// cluster is the source cluster the GitTarget watches, as its events name it (Event.SourceCluster).
+	cluster string
+}
+
+// gitTargetCluster is the source cluster a GitTarget watches, as the watch names it on each event
+// (Event.SourceCluster): its KubeProvider, or "" for a GitTarget that names none.
+func gitTargetCluster(target *v1alpha3.GitTarget) string {
+	if key := target.KubeProviderKey(); key.Name != "" {
+		return key.String()
+	}
+	return ""
 }
 
 // appliersOnBranch lists the GitTargets that write this worker's branch through its GitProvider and
@@ -255,6 +266,7 @@ func (w *BranchWorker) appliersOnBranch(ctx context.Context) ([]branchTarget, er
 			repairPending: applierClaim.RepairPending(),
 			group:         sourceGroup(applierClaim),
 			folder:        sanitizePath(target.Spec.Path),
+			cluster:       gitTargetCluster(target),
 		})
 	}
 	sort.Slice(listed, func(i, j int) bool { return listed[i].ref.String() < listed[j].ref.String() })
@@ -716,7 +728,7 @@ func (l *branchWorkerEventLoop) flushed(due []*applierState) bool {
 		spared := l.closeWindowsForApply(due, nil)
 		// A new mark publishes every edit decided before it, so those are in the commit the attempts
 		// apply: carried into their windows, they would withhold the apply's own write.
-		l.flushing, l.flushMark, l.flushEdits = true, l.decisions, map[itypes.ResourceReference]map[string]time.Time{}
+		l.flushing, l.flushMark, l.flushEdits = true, l.decisions, map[itypes.ResourceReference]map[clusterObject]time.Time{}
 		l.flushSpared, l.flushChecked, l.flushResets = spared, map[ApplierRef]string{}, resets
 		for _, state := range due {
 			l.flushChecked[state.ref] = l.scopeInputsOf(state)
@@ -868,24 +880,31 @@ func (l *branchWorkerEventLoop) endFlush() {
 // for a GitTarget's render fidelity, and the edits of the commit windows still open, which the flush
 // left open because the tip it checked does not apply them. They are recorded for every GitTarget,
 // not only the applier's: the revision the applier applies may be newer than the tip it is sent for,
-// and hold more (judgeBeyondTargets). Every live event of a held GitTarget is held, in order, so the
-// last one held of an object is its last accepted version.
+// and hold more (judgeBeyondTargets). Only the edits of the clusters the applier applies to are
+// recorded: its apply writes nowhere else. Every live event of a held GitTarget is held, in order, so
+// the last one held of an object is its last accepted version.
 func (l *branchWorkerEventLoop) recordUnpublishedEdits(state *applierState) {
 	for _, edits := range l.flushEdits {
 		for key, at := range edits {
-			state.window.recordEdit(key, at)
+			if state.appliesIn(key.cluster) {
+				state.window.recordEdit(key, at)
+			}
+		}
+	}
+	record := func(event Event) {
+		if state.appliesIn(event.SourceCluster) {
+			state.window.recordEdit(clusterObjectOf(event), event.LastFieldManagedAt)
+			l.keepAccepted(event)
 		}
 	}
 	for _, held := range l.held {
 		for _, h := range held.events {
-			state.window.recordEdit(objectKey(h.event.Identifier), h.event.LastFieldManagedAt)
-			l.keepAccepted(h.event)
+			record(h.event)
 		}
 	}
 	for _, window := range l.windows.all() {
 		for _, event := range window.orderedEvents() {
-			state.window.recordEdit(objectKey(event.Identifier), event.LastFieldManagedAt)
-			l.keepAccepted(event)
+			record(event)
 		}
 	}
 }
@@ -899,10 +918,10 @@ func (l *branchWorkerEventLoop) recordFlushEdit(event Event) {
 	target := itypes.NewResourceReference(event.GitTargetName, event.GitTargetNamespace)
 	edits := l.flushEdits[target]
 	if edits == nil {
-		edits = map[string]time.Time{}
+		edits = map[clusterObject]time.Time{}
 		l.flushEdits[target] = edits
 	}
-	key := objectKey(event.Identifier)
+	key := clusterObjectOf(event)
 	edits[key] = latest(edits[key], event.LastFieldManagedAt)
 }
 

@@ -23,7 +23,6 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -1253,15 +1252,15 @@ type branchWorkerEventLoop struct {
 	// decisions numbers the decided writes (PendingWrite.decision). flushing is set while an apply is
 	// due and waits for the writes up to flushMark, the last decision when it came due, to be
 	// published (serviceAppliers). flushEdits holds the API-side edits decided since the mark, by
-	// GitTarget and objectKey: the attempts the flush sends hold them in their windows (S1).
+	// GitTarget and object: the attempts the flush sends hold them in their windows (S1).
 	decisions  uint64
 	flushing   bool
 	flushMark  uint64
-	flushEdits map[itypes.ResourceReference]map[string]time.Time
+	flushEdits map[itypes.ResourceReference]map[clusterObject]time.Time
 	// accepted is, by withheldKey, the object of the last event an open apply window or the flush
 	// recorded as an edit, and withheld the fields withheld applies reverted that no event has
 	// changed since: the next event of the object is restored against them (withheld_fields.go).
-	accepted map[withheldKey]*unstructured.Unstructured
+	accepted map[withheldKey]acceptedVersion
 	withheld withheldFields
 
 	// attachTimer fires at the earliest attach deadline of a waiting CommitRequest, so a request
