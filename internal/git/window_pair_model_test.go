@@ -591,6 +591,10 @@ func (h pairHarness) deployedBy(tree plannedTree, a modelApplier) map[string]str
 			if !ok {
 				continue
 			}
+			if rest == renderFailed {
+				out[renderFailed] = value // it fails to apply what the target's folder renders
+				continue
+			}
 			_, identity, _ := strings.Cut(rest, "|")
 			kind, objRest, _ := strings.Cut(identity, "|")
 			out[strings.TrimSuffix(kind, ".")+"|"+objRest] = value

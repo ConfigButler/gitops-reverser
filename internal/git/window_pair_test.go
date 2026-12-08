@@ -112,10 +112,15 @@ func lastWritePerObject(events []Event) []Event {
 // render base, keyed by target, and the whole tree's, keyed "tree". The whole tree's view holds
 // every render root, so a root no GitTarget names, such as a second overlay of a base a window
 // edits, is compared as well.
+//
+// A render that fails is what that scope deploys: its error, under "<scope>#!error". A move that
+// breaks a build an applier deploys changes what the applier does, which is to fail.
 func (h pairHarness) view(tree plannedTree) map[string]string {
 	h.t.Helper()
 	whole, err := deployedView(treeFiles(tree))
-	require.NoError(h.t, err, "render of the whole tree")
+	if err != nil {
+		return h.failedView("tree", err)
+	}
 	out := make(map[string]string, len(whole))
 	for key, value := range whole {
 		out["tree#"+deployedKey(key)] = value
@@ -130,7 +135,10 @@ func (h pairHarness) view(tree plannedTree) map[string]string {
 		}
 		sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
 		view, err := deployedView(files)
-		require.NoError(h.t, err, "render of %s", target.path)
+		if err != nil {
+			out[target.path+"#"+renderFailed] = err.Error()
+			continue
+		}
 		writeSubdir := relUnder(target.renderBase, target.path)
 		for key, value := range view {
 			scope, _, _ := strings.Cut(key, "|")
@@ -139,6 +147,19 @@ func (h pairHarness) view(tree plannedTree) map[string]string {
 			}
 			out[target.path+"#"+deployedKey(key)] = value
 		}
+	}
+	return out
+}
+
+// renderFailed keys a scope's view whose render fails.
+const renderFailed = "!error"
+
+// failedView is the view of a tree whose whole render fails: the error, for the tree and for every
+// GitTarget, each of whose renders the failing root may be part of.
+func (h pairHarness) failedView(scope string, err error) map[string]string {
+	out := map[string]string{scope + "#" + renderFailed: err.Error()}
+	for _, target := range h.targets {
+		out[target.path+"#"+renderFailed] = err.Error()
 	}
 	return out
 }
