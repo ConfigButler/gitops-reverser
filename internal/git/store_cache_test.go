@@ -108,3 +108,51 @@ func TestFolderStore_AMappingWithoutARevisionBuildsEveryTime(t *testing.T) {
 	first := storeOf(t, stores, storeCacheTree(nil), plain)
 	assert.NotSame(t, first, storeOf(t, stores, storeCacheTree(nil), plain))
 }
+
+// storeOfFolder is the store a batch of the folder at base builds over files with the GitTarget's
+// spec.ignoredFiles, in a view sharing stores, and whether the folder is refused.
+func storeOfFolder(t *testing.T, stores *storeCache, files []manifestedit.FileContent, base string,
+	ignored []string,
+) (*manifestanalyzer.ManifestStore, bool) {
+	t.Helper()
+	view := viewOfFiles(files)
+	view.stores = stores
+	scoped, err := scanRenderScope(view, base, ignored)
+	require.NoError(t, err)
+	store := folderStore(context.Background(), scoped, nil, namespacePolicy{})
+	return store, !manifestanalyzer.AcceptStructureOnly(store).Accepted
+}
+
+// A folder refused for YAML that holds no object is accepted once spec.ignoredFiles names the file:
+// the patterns are part of what the store is built from, so the cached refusal is not handed back.
+// The pattern also reaches the shadow check the store carries.
+func TestFolderStore_AChangedIgnoreListBuildsANewStore(t *testing.T) {
+	stores := newStoreCache()
+	files := []manifestedit.FileContent{
+		{Path: "app/cm.yaml", Content: []byte(configMapDoc("app", "cm", nil))},
+		{Path: "app/notes.yaml", Content: []byte("just: data\n")},
+	}
+	_, refused := storeOfFolder(t, stores, files, "app", nil)
+	require.True(t, refused, "notes.yaml holds no object")
+
+	store, refused := storeOfFolder(t, stores, files, "app", []string{"notes.yaml"})
+	assert.False(t, refused, "the folder is accepted once the file is ignored")
+	assert.Equal(t, "notes.yaml", store.Ignore.MatchingPattern("notes.yaml", false))
+}
+
+// A Chart.yaml added above a folder makes the folder part of a chart, which is refused, even when the
+// folder's own files did not change and its store was cached.
+func TestFolderStore_AChartAddedAboveTheFolderRefusesIt(t *testing.T) {
+	stores := newStoreCache()
+	files := []manifestedit.FileContent{
+		{Path: "chart/templates/cm.yaml", Content: []byte(configMapDoc("app", "cm", nil))},
+	}
+	_, refused := storeOfFolder(t, stores, files, "chart/templates", nil)
+	require.False(t, refused, "no chart yet")
+
+	files = append(files, manifestedit.FileContent{
+		Path: "chart/Chart.yaml", Content: []byte("apiVersion: v2\nname: shop\nversion: 0.1.0\n"),
+	})
+	_, refused = storeOfFolder(t, stores, files, "chart/templates", nil)
+	assert.True(t, refused, "the folder is inside a chart now")
+}

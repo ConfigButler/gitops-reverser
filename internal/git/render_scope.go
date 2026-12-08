@@ -122,7 +122,7 @@ func scanRenderScope(v *treeView, base string, ignored []string) (renderScopeRes
 	})
 	return renderScopeResult{
 		scan: scan, renderBase: renderBase, writeSubdir: writeSubdir, view: v, readsKnown: readsKnown,
-		storeKey: v.scopeKey(base, reads),
+		storeKey: v.scopeKey(scan, reads),
 	}, nil
 }
 
