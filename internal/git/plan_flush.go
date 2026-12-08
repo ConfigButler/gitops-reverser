@@ -1917,7 +1917,7 @@ func currentDocIndex(filePath string, content []byte, id manifestedit.Identity) 
 // Before touching a byte it enforces the write-plan precondition: no path about to be written may
 // be shadowed by the active .gittargetignore. A precondition rather than a detector, so the
 // unrecoverable state (an ignored file the operator can no longer see) is never reached.
-// See docs/spec/gitpath-foreign-content-stringency.md §4.3.
+// See docs/future/dependency-graph-plan-and-backlog.md, "The shadowing invariant".
 func (wb *writeBatch) flush(ctx context.Context, worktree *gogit.Worktree, root, base string) (bool, error) {
 	// Write-plan preconditions run before any byte is touched, so a violation aborts the
 	// whole flush and commits nothing (each reuses the existing "refusal aborts before a file

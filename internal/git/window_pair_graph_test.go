@@ -20,7 +20,7 @@ import (
 // Which pairs of open windows need a replan, decided by the dependency graph and held to the
 // replanning reference (docs/future/spike-2-0-dependency-graph.md, "Window selection and the window
 // model"). This is the decision window admission takes from the graph (step 3 of
-// docs/future/dependency-graph-in-production.md): the tests ask the production query
+// docs/future/dependency-graph-plan-and-backlog.md): the tests ask the production query
 // (window_touch.go), over a view of the tree they plan on.
 //
 // The reference (window_pair_test.go) replans each window over the tree the other leaves

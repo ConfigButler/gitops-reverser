@@ -12,7 +12,7 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-// Incoming commits (docs/future/dependency-graph-in-production.md, step 5): a push a Git host reports
+// Incoming commits (docs/future/dependency-graph-plan-and-backlog.md, step 5): a push a Git host reports
 // while the branch is busy is fetched without a reset and inspected. It is applied by the appliers
 // whose deployers it reaches, and an apply overwrites everything its applier applies, so the windows
 // whose edits one of them would overwrite close and publish first; the others stay open.

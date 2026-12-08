@@ -400,7 +400,7 @@ sends requests too; call those audit requests, so "delivery" stays with the push
 ## The dependency graph
 
 The graph (`internal/depgraph`) is analysis: none of its words is in the API. They are fixed here
-because the [production plan](future/dependency-graph-in-production.md) brings them into the
+because the [production plan](future/dependency-graph-plan-and-backlog.md) brings them into the
 branch worker, beside the write side's words, where the clashes would cost most.
 
 **Dependency graph.** What one Git tree deploys, and what decides it: a node per file, document,

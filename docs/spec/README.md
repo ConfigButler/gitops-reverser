@@ -47,7 +47,6 @@ three lifecycle classes and was unreadable spread across them. The rows below st
 | [`commit-window-refactor.md`](commit-window-refactor.md) | one grouped commit = one (author, GitTarget) |
 | [`commitrequest-design.md`](commitrequest-design.md) | how a request binds to a same-actor commit window and reports its outcome |
 | [`status-conditions-guide.md`](status-conditions-guide.md) | the conditions and reasons every kind reports |
-| [`gitpath-foreign-content-stringency.md`](gitpath-foreign-content-stringency.md) | a `GitTarget` owns its subtree and refuses foreign content; `.gittargetignore` |
 | [`unsupported-folder-refusal-plan.md`](unsupported-folder-refusal-plan.md) | history of the `GitPathAccepted` refusal of unsupported folder content |
 | [`typeset-owns-discovery-grace.md`](typeset-owns-discovery-grace.md) | the typeset owns discovery grace, and the API-resource catalog is thin |
 | [`gittarget-isolation-on-rule-change.md`](gittarget-isolation-on-rule-change.md) | a rule change on target A never touches target B |

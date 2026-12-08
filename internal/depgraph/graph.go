@@ -5,10 +5,10 @@ package depgraph
 // Package depgraph is a dependency graph over one repository tree: for a change to the tree, it
 // says what the change can affect, and says so when it cannot know. See
 // docs/future/spike-2-0-dependency-graph.md for the rules it follows and the evidence behind them,
-// and docs/future/dependency-graph-in-production.md for how the operator is to use it.
+// and docs/future/dependency-graph-plan-and-backlog.md for what the operator asks it.
 //
-// No production code calls this package yet. It reaches the analyzer only through
-// manifestanalyzer.TreeRenderer: the renderer decides what kustomize does, never this package.
+// It reaches the analyzer only through manifestanalyzer.TreeRenderer: the renderer decides what
+// kustomize does, never this package.
 //
 // What it does: it reads every file of a tree, builds every kustomize render root with the
 // analyzer's own renderer, reads the origin and transformation annotations kustomize leaves,

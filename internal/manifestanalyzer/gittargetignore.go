@@ -13,7 +13,7 @@ import (
 )
 
 // GitTargetIgnoreFileName is the basename of the in-repo escape hatch described in
-// docs/spec/gitpath-foreign-content-stringency.md (§4). Exactly ONE copy is honoured —
+// docs/future/dependency-graph-plan-and-backlog.md ("The folder rule"). Exactly ONE copy is honoured —
 // the file at the GitTarget path root — and the patterns it carries name content the
 // operator must NEVER read, even when it is YAML. A copy deeper in the subtree is NOT
 // honoured and is refused as foreign content (D-foreign-2).
@@ -24,8 +24,8 @@ const GitTargetIgnoreFileName = ".gittargetignore"
 const gitDirName = ".git"
 
 // ForeignKind classifies a non-managed filesystem entry found under a GitTarget path —
-// the foreign role of the five-role model in
-// docs/spec/gitpath-foreign-content-stringency.md (§3). A foreign entry is refused, not
+// the foreign role of the folder rule in
+// docs/future/dependency-graph-plan-and-backlog.md. A foreign entry is refused, not
 // ignored: the path is an operator-exclusive subtree.
 type ForeignKind string
 
@@ -167,8 +167,8 @@ const sopsConfigBasename = ".sops.yaml"
 
 // isBenignPassenger reports whether a non-YAML file is inert repo-hygiene the operator
 // accepts by default without managing it: documentation, a license, or Git metadata. The
-// set is deliberately small and closed. The acceptance ratchet
-// (docs/spec/gitpath-foreign-content-stringency.md §1) makes accepting a shape irreversible,
+// set is deliberately small and closed. Accepting a file type is hard to undo
+// (docs/future/dependency-graph-plan-and-backlog.md, "Unknown file types stay refused"),
 // so this holds only files no future "own the subtree" behaviour (a wrap-to-ConfigMap, a
 // faithful sweep) would ever want to claim — never loose application data such as notes.txt,
 // values.json, or deploy.sh, which stay foreign and refused. Matching is by basename at any

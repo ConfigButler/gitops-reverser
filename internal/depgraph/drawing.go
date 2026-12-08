@@ -9,8 +9,8 @@ import (
 	"strings"
 )
 
-// A graph is drawn by pieces (docs/future/dependency-graph-in-production.md, "Updating by
-// pieces"). Every node, edge, gap and fingerprint belongs to the drawing of one piece of the
+// A graph is drawn by pieces (docs/future/spike/dependency-graph-performance.md, "How an update
+// takes pieces over"). Every node, edge, gap and fingerprint belongs to the drawing of one piece of the
 // builder: a file, a build, a deployer instance, one object a build renders or a deployer
 // applies. A drawing also records every input its piece read, each as a token with the value the
 // piece saw. An update draws again only the pieces whose inputs changed: the rest it takes over

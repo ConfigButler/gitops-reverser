@@ -8,7 +8,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-// What a deployer makes of one document (docs/future/dependency-graph-in-production.md, step 6):
+// What a deployer makes of one document (docs/future/dependency-graph-plan-and-backlog.md, step 6):
 // the writer compares a live object with it before it writes the live value back over a ${...}
 // token, which a Flux postBuild substitutes on its way to the cluster.
 

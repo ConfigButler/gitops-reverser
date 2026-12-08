@@ -81,7 +81,7 @@ const (
 	IssueUnsupportedKustomize IssueKind = "unsupported-kustomize"
 	// IssueForeignFile marks a non-YAML regular file under spec.path that matches no
 	// recognized role — the operator-exclusive subtree refuses content it cannot manage
-	// (docs/spec/gitpath-foreign-content-stringency.md §3). Foreign YAML is already
+	// (docs/future/dependency-graph-plan-and-backlog.md, "The folder rule"). Foreign YAML is already
 	// refused as IssueNonKRM; this is the non-YAML case the gate was previously blind to.
 	IssueForeignFile IssueKind = "foreign-file"
 	// IssueForeignSymlink marks any symlink under spec.path. A writer could follow it out

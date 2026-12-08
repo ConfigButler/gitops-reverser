@@ -71,7 +71,7 @@ type ManifestStore struct {
 	// Foreign lists the filesystem entries under spec.path that matched no recognized role
 	// (non-YAML files, symlinks, submodules) and survived the .gittargetignore filter. The
 	// acceptance gate refuses each one (foreignContentRefusals); the path is an
-	// operator-exclusive subtree. See docs/spec/gitpath-foreign-content-stringency.md.
+	// operator-exclusive subtree. See docs/future/dependency-graph-plan-and-backlog.md, "The folder rule".
 	Foreign []ForeignEntry
 
 	// Ignore is the active root .gittargetignore matcher (nil when the path carries none).

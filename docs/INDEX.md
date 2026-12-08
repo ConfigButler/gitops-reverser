@@ -104,7 +104,6 @@ misled. Full list in [`spec/README.md`](spec/README.md); the ones that carry a
 | [`gittarget-isolation-on-rule-change.md`](spec/gittarget-isolation-on-rule-change.md) | a rule change on target A never touches target B |
 | [`audit-readiness-probe-plan.md`](spec/audit-readiness-probe-plan.md) | liveness must never depend on Redis |
 | [`type-followability.md`](spec/type-followability.md) | is a type followable, and if not, the one reason |
-| [`gitpath-foreign-content-stringency.md`](spec/gitpath-foreign-content-stringency.md) | refusing a path that shadows foreign content |
 | [`unsupported-folder-refusal-plan.md`](spec/unsupported-folder-refusal-plan.md) | `GitPathAccepted`, and refusing what we cannot own |
 | [`commitrequest-design.md`](spec/commitrequest-design.md) | the CommitRequest window and its conditions |
 | [`where-validation-lives.md`](spec/where-validation-lives.md) | schema → CEL → **the reconciler**; no admission webhook ships |
@@ -231,12 +230,13 @@ records why a commit never spans `GitTarget`s (decided 2026-12-01), and
 why `CommitRequest` and `CommitWindow` stay two kinds, why clients never declare or edit a window,
 and why the window keeps its name.
 [`spike-2-0-dependency-graph.md`](future/spike-2-0-dependency-graph.md) is the finished dependency
-graph spike (`internal/depgraph`, not called by production code): one answer to "what can this change
+graph spike (`internal/depgraph`, on the write path since #529): one answer to "what can this change
 reach?" across kustomize builds and the Flux and Argo CD deployers of a tree, with the rules, what is
 modeled, and the tests that hold it; [`depgraph-explorer`](../cmd/depgraph-explorer/README.md) draws
-it for any repository as an interactive page. [`dependency-graph-in-production.md`](future/dependency-graph-in-production.md)
-is the plan to put it on the write path one decision at a time, each step deleting the approximation
-it replaces. The spike's knowledge, performance and edit-destinations documents are in
+it for any repository as an interactive page.
+[`dependency-graph-plan-and-backlog.md`](future/dependency-graph-plan-and-backlog.md) says what the
+graph decides on the write path, what a `GitTarget`'s folder may hold, the plan to the release, and
+the backlog. The spike's knowledge, performance and edit-destinations documents are in
 [`future/spike/`](future/spike/).
 [`ha-gittarget-distribution-plan.md`](future/ha-gittarget-distribution-plan.md) owns the durable
 journal, publication recovery, outage retention, and persistence/HA rollout. The branch worker

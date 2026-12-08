@@ -54,7 +54,7 @@ everything in the subtree or it refuses the folder. There is no partial ownershi
 because a partially-managed folder cannot be reasoned about — see
 [`current-manifest-support-review.md`](current-manifest-support-review.md). The claim
 covers files that are not manifests too: a file in no recognized role refuses the
-folder ([`gitpath-foreign-content-stringency.md`](gitpath-foreign-content-stringency.md)).
+folder ([the folder rule](../future/dependency-graph-plan-and-backlog.md#the-folder-rule)).
 
 **Never partially materialize a multi-document file.** If one document in a file
 is out of scope, unparseable, or non-KRM, the file is not half-written. The refusal
