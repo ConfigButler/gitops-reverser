@@ -55,18 +55,16 @@ flowchart LR
   end
   n0 -->|"reads: resources"| n1
   n0 -->|"reads: resources"| n3
-  n1 -->|"produces<br/>transforms: Namespace"| o0
+  n1 -->|"produces<br/>transforms: ImageTag, Namespace"| o0
   n10 -.->|"defines"| n1
   n10 -->|"contains: images[0]"| n16
   n11 -->|"contains: images[0]"| n17
   n11 -.->|"defines"| n3
-  n16 ==>|"supplies: images[0] tag of containers/frontend<br/>transforms: ImageTag"| n12
-  n16 -.->|"transforms: ImageTag"| n13
-  n17 ==>|"supplies: images[0] tag of containers/frontend<br/>transforms: ImageTag"| n14
-  n17 -.->|"transforms: ImageTag"| n15
+  n16 ==>|"supplies: images[0] tag of containers/frontend"| n12
+  n17 ==>|"supplies: images[0] tag of containers/frontend"| n14
   n2 -.->|"controls-discovery: an output only while the build is a render targ…"| n12
   n2 -.->|"controls-discovery: an output only while the build is a render targ…"| n13
-  n3 -->|"produces<br/>transforms: Namespace"| o1
+  n3 -->|"produces<br/>transforms: ImageTag, Namespace"| o1
   n4 -.->|"controls-discovery: an output only while the build is a render targ…"| n14
   n4 -.->|"controls-discovery: an output only while the build is a render targ…"| n15
   n5 -->|"produces"| n12

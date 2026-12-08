@@ -428,107 +428,61 @@ func (b *builder) drawGenerators(dir, file string, gens []generatorDecl) {
 	}
 }
 
-// declared is what a render reads of a kustomization its objects name, as the graph draws it: the
-// generator entries, and the image names of the images: entries.
-type declared struct {
-	gens   []generatorDecl
-	images []string
-}
-
-// declaredIn is what the kustomization file declares, read once per render: cache holds it by
-// file. A kustomization that does not parse declares nothing.
-func (b *builder) declaredIn(file string, cache map[string]*declared) *declared {
-	if d, ok := cache[file]; ok {
-		return d
-	}
-	d := &declared{}
-	raw, _ := b.content(file)
-	var kt kustypes.Kustomization
-	if err := kt.Unmarshal(raw); err == nil {
-		kt.FixKustomization()
-		d.gens = kustomizationGenerators(&kt)
-		for _, img := range kt.Images {
-			d.images = append(d.images, img.Name)
-		}
-	}
-	cache[file] = d
-	return d
-}
-
 // imageTransformer is the builtin kustomize runs for an images: entry.
 const imageTransformer = "ImageTagTransformer"
 
-// transformerKey is the key of a transformer node: "<dir>|<builtin>|<name>".
-func transformerKey(dir, builtin, name string) string {
-	return cleanPath(dir) + "|" + builtin + "|" + name
-}
-
-// transformerNode is the node of a transformer.
+// transformerNode is the node of a transformer: "transformer:<dir>|<builtin>|<name>".
 func transformerNode(dir, builtin, name string) string {
-	return string(KindTransformer) + ":" + transformerKey(dir, builtin, name)
+	return string(KindTransformer) + ":" + cleanPath(dir) + "|" + builtin + "|" + name
 }
 
 // drawTransformers draws every images: entry of the kustomization in dir as the ImageTagTransformer
 // kustomize runs for it: the kustomization holds it, and each configurations: file the kustomization
-// names is read by it, since one may give it paths beyond kustomize's own, metadata/name among them.
-// A base's configurations: reach it too, through the base's build the kustomization reads. What it
-// supplies, and what it may rename, the render draws (drawRendered).
+// names is read by it, since one can give it paths beyond kustomize's own. What it supplies the dye
+// draws (attributionOf); which objects it touched, kustomize records per kustomization, not per
+// entry, so that stays the build's may-influence edge.
 func (b *builder) drawTransformers(dir, file string, kt *kustypes.Kustomization) {
 	for i, img := range kt.Images {
-		id := b.g.node(KindTransformer, transformerKey(dir, imageTransformer, img.Name))
+		id := b.nodeOf(transformerNode(dir, imageTransformer, img.Name))
 		b.g.edge(b.g.node(KindFile, file), id, EdgeContains, fmt.Sprintf("images[%d]", i))
 		for _, c := range kt.Configurations {
-			if manifestanalyzer.IsRemoteKustomizeEntry(c) {
-				continue
-			}
-			if target := manifestanalyzer.KustomizeEntryPath(dir, c); target != "" && b.exists(target) {
+			target := manifestanalyzer.KustomizeEntryPath(dir, c)
+			if !manifestanalyzer.IsRemoteKustomizeEntry(c) && target != "" && b.exists(target) {
 				b.g.edge(b.g.node(KindFile, target), id, EdgeReads, "configurations")
 			}
 		}
 	}
 }
 
-// touchedBy is the transformations kustomize recorded on a rendered object, each from the node that
-// runs it: an ImageTagTransformer from every images: entry of the kustomization that configured it,
-// since the annotation names the kustomization and not the entry, and any other builtin, or an
-// images: transformation whose kustomization lists no entry the graph reads, from the build.
-func (b *builder) touchedBy(ro manifestanalyzer.RenderedEvidence, decls map[string]*declared) []touch {
-	var out []touch
-	for _, t := range ro.TransformedBy {
-		evidence := t.Kind
-		if t.WritesName {
-			evidence += " (may rename: a configurations: field spec writes metadata/name)"
-		}
-		var images []string
-		if t.Kind == imageTransformer {
-			images = b.declaredIn(t.ConfiguredIn, decls).images
-		}
-		if len(images) == 0 {
-			out = append(out, touch{node: string(KindBuild) + ":" + slashDir(t.ConfiguredIn), evidence: evidence})
-			continue
-		}
-		for _, name := range images {
-			out = append(out, touch{node: transformerNode(slashDir(t.ConfiguredIn), t.Kind, name), evidence: evidence})
-		}
-	}
-	return out
+// nodeOf adds a node by its ID, "<kind>:<key>".
+func (b *builder) nodeOf(id string) string {
+	kind, key, _ := strings.Cut(id, ":")
+	return b.g.node(NodeKind(kind), key)
 }
 
-// touch is one may-influence edge a transformation draws onto a rendered object: the node that ran
-// it, and the builtin.
-type touch struct{ node, evidence string }
-
 // generatorOf is the key of the generator node of the entry that made a generated object, when the
-// render proves the entry (manifestanalyzer.GeneratorEntryOf), and "" otherwise. decls caches what
-// each kustomization the render names declares, read as inputs of the render.
-func (b *builder) generatorOf(dir string, ro manifestanalyzer.RenderedEvidence, decls map[string]*declared) string {
+// render proves the entry (manifestanalyzer.GeneratorEntryOf), and "" otherwise. decls caches the
+// entries of each kustomization the render names, read as inputs of the render.
+func (b *builder) generatorOf(dir string, ro manifestanalyzer.RenderedEvidence,
+	decls map[string][]generatorDecl,
+) string {
 	in := ro.GeneratedBy.ConfiguredIn
 	if in == "" || (fault(faultGeneratorOwnBuildOnly) && slashDir(in) != dir) {
 		return ""
 	}
+	all, parsed := decls[in]
+	if !parsed {
+		raw, _ := b.content(in)
+		var kt kustypes.Kustomization
+		if err := kt.Unmarshal(raw); err == nil {
+			kt.FixKustomization()
+			all = kustomizationGenerators(&kt)
+		}
+		decls[in] = all
+	}
 	var of []generatorDecl
 	var candidates []manifestanalyzer.GeneratorCandidate
-	for _, d := range b.declaredIn(in, decls).gens {
+	for _, d := range all {
 		if d.builtin == ro.GeneratedBy.Kind {
 			of = append(of, d)
 			candidates = append(candidates, d.candidate)
@@ -785,7 +739,7 @@ func (b *builder) render(f *frag, dir string) {
 		return
 	}
 	origins := b.origins(dir, r.objects)
-	decls := map[string]*declared{}
+	decls := map[string][]generatorDecl{}
 	for i, ro := range r.objects {
 		key := renderedKey(dir, ro.Object)
 		id := string(KindRendered) + ":" + key
@@ -797,34 +751,23 @@ func (b *builder) render(f *frag, dir string) {
 		}
 		attribution := attributionOf(ro.Overrides)
 		gen := b.generatorOf(dir, ro, decls)
-		touched := b.touchedBy(ro, decls)
-		sig := canonicalJSON([]any{dir, r.digests[i], ro.OriginPath, ro.GeneratedBy, touchSig(touched),
+		sig := canonicalJSON([]any{dir, r.digests[i], ro.OriginPath, ro.GeneratedBy, ro.TransformedBy,
 			attributionSig(attribution), origins[i].docs, origins[i].evidence, gen})
 		digest := r.digests[i]
 		b.drawPiece(id, sig, func(*piece) {
-			b.drawRendered(buildID, dir, key, ro, origins[i], renderedEdges{
-				attribution: attribution, touched: touched, digest: digest, gen: gen,
-			})
+			b.drawRendered(buildID, dir, key, ro, origins[i], attribution, digest, gen)
 		})
 	}
 }
 
-// renderedEdges is what a render says of one object beyond its origin: the entries that supply its
-// values, the transformers that touched it, its content digest, and the key of the generator node of
-// the entry that made it, when the render proves one.
-type renderedEdges struct {
-	attribution []attributed
-	touched     []touch
-	digest, gen string
-}
-
-// drawRendered draws one object a build renders.
+// drawRendered draws one object a build renders. gen is the key of the generator node of the entry
+// that made it, when the render proves one.
 func (b *builder) drawRendered(buildID, dir, key string, ro manifestanalyzer.RenderedEvidence, o origin,
-	e renderedEdges,
+	attribution []attributed, digest, gen string,
 ) {
 	id := b.g.node(KindRendered, key)
-	if e.digest != "" {
-		b.g.fingerprint(id, e.digest)
+	if digest != "" {
+		b.g.fingerprint(id, digest)
 	}
 	b.g.edge(buildID, id, EdgeProduces, "")
 	b.g.edge(b.g.node(KindBuild, strings.TrimPrefix(targetNode(dir), string(KindBuild)+":")), id,
@@ -837,31 +780,16 @@ func (b *builder) drawRendered(buildID, dir, key string, ro manifestanalyzer.Ren
 	case ro.GeneratedBy.ConfiguredIn != "":
 		b.g.edge(b.g.node(KindBuild, slashDir(ro.GeneratedBy.ConfiguredIn)), id, EdgeProduces,
 			generatorEvidence(ro.GeneratedBy.Kind))
-		if e.gen != "" {
-			b.g.edge(b.g.node(KindGenerator, e.gen), id, EdgeProduces, generatorEvidence(ro.GeneratedBy.Kind))
+		if gen != "" {
+			b.g.edge(b.g.node(KindGenerator, gen), id, EdgeProduces, generatorEvidence(ro.GeneratedBy.Kind))
 		}
 	}
-	for _, t := range e.touched {
-		b.g.edge(b.nodeOf(t.node), id, EdgeMayInfluence, t.evidence)
+	for _, t := range ro.TransformedBy {
+		b.g.edge(b.g.node(KindBuild, slashDir(t.ConfiguredIn)), id, EdgeMayInfluence, t.Kind)
 	}
-	for _, a := range e.attribution {
+	for _, a := range attribution {
 		b.g.edge(b.nodeOf(a.node), id, EdgeSupplies, a.evidence)
 	}
-}
-
-// nodeOf adds a node by its ID, "<kind>:<key>".
-func (b *builder) nodeOf(id string) string {
-	kind, key, _ := strings.Cut(id, ":")
-	return b.g.node(NodeKind(kind), key)
-}
-
-// touchSig is touched as a piece's signature.
-func touchSig(touched []touch) []string {
-	out := make([]string, len(touched))
-	for i, t := range touched {
-		out[i] = t.node + "\x00" + t.evidence
-	}
-	return out
 }
 
 // renderWithComponents builds dir as a controller builds it with components appended to its
@@ -957,8 +885,8 @@ func (b *builder) drawnAsInput(file string) bool {
 	return isBuildFile && isKustomizationFile(file)
 }
 
-// attributed is one supplies edge the dye draws: the node that supplies a value, and which entry.
-// An images: entry's value comes from its transformer, a replicas: entry's from its kustomization's
+// attributed is one supplies edge the dye draws: the node that supplies a value, and which entry. An
+// images: entry's value comes from its transformer, a replicas: entry's from its kustomization's
 // build.
 type attributed struct{ node, evidence string }
 

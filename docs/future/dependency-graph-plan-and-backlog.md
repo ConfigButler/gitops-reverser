@@ -122,8 +122,8 @@ Each item moves toward Helm one step, and each is its own decision.
   the build, since an input edit can break a build whose declaration is valid (a key `envs:` and
   `literals:` both supply) and the failure's gap is at the build.
 - **More transformers as nodes.** An `images:` entry is a `transformer` node: its kustomization
-  holds it, its `configurations:` files are read by it, and it supplies and may rename what it
-  touches. A `replicas:` entry still supplies from its build, and `namespace:`, labels, patches and
+  holds it, its `configurations:` files are read by it, and it supplies the values it sets. A
+  `replicas:` entry still supplies from its build, and `namespace:`, labels, patches and
   a name prefix stay `may-influence` edges from the build; a Flux `spec.images` is part of its
   deployer's transform. Each can be drawn the same way once a scenario needs to tell its entry
   apart.

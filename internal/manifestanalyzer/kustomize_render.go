@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -151,9 +152,46 @@ func renderParsed(
 	}
 	objects, err := collectRendered(resMap, rootDir)
 	if err == nil {
-		markNameWriters(objects, kusts, fSys, rootDir)
+		markConfiguredFieldSpecs(objects, kusts, rootDir)
 	}
 	return objects, err
+}
+
+// markConfiguredFieldSpecs sets WritesName on every transformation of the objects a build of rootDir
+// produced when a kustomization of the build declares configurations:. A configuration can give
+// any builtin a metadata/name path (images: at metadata/name renames ConfigMap site to the entry's
+// newName), and kustomize merges a base's or a component's configuration into the including build.
+// No other field can: a labels: entry's own fields at metadata/name fails the build.
+func markConfiguredFieldSpecs(objects []renderedObject, kusts map[string]*kustomizationDoc, rootDir string) {
+	if !declaresConfigurations(rootDir, kusts, map[string]bool{}) {
+		return
+	}
+	for i := range objects {
+		for j := range objects[i].TransformedBy {
+			objects[i].TransformedBy[j].WritesName = true
+		}
+	}
+}
+
+// declaresConfigurations reports a kustomization at dir, or one it includes through resources: or
+// components:, that declares configurations:.
+func declaresConfigurations(dir string, kusts map[string]*kustomizationDoc, seen map[string]bool) bool {
+	doc := kusts[dir]
+	if doc == nil || seen[dir] {
+		return false
+	}
+	seen[dir] = true
+	if slices.Contains(doc.features, "configurations") {
+		return true
+	}
+	for _, list := range [][]string{doc.resources, doc.components} {
+		for _, entry := range list {
+			if sub := cleanJoin(dir, entry); sub != "" && declaresConfigurations(sub, kusts, seen) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // replacedFiles returns a copy of files with replace layered over it, keyed by slash path.

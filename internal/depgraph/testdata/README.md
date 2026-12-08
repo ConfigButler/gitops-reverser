@@ -115,10 +115,10 @@ and its name allows no other entry of it. An object no entry is proven for, such
 
 **Transformers.** An `images:` entry is drawn as the `ImageTagTransformer` kustomize runs for it,
 in amber, held by its kustomization (`contains: images[0]`). A `configurations:` file the
-kustomization names is read by it: such a file can give it paths beyond kustomize's own. It
-supplies the image values the dye proves it set, and it may influence every object kustomize
-records it touching, labeled `may rename` when a configured path is `metadata/name`. A name it may
-have rewritten proves no generator entry.
+kustomization names is read by it: such a file can give it paths beyond kustomize's own,
+`metadata/name` among them, so in a build that declares one a generated object's name proves no
+generator entry. It supplies the image values the dye proves it set. kustomize records which
+objects a transformer touched per kustomization, not per entry, so that stays the build's arrow.
 
 **Build captions.** `unmodelled:` on a build lists kustomize features the writer does not model.
 

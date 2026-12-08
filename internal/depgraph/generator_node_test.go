@@ -139,14 +139,11 @@ func TestGeneratorNode_AReplaceEntryProducesWhatItReplacesAndTheCreatingEntryIts
 func TestTransformerNode_AnImagesEntrySuppliesTheTagItPins(t *testing.T) {
 	g := scenarioGraph(t, "kustomize-overlays/overlay-pins-the-image-tag")
 	tr := "transformer:production|ImageTagTransformer|app"
+	obj := "rendered:production|Deployment.apps||web"
 	require.Equal(t, KindTransformer, g.Kind(tr))
 	assert.True(t, hasEdge(g, "file:production/kustomization.yaml", tr, EdgeContains, "images[0]"))
-	assert.True(t, hasEdge(g, tr, "rendered:production|Deployment.apps||web", EdgeSupplies,
-		"images[0] tag of /spec/template/spec/containers/web"))
-	assert.True(t, hasEdge(g, tr, "rendered:production|Deployment.apps||web", EdgeMayInfluence,
-		"ImageTagTransformer"))
 	var suppliers []string
-	for _, e := range g.inEdges("rendered:production|Deployment.apps||web") {
+	for _, e := range g.inEdges(obj) {
 		if e.Kind == EdgeSupplies {
 			suppliers = append(suppliers, e.From)
 		}
@@ -156,13 +153,11 @@ func TestTransformerNode_AnImagesEntrySuppliesTheTagItPins(t *testing.T) {
 		"the tag comes from the transformer, not the build")
 }
 
-func TestTransformerNode_AConfiguredNamePathMakesItMayRenameAndProvesNoEntry(t *testing.T) {
+func TestTransformerNode_ItsConfigurationIsReadAndANameItMayRewriteProvesNoEntry(t *testing.T) {
 	g := scenarioGraph(t, "kustomize-generators/configured-image-field-spec-renames-a-generated-object")
-	tr := "transformer:app|ImageTagTransformer|site"
-	assert.True(t, hasEdge(g, "file:app/names.yaml", tr, EdgeReads, "configurations"))
+	assert.True(t, hasEdge(g, "file:app/names.yaml", "transformer:app|ImageTagTransformer|site", EdgeReads,
+		"configurations"))
 	for _, obj := range []string{"rendered:app|ConfigMap||prod-site", "rendered:app|ConfigMap|other|prod-site"} {
-		assert.True(t, hasEdge(g, tr, obj, EdgeMayInfluence,
-			"ImageTagTransformer (may rename: a configurations: field spec writes metadata/name)"), obj)
 		assert.Empty(t, filterKind(g, producersOf(g, obj), KindGenerator, true),
 			"%s: a name it may have rewritten proves no entry", obj)
 	}

@@ -65,8 +65,8 @@ const (
 	// KindTransformer is one builtin transformer a kustomization configures, as kustomize runs it:
 	// each images: entry, which kustomize runs as an ImageTagTransformer of its own. Keyed
 	// "<dir>|<builtin>|<name>", by the image name the entry matches. The kustomization holds it, its
-	// configurations: files give it paths beyond kustomize's own, it supplies the image values it
-	// sets, and it may rename an object when those paths include metadata/name.
+	// configurations: files are read by it (they can give it paths beyond kustomize's own), and it
+	// supplies the image values it sets.
 	KindTransformer NodeKind = "transformer"
 	// KindRendered is one object a kustomize build produced, keyed by the directory built.
 	KindRendered NodeKind = "rendered"

@@ -107,7 +107,7 @@ func (t *preparedTree) render(dir string) ([]renderedObject, error) {
 	}
 	objects, err := collectRendered(resMap, dir)
 	if err == nil {
-		markNameWriters(objects, t.kusts, t.fSys, dir)
+		markConfiguredFieldSpecs(objects, t.kusts, dir)
 	}
 	return objects, err
 }
@@ -151,10 +151,9 @@ type Transformation struct {
 	ConfiguredIn string
 	// Kind is the builtin transformer, such as "ImageTagTransformer".
 	Kind string
-	// WritesName says the field specs the build gives this builtin write the object's
-	// metadata/name: a configurations: file of its kustomization, or of one it builds on, lists that
-	// path for the object's kind. An images: entry then renames the object whose name matches it.
-	// Never set for a builtin that renames on its own, such as a prefix.
+	// WritesName says the builtin may write the object's metadata/name although kustomize's own
+	// field specs never do: a kustomization of the build declares configurations:, which can give
+	// a builtin any path. An images: entry then renames an object whose name matches its image.
 	WritesName bool
 }
 

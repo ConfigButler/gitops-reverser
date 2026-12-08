@@ -114,21 +114,17 @@ flowchart LR
   n31 -.->|"defines"| n7
   n32 -->|"generates"| n33
   n32 -->|"generates"| n36
-  n39 -.->|"transforms: ImageTag"| n33
-  n39 ==>|"supplies: images[0] tag of containers/frontend<br/>transforms: ImageTag"| n34
-  n39 -.->|"transforms: ImageTag"| n35
+  n39 ==>|"supplies: images[0] tag of containers/frontend"| n34
   n4 -->|"generates"| n33
   n4 -->|"generates"| n36
   n4 -->|"reads: resources"| n5
   n4 -->|"reads: resources"| n7
-  n40 -.->|"transforms: ImageTag"| n36
-  n40 ==>|"supplies: images[0] tag of containers/frontend<br/>transforms: ImageTag"| n37
-  n40 -.->|"transforms: ImageTag"| n38
-  n5 -->|"produces<br/>transforms: Namespace, Prefix"| o0
+  n40 ==>|"supplies: images[0] tag of containers/frontend"| n37
+  n5 -->|"produces<br/>transforms: ImageTag, Namespace, Prefix"| o0
   n6 -.->|"controls-discovery: an output only while the build is a render targ…"| n33
   n6 -.->|"controls-discovery: an output only while the build is a render targ…"| n34
   n6 -.->|"controls-discovery: an output only while the build is a render targ…"| n35
-  n7 -->|"produces<br/>transforms: Namespace, Prefix"| o1
+  n7 -->|"produces<br/>transforms: ImageTag, Namespace, Prefix"| o1
   n8 -.->|"controls-discovery: an output only while the build is a render targ…"| n36
   n8 -.->|"controls-discovery: an output only while the build is a render targ…"| n37
   n8 -.->|"controls-discovery: an output only while the build is a render targ…"| n38

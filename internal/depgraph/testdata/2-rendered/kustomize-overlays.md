@@ -127,20 +127,15 @@ flowchart LR
   n31 -->|"generates"| n37
   n32 -->|"generates"| n39
   n4 ==>|"supplies: replicas[0]"| n36
-  n4 -->|"produces<br/>generates<br/>transforms: Namespace, Patch, ReplicaCount, Suffix"| o1
-  n43 -.->|"transforms: ImageTag"| n35
-  n43 ==>|"supplies: images[0] name of containers/frontend<br/>supplies: images[0] tag of containers/frontend<br/>transforms: ImageTag"| n36
-  n43 -.->|"transforms: ImageTag"| n37
-  n43 -.->|"transforms: ImageTag"| n38
-  n44 -.->|"transforms: ImageTag"| n39
-  n44 ==>|"supplies: images[0] tag of containers/frontend<br/>transforms: ImageTag"| n40
-  n44 -.->|"transforms: ImageTag"| n41
+  n4 -->|"produces<br/>generates<br/>transforms: ImageTag, Namespace, Patch, ReplicaCount, Suffix"| o1
+  n43 ==>|"supplies: images[0] name of containers/frontend<br/>supplies: images[0] tag of containers/frontend"| n36
+  n44 ==>|"supplies: images[0] tag of containers/frontend"| n40
   n5 -.->|"controls-discovery: an output only while the build is a render targ…"| n35
   n5 -.->|"controls-discovery: an output only while the build is a render targ…"| n36
   n5 -.->|"controls-discovery: an output only while the build is a render targ…"| n37
   n5 -.->|"controls-discovery: an output only while the build is a render targ…"| n38
   n6 ==>|"supplies: replicas[0]"| n40
-  n6 -->|"produces<br/>generates<br/>transforms: Namespace, Patch, Prefix, ReplicaCount"| o2
+  n6 -->|"produces<br/>generates<br/>transforms: ImageTag, Namespace, Patch, Prefix, ReplicaCount"| o2
   n7 -.->|"controls-discovery: an output only while the build is a render targ…"| n39
   n7 -.->|"controls-discovery: an output only while the build is a render targ…"| n40
   n7 -.->|"controls-discovery: an output only while the build is a render targ…"| n41
