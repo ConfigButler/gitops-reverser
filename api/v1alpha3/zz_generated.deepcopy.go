@@ -1665,11 +1665,6 @@ func (in *GitTargetPlacementStatus) DeepCopyInto(out *GitTargetPlacementStatus) 
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
-	if in.ObsoleteFiles != nil {
-		in, out := &in.ObsoleteFiles, &out.ObsoleteFiles
-		*out = make([]string, len(*in))
-		copy(*out, *in)
-	}
 	if in.ResolvedAt != nil {
 		in, out := &in.ResolvedAt, &out.ResolvedAt
 		*out = (*in).DeepCopy()

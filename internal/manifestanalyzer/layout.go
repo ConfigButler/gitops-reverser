@@ -59,8 +59,8 @@ type LayoutResolution struct {
 	// is what a WriteBoundaryRefused message is predictable from.
 	ReadOnlyBases []string
 	// ObsoleteFiles are the files of the folder the operator used to read and no longer does, a
-	// leftover .gittargetignore, relative to spec.path and sorted. They refuse nothing; the GitTarget
-	// reports them so someone moves their patterns and removes them.
+	// leftover .gittargetignore, relative to spec.path and sorted. They refuse nothing and reach no
+	// status: the operator logs a warning when one appears.
 	ObsoleteFiles []string
 }
 

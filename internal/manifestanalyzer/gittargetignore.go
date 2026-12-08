@@ -72,7 +72,7 @@ const (
 	RoleOperatorArtifact
 	// RoleObsoleteFile is a file the operator used to read and no longer does: a .gittargetignore,
 	// whose patterns spec.ignoredFiles replaced. It is never read and refuses nothing, but the scan
-	// lists it, so the GitTarget can say it is there.
+	// lists it, so the operator can warn that it is there.
 	RoleObsoleteFile
 	// RoleChartFile is a file of a Helm chart (charts.go): scanned for the report, never managed,
 	// written or refused. It is decided before the ignore patterns, so a pattern over a chart changes
@@ -200,15 +200,13 @@ func DefaultIgnoredFiles() []string {
 }
 
 // ObsoleteIgnoreFile is the file spec.ignoredFiles replaced. The operator's bootstrap wrote it into
-// folders, so one left behind is accepted, never read (its patterns are not applied), and reported
-// on the GitTarget, so its patterns can be moved to spec.ignoredFiles and the file deleted.
+// folders, so one left behind is accepted and never read (its patterns are not applied), and the
+// operator logs a warning once (ObsoleteFileWarning).
 const ObsoleteIgnoreFile = ".gittargetignore"
 
-// ObsoleteFileMessage is what the GitTarget says about an obsolete file at path.
-func ObsoleteFileMessage(path string) string {
-	return fmt.Sprintf("%s is obsolete and its patterns are no longer applied; move any active patterns to "+
-		"%s, then remove the file", path, IgnoredFilesField)
-}
+// ObsoleteFileWarning is the warning the operator logs about a leftover .gittargetignore.
+const ObsoleteFileWarning = ".gittargetignore is no longer used. Move any active patterns to " +
+	IgnoredFilesField + ", then delete the file."
 
 // IgnoreMatcher is a folder's ignore patterns, DefaultIgnoredFiles then spec.ignoredFiles: a go-git
 // gitignore matcher plus the raw patterns it was built from, so it has git's own matching

@@ -24,10 +24,9 @@ spec:
     - "!legacy/keep.yaml"
 ```
 
-A `.gittargetignore` left in a folder refuses nothing, and its patterns are no longer applied.
-The `GitTarget` names it in `status.placement.obsoleteFiles` and in the `LayoutResolved` message,
-and the operator logs a warning: move any active patterns to `spec.ignoredFiles`, then delete the
-file.
+A `.gittargetignore` left in a folder refuses nothing, and its patterns are no longer applied. The
+operator logs a warning once when it finds one: move any active patterns to `spec.ignoredFiles`,
+then delete the file.
 
 A pattern that matches every file or every manifest (`*`, `**`, `/`, `**/*`, `*.yaml`, `*.yml`,
 `**/*.yaml`, `**/*.yml`) is rejected when the `GitTarget` is applied. A refusal that named

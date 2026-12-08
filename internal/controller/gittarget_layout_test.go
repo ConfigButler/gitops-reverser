@@ -280,23 +280,3 @@ func TestReconcileRequestedOrSpecChanged(t *testing.T) {
 		ObjectOld: annotated("now", 1), ObjectNew: annotated("now", 1),
 	}), "a status-only write must still be filtered")
 }
-
-// A leftover .gittargetignore asks for attention without failing anything: the stanza names it, and
-// the LayoutResolved condition keeps its verdict and says what to do.
-func TestPublishLayout_ALeftoverGitTargetIgnoreIsNamedWithoutFailing(t *testing.T) {
-	target := publishForTest(t, git.LayoutReport{
-		LayoutResolution: manifestanalyzer.LayoutResolution{
-			Reason:        manifestanalyzer.LayoutNone,
-			Mode:          manifestanalyzer.LayoutModePlain,
-			ObsoleteFiles: []string{".gittargetignore"},
-		},
-	}, true)
-
-	require.NotNil(t, target.Status.Placement)
-	assert.Equal(t, []string{".gittargetignore"}, target.Status.Placement.ObsoleteFiles)
-	condition := layoutConditionOf(t, target)
-	assert.Equal(t, metav1.ConditionTrue, condition.Status, "a leftover file fails nothing")
-	assert.Contains(t, condition.Message,
-		".gittargetignore is obsolete and its patterns are no longer applied; move any active patterns to "+
-			"spec.ignoredFiles, then remove the file")
-}

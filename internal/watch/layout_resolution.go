@@ -3,6 +3,8 @@
 package watch
 
 import (
+	"slices"
+
 	"github.com/ConfigButler/gitops-reverser/internal/git"
 	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 	"github.com/ConfigButler/gitops-reverser/internal/types"
@@ -17,22 +19,38 @@ import (
 // here, so a steady-state target republishes nothing and enqueues no reconcile, and a folder
 // whose shape actually changed does both.
 func (m *Manager) ReportLayoutResolved(gitDest types.ResourceReference, report git.LayoutReport) {
-	changed := m.mutateWatchPlane(func(s *watchPlaneState) bool {
-		if prior, had := s.layouts[gitDest.Key()]; had && sameLayout(prior, report) {
+	var prior git.LayoutReport
+	var had bool
+	stored := m.mutateWatchPlane(func(s *watchPlaneState) bool {
+		prior, had = s.layouts[gitDest.Key()]
+		if had && sameLayout(prior, report) && sameStrings(prior.ObsoleteFiles, report.ObsoleteFiles) {
 			return false
 		}
 		s.layouts[gitDest.Key()] = report
 		return true
 	})
-	if !changed {
+	if !stored {
 		return
 	}
-	// Logged once per change, as the status is written: every scan reports the same files again.
-	for _, file := range report.ObsoleteFiles {
-		m.Log.Info("Warning: obsolete file in the GitTarget folder", "gitTarget", gitDest.String(),
-			"file", file, "detail", manifestanalyzer.ObsoleteFileMessage(file))
+	// A leftover .gittargetignore reaches no status. It is warned about once, when it appears: every
+	// scan reports it again, and the stored report remembers it.
+	if appeared := newStrings(prior.ObsoleteFiles, report.ObsoleteFiles); len(appeared) > 0 {
+		m.Log.Info("Warning: "+manifestanalyzer.ObsoleteFileWarning, "gitTarget", gitDest.String(), "files", appeared)
 	}
-	m.enqueueGitTargetReconcile(gitDest)
+	if !had || !sameLayout(prior, report) {
+		m.enqueueGitTargetReconcile(gitDest)
+	}
+}
+
+// newStrings are the strings of next that before does not hold.
+func newStrings(before, next []string) []string {
+	var out []string
+	for _, s := range next {
+		if !slices.Contains(before, s) {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // LayoutForGitTarget returns the most recently resolved layout for a GitTarget, and whether one
@@ -64,8 +82,7 @@ func sameLayout(a, b git.LayoutReport) bool {
 	if a.Reason != b.Reason || a.Mode != b.Mode || a.RenderRoot != b.RenderRoot {
 		return false
 	}
-	return sameStrings(a.RenderRoots, b.RenderRoots) && sameStrings(a.ReadOnlyBases, b.ReadOnlyBases) &&
-		sameStrings(a.ObsoleteFiles, b.ObsoleteFiles)
+	return sameStrings(a.RenderRoots, b.RenderRoots) && sameStrings(a.ReadOnlyBases, b.ReadOnlyBases)
 }
 
 func sameStrings(a, b []string) bool {

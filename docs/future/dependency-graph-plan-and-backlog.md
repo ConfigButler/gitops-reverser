@@ -85,7 +85,7 @@ Tests, each named by its use case:
 - a write placed under a chart directory is refused
 - a folder holding scripts is accepted by `spec.ignoredFiles` with no commit to the repository; a
   pattern that matches everything is rejected at admission; a pattern over a path the operator
-  writes refuses the flush; a `.gittargetignore` left in a folder refuses nothing and is reported
+  writes refuses the flush; a `.gittargetignore` left in a folder refuses nothing and is logged
 - the no-op edit committed after a fetch over a push is not committed
 - a license, docs and Git files are ignored with no entry; `!*.md` takes Markdown back, and a
   Markdown file nothing reads then refuses the folder; a build that reads a file a default ignores
@@ -129,9 +129,8 @@ spec:
   closes the `GitTarget`'s windows. An edit of the `GitTarget` closes them already.
 
 All support for the file goes. The operator no longer reads it. A copy left in a folder, which the
-old bootstrap wrote, refuses nothing; the `GitTarget` names it in `status.placement.obsoleteFiles`
-and in its `LayoutResolved` message, and the operator logs a warning once, so its patterns get moved
-to `spec.ignoredFiles` and the file removed. Deleted: the file loading (`LoadGitTargetIgnore`,
+old bootstrap wrote, refuses nothing, and the operator logs a warning once when it finds one.
+Deleted: the file loading (`LoadGitTargetIgnore`,
 `loadRootGitTargetIgnore` in [gittargetignore.go](../../internal/manifestanalyzer/gittargetignore.go),
 and the view's `gitTargetIgnore` in [tree_view.go](../../internal/git/tree_view.go)), the root-file
 special case and the refusal of a nested copy in `ClassifyEntry`, the graph's edge from the file to

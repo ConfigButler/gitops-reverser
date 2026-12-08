@@ -67,13 +67,7 @@ func publishLayout(
 
 	target.Status.Placement = placementStatus(report)
 	value, message := layoutCondition(report)
-	// A leftover file asks for attention without failing anything: the condition keeps its verdict
-	// and says what to do about the file.
-	notes := []string{message}
-	for _, file := range report.ObsoleteFiles {
-		notes = append(notes, manifestanalyzer.ObsoleteFileMessage(file))
-	}
-	st.set(GitTargetConditionLayoutResolved, value, string(report.Reason), strings.Join(notes, "; "))
+	st.set(GitTargetConditionLayoutResolved, value, string(report.Reason), message)
 }
 
 // layoutCondition maps a resolution onto the condition's status and message.
@@ -115,7 +109,6 @@ func placementStatus(report git.LayoutReport) *configbutleraiv1alpha3.GitTargetP
 		Mode:             configbutleraiv1alpha3.PlacementMode(report.Mode),
 		RenderRoot:       report.RenderRoot,
 		ReadOnlyBases:    report.ReadOnlyBases,
-		ObsoleteFiles:    report.ObsoleteFiles,
 		ResolvedAtCommit: report.Commit,
 	}
 	if !report.ResolvedAt.IsZero() {
