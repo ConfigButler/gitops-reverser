@@ -30,7 +30,7 @@ import (
 // with the one renderer the write path uses. A plan reads the files of its folder and of the
 // bases it renders through the view, and the store takes its builds from the view's renderer, so
 // nothing walks a folder or runs kustomize a second time. See
-// docs/future/dependency-graph-plan-and-backlog.md, step 1.
+// docs/spec/dependency-graph-on-the-write-path.md, step 1.
 
 // treeView is the dependency graph of one tree, with the tree's entries that are not regular
 // files. A view is never changed once built; an update makes a new one.
@@ -446,7 +446,7 @@ type buildScope struct {
 // that reads an ignored file fails, naming it: the scan never reads a file its GitTarget's
 // spec.ignoredFiles excludes, so a build that needs one is one the writer cannot reason about. The
 // graph holds the file's content all the same, so its whole-tree reader count includes that build
-// (docs/future/dependency-graph-plan-and-backlog.md, "The folder rule").
+// (docs/spec/gittarget-folder-rule.md, "The folder rule").
 func (v *treeView) builds(renderBase string, ignored func(file string) string) manifestanalyzer.Builds {
 	return manifestanalyzer.BuildsUnder(renderBase, func(dir string) ([]manifestanalyzer.RenderedEvidence, error) {
 		r := v.graph.Render(dir)

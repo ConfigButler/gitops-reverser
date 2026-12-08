@@ -22,7 +22,7 @@ const gitDirName = ".git"
 
 // ForeignKind classifies a non-managed filesystem entry found under a GitTarget path —
 // the foreign role of the folder rule in
-// docs/future/dependency-graph-plan-and-backlog.md. A foreign entry is refused, not
+// docs/spec/gittarget-folder-rule.md. A foreign entry is refused, not
 // ignored: the path is an operator-exclusive subtree.
 type ForeignKind string
 
@@ -90,7 +90,7 @@ const (
 // path relative to the scanned root; d is its directory entry; ignore is the folder's matcher
 // (ParseIgnorePatterns: the default patterns, then spec.ignoredFiles; nil matches nothing). It is
 // a pure function, the single source of truth for the precedence of the folder rule
-// (docs/future/dependency-graph-plan-and-backlog.md, "The folder rule"):
+// (docs/spec/gittarget-folder-rule.md, "The folder rule"):
 //
 //	operator artifacts + build directives  →  ignore patterns  →  managed KRM  →  foreign
 //
@@ -188,7 +188,7 @@ const sopsConfigBasename = ".sops.yaml"
 // README.md is matched before any pattern, so "*.md" never hides it.
 //
 // The list stays small and closed: accepting a file type is hard to undo
-// (docs/future/dependency-graph-plan-and-backlog.md, "Unknown file types stay refused"), so it holds
+// (docs/spec/gittarget-folder-rule.md, "Unknown file types stay refused"), so it holds
 // no loose application data such as notes.txt, values.json or deploy.sh.
 func DefaultIgnoredFiles() []string {
 	return []string{

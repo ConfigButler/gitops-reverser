@@ -5,7 +5,7 @@ package depgraph
 // Package depgraph is a dependency graph over one repository tree: for a change to the tree, it
 // says what the change can affect, and says so when it cannot know. See
 // docs/future/spike-2-0-dependency-graph.md for the rules it follows and the evidence behind them,
-// and docs/future/dependency-graph-plan-and-backlog.md for what the operator asks it.
+// and docs/spec/dependency-graph-on-the-write-path.md for what the operator asks it.
 //
 // It reaches the analyzer only through manifestanalyzer.TreeRenderer: the renderer decides what
 // kustomize does, never this package.

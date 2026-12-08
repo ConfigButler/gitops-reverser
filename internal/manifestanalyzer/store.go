@@ -71,7 +71,7 @@ type ManifestStore struct {
 	// Foreign lists the filesystem entries under spec.path that matched no recognized role
 	// (non-YAML files, symlinks, submodules) and survived the spec.ignoredFiles filter. The
 	// acceptance gate refuses each one (foreignContentRefusals); the path is an
-	// operator-exclusive subtree. See docs/future/dependency-graph-plan-and-backlog.md, "The folder rule".
+	// operator-exclusive subtree. See docs/spec/gittarget-folder-rule.md, "The folder rule".
 	Foreign []ForeignEntry
 	// Obsolete are the files the operator used to read and no longer does, relative to spec.path
 	// (FolderScan.Obsolete).

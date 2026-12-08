@@ -1946,7 +1946,7 @@ func currentDocIndex(filePath string, content []byte, id manifestedit.Identity) 
 // Before touching a byte it enforces the write-plan precondition: no path about to be written may
 // be shadowed by the GitTarget's spec.ignoredFiles. A precondition rather than a detector, so the
 // unrecoverable state (an ignored file the operator can no longer see) is never reached.
-// See docs/future/dependency-graph-plan-and-backlog.md, "The shadowing invariant".
+// See docs/spec/gittarget-folder-rule.md, "The shadowing invariant".
 func (wb *writeBatch) flush(ctx context.Context, worktree *gogit.Worktree, root, base string) (bool, error) {
 	// Write-plan preconditions run before any byte is touched, so a violation aborts the
 	// whole flush and commits nothing (each reuses the existing "refusal aborts before a file
@@ -2089,7 +2089,7 @@ func (wb *writeBatch) chartPrecondition() error {
 // the ignored file. The documents come from the graph, which holds every file, ignored ones
 // included. A chart's file is chart material whatever the patterns say, so it is not read here. A
 // document without a namespace matches the object in any namespace, since an applier may set it.
-// See docs/future/dependency-graph-plan-and-backlog.md, "No second copy of an ignored object".
+// See docs/spec/gittarget-folder-rule.md, "No second copy of an ignored object".
 func (wb *writeBatch) secondCopyPrecondition() error {
 	if len(wb.creates) == 0 || wb.view == nil || wb.ignored == nil {
 		return nil

@@ -13,7 +13,7 @@ import (
 )
 
 // These specs prove spec.ignoredFiles and the default ignore patterns end to end
-// (docs/future/dependency-graph-plan-and-backlog.md, "The folder rule"; use cases R1, R4 and R12 in
+// (docs/spec/gittarget-folder-rule.md, "The folder rule"; use cases R1, R4 and R12 in
 // docs/future/adopting-a-repository-use-cases.md). A folder another team owns, holding a license,
 // docs, scripts and a Helm chart, is adopted with no commit to it: the defaults ignore the license and
 // docs, one entry names the scripts, and the chart needs none. A pattern set later that takes the

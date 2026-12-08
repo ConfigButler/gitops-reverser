@@ -10,7 +10,7 @@
 > describe the code of that date; `FolderReconciler`, the path-derived scan, and the per-batch
 > `manifestLocator` are gone. Three decisions below have changed since. Non-YAML files are no
 > longer exempt (decision 4): a file in no recognized role refuses the folder
-> ([the folder rule](../future/dependency-graph-plan-and-backlog.md#the-folder-rule)). The operator
+> ([the folder rule](gittarget-folder-rule.md)). The operator
 > refuses no folder for unwatched or out-of-scope KRM (decision 3); only the dry-run scan reports
 > them. The managed drop is a policy knob: a resync sweeps only under `spec.prune.mode: Always`.
 > For current behavior, read [manifest-system.md](manifest-system.md).

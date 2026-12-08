@@ -45,7 +45,7 @@ type GitTargetSpec struct {
 
 	// Patterns in the GitTarget rather than a file in the folder: a platform team can adopt a folder
 	// another team owns without a commit to it. See
-	// docs/future/dependency-graph-plan-and-backlog.md, "spec.ignoredFiles replaces .gittargetignore".
+	// docs/spec/gittarget-folder-rule.md, "spec.ignoredFiles".
 	// The defaults are prepended in code (manifestanalyzer.DefaultIgnoredFiles), not a schema
 	// default: setting the field would replace a schema default, and drop the defaults.
 

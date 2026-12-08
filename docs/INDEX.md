@@ -96,6 +96,8 @@ misled. Full list in [`spec/README.md`](spec/README.md); the ones that carry a
 | [`attribution.md`](spec/attribution.md) | **how a commit gets its author.** Deletion is attributed at intent time; the publish half files a fact under the strongest key it has, the join half walks the tiers strongest-first, and neither branches on the type. The single reference, folded from six design records |
 | [`watch-event-ordering-and-attribution-grace.md`](spec/watch-event-ordering-and-attribution-grace.md) | how attribution waits and branch queues preserve **per-watch** order, and why that order does not extend across overlapping watches |
 | [`current-manifest-support-review.md`](spec/current-manifest-support-review.md) | all-or-nothing folder claim; never half-write a multi-doc file; **refuse rather than prune** |
+| [`gittarget-folder-rule.md`](spec/gittarget-folder-rule.md) | what a `GitTarget`'s folder may hold: roles, `spec.ignoredFiles` and its defaults, charts, no second copy of an ignored object, the shadowing invariant |
+| [`dependency-graph-on-the-write-path.md`](spec/dependency-graph-on-the-write-path.md) | what the dependency graph decides on the write path, step by step, and the rules and tests that hold it |
 | [`manifestedit-field-ownership-spike.md`](spec/manifestedit-field-ownership-spike.md) | the API wins — full-object ownership, never field-subset |
 | [`reconcile-via-watchlist-mark-and-sweep.md`](spec/reconcile-via-watchlist-mark-and-sweep.md) | **no bookmark, no sweep** |
 | [`sops-single-file-no-multidoc.md`](spec/sops-single-file-no-multidoc.md) | one encrypted file is one document |
@@ -234,10 +236,10 @@ graph spike (`internal/depgraph`, on the write path since #529): one answer to "
 reach?" across kustomize builds and the Flux and Argo CD deployers of a tree, with the rules, what is
 modeled, and the tests that hold it; [`depgraph-explorer`](../cmd/depgraph-explorer/README.md) draws
 it for any repository as an interactive page.
-[`dependency-graph-plan-and-backlog.md`](future/dependency-graph-plan-and-backlog.md) says what the
-graph decides on the write path, what a `GitTarget`'s folder may hold, the plan to the release, and
-the backlog. The spike's knowledge, performance and edit-destinations documents are in
-[`future/spike/`](future/spike/).
+[`dependency-graph-plan-and-backlog.md`](future/dependency-graph-plan-and-backlog.md) holds the
+next graph pull request and the backlog; what the graph decides today is in
+[`spec/dependency-graph-on-the-write-path.md`](spec/dependency-graph-on-the-write-path.md). The spike's knowledge,
+performance and edit-destinations documents are in [`future/spike/`](future/spike/).
 [`ha-gittarget-distribution-plan.md`](future/ha-gittarget-distribution-plan.md) owns the durable
 journal, publication recovery, outage retention, and persistence/HA rollout. The branch worker
 event model owns execution semantics and the Git operation-deadline fix; its publication retry

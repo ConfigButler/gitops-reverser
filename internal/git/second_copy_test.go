@@ -25,7 +25,7 @@ import (
 
 // The second-copy check: a write that creates an object a document in an ignored file already
 // declares is refused, naming both files, before a byte is written. See
-// docs/future/dependency-graph-plan-and-backlog.md, "No second copy of an ignored object".
+// docs/spec/gittarget-folder-rule.md, "No second copy of an ignored object".
 
 var (
 	configMapsGVR = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "configmaps"}

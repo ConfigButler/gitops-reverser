@@ -4,8 +4,9 @@ Status: finished spike, 2026-12-05. The graph is the package
 [internal/depgraph](../../internal/depgraph/graph.go). The write path asks it since #529. Three
 documents sit beside this one:
 
-- [Plan and backlog](dependency-graph-plan-and-backlog.md): what the graph decides on the write
-  path, what is left before the release, and the backlog.
+- [On the write path](../spec/dependency-graph-on-the-write-path.md): what the graph decides in
+  production, step by step. The [plan and backlog](dependency-graph-plan-and-backlog.md) holds what
+  is next.
 - [Knowledge](spike/dependency-graph-knowledge.md): corrected assumptions, verified facts and
   pitfalls. Read it before changing a rule.
 - [Performance](spike/dependency-graph-performance.md): what an update costs, and what a flat update
@@ -36,7 +37,7 @@ What the spike does not settle:
 - **A reference two declarations answer differently is a gap.** A reference resolves to the one
   candidate in the tree, or to the one in the deployer's own deployment context; the claims
   (`FluxClaim`, `ArgoCDClaim`) bind deployers to what a cluster runs
-  ([step 4](dependency-graph-plan-and-backlog.md#what-each-step-decides)).
+  ([step 4](../spec/dependency-graph-on-the-write-path.md#what-each-step-decides)).
 
 ## The question
 
@@ -363,7 +364,7 @@ apps.
 ## Next
 
 1. **Step 1 of the production plan:** the branch worker holds the graph, and the writer reads the
-   tree through it ([the plan](dependency-graph-plan-and-backlog.md#what-each-step-decides)).
+   tree through it ([the plan](../spec/dependency-graph-on-the-write-path.md#what-each-step-decides)).
 2. **Argo CD evidence.** Run the subset against a pinned repo server (directory parsing, filtering,
    source selection, transformed child Applications) and widen it only where the comparison agrees.
    Only the plan's applier steps (4 and 5) rely on it.

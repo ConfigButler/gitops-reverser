@@ -21,7 +21,7 @@
 > [current-manifest-support-review.md](../spec/current-manifest-support-review.md),
 > [manifestedit-new-file-placement-spike.md](new-file-placement-rules.md),
 > [reconcile-via-watchlist-mark-and-sweep.md](../spec/reconcile-via-watchlist-mark-and-sweep.md),
-> [the folder rule](../future/dependency-graph-plan-and-backlog.md#the-folder-rule)
+> [the folder rule](../spec/gittarget-folder-rule.md)
 
 ## Summary
 
@@ -824,7 +824,7 @@ because the answer does not depend on the folder's history.*
 **P7 — A resolved path is still subject to the write-time ignore invariant.** Any resolved
 path — declared, kustomize-root, or built-in — can collide with a `.gittargetignore`
 pattern and trip the `IgnoreShadowsManagedPath` precondition
-([the shadowing invariant](../future/dependency-graph-plan-and-backlog.md#the-shadowing-invariant)), aborting
+([the shadowing invariant](../spec/gittarget-folder-rule.md#the-shadowing-invariant)), aborting
 the flush. *Still live, and unrelated to inference: placement inherits this failure mode
 rather than creating it.*
 
