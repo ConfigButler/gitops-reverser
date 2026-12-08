@@ -129,7 +129,7 @@ func TestDefaultIgnoredFiles_MatchDocsLicenseAndGitFilesOnly(t *testing.T) {
 	}
 	for _, p := range []string{
 		"LICENSE", "LICENSE.txt", "LICENCE", "COPYING", "NOTICE",
-		".gitignore", ".gitattributes", ".gitkeep", ".keep",
+		".gitignore", ".gitattributes", ".gitkeep", ".keep", ".gittargetignore",
 		"notes.md", "a/b/guide.markdown", "a/LICENSE",
 	} {
 		if !m.Match(p, false) {
@@ -192,10 +192,11 @@ func TestForeignContent_SymlinkRefused(t *testing.T) {
 	}
 }
 
-// TestForeignContent_ALeftoverGitTargetIgnoreIsForeign: the operator no longer reads a
-// .gittargetignore, at the root or anywhere; the patterns are the GitTarget's spec.ignoredFiles. A
-// copy left in a folder is a file of no known type, and refuses it like any other.
-func TestForeignContent_ALeftoverGitTargetIgnoreIsForeign(t *testing.T) {
+// TestForeignContent_ALeftoverGitTargetIgnoreIsIgnored: the patterns are the GitTarget's
+// spec.ignoredFiles, and the operator no longer reads a .gittargetignore. A copy the old bootstrap
+// left in a folder is ignored by a default pattern, so it refuses nothing, and its patterns are not
+// applied: the manifest it names is still modeled.
+func TestForeignContent_ALeftoverGitTargetIgnoreIsIgnored(t *testing.T) {
 	fsys := fstest.MapFS{
 		"deploy.yaml":      {Data: []byte(deployYAML)},
 		".gittargetignore": {Data: []byte("deploy.yaml\n")},
@@ -204,8 +205,8 @@ func TestForeignContent_ALeftoverGitTargetIgnoreIsForeign(t *testing.T) {
 	if _, ok := store.FilesByPath["deploy.yaml"]; !ok {
 		t.Error("the manifest the file names is still modeled")
 	}
-	if foreignPaths(store)[".gittargetignore"] != ForeignFile {
-		t.Fatalf("a leftover .gittargetignore must be foreign; got %+v", store.Foreign)
+	if len(store.Foreign) != 0 {
+		t.Fatalf("a leftover .gittargetignore must not be foreign; got %+v", store.Foreign)
 	}
 }
 

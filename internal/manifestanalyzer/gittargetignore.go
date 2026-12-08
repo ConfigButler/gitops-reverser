@@ -28,7 +28,7 @@ type ForeignKind string
 
 const (
 	// ForeignFile is a non-YAML regular file in no recognized role (notes.txt, deploy.sh,
-	// blob.bin, a leftover spec.ignoredFiles). YAML that is not managed KRM is already refused
+	// blob.bin). YAML that is not managed KRM is already refused
 	// as non-KRM, so this names only the non-YAML case.
 	ForeignFile ForeignKind = "file"
 	// ForeignSymlink is any symlink under the subtree. A writer materialising into a folder
@@ -187,6 +187,9 @@ func DefaultIgnoredFiles() []string {
 		"LICENSE", "LICENSE.txt", "LICENCE", "LICENCE.txt",
 		"COPYING", "COPYING.txt", "NOTICE", "NOTICE.txt",
 		".gitignore", ".gitattributes", ".gitkeep", ".keep",
+		// The file spec.ignoredFiles replaced. The operator's bootstrap wrote it into folders, so one
+		// left behind is ignored; its patterns are no longer applied.
+		".gittargetignore",
 	}
 }
 
