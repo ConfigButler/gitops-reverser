@@ -329,7 +329,7 @@ func collectFilesIgnoring(fsys fs.FS, ignored []string) FolderScan {
 				return nil //nolint:nilerr // an unreadable file must not abort the whole scan
 			}
 			scan.YAMLFiles = append(scan.YAMLFiles, manifestedit.FileContent{Path: path, Content: content})
-		case RoleOperatorArtifact, RoleBenignPassenger:
+		case RoleOperatorArtifact:
 			scan.NonYAML = append(scan.NonYAML, path)
 		case RoleForeignFile:
 			scan.NonYAML = append(scan.NonYAML, path)

@@ -5,6 +5,7 @@ package manifestanalyzer
 import (
 	"context"
 	"io/fs"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -60,10 +61,11 @@ func TestForeignContent_NonYAMLFileRefused(t *testing.T) {
 	}
 }
 
-func TestCollectFiles_BenignPassengerAcceptedByDefault(t *testing.T) {
-	// Inert repo-hygiene files — docs, a license, and Git metadata — are accepted without a
-	// ignore pattern, so adopting an existing repo does not refuse the whole folder over a
-	// LICENSE, a stray .gitkeep, or documentation that is not the operator's own README.
+// TestCollectFiles_DocsLicenseAndGitFilesIgnoredByDefault: documentation, a license and Git metadata
+// are ignored by the default patterns, with no spec.ignoredFiles entry, so adopting an existing folder
+// is not refused over a LICENSE or a CONTRIBUTING.md. Ignored means never read: they are not in the
+// non-YAML inventory either.
+func TestCollectFiles_DocsLicenseAndGitFilesIgnoredByDefault(t *testing.T) {
 	fsys := fstest.MapFS{
 		"deploy.yaml":         {Data: []byte(deployYAML)},
 		"LICENSE":             {Data: []byte("Apache-2.0")},
@@ -77,62 +79,81 @@ func TestCollectFiles_BenignPassengerAcceptedByDefault(t *testing.T) {
 	store := BuildStore(context.Background(), fsys, nil)
 
 	if len(store.Foreign) != 0 {
-		t.Fatalf("benign-passenger hygiene files must not be foreign; got %+v", store.Foreign)
+		t.Fatalf("files the default patterns match must not be foreign; got %+v", store.Foreign)
 	}
 	if acc := AcceptStructureOnly(store); !acc.Accepted {
-		t.Errorf("expected acceptance for a folder of hygiene passengers; got %+v", acc.Issues)
+		t.Errorf("expected acceptance for a folder of docs, a license and Git metadata; got %+v", acc.Issues)
 	}
-	// They are still recorded in the non-YAML inventory (accepted, never managed), and the
-	// managed manifest is modeled as usual.
-	scan := collectFiles(fsys)
-	for _, want := range []string{
-		"LICENSE", "COPYING", "CONTRIBUTING.md", "docs/guide.markdown", ".gitignore", ".gitattributes", "sub/.gitkeep",
-	} {
-		if !containsString(scan.NonYAML, want) {
-			t.Errorf("%q should appear in the non-YAML inventory; got %+v", want, scan.NonYAML)
-		}
+	if scan := collectFiles(fsys); len(scan.NonYAML) != 0 {
+		t.Errorf("ignored files are never read; non-YAML inventory = %+v", scan.NonYAML)
 	}
 	if _, ok := store.FilesByPath["deploy.yaml"]; !ok {
-		t.Error("the managed manifest must still be modeled alongside benign passengers")
+		t.Error("the managed manifest must still be modeled beside them")
 	}
 }
 
-func TestCollectFiles_BenignPassengerStillUserSuppressible(t *testing.T) {
-	// A benign passenger is USER content, matched after the ignore filter, so a user can still
-	// name it in spec.ignoredFiles to drop it from the inventory entirely (unlike an operator
-	// artifact, which survives an ignore rule).
+// TestCollectFiles_ANegationTakesMarkdownBack: a spec.ignoredFiles entry is read after the default
+// patterns, so "!*.md" takes Markdown back: the folder's own Markdown is then a file of no known
+// type, while the operator's README.md stays its own and the license stays ignored.
+func TestCollectFiles_ANegationTakesMarkdownBack(t *testing.T) {
 	fsys := fstest.MapFS{
-		"deploy.yaml": {Data: []byte(deployYAML)},
-		"NOTES.md":    {Data: []byte("# notes")},
+		"deploy.yaml":    {Data: []byte(deployYAML)},
+		"README.md":      {Data: []byte("# bootstrap")},
+		"LICENSE":        {Data: []byte("Apache-2.0")},
+		"docs/guide.md":  {Data: []byte("# guide")},
+		"docs/notes.md":  {Data: []byte("# notes")},
+		"CHANGELOG.md":   {Data: []byte("# changes")},
+		"sub/.gitignore": {Data: []byte("*.log\n")},
 	}
-	scan := collectFilesIgnoring(fsys, []string{"NOTES.md"})
-	if containsString(scan.NonYAML, "NOTES.md") {
-		t.Error("a benign passenger named in spec.ignoredFiles must be dropped (never read)")
+	all := collectFilesIgnoring(fsys, []string{"!*.md"})
+	got := map[string]bool{}
+	for _, f := range all.Foreign {
+		got[f.Path] = true
 	}
-	if len(scan.Foreign) != 0 {
-		t.Errorf("an ignored passenger is not foreign; got %+v", scan.Foreign)
+	if len(got) != 3 || !got["docs/guide.md"] || !got["docs/notes.md"] || !got["CHANGELOG.md"] {
+		t.Errorf("\"!*.md\" takes back every Markdown file but README.md; foreign = %+v", all.Foreign)
+	}
+
+	one := collectFilesIgnoring(fsys, []string{"!docs/guide.md"})
+	if len(one.Foreign) != 1 || one.Foreign[0].Path != "docs/guide.md" {
+		t.Errorf("a negation of one path takes back that file alone; foreign = %+v", one.Foreign)
 	}
 }
 
-func TestIsBenignPassenger_AcceptedAndRefused(t *testing.T) {
-	accepted := []string{
+// TestDefaultIgnoredFiles_MatchDocsLicenseAndGitFilesOnly: the default patterns match documentation,
+// a license and Git metadata at any depth, and no loose application data.
+func TestDefaultIgnoredFiles_MatchDocsLicenseAndGitFilesOnly(t *testing.T) {
+	m, issues := ParseIgnorePatterns(nil)
+	if len(issues) != 0 {
+		t.Fatalf("the default patterns earn no refusal; got %+v", issues)
+	}
+	for _, p := range []string{
 		"LICENSE", "LICENSE.txt", "LICENCE", "COPYING", "NOTICE",
 		".gitignore", ".gitattributes", ".gitkeep", ".keep",
-		"README.md", "notes.md", "a/b/guide.markdown",
-	}
-	for _, p := range accepted {
-		if !isBenignPassenger(p) {
-			t.Errorf("isBenignPassenger(%q) = false, want true", p)
+		"notes.md", "a/b/guide.markdown", "a/LICENSE",
+	} {
+		if !m.Match(p, false) {
+			t.Errorf("default patterns must ignore %q", p)
 		}
 	}
-	refused := []string{
+	for _, p := range []string{
 		"notes.txt", "values.json", "deploy.sh", "Chart.yaml", "blob.bin",
-		"license", "readme", "MD", "sub.markdown.tar",
-	}
-	for _, p := range refused {
-		if isBenignPassenger(p) {
-			t.Errorf("isBenignPassenger(%q) = true, want false", p)
+		"license", "readme", "MD", "sub.markdown.tar", "deploy.yaml",
+	} {
+		if m.Match(p, false) {
+			t.Errorf("default patterns must not ignore %q", p)
 		}
+	}
+	if got := m.MatchingPattern("README.md", false); got != "" {
+		t.Errorf("the operator's README.md is never ignored; matched by %q", got)
+	}
+	if got := m.Describe("docs/guide.md", false); !strings.Contains(got, `default ignore pattern "*.md"`) ||
+		!strings.Contains(got, `"!docs/guide.md"`) {
+		t.Errorf("a default pattern is named as one, with the entry that takes the file back; got %q", got)
+	}
+	withEntry, _ := ParseIgnorePatterns([]string{"scripts/"})
+	if got := withEntry.Describe("scripts/deploy.sh", false); got != `spec.ignoredFiles entry "scripts/"` {
+		t.Errorf("an entry is named as one; got %q", got)
 	}
 }
 
@@ -180,9 +201,6 @@ func TestForeignContent_ALeftoverGitTargetIgnoreIsForeign(t *testing.T) {
 		".gittargetignore": {Data: []byte("deploy.yaml\n")},
 	}
 	store := BuildStore(context.Background(), fsys, nil)
-	if store.Ignore != nil {
-		t.Error("the file's patterns must not be read")
-	}
 	if _, ok := store.FilesByPath["deploy.yaml"]; !ok {
 		t.Error("the manifest the file names is still modeled")
 	}
@@ -321,8 +339,8 @@ func TestIgnoreMatcher_MatchAndPattern(t *testing.T) {
 
 func TestParseIgnorePatterns_EmptyAndCommentOnly(t *testing.T) {
 	matcher, issues := ParseIgnorePatterns([]string{"# only comments", "", "   "})
-	if matcher != nil {
-		t.Error("a comment-only list should yield a nil matcher (nothing ignored)")
+	if !matcher.Match("LICENSE", false) || matcher.Match("deploy.sh", false) {
+		t.Error("a comment-only list ignores what the default patterns ignore, and nothing more")
 	}
 	if len(issues) != 0 {
 		t.Errorf("a comment-only list earns no issues; got %+v", issues)

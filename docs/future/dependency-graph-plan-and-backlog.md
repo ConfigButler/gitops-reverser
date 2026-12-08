@@ -152,8 +152,7 @@ decode fails it once it looks like a manifest, and a `.jsonnet` file is evaluate
 | `README.md`, `.sops.yaml` | Operator file, never ignorable |
 | A values file a release names, a file a `configMapGenerator` reads | Read-only input, or written through the generator |
 | Any file under a chart directory, ignored or not | Chart material: scanned, never managed, written or placed into |
-| `*.md`, `LICENSE`, `COPYING`, `NOTICE`, `.gitignore`, `.gitattributes`, `.gitkeep` and similar | Accepted, never read |
-| A file a `spec.ignoredFiles` pattern matches | Never managed; inspected only to [refuse a second copy](#no-second-copy-of-an-ignored-object) |
+| A file a default pattern or a `spec.ignoredFiles` entry matches | Ignored: never managed; inspected only to [refuse a second copy](#no-second-copy-of-an-ignored-object) |
 | Any other `.yaml` or `.yml` | Refused |
 | Any other file, `.json` and `.jsonnet` included | Refused as foreign |
 | A symlink, a submodule | Refused: a writer could follow a link out of the folder |
@@ -162,6 +161,15 @@ An operator file, a build directive and a chart's file are matched before the ig
 pattern cannot hide the operator's own files, silence a kustomize refusal, or change what a chart's
 file is: `chart/` in `spec.ignoredFiles` changes nothing. The ignore patterns are matched next, so a
 team can leave out a manifest.
+
+The ignore patterns start with defaults, read before `spec.ignoredFiles`: `*.md`, `*.markdown`,
+`LICENSE`, `LICENCE`, `COPYING`, `NOTICE` (each also with `.txt`), `.gitignore`, `.gitattributes`,
+`.gitkeep` and `.keep`. A folder holding docs and a license needs no entry. They are patterns, not a
+fixed role, so a later entry overrides one as in any `.gitignore`: `!*.md` takes Markdown back, for a
+feature that manages it, such as a folder's Markdown as a website's ConfigMap. An entry that repeats
+a default is harmless. The defaults are prepended in code, not set as a schema default on the field:
+setting the field would replace a schema default, and a team adding `scripts/` would find its other
+Markdown refused.
 
 ### Unknown file types stay refused
 

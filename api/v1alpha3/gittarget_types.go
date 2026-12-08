@@ -46,12 +46,17 @@ type GitTargetSpec struct {
 	// Patterns in the GitTarget rather than a file in the folder: a platform team can adopt a folder
 	// another team owns without a commit to it. See
 	// docs/future/dependency-graph-plan-and-backlog.md, "spec.ignoredFiles replaces .gittargetignore".
+	// The defaults are prepended in code (manifestanalyzer.DefaultIgnoredFiles), not a schema
+	// default: setting the field would replace a schema default, and drop the defaults.
 
 	// IgnoredFiles are files in spec.path the operator leaves alone, each one
 	// line of a .gitignore relative to spec.path: later entries override
-	// earlier ones, and "!" negates. Omitted, nothing is ignored, and a YAML
-	// file that holds no Kubernetes object, or a file of an unknown type,
-	// refuses the folder.
+	// earlier ones, and "!" negates. Default patterns come first and ignore
+	// Markdown, LICENSE, COPYING, NOTICE and Git files such as .gitignore and
+	// .gitkeep; an entry overrides them, so "!*.md" takes Markdown back.
+	// README.md, .sops.yaml and kustomization.yaml are never ignored.
+	// Omitted, only the defaults apply, and any other YAML file that holds no
+	// Kubernetes object, or a file of an unknown type, refuses the folder.
 	//
 	// An ignored file is never managed, but it is not hidden from Flux or
 	// Argo CD, and the object it declares is still watched: a write of that

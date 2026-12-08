@@ -57,9 +57,9 @@ type ForeignEntry struct {
 type EntryRole int
 
 const (
-	// RoleIgnored is an entry that is recognized and deliberately NOT modeled: an
-	// ignored file/symlink, or the one spec.ignoredFiles itself. The walker does
-	// nothing with it — never reads it, never refuses it.
+	// RoleIgnored is an entry that is recognized and deliberately NOT modeled: a file or
+	// symlink a default ignore pattern or spec.ignoredFiles matches. The walker does nothing
+	// with it: never reads it, never refuses it.
 	RoleIgnored EntryRole = iota
 	// RoleSkipDir is a directory the walker must not descend: the .git metadata directory,
 	// or a whole subtree spec.ignoredFiles matches (the "never read" semantic).
@@ -70,15 +70,6 @@ const (
 	// RoleOperatorArtifact is an accepted non-YAML operator artifact (README.md). It is
 	// listed in the report's non-YAML inventory but is never foreign.
 	RoleOperatorArtifact
-	// RoleBenignPassenger is an accepted non-YAML file the operator never manages but that a
-	// careful human keeps in a GitOps folder: documentation (*.md / *.markdown), a license
-	// (LICENSE / COPYING / NOTICE), and Git-hygiene metadata (.gitignore / .gitattributes /
-	// .gitkeep / .keep). Unlike an operator artifact it is USER content, so it is recognized
-	// AFTER spec.ignoredFiles filter (a user may still ignore it) rather than being
-	// protected from it. It is listed in the non-YAML inventory and is never foreign, so its
-	// mere presence no longer refuses the whole folder — the reverser can adopt an existing
-	// repo without a human first hand-writing an ignore pattern for its README and license.
-	RoleBenignPassenger
 	// RoleChartFile is a file of a Helm chart (charts.go): scanned for the report, never managed,
 	// written or refused. It is decided before the ignore patterns, so a pattern over a chart changes
 	// nothing.
@@ -92,18 +83,17 @@ const (
 )
 
 // ClassifyEntry decides the role of one walked entry. rel is the entry's slash-separated
-// path relative to the scanned root; d is its directory entry; ignore is the active root
-// matcher (nil when the path carries no spec.ignoredFiles). It is a pure function — the
-// single source of truth for the precedence in §4.1 of the design:
+// path relative to the scanned root; d is its directory entry; ignore is the folder's matcher
+// (ParseIgnorePatterns: the default patterns, then spec.ignoredFiles; nil matches nothing). It is
+// a pure function, the single source of truth for the precedence of the folder rule
+// (docs/future/dependency-graph-plan-and-backlog.md, "The folder rule"):
 //
-//	operator artifacts + build directives  →  spec.ignoredFiles filter  →
-//	  managed KRM  →  benign passenger  →  foreign
+//	operator artifacts + build directives  →  ignore patterns  →  managed KRM  →  foreign
 //
-// so a user cannot use spec.ignoredFiles to hide the operator's own files (README.md,
-// .sops.yaml) or to silence a hard-kustomize refusal (kustomization.yaml). Benign-passenger
-// hygiene files (a license, docs, .gitignore) are accepted after the ignore filter — so they
-// no longer refuse a folder yet remain user-suppressible — while every other unknown non-YAML
-// entry is refused unless an ignore pattern names it.
+// so no pattern can hide the operator's own files (README.md, .sops.yaml) or silence a
+// hard-kustomize refusal (kustomization.yaml). A license, docs and Git metadata are accepted by
+// the default patterns, which a later spec.ignoredFiles entry can negate; every other non-YAML
+// entry is refused unless a pattern names it.
 func ClassifyEntry(rel string, d fs.DirEntry, ignore *IgnoreMatcher) EntryRole {
 	return ClassifyEntryIn(rel, d, ignore, nil)
 }
@@ -145,9 +135,6 @@ func ClassifyEntryIn(rel string, d fs.DirEntry, ignore *IgnoreMatcher, charts *C
 	if isYAMLFile(rel) {
 		return RoleManagedYAML
 	}
-	if isBenignPassenger(rel) {
-		return RoleBenignPassenger
-	}
 	return RoleForeignFile
 }
 
@@ -185,40 +172,32 @@ func isRecognizedArtifact(path string) bool {
 // an operator artifact (role 3). It mirrors the constant the bootstrap template uses.
 const sopsConfigBasename = ".sops.yaml"
 
-// isBenignPassenger reports whether a non-YAML file is inert repo-hygiene the operator
-// accepts by default without managing it: documentation, a license, or Git metadata. The
-// set is deliberately small and closed. Accepting a file type is hard to undo
-// (docs/future/dependency-graph-plan-and-backlog.md, "Unknown file types stay refused"),
-// so this holds only files no future "own the subtree" behaviour (a wrap-to-ConfigMap, a
-// faithful sweep) would ever want to claim — never loose application data such as notes.txt,
-// values.json, or deploy.sh, which stay foreign and refused. Matching is by basename at any
-// depth, mirroring how the equivalent ignore glob (e.g. `*.md`, `LICENSE`) matches.
-func isBenignPassenger(path string) bool {
-	base := filepathBase(path)
-	switch base {
-	case ".gitignore", ".gitattributes", ".gitkeep", ".keep",
+// DefaultIgnoredFiles returns the patterns read before every GitTarget's spec.ignoredFiles: inert
+// files a careful team keeps in a GitOps folder, documentation, a license and Git metadata, which the
+// operator never manages. They are patterns, not a fixed role, so a later spec.ignoredFiles entry
+// overrides one: "!*.md" takes Markdown back, for a feature that manages it. The operator's own
+// README.md is matched before any pattern, so "*.md" never hides it.
+//
+// The list stays small and closed: accepting a file type is hard to undo
+// (docs/future/dependency-graph-plan-and-backlog.md, "Unknown file types stay refused"), so it holds
+// no loose application data such as notes.txt, values.json or deploy.sh.
+func DefaultIgnoredFiles() []string {
+	return []string{
+		"*.md", "*.markdown",
 		"LICENSE", "LICENSE.txt", "LICENCE", "LICENCE.txt",
-		"COPYING", "COPYING.txt", "NOTICE", "NOTICE.txt":
-		return true
+		"COPYING", "COPYING.txt", "NOTICE", "NOTICE.txt",
+		".gitignore", ".gitattributes", ".gitkeep", ".keep",
 	}
-	return hasMarkdownExt(base)
 }
 
-// hasMarkdownExt reports whether a basename is a Markdown document. It stays case-sensitive
-// on the lower-case extensions so it matches the way a `*.md` ignore glob behaves
-// on a Linux checkout — the operator's own README.md is already handled earlier as an
-// operator artifact, so this only classifies the remaining loose documentation.
-func hasMarkdownExt(base string) bool {
-	return strings.HasSuffix(base, ".md") || strings.HasSuffix(base, ".markdown")
-}
-
-// IgnoreMatcher is the parsed, active spec.ignoredFiles: a go-git gitignore matcher
-// plus the raw patterns it was built from. It is reused git's own matching semantics
-// rather than reinventing glob handling. A nil *IgnoreMatcher matches nothing, so callers
-// need no nil guard around Match.
+// IgnoreMatcher is a folder's ignore patterns, DefaultIgnoredFiles then spec.ignoredFiles: a go-git
+// gitignore matcher plus the raw patterns it was built from, so it has git's own matching
+// semantics. A nil *IgnoreMatcher matches nothing, so callers need no nil guard around Match.
 type IgnoreMatcher struct {
 	patterns []gitignore.Pattern
 	raw      []string
+	// defaults is how many of patterns, from the start, are DefaultIgnoredFiles.
+	defaults int
 }
 
 // Match reports whether the slash-separated path is ignored (isDir distinguishes a
@@ -242,9 +221,10 @@ func (m *IgnoreMatcher) Match(path string, isDir bool) bool {
 
 // MatchingPattern returns the raw pattern that causes path to be ignored, or "" when the
 // path is not ignored. It mirrors Match's last-wins priority so a shadowing diagnostic can
-// name the exact pattern at fault (§4.3). A nil matcher returns "".
+// name the exact pattern at fault. An operator file is never ignored, so it returns "" for one, as
+// a nil matcher does.
 func (m *IgnoreMatcher) MatchingPattern(path string, isDir bool) string {
-	if m == nil {
+	if m == nil || (!isDir && isRecognizedArtifact(path)) {
 		return ""
 	}
 	parts := strings.Split(path, "/")
@@ -252,6 +232,29 @@ func (m *IgnoreMatcher) MatchingPattern(path string, isDir bool) string {
 		switch m.patterns[i].Match(parts, isDir) {
 		case gitignore.Exclude:
 			return m.raw[i]
+		case gitignore.Include:
+			return ""
+		case gitignore.NoMatch:
+		}
+	}
+	return ""
+}
+
+// Describe names what makes path ignored for a refusal: the spec.ignoredFiles entry, or the default
+// pattern, the last one that matches it. It is "" when the path is not ignored.
+func (m *IgnoreMatcher) Describe(path string, isDir bool) string {
+	if m == nil || (!isDir && isRecognizedArtifact(path)) {
+		return ""
+	}
+	parts := strings.Split(path, "/")
+	for i := len(m.patterns) - 1; i >= 0; i-- {
+		switch m.patterns[i].Match(parts, isDir) {
+		case gitignore.Exclude:
+			if i < m.defaults {
+				return fmt.Sprintf("the default ignore pattern %q (a %s entry %q takes it back)",
+					m.raw[i], IgnoredFilesField, "!"+path)
+			}
+			return fmt.Sprintf("%s entry %q", IgnoredFilesField, m.raw[i])
 		case gitignore.Include:
 			return ""
 		case gitignore.NoMatch:
@@ -273,18 +276,20 @@ func isCatastrophicIgnorePattern(pattern string) bool {
 	}
 }
 
-// ParseIgnorePatterns builds the matcher of a GitTarget's spec.ignoredFiles, each entry one line of
-// a .gitignore relative to spec.path, and the refusals its catastrophic patterns earn. The schema
-// rejects those already; this is the same answer for a GitTarget stored before the rule existed.
-// Blank entries and comments are skipped. No effective pattern yields a nil matcher (nothing
-// ignored). The matcher is returned even with a catastrophic pattern: acceptance refuses on the
-// issues, so it is never consulted for a write then.
+// ParseIgnorePatterns builds the matcher of a GitTarget's folder: DefaultIgnoredFiles, then
+// spec.ignoredFiles, each entry one line of a .gitignore relative to spec.path, so a later entry
+// overrides a default. It also returns the refusals the entries' catastrophic patterns earn. The
+// schema rejects those already; this is the same answer for a GitTarget stored before the rule
+// existed. Blank entries and comments are skipped. The matcher is returned even with a catastrophic
+// pattern: acceptance refuses on the issues, so it is never consulted for a write then.
 func ParseIgnorePatterns(entries []string) (*IgnoreMatcher, []AcceptanceIssue) {
-	var (
-		patterns []gitignore.Pattern
-		raw      []string
-		issues   []AcceptanceIssue
-	)
+	defaults := DefaultIgnoredFiles()
+	m := &IgnoreMatcher{defaults: len(defaults)}
+	for _, pattern := range defaults {
+		m.patterns = append(m.patterns, gitignore.ParsePattern(pattern, nil))
+		m.raw = append(m.raw, pattern)
+	}
+	var issues []AcceptanceIssue
 	for _, entry := range entries {
 		trimmed := strings.TrimSpace(entry)
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
@@ -303,13 +308,10 @@ func ParseIgnorePatterns(entries []string) (*IgnoreMatcher, []AcceptanceIssue) {
 					IgnoredFilesField, trimmed),
 			})
 		}
-		patterns = append(patterns, gitignore.ParsePattern(trimmed, nil))
-		raw = append(raw, trimmed)
+		m.patterns = append(m.patterns, gitignore.ParsePattern(trimmed, nil))
+		m.raw = append(m.raw, trimmed)
 	}
-	if len(patterns) == 0 {
-		return nil, issues
-	}
-	return &IgnoreMatcher{patterns: patterns, raw: raw}, issues
+	return m, issues
 }
 
 // foreignContentRefusals turns every surviving foreign entry into an acceptance refusal,

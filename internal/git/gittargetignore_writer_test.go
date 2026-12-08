@@ -91,10 +91,9 @@ func TestWriter_IgnoredForeignFileAllowsWrite(t *testing.T) {
 	require.NoError(t, worker.commitPendingWrites([]PendingWrite{*pendingWrite}))
 }
 
-// TestWriter_BenignPassengerAllowsWrite proves the live writer accepts a folder whose only
-// non-managed content is an inert hygiene passenger (a LICENSE) — without any
-// ignore pattern — so adopting an existing repo does not stall on repo-hygiene files.
-func TestCommitPendingWrites_BenignPassengerAllowsWrite(t *testing.T) {
+// TestCommitPendingWrites_ALicenseIgnoredByDefaultAllowsWrite: a LICENSE is ignored by a default
+// pattern, with no spec.ignoredFiles entry, so adopting an existing repository does not stall on it.
+func TestCommitPendingWrites_ALicenseIgnoredByDefaultAllowsWrite(t *testing.T) {
 	tempDir := t.TempDir()
 	remotePath := tempDir + "/remote.git"
 	createBareRepo(t, remotePath)

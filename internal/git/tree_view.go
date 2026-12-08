@@ -330,7 +330,7 @@ func (v *treeView) addEntry(
 		// For the report only: a chart file the view cannot read is listed with nothing read from it.
 		content, _, _ := v.file(p)
 		chartContents[rel] = content
-	case manifestanalyzer.RoleOperatorArtifact, manifestanalyzer.RoleBenignPassenger:
+	case manifestanalyzer.RoleOperatorArtifact:
 		scan.NonYAML = append(scan.NonYAML, rel)
 	case manifestanalyzer.RoleForeignFile:
 		scan.NonYAML = append(scan.NonYAML, rel)
@@ -349,10 +349,23 @@ func (v *treeView) addEntry(
 	return nil
 }
 
-// scanLeavesOut reports a file, at rel in a folder, that the folder's scan never reads by the
-// folder's spec.ignoredFiles: the file is ignored, or a directory above it is.
-func (v *treeView) scanLeavesOut(rel string, ignore *manifestanalyzer.IgnoreMatcher) bool {
-	return v.underSkippedDir(rel, ignore, map[string]bool{}) || fileIgnored(rel, ignore)
+// scanLeavesOut names what leaves a file, at rel in a folder, out of the folder's scan: the pattern
+// that ignores the file, or a directory above it. It is "" for a file the scan reads.
+func (v *treeView) scanLeavesOut(rel string, ignore *manifestanalyzer.IgnoreMatcher) string {
+	parts := strings.Split(rel, "/")
+	for i := 1; i < len(parts); i++ {
+		dir := strings.Join(parts[:i], "/")
+		if manifestanalyzer.ClassifyEntry(dir, entryOf(dir, filemode.Dir), ignore) == manifestanalyzer.RoleSkipDir {
+			if by := ignore.Describe(dir, true); by != "" {
+				return by
+			}
+			return "the folder rule" // a .git directory
+		}
+	}
+	if fileIgnored(rel, ignore) {
+		return ignore.Describe(rel, false)
+	}
+	return ""
 }
 
 // fileIgnored reports a file, at rel in a folder, that the folder's spec.ignoredFiles excludes, as
@@ -423,16 +436,19 @@ type buildScope struct {
 // spec.ignoredFiles excludes, so a build that needs one is one the writer cannot reason about. The
 // graph holds the file's content all the same, so its whole-tree reader count includes that build
 // (docs/future/dependency-graph-plan-and-backlog.md, "The folder rule").
-func (v *treeView) builds(renderBase string, ignored func(file string) bool) manifestanalyzer.Builds {
+func (v *treeView) builds(renderBase string, ignored func(file string) string) manifestanalyzer.Builds {
 	return manifestanalyzer.BuildsUnder(renderBase, func(dir string) ([]manifestanalyzer.RenderedEvidence, error) {
 		r := v.graph.Render(dir)
 		if r.Err != nil {
 			return nil, r.Err
 		}
 		for _, f := range r.Reads.Files {
-			if ignored != nil && ignored(f) {
+			if ignored == nil {
+				continue
+			}
+			if by := ignored(f); by != "" {
 				return nil, fmt.Errorf("build %s reads %s, which %s excludes: an ignored file is never read",
-					dir, f, manifestanalyzer.IgnoredFilesField)
+					dir, f, by)
 			}
 		}
 		return r.Objects, nil

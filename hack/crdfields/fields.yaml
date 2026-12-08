@@ -145,11 +145,12 @@ kinds:
       - path: path
         doc: Folder within the repository. `.` targets the root; empty is rejected
       - path: ignoredFiles
-        default: nothing is ignored
+        default: Markdown, licenses and Git files only
         doc: >-
           Files in the folder the operator leaves alone, each one `.gitignore` line relative to
-          `path`. An ignored file still deploys, and a watched object it declares refuses its write.
-          A Helm chart needs no entry
+          `path`, read after default patterns for Markdown, licenses and Git files (`!*.md` takes
+          Markdown back). An ignored file still deploys, and a watched object it declares refuses
+          its write. A Helm chart needs no entry
       - path: kubeProviderRef
         doc: >-
           The `KubeProvider` to mirror from: its own namespace, or `namespace` names another. Its

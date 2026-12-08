@@ -257,9 +257,10 @@ type writeBatch struct {
 	// planned write is counted over it.
 	view       *treeView
 	renderBase string
-	// ignored reports a file of the tree the GitTarget's spec.ignoredFiles excludes: a build that
-	// reads one fails (treeView.builds).
-	ignored func(file string) bool
+	// ignored names what leaves a file of the tree out of the GitTarget's folder, a default ignore
+	// pattern or a spec.ignoredFiles entry, "" for a file it does not: a build that reads one fails
+	// (treeView.builds).
+	ignored func(file string) string
 	// committed is the view of the tree this batch would commit, once fanInPrecondition built it:
 	// the candidate the worker's view takes over when the batch is flushed.
 	committed *treeView
