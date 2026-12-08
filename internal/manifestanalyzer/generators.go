@@ -174,6 +174,12 @@ func AttachGeneratorInputs(scan *FolderScan, read func(path string) ([]byte, boo
 	sort.Slice(scan.InputFiles, func(i, j int) bool { return scan.InputFiles[i].Path < scan.InputFiles[j].Path })
 }
 
+// GeneratorInputFiles is every file a configMapGenerator entry of the tree's kustomizations reads,
+// as the scan resolves it without a dependency graph (AttachGeneratorInputs), sorted.
+func GeneratorInputFiles(files []manifestedit.FileContent) []string {
+	return sortedKeysOfSet(generatorInputSet(parseKustomizations(files)))
+}
+
 // generatorInputSet is every file a configMapGenerator entry of the scan reads.
 func generatorInputSet(kusts map[string]*kustomizationDoc) map[string]struct{} {
 	inputs := map[string]struct{}{}

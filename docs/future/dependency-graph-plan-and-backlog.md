@@ -113,33 +113,21 @@ generator:apps/site|ConfigMap||site ──produces──▶ rendered:<every root
    rule and is exported, so the writer and the graph share one rule. An object the rule does not
    prove keeps today's `build → rendered` edge alone, and the inputs of its kustomization's entries
    keep their edge to the build.
-3. **An input reaches the build only when it can change more than its object.** With the hash off
-   and `behavior` create, a value edit changes the generated object and nothing else, unless a build
-   on the way has a cross-object feature (`replacements`, `vars`, a plugin: `chainOf`, as
-   `routeFile` draws for a document). So the input's edge goes to the generator only, and the
-   generator draws `may-influence` to each such build. With the hash on, or `behavior` merge or
-   replace, the input keeps its edge to the build as well: a rename rewrites every reference. A
-   gap stays an answer (rule 6): an entry whose sources do not parse keeps the build edge. This is
-   less propagation, not less rendering: the build recorded reading the input, so an input edit
-   still renders the build again; what it saves is re-checking the build's other objects and what
-   depends on them.
-4. **A build that fails gives the broad answer back.** An input edit can break the build however
-   valid the declaration: a key that `envs:` and `literals:` both supply fails kustomize
-   (`illegally repeats the key`). The failure's gap is at the build, which a precise input no longer
-   reaches. So a build that fails draws every generator input it recorded reading as a read of the
-   build, and both the commit that breaks it and the one that repairs it reach the gap through the
-   graph of the side where it fails.
-5. **Reads are unchanged.** `ReadScope`, `RenderRootsReading` and the fan-in check read kustomize's
+3. **Routing stays broad.** Every input keeps its edge to the build, so an input edit reaches every
+   object the build renders, and `Settle` stops at the ones that render unchanged: the generator node
+   records which file fills which object, and changes no answer. Routing an input to its generator
+   alone is in the [backlog](#precision), and waits for a case where it changes an answer.
+4. **Reads are unchanged.** `ReadScope`, `RenderRootsReading` and the fan-in check read kustomize's
    recorded and declared reads, not edges, so they count an input's readers as today.
-6. **Two queries.** `GeneratorInputs(dir)` lists every input of every generator under a folder,
+5. **Two queries.** `GeneratorInputs(dir)` lists every input of every generator under a folder,
    with its kustomization, entry, field and key: the registration the writer asks before it applies
    the ignore patterns. `ReadersOf(file)` lists who reads a file and how (a resource, a patch, a
    generator entry, a release's values file): it replaces `inputUseCounts` and
    `GeneratedObject.SharedInputs` in the analyzer, which count the same thing on their own (rule 1).
-7. **The graph knows no ignore pattern.** It holds every file, ignored or not, and draws the
+6. **The graph knows no ignore pattern.** It holds every file, ignored or not, and draws the
    `GitTarget` from its kustomizations only (`target` in
    [routing.go](../../internal/depgraph/routing.go)). The rule above is the writer's.
-8. **The explorer and the Mermaid pages draw the new kind**
+7. **The explorer and the Mermaid pages draw the new kind**
    ([depgraph-explorer](../../cmd/depgraph-explorer/README.md)), so a team sees which file fills
    which ConfigMap. The node table of [Spike 2.0](spike-2-0-dependency-graph.md#what-the-graph-is)
    gains the row.
@@ -176,29 +164,28 @@ The graph, held by its own tests ([the tests that decide a change](../spec/depen
 - **Described scenarios**, in `testdata/scenarios/kustomize-generators/`, each checked against the
   output model, which runs kustomize itself:
   - an edit of a `files:` input of an entry with the hash off changes its ConfigMap, and the
-    Deployment of the same build is `unreached`: no re-check, the precision this buys
+    Deployment of the same build is `unchanged`: `Settle` renders it again and stops there. It is
+    not `unreached`, which would mean the walk never visits it, and needs the precise routing of
+    the backlog
   - the same entry with the hash on changes the ConfigMap and the Deployment that names it
   - an `envs:` input of a base, built by two overlays a Flux Kustomization each applies: both
     overlays' ConfigMaps change, and both appliers are affected
   - an overlay whose `replacements` copy a generated value into a Deployment: the Deployment changes
   - one file read by two entries: both ConfigMaps change
-  - an entry gains an input, then the new input is edited: the first commit reaches the build, the
-    second the ConfigMap alone
+  - an entry gains an input, then the new input is edited: both commits change the ConfigMap, and
+    the Deployment beside it is unchanged
   - an input is deleted: the build breaks, and the commit says so
   - an input named `docs/guide.md`: the graph draws it like any other file
   - entries `site` and `prod-site` under `namePrefix: prod-`: an edit of `site`'s input changes
-    `prod-site`, never `prod-prod-site`; the rendered names do not prove the entries, so both keep
-    the build edge
+    `prod-site`, never `prod-prod-site`; the rendered names do not prove the entries, so neither
+    entry produces an object
   - an input edit that makes `envs:` repeat a key of `literals:`, then its repair: the first commit
     breaks the build and reaches its gap, with the sibling Deployment among the changed outputs;
     the second reaches the gap of the graph before and renders every object again
-  - the existing `overlay-generator-merges-into-the-base` and `env-file-renames-the-configmap` keep
-    passing unchanged: merge and hash keep the build edge
 - **Generated structures:** `treeGen` gains `files:` and `envs:` inputs, the hash on or off at
   random, and commits that edit them, so equality and coverage run over every combination.
-- **Faults**, each caught by a test: an input that reaches nothing; a hashed entry drawn as precise;
-  a generator node that misses a root which renders it; an object matched by its rendered name
-  alone; a failed build that keeps the precise edges.
+- **Faults**, each caught by a test: a generator node that misses a root which renders it; an
+  object matched by its rendered name alone.
 - **Queries:** `GeneratorInputs` names every input with its key and entry, and agrees with
   `AttachGeneratorInputs` over the layout corpus; `ReadersOf` names an input two entries read, and
   one a release also names as a values file.
@@ -329,6 +316,17 @@ Each item moves toward Helm one step, and each is its own decision.
   nothing of it until the claim holds it again saves the retries.
 - **Edit destinations:** where an edit to a base two or more roots read should go instead of being
   refused ([edit destinations](spike/dependency-graph-edit-destinations.md)).
+- **Route a generator input to its generator alone.** Today an input edit reaches its whole build,
+  and `Settle` stops at the objects that render unchanged. Routing it to the generator node only
+  would leave the build's other objects unvisited, not merely unchanged, which matters only where
+  the build node leads elsewhere: the deployer that applies the folder (a `controls-discovery`
+  edge `Settle` forces) and its gaps, or an overlay that includes the build. It needs a scenario
+  whose answer it changes before it is built, and three rules with it: with the hash on, or
+  `behavior` merge or replace, or an object no entry is proven for, the input keeps the build
+  edge; a build on the way with a cross-object feature (`chainOf`) gets `may-influence` from the
+  generator; and a build that fails draws every generator input it recorded reading as a read of
+  the build, since an input edit can break a build whose declaration is valid (a key `envs:` and
+  `literals:` both supply) and the failure's gap is at the build.
 - **A generated ConfigMap's input** keeps the old token fence: the fence asks `AppliedOf` for a
   document. Once the generator node is drawn, `AppliedOf` can take a generated object.
 - **Substitution from a cluster:** a `substituteFrom` source stays outside the supported subset.

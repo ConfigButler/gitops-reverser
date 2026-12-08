@@ -333,7 +333,8 @@ func (b *builder) declFrag(dir string) *frag {
 			}
 			f.opensOther = f.opensOther || opensOtherFiles(r.field)
 		}
-		b.drawGenerators(dir, file, &kt)
+		f.gens = kustomizationGenerators(&kt)
+		b.drawGenerators(dir, file, f.gens)
 		f.opensOther = f.opensOther || len(kt.HelmCharts) > 0
 		for _, h := range kt.HelmCharts {
 			ext := b.g.node(KindExternal, "helm:"+h.Repo+"/"+h.Name+"@"+h.Version)
@@ -358,9 +359,17 @@ type generatorDecl struct {
 	inputs        []generatorInput
 }
 
-// generatorInput is one file an entry reads, as the entry names it, with the field and key it
-// reads it under: "files: <key>" or "envs".
-type generatorInput struct{ entry, evidence string }
+// generatorInput is one file an entry reads, as the entry names it, with the field it reads it under
+// ("files" or "envs") and, for a files: source, the data key.
+type generatorInput struct{ entry, field, key string }
+
+// evidence is the input's edge evidence: "files: <key>" or "envs".
+func (in generatorInput) evidence() string {
+	if in.field == "files" {
+		return "files: " + in.key
+	}
+	return in.field
+}
 
 // kustomizationGenerators lists every generator entry of a kustomization, configMapGenerator first,
 // each in field order. A files: source that does not parse names no file: kustomize fails the build
@@ -374,12 +383,12 @@ func kustomizationGenerators(kt *kustypes.Kustomization) []generatorDecl {
 		}
 		for _, src := range args.FileSources {
 			if key, file, ok := manifestanalyzer.SplitGeneratorFileSource(src); ok {
-				d.inputs = append(d.inputs, generatorInput{entry: file, evidence: "files: " + key})
+				d.inputs = append(d.inputs, generatorInput{entry: file, field: "files", key: key})
 			}
 		}
 		for _, env := range args.EnvSources {
 			if env != "" {
-				d.inputs = append(d.inputs, generatorInput{entry: env, evidence: "envs"})
+				d.inputs = append(d.inputs, generatorInput{entry: env, field: "envs"})
 			}
 		}
 		out = append(out, d)
@@ -395,14 +404,15 @@ func kustomizationGenerators(kt *kustypes.Kustomization) []generatorDecl {
 
 // generatorKey is the key of one generator entry's node: "<dir>|<kind>|<namespace>|<name>".
 func generatorKey(dir string, d generatorDecl) string {
-	return fmt.Sprintf("%s|%s|%s|%s", dir, d.kind, d.candidate.Namespace, d.candidate.Name)
+	return strings.TrimPrefix(GeneratorNode(dir, d.kind, d.candidate.Namespace, d.candidate.Name),
+		string(KindGenerator)+":")
 }
 
 // drawGenerators draws every generator entry of the kustomization in dir: the kustomization holds
 // it, and each file it reads that the tree holds fills it. What the entry produces the render draws
 // (generatorOf).
-func (b *builder) drawGenerators(dir, file string, kt *kustypes.Kustomization) {
-	for _, d := range kustomizationGenerators(kt) {
+func (b *builder) drawGenerators(dir, file string, gens []generatorDecl) {
+	for _, d := range gens {
 		id := b.g.node(KindGenerator, generatorKey(dir, d))
 		b.g.edge(b.g.node(KindFile, file), id, EdgeContains, d.field)
 		for _, in := range d.inputs {
@@ -411,7 +421,7 @@ func (b *builder) drawGenerators(dir, file string, kt *kustypes.Kustomization) {
 			}
 			target := manifestanalyzer.KustomizeEntryPath(dir, in.entry)
 			if target != "" && b.exists(target) {
-				b.g.edge(b.g.node(KindFile, target), id, EdgeReads, in.evidence)
+				b.g.edge(b.g.node(KindFile, target), id, EdgeReads, in.evidence())
 			}
 		}
 	}
@@ -420,9 +430,11 @@ func (b *builder) drawGenerators(dir, file string, kt *kustypes.Kustomization) {
 // generatorOf is the key of the generator node of the entry that made a generated object, when the
 // render proves the entry (manifestanalyzer.GeneratorEntryOf), and "" otherwise. decls caches the
 // entries of each kustomization the render names, read as inputs of the render.
-func (b *builder) generatorOf(ro manifestanalyzer.RenderedEvidence, decls map[string][]generatorDecl) string {
+func (b *builder) generatorOf(dir string, ro manifestanalyzer.RenderedEvidence,
+	decls map[string][]generatorDecl,
+) string {
 	in := ro.GeneratedBy.ConfiguredIn
-	if in == "" {
+	if in == "" || (fault(faultGeneratorOwnBuildOnly) && slashDir(in) != dir) {
 		return ""
 	}
 	all, parsed := decls[in]
@@ -444,10 +456,25 @@ func (b *builder) generatorOf(ro manifestanalyzer.RenderedEvidence, decls map[st
 		}
 	}
 	i, proven := manifestanalyzer.GeneratorEntryOf(candidates, ro.Object, ro.TransformedBy)
+	if fault(faultGeneratorByRenderedName) {
+		i, proven = entryByRenderedName(candidates, ro.Object.GetName())
+	}
 	if !proven {
 		return ""
 	}
 	return generatorKey(slashDir(in), of[i])
+}
+
+// entryByRenderedName is the entry whose own name is the rendered name: the match the writer once
+// made, which a prefix that renders one entry under another's name defeats. Only
+// faultGeneratorByRenderedName uses it.
+func entryByRenderedName(candidates []manifestanalyzer.GeneratorCandidate, name string) (int, bool) {
+	for i, c := range candidates {
+		if c.Name == name {
+			return i, true
+		}
+	}
+	return 0, false
 }
 
 // opensOtherFiles reports a kustomization field whose files list inputs of their own that the graph
@@ -496,7 +523,7 @@ func kustomizationReads(kt *kustypes.Kustomization) []buildRead {
 	}
 	for _, gen := range kustomizationGenerators(kt) {
 		for _, in := range gen.inputs {
-			add("generator "+gen.candidate.Name, in.entry)
+			add(generatorReadField+gen.candidate.Name, in.entry)
 		}
 	}
 	for _, h := range kt.HelmCharts {
@@ -512,6 +539,9 @@ func kustomizationReads(kt *kustypes.Kustomization) []buildRead {
 	}
 	return out
 }
+
+// generatorReadField starts the field of a build's read of a generator input: "generator <name>".
+const generatorReadField = "generator "
 
 // kustomizationFields classifies every field of a kustomization: whether kustomizationReads
 // lists the files it names. TestKustomizationFieldsClassified fails on a field kustomize adds that
@@ -687,7 +717,7 @@ func (b *builder) render(f *frag, dir string) {
 			f.notes = append(f.notes, "no origin reported for "+key)
 		}
 		attribution := attributionOf(ro.Overrides)
-		gen := b.generatorOf(ro, decls)
+		gen := b.generatorOf(dir, ro, decls)
 		sig := canonicalJSON([]any{dir, r.digests[i], ro.OriginPath, ro.GeneratedBy, ro.TransformedBy,
 			attributionSig(attribution), origins[i].docs, origins[i].evidence, gen})
 		digest := r.digests[i]

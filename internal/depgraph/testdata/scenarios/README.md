@@ -92,6 +92,7 @@ The scenarios are grouped by what a repository does:
 | [flux-substitution/expressions-beyond-a-plain-variable](flux-substitution/expressions-beyond-a-plain-variable.txtar) | Flux expressions beyond ${name} read their variables too | 1 | 2 | 0 | exact |
 |  |  | 2 | 2 | 0 | exact |
 | [flux-substitution/one-build-two-kustomizations](flux-substitution/one-build-two-kustomizations.txtar) | One build, two deployers, two substitutions | 1 | 1 | 0 | exact |
+| [flux-substitution/parent-substitutes-a-childs-variable-away](flux-substitution/parent-substitutes-a-childs-variable-away.txtar) | A parent's substitution leaves a child's inline variable empty, and the child fails | 1 | 3 | 0 | fallback |
 | [flux-substitution/parent-substitutes-into-the-child](flux-substitution/parent-substitutes-into-the-child.txtar) | A parent's substitution changes what its child deploys | 1 | 2 | 1 | widened |
 | [flux-substitution/substitute-from-a-configmap-in-the-tree](flux-substitution/substitute-from-a-configmap-in-the-tree.txtar) | A substitution source the tree holds | 1 | 2 | 0 | exact |
 | [flux-substitution/unused-variable-switches-substitution-on](flux-substitution/unused-variable-switches-substitution-on.txtar) | A variable nobody uses switches the substitution on | 1 | 2 | 0 | exact |

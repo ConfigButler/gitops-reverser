@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 )
 
 // The queries the writer asks. Each answer says whether it is complete: "none" and "unknown" are
@@ -328,4 +330,101 @@ func distinctGaps(gaps []Gap) []Gap {
 		}
 	}
 	return out
+}
+
+// GeneratorInput is one file a generator entry reads: a configMapGenerator's or a secretGenerator's
+// files: or envs: source.
+type GeneratorInput struct {
+	// File is the input, a slash path from the tree root. The tree may not hold it: kustomize then
+	// fails the build.
+	File string
+	// Kustomization is the file that declares the entry.
+	Kustomization string
+	// Generator is the entry's node, "generator:<dir>|<Kind>|<namespace>|<name>".
+	Generator string
+	// Kind is "ConfigMap" or "Secret"; Namespace and Name are the entry's own fields.
+	Kind, Namespace, Name string
+	// Field is "files" or "envs"; Key is the data key of a files: source, empty for envs.
+	Field, Key string
+}
+
+// GeneratorNode is the node of a generator entry: the kustomization's directory, slash from the tree
+// root, the kind it generates ("ConfigMap" or "Secret"), and the entry's own namespace and name.
+func GeneratorNode(dir, kind, namespace, name string) string {
+	return fmt.Sprintf("%s:%s|%s|%s|%s", KindGenerator, cleanPath(dir), kind, namespace, name)
+}
+
+// GeneratorInputs lists every file a generator entry of a kustomization at or under dir reads, sorted
+// by file, then by entry. It reads what the kustomizations declare, never the ignore patterns of a
+// GitTarget: the writer registers these files as inputs before it applies its patterns. An input
+// may lie outside dir (a base's env file read through ../), and a remote source or one that
+// escapes the tree is left out.
+//
+// It is the declaration, not the render: a file a kustomization also lists under resources: is
+// listed here too, and the caller decides which role wins.
+func (g *Graph) GeneratorInputs(dir string) []GeneratorInput {
+	var out []GeneratorInput
+	g.st.builds.each(func(build, file string) {
+		if !pathWithin(build, dir) {
+			return
+		}
+		f := g.st.frags.at(fragDecl + build)
+		if f == nil {
+			return
+		}
+		for _, d := range f.gens {
+			for _, in := range d.inputs {
+				if manifestanalyzer.IsRemoteKustomizeEntry(in.entry) {
+					continue
+				}
+				target := manifestanalyzer.KustomizeEntryPath(build, in.entry)
+				if target == "" {
+					continue
+				}
+				out = append(out, GeneratorInput{
+					File: target, Kustomization: file,
+					Generator: string(KindGenerator) + ":" + generatorKey(build, d),
+					Kind:      d.kind, Namespace: d.candidate.Namespace, Name: d.candidate.Name,
+					Field: in.field, Key: in.key,
+				})
+			}
+		}
+	})
+	slices.SortFunc(out, func(a, b GeneratorInput) int {
+		return strings.Compare(a.File+"\x00"+a.Generator+"\x00"+a.Field+"\x00"+a.Key,
+			b.File+"\x00"+b.Generator+"\x00"+b.Field+"\x00"+b.Key)
+	})
+	return slices.Compact(out)
+}
+
+// Reader is one thing that reads a file, and how.
+type Reader struct {
+	// Node reads the file: a build ("build:<dir>"), a generator entry ("generator:..."), or a
+	// deployer ("deployer:...").
+	Node string
+	// How is the field it reads the file under, as the graph records it: "resources",
+	// "patches[0]", "files: guide.md", "envs", "source[0].helm.valueFiles[0]", or "read while
+	// building (recorded)" for a file kustomize opened that no field names.
+	How string
+}
+
+// ReadersOf lists what reads a file's content, sorted: every build, generator entry and deployer
+// with a reads or supplies edge from the file. A generator entry stands for its kustomization's
+// build, so the build's own "generator <name>" read of the file is not listed beside it.
+//
+// It is what the graph draws, and the graph draws a release's values files only where it models
+// the release: an Argo CD Application's helm.valueFiles, not a Flux HelmRelease's valuesFiles.
+func (g *Graph) ReadersOf(file string) []Reader {
+	var out []Reader
+	for _, e := range g.outEdges(string(KindFile) + ":" + file) {
+		if e.Kind != EdgeReads && e.Kind != EdgeSupplies {
+			continue
+		}
+		if g.Kind(e.To) == KindBuild && strings.HasPrefix(e.Evidence, generatorReadField) {
+			continue
+		}
+		out = append(out, Reader{Node: e.To, How: e.Evidence})
+	}
+	slices.SortFunc(out, func(a, b Reader) int { return strings.Compare(a.Node+"\x00"+a.How, b.Node+"\x00"+b.How) })
+	return slices.Compact(out)
 }
