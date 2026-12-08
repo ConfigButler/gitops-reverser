@@ -1,56 +1,92 @@
-# Files the operator does not manage: Helm charts, and `spec.ignoredFiles`
+# The files of a `GitTarget`'s folder: manifests, Helm charts, and `spec.ignoredFiles`
 
-Status, 2026-12-08: **proposal, in two pull requests.** The first,
-[charts are recognized](#pull-request-1-charts-are-recognized), is being built on
-`helm-chart-recognition`, as step 8 of
-[the dependency graph in production](dependency-graph-in-production.md#next), together with the
-fix for a no-op edit committed over a commit from outside. The second,
+Status, 2026-12-08: **decided, in two pull requests.** The first,
+[the folder rule](#pull-request-1-the-folder-rule), is being built on `helm-chart-recognition`, as
+step 8 of [the dependency graph in production](dependency-graph-in-production.md#next), together
+with the fix for a no-op edit committed over a commit from outside. The second,
 [`spec.ignoredFiles`](#pull-request-2-specignoredfiles), follows it. Nothing is released, so neither
 needs a migration.
 
 ## The short answer
 
-**Adopt a folder without changing the team's repository.** The operator recognizes on its own the
-content it can classify, takes the patterns for the rest from the `GitTarget`, and refuses a write
-that would duplicate an object declared in a file it does not manage.
+**Adopt a folder without changing the team's repository.** The operator is strict exactly where
+Flux and Argo CD are strict, about YAML and JSON, and leaves every other file alone.
 
-- **Every YAML file is checked for a chart.** A file under a directory holding a `Chart.yaml` that
-  parses is chart material: accepted, never managed, never written. Each chart YAML file is also
-  checked for `{{`. A file without one renders as written, so it is a candidate for editing later.
-  Nothing edits it now (see [the `{{` rule](#the--rule)).
-- **No second copy of an object declared elsewhere in the folder.** A write that creates an object a
-  chart file or an ignored file already declares is refused, naming both files. Today such a write
+- **YAML and JSON are both manifests.** A `.yaml`, `.yml` or `.json` file that is not ignored and
+  not in a Helm chart must hold Kubernetes objects. The operator reads JSON manifests, and edits an
+  object in a JSON file as JSON. Adding JSON later would change the meaning of files users already
+  have, so it goes in before the first release.
+- **Helm charts are left out by default, and read.** A directory holding a `Chart.yaml` is a chart.
+  Its files are never managed or written, and need no ignore pattern. They are still parsed: the
+  values schema, the defaults and the static templates are worth knowing, and a later feature may
+  use them. Each template is checked for `{{`: a file without one renders as written, so it is a
+  candidate for editing later. Nothing edits it now.
+- **Every other file may sit in the folder.** A script, a note, a `Makefile`, a PNG: neither Flux
+  nor Argo CD reads it, so neither does the operator. Only a `.jsonnet` file, which Argo CD
+  evaluates, a symlink and a submodule stay refused.
+- **No second copy of an object declared elsewhere in the folder.** A write that creates an object
+  a chart file or an ignored file already declares is refused, naming both files. Today such a write
   succeeds, and the applier then stops on the duplicate
   ([the duplicate-object hazard](#the-duplicate-object-hazard)).
-- **`spec.ignoredFiles` replaces `<spec.path>/.gittargetignore`.** It holds a list of patterns in
-  `.gitignore` syntax, relative to `spec.path`, read in order, negations included. A team lists only
-  what nothing can classify: scripts, notes, a scratch folder, data files no reader is known for.
-- **An ignored file is never managed, but may be inspected.** The operator never plans, edits or
-  writes it, and reads it to keep its own writes safe.
+- **`spec.ignoredFiles` replaces `<spec.path>/.gittargetignore`.** A list of patterns in
+  `.gitignore` syntax, relative to `spec.path`. With the rules above, a team needs it only for a
+  YAML or JSON file that holds no Kubernetes object, such as the input of a generator the operator
+  does not model.
 
-The order matters. Recognizing a chart makes a folder acceptable that is refused today, and a chart
-can ship an object the `GitTarget` watches, a CRD in `crds/` most often. The refusal of a second copy
-therefore ships in the same pull request as the recognition.
+The order inside pull request 1 matters. Accepting a chart makes a folder acceptable that is refused
+today, and a chart can ship an object the `GitTarget` watches, a CRD in `crds/` most often. The
+refusal of a second copy therefore ships with the recognition.
 
-## Pull request 1: charts are recognized
+## Pull request 1: the folder rule
 
-### What changes for a team
+### What each file is
 
-Today a chart in a `GitTarget`'s folder refuses the folder file by file. The layout corpus
-([support-today.md](../../test/fixtures/gitops-layouts/support-today.md)) shows it for
-`3-expanded/argocd-applicationset-files`:
+| File | Today | After pull request 1 |
+| --- | --- | --- |
+| `.yaml`, `.yml` holding Kubernetes objects | Managed | Managed |
+| `.json` holding one Kubernetes object | Refused as foreign | Managed, edited as JSON |
+| `.yaml`, `.yml`, `.json` holding anything else | Refused (`non-krm-yaml`) | Refused, unless it is one of the [recognized inputs](#yaml-and-json-hold-kubernetes-objects) |
+| Any file under a chart directory | Refused file by file | Chart material: parsed, never managed or written |
+| `kustomization.yaml`, `.sops.yaml`, `README.md` | Build directive or operator file | Unchanged |
+| `.jsonnet` | Refused as foreign | Refused as foreign: Argo CD evaluates it |
+| Any other file | Refused as foreign, unless `*.md`, `LICENSE`, `.gitignore` and similar | Accepted, never read |
+| A symlink or a submodule | Refused | Refused |
+| A file the ignore patterns match | Never read | Never managed; read only to [refuse a second copy](#refuse-a-second-copy) |
 
-```text
-non-krm-yaml [solvable]: chart/Chart.yaml: YAML is not a Kubernetes manifest
-foreign-file [solvable]: chart/templates/_helpers.tpl: foreign file chart/templates/_helpers.tpl
-is not a managed manifest; remove it or name it in .gittargetignore
-non-krm-yaml [solvable]: chart/templates/deployment.yaml: YAML is not a Kubernetes manifest
-```
+An ignore pattern is matched first, so a team can still leave out a chart or a manifest.
 
-and `2-rendered/helm-chart` refuses its template `ingress.yaml` as invalid YAML. After this pull
-request, a folder that holds a chart beside its manifests is accepted, with no line in any ignore
-file. The `deployments/*/*.yaml` data files of the first fixture stay refused: they are inputs of an
-`ApplicationSet` git files generator the graph does not model yet.
+### YAML and JSON hold Kubernetes objects
+
+The rule follows the appliers. Flux's generated kustomization for a plain folder decodes every
+`.yaml` and `.yml` file under the path and fails the whole build on one that is not Kubernetes
+(`scanManifests` in `fluxcd/pkg/kustomize`). Argo CD's directory source reads every `.yaml`, `.yml`
+and `.json` file it selects: a JSON file that is not one object with a kind fails the whole
+generation, and a YAML file that does not decode fails it too once it looks like a manifest
+(`argoDecode` in [deployers.go](../../internal/depgraph/deployers.go) follows the repo server).
+Neither reads any other extension, except Argo CD's `.jsonnet`, which it evaluates. So a stray YAML
+or JSON file can break a folder, and a stray text file cannot.
+
+The YAML and JSON files the operator accepts without a Kubernetes object stay the ones it accepts
+today: a build directive, `.sops.yaml`, a values file a release names, and a file a
+`configMapGenerator` reads.
+
+JSON specifics:
+
+- **One object per file**, as Argo CD requires. A JSON file holding an array or several objects is
+  refused.
+- **An edit keeps the file JSON.** The editor reads JSON through the YAML parser, which accepts it,
+  and writes the file back as JSON, with the file's key order and indent. JSON has no comments to
+  keep.
+- **A new object is written as YAML** at its canonical path, as today. JSON is never chosen for a new
+  file.
+- **A Secret in a JSON file is refused**, for now: the writer encrypts a Secret with SOPS into a
+  `.sops.yaml` file, and has no JSON form of it.
+
+This also changes the spec: §1 and decision D-foreign-7 of
+[gitpath-foreign-content-stringency.md](../spec/gitpath-foreign-content-stringency.md) hold that
+accepting any file the operator does not manage is irreversible, and refuse `notes.txt` and
+`deploy.sh` for that reason. That overstates it: a feature that later owns such files would be
+opt-in, and changes nothing for a team that does not turn it on. The spec follows in pull request 1.
 
 ### What a chart is
 
@@ -64,22 +100,35 @@ Two shapes stay refused, each with its own message:
 - **A chart at the root of `spec.path`.** Argo CD renders such a path as Helm, so the operator's
   plain manifests there would never be applied. The refusal says to point the `GitTarget` at another
   folder.
-- **A `Chart.yaml` that does not parse.** The directory is not a chart, and its files are refused as
-  they are today.
+- **A `Chart.yaml` that does not parse.** The directory is not a chart, and its YAML files are held
+  to the rule above.
+
+The layout corpus ([support-today.md](../../test/fixtures/gitops-layouts/support-today.md)) shows
+what changes. `2-rendered/helm-chart` no longer refuses its template `ingress.yaml`, and
+`3-expanded/argocd-applicationset-files` no longer refuses its chart:
+
+```text
+non-krm-yaml [solvable]: chart/Chart.yaml: YAML is not a Kubernetes manifest
+foreign-file [solvable]: chart/templates/_helpers.tpl: foreign file chart/templates/_helpers.tpl
+is not a managed manifest; remove it or name it in .gittargetignore
+non-krm-yaml [solvable]: chart/templates/deployment.yaml: YAML is not a Kubernetes manifest
+```
+
+The fixture's `deployments/*/*.yaml` files stay refused: they are inputs of an `ApplicationSet` git
+files generator the graph does not model yet, which is what `spec.ignoredFiles` is for.
 
 ### The `{{` rule
 
 Each file of a chart has a role, which follows from its path, since Helm is an opinionated layout:
 
-| File | Role | Holds `{{`? |
+| File | Role | Checked for `{{` |
 | --- | --- | --- |
-| `Chart.yaml`, `Chart.lock` | Metadata | Not checked |
-| `values.yaml`, `values.schema.json` | Defaults and the input surface | Not checked |
-| `crds/*.yaml` | Objects Helm installs without templating | Not checked: Helm never renders them |
-| `templates/**/*.yaml` without `{{` | Static template: renders as written | No |
-| `templates/**/*.yaml` with `{{` | Template with actions: output unknown | Yes |
-| `templates/_*.tpl`, `templates/NOTES.txt` | Helpers and release notes, no output | Not checked |
-| `charts/*.tgz` and anything else | Opaque input | Not checked |
+| `Chart.yaml`, `Chart.lock` | Metadata, parsed | No |
+| `values.yaml`, `values.schema.json` | Defaults and the input surface, parsed | No |
+| `crds/*.yaml`, `crds/*.json` | Objects Helm installs without templating, parsed | No: Helm never renders them |
+| `templates/**/*.yaml`, `templates/**/*.json` | A template | Yes: without `{{` it is static, and parsed |
+| `templates/_*.tpl`, `templates/NOTES.txt` | Helpers and release notes, no output | No |
+| `charts/*.tgz` and anything else | Opaque input | No |
 
 The test for a template is the presence of `{{` anywhere in the file, and it is blunt on purpose.
 Helm interprets every `{{` in a template, one inside a quoted string or a comment included, so a file
@@ -87,15 +136,14 @@ holding one is a template whatever its author meant. A file with none renders by
 written: its documents are the chart's known output.
 
 A static template or a CRD is what a later change could edit in place, since its render is the
-identity. This pull request records the role and the answer for every file, and writes into none of
-them. The scan report (`manifest-analyzer --mode scan-repo`) lists each chart with its files, their roles
-and which hold `{{`, so the corpus shows how much of a chart is static before anyone decides to edit
-one.
+identity. Pull request 1 records the role and the answer for every chart file, and writes into none
+of them. The scan report (`manifest-analyzer --mode scan-repo`) lists each chart with its files,
+their roles and which hold `{{`, so the corpus shows how much of a chart is static before anyone
+decides to edit one.
 
 ### What the operator does
 
-1. **Accepts the folder.** A chart file is neither a managed manifest nor foreign content, so it
-   refuses nothing. It is not read into the store, so it is never pruned, edited or moved.
+1. **Accepts the folder.** Chart files and other file types refuse nothing.
 2. **Refuses a write into a chart**, as it refuses a write outside `spec.path`. Placement never puts
    a new object there by design; the check makes it a rule.
 3. **Refuses a second copy of a chart's known objects**: the documents of its static templates and
@@ -107,46 +155,55 @@ one.
 
 - **Classification**
   ([gittargetignore.go](../../internal/manifestanalyzer/gittargetignore.go)). `ClassifyEntry` takes
-  the folder's chart directories and returns a new role, `RoleChartFile`, for a file under one. The
-  role comes after the ignore filter, so a team can still ignore a chart, and before managed YAML and
-  foreign content. A chart is found by a pass over the folder's `Chart.yaml` files before the walk,
-  in both walkers: `collectFiles` in [analyzer.go](../../internal/manifestanalyzer/analyzer.go), and
-  `scanSubtree` in [tree_view.go](../../internal/git/tree_view.go). `FolderScan` gains `Charts`: each
-  chart's directory and its files, with role and the `{{` answer.
-- **Acceptance** ([acceptance.go](../../internal/manifestanalyzer/acceptance.go)). Chart files
-  produce no `non-krm-yaml`, `invalid-yaml` or `foreign-file` refusal, since they never reach the
-  store. A chart at the root is a new refusal.
+  the folder's chart directories and returns `RoleChartFile` for a file under one, after the ignore
+  filter and before the manifest rule. `.json` joins `.yaml` and `.yml` as a manifest
+  (`isYAMLFile` in [analyzer.go](../../internal/manifestanalyzer/analyzer.go) becomes a manifest
+  test). The foreign role is left for `.jsonnet`; the benign-passenger list goes, since every other
+  file is a passenger. Charts are found by a pass over the folder's `Chart.yaml` files before the
+  walk, in both walkers: `collectFiles` in analyzer.go and `scanSubtree` in
+  [tree_view.go](../../internal/git/tree_view.go). `FolderScan` gains `Charts`: each chart's
+  directory, its parsed metadata, values and schema, and its files with role and the `{{` answer.
+- **The editor** ([manifestedit](../../internal/git/manifestedit)) gains a JSON encoder: a file read
+  as JSON is written as JSON.
+- **Acceptance** ([acceptance.go](../../internal/manifestanalyzer/acceptance.go)). Chart files never
+  reach the store, so they produce no `non-krm-yaml`, `invalid-yaml` or `foreign-file` refusal. New
+  refusals: a chart at the root, a JSON file with more than one object, a Secret in a JSON file.
 - **Writes** ([plan_flush.go](../../internal/git/plan_flush.go)). Two preconditions beside
   `pathScopePrecondition`: no planned path under a chart, and no create of an object declared
   elsewhere in the folder.
 - **The graph** needs no change. It already draws every directory with a `Chart.yaml` as a chart
-  node ([deployers.go](../../internal/depgraph/deployers.go)), holds the content of every file,
-  ignored ones included, and lists the documents of a kind and name (`ObjectsNamed`).
+  node ([deployers.go](../../internal/depgraph/deployers.go)), decodes JSON as Argo CD does, holds
+  the content of every file, ignored ones included, and lists the documents of a kind and name
+  (`ObjectsNamed`).
 
 ### Tests
 
 Each is named by its use case:
 
-- a folder holding a chart beside managed manifests is accepted, and so is the corpus fixture
-  `2-rendered/helm-chart`
+- a folder holding a chart, a script and a PNG beside managed manifests is accepted, and so is the
+  corpus fixture `2-rendered/helm-chart`
+- a `.jsonnet` file still refuses the folder
+- a JSON manifest is read, an edit of its object keeps the file JSON with its key order, and a new
+  object beside it is written as YAML
+- a JSON file with two objects, and a JSON file that holds no Kubernetes object, are refused
 - a chart with a subchart, a packaged subchart and a `.helmignore`
 - a template holding `{{` only in a quoted value is a template; a template without one is static
 - a chart at the root of `spec.path` is refused with its own message
-- a `Chart.yaml` without `version` leaves its directory refused as today
+- a `Chart.yaml` without `version` leaves its directory's YAML held to the manifest rule
 - a watch event for a CRD a chart ships in `crds/` is refused, naming the CRD's file, with and without
   a release rendering the chart; the same for an object of a static template
 - a write placed under a chart directory is refused
-- [support-today.md](../../test/fixtures/gitops-layouts/support-today.md) regenerated, with the chart
-  refusals gone
+- [support-today.md](../../test/fixtures/gitops-layouts/support-today.md) regenerated
 
 ## Pull request 2: `spec.ignoredFiles`
 
 ### Adopting a folder should not need a change to it
 
 A platform team points a `GitTarget` at a folder an application team already owns. The folder holds
-manifests, and also a script or two and an old manifest someone kept. Today, to go on, someone opens
-a pull request on the application team's repository to add `.gittargetignore`, before the operator
-has written anything. The platform team is asking another team to change its repository to try a
+manifests, a script or two, the input files of a generator and an old manifest someone kept. Today,
+to go on, someone opens
+a pull request on the application team's repository to add `.gittargetignore`, before the
+operator has written anything. The platform team is asking another team to change its repository to try a
 tool, and the application team reviews a file about a tool it may never have heard of. The operator
 should be able to start on the folder as it is, show what it would write, and earn the change to the
 repository later.
@@ -162,8 +219,7 @@ metadata:
 spec:
   path: apps/shop
   ignoredFiles:
-    - scripts/
-    - notes.txt
+    - deployments/
     - legacy/*.yaml
     - "!legacy/keep.yaml"
 ```
@@ -175,12 +231,12 @@ spec:
   multi-line string. A list lets CEL check each entry and lets an error name it. Order matters for
   negations, so the list is atomic (`+listType=atomic`).
 - **Bad patterns fail at admission.** CEL rejects the patterns that match everything (`*`, `**`,
-  `/`, `*.yaml`, `*.yml`) when the `GitTarget` is applied. The check that a pattern does not match a
+  `/`, `*.yaml`, `*.yml`, `*.json`) when the `GitTarget` is applied. The check that a pattern does not match a
   path the operator writes stays at write time: it depends on the tree.
-- **Omitted, nothing is ignored.** A file the operator cannot classify refuses the folder, and the
-  refusal names `spec.ignoredFiles`.
-- **No migration.** The operator stops reading `.gittargetignore`; a copy left in a folder is a
-  foreign file like any other.
+- **Omitted, nothing is ignored.** A YAML or JSON file that holds no Kubernetes object refuses the
+  folder, and the refusal names `spec.ignoredFiles`.
+- **No migration.** The operator stops reading `.gittargetignore`; a copy left in a folder is a file
+  like any other, and sits there.
 - **An edit is a change of the `GitTarget`.** The graph draws `.gittargetignore` as an input of its
   `GitTarget` ([routing.go](../../internal/depgraph/routing.go)), so a commit that edits it closes
   every open window of that `GitTarget`. With the property it is an option of the graph, and an edit
@@ -201,8 +257,8 @@ the file loading; the spec
 e2e spec ([foreign_content_e2e_test.go](../../test/e2e/foreign_content_e2e_test.go)) follow.
 
 The cost: the patterns no longer travel with the content they describe. A pull request that adds a
-`scripts/` folder needs a matching change to the `GitTarget`, often by another team, and until then
-the folder is refused. The refusal names the file and the field. For an object the platform team owns
+folder of generator inputs needs a matching change to the `GitTarget`, often by another team, and
+until then the folder is refused. The refusal names the file and the field. For an object the platform team owns
 anyway the cost is small, and it is the point: the platform team decides what the operator leaves
 alone.
 
@@ -225,7 +281,8 @@ field's description says so.
 
 | What the team keeps in the folder | Does an applier deploy it? | Today | After both pull requests |
 | --- | --- | --- | --- |
-| Scripts, notes, a scratch folder | No | A line in `.gittargetignore`, committed to the repository | A line in `spec.ignoredFiles` |
+| Scripts, notes, a scratch folder | No | A line in `.gittargetignore`, committed to the repository | Nothing: they sit there |
+| YAML or JSON data a generator reads | No, the generator reads it | A line in `.gittargetignore` | A line in `spec.ignoredFiles` |
 | A Helm chart | Only when a release renders it | Refused, or hidden by a line | Recognized, no line |
 | An old manifest kept "for reference" | Yes, in a folder Flux applies as a plain directory | The operator writes a second copy, and the applier stops on the duplicate | The second write is refused, naming both files |
 | A manifest the team wants to maintain by hand | Yes | Breaks the same way, the next time the object changes in the cluster | Same refusal |
@@ -293,28 +350,23 @@ Rejected: limiting patterns by shape (directories and non-YAML only). A director
 `legacy/` hides deployed manifests as well as `legacy-*.yaml` does; only what the ignored content
 declares decides.
 
-## Why the strict default stays
+## Why YAML and JSON stay strict
 
-A file the operator cannot classify may be deployed by an applier or read by a build, and the
-operator cannot keep any promise about a folder whose content it cannot model. Recognizing charts
-shrinks what it cannot classify; `spec.ignoredFiles` is how a team names the rest:
+A YAML or JSON file the operator cannot classify may be deployed by an applier, may break the
+applier's build, or may be read by a generator, and the operator cannot keep any promise about a
+folder whose content it cannot model. Recognizing charts shrinks what it cannot classify;
+`spec.ignoredFiles` names the rest. What is left is mostly data files no reader is known for, such
+as the `deployments/*/*.yaml` of
+[argocd-applicationset-files](../../test/fixtures/gitops-layouts/3-expanded/argocd-applicationset-files/README.md).
+Modeling the `ApplicationSet` git files generator moves them into "recognized".
 
-- **Non-YAML passengers:** scripts, notes, a `Makefile`, a scratch folder.
-- **Data files no reader is known for**, such as the `deployments/*/*.yaml` of
-  [argocd-applicationset-files](../../test/fixtures/gitops-layouts/3-expanded/argocd-applicationset-files/README.md).
-  Modeling the `ApplicationSet` git files generator moves them into "recognized".
-- **A JSON manifest** in a folder Argo CD applies as a directory. Argo CD's directory source applies
-  `*.json`, Flux's plain-folder generator does not, so a JSON manifest is a manifest only where an
-  applier applies it. Recognizing it needs the applier's binding, and is left for later.
-
-Spec §1 argues that accepting content is irreversible: a future feature that owns that content could
-not ship without changing the meaning of files users already have. That overstates it, since such a
-feature would be opt-in. The strict default rests on the present reason above. Correcting §1 is a
-separate edit to the spec.
+Every other file is different: no applier reads it, so it cannot change what the cluster runs, and
+the operator has nothing to promise about it.
 
 ## Later: what the graph could learn from a chart
 
-Pull request 1 recognizes a chart; it does not look inside one beyond the `{{` check. A release that
+Pull request 1 recognizes a chart and parses its metadata, values and schema; the graph does not use
+them yet. A release that
 renders a local chart still "materialises output the graph does not model" (corpus fixture
 [helm-environment-values](../../internal/depgraph/testdata/2-rendered/helm-environment-values.md)).
 Three steps would change that, each its own decision:
@@ -340,6 +392,15 @@ with actions does not decode, which fails Flux's generated build, and a static o
 Reporting it needs source ignores modeled first, since `.sourceignore` or `spec.ignore` may exclude
 the chart.
 
+### A folder's files as a ConfigMap
+
+Accepting every other file type leaves room for a direction: a folder whose files become a ConfigMap,
+so a team edits configuration in Git that a workload reads in the cluster, and the operator writes a
+live change of that ConfigMap back into the files. The writer already does this for a
+`configMapGenerator` entry ([generator_write.go](../../internal/manifestanalyzer/generator_write.go)):
+a `files:` key's value is the file's whole content. A folder-wide form would be opt-in, so files
+that sit in a folder today keep their meaning.
+
 ### Beyond one folder: an index of charts and their releases
 
 The graph of one repository holds most of an answer nobody has today: which charts exist, which
@@ -363,6 +424,8 @@ is a direction, not part of either pull request.
   refusal sends teams to the `objectSelector`, so the answer has to be clear before it recommends it.
 - Where do the chart findings go: a status the index reads, an object per repository, or an export
   the CLI writes?
+- Should a Secret in a JSON file be supported, written as SOPS-encrypted JSON? Pull request 1 refuses
+  it.
 
 ## Reference: what `.gittargetignore` does today
 

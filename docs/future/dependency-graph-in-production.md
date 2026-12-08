@@ -44,7 +44,7 @@ graph. An observation a decision needs becomes an input to the graph.
 | 5 | Which windows and appliers an incoming commit reaches | Merged (#529) |
 | 6 | What a deployer substitutes, for the token fence | Merged (#529) |
 | 7 | Nothing new: five defects of steps 3 to 6, and their siblings | Merged (#530) |
-| 8 | Which objects the folder already declares outside the files the writer manages | Being built |
+| 8 | Which objects the folder declares outside the files the writer manages | Being built |
 
 Steps 1 to 6 are one pull request (#529). Steps 7 and 8 are one pull request each. The next release
 waits for step 8.
@@ -301,7 +301,7 @@ hand found these, each now fixed and pinned by a test:
 ## Next
 
 Step 8, one pull request on `helm-chart-recognition`, takes the two follow-ups where a commit can be
-wrong, and the chart recognition the second one makes safe to ship:
+wrong, and the folder rule the second one makes safe to ship:
 
 - **A no-op edit committed over a commit from outside.** This is older than #529. The worker
   refuses to replay a write that changes nothing onto a newer remote commit, but a write decided
@@ -315,12 +315,14 @@ wrong, and the chart recognition the second one makes safe to ship:
   folder Flux generates a kustomization for no longer builds: kustomize refuses one object declared
   twice. The graph holds the ignored file's documents (`ObjectsNamed`), so the writer refuses such a
   write and names both files. The same check covers a chart's CRDs and static templates.
-- **Helm charts in a `GitTarget`'s folder are recognized.** Every YAML file is checked for a
-  `Chart.yaml` above it, and each chart file for `{{`: a file without one renders as written. Chart
-  files are accepted and never written, so a folder holding a chart is no longer refused. The design
-  and its tests are in [files the operator does not manage](gittargetignore-keep-or-drop.md); the
-  move from `.gittargetignore` to `spec.ignoredFiles` is the pull request after this one, and does
-  not change the check.
+- **The folder rule.** A YAML or JSON file that is not ignored and not in a Helm chart must hold
+  Kubernetes objects, and JSON manifests are read and edited as JSON. A chart's files are left out
+  by default and still parsed, and each template is checked for `{{`: a file without one renders as
+  written. Every other file type may sit in the folder, except `.jsonnet`, which Argo CD evaluates.
+  The design and its tests are in
+  [the files of a `GitTarget`'s folder](gittargetignore-keep-or-drop.md); the move from
+  `.gittargetignore` to `spec.ignoredFiles` is the pull request after this one, and does not change
+  the check.
 
 The rest is precision and cost, in no fixed order:
 
@@ -839,11 +841,13 @@ models now draw the first two shapes, so the next change to these rules is check
 
 Being built on `helm-chart-recognition`: the no-op edit committed over a commit from outside, the
 refusal of a second copy of an object the folder declares in an ignored file or a chart, and the
-recognition of charts in a `GitTarget`'s folder ([next](#next)).
+folder rule: YAML and JSON manifests, charts left out and parsed, other files accepted
+([next](#next)).
 
 Gate: each follow-up has a test named by its use case that fails without its fix; the worker's
 reference model moves to the intended behavior for the no-op edit; a folder holding a chart beside
-its manifests is accepted, and the corpus report shows the chart refusals gone; a CRD a chart ships,
+its manifests, a script and a JSON manifest is accepted, and the corpus report shows the chart
+refusals gone; a CRD a chart ships,
 or an object an ignored file declares, is refused on a live write and on a resync.
 
 ## Tests that decide a step
