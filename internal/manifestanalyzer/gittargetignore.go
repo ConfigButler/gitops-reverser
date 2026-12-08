@@ -216,12 +216,46 @@ type IgnoreMatcher struct {
 	raw      []string
 	// defaults is how many of patterns, from the start, are DefaultIgnoredFiles.
 	defaults int
+	// inputs are the folder's generator inputs (WithInputs), which no pattern matches.
+	inputs map[string]struct{}
+}
+
+// WithInputs is the matcher with the folder's generator inputs registered: files, slash and
+// relative to spec.path as the patterns are, that a configMapGenerator of the folder reads. No
+// pattern matches one, as none matches an operator file: the kustomization registers it as used,
+// so its role is decided before the patterns (docs/spec/gittarget-folder-rule.md). A directory
+// pattern still keeps the walk out of the directory above one; the walk reads the input by path.
+// m is left as it is. A nil matcher stays nil: it matches nothing anyway.
+func (m *IgnoreMatcher) WithInputs(paths []string) *IgnoreMatcher {
+	if m == nil || len(paths) == 0 {
+		return m
+	}
+	out := *m
+	out.inputs = make(map[string]struct{}, len(paths))
+	for _, p := range paths {
+		out.inputs[p] = struct{}{}
+	}
+	return &out
+}
+
+// IsInput reports a file WithInputs registered as a generator input of the folder.
+func (m *IgnoreMatcher) IsInput(path string) bool {
+	if m == nil {
+		return false
+	}
+	_, ok := m.inputs[path]
+	return ok
+}
+
+// exempt reports a file no pattern matches: an operator file or a generator input.
+func (m *IgnoreMatcher) exempt(path string, isDir bool) bool {
+	return !isDir && (isRecognizedArtifact(path) || m.IsInput(path))
 }
 
 // Match reports whether the slash-separated path is ignored (isDir distinguishes a
 // directory match such as "docs/"). A nil matcher never matches.
 func (m *IgnoreMatcher) Match(path string, isDir bool) bool {
-	if m == nil || len(m.patterns) == 0 {
+	if m == nil || len(m.patterns) == 0 || (!isDir && m.IsInput(path)) {
 		return false
 	}
 	parts := strings.Split(path, "/")
@@ -239,10 +273,10 @@ func (m *IgnoreMatcher) Match(path string, isDir bool) bool {
 
 // MatchingPattern returns the raw pattern that causes path to be ignored, or "" when the
 // path is not ignored. It mirrors Match's last-wins priority so a shadowing diagnostic can
-// name the exact pattern at fault. An operator file is never ignored, so it returns "" for one, as
-// a nil matcher does.
+// name the exact pattern at fault. An operator file or a generator input is never ignored, so it
+// returns "" for one, as a nil matcher does.
 func (m *IgnoreMatcher) MatchingPattern(path string, isDir bool) string {
-	if m == nil || (!isDir && isRecognizedArtifact(path)) {
+	if m == nil || m.exempt(path, isDir) {
 		return ""
 	}
 	parts := strings.Split(path, "/")
@@ -261,7 +295,7 @@ func (m *IgnoreMatcher) MatchingPattern(path string, isDir bool) string {
 // Describe names what makes path ignored for a refusal: the spec.ignoredFiles entry, or the default
 // pattern, the last one that matches it. It is "" when the path is not ignored.
 func (m *IgnoreMatcher) Describe(path string, isDir bool) string {
-	if m == nil || (!isDir && isRecognizedArtifact(path)) {
+	if m == nil || m.exempt(path, isDir) {
 		return ""
 	}
 	parts := strings.Split(path, "/")

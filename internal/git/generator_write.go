@@ -6,10 +6,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	"github.com/ConfigButler/gitops-reverser/internal/depgraph"
 	"github.com/ConfigButler/gitops-reverser/internal/git/manifestedit"
 	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 	"github.com/ConfigButler/gitops-reverser/internal/manifestreport"
@@ -121,7 +123,8 @@ func (wb *writeBatch) removeGenerated(
 	if wb.removedGenerated[gen] {
 		return false, nil
 	}
-	writes, err := manifestanalyzer.PlanGeneratedDelete(gen, wb.writeSubdir, wb.currentContent)
+	writes, err := manifestanalyzer.PlanGeneratedDelete(gen, wb.writeSubdir, wb.currentContent,
+		wb.inputSharedBeyond(gen))
 	if err != nil {
 		return false, generatedRefusal(obj, gen.GeneratedIn, err)
 	}
@@ -148,6 +151,25 @@ func (wb *writeBatch) removeGenerated(
 	log.FromContext(ctx).Info("Removed configMapGenerator entry for a deleted ConfigMap",
 		"kustomization", gen.GeneratedIn, "files", len(writes)-1, "resource", identifier.String())
 	return true, nil
+}
+
+// inputSharedBeyond reports, for an input of gen's entry keyed relative to the render anchor, a file
+// something else in the tree reads (depgraph.Graph.ReadersOf): another generator entry, a build
+// under a field of its own, a release. A delete of gen keeps such a file.
+func (wb *writeBatch) inputSharedBeyond(gen *manifestanalyzer.GeneratedObject) func(string) bool {
+	if gen.Entry == nil || wb.view == nil {
+		return func(string) bool { return true } // nothing proves the file is the entry's alone
+	}
+	own := depgraph.GeneratorNode(path.Join(wb.renderBase, path.Dir(gen.Entry.KustomizationPath)), "ConfigMap",
+		gen.Entry.Namespace, gen.Entry.Name)
+	return func(rel string) bool {
+		for _, r := range wb.view.graph.ReadersOf(cleanSlash(path.Join(wb.renderBase, rel))) {
+			if r.Node != own {
+				return true
+			}
+		}
+		return false
+	}
 }
 
 // objectNamed is a bodiless object with the given identity, enough to look a generated object up.

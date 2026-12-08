@@ -356,7 +356,19 @@ func collectFilesIgnoring(fsys fs.FS, ignored []string) FolderScan {
 		content, err := fs.ReadFile(fsys, p)
 		return content, err == nil
 	})
+	registerInputs(&scan)
 	return scan
+}
+
+// registerInputs registers a folder scan's generator inputs with its matcher: the scan is rooted at
+// the folder, so they are in the matcher's coordinates, and no pattern matches one, as the writer's
+// matcher does not (IgnoreMatcher.WithInputs).
+func registerInputs(scan *FolderScan) {
+	inputs := make([]string, 0, len(scan.InputFiles))
+	for _, f := range scan.InputFiles {
+		inputs = append(inputs, filepathToSlash(f.Path))
+	}
+	scan.Ignore = scan.Ignore.WithInputs(inputs)
 }
 
 // projectFileReport assembles per-document classification for one YAML file by

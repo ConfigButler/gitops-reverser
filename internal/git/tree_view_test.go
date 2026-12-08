@@ -328,36 +328,6 @@ func TestNewWriteBatch_RefusesABuildThatReadsAFileUnderAnIgnoredFolder(t *testin
 		`app/scratch/cm.yaml, which spec.ignoredFiles entry "scratch/" excludes`)
 }
 
-// A configMapGenerator that reads a Markdown file reads a file a default ignore pattern excludes:
-// the build is refused, naming the default and the entry that takes the file back, and that entry
-// lets the build through.
-func TestNewWriteBatch_ABuildThatReadsMarkdownNamesTheDefaultPattern(t *testing.T) {
-	files := []manifestedit.FileContent{
-		{Path: "app/kustomization.yaml", Content: []byte(
-			"resources: [cm.yaml]\nconfigMapGenerator:\n- name: site\n  files: [docs/guide.md]\n" +
-				"generatorOptions:\n  disableNameSuffixHash: true\n")},
-		{Path: "app/cm.yaml", Content: []byte(configMapDoc("app", "cm", nil))},
-		{Path: "app/docs/guide.md", Content: []byte("# guide\n")},
-	}
-	scoped, err := scanRenderScope(viewOfFiles(files), "app", nil)
-	require.NoError(t, err)
-	batch := newWriteBatch(context.Background(), newContentWriter(types.SensitiveResourcePolicy{}), nil,
-		scoped, batchTarget{})
-	require.Error(t, batch.refusal())
-	var messages []string
-	for _, d := range batch.store.Diagnostics {
-		messages = append(messages, d.Message)
-	}
-	assert.Contains(t, strings.Join(messages, "\n"), `app/docs/guide.md, which the default ignore pattern "*.md" `+
-		`(a spec.ignoredFiles entry "!docs/guide.md" takes it back) excludes`)
-
-	scoped, err = scanRenderScope(viewOfFiles(files), "app", []string{"!docs/guide.md"})
-	require.NoError(t, err)
-	batch = newWriteBatch(context.Background(), newContentWriter(types.SensitiveResourcePolicy{}), nil,
-		scoped, batchTarget{})
-	require.NoError(t, batch.refusal(), "the entry takes the generator's input back")
-}
-
 // The fan-in of a file is counted in the tree the batch would commit as well: a batch that edits a
 // file one root reads and lists it in a second kustomization gives it a second reader, and is
 // refused.

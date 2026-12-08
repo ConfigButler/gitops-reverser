@@ -375,3 +375,38 @@ func containsFileContent(files []manifestedit.FileContent, want string) bool {
 	}
 	return false
 }
+
+// TestCollectFiles_AGeneratorInputIsReadWhateverThePatternsSay: the onboarding scan agrees with the
+// writer. A Markdown file and an env file under an ignored folder that a configMapGenerator reads are
+// inputs, read and refused by nothing; a script beside the env file and a Markdown file nothing reads
+// stay ignored, and the matcher matches neither input.
+func TestCollectFiles_AGeneratorInputIsReadWhateverThePatternsSay(t *testing.T) {
+	fsys := fstest.MapFS{
+		"kustomization.yaml": {Data: []byte("configMapGenerator:\n- name: site\n" +
+			"  files: [docs/guide.md]\n  envs: [config/site.env]\n" +
+			"generatorOptions:\n  disableNameSuffixHash: true\n")},
+		"docs/guide.md":    {Data: []byte("# guide\n")},
+		"docs/notes.md":    {Data: []byte("# notes\n")},
+		"config/site.env":  {Data: []byte("COLOR=blue\n")},
+		"config/rotate.sh": {Data: []byte("#!/bin/sh\n")},
+	}
+	scan := collectFilesIgnoring(fsys, []string{"config/"})
+	var inputs []string
+	for _, f := range scan.InputFiles {
+		inputs = append(inputs, f.Path)
+	}
+	if strings.Join(inputs, ",") != "config/site.env,docs/guide.md" {
+		t.Errorf("both inputs are read; inputs = %v", inputs)
+	}
+	if len(scan.Foreign) != 0 {
+		t.Errorf("nothing is foreign: the script and the notes stay ignored; foreign = %+v", scan.Foreign)
+	}
+	for _, p := range []string{"docs/guide.md", "config/site.env"} {
+		if by := scan.Ignore.Describe(p, false); by != "" {
+			t.Errorf("%s is an input, which no pattern matches; it is matched by %s", p, by)
+		}
+	}
+	if scan.Ignore.Describe("docs/notes.md", false) == "" {
+		t.Error("a Markdown file nothing reads stays under the default pattern")
+	}
+}

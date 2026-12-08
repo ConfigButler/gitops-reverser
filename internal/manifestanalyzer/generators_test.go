@@ -255,15 +255,9 @@ func TestPlanGeneratedWrite_RoutesEachKey(t *testing.T) {
 	require.Empty(t, writes)
 }
 
+// A base two overlays render is the fan-in check's to refuse, on the write path
+// (TestPlanFlush_AnInputTwoRenderRootsReadIsRefusedNamingThem).
 func TestPlanGeneratedWrite_Refusals(t *testing.T) {
-	sharedBase := fstest.MapFS{
-		"base/kustomization.yaml": {Data: []byte("configMapGenerator:\n  - name: menu\n    envs: [menu.env]\n" +
-			"generatorOptions:\n  disableNameSuffixHash: true\n")},
-		"base/menu.env":                    {Data: []byte("A=1\n")},
-		"overlays/a/kustomization.yaml":    {Data: []byte("resources: [../../base]\n")},
-		"overlays/b/kustomization.yaml":    {Data: []byte("resources: [../../base]\n")},
-		"overlays/b/unrelated-config.yaml": {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: x}\n")},
-	}
 	readFrom := func(fsys fstest.MapFS) func(string) ([]byte, bool) {
 		return func(p string) ([]byte, bool) {
 			f, ok := fsys[p]
@@ -280,11 +274,6 @@ func TestPlanGeneratedWrite_Refusals(t *testing.T) {
 		writeScope string
 		want       string
 	}{
-		"a base two overlays render shares its inputs": {
-			fsys: sharedBase,
-			live: liveConfigMap("", "menu", map[string]interface{}{"A": "2"}),
-			want: "rendered by 2 render roots (overlays/a, overlays/b)",
-		},
 		"a value with a newline has no env line to hold it": {
 			fsys: coffeeFS(),
 			live: liveConfigMap("coffee", "coffee-flags", map[string]interface{}{
@@ -358,8 +347,8 @@ func readerOf(files []manifestedit.FileContent) func(string) ([]byte, bool) {
 	}
 }
 
-// A delete keeps an input another entry also reads, and an input outside the write jail; a
-// generator in a read-only base is refused, as an edit to it is.
+// A delete keeps an input its caller reports another reader of, and an input outside the write
+// jail; a generator in a read-only base is refused, as an edit to it is.
 func TestPlanGeneratedDelete(t *testing.T) {
 	fsys := fstest.MapFS{
 		"kustomization.yaml": {Data: []byte("configMapGenerator:\n" +
@@ -379,7 +368,8 @@ func TestPlanGeneratedDelete(t *testing.T) {
 	generated := generatedFor(t, fsys, liveConfigMap("", "a", nil))
 	require.Len(t, generated, 1)
 
-	writes, err := PlanGeneratedDelete(generated[0], "", read)
+	sharedWithB := func(p string) bool { return p == "shared.env" }
+	writes, err := PlanGeneratedDelete(generated[0], "", read, sharedWithB)
 	require.NoError(t, err)
 	require.Equal(t, []GeneratedWrite{
 		{Path: "kustomization.yaml", Content: []byte("configMapGenerator:\n" +
@@ -388,7 +378,7 @@ func TestPlanGeneratedDelete(t *testing.T) {
 		{Path: "own.env"},
 	}, writes, "shared.env is read by entry b too, so it stays")
 
-	_, err = PlanGeneratedDelete(generated[0], "overlays/prod", read)
+	_, err = PlanGeneratedDelete(generated[0], "overlays/prod", read, sharedWithB)
 	require.ErrorContains(t, err, "which this target reads and never writes")
 }
 
@@ -509,7 +499,7 @@ func TestGeneratedInputs_AReleasesValuesFileIsKeptAndNeverWritten(t *testing.T) 
 	generated := generatedFor(t, fsys, live)
 	require.Len(t, generated, 1)
 
-	writes, err := PlanGeneratedDelete(generated[0], "", read)
+	writes, err := PlanGeneratedDelete(generated[0], "", read, func(string) bool { return false })
 	require.NoError(t, err)
 	require.Equal(t, []string{"kustomization.yaml"}, pathsOf(toFileContents(writes)), "values.yaml stays")
 

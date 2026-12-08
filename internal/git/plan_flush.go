@@ -2240,14 +2240,14 @@ func (wb *writeBatch) fanInPrecondition() error {
 			continue
 		}
 		file := cleanSlash(path.Join(wb.renderBase, rel))
-		shared := !wb.view.graph.RenderRootsReading(file).AtMostOne()
-		if !shared && buf.dirty() {
+		readers := wb.view.graph.RenderRootsReading(file)
+		if readers.AtMostOne() && buf.dirty() {
 			if wb.committed == nil {
 				wb.committed = wb.stagedView()
 			}
-			shared = !wb.committed.graph.RenderRootsReading(file).AtMostOne()
+			readers = wb.committed.graph.RenderRootsReading(file)
 		}
-		if shared {
+		if !readers.AtMostOne() {
 			issues = append(issues, manifestanalyzer.AcceptanceIssue{
 				Kind: manifestanalyzer.IssueWriteFanIn,
 				Path: rel,
@@ -2258,9 +2258,9 @@ func (wb *writeBatch) fanInPrecondition() error {
 				Solvable: false,
 				Message: fmt.Sprintf(
 					"planned write to %q would edit in place a source file that more than one kustomize render "+
-						"root reaches, before or after this write (write-fan-in must be 1); refusing rather than "+
+						"root reaches%s, before or after this write (write-fan-in must be 1); refusing rather than "+
 						"writing the change through into context shared by multiple render roots",
-					rel),
+					rel, rootsNamed(readers)),
 			})
 		}
 	}
@@ -2268,6 +2268,15 @@ func (wb *writeBatch) fanInPrecondition() error {
 		return nil
 	}
 	return &manifestanalyzer.AcceptanceRefusedError{Issues: issues}
+}
+
+// rootsNamed names the render roots a fan-in answer found, " (a, b)", or "" when it found fewer than
+// two: an incomplete answer refuses without proving a second reader.
+func rootsNamed(readers depgraph.Answer) string {
+	if len(readers.Items) <= 1 {
+		return ""
+	}
+	return " (" + strings.Join(readers.Items, ", ") + ")"
 }
 
 // writeAndStageFile writes a file's bytes to disk (creating parent directories) and

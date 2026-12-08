@@ -50,12 +50,6 @@ type GeneratedObject struct {
 	Entry *ConfigMapGeneratorEntry
 	// Rendered is the object as the render produces it.
 	Rendered *unstructured.Unstructured
-	// Roots are the render roots that render this entry, in any namespace, sorted.
-	Roots []string
-	// SharedInputs are the entry's input files something else also reads: another generator
-	// entry, a resources: entry, a patch or a release's values files. A delete of the object
-	// keeps them.
-	SharedInputs map[string]struct{}
 	// ValuesInputs are the entry's input files a release names as a values file: an Argo CD
 	// Application's helm.valueFiles or a Flux HelmRelease's valuesFiles. A write to one is
 	// refused, since the render shows nothing of what it does to the release.
@@ -116,88 +110,34 @@ type generatedRender struct {
 }
 
 // generatedObjects groups the generated renders of a scan into one GeneratedObject per entry and
-// namespace, each naming every root that renders the entry. valuesFiles are the files a release
-// names as a values file (helmValueFileRefs).
+// namespace. valuesFiles are the files a release names as a values file (helmValueFileRefs).
+//
+// Whether two render roots share an entry, and what else reads its inputs, is the dependency
+// graph's to say, on the write path: the fan-in check refuses a write into a file two roots read,
+// and the writer tells PlanGeneratedDelete which inputs are shared.
 func generatedObjects(
 	renders []generatedRender,
 	kusts map[string]*kustomizationDoc,
 	valuesFiles map[string]struct{},
 ) []*GeneratedObject {
-	type entryKey struct{ in, kind, name string }
-	type objectKey struct {
-		entry     entryKey
-		namespace string
-	}
-	roots := map[entryKey]map[string]struct{}{}
-	byObject := map[objectKey]*GeneratedObject{}
-	inputUses := inputUseCounts(kusts, valuesFiles)
-	var order []objectKey
+	type objectKey struct{ in, kind, name, namespace string }
+	seen := map[objectKey]struct{}{}
+	var out []*GeneratedObject
 	for _, r := range renders {
-		ek := entryKey{in: r.in, kind: r.object.GetKind(), name: r.object.GetName()}
-		if roots[ek] == nil {
-			roots[ek] = map[string]struct{}{}
+		key := objectKey{
+			in: r.in, kind: r.object.GetKind(), name: r.object.GetName(), namespace: r.object.GetNamespace(),
 		}
-		roots[ek][r.root] = struct{}{}
-		ok := objectKey{entry: ek, namespace: r.object.GetNamespace()}
-		if _, seen := byObject[ok]; seen {
+		if _, dup := seen[key]; dup {
 			continue
 		}
+		seen[key] = struct{}{}
 		entry := generatorEntryFor(kusts[slashDir(r.in)], r)
-		byObject[ok] = &GeneratedObject{
+		out = append(out, &GeneratedObject{
 			GeneratedIn:  r.in,
 			Entry:        entry,
 			Rendered:     r.object,
-			SharedInputs: sharedInputsOf(entry, inputUses),
 			ValuesInputs: valuesInputsOf(entry, valuesFiles),
-		}
-		order = append(order, ok)
-	}
-	out := make([]*GeneratedObject, 0, len(order))
-	for _, ok := range order {
-		g := byObject[ok]
-		g.Roots = sortedKeysOfSet(roots[ok.entry])
-		out = append(out, g)
-	}
-	return out
-}
-
-// inputUseCounts counts, per file, how many generator entries, resources: entries and patches of
-// the scan read it, and one more for a file a release names as a values file.
-func inputUseCounts(kusts map[string]*kustomizationDoc, valuesFiles map[string]struct{}) map[string]int {
-	uses := map[string]int{}
-	for _, doc := range kusts {
-		for _, entry := range doc.configMapGenerators {
-			seen := map[string]struct{}{}
-			for _, p := range entry.inputPaths() {
-				if _, dup := seen[p]; !dup {
-					seen[p] = struct{}{}
-					uses[p]++
-				}
-			}
-		}
-		for _, p := range doc.patches {
-			uses[p]++
-		}
-	}
-	for p := range reachedResourceFiles(kusts) {
-		uses[p]++
-	}
-	for p := range valuesFiles {
-		uses[p]++
-	}
-	return uses
-}
-
-// sharedInputsOf is the entry's inputs that more than one reader reads.
-func sharedInputsOf(entry *ConfigMapGeneratorEntry, uses map[string]int) map[string]struct{} {
-	if entry == nil {
-		return nil
-	}
-	out := map[string]struct{}{}
-	for _, p := range entry.inputPaths() {
-		if uses[p] > 1 {
-			out[p] = struct{}{}
-		}
+		})
 	}
 	return out
 }
@@ -334,16 +274,13 @@ func rendersUnchanged(rendered, desired *unstructured.Unstructured) bool {
 }
 
 // writableEntry is the entry behind gen, or the refusal that says why its inputs are not this
-// target's to write: no single entry, an entry two render roots share, or one in a read-only base.
+// target's to write: no single entry, or one in a read-only base. An entry two render roots share
+// is the fan-in check's to refuse, which counts the roots that read each file the write changes.
 func writableEntry(gen *GeneratedObject, writeScope string) (*ConfigMapGeneratorEntry, error) {
 	entry := gen.Entry
 	if entry == nil {
 		return nil, fmt.Errorf("%w: %s holds no single configMapGenerator entry named %q",
 			errGeneratedWrite, gen.GeneratedIn, gen.Rendered.GetName())
-	}
-	if len(gen.Roots) > 1 {
-		return nil, fmt.Errorf("%w: the generator is rendered by %d render roots (%s), so its inputs are shared",
-			errGeneratedWrite, len(gen.Roots), strings.Join(gen.Roots, ", "))
 	}
 	if writeScope != "" && !pathWithin(entry.KustomizationPath, writeScope) {
 		return nil, fmt.Errorf("%w: the generator lives in %s, which this target reads and never writes",
@@ -353,13 +290,16 @@ func writableEntry(gen *GeneratedObject, writeScope string) (*ConfigMapGenerator
 }
 
 // PlanGeneratedDelete plans the removal of the object gen renders: its entry leaves
-// configMapGenerator:, and every input file only that entry reads is deleted. An input something
-// else also reads stays, and so does one outside the write jail. read returns a file's current
-// bytes. An error is a refusal and names the reason.
+// configMapGenerator:, and every input file only that entry reads is deleted. An input shared
+// reports stays, and so does one a release names as a values file and one outside the write jail.
+// read returns a file's current bytes; shared reports an input something besides this entry reads:
+// another generator entry, a resources: entry, a patch, a release. An error is a refusal and names
+// the reason.
 func PlanGeneratedDelete(
 	gen *GeneratedObject,
 	writeScope string,
 	read func(path string) ([]byte, bool),
+	shared func(path string) bool,
 ) ([]GeneratedWrite, error) {
 	entry, err := writableEntry(gen, writeScope)
 	if err != nil {
@@ -376,9 +316,9 @@ func PlanGeneratedDelete(
 	}
 	writes := []GeneratedWrite{{Path: entry.KustomizationPath, Content: res.Content}}
 	for _, p := range sortedKeysOfSet(pathsSet(entry.inputPaths())) {
-		_, shared := gen.SharedInputs[p]
+		_, values := gen.ValuesInputs[p]
 		_, present := read(p)
-		if shared || !present || (writeScope != "" && !pathWithin(p, writeScope)) {
+		if values || shared(p) || !present || (writeScope != "" && !pathWithin(p, writeScope)) {
 			continue
 		}
 		writes = append(writes, GeneratedWrite{Path: p})

@@ -221,8 +221,12 @@ func linkAboveError(base, link string) error {
 // folder the view does not hold scans as empty. A file whose content cannot be read fails the scan:
 // planning against a partial view would re-create the file it skipped. ignored is the GitTarget's
 // spec.ignoredFiles, relative to base.
+//
+// The folder's generator inputs (generatorInputs) are registered with the matcher before anything is
+// classified, so no pattern hides one, and one under an ignored directory is read by its path.
 func (v *treeView) scanSubtree(base string, ignored []string) (manifestanalyzer.FolderScan, error) {
 	ignore, ignoreIssues := manifestanalyzer.ParseIgnorePatterns(ignored)
+	ignore = ignore.WithInputs(v.generatorInputs(base))
 	scan := manifestanalyzer.FolderScan{Ignore: ignore, IgnoreIssues: ignoreIssues}
 	entries := v.graph.FilesUnder(base)
 	for p := range v.links {
@@ -244,7 +248,8 @@ func (v *treeView) scanSubtree(base string, ignored []string) (manifestanalyzer.
 		if rel == "" {
 			continue
 		}
-		if _, inChart := charts.ChartOf(rel); !inChart && v.underSkippedDir(rel, ignore, skipped) {
+		if _, inChart := charts.ChartOf(rel); !inChart && !ignore.IsInput(rel) &&
+			v.underSkippedDir(rel, ignore, skipped) {
 			continue
 		}
 		if err := v.addEntry(&scan, p, rel, ignore, charts, chartContents); err != nil {
@@ -254,6 +259,31 @@ func (v *treeView) scanSubtree(base string, ignored []string) (manifestanalyzer.
 	scan.Charts = manifestanalyzer.ScanCharts(charts, chartContents)
 	sortScan(&scan)
 	return scan, nil
+}
+
+// generatorInputs are the files, relative to base, that a configMapGenerator entry of a kustomization
+// at or under base reads inside base (depgraph.Graph.GeneratorInputs): the kustomization registers
+// them as used. A file a build also reads under another field, such as a resources: entry or a patch,
+// keeps that role and is not among them: a pattern over a resource still refuses its build.
+func (v *treeView) generatorInputs(base string) []string {
+	var out []string
+	for _, in := range v.graph.GeneratorInputs(base) {
+		if in.Kind != "ConfigMap" || !pathWithin(in.File, base) || readByABuild(v.graph, in.File) {
+			continue
+		}
+		out = append(out, relUnder(base, in.File))
+	}
+	return out
+}
+
+// readByABuild reports a file a build reads under a field of its own, not as a generator's input.
+func readByABuild(g *depgraph.Graph, file string) bool {
+	for _, r := range g.ReadersOf(file) {
+		if g.Kind(r.Node) == depgraph.KindBuild {
+			return true
+		}
+	}
+	return false
 }
 
 // insideChart reports whether a folder above base is a chart, so base is inside one: its files are
@@ -352,8 +382,12 @@ func (v *treeView) addEntry(
 }
 
 // scanLeavesOut names what leaves a file, at rel in a folder, out of the folder's scan: the pattern
-// that ignores the file, or a directory above it. It is "" for a file the scan reads.
+// that ignores the file, or a directory above it. It is "" for a file the scan reads, a generator
+// input among them.
 func (v *treeView) scanLeavesOut(rel string, ignore *manifestanalyzer.IgnoreMatcher) string {
+	if ignore.IsInput(rel) {
+		return "" // read by its path, whatever a directory above it says (scanSubtree)
+	}
 	parts := strings.Split(rel, "/")
 	for i := 1; i < len(parts); i++ {
 		dir := strings.Join(parts[:i], "/")
