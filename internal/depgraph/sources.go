@@ -488,7 +488,7 @@ func (b *builder) generatorOf(dir string, ro manifestanalyzer.RenderedEvidence,
 			candidates = append(candidates, d.candidate)
 		}
 	}
-	i, proven := manifestanalyzer.GeneratorEntryOf(candidates, ro.Object, ro.TransformedBy)
+	i, proven := manifestanalyzer.GeneratorEntryOf(candidates, ro)
 	if fault(faultGeneratorByRenderedName) {
 		i, proven = entryByRenderedName(candidates, ro.Object.GetName())
 	}

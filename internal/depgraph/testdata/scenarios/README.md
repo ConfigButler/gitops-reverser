@@ -108,6 +108,7 @@ The scenarios are grouped by what a repository does:
 | [kustomize-generators/hashed-files-input-renames-the-configmap](kustomize-generators/hashed-files-input-renames-the-configmap.txtar) | An edit of a files: input of a hashed entry renames its ConfigMap | 1 | 3 | 0 | exact |
 | [kustomize-generators/input-deleted-breaks-the-build](kustomize-generators/input-deleted-breaks-the-build.txtar) | A generator's input is deleted, and the build breaks | 1 | 3 | 0 | breaks |
 | [kustomize-generators/markdown-input](kustomize-generators/markdown-input.txtar) | A generator reads a Markdown file | 1 | 1 | 0 | exact |
+| [kustomize-generators/name-reference-renames-a-generated-object](kustomize-generators/name-reference-renames-a-generated-object.txtar) | A name reference renames a generated object, and kustomize records no transformation | 1 | 1 | 0 | exact |
 | [kustomize-generators/one-file-two-entries](kustomize-generators/one-file-two-entries.txtar) | One file read by two entries | 1 | 2 | 0 | exact |
 | [kustomize-generators/overlay-generator-merges-into-the-base](kustomize-generators/overlay-generator-merges-into-the-base.txtar) | An overlay's generator merges into the base's | 1 | 2 | 0 | exact |
 | [kustomize-generators/prefix-renders-one-entry-under-the-others-name](kustomize-generators/prefix-renders-one-entry-under-the-others-name.txtar) | namePrefix renders one entry under the other's name | 1 | 1 | 0 | exact |

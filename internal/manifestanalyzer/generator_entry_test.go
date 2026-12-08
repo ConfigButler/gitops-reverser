@@ -19,9 +19,6 @@ func TestGeneratorEntryOf(t *testing.T) {
 	namespace := []Transformation{{ConfiguredIn: "overlay/kustomization.yaml", Kind: "NamespaceTransformer"}}
 	labels := []Transformation{{ConfiguredIn: "app/kustomization.yaml", Kind: "LabelTransformer"}}
 	images := []Transformation{{ConfiguredIn: "app/kustomization.yaml", Kind: "ImageTagTransformer"}}
-	imagesOnNames := []Transformation{
-		{ConfiguredIn: "app/kustomization.yaml", Kind: "ImageTagTransformer", WritesName: true},
-	}
 	replace := GeneratorCandidate{Name: "settings", Replaces: true}
 	tests := []struct {
 		name          string
@@ -29,8 +26,10 @@ func TestGeneratorEntryOf(t *testing.T) {
 		rendered      string
 		namespace     string
 		transformedBy []Transformation
-		want          int
-		proven        bool
+		// namesConfigured is a build with a configurations: file (RenderedEvidence.NamesConfigured).
+		namesConfigured bool
+		want            int
+		proven          bool
 	}{
 		{
 			name:       "the only entry that creates an object, whatever renamed it",
@@ -108,9 +107,22 @@ func TestGeneratorEntryOf(t *testing.T) {
 			transformedBy: images, want: 1, proven: true,
 		},
 		{
-			name:       "an images: entry whose configured field specs write the name may rename",
+			name:       "an images: entry in a build with configured field specs may rename",
 			candidates: []GeneratorCandidate{plain("site"), plain("prod-site")}, rendered: "prod-site",
-			transformedBy: imagesOnNames, proven: false,
+			transformedBy: images, namesConfigured: true, proven: false,
+		},
+		{
+			name: "a build with configured field specs may rename with no transformation recorded",
+			candidates: []GeneratorCandidate{
+				{Name: "site", Namespace: "a", Creates: true},
+				{Name: "site", Namespace: "b", Hashed: true, Creates: true},
+			},
+			rendered: "site-69h296mb92", namespace: "a", namesConfigured: true, proven: false,
+		},
+		{
+			name:       "the only entry that creates an object, in a build with configured field specs",
+			candidates: []GeneratorCandidate{plain("site")}, rendered: "prod-site", namesConfigured: true,
+			want: 0, proven: true,
 		},
 	}
 	for _, tt := range tests {
@@ -118,7 +130,9 @@ func TestGeneratorEntryOf(t *testing.T) {
 			obj := &unstructured.Unstructured{}
 			obj.SetName(tt.rendered)
 			obj.SetNamespace(tt.namespace)
-			got, proven := GeneratorEntryOf(tt.candidates, obj, tt.transformedBy)
+			got, proven := GeneratorEntryOf(tt.candidates, RenderedEvidence{
+				Object: obj, TransformedBy: tt.transformedBy, NamesConfigured: tt.namesConfigured,
+			})
 			assert.Equal(t, tt.proven, proven)
 			if tt.proven {
 				assert.Equal(t, tt.want, got)

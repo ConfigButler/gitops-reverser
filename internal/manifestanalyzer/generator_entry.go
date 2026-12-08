@@ -5,7 +5,6 @@ package manifestanalyzer
 import (
 	"strings"
 
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	kustypes "sigs.k8s.io/kustomize/api/types"
 )
 
@@ -65,11 +64,7 @@ func GeneratorCandidateOf(args kustypes.GeneratorArgs, global *kustypes.Generato
 // makes an object: it is that one. Or no transformation that may rename touched the object, and
 // exactly one making entry's name, with its hash suffix when its hash is on, is the rendered name;
 // two such entries of one name are told apart by their own namespace when no transformation set one.
-func GeneratorEntryOf(
-	candidates []GeneratorCandidate,
-	rendered *unstructured.Unstructured,
-	transformedBy []Transformation,
-) (int, bool) {
+func GeneratorEntryOf(candidates []GeneratorCandidate, rendered RenderedEvidence) (int, bool) {
 	var making []int
 	for i, c := range candidates {
 		if c.makes() {
@@ -79,12 +74,13 @@ func GeneratorEntryOf(
 	switch {
 	case len(making) == 1:
 		return making[0], true
-	case len(making) == 0 || mayRename(transformedBy):
+	case len(making) == 0 || rendered.NamesConfigured || mayRename(rendered.TransformedBy):
 		return 0, false
 	}
-	named := keep(making, func(i int) bool { return renderedNameOf(candidates[i], rendered.GetName()) })
-	if len(named) > 1 && !setsNamespace(transformedBy) {
-		named = keep(named, func(i int) bool { return candidates[i].Namespace == rendered.GetNamespace() })
+	obj := rendered.Object
+	named := keep(making, func(i int) bool { return renderedNameOf(candidates[i], obj.GetName()) })
+	if len(named) > 1 && !setsNamespace(rendered.TransformedBy) {
+		named = keep(named, func(i int) bool { return candidates[i].Namespace == obj.GetNamespace() })
 	}
 	if len(named) == 1 {
 		return named[0], true
@@ -130,11 +126,12 @@ func isContentHash(s string) bool {
 }
 
 // mayRename reports a transformation that may have changed an object's name: a builtin that
-// renames on its own (a prefix or suffix, a patch, a replacement, a ValueAdd, a plugin), or one
-// that does not but whose configured field specs write the name (Transformation.WritesName).
+// renames on its own (a prefix or suffix, a patch, a replacement, a ValueAdd, a plugin). One that
+// does not rename with kustomize's own field specs can with configured ones, which
+// RenderedEvidence.NamesConfigured says.
 func mayRename(transformedBy []Transformation) bool {
 	for _, t := range transformedBy {
-		if t.WritesName || !keepsNames(t.Kind) {
+		if !keepsNames(t.Kind) {
 			return true
 		}
 	}

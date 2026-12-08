@@ -103,10 +103,9 @@ func (s *ManifestStore) resolveGeneratedResources(
 // generatedRender is one generated object one render root produced, with the transformations
 // kustomize recorded on it.
 type generatedRender struct {
-	root          string
-	in            string
-	object        *unstructured.Unstructured
-	transformedBy []Transformation
+	root     string
+	in       string
+	rendered RenderedEvidence
 }
 
 // generatedObjects groups the generated renders of a scan into one GeneratedObject per entry and
@@ -125,7 +124,8 @@ func generatedObjects(
 	var out []*GeneratedObject
 	for _, r := range renders {
 		key := objectKey{
-			in: r.in, kind: r.object.GetKind(), name: r.object.GetName(), namespace: r.object.GetNamespace(),
+			in: r.in, kind: r.rendered.Object.GetKind(), name: r.rendered.Object.GetName(),
+			namespace: r.rendered.Object.GetNamespace(),
 		}
 		if _, dup := seen[key]; dup {
 			continue
@@ -135,7 +135,7 @@ func generatedObjects(
 		out = append(out, &GeneratedObject{
 			GeneratedIn:  r.in,
 			Entry:        entry,
-			Rendered:     r.object,
+			Rendered:     r.rendered.Object,
 			ValuesInputs: valuesInputsOf(entry, valuesFiles),
 		})
 	}
@@ -166,7 +166,7 @@ func generatorEntryFor(doc *kustomizationDoc, r generatedRender) *ConfigMapGener
 	for i, e := range doc.configMapGenerators {
 		candidates[i] = e.candidate
 	}
-	i, ok := GeneratorEntryOf(candidates, r.object, r.transformedBy)
+	i, ok := GeneratorEntryOf(candidates, r.rendered)
 	if !ok {
 		return nil
 	}

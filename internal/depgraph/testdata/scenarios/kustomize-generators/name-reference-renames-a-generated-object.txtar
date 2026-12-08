@@ -1,0 +1,37 @@
+A name reference renames a generated object, and kustomize records no transformation
+A configurations: file points a Secret's name at metadata/name of a ConfigMap, so the ConfigMap site
+in namespace a takes the hashed name of the Secret site there. The rename is recorded nowhere on
+the object. The hashed entry site in namespace b has a name that a content-hash suffix matches, so
+the rendered name looks like that entry's. The build declares configurations:, so the name proves no
+entry: an edit of the input of a's entry changes a's ConfigMap, and the graph credits neither entry
+with it.
+-- expect --
+changed: rendered:app|ConfigMap|a|site-69h296mb92
+unchanged: rendered:app|ConfigMap|b|site-d5gm26dhhd
+fallback: no
+-- app/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+configurations: [names.yaml]
+configMapGenerator:
+- name: site
+  namespace: a
+  files: [site.conf]
+  options: {disableNameSuffixHash: true}
+- name: site
+  namespace: b
+  literals: [x=2]
+secretGenerator:
+- name: site
+  namespace: a
+  literals: [s=1]
+-- app/names.yaml --
+nameReference:
+- kind: Secret
+  fieldSpecs:
+  - kind: ConfigMap
+    path: metadata/name
+-- app/site.conf --
+listen 80
+-- commit: app/site.conf --
+listen 8080

@@ -143,6 +143,11 @@ type RenderedEvidence struct {
 	// object with no source document (GeneratedBy), and for every object of a build the dyed
 	// render could not attribute: the dyed build failed, or its objects did not align.
 	Overrides *RenderedOverrides
+	// NamesConfigured says a kustomization of the build declares configurations:, which can give
+	// any builtin a metadata/name path: an images: entry, or the name reference transformer, which
+	// kustomize records in no transformation, may then have renamed the object, whatever
+	// TransformedBy lists.
+	NamesConfigured bool
 }
 
 // Transformation is one entry of kustomize's transformations annotation.
@@ -151,10 +156,6 @@ type Transformation struct {
 	ConfiguredIn string
 	// Kind is the builtin transformer, such as "ImageTagTransformer".
 	Kind string
-	// WritesName says the builtin may write the object's metadata/name although kustomize's own
-	// field specs never do: a kustomization of the build declares configurations:, which can give
-	// a builtin any path. An images: entry then renames an object whose name matches its image.
-	WritesName bool
 }
 
 // NewTreeRenderer prepares the builds of a tree. Nothing renders until Render is called.
@@ -390,10 +391,11 @@ func objectsOf(evidence []RenderedEvidence) []renderedObject {
 	out := make([]renderedObject, len(evidence))
 	for i, e := range evidence {
 		out[i] = renderedObject{
-			Object:      e.Object,
-			OriginPath:  e.OriginPath,
-			GeneratedIn: e.GeneratedIn,
-			GeneratedBy: transformation(e.GeneratedBy),
+			Object:          e.Object,
+			OriginPath:      e.OriginPath,
+			GeneratedIn:     e.GeneratedIn,
+			GeneratedBy:     transformation(e.GeneratedBy),
+			NamesConfigured: e.NamesConfigured,
 		}
 		for _, t := range e.TransformedBy {
 			out[i].TransformedBy = append(out[i].TransformedBy, transformation(t))
@@ -406,10 +408,11 @@ func evidenceOf(objects []renderedObject) []RenderedEvidence {
 	out := make([]RenderedEvidence, len(objects))
 	for i, o := range objects {
 		out[i] = RenderedEvidence{
-			Object:      o.Object,
-			OriginPath:  o.OriginPath,
-			GeneratedIn: o.GeneratedIn,
-			GeneratedBy: Transformation(o.GeneratedBy),
+			Object:          o.Object,
+			OriginPath:      o.OriginPath,
+			GeneratedIn:     o.GeneratedIn,
+			GeneratedBy:     Transformation(o.GeneratedBy),
+			NamesConfigured: o.NamesConfigured,
 		}
 		for _, t := range o.TransformedBy {
 			out[i].TransformedBy = append(out[i].TransformedBy, Transformation(t))

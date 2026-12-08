@@ -109,6 +109,9 @@ type renderedObject struct {
 	// generator (configMapGenerator, secretGenerator, helmCharts). Zero for an object read
 	// from a file.
 	GeneratedBy transformation
+	// NamesConfigured says a kustomization of the build declares configurations:
+	// (RenderedEvidence.NamesConfigured).
+	NamesConfigured bool
 }
 
 // transformation is one entry of kustomize's transformations annotation: which
@@ -118,9 +121,6 @@ type transformation struct {
 	ConfiguredIn string
 	// Kind is the builtin transformer, e.g. "ImageTagTransformer".
 	Kind string
-	// WritesName says its configured field specs write the object's metadata/name
-	// (Transformation.WritesName).
-	WritesName bool
 }
 
 // renderMountPoint is where the scanned tree is mounted in the in-memory
@@ -157,19 +157,20 @@ func renderParsed(
 	return objects, err
 }
 
-// markConfiguredFieldSpecs sets WritesName on every transformation of the objects a build of rootDir
-// produced when a kustomization of the build declares configurations:. A configuration can give
-// any builtin a metadata/name path (images: at metadata/name renames ConfigMap site to the entry's
-// newName), and kustomize merges a base's or a component's configuration into the including build.
-// No other field can: a labels: entry's own fields at metadata/name fails the build.
+// markConfiguredFieldSpecs sets NamesConfigured on every object a build of rootDir produced when a
+// kustomization of the build declares configurations:. A configuration can give any builtin a
+// metadata/name path (images: at metadata/name renames ConfigMap site to the entry's newName), and
+// kustomize merges a base's or a component's configuration into the including build. That includes
+// the name reference transformer, which kustomize does not record on the object: a nameReference
+// to a Secret at ConfigMap metadata/name renames a ConfigMap with no transformation listed. So the
+// mark is on the object, whatever transformations it carries. No other field can write a name: a
+// labels: entry's own fields at metadata/name fails the build.
 func markConfiguredFieldSpecs(objects []renderedObject, kusts map[string]*kustomizationDoc, rootDir string) {
 	if !declaresConfigurations(rootDir, kusts, map[string]bool{}) {
 		return
 	}
 	for i := range objects {
-		for j := range objects[i].TransformedBy {
-			objects[i].TransformedBy[j].WritesName = true
-		}
+		objects[i].NamesConfigured = true
 	}
 }
 
