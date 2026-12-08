@@ -87,7 +87,7 @@ ApplicationSet and ResourceSet expansion also need the provenance boundary descr
 | kustomize `patches:`: inline, JSON6902, or a path outside the tree | **Refused** | not a sparse KRM document we can read; refused by name |
 | kustomize `patchesStrategicMerge`, `patchesJson6902` (deprecated spellings) | **Refused** | kustomize does not fold them into `patches:` (measured), so they refuse under their own names |
 | kustomize `configMapGenerator` with `disableNameSuffixHash: true` | **Editable** | the edit lands in the `files:` file, on the `envs:` line or in the `literals:` item it came from, and a delete removes the entry, checked by re-render; a change with no single input is refused per object. Input files bypass ignore patterns; new and removed keys follow the [generator-input rules](../../spec/gittarget-folder-rule.md#generator-inputs). |
-| kustomize `secretGenerator`, hash-suffixed or merging `configMapGenerator`, `components`, `namePrefix`/`nameSuffix`, remote bases | **Refused** | non-invertible |
+| kustomize `secretGenerator`, a hash-suffixed `configMapGenerator` or one with `behavior: merge`/`replace`, `components`, `namePrefix`/`nameSuffix`, remote bases | **Refused** | non-invertible |
 | kustomize `helmCharts:` (inflation) | **Refused** | we never render a chart |
 | A Helm chart (`Chart.yaml` + `templates/` + `values.yaml` + `crds/`) | **Read-only chart material** | chart detection keeps its files out of managed manifests and placement; a target rooted at or inside a chart is refused. See the [folder rule](../../spec/gittarget-folder-rule.md#what-chart-membership-decides). |
 | Helm knobs on a `HelmRelease` / `Application` (chart version, inline values, parameters) | **Editable** | the Helm surface people use; see below |

@@ -2816,9 +2816,11 @@ A target path may contain `kustomization.yaml` files. The operator retains them 
 - **`images:` and `replicas:` overrides**: a live change *produced by* an override entry (an image
   tag, name, or digest pinned by `images:`, or a replica count pinned by `replicas:` (including
   `kubectl scale`) is written back **to that entry**, preserving comments, and the source manifest
-  keeps its bytes. Only fields the entry already declares are updated; the operator never adds or
-  removes entries. Note that one entry is a shared knob, exactly as in kustomize itself: updating it
-  affects every resource in the build whose image matches.
+  keeps its bytes. Only fields the entry already declares are updated. The one entry the operator
+  adds is in an overlay over a base outside the folder: a change to an image or replica count the
+  base supplies gets a new entry in the overlay's own kustomization, since the base is never
+  written. Note that one entry is a shared knob, exactly as in kustomize itself: updating it affects
+  every resource in the build whose image matches.
 - **`configMapGenerator` with `disableNameSuffixHash: true`** (in `generatorOptions:` or on the
   entry): a live change to the generated ConfigMap is written into the generator's inputs. A
   `files:` key's file gets the live value as its content; an `envs:` key's line and a `literals:`
@@ -2838,11 +2840,13 @@ A target path may contain `kustomization.yaml` files. The operator retains them 
 Two kustomize shapes beyond that subset are **supported without being authored**:
 
 - A **path-based strategic-merge `patches:` entry** is tolerated as read-only build context: the
-  folder is accepted and what it renders is mirrored, but nothing is ever written into a patch
-  file, and an edit to a field the patch *owns* is refused per object (not per folder).
+  folder is accepted and what it renders is mirrored, but an existing patch file is never edited,
+  and an edit to a field the patch *owns* is refused per object (not per folder).
 - An **overlay that reads a base outside its own folder** (`resources: [../../base]`) is rendered
   by reading that base as read-only context; writes stay inside `spec.path`, and an image/replica
-  edit lands on the overlay's own entry.
+  edit lands on the overlay's own entry. A new object lands in a file of the overlay, listed in its
+  own `resources:`, and deleting an object the overlay inherits writes a `$patch: delete` patch
+  file and its `patches:` entry in the overlay.
 
 Everything else outside the modeled subset **refuses the whole target path before anything is
 written**: inline or JSON6902 patches and the deprecated `patchesStrategicMerge`/`patchesJson6902`
@@ -2850,8 +2854,10 @@ spellings, `secretGenerator`, a `configMapGenerator` whose name hash is not disa
 says to set `disableNameSuffixHash: true`) or whose `behavior:` is `merge` or `replace`,
 `components`, Helm fields, `replacements`, `transformers`,
 `namePrefix`/`nameSuffix`, remote bases, and `images:`/`replicas:` values that do not parse (those
-would fail `kustomize build` too). A refusal is loud: the target reports `GitPathAccepted=False`,
-`Stalled=True`, and `Ready=False` with reason `UnsupportedContent` until the path is cleaned up.
+would fail `kustomize build` too). The subset is an allowlist: any other field, such as `vars`,
+`configurations`, `crds`, `openapi`, `generators` or `validators`, refuses the path by its own name.
+A refusal is loud: the target reports `GitPathAccepted=False`, `Stalled=True`, and `Ready=False`
+with reason `UnsupportedContent` until the path is cleaned up.
 
 Two situations fall back to plain in-place editing of the source manifest instead of refusing:
 a resource file reachable from more than one render root with differing override chains
