@@ -590,6 +590,40 @@ func TestIncoming_AnApplierItsClaimDoesNotHoldClosesEveryWindow(t *testing.T) {
 	assert.Empty(t, f.loop.windows.all(), "every window closed")
 }
 
+// TestIncoming_APushOutsideTheFolderOfAnApplierItsClaimReleasedClosesItsWindow: team-a's claim
+// reports it does not hold its Kustomization, which then reconciles every revision on its own. A push
+// to team-b's folder does not reach team-a's, yet apps-a applies the new revision, and with it the
+// folder alice is editing: her window closes before the push lands under it. Once the claim holds the
+// applier again, it applies only when asked and only what a move reaches, and her next window is
+// spared.
+func TestIncoming_APushOutsideTheFolderOfAnApplierItsClaimReleasedClosesItsWindow(t *testing.T) {
+	f := newTeamsFixture(t, "incoming-released", separateTeams...)
+	setTeamAControl := func(status metav1.ConditionStatus, reason string) {
+		f.updateTeamAClaim(func(c *configv1alpha3.FluxClaim) {
+			c.Status.Conditions = []metav1.Condition{{Type: claimConditionInControl, Status: status,
+				Reason: reason, LastTransitionTime: metav1.Now()}}
+		})
+	}
+	setTeamAControl(metav1.ConditionFalse, "Releasing")
+	f.write(teamEvent("team-a", "alice", "x", "x2"))
+	require.NotNil(t, f.windowOf("team-a"))
+
+	f.pushFile(teamFile("team-b", "b1"), echoDocument("b1", "b-outside"))
+	f.hint()
+
+	assert.Nil(t, f.windowOf("team-a"), "apps-a applies the push on its own, over alice's folder")
+	assert.Equal(t, echoDocument("x", "x2"), f.onMain(teamFile("team-a", "x")), "alice's edit is published")
+
+	setTeamAControl(metav1.ConditionTrue, "Holding")
+	f.write(teamEvent("team-a", "alice", "x", "x3"))
+	require.NotNil(t, f.windowOf("team-a"))
+
+	f.pushFile(teamFile("team-b", "b2"), echoDocument("b2", "b-outside"))
+	f.hint()
+
+	assert.NotNil(t, f.windowOf("team-a"), "apps-a waits to be asked, and the push does not reach its folder")
+}
+
 // TestIncoming_AFailedApplyLeavesWhatTheApplierHoldsUnknownUntilOneSucceeds: team-a's applier is
 // asked to apply R1, but Flux reads a newer artifact, R2, which a push nobody reported put bob's object
 // b3 in team-a's folder with. It applies R2, writes its inventory, and fails its health check, so its

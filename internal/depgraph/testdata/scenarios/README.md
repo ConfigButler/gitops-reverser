@@ -25,6 +25,7 @@ The scenarios are grouped by what a repository does:
 
 | Scenario | What it is about | Commit | Changed | Re-checked without change | Class |
 | --- | --- | --- | --- | --- | --- |
+| [applier-bindings/applier-released-by-its-claim-keeps-its-path](applier-bindings/applier-released-by-its-claim-keeps-its-path.txtar) | An applier its claim released keeps the path it was observed applying | 1 | 1 | 0 | exact |
 | [applier-bindings/applier-the-tree-does-not-hold](applier-bindings/applier-the-tree-does-not-hold.txtar) | A claim holds a Kustomization the tree does not declare | 1 | 1 | 0 | exact |
 | [applier-bindings/bound-applier-whose-build-fails](applier-bindings/bound-applier-whose-build-fails.txtar) | A claim holds a Kustomization whose build fails | 1 | 0 | 0 | none |
 | [applier-bindings/bound-source-under-another-url](applier-bindings/bound-source-under-another-url.txtar) | A claim binds a Kustomization whose source spells the repository another way | 1 | 0 | 1 | widened |

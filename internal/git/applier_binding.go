@@ -121,8 +121,10 @@ func (w *BranchWorker) addObservedAppliers(
 	return true
 }
 
-// observedApplier is the applier a claim holds, when the claim observed it applying this
-// worker's repository and branch.
+// observedApplier is the applier a claim names, when the claim observed it applying this worker's
+// repository and branch. It is held while the claim holds it: a claim that reports it does not
+// (appliesOnItsOwn) leaves it reconciling every revision on its own interval. It keeps the path the
+// claim observed either way: what it applies does not depend on who decides when.
 func (w *BranchWorker) observedApplier(claim v1alpha3.ApplierClaim) (depgraph.Applier, bool) {
 	if claim == nil || !claim.GetDeletionTimestamp().IsZero() {
 		return depgraph.Applier{}, false
@@ -133,7 +135,8 @@ func (w *BranchWorker) observedApplier(claim v1alpha3.ApplierClaim) (depgraph.Ap
 	}
 	ref := claim.Applier()
 	return depgraph.Applier{
-		Kind: claim.ApplierKind(), Namespace: ref.Namespace, Name: ref.Name, Path: appliedPath(claim), Held: true,
+		Kind: claim.ApplierKind(), Namespace: ref.Namespace, Name: ref.Name, Path: appliedPath(claim),
+		Held: appliesOnItsOwn(claim) == "",
 	}, true
 }
 
