@@ -41,6 +41,9 @@ Two things it does not promise:
 - **It does not decide ownership between tools.** An object a Helm release installs is owned by
   that release. Watching it and writing it to Git as a plain manifest gives it a second owner. The
   `WatchRule` decides what is watched, and it is the platform team's job to leave such objects out.
+  This is a known exception the operator does not handle now: it reads charts, and it does not
+  reverse them. Judging ownership from the live object is in the backlog, as a step toward Helm,
+  not as Helm support, which is not expected soon.
 
 ## The use cases
 
@@ -73,15 +76,14 @@ holds manifests, a `scripts/` folder and a `Makefile`.
   each template with `{{` as invalid YAML, `_helpers.tpl` as a foreign file.
 - **After #532:** the folder is accepted with no line in `spec.ignoredFiles`. The operator never
   writes under `chart/`. It reads the chart: which templates are static (no `{{`), and which objects
-  its CRDs and static templates declare.
-- **What the team must still decide:** whether the `WatchRule` watches objects the chart installs. If
-  it does, the operator writes them as plain manifests beside the chart, and Helm and Git both claim
-  them. The operator refuses a second copy of an object a static template or a CRD declares (R4),
-  and cannot see what a template with `{{` renders. Exclude the release's objects with the
-  `WatchRule`'s `objectSelector`, for example by the `app.kubernetes.io/managed-by: Helm` label most
-  charts set.
-- **Later:** with charts in the graph, the operator knows which objects a release in the tree may
-  apply, and can report a watched one.
+  its CRDs and static templates declare. The chart refuses no write: whether anything installs it is
+  not in the tree, and writing one of its objects to Git puts no second copy in any build.
+- **The exception the team handles:** if the `WatchRule` watches objects the release installs, the
+  operator writes them as plain manifests, and Helm and the folder's applier both claim them. The
+  operator does not detect this now. Leave the release's objects out with the `objectSelector`, for
+  example by the `app.kubernetes.io/managed-by: Helm` label most charts set.
+- **Later, maybe:** the operator judges from the live object whether a Helm release owns it, and
+  reports a watched one. Writing back through the chart is not expected soon.
 
 ### R3. A folder Argo CD applies holds JSON manifests
 
@@ -96,22 +98,20 @@ holds manifests, a `scripts/` folder and a `Makefile`.
 
 ### R4. An object is already declared in a file the operator does not manage
 
-`legacy-old.yaml` declares Pod `default/pod-x`, and `spec.ignoredFiles` holds `legacy-*.yaml`. Or a
-chart's `crds/` holds the CRD `widgets.example.com`. The cluster runs the object, and a `WatchRule`
-watches it.
+`legacy-old.yaml` declares Pod `default/pod-x`, and `spec.ignoredFiles` holds `legacy-*.yaml`. The
+cluster runs the Pod, and a `WatchRule` watches it.
 
 - **Today:** at the first resync, or the next time the object changes, the operator writes
   `default/pods/pod-x.yaml`. The folder now declares the Pod twice,
   kustomize refuses the build, and Flux stops applying the whole folder. Deleting the object does
   not help: Flux recreates it from the other file.
 - **After #532:** the first resync of Pods finds it: a resync plans every watched object of its
-  type from the cluster, and this one is declared outside the files the writer manages. The write
+  type from the cluster, and this one is declared in an ignored file. The write
   is refused before any byte is written, naming both files, and the `GitTarget` says how to fix it
   ([what a refusal looks like](#what-a-refusal-looks-like)). So the conflict shows when the team
   adopts the folder, not weeks later when someone edits the Pod. Other types are not held back
   (R10).
 - **Keeping a manifest by hand** takes the `objectSelector` and `spec.ignoredFiles` together (R9).
-  For a chart's CRD, the `objectSelector` alone is the fix.
 - **The edge:** the check knows a declaration by its group, kind and name. A document without a
   namespace matches the object in any namespace, since an applier may set it. It does not see an
   object a template with `{{` renders.
@@ -182,28 +182,29 @@ The team keeps ConfigMap `shop/feature-flags` in `feature-flags.yaml` and edits 
 
 ### R10. Adoption finds a conflict in one type
 
-A new `GitTarget` for `apps/shop` watches ConfigMaps, Deployments and CustomResourceDefinitions. The
-folder holds `chart/`, whose `crds/` declares `widgets.example.com`, which the cluster runs.
+A new `GitTarget` for `apps/shop` watches ConfigMaps, Deployments and Services. `spec.ignoredFiles`
+holds `legacy/`, and `legacy/api-service.yaml` declares Service `shop/api`, which the cluster runs.
 
 What happens, in the order the operator works:
 
 1. The resync of ConfigMaps commits: every ConfigMap of the folder is in Git.
 2. The resync of Deployments commits.
-3. The resync of CustomResourceDefinitions plans a create of `widgets.example.com`, and the second-copy
-   check refuses that resync. Nothing of it is committed. `GitPathAccepted` turns `False`, naming
-   the CRD, `chart/crds/widgets.yaml` and the fix.
+3. The resync of Services plans a create of `shop/api`, and the second-copy check refuses that
+   resync. Nothing of it is committed. `GitPathAccepted` turns `False`, naming the Service,
+   `legacy/api-service.yaml` and the fix.
 
-The order of the resyncs is not fixed. Had the CRDs resynced first, the refusal would have come
+The order of the resyncs is not fixed. Had the Services resynced first, the refusal would have come
 first and the other two would still have committed.
 
 - **What the team sees:** a `GitTarget` that is half adopted. Git holds the ConfigMaps and
-  Deployments; it holds no CRD; the condition says why. Live edits of ConfigMaps and Deployments
-  are committed as usual. A live edit of a CRD whose window holds `widgets.example.com` is refused
-  with that window, and its edits are lost until a resync of CRDs.
-- **The extra work this brings:** the team fixes the conflict (here, leaves the chart's CRDs out with
-  the `objectSelector`), and the next resync of CRDs commits and clears the refusal. Until then,
-  the CRD type is not mirrored. A team that expected all or nothing finds a first commit that holds
-  part of the folder.
+  Deployments; it holds no Service; the condition says why. Live edits of ConfigMaps and
+  Deployments are committed as usual. A live edit whose window holds `shop/api` is refused with
+  that window, and its edits are lost until a resync of Services.
+- **The extra work this brings:** the team decides who owns `shop/api`. Either it removes `legacy/`
+  from `spec.ignoredFiles` and the operator owns the file, or it leaves the Service out with the
+  `objectSelector` and keeps the file. Then the next resync of Services commits and clears the
+  refusal. Until then, Services are not mirrored. A team that expected all or nothing finds a first
+  commit that holds part of the folder.
 - **Why not all or nothing:** a first run that commits only once every type is clean needs a barrier
   across the `GitTarget`'s types, which the worker does not have: each type is listed, resynced and
   committed on its own. It also needs an answer for a type that cannot be read at all, such as a
@@ -224,7 +225,6 @@ refusals of the folder rule, after #532:
 | A `.jsonnet` file | `app.jsonnet: Argo CD evaluates Jsonnet, which the operator cannot model; remove it, or name it in spec.ignoredFiles` | Move it out of the folder, or list it |
 | A second copy, in an ignored file | `Pod default/pod-x is declared in legacy-old.yaml, which spec.ignoredFiles names; remove the pattern so the operator owns the file, or leave the object out with the WatchRule's objectSelector` | One of the two |
 | A second copy, in an ignored JSON file | `ConfigMap shop/settings is declared in settings.json, which spec.ignoredFiles names; the operator does not manage JSON yet: rewrite it as YAML, or leave the object out with the WatchRule's objectSelector` | One of the two |
-| A second copy, in a chart | `CustomResourceDefinition widgets.example.com is declared in chart/crds/widgets.yaml, inside chart chart/; leave it out with the WatchRule's objectSelector` | Leave the object out |
 | A chart at the folder root | `Chart.yaml: Argo CD renders this folder as a Helm chart; point the GitTarget at a folder beside the chart` | Change `spec.path` |
 | A write into a chart | `chart/templates/api.yaml: inside chart chart/, which the operator never writes` | Leave the object out with the `objectSelector` |
 | A pattern over a written path | `default/pods/pod-x.yaml: the operator writes this path, and spec.ignoredFiles entry "default/" hides it` | Narrow the pattern |

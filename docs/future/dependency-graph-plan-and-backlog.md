@@ -2,12 +2,14 @@
 
 Status, 2026-12-08. The dependency graph ([internal/depgraph](../../internal/depgraph/graph.go))
 decides, on the write path, what a change reaches. Steps 0 to 7 are merged (#523, #529, #530). One
-pull request, #532, remains before the release. Helm charts in the graph follow it. Everything else
-is in the [backlog](#backlog). The situations all of it serves, and what a team sees in each, are in
-[adopting a repository](adopting-a-repository-use-cases.md).
+pull request, #532, remains before the release. Everything else is in the [backlog](#backlog). The
+situations all of it serves, and what a team sees in each, are in [adopting a
+repository](adopting-a-repository-use-cases.md).
 
 The order of what follows the release: safe adoption first, then refusals a team can fix from their
-message, then evidence from real repositories, and only then Helm writeback.
+message, then evidence from real repositories, and Helm last. Fully reversing Helm, writing a live
+change back through a chart or its values, is not expected soon. What #532 does with charts is
+groundwork: it reads them, so the operator can move in that direction one small step at a time.
 
 The graph's API, rules and evidence are in [Spike 2.0](spike-2-0-dependency-graph.md), its corrected
 assumptions in [knowledge](spike/dependency-graph-knowledge.md), and its costs in
@@ -17,8 +19,7 @@ assumptions in [knowledge](spike/dependency-graph-knowledge.md), and its costs i
 
 | Pull request | What it gives a team | Gates the release |
 | --- | --- | --- |
-| [The folder rule](#the-release-the-folder-rule-532), #532 | A folder holding a Helm chart is accepted; no second copy of a declared object; a folder is adopted without a commit to it; no stale value over a push | Yes |
-| [Helm charts in the graph](#after-the-release-helm-charts-in-the-graph) | What a release that renders a local chart may apply, the values it consumes, and its effective values checked against the schema | No |
+| [The folder rule](#the-release-the-folder-rule-532), #532 | A folder holding a Helm chart is accepted; no second copy of an object an ignored file declares; a folder is adopted without a commit to it; no stale value over a push | Yes |
 
 ### The release: the folder rule, #532
 
@@ -26,12 +27,11 @@ One pull request, on `helm-chart-recognition`, because every part of it changes 
 hold or the `GitTarget` API, which is much harder to change once a release is out. There are no
 users, so nothing needs a migration. It goes in as one commit per part:
 
-1. **Helm charts are recognized and parsed.** A chart's files are never managed or written, and need
-   no ignore pattern. Their metadata, values and schema are parsed, and every template is checked
-   for `{{` ([charts](#charts)).
-2. **No second copy of a declared object.** A write that creates an object a chart's static file or
-   an ignored file already declares is refused, naming both files
-   ([no second copy](#no-second-copy-of-a-declared-object)).
+1. **Helm charts are recognized and parsed.** A chart's files are never managed or written, need no
+   ignore pattern, and refuse no write. Their metadata, values and schema are parsed, and every
+   template is checked for `{{` ([charts](#charts)).
+2. **No second copy of an ignored object.** A write that creates an object an ignored file already
+   declares is refused, naming both files ([no second copy](#no-second-copy-of-an-ignored-object)).
 3. **`spec.ignoredFiles` replaces `.gittargetignore`**, which is deleted
    ([below](#specignoredfiles-replaces-gittargetignore)).
 4. **No stale value over a push.** The worker refuses to replay a write that changes nothing onto a
@@ -52,8 +52,9 @@ Tests, each named by its use case:
   `spec.path` is refused with its own message; a `Chart.yaml` without `version` makes no chart
 - a template holding `{{` only in a quoted value is a template; one without `{{` is static
 - a watch event for a CRD a chart ships in `crds/`, or for an object of a static template, is
-  refused, naming the file, with and without a release rendering the chart; the same for an object
-  an ignored file declares, on a live write and on the first resync of a new `GitTarget`; a
+  written as usual: a chart refuses no write
+- a watch event for an object an ignored file declares is refused, naming both files, on a live
+  write and on the first resync of a new `GitTarget`; a
   document without a namespace matches any namespace; an ignored file declaring an object the
   `WatchRule` leaves out refuses nothing
 - two watched types of a new `GitTarget` resync in either order, one of them in conflict: the other
@@ -116,43 +117,6 @@ The cost: the patterns no longer travel with the content they describe. A pull r
 naming the file and the field. That is the point: the platform team decides what the operator
 leaves alone.
 
-### After the release: Helm charts in the graph
-
-The folder rule recognizes and parses charts (#532); the graph still treats a release that renders
-a local chart as output it does not model (corpus fixture
-[helm-environment-values](../../internal/depgraph/testdata/2-rendered/helm-environment-values.md)).
-This pull request makes the chart part of the answer:
-
-- **What a release may apply.** A release that renders a local chart (a Flux `HelmRelease`, an
-  Argo CD `Application` with a chart path) may apply the objects its chart's CRDs and static
-  templates declare, plus a remainder the graph does not know. That is "possibly applied", never
-  "proven applied" ([three levels](#what-a-chart-declares-and-what-a-release-applies)): enough to
-  widen what a change reaches, never to prove that an applier does not apply something. A
-  namespaced object without a namespace lands in the release namespace. A `HelmRelease` with
-  `postRenderers` may change any identity, so its output stays unknown.
-- **Values as data.** The chart's defaults, every values file a release names, and a release's inline
-  values (`spec.values`, `helm.values`, `helm.valuesObject`) are nodes linked to the release that
-  reads them. A values edit reaches every release that consumes it: chart defaults and a shared
-  values file feed every release of the chart that names them. Values from the cluster
-  (`valuesFrom`) or another repository (Argo CD's `$values`) stay inputs the graph names and does
-  not hold. This is
-  the input graph [values-content-architecture.md](../design/support-boundary/values-content-architecture.md)
-  asks for before values become editable.
-- **The schema.** `values.schema.json` describes what the chart accepts
-  ([helm-light-support-boundary.md](../design/support-boundary/helm-light-support-boundary.md)). It
-  is a closed input surface only where it says so: JSON Schema allows properties it does not list
-  unless `additionalProperties` is `false`. The operator validates a release's effective values, as
-  Helm does before it renders: the chart's defaults, then the values files in the release's order,
-  then its inline values, with each subchart's part checked against the subchart's schema. A single
-  values file is never checked on its own, since another may supply what it lacks. Where an input
-  is missing (`valuesFrom`, `$values`), the answer is "not checked", never "valid". A rejected value
-  is reported, never refused: the mirror records what the cluster holds.
-- **A chart in a folder an applier deploys as plain manifests is reported.** A template with actions
-  does not decode, which fails Flux's generated build; a static one is applied twice.
-
-The step past it, in the backlog: render a local chart with Helm's own engine, so a template with
-`{{` has known output too.
-
 ## The folder rule
 
 What a `GitTarget`'s folder may hold after #532. The rule follows the appliers:
@@ -169,9 +133,9 @@ decode fails it once it looks like a manifest, and a `.jsonnet` file is evaluate
 | `kustomization.yaml`, `kustomization.yml` | Build directive: read and acted on, never ignorable |
 | `README.md`, `.sops.yaml` | Operator file, never ignorable |
 | A values file a release names, a file a `configMapGenerator` reads | Read-only input, or written through the generator |
-| Any file under a chart directory | Chart material: parsed, never managed or written |
+| Any file under a chart directory | Chart material: parsed, never managed or written, refuses no write |
 | `*.md`, `LICENSE`, `COPYING`, `NOTICE`, `.gitignore`, `.gitattributes`, `.gitkeep` and similar | Accepted, never read |
-| A file a `spec.ignoredFiles` pattern matches | Never managed; inspected only to [refuse a second copy](#no-second-copy-of-a-declared-object) |
+| A file a `spec.ignoredFiles` pattern matches | Never managed; inspected only to [refuse a second copy](#no-second-copy-of-an-ignored-object) |
 | Any other `.yaml` or `.yml` | Refused |
 | Any other file, `.json` and `.jsonnet` included | Refused as foreign |
 | A symlink, a submodule | Refused: a writer could follow a link out of the folder |
@@ -238,32 +202,48 @@ apart:
 
 | Level | Means | What decides it | Used for |
 | --- | --- | --- | --- |
-| Declared | A CRD or static template holds the object | The file alone | Refusing a [second copy](#no-second-copy-of-a-declared-object) |
+| Declared | A CRD or static template holds the object | The file alone | The scan report, nothing else |
 | Possibly applied | A release in the tree renders the chart, and nothing known excludes the file | The graph, after the release | Widening what a change reaches |
 | Proven applied | Helm would install the object for this release | Rendering the release: its values, the `condition` and `tags` of each dependency, `.helmignore`, a library chart (which renders nothing) | Editing a chart file in place, later |
 
 A dependency's `condition` or `tags` can disable a whole subchart, and `.helmignore` can leave a
-file out of the chart Helm loads. Neither changes "declared", so a refusal of a second copy may
-name a CRD of a disabled subchart: it refuses more than needed, never less. Naming the chart in
-`spec.ignoredFiles` does not help, since the check reads ignored files too; the fix is to leave the
-object out of the `WatchRule`. Before any chart file is edited, the tests hold a disabled subchart
-and a file `.helmignore` excludes.
+file out of the chart Helm loads; and whether anything installs the chart at all is not in the
+tree. So "declared" decides nothing on the write path. Before any chart file is edited, the tests
+hold a disabled subchart and a file `.helmignore` excludes.
 
-### No second copy of a declared object
+#### Charts refuse no write, and the exception
 
-The check prevents a duplicate of an object it can identify: one some document under `spec.path`
-declares, in a file the writer does not manage. A write that creates such an object is refused for
-live writes and resync, naming both files. The documents come from the graph (`ObjectsNamed`), which
+A chart's file is not a plain manifest to any applier: a release renders it. So a CRD or static
+template in `chart/` does not say whether the object is deployed, and writing the object to Git
+does not put a second copy in any build. If nothing installs the chart, writing it is simply right.
+A chart's files therefore refuse no write.
+
+**The exception, not handled now:** an object a Helm release installs belongs to that release.
+When a `WatchRule` watches it, the operator writes it to Git as a plain manifest, and the object has
+two owners, Helm and the applier of the folder. That holds for any object a release installs,
+templated or not, from a chart in the tree or not, so the tree cannot catch it. The team leaves such
+objects out with the `objectSelector`, for example by the `app.kubernetes.io/managed-by: Helm`
+label most charts set. Judging it from the live object instead is in the
+[backlog](#helm-groundwork-not-helm-support). CRDs a chart ships in `crds/` are likely not part of
+it: as far as we know, Helm installs them once and does not manage them after; to verify before
+anything relies on it.
+
+### No second copy of an ignored object
+
+The check prevents a duplicate of an object an ignored file declares: the file sits in the folder,
+the applier reads it as a plain manifest, and a second file for the same object puts two copies in
+one build. A write that creates such an object is refused for live writes and resync, naming both
+files. The documents come from the graph (`ObjectsNamed`), which
 holds every file, ignored ones included. Without this check the writer writes a second file for the
 object, kustomize refuses a build that declares one object twice, and Flux stops applying the whole
 folder. Deleting the object does not help: the applier recreates it from the other file.
 
 **Each conflict is found before its conflicting write, and usually at adoption.** A resync plans
 every object of one watched type from the cluster, so an object that is live and watched, and
-declared only in an ignored file or a chart, is planned as a create and refused by the first resync
-of its type. That is not a promise about the whole first run: the operator resyncs each watched
+declared only in an ignored file, is planned as a create and refused by the first resync of its
+type. That is not a promise about the whole first run: the operator resyncs each watched
 type on its own, and each resync commits on its own, so the ConfigMaps can be committed before the
-resync of the CustomResourceDefinitions finds a conflict. A barrier across every type of a new
+resync of the Services finds a conflict. A barrier across every type of a new
 `GitTarget` would make the first run all or nothing, at the cost of a coordination the worker does
 not have, and an answer for a type that cannot be read. It is not planned: a refusal names its type,
 and a successful resync of that type clears it
@@ -284,19 +264,12 @@ The refusal's fix depends on what the team meant and on what the operator can ma
 - **An ignored file the operator cannot manage**, such as a JSON manifest while JSON waits in the
   backlog: removing the pattern only turns it into a foreign-file refusal. Rewrite it as YAML, or
   leave the object out.
-- **A chart's file:** leave the object out. Ignoring the chart does not help, since the check reads
-  ignored files. An ignore pattern
-hides a file from the operator, never from Flux or Argo CD, and never hides the object: the field's
-description says so.
+An ignore pattern hides a file from the operator, never from Flux or Argo CD, and never hides the
+object: the field's description says so.
 
 A document without a namespace matches any namespace for the same group, kind and name, since Flux's
 `spec.targetNamespace`, Argo CD's destination namespace and a Helm release's namespace all set it.
-That refuses more than needed, never less. The check cannot see the output of a template with `{{`.
-
-Accepting a chart beside manifests does not make watching what it installs safe. An object a
-template with `{{` renders, written by the operator as a plain manifest, gets a second owner, and
-the check cannot see it. A `WatchRule` that watches such objects should leave them out with its
-`objectSelector`, for example by the `app.kubernetes.io/managed-by: Helm` label most charts set.
+That refuses more than needed, never less.
 
 The check also closes a case the path-based ignore check leaves open: a file moved by hand off its
 canonical path and ignored afterwards.
@@ -326,7 +299,7 @@ Code comments name these steps.
 | 5 | Which windows and appliers an incoming commit reaches (`Incoming`, `ApplyScope`) | [incoming.go](../../internal/git/incoming.go) | #529 |
 | 6 | What a deployer substitutes, for the token fence (`AppliedOf`) | [substitution_fence.go](../../internal/git/substitution_fence.go) | #529 |
 | 7 | Nothing new: five defects of steps 3 to 6 | Across the worker and the graph | #530 |
-| 8 | Which objects the folder declares outside the files the writer manages | [The folder rule](#the-release-the-folder-rule-532) | #532 |
+| 8 | Which objects an ignored file declares | [The folder rule](#the-release-the-folder-rule-532) | #532 |
 
 What stays outside the graph: which kustomizations are roots (`renderRoots`, the graph's own
 definition), placement, the write policies (the write jail, fan-in, same-object serialization,
@@ -397,15 +370,48 @@ Groups in the order above: adoption first, Helm writeback last. In no fixed orde
   the chart's default 1 GiB limit. A line in the configuration guide covers the large case; a budget
   per worker, reported on its `GitBranch`, comes only if large repositories show up.
 
-### Helm
+### Helm groundwork, not Helm support
 
+Each item moves toward Helm one step, and each is its own decision. Fully reversing Helm, a live
+change written back through a chart or its values, is not expected soon.
+
+- **Charts in the graph.** The graph treats a release that renders a local chart as output it does
+  not model (corpus fixture
+  [helm-environment-values](../../internal/depgraph/testdata/2-rendered/helm-environment-values.md)).
+  It would learn:
+  - **What a release may apply:** the objects its chart's CRDs and static templates declare, plus a
+    remainder it does not know. That is "possibly applied", never "proven applied"
+    ([three levels](#what-a-chart-declares-and-what-a-release-applies)): enough to widen what a
+    change reaches, never to prove that an applier does not apply something. A namespaced object
+    without a namespace lands in the release namespace; a `HelmRelease` with `postRenderers` may
+    change any identity.
+  - **Values as data:** the chart's defaults, every values file a release names, and a release's
+    inline values (`spec.values`, `helm.values`, `helm.valuesObject`), linked to the releases that
+    read them. A values edit reaches every release that consumes it: chart defaults and a shared
+    values file feed several. Values from the cluster (`valuesFrom`) or another repository (Argo
+    CD's `$values`) stay inputs the graph names and does not hold. This is the input graph
+    [values-content-architecture.md](../design/support-boundary/values-content-architecture.md) asks
+    for before values become editable.
+  - **The schema:** `values.schema.json` describes what the chart accepts
+    ([helm-light-support-boundary.md](../design/support-boundary/helm-light-support-boundary.md)),
+    and is closed only where it says so: JSON Schema allows properties it does not list unless
+    `additionalProperties` is `false`. A release's effective values are validated as Helm does
+    before it renders: the chart's defaults, then the values files in the release's order, then its
+    inline values, each subchart's part against its own schema. A single values file is never
+    checked on its own. A missing input (`valuesFrom`, `$values`) makes the answer "not checked",
+    never "valid". A rejected value is reported, never refused.
+  - **A chart in a folder an applier deploys as plain manifests:** reported. A template with actions
+    does not decode, which fails Flux's generated build; a static one is applied twice.
+- **Objects a Helm release owns** ([the exception](#charts-refuse-no-write-and-the-exception)),
+  judged from the live object rather than the tree. As far as we know, Helm 3 stamps the objects of
+  a release with the `meta.helm.sh/release-name` annotation, and Flux's helm-controller uses the
+  Helm SDK; Argo CD renders with `helm template`, so its objects carry Argo CD's tracking label
+  instead, and the graph says whether that `Application`'s source is a chart. Both to verify before
+  building. Whether a watched object a release owns is reported or refused is its own decision.
 - **Render a local chart with Helm's engine**, with the values the graph holds, so a template with
   `{{` has known output and an object can be proven applied. `lookup` and `.Capabilities` stay
   cluster inputs, and gaps. This adds Helm as a dependency; kustomize is already rendered in
   process.
-- **Report a watched object a release installs.** Once the graph knows what a release may apply, a
-  `WatchRule` that watches one of those objects is reported, so a team leaves it out before the
-  operator writes it as a plain manifest.
 - **Edit a static template or a CRD in place.** Its render is the identity, so an edit is as safe as
   in a plain manifest, but only for an object proven applied: its tests hold a disabled subchart and
   a file `.helmignore` excludes.
@@ -494,8 +500,7 @@ Each is a gap ([what is modeled](spike-2-0-dependency-graph.md#flux-and-argo-cd-
 and a change that reaches one gets the coarsest answer of the same query. Over the layout corpus,
 half of all changes reach a gap; each gap modeled later is precision gained, never a correctness fix.
 
-- Helm rendering (until [Helm charts in the graph](#after-the-release-helm-charts-in-the-graph) and the
-  backlog), Flux
+- Helm rendering ([Helm groundwork](#helm-groundwork-not-helm-support)), Flux
   `ResourceSet`s, Argo CD config management plugins and Jsonnet, `.argocd-source` overrides,
   `ApplicationSet` generators other than Git directories, a parent's Flux `patches` that may rewrite a
   child, remote bases, and unbound sources.
