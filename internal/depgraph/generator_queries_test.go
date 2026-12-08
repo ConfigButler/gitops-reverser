@@ -37,6 +37,20 @@ func TestGeneratorInputs_ABasesEnvFileIsAnInputOfTheBaseNotOfTheOverlays(t *test
 	assert.Empty(t, g.GeneratorInputs("apps/prod"), "an overlay that includes the base declares no entry")
 }
 
+// A build of an overlay runs the generator of the base it includes, so the inputs it runs are the
+// base's, whichever kustomization declares them. A kustomization runs leaves out starts no build: the
+// bases only it includes run nothing.
+func TestGeneratorInputsRun_AnOverlayRunsTheGeneratorOfItsBase(t *testing.T) {
+	g := scenarioGraph(t, "kustomize-generators/base-env-file-two-overlays-two-appliers")
+	want := []GeneratorInput{{
+		File: "apps/base/config/site.env", Kustomization: "apps/base/kustomization.yaml",
+		Generator: "generator:apps/base|ConfigMap||site", Kind: "ConfigMap", Name: "site", Field: "envs",
+	}}
+	assert.Equal(t, want, g.GeneratorInputsRun("apps/prod", nil))
+	assert.Empty(t, g.GeneratorInputsRun("apps/prod", func(string) bool { return false }))
+	assert.Equal(t, g.GeneratorInputs("apps/base"), g.GeneratorInputsRun("apps/base", nil))
+}
+
 func TestGeneratorInputs_ASecretGeneratorsInputsAreListedWithTheirKind(t *testing.T) {
 	g := depGraphOf(t, "2-rendered/kustomize-overlays")
 	var kinds []string

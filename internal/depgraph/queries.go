@@ -365,31 +365,75 @@ func GeneratorNode(dir, kind, namespace, name string) string {
 func (g *Graph) GeneratorInputs(dir string) []GeneratorInput {
 	var out []GeneratorInput
 	g.st.builds.each(func(build, file string) {
-		if !pathWithin(build, dir) {
-			return
-		}
-		f := g.st.frags.at(fragDecl + build)
-		if f == nil {
-			return
-		}
-		for _, d := range f.gens {
-			for _, in := range d.inputs {
-				if manifestanalyzer.IsRemoteKustomizeEntry(in.entry) {
-					continue
-				}
-				target := manifestanalyzer.KustomizeEntryPath(build, in.entry)
-				if target == "" {
-					continue
-				}
-				out = append(out, GeneratorInput{
-					File: target, Kustomization: file,
-					Generator: string(KindGenerator) + ":" + generatorKey(build, d),
-					Kind:      d.kind, Namespace: d.candidate.Namespace, Name: d.candidate.Name,
-					Field: in.field, Key: in.key,
-				})
-			}
+		if pathWithin(build, dir) {
+			out = g.appendGeneratorInputs(out, build, file)
 		}
 	})
+	return sortedInputs(out)
+}
+
+// GeneratorInputsRun lists every file a generator entry reads of a kustomization a build of the folder
+// at dir runs, sorted as GeneratorInputs sorts them: one at or under dir for whose file runs reports
+// true, and every one those include through resources: or components:, inside dir or outside it. An
+// overlay's base outside the folder can read a file inside it (../overlay/guide.md), and the folder's
+// build runs that generator. runs is how the writer leaves out a kustomization its patterns ignore;
+// one an included build reaches is run whatever runs says of it.
+func (g *Graph) GeneratorInputsRun(dir string, runs func(kustomization string) bool) []GeneratorInput {
+	seen := map[string]bool{}
+	var out []GeneratorInput
+	var visit func(build string)
+	visit = func(build string) {
+		file, ok := g.st.builds.get(build)
+		if !ok || seen[build] {
+			return
+		}
+		seen[build] = true
+		out = g.appendGeneratorInputs(out, build, file)
+		if f := g.st.frags.at(fragDecl + build); f != nil {
+			for _, r := range f.named {
+				if r.isBuild {
+					visit(r.entry)
+				}
+			}
+		}
+	}
+	for _, build := range g.st.builds.keys() {
+		if pathWithin(build, dir) && (runs == nil || runs(g.st.builds.at(build))) {
+			visit(build)
+		}
+	}
+	return sortedInputs(out)
+}
+
+// appendGeneratorInputs appends the inputs of the generator entries of the kustomization file of
+// build to out.
+func (g *Graph) appendGeneratorInputs(out []GeneratorInput, build, file string) []GeneratorInput {
+	f := g.st.frags.at(fragDecl + build)
+	if f == nil {
+		return out
+	}
+	for _, d := range f.gens {
+		for _, in := range d.inputs {
+			if manifestanalyzer.IsRemoteKustomizeEntry(in.entry) {
+				continue
+			}
+			target := manifestanalyzer.KustomizeEntryPath(build, in.entry)
+			if target == "" {
+				continue
+			}
+			out = append(out, GeneratorInput{
+				File: target, Kustomization: file,
+				Generator: string(KindGenerator) + ":" + generatorKey(build, d),
+				Kind:      d.kind, Namespace: d.candidate.Namespace, Name: d.candidate.Name,
+				Field: in.field, Key: in.key,
+			})
+		}
+	}
+	return out
+}
+
+// sortedInputs sorts inputs by file, then by entry, and drops repeats.
+func sortedInputs(out []GeneratorInput) []GeneratorInput {
 	slices.SortFunc(out, func(a, b GeneratorInput) int {
 		return strings.Compare(a.File+"\x00"+a.Generator+"\x00"+a.Field+"\x00"+a.Key,
 			b.File+"\x00"+b.Generator+"\x00"+b.Field+"\x00"+b.Key)

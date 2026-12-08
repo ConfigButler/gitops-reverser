@@ -276,6 +276,28 @@ func TestScanRenderScope_AnOverlayReadingABaseRegistersItsInputsInItsOwnCoordina
 	require.NoError(t, batch.refusal())
 }
 
+// A base outside the folder can run a generator that reads a file inside it: the folder's build runs
+// that generator, so the file is registered as an input like one of the folder's own, and "*.md"
+// does not exclude it. A base no build of the folder includes registers nothing in it.
+func TestScanRenderScope_ABaseOutsideTheFolderRegistersTheInputItReadsInIt(t *testing.T) {
+	files := []manifestedit.FileContent{
+		{Path: "apps/base/kustomization.yaml", Content: []byte("configMapGenerator:\n- name: guide\n" +
+			"  files: [../overlay/guide.md]\n" + unhashed)},
+		{Path: "apps/overlay/kustomization.yaml", Content: []byte("resources: [../base]\n")},
+		{Path: "apps/overlay/guide.md", Content: []byte("# Guide\n")},
+		{Path: "apps/other/kustomization.yaml", Content: []byte("configMapGenerator:\n- name: notes\n" +
+			"  files: [../overlay/notes.md]\n" + unhashed)},
+		{Path: "apps/overlay/notes.md", Content: []byte("# Notes\n")},
+	}
+	scoped, err := scanRenderScope(viewOfFiles(files), "apps/overlay", nil)
+	require.NoError(t, err)
+	assert.True(t, scoped.scan.Ignore.IsInput("guide.md"), "the overlay's build runs the base's generator")
+	assert.False(t, scoped.scan.Ignore.IsInput("notes.md"), "no build of the overlay runs other's generator")
+	batch := newWriteBatch(t.Context(), newContentWriter(types.SensitiveResourcePolicy{}), nil, scoped,
+		batchTarget{})
+	require.NoError(t, batch.refusal())
+}
+
 // siteFiles is the site folder at dir, as view files.
 func siteFiles(dir string) []manifestedit.FileContent {
 	return []manifestedit.FileContent{

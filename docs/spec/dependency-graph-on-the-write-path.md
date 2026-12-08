@@ -25,7 +25,7 @@ Code comments name these steps.
 | 6 | What a deployer substitutes, for the token fence (`AppliedOf`) | [substitution_fence.go](../../internal/git/substitution_fence.go) | #529 |
 | 7 | Nothing new: five defects of steps 3 to 6 | Across the worker and the graph | #530 |
 | 8 | Which objects an ignored file declares (`ObjectsNamed`) | `secondCopyPrecondition` in [plan_flush.go](../../internal/git/plan_flush.go) | #532 |
-| 9 | Which files a folder's generators read, before the ignore patterns (`GeneratorInputs`), and what else reads one (`ReadersOf`) | `scanSubtree` in [tree_view.go](../../internal/git/tree_view.go), `removeGenerated` in [generator_write.go](../../internal/git/generator_write.go) | #533 |
+| 9 | Which files the generators a folder's builds run read, before the ignore patterns (`GeneratorInputsRun`), and what else reads one (`ReadersOf`) | `scanSubtree` in [tree_view.go](../../internal/git/tree_view.go), `removeGenerated` in [generator_write.go](../../internal/git/generator_write.go) | #533 |
 
 What stays outside the graph: which kustomizations are roots (`renderRoots`, the graph's own
 definition), placement, the write policies (the write jail, fan-in, same-object serialization,

@@ -263,18 +263,21 @@ func (v *treeView) scanSubtree(base string, ignored []string) (manifestanalyzer.
 }
 
 // generatorInputs are the files, relative to base, that a configMapGenerator entry of a kustomization
-// at or under base reads inside base (depgraph.Graph.GeneratorInputs): the kustomization registers
-// them as used. A file a build also reads under another field, such as a resources: entry or a patch,
-// keeps that role and is not among them: a pattern over a resource still refuses its build.
+// the folder's builds run reads inside base (depgraph.Graph.GeneratorInputsRun): one at or under
+// base, or a base outside the folder that one of them includes and that reads ../overlay/guide.md.
+// The kustomization registers them as used. A file a build also reads under another field, such as a
+// resources: entry or a patch, keeps that role and is not among them: a pattern over a resource
+// still refuses its build.
 //
-// Only a kustomization the scan reads registers its inputs. One the patterns leave out, such as
-// examples/kustomization.yaml under an ignored examples/, is no build of the folder: its inputs
-// stay what the patterns make them, so an ignored example reading a Markdown file refuses nothing.
+// Only a kustomization the scan reads starts a build of the folder. One the patterns leave out, such
+// as examples/kustomization.yaml under an ignored examples/, is no build of the folder: its inputs,
+// and those of the bases it includes, stay what the patterns make them, so an ignored example
+// reading a Markdown file refuses nothing.
 func (v *treeView) generatorInputs(base string, ignore *manifestanalyzer.IgnoreMatcher) []string {
+	runs := func(kustomization string) bool { return v.scanLeavesOut(relUnder(base, kustomization), ignore) == "" }
 	var out []string
-	for _, in := range v.graph.GeneratorInputs(base) {
-		if in.Kind != "ConfigMap" || !pathWithin(in.File, base) || readByABuild(v.graph, in.File) ||
-			v.scanLeavesOut(relUnder(base, in.Kustomization), ignore) != "" {
+	for _, in := range v.graph.GeneratorInputsRun(base, runs) {
+		if in.Kind != "ConfigMap" || !pathWithin(in.File, base) || readByABuild(v.graph, in.File) {
 			continue
 		}
 		out = append(out, relUnder(base, in.File))

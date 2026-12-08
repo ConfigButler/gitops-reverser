@@ -98,8 +98,9 @@ generatorOptions:
 role is decided before the ignore patterns.** The kustomization registers it as used, so it needs no
 entry: `docs/guide.md` is read although the default `*.md` matches it, and `config/site.env` is read
 by its path although `config/` is ignored for the scripts the folder also keeps there, which stay
-ignored. The writer asks the graph for the folder's inputs (`GeneratorInputs` in
-[queries.go](../../internal/depgraph/queries.go)) and registers them with the folder's matcher
+ignored. The writer asks the graph for the inputs of every generator the folder's builds run, a
+base's outside the folder included when it reads a file inside it (`GeneratorInputsRun` in
+[queries.go](../../internal/depgraph/queries.go)), and registers them with the folder's matcher
 (`IgnoreMatcher.WithInputs`), which never matches one; the walk, the store's builds, the
 [shadowing check](#the-shadowing-invariant) and the [second-copy check](#no-second-copy-of-an-ignored-object)
 all ask that matcher. The onboarding scan, which has no graph, reads the inputs its own parse finds
