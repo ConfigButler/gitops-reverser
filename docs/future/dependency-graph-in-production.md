@@ -1,11 +1,11 @@
 # The dependency graph in production
 
 Status, 2026-12-08: steps 1 to 6 are built in one pull request (#529), and CI is green on it.
-Five defects found in them since are open, each with a failing reproduction: three let a window
-stay open or an applier's write through where it should not, and two refuse or misjudge a
-`GitTarget` that works. They are step 7, a pull request stacked on #529, which gates the next
-release ([before the release](#before-the-release)). Step 8 takes the correctness follow-ups;
-the rest of [after the merge](#after-the-merge) is cost and precision.
+Step 7 (#530, stacked on #529) fixes the five defects found in them since: three let a window stay
+open or an applier's write through where it should not, and two refused or misjudged a `GitTarget`
+that works. Each fix has a test named by its use case that fails without it
+([before the release](#before-the-release)). Step 8 takes the correctness follow-ups; the rest of
+[after the merge](#after-the-merge) is cost and precision.
 [Before the merge](#before-the-merge) records what #529 itself fixed.
 
 The package is [internal/depgraph](../../internal/depgraph/graph.go). Its API, rules and evidence
@@ -44,7 +44,7 @@ graph. An observation a decision needs becomes an input to the graph.
 | 4 | Which deployers an applier binds | Built |
 | 5 | Which windows and appliers an incoming commit reaches | Built |
 | 6 | What a deployer substitutes, for the token fence | Built |
-| 7 | Nothing new: five defects of steps 3 to 6, and their siblings | Planned, stacked on #529 |
+| 7 | Nothing new: five defects of steps 3 to 6, and their siblings | Built (#530), stacked on #529 |
 | 8 | Nothing new: the correctness follow-ups | Planned, after step 7 |
 
 Steps 1 to 6 are one pull request (#529). Steps 7 and 8 are one pull request each.
@@ -52,9 +52,9 @@ Steps 1 to 6 are one pull request (#529). Steps 7 and 8 are one pull request eac
 ## Before the release
 
 Each defect below is one instance of a kind of mistake, so step 7 fixes the instance and searches
-the code for the others. Each has a reproduction that fails today; step 7 turns each into a test
-named by its use case. #529 can merge without them, as nothing is released from it; the next
-release waits for step 7.
+the code for the others. Step 7 (#530) built every fix, and each has a test named by its use case
+that fails without it; a **Built** line under each defect says where the fix differs from the plan.
+Nothing is released from #529, so it can merge without them; the next release waits for #530.
 
 | # | Defect | What goes wrong | Where |
 | --- | --- | --- | --- |
@@ -88,6 +88,15 @@ the base edit changes what it commits.
   precise touch, the coarse touch and a resync. The window pair model's tree gains a cluster root
   that includes the overlay `GitTarget`, so its reference (the writer replanning) decides. Fault
   `read-scope-roots-only`.
+- **Built.** The graph draws each `GitTarget`'s builds (`TreeRenderer.RenderTargetsUnder`) as a use,
+  not a root, so fan-in and reference resolution are unchanged; no interim `Unknown` was needed. A
+  window's touch holds its object as the folder's own build renders it (`TargetBuildObjects`).
+  `Settle` also settles a build's status as a render target that both revisions agree on: without
+  that, the overlay's own tag edit reached the base's newly drawn build, and the settled pair "the
+  overlay pins the tag" lost its precision. Verification compares such a build when `Settle` reaches
+  it, where before it compared it on every write. The pair model has the cluster root on odd seeds,
+  scripts the lost-intent pair under it on one seed in eight, with a floor, and fails without the
+  fix. A second fault, `target-builds-not-drawn`.
 
 ### 2. Edits are keyed by cluster as well as object
 
@@ -108,6 +117,13 @@ made in another.
   the apply window and in the withheld-field record; a worker test with two `GitTarget`s on one
   branch, watching two clusters that hold the same `Deployment`. The worker's reference model draws
   its two targets from two clusters on half its seeds.
+- **Built.** The key is `clusterObject`, built from an event or from a cluster and an `objectKey`.
+  An applier judges and records only the events of the clusters of the `GitTarget`s that name its
+  claim, as the watch names them on each event. Two clusters alone would not have caught the defect
+  in the reference model, whose applier writes only team-a's objects: it also draws a Flux write in
+  team-b's cluster over an edit there while team-a's applier is out, which the old key withheld. Two
+  clusters run on the seeds whose applier applies team-a's folder alone; a shared applier puts both
+  folders in one cluster.
 
 ### 3. An applier its claim does not hold is not held
 
@@ -129,6 +145,11 @@ close it.
 - **Tests.** An incoming commit outside the folder of an applier whose claim reports
   `InControl=False` closes the window in its folder; the same with `InControl` turning `True` again
   spares it. Scenario: an applier released by its claim keeps its path binding.
+- **Built.** No split was needed: `Bind` already restricts by `Path` alone, and `Held` there only
+  words the evidence, so a released applier keeps its path. An applier its claim names is judged
+  once, with the claim, not again among the unheld ones. The apply window does not read `Held`.
+  `takeReasons` now leaves a `ForeignCommit` pending for a released applier on every move; its
+  request fails before it operates (`claimInControl`), as it did before for a move that reached it.
 
 ### 4. A resync plans with the same batch as a live write
 
@@ -159,13 +180,16 @@ scenario observed one applier, so it did not show this.
 - **Tests.** Scenario `applier-bindings/two-clusters-run-the-same-applier-name`, with both
   observed: staging does not apply production's folder, and a move in production's folder affects
   only production's applier. Fault `applier-node-ignores-path`.
+- **Built.** The node and `Bind` are keyed by path; the index stays by name, since a deployer finds
+  the appliers of its name there. A scenario names one of two appliers of one name by
+  `<ns>/<name>@<path>`.
 
 ### Also in step 7
 
 - **A task for the deep model run.** The window pair models pass at the default 32 scenarios in
   `task test`. At 400 the composition model alone takes about 35 minutes, past `go test`'s default
-  ten-minute limit, which two separate runs hit. A task runs the models at 400 scenarios with a
-  timeout that fits, so one command reproduces the deep run.
+  ten-minute limit, which two separate runs hit. `task test-models-deep` runs both pair models at
+  400 scenarios with a 150-minute timeout.
 
 Gate: each defect's test fails without its fix; each new fault is caught; the window pair model,
 with a cluster root over an overlay `GitTarget`, passes at 32 and at 400 scenarios; the worker's
@@ -797,7 +821,7 @@ The gate covered live writes only: a resync plans without the applier
 
 ### Step 7: the defects of steps 3 to 6
 
-Planned, stacked on #529. The five defects, the siblings each fix searches for, their tests and the
+Built in #530, stacked on #529. The five defects, the siblings each fix searches for, their tests and the
 gate are in [before the release](#before-the-release). Every one is a case the earlier gates did not
 draw: a `GitTarget` a higher root includes, two clusters on one branch, an applier its claim has
 released, a resync of a substituted folder, and two observed appliers of one name. The models gain
