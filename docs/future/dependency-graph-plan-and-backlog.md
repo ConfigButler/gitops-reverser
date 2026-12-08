@@ -53,8 +53,9 @@ Tests, each named by its use case:
 - a template holding `{{` only in a quoted value is a template; one without `{{` is static
 - a watch event for a CRD a chart ships in `crds/`, or for an object of a static template, is
   refused, naming the file, with and without a release rendering the chart; the same for an object
-  an ignored file declares, on a live write and on a resync; a document without a namespace matches
-  any namespace
+  an ignored file declares, on a live write and on the first resync of a new `GitTarget`; a
+  document without a namespace matches any namespace; an ignored file declaring an object the
+  `WatchRule` leaves out refuses nothing
 - a write placed under a chart directory is refused
 - a folder holding scripts is accepted by `spec.ignoredFiles` with no commit to the repository; a
   pattern that matches everything is rejected at admission; a pattern over a path the operator
@@ -239,9 +240,10 @@ apart:
 
 A dependency's `condition` or `tags` can disable a whole subchart, and `.helmignore` can leave a
 file out of the chart Helm loads. Neither changes "declared", so a refusal of a second copy may
-name a CRD of a disabled subchart: it refuses more than needed, never less, and the fix is to name
-the chart in `spec.ignoredFiles`. Before any chart file is edited, the tests hold a disabled
-subchart and a file `.helmignore` excludes.
+name a CRD of a disabled subchart: it refuses more than needed, never less. Naming the chart in
+`spec.ignoredFiles` does not help, since the check reads ignored files too; the fix is to leave the
+object out of the `WatchRule`. Before any chart file is edited, the tests hold a disabled subchart
+and a file `.helmignore` excludes.
 
 ### No second copy of a declared object
 
@@ -252,10 +254,22 @@ holds every file, ignored ones included. Without this check the writer writes a 
 object, kustomize refuses a build that declares one object twice, and Flux stops applying the whole
 folder. Deleting the object does not help: the applier recreates it from the other file.
 
+**It fires at adoption, not at the next edit.** A resync plans every object the operator watches,
+from the cluster. An object that is live and watched, and declared only in an ignored file or a
+chart, is planned as a create, and refused. So the first resync of a new `GitTarget` compares what
+the cluster holds with what the folder declares outside the files the writer manages, and the
+`GitTarget` reports every conflict before its first commit. A live edit meets the same check later.
+
+**An object the `WatchRule` leaves out is the team's.** The operator never writes it, so a file that
+declares it, ignored or not, conflicts with nothing. That is the supported way to keep a manifest
+by hand: leave its object out with the `objectSelector`, and name the file in `spec.ignoredFiles`
+if it is not one the operator would read anyway.
+
 For an ignored file the refusal offers the two fixes that match what the team meant: remove the
 pattern, so the operator owns the file, or exclude the object from the `WatchRule` with an
-`objectSelector`, so the team owns it. An ignore pattern hides a file from the operator, never from
-Flux or Argo CD, and never hides the object: the field's description says so.
+`objectSelector`, so the team owns it. For a chart, only the second fixes it. An ignore pattern
+hides a file from the operator, never from Flux or Argo CD, and never hides the object: the field's
+description says so.
 
 A document without a namespace matches any namespace for the same group, kind and name, since Flux's
 `spec.targetNamespace`, Argo CD's destination namespace and a Helm release's namespace all set it.
@@ -436,14 +450,14 @@ Groups in the order above: adoption first, Helm writeback last. In no fixed orde
   requires; an edit keeps the file JSON, with its key order and indent; a new object is written as
   YAML; a Secret in a JSON file is refused, since the writer encrypts Secrets only as `.sops.yaml`.
 - **Jsonnet**, evaluated as Argo CD does, with `.libsonnet` libraries as import inputs.
-- **Refuse ignoring a deployed object:** allow a pattern over a file that declares objects only where
-  no applier deploys it. "No applier deploys this" is hard to prove before an applier is bound, so
-  it ships only with evidence that the cost is worth it.
+- **Refuse ignoring a deployed object the operator does not watch:** the resync check covers every
+  object the operator watches. An ignored file declaring an object an applier deploys but no
+  `WatchRule` watches is harmless to the operator, and refusing it would need proof of what the
+  applier deploys before one is bound. Not planned.
 
 ### Open questions
 
 - Should the first write add `README.md` to a folder the team already owns?
-- How should the operator treat a file in the folder for an object the `WatchRule` excludes?
 
 ## Costs
 

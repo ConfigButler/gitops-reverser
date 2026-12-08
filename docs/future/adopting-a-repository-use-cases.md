@@ -87,13 +87,22 @@ holds manifests, a `scripts/` folder and a `Makefile`.
 ### R4. An object is already declared in a file the operator does not manage
 
 `legacy-old.yaml` declares Pod `default/pod-x`, and `spec.ignoredFiles` holds `legacy-*.yaml`. Or a
-chart's `crds/` holds the CRD `widgets.example.com`. Then the object changes in the cluster.
+chart's `crds/` holds the CRD `widgets.example.com`. The cluster runs the object, and a `WatchRule`
+watches it.
 
-- **Today:** the operator writes `default/pods/pod-x.yaml`. The folder now declares the Pod twice,
+- **Today:** at the first resync, or the next time the object changes, the operator writes
+  `default/pods/pod-x.yaml`. The folder now declares the Pod twice,
   kustomize refuses the build, and Flux stops applying the whole folder. Deleting the object does
   not help: Flux recreates it from the other file.
-- **After #532:** the write is refused before any byte is written, naming both files, and the
-  `GitTarget` says how to fix it ([what a refusal looks like](#what-a-refusal-looks-like)).
+- **After #532:** the first resync of the new `GitTarget` finds it: the resync plans every watched
+  object from the cluster, and this one is declared outside the files the writer manages. The
+  write is refused before any byte is written, naming both files, and the `GitTarget` says how to fix
+  it ([what a refusal looks like](#what-a-refusal-looks-like)). So the conflict shows when the team
+  adopts the folder, not weeks later when someone edits the Pod.
+- **Keeping a manifest by hand:** leave the object out of the `WatchRule` with its
+  `objectSelector`. The operator never writes an object it does not watch, so the file is the
+  team's, and nothing is refused. Ignoring the file alone is not enough: the object is still
+  watched. For a chart's CRD this is the only fix.
 - **The edge:** the check knows a declaration by its group, kind and name. A document without a
   namespace matches the object in any namespace, since an applier may set it. It does not see an
   object a template with `{{` renders.
@@ -152,7 +161,8 @@ refusals of the folder rule, after #532:
 | YAML that holds no manifest | `deployments/dev.yaml: holds no Kubernetes object; remove it, or name it in spec.ignoredFiles` | Remove the file, or list it |
 | A file of an unknown type | `deploy.sh: not a manifest, chart or known file; remove it, or name it in spec.ignoredFiles` | Remove the file, or list it |
 | A `.jsonnet` file | `app.jsonnet: Argo CD evaluates Jsonnet, which the operator cannot model; remove it, or name it in spec.ignoredFiles` | Move it out of the folder, or list it |
-| A second copy | `Pod default/pod-x is declared in legacy-old.yaml, which spec.ignoredFiles names; remove the pattern so the operator owns the file, or leave the object out with the WatchRule's objectSelector` | One of the two |
+| A second copy, in an ignored file | `Pod default/pod-x is declared in legacy-old.yaml, which spec.ignoredFiles names; remove the pattern so the operator owns the file, or leave the object out with the WatchRule's objectSelector` | One of the two |
+| A second copy, in a chart | `CustomResourceDefinition widgets.example.com is declared in chart/crds/widgets.yaml, inside chart chart/; leave it out with the WatchRule's objectSelector` | Leave the object out |
 | A chart at the folder root | `Chart.yaml: Argo CD renders this folder as a Helm chart; point the GitTarget at a folder beside the chart` | Change `spec.path` |
 | A write into a chart | `chart/templates/api.yaml: inside chart chart/, which the operator never writes` | Leave the object out with the `objectSelector` |
 | A pattern over a written path | `default/pods/pod-x.yaml: the operator writes this path, and spec.ignoredFiles entry "default/" hides it` | Narrow the pattern |
