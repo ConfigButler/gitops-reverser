@@ -62,8 +62,8 @@ It is read, rendered, and written through under the rules that hold today:
 | An `envs:` key's value | Its line, edited in place; comments, order and other lines keep their bytes |
 | A `literals:` key's value | Its `KEY=value` item in the kustomization |
 | A new key | The entry's env file when it has exactly one, else its `literals:` when it has some and no env file; otherwise refused, naming the entry |
-| A removed key | Its env line or literal goes; a `files:` key, whose value is a whole file, has nothing to remove, so the render proof refuses it |
-| `binaryData`, anything outside `data` | Nothing: no input holds it, so the render proof refuses it |
+| A removed key | Its env line or literal goes. A removed `files:` key is refused by the planner: its value is the whole file, and there is no line to remove |
+| `binaryData`, anything outside `data` | Refused by the planner, naming the field. A binary `files:` input fills `binaryData`, but the operator writes no binary input; the fields outside `data` come from the kustomization |
 | A delete of the ConfigMap | The entry goes, with the inputs only it reads |
 
 The limits stay:
@@ -101,27 +101,45 @@ generator:apps/site|ConfigMap||site ──produces──▶ rendered:<every root
    declaration frag draws it and its input edges (`kustomizationReads` in
    [sources.go](../../internal/depgraph/sources.go)), one `reads` edge per input file, the evidence
    naming the field and the key. The render frag draws `generator → rendered` for every object
-   kustomize says the generator made (`GeneratedBy`), matched to its entry with the analyzer's own
-   rule (`generatorEntryFor`, exported), never a second one. An object no single entry explains
-   keeps today's `build → rendered` edge alone.
-2. **An input reaches the build only when it can change more than its object.** With the hash off
+   kustomize says the generator made (`GeneratedBy`) whose entry the render proves.
+2. **Attribution is proven, or the object keeps the build edge.** Kustomize names the
+   kustomization and the builtin that generated an object, never the entry, so the entry is found
+   by name, and the name proves it only when it allows no other entry. Two rules prove it: the
+   kustomization holds one `create` entry of that kind, or no transformation that may rename
+   touched the object (a prefix, a suffix, a patch, a replacement, a plugin) and exactly one entry's
+   name, with its hash suffix when the hash is on, is the rendered name. With entries `site` and
+   `prod-site` under `namePrefix: prod-`, the object `prod-site` comes from `site`; a match by
+   rendered name alone picks `prod-site`. The analyzer's matcher (`generatorEntryFor`) takes this
+   rule and is exported, so the writer and the graph share one rule. An object the rule does not
+   prove keeps today's `build → rendered` edge alone, and the inputs of its kustomization's entries
+   keep their edge to the build.
+3. **An input reaches the build only when it can change more than its object.** With the hash off
    and `behavior` create, a value edit changes the generated object and nothing else, unless a build
    on the way has a cross-object feature (`replacements`, `vars`, a plugin: `chainOf`, as
    `routeFile` draws for a document). So the input's edge goes to the generator only, and the
    generator draws `may-influence` to each such build. With the hash on, or `behavior` merge or
    replace, the input keeps its edge to the build as well: a rename rewrites every reference. A
-   gap stays an answer (rule 6): an entry whose sources do not parse keeps the build edge.
-3. **Reads are unchanged.** `ReadScope`, `RenderRootsReading` and the fan-in check read kustomize's
+   gap stays an answer (rule 6): an entry whose sources do not parse keeps the build edge. This is
+   less propagation, not less rendering: the build recorded reading the input, so an input edit
+   still renders the build again; what it saves is re-checking the build's other objects and what
+   depends on them.
+4. **A build that fails gives the broad answer back.** An input edit can break the build however
+   valid the declaration: a key that `envs:` and `literals:` both supply fails kustomize
+   (`illegally repeats the key`). The failure's gap is at the build, which a precise input no longer
+   reaches. So a build that fails draws every generator input it recorded reading as a read of the
+   build, and both the commit that breaks it and the one that repairs it reach the gap through the
+   graph of the side where it fails.
+5. **Reads are unchanged.** `ReadScope`, `RenderRootsReading` and the fan-in check read kustomize's
    recorded and declared reads, not edges, so they count an input's readers as today.
-4. **Two queries.** `GeneratorInputs(dir)` lists every input of every generator under a folder,
+6. **Two queries.** `GeneratorInputs(dir)` lists every input of every generator under a folder,
    with its kustomization, entry, field and key: the registration the writer asks before it applies
    the ignore patterns. `ReadersOf(file)` lists who reads a file and how (a resource, a patch, a
    generator entry, a release's values file): it replaces `inputUseCounts` and
    `GeneratedObject.SharedInputs` in the analyzer, which count the same thing on their own (rule 1).
-5. **The graph knows no ignore pattern.** It holds every file, ignored or not, and draws the
+7. **The graph knows no ignore pattern.** It holds every file, ignored or not, and draws the
    `GitTarget` from its kustomizations only (`target` in
    [routing.go](../../internal/depgraph/routing.go)). The rule above is the writer's.
-6. **The explorer and the Mermaid pages draw the new kind**
+8. **The explorer and the Mermaid pages draw the new kind**
    ([depgraph-explorer](../../cmd/depgraph-explorer/README.md)), so a team sees which file fills
    which ConfigMap. The node table of [Spike 2.0](spike-2-0-dependency-graph.md#what-the-graph-is)
    gains the row.
@@ -133,8 +151,11 @@ generator:apps/site|ConfigMap||site ──produces──▶ rendered:<every root
    `IgnoreMatcher`, which never matches an input, as it never matches an operator file today
    (`MatchingPattern`, `Describe`). Every caller then agrees from one place: the walk
    (`ClassifyEntryIn`), the store's builds (`treeView.builds`), the shadowing check and the
-   second-copy check. An input under an ignored directory is read by path, since the walk does not
-   descend the directory. The matcher is relative to `spec.path` and the render scope to its anchor
+   second-copy check. The exemption follows the file's effective role, not the raw input set: a
+   file a kustomization also lists under `resources:` stays a resource, so a pattern over it still
+   refuses the build. The graph keeps every read relationship; the writer subtracts the resources.
+   An input under an ignored directory is read by path, since the walk does not descend the
+   directory. The matcher is relative to `spec.path` and the render scope to its anchor
    ([render_scope.go](../../internal/git/render_scope.go)): one test per coordinate.
 2. **The onboarding scan agrees.** The CLI walks a checkout without a graph
    ([analyzer.go](../../internal/manifestanalyzer/analyzer.go)), so `AttachGeneratorInputs` keeps
@@ -165,12 +186,19 @@ The graph, held by its own tests ([the tests that decide a change](../spec/depen
     second the ConfigMap alone
   - an input is deleted: the build breaks, and the commit says so
   - an input named `docs/guide.md`: the graph draws it like any other file
+  - entries `site` and `prod-site` under `namePrefix: prod-`: an edit of `site`'s input changes
+    `prod-site`, never `prod-prod-site`; the rendered names do not prove the entries, so both keep
+    the build edge
+  - an input edit that makes `envs:` repeat a key of `literals:`, then its repair: the first commit
+    breaks the build and reaches its gap, with the sibling Deployment among the changed outputs;
+    the second reaches the gap of the graph before and renders every object again
   - the existing `overlay-generator-merges-into-the-base` and `env-file-renames-the-configmap` keep
     passing unchanged: merge and hash keep the build edge
 - **Generated structures:** `treeGen` gains `files:` and `envs:` inputs, the hash on or off at
   random, and commits that edit them, so equality and coverage run over every combination.
 - **Faults**, each caught by a test: an input that reaches nothing; a hashed entry drawn as precise;
-  a generator node that misses a root which renders it.
+  a generator node that misses a root which renders it; an object matched by its rendered name
+  alone; a failed build that keeps the precise edges.
 - **Queries:** `GeneratorInputs` names every input with its key and entry, and agrees with
   `AttachGeneratorInputs` over the layout corpus; `ReadersOf` names an input two entries read, and
   one a release also names as a values file.
@@ -190,6 +218,8 @@ The writer ([generator_write_test.go](../../internal/git/generator_write_test.go
 - a Markdown file nothing reads, beside the input, stays ignored; with `!*.md`, it refuses the folder
   as today
 - a `resources:` file a pattern matches still refuses the build, naming the pattern
+- one file listed under both `files:` and `resources:`, which a pattern matches: it stays a
+  resource, and the build is refused, naming the pattern
 - an input inside a chart, outside `spec.path`, or read by two render roots: read, and a live edit
   that would change it is refused, naming the file and why
 - a YAML input that holds a Kubernetes object is not read as a second copy
