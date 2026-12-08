@@ -3,6 +3,8 @@
 package e2e
 
 import (
+	"time"
+
 	"fmt"
 	"path"
 	"slices"
@@ -47,6 +49,22 @@ func pullLatestRepoState(g Gomega, checkoutDir string) {
 func remoteBranchHead(g Gomega, checkoutDir string) string {
 	GinkgoHelper()
 	return remoteBranchHeadOf(g, checkoutDir, "main")
+}
+
+// settledRemoteHead is main's head on the remote once it has stopped moving: the same SHA on two
+// reads several seconds apart. A spec that counts the commits after a base reads the base here, so a
+// commit still on its way, such as a first resync's, is not counted as the spec's own.
+func settledRemoteHead(checkoutDir string) string {
+	GinkgoHelper()
+	var head string
+	Eventually(func(g Gomega) {
+		first := remoteBranchHead(g, checkoutDir)
+		g.Expect(first).NotTo(BeEmpty(), "main exists")
+		time.Sleep(5 * time.Second)
+		g.Expect(remoteBranchHead(g, checkoutDir)).To(Equal(first), "the branch is still moving")
+		head = first
+	}, 90*time.Second, time.Second).Should(Succeed())
+	return head
 }
 
 // remoteBranchHeadOf is remoteBranchHead for any branch: the SHA at its tip on the remote, or ""
