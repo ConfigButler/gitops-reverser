@@ -1,0 +1,35 @@
+An images: entry renames a generated object through a configured field spec
+A configurations: file lists metadata/name of a ConfigMap among the paths images: entries rewrite,
+so the entry site with newName prod-site renames the ConfigMap site to prod-site. The entry
+prod-site, in namespace other, renders prod-site as well. The rendered name no longer proves an
+entry: an edit of site's input changes the prod-site with no namespace, and the graph credits
+neither entry with it.
+-- expect --
+changed: rendered:app|ConfigMap||prod-site
+unchanged: rendered:app|ConfigMap|other|prod-site
+fallback: no
+-- app/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+configurations: [names.yaml]
+images:
+- name: site
+  newName: prod-site
+configMapGenerator:
+- name: site
+  files: [site.conf]
+- name: prod-site
+  namespace: other
+  files: [prod-site.conf]
+generatorOptions:
+  disableNameSuffixHash: true
+-- app/names.yaml --
+images:
+- path: metadata/name
+  kind: ConfigMap
+-- app/site.conf --
+listen 80
+-- app/prod-site.conf --
+listen 443
+-- commit: app/site.conf --
+listen 8080

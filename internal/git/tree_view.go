@@ -223,10 +223,11 @@ func linkAboveError(base, link string) error {
 // spec.ignoredFiles, relative to base.
 //
 // The folder's generator inputs (generatorInputs) are registered with the matcher before anything is
-// classified, so no pattern hides one, and one under an ignored directory is read by its path.
+// classified, so no pattern hides one, and one under an ignored directory is read by its path. A
+// kustomization the scan itself leaves out registers none.
 func (v *treeView) scanSubtree(base string, ignored []string) (manifestanalyzer.FolderScan, error) {
 	ignore, ignoreIssues := manifestanalyzer.ParseIgnorePatterns(ignored)
-	ignore = ignore.WithInputs(v.generatorInputs(base))
+	ignore = ignore.WithInputs(v.generatorInputs(base, ignore))
 	scan := manifestanalyzer.FolderScan{Ignore: ignore, IgnoreIssues: ignoreIssues}
 	entries := v.graph.FilesUnder(base)
 	for p := range v.links {
@@ -265,10 +266,15 @@ func (v *treeView) scanSubtree(base string, ignored []string) (manifestanalyzer.
 // at or under base reads inside base (depgraph.Graph.GeneratorInputs): the kustomization registers
 // them as used. A file a build also reads under another field, such as a resources: entry or a patch,
 // keeps that role and is not among them: a pattern over a resource still refuses its build.
-func (v *treeView) generatorInputs(base string) []string {
+//
+// Only a kustomization the scan reads registers its inputs. One the patterns leave out, such as
+// examples/kustomization.yaml under an ignored examples/, is no build of the folder: its inputs
+// stay what the patterns make them, so an ignored example reading a Markdown file refuses nothing.
+func (v *treeView) generatorInputs(base string, ignore *manifestanalyzer.IgnoreMatcher) []string {
 	var out []string
 	for _, in := range v.graph.GeneratorInputs(base) {
-		if in.Kind != "ConfigMap" || !pathWithin(in.File, base) || readByABuild(v.graph, in.File) {
+		if in.Kind != "ConfigMap" || !pathWithin(in.File, base) || readByABuild(v.graph, in.File) ||
+			v.scanLeavesOut(relUnder(base, in.Kustomization), ignore) != "" {
 			continue
 		}
 		out = append(out, relUnder(base, in.File))

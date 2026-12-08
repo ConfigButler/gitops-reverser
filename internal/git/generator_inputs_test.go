@@ -240,6 +240,22 @@ func TestNewWriteBatch_AResourceAGeneratorAlsoReadsStillRefusesUnderAPattern(t *
 		`app/settings.yaml, which spec.ignoredFiles entry "settings.yaml" excludes`)
 }
 
+// A kustomization under an ignored directory is no build of the folder, so the files its generator
+// reads stay ignored with it: an examples/ folder the patterns leave out refuses nothing, though its
+// kustomization reads a Markdown file.
+func TestScanRenderScope_AGeneratorUnderAnIgnoredDirectoryRegistersNoInput(t *testing.T) {
+	files := withFiles(siteFiles("app"), "app/examples/kustomization.yaml",
+		"configMapGenerator:\n- name: example\n  files: [guide.md]\n")
+	files = withFiles(files, "app/examples/guide.md", "# An example\n")
+	scoped, err := scanRenderScope(viewOfFiles(files), "app", []string{"config/", "examples/"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"config/site.env", "docs/guide.md", "nginx.conf"}, inputPaths(scoped.scan))
+	assert.Empty(t, scoped.scan.Foreign)
+	batch := newWriteBatch(t.Context(), newContentWriter(types.SensitiveResourcePolicy{}), nil, scoped,
+		batchTarget{})
+	require.NoError(t, batch.refusal())
+}
+
 // The matcher is relative to spec.path, the scan to the render anchor: a GitTarget on an overlay that
 // reads a base outside it registers its own generator's Markdown input in spec.path coordinates.
 func TestScanRenderScope_AnOverlayReadingABaseRegistersItsInputsInItsOwnCoordinates(t *testing.T) {
@@ -428,6 +444,7 @@ func TestPlanFlush_AFileThatIsAResourceAndAnInputRefusesAnEditOfEither(t *testin
 				corpusMapper(), tc.event)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.other, "the refusal names the object the edit would also change")
+			assert.NotContains(t, err.Error(), "refused at :", "a refusal with no path names none")
 			assert.Equal(t, doc, treeBytes(t, root)["settings.yaml"])
 		})
 	}
