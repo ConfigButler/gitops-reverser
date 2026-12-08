@@ -239,7 +239,61 @@ type RepoReportStatus struct {
 	Generator  Generator   `json:"generator"`
 	Candidates []Candidate `json:"candidates"`
 	Summary    RepoSummary `json:"summary"`
+	// Charts are the Helm charts the repository holds, sorted by directory. The operator never
+	// writes a chart's files; this is what it read from them.
+	Charts []Chart `json:"charts,omitempty"`
 }
+
+// Chart is one Helm chart: a directory holding a Chart.yaml that parses with apiVersion, name and
+// version. A subchart is a chart of its own.
+type Chart struct {
+	// Dir is the chart's directory, relative to the scanned root.
+	Dir     string `json:"dir"`
+	Name    string `json:"name"`
+	Version string `json:"version"`
+	// Files are the chart's files, sorted, a subchart's excluded.
+	Files []ChartFile `json:"files"`
+	// ValuesKeys are the top-level keys the chart's values.yaml sets, sorted.
+	ValuesKeys []string `json:"valuesKeys,omitempty"`
+	// HasSchema says whether the chart has a values.schema.json that parses.
+	HasSchema bool `json:"hasSchema"`
+	// Problems are the chart files that did not parse, each with why. They are reported, never
+	// refused: the operator does not use these files.
+	Problems []string `json:"problems,omitempty"`
+}
+
+// ChartFile is one file of a chart.
+type ChartFile struct {
+	// Path is the file's path relative to the scanned root.
+	Path string `json:"path"`
+	// Role is what the file is to Helm, by its path.
+	Role ChartFileRole `json:"role"`
+	// Templated says whether a template holds "{{". Helm interprets every "{{", so a template
+	// without one renders as written. Set only for a template.
+	Templated bool `json:"templated,omitempty"`
+}
+
+// ChartFileRole is what one file of a chart is, by its path.
+type ChartFileRole string
+
+const (
+	// ChartRoleMetadata is Chart.yaml or Chart.lock.
+	ChartRoleMetadata ChartFileRole = "metadata"
+	// ChartRoleValues is the chart's values.yaml.
+	ChartRoleValues ChartFileRole = "values"
+	// ChartRoleSchema is values.schema.json.
+	ChartRoleSchema ChartFileRole = "schema"
+	// ChartRoleCRD is a file under crds/, which Helm installs without rendering.
+	ChartRoleCRD ChartFileRole = "crd"
+	// ChartRoleTemplate is a file under templates/ that Helm renders.
+	ChartRoleTemplate ChartFileRole = "template"
+	// ChartRoleHelper is a templates/_*.tpl helper or templates/NOTES.txt.
+	ChartRoleHelper ChartFileRole = "helper"
+	// ChartRolePackagedSubchart is a charts/*.tgz archive.
+	ChartRolePackagedSubchart ChartFileRole = "packaged-subchart"
+	// ChartRoleOther is any other file of the chart.
+	ChartRoleOther ChartFileRole = "other"
+)
 
 // ScanRepo walks a whole repository and enumerates the folders that could become
 // GitTargets, classifying each one's layout and reporting why a folder is refused. It is
@@ -304,6 +358,21 @@ func repoReportFrom(rep internalanalyzer.RepoReport) RepoReport {
 	}
 	for _, cand := range rep.Candidates {
 		out.Status.Candidates = append(out.Status.Candidates, candidateFrom(cand))
+	}
+	for _, chart := range rep.Charts {
+		out.Status.Charts = append(out.Status.Charts, chartFrom(chart))
+	}
+	return out
+}
+
+func chartFrom(chart internalanalyzer.ChartScan) Chart {
+	out := Chart{
+		Dir: chart.Dir, Name: chart.Name, Version: chart.Version,
+		Files:      make([]ChartFile, 0, len(chart.Files)),
+		ValuesKeys: chart.ValuesKeys, HasSchema: chart.HasSchema, Problems: chart.Problems,
+	}
+	for _, f := range chart.Files {
+		out.Files = append(out.Files, ChartFile{Path: f.Path, Role: ChartFileRole(f.Role), Templated: f.Templated})
 	}
 	return out
 }
