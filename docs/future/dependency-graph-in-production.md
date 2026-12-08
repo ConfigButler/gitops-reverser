@@ -1,12 +1,11 @@
 # The dependency graph in production
 
-Status, 2026-12-08: steps 1 to 6 are built in one pull request (#529), and CI is green on it.
-Step 7 (#530, stacked on #529) fixes the five defects found in them since: three let a window stay
-open or an applier's write through where it should not, and two refused or misjudged a `GitTarget`
-that works. Each fix has a test named by its use case that fails without it, and CI is green on it
-([before the release](#before-the-release)). Step 8 takes the correctness follow-ups; the rest of
-[after the merge](#after-the-merge) is cost and precision.
-[Before the merge](#before-the-merge) records what #529 itself fixed.
+Status, 2026-12-08: steps 0 to 7 are merged. Steps 1 to 6 went in as one pull request (#529), and
+step 7 (#530) fixed the five defects found in them after it was built: three let a window stay open
+or an applier's write through where it should not, and two refused or misjudged a `GitTarget` that
+works ([the defects step 7 fixed](#the-defects-step-7-fixed)). Step 8, on `helm-chart-recognition`,
+takes the two correctness follow-ups and recognizes Helm charts in a `GitTarget`'s folder
+([next](#next)). The rest is cost and precision.
 
 The package is [internal/depgraph](../../internal/depgraph/graph.go). Its API, rules and evidence
 are described in [Spike 2.0](spike-2-0-dependency-graph.md), and its costs in
@@ -38,23 +37,23 @@ graph. An observation a decision needs becomes an input to the graph.
 | Step | What the graph decides | State |
 | --- | --- | --- |
 | 0 | Nothing yet: the graph updates by pieces | Merged (#523) |
-| 1 | The writer's reads, the store's builds, fan-in | Built |
-| 2 | Which roots verification compares | Built |
-| 3 | Which windows depend on each other | Built |
-| 4 | Which deployers an applier binds | Built |
-| 5 | Which windows and appliers an incoming commit reaches | Built |
-| 6 | What a deployer substitutes, for the token fence | Built |
-| 7 | Nothing new: five defects of steps 3 to 6, and their siblings | Built (#530), stacked on #529 |
-| 8 | Nothing new: the correctness follow-ups | Planned, after step 7 |
+| 1 | The writer's reads, the store's builds, fan-in | Merged (#529) |
+| 2 | Which roots verification compares | Merged (#529) |
+| 3 | Which windows depend on each other | Merged (#529) |
+| 4 | Which deployers an applier binds | Merged (#529) |
+| 5 | Which windows and appliers an incoming commit reaches | Merged (#529) |
+| 6 | What a deployer substitutes, for the token fence | Merged (#529) |
+| 7 | Nothing new: five defects of steps 3 to 6, and their siblings | Merged (#530) |
+| 8 | Which objects the folder already declares outside the files the writer manages | Being built |
 
-Steps 1 to 6 are one pull request (#529). Steps 7 and 8 are one pull request each.
+Steps 1 to 6 are one pull request (#529). Steps 7 and 8 are one pull request each. The next release
+waits for step 8.
 
-## Before the release
+## The defects step 7 fixed
 
 Step 7 (#530) fixed five defects found in steps 3 to 6 after #529 was built. Each was one instance
 of a kind of mistake, so each fix also checked the code for the others, and each has a test named by
-its use case that fails without the fix. Nothing is released from #529, so it can merge without
-them; the next release waits for #530.
+its use case that fails without the fix.
 
 | # | Defect | What went wrong | Fixed in |
 | --- | --- | --- | --- |
@@ -133,7 +132,7 @@ commit outside its folder spared a window it then overwrote, and no flush follow
   released applier keeps its path and no split was needed. The apply window and `AppliesFolder` do
   not read `Held`. `takeReasons` now leaves a `ForeignCommit` pending for a released applier on every
   move; its request fails before it operates (`claimInControl`), as it did before for a move that
-  reached it ([after the merge](#after-the-merge)).
+  reached it ([next](#next)).
 - **Tests.** `TestIncoming_APushOutsideTheFolderOfAnApplierItsClaimReleasedClosesItsWindow`, which
   also spares the next window once the claim holds the applier again. Scenario
   `applier-bindings/applier-released-by-its-claim-keeps-its-path`.
@@ -186,7 +185,9 @@ close order. The incoming-commits model passes at
 publication finds closes all 528 windows it must, 51 of them pruned. `task test-models-deep` ran both
 in 70 minutes.
 
-## Before the merge
+## What review of steps 3 to 6 fixed
+
+These were found while #529 was open, and fixed in it.
 
 ### Windows and appliers
 
@@ -297,9 +298,10 @@ hand found these, each now fixed and pinned by a test:
   integers compare as integers, and an integer and a float compare only up to 2^53, past which a
   float64 cannot tell adjacent integers apart.
 
-## After the merge
+## Next
 
-Step 8, one pull request after step 7, takes the two follow-ups where a commit can be wrong:
+Step 8, one pull request on `helm-chart-recognition`, takes the two follow-ups where a commit can be
+wrong, and the chart recognition the second one makes safe to ship:
 
 - **A no-op edit committed over a commit from outside.** This is older than #529. The worker
   refuses to replay a write that changes nothing onto a newer remote commit, but a write decided
@@ -307,12 +309,18 @@ Step 8, one pull request after step 7, takes the two follow-ups where a commit c
   the push. The worker's reference model mirrors this behavior today, which records the bug but
   does not show it is safe. Fix it, move the reference model to the intended behavior, and keep a
   regression case.
-- **An ignored file that declares an object the operator writes.** `.gittargetignore` hides a file
-  from the writer, not from Flux or Argo CD. When an ignored YAML file declares an object the
-  operator then writes, the writer writes a second file for it, and a folder Flux generates a
-  kustomization for no longer builds: kustomize refuses one object declared twice. The graph holds
-  the ignored file's documents, so the writer can refuse such a write and name both files. Whether
-  `.gittargetignore` stays as it is decides the shape of this fix.
+- **An object the folder already declares in a file the writer does not manage.**
+  `.gittargetignore` hides a file from the writer, not from Flux or Argo CD. When an ignored YAML
+  file declares an object the operator then writes, the writer writes a second file for it, and a
+  folder Flux generates a kustomization for no longer builds: kustomize refuses one object declared
+  twice. The graph holds the ignored file's documents (`ObjectsNamed`), so the writer refuses such a
+  write and names both files. The same check covers a chart's CRDs and static templates.
+- **Helm charts in a `GitTarget`'s folder are recognized.** Every YAML file is checked for a
+  `Chart.yaml` above it, and each chart file for `{{`: a file without one renders as written. Chart
+  files are accepted and never written, so a folder holding a chart is no longer refused. The design
+  and its tests are in [files the operator does not manage](gittargetignore-keep-or-drop.md); the
+  move from `.gittargetignore` to `spec.ignoredFiles` is the pull request after this one, and does
+  not change the check.
 
 The rest is precision and cost, in no fixed order:
 
@@ -393,10 +401,9 @@ The rest is precision and cost, in no fixed order:
    inputs change: Git alone for steps 1 and 2, the cluster for steps 3 to 6. Kept apart, every fix
    to the first had to be merged into the second, and the second was too large for the review bot
    to read on its own either; one pull request merges both halves together.
-10. **Later steps stack, one pull request each.** #529 holds more than a review can read again, so
-    step 7 is not folded into it: its fixes touch six files across the worker and the graph, and
-    each deserves a review of its own. Once step 7 is stacked on #529, #529 changes no more; a
-    finding in it goes into step 7. The next release waits for step 7, not for #529's merge.
+10. **Later steps are one pull request each.** #529 held more than a review can read again, so
+    step 7 was not folded into it: its fixes touch six files across the worker and the graph, and
+    each deserved a review of its own. Step 8 goes on main the same way.
 
 ## The graph in the worker
 
@@ -480,7 +487,7 @@ faults are caught.
 
 ### Step 1: the worker owns the graph, and the writer reads through it
 
-Built.
+Merged (#529).
 
 Delivered:
 
@@ -543,7 +550,7 @@ through a symlink or names a remote base is refused by the failing build, not by
 
 ### Step 2: verification through `Settle`
 
-Built. Two choices go past the specification below:
+Merged (#529). Two choices go past the specification below:
 
 - **Every checked intent, not only a governed one, brings its roots.** A root that renders an
   object any intent with a desired object or a removal names is compared. An ungoverned write is
@@ -594,7 +601,7 @@ the unchanged render.
 
 ### Step 3: window admission from the graph
 
-Built.
+Merged (#529).
 
 Delivered:
 
@@ -658,7 +665,7 @@ repository ([measurements](spike/dependency-graph-performance.md#window-admissio
 
 ### Step 4: the applier binding is checked
 
-Built.
+Merged (#529).
 
 Delivered:
 
@@ -696,7 +703,7 @@ and in `flux-bootstrap` for a source two clusters declare differently. Five faul
 
 ### Step 5: incoming commits and appliers
 
-Built. The review's findings are fixed ([before the merge](#windows-and-appliers)).
+Merged (#529). The review's findings are fixed ([what review fixed](#windows-and-appliers)).
 
 Delivered:
 
@@ -721,7 +728,7 @@ Delivered:
   reset of the checkout (`recheckSpared`).
 - **The apply window guards every unpublished edit**, of every `GitTarget` in the applier's
   clusters: the applier applies what its source holds when it reconciles, which can be newer than
-  the tip the flush checked ([before the merge](#windows-and-appliers)).
+  the tip the flush checked ([what review fixed](#windows-and-appliers)).
 - **A cost found by the measurement:** step 4 looked every observed applier up in the whole list, at
   every update and every binding. The appliers are now indexed by key once per update (332 ms to
   8.5 ms for a candidate at 2,222 appliers).
@@ -792,7 +799,7 @@ Gate, met:
 
 ### Step 6: substitution from the graph
 
-Built.
+Merged (#529).
 
 Delivered:
 
@@ -822,16 +829,22 @@ The gate covered live writes only: a resync plans without the applier
 
 ### Step 7: the defects of steps 3 to 6
 
-Built in #530, stacked on #529. The five defects, their fixes, the siblings each fix checked, their
-tests and the gate are in [before the release](#before-the-release). Every one was a case the earlier
+Merged (#530). The five defects, their fixes, the siblings each fix checked, their tests and the
+gate are in [the defects step 7 fixed](#the-defects-step-7-fixed). Every one was a case the earlier
 gates did not draw: a `GitTarget` a higher root includes, two clusters on one branch, an applier its
 claim has released, a resync of a substituted folder, and two observed appliers of one name. The
 models now draw the first two shapes, so the next change to these rules is checked against them.
 
-### Step 8: the correctness follow-ups
+### Step 8: the correctness follow-ups, and charts
 
-Planned, after step 7: the no-op edit committed over a commit from outside, and the ignored file
-that declares an object the operator writes ([after the merge](#after-the-merge)).
+Being built on `helm-chart-recognition`: the no-op edit committed over a commit from outside, the
+refusal of a second copy of an object the folder declares in an ignored file or a chart, and the
+recognition of charts in a `GitTarget`'s folder ([next](#next)).
+
+Gate: each follow-up has a test named by its use case that fails without its fix; the worker's
+reference model moves to the intended behavior for the no-op edit; a folder holding a chart beside
+its manifests is accepted, and the corpus report shows the chart refusals gone; a CRD a chart ships,
+or an object an ignored file declares, is refused on a live write and on a resync.
 
 ## Tests that decide a step
 
@@ -850,7 +863,7 @@ that declares an object the operator writes ([after the merge](#after-the-merge)
   step 7 was a shape no model drew; a fix adds its shape to a model, or says why a described case
   is enough.
 - **The worker's reference model.** Decides dependence in its own terms. Where it mirrors a known
-  bug, the bug is listed [after the merge](#after-the-merge), not taken as safe. From step 7 its two
+  bug, the bug is listed under [next](#next), not taken as safe. From step 7 its two
   `GitTarget`s watch two clusters on half its two-target seeds.
 - **Faults.** Every rule has a fault the tests catch.
 - **Flatness.** Count-based and deterministic: the work an isolated edit does does not grow with the
@@ -861,7 +874,7 @@ that declares an object the operator writes ([after the merge](#after-the-merge)
 
 ## What went
 
-Lines removed from production code, as the branches hold them:
+Lines removed from production code, as main holds them:
 
 | Code | Lines removed | Step |
 | --- | --- | --- |
