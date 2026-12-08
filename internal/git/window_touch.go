@@ -544,7 +544,12 @@ func objectNodes(g *depgraph.Graph, base string, e Event) []string {
 	kind, ns, name := qualifiedKind(e.Object.GetAPIVersion(), e.Object.GetKind()), e.Object.GetNamespace(),
 		e.Object.GetName()
 	var out []string
-	for _, id := range g.ObjectsNamed(e.Object.GetKind(), name) {
+	seen := map[string]struct{}{}
+	for _, id := range append(g.ObjectsNamed(e.Object.GetKind(), name), g.TargetBuildObjects(base)...) {
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
 		scope, nk, nns, nname, ok := objectIdentity(id)
 		if ok && nk == kind && nname == name && (nns == "" || nns == ns) && pathWithin(scope, base) {
 			out = append(out, id)

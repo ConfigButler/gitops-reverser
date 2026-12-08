@@ -96,16 +96,28 @@ func graphModelTree(pin string) plannedTree {
 var modelTargets = []pairTarget{frontendBaseTarget, frontendOverlayTarget, webTarget, teamATarget, teamBTarget}
 
 // modelScenario is one drawn situation: a tree, windows, and the arrival order of their writes.
+// With clusterRoot, clusters/prod includes the production overlay, which is then no root of the
+// tree, though its GitTarget's writer builds it on its own.
 type modelScenario struct {
-	seed    uint64
-	pin     string
-	windows []pairWindow
-	queue   []queueStep
+	seed        uint64
+	pin         string
+	clusterRoot bool
+	windows     []pairWindow
+	queue       []queueStep
+}
+
+// tree is the tree the scenario starts from.
+func (s modelScenario) tree() plannedTree {
+	tree := graphModelTree(s.pin)
+	if s.clusterRoot {
+		tree["clusters/prod/kustomization.yaml"] = []byte(clusterRootOverOverlay)
+	}
+	return tree
 }
 
 func (s modelScenario) String() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "seed %d, overlay pin %q:", s.seed, s.pin)
+	fmt.Fprintf(&b, "seed %d, overlay pin %q, cluster root %t:", s.seed, s.pin, s.clusterRoot)
 	for i, w := range s.windows {
 		fmt.Fprintf(&b, " [%d %s:", i, w.name)
 		for _, e := range w.events {
@@ -140,6 +152,38 @@ func drawScenario(seed uint64) modelScenario {
 		s.windows = append(s.windows, w)
 	}
 	s.queue = interleave(r, s.windows)
+	return s
+}
+
+// drawCompositionScenario is drawScenario, for the composition model: on odd seeds its tree has a
+// cluster root over the overlay, and one seed in eight is scripted (lostIntentUnderAClusterRoot).
+// Both follow the seed, not a draw, so every seed draws the windows it drew before.
+func drawCompositionScenario(seed uint64) modelScenario {
+	s := drawScenario(seed)
+	s.clusterRoot = seed%2 == 1
+	if seed%8 == 1 {
+		s = lostIntentUnderAClusterRoot(s)
+	}
+	return s
+}
+
+// lostIntentUnderAClusterRoot scripts the scenario so its first two windows are a base edit and an
+// overlay write that relies on the base's tag, under a cluster root that includes the overlay: the
+// pair depends, through the overlay's own build, which no root of the tree is. Drawn freely, the
+// shape is two writes of the alphabet in many under one of two pins, and a run of the default
+// scenario count would seldom meet it, so one scenario in eight is this shape, and the floor holds
+// at every count.
+func lostIntentUnderAClusterRoot(s modelScenario) modelScenario {
+	s.pin, s.clusterRoot = "", true
+	for _, m := range modelAlphabet() {
+		switch m.name {
+		case "base 6.5.0":
+			s.windows[0] = pairWindow{name: "w0 " + m.name, target: m.target, events: []Event{m.event}}
+		case "overlay 6.3.0":
+			s.windows[1] = pairWindow{name: "w1 " + m.name, target: m.target, events: []Event{m.event}}
+		}
+	}
+	s.queue = interleave(rand.New(rand.NewPCG(s.seed, 0xc1)), s.windows)
 	return s
 }
 
@@ -178,8 +222,11 @@ func subQueue(queue []queueStep, windows []int) []queueStep {
 type modelStats struct {
 	scenarios, refusedWindows                      int
 	pairs, skipped, checkedDependent, checkedIndep int
-	sets, setsComposed                             int
-	incoming, incomingSkipped                      int
+	// dependentUnderClusterRoot counts the pairs the reference calls dependent in a tree whose cluster
+	// root includes the overlay.
+	dependentUnderClusterRoot int
+	sets, setsComposed        int
+	incoming, incomingSkipped int
 }
 
 func modelScenarioCount(t *testing.T) int {
@@ -201,9 +248,9 @@ func TestWindowPairGraph_SkippedWindowsComposeInEveryOrder(t *testing.T) {
 	}
 	var stats modelStats
 	for seed := range uint64(modelScenarioCount(t)) {
-		s := drawScenario(seed)
+		s := drawCompositionScenario(seed)
 		h := newPairHarness(t, modelTargets...)
-		base := graphModelTree(s.pin)
+		base := s.tree()
 		s = h.withoutRefusedWindows(base, s, &stats)
 		if len(s.windows) < 2 {
 			continue
@@ -220,6 +267,8 @@ func TestWindowPairGraph_SkippedWindowsComposeInEveryOrder(t *testing.T) {
 		stats.checkedIndep, stats.sets, stats.setsComposed, stats.incoming, stats.incomingSkipped)
 	assert.Positive(t, stats.skipped, "the model must exercise skips, or it checks nothing")
 	assert.Positive(t, stats.sets, "the model must reach a set of three windows the graph skips")
+	assert.Positive(t, stats.dependentUnderClusterRoot,
+		"the model must reach a dependent pair under a cluster root that includes the overlay")
 }
 
 // withoutRefusedWindows drops a window whose writes the writer refuses even alone: neither order
@@ -234,7 +283,8 @@ func (h pairHarness) withoutRefusedWindows(base plannedTree, s modelScenario, st
 		}
 		keep = append(keep, i)
 	}
-	out := modelScenario{seed: s.seed, pin: s.pin, queue: subQueue(s.queue, keep)}
+	out := s
+	out.windows, out.queue = nil, subQueue(s.queue, keep)
 	for _, i := range keep {
 		out.windows = append(out.windows, s.windows[i])
 	}
@@ -258,6 +308,9 @@ func (h pairHarness) modelPairs(base plannedTree, s modelScenario, stats *modelS
 				stats.checkedIndep++
 			default:
 				stats.checkedDependent++
+			}
+			if s.clusterRoot && !ref.independent() {
+				stats.dependentUnderClusterRoot++
 			}
 			assert.True(h.t, need || ref.independent(),
 				"the graph skips a pair the reference calls dependent: windows %d and %d of %s (%v; %v)",

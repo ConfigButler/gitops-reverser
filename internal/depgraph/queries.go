@@ -54,15 +54,12 @@ func (g *Graph) ReadScope(target string) Answer {
 	}
 	files := map[string]struct{}{}
 	var unknown []Gap
-	for _, root := range g.roots() {
-		if !pathWithin(root, t.Path) {
-			continue
-		}
-		r := g.renderOf(root)
+	for _, dir := range g.buildsOfTarget(t.Path) {
+		r := g.renderOf(dir)
 		for _, f := range r.reads.Files {
 			files[f] = struct{}{}
 		}
-		unknown = append(unknown, g.buildGaps(root)...)
+		unknown = append(unknown, g.buildGaps(dir)...)
 	}
 	if fault(faultEveryGapUnknown) {
 		unknown = g.Gaps()
@@ -260,6 +257,39 @@ func (g *Graph) buildGaps(root string) []Gap {
 
 // roots are the render targets: the builds kustomize is invoked on, sorted.
 func (g *Graph) roots() []string { return g.st.roots.keys() }
+
+// buildsOfTarget are the builds a GitTarget's writer makes of its folder at dir, sorted: its render
+// targets as the folder alone holds them, whether or not a root of the tree includes the folder,
+// and every root within it.
+func (g *Graph) buildsOfTarget(dir string) []string {
+	builds := map[string]struct{}{}
+	for _, root := range g.roots() {
+		if pathWithin(root, dir) {
+			builds[root] = struct{}{}
+		}
+	}
+	if !fault(faultReadScopeRootsOnly) {
+		g.st.targetBuilds.each(func(build string, _ struct{}) {
+			if pathWithin(build, dir) {
+				builds[build] = struct{}{}
+			}
+		})
+	}
+	return sortedKeys(builds)
+}
+
+// TargetBuildObjects are the rendered objects of the builds a GitTarget's writer makes of its folder
+// at dir (buildsOfTarget), by node ID, sorted: what the writer renders there, which a root of the
+// tree may render under another build's name, or not at all.
+func (g *Graph) TargetBuildObjects(dir string) []string {
+	var out []string
+	for _, build := range g.buildsOfTarget(cleanPath(dir)) {
+		if f := g.st.frags.at(fragRender + build); f != nil {
+			out = append(out, f.ids...)
+		}
+	}
+	return dedupeSorted(sortedCopy(out))
+}
 
 // renderOf is what a build rendered and read.
 func (g *Graph) renderOf(key string) *renderResult {

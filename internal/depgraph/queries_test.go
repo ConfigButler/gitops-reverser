@@ -110,6 +110,19 @@ func TestReadScope_FollowsComponentsAndReplacements(t *testing.T) {
 	assert.NotContains(t, g.ReadScope("production").Items, "components/tracing/env.yaml")
 }
 
+// A cluster root that includes the overlay makes it no root of the tree, but its GitTarget's writer
+// builds the folder on its own, and that build reads the base: the overlay's scope is what it was.
+func TestReadScope_AnOverlayAClusterRootIncludesReadsItsBase(t *testing.T) {
+	g := queryGraph(t, func(tree map[string]string) {
+		tree["clusters/staging/kustomization.yaml"] = coverageKustomization + "resources: [../../apps/web/staging]\n"
+	})
+	require.NotContains(t, g.roots(), "apps/web/staging", "the cluster root includes the overlay")
+	staging := g.ReadScope("staging")
+	require.True(t, staging.Complete(), "%v", staging.Unknown)
+	assert.Equal(t, queryGraph(t, nil).ReadScope("staging").Items, staging.Items)
+	assert.True(t, g.HoldsRender("apps/web/staging"), "the overlay's own build is drawn")
+}
+
 // A build that fails stops reading at its first error, so what it read is only a prefix of its
 // inputs: its target's scope is unknown, and the writer scans as it does today. The other targets
 // keep their narrow scopes.
@@ -367,7 +380,16 @@ func fallbackCases() []fallbackCase {
 	}
 	graph := func(tree map[string]string) *Graph { return New(coverageFiles(tree), queryOptions()) }
 	scan := []string{"(the folder walk)"}
+	underCluster := queryTree()
+	underCluster["clusters/staging/kustomization.yaml"] = coverageKustomization + "resources: [../../apps/web/staging]\n"
 	return []fallbackCase{
+		{"an overlay a cluster root includes reads the base its own build reads", func() string {
+			scope := graph(underCluster).ReadScope("staging")
+			if !scope.Complete() || !slices.Contains(scope.Items, "apps/web/base/deployment.yaml") {
+				return fmt.Sprintf("ReadScope(staging) = %v (unknown: %v), want the base", scope.Items, scope.Unknown)
+			}
+			return ""
+		}},
 		{"a failing overlay's writer scans its whole folder", func() string {
 			return expectBranch(graph(brokenStaging).ReadScope("staging").OrElse(scan), scan)
 		}},

@@ -223,6 +223,24 @@ func namedSelectionCases() []selectionCase {
 			wantRefInd: ptr(false),
 		},
 		{
+			name:    "base and an overlay a cluster root includes, lost intent",
+			targets: []pairTarget{frontendBaseTarget, frontendOverlayTarget},
+			base:    baseOverlayUnderClusterTree(""),
+			a: pairWindow{
+				"alice (base)",
+				frontendBaseTarget,
+				[]Event{deploymentEventIn("frontend-base", "ghcr.io/example/podinfo:6.5.0")},
+			},
+			b: pairWindow{
+				"bob (overlay)",
+				frontendOverlayTarget,
+				[]Event{deploymentEventIn("production", "ghcr.io/example/podinfo:6.3.0")},
+			},
+			queue:      q,
+			wantGraph:  ptr(true),
+			wantRefInd: ptr(false),
+		},
+		{
 			name:    "two creates under one kustomization",
 			targets: []pairTarget{webTarget},
 			base:    oneResource,
@@ -472,4 +490,26 @@ func withoutFile(tree plannedTree, p string) plannedTree {
 	out := maps.Clone(tree)
 	delete(out, p)
 	return out
+}
+
+// TestWindowTouch_AnOverlayAClusterRootIncludesReadsItsBaseForEveryTouch: clusters/prod includes the
+// production overlay, so the overlay is no root of the tree, yet its writer builds it on its own, and
+// that build reads the base. Alice's base edit then depends on the overlay's window whichever way
+// its touch is taken: planned, coarse for a write the checkout cannot plan yet, or for a resync.
+func TestWindowTouch_AnOverlayAClusterRootIncludesReadsItsBaseForEveryTouch(t *testing.T) {
+	h := newPairHarness(t, frontendBaseTarget, frontendOverlayTarget)
+	view := h.viewOver(baseOverlayUnderClusterTree(""))
+	alice := h.windowTouch(view, pairWindow{"alice (base)", frontendBaseTarget,
+		[]Event{deploymentEventIn("frontend-base", "ghcr.io/example/podinfo:6.5.0")}})
+	bob := []Event{deploymentEventIn("production", "ghcr.io/example/podinfo:6.3.0")}
+	md := frontendOverlayTarget.metadata()
+	for name, touch := range map[string]*touch{
+		"planned": h.windowTouch(view, pairWindow{"bob (overlay)", frontendOverlayTarget, bob}),
+		"coarse":  coarseWriteTouch(view, md, bob, viewRevision{}, "the checkout does not hold every decided write yet"),
+		"resync":  folderTouch(view, md, viewRevision{}, "a resync of the folder", true),
+	} {
+		need, why := dependent(alice, touch)
+		assert.True(t, need, "%s: alice's base edit reaches what the overlay's own build renders", name)
+		t.Logf("%s: %v", name, why)
+	}
 }

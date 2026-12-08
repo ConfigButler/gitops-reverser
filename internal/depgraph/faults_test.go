@@ -74,6 +74,12 @@ func faultCases() []faultCase {
 		// What an applier observed on a cluster binds.
 		{[]string{faultAmbiguousReferenceResolved},
 			"a reference the tree holds twice, differently, outside the deployer's own context is a gap"},
+		// What a GitTarget's writer builds.
+		{[]string{faultReadScopeRootsOnly},
+			"a GitTarget's read scope is what its folder's own builds read, whether or not a root includes it"},
+		{[]string{faultTargetBuildsNotDrawn},
+			"the graph draws the builds of a GitTarget's folder that no root of the tree is, as its writer makes them"},
+
 		{[]string{faultBindingIgnoresPath}, "an applier observed applying one path binds only the declaration of it"},
 		{[]string{faultApplierNodeIgnoresPath},
 			"two clusters running an applier of one name, each from its own folder, each bind their own"},
