@@ -206,8 +206,9 @@ type Options struct {
 
 // Target is a GitTarget as the graph sees it: a reader of one folder.
 //
-// The graph draws only what changes how the target interprets its folder: a file appearing or
-// going away under it, and its root .gittargetignore. It draws no edge from the documents in the
+// The graph draws only what changes how the target interprets its folder: the kustomizations at
+// and under it. Which files it leaves alone is its spec.ignoredFiles, a change of the GitTarget and
+// not of the tree. It draws no edge from the documents in the
 // folder to the target, because that would make every change in a folder reach every window
 // of it; the objects a target deploys are its rendered outputs, which callers match themselves.
 type Target struct {

@@ -564,7 +564,7 @@ func (w *BranchWorker) planPendingWriteEvents(
 		// Stage this path's bootstrap files before any resource write into it.
 		//
 		// It is INSIDE the loop, and after the suspend gate, because both matter. Bootstrap
-		// staging writes .gittargetignore (and .sops.yaml) into the path and adds them to the
+		// staging writes README.md (and .sops.yaml) into the path and adds them to the
 		// index, and the index is shared by every target on this branch — so staging for a
 		// suspended path meant the next active target's commit carried those files into the
 		// suspended target's folder. A suspended target must leave no trace in a commit,

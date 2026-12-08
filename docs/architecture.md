@@ -890,7 +890,6 @@ lives. A populated target seeded from empty looks like:
 ```text
 team-a-config/                              # GitTarget spec.path
 ├── README.md                               # operator-managed bootstrap file
-├── .gittargetignore                        # operator-managed bootstrap file
 ├── .sops.yaml                              # present only when encryption is configured
 ├── team-a/
 │   ├── configmaps/app-config.yaml
@@ -1763,7 +1762,7 @@ unsafely: logged per-resource, counted in the resync summary as `placementSkippe
 ### Bootstrap, encryption, and signing
 
 - **Bootstrap** ([bootstrapped_repo_template.go](../internal/git/bootstrapped_repo_template.go)): the
-  first write to a GitTarget path stages a `README.md`, a `.gittargetignore` and, when encryption is
+  first write to a GitTarget path stages a `README.md` and, when encryption is
   configured, a `.sops.yaml` with age recipient rules. Existing files are preserved. For a `GitTarget`
   that names an applier claim, a resync into a folder the branch does not hold yet commits these
   files even with no object to write, because the folder has to exist before it is applied: Argo CD

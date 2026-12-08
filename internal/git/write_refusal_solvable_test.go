@@ -91,7 +91,7 @@ func TestRenderFidelityRefusalIsSolvableByThePlatform(t *testing.T) {
 // narrow one passes the initial scan and can still match a write planned later, and that
 // refusal reaches the same reader with the same question to answer.
 func TestIgnoreShadowRefusalIsSolvableByTheAuthor(t *testing.T) {
-	matcher, parseIssues := manifestanalyzer.LoadGitTargetIgnore([]byte("secrets/\n"))
+	matcher, parseIssues := manifestanalyzer.ParseIgnorePatterns([]string{"secrets/"})
 	require.Empty(t, parseIssues, "a narrow pattern must pass the parse-time denylist")
 
 	wb := &writeBatch{
@@ -105,7 +105,7 @@ func TestIgnoreShadowRefusalIsSolvableByTheAuthor(t *testing.T) {
 	require.Len(t, issues, 1)
 	assert.Equal(t, manifestanalyzer.IssueIgnoreShadowsManaged, issues[0].Kind)
 	assert.True(t, issues[0].Solvable)
-	assert.Equal(t, manifestanalyzer.ActorRepositoryAuthor, issues[0].Actor)
+	assert.Equal(t, manifestanalyzer.ActorPlatformOperator, issues[0].Actor, "the patterns are the GitTarget's")
 	assertClassified(t, issues)
 }
 

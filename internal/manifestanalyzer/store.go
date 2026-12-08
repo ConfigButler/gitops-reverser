@@ -69,7 +69,7 @@ type ManifestStore struct {
 	Kustomizations map[string]*KustomizationInfo
 
 	// Foreign lists the filesystem entries under spec.path that matched no recognized role
-	// (non-YAML files, symlinks, submodules) and survived the .gittargetignore filter. The
+	// (non-YAML files, symlinks, submodules) and survived the spec.ignoredFiles filter. The
 	// acceptance gate refuses each one (foreignContentRefusals); the path is an
 	// operator-exclusive subtree. See docs/future/dependency-graph-plan-and-backlog.md, "The folder rule".
 	Foreign []ForeignEntry
@@ -79,12 +79,12 @@ type ManifestStore struct {
 	Charts    []ChartScan
 	RootChart bool
 
-	// Ignore is the active root .gittargetignore matcher (nil when the path carries none).
+	// Ignore is the active spec.ignoredFiles matcher (nil when the path carries none).
 	// It is consulted by the writer's write-plan precondition (§4.3) to assert that no path
 	// the operator writes is shadowed by an ignore pattern — the one unrecoverable case.
 	Ignore *IgnoreMatcher
 
-	// IgnoreIssues carries parse-time .gittargetignore refusals (the catastrophic-pattern
+	// IgnoreIssues carries parse-time spec.ignoredFiles refusals (the catastrophic-pattern
 	// denylist). The acceptance gate appends them so a footgun fails the GitTarget at the
 	// same surface as any other refusal.
 	IgnoreIssues []AcceptanceIssue
@@ -445,7 +445,7 @@ func buildStore(
 		ByResourceIdentity: map[types.ResourceIdentifier]*DocumentModel{},
 		ByGVK:              map[schema.GroupVersionKind][]*DocumentModel{},
 		Diagnostics:        retainedDiagnostics(scan.Diagnostics, indexDiags, allowlist),
-		// The foreign-content view and the active .gittargetignore travel with the store so
+		// The foreign-content view and the spec.ignoredFiles travel with the store so
 		// the acceptance gate (foreignContentRefusals + IgnoreIssues) and the writer's
 		// write-plan precondition both read them from one place.
 		Foreign:        scan.Foreign,
@@ -532,7 +532,7 @@ func BuildStoreFromFiles(
 }
 
 // BuildStoreFromScan builds the store from a FolderScan that already carries the YAML
-// files, the foreign-content view, and the active .gittargetignore matcher. It is the live
+// files, the foreign-content view, and the spec.ignoredFiles matcher. It is the live
 // writer's and resync apply's entry point: they walk the worktree subtree once (the same
 // scan the planner reads) and hand the whole structural view here, so the store, the bytes
 // the plan is applied to, and the foreign/ignore facts the acceptance gate enforces are one

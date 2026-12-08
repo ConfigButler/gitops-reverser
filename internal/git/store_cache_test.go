@@ -40,7 +40,7 @@ func storeOf(t *testing.T, stores *storeCache, files []manifestedit.FileContent,
 	t.Helper()
 	view := viewOfFiles(files)
 	view.stores = stores
-	scoped, err := scanRenderScope(view, "app")
+	scoped, err := scanRenderScope(view, "app", nil)
 	require.NoError(t, err)
 	return folderStore(context.Background(), scoped, mapper, namespacePolicy{})
 }

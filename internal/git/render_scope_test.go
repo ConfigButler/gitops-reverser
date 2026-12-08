@@ -149,7 +149,7 @@ func TestScanRenderScope_ResolvesOverlayBase(t *testing.T) {
 	root := worktree.Filesystem().Root()
 	seedOverlayWorktree(t, root)
 
-	scoped, err := scanRenderScope(viewOfDir(t, root), overlayGitPath)
+	scoped, err := scanRenderScope(viewOfDir(t, root), overlayGitPath, nil)
 	require.NoError(t, err)
 
 	assert.Equal(t, "apps/frontend", scoped.renderBase, "renderBase is the common ancestor of the overlay and its base")
@@ -176,7 +176,7 @@ func TestScanRenderScope_SelfContainedIsIdentity(t *testing.T) {
 	root := worktree.Filesystem().Root()
 	seedOverridesWorktree(t, root) // kustomization + apps/deployment.yaml, all in-subtree
 
-	scoped, err := scanRenderScope(viewOfDir(t, root), "")
+	scoped, err := scanRenderScope(viewOfDir(t, root), "", nil)
 	require.NoError(t, err)
 	assert.Empty(t, scoped.renderBase)
 	assert.Empty(t, scoped.writeSubdir)
@@ -256,7 +256,7 @@ func TestScanRenderScope_RefusesBaseEscapingRepoRoot(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o750))
 	require.NoError(t, os.WriteFile(full, []byte(kust), 0o600))
 
-	scoped, err := scanRenderScope(viewOfDir(t, root), "app")
+	scoped, err := scanRenderScope(viewOfDir(t, root), "app", nil)
 	require.NoError(t, err)
 	assert.Equal(t, "app", scoped.renderBase, "nothing outside the folder is read")
 	stageWorktree(t, worktree)
@@ -339,7 +339,7 @@ func TestScanRenderScope_DualKustomizationFilesImportedBoth(t *testing.T) {
 	write("apps/frontend/base/kustomization.yml", k)
 	write("apps/frontend/base/deployment.yaml", overlayBaseDeploymentYAML)
 
-	scoped, err := scanRenderScope(viewOfDir(t, root), "apps/frontend/overlays/production")
+	scoped, err := scanRenderScope(viewOfDir(t, root), "apps/frontend/overlays/production", nil)
 	require.NoError(t, err)
 	got := map[string]bool{}
 	for _, f := range scoped.scan.YAMLFiles {
@@ -370,7 +370,7 @@ func TestScanRenderScope_DoesNotFollowKustomizationSymlink(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "apps/frontend/base"), 0o750))
 	require.NoError(t, os.Symlink(outside, filepath.Join(root, "apps/frontend/base/kustomization.yaml")))
 
-	scoped, err := scanRenderScope(viewOfDir(t, root), "apps/frontend/overlays/production")
+	scoped, err := scanRenderScope(viewOfDir(t, root), "apps/frontend/overlays/production", nil)
 	require.NoError(t, err)
 	for _, f := range scoped.scan.YAMLFiles {
 		assert.NotContains(t, string(f.Content), "SECRET-OUTSIDE-WORKTREE",
@@ -409,7 +409,7 @@ func TestScanRenderScope_TransitiveBaseAndForeignRekey(t *testing.T) {
 	write("apps/frontend/shared/configmap.yaml",
 		"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: shared\ndata:\n  k: v\n")
 
-	scoped, err := scanRenderScope(viewOfDir(t, root), "apps/frontend/overlays/production")
+	scoped, err := scanRenderScope(viewOfDir(t, root), "apps/frontend/overlays/production", nil)
 	require.NoError(t, err)
 	assert.Equal(t, "apps/frontend", scoped.renderBase, "renderBase climbs to the ancestor of both bases")
 	assert.Equal(t, "overlays/production", scoped.writeSubdir)
@@ -455,7 +455,7 @@ func TestScanRenderScope_ExternalResourceFile(t *testing.T) {
 	write("apps/frontend/shared/extra.yaml",
 		"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: extra\ndata:\n  k: v\n")
 
-	scoped, err := scanRenderScope(viewOfDir(t, root), "apps/frontend/overlays/production")
+	scoped, err := scanRenderScope(viewOfDir(t, root), "apps/frontend/overlays/production", nil)
 	require.NoError(t, err)
 	assert.Equal(t, "apps/frontend", scoped.renderBase)
 
@@ -492,7 +492,7 @@ func TestScanRenderScope_UnrelatedBaseContentNotPulled(t *testing.T) {
 	write("apps/frontend/base/experimental/cm.yaml",
 		"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: exp\ndata:\n  k: v\n")
 
-	scoped, err := scanRenderScope(viewOfDir(t, root), "apps/frontend/overlays/production")
+	scoped, err := scanRenderScope(viewOfDir(t, root), "apps/frontend/overlays/production", nil)
 	require.NoError(t, err)
 	for _, f := range scoped.scan.YAMLFiles {
 		assert.NotContains(t, f.Path, "experimental",
@@ -518,7 +518,7 @@ func TestScanRenderScope_RemoteBaseReadsNothing(t *testing.T) {
 		"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - deployment.yaml\n")
 	write("apps/frontend/base/deployment.yaml", overlayBaseDeploymentYAML)
 
-	scoped, err := scanRenderScope(viewOfDir(t, root), "apps/frontend/overlays/production")
+	scoped, err := scanRenderScope(viewOfDir(t, root), "apps/frontend/overlays/production", nil)
 	require.NoError(t, err, "a remote base is no scan error")
 	assert.Equal(t, "apps/frontend/overlays/production", scoped.renderBase)
 	assert.Empty(t, scoped.writeSubdir)

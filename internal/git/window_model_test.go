@@ -51,8 +51,8 @@ import (
 // folder's one render root); and s1 and s2 in one shared file. The model decides which windows depend
 // on each other by its own rules (modelTouch), the dependency graph's in the model's terms: two
 // windows depend when one writes an object the other writes, both change one document or one file,
-// or one changes what the other reads (the folder's kustomization or its .gittargetignore, which
-// decide how the folder is read, or the documents of a file whose set of documents it changes).
+// or one changes what the other reads (the folder's kustomization, which decides how the folder is
+// read, or the documents of a file whose set of documents it changes).
 // Documents of one file, and files of one kustomization, are apart. There is no object y: kustomize
 // reads a bare y as a boolean, so the render of the root refuses a ConfigMap named y once it lands
 // there.
@@ -103,7 +103,7 @@ var (
 	modelAuthors = []string{"alice", "bob", "carol"}
 	// modelBootstrap is what the worker adds to the folder, from its template, with the first commit
 	// it makes there. The GitTarget encrypts nothing, so there is no .sops.yaml.
-	modelBootstrap = []string{gitTargetIgnoreFileName, "README.md"}
+	modelBootstrap = []string{"README.md"}
 	// modelKustDir is the folder's one kustomize root, and modelKustFile its kustomization.
 	modelKustDir  = echoTarget + "/kust"
 	modelKustFile = modelKustDir + "/kustomization.yaml"
@@ -265,7 +265,7 @@ func inFolder(path, folder string) bool { return strings.HasPrefix(path, folder+
 // a first commit adds. A change reaches nothing past what it touches but its GitTarget's discovery:
 // a document a file keeps, whose set of documents changes around it, comes out the same, and nothing
 // past it changes. discovery says it changes what decides how its GitTarget's folder is read, the
-// kustomization or the .gittargetignore, which every window of the folder reads.
+// kustomization, which every window of the folder reads.
 // folder is a touch of the whole folder: the checkout does not hold every decided write, and it
 // depends on every other window of its GitTarget.
 type modelTouch struct {
@@ -750,7 +750,6 @@ func (m *windowModel) plan(target string, edits []modelEdit) *modelTouch {
 		for _, name := range modelBootstrap {
 			t.touched["file:"+target+"/"+name] = true
 		}
-		t.discovery = true // the .gittargetignore decides how the folder is read
 	}
 	return t
 }
@@ -1548,8 +1547,8 @@ func (m *windowModel) overwritten(w *modelWindow, trees ...modelTree) bool {
 // closeForPush closes, oldest first, the windows a push from outside the worker fetched and inspected
 // must not find open: the applier, which every push to team-a's folder affects, applies the windows'
 // folder, and they write an object the checkout holds or the push leaves. No push changes what a
-// window touches otherwise: each changes documents of team-a's objects, never a kustomization or a
-// .gittargetignore. A save's window is left to its save.
+// window touches otherwise: each changes documents of team-a's objects, never a kustomization. A
+// save's window is left to its save.
 func (m *windowModel) closeForPush() {
 	after := m.known.clone()
 	for _, path := range m.unseen {

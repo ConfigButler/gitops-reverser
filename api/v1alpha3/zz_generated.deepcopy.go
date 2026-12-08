@@ -1704,6 +1704,11 @@ func (in *GitTargetRetentionStatus) DeepCopy() *GitTargetRetentionStatus {
 func (in *GitTargetSpec) DeepCopyInto(out *GitTargetSpec) {
 	*out = *in
 	out.GitBranchRef = in.GitBranchRef
+	if in.IgnoredFiles != nil {
+		in, out := &in.IgnoredFiles, &out.IgnoredFiles
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.Encryption != nil {
 		in, out := &in.Encryption, &out.Encryption
 		*out = new(EncryptionSpec)

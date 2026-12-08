@@ -31,6 +31,8 @@ type RefreshRequest struct {
 	// Path is the GitTarget's spec.path, so a refresh can re-read that folder and republish
 	// what its shape resolves to. Empty skips the re-scan.
 	Path string
+	// IgnoredFiles is the GitTarget's spec.ignoredFiles, which the re-scan of Path leaves out.
+	IgnoredFiles []string
 	// MaxAge is how old an observation may be before it is topped up. A younger one makes the
 	// refresh a no-op with no connection at all, which is what keeps an actively-publishing
 	// branch free: its pushes renew the record continuously.
@@ -405,7 +407,7 @@ func (w *BranchWorker) rescanLayoutForTarget(ctx context.Context, req *RefreshRe
 		w.Log.V(1).Info("Refresh could not re-read the folder", "error", err.Error())
 		return
 	}
-	scoped, err := scanRenderScope(view, sanitizePath(req.Path))
+	scoped, err := scanRenderScope(view, sanitizePath(req.Path), req.IgnoredFiles)
 	if err != nil {
 		w.Log.V(1).Info("Refresh could not re-read the folder", "error", err.Error())
 		return

@@ -219,12 +219,10 @@ func linkAboveError(base, link string) error {
 // scanSubtree is the view's files under base (slash, "" for the whole tree) as a FolderScan,
 // classified by the same ClassifyEntry the analyzer uses, so a plan and a dry-run scan agree. A
 // folder the view does not hold scans as empty. A file whose content cannot be read fails the scan:
-// planning against a partial view would re-create the file it skipped.
-func (v *treeView) scanSubtree(base string) (manifestanalyzer.FolderScan, error) {
-	ignore, ignoreIssues, err := v.gitTargetIgnore(base)
-	if err != nil {
-		return manifestanalyzer.FolderScan{}, err
-	}
+// planning against a partial view would re-create the file it skipped. ignored is the GitTarget's
+// spec.ignoredFiles, relative to base.
+func (v *treeView) scanSubtree(base string, ignored []string) (manifestanalyzer.FolderScan, error) {
+	ignore, ignoreIssues := manifestanalyzer.ParseIgnorePatterns(ignored)
 	scan := manifestanalyzer.FolderScan{Ignore: ignore, IgnoreIssues: ignoreIssues}
 	entries := v.graph.FilesUnder(base)
 	for p := range v.links {
@@ -352,12 +350,12 @@ func (v *treeView) addEntry(
 }
 
 // scanLeavesOut reports a file, at rel in a folder, that the folder's scan never reads by the
-// folder's .gittargetignore: the file is ignored, or a directory above it is.
+// folder's spec.ignoredFiles: the file is ignored, or a directory above it is.
 func (v *treeView) scanLeavesOut(rel string, ignore *manifestanalyzer.IgnoreMatcher) bool {
 	return v.underSkippedDir(rel, ignore, map[string]bool{}) || fileIgnored(rel, ignore)
 }
 
-// fileIgnored reports a file, at rel in a folder, that the folder's .gittargetignore excludes, as
+// fileIgnored reports a file, at rel in a folder, that the folder's spec.ignoredFiles excludes, as
 // ClassifyEntry decides: an operator artifact or a build directive is never ignored.
 func fileIgnored(rel string, ignore *manifestanalyzer.IgnoreMatcher) bool {
 	return manifestanalyzer.ClassifyEntry(rel, entryOf(rel, filemode.Regular), ignore) ==
@@ -383,22 +381,6 @@ func (v *treeView) underSkippedDir(
 		}
 	}
 	return false
-}
-
-// gitTargetIgnore reads and parses the one honoured .gittargetignore at base. A missing one, or one
-// that is not a regular file, is no matcher and no issue.
-func (v *treeView) gitTargetIgnore(base string) (
-	*manifestanalyzer.IgnoreMatcher, []manifestanalyzer.AcceptanceIssue, error,
-) {
-	content, held, err := v.file(path.Join(base, manifestanalyzer.GitTargetIgnoreFileName))
-	switch {
-	case !held:
-		return nil, nil, nil
-	case err != nil:
-		return nil, nil, fmt.Errorf("read %s: %w", manifestanalyzer.GitTargetIgnoreFileName, err)
-	}
-	matcher, issues := manifestanalyzer.LoadGitTargetIgnore(content)
-	return matcher, issues, nil
 }
 
 // readScope is what the builds of the folder read outside base: every file kustomize opened while
@@ -438,7 +420,7 @@ type buildScope struct {
 
 // builds is the view's builds, anchored at renderBase, for a store keyed relative to it. A build
 // that reads an ignored file fails, naming it: the scan never reads a file its GitTarget's
-// .gittargetignore excludes, so a build that needs one is one the writer cannot reason about. The
+// spec.ignoredFiles excludes, so a build that needs one is one the writer cannot reason about. The
 // graph holds the file's content all the same, so its whole-tree reader count includes that build
 // (docs/future/dependency-graph-plan-and-backlog.md, "The folder rule").
 func (v *treeView) builds(renderBase string, ignored func(file string) bool) manifestanalyzer.Builds {
@@ -450,7 +432,7 @@ func (v *treeView) builds(renderBase string, ignored func(file string) bool) man
 		for _, f := range r.Reads.Files {
 			if ignored != nil && ignored(f) {
 				return nil, fmt.Errorf("build %s reads %s, which %s excludes: an ignored file is never read",
-					dir, f, manifestanalyzer.GitTargetIgnoreFileName)
+					dir, f, manifestanalyzer.IgnoredFilesField)
 			}
 		}
 		return r.Objects, nil

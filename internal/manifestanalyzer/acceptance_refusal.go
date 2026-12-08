@@ -78,7 +78,7 @@ func issueHints() map[IssueKind]string {
 		IssueForeignFile:              "remove or move unmanaged content",
 		IssueForeignSymlink:           "remove or move unmanaged content",
 		IssueForeignSubmodule:         "remove or move unmanaged content",
-		IssueIgnoreShadowsManaged:     "narrow .gittargetignore or move the managed resource",
+		IssueIgnoreShadowsManaged:     "narrow spec.ignoredFiles or move the managed resource",
 		IssueMultipleSourceNamespaces: "split targets or serialize namespaces",
 		IssueUnrenderedPlacement:      "adjust placement so the file renders from the target root",
 		IssueWriteEscapesScope:        "keep writes under spec.path",
@@ -124,7 +124,7 @@ func capMessage(msg string, limit int) string {
 
 // AllIssuesOfKinds reports whether every issue in the refusal is one of the given kinds. The
 // surface uses it to pick a precise status reason: a refusal made up purely of
-// IssueIgnoreShadowsManaged is the unrecoverable .gittargetignore-shadows-a-write case (§4.3),
+// IssueIgnoreShadowsManaged is the unrecoverable ignore-pattern-shadows-a-write case,
 // and one made up purely of the write-boundary kinds (IssueWriteEscapesScope, IssueWriteFanIn)
 // is a refused write-boundary violation — each deserves its own reason, whereas any mix falls
 // back to the umbrella UnsupportedContent. An empty issue set returns false.

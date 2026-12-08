@@ -201,7 +201,7 @@ func repoFor(t *testing.T, worktree *gogit.Worktree) *gogit.Repository {
 }
 
 // bootstrapEnabledTarget is a target at base that stages its path's bootstrap files —
-// .gittargetignore always, .sops.yaml because the recipient makes the SOPS half renderable.
+// README.md always, .sops.yaml because the recipient makes the SOPS half renderable.
 func bootstrapEnabledTarget(name, base string, suspend bool) ResolvedTargetMetadata {
 	return ResolvedTargetMetadata{
 		Name:      name,
@@ -225,7 +225,7 @@ func bootstrapEventFor(md ResolvedTargetMetadata, name string) Event {
 
 // A suspended target leaves NOTHING behind, including files it did not author as content.
 //
-// Bootstrap staging writes .gittargetignore and .sops.yaml into the target's path and adds
+// Bootstrap staging writes README.md and .sops.yaml into the target's path and adds
 // them to the index — and the index belongs to the branch, not to one target. Staging it for a
 // suspended path therefore used to smuggle those files into the next ACTIVE target's commit,
 // so a target that was supposed to be writing nothing appeared in history with two files in
@@ -256,7 +256,7 @@ func TestSuspend_StagesNoBootstrapFilesIntoTheNextCommit(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	for _, name := range []string{gitTargetIgnoreFileName, sopsConfigFileName} {
+	for _, name := range []string{"README.md", sopsConfigFileName} {
 		_, statErr := os.Stat(filepath.Join(root, "suspended", name))
 		assert.True(t, os.IsNotExist(statErr),
 			"a suspended target must not have %s written into its folder", name)
@@ -266,7 +266,7 @@ func TestSuspend_StagesNoBootstrapFilesIntoTheNextCommit(t *testing.T) {
 
 	// The control: the active target got both, so the assertions above are about suspend
 	// rather than about bootstrap staging having quietly stopped working.
-	for _, name := range []string{gitTargetIgnoreFileName, sopsConfigFileName} {
+	for _, name := range []string{"README.md", sopsConfigFileName} {
 		assert.True(t, commitHoldsPath(t, repo, hash, "active/"+name),
 			"the active target's %s must still be committed", name)
 	}

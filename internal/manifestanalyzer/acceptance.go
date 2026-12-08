@@ -96,7 +96,7 @@ const (
 	// IssueWriteIntoChart marks a planned write into a Helm chart's directory: chart files are never
 	// written, as no file outside spec.path is.
 	IssueWriteIntoChart IssueKind = "write-into-chart"
-	// IssueIgnoreShadowsManaged marks a .gittargetignore that would blind the operator to a
+	// IssueIgnoreShadowsManaged marks a spec.ignoredFiles pattern that would blind the operator to a
 	// path it writes (§4.3): a catastrophic parse-time pattern, or — via the writer's
 	// write-plan precondition — an ignore pattern matching a planned write/edit/delete path.
 	// It surfaces as the GitTarget reason IgnoreShadowsManagedPath.
@@ -245,7 +245,7 @@ func acceptWith(store *ManifestStore, policy AcceptancePolicy, includeMapping bo
 	issues = append(issues, recordlessRefusals(store)...)
 	issues = append(issues, mixedFileRefusals(store)...)
 	issues = append(issues, unsupportedKustomizeRefusals(store)...)
-	// Structural foreign-content refusals and the parse-time .gittargetignore denylist are
+	// Structural foreign-content refusals and the parse-time spec.ignoredFiles denylist are
 	// pure facts about the bytes/entries on disk, so they run on every path (live writer
 	// and resync via AcceptStructureOnly, dry-run scan via Accept) and never false-refuse
 	// on a discovery wobble.
@@ -366,7 +366,7 @@ func recordlessRefusal(store *ManifestStore, d manifestedit.Diagnostic) (Accepta
 		return AcceptanceIssue{
 			Kind: IssueNonKRM, Path: d.Path, DocumentIndex: d.DocumentIndex,
 			Message: "YAML is not a Kubernetes manifest",
-			// Remove it, or name it in .gittargetignore. Either way the author acts.
+			// Remove it, or name it in spec.ignoredFiles.
 			Solvable: true, Actor: ActorRepositoryAuthor,
 		}, true
 	case manifestedit.ReasonInvalidYAML, manifestedit.ReasonMissingSopsKey:

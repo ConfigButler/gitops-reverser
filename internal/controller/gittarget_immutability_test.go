@@ -153,4 +153,36 @@ var _ = Describe("GitTarget Destination Immutability", func() {
 		Expect(k8sClient.Get(ctx, key, stored)).To(Succeed())
 		Expect(stored.Spec.Path).To(Equal("."), "an explicit \".\" must be stored as the root path")
 	})
+
+	// spec.ignoredFiles names the files the operator leaves alone. A pattern that matches every file,
+	// or every manifest, would blind the operator to its own files, so the API server rejects it when
+	// the GitTarget is applied; a narrow pattern is accepted and kept in order.
+	It("rejects an ignore pattern that matches everything, and keeps a narrow list", func() {
+		ctx := context.Background()
+		key := types.NamespacedName{Name: "ignored-files-target", Namespace: "default"}
+		base := &configbutleraiv1alpha3.GitTarget{
+			ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace},
+			Spec: configbutleraiv1alpha3.GitTargetSpec{
+				KubeProviderRef: testKubeProviderRef(),
+				GitBranchRef:    meta.NamespacedObjectReference{Name: gitBranchNameForTest("prov-a", "main")},
+				Path:            "apps/shop",
+			},
+		}
+
+		for _, pattern := range []string{"*", "**", "*.yaml", " *.yml "} {
+			everything := base.DeepCopy()
+			everything.Spec.IgnoredFiles = []string{"scripts/", pattern}
+			err := k8sClient.Create(ctx, everything)
+			Expect(err).To(HaveOccurred(), "pattern %q", pattern)
+			Expect(err.Error()).To(ContainSubstring("spec.ignoredFiles must not hold a pattern"))
+		}
+
+		narrow := base.DeepCopy()
+		narrow.Spec.IgnoredFiles = []string{"scripts/", "legacy/*.yaml", "!legacy/keep.yaml"}
+		Expect(k8sClient.Create(ctx, narrow)).Should(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, narrow) })
+		stored := &configbutleraiv1alpha3.GitTarget{}
+		Expect(k8sClient.Get(ctx, key, stored)).To(Succeed())
+		Expect(stored.Spec.IgnoredFiles).To(Equal([]string{"scripts/", "legacy/*.yaml", "!legacy/keep.yaml"}))
+	})
 })

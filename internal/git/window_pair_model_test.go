@@ -398,8 +398,6 @@ func (h pairHarness) modelIncoming(base plannedTree, s modelScenario, stats *mod
 func modelIncomingCommits(base plannedTree) map[string]plannedTree {
 	kust := "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - "
 	return map[string]plannedTree{
-		"ignore team-a settings": withFile(base, "teams/a/.gittargetignore", "settings.yaml\n"),
-		"ignore team-b settings": withFile(base, "teams/b/.gittargetignore", "settings.yaml\n"),
 		"team-a kustomization of all.yaml only": withFile(base, "teams/a/kustomization.yaml",
 			kust+"all.yaml\n"),
 		"team-b new file": withFile(base, "teams/b/extra.yaml",

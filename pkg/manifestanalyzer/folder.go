@@ -49,7 +49,7 @@ const (
 	IssueForeignSymlink IssueKind = "foreign-symlink"
 	// IssueForeignSubmodule marks a nested Git submodule.
 	IssueForeignSubmodule IssueKind = "foreign-submodule"
-	// IssueIgnoreShadowsManaged marks a .gittargetignore pattern that matches a path the
+	// IssueIgnoreShadowsManaged marks a spec.ignoredFiles pattern that matches a path the
 	// operator writes, which would blind it to its own file.
 	IssueIgnoreShadowsManaged IssueKind = "ignore-shadows-managed"
 	// IssueWriteEscapesScope marks a planned write that would leave the GitTarget's path.

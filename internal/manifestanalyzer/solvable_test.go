@@ -49,7 +49,7 @@ var classificationByKind = map[IssueKind][]Classification{
 	IssueDuplicate:            {{Solvable: true, Actor: ActorRepositoryAuthor}},
 	IssueImpureManagedFile:    {{Solvable: true, Actor: ActorRepositoryAuthor}},
 	IssueMixedFile:            {{Solvable: true, Actor: ActorRepositoryAuthor}},
-	IssueIgnoreShadowsManaged: {{Solvable: true, Actor: ActorRepositoryAuthor}},
+	IssueIgnoreShadowsManaged: {{Solvable: true, Actor: ActorPlatformOperator}},
 	IssueNonKRM:               {{Solvable: true, Actor: ActorRepositoryAuthor}},
 	IssueForeignFile:          {{Solvable: true, Actor: ActorRepositoryAuthor}},
 	IssueForeignSymlink:       {{Solvable: true, Actor: ActorRepositoryAuthor}},
@@ -377,14 +377,14 @@ func TestForeignEntryRefusalsAreClassified(t *testing.T) {
 	}
 }
 
-// TestIgnoreShadowsManagedRefusalIsClassified covers the .gittargetignore parse-time
-// raise site.
+// TestIgnoreShadowsManagedRefusalIsClassified covers the spec.ignoredFiles parse-time raise
+// site: the GitTarget's owner narrows the pattern.
 func TestIgnoreShadowsManagedRefusalIsClassified(t *testing.T) {
-	_, issues := LoadGitTargetIgnore([]byte("*\n"))
+	_, issues := ParseIgnorePatterns([]string{"*"})
 	if len(issues) != 1 || issues[0].Kind != IssueIgnoreShadowsManaged {
 		t.Fatalf("want one ignore-shadows-managed refusal, got %+v", issues)
 	}
-	want := Classification{Solvable: true, Actor: ActorRepositoryAuthor}
+	want := Classification{Solvable: true, Actor: ActorPlatformOperator}
 	if got := (Classification{Solvable: issues[0].Solvable, Actor: issues[0].Actor}); got != want {
 		t.Errorf("classification = %+v, want %+v", got, want)
 	}

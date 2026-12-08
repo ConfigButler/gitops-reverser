@@ -160,7 +160,7 @@ func measureCheckoutView(t *testing.T, apps int) string {
 	unchanged := time.Since(start)
 
 	start = time.Now()
-	_, err = scanRenderScope(view, "apps/app-000/production")
+	_, err = scanRenderScope(view, "apps/app-000/production", nil)
 	require.NoError(t, err)
 	scan := time.Since(start)
 

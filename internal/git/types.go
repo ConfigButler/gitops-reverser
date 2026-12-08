@@ -290,9 +290,12 @@ type pendingTargetKey struct {
 // ResolvedTargetMetadata is the target-scoped planning data retained with a
 // pending write so replay does not re-fetch mutable GitTarget state.
 type ResolvedTargetMetadata struct {
-	Name             string
-	Namespace        string
-	Path             string
+	Name      string
+	Namespace string
+	Path      string
+	// IgnoredFiles is the GitTarget's spec.ignoredFiles: the files in spec.path the operator leaves
+	// alone, each a .gitignore line relative to spec.path.
+	IgnoredFiles     []string
 	BootstrapOptions pathBootstrapOptions
 	EncryptionConfig *ResolvedEncryptionConfig
 	// Placement is the GitTarget's declared new-file placement policy, resolved
@@ -807,6 +810,10 @@ type Event struct {
 	Message string
 	// MessageFrom is where Message came from; empty when Message is.
 	MessageFrom MessageSource
+
+	// IgnoredFiles is the GitTarget's spec.ignoredFiles, stamped with Path when the write is
+	// resolved: the files of the folder the scan leaves out.
+	IgnoredFiles []string
 
 	// Path is the POSIX-like relative path prefix for this event's files.
 	// This comes from the GitTarget that claimed this event.

@@ -142,10 +142,7 @@ func TestCharts_AChartAtTheRootIsRefusedWithItsOwnMessage(t *testing.T) {
 // ignore patterns say, so naming the chart in them changes neither what the scan reports nor what
 // the operator does with them.
 func TestCharts_AnIgnorePatternOverAChartChangesNothing(t *testing.T) {
-	fsys := chartFolder()
-	fsys[GitTargetIgnoreFileName] = &fstest.MapFile{Data: []byte("chart/\n")}
-
-	ignored := collectFiles(fsys)
+	ignored := collectFilesIgnoring(chartFolder(), []string{"chart/"})
 	plain := collectFiles(chartFolder())
 	assert.Equal(t, plain.Charts, ignored.Charts)
 }

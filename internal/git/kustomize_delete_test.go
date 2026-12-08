@@ -160,7 +160,7 @@ func TestPlanFlush_DeleteInsideARenderRootIsVerified(t *testing.T) {
 	root := worktree.Filesystem().Root()
 	seedDeleteWorktree(t, worktree, deleteKustomizationYAML)
 
-	scan, err := viewOfDir(t, root).scanSubtree("")
+	scan, err := viewOfDir(t, root).scanSubtree("", nil)
 	require.NoError(t, err)
 	batch := newWriteBatch(
 		context.Background(),

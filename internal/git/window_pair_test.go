@@ -291,7 +291,7 @@ func (h pairHarness) mergeClean(base, a, b plannedTree, shared []string) bool {
 type influence struct {
 	// readsChanged: the commit changes a file the window's plan reads or writes. It is recorded,
 	// not trusted: the reads are the files the plan opened, and they do not include a file whose
-	// presence changes how the target is read (a new .gittargetignore, a new kustomization.yaml).
+	// presence changes how the target is read (a new kustomization.yaml).
 	// The reference therefore replans whatever this says.
 	readsChanged bool
 	// sameObject: the commit and the window change one deployed object.
@@ -688,22 +688,6 @@ func TestIncomingCommit_SameObjectChangesTheWindow(t *testing.T) {
 	i := h.incoming(before, after, w)
 	t.Log(i)
 	assert.True(t, i.sameObject)
-	assert.True(t, i.influenced())
-}
-
-// A push that adds a .gittargetignore hiding the window's file. The window's plan never read the
-// ignore file, because it did not exist: only a replan finds that the write is now refused.
-func TestIncomingCommit_IgnoreFileHidingTheWindowsFileRefusesIt(t *testing.T) {
-	h := newPairHarness(t, teamATarget)
-	before := twoTeamsTree()
-	after := withFile(before, "teams/a/.gittargetignore", "settings.yaml\n")
-	w := pairWindow{name: "alice", target: teamATarget,
-		events: []Event{configMapWrite("team-a", "settings", map[string]string{"color": "green"})}}
-
-	i := h.incoming(before, after, w)
-	t.Log(i)
-	assert.False(t, i.readsChanged, "the read set cannot see a file that did not exist")
-	require.Error(t, i.err)
 	assert.True(t, i.influenced())
 }
 

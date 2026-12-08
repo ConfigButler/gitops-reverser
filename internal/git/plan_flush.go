@@ -87,6 +87,15 @@ func (w *BranchWorker) planEventsToWorktree(
 	return changed, planned.changedBy, err
 }
 
+// ignoredFilesOf is the spec.ignoredFiles of the GitTarget a base's events write, which every one of
+// them carries.
+func ignoredFilesOf(events []Event) []string {
+	if len(events) == 0 {
+		return nil
+	}
+	return events[0].IgnoredFiles
+}
+
 // plannedBatch is one GitTarget base's events folded into a write batch, in memory: nothing is
 // written until the batch is flushed. A candidate (planned_candidate.go) is the same batch, planned
 // over a scratch copy of a tree and never flushed.
@@ -110,7 +119,7 @@ func (w *BranchWorker) planBatch(
 	pruneMode v1alpha3.PruneMode,
 	layout func(*writeBatch),
 ) (plannedBatch, error) {
-	scoped, err := scanRenderScope(view, base)
+	scoped, err := scanRenderScope(view, base, ignoredFilesOf(events))
 	if err != nil {
 		return plannedBatch{}, err
 	}
@@ -248,7 +257,7 @@ type writeBatch struct {
 	// planned write is counted over it.
 	view       *treeView
 	renderBase string
-	// ignored reports a file of the tree the GitTarget's .gittargetignore excludes: a build that
+	// ignored reports a file of the tree the GitTarget's spec.ignoredFiles excludes: a build that
 	// reads one fails (treeView.builds).
 	ignored func(file string) bool
 	// committed is the view of the tree this batch would commit, once fanInPrecondition built it:
@@ -384,7 +393,7 @@ func newWriteBatch(
 	// not documents to materialise or to mis-refuse as standalone non-KRM. Every other KRM
 	// document is still materialised: the live writer indexes the whole subtree for
 	// placement. The scan also carries the foreign-content view and the active
-	// .gittargetignore, so the structure-only acceptance gate (run by writeBatch.refusal) and
+	// spec.ignoredFiles, so the structure-only acceptance gate (run by writeBatch.refusal) and
 	// the write-plan precondition (run by writeBatch.flush) read both from the store.
 	store := folderStore(ctx, scoped, mapper, target.namespaces)
 	// Surface the store's build-time warnings (ambiguous namespace or override
@@ -1567,7 +1576,7 @@ func sortedContentKeys(m map[string][]byte) []string {
 }
 
 // applyOverrideEdits folds routed override edits into their kustomization file
-// buffers, so they flush (and hit the .gittargetignore shadow precondition)
+// buffers, so they flush (and hit the spec.ignoredFiles shadow precondition)
 // exactly like any other planned write. It reports whether any buffer changed.
 // A skipped edit (drifted or missing entry) is logged and dropped — the source
 // file was deliberately left in its source form, so the next event or resync
@@ -1915,14 +1924,14 @@ func currentDocIndex(filePath string, content []byte, id manifestedit.Identity) 
 // flush writes every dirty buffer and removes every deleted one, staging each change.
 //
 // Before touching a byte it enforces the write-plan precondition: no path about to be written may
-// be shadowed by the active .gittargetignore. A precondition rather than a detector, so the
+// be shadowed by the GitTarget's spec.ignoredFiles. A precondition rather than a detector, so the
 // unrecoverable state (an ignored file the operator can no longer see) is never reached.
 // See docs/future/dependency-graph-plan-and-backlog.md, "The shadowing invariant".
 func (wb *writeBatch) flush(ctx context.Context, worktree *gogit.Worktree, root, base string) (bool, error) {
 	// Write-plan preconditions run before any byte is touched, so a violation aborts the
 	// whole flush and commits nothing (each reuses the existing "refusal aborts before a file
 	// is written" seam). They enforce, at the one moment the planned paths are known, the two
-	// write-boundary invariants the operator must never break: the .gittargetignore shadow
+	// write-boundary invariants the operator must never break: the spec.ignoredFiles shadow
 	// guard (§4.3), the L1 write-scope jail (writes stay inside spec.path), and the L2
 	// write-fan-in = 1 rule (never write a live change through into context shared by more
 	// than one render root). See
@@ -1974,7 +1983,7 @@ func (wb *writeBatch) preconditions() error {
 }
 
 // ignoreShadowPrecondition tests every planned write in the batch — a created or edited
-// file (dirty) and a removed file (deleted) — against the active .gittargetignore matcher.
+// file (dirty) and a removed file (deleted) — against the matcher of spec.ignoredFiles.
 // On a match it returns an *AcceptanceRefusedError carrying one IssueIgnoreShadowsManaged
 // per shadowed path, naming both the path and the matching pattern, so the whole flush is
 // aborted and nothing is committed. The write path is unknowable ahead of time (it is
@@ -1991,7 +2000,7 @@ func (wb *writeBatch) ignoreShadowPrecondition() error {
 		if !buf.dirty() && !buf.deleted() {
 			continue
 		}
-		// The .gittargetignore matcher is scoped to spec.path and matches spec.path-relative
+		// The spec.ignoredFiles matcher is scoped to spec.path and matches spec.path-relative
 		// paths, but a buffer is keyed relative to the render anchor. Translate it back to the
 		// write scope before matching; a buffer outside the write jail is refused by the
 		// path-scope precondition and never reaches a legitimate ignore match here.
@@ -2003,13 +2012,13 @@ func (wb *writeBatch) ignoreShadowPrecondition() error {
 				// The same answer the parse-time denylist gives, and it has to be given
 				// again here: a pattern narrow enough to pass the initial scan can still
 				// match a write planned later, and that refusal reaches the same reader.
-				// Narrowing the pattern is the author's to do.
+				// Narrowing the pattern is the GitTarget owner's to do: it is in spec.ignoredFiles.
 				Solvable: true,
-				Actor:    manifestanalyzer.ActorRepositoryAuthor,
+				Actor:    manifestanalyzer.ActorPlatformOperator,
 				Message: fmt.Sprintf(
 					"%s pattern %q shadows the managed write path %s; the operator would be blind to its own "+
 						"file. Remove the pattern or move the resource out of its match",
-					manifestanalyzer.GitTargetIgnoreFileName, pattern, rel),
+					manifestanalyzer.IgnoredFilesField, pattern, rel),
 			})
 		}
 	}

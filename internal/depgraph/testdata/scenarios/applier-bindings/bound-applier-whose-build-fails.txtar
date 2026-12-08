@@ -64,8 +64,8 @@ data:
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources: []
--- empty/.gittargetignore --
-# nothing ignored
+-- empty/README.md --
+This folder is written by GitOps Reverser.
 -- commit: apps/web/web.yaml --
 apiVersion: v1
 kind: ConfigMap

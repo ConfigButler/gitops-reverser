@@ -12,12 +12,9 @@ import (
 	"github.com/ConfigButler/gitops-reverser/internal/git/manifestedit"
 )
 
-// GitTargetIgnoreFileName is the basename of the in-repo escape hatch described in
-// docs/future/dependency-graph-plan-and-backlog.md ("The folder rule"). Exactly ONE copy is honoured —
-// the file at the GitTarget path root — and the patterns it carries name content the
-// operator must NEVER read, even when it is YAML. A copy deeper in the subtree is NOT
-// honoured and is refused as foreign content (D-foreign-2).
-const GitTargetIgnoreFileName = ".gittargetignore"
+// IgnoredFilesField names the GitTarget field whose patterns name the files in spec.path the
+// operator leaves alone (spec.ignoredFiles), as refusals point at it.
+const IgnoredFilesField = "spec.ignoredFiles"
 
 // gitDirName is the version-control metadata directory. It is never managed content and
 // is never descended, so its contents are neither modeled nor refused as foreign.
@@ -31,7 +28,7 @@ type ForeignKind string
 
 const (
 	// ForeignFile is a non-YAML regular file in no recognized role (notes.txt, deploy.sh,
-	// blob.bin, a nested .gittargetignore). YAML that is not managed KRM is already refused
+	// blob.bin, a leftover spec.ignoredFiles). YAML that is not managed KRM is already refused
 	// as non-KRM, so this names only the non-YAML case.
 	ForeignFile ForeignKind = "file"
 	// ForeignSymlink is any symlink under the subtree. A writer materialising into a folder
@@ -45,7 +42,7 @@ const (
 )
 
 // ForeignEntry is one filesystem entry under spec.path that matches no recognized role
-// (managed KRM, active build directive, operator artifact, or .gittargetignore-ignored) and
+// (managed KRM, active build directive, operator artifact, or spec.ignoredFiles-ignored) and
 // is therefore refused. Path is slash-separated and relative to the scanned root.
 type ForeignEntry struct {
 	Path string      `json:"path"`
@@ -54,18 +51,18 @@ type ForeignEntry struct {
 
 // EntryRole is the role a single walked filesystem entry falls into under the
 // foreign-content policy. It is the pure verdict shared by every folder walker (the fs.FS
-// analyzer scan and the live writer's worktree scan) so the .gittargetignore filter, the
+// analyzer scan and the live writer's worktree scan) so the spec.ignoredFiles filter, the
 // operator-artifact recognition, and the foreign-content refusal can never drift between
 // the two paths.
 type EntryRole int
 
 const (
 	// RoleIgnored is an entry that is recognized and deliberately NOT modeled: an
-	// ignored file/symlink, or the one root .gittargetignore itself. The walker does
+	// ignored file/symlink, or the one spec.ignoredFiles itself. The walker does
 	// nothing with it — never reads it, never refuses it.
 	RoleIgnored EntryRole = iota
 	// RoleSkipDir is a directory the walker must not descend: the .git metadata directory,
-	// or a whole subtree the root .gittargetignore matches (the "never read" semantic).
+	// or a whole subtree spec.ignoredFiles matches (the "never read" semantic).
 	RoleSkipDir
 	// RoleManagedYAML is a YAML file the walker must read into the model (managed KRM, or a
 	// retained build directive / operator .sops.yaml the store's allowlist handles).
@@ -77,10 +74,10 @@ const (
 	// careful human keeps in a GitOps folder: documentation (*.md / *.markdown), a license
 	// (LICENSE / COPYING / NOTICE), and Git-hygiene metadata (.gitignore / .gitattributes /
 	// .gitkeep / .keep). Unlike an operator artifact it is USER content, so it is recognized
-	// AFTER the root .gittargetignore filter (a user may still ignore it) rather than being
+	// AFTER spec.ignoredFiles filter (a user may still ignore it) rather than being
 	// protected from it. It is listed in the non-YAML inventory and is never foreign, so its
 	// mere presence no longer refuses the whole folder — the reverser can adopt an existing
-	// repo without a human first hand-writing a .gittargetignore for its README and license.
+	// repo without a human first hand-writing an ignore pattern for its README and license.
 	RoleBenignPassenger
 	// RoleChartFile is a file of a Helm chart (charts.go): scanned for the report, never managed,
 	// written or refused. It is decided before the ignore patterns, so a pattern over a chart changes
@@ -96,13 +93,13 @@ const (
 
 // ClassifyEntry decides the role of one walked entry. rel is the entry's slash-separated
 // path relative to the scanned root; d is its directory entry; ignore is the active root
-// matcher (nil when the path carries no .gittargetignore). It is a pure function — the
+// matcher (nil when the path carries no spec.ignoredFiles). It is a pure function — the
 // single source of truth for the precedence in §4.1 of the design:
 //
-//	operator artifacts + build directives  →  root .gittargetignore filter  →
+//	operator artifacts + build directives  →  spec.ignoredFiles filter  →
 //	  managed KRM  →  benign passenger  →  foreign
 //
-// so a user cannot use .gittargetignore to hide the operator's own files (README.md,
+// so a user cannot use spec.ignoredFiles to hide the operator's own files (README.md,
 // .sops.yaml) or to silence a hard-kustomize refusal (kustomization.yaml). Benign-passenger
 // hygiene files (a license, docs, .gitignore) are accepted after the ignore filter — so they
 // no longer refuse a folder yet remain user-suppressible — while every other unknown non-YAML
@@ -134,12 +131,6 @@ func ClassifyEntryIn(rel string, d fs.DirEntry, ignore *IgnoreMatcher, charts *C
 			return RoleSkipDir
 		}
 		return RoleDescend
-	}
-	// The one honoured .gittargetignore lives at exactly this path; its contents already
-	// built the matcher. It is itself never modeled and never refused. A nested copy has a
-	// different rel ("dir/.gittargetignore") and falls through to the foreign role below.
-	if rel == GitTargetIgnoreFileName {
-		return RoleIgnored
 	}
 	// Operator artifacts and build directives are matched before the ignore filter.
 	if isRecognizedArtifact(rel) {
@@ -201,7 +192,7 @@ const sopsConfigBasename = ".sops.yaml"
 // so this holds only files no future "own the subtree" behaviour (a wrap-to-ConfigMap, a
 // faithful sweep) would ever want to claim — never loose application data such as notes.txt,
 // values.json, or deploy.sh, which stay foreign and refused. Matching is by basename at any
-// depth, mirroring how the equivalent .gittargetignore glob (e.g. `*.md`, `LICENSE`) matches.
+// depth, mirroring how the equivalent ignore glob (e.g. `*.md`, `LICENSE`) matches.
 func isBenignPassenger(path string) bool {
 	base := filepathBase(path)
 	switch base {
@@ -214,14 +205,14 @@ func isBenignPassenger(path string) bool {
 }
 
 // hasMarkdownExt reports whether a basename is a Markdown document. It stays case-sensitive
-// on the lower-case extensions so it matches the way a `*.md` .gittargetignore glob behaves
+// on the lower-case extensions so it matches the way a `*.md` ignore glob behaves
 // on a Linux checkout — the operator's own README.md is already handled earlier as an
 // operator artifact, so this only classifies the remaining loose documentation.
 func hasMarkdownExt(base string) bool {
 	return strings.HasSuffix(base, ".md") || strings.HasSuffix(base, ".markdown")
 }
 
-// IgnoreMatcher is the parsed, active root .gittargetignore: a go-git gitignore matcher
+// IgnoreMatcher is the parsed, active spec.ignoredFiles: a go-git gitignore matcher
 // plus the raw patterns it was built from. It is reused git's own matching semantics
 // rather than reinventing glob handling. A nil *IgnoreMatcher matches nothing, so callers
 // need no nil guard around Match.
@@ -282,34 +273,34 @@ func isCatastrophicIgnorePattern(pattern string) bool {
 	}
 }
 
-// LoadGitTargetIgnore parses the bytes of a root .gittargetignore into a matcher and the
-// parse-time refusals its catastrophic patterns earn. Comments (#) and blank lines are
-// skipped; every other line is a gitignore pattern. A file with no effective patterns
-// yields a nil matcher (nothing ignored) and no issues. The matcher is always returned
-// even when a catastrophic pattern is present — acceptance refuses on the issues, so the
-// matcher is never consulted for a write in that case.
-func LoadGitTargetIgnore(content []byte) (*IgnoreMatcher, []AcceptanceIssue) {
+// ParseIgnorePatterns builds the matcher of a GitTarget's spec.ignoredFiles, each entry one line of
+// a .gitignore relative to spec.path, and the refusals its catastrophic patterns earn. The schema
+// rejects those already; this is the same answer for a GitTarget stored before the rule existed.
+// Blank entries and comments are skipped. No effective pattern yields a nil matcher (nothing
+// ignored). The matcher is returned even with a catastrophic pattern: acceptance refuses on the
+// issues, so it is never consulted for a write then.
+func ParseIgnorePatterns(entries []string) (*IgnoreMatcher, []AcceptanceIssue) {
 	var (
 		patterns []gitignore.Pattern
 		raw      []string
 		issues   []AcceptanceIssue
 	)
-	for _, line := range strings.Split(string(content), "\n") {
-		trimmed := strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+	for _, entry := range entries {
+		trimmed := strings.TrimSpace(entry)
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
 		if isCatastrophicIgnorePattern(trimmed) {
 			issues = append(issues, AcceptanceIssue{
 				Kind: IssueIgnoreShadowsManaged,
-				Path: GitTargetIgnoreFileName,
-				// Narrow the pattern: the file that raised this is in the repository.
+				Path: IgnoredFilesField,
+				// Narrowing the pattern is the GitTarget owner's to do.
 				Solvable: true,
-				Actor:    ActorRepositoryAuthor,
+				Actor:    ActorPlatformOperator,
 				Message: fmt.Sprintf(
 					"%s pattern %q matches essentially every managed write path and would blind the "+
-						"operator to its own files; remove it and name only specific passengers",
-					GitTargetIgnoreFileName, trimmed),
+						"operator to its own files; remove it and name only specific files",
+					IgnoredFilesField, trimmed),
 			})
 		}
 		patterns = append(patterns, gitignore.ParsePattern(trimmed, nil))
@@ -321,21 +312,9 @@ func LoadGitTargetIgnore(content []byte) (*IgnoreMatcher, []AcceptanceIssue) {
 	return &IgnoreMatcher{patterns: patterns, raw: raw}, issues
 }
 
-// loadRootGitTargetIgnore reads the one honoured ignore file at the scanned root of fsys
-// and parses it. A missing file is the common case and yields a nil matcher with no issues.
-// Only the exact root path is consulted — a nested copy is never read here (it is refused
-// as foreign by the walk).
-func loadRootGitTargetIgnore(fsys fs.FS) (*IgnoreMatcher, []AcceptanceIssue) {
-	content, err := fs.ReadFile(fsys, GitTargetIgnoreFileName)
-	if err != nil {
-		return nil, nil
-	}
-	return LoadGitTargetIgnore(content)
-}
-
 // foreignContentRefusals turns every surviving foreign entry into an acceptance refusal,
 // naming the offending path so a human (and GitTarget status) can resolve it — git rm the
-// file or name it in the root .gittargetignore. Symlinks and submodules carry their own
+// file or name it in spec.ignoredFiles. Symlinks and submodules carry their own
 // kinds; a non-YAML regular file is IssueForeignFile (foreign YAML is already IssueNonKRM).
 func foreignContentRefusals(store *ManifestStore) []AcceptanceIssue {
 	out := make([]AcceptanceIssue, 0, len(store.Foreign))
@@ -346,7 +325,7 @@ func foreignContentRefusals(store *ManifestStore) []AcceptanceIssue {
 			Message: foreignMessage(f),
 			// Solvable describes the FOLDER, not the rule. We refuse symlinks and
 			// submodules and will not relax that, but the folder in front of the reader
-			// is one `git rm` (or one .gittargetignore line) from being adoptable, and
+			// is one `git rm` (or one spec.ignoredFiles entry) from being adoptable, and
 			// that is the sentence this field exists to write.
 			Solvable: true,
 			Actor:    ActorRepositoryAuthor,
@@ -374,21 +353,21 @@ func foreignIssueKind(k ForeignKind) IssueKind {
 func foreignMessage(f ForeignEntry) string {
 	switch f.Kind {
 	case ForeignSymlink:
-		return "symlink " + f.Path + " is not managed content; remove it or name it in " + GitTargetIgnoreFileName
+		return "symlink " + f.Path + " is not managed content; remove it or name it in " + IgnoredFilesField
 	case ForeignSubmodule:
 		return "git submodule " + f.Path + " cannot be managed by the operator; remove it or name it in " +
-			GitTargetIgnoreFileName
+			IgnoredFilesField
 	case ForeignFile:
 		return "foreign file " + f.Path + " is not a managed manifest; remove it or name it in " +
-			GitTargetIgnoreFileName
+			IgnoredFilesField
 	default:
-		return "foreign content " + f.Path + " is not managed; remove it or name it in " + GitTargetIgnoreFileName
+		return "foreign content " + f.Path + " is not managed; remove it or name it in " + IgnoredFilesField
 	}
 }
 
 // FolderScan is the structural view of a scanned GitTarget subtree: the YAML files to
 // model, the non-YAML inventory for the report, the foreign entries to refuse, and the
-// active root .gittargetignore matcher with any parse-time refusals. It is the one shape
+// active spec.ignoredFiles matcher with any parse-time refusals. It is the one shape
 // every folder walker produces, so the analyzer scan and the live writer feed the store
 // and the acceptance gate identically.
 type FolderScan struct {

@@ -68,7 +68,7 @@ const (
 	GitTargetReasonSecretCreateDisabled = "SecretCreateDisabled"
 	GitTargetReasonUnsupportedContent   = "UnsupportedContent"
 	// GitTargetReasonIgnoreShadowsManagedPath is the terminal reason for the one
-	// unrecoverable .gittargetignore footgun (docs/future/dependency-graph-plan-and-backlog.md,
+	// unrecoverable spec.ignoredFiles footgun (docs/future/dependency-graph-plan-and-backlog.md,
 	// "The shadowing invariant"): an ignore pattern matches a path the operator writes, which would blind it to its
 	// own file. The writer's write-plan precondition refuses the flush before any byte is
 	// written and the GitTarget is failed with this reason. The string must stay in sync with
@@ -879,9 +879,10 @@ func (r *GitTargetReconciler) requestRemoteRefresh(target *configbutleraiv1alpha
 		return
 	}
 	worker.EnqueueRefresh(&git.RefreshRequest{
-		Target: types.NewResourceReference(target.Name, target.Namespace),
-		Path:   target.Spec.Path,
-		MaxAge: r.GitRefreshInterval,
+		Target:       types.NewResourceReference(target.Name, target.Namespace),
+		Path:         target.Spec.Path,
+		IgnoredFiles: target.Spec.IgnoredFiles,
+		MaxAge:       r.GitRefreshInterval,
 	})
 }
 

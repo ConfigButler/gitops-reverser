@@ -152,7 +152,7 @@ func TestWindowTargets_AFirstCommitWithItsBootstrapFilesOpensBeside(t *testing.T
 
 	require.Equal(t, []string{"alice", "carol", "bob"}, authorsOf(f.loop.windows.all()))
 	bob := touchOfWindow(t, f, "bob", "team-b")
-	assert.Contains(t, bob.paths, "team-b/"+gitTargetIgnoreFileName, "the plan holds the bootstrap files")
+	assert.Contains(t, bob.paths, "team-b/README.md", "the plan holds the bootstrap files")
 	assert.Contains(t, bob.paths, teamBFile())
 
 	f.loop.finalizeOpenWindowWithReason(windowFinalizeReasonShutdown)
@@ -160,7 +160,7 @@ func TestWindowTargets_AFirstCommitWithItsBootstrapFilesOpensBeside(t *testing.T
 	f.loop.pushPending()
 	require.False(t, f.loop.singleWindow, "bob's first commit matched its plan")
 	first := changedFiles(t, f.repoDir, "main")
-	assert.Contains(t, first, "team-b/"+gitTargetIgnoreFileName, "the bootstrap files commit with it")
+	assert.Contains(t, first, "team-b/README.md", "the bootstrap files commit with it")
 	assert.Contains(t, first, teamBFile())
 	for _, file := range first {
 		assert.True(t, pathWithin(file, "team-b"), file)
@@ -182,7 +182,7 @@ func TestWindowTargets_TheBootstrapFilesLandInsideTheFolder(t *testing.T) {
 	staged, err := stagedPaths(worktree)
 	require.NoError(t, err)
 	require.Contains(t, staged, "deep/team-c/"+sopsConfigFileName)
-	require.Contains(t, staged, "deep/team-c/"+gitTargetIgnoreFileName)
+	require.Contains(t, staged, "deep/team-c/README.md")
 	for _, file := range staged {
 		assert.True(t, pathWithin(file, "deep/team-c"), file)
 	}
@@ -348,7 +348,7 @@ func TestWindowTargets_DiscardUncommittedBootstrapKeepsWhatHEADHolds(t *testing.
 
 	assert.Empty(t, gitIn(t, f.worker.repoPath(), "status", "--porcelain"))
 	assert.NoDirExists(t, filepath.Join(f.worker.repoPath(), "team-c"))
-	assert.FileExists(t, filepath.Join(f.worker.repoPath(), echoTarget, gitTargetIgnoreFileName),
+	assert.FileExists(t, filepath.Join(f.worker.repoPath(), echoTarget, "README.md"),
 		"a bootstrap file HEAD holds stays")
 }
 

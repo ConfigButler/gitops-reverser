@@ -581,7 +581,7 @@ func renderFidelityDivergence(refused *manifestanalyzer.AcceptanceRefusedError) 
 // shapes are distinct enough to name, because they tell an operator something the umbrella
 // reason does not:
 //
-//   - purely the .gittargetignore-shadows-a-write case (§4.3) — the unrecoverable footgun —
+//   - purely the ignore-pattern-shadows-a-write case — the unrecoverable footgun —
 //     gets IgnoreShadowsManagedPath;
 //   - purely write-boundary violations (a planned write escaping spec.path, an in-place edit
 //     of a file more than one render root reaches, a write kustomize will not vouch for when the

@@ -208,6 +208,12 @@ func BuildStore(ctx context.Context, fsys fs.FS, lookup typeset.Lookup) *Manifes
 	return buildStoreFS(ctx, fsys, lookup, Allowlist{})
 }
 
+// BuildStoreIgnoring is BuildStore for a GitTarget whose spec.ignoredFiles holds ignored: the files
+// they match are left out of the scan, as the writer leaves them out.
+func BuildStoreIgnoring(ctx context.Context, fsys fs.FS, lookup typeset.Lookup, ignored []string) *ManifestStore {
+	return buildStore(ctx, collectFilesIgnoring(fsys, ignored), lookup, Allowlist{})
+}
+
 // buildStoreFS is BuildStore with an explicit allowlist: a record whose GVK the
 // allowlist matches is retained (kept out of FilesByPath) instead of materialised.
 func buildStoreFS(
@@ -279,14 +285,16 @@ func projectReport(store *ManifestStore, yamlFiles []manifestedit.FileContent, n
 	}
 }
 
-// collectFiles walks fsys into a FolderScan: the YAML files to model, the non-YAML
-// inventory, the foreign entries to refuse, and the active root .gittargetignore matcher.
-// The matcher is loaded once up front (order-independent, never relying on walk order) and
-// every entry is classified through the shared ClassifyEntry policy, so the analyzer scan
-// and the live writer's worktree scan apply the foreign-content and ignore rules
-// identically. An ignored entry — file, symlink, or whole subtree — is never read.
-func collectFiles(fsys fs.FS) FolderScan {
-	ignore, ignoreIssues := loadRootGitTargetIgnore(fsys)
+// collectFiles walks fsys into a FolderScan with nothing ignored.
+func collectFiles(fsys fs.FS) FolderScan { return collectFilesIgnoring(fsys, nil) }
+
+// collectFilesIgnoring walks fsys into a FolderScan: the YAML files to model, the non-YAML
+// inventory, the foreign entries to refuse, and the matcher of the GitTarget's spec.ignoredFiles,
+// ignored. Every entry is classified through the shared ClassifyEntry policy, so the analyzer scan
+// and the live writer's scan apply the foreign-content and ignore rules identically. An ignored
+// entry — file, symlink, or whole subtree — is never read.
+func collectFilesIgnoring(fsys fs.FS, ignored []string) FolderScan {
+	ignore, ignoreIssues := ParseIgnorePatterns(ignored)
 	charts := findChartsFS(fsys)
 	scan := FolderScan{Ignore: ignore, IgnoreIssues: ignoreIssues, RootChart: charts.RootChart()}
 	chartContents := map[string][]byte{}

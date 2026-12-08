@@ -191,7 +191,7 @@ var _ = Describe("Concurrent Targets", Label("concurrent-authors", "commit-reque
 				carolFiles := changedFiles(g, repo.CheckoutDir, carolSHA)
 				g.Expect(carolFiles).To(ContainElements(
 					path.Join(folder("c"), ".sops.yaml"),
-					path.Join(folder("c"), ".gittargetignore"),
+					path.Join(folder("c"), "README.md"),
 					secretFile(creds)), "team-c's first commit\n%s", diagnostics)
 				g.Expect(carolFiles).To(HaveEach(HavePrefix(folder("c")+"/")), "and nothing outside team-c")
 				g.Expect(carolFiles).NotTo(ContainElement(secretFile(draft)), "the draft left no trace")
@@ -343,7 +343,7 @@ var _ = Describe("Concurrent Targets: an overlay and its base", Label("concurren
 		By("waiting for the base's first resync to reach Git")
 		Eventually(func(g Gomega) {
 			pullLatestRepoState(g, repo.CheckoutDir)
-			fileAt(g, repo.CheckoutDir, "HEAD", path.Join(basePath, ".gittargetignore"))
+			fileAt(g, repo.CheckoutDir, "HEAD", path.Join(basePath, "README.md"))
 		}, 2*time.Minute, 2*time.Second).Should(Succeed())
 
 		By("creating the overlay's GitTarget")

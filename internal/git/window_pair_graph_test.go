@@ -440,14 +440,6 @@ func discoveryIncomingCases() []incomingCase {
 	kustomization := "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - one.yaml\n"
 	return []incomingCase{
 		{
-			"a .gittargetignore hiding the window's file", []pairTarget{teamATarget, teamBTarget},
-			twoTeamsTree(), withFile(twoTeamsTree(), "teams/a/.gittargetignore", "settings.yaml\n"), alice, true,
-		},
-		{
-			"a .gittargetignore in another GitTarget's folder", []pairTarget{teamATarget, teamBTarget},
-			twoTeamsTree(), withFile(twoTeamsTree(), "teams/b/.gittargetignore", "settings.yaml\n"), alice, false,
-		},
-		{
 			"a kustomization.yaml in the window's plain folder", []pairTarget{teamATarget, teamBTarget},
 			twoTeamsTree(), withFile(twoTeamsTree(), "teams/a/kustomization.yaml",
 				"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - settings.yaml\n"),

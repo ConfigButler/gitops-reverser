@@ -25,23 +25,24 @@ func refusalIssueKinds(t *testing.T, err error) []manifestanalyzer.IssueKind {
 	return kinds
 }
 
-// TestWriter_IgnoreShadowsManagedPath proves the write-plan precondition (§4.3): a
-// .gittargetignore pattern that matches a path the operator is about to write aborts the
-// whole flush and fails the GitTarget, before any byte is written.
+// TestWriter_IgnoreShadowsManagedPath proves the write-plan precondition: a spec.ignoredFiles
+// pattern that matches a path the operator is about to write aborts the whole flush and fails the
+// GitTarget, before any byte is written.
 func TestWriter_IgnoreShadowsManagedPath(t *testing.T) {
 	tempDir := t.TempDir()
 	remotePath := tempDir + "/remote.git"
 	createBareRepo(t, remotePath)
 	remoteURL := "file://" + remotePath
 
-	// "default/pods/" shadows the canonical write path default/pods/<name>.yaml. It is not
-	// a catastrophic whole-space pattern, so the acceptance gate accepts it — the danger is
-	// caught only at write time, where the path is finally known.
-	simulateClientCommitOnDisk(t, remoteURL, "main", ".gittargetignore", "default/pods/\n")
+	simulateClientCommitOnDisk(t, remoteURL, "main", "README.md", "seed\n")
 
 	worker, err := newTestBranchWorker(remoteURL, "test-repo", "main")
 	require.NoError(t, err)
 	event := createTestEvent(t, "shadowed-pod")
+	// "default/pods/" shadows the canonical write path default/pods/<name>.yaml. It is not
+	// a catastrophic whole-space pattern, so the acceptance gate accepts it — the danger is
+	// caught only at write time, where the path is finally known.
+	event.IgnoredFiles = []string{"default/pods/"}
 	pendingWrite, err := worker.buildGroupedPendingWrite(worker.ctx, []Event{event})
 	require.NoError(t, err)
 
@@ -69,9 +70,9 @@ func TestWriter_ForeignFileRefused(t *testing.T) {
 	assert.Contains(t, refusalIssueKinds(t, err), manifestanalyzer.IssueForeignFile)
 }
 
-// TestWriter_IgnoredForeignFileAllowsWrite proves the in-repo escape hatch end to end: a
-// foreign file named in the root .gittargetignore is never read, so the operator writes
-// its manifest cleanly.
+// TestWriter_IgnoredForeignFileAllowsWrite proves spec.ignoredFiles end to end: a foreign file
+// it names is never read, so the operator writes its manifest cleanly, with no commit to the
+// repository.
 func TestWriter_IgnoredForeignFileAllowsWrite(t *testing.T) {
 	tempDir := t.TempDir()
 	remotePath := tempDir + "/remote.git"
@@ -79,11 +80,11 @@ func TestWriter_IgnoredForeignFileAllowsWrite(t *testing.T) {
 	remoteURL := "file://" + remotePath
 
 	simulateClientCommitOnDisk(t, remoteURL, "main", "notes.txt", "keep me")
-	simulateClientCommitOnDisk(t, remoteURL, "main", ".gittargetignore", "*.txt\n")
 
 	worker, err := newTestBranchWorker(remoteURL, "test-repo", "main")
 	require.NoError(t, err)
 	event := createTestEvent(t, "pod-b")
+	event.IgnoredFiles = []string{"*.txt"}
 	pendingWrite, err := worker.buildGroupedPendingWrite(worker.ctx, []Event{event})
 	require.NoError(t, err)
 
@@ -92,7 +93,7 @@ func TestWriter_IgnoredForeignFileAllowsWrite(t *testing.T) {
 
 // TestWriter_BenignPassengerAllowsWrite proves the live writer accepts a folder whose only
 // non-managed content is an inert hygiene passenger (a LICENSE) — without any
-// .gittargetignore — so adopting an existing repo does not stall on repo-hygiene files.
+// ignore pattern — so adopting an existing repo does not stall on repo-hygiene files.
 func TestCommitPendingWrites_BenignPassengerAllowsWrite(t *testing.T) {
 	tempDir := t.TempDir()
 	remotePath := tempDir + "/remote.git"

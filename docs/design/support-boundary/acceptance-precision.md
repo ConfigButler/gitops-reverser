@@ -60,8 +60,9 @@ parse**.
 
 Every one of these messages ends *"remove it or name it in `.gittargetignore`."* There is
 **no `.gittargetignore` anywhere in the corpus** — and the shipped template at
-[`internal/git/bootstrapped-repo-template/.gittargetignore`](../../../internal/git/bootstrapped-repo-template/.gittargetignore)
-lists `.gitignore` as a commented example. The hatch was designed for exactly this case and
+`internal/git/bootstrapped-repo-template/.gittargetignore` (since removed: the patterns are now
+the `GitTarget`'s `spec.ignoredFiles`) lists `.gitignore` as a commented example. The hatch was
+designed for exactly this case and
 is never present, because it only exists in repos we bootstrapped. Onboarding an existing
 repo means hand-writing one before anything works.
 

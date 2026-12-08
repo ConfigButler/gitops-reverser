@@ -126,7 +126,7 @@ func TestCheckoutView_IsTheIndex(t *testing.T) {
 	require.NoError(t, err, "a view is never changed once built")
 	assert.Equal(t, []string{"apps/a.yaml", "apps/b.yaml"}, first.graph.FilesUnder(""))
 
-	scoped, err := scanRenderScope(second, "apps")
+	scoped, err := scanRenderScope(second, "apps", nil)
 	require.NoError(t, err)
 	require.Len(t, scoped.scan.Foreign, 1, "the link is foreign content of the folder")
 	assert.Equal(t, "link.yaml", scoped.scan.Foreign[0].Path)
@@ -208,7 +208,7 @@ func TestCheckoutView_HoldsABackslashPathApart(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, view.graph.FilesUnder(""), "the next view holds it apart the same way")
 
-	scoped, err := scanRenderScope(view, "app")
+	scoped, err := scanRenderScope(view, "app", nil)
 	require.NoError(t, err)
 	assert.Empty(t, scoped.scan.YAMLFiles)
 	require.Len(t, scoped.scan.Foreign, 1)
@@ -223,7 +223,6 @@ func TestCheckoutView_IgnoresABackslashPathTheIgnoreFileExcludes(t *testing.T) {
 	repo, err := gogit.PlainOpen(root)
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "app"), 0o750))
-	require.NoError(t, os.WriteFile(filepath.Join(root, "app", ".gittargetignore"), []byte("*.txt\n"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(root, "app", `old\notes.txt`), []byte("notes\n"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(root, "app", `old\cm.yaml`),
 		[]byte(configMapDoc("app", "cm", nil)), 0o600))
@@ -231,7 +230,7 @@ func TestCheckoutView_IgnoresABackslashPathTheIgnoreFileExcludes(t *testing.T) {
 
 	view, err := (&BranchWorker{}).checkoutView(repo)
 	require.NoError(t, err)
-	scoped, err := scanRenderScope(view, "app")
+	scoped, err := scanRenderScope(view, "app", []string{"*.txt"})
 	require.NoError(t, err)
 	assert.NotContains(t, scoped.scan.NonYAML, `old\notes.txt`)
 	require.Len(t, scoped.scan.Foreign, 1, "the file the ignore file does not exclude is still foreign")
@@ -243,7 +242,7 @@ func TestCheckoutView_IgnoresABackslashPathTheIgnoreFileExcludes(t *testing.T) {
 func TestScanRenderScope_NormalizesTheFolderBeforeTheLinkCheck(t *testing.T) {
 	view := viewOfFiles(nil)
 	view.links = map[string]filemode.FileMode{"linked": filemode.Symlink}
-	_, err := scanRenderScope(view, "./linked/target")
+	_, err := scanRenderScope(view, "./linked/target", nil)
 	var refused *manifestanalyzer.AcceptanceRefusedError
 	require.ErrorAs(t, err, &refused)
 	assert.Equal(t, manifestanalyzer.IssueForeignSymlink, refused.Issues[0].Kind)
@@ -261,7 +260,7 @@ func TestScanRenderScope_KeepsAPatchWithAnyExtension(t *testing.T) {
 		{Path: "shared/labels.patch", Content: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\n" +
 			"  namespace: app\n  labels:\n    team: a\n")},
 	})
-	scoped, err := scanRenderScope(view, "app")
+	scoped, err := scanRenderScope(view, "app", nil)
 	require.NoError(t, err)
 	var paths []string
 	for _, f := range scoped.scan.YAMLFiles {
@@ -278,22 +277,21 @@ func TestScanRenderScope_AFailingBuildLeavesTheReadsUnknown(t *testing.T) {
 		{Path: "base/kustomization.yaml", Content: []byte("resources: [cm.yaml]\n")},
 		{Path: "base/cm.yaml", Content: []byte(configMapDoc("app", "cm", nil))},
 	})
-	scoped, err := scanRenderScope(view, "app")
+	scoped, err := scanRenderScope(view, "app", nil)
 	require.NoError(t, err)
 	assert.False(t, scoped.readsKnown)
 }
 
-// A build that reads a file the GitTarget's .gittargetignore excludes is one the operator does not
+// A build that reads a file the GitTarget's spec.ignoredFiles excludes is one the operator does not
 // reason about: the scan leaves the file out, so the store's build of it fails, naming it, and the
 // folder is refused.
 func TestNewWriteBatch_RefusesABuildThatReadsAnIgnoredFile(t *testing.T) {
 	view := viewOfFiles([]manifestedit.FileContent{
-		{Path: "app/.gittargetignore", Content: []byte("hidden.yaml\n")},
 		{Path: "app/kustomization.yaml", Content: []byte("resources: [cm.yaml, hidden.yaml]\n")},
 		{Path: "app/cm.yaml", Content: []byte(configMapDoc("app", "cm", nil))},
 		{Path: "app/hidden.yaml", Content: []byte(configMapDoc("app", "hidden", nil))},
 	})
-	scoped, err := scanRenderScope(view, "app")
+	scoped, err := scanRenderScope(view, "app", []string{"hidden.yaml"})
 	require.NoError(t, err)
 	batch := newWriteBatch(context.Background(), newContentWriter(types.SensitiveResourcePolicy{}), nil,
 		scoped, batchTarget{})
@@ -302,19 +300,18 @@ func TestNewWriteBatch_RefusesABuildThatReadsAnIgnoredFile(t *testing.T) {
 	for _, d := range batch.store.Diagnostics {
 		messages = append(messages, d.Message)
 	}
-	assert.Contains(t, strings.Join(messages, "\n"), "app/hidden.yaml, which .gittargetignore excludes")
+	assert.Contains(t, strings.Join(messages, "\n"), "app/hidden.yaml, which spec.ignoredFiles excludes")
 }
 
 // A negation cannot bring back a file under an ignored folder: the scan never descends the folder,
 // so a build that reads a file in it is refused like one that reads an ignored file.
 func TestNewWriteBatch_RefusesABuildThatReadsAFileUnderAnIgnoredFolder(t *testing.T) {
 	view := viewOfFiles([]manifestedit.FileContent{
-		{Path: "app/.gittargetignore", Content: []byte("scratch/\n!scratch/cm.yaml\n")},
 		{Path: "app/kustomization.yaml", Content: []byte("resources: [cm.yaml, scratch/cm.yaml]\n")},
 		{Path: "app/cm.yaml", Content: []byte(configMapDoc("app", "cm", nil))},
 		{Path: "app/scratch/cm.yaml", Content: []byte(configMapDoc("app", "scratch", nil))},
 	})
-	scoped, err := scanRenderScope(view, "app")
+	scoped, err := scanRenderScope(view, "app", []string{"scratch/", "!scratch/cm.yaml"})
 	require.NoError(t, err)
 	for _, f := range scoped.scan.YAMLFiles {
 		require.NotEqual(t, "scratch/cm.yaml", f.Path, "the scan does not descend an ignored folder")
@@ -326,7 +323,7 @@ func TestNewWriteBatch_RefusesABuildThatReadsAFileUnderAnIgnoredFolder(t *testin
 	for _, d := range batch.store.Diagnostics {
 		messages = append(messages, d.Message)
 	}
-	assert.Contains(t, strings.Join(messages, "\n"), "app/scratch/cm.yaml, which .gittargetignore excludes")
+	assert.Contains(t, strings.Join(messages, "\n"), "app/scratch/cm.yaml, which spec.ignoredFiles excludes")
 }
 
 // The fan-in of a file is counted in the tree the batch would commit as well: a batch that edits a
@@ -340,7 +337,7 @@ func TestFanInPrecondition_CountsTheReadersTheBatchAdds(t *testing.T) {
 		{Path: "app/own.yaml", Content: []byte(configMapDoc("app", "own", nil))},
 		{Path: "app/shared.yaml", Content: []byte(configMapDoc("app", "shared", map[string]string{"k": "1"}))},
 	})
-	scoped, err := scanRenderScope(view, "app")
+	scoped, err := scanRenderScope(view, "app", nil)
 	require.NoError(t, err)
 	batch := newWriteBatch(context.Background(), newContentWriter(types.SensitiveResourcePolicy{}), nil,
 		scoped, batchTarget{})

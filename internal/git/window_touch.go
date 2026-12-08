@@ -477,7 +477,14 @@ func (w *BranchWorker) plannedChanges(view *treeView, md ResolvedTargetMetadata,
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	planned, err := w.planBatch(ctx, planView, base, events, md.Placement, md.Namespaces, md.PruneMode, nil)
+	// The commit plans events resolved against the GitTarget, which carry its spec.ignoredFiles; so
+	// does this plan, which must change what the commit changes.
+	stamped := make([]Event, len(events))
+	for i, e := range events {
+		e.IgnoredFiles = md.IgnoredFiles
+		stamped[i] = e
+	}
+	planned, err := w.planBatch(ctx, planView, base, stamped, md.Placement, md.Namespaces, md.PruneMode, nil)
 	if err != nil {
 		return nil, err
 	}
