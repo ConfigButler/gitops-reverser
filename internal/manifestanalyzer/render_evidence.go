@@ -43,8 +43,10 @@ type TreeRenderer struct {
 	// Update changed.
 	dyeFiles   map[string]*dyedFile
 	dyeChanged map[string]struct{}
-	// targets caches RenderTargets until a kustomization changes.
-	targets []string
+	// targets caches RenderTargets, and targetsUnder RenderTargetsUnder by directory, until a
+	// kustomization changes.
+	targets      []string
+	targetsUnder map[string][]string
 	// plain and dyed hold the tree, and the tree with the dye, ready to build: a render swaps
 	// the root's kustomization in and out instead of copying the tree for every root.
 	plain, dyed *preparedTree
@@ -281,6 +283,33 @@ func (r *TreeRenderer) RenderTargets() []string {
 		}
 	}
 	return append([]string(nil), r.targets...)
+}
+
+// RenderTargetsUnder lists the directories a build is invoked on within dir alone, as a writer that
+// scans dir finds them: the render targets of the kustomizations under dir, whether or not a
+// kustomization outside dir includes one. Sorted. A Component is never one.
+func (r *TreeRenderer) RenderTargetsUnder(dir string) []string {
+	if cached, ok := r.targetsUnder[dir]; ok {
+		return append([]string(nil), cached...)
+	}
+	under := map[string]*kustomizationDoc{}
+	for d, k := range r.kusts {
+		if pathWithin(d, dir) {
+			under[d] = k
+		}
+	}
+	targets := []string{}
+	for _, d := range renderTargets(under) {
+		if !under[d].component {
+			targets = append(targets, d)
+		}
+	}
+	sort.Strings(targets)
+	if r.targetsUnder == nil {
+		r.targetsUnder = map[string][]string{}
+	}
+	r.targetsUnder[dir] = targets
+	return append([]string(nil), targets...)
 }
 
 // Render builds dir and attributes the images: and replicas: values of what it produces.

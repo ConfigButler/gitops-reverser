@@ -217,3 +217,35 @@ func TestSubstitutionFence_AFolderNoDeployerSubstitutesKeepsTheFence(t *testing.
 	path, err := writeRegion(t, "", nil, regionEvent("eu-west", "first"))
 	requireTokenRefusal(t, path, err, `applies the token "${REGION}" at data.value as it is`)
 }
+
+// resyncRegion runs a resync of apps/region on a worker whose GitTarget's claim observed the
+// Kustomization that applies it, with the ConfigMap the cluster holds as the whole snapshot.
+func resyncRegion(t *testing.T, live Event) (string, error) {
+	t.Helper()
+	worktree := newWorktreeForTest(t)
+	path := substitutionTree(t, worktree.Filesystem().Root(), inlineRegion, nil)
+	target := ResolvedTargetMetadata{Name: "region", Namespace: "default", Path: "apps/region"}
+	desired := []manifestanalyzer.DesiredResource{{Resource: live.Identifier, Object: live.Object}}
+	_, _, err := regionWorker(t, true).applyResyncToWorktree(
+		context.Background(), worktree, "apps/region", target, desired, nil)
+	return path, err
+}
+
+// TestSubstitutionFence_AResyncOfASubstitutedFolderKeepsTheToken: a resync plans as a live write
+// does, with the GitTarget's applier, so the value the Kustomization substitutes is not an edit and
+// the folder can be materialized.
+func TestSubstitutionFence_AResyncOfASubstitutedFolderKeepsTheToken(t *testing.T) {
+	path, err := resyncRegion(t, regionEvent("eu-west", "second"))
+	require.NoError(t, err, "the live value is what the Kustomization substitutes")
+	assertFileBytes(t, path, strings.Replace(substitutedRegion, "note: first", "note: second", 1),
+		"the other edit lands, and the token stays")
+}
+
+// TestSubstitutionFence_AResyncOverAnInlineVariableIsRefusedByName: a resync whose live value is
+// not the prediction is refused as the live path refuses it.
+func TestSubstitutionFence_AResyncOverAnInlineVariableIsRefusedByName(t *testing.T) {
+	path, err := resyncRegion(t, regionEvent("us-east", "first"))
+	requireTokenRefusal(t, path, err,
+		`Kustomization flux-system/region (declared at clusters/prod/sync.yaml) substitutes the token "${REGION}" `+
+			`at data.value as "eu-west"`)
+}

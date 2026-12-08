@@ -167,8 +167,7 @@ func TestPlanFlush_DeleteInsideARenderRootIsVerified(t *testing.T) {
 		writer,
 		configMapMapper(),
 		renderScopeResult{scan: scan},
-		nil,
-		namespacePolicy{},
+		batchTarget{},
 	)
 	batch.applyDelete(context.Background(), deleteConfigMapEvent("delete-me"))
 

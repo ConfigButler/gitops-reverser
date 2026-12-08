@@ -463,6 +463,16 @@ func baseOverlayTree(pinnedTag string) plannedTree {
 	}
 }
 
+// clusterRootOverOverlay is a cluster root that includes the production overlay: the overlay is
+// then not a root of the tree, though its GitTarget's writer builds it on its own.
+const clusterRootOverOverlay = "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\n" +
+	"resources:\n  - ../../apps/frontend/overlays/production\n"
+
+// baseOverlayUnderClusterTree is baseOverlayTree with clusters/prod including the overlay.
+func baseOverlayUnderClusterTree(pinnedTag string) plannedTree {
+	return withFile(baseOverlayTree(pinnedTag), "clusters/prod/kustomization.yaml", clusterRootOverOverlay)
+}
+
 var (
 	teamATarget = pairTarget{path: "teams/a", renderBase: "teams/a"}
 	teamBTarget = pairTarget{path: "teams/b", renderBase: "teams/b"}

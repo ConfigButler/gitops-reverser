@@ -215,8 +215,7 @@ func TestApplyOverrideEdits_SkipLeavesBuffersUntouched(t *testing.T) {
 		newContentWriter(types.SensitiveResourcePolicy{}),
 		nil,
 		renderScopeResult{scan: scan},
-		nil,
-		namespacePolicy{},
+		batchTarget{},
 	)
 
 	fieldMissing := manifestanalyzer.OverrideEdit{

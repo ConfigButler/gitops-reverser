@@ -1,0 +1,75 @@
+An applier its claim released keeps the path it was observed applying
+Production and staging each declare flux-system/apps, applying apps/production and apps/staging.
+The claim on staging observed it applying ./apps/staging, and no longer holds it: it reconciles
+every revision on its own. A commit to production's folder still affects it, as it applies the new
+revision, but what it applies is staging's folder alone: who decides when it applies does not
+change which declaration it is.
+-- options --
+self: https://example.org/self.git
+applier: Kustomization flux-system/apps path=./apps/staging unheld
+-- expect --
+changed: flux-system/apps|ConfigMap||web
+bound: Kustomization flux-system/apps -> clusters/staging
+applies: Kustomization flux-system/apps apps/staging Applied
+applies: Kustomization flux-system/apps apps/production NotApplied
+affected: Kustomization flux-system/apps yes
+overwrites: Kustomization flux-system/apps doc:apps/staging/web.yaml
+-- clusters/production/sync.yaml --
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: self
+  namespace: flux-system
+spec:
+  url: https://example.org/self.git
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: apps
+  namespace: flux-system
+spec:
+  path: ./apps/production
+  sourceRef:
+    kind: GitRepository
+    name: self
+-- clusters/staging/sync.yaml --
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: self
+  namespace: flux-system
+spec:
+  url: https://example.org/self.git
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: apps
+  namespace: flux-system
+spec:
+  path: ./apps/staging
+  sourceRef:
+    kind: GitRepository
+    name: self
+-- apps/production/web.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: web
+data:
+  color: blue
+-- apps/staging/web.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: web
+data:
+  color: blue
+-- commit: apps/production/web.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: web
+data:
+  color: green

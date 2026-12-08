@@ -26,21 +26,24 @@ type state struct {
 	deps pmap[pmap[struct{}]]
 
 	// What the frags share. Each is kept up to date as frags come and go.
-	objects    pmap[objRec]      // document or rendered object, by node ID
-	named      pmap[[]string]    // kind/name: the documents and render-target objects of that name
-	builds     pmap[string]      // directory: its kustomization file
-	roots      pmap[struct{}]    // render targets
-	fileReads  pmap[[]buildRead] // file: the builds whose kustomization names it
-	readers    pmap[[]buildRead] // build: the builds whose kustomization names it
-	components pmap[[]string]    // build: the component builds it includes
-	cross      pmap[[]string]    // build: its cross-object features, and objects without an origin
-	chains     pmap[string]      // build: crossObjectChain, as a token value
-	recordedBy pmap[[]string]    // file: the render targets kustomize recorded reading it
-	users      pmap[int]         // build key: how many deployer instances apply it
-	spawns     pmap[instance]    // chain: the instance its parent starts
-	covers     pmap[[]coverRec]  // build or document a deployer applies: who applies it
-	kept       pmap[bool]        // entry: applied by hand (keptEntries)
-	matched    pmap[int]         // .argocd-source file: how many Applications read it
+	objects pmap[objRec]   // document or rendered object, by node ID
+	named   pmap[[]string] // kind/name: the documents and render-target objects of that name
+	builds  pmap[string]   // directory: its kustomization file
+	roots   pmap[struct{}] // render targets
+	// targetBuilds are the builds a GitTarget's writer makes: each render target of its folder
+	// alone (TreeRenderer.RenderTargetsUnder), drawn whether or not a root of the tree includes it.
+	targetBuilds pmap[struct{}]
+	fileReads    pmap[[]buildRead] // file: the builds whose kustomization names it
+	readers      pmap[[]buildRead] // build: the builds whose kustomization names it
+	components   pmap[[]string]    // build: the component builds it includes
+	cross        pmap[[]string]    // build: its cross-object features, and objects without an origin
+	chains       pmap[string]      // build: crossObjectChain, as a token value
+	recordedBy   pmap[[]string]    // file: the render targets kustomize recorded reading it
+	users        pmap[int]         // build key: the render target, GitTarget and deployer instances using it
+	spawns       pmap[instance]    // chain: the instance its parent starts
+	covers       pmap[[]coverRec]  // build or document a deployer applies: who applies it
+	kept         pmap[bool]        // entry: applied by hand (keptEntries)
+	matched      pmap[int]         // .argocd-source file: how many Applications read it
 
 	// rend is the renderer of this lineage of graphs, and which state it renders (rendererSlot).
 	rend *rendererSlot

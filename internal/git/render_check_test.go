@@ -44,7 +44,7 @@ func renderCheckBatch(t *testing.T, rel, content string) *writeBatch {
 	scoped, err := scanRenderScope(viewOfFiles(renderCheckTree()), "app")
 	require.NoError(t, err)
 	wb := newWriteBatch(context.Background(), newContentWriter(types.SensitiveResourcePolicy{}), nil,
-		scoped, nil, namespacePolicy{})
+		scoped, batchTarget{})
 	require.NoError(t, wb.refusal())
 	wb.buffer(rel).current = []byte(content)
 	live := &unstructured.Unstructured{}

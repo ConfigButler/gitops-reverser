@@ -412,9 +412,10 @@ func (w *BranchWorker) rescanLayoutForTarget(ctx context.Context, req *RefreshRe
 	}
 	// The local mapper, deliberately, even for a target mirroring a remote cluster: what is
 	// resolved here is the folder's SHAPE, which is decided by the kustomizations in it and not
-	// by any cluster's type catalog.
-	batch := newWriteBatch(ctx, w.contentWriter, w.mapper, scoped, nil, namespacePolicy{})
-	batch.target = placementTarget{name: req.Target.Name, namespace: req.Target.Namespace}
+	// by any cluster's type catalog. It plans nothing, so it needs no applier.
+	batch := newWriteBatch(ctx, w.contentWriter, w.mapper, scoped, batchTarget{
+		placement: placementTarget{name: req.Target.Name, namespace: req.Target.Namespace},
+	})
 	if err := batch.refusal(); err != nil {
 		var refused *manifestanalyzer.AcceptanceRefusedError
 		if !errors.As(err, &refused) {

@@ -122,15 +122,16 @@ type applyWindow struct {
 	sentAt  time.Time
 	// closesAt is zero while the attempt is out.
 	closesAt time.Time
-	// edited holds the objects the API side wrote since the attempt was sent, by objectKey, with the
-	// time of the latest such write's managedFields entries (zero when the event carried none).
-	edited map[string]time.Time
+	// edited holds the objects the API side wrote since the attempt was sent, in the clusters the
+	// applier applies to, with the time of the latest such write's managedFields entries (zero when
+	// the event carried none).
+	edited map[clusterObject]time.Time
 	// carried holds the objects the window before this one had seen edited, when that window was
 	// still open as this attempt was sent, and carriedUntil is when its grace would have ended;
 	// carriedWaits are its barriers still waiting for the watch. The earlier apply's writes can arrive
 	// until both have passed (openApplyWindow). carriedSentAt is the earliest send of the windows
 	// carried, zero when none is.
-	carried       map[string]time.Time
+	carried       map[clusterObject]time.Time
 	carriedUntil  time.Time
 	carriedWaits  []*applyBarrierWait
 	carriedSentAt time.Time
@@ -199,9 +200,24 @@ func (a *applyWindow) pendingWaits() []*applyBarrierWait {
 }
 
 // objectKey is an event's object without its API version: a preferred-version bump during the
-// window is still the same object.
+// window is still the same object. It names an object within one GitTarget, which watches one
+// cluster; a key that spans GitTargets is a clusterObject.
 func objectKey(id itypes.ResourceIdentifier) string {
 	return id.Group + "/" + id.Resource + "/" + id.Namespace + "/" + id.Name
+}
+
+// clusterObject names an object in one source cluster: the key of what spans GitTargets, such as the
+// edits an apply window records of every GitTarget. Several GitTargets on one branch can watch
+// several clusters, each holding an object of one name, and an edit of one is not an edit of the
+// other. It is built from an event, or from a cluster and an objectKey, never from the object alone.
+type clusterObject struct {
+	cluster string
+	object  string
+}
+
+// clusterObjectOf is the clusterObject of a live event's object, in the cluster it was observed in.
+func clusterObjectOf(event Event) clusterObject {
+	return clusterObject{cluster: event.SourceCluster, object: objectKey(event.Identifier)}
 }
 
 // editedSince reports whether the API side wrote an object since the attempt was sent, or, until
@@ -209,7 +225,7 @@ func objectKey(id itypes.ResourceIdentifier) string {
 // from the window before guards only against an applier write made before this attempt was sent:
 // one attempt is out at a time, so the earlier apply wrote before then, and a write since is this
 // attempt's apply of a commit that holds every edit published before it (S1).
-func (a *applyWindow) editedSince(key string, now, written time.Time) (time.Time, bool) {
+func (a *applyWindow) editedSince(key clusterObject, now, written time.Time) (time.Time, bool) {
 	at, edited := a.edited[key]
 	if carriedAt, carried := a.carried[key]; carried && a.carrying(now) &&
 		written.Before(a.sentAt.Truncate(time.Second)) {
@@ -219,7 +235,7 @@ func (a *applyWindow) editedSince(key string, now, written time.Time) (time.Time
 }
 
 // recordEdit records an API-side write of an object at at, keeping the latest.
-func (a *applyWindow) recordEdit(key string, at time.Time) {
+func (a *applyWindow) recordEdit(key clusterObject, at time.Time) {
 	a.edited[key] = latest(a.edited[key], at)
 }
 
@@ -230,7 +246,7 @@ func (a *applyWindow) recordEdit(key string, at time.Time) {
 // Replacing the window lost them, and the revert was mirrored. Its barriers are carried as they are,
 // not as their limits: one that is met stops holding the new window.
 func (state *applierState) openApplyWindow(attempt uint64, commit string, now time.Time) {
-	next := &applyWindow{attempt: attempt, commit: commit, sentAt: now, edited: map[string]time.Time{}}
+	next := &applyWindow{attempt: attempt, commit: commit, sentAt: now, edited: map[clusterObject]time.Time{}}
 	if before := state.window; before.open(now) {
 		next.carried = maps.Clone(before.edited)
 		if before.carrying(now) {
@@ -270,6 +286,13 @@ func (state *applierState) covers(event Event) bool {
 	return slices.ContainsFunc(state.targets, func(target branchTarget) bool {
 		return target.ref.Name == event.GitTargetName && target.ref.Namespace == event.GitTargetNamespace
 	})
+}
+
+// appliesIn reports whether the applier applies to a source cluster: the cluster of a GitTarget that
+// names its claim. Its apply writes only there, so an edit or a write in another cluster is not its
+// to judge.
+func (state *applierState) appliesIn(cluster string) bool {
+	return slices.ContainsFunc(state.targets, func(target branchTarget) bool { return target.cluster == cluster })
 }
 
 // withholdLateApply reports whether a live event is the applier's own write in its apply window,
@@ -326,7 +349,7 @@ func (l *branchWorkerEventLoop) judgeLive(applier *applierState, event Event, no
 // be mirrored.
 func (l *branchWorkerEventLoop) judgeInWindow(applier *applierState, event Event, now time.Time) bool {
 	window := applier.window
-	key := objectKey(event.Identifier)
+	key := clusterObjectOf(event)
 	byApplier, byApplierAlone := applier.ref.writtenBy(event.LastFieldManagers)
 	written := event.LastFieldManagedAt
 	editedAt, editedSince := window.editedSince(key, now, written)
@@ -388,9 +411,15 @@ func (l *branchWorkerEventLoop) judgeInWindow(applier *applierState, event Event
 //
 // A Flux applier's manager is every Kustomization's, so the write may be another applier's, one
 // covering the object and applying on its own interval: the Repair goes to it as well.
+//
+// Only the events of a cluster the applier applies to are its to judge: its apply writes nowhere
+// else, and an object of the same name in another cluster is another object.
 func (l *branchWorkerEventLoop) judgeBeyondTargets(applier *applierState, event Event, now time.Time) (bool, bool) {
+	if !applier.appliesIn(event.SourceCluster) {
+		return false, false
+	}
 	window := applier.window
-	key := objectKey(event.Identifier)
+	key := clusterObjectOf(event)
 	byApplier, byApplierAlone := applier.ref.writtenBy(event.LastFieldManagers)
 	written := event.LastFieldManagedAt
 	editedAt, editedSince := window.editedSince(key, now, written)

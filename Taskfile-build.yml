@@ -188,6 +188,16 @@ tasks:
         go test $(go list ./... | grep -Ev '/test/e2e$') -coverprofile cover.out
       - task: cover-check
 
+  test-models-deep:
+    desc: 'Run the window pair models (composition and incoming commits) at 400 scenarios each, about an hour; SCENARIOS=<n> and TIMEOUT=<duration> change it'
+    # task test runs them at 32 scenarios. At 400 the composition model alone takes about 35
+    # minutes, past go test's default ten-minute limit, so the deep run sets its own timeout.
+    vars:
+      SCENARIOS: '{{.SCENARIOS | default "400"}}'
+      TIMEOUT: '{{.TIMEOUT | default "150m"}}'
+    cmds:
+      - DEPGRAPH_MODEL_SCENARIOS={{.SCENARIOS}} go test ./internal/git -run '^TestWindowPairGraph_(SkippedWindowsComposeInEveryOrder|IncomingCommitsCloseTheWindowsTheirAppliersOverwrite)$' -count=1 -timeout {{.TIMEOUT}} -v
+
   cover-check:
     desc: Self-ratcheting local coverage gate; fails if total drops below the high-water baseline
     cmds:

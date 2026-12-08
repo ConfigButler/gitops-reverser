@@ -296,7 +296,7 @@ func TestNewWriteBatch_RefusesABuildThatReadsAnIgnoredFile(t *testing.T) {
 	scoped, err := scanRenderScope(view, "app")
 	require.NoError(t, err)
 	batch := newWriteBatch(context.Background(), newContentWriter(types.SensitiveResourcePolicy{}), nil,
-		scoped, nil, namespacePolicy{})
+		scoped, batchTarget{})
 	require.Error(t, batch.refusal())
 	var messages []string
 	for _, d := range batch.store.Diagnostics {
@@ -320,7 +320,7 @@ func TestNewWriteBatch_RefusesABuildThatReadsAFileUnderAnIgnoredFolder(t *testin
 		require.NotEqual(t, "scratch/cm.yaml", f.Path, "the scan does not descend an ignored folder")
 	}
 	batch := newWriteBatch(context.Background(), newContentWriter(types.SensitiveResourcePolicy{}), nil,
-		scoped, nil, namespacePolicy{})
+		scoped, batchTarget{})
 	require.Error(t, batch.refusal())
 	var messages []string
 	for _, d := range batch.store.Diagnostics {
@@ -343,7 +343,7 @@ func TestFanInPrecondition_CountsTheReadersTheBatchAdds(t *testing.T) {
 	scoped, err := scanRenderScope(view, "app")
 	require.NoError(t, err)
 	batch := newWriteBatch(context.Background(), newContentWriter(types.SensitiveResourcePolicy{}), nil,
-		scoped, nil, namespacePolicy{})
+		scoped, batchTarget{})
 	at := func(p string) string { return relUnder(scoped.renderBase, p) }
 	batch.buffer(at("app/shared.yaml")).current = []byte(configMapDoc("app", "shared", map[string]string{"k": "2"}))
 	require.NoError(t, batch.fanInPrecondition(), "one root reads the file before the batch and after it")

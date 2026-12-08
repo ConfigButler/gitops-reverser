@@ -219,8 +219,9 @@ func (w *BranchWorker) inspectMoves(moves []incomingMove) *inspection {
 	return inspectDeltas(view, deltas, w.claimedAppliers(targets), w.unheldAppliers())
 }
 
-// claimedAppliers is, by claim, the applier each claim on the branch holds, when the claim observed it
-// applying this repository and branch, and nil otherwise.
+// claimedAppliers is, by claim, the applier each claim on the branch names, when the claim observed it
+// applying this repository and branch, and nil otherwise. One the claim does not hold is unheld: it
+// applies every revision on its own.
 func (w *BranchWorker) claimedAppliers(targets []branchTarget) map[ApplierClaimRef]*depgraph.Applier {
 	held := map[ApplierClaimRef]*depgraph.Applier{}
 	for _, target := range targets {
@@ -248,6 +249,17 @@ func (w *BranchWorker) unheldAppliers() []depgraph.Applier {
 	return unheld
 }
 
+// namedByAClaim reports whether a is the applier one of the claims in held names: one its claim no
+// longer holds is unheld in the graph, and judged once, by its claim.
+func namedByAClaim(held map[ApplierClaimRef]*depgraph.Applier, a depgraph.Applier) bool {
+	for _, h := range held {
+		if h != nil && *h == a {
+			return true
+		}
+	}
+	return false
+}
+
 // incomingDelta is what one move of the remote changes: each changed path as the tree before the
 // move holds it (from) and as the tree after it holds it (to).
 type incomingDelta struct {
@@ -257,7 +269,7 @@ type incomingDelta struct {
 // inspectDeltas inspects the deltas of the remote's moves over the view of the checkout: what each
 // reaches, and which appliers each affects. The checkout may hold either side of a move: before it,
 // when the push was fetched without a reset, or after it, once a reset or a replay put the checkout
-// on the new tip (deltaTouch). held is the appliers the claims on the branch hold, by claim, nil for
+// on the new tip (deltaTouch). held is the appliers the claims on the branch name, by claim, nil for
 // one the claim has not observed applying this repository and branch; unheld is the appliers no
 // claim holds, which the view's graph was built with. A delta that reaches a gap makes the
 // inspection coarse.
@@ -291,6 +303,9 @@ func inspectDeltas(view *treeView, deltas []incomingDelta, held map[ApplierClaim
 		}
 	}
 	for _, a := range unheld {
+		if namedByAClaim(held, a) {
+			continue // judged with its claim, above
+		}
 		if s, affected := scopeOf(a.Key(), a, answers); affected {
 			in.unheld = append(in.unheld, s)
 		}

@@ -42,7 +42,9 @@ import (
 //	-- delete[ N]: <path> --   the file is deleted in commit N
 //	-- expect[ N] --           lines of "changed:", "unchanged:", "unreached:" (a substring of an
 //	                           output key) and "fallback: yes|no"; about an applier of the options,
-//	                           in the graph after the commit: "bound: <Kind> <ns>/<name> -> <a
+//	                           in the graph after the commit (<ns>/<name>@<path> picks one of two
+//	                           appliers of one name by the path it was observed applying):
+//	                           "bound: <Kind> <ns>/<name> -> <a
 //	                           substring of a deployer it binds>", "unbound: <Kind> <ns>/<name>"
 //	                           (it binds nothing, and Bind says so), and "applies: <Kind>
 //	                           <ns>/<name> <folder> Applied|NotApplied|Unknown"; and about what a
@@ -310,17 +312,27 @@ func parseApplier(spec string) (Applier, error) {
 	return a, nil
 }
 
+// namesApplier reports whether an expectation's applier, "<Kind> <ns>/<name>[@<path>]", names a: by
+// kind, namespace and name, and by the path it was observed applying when the line gives one, which
+// tells apart two appliers of one name.
+func namesApplier(kind, ref string, a Applier) bool {
+	ns, name, _ := strings.Cut(ref, "/")
+	name, path, hasPath := strings.Cut(name, "@")
+	return a.Kind == kind && a.Namespace == ns && a.Name == name && (!hasPath || cleanPath(a.Path) == cleanPath(path))
+}
+
 // checkBindings checks a commit's expectations about the appliers against the graph after it.
 func checkBindings(n int, e scenarioExpect, g *Graph) []string {
 	var out []string
 	applier := func(kind, ref string) Applier {
-		ns, name, _ := strings.Cut(ref, "/")
 		for _, a := range g.st.opts.Appliers {
-			if a.Kind == kind && a.Namespace == ns && a.Name == name {
+			if namesApplier(kind, ref, a) {
 				return a
 			}
 		}
-		return Applier{Kind: kind, Namespace: ns, Name: name}
+		ns, name, _ := strings.Cut(ref, "/")
+		name, path, _ := strings.Cut(name, "@")
+		return Applier{Kind: kind, Namespace: ns, Name: name, Path: path}
 	}
 	for _, line := range e.bound {
 		head, want, _ := strings.Cut(line, "->")
@@ -608,9 +620,8 @@ func scenarioFiles(tree map[string]string) []manifestedit.FileContent { return c
 func checkIncoming(n int, e scenarioExpect, incoming []IncomingApplier, changed []string) []string {
 	var out []string
 	find := func(kind, ref string) (IncomingApplier, bool) {
-		ns, name, _ := strings.Cut(ref, "/")
 		for _, in := range incoming {
-			if in.Applier.Kind == kind && in.Applier.Namespace == ns && in.Applier.Name == name {
+			if namesApplier(kind, ref, in.Applier) {
 				return in, true
 			}
 		}

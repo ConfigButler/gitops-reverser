@@ -808,28 +808,23 @@ func (b *builder) refreshCross(dir string) {
 // Phase 3: render targets, and every build already in use.
 
 func (b *builder) updateRenders() {
-	roots := map[string]struct{}{}
-	for _, dir := range b.renderer.RenderTargets() {
-		roots[dir] = struct{}{}
+	lost, gained := setChanges(b.s.roots, b.renderer.RenderTargets())
+	lostTargets, gainedTargets := b.targetBuildChanges()
+	// A build a GitTarget starts using is counted before a root lets go of it, so a build that stops
+	// being a root and stays a GitTarget's is not released and drawn again.
+	for _, dir := range gainedTargets {
+		b.s.targetBuilds = b.s.targetBuilds.set(dir, struct{}{})
+		b.s.users = b.s.users.set(dir, b.s.users.at(dir)+1)
 	}
-	var lost, gained []string
-	b.s.roots.each(func(dir string, _ struct{}) {
-		if _, ok := roots[dir]; !ok {
-			lost = append(lost, dir)
-		}
-	})
-	for dir := range roots {
-		if !b.s.roots.has(dir) {
-			gained = append(gained, dir)
-		}
-	}
-	sort.Strings(lost)
-	sort.Strings(gained)
 	for _, dir := range lost {
 		b.setRoot(dir, false)
 	}
 	for _, dir := range gained {
 		b.setRoot(dir, true)
+	}
+	for _, dir := range lostTargets {
+		b.s.targetBuilds = b.s.targetBuilds.del(dir)
+		b.release(dir)
 	}
 	// A failed build reads tokAlways (readBuild): it is stale on every update.
 	for _, ref := range b.staleOf(fragRender) {
@@ -842,6 +837,45 @@ func (b *builder) updateRenders() {
 	for _, dir := range gained {
 		b.ensureRender(renderSpec{dir: dir})
 	}
+	for _, dir := range gainedTargets {
+		b.ensureRender(renderSpec{dir: dir})
+	}
+}
+
+// targetBuildChanges are the builds the GitTargets of the options stop and start using, each
+// sorted: every render target of a GitTarget's folder alone, as its writer builds the folder, so a
+// folder a higher root includes has a build of its own in the graph.
+func (b *builder) targetBuildChanges() ([]string, []string) {
+	var want []string
+	if !fault(faultTargetBuildsNotDrawn) {
+		for _, t := range b.s.opts.Targets {
+			want = append(want, b.renderer.RenderTargetsUnder(cleanPath(t.Path))...)
+		}
+	}
+	return setChanges(b.s.targetBuilds, want)
+}
+
+// setChanges are the keys of have that want does not hold, and the entries of want that have does
+// not hold, each sorted and once.
+func setChanges(have pmap[struct{}], want []string) ([]string, []string) {
+	wanted := make(map[string]struct{}, len(want))
+	for _, k := range want {
+		wanted[k] = struct{}{}
+	}
+	var lost, gained []string
+	have.each(func(k string, _ struct{}) {
+		if _, ok := wanted[k]; !ok {
+			lost = append(lost, k)
+		}
+	})
+	for k := range wanted {
+		if !have.has(k) {
+			gained = append(gained, k)
+		}
+	}
+	sort.Strings(lost)
+	sort.Strings(gained)
+	return lost, gained
 }
 
 // setRoot changes whether a build is a render target: its objects become, or stop being, what a

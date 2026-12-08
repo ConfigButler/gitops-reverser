@@ -318,9 +318,18 @@ const (
 	// faultAmbiguousReferenceResolved takes the first of several candidates for a reference as the
 	// answer, with no gap, even when they differ.
 	faultAmbiguousReferenceResolved = "ambiguous-reference-resolved"
+	// faultReadScopeRootsOnly reads a GitTarget's read scope from the roots of the tree within its
+	// folder alone, missing the folder's own build when a higher root includes it.
+	faultReadScopeRootsOnly = "read-scope-roots-only"
+	// faultTargetBuildsNotDrawn draws no build of a GitTarget's folder that is not a root of the
+	// tree: what its writer renders there is not in the graph.
+	faultTargetBuildsNotDrawn = "target-builds-not-drawn"
 	// faultBindingIgnoresPath binds every declaration of an applier's name, whatever path the
 	// cluster was observed to apply.
 	faultBindingIgnoresPath = "binding-ignores-path"
+	// faultApplierNodeIgnoresPath draws every observed applier of one name as one node, whatever
+	// path each was observed applying, so each binds what the others bind.
+	faultApplierNodeIgnoresPath = "applier-node-ignores-path"
 	// faultBindingKeepsURL decides whether a bound deployer reads this tree from its source's URL,
 	// as an unbound one is decided.
 	faultBindingKeepsURL = "binding-keeps-url"

@@ -241,6 +241,16 @@ type Applier struct {
 // Key names the applier: "<Kind>/<namespace>/<name>".
 func (a Applier) Key() string { return a.Kind + "/" + a.Namespace + "/" + a.Name }
 
+// nodeKey names the applier's node: its key, and the path it was observed applying when one was.
+// Two clusters can each run an applier of one name from their own folder; each is its own node, and
+// binds its own declaration only.
+func (a Applier) nodeKey() string {
+	if a.Path == "" || fault(faultApplierNodeIgnoresPath) {
+		return a.Key()
+	}
+	return a.Key() + "@" + cleanPath(a.Path)
+}
+
 // sourceDoc is one parsed YAML document with the node that stands for it.
 type sourceDoc struct {
 	id     string
@@ -516,10 +526,18 @@ type settler struct {
 // changed, and equal content says nothing about that, so it is never settled. A forced applied
 // object forces everything it reaches: when it is a deployer, whether it exists decides whether
 // what it deploys exists.
+//
+// A build's status as a render target is settled when both revisions agree on it, forced or not: the
+// node stands for that status alone, so a change that leaves it as it was, such as an overlay's new
+// image tag above the base it includes, changes nothing of the build's outputs through it.
 func (s *settler) visit(cur string) {
 	_, isChanged := s.start[cur]
 	_, isForced := s.forced[cur]
 	if !isChanged && (!isForced || fault(faultNoForcedSettle)) && sameIn(cur, s.before, s.after) {
+		s.settled[cur] = struct{}{}
+		return
+	}
+	if !isChanged && sameRootStatus(cur, s.before, s.after) {
 		s.settled[cur] = struct{}{}
 		return
 	}
@@ -547,6 +565,17 @@ func (s *settler) follow(cur string, forcesAll bool) {
 }
 
 // sameIn reports a document or rendered object both revisions hold with the same content.
+// sameRootStatus reports a node of a build's status as a render target (targetNode) whose build both
+// revisions hold as a render target, or both do not.
+func sameRootStatus(id string, before, after *Graph) bool {
+	key, ok := strings.CutPrefix(id, string(KindBuild)+":")
+	if !ok {
+		return false
+	}
+	dir, ok := strings.CutSuffix(key, renderTargetSuffix)
+	return ok && before.st.roots.has(dir) == after.st.roots.has(dir)
+}
+
 func sameIn(id string, before, after *Graph) bool {
 	a, inBefore := before.st.content.get(id)
 	b, inAfter := after.st.content.get(id)

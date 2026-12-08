@@ -53,7 +53,7 @@ func (r *TreeRenderer) Update(changes []FileChange) {
 	}
 	kustChanged := r.reparse(touched)
 	if kustChanged {
-		r.targets = nil
+		r.targets, r.targetsUnder = nil, nil
 		r.replanDye()
 	}
 	if r.plain != nil {
