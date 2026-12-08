@@ -115,7 +115,7 @@ The destination fields are immutable: to move a target, delete it and create a n
 |---|---|---|
 | `gitBranchRef` | **required** | The `GitBranch` this target writes: its own namespace, or `namespace` names another. Its `allowedGitTargets` must admit this namespace |
 | `path` | **required** | Folder within the repository. `.` targets the root; empty is rejected |
-| `ignoredFiles` | Markdown, licenses and Git files only | Files in the folder the operator leaves alone, each one `.gitignore` line relative to `path`, read after default patterns for Markdown, licenses and Git files (`!*.md` takes Markdown back). An ignored file still deploys, and a watched object it declares refuses its write. A Helm chart needs no entry |
+| `ignoredFiles` | Markdown, licenses and Git files only | Files in the folder the operator leaves alone, each one `.gitignore` line relative to `path`, read after default patterns for Markdown, licenses and Git files (`!*.md` takes Markdown back). An ignored file still deploys, and a watched object it declares refuses its write. A Helm chart needs no entry, and neither does a file a `configMapGenerator` reads: it is read whatever the patterns say |
 | `kubeProviderRef` | **required** | The `KubeProvider` to mirror from: its own namespace, or `namespace` names another. Its `allowedGitTargets` must admit this namespace |
 | `commit.window.idleTimeout` | `5s` | Close a commit window after this much silence. `0s` closes it after each write, unless a save attached to it brings its own timers. See [the commit window](#the-commit-window-speccommitwindow) |
 | `commit.window.maxDuration` | `1m` | Close a commit window this long after it opened, however much keeps arriving |

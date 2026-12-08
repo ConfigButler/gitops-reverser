@@ -62,6 +62,7 @@ route needs.
 | `file:<path>` | A file. `file:<dir>/` is the set of files in a directory (a file appearing or going away), and `file:<dir>/**` everything under it, content included |
 | `doc:<file>#<kind>/<ns>/<name>` | One document of a file |
 | `build:<dir>` | A kustomization: what kustomize builds or includes. A build a controller rewrites first is a node of its own, such as `build:app with components ../c` |
+| `generator:<dir>\|<kind>\|<ns>\|<name>` | One `configMapGenerator` or `secretGenerator` entry: the files it reads fill it, and it produces the objects the render proves it made |
 | `chart:<dir>` | A local Helm chart |
 | `rendered:<build>\|<kind>\|<ns>\|<name>` | An object a build produces |
 | `deployer:<chain>` | A Flux or Argo CD object as the cluster runs it |

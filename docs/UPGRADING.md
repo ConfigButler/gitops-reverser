@@ -38,9 +38,10 @@ Documentation, licenses and Git files need no entry either: default patterns, re
 `spec.ignoredFiles`, ignore `*.md`, `*.markdown`, `LICENSE`, `LICENCE`, `COPYING`, `NOTICE` (each
 also with `.txt`), `.gitignore`, `.gitattributes`, `.gitkeep` and `.keep`. An entry overrides a
 default as in any `.gitignore`: `!docs/guide.md` takes one file back, `!*.md` every Markdown file.
-A file a default ignores is never read, so a `configMapGenerator` that reads `docs/guide.md` refuses
-the folder until an entry takes the file back; the refusal names the entry to add. The operator's
-own `README.md`, `.sops.yaml` and `kustomization.yaml` are never ignored.
+A file a `configMapGenerator` reads (`files:`, `envs:`) is read whatever the patterns say, so a
+generator that reads `docs/guide.md`, or an env file under a folder an entry ignores, needs no
+entry. The operator's own `README.md`, `.sops.yaml` and `kustomization.yaml` are never ignored
+either.
 
 An ignored file is not hidden from Flux or Argo CD, so a watched object it declares is refused
 rather than written a second time: the write or resync that would create it fails with reason

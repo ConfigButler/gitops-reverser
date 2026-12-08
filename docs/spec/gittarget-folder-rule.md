@@ -23,7 +23,8 @@ The situations this serves, and what a team sees in each, are in
 | `.yaml`, `.yml` holding Kubernetes objects | Managed |
 | `kustomization.yaml`, `kustomization.yml` | Build directive: read and acted on, never ignorable |
 | `README.md`, `.sops.yaml` | Operator file, never ignorable |
-| A values file a release names, a file a `configMapGenerator` reads | Read-only input, or written through the generator |
+| A file a `configMapGenerator` reads (`files:`, `envs:`) | [Generator input](#generator-inputs): read whatever the patterns say, and written through the generator |
+| A values file a release names | Read-only input |
 | Any file under a chart directory, ignored or not | Chart material: scanned, never managed, written or placed into |
 | A file a default pattern or a `spec.ignoredFiles` entry matches | Ignored: never managed; inspected only to [refuse a second copy](#no-second-copy-of-an-ignored-object) |
 | Any other `.yaml` or `.yml` | Refused: YAML with no recognized role |
@@ -35,10 +36,11 @@ Non-Kubernetes YAML is allowed when it has a recognized role (a chart's file, a 
 patch, a generator input or a values file a release names, or the operator's `.sops.yaml`) or when
 it is ignored. A suggestive name such as `values.yaml` alone is not a role.
 
-An operator file, a build directive and a chart's file are matched before the ignore patterns, so a
-pattern cannot hide the operator's own files, silence a kustomize refusal, or change what a chart's
-file is: `chart/` in `spec.ignoredFiles` changes nothing. The ignore patterns are matched next, so a
-team can leave out a manifest.
+An operator file, a build directive, a generator input and a chart's file are matched before the
+ignore patterns, so a pattern cannot hide the operator's own files, silence a kustomize refusal,
+hide a file a kustomization reads to generate a ConfigMap, or change what a chart's file is: `chart/`
+in `spec.ignoredFiles` changes nothing, and neither does an entry over a generator input. The ignore
+patterns are matched next, so a team can leave out a manifest.
 
 ## `spec.ignoredFiles`
 
@@ -77,6 +79,57 @@ adding `scripts/` would find its other Markdown refused.
 
 The patterns hide a file from the operator, never from Flux or Argo CD, and never hide the object
 it declares: the field's description says so.
+
+## Generator inputs
+
+A team keeps configuration as plain files and lets kustomize turn them into a ConfigMap:
+
+```yaml
+# apps/site/kustomization.yaml
+configMapGenerator:
+  - name: site
+    files: [nginx.conf, docs/guide.md]
+    envs: [config/site.env]
+generatorOptions:
+  disableNameSuffixHash: true
+```
+
+**A file a `configMapGenerator` entry reads through `files:` or `envs:` is a generator input, and its
+role is decided before the ignore patterns.** The kustomization registers it as used, so it needs no
+entry: `docs/guide.md` is read although the default `*.md` matches it, and `config/site.env` is read
+by its path although `config/` is ignored for the scripts the folder also keeps there, which stay
+ignored. The writer asks the graph for the folder's inputs (`GeneratorInputs` in
+[queries.go](../../internal/depgraph/queries.go)) and registers them with the folder's matcher
+(`IgnoreMatcher.WithInputs`), which never matches one; the walk, the store's builds, the
+[shadowing check](#the-shadowing-invariant) and the [second-copy check](#no-second-copy-of-an-ignored-object)
+all ask that matcher. The onboarding scan, which has no graph, reads the inputs its own parse finds
+(`AttachGeneratorInputs`), held to the graph's by a test over the layout corpus.
+
+A live edit of the generated ConfigMap lands in the file each key came from, as the render proves
+(`PlanGeneratedWrite` in [generator_write.go](../../internal/manifestanalyzer/generator_write.go)):
+
+| Live change of the generated ConfigMap | Lands in |
+| --- | --- |
+| A `files:` key's value | The whole file, byte for byte |
+| An `envs:` key's value | Its line, edited in place; comments, order and other lines keep their bytes |
+| A `literals:` key's value | Its `KEY=value` item in the kustomization |
+| A new key | The entry's env file when it has exactly one, else its `literals:` when it has some and no env file; otherwise refused, naming the entry |
+| A removed key | Its env line or literal goes. A removed `files:` key is refused: its value is the whole file |
+| `binaryData`, anything outside `data` | Refused, naming the field |
+| A delete of the ConfigMap | The entry goes, with the inputs nothing else reads (`ReadersOf`) |
+
+No plain manifest of a generated object is ever written beside its generator: it would be a second
+copy in the build. The limits:
+
+- **The name hash is off** (`disableNameSuffixHash`). A hashed entry refuses the folder, with that fix,
+  whatever its inputs are named: its object is renamed on every content change.
+- **An input inside a chart, outside `spec.path`, or read by two render roots is read-only.** A live
+  edit that would change it is refused, naming the file: the chart rule, the write jail, and the
+  fan-in check, which names the roots.
+- **A file a kustomization also lists under `resources:` stays a resource,** so a pattern over it
+  still refuses the build that reads it.
+- **Only `configMapGenerator`.** A `secretGenerator` stays refused, and a patch, a component or a
+  `replacements` source a pattern matches still refuses the build.
 
 ## Unknown file types stay refused
 
@@ -207,4 +260,6 @@ checked against the patterns before the commit (`ignoreShadowPrecondition` in
 [plan_flush.go](../../internal/git/plan_flush.go)). A match refuses the flush before a byte is
 written and stalls the `GitTarget` with reason `IgnoreShadowsManagedPath`. A resync plans the whole
 desired set, so it catches a new pattern over an existing file. The invariant does not depend on
-how placement chooses a path, so it keeps future configurable placement safe.
+how placement chooses a path, so it keeps future configurable placement safe. A
+[generator input](#generator-inputs) is never matched, so a write through a generator to a file under
+an ignored folder passes.
