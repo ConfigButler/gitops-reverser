@@ -323,11 +323,12 @@ func (w *BranchWorker) refuseUnsafeWorktree(
 		return err
 	}
 	// The acceptance gate never places a resource, but the layout report resolved from the same
-	// scan does, so the target's declared policy is carried in rather than passed as nil.
-	batch := newWriteBatch(
-		ctx, w.contentWriter, w.mapperForCluster(target.SourceCluster),
-		scoped, target.Placement, target.Namespaces)
-	batch.target = placementTarget{namespace: target.Namespace, name: target.Name}
+	// scan does, so the target's declared policy is carried in rather than passed as nil. It plans
+	// nothing, so it needs no applier and asks for none.
+	batch := newWriteBatch(ctx, w.contentWriter, w.mapperForCluster(target.SourceCluster), scoped, batchTarget{
+		placement: placementTarget{namespace: target.Namespace, name: target.Name},
+		policy:    target.Placement, namespaces: target.Namespaces,
+	})
 	if err := batch.refusal(); err != nil {
 		return err
 	}
@@ -459,20 +460,14 @@ func (w *BranchWorker) resyncBatch(
 		return nil, resyncScoped{}, err
 	}
 
-	batch := newWriteBatch(
-		ctx,
-		w.contentWriter,
-		w.mapperForCluster(target.SourceCluster),
-		scoped,
-		target.Placement,
-		target.Namespaces,
-	)
 	// The resync's events are synthesised from the desired snapshot and carry no GitTarget
-	// identity of their own, so the placement metrics take it from the resolved metadata. A
-	// resync creates resources exactly as the live path does, and its placements must land in
-	// the same series — otherwise a fall-back to the built-in path would be visible for a live create
-	// and invisible for the reconcile that produced the same file.
-	batch.target = placementTarget{namespace: target.Namespace, name: target.Name}
+	// identity of their own, so the GitTarget comes from the resolved metadata. A resync plans
+	// exactly as the live path does: its placements land in the same metric series, and it
+	// predicts the same substitutions, from the same applier.
+	batch := w.targetWriteBatch(ctx, w.mapperForCluster(target.SourceCluster), scoped, batchTarget{
+		placement: placementTarget{namespace: target.Namespace, name: target.Name},
+		policy:    target.Placement, namespaces: target.Namespaces, pruneMode: target.PruneMode,
+	})
 	// First materialization is the adoption gate: refuse a subtree that holds content the
 	// operator cannot safely manage (unsupported kustomization, duplicate identity, impure
 	// or non-KRM files, foreign content, a catastrophic .gittargetignore) and commit nothing,

@@ -118,10 +118,9 @@ func (w *BranchWorker) planBatch(
 	// Every event in a base shares one GitTarget (events are grouped by base), so they share
 	// one source cluster; resolve this subtree's GVK->GVR against that cluster's registry.
 	mapper := w.mapperForCluster(clusterIDForEvents(events))
-	batch := newWriteBatch(ctx, w.contentWriter, mapper, scoped, policy, namespaces)
-	batch.pruneMode = pruneMode
-	batch.target = placementTargetForEvents(events)
-	batch.applier = w.targetApplier(ctx, batch.target)
+	batch := w.targetWriteBatch(ctx, mapper, scoped, batchTarget{
+		placement: placementTargetForEvents(events), policy: policy, namespaces: namespaces, pruneMode: pruneMode,
+	})
 	if err := batch.refusal(); err != nil {
 		return plannedBatch{}, err
 	}
@@ -203,10 +202,9 @@ type writeBatch struct {
 	// entitled to claim (its resources: entry can legitimately fail to be added — see
 	// appendKustomizationResource — leaving the file written but outside every render).
 	putToKustomize bool
-	// target is the GitTarget this batch writes for, carried only so the placement metrics
-	// can name it (see placement_metrics.go). It is set by the caller — the live path reads
-	// it off the events, the resync path from the request — and is empty for the CLI and for
-	// tests, where the counters are simply unlabelled.
+	// target is the GitTarget this batch writes for, carried so the placement metrics can name it
+	// (see placement_metrics.go). Empty for the CLI and for tests, where the counters are simply
+	// unlabelled.
 	target placementTarget
 	// applier is the applier the GitTarget's claim observed applying this branch, nil when it names
 	// none or its claim observed none: the deployer that runs in the GitTarget's cluster, which alone
@@ -226,8 +224,8 @@ type writeBatch struct {
 	// to read (the CLI, most tests) gets.
 	namespaces namespacePolicy
 	// pruneMode gates the EXPLICIT delete path only; inferred mark-and-sweep is gated in the
-	// planner. Always read through OrDefault: the zero value is unset, not `never`, and the resync
-	// batch never sets it — reading it literally would stop that batch mirroring deletes.
+	// planner. Always read through OrDefault: the zero value, which the CLI and the acceptance
+	// scans leave, is unset, not `never`.
 	pruneMode v1alpha3.PruneMode
 	// writeSubdir is spec.path expressed relative to the render anchor (renderBase) — the
 	// write jail. It is "" for a self-contained subtree (renderBase == spec.path), where
@@ -345,13 +343,36 @@ type coldBundleMember struct {
 	sensitive bool
 }
 
+// batchTarget is what a write batch knows of the GitTarget it plans for. Every field a plan reads
+// about its GitTarget is here and set at construction, so no caller can leave one out by
+// forgetting to set it afterwards: a resync that planned without the applier predicted no
+// substitution, and refused a folder the live path writes.
+type batchTarget struct {
+	placement  placementTarget
+	policy     *manifestanalyzer.PlacementPolicy
+	namespaces namespacePolicy
+	pruneMode  v1alpha3.PruneMode
+	applier    *depgraph.Applier
+}
+
+// targetWriteBatch is the write batch of a GitTarget that plans writes, live or resync: the
+// batch of newWriteBatch, with the applier the GitTarget's claim observed.
+func (w *BranchWorker) targetWriteBatch(
+	ctx context.Context, mapper typeset.Lookup, scoped renderScopeResult, target batchTarget,
+) *writeBatch {
+	target.applier = w.targetApplier(ctx, target.placement)
+	return newWriteBatch(ctx, w.contentWriter, mapper, scoped, target)
+}
+
+// newWriteBatch builds a batch over a scan. A batch that plans writes for a GitTarget is built by
+// targetWriteBatch; this one alone serves the acceptance scans, which plan nothing, the CLI and
+// tests.
 func newWriteBatch(
 	ctx context.Context,
 	writer eventContentWriter,
 	mapper typeset.Lookup,
 	scoped renderScopeResult,
-	policy *manifestanalyzer.PlacementPolicy,
-	namespaces namespacePolicy,
+	target batchTarget,
 ) *writeBatch {
 	scan := scoped.scan
 	if scoped.view == nil {
@@ -365,7 +386,7 @@ func newWriteBatch(
 	// placement. The scan also carries the foreign-content view and the active
 	// .gittargetignore, so the structure-only acceptance gate (run by writeBatch.refusal) and
 	// the write-plan precondition (run by writeBatch.flush) read both from the store.
-	store := folderStore(ctx, scoped, mapper, namespaces)
+	store := folderStore(ctx, scoped, mapper, target.namespaces)
 	// Surface the store's build-time warnings (ambiguous namespace or override
 	// context, scope mismatches) once per batch: these drive silent fallbacks —
 	// e.g. an ambiguous override chain falls back to write-through — and without
@@ -385,8 +406,11 @@ func newWriteBatch(
 		docLoc:        store.DocumentLocations(),
 		contentByPath: contentByPath,
 		buffers:       map[string]*fileBuffer{},
-		policy:        policy,
-		namespaces:    namespaces,
+		target:        target.placement,
+		applier:       target.applier,
+		policy:        target.policy,
+		namespaces:    target.namespaces,
+		pruneMode:     target.pruneMode,
 		writeSubdir:   scoped.writeSubdir,
 		renderBase:    scoped.renderBase,
 		view:          scoped.view,
