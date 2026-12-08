@@ -222,3 +222,27 @@ func storeOfFolderWith(t *testing.T, stores *storeCache, files []manifestedit.Fi
 	require.NoError(t, err)
 	return folderStore(context.Background(), scoped, mapper, namespacePolicy{})
 }
+
+// A file a configMapGenerator of the folder reads is a generator input, which no pattern ignores,
+// unless a build also lists it as a resource: then it keeps that role, the spec.ignoredFiles entry
+// excludes it, and the folder's build reads an ignored file. When the build outside the folder stops
+// listing it, nothing the folder holds or its builds read changed, and the scan is the same, but the
+// file is an input again and the folder is accepted: the inputs are part of what the store is built
+// from, so the cached refusal is not handed back.
+func TestFolderStore_AnInputTakenBackFromAResourceBuildsANewStore(t *testing.T) {
+	stores := newStoreCache()
+	files := func(external string) []manifestedit.FileContent {
+		return []manifestedit.FileContent{
+			{Path: "app/kustomization.yaml", Content: []byte("configMapGenerator:\n- name: settings\n" +
+				"  files: [settings.yaml]\ngeneratorOptions:\n  disableNameSuffixHash: true\n")},
+			{Path: "app/settings.yaml", Content: []byte("color: blue\n")},
+			{Path: "elsewhere/kustomization.yaml", Content: []byte(external)},
+		}
+	}
+	ignored := []string{"settings.yaml"}
+	_, refused := storeOfFolder(t, stores, files("resources: [../app/settings.yaml]\n"), "app", ignored)
+	require.True(t, refused, "a build lists settings.yaml as a resource, so the entry excludes it")
+
+	_, refused = storeOfFolder(t, stores, files("resources: []\n"), "app", ignored)
+	assert.False(t, refused, "settings.yaml is only the generator's input now")
+}
