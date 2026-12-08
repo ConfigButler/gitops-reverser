@@ -44,6 +44,8 @@ type ConfigMapGeneratorEntry struct {
 	Envs []string
 	// Literals are the literals: entries, raw ("KEY=value").
 	Literals []string
+	// candidate is the entry as GeneratorEntryOf matches it.
+	candidate GeneratorCandidate
 }
 
 // GeneratorFileSource is one files: source: the data key and the file whose whole content is
@@ -93,6 +95,7 @@ func configMapGenerators(k kustypes.Kustomization, kustomizationPath string) ([]
 		}
 		entry, ok := generatorEntry(g, kustomizationPath, dir)
 		if ok {
+			entry.candidate = GeneratorCandidateOf(g.GeneratorArgs, k.GeneratorOptions)
 			out = append(out, entry)
 		}
 	}

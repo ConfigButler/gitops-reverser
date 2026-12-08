@@ -1,0 +1,47 @@
+An overlay's replacements copy a generated value into a Deployment
+The base generates settings from an env file, its hash off. The overlay copies settings' COLOR
+into the Deployment's annotation, so an edit of the env file changes both objects.
+-- expect --
+changed: rendered:overlay|ConfigMap||settings
+changed: rendered:overlay|Deployment.apps||web
+fallback: no
+-- base/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [deployment.yaml]
+configMapGenerator:
+- name: settings
+  envs: [settings.env]
+generatorOptions:
+  disableNameSuffixHash: true
+-- base/deployment.yaml --
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  annotations:
+    color: unset
+spec:
+  template:
+    spec:
+      containers:
+      - name: web
+        image: web:1
+-- base/settings.env --
+COLOR=blue
+-- overlay/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [../base]
+replacements:
+- source:
+    kind: ConfigMap
+    name: settings
+    fieldPath: data.COLOR
+  targets:
+  - select:
+      kind: Deployment
+      name: web
+    fieldPaths: [metadata.annotations.color]
+-- commit: base/settings.env --
+COLOR=green

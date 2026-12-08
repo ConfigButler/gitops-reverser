@@ -1,0 +1,42 @@
+An env file repeats a key its entry's literals supply, and is repaired
+The declaration stays valid, yet kustomize fails the build: a key may come from one source only.
+The first commit breaks the build and reaches its gap: every object goes, the Deployment beside
+the ConfigMap with it. The second removes the key again: every object comes back, and the commit
+reaches the gap of the graph before.
+-- expect --
+changed: rendered:app|!error
+changed: rendered:app|Deployment.apps||web
+fallback: yes
+-- expect 2 --
+changed: rendered:app|!error
+changed: rendered:app|ConfigMap||settings
+changed: rendered:app|Deployment.apps||web
+fallback: yes
+-- app/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [deployment.yaml]
+configMapGenerator:
+- name: settings
+  envs: [settings.env]
+  literals: [MODE=fast]
+generatorOptions:
+  disableNameSuffixHash: true
+-- app/deployment.yaml --
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  template:
+    spec:
+      containers:
+      - name: web
+        image: web:1
+-- app/settings.env --
+COLOR=blue
+-- commit: app/settings.env --
+COLOR=blue
+MODE=slow
+-- commit 2: app/settings.env --
+COLOR=green

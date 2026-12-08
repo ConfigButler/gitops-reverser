@@ -58,6 +58,10 @@ const (
 	KindBuild NodeKind = "build"
 	// KindChart is a local Helm chart directory.
 	KindChart NodeKind = "chart"
+	// KindGenerator is one configMapGenerator or secretGenerator entry of a kustomization: the files
+	// it reads fill it, and it produces the objects the render proves it made. Keyed
+	// "<dir>|<ConfigMap or Secret>|<namespace>|<name>", by the entry's own namespace and name.
+	KindGenerator NodeKind = "generator"
 	// KindRendered is one object a kustomize build produced, keyed by the directory built.
 	KindRendered NodeKind = "rendered"
 	// KindApplied is one object as a deployer applies it: after the deployer's own transforms

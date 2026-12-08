@@ -1,0 +1,30 @@
+A generator's input is deleted, and the build breaks
+kustomize fails a build whose generator names a file the tree does not hold. Every object of the
+build goes, the Deployment beside the ConfigMap with it, and the commit reaches the build's gap.
+-- expect --
+changed: rendered:app|!error
+changed: rendered:app|Deployment.apps||web
+fallback: yes
+-- app/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [deployment.yaml]
+configMapGenerator:
+- name: settings
+  files: [app.properties]
+generatorOptions:
+  disableNameSuffixHash: true
+-- app/deployment.yaml --
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  template:
+    spec:
+      containers:
+      - name: web
+        image: web:1
+-- app/app.properties --
+color=blue
+-- delete: app/app.properties --

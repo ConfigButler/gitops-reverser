@@ -97,9 +97,21 @@ The scenarios are grouped by what a repository does:
 | [flux-substitution/unused-variable-switches-substitution-on](flux-substitution/unused-variable-switches-substitution-on.txtar) | A variable nobody uses switches the substitution on | 1 | 2 | 0 | exact |
 |  |  | 2 | 1 | 2 | widened |
 |  |  | 3 | 1 | 0 | exact |
+| [kustomize-generators/base-env-file-two-overlays-two-appliers](kustomize-generators/base-env-file-two-overlays-two-appliers.txtar) | An env file of a base, built by two overlays a Flux Kustomization each applies | 1 | 4 | 0 | exact |
+| [kustomize-generators/entry-gains-an-input-then-it-is-edited](kustomize-generators/entry-gains-an-input-then-it-is-edited.txtar) | An entry gains an input, then the new input is edited | 1 | 1 | 0 | exact |
+|  |  | 2 | 1 | 0 | exact |
 | [kustomize-generators/env-file-renames-the-configmap](kustomize-generators/env-file-renames-the-configmap.txtar) | A generator's env file renames the ConfigMap a Deployment refers to | 1 | 3 | 0 | exact |
+| [kustomize-generators/files-input-fills-its-configmap](kustomize-generators/files-input-fills-its-configmap.txtar) | An edit of a files: input changes the ConfigMap its entry fills | 1 | 1 | 0 | exact |
 | [kustomize-generators/generator-merges-into-a-resource](kustomize-generators/generator-merges-into-a-resource.txtar) | A configMapGenerator merges into a resource ConfigMap. Kustomize keeps the resource's name, so the Deployment that refers to it does not change. | 1 | 1 | 0 | exact |
+| [kustomize-generators/hashed-files-input-renames-the-configmap](kustomize-generators/hashed-files-input-renames-the-configmap.txtar) | An edit of a files: input of a hashed entry renames its ConfigMap | 1 | 3 | 0 | exact |
+| [kustomize-generators/input-deleted-breaks-the-build](kustomize-generators/input-deleted-breaks-the-build.txtar) | A generator's input is deleted, and the build breaks | 1 | 3 | 0 | breaks |
+| [kustomize-generators/markdown-input](kustomize-generators/markdown-input.txtar) | A generator reads a Markdown file | 1 | 1 | 0 | exact |
+| [kustomize-generators/one-file-two-entries](kustomize-generators/one-file-two-entries.txtar) | One file read by two entries | 1 | 2 | 0 | exact |
 | [kustomize-generators/overlay-generator-merges-into-the-base](kustomize-generators/overlay-generator-merges-into-the-base.txtar) | An overlay's generator merges into the base's | 1 | 2 | 0 | exact |
+| [kustomize-generators/prefix-renders-one-entry-under-the-others-name](kustomize-generators/prefix-renders-one-entry-under-the-others-name.txtar) | namePrefix renders one entry under the other's name | 1 | 1 | 0 | exact |
+| [kustomize-generators/repeated-key-breaks-the-build-then-repaired](kustomize-generators/repeated-key-breaks-the-build-then-repaired.txtar) | An env file repeats a key its entry's literals supply, and is repaired | 1 | 3 | 0 | breaks |
+|  |  | 2 | 3 | 0 | fallback |
+| [kustomize-generators/replacements-copy-a-generated-value](kustomize-generators/replacements-copy-a-generated-value.txtar) | An overlay's replacements copy a generated value into a Deployment | 1 | 2 | 0 | exact |
 | [kustomize-overlays/base-value-reaches-both-overlays](kustomize-overlays/base-value-reaches-both-overlays.txtar) | A base document changes; both overlays built on it re-render it. | 1 | 2 | 0 | exact |
 | [kustomize-overlays/configmap-renamed-under-a-prefix](kustomize-overlays/configmap-renamed-under-a-prefix.txtar) | namePrefix rewrites a Deployment's reference to a ConfigMap; renaming the ConfigMap changes the Deployment. | 1 | 3 | 0 | exact |
 | [kustomize-overlays/document-appended-to-a-file](kustomize-overlays/document-appended-to-a-file.txtar) | A third document is appended to a file the build reads. | 1 | 1 | 0 | exact |

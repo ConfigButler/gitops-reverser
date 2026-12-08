@@ -1,0 +1,25 @@
+namePrefix renders one entry under the other's name
+Entries site and prod-site under namePrefix prod- render prod-site and prod-prod-site. The object
+prod-site comes from site, so an edit of site's input changes prod-site, and prod-prod-site renders
+the same. A match by rendered name alone would credit prod-site's entry.
+-- expect --
+changed: rendered:app|ConfigMap||prod-site
+unchanged: rendered:app|ConfigMap||prod-prod-site
+fallback: no
+-- app/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namePrefix: prod-
+configMapGenerator:
+- name: site
+  files: [site.conf]
+- name: prod-site
+  files: [prod-site.conf]
+generatorOptions:
+  disableNameSuffixHash: true
+-- app/site.conf --
+listen 80
+-- app/prod-site.conf --
+listen 443
+-- commit: app/site.conf --
+listen 8080

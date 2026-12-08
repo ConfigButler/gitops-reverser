@@ -44,7 +44,7 @@ func mermaidLayers() []mermaidLayer {
 	return []mermaidLayer{
 		{"outside", "Outside the tree: no commit controls these", []NodeKind{KindCluster, KindExternal}},
 		{"git", "Git tree: files and the documents they hold", []NodeKind{KindFile, KindDocument}},
-		{"builds", "Builds and charts", []NodeKind{KindBuild, KindChart}},
+		{"builds", "Builds, generators and charts", []NodeKind{KindBuild, KindGenerator, KindChart}},
 		{"deployers", "Deployers and GitTargets: what reads the tree", []NodeKind{KindDeployer, KindTarget}},
 		{"output", "Output: what gets applied", []NodeKind{KindRendered, KindApplied, KindExpanded}},
 	}
@@ -55,6 +55,7 @@ func mermaidLayers() []mermaidLayer {
 const mermaidClasses = `  classDef file fill:#f1f5f9,stroke:#64748b,color:#0f172a
   classDef doc fill:#ffffff,stroke:#64748b,color:#0f172a
   classDef build fill:#dbeafe,stroke:#2563eb,color:#0f172a
+  classDef generator fill:#cffafe,stroke:#0891b2,color:#0f172a
   classDef chart fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
   classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
@@ -132,8 +133,8 @@ func (w *mermaidWriter) group() {
 		case KindRendered:
 			dir, _, _ := strings.Cut(strings.TrimPrefix(id, "rendered:"), "|")
 			w.outBox[dir] = append(w.outBox[dir], id)
-		case KindFile, KindBuild, KindChart, KindDeployer, KindApplied, KindExpanded, KindCluster, KindExternal,
-			KindTarget, KindApplier:
+		case KindFile, KindBuild, KindGenerator, KindChart, KindDeployer, KindApplied, KindExpanded, KindCluster,
+			KindExternal, KindTarget, KindApplier:
 		}
 	}
 	for i, id := range sortedKeys(w.nodes) {
@@ -179,8 +180,8 @@ func (w *mermaidWriter) writeMember(id string) {
 			w.writeBox(w.ids[id], strings.TrimPrefix(id, "file:"), docs)
 			return
 		}
-	case KindBuild, KindChart, KindDeployer, KindApplied, KindExpanded, KindCluster, KindExternal, KindTarget,
-		KindApplier:
+	case KindBuild, KindGenerator, KindChart, KindDeployer, KindApplied, KindExpanded, KindCluster, KindExternal,
+		KindTarget, KindApplier:
 	}
 	w.writeNode(id)
 }
@@ -241,6 +242,8 @@ func (w *mermaidWriter) label(id string) string {
 			caption += "<br/>" + mermaidText("unmodelled: "+features)
 		}
 		return caption
+	case KindGenerator:
+		return generatorLabel(key)
 	case KindChart:
 		return "Helm chart<br/>" + mermaidText(key)
 	case KindTarget:
@@ -250,6 +253,18 @@ func (w *mermaidWriter) label(id string) string {
 	case KindFile, KindCluster, KindExternal:
 	}
 	return mermaidText(key)
+}
+
+// generatorLabel is a generator node's caption: the field and the entry, then the kustomization's
+// directory.
+func generatorLabel(key string) string {
+	const generatorKeyParts = 4 // dir|Kind|namespace|name
+	parts := strings.Split(key, "|")
+	if len(parts) != generatorKeyParts || parts[1] == "" {
+		return mermaidText(key)
+	}
+	field := strings.ToLower(parts[1][:1]) + parts[1][1:] + "Generator"
+	return mermaidText(field+" "+joinNonEmpty(parts[2], parts[3])) + "<br/>" + mermaidText(parts[0])
 }
 
 // unmodelled reads a build's self-edge, which lists the kustomize features the analyzer does not

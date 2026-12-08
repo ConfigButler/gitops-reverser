@@ -106,11 +106,13 @@ func (s *ManifestStore) resolveGeneratedResources(
 	}
 }
 
-// generatedRender is one generated object one render root produced.
+// generatedRender is one generated object one render root produced, with the transformations
+// kustomize recorded on it.
 type generatedRender struct {
-	root   string
-	in     string
-	object *unstructured.Unstructured
+	root          string
+	in            string
+	object        *unstructured.Unstructured
+	transformedBy []Transformation
 }
 
 // generatedObjects groups the generated renders of a scan into one GeneratedObject per entry and
@@ -140,7 +142,7 @@ func generatedObjects(
 		if _, seen := byObject[ok]; seen {
 			continue
 		}
-		entry := generatorEntryFor(kusts[slashDir(r.in)], r.object)
+		entry := generatorEntryFor(kusts[slashDir(r.in)], r)
 		byObject[ok] = &GeneratedObject{
 			GeneratedIn:  r.in,
 			Entry:        entry,
@@ -214,31 +216,21 @@ func valuesInputsOf(entry *ConfigMapGeneratorEntry, valuesFiles map[string]struc
 	return out
 }
 
-// generatorEntryFor finds the entry that rendered obj: the one entry of its name, or, when two
-// entries share a name, the one whose own namespace is the object's.
-func generatorEntryFor(doc *kustomizationDoc, obj *unstructured.Unstructured) *ConfigMapGeneratorEntry {
+// generatorEntryFor finds the entry that rendered a generated object, when the render proves one
+// (GeneratorEntryOf).
+func generatorEntryFor(doc *kustomizationDoc, r generatedRender) *ConfigMapGeneratorEntry {
 	if doc == nil {
 		return nil
 	}
-	var named []*ConfigMapGeneratorEntry
-	for i := range doc.configMapGenerators {
-		if doc.configMapGenerators[i].Name == obj.GetName() {
-			named = append(named, &doc.configMapGenerators[i])
-		}
+	candidates := make([]GeneratorCandidate, len(doc.configMapGenerators))
+	for i, e := range doc.configMapGenerators {
+		candidates[i] = e.candidate
 	}
-	if len(named) == 1 {
-		return named[0]
+	i, ok := GeneratorEntryOf(candidates, r.object, r.transformedBy)
+	if !ok {
+		return nil
 	}
-	var match *ConfigMapGeneratorEntry
-	for _, e := range named {
-		if e.Namespace == obj.GetNamespace() {
-			if match != nil {
-				return nil
-			}
-			match = e
-		}
-	}
-	return match
+	return &doc.configMapGenerators[i]
 }
 
 // GeneratedObjectsFor returns every generated object the live object can be: same apiVersion,

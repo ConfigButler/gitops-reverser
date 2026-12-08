@@ -1,0 +1,33 @@
+An edit of a files: input of a hashed entry renames its ConfigMap
+The name hash is on, so the ConfigMap's name changes with its content, and kustomize rewrites the
+Deployment's reference to the new name: both change.
+-- expect --
+changed: rendered:apps/site|ConfigMap||site-
+changed: rendered:apps/site|Deployment.apps||web
+fallback: no
+-- apps/site/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [deployment.yaml]
+configMapGenerator:
+- name: site
+  files: [nginx.conf]
+-- apps/site/deployment.yaml --
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  template:
+    spec:
+      containers:
+      - name: web
+        image: nginx:1
+      volumes:
+      - name: conf
+        configMap:
+          name: site
+-- apps/site/nginx.conf --
+server { listen 80; }
+-- commit: apps/site/nginx.conf --
+server { listen 8080; }

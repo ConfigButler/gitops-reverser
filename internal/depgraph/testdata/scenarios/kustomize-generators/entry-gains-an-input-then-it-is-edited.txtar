@@ -1,0 +1,46 @@
+An entry gains an input, then the new input is edited
+The first commit adds an env file to the entry, through the kustomization: the ConfigMap gains its
+keys. The second edits the env file alone: the ConfigMap changes, and the Deployment beside it
+renders the same.
+-- expect --
+changed: rendered:app|ConfigMap||settings
+unchanged: rendered:app|Deployment.apps||web
+fallback: no
+-- expect 2 --
+changed: rendered:app|ConfigMap||settings
+unchanged: rendered:app|Deployment.apps||web
+fallback: no
+-- app/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [deployment.yaml]
+configMapGenerator:
+- name: settings
+  literals: [mode=fast]
+generatorOptions:
+  disableNameSuffixHash: true
+-- app/deployment.yaml --
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  template:
+    spec:
+      containers:
+      - name: web
+        image: web:1
+-- commit: app/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [deployment.yaml]
+configMapGenerator:
+- name: settings
+  literals: [mode=fast]
+  envs: [settings.env]
+generatorOptions:
+  disableNameSuffixHash: true
+-- commit: app/settings.env --
+COLOR=blue
+-- commit 2: app/settings.env --
+COLOR=green

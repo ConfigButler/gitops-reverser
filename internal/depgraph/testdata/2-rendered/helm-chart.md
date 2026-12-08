@@ -10,6 +10,7 @@ flowchart LR
   classDef file fill:#f1f5f9,stroke:#64748b,color:#0f172a
   classDef doc fill:#ffffff,stroke:#64748b,color:#0f172a
   classDef build fill:#dbeafe,stroke:#2563eb,color:#0f172a
+  classDef generator fill:#cffafe,stroke:#0891b2,color:#0f172a
   classDef chart fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
   classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
@@ -43,7 +44,7 @@ flowchart LR
     n16["charts/frontend/values.schema.json"]:::file
     n17["charts/frontend/values.yaml"]:::file
   end
-  subgraph builds["Builds and charts"]
+  subgraph builds["Builds, generators and charts"]
     n0["Helm chart<br/>charts/frontend"]:::chart
   end
   n1 -->|"reads: chart file (the file is read whole)"| n0
