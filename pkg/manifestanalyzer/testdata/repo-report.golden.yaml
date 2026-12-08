@@ -12,8 +12,8 @@ status:
     refusalReasons:
     - actor: repository-author
       code: non-krm-yaml
-      detail: 'values.yaml: YAML that holds no Kubernetes object; remove it, or name
-        it in spec.ignoredFiles'
+      detail: 'values.yaml: YAML with no recognized role; remove it, or name it in
+        spec.ignoredFiles'
       solvable: true
     renderRoot: false
     renderedTypes:

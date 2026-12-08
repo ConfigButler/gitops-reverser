@@ -162,9 +162,14 @@ decode fails it once it looks like a manifest, and a `.jsonnet` file is evaluate
 | A values file a release names, a file a `configMapGenerator` reads | Read-only input, or written through the generator |
 | Any file under a chart directory, ignored or not | Chart material: scanned, never managed, written or placed into |
 | A file a default pattern or a `spec.ignoredFiles` entry matches | Ignored: never managed; inspected only to [refuse a second copy](#no-second-copy-of-an-ignored-object) |
-| Any other `.yaml` or `.yml` | Refused |
+| Any other `.yaml` or `.yml` | Refused: YAML with no recognized role |
 | Any other file, `.json` and `.jsonnet` included | Refused as foreign |
 | A symlink, a submodule | Refused: a writer could follow a link out of the folder |
+
+Non-Kubernetes YAML is allowed when it has a recognized role, a chart's file, a build input, patch,
+generator input or values file a release names, or the operator's `.sops.yaml`, or when it is
+ignored. A suggestive name such as `values.yaml` alone is not a role. YAML with no recognized role
+refuses the folder.
 
 An operator file, a build directive and a chart's file are matched before the ignore patterns, so a
 pattern cannot hide the operator's own files, silence a kustomize refusal, or change what a chart's
@@ -327,6 +332,11 @@ The refusal's fix depends on what the team meant and on what the operator can ma
   leave the object out.
 An ignore pattern hides a file from the operator, never from Flux or Argo CD, and never hides the
 object: the field's description says so.
+
+A List declares its items: kustomize, and so Flux, and Argo CD apply the items of a kind ending in
+`List` that holds an `items` array, nested lists included, and the graph reads them the same way. The
+operator does not manage a List's items, so a second copy found in one is fixed by rewriting the
+file as one document per object, as a JSON file is rewritten as YAML.
 
 A document without a namespace matches any namespace for the same group, kind and name, since Flux's
 `spec.targetNamespace`, Argo CD's destination namespace and a Helm release's namespace all set it.

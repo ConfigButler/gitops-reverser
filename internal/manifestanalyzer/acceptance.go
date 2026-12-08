@@ -370,7 +370,7 @@ func recordlessRefusal(store *ManifestStore, d manifestedit.Diagnostic) (Accepta
 		}
 		return AcceptanceIssue{
 			Kind: IssueNonKRM, Path: d.Path, DocumentIndex: d.DocumentIndex,
-			Message:  "YAML that holds no Kubernetes object; remove it, or name it in spec.ignoredFiles",
+			Message:  "YAML with no recognized role; remove it, or name it in spec.ignoredFiles",
 			Solvable: true, Actor: ActorRepositoryAuthor,
 		}, true
 	case manifestedit.ReasonInvalidYAML, manifestedit.ReasonMissingSopsKey:

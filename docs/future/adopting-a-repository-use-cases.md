@@ -293,7 +293,7 @@ refusals of the folder rule, after #532:
 
 | Refusal | Example message | Fix |
 | --- | --- | --- |
-| YAML that holds no manifest | `deployments/dev.yaml: YAML that holds no Kubernetes object; remove it, or name it in spec.ignoredFiles` | Remove the file, or list it |
+| YAML with no recognized role | `deployments/dev.yaml: YAML with no recognized role; remove it, or name it in spec.ignoredFiles` | Remove the file, or list it |
 | A file of an unknown type, `.json` and `.jsonnet` included | `foreign file deploy.sh is not a managed manifest; remove it or name it in spec.ignoredFiles` | Remove the file, or list it |
 | Markdown a `!*.md` entry took back | `foreign file docs/guide.md is not a managed manifest; remove it or name it in spec.ignoredFiles` | Narrow the entry to the files something reads (R12) |
 | A build that reads a file a default pattern ignores | `build . reads docs/guide.md, which the default ignore pattern "*.md" (a spec.ignoredFiles entry "!docs/guide.md" takes it back) excludes: an ignored file is never read` | Add the entry |
