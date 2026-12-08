@@ -392,3 +392,43 @@ func TestPlanFlush_AYAMLInputHoldingAnObjectIsWrittenAsAnInput(t *testing.T) {
 	require.NoError(t, err, "the snippet is neither a second copy of menu nor ignored")
 	assert.Equal(t, edited, treeBytes(t, root)["snippets/menu.yaml"])
 }
+
+// A YAML file can be both a resource and a generator input: kustomize reads it once as objects and
+// once as a value, and checks neither against the other. A live edit of either object would change
+// the other through the one file, so the render proof refuses both, and the file keeps its bytes.
+func TestPlanFlush_AFileThatIsAResourceAndAnInputRefusesAnEditOfEither(t *testing.T) {
+	doc := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n  namespace: web\ndata:\n  color: blue\n"
+	edited := strings.Replace(doc, "blue", "red", 1)
+	configMap := func(name string, data map[string]interface{}) Event {
+		return Event{
+			Identifier: types.NewResourceIdentifier("", "v1", "configmaps", "web", name),
+			Operation:  "UPDATE",
+			Object: &unstructured.Unstructured{Object: map[string]interface{}{
+				"apiVersion": "v1", "kind": "ConfigMap",
+				"metadata": map[string]interface{}{"name": name, "namespace": "web"}, "data": data,
+			}},
+		}
+	}
+	for name, tc := range map[string]struct {
+		event Event
+		other string
+	}{
+		"the resource":         {configMap("settings", map[string]interface{}{"color": "green"}), "ConfigMap/copy"},
+		"the generated object": {configMap("copy", map[string]interface{}{"settings.yaml": edited}), "ConfigMap/settings"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			worktree := newWorktreeForTest(t)
+			root := worktree.Filesystem().Root()
+			seedFile(t, root, "kustomization.yaml", "resources: [settings.yaml]\nconfigMapGenerator:\n"+
+				"  - name: copy\n    namespace: web\n    files: [settings.yaml]\n"+unhashed)
+			seedFile(t, root, "settings.yaml", doc)
+			commitCorpusWorktree(t, worktree, "seed a file that is a resource and an input")
+
+			_, err := flushEventsForTest(t, newContentWriter(types.SensitiveResourcePolicy{}), worktree,
+				corpusMapper(), tc.event)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.other, "the refusal names the object the edit would also change")
+			assert.Equal(t, doc, treeBytes(t, root)["settings.yaml"])
+		})
+	}
+}
