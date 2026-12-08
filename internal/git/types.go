@@ -424,6 +424,16 @@ type PendingWrite struct {
 	// and a resync carries resyncActions instead of its snapshot. A replay applies those actions to
 	// the newer tip, and plans nothing else again. Loop-goroutine only.
 	actionsDecided bool
+	// decidedOn is the view of the tree the write was decided on, and decidedResets the checkout's
+	// resets when it was. Its first commit, made after a reset, plans none of its events that were no
+	// change over that tree, as a change over the newer one (decidedNoOpsStayNoOps). Nil when that
+	// tree is not known, and once the write is committed. Loop-goroutine only.
+	decidedOn     *treeView
+	decidedResets uint64
+	// recordOnly says, by event, that a save's event is in its commits and planned in none: it was no
+	// change over the tree the save was decided on and would be one over the tree of its first commit.
+	// Nil when the save plans every event. Loop-goroutine only.
+	recordOnly []bool
 	// changedBy says, by event, whether the latest execution's plan changed the tree: the records of an
 	// event it left unchanged are not retained in that commit's message (unchangedNotRetained). Nil
 	// when every event changed it, or before the first execution. Loop-goroutine only.

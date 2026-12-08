@@ -73,7 +73,9 @@ func (l *branchWorkerEventLoop) planBeforeCommit(i int) {
 	if err != nil {
 		return
 	}
-	changes, err := l.w.plannedChanges(view, pendingWrite.Target(), pendingWrite.Events)
+	// The commit drops what was no change on the tree the write was decided on first, and so does its plan.
+	l.w.decidedNoOpsStayNoOps(l.w.ctx, pendingWrite, func() (*treeView, error) { return view, nil })
+	changes, err := l.w.plannedChanges(view, pendingWrite.Target(), pendingWrite.plannedEvents())
 	if err != nil {
 		// The commit plans the same way, and fails the same way.
 		return

@@ -438,20 +438,32 @@ type modelPending struct {
 	target string
 	author string
 	key    string
-	// edits are every edit of the window the write closed, changes or not: a write first committed
-	// after a fetch moved the checkout is planned from them (rebase).
-	edits     []modelEdit
-	message   string
-	resync    bool
-	changes   []modelEdit
-	checked   bool
-	decision  int
-	charge    int64
-	committed bool
+	// unchanged are the objects of a save's edits that were no change when it was decided, and
+	// recordOnly those of them a first commit after a fetch found the fetch changed: the commit records
+	// them and writes none, and no replay writes them (rebase). A window's write keeps no such edit.
+	unchanged, recordOnly map[string]bool
+	message               string
+	resync                bool
+	changes               []modelEdit
+	checked               bool
+	decision              int
+	charge                int64
+	committed             bool
 	// creates is a resync that adds an object to Git: committed, its applier is due. changesTree is a
 	// write that changes the tree it commits on, so its commit adds the folder's bootstrap files: a save
 	// that changes nothing commits nothing.
 	creates, changesTree bool
+}
+
+// written is the edits a commit of the write writes: its changes, but a save's edits recorded only.
+func (p *modelPending) written() []modelEdit {
+	var out []modelEdit
+	for _, edit := range p.changes {
+		if !p.recordOnly[edit.obj] {
+			out = append(out, edit)
+		}
+	}
+	return out
 }
 
 // modelFile is what a commit leaves at one path: the kustomization's entries, the documents, or
@@ -1051,7 +1063,8 @@ func (m *windowModel) resolve(s *modelSave, outcome FinalizeOutcome) {
 // close decides a window: the documents whose latest write differs from the checkout, in the order the
 // window first saw them. A window that changes nothing and carries no save leaves no trace. A save is
 // never trimmed: it decides every document it captured, so a replay onto a push the worker had not
-// seen re-asserts them (API wins for a save). A window that had company is checked against its plan.
+// seen re-asserts them (API wins for a save), but for a document that was no change here, which a fetch
+// before its first commit changed (rebase). A window that had company is checked against its plan.
 func (m *windowModel) close(w *modelWindow, reason windowFinalizeReason) {
 	m.noteClose(w, reason)
 	// Read before w leaves the open windows: a first commit beside the other GitTarget's window.
@@ -1063,11 +1076,17 @@ func (m *windowModel) close(w *modelWindow, reason windowFinalizeReason) {
 	}
 	var changes []modelEdit
 	changesTree := false
+	unchanged := map[string]bool{}
 	for _, obj := range w.objs {
-		if edit := w.latest[obj]; edit.value != m.known.values[obj] || w.save != nil {
+		edit := w.latest[obj]
+		changed := edit.value != m.known.values[obj]
+		if changed || w.save != nil {
 			changes = append(changes, edit)
-			changesTree = changesTree || edit.value != m.known.values[obj]
+			changesTree = changesTree || changed
 			m.known.set(obj, edit.value)
+		}
+		if !changed {
+			unchanged[obj] = true
 		}
 	}
 	// Only a window that changes the tree makes a first commit: one that changes nothing publishes none.
@@ -1076,7 +1095,8 @@ func (m *windowModel) close(w *modelWindow, reason windowFinalizeReason) {
 	}
 	// The write keeps the window's charge, less the save's own item: its message is the write's.
 	p := modelPending{save: w.save, target: w.target, author: w.author, key: w.key, changes: changes,
-		edits: w.edits(nil), checked: w.hadCompany, charge: w.charge, changesTree: changesTree}
+		unchanged: unchanged, recordOnly: map[string]bool{}, checked: w.hadCompany, charge: w.charge,
+		changesTree: changesTree}
 	if w.save != nil {
 		p.message = withTrailers(w.save.message, modelTrailers(changes, w.key, w.save))
 		p.charge -= pendingWriteOverheadBytes
@@ -1321,18 +1341,24 @@ func (m *windowModel) fetch(replay bool) bool {
 
 // rebase plans a decided write again over the tree the checkout holds now, once a fetch moved the
 // checkout under it, and the commit's message names the changes left. A write committed before is
-// replayed: an action the tree now holds is no change any more. A write never committed is planned
-// at its first commit, from every edit of its window: one that was no change when it was decided
-// may be one now. A save keeps every edit.
+// replayed, and a write never committed is planned at its first commit, from the actions it was
+// decided with either way: an action the tree now holds is no change any more, and an edit that was
+// no change when it was decided stays no action, though the fetch changed its object: it carries no
+// intent, and writing it would revert the push. A save keeps every edit in its message, and such an
+// edit is recorded only, at its first commit and every replay.
 func (m *windowModel) rebase(p *modelPending) {
 	var kept []modelEdit
 	p.changesTree = false
-	source := p.changes
-	if !p.committed {
-		source = p.edits
-	}
-	for _, edit := range source {
-		if changed := edit.value != m.known.values[edit.obj]; changed || p.save != nil {
+	for _, edit := range p.changes {
+		changed := edit.value != m.known.values[edit.obj]
+		if !p.committed && changed && p.unchanged[edit.obj] {
+			p.recordOnly[edit.obj] = true
+		}
+		if p.recordOnly[edit.obj] {
+			kept = append(kept, edit)
+			continue
+		}
+		if changed || p.save != nil {
 			kept = append(kept, edit)
 			p.changesTree = p.changesTree || changed
 		}
@@ -1438,7 +1464,7 @@ func (m *windowModel) publish() {
 			files: map[string]modelFile{}, seqs: map[string]int{}}
 		commit.checked = p.checked && !m.foreignUnseen && !m.fetchedAhead
 		var paths []string
-		for _, edit := range p.changes {
+		for _, edit := range p.written() {
 			changed := m.remote.set(edit.obj, edit.value)
 			if len(changed) == 0 {
 				continue
@@ -1726,7 +1752,6 @@ func (m *windowModel) resync(charge int64) {
 		p.changes = append(p.changes, modelEdit{seq: m.editSeq, obj: obj, value: value})
 		p.changesTree = true
 	}
-	p.edits = p.changes
 	m.decide(p)
 }
 
