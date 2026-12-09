@@ -18,6 +18,14 @@
             "v1/Service"
           ]
         }
+      },
+      "appliedBy": {
+        "appliers": [],
+        "complete": true
+      },
+      "mirror": {
+        "answer": "yes",
+        "detail": "a plain folder of manifests"
       }
     },
     {
@@ -38,6 +46,14 @@
             "v1/Service"
           ]
         }
+      },
+      "appliedBy": {
+        "appliers": [],
+        "complete": true
+      },
+      "mirror": {
+        "answer": "yes",
+        "detail": "a plain folder of manifests"
       }
     }
   ],

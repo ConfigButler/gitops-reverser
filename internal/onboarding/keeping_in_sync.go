@@ -3,7 +3,6 @@
 package onboarding
 
 import (
-	"fmt"
 	"strings"
 
 	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
@@ -47,12 +46,12 @@ type KeepingInSync struct {
 func keepingInSync(
 	target *configv1alpha3.GitTarget,
 	cov []ManifestCoverage,
-	mirror mirrorEvidence,
+	mirror manifestanalyzer.MirrorEvidence,
 	types []TypeAnswer,
 ) KeepingInSync {
 	out := KeepingInSync{Circumstances: []Circumstance{
 		fullMirror(mirror),
-		everyManifestCovered(cov, types, mirror.failure),
+		everyManifestCovered(cov, types, mirror.Failure),
 		{
 			Name:   "the removals of a first sync under \"Always\" have been reviewed",
 			Status: CircumstanceConfirm,
@@ -80,115 +79,34 @@ func keepingInSync(
 	return out
 }
 
-// mirrorEvidence is what decides whether the folder can be a full mirror.
-type mirrorEvidence struct {
-	// accepted says the folder checks pass.
-	accepted bool
-	// kustomize says the folder holds a kustomization; chart that it holds a Helm chart.
-	kustomize, chart bool
-	// unrendered counts the manifests the folder holds that its builds do not render.
-	unrendered int
-	// outside are the files its builds read outside the folder; readsComplete says that is all.
-	outside       []string
-	readsComplete bool
-	// failure is why a build of the folder fails, "" when none does.
-	failure string
-	// transforms name the appliers that apply the folder and transform it; mayTransform those that
-	// may apply it and would.
-	transforms, mayTransform []string
-}
-
-// mirrorEvidenceOf reads the evidence from the folder's scan and graph.
+// mirrorEvidenceOf reads the evidence for the full-mirror rule from the folder's scan and graph.
 func mirrorEvidenceOf(store *manifestanalyzer.ManifestStore, cov []ManifestCoverage, accepted bool,
 	fg *folderGraph,
-) mirrorEvidence {
-	m := mirrorEvidence{
-		accepted: accepted, kustomize: len(store.Kustomizations) > 0, chart: len(store.Charts) > 0 || store.RootChart,
-		outside: fg.reads.Outside, readsComplete: fg.reads.Complete, failure: fg.failure(),
+) manifestanalyzer.MirrorEvidence {
+	m := manifestanalyzer.MirrorEvidence{
+		Accepted: accepted, Kustomize: len(store.Kustomizations) > 0, Chart: len(store.Charts) > 0 || store.RootChart,
+		Outside: fg.reads.Outside, ReadsComplete: fg.reads.Complete, Failure: fg.failure(),
+		Appliers: fg.applied.Appliers,
 	}
-	if m.kustomize {
+	if m.Kustomize {
 		for _, c := range cov {
 			if c.NotRendered || (c.Build == "" && c.Generator == "" && !store.ListedByKustomization(c.Path)) {
-				m.unrendered++
+				m.Unrendered++
 			}
-		}
-	}
-	for _, a := range fg.applied.Appliers {
-		if len(a.Transforms) == 0 {
-			continue
-		}
-		named := fmt.Sprintf("%s sets %s", a.Name, strings.Join(a.Transforms, ", "))
-		if a.Applies == ApplierApplies {
-			m.transforms = append(m.transforms, named)
-		} else {
-			m.mayTransform = append(m.mayTransform, named)
 		}
 	}
 	return m
 }
 
-// fullMirror is the first circumstance: the folder can be a full mirror. A plain folder can; a
-// kustomize folder can when its builds render every manifest it holds, read nothing outside it and
-// no applier transforms what they render. Objects another applier owns are the cluster's to say.
-func fullMirror(m mirrorEvidence) Circumstance {
-	c := Circumstance{Name: "the folder can be a full mirror"}
-	var missing, unknown []string
-	if !m.accepted {
-		missing = append(missing, "the folder checks fail")
-	}
-	if len(m.transforms) > 0 {
-		missing = append(missing, strings.Join(m.transforms, "; ")+": the cluster holds what that makes, not "+
-			"what Git holds")
-	}
-	if len(m.mayTransform) > 0 {
-		unknown = append(unknown, strings.Join(m.mayTransform, "; ")+", if it applies the folder")
-	}
-	switch {
-	case m.chart:
-		unknown = append(unknown, "a Helm chart: whether what it renders can be mirrored is not read by this check")
-	case m.kustomize:
-		missing, unknown = kustomizeMirror(m, missing, unknown)
-	}
-	switch {
-	case len(missing) > 0:
-		c.Status, c.Detail = CircumstanceMissing, strings.Join(missing, "; ")
-	case len(unknown) > 0:
-		c.Status, c.Detail = CircumstanceUnknown, strings.Join(unknown, "; ")
-	case m.kustomize:
-		c.Status = CircumstanceMet
-		c.Detail = "a kustomize folder whose builds render every manifest it holds, with no base outside it and no " +
-			"applier transform; objects another applier owns are the cluster's to say"
-	default:
-		c.Status, c.Detail = CircumstanceMet, "a plain folder of manifests"
-	}
-	return c
-}
-
-// kustomizeMirror adds what a kustomize folder misses, or leaves unknown, for a full mirror.
-func kustomizeMirror(m mirrorEvidence, missing, unknown []string) ([]string, []string) {
-	if m.failure != "" {
-		return missing, append(unknown, m.failure)
-	}
-	if m.unrendered > 0 {
-		missing = append(missing, countDetail(m.unrendered, "manifest the folder holds is", "manifests the "+
-			"folder holds are")+" not rendered by its build: the sweep leaves them alone")
-	}
-	if len(m.outside) > 0 {
-		missing = append(missing, fmt.Sprintf("its build reads %s outside the folder (%s): a base the sync "+
-			"cannot mirror", plural(len(m.outside), "file"), strings.Join(m.outside, ", ")))
-	}
-	if !m.readsComplete {
-		unknown = append(unknown, "what its build reads is not complete")
-	}
-	return missing, unknown
-}
-
-// plural is n with a noun, plural when n is not 1.
-func plural(n int, noun string) string {
-	if n == 1 {
-		return "1 " + noun
-	}
-	return fmt.Sprintf("%d %ss", n, noun)
+// fullMirror is the first circumstance: the folder can be a full mirror, by the rule discovery
+// answers it by too (manifestanalyzer.FullMirror).
+func fullMirror(m manifestanalyzer.MirrorEvidence) Circumstance {
+	answer := manifestanalyzer.FullMirror(m)
+	status := map[manifestanalyzer.MirrorVerdict]CircumstanceStatus{
+		manifestanalyzer.MirrorYes: CircumstanceMet, manifestanalyzer.MirrorNo: CircumstanceMissing,
+		manifestanalyzer.MirrorUnknown: CircumstanceUnknown,
+	}[answer.Answer]
+	return Circumstance{Name: "the folder can be a full mirror", Status: status, Detail: answer.Detail}
 }
 
 // everyManifestCovered is the second circumstance: every manifest is covered, and every kind resolved.

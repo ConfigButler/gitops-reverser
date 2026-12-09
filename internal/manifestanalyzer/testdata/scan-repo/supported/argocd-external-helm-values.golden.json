@@ -20,7 +20,18 @@
         "namespaceUndeclared": [
           "cert-manager.io/v1/ClusterIssuer"
         ]
-      }
+      },
+      "appliedBy": {
+        "appliers": [],
+        "complete": true
+      },
+      "mirror": {
+        "answer": "yes",
+        "detail": "a plain folder of manifests"
+      },
+      "unknown": [
+        "the repository does not tell: Application argocd/cert-manager (declared at app/application.yaml) materialises output the graph does not model (source[0] chart render)"
+      ]
     }
   ],
   "summary": {

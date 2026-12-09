@@ -8,6 +8,7 @@
         {
           "code": "refused-structural",
           "detail": "kustomization uses unsupported feature(s): helmCharts",
+          "path": "app/kustomization.yaml",
           "solvable": false
         }
       ],
@@ -17,7 +18,18 @@
         "editable": 0,
         "nonKrm": 0
       },
-      "renderedTypes": {}
+      "renderedTypes": {},
+      "appliedBy": {
+        "appliers": [],
+        "complete": true
+      },
+      "mirror": {
+        "answer": "no",
+        "detail": "the folder checks fail"
+      },
+      "unknown": [
+        "the kustomize build of app fails, so what it renders is unknown: kustomize build: trouble configuring builtin HelmChartInflationGenerator with config: `\nname: podinfo\nreleaseName: podinfo\nrepo: https://stefanprodan.github.io/podinfo\nversion: 6.0.0\n`: must specify --enable-helm"
+      ]
     }
   ],
   "summary": {

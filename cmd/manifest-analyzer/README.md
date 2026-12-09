@@ -1,10 +1,11 @@
 # `manifest-analyzer`
 
-`manifest-analyzer` checks a GitOps repository against the `GitTarget` and `WatchRule`s a team is
-about to apply. It answers what the operator would do with the folder: which files it reads and
-which it leaves alone, what the folder's kustomize builds render, which Flux or Argo CD object
-applies the folder, which rule covers each object, and whether the folder can be kept fully in
-sync. It also names what it cannot tell without the cluster.
+`manifest-analyzer` finds the folders of a GitOps repository that could become a `GitTarget`, and
+checks a repository against the `GitTarget` and `WatchRule`s a team is about to apply. It answers
+what the operator would do with the folder: which files it reads and which it leaves alone, what
+the folder's kustomize builds render, which Flux or Argo CD object applies the folder, which rule
+covers each object, and whether the folder can be kept fully in sync. It also names what it cannot
+tell without the cluster.
 
 It reads the repository and writes nothing to it. It needs no cluster.
 
@@ -23,13 +24,61 @@ it. Other objects in the file are listed as not checked.
 | --- | --- | --- |
 | `--gittarget FILE` | required | The file to check. |
 | `--ignore LINE` | none | A `spec.ignoredFiles` line to try after the file's own, without editing the file; repeat it for several. |
-| `--self-url URL` | none | A Git URL that addresses this repository; repeat it for several. A Flux `GitRepository` or an Argo CD `Application` whose source has another URL reads another repository, so whether it applies the folder is unknown. |
+| `--self-url URL` | none | A Git URL that addresses this repository; repeat it for several. A Flux `GitRepository` or an Argo CD `Application` whose source has another URL reads another repository, so whether it applies the folder is unknown. `--mode scan-repo` takes it too. |
 | `--strict` | off | Also fail on a kind with no known resource name, a manifest outside every rule, or one of unknown coverage. |
 | `--format text\|json\|yaml` | `text` | The report for a person, or for a tool. |
 
 The exit code is 0 when the check passes, 1 when the folder checks refuse the folder (or, with
 `--strict`, a kind or a manifest's coverage is unknown), and 2 when the file holds a configuration
 the API server or the operator refuses.
+
+## Find a starting point
+
+`--mode scan-repo` lists every folder that could become a `GitTarget`: each kustomize build that no
+other kustomization includes, and each folder of plain manifests. It ranks nothing. The layout
+corpus holds a Flux repository with a folder per cluster, an overlay per environment over a shared
+base, and the infrastructure the clusters install:
+
+```bash
+go run ./cmd/manifest-analyzer --mode scan-repo --self-url https://github.com/example-org/gitops.git \
+  test/fixtures/gitops-layouts/1-desired-state/flux-monorepo
+```
+
+```text
+repo: test/fixtures/gitops-layouts/1-desired-state/flux-monorepo
+candidates: 6
+  apps/production                          kustomize-overlay  accepted   ns=production       rendered=2 editable=0
+      reads: apps/base/frontend
+      applied by: Kustomization flux-system/apps (declared at clusters/production/apps.yaml), which sets spec.targetNamespace: production
+      mirror: no (Kustomization flux-system/apps (declared at clusters/production/apps.yaml) sets spec.targetNamespace: production: the cluster holds what that makes, not what Git holds; its build reads 3 files outside the folder (apps/base/frontend/deployment.yaml, apps/base/frontend/kustomization.yaml, apps/base/frontend/service.yaml): a base the sync cannot mirror)
+  ...
+  infrastructure/controllers               kustomize-single   accepted   ns=-                rendered=2 editable=2
+      applied by: Kustomization flux-system/infrastructure (declared at clusters/production/infrastructure.yaml)
+      applied by: Kustomization flux-system/infrastructure (declared at clusters/staging/infrastructure.yaml)
+      mirror: yes (a kustomize folder whose builds render every manifest it holds, with no base outside it and no applier transform; objects another applier owns are the cluster's to say)
+      unknown: the repository does not tell: HelmRelease ingress-nginx/ingress-nginx (declared at infrastructure/controllers/ingress-nginx.yaml) materialises output the graph does not model (chart render)
+not a candidate: 1
+  apps/base/frontend                       read by: apps/production, apps/staging
+summary: accepted=6 refused=0
+```
+
+Each candidate says:
+
+- **its layout, and whether the operator would write into it:** `accepted`, or `refused` with
+  every refusal, the file it is about and its fix;
+- **what it renders, and how much of that it can edit:** an overlay renders its base's objects
+  and edits none of them;
+- **what it reads outside itself,** and which other candidates read it;
+- **who applies it:** the Flux `Kustomization`s and Argo CD `Application`s the repository
+  declares whose path is the folder or holds it, with the transforms they inject. A folder no
+  object of the repository applies says so: its applier may be defined elsewhere;
+- **whether it can be a full mirror,** which [keeping it in sync](#check-a-folder) needs first;
+- **what the repository does not tell:** a build that fails, output a Helm release renders.
+
+The cluster folders' `GitRepository` names `https://github.com/example-org/gitops.git`. Without
+`--self-url`, the scan cannot tell that URL is this repository: every `Kustomization` it finds
+only "may apply" its folder. A `.gittargetignore` left from an older release is listed under "no
+longer read": its patterns belong in `spec.ignoredFiles`.
 
 ## Check a folder
 
@@ -150,6 +199,7 @@ follows is [the onboarding CLI](../../docs/design/onboarding-cli-improvements.md
 ## For tools
 
 `--mode scan-folder` and `--mode scan-repo` print the versioned JSON report a tool outside this
-repository reads; `manifest-analyzer --version` prints the release and the report's `apiVersion`.
+repository reads (`pkg/manifestanalyzer`; `--format yaml` prints the same document as YAML);
+`manifest-analyzer --version` prints the release and the report's `apiVersion`.
 `--mode analyze` prints the structural report of one folder, and `--mode discovery` dumps a
 cluster's API discovery. `go run ./cmd/manifest-analyzer --help` lists every flag.

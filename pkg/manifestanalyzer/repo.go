@@ -7,6 +7,7 @@ import (
 	"io"
 
 	internalanalyzer "github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
+	"github.com/ConfigButler/gitops-reverser/internal/repograph"
 )
 
 // Layout is the structural shape of a candidate folder.
@@ -71,11 +72,23 @@ type RefusalReason struct {
 	Solvable bool `json:"solvable"`
 	// Actor names who can solve it. Empty unless Solvable.
 	Actor Actor `json:"actor,omitempty"`
+	// Path is the file or folder the refusal is about, slash and relative to the repository
+	// root. Empty when it is about the candidate as a whole.
+	Path string `json:"path,omitempty"`
+	// Fix says what clears the refusal, when Detail does not say so itself. Human-readable and
+	// not a stable string.
+	Fix string `json:"fix,omitempty"`
 }
 
 // ResourceCounts splits the KRM a candidate covers into what it renders versus what it
-// could actually edit. The two are equal for a plain or self-contained candidate and
-// diverge for an overlay, which renders documents it cannot own.
+// could actually edit. The two are equal for a plain or self-contained candidate, but for
+// the objects its generators make, and diverge for an overlay, which renders objects it
+// cannot own.
+//
+// For a render root, Rendered counts the objects its kustomize build produces, generated
+// ones included, and Editable those whose source document is in the candidate's own
+// subtree; both are 0 when the build fails, which [Candidate.Unknown] then says. For a
+// plain folder both count the managed documents it holds.
 type ResourceCounts struct {
 	Rendered int `json:"rendered"`
 	Editable int `json:"editable"`
@@ -123,10 +136,10 @@ type Candidate struct {
 	RefusalReasons     []RefusalReason `json:"refusalReasons,omitempty"`
 	// RenderRoot reports whether the candidate is a kustomize render root.
 	RenderRoot bool `json:"renderRoot"`
-	// ReadScope lists the directories outside this candidate's subtree whose content its
-	// build renders — base kustomization directories its resources graph reaches, and the
-	// directories holding individual resource files it renders from elsewhere. Empty for
-	// plain and self-contained candidates.
+	// ReadScope lists the directories outside this candidate's subtree whose files its
+	// build reads, as kustomize records the build: base kustomizations, components, patches,
+	// generator inputs, and the directories holding individual resource files it renders
+	// from elsewhere. Empty for plain and self-contained candidates.
 	//
 	// It is the field that explains the most confusing accept the scan produces: a folder
 	// reported acceptedByOperator with resources.editable 0 is an overlay whose documents
@@ -170,14 +183,87 @@ type Candidate struct {
 	// OverlapsWith lists candidate paths this one nests with. Two overlapping candidates
 	// can never both become GitTargets — a folder has exactly one owner.
 	OverlapsWith []string `json:"overlapsWith,omitempty"`
+	// AppliedBy are the Flux Kustomizations and Argo CD Applications the repository declares
+	// that apply this folder, or may. An empty list is an answer, not a gap: the folder's
+	// applier may be defined elsewhere, such as an object created by hand.
+	AppliedBy AppliedBy `json:"appliedBy"`
+	// Mirror says whether the folder can be a full mirror of what its rules watch, which
+	// keeping it in sync (spec.prune.mode "Always") needs first.
+	Mirror Mirror `json:"mirror"`
+	// Unknown is what the repository does not tell about this folder, in words a person acts
+	// on: a build that fails, an applier whose source the scan cannot tie to this repository,
+	// output the graph does not model. Empty when the repository answers all it is asked.
+	Unknown []string `json:"unknown,omitempty"`
 }
 
-// GeneratorInput is one file a configMapGenerator entry reads.
+// ApplierVerdict says whether an object applies a folder.
+type ApplierVerdict string
+
+const (
+	// ApplierApplies is an object shown to apply a file of the folder.
+	ApplierApplies ApplierVerdict = "applies"
+	// ApplierMayApply is one whose path holds the folder or lies in it, and whose source the
+	// scan cannot tie to this repository: it applies the folder if its source is this
+	// repository. Pass the URLs that address the repository ([WithSelfURLs]) to decide.
+	ApplierMayApply ApplierVerdict = "may apply"
+)
+
+// Applier is one Flux or Argo CD object that applies a folder, or may.
+type Applier struct {
+	// Name is the object as its cluster names it, "<Kind> <namespace>/<name>", with the
+	// file that declares it. Human-readable.
+	Name string `json:"name"`
+	// Kind is its kind: "Kustomization", "Application", ...
+	Kind string `json:"kind"`
+	// Paths are the folders it applies, as it names them.
+	Paths   []string       `json:"paths,omitempty"`
+	Applies ApplierVerdict `json:"applies"`
+	// Transforms are the fields it sets that change what it applies on the way to the
+	// cluster: a Flux targetNamespace or postBuild, an Argo CD source's kustomize options.
+	Transforms []string `json:"transforms,omitempty"`
+	// ChangesCoverage says a transform can change an object's namespace, name or labels,
+	// so which rule watches the object in the cluster is unknown.
+	ChangesCoverage bool `json:"changesCoverage,omitempty"`
+	// Reason says why it only may apply the folder.
+	Reason string `json:"reason,omitempty"`
+}
+
+// AppliedBy is who applies a folder, as far as the repository says.
+type AppliedBy struct {
+	Appliers []Applier `json:"appliers"`
+	// Complete says no object of the repository may apply the folder beyond those listed as
+	// applying it.
+	Complete bool `json:"complete"`
+}
+
+// MirrorVerdict is whether a folder can be a full mirror.
+type MirrorVerdict string
+
+const (
+	// MirrorYes is a plain folder, or a kustomize folder whose build renders every manifest
+	// it holds, reads nothing outside it, and that no applier transforms.
+	MirrorYes MirrorVerdict = "yes"
+	// MirrorNo is a folder that cannot be one, for the reason in [Mirror.Detail].
+	MirrorNo MirrorVerdict = "no"
+	// MirrorUnknown is a folder the repository does not say enough about.
+	MirrorUnknown MirrorVerdict = "unknown"
+)
+
+// Mirror says whether a folder can be a full mirror, and why. Objects another applier owns
+// in the cluster are not read by a scan of the repository.
+type Mirror struct {
+	Answer MirrorVerdict `json:"answer"`
+	Detail string        `json:"detail,omitempty"`
+}
+
+// GeneratorInput is one file a configMapGenerator or secretGenerator entry reads.
 type GeneratorInput struct {
 	// File is the input, slash and relative to the repository root.
 	File string `json:"file"`
 	// Kustomization is the kustomization file that declares the entry.
 	Kustomization string `json:"kustomization"`
+	// Kind is what the entry generates: "ConfigMap" or "Secret".
+	Kind string `json:"kind"`
 	// Entry is the entry's name.
 	Entry string `json:"entry"`
 	// Field is "files" or "envs"; Key is the data key of a files: source.
@@ -232,6 +318,9 @@ type RepoSummary struct {
 	// features seen across refused candidates, so a tool can say "this repository uses
 	// Helm inflation, which the operator does not manage".
 	UnsupportedConstructs []string `json:"unsupportedConstructs,omitempty"`
+	// ObsoleteFiles are the files of the repository the operator used to read and no longer
+	// does, sorted: a leftover .gittargetignore, whose patterns belong in spec.ignoredFiles.
+	ObsoleteFiles []string `json:"obsoleteFiles,omitempty"`
 }
 
 // RepoReport answers "which folders in this repository could become GitTargets?". It is a
@@ -250,6 +339,8 @@ type RepoReportSpec struct {
 	Root string `json:"root,omitempty"`
 	// Mode is always [ModeScanRepo].
 	Mode string `json:"mode"`
+	// SelfURLs are the Git URLs given as addressing this repository ([WithSelfURLs]).
+	SelfURLs []string `json:"selfURLs,omitempty"`
 }
 
 // RepoReportStatus is what the scan found.
@@ -314,15 +405,37 @@ const (
 	ChartRoleOther ChartFileRole = "other"
 )
 
+// RepoOption configures [ScanRepo].
+type RepoOption func(*repoOptions)
+
+type repoOptions struct {
+	selfURLs []string
+}
+
+// WithSelfURLs names the Git URLs that address the scanned repository, so a Flux or Argo CD
+// object whose source names one of them is known to apply it. Without them, such an object
+// only may apply the folders its path meets ([ApplierMayApply]).
+func WithSelfURLs(urls ...string) RepoOption {
+	return func(o *repoOptions) { o.selfURLs = append(o.selfURLs, urls...) }
+}
+
 // ScanRepo walks a whole repository and enumerates the folders that could become
-// GitTargets, classifying each one's layout and reporting why a folder is refused. It is
-// read-only, needs no cluster, and never follows symlinks.
-func ScanRepo(ctx context.Context, root string) (RepoReport, error) {
-	rep, err := internalanalyzer.ScanRepo(ctx, root)
+// GitTargets, classifying each one's layout and reporting why a folder is refused, who
+// applies it, and whether it can be a full mirror. It reads the repository's dependency
+// graph, the one the operator's writer builds. It is read-only, needs no cluster, and never
+// follows symlinks.
+func ScanRepo(ctx context.Context, root string, opts ...RepoOption) (RepoReport, error) {
+	var o repoOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	rep, err := repograph.ScanRepo(ctx, root, o.selfURLs)
 	if err != nil {
 		return RepoReport{}, err
 	}
-	return repoReportFrom(rep), nil
+	out := repoReportFrom(rep)
+	out.Spec.SelfURLs = o.selfURLs
+	return out, nil
 }
 
 // WriteJSON writes the report as indented JSON — byte-for-byte what
@@ -361,6 +474,7 @@ func repoReportFrom(rep internalanalyzer.RepoReport) RepoReport {
 				Accepted:              rep.Summary.Accepted,
 				Refused:               rep.Summary.Refused,
 				UnsupportedConstructs: rep.Summary.UnsupportedConstructs,
+				ObsoleteFiles:         rep.Summary.ObsoleteFiles,
 			},
 		},
 	}
@@ -418,7 +532,8 @@ func candidateFrom(cand internalanalyzer.RepoCandidate) Candidate {
 	}
 	for _, in := range cand.GeneratorInputs {
 		out.GeneratorInputs = append(out.GeneratorInputs, GeneratorInput{
-			File: in.File, Kustomization: in.Kustomization, Entry: in.Entry, Field: in.Field, Key: in.Key,
+			File: in.File, Kustomization: in.Kustomization, Kind: in.Kind, Entry: in.Entry, Field: in.Field,
+			Key: in.Key,
 		})
 	}
 	for _, reason := range cand.RefusalReasons {
@@ -427,7 +542,19 @@ func candidateFrom(cand internalanalyzer.RepoCandidate) Candidate {
 			Detail:   reason.Detail,
 			Solvable: reason.Solvable,
 			Actor:    Actor(reason.Actor),
+			Path:     reason.Path,
+			Fix:      reason.Fix,
 		})
 	}
+	out.AppliedBy = AppliedBy{Appliers: make([]Applier, 0, len(cand.AppliedBy.Appliers)),
+		Complete: cand.AppliedBy.Complete}
+	for _, a := range cand.AppliedBy.Appliers {
+		out.AppliedBy.Appliers = append(out.AppliedBy.Appliers, Applier{
+			Name: a.Name, Kind: a.Kind, Paths: a.Paths, Applies: ApplierVerdict(a.Applies), Transforms: a.Transforms,
+			ChangesCoverage: a.ChangesCoverage, Reason: a.Reason,
+		})
+	}
+	out.Mirror = Mirror{Answer: MirrorVerdict(cand.Mirror.Answer), Detail: cand.Mirror.Detail}
+	out.Unknown = cand.Unknown
 	return out
 }

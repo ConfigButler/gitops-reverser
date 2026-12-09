@@ -262,6 +262,15 @@ func (g *Graph) buildGaps(root string) []Gap {
 // roots are the render targets: the builds kustomize is invoked on, sorted.
 func (g *Graph) roots() []string { return g.st.roots.keys() }
 
+// RenderRoots are the render targets of the tree, sorted: the kustomization directories no other
+// kustomization of the tree includes, and one directory of every cycle of them. A kustomization a
+// Flux Kustomization saved as kustomization.yaml is not one.
+func (g *Graph) RenderRoots() []string { return g.roots() }
+
+// BuildGaps are the gaps of the build of dir: its failure, and a gap at it or at any build it reads.
+// What the build reads is complete only when there are none.
+func (g *Graph) BuildGaps(dir string) []Gap { return distinctGaps(g.buildGaps(cleanPath(dir))) }
+
 // buildsOfTarget are the builds a GitTarget's writer makes of its folder at dir, sorted: its render
 // targets as the folder alone holds them, whether or not a root of the tree includes the folder,
 // and every root within it.

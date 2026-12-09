@@ -6,14 +6,21 @@ spec:
 status:
   candidates:
   - acceptedByOperator: false
+    appliedBy:
+      appliers: []
+      complete: true
     inferredNamespace: demo
     layout: plain
+    mirror:
+      answer: "no"
+      detail: the folder checks fail
     path: app
     refusalReasons:
     - actor: repository-author
       code: non-krm-yaml
       detail: 'values.yaml: YAML with no recognized role; remove it, or name it in
         spec.ignoredFiles'
+      path: app/values.yaml
       solvable: true
     renderRoot: false
     renderedTypes:

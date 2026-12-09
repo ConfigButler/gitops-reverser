@@ -216,7 +216,12 @@ func checkFolder(ctx context.Context, report *CheckReport, cfg configuration, op
 		report.FolderChecks.Status = CheckPassed
 		report.Remaining = append(report.Remaining, fmt.Sprintf(
 			"%s is not in this checkout: the operator creates it, so there is nothing to check yet", folder))
-		report.KeepingInSync = keepingInSync(target, nil, mirrorEvidence{accepted: true, readsComplete: true}, nil)
+		report.KeepingInSync = keepingInSync(
+			target,
+			nil,
+			manifestanalyzer.MirrorEvidence{Accepted: true, ReadsComplete: true},
+			nil,
+		)
 		return nil
 	case statErr != nil:
 		return statErr

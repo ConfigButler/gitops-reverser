@@ -133,7 +133,7 @@ func TestRun_CheckFlagsBelongToCheck(t *testing.T) {
 		"--strict on scan-folder":   {"--mode", "scan-folder", "--strict", root},
 		"--ignore on scan-repo":     {"--mode", "scan-repo", "--ignore", "x", root},
 		"--gittarget on analyze":    {"--gittarget", config, root},
-		"--self-url on scan-repo":   {"--mode", "scan-repo", "--self-url", "https://x", root},
+		"--self-url on scan-folder": {"--mode", "scan-folder", "--self-url", "https://x", root},
 		"check without --gittarget": {"--mode", "check", root},
 		"check with --policy":       {"--mode", "check", "--gittarget", config, "--policy", "refuse", root},
 		"check without a repo":      {"--mode", "check", "--gittarget", config},
@@ -255,5 +255,110 @@ spec:
 		if !strings.Contains(text, want) {
 			t.Errorf("the report should say %q:\n%s", want, text)
 		}
+	}
+}
+
+// scanRepoAppliersFixture is checkFixture with a leftover .gittargetignore in app, a plain folder no
+// object applies, and a cluster folder whose Flux Kustomization applies app with a targetNamespace,
+// from a GitRepository at https://example.org/team-repo.git.
+func scanRepoAppliersFixture(t *testing.T) string {
+	t.Helper()
+	root, _ := checkFixture(t)
+	write(t, filepath.Join(root, "app"), ".gittargetignore", "notes.txt\n")
+	write(t, mkdir(t, root, "plain"), "deploy.yaml", deployYAML)
+	write(t, mkdir(t, root, "clusters"), "sync.yaml", `apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata: {name: flux-system, namespace: flux-system}
+spec: {url: "https://example.org/team-repo.git"}
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: app, namespace: flux-system}
+spec:
+  path: ./app
+  targetNamespace: team-a
+  sourceRef: {kind: GitRepository, name: flux-system}
+`)
+	return root
+}
+
+// scan-repo says of each candidate who applies it, or may, every refusal by file with its fix,
+// whether it can be a full mirror, and a leftover .gittargetignore.
+func TestRun_ScanRepoSaysWhoAppliesEachFolder(t *testing.T) {
+	root := scanRepoAppliersFixture(t)
+	applier := "Kustomization flux-system/app (declared at clusters/sync.yaml), which sets spec.targetNamespace: team-a"
+	var out, errBuf bytes.Buffer
+	if code := run([]string{"--mode", "scan-repo", root}, &out, &errBuf); code != exitOK {
+		t.Fatalf("exit = %d, want 0 (stderr=%s)", code, errBuf.String())
+	}
+	for _, want := range []string{
+		"may be applied by: " + applier + ": its source is not known to be this repository", "pass --self-url",
+		"refused [foreign-file]: notes.txt: ", "; remove or move unmanaged content",
+		"applied by: nothing in the repository; its applier may be defined elsewhere",
+		"mirror: yes (a plain folder of manifests)", "mirror: no (the folder checks fail",
+		"no longer read: 1", "app/.gittargetignore: .gittargetignore is no longer used",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("scan-repo text missing %q:\n%s", want, out.String())
+		}
+	}
+}
+
+// scanRepoJSON is the part of the scan-repo JSON the --self-url test reads.
+type scanRepoJSON struct {
+	Spec struct {
+		SelfURLs []string `json:"selfURLs"`
+	} `json:"spec"`
+	Status struct {
+		Candidates []scanRepoCandidate `json:"candidates"`
+		Summary    struct {
+			ObsoleteFiles []string `json:"obsoleteFiles"`
+		} `json:"summary"`
+	} `json:"status"`
+}
+
+// scanRepoCandidate is the part of a candidate the --self-url test reads.
+type scanRepoCandidate struct {
+	Path      string `json:"path"`
+	AppliedBy struct {
+		Appliers []struct {
+			Applies string `json:"applies"`
+		} `json:"appliers"`
+		Complete bool `json:"complete"`
+	} `json:"appliedBy"`
+	RefusalReasons []struct {
+		Path string `json:"path"`
+	} `json:"refusalReasons"`
+}
+
+// With --self-url, the Kustomization applies app, and the JSON says so, with the URL it was given,
+// the refusal's file and the leftover .gittargetignore.
+func TestRun_ScanRepoSelfURLInJSON(t *testing.T) {
+	root := scanRepoAppliersFixture(t)
+	var out, errBuf bytes.Buffer
+	args := []string{"--mode", "scan-repo", "--format", "json", "--self-url", "https://example.org/team-repo.git", root}
+	if code := run(args, &out, &errBuf); code != exitOK {
+		t.Fatalf("exit = %d, want 0 (stderr=%s)", code, errBuf.String())
+	}
+	var parsed scanRepoJSON
+	if err := json.Unmarshal(out.Bytes(), &parsed); err != nil {
+		t.Fatalf("scan-repo JSON invalid: %v\n%s", err, out.String())
+	}
+	if !slices.Equal(parsed.Spec.SelfURLs, []string{"https://example.org/team-repo.git"}) {
+		t.Errorf("spec.selfURLs = %v", parsed.Spec.SelfURLs)
+	}
+	if !slices.Equal(parsed.Status.Summary.ObsoleteFiles, []string{"app/.gittargetignore"}) {
+		t.Errorf("summary.obsoleteFiles = %v", parsed.Status.Summary.ObsoleteFiles)
+	}
+	i := slices.IndexFunc(parsed.Status.Candidates, func(c scanRepoCandidate) bool { return c.Path == "app" })
+	if i < 0 {
+		t.Fatalf("no candidate app:\n%s", out.String())
+	}
+	app := parsed.Status.Candidates[i]
+	if len(app.AppliedBy.Appliers) != 1 || app.AppliedBy.Appliers[0].Applies != "applies" || !app.AppliedBy.Complete {
+		t.Errorf("with --self-url the Kustomization applies app: %+v", app.AppliedBy)
+	}
+	if len(app.RefusalReasons) != 1 || app.RefusalReasons[0].Path != "app/notes.txt" {
+		t.Errorf("app is refused for app/notes.txt: %+v", app.RefusalReasons)
 	}
 }

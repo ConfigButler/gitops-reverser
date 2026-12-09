@@ -17,6 +17,24 @@
             "apps/v1/Deployment"
           ]
         }
+      },
+      "appliedBy": {
+        "appliers": [
+          {
+            "name": "Kustomization flux-system/apps (declared at clusters/prod/flux-system.yaml)",
+            "kind": "Kustomization",
+            "paths": [
+              "apps"
+            ],
+            "applies": "may apply",
+            "reason": "its source is not known to be this repository: if it is, pass --self-url with the URL it uses"
+          }
+        ],
+        "complete": false
+      },
+      "mirror": {
+        "answer": "yes",
+        "detail": "a plain folder of manifests"
       }
     },
     {
@@ -36,7 +54,19 @@
             "kustomize.toolkit.fluxcd.io/v1/Kustomization"
           ]
         }
-      }
+      },
+      "appliedBy": {
+        "appliers": [],
+        "complete": true
+      },
+      "mirror": {
+        "answer": "yes",
+        "detail": "a plain folder of manifests"
+      },
+      "unknown": [
+        "the repository does not tell: Kustomization flux-system/apps (declared at clusters/prod/flux-system.yaml): source GitRepository/flux-system is not one of this tree's URLs, and no observed applier binds it",
+        "the repository does not tell: Kustomization flux-system/apps (declared at clusters/prod/flux-system.yaml) materialises output the graph does not model (out-of-tree source)"
+      ]
     },
     {
       "path": "infra/ingress-nginx",
@@ -55,6 +85,14 @@
             "apps/v1/Deployment"
           ]
         }
+      },
+      "appliedBy": {
+        "appliers": [],
+        "complete": true
+      },
+      "mirror": {
+        "answer": "yes",
+        "detail": "a plain folder of manifests"
       }
     }
   ],

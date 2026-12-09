@@ -325,6 +325,10 @@ func (b *builder) unconsumedSig(file string) string {
 	return boolValue(b.consumed(file, docs)) + joined(docs)
 }
 
+// UnreadFileReason ends the reason of the gap at a file of documents nothing is known to read:
+// "<file>: <UnreadFileReason>".
+const UnreadFileReason = "no build, deployer or GitTarget is known to read it"
+
 // unconsumed records a gap at a file of documents that no build, deployer or GitTarget is known
 // to read. The graph cannot say what applies such a file, so it cannot say what a change to it
 // leaves alone. It reads the graph assembled from every other piece.
@@ -333,7 +337,7 @@ func (b *builder) unconsumed(file string) {
 	if len(docs) == 0 || b.consumed(file, docs) {
 		return
 	}
-	reason := fmt.Sprintf("%s: no build, deployer or GitTarget is known to read it", file)
+	reason := fmt.Sprintf("%s: %s", file, UnreadFileReason)
 	b.g.gapf(b.g.node(KindFile, file), "%s", reason)
 	for _, d := range docs {
 		b.g.gapf(d, "%s", reason)

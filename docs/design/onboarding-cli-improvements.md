@@ -562,10 +562,18 @@ starts with `check`, and the guides it changes.
      the folder in "what remains". The folder checks take their builds from the graph.
      `cmd/manifest-analyzer/README.md` starts here. Every answer had a weaker one in part 2 to
      compare against.
-   - **3b: `scan-repo` moves onto the graph.** The graph replaces the scan's own walk
-     (`reachedResourceFilesFrom`, the generator parse); discovery lists refusals by file, and a
-     leftover `.gittargetignore`. It changes the JSON a tool outside this repository reads, so the
-     golden-file tests guard it, and the pull request description names every change to it.
+   - **3b, built: `scan-repo` moves onto the graph.** The graph replaces the scan's own walk:
+     the render roots, what each build renders and reads, and what its generators read are the
+     graph's, and the folder gate builds through it. Each candidate says who applies it (or may),
+     whether it can be a full mirror, and what the repository does not tell; every refusal names
+     its file and fix; a leftover `.gittargetignore` is listed. `--self-url` serves `scan-repo` too.
+     The code that words the graph's answers is `internal/repograph`, which `check` and
+     `scan-repo` share: `internal/depgraph` imports the scanner, so the scanner takes the graph
+     from its caller. A Flux `Kustomization` or Argo CD `Application` the repository declares and
+     the graph does not draw (the root that would apply it reads a source not known to be this
+     repository) may apply the folders its path meets. It changes the JSON a tool outside this
+     repository reads, all additions but the counts of a build that fails; the golden-file tests
+     guard it, and the pull request description names every change.
 4. **#536.** `new-target`: the two outcomes, the rules with their scope, the suggestions with their
    reasons and matches, the rescan, the next steps.
 5. **The third pull request.** The cluster: `--kubeconfig` and `--api-resources`, served answers,

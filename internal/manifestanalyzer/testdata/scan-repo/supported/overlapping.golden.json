@@ -21,7 +21,15 @@
       },
       "overlapsWith": [
         "apps/web/extra"
-      ]
+      ],
+      "appliedBy": {
+        "appliers": [],
+        "complete": true
+      },
+      "mirror": {
+        "answer": "yes",
+        "detail": "a plain folder of manifests"
+      }
     },
     {
       "path": "apps/web/extra",
@@ -43,7 +51,15 @@
       },
       "overlapsWith": [
         "apps/web"
-      ]
+      ],
+      "appliedBy": {
+        "appliers": [],
+        "complete": true
+      },
+      "mirror": {
+        "answer": "yes",
+        "detail": "a plain folder of manifests"
+      }
     }
   ],
   "summary": {

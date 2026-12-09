@@ -17,7 +17,18 @@
             "helm.toolkit.fluxcd.io/v2/HelmRelease"
           ]
         }
-      }
+      },
+      "appliedBy": {
+        "appliers": [],
+        "complete": true
+      },
+      "mirror": {
+        "answer": "yes",
+        "detail": "a plain folder of manifests"
+      },
+      "unknown": [
+        "the repository does not tell: HelmRelease flux-system/podinfo (declared at app/helmrelease.yaml) materialises output the graph does not model (chart render)"
+      ]
     }
   ],
   "summary": {

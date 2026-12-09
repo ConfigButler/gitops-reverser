@@ -18,6 +18,14 @@
             "v1/Service"
           ]
         }
+      },
+      "appliedBy": {
+        "appliers": [],
+        "complete": true
+      },
+      "mirror": {
+        "answer": "yes",
+        "detail": "a kustomize folder whose builds render every manifest it holds, with no base outside it and no applier transform; objects another applier owns are the cluster's to say"
       }
     }
   ],

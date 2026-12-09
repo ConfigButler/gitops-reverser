@@ -8,16 +8,31 @@
         {
           "code": "refused-structural",
           "detail": "kustomization uses unsupported feature(s): components, crds, namePrefix, openapi, secretGenerator",
+          "path": "app/kustomization.yaml",
           "solvable": false
         }
       ],
       "renderRoot": true,
       "resources": {
-        "rendered": 1,
-        "editable": 1,
+        "rendered": 0,
+        "editable": 0,
         "nonKrm": 0
       },
-      "renderedTypes": {}
+      "renderedTypes": {},
+      "appliedBy": {
+        "appliers": [],
+        "complete": true
+      },
+      "mirror": {
+        "answer": "no",
+        "detail": "the folder checks fail"
+      },
+      "unknown": [
+        "the kustomize build of app fails, so what it renders is unknown: kustomize build: '/scan/app/openapi/schema.json' doesn't exist",
+        "the repository does not tell: build app: components entry \"../component\" names nothing in the tree",
+        "the repository does not tell: build app: crds entry \"crds/myresource.yaml\" names nothing in the tree",
+        "the repository does not tell: build app: openapi entry \"openapi/schema.json\" names nothing in the tree"
+      ]
     }
   ],
   "summary": {

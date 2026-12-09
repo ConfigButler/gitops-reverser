@@ -175,9 +175,6 @@ Each item moves toward Helm one step, and each is its own decision.
 ### Cleanup
 
 - **`planCandidate` has no production caller.** Move it to the tests that use it.
-- **The onboarding scan** (`reachedResourceFilesFrom` in
-  [scan_repo.go](../../internal/manifestanalyzer/scan_repo.go)) still walks kustomizations on its
-  own: part of [the onboarding CLI](../design/onboarding-cli-improvements.md).
 
 ### Directions
 

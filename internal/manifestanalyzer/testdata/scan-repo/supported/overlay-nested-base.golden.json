@@ -21,6 +21,14 @@
             "v1/ConfigMap"
           ]
         }
+      },
+      "appliedBy": {
+        "appliers": [],
+        "complete": true
+      },
+      "mirror": {
+        "answer": "no",
+        "detail": "its build reads 4 files outside the folder (base/common/configmap.yaml, base/common/kustomization.yaml, base/deployment.yaml, base/kustomization.yaml): a base the sync cannot mirror"
       }
     }
   ],
