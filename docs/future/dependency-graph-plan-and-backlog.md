@@ -17,9 +17,10 @@ reversing Helm, writing a live change back through a chart or its values, is not
 ## Next pull request: the onboarding CLI
 
 The operator now reads a folder through the graph, and the onboarding CLI does not: it cannot be
-given a `GitTarget`'s `spec.ignoredFiles`, proposes no line, and walks kustomizations on its own.
-[The onboarding CLI design](../design/onboarding-cli-improvements.md) makes the CLI say what the
-operator would say, with the lines a team would add. It is also the tool the check below runs.
+given a `GitTarget`'s `spec.ignoredFiles`, drafts no `GitTarget`, and walks kustomizations on its
+own. [The onboarding CLI design](../design/onboarding-cli-improvements.md) serves
+[the onboarding use cases](onboarding-use-cases.md): find a folder, create a `GitTarget` with
+exclusions to review, and check it before applying. It is also the tool the check below runs.
 
 ## Then: prove adoption on repository examples
 

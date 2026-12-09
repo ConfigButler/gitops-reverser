@@ -68,8 +68,8 @@ holds manifests, a `scripts/` folder and a `Makefile`.
   `GitTarget` encrypts.
 - **Finding the lines** takes a refusal per try: the onboarding scan cannot yet be given the
   `GitTarget`'s patterns, so it reports the folder as the operator sees it with no line.
-- **Later:** the scan takes the patterns, proposes the lines a refusal can be fixed with, and checks
-  that the folder is accepted with them ([onboarding CLI](../design/onboarding-cli-improvements.md)).
+- **Later:** the onboarding CLI drafts the `GitTarget` with exclusions to review, and checks the
+  edited one before it is applied ([onboarding use cases](onboarding-use-cases.md) O2 to O4).
 
 ### R2. A folder holds manifests beside a Helm chart
 
