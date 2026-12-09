@@ -2,9 +2,11 @@
 
 > **design**: open, being built. Index: [`../INDEX.md`](../INDEX.md)
 >
-> Status, 2026-12-09. The next pull request of
-> [the dependency graph plan](../future/dependency-graph-plan-and-backlog.md). The needs it
-> serves are [the onboarding use cases](../future/onboarding-use-cases.md) O1 to O5.
+> Status, 2026-12-09. The next pull requests of
+> [the dependency graph plan](../future/dependency-graph-plan-and-backlog.md): three stacked
+> pull requests, #535 (parts 1 and 2), #536 (part 3a) and part 3b, then one pull request per later
+> part ([order of work](#order-of-work)). The needs it serves are
+> [the onboarding use cases](../future/onboarding-use-cases.md) O1 to O5.
 
 **Help a team choose a folder, create a `GitTarget` and the `WatchRule`s that fill it, and check
 its configuration before applying it. Explain what the repository tells us, suggest exclusions for
@@ -79,7 +81,7 @@ best way when they are, and says which is missing or unknown when they are not:
 
 | Circumstance | How the CLI knows |
 | --- | --- |
-| The folder can be a full mirror | Discovery: a plain folder, or a kustomize folder that renders every manifest it holds, with no external base, other owner or injected transform; otherwise missing, or unknown |
+| The folder can be a full mirror | `check` and discovery: a plain folder, or a kustomize folder that renders every manifest it holds, with no external base, other owner or injected transform; otherwise missing, or unknown. Offline, `check` reads the builds and the appliers from the repository; objects another applier owns are the cluster's to say, and stay in "what remains" |
 | Every manifest is covered, and the rules watch only what the team means | `check`: every manifest selected, every kind resolved; the scope of each rule shown, with the objects it would add beyond the folder when the cluster is given |
 | The removals of a first sync under `Always` have been reviewed | The person, after an estimate of that sync **under `Always`**, whatever mode the file sets; without the cluster, not known, and the CLI names the preview branch as the other way to see it |
 | Nothing in the folder is kept by hand in Git alone | The person |
@@ -392,14 +394,18 @@ the file. It prints, in order:
    order applied), or read as what. A line that matches files but ignores none of them, because a
    later `!` line, a generator input or a file that is never ignorable wins, says so, and a line
    that matches nothing says so too. What a pattern matches and what is ignored differ.
-2. **Coverage:** the [three answers](#coverage-three-answers), and unknown, per manifest, with the
-   rows that change meaning under the file's prune mode marked.
-3. **The folder checks:** "Folder checks pass with these patterns for this checkout", or each
+2. **What the repository says about the folder:** the kustomize builds the operator makes of it,
+   each with what it renders or why it fails, the files they read outside the folder, and the
+   Flux `Kustomization`s and Argo CD `Application`s that apply it, each with the transforms it
+   injects. One whose source is not known to be this repository may apply it, and says so.
+3. **Coverage:** the [three answers](#coverage-three-answers), and unknown, per manifest and per
+   object a build renders, with the rows that change meaning under the file's prune mode marked.
+4. **The folder checks:** "Folder checks pass with these patterns for this checkout", or each
    remaining refusal with its file and its fix.
-4. **Keeping in sync:** the four circumstances, each checked, missing, unknown or for the person to
+5. **Keeping in sync:** the four circumstances, each checked, missing, unknown or for the person to
    confirm, whatever `spec.prune.mode` the file sets. A file that sets `Always` while one is
    missing gets a warning naming it.
-5. **What remains:** the uncertainty from discovery for this folder, and the checks the run did
+6. **What remains:** the uncertainty from discovery for this folder, and the checks the run did
    not make: the cluster checks when offline, named as not performed.
 
 ### The estimate of a first sync
@@ -461,8 +467,8 @@ or `unknown`. `scan-folder` keeps its exit codes for the tools that run it.
 - **One planner, scoped as the sweep is.** The estimate runs the planner with the listed objects as
   desired state and the resync's scope (`BuildScopedPlan` with the collection, the selector and the
   rendered set), which `Scan`'s whole-folder plan does not have.
-- **One graph.** Every subcommand builds the graph of the repository once (`ReadTreeFiles`, `New`)
-  and asks it:
+- **One graph.** Every subcommand builds the graph of the repository once (`depgraph.ReadDir`, the
+  checkout reader `depgraph-explorer` uses too, then `New`) and asks it:
 
   | Question | Graph query | Replaces |
   | --- | --- | --- |
@@ -474,10 +480,18 @@ or `unknown`. `scan-folder` keeps its exit codes for the tools that run it.
   | Where is the graph blind? | `Gaps` | nothing: new |
 
   A deployer whose source is another repository is a gap, as on the write path; `--self-url` names
-  the URLs that address this repository, as in `depgraph-explorer`. The part measures a fresh
-  build on the layout corpus and a large generated tree (`TestMeasureRepo`) before it replaces the
-  scan's walk. Until the graph is in, an answer that needs it is "unknown", never a weaker answer
-  presented as a strong one.
+  the URLs that address this repository, as in `depgraph-explorer`. A transform a deployer injects
+  that can change an object's namespace, name or labels (`targetNamespace`, `postBuild`,
+  `patches`, `commonMetadata`, a name prefix or suffix, components; an Argo CD source's kustomize,
+  Helm or plugin options) makes the coverage of what it applies unknown. An answer the graph
+  cannot give is "unknown", never a weaker answer presented as a strong one.
+
+  The folder checks take the folder's builds from the graph, as the writer does
+  (`WithBuilds`), so an overlay over a base outside the folder renders as it does in the operator,
+  and a build that reads a file the folder's lines ignore fails as it does there. A fresh build of
+  the graph, measured before `check` relied on it (`TestMeasureGraph`, 16 cores): 79 ms for a
+  generated tree of 98 files, 337 ms for 458, 1.44 s for 1,808; `check` as a whole takes 1.4 s on
+  that largest tree, and 20 to 40 ms on each scenario of the layout corpus.
 - **A leftover `.gittargetignore`** is listed as a file the operator no longer reads.
 - **`cmd/manifest-analyzer/README.md`** walks the steps on an example repository, in the shape of
   the `depgraph-explorer` README.
@@ -509,17 +523,17 @@ or `unknown`. `scan-folder` keeps its exit codes for the tools that run it.
 
 ## Order of work
 
-One pull request per step, each usable on its own and reviewable on its own. #535 holds parts 1 and
-2; each later part is a pull request of its own, with its tests, and carries the documentation of
-what it ships: its section of `cmd/manifest-analyzer/README.md`, which the first of them starts
-with `check`, and the guides it changes.
+Three stacked pull requests carry parts 1 to 3, each reviewable on its own: #535 holds parts 1 and
+2, #536 (part 3a) is stacked on it, and part 3b on #536. Parts 4 to 6 follow, one pull request each.
+Every pull request carries its tests and the documentation of what it ships: its section of
+`cmd/manifest-analyzer/README.md`, which #536 starts with `check`, and the guides it changes.
 
 1. **Built, #535.** The docs sweep, the use cases and this design.
 2. **Built, #535.** A basic offline `check`, on the scanner alone, as `--mode check` until part 6 brings the
    subcommands. Coverage needs kind-to-resource names, so the part brings the offline half of type
    resolution: the built-in table and the CRDs the repository holds, each answer with its source.
    A kind neither names is unknown; nothing is pluralized by guess. Coverage of what a kustomize
-   build renders is unknown until part 3. The part is done when:
+   build renders is unknown until part 3a. The part is done when:
    - it parses one `GitTarget` and the `WatchRule`s that name it, and refuses a file with more than
      one `GitTarget`;
    - it fails on every configuration error it can decide locally, a selector that does not parse
@@ -531,10 +545,19 @@ with `check`, and the guides it changes.
    - tests cover a selector that does not parse, Git labels that differ from what the live object
      may carry, ignore precedence (negations, defaults, inputs, never-ignorable files), an
      unresolved kind, and which exit code wins when several findings apply.
-3. The graph and the rest of the type resolution: rendered objects, readers, appliers, mirror
-   fitness, uncertainty, and the served answers' groundwork. The largest part. Since the graph
-   replaces the scan's walk, discovery by file in `scan-repo` and the leftover `.gittargetignore`
-   come with it.
+3. The graph, in two pull requests, since it is the largest part:
+   - **3a, built, #536: `check` asks the graph.** One graph per run, from the repository root.
+     Coverage of what a kustomize build renders, generated objects included, by the rendered
+     namespace and labels; a build that fails stays unknown, with its error. Who applies the
+     folder, and the transforms they inject; `--self-url`. The files the builds read outside the
+     folder, and what reads a file an ignore line ignores. Mirror fitness, and the graph's gaps for
+     the folder in "what remains". The folder checks take their builds from the graph.
+     `cmd/manifest-analyzer/README.md` starts here. Every answer had a weaker one in part 2 to
+     compare against.
+   - **3b: `scan-repo` moves onto the graph.** The graph replaces the scan's own walk
+     (`reachedResourceFilesFrom`, the generator parse); discovery lists refusals by file, and a
+     leftover `.gittargetignore`. It changes the JSON a tool outside this repository reads, so it
+     is reviewed on its own, with the golden-file tests as the guard.
 4. `new-target`: the two outcomes, the rules with their scope, the suggestions with their reasons
    and matches, the rescan, the next steps.
 5. The cluster: `--kubeconfig` and `--api-resources`, served answers, and the estimate.
