@@ -275,7 +275,10 @@ func ScanRepo(ctx context.Context, root string, graph RepoGraph) (RepoReport, er
 // be the graph of the same tree.
 func scanRepoFS(ctx context.Context, fsys fs.FS, graph RepoGraph) RepoReport {
 	scan := collectFiles(fsys)
-	kusts := parseKustomizations(scan.YAMLFiles)
+	// The kustomizations are the build files the graph builds: a Flux Kustomization saved as
+	// kustomization.yaml is a document of a plain folder, refused there by the gate as the writer
+	// refuses it, never a render root of its own.
+	kusts := parseKustomizations(buildFiles(scan.YAMLFiles))
 	// Structure-only whole-repo store built with the live writer's allowlist (WriterAllowlist:
 	// kustomization files + the operator's .sops.yaml bootstrap config), over the graph's builds,
 	// so the document counts match what the operator would actually adopt. Acceptance is decided
@@ -910,10 +913,23 @@ func summarize(candidates []RepoCandidate, kusts map[string]*kustomizationDoc) R
 // refused-structural detail can name the specific unsupported features.
 func kustomizationContentByDir(scan FolderScan) map[string][]byte {
 	out := map[string][]byte{}
-	for _, f := range scan.YAMLFiles {
+	for _, f := range buildFiles(scan.YAMLFiles) {
 		if isKustomizationFile(f.Path) {
 			out[slashDir(f.Path)] = f.Content
 		}
+	}
+	return out
+}
+
+// buildFiles are files without the kustomization.yaml files that hold a Flux Kustomization: the
+// files a kustomization is parsed from, as the graph parses them.
+func buildFiles(files []manifestedit.FileContent) []manifestedit.FileContent {
+	out := make([]manifestedit.FileContent, 0, len(files))
+	for _, f := range files {
+		if isKustomizationFile(f.Path) && IsFluxKustomizationResource(f.Content) {
+			continue
+		}
+		out = append(out, f)
 	}
 	return out
 }

@@ -40,9 +40,9 @@ import (
 	"sync"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"sigs.k8s.io/yaml"
 
 	"github.com/ConfigButler/gitops-reverser/internal/git/manifestedit"
+	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 )
 
 // NodeKind says what a graph node stands for.
@@ -416,11 +416,7 @@ func sameContent(old fileEntry, c FileChange) bool {
 // isFluxKustomizationCR reports a Flux Kustomization custom resource. Saved as
 // kustomization.yaml, it is a document, not a build file.
 func isFluxKustomizationCR(content []byte) bool {
-	var head struct {
-		APIVersion string `json:"apiVersion"`
-	}
-	_ = yaml.Unmarshal(content, &head)
-	return groupOf(head.APIVersion) == groupFluxKustomize
+	return manifestanalyzer.IsFluxKustomizationResource(content)
 }
 
 func edgeLess(a, b Edge) bool {

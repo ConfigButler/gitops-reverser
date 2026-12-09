@@ -249,6 +249,37 @@ func TestScanRepo_RefusedPlainSurfacesGateReasons(t *testing.T) {
 	}
 }
 
+// TestScanRepo_FluxKustomizationSavedAsKustomizationYAMLIsAPlainFolder: a Flux Kustomization saved
+// as kustomization.yaml is a document, not a build file. The folder holding it is a plain candidate,
+// refused by the gate for the reason the writer gives, and never drops out of the report.
+func TestScanRepo_FluxKustomizationSavedAsKustomizationYAMLIsAPlainFolder(t *testing.T) {
+	rep := scanMapFS(t, fstest.MapFS{
+		"clusters/kustomization.yaml": {Data: []byte(`apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: apps
+  namespace: flux-system
+spec:
+  path: ./apps
+`)},
+		"clusters/deploy.yaml": {Data: []byte(deployYAMLNS)},
+	})
+	if len(rep.Candidates) != 1 {
+		t.Fatalf("want the folder as one candidate, got %+v", rep.Candidates)
+	}
+	c := rep.Candidates[0]
+	if c.Path != "clusters" || c.Layout != ma.LayoutPlain || c.RenderRoot {
+		t.Fatalf("want clusters as a plain folder, got path %q layout %q renderRoot %v", c.Path, c.Layout, c.RenderRoot)
+	}
+	if c.AcceptedByOperator || len(c.RefusalReasons) != 1 ||
+		c.RefusalReasons[0].Path != "clusters/kustomization.yaml" {
+		t.Fatalf("want the one refusal of the Flux object in kustomization.yaml, got %+v", c.RefusalReasons)
+	}
+	if len(rep.Summary.UnsupportedConstructs) != 0 {
+		t.Errorf("a Flux Kustomization is no kustomize feature, got constructs %v", rep.Summary.UnsupportedConstructs)
+	}
+}
+
 // TestScanRepo_ReferencedValuesFileAccepted is the positive counterpart to
 // plain-nonkrm: the same shape (a plain folder holding a non-KRM values.yaml) is ADOPTED
 // once an Argo CD Application names the values file through helm.valueFiles. The values

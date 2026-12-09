@@ -47,7 +47,7 @@ Reading rules:
 | 3-expanded/flux-resourceset-pull-requests | 0 | All reported candidates accepted | 1 | 0 | plain=1 | - | None |
 | 4-machine-written/flux-image-automation | 0 | All reported candidates accepted | 3 | 0 | kustomize-single=3 | - | None |
 | 5-opaque/sops-encrypted | 0 | All reported candidates accepted | 3 | 0 | kustomize-single=2, plain=1 | - | None |
-| 6-hostile/mixed-and-hostile | 0 | Partial | 3 | 2 | plain=4, refused-structural=1 | unparseable | refused-structural [solvable]: kustomization has a fault that can be fixed in the repository: unparseable (invalid Kustomization: json: unknown field "spec")<br>impure-managed-file [solvable]: bundle.yaml: a file with managed resources may contain only valid KRM documents; document #1 is a non-KRM document<br>impure-managed-file [solvable]: bundle.yaml: a file with managed resources may contain only valid KRM documents; document #2 is an empty document<br>foreign-file [solvable]: deployment.json: foreign file deployment.json is not a managed manifest; remove it or name it in spec.ignoredFiles |
+| 6-hostile/mixed-and-hostile | 0 | Partial | 3 | 2 | plain=5 | - | non-krm-yaml [solvable]: ci/.gitlab-ci.yml: YAML with no recognized role; remove it, or name it in spec.ignoredFiles<br>non-krm-yaml [solvable]: ci/docker-compose.yml: YAML with no recognized role; remove it, or name it in spec.ignoredFiles<br>mixed-managed-allowlisted [solvable]: kustomization.yaml: managed resource kustomize.toolkit.fluxcd.io/v1/Kustomization/flux-system/apps must not live in the allowlisted build-directive file kustomization.yaml<br>impure-managed-file [solvable]: mixed/bundle.yaml: a file with managed resources may contain only valid KRM documents; document #1 is a non-KRM document<br>+7 more |
 
 ## 1-desired-state/argocd-app-of-apps
 
@@ -163,8 +163,8 @@ Read graph:
 |---|---|---|---|---|---|
 | `apps/backend/base` | `kustomize-single` | true | `-` | 2/2/0 | none |
 | `apps/backend/overlays/production` | `refused-structural` | false | `backend-production` | 0/0/0 | refused-structural [not solvable]: kustomization uses unsupported feature(s): remote-base |
-| `apps/frontend/overlays/production` | `refused-structural` | false | `frontend-production` | 2/0/2 | refused-structural [not solvable]: kustomization uses unsupported feature(s): configMapGenerator-name-hash, nameSuffix, secretGenerator (set disableNameSuffixHash: true in generatorOptions or on the entry) |
-| `apps/frontend/overlays/staging` | `refused-structural` | false | `frontend-staging` | 2/0/0 | refused-structural [not solvable]: kustomization uses unsupported feature(s): configMapGenerator-name-hash, namePrefix (set disableNameSuffixHash: true in generatorOptions or on the entry) |
+| `apps/frontend/overlays/production` | `refused-structural` | false | `frontend-production` | 4/0/2 | refused-structural [not solvable]: kustomization uses unsupported feature(s): configMapGenerator-name-hash, nameSuffix, secretGenerator (set disableNameSuffixHash: true in generatorOptions or on the entry) |
+| `apps/frontend/overlays/staging` | `refused-structural` | false | `frontend-staging` | 3/0/0 | refused-structural [not solvable]: kustomization uses unsupported feature(s): configMapGenerator-name-hash, namePrefix (set disableNameSuffixHash: true in generatorOptions or on the entry) |
 
 ## 2-rendered/rendered-manifests
 
@@ -181,8 +181,8 @@ Read graph:
 | `argocd` | `plain` | true | `argocd` | 1/1/0 | none |
 | `rendered/production` | `plain` | true | `frontend-production` | 3/3/0 | none |
 | `rendered/staging` | `plain` | true | `frontend-staging` | 3/3/0 | none |
-| `src/frontend/overlays/production` | `refused-structural` | false | `frontend-production` | 2/0/0 | refused-structural [not solvable]: kustomization uses unsupported feature(s): namePrefix |
-| `src/frontend/overlays/staging` | `refused-structural` | false | `frontend-staging` | 2/0/0 | refused-structural [not solvable]: kustomization uses unsupported feature(s): namePrefix |
+| `src/frontend/overlays/production` | `refused-structural` | false | `frontend-production` | 3/0/0 | refused-structural [not solvable]: kustomization uses unsupported feature(s): namePrefix |
+| `src/frontend/overlays/staging` | `refused-structural` | false | `frontend-staging` | 3/0/0 | refused-structural [not solvable]: kustomization uses unsupported feature(s): namePrefix |
 
 ## 3-expanded/argocd-applicationset-directories
 
@@ -247,7 +247,7 @@ Unsupported constructs: `none`.
 
 | Candidate | Layout | Accepted today | Namespace | rendered/editable/non-KRM | Refusal reasons |
 |---|---|---|---|---|---|
-| `apps/frontend` | `kustomize-single` | true | `-` | 1/1/0 | none |
+| `apps/frontend` | `kustomize-single` | true | `-` | 2/1/0 | none |
 | `clusters/production` | `kustomize-single` | true | `flux-system` | 7/7/0 | none |
 | `infrastructure/controllers/ingress-nginx` | `kustomize-single` | true | `flux-system` | 3/3/0 | none |
 | `infrastructure/sources` | `kustomize-single` | true | `flux-system` | 3/3/0 | none |
@@ -295,11 +295,11 @@ Unsupported constructs: `none`.
 ## 6-hostile/mixed-and-hostile
 
 Reported rc `0`. Accepted `3`, refused `2`.
-Unsupported constructs: `unparseable`.
+Unsupported constructs: `none`.
 
 | Candidate | Layout | Accepted today | Namespace | rendered/editable/non-KRM | Refusal reasons |
 |---|---|---|---|---|---|
-| `.` | `refused-structural` | false | `backend` | 0/0/5 | refused-structural [solvable]: kustomization has a fault that can be fixed in the repository: unparseable (invalid Kustomization: json: unknown field "spec") |
+| `.` | `plain` | false | `backend` | 7/7/5 | non-krm-yaml [solvable]: ci/.gitlab-ci.yml: YAML with no recognized role; remove it, or name it in spec.ignoredFiles<br>non-krm-yaml [solvable]: ci/docker-compose.yml: YAML with no recognized role; remove it, or name it in spec.ignoredFiles<br>mixed-managed-allowlisted [solvable]: kustomization.yaml: managed resource kustomize.toolkit.fluxcd.io/v1/Kustomization/flux-system/apps must not live in the allowlisted build-directive file kustomization.yaml<br>impure-managed-file [solvable]: mixed/bundle.yaml: a file with managed resources may contain only valid KRM documents; document #1 is a non-KRM document<br>impure-managed-file [solvable]: mixed/bundle.yaml: a file with managed resources may contain only valid KRM documents; document #2 is an empty document<br>foreign-file [solvable]: mixed/deployment.json: foreign file mixed/deployment.json is not a managed manifest; remove it or name it in spec.ignoredFiles<br>invalid-yaml [solvable]: templates/deployment.yaml: invalid YAML: yaml: line 21: did not find expected key<br>non-krm-yaml [solvable]: values.yaml: YAML with no recognized role; remove it, or name it in spec.ignoredFiles |
 | `crossplane` | `plain` | true | `-` | 1/1/0 | none |
 | `kro` | `plain` | true | `-` | 1/1/0 | none |
 | `mixed` | `plain` | false | `-` | 3/3/2 | impure-managed-file [solvable]: bundle.yaml: a file with managed resources may contain only valid KRM documents; document #1 is a non-KRM document<br>impure-managed-file [solvable]: bundle.yaml: a file with managed resources may contain only valid KRM documents; document #2 is an empty document<br>foreign-file [solvable]: deployment.json: foreign file deployment.json is not a managed manifest; remove it or name it in spec.ignoredFiles |

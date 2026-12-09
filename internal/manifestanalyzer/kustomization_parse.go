@@ -382,6 +382,18 @@ func trimmedEntries(lists ...[]string) []string {
 	return out
 }
 
+// IsFluxKustomizationResource reports a Flux Kustomization custom resource
+// (kustomize.toolkit.fluxcd.io). Saved as kustomization.yaml, it is a document the folder holds, not
+// a kustomize build file: the dependency graph and the operator's writer read it so.
+func IsFluxKustomizationResource(content []byte) bool {
+	var head struct {
+		APIVersion string `json:"apiVersion"`
+	}
+	_ = yaml.Unmarshal(content, &head)
+	group, _, found := strings.Cut(head.APIVersion, "/")
+	return found && group == "kustomize.toolkit.fluxcd.io"
+}
+
 // parseKustomizations reads every kustomization.yaml into a kustomizationDoc keyed
 // by its directory. An unparseable kustomization, or one using an unsupported
 // feature, is kept but marked unsupported so it never acts as a namespace source.

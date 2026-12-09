@@ -19,9 +19,11 @@ type treeGraph struct {
 
 func newTreeGraph(fsys fs.FS) *treeGraph {
 	scan := collectFiles(fsys)
-	kusts := parseKustomizations(scan.YAMLFiles)
+	kusts := parseKustomizations(buildFiles(scan.YAMLFiles))
 	return &treeGraph{
-		r:         NewTreeRenderer(scan.RenderFiles(), TreeRenderOptions{}),
+		r: NewTreeRenderer(scan.RenderFiles(), TreeRenderOptions{
+			NotABuild: func(_ string, content []byte) bool { return IsFluxKustomizationResource(content) },
+		}),
 		kusts:     kusts,
 		resources: reachedResourceFiles(kusts),
 	}
