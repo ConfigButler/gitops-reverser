@@ -51,7 +51,7 @@ one that wrote its own configuration only checks it.
 A person starting out is best served by a conversation, as a project generator holds one: a
 question at a time, each with a sensible answer to accept, and an explanation where a choice has a
 consequence. The direction, the advice to keep the folder in sync, and what pruning can remove are
-explained at the question that turns it on, not in a page read beforehand. Every answer can also be
+explained at the question that turns it on. Every answer can also be
 given up front, so the same setup can be scripted, and the conversation ends by showing that
 script.
 
@@ -90,10 +90,15 @@ give.
 - **What it watches starts from what the folder holds.** Every kind of object in the folder, in
   every namespace it uses, is covered, so no manifest is left outside the mirror by accident. The
   team adds what it wants mirrored beyond that.
+- **How far that reaches is stated.** Watching a kind of object in a namespace means every object
+  of that kind there, including ones another folder or team keeps. The draft says so, shows how
+  many more that is when it can see the cluster, and lets the team narrow it with a choice of its
+  own. It never guesses that choice from the labels it happens to find.
 - **Where the repository cannot tell, the draft says so.** Naming a type of object for the cluster
   needs to know the cluster's types, custom ones included. A draft made without the cluster
   resolves what the repository and the standard types allow, and names the rest instead of
-  guessing.
+  guessing. A configuration is either complete, or an incomplete draft that lists what it still
+  needs: never an empty part presented as finished.
 - **Alongside it:** the exclusions the folder needs, as suggestions (O3), and the next steps the
   draft cannot cover, such as access the platform team must grant, or coordinating with Flux or
   Argo CD when one applies the same folder.
@@ -127,8 +132,9 @@ the configuration by hand. Before applying it, it wants to know where it stands.
 A useful answer checks the configuration the team will apply, and says:
 
 - what each exclusion matches now, including one that matches nothing;
-- which manifests in the folder nothing it watches covers: in a mirror, these would stay forever,
-  neither updated nor removed;
+- for each manifest, what happens to it: mirrored; excluded by how the team narrowed what it
+  watches, and so removed in a folder kept in sync; or outside everything it watches, and so left
+  untouched, never updated; or not known yet;
 - whether the folder passes the checks the repository allows, for this version of it;
 - what is left: each remaining blocker with its fix, what the repository could not tell, and the
   checks only the cluster can make.
@@ -143,11 +149,18 @@ A team that chooses the mirror wants to see its first commit before it happens: 
 will be removed because their objects do not exist, which will change, and which objects will be
 added. A surprise here is a deleted file in a team's repository.
 
-A useful answer is a preview, made with read access to the cluster and the configuration the team
-will apply. Without that access, it says what cannot be known yet, and offers the other safe way to
-see it: a first commit on a branch nothing deploys, read like any change before the folder that
-runs is switched over. It names whose access the preview used: what the team can read may differ from what
-GitOps Reverser's own connection reads.
+A useful answer is an estimate of that first sync, made with read access to the cluster and the
+configuration the team will apply, and made for the folder kept in sync even when the
+configuration does not ask for it yet: a sync that removes nothing on a guess shows nothing about
+the one that does. The team reviews the removals itself; a count of them is not a review. Without
+that access, the answer says what cannot be known yet, and offers the other safe way to see it: a
+first commit on a branch nothing deploys, read like any change before the folder that runs is
+switched over.
+
+An estimate holds for the repository, the configuration, the cluster and the access it was made
+with. It says so, because any of them can change before the configuration is applied. It names
+whose access it used: what the team can read may differ from what GitOps Reverser's own
+connection reads.
 
 ## What every answer holds to
 
@@ -169,8 +182,9 @@ GitOps Reverser's own connection reads.
 
 - A team new to the product gets from a repository to an applied `GitTarget` without a refusal it
   could have seen beforehand.
-- A team that chooses the mirror finds no manifest removed in its first commit that the preview did
-  not show, and no manifest left outside what it watches without being told.
+- A team that chooses the mirror finds no manifest removed in its first commit that the estimate
+  did not show, as long as the repository, the configuration and the cluster are as they were when
+  it was made; and no manifest left outside what it watches without being told.
 - Every blocker the tool reports comes with a fix the team can carry out, and every check left to
   the cluster is one the operator then makes.
 - A suggestion the team accepts never excludes a file the folder's build or applier needs.
