@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 )
 
 // The command line: one Cobra subcommand per step, and the earlier --mode form mapped onto them.
@@ -23,12 +25,12 @@ func usagef(format string, args ...any) error { return usageError{fmt.Sprintf(fo
 
 // subcommands are the subcommands, in the order --help lists them.
 func subcommands() []string {
-	return []string{"scan-repo", "new-target", "check", "scan-folder", "analyze", "discovery", "version"}
+	return []string{"init", "scan-repo", "new-target", "check", "scan-folder", "analyze", "discovery", "version"}
 }
 
 // modes are the --mode values: the subcommands of the earlier form.
 func modes() []string {
-	return []string{"scan-repo", "new-target", "check", "scan-folder", "analyze", "discovery"}
+	return []string{"init", "scan-repo", "new-target", "check", "scan-folder", "analyze", "discovery"}
 }
 
 // cobraWords are the command lines Cobra itself answers: help and shell completion.
@@ -43,15 +45,23 @@ func runWithDiscoveryClientFactory(
 	stdout, stderr io.Writer,
 	newClient discoveryClientFactory,
 ) int {
+	return runCommand(args, &commandEnv{
+		stdin: os.Stdin, stdout: stdout, stderr: stderr, newClient: newClient, newCluster: newKubeCluster,
+		terminal: func() bool { return term.IsTerminal(int(os.Stdin.Fd())) },
+	})
+}
+
+// runCommand runs the command line args in env, and returns the exit code.
+func runCommand(args []string, env *commandEnv) int {
+	stderr := env.stderr
 	args, err := subcommandArgs(args)
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return exitUsage
 	}
 	code := exitOK
-	root := newRootCommand(&commandEnv{
-		stdout: stdout, stderr: stderr, newClient: newClient, newCluster: newKubeCluster, code: &code,
-	})
+	env.code = &code
+	root := newRootCommand(env)
 	root.SetArgs(args)
 	if err := root.Execute(); err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
@@ -118,10 +128,13 @@ func longFlag(a string) string {
 // commandEnv is what every subcommand writes to and reads a cluster through; code receives the
 // exit code a subcommand decides.
 type commandEnv struct {
+	stdin          io.Reader
 	stdout, stderr io.Writer
 	newClient      discoveryClientFactory
 	newCluster     clusterFactory
-	code           *int
+	// terminal reports whether stdin is a terminal: init asks only then.
+	terminal func() bool
+	code     *int
 }
 
 // newRootCommand builds the command tree.
@@ -138,7 +151,7 @@ func newRootCommand(env *commandEnv) *cobra.Command {
 	root.SetOut(env.stdout)
 	root.SetErr(env.stderr)
 	root.AddCommand(
-		scanRepoCommand(env), newTargetCommand(env), checkCommand(env),
+		initCommand(env), scanRepoCommand(env), newTargetCommand(env), checkCommand(env),
 		scanFolderCommand(env), analyzeCommand(env), discoveryCommand(env), versionCommand(env),
 	)
 	return root
@@ -309,7 +322,7 @@ func newTargetCommand(env *commandEnv) *cobra.Command {
 		Args: oneDirectory("repository root"),
 	}
 	var a newTargetArgs
-	a.flags(cmd)
+	a.flags(cmd, true)
 	format := formatFlag(cmd, "text", "json", "yaml")
 	var cluster clusterArgs
 	cluster.flags(cmd)

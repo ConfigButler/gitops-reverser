@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -62,6 +63,8 @@ type NewTargetOptions struct {
 	Ignore []string
 	// NoSuggestions leaves the suggested lines out, so a script names exactly the lines it wants.
 	NoSuggestions bool
+	// Declined are suggested lines the team declined: left out, the others kept with their reasons.
+	Declined []string
 	// Selector narrows every generated rule to the objects whose labels match, in kubectl's selector
 	// syntax ("team=a,tier in (web)"). Never inferred from the labels the folder holds.
 	Selector string
@@ -153,6 +156,9 @@ func NewTarget(ctx context.Context, opts NewTargetOptions) (*NewTargetReport, er
 	}
 	if graph != nil && !opts.NoSuggestions {
 		report.SuggestedIgnoredFiles, report.NotSuggested = suggest(first, graph)
+		report.SuggestedIgnoredFiles = slices.DeleteFunc(report.SuggestedIgnoredFiles, func(l SuggestedLine) bool {
+			return slices.Contains(opts.Declined, l.Line)
+		})
 	}
 	items := draft.rules(first.Coverage, resolver)
 	manifests := draft.render(report.SuggestedIgnoredFiles, items.items, items.comments)

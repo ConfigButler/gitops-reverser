@@ -27,8 +27,9 @@ type newTargetArgs struct {
 	format  string
 }
 
-// flags registers new-target's flags.
-func (a *newTargetArgs) flags(cmd *cobra.Command) {
+// flags registers new-target's flags; required marks the inputs new-target cannot run without, which
+// init asks for instead.
+func (a *newTargetArgs) flags(cmd *cobra.Command, required bool) {
 	f := cmd.Flags()
 	f.StringVar(&a.opts.Path, "path", "", "spec.path: the folder, relative to the repository root")
 	f.StringVar(&a.opts.Name, "name", "", "the GitTarget's name, and its WatchRule's")
@@ -45,8 +46,10 @@ func (a *newTargetArgs) flags(cmd *cobra.Command) {
 	f.StringArrayVar(&a.opts.SelfURLs, "self-url", nil, "a Git URL that addresses this repository (repeatable)")
 	f.StringVar(&a.out, "out", "", "write the GitTarget and WatchRule to FILE instead of printing them; never "+
 		"inside spec.path, and never over an existing file")
-	for _, name := range []string{"path", "name", "namespace", "branch", "provider"} {
-		_ = cmd.MarkFlagRequired(name)
+	if required {
+		for _, name := range []string{"path", "name", "namespace", "branch", "provider"} {
+			_ = cmd.MarkFlagRequired(name)
+		}
 	}
 	_ = cmd.RegisterFlagCompletionFunc("prune", cobra.FixedCompletions(
 		[]string{"Always", "OnEvent", "Never"}, cobra.ShellCompDirectiveNoFileComp))
@@ -76,15 +79,8 @@ func runNewTarget(a newTargetArgs, stdout, stderr io.Writer) int {
 		}
 	}
 	switch {
-	case a.format == "json":
-		enc := json.NewEncoder(stdout)
-		enc.SetIndent("", "  ")
-		err = enc.Encode(report)
-	case a.format == "yaml":
-		var out []byte
-		if out, err = yaml.Marshal(report); err == nil {
-			_, err = stdout.Write(out)
-		}
+	case a.format == "json" || a.format == "yaml":
+		err = printNewTarget(stdout, a.format, report)
 	case a.out == "":
 		_, err = io.WriteString(stdout, report.Manifests)
 	}
@@ -95,6 +91,24 @@ func runNewTarget(a newTargetArgs, stdout, stderr io.Writer) int {
 	fmt.Fprintln(stderr, outcomeLine(report, a.out))
 	return report.ExitCode
 }
+
+// printNewTarget prints the report for a tool.
+func printNewTarget(w io.Writer, format string, report *onboarding.NewTargetReport) error {
+	if format == "yaml" {
+		out, err := yaml.Marshal(report)
+		if err != nil {
+			return err
+		}
+		_, err = w.Write(out)
+		return err
+	}
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(report)
+}
+
+// errDestinationExists is a destination that is a file already.
+var errDestinationExists = errors.New("the file exists; remove it or name another file")
 
 // outcomeLine says what was produced, on stderr.
 func outcomeLine(r *onboarding.NewTargetReport, out string) string {
@@ -129,7 +143,7 @@ func checkDestination(out, repoRoot, folder string) error {
 			"write it elsewhere", out, root)
 	}
 	if _, err := os.Lstat(dest); err == nil {
-		return fmt.Errorf("%s exists; remove it or name another file", out)
+		return fmt.Errorf("%s: %w", out, errDestinationExists)
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
