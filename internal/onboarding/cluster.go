@@ -8,14 +8,13 @@ import (
 	"fmt"
 	"strings"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	k8stypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
+	"github.com/ConfigButler/gitops-reverser/internal/authz"
 	"github.com/ConfigButler/gitops-reverser/internal/types"
 	"github.com/ConfigButler/gitops-reverser/internal/typeset"
 	"github.com/ConfigButler/gitops-reverser/internal/watch"
@@ -38,8 +37,11 @@ type Cluster struct {
 	Name string
 	// Discovery is its API discovery.
 	Discovery DiscoveryClient
-	// Dynamic lists and gets objects; nil for a discovery dump, which holds none.
+	// Dynamic lists objects; nil for a discovery dump, which holds none.
 	Dynamic dynamic.Interface
+	// Reader reads the GitOps Reverser objects and namespaces the operator's admission reads; nil
+	// for a discovery dump.
+	Reader client.Reader
 	// Captured says Discovery is a dump: what that cluster served when it was taken, nothing about
 	// another cluster, or now.
 	Captured bool
@@ -188,61 +190,54 @@ func (v *clusterView) knowsResource(resource string, groups []string) bool {
 	return false
 }
 
-// admission checks that the KubeProvider and the GitBranch admit the GitTarget, and that the
-// KubeProvider grants every source namespace its rules read. It reads both objects and the
-// GitTarget's namespace from the cluster, as the operator reads them from the control cluster.
-func (v *clusterView) admission(ctx context.Context, target *configv1alpha3.GitTarget,
-	rules []*watchRule,
-) CheckResult {
-	c := CheckResult{Name: "the KubeProvider and GitBranch admit this GitTarget, and grant each source namespace"}
-	if v.c.Dynamic == nil {
+// admit asks the operator's own admission (authz.GitTargetSourceScope) whether the KubeProvider and
+// the GitBranch admit the GitTarget, and whether the KubeProvider grants every source namespace its
+// rules read. allows says which source namespaces the scope grants; nil when the check read no
+// object. The error is a read that failed.
+func (v *clusterView) admit(ctx context.Context, target *configv1alpha3.GitTarget, rules []*watchRule) (
+	CheckResult, func(string) bool, error,
+) {
+	c := CheckResult{Name: admissionCheckName}
+	if v.c.Reader == nil {
 		c.Status, c.Detail = CheckNotPerformed, "a discovery dump holds no object"
-		return c
+		return c, nil, nil
 	}
-	nsLabels, err := v.namespaceLabels(ctx, target.Namespace)
+	decision, scope, err := authz.GitTargetSourceScope(ctx, v.c.Reader, target)
 	if err != nil {
-		c.Status, c.Detail = CheckUnknown, err.Error()
-		return c
+		return c, nil, fmt.Errorf("read the KubeProvider, GitBranch and namespace of the GitTarget: %w", err)
 	}
-	var failures []string
-	provider := &configv1alpha3.KubeProvider{}
-	providerKey := target.KubeProviderKey()
-	if err := v.get(ctx, "kubeproviders", "KubeProvider", providerKey, provider); err != nil {
-		c.Status, c.Detail = CheckUnknown, err.Error()
-		return c
+	if !decision.Allowed {
+		c.Status, c.Detail = CheckFailed, fmt.Sprintf("%s: %s", decision.Reason, decision.Message)
+		return c, func(string) bool { return false }, nil
 	}
-	scope, err := provider.AdmitsGitTarget(k8stypes.NamespacedName{Namespace: target.Namespace, Name: target.Name},
-		nsLabels)
-	switch {
-	case err != nil:
-		failures = append(failures, err.Error())
-	case !scope.Admitted:
-		failures = append(failures, fmt.Sprintf("the KubeProvider %s admits %s, not %s", providerKey,
-			provider.DescribeAllowedGitTargets(), target.Namespace))
-	default:
-		for _, ns := range sourceNamespaces(target, rules) {
-			if !scope.AllowsSourceNamespace(ns) {
-				failures = append(failures, fmt.Sprintf("the KubeProvider %s grants no source namespace %q",
-					providerKey, ns))
-			}
+	var refused []string
+	for _, ns := range sourceNamespaces(target, rules) {
+		if !scope.AllowsSourceNamespace(ns) {
+			refused = append(refused, ns)
 		}
 	}
-	branch := &configv1alpha3.GitBranch{}
-	branchKey := target.GitBranchKey()
-	if err := v.get(ctx, "gitbranches", "GitBranch", branchKey, branch); err != nil {
-		failures = append(failures, err.Error())
-	} else if admitted, err := branch.AdmitsGitTarget(target.Namespace, nsLabels); err != nil || !admitted {
-		failures = append(failures, fmt.Sprintf("the GitBranch %s admits %s, not %s", branchKey,
-			branch.DescribeAllowedGitTargets(), target.Namespace))
-	}
-	if len(failures) > 0 {
-		c.Status, c.Detail = CheckFailed, strings.Join(failures, "; ")
-		return c
+	if len(refused) > 0 {
+		c.Status = CheckFailed
+		c.Detail = fmt.Sprintf("the KubeProvider %s grants no source namespace %s: the operator refuses the "+
+			"rules that read it", target.KubeProviderKey(), strings.Join(quoteEach(refused), ", "))
+		return c, scope.AllowsSourceNamespace, nil
 	}
 	c.Status = CheckPassed
-	c.Detail = fmt.Sprintf("the KubeProvider %s and the GitBranch %s admit GitTargets in %s", providerKey, branchKey,
-		target.Namespace)
-	return c
+	c.Detail = fmt.Sprintf("the KubeProvider %s and the GitBranch %s admit GitTargets in %s", target.KubeProviderKey(),
+		target.GitBranchKey(), target.Namespace)
+	return c, scope.AllowsSourceNamespace, nil
+}
+
+// admissionCheckName names the admission check.
+const admissionCheckName = "the KubeProvider and GitBranch admit this GitTarget, and grant each source namespace"
+
+// quoteEach quotes every value.
+func quoteEach(values []string) []string {
+	out := make([]string, len(values))
+	for i, v := range values {
+		out[i] = fmt.Sprintf("%q", v)
+	}
+	return out
 }
 
 // sourceNamespaces are the namespaces the rules read, "*" for every one.
@@ -261,32 +256,9 @@ func sourceNamespaces(target *configv1alpha3.GitTarget, rules []*watchRule) []st
 	return sortedSet(seen)
 }
 
-// namespaceLabels reads the labels of a namespace.
-func (v *clusterView) namespaceLabels(ctx context.Context, name string) (map[string]string, error) {
-	gvr := schema.GroupVersionResource{Version: "v1", Resource: "namespaces"}
-	obj, err := v.c.Dynamic.Resource(gvr).Get(ctx, name, metav1.GetOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("read the namespace %s: %w", name, err)
-	}
-	return obj.GetLabels(), nil
-}
-
-// get reads one GitOps Reverser object, of resource and kind, into out.
-func (v *clusterView) get(ctx context.Context, resource, kind string, key k8stypes.NamespacedName, out any) error {
-	gvr := configv1alpha3.GroupVersion.WithResource(resource)
-	obj, err := v.c.Dynamic.Resource(gvr).Namespace(key.Namespace).Get(ctx, key.Name, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		return fmt.Errorf("the %s %s is not in the cluster", kind, key)
-	}
-	if err != nil {
-		return fmt.Errorf("read the %s %s: %w", kind, key, err)
-	}
-	return runtime.DefaultUnstructuredConverter.FromUnstructured(obj.Object, out)
-}
-
 // clusterChecks are the checks only the cluster can make: performed with what the check read of
 // it, and listed as not performed offline.
-func clusterChecks(ctx context.Context, view *clusterView, r *CheckReport, cfg configuration) []CheckResult {
+func clusterChecks(view *clusterView, r *CheckReport, cfg configuration) []CheckResult {
 	served := CheckResult{Name: "types served by the cluster", Status: CheckNotPerformed,
 		Detail: "a resource name from the built-in table or a repository CRD says nothing about the cluster"}
 	admission := CheckResult{Name: "the KubeProvider and GitBranch admit this GitTarget, and grant each source " +
@@ -298,9 +270,9 @@ func clusterChecks(ctx context.Context, view *clusterView, r *CheckReport, cfg c
 	first := CheckResult{Name: "an estimate of the first sync", Status: CheckNotPerformed}
 	if view != nil {
 		served = servedCheck(r.Types, view.c.Captured)
-		if cfg.target != nil {
-			admission = view.admission(ctx, cfg.target, cfg.rules)
-		}
+	}
+	if r.admission != nil {
+		admission = *r.admission
 	}
 	if e := r.Estimate; e != nil {
 		labelsCheck = labelsCheckOf(e)

@@ -100,6 +100,9 @@ func renderEstimate(w io.Writer, e *onboarding.EstimateReport) {
 	for _, inc := range e.Incomplete {
 		fmt.Fprintf(w, "  incomplete: %s\n", inc)
 	}
+	for _, n := range e.NotWatched {
+		fmt.Fprintf(w, "  not watched: %s\n", n)
+	}
 	for _, est := range e.Estimates {
 		fmt.Fprintf(w, "  Under %q (%s):\n", est.Mode, est.Status)
 		renderFiles := func(verb string, files []onboarding.FileEstimate) {

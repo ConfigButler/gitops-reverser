@@ -120,6 +120,9 @@ type CheckReport struct {
 	Estimate *EstimateReport `json:"estimate,omitempty"`
 	// Checks are the checks, each with its status.
 	Checks []CheckResult `json:"checks"`
+
+	// admission is the admission check, when the check read the cluster's objects.
+	admission *CheckResult
 	// ExitCode is the check's outcome: ExitPassed, ExitFailed or ExitInvalid.
 	ExitCode int `json:"exitCode"`
 }
@@ -211,7 +214,7 @@ func inspect(ctx context.Context, opts CheckOptions) (*CheckReport, *folderGraph
 			return nil, nil, err
 		}
 	}
-	finish(report, clusterChecks(ctx, opts.view, report, cfg))
+	finish(report, clusterChecks(opts.view, report, cfg))
 	return report, graph, nil
 }
 
@@ -296,8 +299,8 @@ func checkFolder(ctx context.Context, report *CheckReport, cfg configuration, op
 		pruneMode: summary.PruneMode, graph: graph,
 	})
 	report.Types = typeAnswers(store, graph.rendered, resolver)
-	if opts.view != nil && opts.view.c.Dynamic != nil {
-		report.Estimate = estimate(ctx, estimateInput{
+	if opts.view != nil {
+		checkCluster(ctx, report, estimateInput{
 			view: opts.view, target: target, rules: cfg.rules, scan: scan, graph: graph, cov: report.Coverage,
 			resolver: resolver,
 		})
@@ -306,6 +309,20 @@ func checkFolder(ctx context.Context, report *CheckReport, cfg configuration, op
 	report.KeepingInSync = keepingInSync(target, report.Coverage, mirror, report.Types, report.Estimate)
 	report.Remaining = append(report.Remaining, repositoryRemaining(graph)...)
 	return graph, nil
+}
+
+// checkCluster asks the operator's admission, and, when the cluster's objects can be listed,
+// estimates the first sync of every collection the admission grants.
+func checkCluster(ctx context.Context, report *CheckReport, in estimateInput) {
+	adm, allows, err := in.view.admit(ctx, in.target, in.rules)
+	if err != nil {
+		report.ClusterErrors = append(report.ClusterErrors, err.Error())
+	}
+	report.admission = &adm
+	if in.view.c.Dynamic != nil {
+		in.allowsNamespace = allows
+		report.Estimate = estimate(ctx, in)
+	}
 }
 
 // refusalsByPath is the first refusal of each file, by its path.
@@ -494,16 +511,23 @@ func finish(r *CheckReport, cluster []CheckResult) {
 		r.Checks = append(r.Checks, appliedByCheck(r.AppliedBy))
 	}
 	r.Checks = append(r.Checks, cluster...)
+	clusterFailed := false
 	for _, c := range cluster {
 		switch c.Status {
 		case CheckNotPerformed:
 			r.Remaining = append(r.Remaining, "not performed: "+c.Name)
 		case CheckUnknown:
 			r.Remaining = append(r.Remaining, fmt.Sprintf("unknown: %s: %s", c.Name, c.Detail))
-		case CheckPassed, CheckFailed:
+		case CheckFailed:
+			r.Remaining = append(r.Remaining, fmt.Sprintf("failed: %s: %s", c.Name, c.Detail))
+			clusterFailed = true
+		case CheckPassed:
 		}
 	}
 	r.ExitCode = exitCode(r, n)
+	if clusterFailed && r.ExitCode == ExitPassed {
+		r.ExitCode = ExitFailed // the cluster refuses what the file asks: a type, or the admission
+	}
 }
 
 // coverageCheck is the coverage check: failed for a manifest outside every rule, unknown for one of

@@ -251,3 +251,19 @@ func TestScalar_QuotesWhatYAMLWouldReadOtherwise(t *testing.T) {
 		assert.Equal(t, want, scalar(in), "scalar(%q)", in)
 	}
 }
+
+// A type the operator's watch policy never mirrors (a CronJob) gets no rule: a rule naming it would
+// watch nothing. Its manifest is outside every rule, with the reason, and the draft says so.
+func TestNewTarget_ATypeTheOperatorNeverMirrorsGetsNoRule(t *testing.T) {
+	root := repoWith(t, map[string]string{
+		"apps/shop/deployment.yaml": shopDeployment,
+		"apps/shop/cron.yaml":       "apiVersion: batch/v1\nkind: CronJob\nmetadata: {name: nightly, namespace: team-a}\n",
+	})
+	report := newTarget(t, root)
+	assert.NotContains(t, report.Manifests, "resources: [cronjobs]")
+	assert.NotContains(t, report.Manifests, "apiGroups: [\"batch\"]")
+	assert.Equal(t, OutcomeIncomplete, report.Outcome)
+	assert.Contains(t, strings.Join(report.Missing, "\n"), "the operator never mirrors cronjobs")
+	cron := coverageOf(t, report.Check, "CronJob", "nightly")
+	assert.Equal(t, CoverageOutside, cron.Answer)
+}

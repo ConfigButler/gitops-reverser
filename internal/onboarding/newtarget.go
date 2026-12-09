@@ -306,8 +306,8 @@ func (c *itemCollector) add(row ManifestCoverage, resolver *typeResolver) {
 	}
 	c.seen[id] = struct{}{}
 	typ := resolver.resolve(row.APIVersion, row.Kind)
-	if !typ.Known {
-		return
+	if excluded, _ := notMirrored(typ); !typ.Known || excluded {
+		return // the rescan names it: a kind with no name, or one the operator never mirrors
 	}
 	group := ""
 	if gv, err := schema.ParseGroupVersion(row.APIVersion); err == nil {
@@ -721,6 +721,11 @@ func failedReads(final *CheckReport) []string {
 			out = append(out, "a list that failed, so the estimate is incomplete: "+e)
 		}
 	}
+	for _, c := range final.Checks {
+		if c.Status == CheckFailed && (c.Name == admissionCheckName || strings.HasPrefix(c.Name, "types served")) {
+			out = append(out, fmt.Sprintf("what the cluster refuses: %s: %s", c.Name, c.Detail))
+		}
+	}
 	return out
 }
 
@@ -880,7 +885,8 @@ func writeItem(b *strings.Builder, text string) {
 	text, command, hasCommand := strings.Cut(text, "\n")
 	defer func() {
 		if hasCommand {
-			fmt.Fprintf(b, "#     %s\n", command)
+			// A path can hold a line break; in a comment it must not end the comment.
+			fmt.Fprintf(b, "#     %s\n", strings.NewReplacer("\n", `\n`, "\r", `\r`).Replace(command))
 		}
 	}()
 	for i, line := range wrapComment(text, commentWidth) {

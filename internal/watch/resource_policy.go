@@ -35,3 +35,10 @@ func isDefaultResourceExcluded(group, resource string) bool {
 		return false
 	}
 }
+
+// ResourceNotMirrored reports a resource the operator's watch policy never mirrors, and why: a kind
+// a rule names that the operator leaves alone whatever the rule says.
+func ResourceNotMirrored(group, resource string) (bool, string) {
+	allowed, reason := allowedResource(group, resource)
+	return !allowed, reason
+}

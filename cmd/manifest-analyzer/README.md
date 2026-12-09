@@ -36,7 +36,7 @@ completion` prints shell completion. The earlier form, `manifest-analyzer --mode
 
 | Command | Exit 0 | Exit 1 | Exit 2 |
 | --- | --- | --- | --- |
-| `check` | passed | the folder checks refuse the folder, or with `--strict` a kind or a manifest's coverage is unknown | the file holds a configuration the API server or the operator refuses, or a read of the cluster failed |
+| `check` | passed | the folder checks refuse the folder; the cluster does not serve a type the folder holds, or does not admit the `GitTarget`; or, with `--strict`, a kind or a manifest's coverage is unknown | the file holds a configuration the API server or the operator refuses, or a read of the cluster failed |
 | `new-target`, `init` | a complete configuration | an incomplete draft | as `check`, or a missing input |
 
 ## Find a starting point
@@ -168,7 +168,8 @@ It checks the folder, writes what that tells, and checks the result again, as `c
 - **One rule item per namespace and API group,** naming every type the folder holds, with
   `sourceNamespace` for a namespace other than the `GitTarget`'s. A rule watches every object of
   its types in its namespace, not only the folder's: `--selector team=frontend` narrows every item.
-  A cluster-scoped type goes to a `ClusterWatchRule`, in the next steps.
+  A cluster-scoped type goes to a `ClusterWatchRule`, in the next steps, and a type the operator
+  never mirrors (Pods, Jobs, CronJobs, Events, Leases) gets no rule.
 - **A complete configuration, or an incomplete draft** that names what it still needs: here, a
   `Namespace` no `WatchRule` can watch. The next steps name the grants, the applier claim and
   the circumstances for `spec.prune.mode: Always`; `--prune` sets the field, and without it the
@@ -315,15 +316,17 @@ your credential, which may read more or less than the `KubeProvider`'s. They rea
   served (a rule for it fails until its CRD is installed), or served and not mirrored. A kind
   neither the built-in table nor a CRD in the repository names takes its resource name from the
   cluster, so `new-target` writes its rule;
-- **the `KubeProvider` and the `GitBranch`,** and whether their grants admit the `GitTarget` and
-  every source namespace its rules read;
+- **the `KubeProvider` and the `GitBranch`,** and whether they admit the `GitTarget` and grant
+  every source namespace its rules read, decided by the operator's own admission;
 - **the live objects of every collection the rules watch,** for an estimate of the first sync.
   The selectors filter them by their live labels, and the planner the operator's resync runs
   decides, scoped as its sweep is. It runs under `Always`, and under the file's mode when that
   differs: removals and changes by file, additions by object. A list that fails makes the
   estimate incomplete, and the check fails with 2.
 
-A folder of two ConfigMaps in `kube-public`, against a test cluster that holds a third:
+A folder of two ConfigMaps in `kube-public`, against a test cluster that holds neither. Under
+`Always` the first sync removes both documents; the default keeps them. The cluster's own
+`kube-root-ca.crt`, which the operator never writes, is no addition:
 
 ```text
 Check of pub.yaml against team-repo
@@ -351,8 +354,8 @@ Cluster: the cluster of kubeconfig context "k3d-gitops-reverser-test-e2e", read 
 
 5. Keeping the folder in sync (spec.prune.mode "Always")
   [x] the folder can be a full mirror: checked; a plain folder of manifests
-  [x] every manifest is covered, and the rules watch only what you mean: checked; every manifest is selected by its labels in Git; each rule watches every object of its types in its namespace, not only the folder's: the cluster holds more (ConfigMap: 1), which the first sync adds
-  [?] the removals of a first sync under "Always" have been reviewed: for you to confirm; under "Always": 2 documents removed in 1 file, 0 documents changed in 0 files, 1 object added; review the removals file by file in the estimate
+  [x] every manifest is covered, and the rules watch only what you mean: checked; every manifest is selected by its labels in Git; each rule watches every object of its types in its namespace, not only the folder's: no more live objects than the folder holds
+  [?] the removals of a first sync under "Always" have been reviewed: for you to confirm; under "Always": 2 documents removed in 1 file, 0 documents changed in 0 files, 0 objects added; review the removals file by file in the estimate
   [?] nothing in the folder is kept by hand in Git alone: for you to confirm; only you know
   Until every circumstance holds, keep the default, "OnEvent", which removes nothing by inference
 
@@ -360,13 +363,9 @@ Cluster: the cluster of kubeconfig context "k3d-gitops-reverser-test-e2e", read 
   It holds for this checkout, this file as written, and the cluster at the moment of the lists, read with your credential; any of them can change before the GitTarget is applied.
   Under "Always" (complete):
     removes  cm.yaml: ConfigMap kube-public/cluster-info, ConfigMap kube-public/gone-already
-    adds     ConfigMap kube-public/kube-root-ca.crt
   Under "OnEvent" (complete):
-    adds     ConfigMap kube-public/kube-root-ca.crt
+    nothing changes
     keeps 2 documents that "Always" would remove
-
-7. What remains
-  - unknown: the KubeProvider and GitBranch admit this GitTarget, and grant each source namespace: the KubeProvider kube-public/local is not in the cluster
 
 Result: passed (exit 0)
 ```

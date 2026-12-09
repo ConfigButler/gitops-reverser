@@ -157,3 +157,20 @@ func TestSubcommandArgs_MapsTheEarlierForm(t *testing.T) {
 		t.Error("--mode without a value is an error")
 	}
 }
+
+// A link into the folder is inside it: --out through it is refused, as the operator would manage the
+// file it writes there.
+func TestRun_NewTargetOutThroughALinkIntoTheFolderIsRefused(t *testing.T) {
+	root := newTargetRepo(t)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(filepath.Join(root, "apps", "shop"), link); err != nil {
+		t.Skip("no symlinks here:", err)
+	}
+	var out, errBuf bytes.Buffer
+	if code := run(newTargetArgsFor(root, "--out", filepath.Join(link, "gt.yaml")), &out, &errBuf); code != exitUsage {
+		t.Fatalf("exit = %d, want %d: %s", code, exitUsage, errBuf.String())
+	}
+	if _, err := os.Stat(filepath.Join(root, "apps", "shop", "gt.yaml")); err == nil {
+		t.Error("the file was written inside the folder")
+	}
+}

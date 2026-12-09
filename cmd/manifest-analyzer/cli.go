@@ -90,31 +90,89 @@ func subcommandArgs(args []string) ([]string, error) {
 	if len(args) > 0 && (slices.Contains(subcommands(), args[0]) || slices.Contains(cobraWords(), args[0])) {
 		return args, nil
 	}
-	mode := "analyze"
-	var rest []string
+	p := legacyParser{mode: "analyze"}
 	for len(args) > 0 {
-		a := longFlag(args[0])
-		args = args[1:]
-		switch {
-		case a == "--":
-			return append(append([]string{mode}, rest...), append([]string{a}, args...)...), nil
-		case a == "--mode":
-			if len(args) == 0 {
-				return nil, errors.New("flag needs an argument: --mode")
-			}
-			mode, args = args[0], args[1:]
-		case strings.HasPrefix(a, "--mode="):
-			mode = strings.TrimPrefix(a, "--mode=")
-		case a == "--version" || a == "--version=true":
+		var err error
+		if args, err = p.next(args); err != nil {
+			return nil, err
+		}
+		if p.version {
 			return []string{"version"}, nil
-		default:
-			rest = append(rest, a)
 		}
 	}
+	return finishLegacy(p.mode, p.rest)
+}
+
+// legacyParser reads the earlier form one argument at a time.
+type legacyParser struct {
+	mode    string
+	rest    []string
+	version bool
+}
+
+// next reads the argument at the head of args, and returns the rest.
+func (p *legacyParser) next(args []string) ([]string, error) {
+	a := longFlag(args[0])
+	args = args[1:]
+	name, _, hasValue := strings.Cut(strings.TrimPrefix(a, "--"), "=")
+	switch {
+	case a == "--":
+		p.rest = append(p.rest, append([]string{a}, args...)...)
+		return nil, nil
+	case a == "--mode":
+		if len(args) == 0 {
+			return nil, errors.New("flag needs an argument: --mode")
+		}
+		p.mode = args[0]
+		return args[1:], nil
+	case strings.HasPrefix(a, "--mode="):
+		p.mode = strings.TrimPrefix(a, "--mode=")
+	case a == "--version" || a == "--version=true":
+		p.version = true
+	case strings.HasPrefix(a, "--") && !hasValue && takesValue(name) && len(args) > 0:
+		// The flag's value passes as it is, whatever it looks like: "--ignore -x.txt".
+		p.rest = append(p.rest, a, args[0])
+		return args[1:], nil
+	default:
+		p.rest = append(p.rest, a)
+	}
+	return args, nil
+}
+
+// finishLegacy checks the mode, and drops the flags the earlier form took for every mode and only
+// discovery read: --kubeconfig and --context, which the other subcommands do not take.
+func finishLegacy(mode string, rest []string) ([]string, error) {
 	if !slices.Contains(modes(), mode) {
 		return nil, fmt.Errorf("unknown mode %q (want %s)", mode, strings.Join(modes(), "|"))
 	}
+	if mode == "scan-repo" || mode == "scan-folder" || mode == "analyze" {
+		var kept []string
+		for i := 0; i < len(rest); i++ {
+			switch {
+			case rest[i] == "--":
+				kept = append(kept, rest[i:]...)
+				i = len(rest)
+			case rest[i] == "--kubeconfig" || rest[i] == "--context":
+				i++ // and its value
+			case strings.HasPrefix(rest[i], "--kubeconfig=") || strings.HasPrefix(rest[i], "--context="):
+			default:
+				kept = append(kept, rest[i])
+			}
+		}
+		rest = kept
+	}
 	return append([]string{mode}, rest...), nil
+}
+
+// takesValue reports a flag of the earlier form, or of the subcommands, that takes a value.
+func takesValue(name string) bool {
+	switch name {
+	case "format", "policy", "kubeconfig", "context", "gittarget", "ignore", "self-url", "path", "name",
+		"namespace", "branch", "provider", "prune", "selector", "out", "api-resources":
+		return true
+	default:
+		return false
+	}
 }
 
 // longFlag spells a Go flag's single-dash form with two dashes, as Cobra reads a long flag.

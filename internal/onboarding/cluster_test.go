@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -17,6 +18,10 @@ import (
 	"k8s.io/client-go/discovery"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	k8stesting "k8s.io/client-go/testing"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	ctrlfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 )
 
 // fakeDiscovery serves the resource lists it holds; err is the discovery's error.
@@ -75,31 +80,38 @@ func object(
 }
 
 // liveCluster is a cluster of the given objects, with the team-a namespace, and the KubeProvider
-// "local" and GitBranch "main" in team-a, whose default grants admit team-a.
+// "local" and GitBranch "main" in team-a, whose default grants admit team-a. control holds the
+// GitOps Reverser objects the operator's admission reads, the namespace included.
 func liveCluster(
 	t *testing.T,
 	disco fakeDiscovery,
 	objects ...runtime.Object,
 ) (*Cluster, *dynamicfake.FakeDynamicClient) {
 	t.Helper()
-	objects = append(objects,
-		object("v1", "Namespace", "", "team-a", nil, nil),
-		object("configbutler.ai/v1alpha3", "KubeProvider", "team-a", "local", nil, nil),
-	)
+	return liveClusterWith(t, disco, []client.Object{
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}},
+		&configv1alpha3.KubeProvider{ObjectMeta: metav1.ObjectMeta{Name: "local", Namespace: "team-a"}},
+		&configv1alpha3.GitBranch{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: "team-a"}},
+	}, objects...)
+}
+
+// liveClusterWith is a cluster of the given objects, whose control objects are control.
+func liveClusterWith(t *testing.T, disco fakeDiscovery, control []client.Object, objects ...runtime.Object) (
+	*Cluster, *dynamicfake.FakeDynamicClient,
+) {
+	t.Helper()
 	listKinds := map[schema.GroupVersionResource]string{
-		{Version: "v1", Resource: "configmaps"}:                                    "ConfigMapList",
-		{Version: "v1", Resource: "namespaces"}:                                    "NamespaceList",
-		{Group: "apps", Version: "v1", Resource: "deployments"}:                    "DeploymentList",
-		{Group: "configbutler.ai", Version: "v1alpha3", Resource: "kubeproviders"}: "KubeProviderList",
-		{Group: "configbutler.ai", Version: "v1alpha3", Resource: "gitbranches"}:   "GitBranchList",
-		{Group: "example.com", Version: "v1", Resource: "widgets"}:                 "WidgetList",
+		{Version: "v1", Resource: "configmaps"}:                    "ConfigMapList",
+		{Group: "apps", Version: "v1", Resource: "deployments"}:    "DeploymentList",
+		{Group: "batch", Version: "v1", Resource: "cronjobs"}:      "CronJobList",
+		{Group: "example.com", Version: "v1", Resource: "widgets"}: "WidgetList",
 	}
-	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds, objects...)
-	// The fake guesses a kind's plural, and guesses "gitbranchs".
-	branches := schema.GroupVersionResource{Group: "configbutler.ai", Version: "v1alpha3", Resource: "gitbranches"}
-	require.NoError(t, client.Tracker().Create(branches,
-		object("configbutler.ai/v1alpha3", "GitBranch", "team-a", "main", nil, nil), "team-a"))
-	return &Cluster{Name: "the test cluster", Discovery: disco, Dynamic: client}, client
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, configv1alpha3.AddToScheme(scheme))
+	reader := ctrlfake.NewClientBuilder().WithScheme(scheme).WithObjects(control...).Build()
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds, objects...)
+	return &Cluster{Name: "the test cluster", Discovery: disco, Dynamic: dyn, Reader: reader}, dyn
 }
 
 // localTarget is a GitTarget for apps/shop in team-a, through the KubeProvider and GitBranch in team-a.
@@ -138,6 +150,7 @@ func TestCheck_AClusterGivesTheEstimateOfTheFirstSync(t *testing.T) {
 		object("v1", "ConfigMap", "team-a", "changed", nil, map[string]any{"k": "new"}),
 		object("v1", "ConfigMap", "team-a", "same", nil, map[string]any{"k": "v"}),
 		object("v1", "ConfigMap", "team-a", "added", nil, map[string]any{"k": "v"}),
+		object("v1", "ConfigMap", "team-a", "kube-root-ca.crt", nil, map[string]any{"ca.crt": "x"}),
 		object("v1", "ConfigMap", "team-b", "elsewhere", nil, map[string]any{"k": "v"}),
 	)
 	r := check(t, root, localTarget()+watchRuleYAML(configMapRule), onCluster(cluster))
@@ -150,7 +163,8 @@ func TestCheck_AClusterGivesTheEstimateOfTheFirstSync(t *testing.T) {
 	assert.Equal(t, []FileEstimate{{Path: "gone.yaml", Documents: []string{"ConfigMap team-a/gone"}}}, always.Removals)
 	assert.Equal(t, []FileEstimate{{Path: "changed.yaml", Documents: []string{"ConfigMap team-a/changed"}}},
 		always.Changes)
-	assert.Equal(t, []string{"ConfigMap team-a/added"}, always.Additions, "team-b is not watched")
+	assert.Equal(t, []string{"ConfigMap team-a/added"}, always.Additions,
+		"team-b is not watched, and the cluster's own kube-root-ca.crt is no part of the folder")
 	assert.Empty(t, onEvent.Removals, "the default removes nothing by inference")
 	assert.Equal(t, 1, onEvent.Retained)
 	assert.Equal(t, []string{"ConfigMap: 1"}, r.Estimate.BeyondFolder)
@@ -241,17 +255,59 @@ func TestCheck_LiveLabelsThatAnswerTheSelectorOtherwiseAreNamed(t *testing.T) {
 		r.Estimate.Estimates[0].Removals, "the live object is not selected, so under Always its document goes")
 }
 
-// A GitTarget the KubeProvider does not admit fails the admission check, by the grants as the
-// cluster holds them.
-func TestCheck_AKubeProviderThatDoesNotAdmitTheGitTargetIsNamed(t *testing.T) {
-	root := repoWith(t, map[string]string{"apps/shop/cm.yaml": cm("cm", "v")})
-	cluster, _ := liveCluster(t, standardDiscovery())
-	r := check(t, root, gitTarget("")+watchRuleYAML(configMapRule), onCluster(cluster))
+// checkNamed is the named check; the test fails when the report has no such check.
+func checkNamed(t *testing.T, r *CheckReport, name string) CheckResult {
+	t.Helper()
 	for _, c := range r.Checks {
-		if strings.HasPrefix(c.Name, "the KubeProvider and GitBranch") {
-			assert.Equal(t, CheckUnknown, c.Status, "gitops-reverser/local is not in the cluster: %s", c.Detail)
-			assert.Contains(t, c.Detail, "not in the cluster")
+		if c.Name == name {
+			return c
 		}
+	}
+	t.Fatalf("no check %q in %+v", name, r.Checks)
+	return CheckResult{}
+}
+
+// Admission is the operator's own: a KubeProvider that does not exist, one whose grants do not
+// admit the GitTarget's namespace, and one that grants no source namespace a rule reads each fail
+// it, name the reason, and fail the check with 1. The estimate then lists nothing of a collection
+// the operator refuses.
+func TestCheck_TheOperatorsAdmissionDecides(t *testing.T) {
+	root := repoWith(t, map[string]string{"apps/shop/cm.yaml": cm("cm", "v")})
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}}
+	branch := &configv1alpha3.GitBranch{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: "team-a"}}
+	otherNamespaceOnly := &configv1alpha3.KubeProvider{
+		ObjectMeta: metav1.ObjectMeta{Name: "local", Namespace: "team-a"},
+		Spec: configv1alpha3.KubeProviderSpec{AllowedGitTargets: []configv1alpha3.KubeProviderGitTargetGrant{{
+			ConsumerNamespaces: configv1alpha3.ConsumerNamespaces{From: configv1alpha3.GrantFromNames,
+				Names: []configv1alpha3.GrantNamespace{"team-b"}},
+		}}},
+	}
+	cases := map[string]struct {
+		control []client.Object
+		rules   string
+		want    string
+	}{
+		"no KubeProvider": {[]client.Object{ns, branch}, configMapRule, "KubeProviderNotFound"},
+		"a grant for another namespace": {[]client.Object{ns, branch, otherNamespaceOnly}, configMapRule,
+			"NamespaceNotAuthorized"},
+		"a source namespace not granted": {
+			[]client.Object{ns, branch, &configv1alpha3.KubeProvider{
+				ObjectMeta: metav1.ObjectMeta{Name: "local", Namespace: "team-a"}}},
+			"    - resources: [configmaps]\n      sourceNamespace: team-b\n", `grants no source namespace "team-b"`},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			cluster, _ := liveClusterWith(t, standardDiscovery(), c.control,
+				object("v1", "ConfigMap", "team-b", "elsewhere", nil, map[string]any{"k": "v"}))
+			r := check(t, root, localTarget()+watchRuleYAML(c.rules), onCluster(cluster))
+			adm := checkNamed(t, r, admissionCheckName)
+			assert.Equal(t, CheckFailed, adm.Status)
+			assert.Contains(t, adm.Detail, c.want)
+			assert.Equal(t, ExitFailed, r.ExitCode)
+			assert.Contains(t, strings.Join(r.Remaining, "\n"), "failed: "+admissionCheckName)
+			require.NotNil(t, r.Estimate)
+			assert.Empty(t, r.Estimate.Estimates[0].Additions, "a refused collection is not estimated")
+		})
 	}
 }
 
@@ -302,6 +358,7 @@ func TestNewTarget_AClusterNamesKindsAndWhatTheRulesAdd(t *testing.T) {
 	cluster, _ := liveCluster(t, standardDiscovery(widgets),
 		object("v1", "ConfigMap", "team-a", "cm", nil, map[string]any{"k": "v"}),
 		object("v1", "ConfigMap", "team-a", "kube-root-ca.crt", nil, map[string]any{"k": "v"}),
+		object("v1", "ConfigMap", "team-a", "settings", nil, map[string]any{"k": "v"}),
 		object("example.com/v1", "Widget", "team-a", "w", nil, nil),
 	)
 	report, err := NewTarget(context.Background(), NewTargetOptions{

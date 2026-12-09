@@ -127,13 +127,14 @@ func outcomeLine(r *onboarding.NewTargetReport, out string) string {
 }
 
 // checkDestination refuses a destination inside the folder, where the GitTarget manifest would be a
-// manifest the operator manages, and an existing file.
+// manifest the operator manages, and an existing file. Both paths are compared after their links
+// are resolved, so a link into the folder is inside it.
 func checkDestination(out, repoRoot, folder string) error {
-	dest, err := filepath.Abs(out)
+	dest, err := resolvedPath(out)
 	if err != nil {
 		return err
 	}
-	root, err := filepath.Abs(filepath.Join(repoRoot, filepath.FromSlash(strings.TrimSpace(folder))))
+	root, err := resolvedPath(filepath.Join(repoRoot, filepath.FromSlash(strings.TrimSpace(folder))))
 	if err != nil {
 		return err
 	}
@@ -142,12 +143,40 @@ func checkDestination(out, repoRoot, folder string) error {
 		return fmt.Errorf("%s is inside spec.path (%s): the operator would manage it as a manifest of the folder; "+
 			"write it elsewhere", out, root)
 	}
-	if _, err := os.Lstat(dest); err == nil {
+	if _, err := os.Lstat(out); err == nil {
 		return fmt.Errorf("%s: %w", out, errDestinationExists)
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	return nil
+}
+
+// resolvedPath is p made absolute with the links of its longest existing prefix resolved: the
+// rest does not exist yet, and holds no link.
+func resolvedPath(p string) (string, error) {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
+	}
+	var rest []string
+	for dir := abs; ; dir = filepath.Dir(dir) {
+		resolved, err := filepath.EvalSymlinks(dir)
+		if err == nil {
+			return filepath.Join(append([]string{resolved}, rest...)...), nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) || dir == filepath.Dir(dir) {
+			return abs, nil // unresolvable: compare the path as written
+		}
+		rest = append([]string{filepath.Base(dir)}, rest...)
+	}
+}
+
+// writeFile writes the destination: a new file, or, when overwrite is set, over the one there.
+func writeFile(name string, content []byte, overwrite bool) error {
+	if overwrite {
+		return os.WriteFile(name, content, 0o600)
+	}
+	return writeNew(name, content)
 }
 
 // writeNew writes a file that must not exist yet.

@@ -15,6 +15,7 @@ import (
 	"charm.land/huh/v2"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 	"github.com/ConfigButler/gitops-reverser/internal/onboarding"
@@ -225,6 +226,8 @@ type setup struct {
 	set  map[string]bool
 	ask  asker
 	env  *commandEnv
+	// overwrite says the person chose to write over the existing destination.
+	overwrite bool
 }
 
 // run asks every question a flag does not answer, scans again with the answers, and writes the file.
@@ -423,6 +426,9 @@ func (s *setup) askScope(first *onboarding.NewTargetReport) error {
 			if strings.TrimSpace(v) == "" {
 				return errors.New("required: a selector such as team=shop")
 			}
+			if _, err := metav1.ParseToLabelSelector(v); err != nil {
+				return fmt.Errorf("%w; a selector such as team=shop, or tier in (web, api)", err)
+			}
 			return nil
 		})
 }
@@ -516,7 +522,8 @@ func (s *setup) write(ctx context.Context) (int, error) {
 			return 0, err
 		}
 	}
-	if err := checkDestination(a.out, a.opts.RepoRoot, a.opts.Path); err != nil {
+	if err := checkDestination(a.out, a.opts.RepoRoot, a.opts.Path); err != nil &&
+		(!s.overwrite || !errors.Is(err, errDestinationExists)) {
 		return 0, err
 	}
 	a.opts.ConfigPath = a.out
@@ -525,7 +532,7 @@ func (s *setup) write(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	fmt.Fprintf(s.env.stderr, "Rescanned with your answers: %s\n", rescanLine(report))
-	if err := writeNew(a.out, []byte(report.Manifests)); err != nil {
+	if err := writeFile(a.out, []byte(report.Manifests), s.overwrite); err != nil {
 		return 0, err
 	}
 	if s.args.format != "text" {
@@ -565,7 +572,8 @@ func (s *setup) askDestination() error {
 			return err
 		}
 		if overwrite {
-			return os.Remove(a.out)
+			s.overwrite = true // written over only once the new file is ready
+			return nil
 		}
 	}
 }

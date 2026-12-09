@@ -18,6 +18,8 @@ import (
 	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 	"github.com/ConfigButler/gitops-reverser/internal/manifestreport"
 	"github.com/ConfigButler/gitops-reverser/internal/types"
+	"github.com/ConfigButler/gitops-reverser/internal/typeset"
+	"github.com/ConfigButler/gitops-reverser/internal/watch"
 )
 
 // The estimate of a first sync (design: "The estimate of a first sync"): the live objects of every
@@ -77,6 +79,9 @@ type EstimateReport struct {
 	// LiveLabels are the manifests whose live object's labels answer the selector otherwise than
 	// their labels in Git.
 	LiveLabels []string `json:"liveLabels,omitempty"`
+	// NotWatched are the collections a rule names that the operator would not watch, with why: they
+	// are left out of the estimate.
+	NotWatched []string `json:"notWatched,omitempty"`
 	// Note says what the estimate holds for.
 	Note string `json:"note"`
 }
@@ -99,6 +104,9 @@ type estimateInput struct {
 	cov    []ManifestCoverage
 	// resolver names the coverage rows' types.
 	resolver *typeResolver
+	// allowsNamespace says which source namespaces the KubeProvider grants: the operator refuses a
+	// rule for another, so the estimate lists none of it. nil grants every one.
+	allowsNamespace func(string) bool
 }
 
 // estimate lists every watched collection and plans the first sync. The error is a list that
@@ -106,38 +114,9 @@ type estimateInput struct {
 func estimate(ctx context.Context, in estimateInput) *EstimateReport {
 	report := &EstimateReport{Note: "for this checkout, this file as written, and the cluster at the moment of " +
 		"the lists, read with your credential; any of them can change before the GitTarget is applied"}
-	colls := in.collections()
-	var desired []manifestanalyzer.DesiredResource
-	listed := map[types.CollectionKey]bool{}
-	live := map[string]*unstructured.Unstructured{}
-	for _, c := range colls {
-		objects, err := in.list(ctx, c)
-		if err != nil {
-			report.Incomplete = append(report.Incomplete, fmt.Sprintf("%s: %v", c.key, err))
-			continue
-		}
-		listed[c.key] = true
-		for i := range objects {
-			obj := &objects[i]
-			live[liveKey(obj)] = obj
-			if !selectedByAny(c.selectors, obj.GetLabels()) {
-				continue
-			}
-			desired = append(desired, manifestanalyzer.DesiredResource{
-				Resource: types.NewResourceIdentifier(c.gvr.Group, c.gvr.Version, c.gvr.Resource, obj.GetNamespace(),
-					obj.GetName()),
-				Object: obj,
-			})
-			if in.target.Spec.ApplierClaimRef != nil {
-				if owner := git.AppliedByOf(obj); !owner.IsZero() {
-					report.Undecided = append(report.Undecided, fmt.Sprintf("%s %s is applied by %s %s: the sync "+
-						"leaves it and its document alone unless that is the applier spec.applierClaimRef holds",
-						obj.GetKind(), qualified(obj.GetNamespace(), obj.GetName()), owner.Kind,
-						qualified(owner.Namespace, owner.Name)))
-				}
-			}
-		}
-	}
+	colls, notWatched := in.collections()
+	report.NotWatched = notWatched
+	desired, listed, live := in.gather(ctx, colls, report)
 	sort.Strings(report.Undecided)
 	report.LiveLabels = in.liveLabels(live)
 	store := manifestanalyzer.BuildStoreFromScan(ctx, in.scan, in.view.registry, manifestanalyzer.WriterAllowlist(),
@@ -163,6 +142,58 @@ func estimate(ctx context.Context, in estimateInput) *EstimateReport {
 	return report
 }
 
+// gather lists every collection and builds the desired set as the resync does. A list that fails is
+// named in the report; listed says which collections came back whole, and live holds every listed
+// object, by group, kind, namespace and name.
+func (in estimateInput) gather(ctx context.Context, colls []collection, report *EstimateReport) (
+	[]manifestanalyzer.DesiredResource, map[types.CollectionKey]bool, map[string]*unstructured.Unstructured,
+) {
+	var desired []manifestanalyzer.DesiredResource
+	listed := map[types.CollectionKey]bool{}
+	live := map[string]*unstructured.Unstructured{}
+	for _, c := range colls {
+		objects, err := in.list(ctx, c)
+		if err != nil {
+			report.Incomplete = append(report.Incomplete, fmt.Sprintf("%s: %v", c.key, err))
+			continue
+		}
+		listed[c.key] = true
+		for i := range objects {
+			obj := &objects[i]
+			live[liveKey(c.gvr.Group, obj.GetKind(), obj.GetNamespace(), obj.GetName())] = obj
+			if !selectedByAny(c.selectors, obj.GetLabels()) {
+				continue
+			}
+			// The resync's own rule: a Terminating object, or one the cluster generates, is no
+			// part of what the folder should hold.
+			d, ok := watch.DesiredFromObject(c.gvr, obj)
+			if !ok {
+				continue
+			}
+			desired = append(desired, d)
+			if undecided := in.undecided(obj); undecided != "" {
+				report.Undecided = append(report.Undecided, undecided)
+			}
+		}
+	}
+	return desired, listed, live
+}
+
+// undecided names an object another applier owns, in a folder with an applier claim: the sync
+// leaves it alone unless that applier is the one the claim holds, which the cluster says.
+func (in estimateInput) undecided(obj *unstructured.Unstructured) string {
+	if in.target.Spec.ApplierClaimRef == nil {
+		return ""
+	}
+	owner := git.AppliedByOf(obj)
+	if owner.IsZero() {
+		return ""
+	}
+	return fmt.Sprintf("%s %s is applied by %s %s: the sync leaves it and its document alone unless that is the "+
+		"applier spec.applierClaimRef holds", obj.GetKind(), qualified(obj.GetNamespace(), obj.GetName()),
+		owner.Kind, qualified(owner.Namespace, owner.Name))
+}
+
 // planPolicy is the planning policy a resync under mode runs with (resyncPlanPolicy in
 // internal/git): the writer's projection and edit options, and the sweep the mode allows.
 func planPolicy(mode configv1alpha3.PruneMode) manifestanalyzer.Policy {
@@ -176,9 +207,12 @@ func planPolicy(mode configv1alpha3.PruneMode) manifestanalyzer.Policy {
 }
 
 // collections are the collections the rules watch: every served, listable type an item names, in
-// its source namespace, "" for every namespace.
-func (in estimateInput) collections() []collection {
+// its source namespace, "" for every namespace. notWatched are those the operator refuses: a source
+// namespace the KubeProvider does not grant, and a name without apiGroups that more than one group
+// serves.
+func (in estimateInput) collections() ([]collection, []string) {
 	set := collectionSet{byKey: map[types.CollectionKey]*collection{}}
+	var notWatched []string
 	for _, wr := range in.rules {
 		if wr.refused {
 			continue
@@ -190,18 +224,55 @@ func (in estimateInput) collections() []collection {
 			if namespace == "" {
 				continue
 			}
+			if in.allowsNamespace != nil && !in.allowsNamespace(namespace) {
+				notWatched = append(notWatched, fmt.Sprintf("%s rules[%d]: the KubeProvider grants no source "+
+					"namespace %q", objectName("WatchRule", wr.rule.Namespace, wr.rule.Name), i, namespace))
+				continue
+			}
 			if namespace == configv1alpha3.SourceNamespaceWildcard {
 				namespace = ""
 			}
-			for _, e := range in.view.served {
-				if e.Allowed && e.Namespaced && groupAllowed(item.APIGroups, e.GVR.Group) &&
-					resourceNamed(item.Resources, e.GVR.Resource) {
-					set.add(e.GVR, namespace, wr.selectors[i])
-				}
-			}
+			notWatched = append(notWatched, in.addItem(&set, item, namespace, wr.selectors[i])...)
 		}
 	}
-	return set.sorted()
+	return set.sorted(), notWatched
+}
+
+// addItem adds the collections one rule item watches, and names the resources it names that the
+// operator would not watch: without apiGroups, a name more than one group serves is refused.
+func (in estimateInput) addItem(set *collectionSet, item configv1alpha3.ResourceRule, namespace string,
+	selector labels.Selector,
+) []string {
+	byResource := map[string][]typeset.Entry{}
+	for _, e := range in.view.served {
+		if e.Allowed && e.Namespaced && groupAllowed(item.APIGroups, e.GVR.Group) &&
+			resourceNamed(item.Resources, e.GVR.Resource) {
+			byResource[e.GVR.Resource] = append(byResource[e.GVR.Resource], e)
+		}
+	}
+	var notWatched []string
+	for _, resource := range sortedKeys(byResource) {
+		entries := byResource[resource]
+		if len(item.APIGroups) == 0 && len(entries) > 1 {
+			notWatched = append(notWatched, fmt.Sprintf("%s: %d groups serve it and the rule names no apiGroups, "+
+				"so the operator refuses it", resource, len(entries)))
+			continue
+		}
+		for _, e := range entries {
+			set.add(e.GVR, namespace, selector)
+		}
+	}
+	return notWatched
+}
+
+// sortedKeys are the keys of a map, sorted.
+func sortedKeys[V any](m map[string]V) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // collectionSet gathers collections, each with the selectors of every item that watches it.
@@ -281,15 +352,15 @@ func (in estimateInput) liveLabels(live map[string]*unstructured.Unstructured) [
 		if c.Answer != CoverageSelected && c.Answer != CoverageNotSelected {
 			continue
 		}
-		obj := live[strings.Join([]string{c.Kind, c.Namespace, c.Name}, "|")]
-		if obj == nil {
-			continue
-		}
-		typ := in.resolver.resolve(c.APIVersion, c.Kind)
 		group := ""
 		if gv, err := schema.ParseGroupVersion(c.APIVersion); err == nil {
 			group = gv.Group
 		}
+		obj := live[liveKey(group, c.Kind, c.Namespace, c.Name)]
+		if obj == nil {
+			continue
+		}
+		typ := in.resolver.resolve(c.APIVersion, c.Kind)
 		var m ruleMatches
 		for _, wr := range in.rules {
 			if !wr.refused {
@@ -310,9 +381,9 @@ func (in estimateInput) liveLabels(live map[string]*unstructured.Unstructured) [
 	return out
 }
 
-// liveKey keys a live object by kind, namespace and name.
-func liveKey(obj *unstructured.Unstructured) string {
-	return strings.Join([]string{obj.GetKind(), obj.GetNamespace(), obj.GetName()}, "|")
+// liveKey keys a live object by group, kind, namespace and name.
+func liveKey(group, kind, namespace, name string) string {
+	return strings.Join([]string{group, kind, namespace, name}, "|")
 }
 
 // selectedByAny reports labels one of the selectors selects; a nil selector selects every object.

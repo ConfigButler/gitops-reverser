@@ -16,6 +16,7 @@ import (
 	"github.com/ConfigButler/gitops-reverser/internal/git/manifestedit"
 	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 	"github.com/ConfigButler/gitops-reverser/internal/types"
+	"github.com/ConfigButler/gitops-reverser/internal/watch"
 )
 
 // CoverageAnswer says which rule, if any, covers a manifest. Offline it is a fact about the labels in
@@ -240,6 +241,12 @@ func (in coverageInput) decide(c *ManifestCoverage, declared, noNamespace string
 		c.Effect = effect(c.Answer, in.pruneMode)
 		return
 	}
+	if excluded, why := notMirrored(typ); excluded {
+		c.Answer = CoverageOutside
+		c.Reason = fmt.Sprintf("the operator never mirrors %s (%s), whatever a rule names", typ.Resource, why)
+		c.Effect = effect(c.Answer, in.pruneMode)
+		return
+	}
 	namespace := c.Namespace
 	if namespace == "" {
 		namespace = declared
@@ -253,6 +260,15 @@ func (in coverageInput) decide(c *ManifestCoverage, declared, noNamespace string
 	c.Effect = effect(c.Answer, in.pruneMode)
 	c.PruneSensitive = in.pruneMode == configv1alpha3.PruneAlways &&
 		(c.Answer == CoverageSelected || c.Answer == CoverageNotSelected)
+}
+
+// notMirrored reports a type the operator's watch policy never mirrors, and why.
+func notMirrored(typ TypeAnswer) (bool, string) {
+	group := ""
+	if gv, err := schema.ParseGroupVersion(typ.APIVersion); err == nil {
+		group = gv.Group
+	}
+	return watch.ResourceNotMirrored(group, typ.Resource)
 }
 
 // match decides the manifest against every rule item that is not refused.

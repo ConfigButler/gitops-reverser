@@ -163,6 +163,32 @@ func TestRun_InitWithoutATerminalIsNewTarget(t *testing.T) {
 	}
 }
 
+// A selector that does not parse is asked again, not carried to the end; an existing destination is
+// written over only when the person says so, with the new file.
+func TestRun_InitAsksAgainAndOverwritesOnlyWhenTold(t *testing.T) {
+	root := initRepo(t)
+	dest := filepath.Join(t.TempDir(), "shop.yaml")
+	write(t, filepath.Dir(dest), filepath.Base(dest), "old\n")
+	answers := []string{"", "", "", "main", "local", "0",
+		"2",         // only labelled objects
+		"team in (", // does not parse: asked again
+		"team=shop", // the selector
+		"",          // keep in sync: no (the circumstances do not hold: the selector misses the manifest)
+		dest, "y",   // exists: overwrite
+	}
+	code, _, stderr := runInitWith(t, answers, root)
+	if code == exitUsage {
+		t.Fatalf("exit = %d\n%s", code, stderr)
+	}
+	if !strings.Contains(stderr, "unable to parse requirement") && !strings.Contains(stderr, "a selector such as") {
+		t.Errorf("the bad selector is refused at its question:\n%s", stderr)
+	}
+	written, _ := os.ReadFile(dest)
+	if !strings.Contains(string(written), "matchLabels:") || strings.HasPrefix(string(written), "old") {
+		t.Errorf("the file is the new configuration:\n%s", written)
+	}
+}
+
 // An answer that ends before the last question writes nothing.
 func TestRun_InitThatEndsEarlyWritesNothing(t *testing.T) {
 	root := initRepo(t)
