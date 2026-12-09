@@ -23,14 +23,29 @@ Neither should have to apply something to a cluster to learn whether it would wo
 - **Git and the cluster share the folder.** Mirrored objects sit beside files the team keeps by
   hand, and a removal is mirrored only when the operator sees it happen.
 
-A team chooses one per folder. The tool serves both, says which folders fit the first, and makes
-the consequences of the choice visible before anything is switched on.
+GitOps Reverser advises the first. The Kubernetes API is where changes are made, and Git follows it
+completely: that is why keeping the folder fully in sync, pruning included, is the advice. It is
+also why the advice needs care. Switched on carelessly, pruning removes files a team still wanted:
+every manifest whose object the cluster does not have, in the first commit.
+
+A team chooses one per folder. The tool tells it about the direction and the advice where the
+choice is made, says which folders fit the first, and makes the consequences of the choice visible
+before anything is switched on.
 
 ## The journey
 
 **Discover, then generate, then edit, then check.** A team new to the product walks all four in
 order. Each step also stands alone: a team that already knows its folder starts at the second, and
 one that wrote its own configuration only checks it.
+
+> "I have never done this. Ask me what you need, and tell me what each choice means."
+
+A person starting out is best served by a conversation, as a project generator holds one: a
+question at a time, each with a sensible answer to accept, and an explanation where a choice has a
+consequence. The direction, the advice to keep the folder in sync, and what pruning can remove are
+explained at the question that turns it on, not in a page read beforehand. Every answer can also be
+given up front, so the same setup can be scripted, and the conversation ends by showing that
+script.
 
 ## The use cases
 
@@ -121,8 +136,9 @@ will be removed because their objects do not exist, which will change, and which
 added. A surprise here is a deleted file in a team's repository.
 
 A useful answer is a preview, made with read access to the cluster and the configuration the team
-will apply. Without that access, it says what cannot be known yet, and that the first commit will
-decide it. It names whose access the preview used: what the team can read may differ from what
+will apply. Without that access, it says what cannot be known yet, and offers the other safe way to
+see it: a first commit on a branch nothing deploys, read like any change before the folder that
+runs is switched over. It names whose access the preview used: what the team can read may differ from what
 GitOps Reverser's own connection reads.
 
 ## What every answer holds to
@@ -134,8 +150,12 @@ GitOps Reverser's own connection reads.
   can be edited, and the next check uses the edit.
 - **Name what remains.** A passing check covers the folder as the repository shows it. The
   decisions left to the team and the checks left to the cluster are listed.
-- **Read, never change.** Every step reads the repository, and the cluster only when given access,
-  and prints its answer. Applying it is the team's step.
+- **Advise, and say what the advice costs.** A recommended answer comes with its reason and its
+  risk, at the point where it is chosen. A choice that can remove files is never made for a person
+  who did not read the question.
+- **Read, never change.** Every step reads the repository, and the cluster only when given access.
+  It prints its answer, or writes it to the one file the person names. Applying it is the team's
+  step.
 
 ## How we will know it serves them
 

@@ -312,8 +312,13 @@ cluster no longer contains it. `spec.prune.mode` treats them separately:
 | `Always` | Removed | Removed | A folder that should match the cluster exactly |
 | `Never` | Kept | Kept | An archive that only ever gains documents |
 
-Start with `OnEvent` when the folder already holds files. `Always` deletes every file the snapshot
-does not account for, so a watch rule narrower than you meant becomes deleted manifests.
+GitOps Reverser treats the Kubernetes API as the place to edit, and Git as following it, so the
+advice is a folder fully in sync: `Always`. Get there with care. The first resync under `Always`
+removes every file the snapshot does not account for, such as a manifest Flux has not applied yet,
+and a watch rule narrower than you meant becomes deleted manifests. Point a first `GitTarget` with
+`Always` at a preview branch ([adopt an existing repository safely](#adopt-an-existing-repository-safely)):
+its first commit shows every removal before the folder on `main` changes. `OnEvent`, the default,
+removes nothing by inference.
 [The deletion policy reference](configuration.md#deletion-policy-specprunemode) explains the risk in
 full.
 

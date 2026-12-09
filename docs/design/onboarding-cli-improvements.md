@@ -11,10 +11,12 @@ its configuration before applying it. Explain what the repository tells us, sugg
 review, and identify the decisions and checks that remain.**
 
 `manifest-analyzer` does a part of this today, for a person who already has a folder in mind and
-no `GitTarget` yet. It becomes four steps, each usable on its own:
+no `GitTarget` yet. It becomes four steps, each usable on its own, and a guided setup that walks a
+person through all of them:
 
 | Step | Use case | Command |
 | --- | --- | --- |
+| Guided | all, as a conversation | `--mode init <repo>` |
 | Discover | O1, find a starting point | `--mode scan-repo <repo>` |
 | Generate | O2, create my first target; O3, decide what to leave alone | `--mode new-target --path <folder> ... <repo>` |
 | Edit | O3 | the team edits the printed manifests |
@@ -67,6 +69,70 @@ rule covers, as it reports retained documents in `status.retention`. Deleting on
 it would turn a narrowed rule into a deleted folder, which is the failure the deletion policy
 exists to prevent.
 
+## The front door: a guided setup
+
+`--mode init` holds the conversation a project generator holds (`npm init`, `dotnet new`): one
+question at a time, each with a default to accept, and an explanation where a choice has a
+consequence. It asks the steps below for its answers, so it adds no logic of its own.
+
+```text
+$ manifest-analyzer --mode init ~/src/team-repo
+
+GitOps Reverser saves the changes made through the Kubernetes API into this repository.
+The API is where you edit; Git follows it.
+
+? Which folder should it write?
+  1) apps/shop       plain folder, applied by Flux Kustomization flux-system/shop
+  2) apps/web        kustomize overlay; 1 blocker
+  3) infra/ingress   plain folder; no applier found in this repository
+> 1
+? Name of the GitTarget (shop):
+? Namespace it lives in: team-a
+? GitBranch the platform team gave you (namespace/name): platform/main
+? KubeProvider the platform team gave you (namespace/name): gitops-reverser/local
+
+  Keeping the folder in sync with the cluster
+  Advised: the folder then holds exactly what runs. A manifest whose object is deleted is removed,
+  and so is one whose object the cluster does not have when GitOps Reverser starts.
+  Take care: the first commit removes every manifest the cluster does not account for, such as
+  one Flux has not applied yet. Removed files stay in Git's history.
+  This run cannot see the cluster. To see that commit first, run check with --kubeconfig, or
+  point a first GitTarget at a branch nothing deploys (team onboarding: adopt a repository safely).
+? Keep apps/shop fully in sync with the cluster? (Y/n)
+
+  2 suggestions for files GitOps Reverser cannot manage, with no reader in this repository:
+? Leave /scripts/ alone? Matches scripts/deploy.sh, scripts/seed.sh, and files added later. (Y/n)
+? Leave /values-dev.yaml alone? (Y/n)
+
+  It will watch ConfigMaps, Deployments and Services in team-a: every type the folder holds.
+  1 Widget (example.com/v1) has no known resource name without the cluster; it is left out.
+? Write the GitTarget and WatchRule to (./shop-onboarding.yaml):
+
+Wrote ./shop-onboarding.yaml. The same setup as one command:
+  manifest-analyzer --mode new-target --path apps/shop --name shop --namespace team-a \
+    --branch platform/main --provider gitops-reverser/local --prune Always \
+    --suggest=false --ignore /scripts/ --ignore /values-dev.yaml ~/src/team-repo
+Next: manifest-analyzer --mode check --gittarget ./shop-onboarding.yaml ~/src/team-repo
+```
+
+The rules it keeps:
+
+- **The advice, at the question.** The direction and the advice to keep the folder in sync are
+  stated where pruning is chosen, with what it removes and how to see that first. With
+  `--kubeconfig`, the explanation carries the preview's counts instead: "the first commit removes
+  3 manifests and adds 5", and the files on request.
+- **Recommended, and chosen by a person.** Keeping the folder in sync is the recommended answer, so Enter
+  chooses it. `--yes`, which accepts every default without a person reading, never does: it
+  takes `spec.prune.mode` from `--prune`, and without it leaves the field out.
+- **Scriptable.** Every question has a flag, the conversation ends by printing the command that
+  gives the same answers, and without a terminal on stdin there is no conversation: the mode
+  behaves as `new-target`, and a missing answer is an error naming its flag.
+- **One file written, where the person says.** The default is the current directory, and never
+  `spec.path`: a `GitTarget` manifest inside the folder it describes would be a manifest the
+  operator manages. An existing file is overwritten only after a question.
+- **Plain prompts.** Line-based questions over stdin and stdout, from the standard library: no new
+  dependency, and tests drive the conversation by feeding answers.
+
 ## Discover: find a starting point
 
 For O1, `scan-repo` lists the candidate folders, as today, and gives each:
@@ -100,7 +166,10 @@ manifest-analyzer --mode new-target --path apps/shop \
 The handoff is the one [team onboarding](../team-onboarding.md#5-team-choose-the-folder) describes:
 the platform team supplies the `GitBranch` and the `KubeProvider`, the team chooses the name and
 the folder. The CLI requires those inputs and invents none of them. `--prune` is the team's
-choice; without it the field is left out and the default, `OnEvent`, applies.
+choice; without it the field is left out, the default, `OnEvent`, applies, and a comment in the
+output gives the advice to keep the folder in sync and what it removes. `--ignore LINE` adds a line
+of the team's own; `--suggest=false` leaves the suggestions out, so a script can name exactly the
+lines it wants.
 
 It prints a `GitTarget` and a `WatchRule`, complete: every required field filled in, the suggested
 `spec.ignoredFiles`, and no optional field otherwise.
@@ -218,9 +287,10 @@ and lists the watched types in the rules' namespaces, read-only, and runs the op
 planner over them with the `GitTarget`'s prune mode: which manifests are removed, which change,
 and which objects are added, file by file. It makes the cluster-side checks it can (a watched
 object declared in an excluded file, a type the cluster does not serve). The preview uses the
-team's credential, not the `KubeProvider`'s, and says so: what the two can read may differ.
+team's credential, which the output names: it may read more or less than the `KubeProvider`'s.
 
-A passing check covers the folder in this checkout; the rest of the onboarding is listed under what remains. The exit code
+A passing check covers the folder in this checkout; the rest of the onboarding is listed under
+what remains. The exit code
 follows the folder checks under `--policy refuse`, as `scan-folder` does today.
 
 ## How it is built
@@ -266,16 +336,18 @@ One pull request, one commit per part, each with its tests:
    built-in table, the suggestions with their reasons and matches, the next steps.
 4. The cluster: `--kubeconfig` and `--api-resources` for resource names, and the preview in
    `check`.
-5. Discovery by file in `scan-repo`, the leftover `.gittargetignore`, the README.
-6. The graph under every step: appliers, dependencies, mirror fitness, uncertainty. The largest
-   part; it moves to its own pull request if the first five are ready first. Until it lands, the
+5. The guided setup, over steps 2 to 4.
+6. Discovery by file in `scan-repo`, the leftover `.gittargetignore`, the README.
+7. The graph under every step: appliers, dependencies, mirror fitness, uncertainty. The largest
+   part; it moves to its own pull request if the first six are ready first. Until it lands, the
    other steps say who applies a folder only where the scan already knows.
 
 ## Not in scope
 
-- **Writing anything.** The CLI prints. It writes no file into the repository, applies nothing to a
-  cluster, and opens no pull request: that is a tool built on top of the report. Cluster access is
-  read-only, and only when given.
+- **Changing the repository or a cluster.** The CLI prints, and the guided setup writes the one
+  file the person names. It commits nothing, applies nothing to a cluster, and opens no pull
+  request: that is a tool built on top of the report. Cluster access is read-only, and only when
+  given.
 - **An applier claim or a `ClusterWatchRule`.** The next steps name them and link their guides;
   each needs choices the platform team makes.
 
@@ -284,7 +356,8 @@ One pull request, one commit per part, each with its tests:
 - Should the operator report a manifest no rule covers in a `GitTarget` with `spec.prune.mode:
   Always`, as it reports retained documents? Reporting fits the direction; deleting does not (see
   above).
-- Should `new-target` suggest `--prune Always` for a folder discovery finds can be a full mirror,
-  or leave the choice entirely to the team?
+- Should the API default of `spec.prune.mode` stay `OnEvent`? The proposal keeps it: the advice is
+  given where a person chooses, with its risk, while a `GitTarget` written by hand, or by a tool
+  that never read the advice, stays on the answer that removes nothing by inference.
 - Should `check` take a file of several `GitTarget`s and check each, so one command checks a whole
   rollout?
