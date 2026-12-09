@@ -77,6 +77,9 @@ type LineAnswer struct {
 	NotDecided []LineException `json:"notDecided,omitempty"`
 	// Note says, in words, when the line matches nothing or decides nothing it matches.
 	Note string `json:"note,omitempty"`
+	// ReadBy are the files the line ignores that a build or an applier in the repository reads. The
+	// line still decides; the reader is worth knowing before the file goes.
+	ReadBy []FileReaders `json:"readBy,omitempty"`
 }
 
 // folderFiles is the folder's files with their answers, and the lines with theirs.

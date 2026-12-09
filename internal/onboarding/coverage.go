@@ -4,6 +4,7 @@ package onboarding
 
 import (
 	"fmt"
+	"path"
 	"sort"
 	"strings"
 
@@ -30,7 +31,8 @@ const (
 	// CoverageOutside is a manifest no rule watches the type or namespace of: kept, never updated.
 	CoverageOutside CoverageAnswer = "outside"
 	// CoverageUnknown is a manifest this check lacks the evidence for: its kind has no resource
-	// name, it has no namespace, or a kustomize build decides what it becomes.
+	// name, it has no namespace, its build fails, or an applier transforms it on its way to the
+	// cluster.
 	CoverageUnknown CoverageAnswer = "unknown"
 )
 
@@ -56,6 +58,13 @@ type ManifestCoverage struct {
 	// NotRendered says the folder holds the document and its build does not render it: the sweep
 	// leaves it alone, whatever the rules say.
 	NotRendered bool `json:"notRendered,omitempty"`
+	// Build is the folder's kustomize build that renders the object, a slash path from the
+	// repository root: the namespace, name and labels are then the build's output, and Path names
+	// the file it came from, inside the folder or outside it (a base).
+	Build string `json:"build,omitempty"`
+	// Generator names the generator that renders the object, for one a kustomize generator makes:
+	// Path is then the kustomization that declares it.
+	Generator string `json:"generator,omitempty"`
 }
 
 // coverageInput is what the coverage decision reads.
@@ -66,9 +75,13 @@ type coverageInput struct {
 	rules     []*watchRule
 	resolver  *typeResolver
 	pruneMode configv1alpha3.PruneMode
+	// graph is what the repository's dependency graph says about the folder.
+	graph *folderGraph
 }
 
-// coverage answers every manifest of the folder, sorted by file and document.
+// coverage answers every manifest of the folder and every object its kustomize builds render,
+// sorted by file, document and build. A document a build renders is answered by what the build
+// makes of it, not as written.
 func coverage(in coverageInput) []ManifestCoverage {
 	locations := in.store.DocumentLocations()
 	declared := declaredNamespace(in.target, in.rules)
@@ -79,16 +92,81 @@ func coverage(in coverageInput) []ManifestCoverage {
 				continue // refused by the folder checks; the first copy answers for the identity
 			}
 			ref := locations[dm]
+			if in.renderedByGraph(ref) {
+				continue // answered below, as the build renders it
+			}
 			out = append(out, in.answer(dm, ref, declared))
 		}
 	}
-	sort.Slice(out, func(i, j int) bool {
+	for _, o := range in.graph.rendered {
+		out = append(out, in.renderedAnswer(o, declared))
+	}
+	in.underTransforms(out)
+	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].Path != out[j].Path {
 			return out[i].Path < out[j].Path
 		}
-		return out[i].DocumentIndex < out[j].DocumentIndex
+		if out[i].DocumentIndex != out[j].DocumentIndex {
+			return out[i].DocumentIndex < out[j].DocumentIndex
+		}
+		return out[i].Build+"|"+out[i].Kind+"|"+out[i].Name < out[j].Build+"|"+out[j].Kind+"|"+out[j].Name
 	})
 	return out
+}
+
+// renderedByGraph reports a document a build of the folder renders, which the graph rendered: its
+// answer is the rendered object's.
+func (in coverageInput) renderedByGraph(ref manifestanalyzer.RecordRef) bool {
+	return in.store.ListedByKustomization(ref.FilePath) &&
+		in.graph.rendersDocument(path.Join(in.graph.folder, ref.FilePath), ref.DocumentIndex)
+}
+
+// renderedAnswer decides one object a build of the folder renders, by its rendered namespace and
+// labels.
+func (in coverageInput) renderedAnswer(o renderedObject, declared string) ManifestCoverage {
+	obj := o.ev.Object
+	c := ManifestCoverage{
+		APIVersion: obj.GetAPIVersion(), Kind: obj.GetKind(), Namespace: obj.GetNamespace(), Name: obj.GetName(),
+		Labels: obj.GetLabels(), Build: o.build, DocumentIndex: max(o.index, 0),
+	}
+	switch {
+	case o.ev.OriginPath != "":
+		c.Path = relativeTo(in.graph.folder, o.ev.OriginPath)
+	case o.ev.GeneratedBy.ConfiguredIn != "":
+		c.Path = relativeTo(in.graph.folder, o.ev.GeneratedBy.ConfiguredIn)
+		c.Generator = fmt.Sprintf("the %s in %s", o.ev.GeneratedBy.Kind, c.Path)
+	}
+	in.decide(&c, declared, "it has no namespace and its build sets none: the applier decides it")
+	return c
+}
+
+// underTransforms makes unknown the coverage of every object of the folder an applier of it
+// transforms in a way that can change its namespace, name or labels: the cluster holds the object
+// as the transform makes it, and which rule covers that is not the answer for the labels in Git.
+func (in coverageInput) underTransforms(out []ManifestCoverage) {
+	var reasons []string
+	for _, a := range in.graph.applied.Appliers {
+		if !a.ChangesCoverage {
+			continue
+		}
+		verb := "applies the folder"
+		if a.Applies == ApplierMayApply {
+			verb = "may apply the folder"
+		}
+		reasons = append(reasons, fmt.Sprintf("%s %s and sets %s", a.Name, verb, strings.Join(a.Transforms, ", ")))
+	}
+	if len(reasons) == 0 {
+		return
+	}
+	reason := strings.Join(reasons, "; ") + ": the cluster holds the object as that makes it, so which rule " +
+		"covers it there is unknown"
+	for i := range out {
+		if out[i].NotRendered {
+			continue
+		}
+		out[i].Answer, out[i].Reason = CoverageUnknown, reason
+		out[i].Effect, out[i].PruneSensitive = "", false
+	}
 }
 
 // answer decides one manifest.
@@ -104,42 +182,48 @@ func (in coverageInput) answer(
 		Labels: gitLabels(in.files[ref.FilePath], ref.DocumentIndex),
 	}
 	if in.store.ListedByKustomization(ref.FilePath) {
+		// The graph rendered none of it: the build fails, or does not render the document.
 		c.Answer = CoverageUnknown
-		c.Reason = "a kustomize build renders it, and this check does not read the build's output: " +
-			"its namespace, name and labels after the build are unknown"
-		if !in.store.Renders(ref.FilePath, id.Kind, id.Name) {
-			c.NotRendered = true
-			c.Reason = "the folder's build does not render it, so the sweep leaves it alone"
+		if failure := in.graph.failure(); failure != "" {
+			c.Reason = failure
+			return c
 		}
+		c.NotRendered = true
+		c.Reason = "the folder's build does not render it, so the sweep leaves it alone"
 		return c
 	}
-	typ := in.resolver.resolve(id.APIVersion, id.Kind)
+	in.decide(&c, declared, "it has no namespace and the folder sets none: the applier decides it")
+	return c
+}
+
+// decide answers one object by its kind, namespace and labels. noNamespace is the reason when it
+// has no namespace and the folder declares none.
+func (in coverageInput) decide(c *ManifestCoverage, declared, noNamespace string) {
+	typ := in.resolver.resolve(c.APIVersion, c.Kind)
 	switch {
 	case !typ.Known:
 		c.Answer, c.Reason = CoverageUnknown, "its kind has no known resource name: "+typ.Reason
-		return c
+		return
 	case !typ.Namespaced:
 		c.Answer = CoverageOutside
 		c.Reason = "a cluster-scoped type: a WatchRule selects namespaced types only, and a ClusterWatchRule " +
 			"can watch it"
 		c.Effect = effect(c.Answer, in.pruneMode)
-		return c
+		return
 	}
-	namespace := id.Namespace
+	namespace := c.Namespace
 	if namespace == "" {
 		namespace = declared
 	}
 	if namespace == "" {
-		c.Answer = CoverageUnknown
-		c.Reason = "it has no namespace and the folder sets none: the applier decides it"
-		return c
+		c.Answer, c.Reason = CoverageUnknown, noNamespace
+		return
 	}
 	c.Namespace = namespace
-	in.match(&c, typ, namespace)
+	in.match(c, typ, namespace)
 	c.Effect = effect(c.Answer, in.pruneMode)
 	c.PruneSensitive = in.pruneMode == configv1alpha3.PruneAlways &&
 		(c.Answer == CoverageSelected || c.Answer == CoverageNotSelected)
-	return c
 }
 
 // match decides the manifest against every rule item that is not refused.

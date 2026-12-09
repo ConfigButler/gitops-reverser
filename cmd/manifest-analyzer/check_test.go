@@ -52,8 +52,8 @@ func TestRun_CheckText(t *testing.T) {
 	}
 	text := out.String()
 	last := -1
-	for _, section := range []string{"1. Files", "2. Coverage", "3. Folder checks", "4. Keeping the folder in sync",
-		"5. What remains", "Result: failed (exit 1)"} {
+	for _, section := range []string{"1. Files", "2. What the repository says about the folder", "3. Coverage",
+		"4. Folder checks", "5. Keeping the folder in sync", "6. What remains", "Result: failed (exit 1)"} {
 		at := strings.Index(text, section)
 		if at <= last {
 			t.Fatalf("section %q missing or out of order:\n%s", section, text)
@@ -133,6 +133,7 @@ func TestRun_CheckFlagsBelongToCheck(t *testing.T) {
 		"--strict on scan-folder":   {"--mode", "scan-folder", "--strict", root},
 		"--ignore on scan-repo":     {"--mode", "scan-repo", "--ignore", "x", root},
 		"--gittarget on analyze":    {"--gittarget", config, root},
+		"--self-url on scan-repo":   {"--mode", "scan-repo", "--self-url", "https://x", root},
 		"check without --gittarget": {"--mode", "check", root},
 		"check with --policy":       {"--mode", "check", "--gittarget", config, "--policy", "refuse", root},
 		"check without a repo":      {"--mode", "check", "--gittarget", config},
@@ -146,6 +147,40 @@ func TestRun_CheckFlagsBelongToCheck(t *testing.T) {
 				t.Errorf("exit = %d, want %d (stderr=%s)", code, exitUsage, errBuf.String())
 			}
 		})
+	}
+}
+
+// --self-url ties a Flux source to the repository: the folder's applier is named, with the transform
+// it injects, where without the flag it only may apply the folder.
+func TestRun_CheckSelfURLNamesTheApplier(t *testing.T) {
+	root, config := checkFixture(t)
+	clusters := mkdir(t, root, "clusters")
+	write(t, clusters, "sync.yaml", `apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata: {name: flux-system, namespace: flux-system}
+spec: {url: "https://example.org/team-repo.git"}
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: app, namespace: flux-system}
+spec:
+  path: ./app
+  targetNamespace: team-a
+  sourceRef: {kind: GitRepository, name: flux-system}
+`)
+	applier := "Kustomization flux-system/app (declared at clusters/sync.yaml)"
+	var out, errBuf bytes.Buffer
+	run([]string{"--mode", "check", "--gittarget", config, root}, &out, &errBuf)
+	if want := applier + ": may apply; path app; sets spec.targetNamespace: team-a"; !strings.Contains(out.String(),
+		want) {
+		t.Errorf("without --self-url, want %q:\n%s", want, out.String())
+	}
+	out.Reset()
+	run([]string{"--mode", "check", "--self-url", "https://example.org/team-repo.git", "--gittarget", config, root},
+		&out, &errBuf)
+	if want := applier + ": applies; path app; sets spec.targetNamespace: team-a"; !strings.Contains(out.String(),
+		want) {
+		t.Errorf("with --self-url, want %q:\n%s", want, out.String())
 	}
 }
 

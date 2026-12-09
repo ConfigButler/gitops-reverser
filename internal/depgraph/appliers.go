@@ -8,6 +8,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 // The applier queries: which deployers of the tree an applier observed on a cluster is, what they
@@ -177,6 +179,25 @@ func (g *Graph) holdsContent(dir string) bool {
 		return true
 	}
 	return false
+}
+
+// DeployersApplying is the deployers that apply a file under dir, or would apply one written there,
+// sorted: what AppliesFolder decides by. A deployer whose source the graph cannot tie to this tree
+// applies nothing of it, and is not among them.
+func (g *Graph) DeployersApplying(dir string) []string { return g.deployersApplying(cleanPath(dir)) }
+
+// DeployerObject is the object of a deployer node as its cluster runs it: its declaration, after
+// what renders or applies it. Nil for a node that is not a deployer of the tree. The object is the
+// graph's own: a caller must not change it.
+func (g *Graph) DeployerObject(dep string) *unstructured.Unstructured {
+	chain, ok := cutKind(dep, KindDeployer)
+	if !ok {
+		return nil
+	}
+	if f := g.st.frags.at(fragInst + chain); f != nil && f.in != nil {
+		return f.in.obj
+	}
+	return nil
 }
 
 // deployersApplying is the deployers that apply a file under dir, or would apply one written
