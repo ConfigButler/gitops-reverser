@@ -1,0 +1,570 @@
+[
+  {
+    "group": "",
+    "kind": "ConfigMap",
+    "resource": "configmaps",
+    "namespaced": true,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "",
+    "kind": "Endpoints",
+    "resource": "endpoints",
+    "namespaced": true,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "",
+    "kind": "Event",
+    "resource": "events",
+    "namespaced": true,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "",
+    "kind": "LimitRange",
+    "resource": "limitranges",
+    "namespaced": true,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "",
+    "kind": "Namespace",
+    "resource": "namespaces",
+    "namespaced": false,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "",
+    "kind": "Node",
+    "resource": "nodes",
+    "namespaced": false,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "",
+    "kind": "PersistentVolume",
+    "resource": "persistentvolumes",
+    "namespaced": false,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "",
+    "kind": "PersistentVolumeClaim",
+    "resource": "persistentvolumeclaims",
+    "namespaced": true,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "",
+    "kind": "Pod",
+    "resource": "pods",
+    "namespaced": true,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "",
+    "kind": "PodTemplate",
+    "resource": "podtemplates",
+    "namespaced": true,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "",
+    "kind": "ReplicationController",
+    "resource": "replicationcontrollers",
+    "namespaced": true,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "",
+    "kind": "ResourceQuota",
+    "resource": "resourcequotas",
+    "namespaced": true,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "",
+    "kind": "Secret",
+    "resource": "secrets",
+    "namespaced": true,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "",
+    "kind": "Service",
+    "resource": "services",
+    "namespaced": true,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "",
+    "kind": "ServiceAccount",
+    "resource": "serviceaccounts",
+    "namespaced": true,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "admissionregistration.k8s.io",
+    "kind": "MutatingAdmissionPolicy",
+    "resource": "mutatingadmissionpolicies",
+    "namespaced": false,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "admissionregistration.k8s.io",
+    "kind": "MutatingAdmissionPolicyBinding",
+    "resource": "mutatingadmissionpolicybindings",
+    "namespaced": false,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "admissionregistration.k8s.io",
+    "kind": "MutatingWebhookConfiguration",
+    "resource": "mutatingwebhookconfigurations",
+    "namespaced": false,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "admissionregistration.k8s.io",
+    "kind": "ValidatingAdmissionPolicy",
+    "resource": "validatingadmissionpolicies",
+    "namespaced": false,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "admissionregistration.k8s.io",
+    "kind": "ValidatingAdmissionPolicyBinding",
+    "resource": "validatingadmissionpolicybindings",
+    "namespaced": false,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "admissionregistration.k8s.io",
+    "kind": "ValidatingWebhookConfiguration",
+    "resource": "validatingwebhookconfigurations",
+    "namespaced": false,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "apiextensions.k8s.io",
+    "kind": "CustomResourceDefinition",
+    "resource": "customresourcedefinitions",
+    "namespaced": false,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "apiregistration.k8s.io",
+    "kind": "APIService",
+    "resource": "apiservices",
+    "namespaced": false,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "apps",
+    "kind": "ControllerRevision",
+    "resource": "controllerrevisions",
+    "namespaced": true,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "apps",
+    "kind": "DaemonSet",
+    "resource": "daemonsets",
+    "namespaced": true,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "apps",
+    "kind": "Deployment",
+    "resource": "deployments",
+    "namespaced": true,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "apps",
+    "kind": "ReplicaSet",
+    "resource": "replicasets",
+    "namespaced": true,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "apps",
+    "kind": "StatefulSet",
+    "resource": "statefulsets",
+    "namespaced": true,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "autoscaling",
+    "kind": "HorizontalPodAutoscaler",
+    "resource": "horizontalpodautoscalers",
+    "namespaced": true,
+    "versions": [
+      "v1",
+      "v2"
+    ]
+  },
+  {
+    "group": "batch",
+    "kind": "CronJob",
+    "resource": "cronjobs",
+    "namespaced": true,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "batch",
+    "kind": "Job",
+    "resource": "jobs",
+    "namespaced": true,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "certificates.k8s.io",
+    "kind": "CertificateSigningRequest",
+    "resource": "certificatesigningrequests",
+    "namespaced": false,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "certificates.k8s.io",
+    "kind": "ClusterTrustBundle",
+    "resource": "clustertrustbundles",
+    "namespaced": false,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "certificates.k8s.io",
+    "kind": "PodCertificateRequest",
+    "resource": "podcertificaterequests",
+    "namespaced": true,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "coordination.k8s.io",
+    "kind": "Lease",
+    "resource": "leases",
+    "namespaced": true,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "discovery.k8s.io",
+    "kind": "EndpointSlice",
+    "resource": "endpointslices",
+    "namespaced": true,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "events.k8s.io",
+    "kind": "Event",
+    "resource": "events",
+    "namespaced": true,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "flowcontrol.apiserver.k8s.io",
+    "kind": "FlowSchema",
+    "resource": "flowschemas",
+    "namespaced": false,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "flowcontrol.apiserver.k8s.io",
+    "kind": "PriorityLevelConfiguration",
+    "resource": "prioritylevelconfigurations",
+    "namespaced": false,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "networking.k8s.io",
+    "kind": "IPAddress",
+    "resource": "ipaddresses",
+    "namespaced": false,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "networking.k8s.io",
+    "kind": "Ingress",
+    "resource": "ingresses",
+    "namespaced": true,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "networking.k8s.io",
+    "kind": "IngressClass",
+    "resource": "ingressclasses",
+    "namespaced": false,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "networking.k8s.io",
+    "kind": "NetworkPolicy",
+    "resource": "networkpolicies",
+    "namespaced": true,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "networking.k8s.io",
+    "kind": "ServiceCIDR",
+    "resource": "servicecidrs",
+    "namespaced": false,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "node.k8s.io",
+    "kind": "RuntimeClass",
+    "resource": "runtimeclasses",
+    "namespaced": false,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "policy",
+    "kind": "PodDisruptionBudget",
+    "resource": "poddisruptionbudgets",
+    "namespaced": true,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "rbac.authorization.k8s.io",
+    "kind": "ClusterRole",
+    "resource": "clusterroles",
+    "namespaced": false,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "rbac.authorization.k8s.io",
+    "kind": "ClusterRoleBinding",
+    "resource": "clusterrolebindings",
+    "namespaced": false,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "rbac.authorization.k8s.io",
+    "kind": "Role",
+    "resource": "roles",
+    "namespaced": true,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "rbac.authorization.k8s.io",
+    "kind": "RoleBinding",
+    "resource": "rolebindings",
+    "namespaced": true,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "resource.k8s.io",
+    "kind": "DeviceClass",
+    "resource": "deviceclasses",
+    "namespaced": false,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "resource.k8s.io",
+    "kind": "DeviceTaintRule",
+    "resource": "devicetaintrules",
+    "namespaced": false,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "resource.k8s.io",
+    "kind": "ResourceClaim",
+    "resource": "resourceclaims",
+    "namespaced": true,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "resource.k8s.io",
+    "kind": "ResourceClaimTemplate",
+    "resource": "resourceclaimtemplates",
+    "namespaced": true,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "resource.k8s.io",
+    "kind": "ResourceSlice",
+    "resource": "resourceslices",
+    "namespaced": false,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "scheduling.k8s.io",
+    "kind": "PriorityClass",
+    "resource": "priorityclasses",
+    "namespaced": false,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "storage.k8s.io",
+    "kind": "CSIDriver",
+    "resource": "csidrivers",
+    "namespaced": false,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "storage.k8s.io",
+    "kind": "CSINode",
+    "resource": "csinodes",
+    "namespaced": false,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "storage.k8s.io",
+    "kind": "CSIStorageCapacity",
+    "resource": "csistoragecapacities",
+    "namespaced": true,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "storage.k8s.io",
+    "kind": "StorageClass",
+    "resource": "storageclasses",
+    "namespaced": false,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "storage.k8s.io",
+    "kind": "VolumeAttachment",
+    "resource": "volumeattachments",
+    "namespaced": false,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "storage.k8s.io",
+    "kind": "VolumeAttributesClass",
+    "resource": "volumeattributesclasses",
+    "namespaced": false,
+    "versions": [
+      "v1"
+    ]
+  },
+  {
+    "group": "storagemigration.k8s.io",
+    "kind": "StorageVersionMigration",
+    "resource": "storageversionmigrations",
+    "namespaced": false,
+    "versions": [
+      "v1"
+    ]
+  }
+]

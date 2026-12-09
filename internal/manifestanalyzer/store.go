@@ -139,6 +139,13 @@ func (s *ManifestStore) Renders(path, kind, name string) bool {
 	return rendered
 }
 
+// ListedByKustomization reports whether a kustomization of the folder lists the file at path under
+// resources:, so a kustomize build, not the file as written, decides what its documents become.
+func (s *ManifestStore) ListedByKustomization(path string) bool {
+	_, listed := s.renderInputs[filepathToSlash(path)]
+	return listed
+}
+
 // RetainedDocument records an allowlisted build-directive that is excluded from the
 // managed model. There are two shapes:
 //

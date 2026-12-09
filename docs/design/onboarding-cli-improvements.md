@@ -118,7 +118,8 @@ document the folder does not render, or whose object another applier owns, alone
 so per manifest.
 
 A fourth answer covers missing evidence: **unknown**, when a kind has no resource name from the
-sources the run has, or a manifest has no namespace and its folder sets none. A configuration error
+sources the run has, a manifest has no namespace and its folder sets none, or a rule that would
+watch it names no namespace, in a file whose `GitTarget` names none either. A configuration error
 is not unknown: a selector that does not parse refuses the whole rule in the cluster, and fails
 `check` as invalid configuration. Narrowing what a team watches moves manifests from the first row
 to the second, so `check` shows that move on every run, and under `Always` names the documents
@@ -334,7 +335,7 @@ different things:
 
 | Answer | From | Establishes |
 | --- | --- | --- |
-| **Known name** | a CRD the repository holds (`spec.names.plural`, scope), or a built-in table of the standard types recorded from a plain API server's discovery | the plural and the scope; nothing about the connected cluster |
+| **Known name** | a CRD the repository holds (`spec.names.plural`, scope), or a built-in table of the standard types recorded from a cluster's discovery and kept to the groups a plain API server serves | the plural and the scope; nothing about the connected cluster |
 | **Served** | the cluster's discovery (`--kubeconfig`) | the connected cluster serves it, with these verbs, now |
 | **Served when captured** | a discovery dump from `--mode discovery` (`--api-resources FILE`) | the cluster it came from served it, when the dump was taken; nothing about another cluster, or now |
 | **Not served** | the same discovery, complete for that group | the cluster does not serve it: a rule for it fails until its CRD is installed |
@@ -343,6 +344,12 @@ different things:
 Offline knowledge never marks a type served. The registry the operator uses
 (`NewSnapshotRegistry`) assumes the verbs a test fixture omits, so the CLI builds served answers
 only from discovery it read, and keeps known names in a table of its own.
+
+The table is `internal/onboarding/builtin_types.json`. `hack/builtintypes` records it from the e2e
+cluster's `--mode discovery` output: it keeps the groups client-go's scheme registers, plus
+`apiextensions.k8s.io` and `apiregistration.k8s.io`, and only types a `WatchRule` can name (no
+subresource, `list` and `watch` served). A distribution's or an add-on's groups (`helm.cattle.io`,
+`metrics.k8s.io`) stay out. A kind served in two versions is one row.
 
 ### What is suggested for exclusion, and what is not
 
@@ -440,6 +447,12 @@ or `unknown`. `scan-folder` keeps its exit codes for the tools that run it.
   estimate) returns structured results and holds every decision. The text renderer, the JSON and
   YAML reports and the guided setup only present them. No UI dependency enters
   `pkg/manifestanalyzer` or the operations; only `cmd/manifest-analyzer` imports them.
+- **The configuration is checked as the API server checks a create.** The CLI embeds the generated
+  CRDs (`config/crd/bases`) and runs, for the `GitTarget` and each `WatchRule`: unknown fields
+  (kubectl's default field validation is strict), defaulting, the OpenAPI schema and the CEL rules.
+  A transition rule has no stored object to compare with, and does not run. The checks the
+  operator makes beyond the schema (a selector that does not parse, `spec.path`, a rule naming
+  another `GitTarget`) come from its own functions, or from a copy a test pins to them.
 - **One scan, the writer's.** Every subcommand scans with `WriterAllowlist` and parses lines with
   `ParseIgnorePatterns`, so the denylist (`*`, `*.yaml`, ...) refuses in the CLI as it does in the
   cluster. `DefaultAllowlist` stays for the `analyze` mode's structural report.
@@ -499,7 +512,7 @@ or `unknown`. `scan-folder` keeps its exit codes for the tools that run it.
 One pull request, one commit per part, each with its tests:
 
 1. The docs sweep, the use cases and this design.
-2. A basic offline `check`, on the scanner alone, as `--mode check` until part 6 brings the
+2. **Built.** A basic offline `check`, on the scanner alone, as `--mode check` until part 6 brings the
    subcommands. Coverage needs kind-to-resource names, so the part brings the offline half of type
    resolution: the built-in table and the CRDs the repository holds, each answer with its source.
    A kind neither names is unknown; nothing is pluralized by guess. Coverage of what a kustomize

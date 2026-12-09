@@ -256,14 +256,10 @@ func (r FolderReport) withNonNilIssues() FolderReport {
 	return r
 }
 
-// folderScanPolicy is the structure-only adoption gate: the default allowlist, no
-// followability lookup, and no desired state. It is the same policy the CLI's scan-folder mode
-// applies, kept in one place so the two can never disagree.
+// folderScanPolicy is the structure-only adoption gate the CLI's scan-folder mode also applies:
+// internalanalyzer.FolderScanPolicy, kept in one place so the two can never disagree.
 func folderScanPolicy() internalanalyzer.ScanPolicy {
-	return internalanalyzer.ScanPolicy{
-		Acceptance: internalanalyzer.AcceptancePolicy{Allowlist: internalanalyzer.DefaultAllowlist()},
-		Plan:       internalanalyzer.FolderScanPlanPolicy(),
-	}
+	return internalanalyzer.FolderScanPolicy()
 }
 
 // folderReportFrom projects the internal acceptance decision onto the public contract.

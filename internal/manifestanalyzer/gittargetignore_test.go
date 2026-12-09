@@ -410,3 +410,61 @@ func TestCollectFiles_AGeneratorInputIsReadWhateverThePatternsSay(t *testing.T) 
 		t.Error("a Markdown file nothing reads stays under the default pattern")
 	}
 }
+
+// TestIgnoreMatcher_PatternVerdictIgnoresExemptions pins the difference a report relies on: the
+// lines alone can decide to ignore an operator file or a generator input, which Match never ignores.
+func TestIgnoreMatcher_PatternVerdictIgnoresExemptions(t *testing.T) {
+	m, issues := ParseIgnorePatterns([]string{"", "# a comment", "*.yaml", "!keep.yaml", "/config/"})
+	if len(issues) != 1 {
+		t.Fatalf("issues = %+v, want the one refusal of *.yaml", issues)
+	}
+	m = m.WithInputs([]string{"config/app.properties"})
+
+	defaults := len(DefaultIgnoredFiles())
+	assertDefaultsThenEntries(t, m.Lines(), defaults, "*.yaml", "!keep.yaml", "/config/")
+
+	cases := []struct {
+		path        string
+		wantLine    int
+		wantIgnores bool
+		wantMatch   bool
+	}{
+		{path: "deploy.yaml", wantLine: defaults, wantIgnores: true, wantMatch: true},
+		{path: "keep.yaml", wantLine: defaults + 1, wantIgnores: false},
+		// Match matches the operator's file too: ClassifyEntry decides it before the patterns.
+		{path: ".sops.yaml", wantLine: defaults, wantIgnores: true, wantMatch: true},
+		{path: "config/app.properties", wantLine: defaults + 2, wantIgnores: true},
+		{path: "notes.txt", wantLine: -1},
+	}
+	for _, tc := range cases {
+		line, ignores := m.PatternVerdict(tc.path, false)
+		if line != tc.wantLine || ignores != tc.wantIgnores {
+			t.Errorf("PatternVerdict(%q) = %d, %v; want %d, %v", tc.path, line, ignores, tc.wantLine, tc.wantIgnores)
+		}
+		if got := m.Match(tc.path, false); got != tc.wantMatch {
+			t.Errorf("Match(%q) = %v, want %v", tc.path, got, tc.wantMatch)
+		}
+	}
+	if !m.LineMatches(defaults+1, "keep.yaml", false) || m.LineMatches(defaults+1, "deploy.yaml", false) {
+		t.Error("LineMatches: the \"!\" line should match keep.yaml only")
+	}
+	if !NeverIgnored("sub/.sops.yaml") || NeverIgnored("app.sops.yaml") {
+		t.Error("NeverIgnored: the bare .sops.yaml config only")
+	}
+}
+
+// assertDefaultsThenEntries asserts the matcher's lines are the defaults, then entries.
+func assertDefaultsThenEntries(t *testing.T, lines []IgnoreLine, defaults int, entries ...string) {
+	t.Helper()
+	if len(lines) != defaults+len(entries) {
+		t.Fatalf("lines = %+v, want %d defaults then %v", lines, defaults, entries)
+	}
+	for i, l := range lines {
+		if l.Default != (i < defaults) {
+			t.Errorf("line %d %q: Default = %v", i, l.Pattern, l.Default)
+		}
+		if i >= defaults && l.Pattern != entries[i-defaults] {
+			t.Errorf("line %d = %q, want %q", i, l.Pattern, entries[i-defaults])
+		}
+	}
+}
