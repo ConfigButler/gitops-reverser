@@ -235,7 +235,7 @@ table honest until the test below exists.
 | `duplicate-identity` | yes | author | two documents claim one identity |
 | `impure-managed-file` | yes | author | split the file |
 | `mixed-managed-allowlisted` | yes | author | move the kustomization to its own file |
-| `ignore-shadows-managed` | yes | author | narrow the `.gittargetignore` pattern |
+| `ignore-shadows-managed` | yes | author | narrow the `spec.ignoredFiles` pattern |
 | `non-krm-yaml` | yes | author | remove it, or ignore it |
 | `foreign-file` | yes | author | remove it, or ignore it |
 | `foreign-symlink` | yes | author | the *rule* stands, the *folder* is one commit away — remove the link |

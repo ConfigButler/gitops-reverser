@@ -127,7 +127,7 @@ shared-file clobber was a coincidental namespace-ambiguity block.
 
 **Now (shipped):** both are write-plan preconditions in
 `writeBatch.flush`, evaluated at the one moment every planned path is known and
-before any byte is touched, alongside the existing `.gittargetignore` shadow
+before any byte is touched, alongside the existing ignore-pattern shadow
 check:
 
 | Layer | Precondition | Refusal issue |

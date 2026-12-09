@@ -822,7 +822,7 @@ like then. *Retired: a recreated resource resolves the same way it did the first
 because the answer does not depend on the folder's history.*
 
 **P7 — A resolved path is still subject to the write-time ignore invariant.** Any resolved
-path — declared, kustomize-root, or built-in — can collide with a `.gittargetignore`
+path — declared, kustomize-root, or built-in — can collide with a `spec.ignoredFiles`
 pattern and trip the `IgnoreShadowsManagedPath` precondition
 ([the shadowing invariant](../spec/gittarget-folder-rule.md#the-shadowing-invariant)), aborting
 the flush. *Still live, and unrelated to inference: placement inherits this failure mode
@@ -1546,7 +1546,7 @@ Resolution-ladder unit tests:
   (`invalid_path`), a sensitive collision (`sensitive_append`), a plaintext resource routed
   at an encrypted file (`plaintext_onto_encrypted`), and mixed sensitivity onto one new file
   (`mixed_sensitivity_new_file`);
-- a resolved path that collides with a `.gittargetignore` pattern fails via the write-time
+- a resolved path that collides with a `spec.ignoredFiles` pattern fails via the write-time
   precondition, naming the path (P7).
 
 Metric tests (`internal/git/placement_metrics_test.go`), driving the real write path:

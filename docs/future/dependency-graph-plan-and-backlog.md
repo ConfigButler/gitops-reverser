@@ -1,7 +1,7 @@
 # The dependency graph: next pull request, and backlog
 
-Status, 2026-12-08. The dependency graph ([internal/depgraph](../../internal/depgraph/graph.go))
-decides, on the write path, what a change reaches. Steps 0 to 9 are built
+Status, 2026-12-09. The dependency graph ([internal/depgraph](../../internal/depgraph/graph.go))
+decides, on the write path, what a change reaches. Steps 0 to 9 are on main
 (#523, #529, #530, #532, #533). Step 9 makes a file a `configMapGenerator` reads a
 [generator input](../spec/gittarget-folder-rule.md#generator-inputs), read whatever the ignore
 patterns say.

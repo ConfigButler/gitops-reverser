@@ -155,7 +155,7 @@ object, and the override chain, return
 - `patchExisting` runs the phase-B projection when the document has an
   override chain, hands desired-for-file to `Decide`/`Apply` as today, and
   applies override edits to the kustomization file's buffer through the same
-  `fileBuffer` machinery (so `.gittargetignore` shadow checks and the flush
+  `fileBuffer` machinery (so ignore-pattern shadow checks and the flush
   path apply unchanged).
 
 ### Phase D — docs and observability

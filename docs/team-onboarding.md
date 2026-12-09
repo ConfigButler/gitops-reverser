@@ -289,11 +289,17 @@ What it can edit depends on how the folder is written:
 | Plain Kubernetes manifests | Updates existing documents in place, and adds new ones |
 | A supported Kustomize layout | Edits source manifests, image and replica declarations, and `configMapGenerator` inputs; adds and removes resources |
 | A Flux `HelmRelease` or Argo CD `Application` | Mirrors the declaration, including chart versions and inline values |
-| Helm templates, or a layout it cannot edit safely | Refuses the folder before writing anything: `Stalled=True`, with the reason in `GitPathAccepted` |
+| A Helm chart | Reads it for the report, and never writes into it |
+| A file it has no role for, or a layout it cannot edit safely | Refuses the folder before writing anything: `Stalled=True`, with the reason and the fix in `GitPathAccepted` |
 
 The [Kustomize support in the target path](configuration.md#kustomize-support-in-the-target-path)
 section lists the exact subset. To inspect a repository without a cluster, use the
 `manifest-analyzer` CLI.
+
+A folder the team keeps scripts or other files in is adopted as it stands: list them in the
+`GitTarget`'s `spec.ignoredFiles`, one `.gitignore` line each, and nothing is committed to the
+repository for it. Markdown, licenses and Git files need no line. What each file in the folder is to
+the operator is in [the folder rule](spec/gittarget-folder-rule.md).
 
 ### Choose the deletion policy
 
