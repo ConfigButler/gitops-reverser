@@ -66,6 +66,10 @@ holds manifests, a `scripts/` folder and a `Makefile`.
   line: default patterns, read before the list, ignore them (R12). The operator's first commit holds
   what it mirrors, with the bootstrap files the folder lacks: `README.md`, and `.sops.yaml` when the
   `GitTarget` encrypts.
+- **Finding the lines** takes a refusal per try: the onboarding scan cannot yet be given the
+  `GitTarget`'s patterns, so it reports the folder as the operator sees it with no line.
+- **Later:** the scan takes the patterns, proposes the lines a refusal can be fixed with, and checks
+  that the folder is accepted with them ([onboarding CLI](../design/onboarding-cli-improvements.md)).
 
 ### R2. A folder holds manifests beside a Helm chart
 

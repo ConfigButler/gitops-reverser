@@ -8,6 +8,8 @@
 > this adds a new entry point plus a report contract. See
 > [First cut (shipped)](#first-cut-shipped-2026-07-09) for what actually landed and where
 > it refines the sketch below.
+> The next step, a CLI that takes the `GitTarget` and asks the dependency graph, is
+> [onboarding-cli-improvements.md](../onboarding-cli-improvements.md) (2026-12-09).
 > Captured: 2026-07-09
 > Related:
 > [README.md](README.md),

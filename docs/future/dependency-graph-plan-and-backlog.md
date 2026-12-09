@@ -14,7 +14,14 @@ The order of what follows: safe adoption, then refusals a team can fix from thei
 evidence from real repositories, and Helm last. Fully
 reversing Helm, writing a live change back through a chart or its values, is not expected soon.
 
-## Recommended next pull request: prove adoption on repository examples
+## Next pull request: the onboarding CLI
+
+The operator now reads a folder through the graph, and the onboarding CLI does not: it cannot be
+given a `GitTarget`'s `spec.ignoredFiles`, proposes no line, and walks kustomizations on its own.
+[The onboarding CLI design](../design/onboarding-cli-improvements.md) makes the CLI say what the
+operator would say, with the lines a team would add. It is also the tool the check below runs.
+
+## Then: prove adoption on repository examples
 
 Run the onboarding scan and the write path over the
 [Argo CD](../../test/fixtures/layout-corpus/specific-examples/homelab-argocd/README.md) and
@@ -168,7 +175,7 @@ Each item moves toward Helm one step, and each is its own decision.
 - **`planCandidate` has no production caller.** Move it to the tests that use it.
 - **The onboarding scan** (`reachedResourceFilesFrom` in
   [scan_repo.go](../../internal/manifestanalyzer/scan_repo.go)) still walks kustomizations on its
-  own.
+  own: part of [the onboarding CLI](../design/onboarding-cli-improvements.md).
 
 ### Directions
 
