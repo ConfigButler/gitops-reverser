@@ -28,6 +28,9 @@ type RepoGraph interface {
 	// Unknown is what the repository does not tell about the folder at dir, in words a team acts on:
 	// a build that fails, a source the graph cannot read, a reference it cannot resolve.
 	Unknown(dir string) []string
+	// FolderBuilds are the kustomize builds a writer of the folder at dir makes, sorted: what keeping
+	// it in sync reads.
+	FolderBuilds(dir string) []string
 }
 
 // RepoBuild is one kustomize build of the repository.
@@ -104,8 +107,12 @@ type MirrorEvidence struct {
 	Accepted bool
 	// Kustomize says the folder holds a kustomization; Chart that it holds a Helm chart.
 	Kustomize, Chart bool
-	// Unrendered counts the manifests the folder holds that its builds do not render.
+	// Unrendered counts the manifests a kustomization of the folder lists that its builds do not
+	// render, such as one a "$patch: delete" removes: the sweep leaves them alone.
 	Unrendered int
+	// Unlisted counts the manifests in a kustomization's folder that no kustomization lists: no
+	// build renders them, so nothing applies them as they are written.
+	Unlisted int
 	// Outside are the files its builds read outside the folder; ReadsComplete says that is all.
 	Outside       []string
 	ReadsComplete bool
@@ -178,11 +185,20 @@ func kustomizeMirror(m MirrorEvidence, missing, unknown []string) ([]string, []s
 	switch m.Unrendered {
 	case 0:
 	case 1:
-		missing = append(missing, "1 manifest the folder holds is not rendered by its build: the sweep leaves "+
-			"them alone")
+		missing = append(missing, "1 manifest a kustomization lists is not rendered by its build: the sweep "+
+			"leaves it alone")
 	default:
-		missing = append(missing, fmt.Sprintf("%d manifests the folder holds are not rendered by its build: the "+
-			"sweep leaves them alone", m.Unrendered))
+		missing = append(missing, fmt.Sprintf("%d manifests a kustomization lists are not rendered by its build: "+
+			"the sweep leaves them alone", m.Unrendered))
+	}
+	switch m.Unlisted {
+	case 0:
+	case 1:
+		missing = append(missing, "1 manifest in a kustomization's folder is listed by no kustomization: no build "+
+			"renders it")
+	default:
+		missing = append(missing, fmt.Sprintf("%d manifests in a kustomization's folder are listed by no "+
+			"kustomization: no build renders them", m.Unlisted))
 	}
 	if len(m.Outside) > 0 {
 		files := "1 file"
@@ -196,4 +212,32 @@ func kustomizeMirror(m MirrorEvidence, missing, unknown []string) ([]string, []s
 		unknown = append(unknown, "what its build reads is not complete")
 	}
 	return missing, unknown
+}
+
+// KustomizationDirs are the directories whose kustomization a build reads: each build's own, and
+// every base it includes, from the builds' directories and the files they read. A Flux
+// Kustomization saved as kustomization.yaml is read by no build, so its folder is not one.
+func KustomizationDirs(builds, reads []string) map[string]struct{} {
+	out := map[string]struct{}{}
+	for _, b := range builds {
+		out[b] = struct{}{}
+	}
+	for _, f := range reads {
+		if isKustomizationFile(f) {
+			out[slashDir(f)] = struct{}{}
+		}
+	}
+	return out
+}
+
+// UnderKustomization reports a file whose folder, or a folder above it, is one of dirs.
+func UnderKustomization(file string, dirs map[string]struct{}) bool {
+	for dir := slashDir(file); ; dir = slashDir(dir) {
+		if _, ok := dirs[dir]; ok {
+			return true
+		}
+		if dir == "." || dir == "" {
+			return false
+		}
+	}
 }

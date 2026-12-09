@@ -512,7 +512,7 @@ func countFindings(r *CheckReport) findings {
 			n.failedBuilds++
 		}
 	}
-	for _, c := range r.Coverage {
+	for _, c := range distinctObjects(r.Coverage) {
 		switch c.Answer {
 		case CoverageOutside:
 			n.outside++
@@ -522,6 +522,25 @@ func countFindings(r *CheckReport) findings {
 		}
 	}
 	return n
+}
+
+// distinctObjects are the coverage rows of distinct objects: two builds of the folder that render
+// one base render one object of the cluster, and it is counted once.
+func distinctObjects(cov []ManifestCoverage) []ManifestCoverage {
+	seen := map[string]struct{}{}
+	out := make([]ManifestCoverage, 0, len(cov))
+	for _, c := range cov {
+		key := strings.Join([]string{c.APIVersion, c.Kind, c.Namespace, c.Name, string(c.Answer)}, "|")
+		if c.Build == "" {
+			key = fmt.Sprintf("%s|%s#%d", key, c.Path, c.DocumentIndex)
+		}
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, c)
+	}
+	return out
 }
 
 // exitCode is the highest code a finding earns: a configuration error over a folder refusal or a

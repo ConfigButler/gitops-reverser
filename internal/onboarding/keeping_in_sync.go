@@ -3,6 +3,7 @@
 package onboarding
 
 import (
+	"path"
 	"strings"
 
 	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
@@ -79,20 +80,27 @@ func keepingInSync(
 	return out
 }
 
-// mirrorEvidenceOf reads the evidence for the full-mirror rule from the folder's scan and graph.
+// mirrorEvidenceOf reads the evidence for the full-mirror rule from the folder's scan and graph. A
+// folder is a kustomize folder when the writer makes a build of it: a Flux Kustomization saved as
+// kustomization.yaml makes none.
 func mirrorEvidenceOf(store *manifestanalyzer.ManifestStore, cov []ManifestCoverage, accepted bool,
 	fg *folderGraph,
 ) manifestanalyzer.MirrorEvidence {
 	m := manifestanalyzer.MirrorEvidence{
-		Accepted: accepted, Kustomize: len(store.Kustomizations) > 0, Chart: len(store.Charts) > 0 || store.RootChart,
+		Accepted: accepted, Kustomize: len(fg.builds) > 0, Chart: len(store.Charts) > 0 || store.RootChart,
 		Outside: fg.reads.Outside, ReadsComplete: fg.reads.Complete, Failure: fg.failure(),
 		Appliers: fg.applied.Appliers,
 	}
-	if m.Kustomize {
-		for _, c := range cov {
-			if c.NotRendered || (c.Build == "" && c.Generator == "" && !store.ListedByKustomization(c.Path)) {
-				m.Unrendered++
-			}
+	if !m.Kustomize {
+		return m
+	}
+	for _, c := range cov {
+		switch {
+		case c.NotRendered:
+			m.Unrendered++
+		case c.Build == "" && c.Generator == "" && !store.ListedByKustomization(c.Path) &&
+			manifestanalyzer.UnderKustomization(path.Join(fg.folder, c.Path), fg.kustomizationDirs):
+			m.Unlisted++
 		}
 	}
 	return m
@@ -114,7 +122,7 @@ func fullMirror(m manifestanalyzer.MirrorEvidence) Circumstance {
 func everyManifestCovered(cov []ManifestCoverage, types []TypeAnswer, failure string) Circumstance {
 	c := Circumstance{Name: "every manifest is covered, and the rules watch only what you mean"}
 	notCovered, unknown := 0, 0
-	for _, m := range cov {
+	for _, m := range distinctObjects(cov) {
 		switch m.Answer {
 		case CoverageOutside, CoverageNotSelected:
 			notCovered++

@@ -49,6 +49,16 @@ func (g *treeGraph) AppliedBy(string) AppliedBy {
 
 func (g *treeGraph) Unknown(string) []string { return nil }
 
+func (g *treeGraph) FolderBuilds(dir string) []string {
+	var out []string
+	for _, root := range g.RenderRoots() {
+		if pathWithin(root, dir) {
+			out = append(out, root)
+		}
+	}
+	return out
+}
+
 // scanTree is the repository scan of fsys over its treeGraph.
 func scanTree(fsys fs.FS) RepoReport {
 	return scanRepoFS(context.Background(), fsys, newTreeGraph(fsys))

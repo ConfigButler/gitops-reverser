@@ -85,6 +85,9 @@ type folderGraph struct {
 	reads    BuildReads
 	applied  AppliedBy
 	gaps     []string
+	// kustomizationDirs are the directories, slash from the repository root, whose kustomization a
+	// build of the folder reads.
+	kustomizationDirs map[string]struct{}
 }
 
 // renderedObject is one object a build of the folder renders.
@@ -128,7 +131,13 @@ func newFolderGraph(repoRoot, folder string, selfURLs []string, leftOut func(rel
 // readBuilds reads what each build of the folder renders.
 func (fg *folderGraph) readBuilds() {
 	fg.builds = []BuildAnswer{}
-	for _, dir := range fg.g.TargetBuilds(fg.folder) {
+	dirs := fg.g.TargetBuilds(fg.folder)
+	var reads []string
+	for _, dir := range dirs {
+		reads = append(reads, fg.g.Render(dir).Reads.Files...)
+	}
+	fg.kustomizationDirs = manifestanalyzer.KustomizationDirs(dirs, reads)
+	for _, dir := range dirs {
 		objects, err := fg.render(dir)
 		b := BuildAnswer{Dir: dir, Objects: len(objects)}
 		if err != nil {

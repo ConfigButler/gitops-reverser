@@ -3,6 +3,7 @@
 package onboarding
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +12,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
+	"github.com/ConfigButler/gitops-reverser/internal/repograph"
 )
 
 // corpus is a scenario of the layout corpus: its repository, and its configuration files joined
@@ -99,8 +103,9 @@ func TestCheck_KustomizeOverlayIsCoveredAsItRenders(t *testing.T) {
 	assert.Equal(t, CircumstanceMet, r.KeepingInSync.Circumstances[1].Status)
 }
 
-// A document the build does not render is left alone by the sweep, and says so; a file no
-// kustomization lists is applied as written, and keeps the folder from being a full mirror.
+// A document the build does not render is left alone by the sweep, and says so; a file in the
+// kustomization's folder that no kustomization lists is a manifest no build renders. Each keeps the
+// folder from being a full mirror, and the detail tells them apart.
 func TestCheck_DocumentsTheBuildDoesNotRenderAreLeftAlone(t *testing.T) {
 	root := repoWith(t, map[string]string{
 		"apps/shop/kustomization.yaml": `resources: [cm.yaml, gone.yaml]
@@ -126,7 +131,9 @@ patches:
 
 	mirror := r.KeepingInSync.Circumstances[0]
 	assert.Equal(t, CircumstanceMissing, mirror.Status)
-	assert.Contains(t, mirror.Detail, "2 manifests the folder holds are not rendered by its build")
+	assert.Contains(t, mirror.Detail, "1 manifest a kustomization lists is not rendered by its build: the sweep "+
+		"leaves it alone")
+	assert.Contains(t, mirror.Detail, "1 manifest in a kustomization's folder is listed by no kustomization")
 }
 
 // A configMapGenerator's ConfigMaps are covered like any other object, and say which generator
@@ -319,4 +326,120 @@ func TestCheck_IgnoreLineOverAFileABuildReads(t *testing.T) {
 	require.Len(t, r.Builds, 1)
 	assert.Contains(t, r.Builds[0].Error, "an ignored file is never read")
 	assert.Equal(t, CheckFailed, r.FolderChecks.Status, "the writer refuses a folder whose build fails")
+}
+
+// targetAt is gitTarget with its folder at folder.
+func targetAt(folder string) string {
+	return strings.Replace(gitTarget(""), "path: apps/shop", "path: "+folder, 1)
+}
+
+const fluxSync = `apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: flux-system
+  namespace: flux-system
+spec:
+  url: https://example.com/repo.git
+`
+
+// Two Kustomizations apply two subfolders of the folder, and one sets targetNamespace: the
+// coverage of what the other applies stays known.
+func TestCheck_ATransformCoversOnlyWhatItsApplierApplies(t *testing.T) {
+	root := repoWith(t, map[string]string{
+		"clusters/prod/sync.yaml": fluxSync + `---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: shop, namespace: flux-system}
+spec:
+  path: ./apps/shop
+  targetNamespace: other
+  sourceRef: {kind: GitRepository, name: flux-system}
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: web, namespace: flux-system}
+spec:
+  path: ./apps/web
+  sourceRef: {kind: GitRepository, name: flux-system}
+`,
+		"apps/shop/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: settings, namespace: team-a}\n",
+		"apps/web/cm.yaml":  "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: web, namespace: team-a}\n",
+	})
+	r := check(t, root, targetAt("apps")+watchRuleYAML("    - resources: [configmaps]\n"),
+		func(o *CheckOptions) { o.SelfURLs = []string{"https://example.com/repo.git"} })
+
+	shop := coverageOf(t, r, "ConfigMap", "settings")
+	assert.Equal(t, CoverageUnknown, shop.Answer)
+	assert.Contains(t, shop.Reason, "targetNamespace")
+	web := coverageOf(t, r, "ConfigMap", "web")
+	assert.Equal(t, CoverageSelected, web.Answer, "%+v", web)
+}
+
+// check and scan-repo answer whether one folder can be a full mirror alike: both read every build a
+// writer of the folder makes, a nested one that reads a base outside it included.
+func TestCheck_AndScanRepoAgreeOnAFullMirror(t *testing.T) {
+	root := repoWith(t, map[string]string{
+		"base/kustomization.yaml":       "resources: [s.yaml]\n",
+		"base/s.yaml":                   "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: other, namespace: team-a}\n",
+		"envs/a.yaml":                   "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: settings, namespace: team-a}\n",
+		"envs/prod/kustomization.yaml":  "resources: [../../base]\n",
+		"apps/kustomization.yaml":       "resources: [cm.yaml]\n",
+		"apps/cm.yaml":                  "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: cm, namespace: team-a}\n",
+		"apps/extra/kustomization.yaml": "resources: [../../base]\n",
+	})
+	scan, err := repograph.ScanRepo(context.Background(), root, nil)
+	require.NoError(t, err)
+	for _, folder := range []string{"envs", "apps"} {
+		r := check(t, root, targetAt(folder)+watchRuleYAML("    - resources: [configmaps]\n"))
+		var scanned *manifestanalyzer.RepoCandidate
+		for i := range scan.Candidates {
+			if scan.Candidates[i].Path == folder {
+				scanned = &scan.Candidates[i]
+			}
+		}
+		require.NotNil(t, scanned, "scan-repo lists %s", folder)
+		mirror := r.KeepingInSync.Circumstances[0]
+		assert.Equal(t, CircumstanceMissing, mirror.Status, "check of %s: %s", folder, mirror.Detail)
+		assert.Equal(t, manifestanalyzer.MirrorNo, scanned.Mirror.Answer, "scan-repo of %s: %s", folder,
+			scanned.Mirror.Detail)
+		assert.Contains(t, scanned.Mirror.Detail, "outside the folder")
+	}
+}
+
+// Two overlays of the folder render one base: its object is one object of the cluster, and the
+// counts say one, not two. The text names the build of each row.
+func TestCheck_ABaseTwoBuildsRenderIsCountedOnce(t *testing.T) {
+	root := repoWith(t, map[string]string{
+		"apps/base/kustomization.yaml":    "resources: [cm.yaml]\n",
+		"apps/base/cm.yaml":               "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: settings, namespace: team-a}\n",
+		"apps/prod/kustomization.yaml":    "resources: [../base]\n",
+		"apps/staging/kustomization.yaml": "resources: [../base]\n",
+	})
+	r := check(t, root, targetAt("apps")+watchRuleYAML("    - resources: [secrets]\n"))
+	require.Len(t, r.Coverage, 2, "one row per build")
+	for _, c := range r.Checks {
+		if c.Name == "coverage" {
+			assert.Equal(t, "1 manifest is outside every rule", c.Detail)
+		}
+	}
+	assert.Contains(t, r.KeepingInSync.Circumstances[1].Detail, "1 manifest is outside")
+}
+
+// A Flux Kustomization saved as kustomization.yaml makes no build: the folder is not a kustomize
+// folder, and no manifest of it is said to go unrendered.
+func TestCheck_AFluxKustomizationInKustomizationYAMLMakesNoBuild(t *testing.T) {
+	root := repoWith(t, map[string]string{
+		"apps/shop/kustomization.yaml": `apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: shop, namespace: flux-system}
+spec:
+  path: ./apps/other
+  sourceRef: {kind: GitRepository, name: flux-system}
+`,
+		"apps/shop/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: settings, namespace: team-a}\n",
+	})
+	r := check(t, root, gitTarget("")+watchRuleYAML("    - resources: [configmaps]\n"))
+	assert.Empty(t, r.Builds)
+	assert.NotContains(t, r.KeepingInSync.Circumstances[0].Detail, "not rendered")
+	assert.NotContains(t, r.KeepingInSync.Circumstances[0].Detail, "listed by no kustomization")
 }

@@ -142,9 +142,9 @@ func (in coverageInput) renderedAnswer(o renderedObject, declared string) Manife
 
 // underTransforms makes unknown the coverage of every object of the folder an applier of it
 // transforms in a way that can change its namespace, name or labels: the cluster holds the object
-// as the transform makes it, and which rule covers that is not the answer for the labels in Git.
+// as the transform makes it, and which rule covers that is not the answer for the labels in Git. An
+// applier whose path lies inside the folder transforms only what lies under that path.
 func (in coverageInput) underTransforms(out []ManifestCoverage) {
-	var reasons []string
 	for _, a := range in.graph.applied.Appliers {
 		if !a.ChangesCoverage {
 			continue
@@ -153,20 +153,47 @@ func (in coverageInput) underTransforms(out []ManifestCoverage) {
 		if a.Applies == ApplierMayApply {
 			verb = "may apply the folder"
 		}
-		reasons = append(reasons, fmt.Sprintf("%s %s and sets %s", a.Name, verb, strings.Join(a.Transforms, ", ")))
-	}
-	if len(reasons) == 0 {
-		return
-	}
-	reason := strings.Join(reasons, "; ") + ": the cluster holds the object as that makes it, so which rule " +
-		"covers it there is unknown"
-	for i := range out {
-		if out[i].NotRendered {
-			continue
+		reason := fmt.Sprintf("%s %s and sets %s: the cluster holds the object as that makes it, so which "+
+			"rule covers it there is unknown", a.Name, verb, strings.Join(a.Transforms, ", "))
+		for i := range out {
+			if out[i].NotRendered || !appliesTo(a, in.rowLocation(out[i])) {
+				continue
+			}
+			if out[i].Answer == CoverageUnknown && out[i].Reason != "" &&
+				!strings.Contains(out[i].Reason, "the cluster holds the object as that makes it") {
+				continue // unknown already, for a reason of its own
+			}
+			if out[i].Answer == CoverageUnknown && out[i].Reason != "" {
+				out[i].Reason += "; " + reason
+				continue
+			}
+			out[i].Answer, out[i].Reason = CoverageUnknown, reason
+			out[i].Effect, out[i].PruneSensitive = "", false
 		}
-		out[i].Answer, out[i].Reason = CoverageUnknown, reason
-		out[i].Effect, out[i].PruneSensitive = "", false
 	}
+}
+
+// rowLocation is where a coverage row's object comes from, a slash path from the repository root:
+// the build that renders it, or its file.
+func (in coverageInput) rowLocation(c ManifestCoverage) string {
+	if c.Build != "" {
+		return c.Build
+	}
+	return path.Join(in.graph.folder, c.Path)
+}
+
+// appliesTo reports whether an applier applies what lies at location: its path holds it, or the
+// applier names no path, so it may apply anything of the folder.
+func appliesTo(a ApplierAnswer, location string) bool {
+	if len(a.Paths) == 0 {
+		return true
+	}
+	for _, p := range a.Paths {
+		if within(location, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // answer decides one manifest.

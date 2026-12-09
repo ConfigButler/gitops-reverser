@@ -66,7 +66,7 @@ func (r *Repo) AppliedBy(folder string) manifestanalyzer.AppliedBy {
 	sort.Strings(deployers)
 	drawn := map[string]bool{}
 	for _, dep := range append(append([]string(nil), applying...), deployers...) {
-		drawn[r.DeployerName(dep)] = true
+		drawn[r.deployerKey(dep)] = true
 	}
 	for _, dep := range deployers {
 		obj := r.g.DeployerObject(dep)
@@ -86,7 +86,7 @@ func (r *Repo) AppliedBy(folder string) manifestanalyzer.AppliedBy {
 	// source the graph cannot tie to this repository, so neither can it. Its path still says which
 	// folders it may apply.
 	for _, d := range r.declaredAppliers() {
-		if drawn[d.name] || !pathsMeet(deployerPaths(d.obj), folder) {
+		if drawn[d.key] || !pathsMeet(deployerPaths(d.obj), folder) {
 			continue
 		}
 		a := manifestanalyzer.ApplierAnswer{
@@ -104,7 +104,29 @@ func (r *Repo) AppliedBy(folder string) manifestanalyzer.AppliedBy {
 // declares, named as DeployerName names a deployer.
 type declaredApplier struct {
 	name string
-	obj  *unstructured.Unstructured
+	// key is the file that declares it, its kind and its name: what a drawn deployer is matched by,
+	// since a parent may fill in its namespace.
+	key string
+	obj *unstructured.Unstructured
+}
+
+// applierKey names an applier by the file that declares it, its kind and its name.
+func applierKey(file, kind, name string) string { return file + "|" + kind + "|" + name }
+
+// deployerKey is the applierKey of a deployer the graph draws: the file of the document that
+// produces it, "" when none does.
+func (r *Repo) deployerKey(dep string) string {
+	obj := r.g.DeployerObject(dep)
+	if obj == nil {
+		return ""
+	}
+	for _, n := range r.g.Sources(dep, depgraph.EdgeProduces) {
+		if key, ok := strings.CutPrefix(n, string(depgraph.KindDocument)+":"); ok {
+			file, _, _ := strings.Cut(key, "#")
+			return applierKey(file, obj.GetKind(), obj.GetName())
+		}
+	}
+	return ""
 }
 
 // declaredAppliers are the Flux Kustomizations and Argo CD Applications the documents of the
@@ -130,6 +152,7 @@ func (r *Repo) declaredAppliers() []declaredApplier {
 			r.declared = append(r.declared, declaredApplier{
 				name: fmt.Sprintf("%s %s (declared at %s)", obj.GetKind(),
 					qualifiedName(obj.GetNamespace(), obj.GetName()), f.Path),
+				key: applierKey(f.Path, obj.GetKind(), obj.GetName()),
 				obj: &obj,
 			})
 		}
@@ -242,6 +265,9 @@ func deployerPaths(obj *unstructured.Unstructured) []string {
 	switch obj.GetKind() {
 	case "Kustomization":
 		p, _, _ := unstructured.NestedString(obj.Object, "spec", "path")
+		if strings.TrimSpace(p) == "" {
+			p = "." // Flux applies the source's root when spec.path is omitted
+		}
 		add(p)
 	case "Application":
 		p, _, _ := unstructured.NestedString(obj.Object, "spec", "source", "path")
@@ -308,7 +334,7 @@ func fluxTransformsOf(obj *unstructured.Unstructured) ([]string, bool) {
 	coverage := false
 	for _, t := range fluxTransforms() {
 		v, found, _ := unstructured.NestedFieldNoCopy(obj.Object, "spec", t.field)
-		if !found || v == nil || v == "" {
+		if !found || emptyValue(v) {
 			continue
 		}
 		name := "spec." + t.field
@@ -328,20 +354,36 @@ func argoTransformsOf(obj *unstructured.Unstructured) ([]string, bool) {
 	coverage := false
 	for _, src := range applicationSources(obj) {
 		for _, field := range []string{"helm", "plugin", "directory"} {
-			if _, ok := src.spec[field]; ok {
+			if v, ok := src.spec[field]; ok && !emptyValue(v) {
 				out = append(out, src.field+"."+field)
 				coverage = coverage || field != "directory"
 			}
 		}
 		kustomize, _ := src.spec["kustomize"].(map[string]any)
 		for _, key := range sortedMapKeys(kustomize) {
-			if key != "version" {
+			if key != "version" && !emptyValue(kustomize[key]) {
 				out = append(out, src.field+".kustomize."+key)
 				coverage = coverage || argoKustomizeChangesCoverage(key)
 			}
 		}
 	}
 	return out, coverage
+}
+
+// emptyValue reports a field set to nothing: null, "", [] or {}. It transforms nothing.
+func emptyValue(v any) bool {
+	switch t := v.(type) {
+	case nil:
+		return true
+	case string:
+		return t == ""
+	case []any:
+		return len(t) == 0
+	case map[string]any:
+		return len(t) == 0
+	default:
+		return false
+	}
 }
 
 // applicationSource is one source of an Argo CD Application, with the field that holds it.
