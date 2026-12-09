@@ -132,9 +132,12 @@ the configuration by hand. Before applying it, it wants to know where it stands.
 A useful answer checks the configuration the team will apply, and says:
 
 - what each exclusion matches now, including one that matches nothing;
-- for each manifest, what happens to it: mirrored; excluded by how the team narrowed what it
-  watches, and so removed in a folder kept in sync; or outside everything it watches, and so left
-  untouched, never updated; or not known yet;
+- for each manifest, what is set to happen to it: mirrored; excluded by how the team narrowed what
+  it watches, and so at risk of removal in a folder kept in sync, which only the cluster's own
+  copy of the object can settle; or outside everything it watches, and so left untouched, never
+  updated; or not known yet;
+- each configuration error, as an error: a setting the cluster would refuse is not an open
+  question;
 - whether the folder passes the checks the repository allows, for this version of it;
 - what is left: each remaining blocker with its fix, what the repository could not tell, and the
   checks only the cluster can make.

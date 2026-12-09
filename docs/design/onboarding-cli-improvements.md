@@ -100,19 +100,29 @@ exists to prevent.
 
 ## Coverage: three answers
 
-For each manifest in the folder, and each object the folder renders, `check` answers which of
-three things a resync does with it:
+For each manifest in the folder, and each object the folder renders, `check` answers which rule,
+if any, covers it:
 
 | Answer | Under `OnEvent` | Under `Always` |
 | --- | --- | --- |
-| **Selected:** a rule watches its type and namespace, and its selector matches | Mirrored | Mirrored, and removed when its object is gone |
-| **Excluded by a selector:** a rule watches its type and namespace, and its selector does not match | Kept | **Removed at the next resync** |
+| **In a watched collection, labels match:** a rule watches its type and namespace, and the manifest's labels match its selector | Mirrored | Mirrored; its document may be removed when the live object is gone |
+| **In a watched collection, labels do not match:** a rule watches its type and namespace, and the manifest's labels do not match its selector | Kept | Its document may be removed, if the live object is not in the selected collection |
 | **Outside every rule:** no rule watches its type, or its namespace | Kept, never updated | Kept, never updated |
 
-A fourth answer covers what the CLI cannot decide: **unknown**, when a kind has no resource name,
-a manifest has no namespace and its folder sets none, or a selector does not parse. Narrowing what
-a team watches moves manifests from the first row to the second, so `check` shows that move on
-every run, and under `Always` names it as removals.
+**Offline, coverage is a fact about labels in Git, not about the sync.** The operator selects
+by the live object's labels, which can differ from the manifest's: a manifest labeled
+`team: billing` whose live object says `team: shop` is selected by a `team=shop` rule, and its
+document stays. So offline `check` says "may be removed", and only an estimate from a complete
+live snapshot gives the action. Rule coverage alone never decides it either: the sweep leaves a
+document the folder does not render, or whose object another applier owns, alone, and `check` says
+so per manifest.
+
+A fourth answer covers missing evidence: **unknown**, when a kind has no resource name from the
+sources the run has, or a manifest has no namespace and its folder sets none. A configuration error
+is not unknown: a selector that does not parse refuses the whole rule in the cluster, and fails
+`check` as invalid configuration. Narrowing what a team watches moves manifests from the first row
+to the second, so `check` shows that move on every run, and under `Always` names the documents
+that may go.
 
 ## The front door: a guided setup
 
@@ -184,7 +194,9 @@ The rules it keeps:
   reading, never chooses `Always`: it takes `spec.prune.mode` from `--prune`, and without it
   leaves the field out.
 - **Rescan before writing.** The folder is scanned again with the accepted exclusions and the chosen
-  rules, and the result is shown before the file is written.
+  rules, and the result is shown before the file is written. If it changes a finding the pruning
+  answer rested on, the changed findings are shown and an `Always` answer is asked again before
+  saving.
 - **Scriptable.** Every question has a flag, the conversation ends by printing the shell-quoted
   command that gives the same answers, output destination included, and without a terminal there
   is no conversation: the subcommand behaves as `new-target`, and a missing answer is an error
@@ -323,7 +335,8 @@ different things:
 | Answer | From | Establishes |
 | --- | --- | --- |
 | **Known name** | a CRD the repository holds (`spec.names.plural`, scope), or a built-in table of the standard types recorded from a plain API server's discovery | the plural and the scope; nothing about the connected cluster |
-| **Served** | the cluster's discovery (`--kubeconfig`), or a discovery dump from `--mode discovery` (`--api-resources FILE`) | the cluster serves it, with these verbs |
+| **Served** | the cluster's discovery (`--kubeconfig`) | the connected cluster serves it, with these verbs, now |
+| **Served when captured** | a discovery dump from `--mode discovery` (`--api-resources FILE`) | the cluster it came from served it, when the dump was taken; nothing about another cluster, or now |
 | **Not served** | the same discovery, complete for that group | the cluster does not serve it: a rule for it fails until its CRD is installed |
 | **Unknown** | discovery failed for its group, or no source names it | nothing: the kind is reported, never guessed |
 
@@ -392,9 +405,13 @@ version is an **object-level estimate**, and says so:
   under `OnEvent` shows no inferred removal, so it says nothing about switching.
 - **Removals and changes are by file**, since they touch documents the folder already holds.
   **Additions are by object**, since where a new object lands is placement, decided at write time.
-- **It applies the sweep's scope**: per collection, the selector, and only what the folder renders.
-  Objects another applier owns, which the operator's sweep leaves alone, are listed as not decided
-  by the estimate until the operation the writer runs is shared with it.
+- **It applies the sweep as the operator does.** The selector filters the live objects listed,
+  the desired set; it never filters which documents the sweep may remove, or a document the
+  selector excludes would wrongly survive. The sweep's scope is the collection and what the folder
+  renders. Objects another applier owns, which the operator's sweep leaves alone, are listed as not
+  decided by the estimate until the operation the writer runs is shared with it, and stay
+  undecided in the pruning advice too: the circumstance "removals reviewed" is not met while any
+  removal is undecided.
 - **Every list is complete, or the estimate is not given.** A failed or interrupted list, or a page
   that does not come, makes the estimate "incomplete" for that collection, never an empty desired
   set that reads as deletions.
@@ -407,11 +424,11 @@ output says so.
 
 | Finding | Exit |
 | --- | --- |
-| The file does not parse, holds no `GitTarget`, or a field the API refuses | fails (2) |
+| The file does not parse, holds no `GitTarget` or more than one, or holds a configuration error the API or the operator refuses: a field the schema rejects, a selector that does not parse, a `WatchRule` naming another `GitTarget` | fails (2) |
 | A refusal remains in the folder checks | fails (1) |
 | A kind is unknown, or a manifest is outside every rule or of unknown coverage | fails (1) under `--strict`; advice otherwise |
 | `--kubeconfig` was given and a list or discovery failed | fails (2): a check the person asked for did not run |
-| Run offline | passes; the cluster checks are listed as not performed |
+| Run offline | not a failure in itself: the cluster checks are listed as not performed, and every other row still applies |
 | A circumstance for keeping in sync is missing | advice; a warning when the file sets `Always` |
 
 The JSON and YAML reports carry each check with its status: `passed`, `failed`, `not performed`
@@ -473,19 +490,33 @@ or `unknown`. `scan-folder` keeps its exit codes for the tools that run it.
   progress and explanations go to stderr. `NO_COLOR` and a terminal without color get plain text.
   Without a terminal on stdin, nothing is asked.
 - **Tests.** The decisions are tested in the operations, without a terminal. A few tests drive the
-  guided setup in accessible mode for navigation, cancellation and redirected output.
+  guided setup in accessible mode for navigation, cancellation and redirected output, and one small
+  test drives the normal interactive path, since accessible mode does not exercise a select's
+  keyboard navigation.
 
 ## Order of work
 
 One pull request, one commit per part, each with its tests:
 
 1. The docs sweep, the use cases and this design.
-2. A basic offline `check`, on the scanner alone: `--gittarget`, `--ignore`, each file's effective
-   answer, coverage of the folder's own documents, the folder checks, the exit contract, and
-   `WriterAllowlist` everywhere, in the CLI and `pkg/manifestanalyzer`. Coverage of what a
-   kustomize build renders is "unknown" until part 3.
-3. The graph and the type resolution: rendered objects, readers, appliers, mirror fitness,
-   uncertainty, and resource names with their sources. The largest part.
+2. A basic offline `check`, on the scanner alone, as `--mode check` until part 6 brings the
+   subcommands. Coverage needs kind-to-resource names, so the part brings the offline half of type
+   resolution: the built-in table and the CRDs the repository holds, each answer with its source.
+   A kind neither names is unknown; nothing is pluralized by guess. Coverage of what a kustomize
+   build renders is unknown until part 3. The part is done when:
+   - it parses one `GitTarget` and the `WatchRule`s that name it, and refuses a file with more than
+     one `GitTarget`;
+   - it fails on every configuration error it can decide locally, a selector that does not parse
+     among them, whatever `--strict` says;
+   - it applies the file's lines, then `--ignore`, and reports each file's effective answer;
+   - it runs the folder checks with `WriterAllowlist`, in the CLI and `pkg/manifestanalyzer`;
+   - it reports coverage with the names it has, and names the evidence it lacks;
+   - `scan-folder` and `scan-repo` behave as before for the tools that run them;
+   - tests cover a selector that does not parse, Git labels that differ from what the live object
+     may carry, ignore precedence (negations, defaults, inputs, never-ignorable files), an
+     unresolved kind, and which exit code wins when several findings apply.
+3. The graph and the rest of the type resolution: rendered objects, readers, appliers, mirror
+   fitness, uncertainty, and the served answers' groundwork. The largest part.
 4. `new-target`: the two outcomes, the rules with their scope, the suggestions with their reasons
    and matches, the rescan, the next steps.
 5. The cluster: `--kubeconfig` and `--api-resources`, served answers, and the estimate.
