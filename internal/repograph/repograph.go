@@ -137,28 +137,41 @@ func (r *Repo) declaredAppliers() []declaredApplier {
 	}
 	r.read = true
 	for _, f := range r.g.Files() {
-		if ext := path.Ext(f.Path); ext != ".yaml" && ext != ".yml" {
+		if ext := path.Ext(f.Path); ext != ".yaml" && ext != ".yml" && ext != ".json" {
 			continue
 		}
-		for i := 0; ; i++ {
-			body, ok := manifestedit.DocumentBody(f.Content, i)
-			if !ok {
-				break
-			}
-			var obj unstructured.Unstructured
-			if yaml.Unmarshal(body, &obj.Object) != nil || obj.Object == nil || !isApplierKind(&obj) {
+		for _, o := range declaredObjects(f.Content) {
+			if !isApplierKind(o) {
 				continue
 			}
 			r.declared = append(r.declared, declaredApplier{
-				name: fmt.Sprintf("%s %s (declared at %s)", obj.GetKind(),
-					qualifiedName(obj.GetNamespace(), obj.GetName()), f.Path),
-				key: applierKey(f.Path, obj.GetKind(), obj.GetName()),
-				obj: &obj,
+				name: fmt.Sprintf("%s %s (declared at %s)", o.GetKind(),
+					qualifiedName(o.GetNamespace(), o.GetName()), f.Path),
+				key: applierKey(f.Path, o.GetKind(), o.GetName()),
+				obj: o,
 			})
 		}
 	}
 	sort.Slice(r.declared, func(i, j int) bool { return r.declared[i].name < r.declared[j].name })
 	return r.declared
+}
+
+// declaredObjects are the objects a file declares: each document, and each item of a list in place of
+// the list, as the graph reads them. The file is split once.
+func declaredObjects(content []byte) []*unstructured.Unstructured {
+	var out []*unstructured.Unstructured
+	for _, body := range manifestedit.DocumentBodies(content) {
+		obj := &unstructured.Unstructured{}
+		if yaml.Unmarshal(body, &obj.Object) != nil || obj.Object == nil {
+			continue
+		}
+		if items, isList := depgraph.ListItems(obj); isList {
+			out = append(out, items...)
+			continue
+		}
+		out = append(out, obj)
+	}
+	return out
 }
 
 // isApplierKind reports a Flux Kustomization or an Argo CD Application: an object that applies a
@@ -437,8 +450,9 @@ func (r *Repo) Unknown(folder string, failures []BuildFailure, buildGaps []depgr
 		}
 	}
 	for _, gap := range gaps {
-		if r.g.Kind(gap.Node) == depgraph.KindDeployer && listed[r.DeployerName(gap.Node)] {
-			continue
+		if r.g.Kind(gap.Node) == depgraph.KindDeployer && listed[r.DeployerName(gap.Node)] &&
+			strings.Contains(gap.Reason, unboundSourceGap) {
+			continue // the applier's "may apply" answer says it
 		}
 		if file, unread := strings.CutSuffix(gap.Reason, ": "+depgraph.UnreadFileReason); unread &&
 			Within(file, folder) {
@@ -452,6 +466,10 @@ func (r *Repo) Unknown(folder string, failures []BuildFailure, buildGaps []depgr
 	}
 	return out
 }
+
+// unboundSourceGap is how the graph words a deployer whose source it cannot tie to this repository:
+// the gap an applier's "may apply" answer explains.
+const unboundSourceGap = "is not one of this tree's URLs"
 
 // reached is every node the folder's files reach: what they become, and the Flux and Argo CD objects
 // that declare or apply it. The walk stops at such an object, but for the output it materialises

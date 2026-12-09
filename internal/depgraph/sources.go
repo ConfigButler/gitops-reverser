@@ -135,6 +135,12 @@ func parseDocuments(p string, content []byte) []sourceDoc {
 // listIndexStride spaces the positions of a list's items apart from the next document's.
 const listIndexStride = 1 << 16
 
+// ListItems are the items an applier makes of a list, nested lists expanded; isList is false for an
+// object that is not one.
+func ListItems(obj *unstructured.Unstructured) ([]*unstructured.Unstructured, bool) {
+	return listItems(obj)
+}
+
 // listItems is what an applier makes of a list: kustomize, and so Flux, and Argo CD each apply the
 // items of a kind ending in "List" that holds an items array, never the list itself, and a list
 // among the items is expanded the same way (inlineAnyEmbeddedLists in kustomize's resource factory).

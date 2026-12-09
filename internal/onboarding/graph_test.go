@@ -131,9 +131,9 @@ patches:
 
 	mirror := r.KeepingInSync.Circumstances[0]
 	assert.Equal(t, CircumstanceMissing, mirror.Status)
-	assert.Contains(t, mirror.Detail, "1 manifest a kustomization lists is not rendered by its build: the sweep "+
+	assert.Contains(t, mirror.Detail, "1 manifest the folder's builds read is not rendered by them: the sweep "+
 		"leaves it alone")
-	assert.Contains(t, mirror.Detail, "1 manifest in a kustomization's folder is listed by no kustomization")
+	assert.Contains(t, mirror.Detail, "1 manifest in a kustomization's folder is not read by the folder's builds")
 }
 
 // A configMapGenerator's ConfigMaps are covered like any other object, and say which generator
@@ -441,5 +441,44 @@ spec:
 	r := check(t, root, gitTarget("")+watchRuleYAML("    - resources: [configmaps]\n"))
 	assert.Empty(t, r.Builds)
 	assert.NotContains(t, r.KeepingInSync.Circumstances[0].Detail, "not rendered")
-	assert.NotContains(t, r.KeepingInSync.Circumstances[0].Detail, "listed by no kustomization")
+	assert.NotContains(t, r.KeepingInSync.Circumstances[0].Detail, "not read by the folder's builds")
+}
+
+// In a namespace-free folder, the applier gives a namespace-less object a build renders its
+// namespace: the folder's declared namespace is for the documents no kustomization governs, so
+// the object's coverage is unknown, not selected in that namespace.
+func TestCheck_ANamespaceLessRenderedObjectIsTheAppliersToPlace(t *testing.T) {
+	root := repoWith(t, map[string]string{
+		"apps/shop/kustomization.yaml": "resources: [cm.yaml]\n",
+		"apps/shop/cm.yaml":            "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: settings}\n",
+	})
+	r := check(t, root, gitTarget("  serializeNamespace: false\n")+watchRuleYAML(configMapRule))
+	c := coverageOf(t, r, "ConfigMap", "settings")
+	assert.Equal(t, CoverageUnknown, c.Answer, "%+v", c)
+	assert.Contains(t, c.Reason, "the applier decides it")
+}
+
+// A file holding a List and a document a patch deletes: the List's items render, and the deleted
+// document keeps a row of its own, as not rendered.
+func TestCheck_ADeletedDocumentBesideAListKeepsItsRow(t *testing.T) {
+	root := repoWith(t, map[string]string{
+		"apps/shop/kustomization.yaml": "resources: [resources.yaml]\npatches:\n  - path: delete-gone.yaml\n",
+		"apps/shop/resources.yaml": `apiVersion: v1
+kind: ConfigMapList
+items:
+  - apiVersion: v1
+    kind: ConfigMap
+    metadata: {name: kept, namespace: team-a}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: gone, namespace: team-a}
+`,
+		"apps/shop/delete-gone.yaml": "$patch: delete\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: gone, namespace: team-a}\n",
+	})
+	r := check(t, root, gitTarget("")+watchRuleYAML(configMapRule))
+	gone := coverageOf(t, r, "ConfigMap", "gone")
+	assert.True(t, gone.NotRendered, "%+v", gone)
+	kept := coverageOf(t, r, "ConfigMap", "kept")
+	assert.Equal(t, "apps/shop", kept.Build)
 }

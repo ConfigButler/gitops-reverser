@@ -280,6 +280,31 @@ spec:
 	}
 }
 
+// TestScanRepo_AManifestOnlyAnotherFolderListsIsNotThisFolders: app's kustomization lists live.yaml;
+// a kustomization elsewhere lists app's parked.yaml. app's own build renders no object of parked.yaml,
+// so app cannot be a full mirror, whatever the other folder lists.
+func TestScanRepo_AManifestOnlyAnotherFolderListsIsNotThisFolders(t *testing.T) {
+	cm := func(name string) []byte {
+		return []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: " + name + "\n  namespace: demo\n")
+	}
+	rep := scanMapFS(t, fstest.MapFS{
+		"app/kustomization.yaml":   {Data: []byte("resources: [live.yaml]\n")},
+		"app/live.yaml":            {Data: cm("live")},
+		"app/parked.yaml":          {Data: cm("parked")},
+		"other/kustomization.yaml": {Data: []byte("resources: [../app/parked.yaml]\n")},
+	})
+	for _, c := range rep.Candidates {
+		if c.Path != "app" {
+			continue
+		}
+		if c.Mirror.Answer != ma.MirrorNo || !strings.Contains(c.Mirror.Detail, "not read by the folder's builds") {
+			t.Fatalf("app: want mirror no for its unlisted manifest, got %+v", c.Mirror)
+		}
+		return
+	}
+	t.Fatalf("app is not a candidate: %+v", rep.Candidates)
+}
+
 // TestScanRepo_ReferencedValuesFileAccepted is the positive counterpart to
 // plain-nonkrm: the same shape (a plain folder holding a non-KRM values.yaml) is ADOPTED
 // once an Argo CD Application names the values file through helm.valueFiles. The values

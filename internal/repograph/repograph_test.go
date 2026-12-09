@@ -232,3 +232,63 @@ spec:
 	assert.Empty(t, got.Appliers[0].Transforms)
 	assert.False(t, got.Appliers[0].ChangesCoverage)
 }
+
+// A Kustomization declared in JSON, or as an item of a List, is declared as surely as one in YAML: run
+// without --self-url, it may apply its folder.
+func TestAppliedBy_DeclarationsInJSONAndInListsMayApply(t *testing.T) {
+	root := repoWith(t, map[string]string{
+		"clusters/prod/kustomization.yaml": "resources: [source.yaml, apps.json, list.yaml]\n",
+		"clusters/prod/source.yaml":        fluxSource,
+		"clusters/prod/apps.json": `{"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
+ "metadata": {"name": "shop", "namespace": "flux-system"},
+ "spec": {"path": "./apps/shop", "sourceRef": {"kind": "GitRepository", "name": "flux-system"}}}
+`,
+		"clusters/prod/list.yaml": `apiVersion: v1
+kind: List
+items:
+  - apiVersion: kustomize.toolkit.fluxcd.io/v1
+    kind: Kustomization
+    metadata: {name: web, namespace: flux-system}
+    spec:
+      path: ./apps/web
+      sourceRef: {kind: GitRepository, name: flux-system}
+`,
+		"apps/shop/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: shop, namespace: shop}\n",
+		"apps/web/cm.yaml":  "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: web, namespace: web}\n",
+	})
+	repo, err := Open(root, nil, nil)
+	require.NoError(t, err)
+	for folder, name := range map[string]string{
+		"apps/shop": "Kustomization flux-system/shop (declared at clusters/prod/apps.json)",
+		"apps/web":  "Kustomization flux-system/web (declared at clusters/prod/list.yaml)",
+	} {
+		got := repo.AppliedBy(folder)
+		require.Len(t, got.Appliers, 1, "%s: %+v", folder, got.Appliers)
+		assert.Equal(t, name, got.Appliers[0].Name)
+		assert.Equal(t, manifestanalyzer.ApplierMayApply, got.Appliers[0].Applies)
+	}
+}
+
+// A source that filters the files it serves is a gap the applier's answer does not explain: it stays
+// in what the repository does not tell.
+func TestUnknown_ASourceFilterOfAListedApplierStays(t *testing.T) {
+	root := repoWith(t, map[string]string{
+		"clusters/prod/sync.yaml": fluxSource + `  ignore: "/scripts"
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: shop, namespace: flux-system}
+spec:
+  path: ./apps/shop
+  sourceRef: {kind: GitRepository, name: flux-system}
+`,
+		"apps/shop/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: shop, namespace: shop}\n",
+	})
+	repo, err := Open(root, []string{selfURL}, nil)
+	require.NoError(t, err)
+	applied := repo.AppliedBy("apps/shop")
+	require.Len(t, applied.Appliers, 1)
+	unknown := repo.Unknown("apps/shop", nil, nil, applied)
+	require.NotEmpty(t, unknown)
+	assert.Contains(t, unknown[0], "filters the files it serves")
+}

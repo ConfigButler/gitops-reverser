@@ -450,7 +450,13 @@ func describeCandidate(c *RepoCandidate, graph RepoGraph, store *ManifestStore, 
 		evidence.ReadsComplete = evidence.ReadsComplete && b.ReadsComplete
 	}
 	evidence.Outside = sortedKeysOf(outside)
-	evidence.Unrendered, evidence.Unlisted = unrenderedUnder(store, c.Path, objects, KustomizationDirs(builds, reads))
+	evidence.Unrendered, evidence.Unlisted = unrenderedUnder(
+		store,
+		c.Path,
+		objects,
+		reads,
+		KustomizationDirs(builds, reads),
+	)
 	c.Mirror = FullMirror(evidence)
 }
 
@@ -464,12 +470,16 @@ func holdsChart(store *ManifestStore, dir string) bool {
 	return false
 }
 
-// unrenderedUnder counts the managed documents under dir that a kustomization lists and no object of
-// the builds comes from, and those in a folder a build reads the kustomization of that no
-// kustomization lists.
-func unrenderedUnder(store *ManifestStore, dir string, objects []RenderedEvidence,
+// unrenderedUnder counts the managed documents under dir that the folder's builds read and render no
+// object from, and those in a folder a build reads the kustomization of that the builds do not read.
+// What a kustomization elsewhere in the repository lists says nothing of this folder's builds.
+func unrenderedUnder(store *ManifestStore, dir string, objects []RenderedEvidence, reads []string,
 	kustomizationDirs map[string]struct{},
 ) (int, int) {
+	read := make(map[string]struct{}, len(reads))
+	for _, f := range reads {
+		read[f] = struct{}{}
+	}
 	rendered := map[string]struct{}{}
 	for _, o := range objects {
 		if o.OriginPath != "" {
@@ -484,8 +494,9 @@ func unrenderedUnder(store *ManifestStore, dir string, objects []RenderedEvidenc
 		if _, ok := rendered[filePath]; ok {
 			continue
 		}
+		_, listed := read[filePath]
 		switch {
-		case store.ListedByKustomization(filePath):
+		case listed:
 			unrendered += len(fm.Documents)
 		case UnderKustomization(filePath, kustomizationDirs):
 			unlisted += len(fm.Documents)

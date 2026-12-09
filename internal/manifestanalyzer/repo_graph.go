@@ -107,11 +107,11 @@ type MirrorEvidence struct {
 	Accepted bool
 	// Kustomize says the folder holds a kustomization; Chart that it holds a Helm chart.
 	Kustomize, Chart bool
-	// Unrendered counts the manifests a kustomization of the folder lists that its builds do not
-	// render, such as one a "$patch: delete" removes: the sweep leaves them alone.
+	// Unrendered counts the manifests the folder's builds read and do not render, such as one a
+	// "$patch: delete" removes: the sweep leaves them alone.
 	Unrendered int
-	// Unlisted counts the manifests in a kustomization's folder that no kustomization lists: no
-	// build renders them, so nothing applies them as they are written.
+	// Unlisted counts the manifests in a kustomization's folder that the folder's builds do not read:
+	// none of them renders them, whatever a kustomization elsewhere lists.
 	Unlisted int
 	// Outside are the files its builds read outside the folder; ReadsComplete says that is all.
 	Outside       []string
@@ -185,20 +185,20 @@ func kustomizeMirror(m MirrorEvidence, missing, unknown []string) ([]string, []s
 	switch m.Unrendered {
 	case 0:
 	case 1:
-		missing = append(missing, "1 manifest a kustomization lists is not rendered by its build: the sweep "+
+		missing = append(missing, "1 manifest the folder's builds read is not rendered by them: the sweep "+
 			"leaves it alone")
 	default:
-		missing = append(missing, fmt.Sprintf("%d manifests a kustomization lists are not rendered by its build: "+
+		missing = append(missing, fmt.Sprintf("%d manifests the folder's builds read are not rendered by them: "+
 			"the sweep leaves them alone", m.Unrendered))
 	}
 	switch m.Unlisted {
 	case 0:
 	case 1:
-		missing = append(missing, "1 manifest in a kustomization's folder is listed by no kustomization: no build "+
-			"renders it")
+		missing = append(missing, "1 manifest in a kustomization's folder is not read by the folder's builds: "+
+			"none of them renders it")
 	default:
-		missing = append(missing, fmt.Sprintf("%d manifests in a kustomization's folder are listed by no "+
-			"kustomization: no build renders them", m.Unlisted))
+		missing = append(missing, fmt.Sprintf("%d manifests in a kustomization's folder are not read by the "+
+			"folder's builds: none of them renders them", m.Unlisted))
 	}
 	if len(m.Outside) > 0 {
 		files := "1 file"

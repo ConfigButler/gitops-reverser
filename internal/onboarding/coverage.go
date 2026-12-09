@@ -99,7 +99,7 @@ func coverage(in coverageInput) []ManifestCoverage {
 		}
 	}
 	for _, o := range in.graph.rendered {
-		out = append(out, in.renderedAnswer(o, declared))
+		out = append(out, in.renderedAnswer(o))
 	}
 	in.underTransforms(out)
 	sort.SliceStable(out, func(i, j int) bool {
@@ -123,7 +123,7 @@ func (in coverageInput) renderedByGraph(ref manifestanalyzer.RecordRef) bool {
 
 // renderedAnswer decides one object a build of the folder renders, by its rendered namespace and
 // labels.
-func (in coverageInput) renderedAnswer(o renderedObject, declared string) ManifestCoverage {
+func (in coverageInput) renderedAnswer(o renderedObject) ManifestCoverage {
 	obj := o.ev.Object
 	c := ManifestCoverage{
 		APIVersion: obj.GetAPIVersion(), Kind: obj.GetKind(), Namespace: obj.GetNamespace(), Name: obj.GetName(),
@@ -136,7 +136,9 @@ func (in coverageInput) renderedAnswer(o renderedObject, declared string) Manife
 		c.Path = relativeTo(in.graph.folder, o.ev.GeneratedBy.ConfiguredIn)
 		c.Generator = fmt.Sprintf("the %s in %s", o.ev.GeneratedBy.Kind, c.Path)
 	}
-	in.decide(&c, declared, "it has no namespace and its build sets none: the applier decides it")
+	// The applier supplies the namespace of a namespace-less object a build renders: the folder's
+	// declared namespace is for the documents no kustomization governs.
+	in.decide(&c, "", "it has no namespace and its build sets none: the applier decides it")
 	return c
 }
 
