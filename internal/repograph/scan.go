@@ -45,6 +45,9 @@ type scanGraph struct {
 
 func (s *scanGraph) RenderRoots() []string { return s.r.g.RenderRoots() }
 
+// FolderBuilds are the builds a writer of the folder at dir makes.
+func (s *scanGraph) FolderBuilds(dir string) []string { return s.r.g.TargetBuilds(dir) }
+
 // Build is the graph's build of dir. Its objects are copies: the scanner's store may change them,
 // and the graph's own must not change.
 func (s *scanGraph) Build(dir string) manifestanalyzer.RepoBuild {

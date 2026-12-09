@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/yaml"
 
 	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 )
@@ -378,6 +379,29 @@ func RenderedNode(dir string, obj *unstructured.Unstructured) string {
 // DocumentNode is the node of the document at index in file, whose object is obj.
 func DocumentNode(file string, obj *unstructured.Unstructured, index int) string {
 	return string(KindDocument) + ":" + docKey(filepathToSlash(file), obj, index)
+}
+
+// DocumentIndexes maps the node of every object a file declares to the index of the document that
+// declares it, the nodes DocumentNode names: the items of a list map to the list's document. One
+// split of the file answers every object of it.
+func DocumentIndexes(file string, content []byte) map[string]int {
+	p := filepathToSlash(file)
+	out := map[string]int{}
+	for i, body := range documentBodies(content) {
+		obj := &unstructured.Unstructured{}
+		if err := yaml.Unmarshal(body, &obj.Object); err != nil || obj.GetKind() == "" {
+			continue
+		}
+		items, isList := listItems(obj)
+		if !isList {
+			out[string(KindDocument)+":"+docKey(p, obj, i)] = i
+			continue
+		}
+		for j, item := range items {
+			out[string(KindDocument)+":"+docKey(p, item, i*listIndexStride+j+1)] = i
+		}
+	}
+	return out
 }
 
 // GeneratorInputs lists every file a generator entry of a kustomization at or under dir reads, sorted

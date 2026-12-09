@@ -69,6 +69,12 @@ type CheckOptions struct {
 	// SelfURLs are the Git URLs that address this repository. A Flux or Argo CD object whose source
 	// is another URL reads another repository, so whether it applies the folder is unknown.
 	SelfURLs []string
+	// Cluster is the cluster to read, nil to check offline: the types it serves, the KubeProvider
+	// and GitBranch, and the live objects of every collection the rules watch, for the estimate.
+	Cluster *Cluster
+
+	// view is the cluster's discovery, read already: new-target reads it once for its checks.
+	view *clusterView
 }
 
 // CheckReport is the answer to "does my configuration still work?", for the repository as checked
@@ -105,8 +111,21 @@ type CheckReport struct {
 	KeepingInSync KeepingInSync `json:"keepingInSync"`
 	// Remaining is what the check could not tell, and the checks it did not make.
 	Remaining []string `json:"remaining"`
+	// Cluster is the cluster the check read, nil offline; ClusterErrors are the reads of it that
+	// failed, a check the person asked for that did not run.
+	Cluster       *ClusterSummary `json:"cluster,omitempty"`
+	ClusterErrors []string        `json:"clusterErrors,omitempty"`
+	// Estimate is what a first sync would do to the folder, from the live objects of every collection
+	// the rules watch; nil when the check read no object.
+	Estimate *EstimateReport `json:"estimate,omitempty"`
+	// EstimateWithheld says why a check that read a cluster gives no estimate: the rules watch another
+	// cluster, or the operator would write nothing.
+	EstimateWithheld string `json:"estimateWithheld,omitempty"`
 	// Checks are the checks, each with its status.
 	Checks []CheckResult `json:"checks"`
+
+	// admission is the admission check, when the check read the cluster's objects.
+	admission *CheckResult
 	// ExitCode is the check's outcome: ExitPassed, ExitFailed or ExitInvalid.
 	ExitCode int `json:"exitCode"`
 }
@@ -158,12 +177,19 @@ type CheckResult struct {
 // only for I/O: a repository root that cannot be read. Every finding about the configuration or the
 // folder is in the report.
 func Check(ctx context.Context, opts CheckOptions) (*CheckReport, error) {
+	report, _, err := inspect(ctx, opts)
+	return report, err
+}
+
+// inspect is Check, with the graph of the folder when the check read the folder: what the report
+// does not carry, and new-target asks.
+func inspect(ctx context.Context, opts CheckOptions) (*CheckReport, *folderGraph, error) {
 	info, err := os.Stat(opts.RepoRoot)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !info.IsDir() {
-		return nil, fmt.Errorf("not a directory: %s", opts.RepoRoot)
+		return nil, nil, fmt.Errorf("not a directory: %s", opts.RepoRoot)
 	}
 	report := &CheckReport{
 		ConfigFile: opts.ConfigPath, RepoRoot: opts.RepoRoot, Strict: opts.Strict,
@@ -174,24 +200,41 @@ func Check(ctx context.Context, opts CheckOptions) (*CheckReport, error) {
 	cfg := readConfiguration(ctx, opts.Config)
 	report.ConfigErrors = append(report.ConfigErrors, cfg.errors...)
 	report.NotChecked = cfg.notChecked
-	if cfg.target != nil && validTargetPath(cfg.target.Spec.Path) {
-		if err := checkFolder(ctx, report, cfg, opts); err != nil {
-			return nil, err
+	if opts.view == nil && opts.Cluster != nil {
+		if opts.view, err = newClusterView(opts.Cluster); err != nil {
+			report.ClusterErrors = append(
+				report.ClusterErrors,
+				fmt.Sprintf("discovery of %s: %v", opts.Cluster.Name, err),
+			)
 		}
 	}
-	finish(report)
-	return report, nil
+	if opts.view != nil {
+		opts.view.locateSource(ctx, cfg.target)
+		report.Cluster = opts.view.summary()
+	}
+	var graph *folderGraph
+	if cfg.target != nil && validTargetPath(cfg.target.Spec.Path) {
+		if graph, err = checkFolder(ctx, report, cfg, opts); err != nil {
+			return nil, nil, err
+		}
+	}
+	finish(report, clusterChecks(opts.view, report, cfg))
+	return report, graph, nil
 }
 
 // checkFolder fills in everything the folder answers: the files and lines, the types, the coverage,
-// the folder checks and the keeping-in-sync checklist.
-func checkFolder(ctx context.Context, report *CheckReport, cfg configuration, opts CheckOptions) error {
+// the folder checks and the keeping-in-sync checklist. The graph is nil when the folder is not in
+// the checkout.
+func checkFolder(ctx context.Context, report *CheckReport, cfg configuration, opts CheckOptions) (
+	*folderGraph, error,
+) {
 	target := cfg.target
 	repo := os.DirFS(opts.RepoRoot)
 	resolver, err := newTypeResolver(repo)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	resolver.cluster = opts.view.source()
 	folder := targetFolder(target.Spec.Path)
 	summary := &TargetSummary{
 		Name: target.Name, Namespace: target.Namespace, Path: target.Spec.Path, Folder: folder,
@@ -213,31 +256,23 @@ func checkFolder(ctx context.Context, report *CheckReport, cfg configuration, op
 	info, statErr := os.Stat(dir)
 	switch {
 	case errors.Is(statErr, fs.ErrNotExist):
-		report.FolderChecks.Status = CheckPassed
-		report.Remaining = append(report.Remaining, fmt.Sprintf(
-			"%s is not in this checkout: the operator creates it, so there is nothing to check yet", folder))
-		report.KeepingInSync = keepingInSync(
-			target,
-			nil,
-			manifestanalyzer.MirrorEvidence{Accepted: true, ReadsComplete: true},
-			nil,
-		)
-		return nil
+		absentFolder(ctx, report, cfg, opts, folder)
+		return nil, nil //nolint:nilnil // the folder is not in the checkout: there is no graph of it
 	case statErr != nil:
-		return statErr
+		return nil, statErr
 	case !info.IsDir():
 		report.ConfigErrors = append(report.ConfigErrors, ConfigError{
 			Object:  objectName("GitTarget", target.Namespace, target.Name),
 			Message: fmt.Sprintf("spec.path %q is a file in this checkout, not a folder", target.Spec.Path),
 		})
-		return nil
+		return nil, nil //nolint:nilnil // a file, not a folder: a configuration error, and no graph
 	}
 	summary.FolderExists = true
 
 	fsys := os.DirFS(dir)
 	scan, graph, store, err := scanFolder(ctx, fsys, folder, lines, opts)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	report.Builds, report.BuildReads, report.AppliedBy = graph.builds, &graph.reads, &graph.applied
 	acceptance := manifestanalyzer.Accept(store, manifestanalyzer.AcceptancePolicy{
@@ -259,10 +294,58 @@ func checkFolder(ctx context.Context, report *CheckReport, cfg configuration, op
 		pruneMode: summary.PruneMode, graph: graph,
 	})
 	report.Types = typeAnswers(store, graph.rendered, resolver)
+	if opts.view != nil {
+		checkCluster(ctx, report, estimateInput{
+			view: opts.view, target: target, rules: cfg.rules, scan: scan, graph: graph, cov: report.Coverage,
+			resolver: resolver,
+		}, true)
+	}
 	mirror := mirrorEvidenceOf(store, report.Coverage, report.FolderChecks.Status == CheckPassed, graph)
-	report.KeepingInSync = keepingInSync(target, report.Coverage, mirror, report.Types)
+	report.KeepingInSync = keepingInSync(target, report.Coverage, mirror, report.Types, report)
 	report.Remaining = append(report.Remaining, repositoryRemaining(graph)...)
-	return nil
+	return graph, nil
+}
+
+// absentFolder answers a folder that is not in the checkout: nothing to check in it, but the cluster
+// may refuse the GitTarget whatever the folder holds, so an absent folder does not skip the admission.
+func absentFolder(ctx context.Context, report *CheckReport, cfg configuration, opts CheckOptions, folder string) {
+	if opts.view != nil {
+		checkCluster(ctx, report, estimateInput{view: opts.view, target: cfg.target, rules: cfg.rules}, false)
+	}
+	report.FolderChecks.Status = CheckPassed
+	report.Remaining = append(report.Remaining, fmt.Sprintf(
+		"%s is not in this checkout: the operator creates it, so there is nothing to check yet", folder))
+	report.KeepingInSync = keepingInSync(cfg.target, nil,
+		manifestanalyzer.MirrorEvidence{Accepted: true, ReadsComplete: true}, nil, report)
+}
+
+// checkCluster asks the operator's admission, and, with withEstimate and when the cluster's objects
+// can be listed, estimates the first sync of every collection the admission grants. An admission
+// that could not be read gives no estimate: its scope is unknown. Nor does a KubeProvider of another
+// cluster, whose objects this one does not hold, or a folder the writer refuses for its namespaces.
+func checkCluster(ctx context.Context, report *CheckReport, in estimateInput, withEstimate bool) {
+	adm, allows, err := in.view.admit(ctx, in.target, in.rules)
+	report.admission = &adm
+	if err != nil {
+		report.ClusterErrors = append(report.ClusterErrors, err.Error())
+		report.admission.Status, report.admission.Detail = CheckUnknown, "the read failed; see the cluster errors"
+		return
+	}
+	if in.view.c.Dynamic == nil {
+		return
+	}
+	report.EstimateWithheld = in.view.elsewhere
+	if report.EstimateWithheld == "" {
+		report.EstimateWithheld = sourceNamespacesRefusal(in.target, in.rules)
+	}
+	if report.EstimateWithheld != "" {
+		report.Remaining = append(report.Remaining, "no estimate of the first sync: "+report.EstimateWithheld)
+		return
+	}
+	if withEstimate {
+		in.allowsNamespace = allows
+		report.Estimate = estimate(ctx, in)
+	}
 }
 
 // refusalsByPath is the first refusal of each file, by its path.
@@ -428,23 +511,9 @@ func appliedByCheck(a *AppliedBy) CheckResult {
 	return c
 }
 
-// clusterChecks are the checks only the cluster can make, listed as not performed.
-func clusterChecks() []CheckResult {
-	return []CheckResult{
-		{Name: "types served by the cluster", Status: CheckNotPerformed,
-			Detail: "a resource name from the built-in table or a repository CRD says nothing about the cluster"},
-		{Name: "the KubeProvider and GitBranch admit this GitTarget, and grant each source namespace",
-			Status: CheckNotPerformed},
-		{Name: "the live objects' labels, which the selectors match", Status: CheckNotPerformed,
-			Detail: "coverage here reads the labels in Git"},
-		{Name: "objects another applier owns, which the sweep leaves alone", Status: CheckNotPerformed},
-		{Name: "the objects each rule watches beyond the folder", Status: CheckNotPerformed},
-		{Name: "an estimate of the first sync", Status: CheckNotPerformed},
-	}
-}
-
-// finish computes the checks and the exit code from the findings.
-func finish(r *CheckReport) {
+// finish computes the checks and the exit code from the findings; cluster are the checks only the
+// cluster can make.
+func finish(r *CheckReport, cluster []CheckResult) {
 	configStatus := CheckPassed
 	if len(r.ConfigErrors) > 0 {
 		configStatus = CheckFailed
@@ -464,11 +533,24 @@ func finish(r *CheckReport) {
 	if r.AppliedBy != nil {
 		r.Checks = append(r.Checks, appliedByCheck(r.AppliedBy))
 	}
-	r.Checks = append(r.Checks, clusterChecks()...)
-	for _, c := range clusterChecks() {
-		r.Remaining = append(r.Remaining, "not performed: "+c.Name)
+	r.Checks = append(r.Checks, cluster...)
+	clusterFailed := false
+	for _, c := range cluster {
+		switch c.Status {
+		case CheckNotPerformed:
+			r.Remaining = append(r.Remaining, "not performed: "+c.Name)
+		case CheckUnknown:
+			r.Remaining = append(r.Remaining, fmt.Sprintf("unknown: %s: %s", c.Name, c.Detail))
+		case CheckFailed:
+			r.Remaining = append(r.Remaining, fmt.Sprintf("failed: %s: %s", c.Name, c.Detail))
+			clusterFailed = true
+		case CheckPassed:
+		}
 	}
 	r.ExitCode = exitCode(r, n)
+	if clusterFailed && r.ExitCode == ExitPassed {
+		r.ExitCode = ExitFailed // the cluster refuses what the file asks: a type, or the admission
+	}
 }
 
 // coverageCheck is the coverage check: failed for a manifest outside every rule, unknown for one of
@@ -501,7 +583,7 @@ func countFindings(r *CheckReport) findings {
 			n.failedBuilds++
 		}
 	}
-	for _, c := range r.Coverage {
+	for _, c := range distinctObjects(r.Coverage) {
 		switch c.Answer {
 		case CoverageOutside:
 			n.outside++
@@ -513,11 +595,32 @@ func countFindings(r *CheckReport) findings {
 	return n
 }
 
+// distinctObjects are the coverage rows of distinct objects: two builds of the folder that render
+// one base render one object of the cluster, and it is counted once.
+func distinctObjects(cov []ManifestCoverage) []ManifestCoverage {
+	seen := map[string]struct{}{}
+	out := make([]ManifestCoverage, 0, len(cov))
+	for _, c := range cov {
+		key := strings.Join([]string{c.APIVersion, c.Kind, c.Namespace, c.Name, string(c.Answer)}, "|")
+		if c.Build == "" {
+			key = fmt.Sprintf("%s|%s#%d", key, c.Path, c.DocumentIndex)
+		}
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, c)
+	}
+	return out
+}
+
 // exitCode is the highest code a finding earns: a configuration error over a folder refusal or a
 // --strict finding, over nothing.
 func exitCode(r *CheckReport, n findings) int {
 	switch {
-	case len(r.ConfigErrors) > 0:
+	case len(r.ConfigErrors) > 0 || len(r.ClusterErrors) > 0:
+		return ExitInvalid
+	case r.Estimate != nil && len(r.Estimate.Incomplete) > 0:
 		return ExitInvalid
 	case r.FolderChecks.Status == CheckFailed:
 		return ExitFailed

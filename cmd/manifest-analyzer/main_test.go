@@ -207,12 +207,15 @@ func TestRun_ScanRepoYAML(t *testing.T) {
 // yaml serializes the KRM report, so the modes that do not produce one refuse it by name
 // rather than printing the engine's internal shape under a contract-looking flag.
 func TestRun_YAMLIsRejectedForTheEngineModes(t *testing.T) {
-	for _, mode := range []string{"analyze", "discovery"} {
+	for mode, args := range map[string][]string{
+		"analyze":   {"--mode", "analyze", "--format", "yaml", "."},
+		"discovery": {"discovery", "--format", "yaml"},
+	} {
 		var out, errBuf bytes.Buffer
-		if code := run([]string{"--mode", mode, "--format", "yaml", "."}, &out, &errBuf); code != exitUsage {
+		if code := run(args, &out, &errBuf); code != exitUsage {
 			t.Errorf("--mode %s --format yaml: exit = %d, want %d", mode, code, exitUsage)
 		}
-		if !strings.Contains(errBuf.String(), "only available for") {
+		if !strings.Contains(errBuf.String(), `unknown format "yaml"`) {
 			t.Errorf("--mode %s --format yaml: stderr should say why: %s", mode, errBuf.String())
 		}
 	}

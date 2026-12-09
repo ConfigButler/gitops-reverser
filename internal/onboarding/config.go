@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
+	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 	"github.com/ConfigButler/gitops-reverser/internal/types"
 )
 
@@ -91,6 +92,11 @@ func readConfiguration(ctx context.Context, content []byte) configuration {
 		if rule != nil {
 			cfg.rules = append(cfg.rules, rule)
 		}
+	}
+	if refusal := sourceNamespacesRefusal(cfg.target, cfg.rules); refusal != "" {
+		cfg.errors = append(cfg.errors, ConfigError{
+			Object: objectName("GitTarget", cfg.target.Namespace, cfg.target.Name), Message: refusal,
+		})
 	}
 	return cfg
 }
@@ -215,6 +221,18 @@ func targetErrors(target *configv1alpha3.GitTarget) []ConfigError {
 		Message: fmt.Sprintf("spec.path %q is not a relative path inside the repository: "+
 			"no leading \"/\", no \"\\\" and no \"..\"", target.Spec.Path),
 	}}
+}
+
+// sourceNamespacesRefusal is the writer's refusal of a GitTarget that declares its folder
+// namespace-free (spec.serializeNamespace: false) and that more than one source namespace reaches,
+// "" when it makes none.
+func sourceNamespacesRefusal(target *configv1alpha3.GitTarget, rules []*watchRule) string {
+	namespaces, wildcard := reachingNamespaces(target, rules)
+	for _, issue := range manifestanalyzer.MultipleSourceNamespacesRefusal(
+		declaresNamespaceFree(target), namespaces, wildcard, "") {
+		return issue.Message
+	}
+	return ""
 }
 
 // validTargetPath mirrors the writer's rule (git.IsValidTargetPath): the repository root, or a clean

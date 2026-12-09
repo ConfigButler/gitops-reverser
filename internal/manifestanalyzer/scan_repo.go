@@ -416,27 +416,47 @@ func readsBaseOutside(rootDir string, reads []string) bool {
 
 // describeCandidate adds what the graph says of a candidate beyond its own scan: who applies it,
 // what the repository does not tell, and whether it can be a full mirror. build is the candidate's
-// own build, the zero value for a plain folder.
+// own build, the zero value for a plain folder. Mirror fitness reads every build a writer of the
+// folder makes, as check reads it, so the two answer one folder alike.
 func describeCandidate(c *RepoCandidate, graph RepoGraph, store *ManifestStore, build RepoBuild) {
 	c.AppliedBy = graph.AppliedBy(c.Path)
 	if unknown := graph.Unknown(c.Path); len(unknown) > 0 {
 		c.Unknown = unknown
 	}
 	evidence := MirrorEvidence{
-		Accepted: c.AcceptedByOperator, Kustomize: c.RenderRoot, Chart: holdsChart(store, c.Path),
-		ReadsComplete: !c.RenderRoot || build.ReadsComplete, Appliers: c.AppliedBy.Appliers,
+		Accepted: c.AcceptedByOperator, Chart: holdsChart(store, c.Path), ReadsComplete: true,
+		Appliers: c.AppliedBy.Appliers,
 	}
-	if c.RenderRoot {
-		for _, f := range build.Reads {
+	builds := graph.FolderBuilds(c.Path)
+	evidence.Kustomize = len(builds) > 0
+	var objects []RenderedEvidence
+	var reads []string
+	outside := map[string]struct{}{}
+	for _, dir := range builds {
+		b := build
+		if dir != c.Path || !c.RenderRoot {
+			b = graph.Build(dir)
+		}
+		objects = append(objects, b.Objects...)
+		reads = append(reads, b.Reads...)
+		for _, f := range b.Reads {
 			if !pathWithin(f, c.Path) {
-				evidence.Outside = append(evidence.Outside, f)
+				outside[f] = struct{}{}
 			}
 		}
-		if build.Err != nil {
-			evidence.Failure = fmt.Sprintf("the build of %s fails: %v", c.Path, build.Err)
+		if b.Err != nil && evidence.Failure == "" {
+			evidence.Failure = fmt.Sprintf("the build of %s fails: %v", dir, b.Err)
 		}
-		evidence.Unrendered = unrenderedUnder(store, c.Path, build.Objects)
+		evidence.ReadsComplete = evidence.ReadsComplete && b.ReadsComplete
 	}
+	evidence.Outside = sortedKeysOf(outside)
+	evidence.Unrendered, evidence.Unlisted = unrenderedUnder(
+		store,
+		c.Path,
+		objects,
+		reads,
+		KustomizationDirs(builds, reads),
+	)
 	c.Mirror = FullMirror(evidence)
 }
 
@@ -450,26 +470,39 @@ func holdsChart(store *ManifestStore, dir string) bool {
 	return false
 }
 
-// unrenderedUnder counts the managed documents under dir that no object of the build comes from
-// and that no kustomization lists: manifests the folder holds and its build leaves out.
-func unrenderedUnder(store *ManifestStore, dir string, objects []RenderedEvidence) int {
+// unrenderedUnder counts the managed documents under dir that the folder's builds read and render no
+// object from, and those in a folder a build reads the kustomization of that the builds do not read.
+// What a kustomization elsewhere in the repository lists says nothing of this folder's builds.
+func unrenderedUnder(store *ManifestStore, dir string, objects []RenderedEvidence, reads []string,
+	kustomizationDirs map[string]struct{},
+) (int, int) {
+	read := make(map[string]struct{}, len(reads))
+	for _, f := range reads {
+		read[f] = struct{}{}
+	}
 	rendered := map[string]struct{}{}
 	for _, o := range objects {
 		if o.OriginPath != "" {
 			rendered[o.OriginPath] = struct{}{}
 		}
 	}
-	n := 0
+	unrendered, unlisted := 0, 0
 	for filePath, fm := range store.FilesByPath {
 		if !pathWithin(filePath, dir) || len(fm.Documents) == 0 {
 			continue
 		}
-		if _, ok := rendered[filePath]; ok || store.ListedByKustomization(filePath) {
+		if _, ok := rendered[filePath]; ok {
 			continue
 		}
-		n += len(fm.Documents)
+		_, listed := read[filePath]
+		switch {
+		case listed:
+			unrendered += len(fm.Documents)
+		case UnderKustomization(filePath, kustomizationDirs):
+			unlisted += len(fm.Documents)
+		}
 	}
-	return n
+	return unrendered, unlisted
 }
 
 // plainFolderInventory is the rendered-type map of a folder with no kustomization: the

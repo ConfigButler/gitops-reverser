@@ -5,6 +5,7 @@ package onboarding
 import (
 	"fmt"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 
@@ -13,9 +14,11 @@ import (
 	"sigs.k8s.io/yaml"
 
 	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
+	"github.com/ConfigButler/gitops-reverser/internal/git"
 	"github.com/ConfigButler/gitops-reverser/internal/git/manifestedit"
 	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 	"github.com/ConfigButler/gitops-reverser/internal/types"
+	"github.com/ConfigButler/gitops-reverser/internal/watch"
 )
 
 // CoverageAnswer says which rule, if any, covers a manifest. Offline it is a fact about the labels in
@@ -99,7 +102,7 @@ func coverage(in coverageInput) []ManifestCoverage {
 		}
 	}
 	for _, o := range in.graph.rendered {
-		out = append(out, in.renderedAnswer(o, declared))
+		out = append(out, in.renderedAnswer(o))
 	}
 	in.underTransforms(out)
 	sort.SliceStable(out, func(i, j int) bool {
@@ -123,7 +126,7 @@ func (in coverageInput) renderedByGraph(ref manifestanalyzer.RecordRef) bool {
 
 // renderedAnswer decides one object a build of the folder renders, by its rendered namespace and
 // labels.
-func (in coverageInput) renderedAnswer(o renderedObject, declared string) ManifestCoverage {
+func (in coverageInput) renderedAnswer(o renderedObject) ManifestCoverage {
 	obj := o.ev.Object
 	c := ManifestCoverage{
 		APIVersion: obj.GetAPIVersion(), Kind: obj.GetKind(), Namespace: obj.GetNamespace(), Name: obj.GetName(),
@@ -136,15 +139,17 @@ func (in coverageInput) renderedAnswer(o renderedObject, declared string) Manife
 		c.Path = relativeTo(in.graph.folder, o.ev.GeneratedBy.ConfiguredIn)
 		c.Generator = fmt.Sprintf("the %s in %s", o.ev.GeneratedBy.Kind, c.Path)
 	}
-	in.decide(&c, declared, "it has no namespace and its build sets none: the applier decides it")
+	// The applier supplies the namespace of a namespace-less object a build renders: the folder's
+	// declared namespace is for the documents no kustomization governs.
+	in.decide(&c, "", "it has no namespace and its build sets none: the applier decides it")
 	return c
 }
 
 // underTransforms makes unknown the coverage of every object of the folder an applier of it
 // transforms in a way that can change its namespace, name or labels: the cluster holds the object
-// as the transform makes it, and which rule covers that is not the answer for the labels in Git.
+// as the transform makes it, and which rule covers that is not the answer for the labels in Git. An
+// applier whose path lies inside the folder transforms only what lies under that path.
 func (in coverageInput) underTransforms(out []ManifestCoverage) {
-	var reasons []string
 	for _, a := range in.graph.applied.Appliers {
 		if !a.ChangesCoverage {
 			continue
@@ -153,20 +158,47 @@ func (in coverageInput) underTransforms(out []ManifestCoverage) {
 		if a.Applies == ApplierMayApply {
 			verb = "may apply the folder"
 		}
-		reasons = append(reasons, fmt.Sprintf("%s %s and sets %s", a.Name, verb, strings.Join(a.Transforms, ", ")))
-	}
-	if len(reasons) == 0 {
-		return
-	}
-	reason := strings.Join(reasons, "; ") + ": the cluster holds the object as that makes it, so which rule " +
-		"covers it there is unknown"
-	for i := range out {
-		if out[i].NotRendered {
-			continue
+		reason := fmt.Sprintf("%s %s and sets %s: the cluster holds the object as that makes it, so which "+
+			"rule covers it there is unknown", a.Name, verb, strings.Join(a.Transforms, ", "))
+		for i := range out {
+			if out[i].NotRendered || !appliesTo(a, in.rowLocation(out[i])) {
+				continue
+			}
+			if out[i].Answer == CoverageUnknown && out[i].Reason != "" &&
+				!strings.Contains(out[i].Reason, "the cluster holds the object as that makes it") {
+				continue // unknown already, for a reason of its own
+			}
+			if out[i].Answer == CoverageUnknown && out[i].Reason != "" {
+				out[i].Reason += "; " + reason
+				continue
+			}
+			out[i].Answer, out[i].Reason = CoverageUnknown, reason
+			out[i].Effect, out[i].PruneSensitive = "", false
 		}
-		out[i].Answer, out[i].Reason = CoverageUnknown, reason
-		out[i].Effect, out[i].PruneSensitive = "", false
 	}
+}
+
+// rowLocation is where a coverage row's object comes from, a slash path from the repository root:
+// the build that renders it, or its file.
+func (in coverageInput) rowLocation(c ManifestCoverage) string {
+	if c.Build != "" {
+		return c.Build
+	}
+	return path.Join(in.graph.folder, c.Path)
+}
+
+// appliesTo reports whether an applier applies what lies at location: its path holds it, or the
+// applier names no path, so it may apply anything of the folder.
+func appliesTo(a ApplierAnswer, location string) bool {
+	if len(a.Paths) == 0 {
+		return true
+	}
+	for _, p := range a.Paths {
+		if within(location, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // answer decides one manifest.
@@ -211,6 +243,12 @@ func (in coverageInput) decide(c *ManifestCoverage, declared, noNamespace string
 		c.Effect = effect(c.Answer, in.pruneMode)
 		return
 	}
+	if excluded, why := notMirrored(typ); excluded {
+		c.Answer = CoverageOutside
+		c.Reason = fmt.Sprintf("the operator never mirrors %s (%s), whatever a rule names", typ.Resource, why)
+		c.Effect = effect(c.Answer, in.pruneMode)
+		return
+	}
 	namespace := c.Namespace
 	if namespace == "" {
 		namespace = declared
@@ -224,6 +262,15 @@ func (in coverageInput) decide(c *ManifestCoverage, declared, noNamespace string
 	c.Effect = effect(c.Answer, in.pruneMode)
 	c.PruneSensitive = in.pruneMode == configv1alpha3.PruneAlways &&
 		(c.Answer == CoverageSelected || c.Answer == CoverageNotSelected)
+}
+
+// notMirrored reports a type the operator's watch policy never mirrors, and why.
+func notMirrored(typ TypeAnswer) (bool, string) {
+	group := ""
+	if gv, err := schema.ParseGroupVersion(typ.APIVersion); err == nil {
+		group = gv.Group
+	}
+	return watch.ResourceNotMirrored(group, typ.Resource)
 }
 
 // match decides the manifest against every rule item that is not refused.
@@ -333,32 +380,34 @@ func effect(answer CoverageAnswer, mode configv1alpha3.PruneMode) string {
 }
 
 // declaredNamespace is the namespace of a namespace-less document in a folder the GitTarget declares
-// namespace-free (spec.serializeNamespace: false): the one source namespace its rules reach. It is
-// empty when the folder keeps namespaces, or when the rules reach none or more than one, which the
-// operator refuses.
+// namespace-free (spec.serializeNamespace: false): the one source namespace that reaches it, as the
+// writer decides it (namespacePolicy.declaredNamespace in internal/git). It is empty when the folder
+// keeps namespaces, or when more than one reaches it, which the operator refuses.
 func declaredNamespace(target *configv1alpha3.GitTarget, rules []*watchRule) string {
-	if target.Spec.SerializeNamespace == nil || *target.Spec.SerializeNamespace {
+	namespaces, wildcard := reachingNamespaces(target, rules)
+	if !declaresNamespaceFree(target) || wildcard || len(namespaces) != 1 {
 		return ""
 	}
-	reached := map[string]struct{}{}
+	return namespaces[0]
+}
+
+// declaresNamespaceFree reports a GitTarget that sets spec.serializeNamespace to false.
+func declaresNamespaceFree(target *configv1alpha3.GitTarget) bool {
+	return target.Spec.SerializeNamespace != nil && !*target.Spec.SerializeNamespace
+}
+
+// reachingNamespaces are the source namespaces that reach the GitTarget, by the writer's own count:
+// its own namespace and those its rules name, refused rules included, and whether one names "*". A
+// namespace the file leaves out is not counted: it can only be one more.
+func reachingNamespaces(target *configv1alpha3.GitTarget, rules []*watchRule) ([]string, bool) {
+	read := make([]configv1alpha3.WatchRule, 0, len(rules))
 	for _, wr := range rules {
-		if wr.refused {
-			continue
-		}
-		ruleNamespace := ruleNamespaceOf(wr, target)
-		for i := range wr.rule.Spec.Rules {
-			reached[wr.rule.Spec.Rules[i].EffectiveSourceNamespace(ruleNamespace)] = struct{}{}
-		}
+		rule := wr.rule
+		rule.Namespace = ruleNamespaceOf(wr, target)
+		read = append(read, rule)
 	}
-	if len(reached) != 1 {
-		return ""
-	}
-	for ns := range reached {
-		if ns != configv1alpha3.SourceNamespaceWildcard {
-			return ns
-		}
-	}
-	return ""
+	namespaces, wildcard := git.SourceNamespacesOf(target, read)
+	return slices.DeleteFunc(namespaces, func(ns string) bool { return ns == "" }), wildcard
 }
 
 // gitLabels are the labels a document carries in Git.

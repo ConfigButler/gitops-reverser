@@ -1,12 +1,12 @@
 # The onboarding CLI: discover, generate, edit, check
 
-> **design**: open, being built. Index: [`../INDEX.md`](../INDEX.md)
+> **design**: built. Index: [`../INDEX.md`](../INDEX.md)
 >
-> Status, 2026-12-09. The next pull requests of
-> [the dependency graph plan](../future/dependency-graph-plan-and-backlog.md): three stacked
-> pull requests in all, #535 (parts 1 and 2), #536 (parts 3 and 4: everything offline) and a
-> third for parts 5 and 6 ([order of work](#order-of-work)). The needs it serves are
-> [the onboarding use cases](../future/onboarding-use-cases.md) O1 to O5.
+> Status, 2026-12-09. Built in three stacked pull requests, #535 (parts 1 and 2), #536 (part 3)
+> and #538 (parts 4 to 6); [order of work](#order-of-work) says where the build departs from this
+> design. The needs it serves are [the onboarding use cases](../future/onboarding-use-cases.md) O1
+> to O5. [`cmd/manifest-analyzer/README.md`](../../cmd/manifest-analyzer/README.md) walks the
+> steps as built.
 
 **Help a team choose a folder, create a `GitTarget` and the `WatchRule`s that fill it, and check
 its configuration before applying it. Explain what the repository tells us, suggest exclusions for
@@ -427,7 +427,14 @@ version is an **object-level estimate**, and says so:
   removal is undecided.
 - **Every list is complete, or the estimate is not given.** A failed or interrupted list, or a page
   that does not come, makes the estimate "incomplete" for that collection, never an empty desired
-  set that reads as deletions.
+  set that reads as deletions. So does a failed discovery of a group a rule watches: the
+  collections it hides are named, never read as none.
+- **It reads the source cluster, or is withheld.** The kubeconfig names the cluster that holds the
+  `KubeProvider`. Under `spec.inCluster` that is also the source cluster. Under `spec.secretRef`
+  the source is another cluster, which `check` does not read: it gives no served types and no
+  estimate, and says why.
+- **A namespace-free folder is read as the writer reads it.** Under `serializeNamespace: false`, a
+  document with no namespace belongs to the one source namespace that reaches the `GitTarget`.
 
 The estimate holds for the checked tree, the file as written, the cluster at the moment of the
 lists and the credential used. Any of them can change before the `GitTarget` is applied, and the
@@ -437,10 +444,11 @@ output says so.
 
 | Finding | Exit |
 | --- | --- |
-| The file does not parse, holds no `GitTarget` or more than one, or holds a configuration error the API or the operator refuses: a field the schema rejects, a selector that does not parse, a `WatchRule` naming another `GitTarget` | fails (2) |
+| The file does not parse, holds no `GitTarget` or more than one, or holds a configuration error the API or the operator refuses: a field the schema rejects, a selector that does not parse, a `WatchRule` naming another `GitTarget`, `serializeNamespace: false` with more than one source namespace | fails (2) |
 | A refusal remains in the folder checks | fails (1) |
 | A kind is unknown, or a manifest is outside every rule or of unknown coverage | fails (1) under `--strict`; advice otherwise |
-| `--kubeconfig` was given and a list or discovery failed | fails (2): a check the person asked for did not run |
+| `--kubeconfig` was given and a list, or the discovery of a group a rule watches, failed | fails (2): a check the person asked for did not run |
+| The `KubeProvider` mirrors another cluster (`spec.secretRef`) | not a failure in itself: the served types and the estimate are listed as not performed, with why |
 | Run offline | not a failure in itself: the cluster checks are listed as not performed, and every other row still applies |
 | A circumstance for keeping in sync is missing | advice; a warning when the file sets `Always` |
 
@@ -528,13 +536,12 @@ Three stacked pull requests carry the whole plan:
 | Pull request | Parts | What it needs |
 | --- | --- | --- |
 | #535 | 1 and 2: the design, and a basic offline `check` | the repository |
-| #536, on #535 | 3 and 4: the graph under `check` and `scan-repo`, and `new-target` | the repository |
-| the third, on #536 | 5 and 6: the cluster answers and the estimate, Cobra subcommands and the guided setup | a cluster, a terminal, and the new dependencies (Huh) |
+| #536, on #535 | 3: the graph under `check` and `scan-repo` | the repository |
+| #538, on #536 | 4, 5 and 6: `new-target`, the cluster answers and the estimate, Cobra subcommands and the guided setup, and the review of #536 | a cluster, a terminal, and the new dependency (Huh) |
 
-The cut is offline against online: #536 holds everything that reads only the repository, the
-third everything that reads a cluster or asks a person. Every pull request carries its tests and
-the documentation of what it ships: its sections of `cmd/manifest-analyzer/README.md`, which #536
-starts with `check`, and the guides it changes.
+`new-target` moved from #536 to #538, which was opened once #536 was frozen as its base. Every pull
+request carries its tests and the documentation of what it ships: its sections of
+`cmd/manifest-analyzer/README.md`, and the guides it changes.
 
 1. **Built, #535.** The docs sweep, the use cases and this design.
 2. **Built, #535.** A basic offline `check`, on the scanner alone, as `--mode check` until part 6 brings the
@@ -574,11 +581,23 @@ starts with `check`, and the guides it changes.
      repository) may apply the folders its path meets. It changes the JSON a tool outside this
      repository reads, all additions but the counts of a build that fails; the golden-file tests
      guard it, and the pull request description names every change.
-4. **#536.** `new-target`: the two outcomes, the rules with their scope, the suggestions with their
-   reasons and matches, the rescan, the next steps.
-5. **The third pull request.** The cluster: `--kubeconfig` and `--api-resources`, served answers,
-   and the estimate.
-6. **The third pull request.** Cobra subcommands, and the guided setup with Huh over parts 2 to 5.
+4. **Built, #538.** `new-target`: the two outcomes, the rules with their scope, the suggestions with
+   their reasons and matches, the rescan, the next steps. It checks the folder with a `GitTarget`
+   that has no rule, derives the lines and the rules from that check, and checks the generated
+   file again: the outcome is that check's. It exits 0 for a complete configuration, 1 for an
+   incomplete draft and 2 for a configuration the API or the operator refuses, and `--out`
+   refuses an existing file, which only `init` asks to overwrite.
+5. **Built, #538.** The cluster: `--kubeconfig`, `--context` and `--api-resources`, served answers,
+   the admission of the `GitTarget` by the `KubeProvider` and `GitBranch`, and the estimate.
+   Discovery runs through the operator's own catalog and type registry, and the estimate through
+   the planner the resync runs, scoped as its sweep is. A discovery that fails for one group
+   leaves that group's kinds unknown rather than failing the check; one that gives nothing, or a
+   list that fails, fails it with 2. With an applier claim, an object another applier owns is
+   listed as undecided: which applier the claim holds is the cluster's to say.
+6. **Built, #538.** Cobra subcommands, with `--mode` mapped onto them (single-dash Go flags too),
+   and the guided setup with Huh (`charm.land/huh/v2`) over parts 2 to 5. `init` asks the two
+   circumstances only the person can confirm as questions of their own, and Enter chooses
+   `Always` only after both.
 
 ## Not in scope
 

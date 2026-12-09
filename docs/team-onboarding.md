@@ -293,8 +293,9 @@ What it can edit depends on how the folder is written:
 | A file it has no role for, or a layout it cannot edit safely | Refuses the folder before writing anything: `Stalled=True`, with the reason and the fix in `GitPathAccepted` |
 
 The [Kustomize support in the target path](configuration.md#kustomize-support-in-the-target-path)
-section lists the exact subset. To inspect a repository without a cluster, use the
-`manifest-analyzer` CLI.
+section lists the exact subset. The [`manifest-analyzer`](../cmd/manifest-analyzer/README.md) CLI
+finds the folders that could become a `GitTarget`, writes the `GitTarget` and its `WatchRule` for
+one, and checks them before you apply them: `manifest-analyzer init` asks for each answer in turn.
 
 A folder the team keeps scripts or other files in is adopted as it stands: list them in the
 `GitTarget`'s `spec.ignoredFiles`, one `.gitignore` line each, and nothing is committed to the

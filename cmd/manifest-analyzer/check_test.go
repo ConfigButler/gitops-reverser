@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/yaml"
 )
 
@@ -360,5 +361,37 @@ func TestRun_ScanRepoSelfURLInJSON(t *testing.T) {
 	}
 	if len(app.RefusalReasons) != 1 || app.RefusalReasons[0].Path != "app/notes.txt" {
 		t.Errorf("app is refused for app/notes.txt: %+v", app.RefusalReasons)
+	}
+}
+
+// A discovery dump answers which types its cluster served when it was taken: check names it, says
+// so for each type, and estimates nothing, since a dump holds no object.
+func TestRun_CheckReadsADiscoveryDump(t *testing.T) {
+	root, config := checkFixture(t)
+	dump := discoveryDump{Resources: []*metav1.APIResourceList{{GroupVersion: "apps/v1",
+		APIResources: []metav1.APIResource{{Name: "deployments", Kind: "Deployment", Namespaced: true,
+			Verbs: metav1.Verbs{"get", "list", "watch"}}}}}}
+	raw, err := json.Marshal(dump)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "api.json")
+	write(t, filepath.Dir(file), filepath.Base(file), string(raw))
+
+	var out, errBuf bytes.Buffer
+	run([]string{"check", "--gittarget", config, "--api-resources", file, root}, &out, &errBuf)
+	for _, want := range []string{"Cluster: the discovery dump " + file, "from the built-in table; served when captured"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("text lacks %q:\n%s", want, out.String())
+		}
+	}
+	if strings.Contains(out.String(), "A first sync, estimated") {
+		t.Error("a dump holds no object: no estimate")
+	}
+
+	var conflict bytes.Buffer
+	args := []string{"check", "--gittarget", config, "--api-resources", file, "--context", "x", root}
+	if code := run(args, &out, &conflict); code != exitUsage {
+		t.Errorf("--api-resources with --context: exit = %d, want %d", code, exitUsage)
 	}
 }

@@ -457,6 +457,37 @@ func TestCheck_CoverageOutsideAndUnknown(t *testing.T) {
 		"a folder declared namespace-free takes its one source namespace")
 }
 
+// A folder declared namespace-free admits one source namespace, as the writer counts them: the
+// GitTarget's own and each its rules name. A second, or "*", is a configuration the operator refuses.
+func TestCheck_ANamespaceFreeFolderAdmitsOneSourceNamespace(t *testing.T) {
+	root := repoWith(t, map[string]string{"apps/shop/cm.yaml": shopConfigMap})
+	from := func(ns string) string {
+		return "    - resources: [configmaps]\n      sourceNamespace: \"" + ns + "\"\n"
+	}
+	free := gitTarget("  serializeNamespace: false\n")
+	cases := map[string]struct{ config, want string }{
+		"its own namespace":            {free + watchRuleYAML(from("team-a")), ""},
+		"two its rule names":           {free + watchRuleYAML(from("team-a")+from("team-b")), "[team-a team-b]"},
+		"one that is not its own":      {free + watchRuleYAML(from("team-b")), "[team-a team-b]"},
+		"every namespace":              {free + watchRuleYAML(from("*")), "cannot be shown to be one namespace"},
+		"two, with namespaces written": {gitTarget("") + watchRuleYAML(from("team-a")+from("team-b")), ""},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := check(t, root, c.config)
+			if c.want == "" {
+				assert.Empty(t, r.ConfigErrors)
+				assert.Equal(t, ExitPassed, r.ExitCode)
+				return
+			}
+			require.Len(t, r.ConfigErrors, 1)
+			assert.Equal(t, "GitTarget team-a/shop", r.ConfigErrors[0].Object)
+			assert.Contains(t, r.ConfigErrors[0].Message, c.want)
+			assert.Equal(t, ExitInvalid, r.ExitCode)
+		})
+	}
+}
+
 // A folder not yet in the checkout is one the operator creates: nothing to refuse.
 func TestCheck_FolderNotInTheCheckoutYet(t *testing.T) {
 	r := check(
@@ -481,7 +512,7 @@ func TestCheck_OfflineNamesWhatRemains(t *testing.T) {
 			notPerformed++
 		}
 	}
-	assert.Equal(t, len(clusterChecks()), notPerformed)
+	assert.Equal(t, 6, notPerformed, "every cluster check")
 	confirm := 0
 	for _, c := range r.KeepingInSync.Circumstances {
 		if c.Status == CircumstanceConfirm {

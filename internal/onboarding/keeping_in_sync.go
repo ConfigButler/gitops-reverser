@@ -3,6 +3,8 @@
 package onboarding
 
 import (
+	"fmt"
+	"path"
 	"strings"
 
 	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
@@ -48,16 +50,12 @@ func keepingInSync(
 	cov []ManifestCoverage,
 	mirror manifestanalyzer.MirrorEvidence,
 	types []TypeAnswer,
+	report *CheckReport,
 ) KeepingInSync {
 	out := KeepingInSync{Circumstances: []Circumstance{
 		fullMirror(mirror),
-		everyManifestCovered(cov, types, mirror.Failure),
-		{
-			Name:   "the removals of a first sync under \"Always\" have been reviewed",
-			Status: CircumstanceConfirm,
-			Detail: "this check cannot read the cluster, so it estimates no first sync; to see one, point a " +
-				"first GitTarget at a branch nothing deploys and read its first commit",
-		},
+		everyManifestCovered(cov, types, mirror.Failure, report.Estimate),
+		removalsReviewed(report.Estimate, report.EstimateWithheld),
 		{
 			Name:   "nothing in the folder is kept by hand in Git alone",
 			Status: CircumstanceConfirm,
@@ -79,20 +77,74 @@ func keepingInSync(
 	return out
 }
 
-// mirrorEvidenceOf reads the evidence for the full-mirror rule from the folder's scan and graph.
+// removalsReviewed is the third circumstance. Only the team reviews the removals; the estimate says
+// what they are, and while one is undecided, a collection could not be read, or the operator refuses
+// one the file names, they cannot be reviewed. withheld is why a check of a cluster gives no estimate.
+func removalsReviewed(e *EstimateReport, withheld string) Circumstance {
+	c := Circumstance{
+		Name:   "the removals of a first sync under \"Always\" have been reviewed",
+		Status: CircumstanceConfirm,
+		Detail: "this check read no cluster, so it estimates no first sync; run it with --kubeconfig, or point a " +
+			"first GitTarget at a branch nothing deploys and read its first commit",
+	}
+	if withheld != "" {
+		c.Detail = "no estimate: " + withheld + "; point a first GitTarget at a branch nothing deploys and read " +
+			"its first commit"
+	}
+	if e == nil || len(e.Estimates) == 0 {
+		return c
+	}
+	switch {
+	case len(e.Incomplete) > 0:
+		c.Status, c.Detail = CircumstanceUnknown, "the estimate is incomplete: a collection could not be read"
+	case len(e.Undecided) > 0:
+		c.Status = CircumstanceUnknown
+		c.Detail = fmt.Sprintf("%d objects another applier owns are not decided by the estimate", len(e.Undecided))
+	case len(e.NotWatched) > 0:
+		c.Status = CircumstanceUnknown
+		c.Detail = "the estimate leaves out what the operator would not watch: " + strings.Join(e.NotWatched, "; ")
+	default:
+		c.Detail = estimateDetail(e) + "; review the removals file by file in the estimate"
+	}
+	return c
+}
+
+// ruleScopeText says that a rule watches more than the folder, and how many more objects that is when
+// the cluster was listed.
+func ruleScopeText(estimate *EstimateReport) string {
+	const scope = "each rule watches every object of its types in its namespace, not only the folder's: "
+	switch {
+	case estimate == nil || len(estimate.Incomplete) > 0:
+		return scope + "how many more that is needs the cluster"
+	case len(estimate.BeyondFolder) > 0:
+		return scope + "the cluster holds more (" + strings.Join(estimate.BeyondFolder, ", ") +
+			"), which the first sync adds"
+	default:
+		return scope + "no more live objects than the folder holds"
+	}
+}
+
+// mirrorEvidenceOf reads the evidence for the full-mirror rule from the folder's scan and graph. A
+// folder is a kustomize folder when the writer makes a build of it: a Flux Kustomization saved as
+// kustomization.yaml makes none.
 func mirrorEvidenceOf(store *manifestanalyzer.ManifestStore, cov []ManifestCoverage, accepted bool,
 	fg *folderGraph,
 ) manifestanalyzer.MirrorEvidence {
 	m := manifestanalyzer.MirrorEvidence{
-		Accepted: accepted, Kustomize: len(store.Kustomizations) > 0, Chart: len(store.Charts) > 0 || store.RootChart,
+		Accepted: accepted, Kustomize: len(fg.builds) > 0, Chart: len(store.Charts) > 0 || store.RootChart,
 		Outside: fg.reads.Outside, ReadsComplete: fg.reads.Complete, Failure: fg.failure(),
 		Appliers: fg.applied.Appliers,
 	}
-	if m.Kustomize {
-		for _, c := range cov {
-			if c.NotRendered || (c.Build == "" && c.Generator == "" && !store.ListedByKustomization(c.Path)) {
-				m.Unrendered++
-			}
+	if !m.Kustomize {
+		return m
+	}
+	for _, c := range cov {
+		switch {
+		case c.NotRendered:
+			m.Unrendered++
+		case c.Build == "" && c.Generator == "" && !store.ListedByKustomization(c.Path) &&
+			manifestanalyzer.UnderKustomization(path.Join(fg.folder, c.Path), fg.kustomizationDirs):
+			m.Unlisted++
 		}
 	}
 	return m
@@ -111,10 +163,12 @@ func fullMirror(m manifestanalyzer.MirrorEvidence) Circumstance {
 
 // everyManifestCovered is the second circumstance: every manifest is covered, and every kind resolved.
 // failure is why a build of the folder fails: what it renders, and so its coverage, is then unknown.
-func everyManifestCovered(cov []ManifestCoverage, types []TypeAnswer, failure string) Circumstance {
+func everyManifestCovered(cov []ManifestCoverage, types []TypeAnswer, failure string,
+	estimate *EstimateReport,
+) Circumstance {
 	c := Circumstance{Name: "every manifest is covered, and the rules watch only what you mean"}
 	notCovered, unknown := 0, 0
-	for _, m := range cov {
+	for _, m := range distinctObjects(cov) {
 		switch m.Answer {
 		case CoverageOutside, CoverageNotSelected:
 			notCovered++
@@ -128,8 +182,7 @@ func everyManifestCovered(cov []ManifestCoverage, types []TypeAnswer, failure st
 			unknown++
 		}
 	}
-	scope := "each rule watches every object of its types in its namespace, not only the folder's: " +
-		"how many more that is needs the cluster"
+	scope := ruleScopeText(estimate)
 	switch {
 	case notCovered > 0:
 		c.Status = CircumstanceMissing

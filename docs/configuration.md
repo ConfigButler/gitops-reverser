@@ -1651,7 +1651,9 @@ deletes, in a diff you can review. Nothing is simulated, so nothing can be wrong
 are happy, delete the preview target and declare the real one. `spec.gitBranchRef` is immutable, so
 the two are always separate objects, and deleting the preview cannot disturb the real folder.
 
-For inspecting a repository without a cluster at all, use the `manifest-analyzer` CLI.
+`manifest-analyzer check --kubeconfig FILE` estimates the same first sync from the cluster's live
+objects, read-only and without a preview target, and `manifest-analyzer` without a cluster
+inspects the repository alone: see [its README](../cmd/manifest-analyzer/README.md).
 
 ### Starting the write branch from another branch (`spec.parentBranch`)
 

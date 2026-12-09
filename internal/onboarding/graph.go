@@ -10,11 +10,7 @@ import (
 	"slices"
 	"strings"
 
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"sigs.k8s.io/yaml"
-
 	"github.com/ConfigButler/gitops-reverser/internal/depgraph"
-	"github.com/ConfigButler/gitops-reverser/internal/git/manifestedit"
 	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 	"github.com/ConfigButler/gitops-reverser/internal/repograph"
 )
@@ -85,6 +81,11 @@ type folderGraph struct {
 	reads    BuildReads
 	applied  AppliedBy
 	gaps     []string
+	// kustomizationDirs are the directories, slash from the repository root, whose kustomization a
+	// build of the folder reads.
+	kustomizationDirs map[string]struct{}
+	// docIndexes memoizes documentIndexes, by file.
+	docIndexes map[string]map[string]int
 }
 
 // renderedObject is one object a build of the folder renders.
@@ -128,7 +129,13 @@ func newFolderGraph(repoRoot, folder string, selfURLs []string, leftOut func(rel
 // readBuilds reads what each build of the folder renders.
 func (fg *folderGraph) readBuilds() {
 	fg.builds = []BuildAnswer{}
-	for _, dir := range fg.g.TargetBuilds(fg.folder) {
+	dirs := fg.g.TargetBuilds(fg.folder)
+	var reads []string
+	for _, dir := range dirs {
+		reads = append(reads, fg.g.Render(dir).Reads.Files...)
+	}
+	fg.kustomizationDirs = manifestanalyzer.KustomizationDirs(dirs, reads)
+	for _, dir := range dirs {
 		objects, err := fg.render(dir)
 		b := BuildAnswer{Dir: dir, Objects: len(objects)}
 		if err != nil {
@@ -184,38 +191,36 @@ func (fg *folderGraph) rendersDocument(p string, index int) bool {
 	})
 }
 
-// sourceIndex is the document of the object's origin file the graph draws it from, -1 when it
-// names none: a generated object, or one whose origin kustomize lost.
+// sourceIndex is the document of the object's origin file the graph draws it from: the list's
+// document for an item of a list, -1 when it names none, a generated object or one whose origin
+// kustomize lost.
 func (fg *folderGraph) sourceIndex(build string, ev manifestanalyzer.RenderedEvidence) int {
 	if ev.OriginPath == "" {
 		return -1
 	}
-	var docs []string
+	indexes := fg.documentIndexes(ev.OriginPath)
 	for _, n := range fg.g.Sources(depgraph.RenderedNode(build, ev.Object), depgraph.EdgeProduces) {
-		if strings.HasPrefix(n, string(depgraph.KindDocument)+":"+ev.OriginPath+"#") {
-			docs = append(docs, n)
-		}
-	}
-	if len(docs) == 0 {
-		return -1
-	}
-	content, _, err := fg.g.File(ev.OriginPath)
-	if err != nil {
-		return -1
-	}
-	for i := 0; ; i++ {
-		body, ok := manifestedit.DocumentBody(content, i)
-		if !ok {
-			return -1
-		}
-		var obj unstructured.Unstructured
-		if yaml.Unmarshal(body, &obj.Object) != nil || obj.Object == nil {
-			continue
-		}
-		if slices.Contains(docs, depgraph.DocumentNode(ev.OriginPath, &obj, i)) {
+		if i, ok := indexes[n]; ok {
 			return i
 		}
 	}
+	return -1
+}
+
+// documentIndexes is, for one file, the document of every object it declares, read once per file.
+func (fg *folderGraph) documentIndexes(file string) map[string]int {
+	if indexes, ok := fg.docIndexes[file]; ok {
+		return indexes
+	}
+	var indexes map[string]int
+	if content, _, err := fg.g.File(file); err == nil {
+		indexes = depgraph.DocumentIndexes(file, content)
+	}
+	if fg.docIndexes == nil {
+		fg.docIndexes = map[string]map[string]int{}
+	}
+	fg.docIndexes[file] = indexes
+	return indexes
 }
 
 // readersOf describes what reads a file of the repository, for a person.
