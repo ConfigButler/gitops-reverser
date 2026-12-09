@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
+	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 )
 
 // CircumstanceStatus is where one circumstance for keeping a folder in sync stands.
@@ -40,17 +41,17 @@ type KeepingInSync struct {
 	Advice string `json:"advice"`
 }
 
-// keepingInSync assesses the four circumstances. plain says the folder holds no kustomization and
-// no chart; accepted says the folder checks pass.
+// keepingInSync assesses the four circumstances: the first from what the folder holds and what the
+// graph says of it, the second from the coverage.
 func keepingInSync(
 	target *configv1alpha3.GitTarget,
 	cov []ManifestCoverage,
-	plain, accepted bool,
+	mirror manifestanalyzer.MirrorEvidence,
 	types []TypeAnswer,
 ) KeepingInSync {
 	out := KeepingInSync{Circumstances: []Circumstance{
-		fullMirror(plain, accepted),
-		everyManifestCovered(cov, types),
+		fullMirror(mirror),
+		everyManifestCovered(cov, types, mirror.Failure),
 		{
 			Name:   "the removals of a first sync under \"Always\" have been reviewed",
 			Status: CircumstanceConfirm,
@@ -78,24 +79,39 @@ func keepingInSync(
 	return out
 }
 
-// fullMirror is the first circumstance: the folder can be a full mirror.
-func fullMirror(plain, accepted bool) Circumstance {
-	c := Circumstance{Name: "the folder can be a full mirror"}
-	switch {
-	case !accepted:
-		c.Status, c.Detail = CircumstanceMissing, "the folder checks fail"
-	case plain:
-		c.Status, c.Detail = CircumstanceMet, "a plain folder of manifests"
-	default:
-		c.Status = CircumstanceUnknown
-		c.Detail = "a kustomize folder or a chart: whether its build renders every manifest it holds, with no " +
-			"external base, other owner or injected transform, is not read by this check"
+// mirrorEvidenceOf reads the evidence for the full-mirror rule from the folder's scan and graph.
+func mirrorEvidenceOf(store *manifestanalyzer.ManifestStore, cov []ManifestCoverage, accepted bool,
+	fg *folderGraph,
+) manifestanalyzer.MirrorEvidence {
+	m := manifestanalyzer.MirrorEvidence{
+		Accepted: accepted, Kustomize: len(store.Kustomizations) > 0, Chart: len(store.Charts) > 0 || store.RootChart,
+		Outside: fg.reads.Outside, ReadsComplete: fg.reads.Complete, Failure: fg.failure(),
+		Appliers: fg.applied.Appliers,
 	}
-	return c
+	if m.Kustomize {
+		for _, c := range cov {
+			if c.NotRendered || (c.Build == "" && c.Generator == "" && !store.ListedByKustomization(c.Path)) {
+				m.Unrendered++
+			}
+		}
+	}
+	return m
+}
+
+// fullMirror is the first circumstance: the folder can be a full mirror, by the rule discovery
+// answers it by too (manifestanalyzer.FullMirror).
+func fullMirror(m manifestanalyzer.MirrorEvidence) Circumstance {
+	answer := manifestanalyzer.FullMirror(m)
+	status := map[manifestanalyzer.MirrorVerdict]CircumstanceStatus{
+		manifestanalyzer.MirrorYes: CircumstanceMet, manifestanalyzer.MirrorNo: CircumstanceMissing,
+		manifestanalyzer.MirrorUnknown: CircumstanceUnknown,
+	}[answer.Answer]
+	return Circumstance{Name: "the folder can be a full mirror", Status: status, Detail: answer.Detail}
 }
 
 // everyManifestCovered is the second circumstance: every manifest is covered, and every kind resolved.
-func everyManifestCovered(cov []ManifestCoverage, types []TypeAnswer) Circumstance {
+// failure is why a build of the folder fails: what it renders, and so its coverage, is then unknown.
+func everyManifestCovered(cov []ManifestCoverage, types []TypeAnswer, failure string) Circumstance {
 	c := Circumstance{Name: "every manifest is covered, and the rules watch only what you mean"}
 	notCovered, unknown := 0, 0
 	for _, m := range cov {
@@ -119,6 +135,8 @@ func everyManifestCovered(cov []ManifestCoverage, types []TypeAnswer) Circumstan
 		c.Status = CircumstanceMissing
 		c.Detail = countDetail(notCovered, "manifest is outside every rule or not selected by its labels in Git",
 			"manifests are outside every rule or not selected by their labels in Git")
+	case failure != "":
+		c.Status, c.Detail = CircumstanceUnknown, failure+", so what it renders is unknown"
 	case unknown > 0:
 		c.Status, c.Detail = CircumstanceUnknown, "some kinds or manifests are unknown; "+scope
 	default:

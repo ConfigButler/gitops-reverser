@@ -282,9 +282,10 @@ in `spec` (`root`, `mode`) and everything found in `status` (`generator`, `candi
   question — *is this folder one other folders render from?* — is `readBy`, and it decides
   whether adopting it is merely wrong or actively disruptive.
 
-  The relation is the directory projection of **`renderScopePaths`**, the same function the
-  scoped acceptance gate renders from, and that is the point: a build reads a folder through
-  a base directory, through a `resources: ../shared/deployment.yaml`, and through a
+  The relation is the directory projection of **the files the build reads**, as the dependency
+  graph records them from kustomize itself, the same files the scoped acceptance gate renders
+  from, and that is the point: a build reads a folder through a base directory, through a
+  `resources: ../shared/deployment.yaml`, through a component, and through a
   `patches: [{path: ../../shared/patch.yaml}]`, and only the first is a kustomize base. Any
   second enumeration of "what does this build load" would drift from the one the writer
   obeys — an external patch was invisible to a first version of this graph for exactly that

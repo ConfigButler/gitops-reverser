@@ -21,6 +21,14 @@
             "v1/Service"
           ]
         }
+      },
+      "appliedBy": {
+        "appliers": [],
+        "complete": true
+      },
+      "mirror": {
+        "answer": "no",
+        "detail": "its build reads 3 files outside the folder (base/deployment.yaml, base/kustomization.yaml, base/service.yaml): a base the sync cannot mirror"
       }
     },
     {
@@ -44,6 +52,14 @@
             "v1/Service"
           ]
         }
+      },
+      "appliedBy": {
+        "appliers": [],
+        "complete": true
+      },
+      "mirror": {
+        "answer": "no",
+        "detail": "its build reads 3 files outside the folder (base/deployment.yaml, base/kustomization.yaml, base/service.yaml): a base the sync cannot mirror"
       }
     },
     {
@@ -67,6 +83,14 @@
             "v1/Service"
           ]
         }
+      },
+      "appliedBy": {
+        "appliers": [],
+        "complete": true
+      },
+      "mirror": {
+        "answer": "no",
+        "detail": "its build reads 3 files outside the folder (base/deployment.yaml, base/kustomization.yaml, base/service.yaml): a base the sync cannot mirror"
       }
     }
   ],

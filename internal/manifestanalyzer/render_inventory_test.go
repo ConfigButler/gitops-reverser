@@ -3,7 +3,6 @@
 package manifestanalyzer
 
 import (
-	"context"
 	"testing"
 	"testing/fstest"
 )
@@ -45,7 +44,7 @@ func TestRenderInventory_NamespaceIsWhatRendersNotWhatIsWritten(t *testing.T) {
 			"kind: Kustomization\nnamespace: where-it-lands\nresources:\n  - ../../base\n")},
 	}
 
-	cand := candidateAt(t, scanRepoFS(context.Background(), fsys), "overlays/prod")
+	cand := candidateAt(t, scanTree(fsys), "overlays/prod")
 
 	requireTypesByNamespace(t, cand.RenderedTypes, map[string][]string{
 		"where-it-lands": {"apps/v1/Deployment"},
@@ -72,7 +71,7 @@ spec:
 		"app/service.yaml":    {Data: []byte(service)},
 	}
 
-	cand := candidateAt(t, scanRepoFS(context.Background(), fsys), "app")
+	cand := candidateAt(t, scanTree(fsys), "app")
 
 	requireTypesByNamespace(t, cand.RenderedTypes, map[string][]string{
 		"written-in-the-file": {"apps/v1/Deployment"},
@@ -93,7 +92,7 @@ func TestRenderInventory_CoversTheBaseOutsideTheSubtree(t *testing.T) {
 			"kind: Kustomization\nnamespace: prod\nresources:\n  - ../../base\n")},
 	}
 
-	cand := candidateAt(t, scanRepoFS(context.Background(), fsys), "overlays/prod")
+	cand := candidateAt(t, scanTree(fsys), "overlays/prod")
 
 	requireTypesByNamespace(t, cand.RenderedTypes, map[string][]string{
 		"prod": {"apps/v1/Deployment"},
@@ -118,7 +117,7 @@ func TestRenderInventory_ATypeCanBeBothNamespacedAndNot(t *testing.T) {
 		"app/floating.yaml": {Data: []byte(floating)},
 	}
 
-	cand := candidateAt(t, scanRepoFS(context.Background(), fsys), "app")
+	cand := candidateAt(t, scanTree(fsys), "app")
 
 	requireTypesByNamespace(t, cand.RenderedTypes, map[string][]string{
 		"storefront": {"v1/ConfigMap"},
@@ -136,7 +135,7 @@ func TestRenderInventory_PlainFolderReportsItsOwnDocuments(t *testing.T) {
 		"app/clusterrole.yaml": {Data: []byte(inventoryClusterRole)},
 	}
 
-	cand := candidateAt(t, scanRepoFS(context.Background(), fsys), "app")
+	cand := candidateAt(t, scanTree(fsys), "app")
 
 	requireTypesByNamespace(t, cand.RenderedTypes, map[string][]string{
 		"written-in-the-file": {"apps/v1/Deployment"},
@@ -154,7 +153,7 @@ func TestRenderInventory_AbsentWhenTheRootDoesNotBuild(t *testing.T) {
 			"kind: Kustomization\nresources:\n  - does-not-exist.yaml\n")},
 	}
 
-	cand := candidateAt(t, scanRepoFS(context.Background(), fsys), "app")
+	cand := candidateAt(t, scanTree(fsys), "app")
 
 	if cand.AcceptedByOperator {
 		t.Fatalf("a root that does not build must be refused, got accepted")

@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
 	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 )
 
@@ -260,6 +262,15 @@ func (g *Graph) buildGaps(root string) []Gap {
 // roots are the render targets: the builds kustomize is invoked on, sorted.
 func (g *Graph) roots() []string { return g.st.roots.keys() }
 
+// RenderRoots are the render targets of the tree, sorted: the kustomization directories no other
+// kustomization of the tree includes, and one directory of every cycle of them. A kustomization a
+// Flux Kustomization saved as kustomization.yaml is not one.
+func (g *Graph) RenderRoots() []string { return g.roots() }
+
+// BuildGaps are the gaps of the build of dir: its failure, and a gap at it or at any build it reads.
+// What the build reads is complete only when there are none.
+func (g *Graph) BuildGaps(dir string) []Gap { return distinctGaps(g.buildGaps(cleanPath(dir))) }
+
 // buildsOfTarget are the builds a GitTarget's writer makes of its folder at dir, sorted: its render
 // targets as the folder alone holds them, whether or not a root of the tree includes the folder,
 // and every root within it.
@@ -279,6 +290,11 @@ func (g *Graph) buildsOfTarget(dir string) []string {
 	}
 	return sortedKeys(builds)
 }
+
+// TargetBuilds are the builds a GitTarget's writer makes of its folder at dir, sorted: its render
+// targets as the folder alone holds them, and every root of the tree within it. Each is a directory,
+// slash from the tree root, and Render returns what it rendered.
+func (g *Graph) TargetBuilds(dir string) []string { return g.buildsOfTarget(cleanPath(dir)) }
 
 // TargetBuildObjects are the rendered objects of the builds a GitTarget's writer makes of its folder
 // at dir (buildsOfTarget), by node ID, sorted: what the writer renders there, which a root of the
@@ -352,6 +368,16 @@ type GeneratorInput struct {
 // root, the kind it generates ("ConfigMap" or "Secret"), and the entry's own namespace and name.
 func GeneratorNode(dir, kind, namespace, name string) string {
 	return fmt.Sprintf("%s:%s|%s|%s|%s", KindGenerator, cleanPath(dir), kind, namespace, name)
+}
+
+// RenderedNode is the node of an object the build of dir rendered: what TargetBuildObjects lists.
+func RenderedNode(dir string, obj *unstructured.Unstructured) string {
+	return string(KindRendered) + ":" + renderedKey(cleanPath(dir), obj)
+}
+
+// DocumentNode is the node of the document at index in file, whose object is obj.
+func DocumentNode(file string, obj *unstructured.Unstructured, index int) string {
+	return string(KindDocument) + ":" + docKey(filepathToSlash(file), obj, index)
 }
 
 // GeneratorInputs lists every file a generator entry of a kustomization at or under dir reads, sorted

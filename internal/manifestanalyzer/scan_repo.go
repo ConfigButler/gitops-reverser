@@ -17,11 +17,13 @@ import (
 
 // Repo discovery (the onboarding scan): walks a WHOLE repository once, enumerates candidate
 // GitTarget subtrees, classifies each layout, runs the same acceptance gate the operator runs, and
-// emits a machine-readable report. Deliberately reuse-heavy — only the whole-repo pass, candidate
-// enumeration, layout classification and the report contract are new here.
+// emits a machine-readable report. What a kustomize build renders and reads, what its generators
+// read, and who applies a folder are the dependency graph's answers (RepoGraph), the ones the
+// operator's writer acts on; the scan holds no walk of its own over the kustomizations.
 //
 // It REPORTS, it does not PROPOSE: no GitTarget/WatchRule generation, no repo-level refuse exit.
-// See docs/design/support-boundary/repo-discovery-and-onboarding-scan.md.
+// See docs/design/support-boundary/repo-discovery-and-onboarding-scan.md and
+// docs/design/onboarding-cli-improvements.md.
 
 // Layout is the structural shape of a candidate subtree. Layout and acceptedByOperator are
 // two distinct truths: a kustomize-overlay has a well-understood layout and is now adopted
@@ -66,6 +68,11 @@ const ReasonRefusedStructural = "refused-structural"
 type RefusalReason struct {
 	Code   string `json:"code"`
 	Detail string `json:"detail"`
+	// Path is the file or folder the refusal is about, slash and relative to the repo root; empty
+	// when it is about the candidate as a whole.
+	Path string `json:"path,omitempty"`
+	// Fix says what clears it, when the detail does not say so itself.
+	Fix string `json:"fix,omitempty"`
 	// Solvable and Actor carry the refusal's own answer to "can this be solved, and by
 	// whom" — projected verbatim from the acceptance issue that raised it, or decided by
 	// the raise site for the reasons that are not issue kinds. Empty means unclassified; say
@@ -79,8 +86,8 @@ type RefusalReason struct {
 // Service into backend would read as four combinations, and a tool generating one rule per pair
 // would authorize two that match nothing.
 //
-// For a render root the sets come off a real kustomize build, so an outside base is included and a
-// `namespace:` transformer is applied. A root that failed to build reports nothing: what it
+// For a render root the sets come off the graph's kustomize build, so an outside base is included
+// and a `namespace:` transformer is applied. A root that failed to build reports nothing: what it
 // renders is not knowable.
 type RenderedTypes struct {
 	// ByNamespace lists the types that land in each namespace, sorted, keyed by namespace.
@@ -96,15 +103,16 @@ type RenderedTypes struct {
 
 // ResourceCounts splits the KRM a candidate covers into what it renders versus what it
 // can actually edit. For a plain or self-contained kustomize candidate the two are
-// equal; for an overlay they diverge — rendered counts the documents pulled from the
-// out-of-subtree base, editable counts only the source physically in the candidate's
-// own subtree (zero for a pure overlay), making the gap legible at a glance.
+// equal but for generated objects; for an overlay they diverge — rendered counts the objects
+// pulled from the out-of-subtree base, editable counts only those whose source is physically in
+// the candidate's own subtree (zero for a pure overlay), making the gap legible at a glance.
 type ResourceCounts struct {
-	// Rendered is the number of managed KRM documents the candidate renders: its own
-	// subtree plus every base it reads (readScope).
+	// Rendered is the number of objects the candidate renders: for a render root, what its
+	// kustomize build produces, generated objects included (zero when the build fails); for a
+	// plain folder, the managed KRM documents it holds.
 	Rendered int `json:"rendered"`
-	// Editable is the number of managed KRM documents physically in the candidate's own
-	// subtree — the source the operator would own and write in place.
+	// Editable is the number of those objects whose source document is physically in the
+	// candidate's own subtree — the source the operator would own and write in place.
 	Editable int `json:"editable"`
 	// NonKRM is the number of non-KRM YAML documents and foreign (non-YAML/symlink)
 	// entries in the candidate's own subtree. Retained build directives (kustomization
@@ -128,10 +136,10 @@ type RepoCandidate struct {
 	// RenderRoot reports whether the candidate is a kustomize render root (versus a
 	// plain KRM folder).
 	RenderRoot bool `json:"renderRoot"`
-	// ReadScope lists the directories outside this candidate's own subtree whose content
-	// its build renders: base kustomization directories its resources graph reaches, and
-	// the directories holding individual resource files it renders from elsewhere. Empty
-	// for plain and self-contained candidates.
+	// ReadScope lists the directories outside this candidate's own subtree whose files its
+	// build reads: base kustomizations, components, patches, generator inputs and the folders of
+	// individual resource files it renders from elsewhere. Empty for plain and self-contained
+	// candidates.
 	ReadScope []string `json:"readScope,omitempty"`
 	// ReadBy is the reverse edge: the candidates whose build reads THIS directory. It is
 	// usually empty, and structurally so — a directory another kustomization references is
@@ -162,52 +170,30 @@ type RepoCandidate struct {
 	// candidates can never both be proposed (one-owner-per-folder); the conflict is
 	// reported, not resolved, in this cut.
 	OverlapsWith []string `json:"overlapsWith,omitempty"`
+	// AppliedBy are the Flux Kustomizations and Argo CD Applications of the repository that apply
+	// the candidate, or may. None is an answer too: its applier may be defined elsewhere.
+	AppliedBy AppliedBy `json:"appliedBy"`
+	// Mirror says whether the candidate can be a full mirror, which keeping it in sync
+	// (spec.prune.mode "Always") needs first, and why.
+	Mirror MirrorAnswer `json:"mirror"`
+	// Unknown is what the repository does not tell about the candidate: a build that fails, a
+	// source the graph cannot read. Empty when the repository tells all it is asked.
+	Unknown []string `json:"unknown,omitempty"`
 }
 
-// GeneratorInputReport is one file a configMapGenerator entry reads.
+// GeneratorInputReport is one file a configMapGenerator or secretGenerator entry reads.
 type GeneratorInputReport struct {
 	// File is the input, slash and relative to the repo root.
 	File string `json:"file"`
 	// Kustomization is the kustomization file that declares the entry.
 	Kustomization string `json:"kustomization"`
+	// Kind is what the entry generates: "ConfigMap" or "Secret".
+	Kind string `json:"kind"`
 	// Entry is the entry's name.
 	Entry string `json:"entry"`
 	// Field is "files" or "envs"; Key is the data key of a files: source.
 	Field string `json:"field"`
 	Key   string `json:"key,omitempty"`
-}
-
-// generatorInputsOf lists the generator inputs of the build at rootDir: every input of a
-// configMapGenerator entry of its kustomization, or of one its resources reach, that no
-// kustomization lists as a resource.
-func generatorInputsOf(rootDir string, kusts map[string]*kustomizationDoc) []GeneratorInputReport {
-	resources := reachedResourceFiles(kusts)
-	dirs := reachedKustomizationDirs(rootDir, kusts)
-	dirs[rootDir] = struct{}{}
-	var out []GeneratorInputReport
-	for _, dir := range sortedKeysOf(dirs) {
-		doc := kusts[dir]
-		if doc == nil {
-			continue
-		}
-		for _, e := range doc.configMapGenerators {
-			add := func(file, field, key string) {
-				if _, resource := resources[file]; !resource {
-					out = append(out, GeneratorInputReport{
-						File: file, Kustomization: e.KustomizationPath, Entry: e.Name, Field: field, Key: key,
-					})
-				}
-			}
-			for _, f := range e.Files {
-				add(f.Path, "files", f.Key)
-			}
-			for _, env := range e.Envs {
-				add(env, "envs", "")
-			}
-		}
-	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].File < out[j].File })
-	return out
 }
 
 // OverlapConflict records a nesting conflict between two candidates: ancestor strictly
@@ -246,6 +232,9 @@ type RepoSummary struct {
 	// features seen across refused-structural candidates, so a product can say "this repo
 	// uses Helm inflation, which we don't manage".
 	UnsupportedConstructs []string `json:"unsupportedConstructs,omitempty"`
+	// ObsoleteFiles are the files of the repository the operator used to read and no longer does:
+	// a leftover .gittargetignore, whose patterns belong in spec.ignoredFiles. Sorted.
+	ObsoleteFiles []string `json:"obsoleteFiles,omitempty"`
 }
 
 // RepoReport is the whole-repo discovery report: the machine-readable contract the
@@ -267,8 +256,9 @@ type RepoReport struct {
 // --mode scan-repo is a thin wrapper). It is read-only, writes nothing, needs no
 // cluster, and never follows symlinks — the same posture as ScanDir, just over the
 // whole tree rather than one subtree. It verifies root is a directory, then walks
-// os.DirFS(root).
-func ScanRepo(ctx context.Context, root string) (RepoReport, error) {
+// os.DirFS(root), asking graph, the dependency graph of the same checkout, what each build
+// renders and reads and who applies each folder (internal/repograph draws it).
+func ScanRepo(ctx context.Context, root string, graph RepoGraph) (RepoReport, error) {
 	info, err := os.Stat(root)
 	if err != nil {
 		return RepoReport{}, err
@@ -276,28 +266,31 @@ func ScanRepo(ctx context.Context, root string) (RepoReport, error) {
 	if !info.IsDir() {
 		return RepoReport{}, fmt.Errorf("not a directory: %s", root)
 	}
-	rep := scanRepoFS(ctx, os.DirFS(root))
+	rep := scanRepoFS(ctx, os.DirFS(root), graph)
 	rep.Root = root
 	return rep, nil
 }
 
-// scanRepoFS is ScanRepo over an fs.FS, so it is testable against an in-memory tree.
-func scanRepoFS(ctx context.Context, fsys fs.FS) RepoReport {
+// scanRepoFS is ScanRepo over an fs.FS, so it is testable against an in-memory tree; graph must
+// be the graph of the same tree.
+func scanRepoFS(ctx context.Context, fsys fs.FS, graph RepoGraph) RepoReport {
 	scan := collectFiles(fsys)
-	kusts := parseKustomizations(scan.YAMLFiles)
+	// The kustomizations are the build files the graph builds: a Flux Kustomization saved as
+	// kustomization.yaml is a document of a plain folder, refused there by the gate as the writer
+	// refuses it, never a render root of its own.
+	kusts := parseKustomizations(buildFiles(scan.YAMLFiles))
 	// Structure-only whole-repo store built with the live writer's allowlist (WriterAllowlist:
-	// kustomization files + the operator's .sops.yaml bootstrap config), so acceptance and the
-	// document counts match what the operator would actually adopt. Acceptance is decided
+	// kustomization files + the operator's .sops.yaml bootstrap config), over the graph's builds,
+	// so the document counts match what the operator would actually adopt. Acceptance is decided
 	// per-candidate against its own subtree, not from this whole-repo store.
-	store := buildStore(ctx, scan, nil, WriterAllowlist())
+	store := buildStore(ctx, scan, nil, WriterAllowlist(), WithBuilds(graphBuilds("", graph)))
 	kustContent := kustomizationContentByDir(scan)
-	ownedFiles := reachedResourceFiles(kusts)
 
 	candidates := make([]RepoCandidate, 0)
-	for _, rootDir := range renderRoots(kusts) {
-		candidates = append(candidates, classifyRenderRoot(ctx, fsys, rootDir, scan, kusts, kustContent, store))
+	for _, rootDir := range graph.RenderRoots() {
+		candidates = append(candidates, classifyRenderRoot(ctx, fsys, rootDir, scan, kusts, kustContent, store, graph))
 	}
-	candidates = append(candidates, plainCandidates(ctx, fsys, store, kusts, ownedFiles)...)
+	candidates = append(candidates, plainCandidates(ctx, fsys, store, kusts, graph)...)
 
 	sort.Slice(candidates, func(i, j int) bool { return candidates[i].Path < candidates[j].Path })
 	detectOverlaps(candidates)
@@ -305,12 +298,25 @@ func scanRepoFS(ctx context.Context, fsys fs.FS) RepoReport {
 
 	summary := summarize(candidates, kusts)
 	summary.ReadEdges = edges
+	if len(store.Obsolete) > 0 {
+		summary.ObsoleteFiles = append([]string(nil), store.Obsolete...)
+		sort.Strings(summary.ObsoleteFiles)
+	}
 
 	return RepoReport{
 		Candidates: candidates,
 		Summary:    summary,
 		Charts:     scan.Charts,
 	}
+}
+
+// graphBuilds are the graph's builds for a scan anchored at base: the store renders what the
+// writer renders.
+func graphBuilds(base string, graph RepoGraph) Builds {
+	return BuildsUnder(base, func(dir string) ([]RenderedEvidence, error) {
+		b := graph.Build(dir)
+		return b.Objects, b.Err
+	})
 }
 
 // classifyRenderRoot classifies one kustomize render root into a candidate: refused
@@ -326,32 +332,49 @@ func classifyRenderRoot(
 	kusts map[string]*kustomizationDoc,
 	kustContent map[string][]byte,
 	store *ManifestStore,
+	graph RepoGraph,
 ) RepoCandidate {
 	c := RepoCandidate{Path: rootDir, RenderRoot: true, InferredNamespace: renderRootNamespace(kusts, rootDir, store)}
-	// What the root actually renders to, from the build the scan already ran. A root that
-	// failed to build has none, which is honest: we cannot know what it renders.
-	if inv, ok := store.RenderedInventory[rootDir]; ok {
-		c.RenderedTypes = inv
+	build := graph.Build(rootDir)
+	// What the root actually renders to, from the graph's build. A root that failed to build has
+	// none, which is honest: we cannot know what it renders.
+	if build.Err == nil {
+		c.RenderedTypes = inventoryOf(build.Objects)
 	}
-	// Every folder this root renders from and does not own — reported for a refused root
-	// too, since "what does it read" is answerable from the resources graph whether or not
-	// the operator would adopt it.
-	c.ReadScope = readDirsOutside(rootDir, kusts)
-	c.GeneratorInputs = generatorInputsOf(rootDir, kusts)
-	// rendered/editable count only the documents the kustomization graph actually renders
-	// (its resources: entries), never parked YAML a kustomization does not reference.
-	rendered := reachedResourceFilesFrom(rootDir, kusts)
+	// Every folder this root reads and does not own — reported for a refused root too, since
+	// "what does it read" is the build's answer whether or not the operator would adopt it.
+	c.ReadScope = readDirsOutside(rootDir, build.Reads)
+	c.GeneratorInputs = graph.GeneratorInputs(rootDir)
+	c.Resources = countBuild(store, rootDir, build)
+	classifyRoot(ctx, fsys, &c, scan, kusts, kustContent, graph, build)
+	describeCandidate(&c, graph, store, build)
+	return c
+}
 
+// classifyRoot decides a render root's layout and acceptance.
+func classifyRoot(
+	ctx context.Context,
+	fsys fs.FS,
+	c *RepoCandidate,
+	scan FolderScan,
+	kusts map[string]*kustomizationDoc,
+	kustContent map[string][]byte,
+	graph RepoGraph,
+	build RepoBuild,
+) {
+	rootDir := c.Path
 	if doc := kusts[rootDir]; doc == nil || doc.unsupported {
 		c.Layout = LayoutRefusedStructural
 		c.AcceptedByOperator = false
-		c.RefusalReasons = []RefusalReason{refusedStructuralReason(kusts[rootDir], kustContent[rootDir])}
-		c.Resources = countResources(store, rootDir, rendered)
-		return c
+		reason := refusedStructuralReason(kusts[rootDir], kustContent[rootDir])
+		if doc != nil {
+			reason.Path = doc.path
+		}
+		c.RefusalReasons = []RefusalReason{reason}
+		return
 	}
 
-	outsideBases := outOfSubtreeBases(rootDir, kusts)
-	if len(outsideBases) > 0 {
+	if readsBaseOutside(rootDir, build.Reads) {
 		// External-base overlay: the operator now renders it through render-root scoping, so it
 		// is adopted when the same gate the live writer runs accepts its render scope. The
 		// editable count still shows how much the overlay owns — a pure passthrough overlay is
@@ -359,13 +382,12 @@ func classifyRenderRoot(
 		// content in the overlay, an unbuildable base, an unsupported nested kustomization)
 		// surfaces as its own reason rather than a blanket overlay refusal.
 		c.Layout = LayoutKustomizeOverlay
-		acc := overlayCandidateAcceptance(ctx, rootDir, scan, kusts)
+		acc := overlayCandidateAcceptance(ctx, rootDir, scan, build.Reads, graph)
 		c.AcceptedByOperator = acc.Accepted
 		if !acc.Accepted {
-			c.RefusalReasons = issuesToReasons(acc.Issues)
+			c.RefusalReasons = issuesToReasons(acc.Issues, "")
 		}
-		c.Resources = countResources(store, rootDir, rendered)
-		return c
+		return
 	}
 
 	// Self-contained render root: run the same gate the operator runs, scoped to the
@@ -373,13 +395,81 @@ func classifyRenderRoot(
 	// refusal (duplicate, non-KRM, foreign, unsupported nested kustomization, …) is
 	// surfaced as refusal reasons rather than a bare false.
 	c.Layout = LayoutKustomizeSingle
-	acc := candidateAcceptance(ctx, fsys, rootDir)
+	acc := candidateAcceptance(ctx, fsys, rootDir, graph)
 	c.AcceptedByOperator = acc.Accepted
 	if !acc.Accepted {
-		c.RefusalReasons = issuesToReasons(acc.Issues)
+		c.RefusalReasons = issuesToReasons(acc.Issues, rootDir)
 	}
-	c.Resources = countResources(store, rootDir, rendered)
-	return c
+}
+
+// readsBaseOutside reports a build that reads a kustomization outside its own subtree: the
+// escaping-subtree fact that makes a render root an overlay. A patch or a resource file read from
+// elsewhere does not: the root stays kustomize-single, with the folder in its readScope.
+func readsBaseOutside(rootDir string, reads []string) bool {
+	for _, f := range reads {
+		if isKustomizationFile(f) && !pathWithin(f, rootDir) {
+			return true
+		}
+	}
+	return false
+}
+
+// describeCandidate adds what the graph says of a candidate beyond its own scan: who applies it,
+// what the repository does not tell, and whether it can be a full mirror. build is the candidate's
+// own build, the zero value for a plain folder.
+func describeCandidate(c *RepoCandidate, graph RepoGraph, store *ManifestStore, build RepoBuild) {
+	c.AppliedBy = graph.AppliedBy(c.Path)
+	if unknown := graph.Unknown(c.Path); len(unknown) > 0 {
+		c.Unknown = unknown
+	}
+	evidence := MirrorEvidence{
+		Accepted: c.AcceptedByOperator, Kustomize: c.RenderRoot, Chart: holdsChart(store, c.Path),
+		ReadsComplete: !c.RenderRoot || build.ReadsComplete, Appliers: c.AppliedBy.Appliers,
+	}
+	if c.RenderRoot {
+		for _, f := range build.Reads {
+			if !pathWithin(f, c.Path) {
+				evidence.Outside = append(evidence.Outside, f)
+			}
+		}
+		if build.Err != nil {
+			evidence.Failure = fmt.Sprintf("the build of %s fails: %v", c.Path, build.Err)
+		}
+		evidence.Unrendered = unrenderedUnder(store, c.Path, build.Objects)
+	}
+	c.Mirror = FullMirror(evidence)
+}
+
+// holdsChart reports a Helm chart at or under dir.
+func holdsChart(store *ManifestStore, dir string) bool {
+	for _, chart := range store.Charts {
+		if pathWithin(chart.Dir, dir) {
+			return true
+		}
+	}
+	return false
+}
+
+// unrenderedUnder counts the managed documents under dir that no object of the build comes from
+// and that no kustomization lists: manifests the folder holds and its build leaves out.
+func unrenderedUnder(store *ManifestStore, dir string, objects []RenderedEvidence) int {
+	rendered := map[string]struct{}{}
+	for _, o := range objects {
+		if o.OriginPath != "" {
+			rendered[o.OriginPath] = struct{}{}
+		}
+	}
+	n := 0
+	for filePath, fm := range store.FilesByPath {
+		if !pathWithin(filePath, dir) || len(fm.Documents) == 0 {
+			continue
+		}
+		if _, ok := rendered[filePath]; ok || store.ListedByKustomization(filePath) {
+			continue
+		}
+		n += len(fm.Documents)
+	}
+	return n
 }
 
 // plainFolderInventory is the rendered-type map of a folder with no kustomization: the
@@ -421,7 +511,7 @@ func plainCandidates(
 	fsys fs.FS,
 	store *ManifestStore,
 	kusts map[string]*kustomizationDoc,
-	ownedFiles map[string]struct{},
+	graph RepoGraph,
 ) []RepoCandidate {
 	dirs := map[string]struct{}{}
 	for filePath, fm := range store.FilesByPath {
@@ -432,7 +522,7 @@ func plainCandidates(
 		if _, isKust := kusts[dir]; isKust {
 			continue // a kustomization directory is a render root, not a plain folder
 		}
-		if _, owned := ownedFiles[filePath]; owned {
+		if graph.ListedAsResource(filePath) {
 			continue // a resource file some kustomization already renders
 		}
 		dirs[dir] = struct{}{}
@@ -440,7 +530,7 @@ func plainCandidates(
 
 	out := make([]RepoCandidate, 0, len(dirs))
 	for dir := range dirs {
-		acc := candidateAcceptance(ctx, fsys, dir)
+		acc := candidateAcceptance(ctx, fsys, dir, graph)
 		renderedTypes := plainFolderInventory(store, dir)
 		cand := RepoCandidate{
 			Path:               dir,
@@ -448,40 +538,50 @@ func plainCandidates(
 			AcceptedByOperator: acc.Accepted,
 			InferredNamespace:  singleExplicitNamespace(store, dir),
 			RenderedTypes:      renderedTypes,
-			// A plain folder is applied directory-wise, so it renders its whole subtree
-			// (renderedFiles nil); no kustomization graph scopes it.
-			Resources: countResources(store, dir, nil),
+			// A plain folder is applied directory-wise, so it renders its whole subtree; no
+			// kustomization graph scopes it.
+			Resources: countPlain(store, dir),
 		}
 		if !acc.Accepted {
-			cand.RefusalReasons = issuesToReasons(acc.Issues)
+			cand.RefusalReasons = issuesToReasons(acc.Issues, dir)
 		}
+		describeCandidate(&cand, graph, store, RepoBuild{})
 		out = append(out, cand)
 	}
 	return out
 }
 
 // overlayCandidateAcceptance runs the adoption gate over an overlay's RENDER SCOPE: the subtree
-// plus the exact base files its graph reaches, matching the live writer's render-root scoping.
-// Only reached files enter the scope, never a whole base directory, so parked YAML a base does not
-// reference can never refuse the overlay.
+// plus the exact files its build reads, matching the live writer's render-root scoping. Only read
+// files enter the scope, never a whole base directory, so parked YAML a base does not reference
+// can never refuse the overlay.
 //
 // The scoped store keeps repo-relative paths, so `../../base` resolves exactly as kustomize
-// resolves it. This is folder adoption only; the write half is out of scope for a read-only report.
+// resolves it, and it renders through the graph's builds as the writer does. This is folder
+// adoption only; the write half is out of scope for a read-only report.
 func overlayCandidateAcceptance(
 	ctx context.Context,
 	rootDir string,
 	scan FolderScan,
-	kusts map[string]*kustomizationDoc,
+	reads []string,
+	graph RepoGraph,
 ) Acceptance {
-	reached := renderScopePaths(rootDir, kusts)
+	read := make(map[string]struct{}, len(reads))
+	for _, f := range reads {
+		read[f] = struct{}{}
+	}
+	inScope := func(p string) bool {
+		_, ok := read[p]
+		return ok || pathWithin(p, rootDir)
+	}
 	scoped := FolderScan{}
 	for _, f := range scan.YAMLFiles {
-		if pathWithin(f.Path, rootDir) || setContains(reached, f.Path) {
+		if inScope(f.Path) {
 			scoped.YAMLFiles = append(scoped.YAMLFiles, f)
 		}
 	}
 	// Only the overlay's OWN non-YAML/foreign content bears on its acceptance; a base's loose
-	// files are never read (the render scope pulls in referenced files only), just as at runtime.
+	// files are never read (the render scope pulls in read files only), just as at runtime.
 	for _, p := range scan.NonYAML {
 		if pathWithin(p, rootDir) {
 			scoped.NonYAML = append(scoped.NonYAML, p)
@@ -492,59 +592,23 @@ func overlayCandidateAcceptance(
 			scoped.Foreign = append(scoped.Foreign, fe)
 		}
 	}
-	// A configMapGenerator's inputs, the overlay's own or a base's, are what the build reads to
-	// generate its ConfigMaps.
+	// A generator's inputs, the overlay's own or a base's, are what the build reads to generate
+	// its ConfigMaps and Secrets.
 	for _, f := range scan.InputFiles {
-		if pathWithin(f.Path, rootDir) || setContains(reached, f.Path) {
+		if inScope(f.Path) {
 			scoped.InputFiles = append(scoped.InputFiles, f)
 		}
 	}
-	store := buildStore(ctx, scoped, nil, WriterAllowlist())
+	store := buildStore(ctx, scoped, nil, WriterAllowlist(), WithBuilds(graphBuilds("", graph)))
 	return Accept(store, AcceptancePolicy{Allowlist: WriterAllowlist()})
 }
 
-// renderScopePaths returns the files an overlay render root reaches through its resources and
-// patches graph: every referenced resource file, plus each reached kustomization's own file,
-// strategic-merge patch inputs and configMapGenerator inputs. These are the exact build inputs kustomize loads, so the
-// scoped acceptance store can render `../../base` without importing a base's unreferenced
-// content. Paths are scan-root-relative slash paths, matching the store's file keys.
-func renderScopePaths(rootDir string, kusts map[string]*kustomizationDoc) map[string]struct{} {
-	paths := map[string]struct{}{}
-	for f := range reachedResourceFilesFrom(rootDir, kusts) {
-		paths[f] = struct{}{}
-	}
-	dirs := reachedKustomizationDirs(rootDir, kusts)
-	dirs[rootDir] = struct{}{}
-	for dir := range dirs {
-		doc := kusts[dir]
-		if doc == nil {
-			continue
-		}
-		paths[doc.path] = struct{}{}
-		for _, patch := range doc.patches {
-			paths[patch] = struct{}{}
-		}
-		for _, e := range doc.configMapGenerators {
-			for _, in := range e.inputPaths() {
-				paths[in] = struct{}{}
-			}
-		}
-	}
-	return paths
-}
-
-// setContains reports membership in a set-like map.
-func setContains(set map[string]struct{}, key string) bool {
-	_, ok := set[key]
-	return ok
-}
-
 // candidateAcceptance runs the structure-only adoption gate over the candidate subtree —
-// the exact gate the operator's live writer runs (Scan with WriterAllowlist, which retains
-// the kustomize build directives and the operator's .sops.yaml bootstrap config). It
-// returns the full acceptance so a refused candidate can carry the gate's issues as
-// refusal reasons rather than collapsing them to a bare boolean.
-func candidateAcceptance(ctx context.Context, fsys fs.FS, dir string) Acceptance {
+// the exact gate the operator's live writer runs (WriterAllowlist, which retains the kustomize
+// build directives and the operator's .sops.yaml bootstrap config, over the graph's builds). It
+// returns the full acceptance so a refused candidate can carry the gate's issues as refusal
+// reasons rather than collapsing them to a bare boolean.
+func candidateAcceptance(ctx context.Context, fsys fs.FS, dir string, graph RepoGraph) Acceptance {
 	sub, err := fs.Sub(fsys, dir)
 	if err != nil {
 		return Acceptance{Issues: []AcceptanceIssue{{
@@ -552,15 +616,16 @@ func candidateAcceptance(ctx context.Context, fsys fs.FS, dir string) Acceptance
 			Solvable: true, Actor: ActorRepositoryAuthor,
 		}}}
 	}
-	policy := ScanPolicy{Acceptance: AcceptancePolicy{Allowlist: WriterAllowlist()}}
-	return Scan(ctx, sub, nil, nil, policy).Acceptance
+	store := buildStore(ctx, collectFiles(sub), nil, WriterAllowlist(), WithBuilds(graphBuilds(dir, graph)))
+	return Accept(store, AcceptancePolicy{Allowlist: WriterAllowlist()})
 }
 
 // issuesToReasons projects acceptance-gate issues into refusal reasons, so a refused candidate
 // reports WHY rather than just acceptedByOperator: false. It is the single choke point for that
 // mapping, so a check that classifies itself reaches a consumer without a second table. The issue
-// Kind is the machine code; the path-qualified message is the detail.
-func issuesToReasons(issues []AcceptanceIssue) []RefusalReason {
+// Kind is the machine code; the path-qualified message is the detail. base is the directory the
+// issues' paths are relative to, "" for the repo root.
+func issuesToReasons(issues []AcceptanceIssue, base string) []RefusalReason {
 	out := make([]RefusalReason, 0, len(issues))
 	for _, iss := range issues {
 		detail := iss.Message
@@ -570,6 +635,8 @@ func issuesToReasons(issues []AcceptanceIssue) []RefusalReason {
 		out = append(out, RefusalReason{
 			Code:     string(iss.Kind),
 			Detail:   detail,
+			Path:     repoPath(base, iss.Path),
+			Fix:      issueHint(iss),
 			Solvable: iss.Solvable,
 			Actor:    iss.Actor,
 		})
@@ -577,20 +644,28 @@ func issuesToReasons(issues []AcceptanceIssue) []RefusalReason {
 	return out
 }
 
-// readDirsOutside returns the sorted, MINIMAL set of directories a render root reads that
-// lie outside its own subtree — every folder whose content the root renders yet does not
-// own.
-//
-// The directory projection of [renderScopePaths], deliberately: that function already answers
-// which files a build loads, and a second enumeration here would drift from it. A base directory,
-// a `resources: ../shared/x.yaml` and a `patches: [{path: ../../shared/p.yaml}]` are the same
-// fact, and only one of the three is a kustomize base.
+// repoPath is a path relative to base as a path from the repo root, "" for none.
+func repoPath(base, p string) string {
+	if p == "" {
+		return ""
+	}
+	if base == "" || base == "." {
+		return path.Clean(p)
+	}
+	return path.Join(base, p)
+}
+
+// readDirsOutside returns the sorted, MINIMAL set of directories of the files a render root's build
+// reads that lie outside its own subtree — every folder whose content the root reads yet does not
+// own. A base directory, a `resources: ../shared/x.yaml`, a component and a
+// `patches: [{path: ../../shared/p.yaml}]` are the same fact, and only one of them is a kustomize
+// base.
 //
 // Minimal: a directory nested under another in the set is dropped. This is the ONLY relation the
 // read graph is built from, so its three projections cannot disagree.
-func readDirsOutside(rootDir string, kusts map[string]*kustomizationDoc) []string {
+func readDirsOutside(rootDir string, reads []string) []string {
 	dirs := map[string]struct{}{}
-	for file := range renderScopePaths(rootDir, kusts) {
+	for _, file := range reads {
 		if dir := slashDir(file); !pathWithin(dir, rootDir) {
 			dirs[dir] = struct{}{}
 		}
@@ -654,25 +729,6 @@ func nonCandidateTargets(candidates []RepoCandidate, edges []ReadEdge) []string 
 	return sortedKeysOf(bases)
 }
 
-// outOfSubtreeBases returns the sorted, MINIMAL base kustomization directories a render
-// root reaches that lie OUTSIDE its own subtree — the escaping-subtree fact that makes an
-// overlay unrenderable by the operator today. Bases nested within the subtree do not
-// count (the operator can render them, so the root stays kustomize-single). The set is
-// minimal: a reached base nested under another reached base is dropped, since it is read
-// transitively through its parent — this keeps readScope non-overlapping so the rendered
-// document count never double-counts a shared nested base.
-func outOfSubtreeBases(rootDir string, kusts map[string]*kustomizationDoc) []string {
-	var out []string
-	for base := range reachedKustomizationDirs(rootDir, kusts) {
-		if !pathWithin(base, rootDir) {
-			out = append(out, base)
-		}
-	}
-	out = minimalDirs(out)
-	sort.Strings(out)
-	return out
-}
-
 // minimalDirs drops any directory nested under another directory in the set, leaving only
 // the top-level roots. Used so readScope reports (and counts) a base and its own nested
 // base once, through the parent, rather than twice.
@@ -688,57 +744,6 @@ func minimalDirs(dirs []string) []string {
 		}
 		if !nested {
 			out = append(out, d)
-		}
-	}
-	return out
-}
-
-// reachedKustomizationDirs returns every kustomization directory reachable from
-// rootDir through the resources graph (excluding rootDir itself), following the same
-// cleanJoin resolution the store uses. The on-path set bounds cycles.
-func reachedKustomizationDirs(rootDir string, kusts map[string]*kustomizationDoc) map[string]struct{} {
-	reached := map[string]struct{}{}
-	onPath := map[string]struct{}{}
-	var walk func(dir string)
-	walk = func(dir string) {
-		cur := kusts[dir]
-		if cur == nil {
-			return
-		}
-		if _, cycling := onPath[dir]; cycling {
-			return
-		}
-		onPath[dir] = struct{}{}
-		for _, entry := range cur.resources {
-			target := cleanJoin(dir, entry)
-			if target == "" {
-				continue
-			}
-			if _, isKust := kusts[target]; isKust {
-				reached[target] = struct{}{}
-				walk(target)
-			}
-		}
-		delete(onPath, dir)
-	}
-	walk(rootDir)
-	return reached
-}
-
-// reachedResourceFiles is the set of resource-file paths (non-kustomization targets)
-// any kustomization in the repo references. A plain folder whose file is in this set is
-// already owned by a render and is not proposed as a bare candidate.
-func reachedResourceFiles(kusts map[string]*kustomizationDoc) map[string]struct{} {
-	out := map[string]struct{}{}
-	for dir, k := range kusts {
-		for _, entry := range k.resources {
-			target := cleanJoin(dir, entry)
-			if target == "" {
-				continue
-			}
-			if _, isKust := kusts[target]; !isKust {
-				out[target] = struct{}{}
-			}
 		}
 	}
 	return out
@@ -804,71 +809,34 @@ func singleExplicitNamespace(store *ManifestStore, dir string) string {
 	return ""
 }
 
-// countResources counts the KRM a candidate renders and can edit, plus non-KRM noise in
-// its own subtree. renderedFiles is the exact set of resource files the candidate renders —
-// the kustomization resources graph for a render root; a nil set means "every managed file
-// in the candidate's own subtree", the plain-folder case applied directory-wise. rendered
-// counts documents in the rendered files; editable counts the subset physically in the
-// candidate's own subtree (the source the operator would own and write) — a pure overlay
-// renders its base but edits nothing locally (editable = 0). nonKRM counts non-KRM YAML
-// documents and foreign entries under dir.
-func countResources(store *ManifestStore, dir string, renderedFiles map[string]struct{}) ResourceCounts {
-	var rendered, editable int
+// countBuild counts what a render root's build renders and how much of it the candidate can edit:
+// the objects whose source document is in its own subtree. A pure overlay renders its base but
+// edits nothing locally (editable = 0); a build that fails renders nothing known. nonKRM counts
+// non-KRM YAML documents and foreign entries under dir.
+func countBuild(store *ManifestStore, dir string, build RepoBuild) ResourceCounts {
+	counts := ResourceCounts{NonKRM: nonKRMUnder(store, dir)}
+	if build.Err != nil {
+		return counts
+	}
+	counts.Rendered = len(build.Objects)
+	for _, o := range build.Objects {
+		if o.OriginPath != "" && pathWithin(o.OriginPath, dir) {
+			counts.Editable++
+		}
+	}
+	return counts
+}
+
+// countPlain counts a plain folder: it is applied directory-wise, so every managed document in its
+// own subtree is rendered as written, and editable.
+func countPlain(store *ManifestStore, dir string) ResourceCounts {
+	n := 0
 	for filePath, fm := range store.FilesByPath {
-		if !fileIsRendered(filePath, dir, renderedFiles) {
-			continue
-		}
-		rendered += len(fm.Documents)
 		if pathWithin(filePath, dir) {
-			editable += len(fm.Documents)
+			n += len(fm.Documents)
 		}
 	}
-	return ResourceCounts{Rendered: rendered, Editable: editable, NonKRM: nonKRMUnder(store, dir)}
-}
-
-// fileIsRendered reports whether a managed file counts toward a candidate's rendered set:
-// membership in renderedFiles for a kustomize candidate, or presence in the candidate's own
-// subtree when renderedFiles is nil (a plain folder renders its whole directory).
-func fileIsRendered(filePath, dir string, renderedFiles map[string]struct{}) bool {
-	if renderedFiles == nil {
-		return pathWithin(filePath, dir)
-	}
-	_, ok := renderedFiles[filePath]
-	return ok
-}
-
-// reachedResourceFilesFrom returns the set of resource-file paths a render root actually
-// renders: the non-kustomization targets reached by following the resources graph from
-// rootDir. Each kustomization contributes only the entries it lists, so parked YAML a
-// kustomization does not reference is never counted. The on-path set bounds cycles.
-func reachedResourceFilesFrom(rootDir string, kusts map[string]*kustomizationDoc) map[string]struct{} {
-	files := map[string]struct{}{}
-	onPath := map[string]struct{}{}
-	var walk func(dir string)
-	walk = func(dir string) {
-		cur := kusts[dir]
-		if cur == nil {
-			return
-		}
-		if _, cycling := onPath[dir]; cycling {
-			return
-		}
-		onPath[dir] = struct{}{}
-		for _, entry := range cur.resources {
-			target := cleanJoin(dir, entry)
-			if target == "" {
-				continue
-			}
-			if _, isKust := kusts[target]; isKust {
-				walk(target)
-			} else {
-				files[target] = struct{}{}
-			}
-		}
-		delete(onPath, dir)
-	}
-	walk(rootDir)
-	return files
+	return ResourceCounts{Rendered: n, Editable: n, NonKRM: nonKRMUnder(store, dir)}
 }
 
 // nonKRMUnder counts non-KRM YAML documents and foreign entries under dir. Retained
@@ -945,10 +913,23 @@ func summarize(candidates []RepoCandidate, kusts map[string]*kustomizationDoc) R
 // refused-structural detail can name the specific unsupported features.
 func kustomizationContentByDir(scan FolderScan) map[string][]byte {
 	out := map[string][]byte{}
-	for _, f := range scan.YAMLFiles {
+	for _, f := range buildFiles(scan.YAMLFiles) {
 		if isKustomizationFile(f.Path) {
 			out[slashDir(f.Path)] = f.Content
 		}
+	}
+	return out
+}
+
+// buildFiles are files without the kustomization.yaml files that hold a Flux Kustomization: the
+// files a kustomization is parsed from, as the graph parses them.
+func buildFiles(files []manifestedit.FileContent) []manifestedit.FileContent {
+	out := make([]manifestedit.FileContent, 0, len(files))
+	for _, f := range files {
+		if isKustomizationFile(f.Path) && IsFluxKustomizationResource(f.Content) {
+			continue
+		}
+		out = append(out, f)
 	}
 	return out
 }
@@ -1005,6 +986,12 @@ func RenderRepoText(w io.Writer, rep RepoReport) {
 		}
 	}
 	renderChartsText(w, rep.Charts)
+	if len(rep.Summary.ObsoleteFiles) > 0 {
+		fmt.Fprintf(w, "no longer read: %d\n", len(rep.Summary.ObsoleteFiles))
+		for _, f := range rep.Summary.ObsoleteFiles {
+			fmt.Fprintf(w, "  %s: %s\n", f, ObsoleteFileWarning)
+		}
+	}
 	fmt.Fprintf(w, "summary: accepted=%d refused=%d", rep.Summary.Accepted, rep.Summary.Refused)
 	if len(rep.Summary.OverlapConflicts) > 0 {
 		fmt.Fprintf(w, " overlap-conflicts=%d", len(rep.Summary.OverlapConflicts))
@@ -1016,14 +1003,12 @@ func RenderRepoText(w io.Writer, rep RepoReport) {
 }
 
 // renderCandidateText writes one candidate of the text report: its line, then what it reads, what
-// reads it, its generator inputs and what it overlaps.
+// reads it, its generator inputs, who applies it, whether it can be a mirror, every refusal by file,
+// what the repository does not tell, and what it overlaps.
 func renderCandidateText(w io.Writer, c RepoCandidate) {
 	status := "accepted"
 	if !c.AcceptedByOperator {
 		status = "refused"
-		if len(c.RefusalReasons) > 0 {
-			status = c.RefusalReasons[0].Code
-		}
 	}
 	ns := c.InferredNamespace
 	if ns == "" {
@@ -1042,11 +1027,55 @@ func renderCandidateText(w io.Writer, c RepoCandidate) {
 		if in.Key != "" {
 			source += ": " + in.Key
 		}
-		fmt.Fprintf(w, "      input: %s, read by %s configMapGenerator %s (%s)\n", in.File, in.Kustomization,
-			in.Entry, source)
+		fmt.Fprintf(w, "      input: %s, read by %s %s %s (%s)\n", in.File, in.Kustomization,
+			generatorField(in.Kind), in.Entry, source)
+	}
+	renderAppliedByText(w, c.AppliedBy)
+	fmt.Fprintf(w, "      mirror: %s", c.Mirror.Answer)
+	if c.Mirror.Detail != "" {
+		fmt.Fprintf(w, " (%s)", c.Mirror.Detail)
+	}
+	fmt.Fprintln(w)
+	for _, r := range c.RefusalReasons {
+		line := r.Detail
+		if r.Fix != "" {
+			line += "; " + r.Fix
+		}
+		fmt.Fprintf(w, "      refused [%s]: %s\n", r.Code, line)
+	}
+	for _, u := range c.Unknown {
+		fmt.Fprintf(w, "      unknown: %s\n", u)
 	}
 	if len(c.OverlapsWith) > 0 {
 		fmt.Fprintf(w, "      overlaps: %s\n", strings.Join(c.OverlapsWith, ", "))
+	}
+}
+
+// generatorField is the kustomization field of a generator entry of the given kind.
+func generatorField(kind string) string {
+	if kind == "Secret" {
+		return "secretGenerator"
+	}
+	return "configMapGenerator"
+}
+
+// renderAppliedByText says who applies a candidate. A candidate no object of the repository applies
+// is marked, not dropped: its applier may be defined elsewhere.
+func renderAppliedByText(w io.Writer, a AppliedBy) {
+	if len(a.Appliers) == 0 {
+		fmt.Fprintln(w, "      applied by: nothing in the repository; its applier may be defined elsewhere")
+		return
+	}
+	for _, applier := range a.Appliers {
+		line := applier.Name
+		if len(applier.Transforms) > 0 {
+			line += ", which sets " + strings.Join(applier.Transforms, ", ")
+		}
+		if applier.Applies == ApplierMayApply {
+			fmt.Fprintf(w, "      may be applied by: %s: %s\n", line, applier.Reason)
+			continue
+		}
+		fmt.Fprintf(w, "      applied by: %s\n", line)
 	}
 }
 

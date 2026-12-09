@@ -6,9 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
-	"os"
-	"path"
 	"sort"
 	"strings"
 
@@ -209,35 +206,14 @@ func FromDir(dir string, opts depgraph.Options) (Data, error) {
 	}, nil
 }
 
+// readDir is the tree under dir, refusing one that holds no file: there is nothing to draw.
 func readDir(dir string) ([]manifestedit.FileContent, error) {
-	root, err := os.OpenRoot(dir)
+	files, err := depgraph.ReadDir(dir)
 	if err != nil {
-		return nil, fmt.Errorf("reading %s: %w", dir, err)
+		return nil, err
 	}
-	defer root.Close()
-	var out []manifestedit.FileContent
-	err = fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() && d.Name() == ".git" {
-			return fs.SkipDir
-		}
-		if !d.Type().IsRegular() {
-			return nil
-		}
-		content, err := root.ReadFile(p)
-		if err != nil {
-			return err
-		}
-		out = append(out, manifestedit.FileContent{Path: path.Clean(p), Content: content})
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("reading %s: %w", dir, err)
-	}
-	if len(out) == 0 {
+	if len(files) == 0 {
 		return nil, errors.New(dir + " holds no files")
 	}
-	return out, nil
+	return files, nil
 }

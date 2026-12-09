@@ -464,16 +464,19 @@ func TestClassifyKustomizeFeatures_SolvableOnlyWhenEveryConstructIs(t *testing.T
 func TestIssuesToReasons_CarriesClassification(t *testing.T) {
 	reasons := issuesToReasons([]AcceptanceIssue{{
 		Kind:     IssueOutOfScope,
-		Path:     "apps/web/deploy.yaml",
+		Path:     "web/deploy.yaml",
 		Message:  "out of scope",
 		Solvable: true,
 		Actor:    ActorPlatformOperator,
-	}})
+	}}, "apps")
 	if len(reasons) != 1 {
 		t.Fatalf("want one reason, got %+v", reasons)
 	}
 	if reasons[0].Solvable != true || reasons[0].Actor != ActorPlatformOperator {
 		t.Errorf("reason = %+v, want the issue's own classification", reasons[0])
+	}
+	if reasons[0].Path != "apps/web/deploy.yaml" {
+		t.Errorf("path = %q, want the file from the repository root", reasons[0].Path)
 	}
 }
 
@@ -521,7 +524,7 @@ func TestRefusedStructuralIsClassified(t *testing.T) {
 				"app/kustomization.yaml": {Data: []byte(tc.kustomization)},
 				"app/deploy.yaml":        {Data: []byte(deployYAML)},
 			}
-			rep := scanRepoFS(context.Background(), fsys)
+			rep := scanTree(fsys)
 
 			reason, ok := refusedStructuralReasonIn(rep)
 			if !ok {
@@ -594,7 +597,7 @@ func TestUnsupportedKustomizeDetailAgreesWithClassification(t *testing.T) {
 func TestRefusedStructuralDetailNeverContradictsSolvable(t *testing.T) {
 	var checked int
 	for _, dir := range corpusFixtureDirs(t) {
-		rep := scanRepoFS(context.Background(), os.DirFS(dir))
+		rep := scanTree(os.DirFS(dir))
 		for _, cand := range rep.Candidates {
 			for _, reason := range cand.RefusalReasons {
 				if reason.Code != ReasonRefusedStructural {
@@ -627,7 +630,7 @@ func TestRefusedStructuralDetailNeverContradictsSolvable(t *testing.T) {
 func TestStructureOnlyScanNeverNamesThePlatformOperator(t *testing.T) {
 	var refusals int
 	for _, dir := range corpusFixtureDirs(t) {
-		rep := scanRepoFS(context.Background(), os.DirFS(dir))
+		rep := scanTree(os.DirFS(dir))
 		for _, cand := range rep.Candidates {
 			for _, reason := range cand.RefusalReasons {
 				refusals++

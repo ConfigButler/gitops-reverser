@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -65,6 +66,9 @@ type CheckOptions struct {
 	// Strict fails the check on an unknown kind, or a manifest outside every rule or of unknown
 	// coverage.
 	Strict bool
+	// SelfURLs are the Git URLs that address this repository. A Flux or Argo CD object whose source
+	// is another URL reads another repository, so whether it applies the folder is unknown.
+	SelfURLs []string
 }
 
 // CheckReport is the answer to "does my configuration still work?", for the repository as checked
@@ -87,8 +91,14 @@ type CheckReport struct {
 	IgnoreLines []LineAnswer `json:"ignoreLines"`
 	// Types are the kinds the folder holds, each with its resource name and where it came from.
 	Types []TypeAnswer `json:"types"`
-	// Coverage is the coverage of each manifest.
+	// Coverage is the coverage of each manifest, and of each object the folder's builds render.
 	Coverage []ManifestCoverage `json:"coverage"`
+	// Builds are the kustomize builds the operator makes of the folder, each with what it renders
+	// or why it fails; BuildReads the files they read outside the folder.
+	Builds     []BuildAnswer `json:"builds,omitempty"`
+	BuildReads *BuildReads   `json:"buildReads,omitempty"`
+	// AppliedBy are the Flux and Argo CD objects of the repository that apply the folder, or may.
+	AppliedBy *AppliedBy `json:"appliedBy,omitempty"`
 	// FolderChecks are the refusals the folder rule makes, with the folder's lines.
 	FolderChecks FolderChecks `json:"folderChecks"`
 	// KeepingInSync is the four circumstances under which prune mode "Always" is the best way.
@@ -206,7 +216,12 @@ func checkFolder(ctx context.Context, report *CheckReport, cfg configuration, op
 		report.FolderChecks.Status = CheckPassed
 		report.Remaining = append(report.Remaining, fmt.Sprintf(
 			"%s is not in this checkout: the operator creates it, so there is nothing to check yet", folder))
-		report.KeepingInSync = keepingInSync(target, nil, true, true, nil)
+		report.KeepingInSync = keepingInSync(
+			target,
+			nil,
+			manifestanalyzer.MirrorEvidence{Accepted: true, ReadsComplete: true},
+			nil,
+		)
 		return nil
 	case statErr != nil:
 		return statErr
@@ -220,20 +235,20 @@ func checkFolder(ctx context.Context, report *CheckReport, cfg configuration, op
 	summary.FolderExists = true
 
 	fsys := os.DirFS(dir)
-	scan := manifestanalyzer.CollectFolder(fsys, lines)
-	store := manifestanalyzer.BuildStoreFromScan(ctx, scan, nil, manifestanalyzer.WriterAllowlist())
+	scan, graph, store, err := scanFolder(ctx, fsys, folder, lines, opts)
+	if err != nil {
+		return err
+	}
+	report.Builds, report.BuildReads, report.AppliedBy = graph.builds, &graph.reads, &graph.applied
 	acceptance := manifestanalyzer.Accept(store, manifestanalyzer.AcceptancePolicy{
 		Allowlist: manifestanalyzer.WriterAllowlist(),
 	})
 	report.FolderChecks = folderChecks(acceptance)
-	issues := map[string]string{}
-	for _, r := range report.FolderChecks.Refusals {
-		if _, seen := issues[r.Path]; !seen && r.Path != "" {
-			issues[r.Path] = r.Message
-		}
-	}
-	explained := explainFiles(fsys, scan, store, issues, sources)
+	explained := explainFiles(fsys, scan, store, refusalsByPath(report.FolderChecks), sources)
 	report.Files, report.IgnoreLines = explained.files, explained.lines
+	for i := range report.IgnoreLines {
+		report.IgnoreLines[i].ReadBy = ignoredFilesRead(report.IgnoreLines[i], graph)
+	}
 
 	files := make(map[string][]byte, len(scan.YAMLFiles))
 	for _, f := range scan.YAMLFiles {
@@ -241,14 +256,56 @@ func checkFolder(ctx context.Context, report *CheckReport, cfg configuration, op
 	}
 	report.Coverage = coverage(coverageInput{
 		store: store, files: files, target: target, rules: cfg.rules, resolver: resolver,
-		pruneMode: summary.PruneMode,
+		pruneMode: summary.PruneMode, graph: graph,
 	})
-	report.Types = typeAnswers(store, resolver)
-	plain := len(store.Kustomizations) == 0 && len(store.Charts) == 0 && !store.RootChart
-	report.KeepingInSync = keepingInSync(target, report.Coverage, plain,
-		report.FolderChecks.Status == CheckPassed, report.Types)
-	report.Remaining = append(report.Remaining, repositoryRemaining(report.Coverage, store)...)
+	report.Types = typeAnswers(store, graph.rendered, resolver)
+	mirror := mirrorEvidenceOf(store, report.Coverage, report.FolderChecks.Status == CheckPassed, graph)
+	report.KeepingInSync = keepingInSync(target, report.Coverage, mirror, report.Types)
+	report.Remaining = append(report.Remaining, repositoryRemaining(graph)...)
 	return nil
+}
+
+// refusalsByPath is the first refusal of each file, by its path.
+func refusalsByPath(checks FolderChecks) map[string]string {
+	issues := map[string]string{}
+	for _, r := range checks.Refusals {
+		if _, seen := issues[r.Path]; !seen && r.Path != "" {
+			issues[r.Path] = r.Message
+		}
+	}
+	return issues
+}
+
+// scanFolder scans the folder with its lines, builds the graph of the repository, and builds the
+// folder's store over the graph's builds, as the writer does.
+func scanFolder(ctx context.Context, fsys fs.FS, folder string, lines []string, opts CheckOptions) (
+	manifestanalyzer.FolderScan, *folderGraph, *manifestanalyzer.ManifestStore, error,
+) {
+	scan := manifestanalyzer.CollectFolder(fsys, lines)
+	graph, err := newFolderGraph(opts.RepoRoot, folder, opts.SelfURLs, func(rel string) string {
+		return scanLeavesOut(rel, scan.Ignore)
+	})
+	if err != nil {
+		return scan, nil, nil, err
+	}
+	store := manifestanalyzer.BuildStoreFromScan(ctx, scan, nil, manifestanalyzer.WriterAllowlist(),
+		manifestanalyzer.WithBuilds(graph.storeBuilds()))
+	return scan, graph, store, nil
+}
+
+// ignoredFilesRead are the files a line ignores that something in the repository reads: the line
+// still decides, but the team should know a build or an applier reads the file.
+func ignoredFilesRead(l LineAnswer, graph *folderGraph) []FileReaders {
+	if l.Negation {
+		return nil
+	}
+	var out []FileReaders
+	for _, p := range l.Decides {
+		if readers := graph.readersOf(path.Join(graph.folder, p)); len(readers) > 0 {
+			out = append(out, FileReaders{Path: p, Readers: readers})
+		}
+	}
+	return out
 }
 
 // ignoreEntries are the lines the folder is scanned with, the file's spec.ignoredFiles then the
@@ -302,12 +359,24 @@ func folderChecks(acc manifestanalyzer.Acceptance) FolderChecks {
 	return out
 }
 
-// typeAnswers resolves every kind the folder holds, once per apiVersion and kind.
-func typeAnswers(store *manifestanalyzer.ManifestStore, resolver *typeResolver) []TypeAnswer {
+// typeAnswers resolves every kind the folder holds or its builds render, once per apiVersion and
+// kind. Documents counts the folder's documents of the kind: a kind only a generator renders has
+// none.
+func typeAnswers(
+	store *manifestanalyzer.ManifestStore,
+	rendered []renderedObject,
+	resolver *typeResolver,
+) []TypeAnswer {
 	counts := map[[2]string]int{}
 	for _, fm := range store.FilesByPath {
 		for _, dm := range fm.Documents {
 			counts[[2]string{dm.ManifestIdentity.APIVersion, dm.ManifestIdentity.Kind}]++
+		}
+	}
+	for _, o := range rendered {
+		key := [2]string{o.ev.Object.GetAPIVersion(), o.ev.Object.GetKind()}
+		if _, held := counts[key]; !held {
+			counts[key] = 0
 		}
 	}
 	out := make([]TypeAnswer, 0, len(counts))
@@ -325,30 +394,38 @@ func typeAnswers(store *manifestanalyzer.ManifestStore, resolver *typeResolver) 
 	return out
 }
 
-// repositoryRemaining is what the repository could not tell this check.
-func repositoryRemaining(cov []ManifestCoverage, store *manifestanalyzer.ManifestStore) []string {
+// repositoryRemaining is what the repository could not tell this check: the objects that may apply
+// the folder, and where the graph is blind about it.
+func repositoryRemaining(graph *folderGraph) []string {
 	var out []string
-	rendered := 0
-	for _, c := range cov {
-		if c.Answer == CoverageUnknown && !c.NotRendered && len(c.Rules) == 0 &&
-			store.ListedByKustomization(c.Path) {
-			rendered++
+	for _, a := range graph.applied.Appliers {
+		if a.Applies == ApplierMayApply {
+			out = append(out, fmt.Sprintf("%s may apply the folder: %s", a.Name, a.Reason))
 		}
 	}
-	if rendered > 0 {
-		out = append(
-			out,
-			countDetail(rendered, "manifest a kustomize build renders", "manifests a kustomize build renders")+
-				": this check does not read the build's output, so its coverage is unknown",
-		)
-	}
-	if len(store.Kustomizations) > 0 {
-		out = append(out, "the objects a kustomize generator renders are not listed: this check does not "+
-			"read the build's output")
-	}
-	out = append(out, "who applies the folder, and any transform the applier injects (targetNamespace, "+
-		"postBuild), was not looked up")
+	out = append(out, graph.gaps...)
 	return out
+}
+
+// appliedByCheck is the check of who applies the folder.
+func appliedByCheck(a *AppliedBy) CheckResult {
+	c := CheckResult{Name: "who applies the folder", Status: CheckPassed}
+	var names []string
+	for _, applier := range a.Appliers {
+		if applier.Applies == ApplierApplies {
+			names = append(names, applier.Name)
+		}
+	}
+	switch {
+	case !a.Complete:
+		c.Status = CheckUnknown
+		c.Detail = "an object whose source is not known to be this repository may apply it; see what remains"
+	case len(names) == 0:
+		c.Detail = "no Flux or Argo CD object in the analyzed repository applies it"
+	default:
+		c.Detail = strings.Join(names, "; ")
+	}
+	return c
 }
 
 // clusterChecks are the checks only the cluster can make, listed as not performed.
@@ -382,9 +459,11 @@ func finish(r *CheckReport) {
 		CheckResult{Name: "folder checks", Status: r.FolderChecks.Status},
 		CheckResult{Name: "resource names", Status: statusOf(0, n.unknownKinds),
 			Detail: countDetail(n.unknownKinds, "kind is unknown", "kinds are unknown")},
-		CheckResult{Name: "coverage", Status: statusOf(n.outside, n.unknownCoverage),
-			Detail: coverageDetail(n.outside, n.unknownCoverage)},
+		coverageCheck(n),
 	)
+	if r.AppliedBy != nil {
+		r.Checks = append(r.Checks, appliedByCheck(r.AppliedBy))
+	}
 	r.Checks = append(r.Checks, clusterChecks()...)
 	for _, c := range clusterChecks() {
 		r.Remaining = append(r.Remaining, "not performed: "+c.Name)
@@ -392,9 +471,21 @@ func finish(r *CheckReport) {
 	r.ExitCode = exitCode(r, n)
 }
 
+// coverageCheck is the coverage check: failed for a manifest outside every rule, unknown for one of
+// unknown coverage or a build that fails, so that what it renders is not known.
+func coverageCheck(n findings) CheckResult {
+	c := CheckResult{Name: "coverage", Status: statusOf(n.outside, n.unknownCoverage+n.failedBuilds),
+		Detail: coverageDetail(n.outside, n.unknownCoverage)}
+	if n.failedBuilds > 0 {
+		c.Detail = strings.TrimPrefix(c.Detail+"; "+countDetail(n.failedBuilds, "kustomize build fails",
+			"kustomize builds fail")+", so what it renders is unknown", "; ")
+	}
+	return c
+}
+
 // findings counts what --strict fails on.
 type findings struct {
-	unknownKinds, outside, unknownCoverage int
+	unknownKinds, outside, unknownCoverage, failedBuilds int
 }
 
 // countFindings counts the unknown kinds, and the manifests outside every rule or of unknown coverage.
@@ -403,6 +494,11 @@ func countFindings(r *CheckReport) findings {
 	for _, t := range r.Types {
 		if !t.Known {
 			n.unknownKinds++
+		}
+	}
+	for _, b := range r.Builds {
+		if b.Error != "" {
+			n.failedBuilds++
 		}
 	}
 	for _, c := range r.Coverage {
@@ -425,7 +521,7 @@ func exitCode(r *CheckReport, n findings) int {
 		return ExitInvalid
 	case r.FolderChecks.Status == CheckFailed:
 		return ExitFailed
-	case r.Strict && (n.unknownKinds > 0 || n.outside > 0 || n.unknownCoverage > 0):
+	case r.Strict && (n.unknownKinds > 0 || n.outside > 0 || n.unknownCoverage > 0 || n.failedBuilds > 0):
 		return ExitFailed
 	default:
 		return ExitPassed

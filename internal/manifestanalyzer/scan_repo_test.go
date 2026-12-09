@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-package manifestanalyzer
+package manifestanalyzer_test
 
 import (
 	"bytes"
@@ -12,7 +12,38 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	ma "github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
+	"github.com/ConfigButler/gitops-reverser/internal/repograph"
 )
+
+// The scan over the repository's dependency graph, as the CLI and pkg/manifestanalyzer run it. An
+// external test package, so it can draw the graph: internal/depgraph imports this package.
+
+// scanRepo scans the repository at root over its graph.
+func scanRepo(root string) (ma.RepoReport, error) {
+	return repograph.ScanRepo(context.Background(), root, nil)
+}
+
+// scanMapFS writes fsys to a directory and scans it: the graph reads a checkout on disk.
+func scanMapFS(t *testing.T, fsys fstest.MapFS) ma.RepoReport {
+	t.Helper()
+	dir := t.TempDir()
+	for name, f := range fsys {
+		p := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, f.Data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rep, err := scanRepo(dir)
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	return rep
+}
 
 // updateGolden regenerates the golden reports when UPDATE_GOLDEN=1 is set, the standard
 // golden-file workflow: run once to (re)write the expectations, then review the diff.
@@ -55,7 +86,7 @@ func TestScanRepo_Golden(t *testing.T) {
 // golden is path-independent.
 func checkGoldenFixture(t *testing.T, fixture string) {
 	t.Helper()
-	rep, err := ScanRepo(context.Background(), fixture)
+	rep, err := scanRepo(fixture)
 	if err != nil {
 		t.Fatalf("ScanRepo(%s): %v", fixture, err)
 	}
@@ -92,9 +123,9 @@ func checkGoldenFixture(t *testing.T, fixture string) {
 
 // scanFixtureCandidates scans one corpus fixture and returns its candidates, failing the
 // test on a scan error or an empty candidate set.
-func scanFixtureCandidates(t *testing.T, fixture string) []RepoCandidate {
+func scanFixtureCandidates(t *testing.T, fixture string) []ma.RepoCandidate {
 	t.Helper()
-	rep, err := ScanRepo(context.Background(), filepath.Join("testdata", "scan-repo", fixture))
+	rep, err := scanRepo(filepath.Join("testdata", "scan-repo", fixture))
 	if err != nil {
 		t.Fatalf("ScanRepo(%s): %v", fixture, err)
 	}
@@ -111,8 +142,14 @@ func TestScanRepo_ExternalBaseOverlayAdopted(t *testing.T) {
 	for _, fixture := range []string{"supported/base-overlays", "supported/overlay-parked-base"} {
 		t.Run(fixture, func(t *testing.T) {
 			for _, c := range scanFixtureCandidates(t, fixture) {
-				if c.Layout != LayoutKustomizeOverlay {
-					t.Errorf("%s: candidate %s layout = %q, want %q", fixture, c.Path, c.Layout, LayoutKustomizeOverlay)
+				if c.Layout != ma.LayoutKustomizeOverlay {
+					t.Errorf(
+						"%s: candidate %s layout = %q, want %q",
+						fixture,
+						c.Path,
+						c.Layout,
+						ma.LayoutKustomizeOverlay,
+					)
 				}
 				if !c.AcceptedByOperator {
 					t.Errorf("%s: external-base overlay %s should now be adopted; reasons=%+v",
@@ -129,14 +166,14 @@ func TestScanRepo_StructuralStaysRefused(t *testing.T) {
 	for _, fixture := range []string{"unsupported/helm-inflation", "unsupported/unsupported-kustomize"} {
 		t.Run(fixture, func(t *testing.T) {
 			for _, c := range scanFixtureCandidates(t, fixture) {
-				assertRefused(t, fixture, c, LayoutRefusedStructural, ReasonRefusedStructural)
+				assertRefused(t, fixture, c, ma.LayoutRefusedStructural, ma.ReasonRefusedStructural)
 			}
 		})
 	}
 }
 
 // assertRefused checks one candidate is refused with the expected layout and reason code.
-func assertRefused(t *testing.T, fixture string, c RepoCandidate, layout Layout, code string) {
+func assertRefused(t *testing.T, fixture string, c ma.RepoCandidate, layout ma.Layout, code string) {
 	t.Helper()
 	if c.AcceptedByOperator {
 		t.Errorf("%s: candidate %s should be refused", fixture, c.Path)
@@ -155,7 +192,7 @@ func assertRefused(t *testing.T, fixture string, c RepoCandidate, layout Layout,
 // the minimal [base] rather than [base, base/common]. A regression would report 3.
 func TestScanRepo_RenderedCountDedupesNestedBase(t *testing.T) {
 	fixture := filepath.Join("testdata", "scan-repo", "supported", "overlay-nested-base")
-	rep, err := ScanRepo(context.Background(), fixture)
+	rep, err := scanRepo(fixture)
 	if err != nil {
 		t.Fatalf("ScanRepo: %v", err)
 	}
@@ -176,7 +213,7 @@ func TestScanRepo_RenderedCountDedupesNestedBase(t *testing.T) {
 // list must not inflate rendered. overlay-parked-base renders 1 (base/deployment), not 2.
 func TestScanRepo_RenderedExcludesParkedYAML(t *testing.T) {
 	fixture := filepath.Join("testdata", "scan-repo", "supported", "overlay-parked-base")
-	rep, err := ScanRepo(context.Background(), fixture)
+	rep, err := scanRepo(fixture)
 	if err != nil {
 		t.Fatalf("ScanRepo: %v", err)
 	}
@@ -193,7 +230,7 @@ func TestScanRepo_RenderedExcludesParkedYAML(t *testing.T) {
 // acceptedByOperator: false. plain-nonkrm holds a non-KRM values.yaml.
 func TestScanRepo_RefusedPlainSurfacesGateReasons(t *testing.T) {
 	fixture := filepath.Join("testdata", "scan-repo", "unsupported", "plain-nonkrm")
-	rep, err := ScanRepo(context.Background(), fixture)
+	rep, err := scanRepo(fixture)
 	if err != nil {
 		t.Fatalf("ScanRepo: %v", err)
 	}
@@ -209,6 +246,37 @@ func TestScanRepo_RefusedPlainSurfacesGateReasons(t *testing.T) {
 	}
 	if c.RefusalReasons[0].Code == "" || c.RefusalReasons[0].Detail == "" {
 		t.Errorf("refusal reason should carry a code and detail, got %+v", c.RefusalReasons[0])
+	}
+}
+
+// TestScanRepo_FluxKustomizationSavedAsKustomizationYAMLIsAPlainFolder: a Flux Kustomization saved
+// as kustomization.yaml is a document, not a build file. The folder holding it is a plain candidate,
+// refused by the gate for the reason the writer gives, and never drops out of the report.
+func TestScanRepo_FluxKustomizationSavedAsKustomizationYAMLIsAPlainFolder(t *testing.T) {
+	rep := scanMapFS(t, fstest.MapFS{
+		"clusters/kustomization.yaml": {Data: []byte(`apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: apps
+  namespace: flux-system
+spec:
+  path: ./apps
+`)},
+		"clusters/deploy.yaml": {Data: []byte(deployYAMLNS)},
+	})
+	if len(rep.Candidates) != 1 {
+		t.Fatalf("want the folder as one candidate, got %+v", rep.Candidates)
+	}
+	c := rep.Candidates[0]
+	if c.Path != "clusters" || c.Layout != ma.LayoutPlain || c.RenderRoot {
+		t.Fatalf("want clusters as a plain folder, got path %q layout %q renderRoot %v", c.Path, c.Layout, c.RenderRoot)
+	}
+	if c.AcceptedByOperator || len(c.RefusalReasons) != 1 ||
+		c.RefusalReasons[0].Path != "clusters/kustomization.yaml" {
+		t.Fatalf("want the one refusal of the Flux object in kustomization.yaml, got %+v", c.RefusalReasons)
+	}
+	if len(rep.Summary.UnsupportedConstructs) != 0 {
+		t.Errorf("a Flux Kustomization is no kustomize feature, got constructs %v", rep.Summary.UnsupportedConstructs)
 	}
 }
 
@@ -265,7 +333,7 @@ func TestScanRepo_SopsBootstrapAcceptedLikeWriter(t *testing.T) {
 		"app/.sops.yaml": {Data: []byte(
 			"creation_rules:\n  - path_regex: .*\n    age: age1exampleexampleexampleexampleexampleexampleexample\n")},
 	}
-	rep := scanRepoFS(context.Background(), fsys)
+	rep := scanMapFS(t, fsys)
 	if len(rep.Candidates) != 1 {
 		t.Fatalf("want 1 candidate, got %d: %+v", len(rep.Candidates), rep.Candidates)
 	}
@@ -282,7 +350,7 @@ func TestScanRepo_SopsBootstrapAcceptedLikeWriter(t *testing.T) {
 // TestScanRepo_NotADirectory covers the usage error path: a missing or non-directory
 // root is an error, not an empty report.
 func TestScanRepo_NotADirectory(t *testing.T) {
-	if _, err := ScanRepo(context.Background(), filepath.Join("testdata", "does-not-exist")); err == nil {
+	if _, err := scanRepo(filepath.Join("testdata", "does-not-exist")); err == nil {
 		t.Fatal("expected an error for a missing root")
 	}
 }
@@ -298,7 +366,7 @@ func TestScanRepo_NamesEachGeneratorInputAndItsReader(t *testing.T) {
 		"apps/base/site.env":           {Data: []byte("COLOR=blue\n")},
 		"apps/prod/kustomization.yaml": {Data: []byte("namespace: prod\nresources: [../base]\n")},
 	}
-	rep := scanRepoFS(context.Background(), fsys)
+	rep := scanMapFS(t, fsys)
 	if len(rep.Candidates) != 1 {
 		t.Fatalf("want the overlay alone, got %+v", rep.Candidates)
 	}
@@ -306,16 +374,23 @@ func TestScanRepo_NamesEachGeneratorInputAndItsReader(t *testing.T) {
 	if !c.AcceptedByOperator {
 		t.Errorf("the overlay is adopted, its Markdown input included; reasons=%+v", c.RefusalReasons)
 	}
-	want := []GeneratorInputReport{
-		{File: "apps/base/docs/guide.md", Kustomization: "apps/base/kustomization.yaml", Entry: "site",
-			Field: "files", Key: "guide.md"},
-		{File: "apps/base/site.env", Kustomization: "apps/base/kustomization.yaml", Entry: "site", Field: "envs"},
+	want := []ma.GeneratorInputReport{
+		{
+			File:          "apps/base/docs/guide.md",
+			Kustomization: "apps/base/kustomization.yaml",
+			Kind:          "ConfigMap",
+			Entry:         "site",
+			Field:         "files",
+			Key:           "guide.md",
+		},
+		{File: "apps/base/site.env", Kustomization: "apps/base/kustomization.yaml", Kind: "ConfigMap", Entry: "site",
+			Field: "envs"},
 	}
 	if !reflect.DeepEqual(c.GeneratorInputs, want) {
 		t.Errorf("generator inputs = %+v, want %+v", c.GeneratorInputs, want)
 	}
 	var text strings.Builder
-	RenderRepoText(&text, rep)
+	ma.RenderRepoText(&text, rep)
 	if line := "input: apps/base/docs/guide.md, read by apps/base/kustomization.yaml configMapGenerator site " +
 		"(files: guide.md)"; !strings.Contains(text.String(), line) {
 		t.Errorf("the text report names the input and its reader:\n%s", text.String())

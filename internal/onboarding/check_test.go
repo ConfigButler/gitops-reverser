@@ -457,31 +457,6 @@ func TestCheck_CoverageOutsideAndUnknown(t *testing.T) {
 		"a folder declared namespace-free takes its one source namespace")
 }
 
-// A kustomize build decides what a document it lists becomes; a document its build does not render
-// is left alone by the sweep, and says so.
-func TestCheck_KustomizeRenderedManifestsAreUnknown(t *testing.T) {
-	root := repoWith(t, map[string]string{
-		"apps/shop/kustomization.yaml": `resources: [cm.yaml, gone.yaml]
-patches:
-  - path: delete-gone.yaml
-`,
-		"apps/shop/cm.yaml":          shopConfigMap,
-		"apps/shop/gone.yaml":        "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: gone, namespace: team-a}\n",
-		"apps/shop/delete-gone.yaml": "$patch: delete\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: gone, namespace: team-a}\n",
-		"apps/shop/loose.yaml":       "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: loose, namespace: team-a}\n",
-	})
-	r := check(t, root, gitTarget("")+watchRuleYAML("    - resources: [configmaps]\n"))
-	cm := coverageOf(t, r, "ConfigMap", "settings")
-	assert.Equal(t, CoverageUnknown, cm.Answer)
-	assert.Contains(t, cm.Reason, "kustomize build")
-	gone := coverageOf(t, r, "ConfigMap", "gone")
-	assert.True(t, gone.NotRendered, "%+v", gone)
-	assert.Contains(t, gone.Reason, "leaves it alone")
-	assert.Equal(t, CoverageSelected, coverageOf(t, r, "ConfigMap", "loose").Answer,
-		"a file no kustomization lists is applied as written")
-	assert.Equal(t, CircumstanceUnknown, r.KeepingInSync.Circumstances[0].Status)
-}
-
 // A folder not yet in the checkout is one the operator creates: nothing to refuse.
 func TestCheck_FolderNotInTheCheckoutYet(t *testing.T) {
 	r := check(

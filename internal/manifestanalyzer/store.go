@@ -1197,3 +1197,21 @@ func renderedDocumentsOf(assignments map[chainKey]*overrideAssignment) map[chain
 	}
 	return out
 }
+
+// reachedResourceFiles is the set of resource-file paths (non-kustomization targets)
+// any kustomization of the store references under resources:.
+func reachedResourceFiles(kusts map[string]*kustomizationDoc) map[string]struct{} {
+	out := map[string]struct{}{}
+	for dir, k := range kusts {
+		for _, entry := range k.resources {
+			target := cleanJoin(dir, entry)
+			if target == "" {
+				continue
+			}
+			if _, isKust := kusts[target]; !isKust {
+				out[target] = struct{}{}
+			}
+		}
+	}
+	return out
+}

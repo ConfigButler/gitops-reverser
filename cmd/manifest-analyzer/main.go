@@ -9,9 +9,9 @@
 // Usage:
 //
 //	manifest-analyzer [flags] <dir>
-//	manifest-analyzer --mode scan-repo [flags] <repo-root>
+//	manifest-analyzer --mode scan-repo [--self-url URL]... [flags] <repo-root>
 //	manifest-analyzer --mode discovery [flags]
-//	manifest-analyzer --mode check --gittarget FILE [--ignore LINE]... [--strict] <repo-root>
+//	manifest-analyzer --mode check --gittarget FILE [--ignore LINE]... [--self-url URL]... [--strict] <repo-root>
 //
 //	--mode   analyze|scan-folder|scan-repo|check|discovery  what to produce (default analyze)
 //	                                 analyze:     the structural report (files, GVK inventory)
@@ -20,14 +20,18 @@
 //	                                              shared scan pipeline with no flush
 //	                                 scan-repo:   which folders under this repo root could
 //	                                              become GitTargets? Classifies every
-//	                                              candidate. Report-only: --policy is not
-//	                                              applied (the repo-level refuse gate is
-//	                                              deferred)
+//	                                              candidate, with every refusal by file, who
+//	                                              applies it, whether it can be a full mirror
+//	                                              and what the repository does not tell.
+//	                                              Report-only: --policy is not applied (the
+//	                                              repo-level refuse gate is deferred)
 //	                                 check:       does the GitTarget and WatchRules in FILE work
 //	                                              for this repository? Offline: each file's
-//	                                              answer under the ignore lines, each
-//	                                              manifest's coverage, the folder checks, and
-//	                                              what only the cluster can tell
+//	                                              answer under the ignore lines, what the
+//	                                              folder's kustomize builds render and who
+//	                                              applies it, each object's coverage, the
+//	                                              folder checks, and what only the cluster
+//	                                              can tell
 //	                                 discovery:   raw Kubernetes API discovery dump
 //	--format text|json|yaml
 //	                       output format (default text). yaml is the report modes only
@@ -37,6 +41,9 @@
 //	                       WatchRules that name it
 //	--ignore LINE          check: a spec.ignoredFiles line to try after the file's own;
 //	                       repeatable
+//	--self-url URL         check, scan-repo: a Git URL that addresses this repository,
+//	                       repeatable. A Flux or Argo CD object whose source is another URL
+//	                       reads another repository; without this flag, every one is
 //	--strict               check: also fail (exit 1) on an unknown kind, or a manifest
 //	                       outside every rule or of unknown coverage
 //	--version              print the release and the report apiVersion, then exit
@@ -70,6 +77,7 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
+	"github.com/ConfigButler/gitops-reverser/internal/repograph"
 	publicanalyzer "github.com/ConfigButler/gitops-reverser/pkg/manifestanalyzer"
 )
 
@@ -127,13 +135,20 @@ func runWithDiscoveryClientFactory(
 			return nil
 		})
 	strict := fs.Bool("strict", false, "check: fail on an unknown kind, or a manifest outside every rule")
+	var selfURLs []string
+	fs.Func("self-url", "check, scan-repo: a Git URL that addresses this repository (repeatable)",
+		func(url string) error {
+			selfURLs = append(selfURLs, url)
+			return nil
+		})
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, "usage: manifest-analyzer [flags] <dir>")
 		fmt.Fprintln(stderr, "       manifest-analyzer --version")
-		fmt.Fprintln(stderr, "       manifest-analyzer --mode scan-repo [flags] <repo-root>")
+		fmt.Fprintln(stderr, "       manifest-analyzer --mode scan-repo [--self-url URL]... [flags] <repo-root>")
 		fmt.Fprintln(
 			stderr,
-			"       manifest-analyzer --mode check --gittarget FILE [--ignore LINE]... [--strict] <repo-root>",
+			"       manifest-analyzer --mode check --gittarget FILE [--ignore LINE]... [--self-url URL]... "+
+				"[--strict] <repo-root>",
 		)
 		fmt.Fprintln(stderr, "       manifest-analyzer --mode discovery [flags]")
 		fs.PrintDefaults()
@@ -164,8 +179,12 @@ func runWithDiscoveryClientFactory(
 	}
 	if *mode == "check" {
 		return runCheck(checkArgs{
-			repoRoot: fs.Arg(0), configPath: *gitTarget, ignore: ignoreLines, strict: *strict, format: *format,
+			repoRoot: fs.Arg(0), configPath: *gitTarget, ignore: ignoreLines, strict: *strict, selfURLs: selfURLs,
+			format: *format,
 		}, stdout, stderr)
+	}
+	if *mode == "scan-repo" {
+		return runScanRepo(fs.Arg(0), *format, selfURLs, stdout, stderr)
 	}
 	return runDirMode(*mode, fs.Arg(0), *format, *policy, stdout, stderr)
 }
@@ -176,8 +195,15 @@ func validModeFlags(fs *flag.FlagSet, mode, gitTarget string, stderr io.Writer) 
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 	if mode != "check" {
-		for _, name := range []string{"gittarget", "ignore", "strict"} {
+		for _, name := range []string{"gittarget", "ignore", "strict", "self-url"} {
+			if name == "self-url" && mode == "scan-repo" {
+				continue
+			}
 			if set[name] {
+				if name == "self-url" {
+					fmt.Fprintln(stderr, "error: --self-url is only available for --mode check and scan-repo")
+					return false
+				}
 				fmt.Fprintf(stderr, "error: --%s is only available for --mode check\n", name)
 				return false
 			}
@@ -245,8 +271,6 @@ func runDirMode(mode, dir, format, policy string, stdout, stderr io.Writer) int 
 	switch mode {
 	case "scan-folder":
 		return runScanFolder(dir, format, policy, stdout, stderr)
-	case "scan-repo":
-		return runScanRepo(dir, format, stdout, stderr)
 	default:
 		return runAnalyze(dir, format, policy, stdout, stderr)
 	}
@@ -381,13 +405,13 @@ func scanExitCode(policy string, accepted bool) int {
 }
 
 // runScanRepo runs the whole-repo onboarding scan: walk every folder, enumerate
-// candidate GitTarget subtrees, classify each one's layout and acceptance, and emit the
-// report. It is read-only and needs no cluster. Exit codes stay simple for this cut
-// (exitOK, or exitUsage on an I/O error); the repo-level --policy refuse gate is
-// deferred per the design doc.
-func runScanRepo(root, format string, stdout, stderr io.Writer) int {
+// candidate GitTarget subtrees, classify each one's layout and acceptance over the
+// repository's dependency graph, and emit the report. It is read-only and needs no cluster.
+// Exit codes stay simple for this cut (exitOK, or exitUsage on an I/O error); the
+// repo-level --policy refuse gate is deferred per the design doc.
+func runScanRepo(root, format string, selfURLs []string, stdout, stderr io.Writer) int {
 	if format == "json" || format == "yaml" {
-		report, err := publicanalyzer.ScanRepo(context.Background(), root)
+		report, err := publicanalyzer.ScanRepo(context.Background(), root, publicanalyzer.WithSelfURLs(selfURLs...))
 		if err != nil {
 			fmt.Fprintf(stderr, "error: %v\n", err)
 			return exitUsage
@@ -399,7 +423,7 @@ func runScanRepo(root, format string, stdout, stderr io.Writer) int {
 		return exitOK
 	}
 
-	rep, err := manifestanalyzer.ScanRepo(context.Background(), root)
+	rep, err := repograph.ScanRepo(context.Background(), root, selfURLs)
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return exitUsage
