@@ -481,7 +481,7 @@ func TestCheck_OfflineNamesWhatRemains(t *testing.T) {
 			notPerformed++
 		}
 	}
-	assert.Equal(t, len(clusterChecks()), notPerformed)
+	assert.Equal(t, 6, notPerformed, "every cluster check")
 	confirm := 0
 	for _, c := range r.KeepingInSync.Circumstances {
 		if c.Status == CircumstanceConfirm {

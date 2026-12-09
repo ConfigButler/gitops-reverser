@@ -28,6 +28,7 @@ type checkArgs struct {
 	strict     bool
 	selfURLs   []string
 	format     string
+	cluster    *onboarding.Cluster
 }
 
 // runCheck runs the offline check and prints its report. The exit code is the report's: the
@@ -41,7 +42,7 @@ func runCheck(args checkArgs, stdout, stderr io.Writer) int {
 	}
 	report, err := onboarding.Check(context.Background(), onboarding.CheckOptions{
 		RepoRoot: args.repoRoot, ConfigPath: args.configPath, Config: content,
-		ExtraIgnore: args.ignore, Strict: args.strict, SelfURLs: args.selfURLs,
+		ExtraIgnore: args.ignore, Strict: args.strict, SelfURLs: args.selfURLs, Cluster: args.cluster,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
@@ -82,8 +83,49 @@ func renderCheckText(w io.Writer, r *onboarding.CheckReport) {
 		renderFolderChecks(w, r)
 		renderKeepingInSync(w, r)
 	}
-	renderRemaining(w, r)
+	section := 6
+	if r.Estimate != nil {
+		renderEstimate(w, r.Estimate)
+		section++
+	}
+	renderRemaining(w, r, section)
 	renderResult(w, r)
+}
+
+// renderEstimate prints the first sync the cluster's live objects give, under each mode: removals
+// and changes by file, additions by object.
+func renderEstimate(w io.Writer, e *onboarding.EstimateReport) {
+	fmt.Fprintln(w, "\n6. A first sync, estimated from the cluster")
+	fmt.Fprintf(w, "  It holds %s.\n", e.Note)
+	for _, inc := range e.Incomplete {
+		fmt.Fprintf(w, "  incomplete: %s\n", inc)
+	}
+	for _, est := range e.Estimates {
+		fmt.Fprintf(w, "  Under %q (%s):\n", est.Mode, est.Status)
+		renderFiles := func(verb string, files []onboarding.FileEstimate) {
+			for _, f := range files {
+				fmt.Fprintf(w, "    %-8s %s: %s\n", verb, f.Path, strings.Join(f.Documents, ", "))
+			}
+		}
+		renderFiles("removes", est.Removals)
+		renderFiles("changes", est.Changes)
+		renderFiles("skips", est.Skipped)
+		for _, a := range est.Additions {
+			fmt.Fprintf(w, "    %-8s %s\n", "adds", a)
+		}
+		if len(est.Removals)+len(est.Changes)+len(est.Additions)+len(est.Skipped) == 0 {
+			fmt.Fprintln(w, "    nothing changes")
+		}
+		if est.Retained > 0 {
+			fmt.Fprintf(w, "    keeps %s that \"Always\" would remove\n", plural(est.Retained, "document"))
+		}
+	}
+	for _, u := range e.Undecided {
+		fmt.Fprintf(w, "  undecided: %s\n", u)
+	}
+	for _, l := range e.LiveLabels {
+		fmt.Fprintf(w, "  live labels: %s\n", l)
+	}
 }
 
 func renderConfiguration(w io.Writer, r *onboarding.CheckReport) {
@@ -111,6 +153,7 @@ func renderConfiguration(w io.Writer, r *onboarding.CheckReport) {
 	for _, doc := range r.NotChecked {
 		fmt.Fprintf(w, "Not checked: %s\n", doc)
 	}
+	renderCluster(w, r)
 	if len(r.ConfigErrors) > 0 {
 		fmt.Fprintf(
 			w,
@@ -124,6 +167,16 @@ func renderConfiguration(w io.Writer, r *onboarding.CheckReport) {
 				fmt.Fprintf(w, "  %s\n", e.Message)
 			}
 		}
+	}
+}
+
+// renderCluster names the cluster the check read, and the reads of it that failed.
+func renderCluster(w io.Writer, r *onboarding.CheckReport) {
+	if r.Cluster != nil {
+		fmt.Fprintf(w, "Cluster: %s, %s\n", r.Cluster.Name, r.Cluster.Note)
+	}
+	for _, e := range r.ClusterErrors {
+		fmt.Fprintf(w, "Cluster error: %s\n", e)
 	}
 }
 
@@ -334,20 +387,36 @@ func coverageLabel(a onboarding.CoverageAnswer) string {
 // describeType says where a resource name came from.
 func describeType(t onboarding.TypeAnswer) string {
 	if !t.Known {
-		return "unknown: " + t.Reason
+		return "unknown: " + t.Reason + describeServed(t)
 	}
 	scope := "namespaced"
 	if !t.Namespaced {
 		scope = "cluster-scoped"
 	}
+	var text string
 	switch t.Source {
 	case onboarding.SourceRepositoryCRD:
-		return fmt.Sprintf("%s, %s, from the CRD in %s", t.Resource, scope, t.SourcePath)
+		text = fmt.Sprintf("%s, %s, from the CRD in %s", t.Resource, scope, t.SourcePath)
 	case onboarding.SourceBuiltinTable:
-		return fmt.Sprintf("%s, %s, from the built-in table", t.Resource, scope)
+		text = fmt.Sprintf("%s, %s, from the built-in table", t.Resource, scope)
+	case onboarding.SourceDiscovery:
+		text = fmt.Sprintf("%s, %s, from the cluster's discovery", t.Resource, scope)
 	default:
-		return fmt.Sprintf("%s, %s", t.Resource, scope)
+		text = fmt.Sprintf("%s, %s", t.Resource, scope)
 	}
+	return text + describeServed(t)
+}
+
+// describeServed says what the cluster says of a type, "" when the check read no cluster.
+func describeServed(t onboarding.TypeAnswer) string {
+	if t.Served == "" {
+		return ""
+	}
+	text := "; " + string(t.Served)
+	if t.ServedDetail != "" {
+		text += ": " + t.ServedDetail
+	}
+	return text
 }
 
 func renderFolderChecks(w io.Writer, r *onboarding.CheckReport) {
@@ -394,11 +463,11 @@ func checkbox(status onboarding.CircumstanceStatus) string {
 	}
 }
 
-func renderRemaining(w io.Writer, r *onboarding.CheckReport) {
+func renderRemaining(w io.Writer, r *onboarding.CheckReport, section int) {
 	if len(r.Remaining) == 0 {
 		return
 	}
-	fmt.Fprintln(w, "\n6. What remains")
+	fmt.Fprintf(w, "\n%d. What remains\n", section)
 	for _, item := range r.Remaining {
 		fmt.Fprintf(w, "  - %s\n", item)
 	}
@@ -422,6 +491,9 @@ func renderResult(w io.Writer, r *onboarding.CheckReport) {
 
 // describeFailure says which findings decide the exit code.
 func describeFailure(r *onboarding.CheckReport, failed []string) string {
+	if r.ExitCode == onboarding.ExitInvalid && len(r.ConfigErrors) == 0 {
+		return "a read of the cluster failed, so a check you asked for did not run"
+	}
 	if r.ExitCode == onboarding.ExitInvalid {
 		return "the configuration has errors"
 	}

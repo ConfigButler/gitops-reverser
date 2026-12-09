@@ -59,6 +59,9 @@ type TypeAnswer struct {
 	Reason string `json:"reason,omitempty"`
 	// Documents is how many documents of the folder are of this kind.
 	Documents int `json:"documents"`
+	// Served is what the cluster says of the kind, when the check read one; ServedDetail says more.
+	Served       ServedAnswer `json:"served,omitempty"`
+	ServedDetail string       `json:"servedDetail,omitempty"`
 }
 
 // typeEntry is one row of the built-in table, or one CRD of the repository.
@@ -77,6 +80,9 @@ type typeEntry struct {
 type typeResolver struct {
 	builtin map[schema.GroupKind]typeEntry
 	crds    map[schema.GroupKind][]typeEntry
+	// cluster is the cluster the check read, nil offline: it says what is served, and names a kind
+	// no offline source does.
+	cluster *clusterView
 }
 
 // newTypeResolver reads the built-in table and every CRD under the repository root repo.
@@ -98,8 +104,17 @@ func newTypeResolver(repo fs.FS) (*typeResolver, error) {
 	return r, nil
 }
 
-// resolve answers one apiVersion and kind.
+// resolve answers one apiVersion and kind: offline, then what the cluster says of it.
 func (r *typeResolver) resolve(apiVersion, kind string) TypeAnswer {
+	answer := r.resolveOffline(apiVersion, kind)
+	if r.cluster != nil {
+		r.cluster.annotate(&answer)
+	}
+	return answer
+}
+
+// resolveOffline answers one apiVersion and kind from the built-in table and the repository's CRDs.
+func (r *typeResolver) resolveOffline(apiVersion, kind string) TypeAnswer {
 	answer := TypeAnswer{APIVersion: apiVersion, Kind: kind}
 	gv, err := schema.ParseGroupVersion(apiVersion)
 	if err != nil {
@@ -136,6 +151,9 @@ func (r *typeResolver) resolve(apiVersion, kind string) TypeAnswer {
 func (r *typeResolver) knowsResource(resource string, groups []string) bool {
 	matches := func(e typeEntry) bool {
 		return strings.EqualFold(e.Resource, resource) && groupAllowed(groups, e.Group)
+	}
+	if r.cluster != nil && r.cluster.knowsResource(resource, groups) {
+		return true
 	}
 	for _, e := range r.builtin {
 		if matches(e) {

@@ -70,6 +70,9 @@ type NewTargetOptions struct {
 	// ConfigPath is the file the configuration will be written to, for the next steps; empty when it
 	// is printed.
 	ConfigPath string
+	// Cluster is the cluster to read, nil offline: it names the kinds no offline source does, and the
+	// check of the result estimates its first sync.
+	Cluster *Cluster
 }
 
 // InputError is an input new-target needs and did not get, or got in a form it cannot use. Flag
@@ -134,6 +137,12 @@ func NewTarget(ctx context.Context, opts NewTargetOptions) (*NewTargetReport, er
 		return nil, err
 	}
 	draft := newDraft(opts, selector)
+	if opts.Cluster != nil {
+		if draft.view, err = newClusterView(opts.Cluster); err != nil {
+			return nil, fmt.Errorf("discovery of %s: %w", opts.Cluster.Name, err)
+		}
+		resolver.cluster = draft.view
+	}
 	first, graph, err := inspect(ctx, draft.checkOptions(opts, draft.render(nil, nil, nil)))
 	if err != nil {
 		return nil, err
@@ -159,7 +168,7 @@ func NewTarget(ctx context.Context, opts NewTargetOptions) (*NewTargetReport, er
 	if len(report.Missing) > 0 {
 		report.Outcome, report.ExitCode = OutcomeIncomplete, ExitFailed
 	}
-	if len(final.ConfigErrors) > 0 {
+	if final.ExitCode == ExitInvalid {
 		report.ExitCode = ExitInvalid
 	}
 	report.NextSteps = nextSteps(opts, final, items)
@@ -217,6 +226,8 @@ func splitRef(ref string) (string, string, error) {
 type draft struct {
 	opts     NewTargetOptions
 	selector *metav1.LabelSelector
+	// view is the cluster's discovery, read once for both checks; nil offline.
+	view *clusterView
 }
 
 func newDraft(opts NewTargetOptions, selector *metav1.LabelSelector) draft {
@@ -229,7 +240,10 @@ func (d draft) checkOptions(opts NewTargetOptions, content []byte) CheckOptions 
 	if name == "" {
 		name = "the generated configuration"
 	}
-	return CheckOptions{RepoRoot: opts.RepoRoot, ConfigPath: name, Config: content, SelfURLs: opts.SelfURLs}
+	return CheckOptions{
+		RepoRoot: opts.RepoRoot, ConfigPath: name, Config: content, SelfURLs: opts.SelfURLs, Cluster: opts.Cluster,
+		view: d.view,
+	}
 }
 
 // ruleItem is one generated rule item: the types of one API group in one namespace.
@@ -654,9 +668,7 @@ func matchesFromCheck(lines []SuggestedLine, final *CheckReport) {
 // missingInputs are the inputs an incomplete draft still needs, from the check of the generated file.
 func missingInputs(final *CheckReport, rules draftRules, selector bool) []string {
 	var out []string
-	for _, e := range final.ConfigErrors {
-		out = append(out, "a configuration error: "+strings.TrimSpace(e.Object+": "+e.Message))
-	}
+	out = append(out, failedReads(final)...)
 	if final.GitTarget == nil {
 		return out
 	}
@@ -685,6 +697,23 @@ func missingInputs(final *CheckReport, rules draftRules, selector bool) []string
 	if len(rules.items) == 0 && final.GitTarget.FolderExists {
 		out = append(out, "no WatchRule: the folder holds no object of a known namespaced type in a known "+
 			"namespace, and an empty WatchRule is refused; add its rules by hand")
+	}
+	return out
+}
+
+// failedReads are the configuration errors and the reads of the cluster that failed.
+func failedReads(final *CheckReport) []string {
+	var out []string
+	for _, e := range final.ConfigErrors {
+		out = append(out, "a configuration error: "+strings.TrimSpace(e.Object+": "+e.Message))
+	}
+	for _, e := range final.ClusterErrors {
+		out = append(out, "a read of the cluster that failed: "+e)
+	}
+	if final.Estimate != nil {
+		for _, e := range final.Estimate.Incomplete {
+			out = append(out, "a list that failed, so the estimate is incomplete: "+e)
+		}
 	}
 	return out
 }
@@ -723,6 +752,35 @@ func uncoveredInputs(cov []ManifestCoverage, selector bool) []string {
 
 // nextSteps are what the team and the platform team do before the GitTarget works.
 func nextSteps(opts NewTargetOptions, final *CheckReport, rules draftRules) []string {
+	steps := grantSteps(opts, rules)
+	if final.AppliedBy != nil {
+		steps = append(steps, applierSteps(opts.Path, final.AppliedBy.Appliers)...)
+	}
+	if len(rules.clusterScoped) > 0 {
+		steps = append(steps, fmt.Sprintf("The folder holds cluster-scoped types (%s): a ClusterWatchRule watches "+
+			"them, with the KubeProvider's clusterResources granting each; see docs/configuration.md.",
+			strings.Join(rules.clusterScoped, ", ")))
+	}
+	if len(rules.items) > 0 {
+		steps = append(steps, "The WatchRule is a floor: it covers the types the folder holds today. Add the types "+
+			"you also mean to mirror.")
+	}
+	if e := final.Estimate; e != nil && len(e.BeyondFolder) > 0 {
+		steps = append(steps, fmt.Sprintf("The rules watch live objects the folder does not hold (%s): the first "+
+			"sync adds them. Narrow a rule with --selector, or leave them in.", strings.Join(e.BeyondFolder, ", ")))
+	}
+	steps = append(steps, keepingInSyncStep(opts, final))
+	check := "manifest-analyzer check --gittarget "
+	if opts.ConfigPath != "" {
+		check += shellQuote(opts.ConfigPath)
+	} else {
+		check += "FILE"
+	}
+	return append(steps, "After editing, check it again:\n"+check+" "+shellQuote(opts.RepoRoot))
+}
+
+// grantSteps are the grants the KubeProvider and the GitBranch must hold for the GitTarget.
+func grantSteps(opts NewTargetOptions, rules draftRules) []string {
 	providerNS, provider, _ := splitRef(opts.Provider)
 	branchNS, branch, _ := splitRef(opts.Branch)
 	if providerNS == "" {
@@ -746,28 +804,8 @@ func nextSteps(opts NewTargetOptions, final *CheckReport, rules draftRules) []st
 	if providerNS == opts.Namespace && len(sources) == 0 {
 		grant += "; its default grant does, while the list is omitted"
 	}
-	steps := []string{grant + ".", fmt.Sprintf("The GitBranch %s/%s's spec.allowedGitTargets must admit "+
+	return []string{grant + ".", fmt.Sprintf("The GitBranch %s/%s's spec.allowedGitTargets must admit "+
 		"GitTargets in %s.", branchNS, branch, opts.Namespace)}
-	if final.AppliedBy != nil {
-		steps = append(steps, applierSteps(opts.Path, final.AppliedBy.Appliers)...)
-	}
-	if len(rules.clusterScoped) > 0 {
-		steps = append(steps, fmt.Sprintf("The folder holds cluster-scoped types (%s): a ClusterWatchRule watches "+
-			"them, with the KubeProvider's clusterResources granting each; see docs/configuration.md.",
-			strings.Join(rules.clusterScoped, ", ")))
-	}
-	if len(rules.items) > 0 {
-		steps = append(steps, "The WatchRule is a floor: it covers the types the folder holds today. Add the types "+
-			"you also mean to mirror.")
-	}
-	steps = append(steps, keepingInSyncStep(opts, final))
-	check := "manifest-analyzer check --gittarget "
-	if opts.ConfigPath != "" {
-		check += shellQuote(opts.ConfigPath)
-	} else {
-		check += "FILE"
-	}
-	return append(steps, "After editing, check it again:\n"+check+" "+shellQuote(opts.RepoRoot))
 }
 
 // applierSteps name the claim that lets GitOps Reverser coordinate with each applier of the folder.

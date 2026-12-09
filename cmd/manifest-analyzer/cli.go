@@ -49,7 +49,9 @@ func runWithDiscoveryClientFactory(
 		return exitUsage
 	}
 	code := exitOK
-	root := newRootCommand(&commandEnv{stdout: stdout, stderr: stderr, newClient: newClient, code: &code})
+	root := newRootCommand(&commandEnv{
+		stdout: stdout, stderr: stderr, newClient: newClient, newCluster: newKubeCluster, code: &code,
+	})
 	root.SetArgs(args)
 	if err := root.Execute(); err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
@@ -118,6 +120,7 @@ func longFlag(a string) string {
 type commandEnv struct {
 	stdout, stderr io.Writer
 	newClient      discoveryClientFactory
+	newCluster     clusterFactory
 	code           *int
 }
 
@@ -273,12 +276,18 @@ func checkCommand(env *commandEnv) *cobra.Command {
 	cmd.Flags().BoolVar(&a.strict, "strict", false, "fail on an unknown kind, or a manifest outside every rule or "+
 		"of unknown coverage")
 	selfURLs := selfURLFlag(cmd)
+	var cluster clusterArgs
+	cluster.flags(cmd)
 	cmd.RunE = func(_ *cobra.Command, args []string) error {
 		if err := checkFormat(*format, "text", "json", "yaml"); err != nil {
 			return err
 		}
 		if a.configPath == "" {
 			return usagef("check needs --gittarget FILE")
+		}
+		var err error
+		if a.cluster, err = cluster.cluster(env.newCluster); err != nil {
+			return err
 		}
 		a.repoRoot, a.format, a.selfURLs = args[0], *format, *selfURLs
 		*env.code = runCheck(a, env.stdout, env.stderr)
@@ -302,8 +311,14 @@ func newTargetCommand(env *commandEnv) *cobra.Command {
 	var a newTargetArgs
 	a.flags(cmd)
 	format := formatFlag(cmd, "text", "json", "yaml")
+	var cluster clusterArgs
+	cluster.flags(cmd)
 	cmd.RunE = func(_ *cobra.Command, args []string) error {
 		if err := checkFormat(*format, "text", "json", "yaml"); err != nil {
+			return err
+		}
+		var err error
+		if a.opts.Cluster, err = cluster.cluster(env.newCluster); err != nil {
 			return err
 		}
 		a.opts.RepoRoot, a.format = args[0], *format
