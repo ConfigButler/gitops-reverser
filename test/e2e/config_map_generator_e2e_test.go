@@ -211,7 +211,7 @@ func withoutBootstrapFiles(paths []string) []string {
 	var out []string
 	for _, p := range paths {
 		switch filepath.Base(p) {
-		case "README.md", ".gittargetignore", ".sops.yaml":
+		case "README.md", ".sops.yaml":
 			continue
 		}
 		out = append(out, p)

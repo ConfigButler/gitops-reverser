@@ -16,7 +16,7 @@ import (
 	itypes "github.com/ConfigButler/gitops-reverser/internal/types"
 )
 
-// The applier binding (docs/future/dependency-graph-in-production.md, step 4). Which applier
+// The applier binding (docs/future/dependency-graph-plan-and-backlog.md, step 4). Which applier
 // applies which folder is something only a cluster observes: the applier claims read their
 // appliers, and the worker hands what they observed to the graph as an option. The graph then
 // binds each to the deployer the tree declares for it, and answers whether the applier a

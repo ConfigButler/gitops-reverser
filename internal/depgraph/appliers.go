@@ -171,8 +171,7 @@ func (g *Graph) holdsContent(dir string) bool {
 	}
 	for _, f := range g.FilesUnder(dir) {
 		switch path.Base(f) {
-		case "kustomization.yaml", "kustomization.yml", "Kustomization", ".gittargetignore", "README.md",
-			".sops.yaml":
+		case "kustomization.yaml", "kustomization.yml", "Kustomization", "README.md", ".sops.yaml":
 			continue
 		}
 		return true

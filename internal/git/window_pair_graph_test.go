@@ -20,7 +20,7 @@ import (
 // Which pairs of open windows need a replan, decided by the dependency graph and held to the
 // replanning reference (docs/future/spike-2-0-dependency-graph.md, "Window selection and the window
 // model"). This is the decision window admission takes from the graph (step 3 of
-// docs/future/dependency-graph-in-production.md): the tests ask the production query
+// docs/future/dependency-graph-plan-and-backlog.md): the tests ask the production query
 // (window_touch.go), over a view of the tree they plan on.
 //
 // The reference (window_pair_test.go) replans each window over the tree the other leaves
@@ -439,14 +439,6 @@ func discoveryIncomingCases() []incomingCase {
 	}
 	kustomization := "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - one.yaml\n"
 	return []incomingCase{
-		{
-			"a .gittargetignore hiding the window's file", []pairTarget{teamATarget, teamBTarget},
-			twoTeamsTree(), withFile(twoTeamsTree(), "teams/a/.gittargetignore", "settings.yaml\n"), alice, true,
-		},
-		{
-			"a .gittargetignore in another GitTarget's folder", []pairTarget{teamATarget, teamBTarget},
-			twoTeamsTree(), withFile(twoTeamsTree(), "teams/b/.gittargetignore", "settings.yaml\n"), alice, false,
-		},
 		{
 			"a kustomization.yaml in the window's plain folder", []pairTarget{teamATarget, teamBTarget},
 			twoTeamsTree(), withFile(twoTeamsTree(), "teams/a/kustomization.yaml",

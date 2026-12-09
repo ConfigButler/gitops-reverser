@@ -1,7 +1,7 @@
 # Spike 2.0 performance: what an update costs
 
 Status: measurements of 2026-12-06, after drawing by pieces (step 0 of
-[the dependency graph in production](../dependency-graph-in-production.md)). It belongs to
+[the dependency graph in production](../dependency-graph-plan-and-backlog.md)). It belongs to
 [Spike 2.0](../spike-2-0-dependency-graph.md).
 
 ## The answer
@@ -174,7 +174,7 @@ reaches and the roots that render an intent, from the renders the view and the c
 `TestMeasureGraph` times the answer to a gap, every root of the folder through one renderer per
 tree, which the columns above predate. The graph's update is 4 ms either way. The comparison covers
 only the render check, not a complete flush, which also walks and scans the folder several times
-([the plan, step 1](../dependency-graph-in-production.md#step-1-the-worker-owns-the-graph-and-the-writer-reads-through-it)).
+([the plan, step 1](../dependency-graph-plan-and-backlog.md#what-each-step-decides)).
 
 ## Targets the tests hold
 
@@ -209,7 +209,7 @@ planned again only when the checkout's revision moved since its last plan.
 ## An incoming commit
 
 A push a Git host reports while the branch is busy is fetched without a reset and inspected
-(step 5 of [the plan](../dependency-graph-in-production.md#step-5-incoming-commits-and-appliers)):
+(step 5 of [the plan](../dependency-graph-plan-and-backlog.md#what-each-step-decides)):
 the move is read from the repository's objects, its two sides are drawn as candidates of the
 checkout's view, `Settle` says what it reaches, and `Incoming` judges every applier the claims
 observe. `TestMeasureCheckoutView` measures it on the path production takes, over a Git repository

@@ -419,17 +419,19 @@ func (w *BranchWorker) executeEventWrite(
 			fmt.Errorf("configure secret encryptor: %w", err)
 	}
 
-	planned := pendingWrite.Events
-	anyChanges, changedBy, err := w.planPendingWriteEvents(
+	first := !pendingWrite.actionsDecided
+	w.decidedNoOpsStayNoOps(ctx, pendingWrite, func() (*treeView, error) { return w.worktreeView(worktree) })
+	planned := pendingWrite.plannedEvents()
+	anyChanges, plannedChangedBy, err := w.planPendingWriteEvents(
 		ctx, repo, worktree, planned, pendingWrite.Targets)
 	if err != nil {
 		return 0, plumbing.ZeroHash, messageResolutionUnsupported, err
 	}
-	first := !pendingWrite.actionsDecided
+	changedBy := pendingWrite.byEvent(plannedChangedBy)
 	if first {
 		pendingWrite.actionsDecided = true
 		if !pendingWrite.keepsEveryObject() {
-			logDroppedRequests(ctx, pendingWrite.Events, changedBy)
+			logDroppedRequests(ctx, pendingWrite.Events, changedBy, "the object's state already matches Git")
 			pendingWrite.Events = eventsThatChanged(pendingWrite.Events, changedBy)
 			changedBy = nil // every event kept changed this tree
 		}
@@ -509,8 +511,8 @@ func unchangedNotRetained(events []Event, changedBy []bool) []Event {
 
 // logDroppedRequests logs, at debug level, the records of each event whose plan changed nothing: the
 // object is not in the commit, so its records are not either. The log is where such a request can
-// still be traced.
-func logDroppedRequests(ctx context.Context, events []Event, changedBy []bool) {
+// still be traced; reason says why the event is no action.
+func logDroppedRequests(ctx context.Context, events []Event, changedBy []bool, reason string) {
 	logger := log.FromContext(ctx).V(1)
 	if !logger.Enabled() {
 		return
@@ -523,9 +525,129 @@ func logDroppedRequests(ctx context.Context, events []Event, changedBy []bool) {
 			logger.Info("Request record dropped: its object is not in the commit",
 				"auditID", record.AuditID, "match", string(record.Match),
 				"resource", events[i].Identifier.String(), "resourceVersion", record.ResourceVersion,
-				"reason", "the object's state already matches Git")
+				"reason", reason)
 		}
 	}
+}
+
+// decidedNoOpsStayNoOps keeps an event that was no change over the tree its write was decided on from
+// becoming one over now, the tree the write's first commit is planned on, when a reset since may have
+// brought commits from outside: the event carries no intent, and a change now would write the live
+// state over what such a commit changed. A window's write drops it, as its first commit drops an event
+// that changes nothing; a save keeps it in its commits, and plans it in none (recordOnly). An event
+// that is no change over both trees is left to the plan, as ever.
+//
+// The decision's tree is known only when the write was decided over the checkout or over the tree
+// the write before it leaves (decisionView). When it is not, the write is planned over now, as it was
+// before: dropping an event on a guess could lose a live change, and no later write brings that one
+// back until a resync, while a change planned over now is the cluster's state.
+func (w *BranchWorker) decidedNoOpsStayNoOps(ctx context.Context, p *PendingWrite, now func() (*treeView, error)) {
+	if p.actionsDecided || p.decidedOn == nil || w.checkoutResets.Load() == p.decidedResets {
+		return
+	}
+	stale := w.staleNoOps(p, now)
+	if stale == nil {
+		return
+	}
+	if !p.keepsEveryObject() {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		logDroppedRequests(ctx, p.Events, notStale(stale), "the object's state matched Git when the write was decided")
+		p.Events = eventsThatChanged(p.Events, notStale(stale))
+		return
+	}
+	if p.recordOnly == nil {
+		p.recordOnly = make([]bool, len(p.Events))
+	}
+	for i := range stale {
+		p.recordOnly[i] = p.recordOnly[i] || stale[i]
+	}
+}
+
+// staleNoOps says, by event of the write, which planned event was no change over the tree the write
+// was decided on and is one over now. Nil when none is, or either plan fails: the commit's own plan
+// then decides, as it did before.
+func (w *BranchWorker) staleNoOps(p *PendingWrite, now func() (*treeView, error)) []bool {
+	md, events := p.Target(), p.plannedEvents()
+	_, atDecision, err := w.plannedEventChanges(p.decidedOn, md, events)
+	if err != nil || !slices.Contains(atDecision, false) {
+		return nil
+	}
+	view, err := now()
+	if err != nil {
+		return nil
+	}
+	_, atNow, err := w.plannedEventChanges(view, md, events)
+	if err != nil {
+		return nil
+	}
+	stale := make([]bool, len(events))
+	for i := range events {
+		stale[i] = !atDecision[i] && atNow[i]
+	}
+	if !slices.Contains(stale, true) {
+		return nil
+	}
+	return p.byEvent(stale)
+}
+
+// notStale is the events to keep: those stale does not mark.
+func notStale(stale []bool) []bool {
+	keep := make([]bool, len(stale))
+	for i := range stale {
+		keep[i] = !stale[i]
+	}
+	return keep
+}
+
+// plannedEvents is the events a commit of the write plans: every event but those a save records only.
+func (p PendingWrite) plannedEvents() []Event {
+	if !slices.Contains(p.recordOnly, true) {
+		return p.Events
+	}
+	planned := make([]Event, 0, len(p.Events))
+	for i := range p.Events {
+		if !p.recordOnly[i] {
+			planned = append(planned, p.Events[i])
+		}
+	}
+	return planned
+}
+
+// byEvent spreads a value by planned event (plannedEvents) over every event of the write: an event
+// recorded only gets false. Nil stays nil.
+func (p PendingWrite) byEvent(planned []bool) []bool {
+	if planned == nil || !slices.Contains(p.recordOnly, true) {
+		return planned
+	}
+	out := make([]bool, len(p.Events))
+	j := 0
+	for i := range p.Events {
+		if p.recordOnly[i] {
+			continue
+		}
+		out[i] = planned[j]
+		j++
+	}
+	return out
+}
+
+// viewAfter is the view of the tree a write not committed yet leaves over the tree it was decided on.
+// Nil when that tree is not known, or the write cannot be planned over it.
+func (w *BranchWorker) viewAfter(p *PendingWrite) *treeView {
+	view := p.decidedOn
+	if view == nil || p.Kind != PendingWriteCommit {
+		return view
+	}
+	changes, err := w.plannedChanges(view, p.Target(), p.plannedEvents())
+	if err != nil {
+		return nil
+	}
+	if len(changes) == 0 {
+		return view
+	}
+	return &treeView{graph: view.graph.Candidate(changes), links: view.links, unheld: view.unheld, stores: view.stores}
 }
 
 // planPendingWriteEvents plans a write's events onto the worktree, one GitTarget base at a time, and
@@ -564,7 +686,7 @@ func (w *BranchWorker) planPendingWriteEvents(
 		// Stage this path's bootstrap files before any resource write into it.
 		//
 		// It is INSIDE the loop, and after the suspend gate, because both matter. Bootstrap
-		// staging writes .gittargetignore (and .sops.yaml) into the path and adds them to the
+		// staging writes README.md (and .sops.yaml) into the path and adds them to the
 		// index, and the index is shared by every target on this branch — so staging for a
 		// suspended path meant the next active target's commit carried those files into the
 		// suspended target's folder. A suspended target must leave no trace in a commit,

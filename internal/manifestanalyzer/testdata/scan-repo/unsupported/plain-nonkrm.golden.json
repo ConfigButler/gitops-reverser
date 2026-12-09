@@ -7,7 +7,7 @@
       "refusalReasons": [
         {
           "code": "non-krm-yaml",
-          "detail": "values.yaml: YAML is not a Kubernetes manifest",
+          "detail": "values.yaml: YAML with no recognized role; remove it, or name it in spec.ignoredFiles",
           "solvable": true,
           "actor": "repository-author"
         }

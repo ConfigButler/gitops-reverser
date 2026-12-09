@@ -25,6 +25,12 @@ spec:
     name: {{ .GitBranchName }}
 {{ .KubeProviderRef }}
   path: {{ .Path }}
+{{- if .IgnoredFiles }}
+  ignoredFiles:
+{{- range .IgnoredFiles }}
+    - {{ printf "%q" . }}
+{{- end }}
+{{- end }}
 {{- if or .CommitWindow .LiveTemplate .ReconcileTemplate }}
   commit:
 {{- end }}

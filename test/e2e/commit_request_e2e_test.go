@@ -467,11 +467,12 @@ spec:
 			verifyResourceStatus("watchrule", ruleName, testNs, "True", "Succeeded", "")
 			waitForStreamsRunning(gitTargetName, testNs)
 
-			var baseSHA string
-			Eventually(func(g Gomega) {
-				baseSHA = remoteBranchHead(g, repo.CheckoutDir)
-				g.Expect(baseSHA).NotTo(BeEmpty(), "main exists from the previous spec's save")
-			}, 30*time.Second, 2*time.Second).Should(Succeed())
+			// A running stream is not a finished first resync: the ConfigMaps already in the namespace
+			// are committed by that resync, after StreamsRunning, and a base taken before it lands
+			// counts its commit as the folder's. RenderMatchesLive is True once every watched type has
+			// resynced; the branch head is then read once it has stopped moving.
+			verifyResourceCondition("gittarget", gitTargetName, testNs, "RenderMatchesLive", "True", "", "", "150s")
+			baseSHA := settledRemoteHead(repo.CheckoutDir)
 
 			folder := renderFixtureFolder(fixtureRoot, map[string]string{"__E2E_GITTARGET__": gitTargetName})
 			DeferCleanup(func() { _ = os.RemoveAll(folder) })

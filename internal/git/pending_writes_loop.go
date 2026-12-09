@@ -84,6 +84,9 @@ func retainedCharge(pendingWrite *PendingWrite) int64 {
 // A request riding it is held from here on, so the controller never fails a save whose write can
 // still land. Committing it is advance's job, at the end of the wake.
 func (l *branchWorkerEventLoop) decide(pendingWrite PendingWrite) {
+	if pendingWrite.Kind != PendingWriteResync {
+		pendingWrite.decidedOn, pendingWrite.decidedResets = l.decisionView(), l.w.checkoutResets.Load()
+	}
 	l.decisions++
 	pendingWrite.decision = l.decisions
 	pendingWrite.charge = retainedCharge(&pendingWrite)
@@ -97,6 +100,30 @@ func (l *branchWorkerEventLoop) decide(pendingWrite PendingWrite) {
 			pcr.boundTo(pendingWrite.decidedAt)
 		}
 	}
+}
+
+// decisionView is the view of the tree a write decided now is decided on: the checkout, when it holds
+// every decided write, or else the tree the last decided write leaves over the tree it was decided on,
+// when it is not committed yet and no reset came since. Any other tree is not known: a resync is
+// planned only at its commit, over the newest remote tree (F3), and a checkout that lost its
+// committed writes may hold the remote tip or the tree before it. Nil then, and the write is planned
+// at its first commit over whatever tree that is (decidedNoOpsStayNoOps says why).
+func (l *branchWorkerEventLoop) decisionView() *treeView {
+	if l.checkoutCurrent() && !l.w.worktreeDirty() {
+		view, err := l.w.currentView()
+		if err != nil {
+			return nil
+		}
+		return view
+	}
+	if len(l.pendingWrites) == 0 {
+		return nil
+	}
+	last := &l.pendingWrites[len(l.pendingWrites)-1]
+	if last.committedOnce || last.decidedOn == nil || last.decidedResets != l.w.checkoutResets.Load() {
+		return nil
+	}
+	return l.w.viewAfter(last)
 }
 
 // advance drives the pending writes once the wake's handlers have decided what they decide: it
@@ -334,7 +361,8 @@ func (l *branchWorkerEventLoop) settleReplayRefusals(refused []PendingWrite) {
 // neither retained nor pushed, so a replay can never plan it onto a newer tip
 // (docs/design/applier-echoes.md, F2).
 func (l *branchWorkerEventLoop) settleCommitted(i int) {
-	l.pendingWrites[i].committedOnce = true
+	// The tree it was decided on is no longer needed, and a view kept through an outage costs memory.
+	l.pendingWrites[i].committedOnce, l.pendingWrites[i].decidedOn = true, nil
 	pendingWrite := l.pendingWrites[i]
 	switch {
 	case pendingWrite.origin.resync != nil:

@@ -43,6 +43,34 @@ type GitTargetSpec struct {
 	// +kubebuilder:validation:MinLength=1
 	Path string `json:"path"`
 
+	// Patterns in the GitTarget rather than a file in the folder: a platform team can adopt a folder
+	// another team owns without a commit to it. See
+	// docs/future/dependency-graph-plan-and-backlog.md, "spec.ignoredFiles replaces .gittargetignore".
+	// The defaults are prepended in code (manifestanalyzer.DefaultIgnoredFiles), not a schema
+	// default: setting the field would replace a schema default, and drop the defaults.
+
+	// IgnoredFiles are files in spec.path the operator leaves alone, each one
+	// line of a .gitignore relative to spec.path: later entries override
+	// earlier ones, and "!" negates. Default patterns come first and ignore
+	// Markdown, LICENSE, COPYING, NOTICE and Git files such as .gitignore and
+	// .gitkeep; an entry overrides them, so "!*.md" takes Markdown back.
+	// README.md, .sops.yaml and kustomization.yaml are never ignored.
+	// Omitted, only the defaults apply, and any other YAML file that holds no
+	// Kubernetes object, or a file of an unknown type, refuses the folder.
+	//
+	// An ignored file is never managed, but it is not hidden from Flux or
+	// Argo CD, and the object it declares is still watched: a write of that
+	// object is refused, naming the file. Leave such an object out with the
+	// WatchRule's objectSelector instead. A pattern over a path the operator
+	// writes refuses the write. Helm charts need no entry.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=256
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=512
+	// +kubebuilder:validation:XValidation:rule="self.all(p, !(p.trim() in ['*', '**', '/', '**/*', '*.yaml', '*.yml', '**/*.yaml', '**/*.yml']))",message="spec.ignoredFiles must not hold a pattern that matches every file or every manifest"
+	IgnoredFiles []string `json:"ignoredFiles,omitempty"`
+
 	// Encryption configures how Secrets are encrypted before they are written to
 	// Git.
 	// +optional

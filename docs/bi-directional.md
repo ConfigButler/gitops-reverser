@@ -236,8 +236,8 @@ applier back the same way. A reason that comes due before stays pending, and so 
 remote does not carry the branch, because there is no commit to apply.
 
 **The folder exists before it is applied.** A resync of a `GitTarget` that names an applier claim, into a
-folder the branch does not hold yet, commits the folder's bootstrap files (`README.md`,
-`.gittargetignore`, and `.sops.yaml` with encryption) even when there is no object to write: Argo CD
+folder the branch does not hold yet, commits the folder's bootstrap files (`README.md`, and
+`.sops.yaml` with encryption) even when there is no object to write: Argo CD
 retries a sync of a missing path for minutes, and Flux fails it. The bootstrap files are never
 deleted, so the folder outlives its last resource.
 

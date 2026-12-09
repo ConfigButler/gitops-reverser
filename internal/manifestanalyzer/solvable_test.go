@@ -49,14 +49,19 @@ var classificationByKind = map[IssueKind][]Classification{
 	IssueDuplicate:            {{Solvable: true, Actor: ActorRepositoryAuthor}},
 	IssueImpureManagedFile:    {{Solvable: true, Actor: ActorRepositoryAuthor}},
 	IssueMixedFile:            {{Solvable: true, Actor: ActorRepositoryAuthor}},
-	IssueIgnoreShadowsManaged: {{Solvable: true, Actor: ActorRepositoryAuthor}},
+	IssueIgnoreShadowsManaged: {{Solvable: true, Actor: ActorPlatformOperator}},
 	IssueNonKRM:               {{Solvable: true, Actor: ActorRepositoryAuthor}},
 	IssueForeignFile:          {{Solvable: true, Actor: ActorRepositoryAuthor}},
 	IssueForeignSymlink:       {{Solvable: true, Actor: ActorRepositoryAuthor}},
 	IssueForeignSubmodule:     {{Solvable: true, Actor: ActorRepositoryAuthor}},
 	IssueOutOfScope:           {{Solvable: true, Actor: ActorPlatformOperator}},
 	IssueWriteEscapesScope:    {{Solvable: true, Actor: ActorPlatformOperator}},
-	IssueAmbiguousLayout:      {{Solvable: true, Actor: ActorPlatformOperator}},
+	IssueChartAtRoot:          {{Solvable: true, Actor: ActorPlatformOperator}},
+	IssueWriteIntoChart:       {{Solvable: true, Actor: ActorPlatformOperator}},
+	// The team that owns the GitTarget and the WatchRule fixes it: drop the pattern, or leave the
+	// object out. For a file the operator cannot manage, rewriting it is the repository author's.
+	IssueSecondCopy:      {{Solvable: true, Actor: ActorPlatformOperator}},
+	IssueAmbiguousLayout: {{Solvable: true, Actor: ActorPlatformOperator}},
 	// The only kind here that is not about the repository at all: the folder is fine and the
 	// configuration pointed at it is not, so the actor is the one who owns both objects the fix
 	// touches (the GitTarget and the WatchRule).
@@ -375,14 +380,14 @@ func TestForeignEntryRefusalsAreClassified(t *testing.T) {
 	}
 }
 
-// TestIgnoreShadowsManagedRefusalIsClassified covers the .gittargetignore parse-time
-// raise site.
+// TestIgnoreShadowsManagedRefusalIsClassified covers the spec.ignoredFiles parse-time raise
+// site: the GitTarget's owner narrows the pattern.
 func TestIgnoreShadowsManagedRefusalIsClassified(t *testing.T) {
-	_, issues := LoadGitTargetIgnore([]byte("*\n"))
+	_, issues := ParseIgnorePatterns([]string{"*"})
 	if len(issues) != 1 || issues[0].Kind != IssueIgnoreShadowsManaged {
 		t.Fatalf("want one ignore-shadows-managed refusal, got %+v", issues)
 	}
-	want := Classification{Solvable: true, Actor: ActorRepositoryAuthor}
+	want := Classification{Solvable: true, Actor: ActorPlatformOperator}
 	if got := (Classification{Solvable: issues[0].Solvable, Actor: issues[0].Actor}); got != want {
 		t.Errorf("classification = %+v, want %+v", got, want)
 	}

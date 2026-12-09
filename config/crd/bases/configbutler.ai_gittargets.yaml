@@ -572,6 +572,34 @@ spec:
                 x-kubernetes-validations:
                 - message: spec.gitBranchRef.name must not be empty
                   rule: self.name != ''
+              ignoredFiles:
+                description: |-
+                  IgnoredFiles are files in spec.path the operator leaves alone, each one
+                  line of a .gitignore relative to spec.path: later entries override
+                  earlier ones, and "!" negates. Default patterns come first and ignore
+                  Markdown, LICENSE, COPYING, NOTICE and Git files such as .gitignore and
+                  .gitkeep; an entry overrides them, so "!*.md" takes Markdown back.
+                  README.md, .sops.yaml and kustomization.yaml are never ignored.
+                  Omitted, only the defaults apply, and any other YAML file that holds no
+                  Kubernetes object, or a file of an unknown type, refuses the folder.
+
+                  An ignored file is never managed, but it is not hidden from Flux or
+                  Argo CD, and the object it declares is still watched: a write of that
+                  object is refused, naming the file. Leave such an object out with the
+                  WatchRule's objectSelector instead. A pattern over a path the operator
+                  writes refuses the write. Helm charts need no entry.
+                items:
+                  maxLength: 512
+                  minLength: 1
+                  type: string
+                maxItems: 256
+                type: array
+                x-kubernetes-list-type: atomic
+                x-kubernetes-validations:
+                - message: spec.ignoredFiles must not hold a pattern that matches
+                    every file or every manifest
+                  rule: self.all(p, !(p.trim() in ['*', '**', '/', '**/*', '*.yaml',
+                    '*.yml', '**/*.yaml', '**/*.yml']))
               kubeProviderRef:
                 description: |-
                   KubeProviderRef names the KubeProvider this GitTarget mirrors from: the

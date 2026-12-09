@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -332,6 +333,80 @@ func TestDecidedWrite_SameObjectEditsReplayAsDecidedOntoARemoteHoldingTheLast(t 
 	require.True(t, ok)
 	assert.Equal(t, FinalizeCommitted, outcome.Outcome, "the save resolves on its own write's commit")
 	assert.Equal(t, replayed[1].Hash.String(), outcome.Commit)
+}
+
+// noOpBeforePush sets up a write whose first commit waits for a fetch that brings a push from outside:
+// Git holds settings at "decided-value", the write is decided with settings at that value (no change)
+// and a new ConfigMap, and a push from outside sets settings to "pushed-value" before the worker
+// fetches it. The write's window is left open for the test to close. It returns the loop, the path
+// of settings, and its content after the push.
+func noOpBeforePush(t *testing.T, f *ledgerFixture) (*branchWorkerEventLoop, string, string) {
+	t.Helper()
+	f.createLedgerTarget("team-a", nil)
+	loop := newBranchWorkerEventLoop(f.worker, time.Hour)
+	t.Cleanup(loop.stopTimers)
+	loop.handleQueueItem(WorkItem{Request: &WriteRequest{Events: []Event{settingsEvent("decided-value")}}})
+	require.True(t, loop.finalizeOpenWindow())
+	loop.pushPending()
+	require.Empty(t, loop.pendingWrites)
+
+	gitPath := filepath.ToSlash(filepath.Join("team-a",
+		generateFilePath(settingsEvent("").Identifier, itypes.SensitiveResourcePolicy{})))
+	decided := gitOut(t, f.repoDir, "show", "main:"+gitPath)
+	require.Contains(t, decided, "decided-value")
+	pushed := strings.ReplaceAll(decided, "decided-value", "pushed-value")
+	simulateClientCommitOnDisk(t, f.repoDir, "main", gitPath, pushed)
+
+	// The worker cannot vouch for its base, as after an outage, so the next write's first commit
+	// fetches first, and is planned on the push.
+	f.worker.invalidateBase("the remote could not be reached")
+	loop.handleQueueItem(WorkItem{Request: &WriteRequest{Events: []Event{
+		settingsEvent("decided-value"), configMapTargetEvent("added", "alice", ledgerTargetName),
+	}}})
+	return loop, gitPath, pushed
+}
+
+// settingsEvent is alice's write of ConfigMap settings with value.
+func settingsEvent(value string) Event {
+	event := configMapTargetEvent("settings", "alice", ledgerTargetName)
+	event.Object.Object["data"] = map[string]any{"value": value}
+	return event
+}
+
+// An edit that was no change on the tree its write was decided on carries no intent. When the write's
+// first commit is made only after a fetch brought a push from outside, that edit is still no action:
+// it must not write the live state over what the push changed.
+func TestDecidedWrite_ANoOpEditDecidedBeforeAPushDoesNotRevertIt(t *testing.T) {
+	f := newLedgerFixture(t, "decided-write-noop-before-push", true)
+	loop, gitPath, pushed := noOpBeforePush(t, f)
+	loop.finalizeOpenWindow()
+	require.Len(t, loop.pendingWrites, 1, "the write is decided")
+	loop.pushPending()
+
+	require.Empty(t, loop.pendingWrites)
+	assert.Equal(t, pushed, gitOut(t, f.repoDir, "show", "main:"+gitPath), "the push from outside stays")
+	assert.Contains(t, remoteFileNames(t, f.repoDir), "added", "the write's change lands")
+	assert.NotContains(t, gitOut(t, f.repoDir, "log", "-1", "--format=%B", "main"), "settings",
+		"the commit names only the change it makes")
+}
+
+// A save keeps every object it captured in its commit, and one that was no change on the tree the
+// save was decided on still writes nothing over a push from outside that came before its first commit.
+func TestDecidedWrite_ASaveRecordsANoOpEditWithoutRevertingAPush(t *testing.T) {
+	f := newLedgerFixture(t, "decided-write-save-noop-before-push", true)
+	loop, gitPath, pushed := noOpBeforePush(t, f)
+	req := attachReq("alice", 0)
+	req.GitTargetName = ledgerTargetName
+	req.Message = "save settings and added"
+	serviceAttach(loop, req)
+
+	res, resolved := outcome(t, f.worker)
+	require.True(t, resolved)
+	require.NoError(t, res.Err)
+	assert.Equal(t, FinalizeCommitted, res.Outcome)
+	assert.Equal(t, pushed, gitOut(t, f.repoDir, "show", "main:"+gitPath), "the push from outside stays")
+	assert.Contains(t, remoteFileNames(t, f.repoDir), "added", "the save's change lands")
+	assert.Contains(t, gitOut(t, f.repoDir, "log", "-1", "--format=%B", res.Commit), "save settings and added")
 }
 
 // fileAt is the content of path in commit's tree.

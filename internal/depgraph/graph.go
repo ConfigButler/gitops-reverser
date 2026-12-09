@@ -5,10 +5,10 @@ package depgraph
 // Package depgraph is a dependency graph over one repository tree: for a change to the tree, it
 // says what the change can affect, and says so when it cannot know. See
 // docs/future/spike-2-0-dependency-graph.md for the rules it follows and the evidence behind them,
-// and docs/future/dependency-graph-in-production.md for how the operator is to use it.
+// and docs/future/dependency-graph-plan-and-backlog.md for what the operator asks it.
 //
-// No production code calls this package yet. It reaches the analyzer only through
-// manifestanalyzer.TreeRenderer: the renderer decides what kustomize does, never this package.
+// It reaches the analyzer only through manifestanalyzer.TreeRenderer: the renderer decides what
+// kustomize does, never this package.
 //
 // What it does: it reads every file of a tree, builds every kustomize render root with the
 // analyzer's own renderer, reads the origin and transformation annotations kustomize leaves,
@@ -206,8 +206,9 @@ type Options struct {
 
 // Target is a GitTarget as the graph sees it: a reader of one folder.
 //
-// The graph draws only what changes how the target interprets its folder: a file appearing or
-// going away under it, and its root .gittargetignore. It draws no edge from the documents in the
+// The graph draws only what changes how the target interprets its folder: the kustomizations at
+// and under it. Which files it leaves alone is its spec.ignoredFiles, a change of the GitTarget and
+// not of the tree. It draws no edge from the documents in the
 // folder to the target, because that would make every change in a folder reach every window
 // of it; the objects a target deploys are its rendered outputs, which callers match themselves.
 type Target struct {

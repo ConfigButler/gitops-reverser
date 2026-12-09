@@ -133,7 +133,7 @@ about the docs. The top four:
 The committed configuration brings that to **723**. Running `markdownlint-cli2 --fix` clears 466 of
 them, leaving **257**: 119 `MD013` plus **138 that need a human**. That is the entire manual backlog
 for structure, and it is concentrated in a handful of files, led by `docs/architecture.md`,
-`docs/spec/gitpath-foreign-content-stringency.md`, and
+the foreign-content spec (since folded into the dependency graph plan), and
 `docs/spec/attribution.md`.
 
 Three configuration choices needed a decision rather than an inference.

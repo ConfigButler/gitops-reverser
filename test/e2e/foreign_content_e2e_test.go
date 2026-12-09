@@ -13,12 +13,12 @@ import (
 )
 
 // This spec proves the foreign-content stringency end to end
-// (docs/spec/gitpath-foreign-content-stringency.md): a GitTarget path is an
+// (docs/future/dependency-graph-plan-and-backlog.md, "The folder rule"): a GitTarget path is an
 // operator-exclusive subtree, so a loose non-YAML file the operator cannot manage is REFUSED
 // (GitPathAccepted=False / UnsupportedContent / Stalled=True) with the offending file named,
 // and the operator commits nothing. It reuses the GitPathAccepted refusal plumbing the
-// unsupported-folder spec established. The escape hatch — a root .gittargetignore that lets
-// the operator accept and write again once it names the passenger — is proven at the
+// unsupported-folder spec established. The escape hatch — spec.ignoredFiles, which lets the
+// operator accept and write again once it names the passenger — is proven at the
 // writer-integration level (TestWriter_IgnoredForeignFileAllowsWrite), which exercises it
 // without the blocked-stream resync timing a refused GitTarget makes non-deterministic in e2e.
 var _ = Describe("Manager Foreign Content Refusal", Label("manager", "foreign-content"), Ordered, func() {

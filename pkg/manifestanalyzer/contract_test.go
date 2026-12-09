@@ -54,6 +54,13 @@ func TestPublicIssueKindsCoverEveryEngineKind(t *testing.T) {
 // declared in the package at dir.
 func issueKindConstants(t *testing.T, dir string) []string {
 	t.Helper()
+	return typedConstants(t, dir, "IssueKind")
+}
+
+// typedConstants returns the string value of every `X <typeName> = "..."` constant declared in the
+// package at dir.
+func typedConstants(t *testing.T, dir, typeName string) []string {
+	t.Helper()
 	entries, err := os.ReadDir(dir)
 	require.NoError(t, err, "read %s", dir)
 
@@ -71,20 +78,20 @@ func issueKindConstants(t *testing.T, dir string) []string {
 			if !ok || gen.Tok != token.CONST {
 				continue
 			}
-			out = append(out, issueKindsInDecl(gen)...)
+			out = append(out, constantsInDecl(gen, typeName)...)
 		}
 	}
 	return out
 }
 
-func issueKindsInDecl(gen *ast.GenDecl) []string {
+func constantsInDecl(gen *ast.GenDecl, typeName string) []string {
 	var out []string
 	for _, spec := range gen.Specs {
 		vs, ok := spec.(*ast.ValueSpec)
 		if !ok {
 			continue
 		}
-		if ident, ok := vs.Type.(*ast.Ident); !ok || ident.Name != "IssueKind" {
+		if ident, ok := vs.Type.(*ast.Ident); !ok || ident.Name != typeName {
 			continue
 		}
 		for _, value := range vs.Values {

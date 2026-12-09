@@ -71,42 +71,47 @@ func (e *AcceptanceRefusedError) BlockMessage() string {
 	return capMessage(msg, acceptanceBlockMessageMax)
 }
 
+// issueHints is the hint each issue kind adds to the refusal message; a kind not listed adds none.
+func issueHints() map[IssueKind]string {
+	return map[IssueKind]string{
+		IssueAmbiguousLayout:          "point spec.path at one render root",
+		IssueForeignFile:              "remove or move unmanaged content",
+		IssueForeignSymlink:           "remove or move unmanaged content",
+		IssueForeignSubmodule:         "remove or move unmanaged content",
+		IssueIgnoreShadowsManaged:     "narrow spec.ignoredFiles or move the managed resource",
+		IssueMultipleSourceNamespaces: "split targets or serialize namespaces",
+		IssueUnrenderedPlacement:      "adjust placement so the file renders from the target root",
+		IssueWriteEscapesScope:        "keep writes under spec.path",
+		IssueChartAtRoot:              "point spec.path at a folder beside the chart",
+		IssueWriteIntoChart:           "leave the object out with the WatchRule's objectSelector",
+		IssueInvalidYAML:              "fix the YAML, or name the file in spec.ignoredFiles",
+		IssueUnownedDeletePatch: "edit or remove the patch the operator did not write, and any kustomization " +
+			"reference to it",
+		// The message says it all for these; IssueUnsupportedKustomize's hint depends on the issue.
+		IssueDuplicate:         "",
+		IssueImpureManagedFile: "",
+		// The fix depends on the ignored file (a YAML manifest or not), so the message carries it.
+		IssueSecondCopy:             "",
+		IssueMixedFile:              "",
+		IssueNonKRM:                 "",
+		IssueOutOfScope:             "",
+		IssueRenderDoesNotMatchLive: "",
+		IssueRenderRefused:          "",
+		IssueUnplaceableEdit:        "",
+		IssueUnresolvedKRM:          "",
+		IssueUnsupportedKustomize:   "",
+		IssueWriteFanIn:             "",
+	}
+}
+
 func issueHint(issue AcceptanceIssue) string {
-	switch issue.Kind {
-	case IssueAmbiguousLayout:
-		return "point spec.path at one render root"
-	case IssueForeignFile, IssueForeignSymlink, IssueForeignSubmodule:
-		return "remove or move unmanaged content"
-	case IssueIgnoreShadowsManaged:
-		return "narrow .gittargetignore or move the managed resource"
-	case IssueMultipleSourceNamespaces:
-		return "split targets or serialize namespaces"
-	case IssueUnrenderedPlacement:
-		return "adjust placement so the file renders from the target root"
-	case IssueUnsupportedKustomize:
+	if issue.Kind == IssueUnsupportedKustomize {
 		if issue.Solvable {
 			return "edit the unsupported kustomization feature"
 		}
 		return "use a supported source layout for this target"
-	case IssueWriteEscapesScope:
-		return "keep writes under spec.path"
-	case IssueUnownedDeletePatch:
-		return "edit or remove the patch the operator did not write, and any kustomization reference to it"
-	case IssueDuplicate,
-		IssueImpureManagedFile,
-		IssueInvalidYAML,
-		IssueMixedFile,
-		IssueNonKRM,
-		IssueOutOfScope,
-		IssueRenderDoesNotMatchLive,
-		IssueRenderRefused,
-		IssueUnplaceableEdit,
-		IssueUnresolvedKRM,
-		IssueWriteFanIn:
-		return ""
-	default:
-		return ""
 	}
+	return issueHints()[issue.Kind]
 }
 
 func capMessage(msg string, limit int) string {
@@ -121,7 +126,7 @@ func capMessage(msg string, limit int) string {
 
 // AllIssuesOfKinds reports whether every issue in the refusal is one of the given kinds. The
 // surface uses it to pick a precise status reason: a refusal made up purely of
-// IssueIgnoreShadowsManaged is the unrecoverable .gittargetignore-shadows-a-write case (§4.3),
+// IssueIgnoreShadowsManaged is the unrecoverable ignore-pattern-shadows-a-write case,
 // and one made up purely of the write-boundary kinds (IssueWriteEscapesScope, IssueWriteFanIn)
 // is a refused write-boundary violation — each deserves its own reason, whereas any mix falls
 // back to the umbrella UnsupportedContent. An empty issue set returns false.
@@ -162,6 +167,8 @@ func GitPathRefusalReason(refused *AcceptanceRefusedError) string {
 		return "UnrenderedPlacement"
 	case refused.AllIssuesOfKinds(
 		IssueWriteEscapesScope,
+		IssueWriteIntoChart,
+		IssueSecondCopy,
 		IssueWriteFanIn,
 		IssueRenderRefused,
 		IssueUnplaceableEdit,

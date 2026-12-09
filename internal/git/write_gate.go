@@ -5,6 +5,8 @@ package git
 import (
 	"context"
 	"errors"
+
+	itypes "github.com/ConfigButler/gitops-reverser/internal/types"
 )
 
 // The write gates are the two reasons a GitTarget may not be written at all: spec.suspend, and a
@@ -17,9 +19,12 @@ import (
 //   - a request no window reached (expireWaitingCommitRequests, before the empty commit it may make);
 //   - that empty commit itself (buildEmptyCommitWrite);
 //   - a window a request is attached to (finalizeWindow before it builds the write,
-//     and gateBuiltWindow after, right before the commit). A render-fidelity refusal seen at
-//     either look stops the whole window; suspension fails only the request, and the write still
-//     runs so the target's scan stays fresh.
+//     and gateBuiltWindow after, right before the commit). The render-fidelity gate is asked per
+//     collection there: a collection of the window's events closed at either look stops the whole
+//     window (windowWriteRefusal). The request is asked of the whole target (saveHeldBack): a
+//     collection still pending, or an edit still held, fails only the request, and the window still
+//     commits, as suspension fails only the request and the write still runs so the target's scan
+//     stays fresh.
 //
 // A WindowMismatch is not asked: that request was refused by another author's window, which is
 // what it reports. Neither is a request whose write is already decided. The gates are read when the
@@ -65,4 +70,38 @@ func (w *BranchWorker) requestWriteRefusal(ctx context.Context, pcr *pendingComm
 		suspended = target.Spec.Suspend
 	}
 	return w.targetWriteRefusal(pcr.gitTargetName, pcr.gitTargetNamespace, suspended)
+}
+
+// windowWriteRefusal returns why the render-fidelity gate refuses a window now, or nil. It is
+// refused when a collection one of its events came from is closed: restarted, or a divergence found
+// anywhere, since the event was admitted. A window of no events is judged on the whole target.
+func (l *branchWorkerEventLoop) windowWriteRefusal(window *openWindow) error {
+	target := itypes.NewResourceReference(window.GitTarget, window.GitTargetNamespace)
+	events := window.orderedEvents()
+	if len(events) == 0 {
+		events = []Event{{}}
+	}
+	seen := make(map[itypes.CollectionKey]bool, 1)
+	for _, event := range events {
+		if seen[event.SourceCollection] {
+			continue
+		}
+		seen[event.SourceCollection] = true
+		if _, closed := l.w.collectionClosed(target, event.SourceCollection); closed {
+			return errRenderFidelityClosed
+		}
+	}
+	return nil
+}
+
+// saveHeldBack returns why a save of a target cannot report success yet, or nil. A live edit waits
+// for its own collection only, so a window can commit while another collection is pending; but a
+// save says that it holds every edit its author made, and an edit of a pending collection may be
+// held here, or not yet delivered by its stream. So a save waits for the whole target: every
+// collection measured clean, and nothing held.
+func (l *branchWorkerEventLoop) saveHeldBack(target itypes.ResourceReference) error {
+	if _, closed := l.w.renderFidelityClosed(target.Name, target.Namespace); closed || l.held[target] != nil {
+		return errRenderFidelityClosed
+	}
+	return nil
 }

@@ -60,13 +60,16 @@ func (r renderScopeResult) builds() manifestanalyzer.Builds {
 	return r.view.builds(r.renderBase, r.ignored)
 }
 
-// ignored reports a file of the tree, slash from its root, that the folder's scan leaves out by its
-// .gittargetignore: the file is excluded, or a directory above it is, so a negation of the file's
-// own path does not bring back a file under an excluded directory. The matcher is relative to
-// spec.path.
-func (r renderScopeResult) ignored(file string) bool {
+// ignored names what leaves a file of the tree, slash from its root, out of the folder's scan, a
+// default ignore pattern or a spec.ignoredFiles entry: the file is excluded, or a directory above it
+// is, so a negation of the file's own path does not bring back a file under an excluded directory.
+// It is "" for a file the scan reads. The matcher is relative to spec.path.
+func (r renderScopeResult) ignored(file string) string {
 	base := cleanSlash(path.Join(r.renderBase, r.writeSubdir))
-	return r.scan.Ignore != nil && pathWithin(file, base) && r.view.scanLeavesOut(relUnder(base, file), r.scan.Ignore)
+	if r.scan.Ignore == nil || !pathWithin(file, base) {
+		return ""
+	}
+	return r.view.scanLeavesOut(relUnder(base, file), r.scan.Ignore)
 }
 
 // scanRenderScope resolves the read scope of the GitTarget subtree at base (slash-relative
@@ -76,12 +79,12 @@ func (r renderScopeResult) ignored(file string) bool {
 // It scans spec.path as the plain writer does, then adds every file the subtree's builds read
 // from OUTSIDE spec.path, and re-keys the whole set relative to their common ancestor. A subtree
 // that reads no out-of-scope file returns the plain scan.
-func scanRenderScope(v *treeView, base string) (renderScopeResult, error) {
+func scanRenderScope(v *treeView, base string, ignored []string) (renderScopeResult, error) {
 	base = cleanSlash(base)
 	if link := v.linkAbove(base); link != "" {
 		return renderScopeResult{}, symlinkRefusal(base, linkAboveError(base, link))
 	}
-	specScan, err := v.scanSubtree(base)
+	specScan, err := v.scanSubtree(base, ignored)
 	if err != nil {
 		return renderScopeResult{}, err
 	}
@@ -119,7 +122,7 @@ func scanRenderScope(v *treeView, base string) (renderScopeResult, error) {
 	})
 	return renderScopeResult{
 		scan: scan, renderBase: renderBase, writeSubdir: writeSubdir, view: v, readsKnown: readsKnown,
-		storeKey: v.scopeKey(base, reads),
+		storeKey: v.scopeKey(scan, reads),
 	}, nil
 }
 

@@ -318,7 +318,7 @@ func (w *BranchWorker) refuseUnsafeWorktree(
 	if err != nil {
 		return err
 	}
-	scoped, err := scanRenderScope(view, base)
+	scoped, err := scanRenderScope(view, base, target.IgnoredFiles)
 	if err != nil {
 		return err
 	}
@@ -455,7 +455,7 @@ func (w *BranchWorker) resyncBatch(
 	if err != nil {
 		return nil, resyncScoped{}, err
 	}
-	scoped, err := scanRenderScope(view, base)
+	scoped, err := scanRenderScope(view, base, target.IgnoredFiles)
 	if err != nil {
 		return nil, resyncScoped{}, err
 	}
@@ -470,7 +470,7 @@ func (w *BranchWorker) resyncBatch(
 	})
 	// First materialization is the adoption gate: refuse a subtree that holds content the
 	// operator cannot safely manage (unsupported kustomization, duplicate identity, impure
-	// or non-KRM files, foreign content, a catastrophic .gittargetignore) and commit nothing,
+	// or non-KRM files, foreign content, a catastrophic spec.ignoredFiles pattern) and commit nothing,
 	// so the watch layer surfaces it as a blocked stream instead of writing into a folder it
 	// does not understand.
 	if err := batch.refusal(); err != nil {

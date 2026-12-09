@@ -49,11 +49,20 @@ const (
 	IssueForeignSymlink IssueKind = "foreign-symlink"
 	// IssueForeignSubmodule marks a nested Git submodule.
 	IssueForeignSubmodule IssueKind = "foreign-submodule"
-	// IssueIgnoreShadowsManaged marks a .gittargetignore pattern that matches a path the
+	// IssueIgnoreShadowsManaged marks a spec.ignoredFiles pattern that matches a path the
 	// operator writes, which would blind it to its own file.
 	IssueIgnoreShadowsManaged IssueKind = "ignore-shadows-managed"
 	// IssueWriteEscapesScope marks a planned write that would leave the GitTarget's path.
 	IssueWriteEscapesScope IssueKind = "write-escapes-scope"
+	// IssueChartAtRoot marks a GitTarget path that is a Helm chart, or inside one: Argo CD renders
+	// a chart's path as Helm, so manifests the operator wrote there would never be applied.
+	IssueChartAtRoot IssueKind = "chart-at-root"
+	// IssueWriteIntoChart marks a planned write into a Helm chart's directory, which the operator
+	// never writes.
+	IssueWriteIntoChart IssueKind = "write-into-chart"
+	// IssueSecondCopy marks a write that would create an object a file named in spec.ignoredFiles
+	// already declares, which would put two copies of it in the folder's build.
+	IssueSecondCopy IssueKind = "second-copy"
 	// IssueAmbiguousLayout marks a GitTarget path covering more than one kustomize render root,
 	// so a new document has no single root to be placed into. It is a property of the observed
 	// folder rather than of the spec, so nothing can reject it before the folder is read; the

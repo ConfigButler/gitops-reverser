@@ -345,10 +345,16 @@ The transitions are deliberately strict:
    a **new complete epoch** only from `False`; it is never inferred from one unrelated clean scope or a
    status update.
 
-The denial is deliberately target-wide. One active scope that cannot finish replaying — for example,
-because RBAC permanently forbids its GVR — leaves the whole target `Unknown`, so normal writes for its
-otherwise healthy sibling scopes are denied too. The target-watch retry loop retries the same epoch;
-once access recovers, that scope can report clean and reopen the target without a re-declaration. If
+The condition is target-wide; the denial of live writes is per scope (since #532,
+`RenderFidelityGate.ScopeStatus`). A live edit waits for its own scope only: one active scope that
+cannot finish replaying — for example, because RBAC permanently forbids its GVR — leaves the whole
+target `Unknown` and holds its own edits, while its healthy sibling scopes keep capturing. A write is
+verified against every build it reaches, so an edit of a clean scope cannot change a pending scope's
+render unseen. What closes every scope is a divergence (`False`), a divergence restarted but not yet
+re-measured, and a repository not yet measured since the worker moved to it. A `CommitRequest` still
+waits for the whole target, since an edit of its author may be held for a pending scope. The
+target-watch retry loop retries the same epoch; once access recovers, that scope can report clean
+and reopen the target without a re-declaration. If
 the scope is intentionally unavailable, an operator must repair access or remove/replace the scope.
 This pending-scope case is distinct from `False`: only a fresh complete epoch can clear a recorded
 divergence, and an incoming Git repair does not start one yet.

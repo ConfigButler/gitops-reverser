@@ -81,7 +81,7 @@ const (
 	IssueUnsupportedKustomize IssueKind = "unsupported-kustomize"
 	// IssueForeignFile marks a non-YAML regular file under spec.path that matches no
 	// recognized role — the operator-exclusive subtree refuses content it cannot manage
-	// (docs/spec/gitpath-foreign-content-stringency.md §3). Foreign YAML is already
+	// (docs/future/dependency-graph-plan-and-backlog.md, "The folder rule"). Foreign YAML is already
 	// refused as IssueNonKRM; this is the non-YAML case the gate was previously blind to.
 	IssueForeignFile IssueKind = "foreign-file"
 	// IssueForeignSymlink marks any symlink under spec.path. A writer could follow it out
@@ -90,7 +90,18 @@ const (
 	// IssueForeignSubmodule marks a gitlink / git submodule under spec.path — content the
 	// operator cannot own or reason about.
 	IssueForeignSubmodule IssueKind = "foreign-submodule"
-	// IssueIgnoreShadowsManaged marks a .gittargetignore that would blind the operator to a
+	// IssueChartAtRoot marks a GitTarget path that is itself a Helm chart: Argo CD renders such a
+	// path as Helm, so the operator's plain manifests there would never be applied.
+	IssueChartAtRoot IssueKind = "chart-at-root"
+	// IssueWriteIntoChart marks a planned write into a Helm chart's directory: chart files are never
+	// written, as no file outside spec.path is.
+	IssueWriteIntoChart IssueKind = "write-into-chart"
+	// IssueSecondCopy marks a planned write that creates an object a document in an ignored file
+	// under spec.path already declares: the applier reads the ignored file as a plain manifest, so a
+	// second file for the object puts two copies in one build
+	// (docs/future/dependency-graph-plan-and-backlog.md, "No second copy of an ignored object").
+	IssueSecondCopy IssueKind = "second-copy"
+	// IssueIgnoreShadowsManaged marks a spec.ignoredFiles pattern that would blind the operator to a
 	// path it writes (§4.3): a catastrophic parse-time pattern, or — via the writer's
 	// write-plan precondition — an ignore pattern matching a planned write/edit/delete path.
 	// It surfaces as the GitTarget reason IgnoreShadowsManagedPath.
@@ -239,11 +250,12 @@ func acceptWith(store *ManifestStore, policy AcceptancePolicy, includeMapping bo
 	issues = append(issues, recordlessRefusals(store)...)
 	issues = append(issues, mixedFileRefusals(store)...)
 	issues = append(issues, unsupportedKustomizeRefusals(store)...)
-	// Structural foreign-content refusals and the parse-time .gittargetignore denylist are
+	// Structural foreign-content refusals and the parse-time spec.ignoredFiles denylist are
 	// pure facts about the bytes/entries on disk, so they run on every path (live writer
 	// and resync via AcceptStructureOnly, dry-run scan via Accept) and never false-refuse
 	// on a discovery wobble.
 	issues = append(issues, foreignContentRefusals(store)...)
+	issues = append(issues, rootChartRefusals(store)...)
 	issues = append(issues, store.IgnoreIssues...)
 	if includeMapping {
 		issues = append(issues, mappingRefusals(store, policy)...)
@@ -358,8 +370,7 @@ func recordlessRefusal(store *ManifestStore, d manifestedit.Diagnostic) (Accepta
 		}
 		return AcceptanceIssue{
 			Kind: IssueNonKRM, Path: d.Path, DocumentIndex: d.DocumentIndex,
-			Message: "YAML is not a Kubernetes manifest",
-			// Remove it, or name it in .gittargetignore. Either way the author acts.
+			Message:  "YAML with no recognized role; remove it, or name it in spec.ignoredFiles",
 			Solvable: true, Actor: ActorRepositoryAuthor,
 		}, true
 	case manifestedit.ReasonInvalidYAML, manifestedit.ReasonMissingSopsKey:

@@ -96,8 +96,8 @@ func TestRenderFidelityHold_HeldEditsGoBeforeLaterOnes(t *testing.T) {
 // of a collection is newer than the events of it held before it was taken off the queue, and holds
 // their effect, so applying them after it would write older state over newer. They are dropped. A
 // DELETE of an object the snapshot does not hold is kept: a snapshot removes a document only under
-// prune mode Always. Events of another collection, and events held after the snapshot was taken,
-// stay held.
+// prune mode Always. The snapshot reports its collection clean, so what it kept is released then;
+// events of another collection stay held.
 func TestRenderFidelityHold_ASnapshotSupersedesTheEditsOfItsCollectionHeldBeforeIt(t *testing.T) {
 	f := newReplayFixture(t, "render-fidelity-hold-supersede")
 	secrets := itypes.CollectionKeyFor(schema.GroupVersionResource{Version: "v1", Resource: "secrets"}, "default")
@@ -127,8 +127,17 @@ func TestRenderFidelityHold_ASnapshotSupersedesTheEditsOfItsCollectionHeldBefore
 	for _, h := range held.events {
 		names = append(names, h.event.Identifier.Name)
 	}
-	assert.Equal(t, []string{"gone", "other-collection", "after"}, names)
-	assert.Equal(t, 1, held.deletes)
+	assert.Equal(t, []string{"other-collection"}, names, "only the pending collection's event waits")
+	assert.Zero(t, held.deletes)
+	var committed []string
+	for _, window := range f.loop.windows.all() {
+		for _, event := range window.orderedEvents() {
+			committed = append(committed, event.Identifier.Name)
+		}
+	}
+	assert.Equal(t, []string{"gone", "after"}, committed,
+		"the ConfigMaps snapshot reported its collection clean: the DELETE it kept is released, in order, "+
+			"and the later edit follows it")
 }
 
 // TestRenderFidelityHold_ACreateHeldIsAdoptedOnceItIsInAWrite is F-c: an adopt was lost while render
@@ -202,10 +211,9 @@ func TestRenderFidelityHold_AnApplyOverAHeldEditRepairsItOnceItIsInGit(t *testin
 		f.worker.initialSnapshots = func(itypes.ResourceReference) bool { return true }
 		gate := NewRenderFidelityGate()
 		f.worker.renderFidelityGate = gate
-		// ConfigMaps replayed clean; Secrets is replaying again, so the GitTarget's events are held.
+		// Both collections are replaying again, so the ConfigMaps edit is held for its own collection.
 		_, revisions := gate.Reconcile(target, []itypes.CollectionKey{configMaps, secrets},
 			[]itypes.CollectionKey{configMaps, secrets})
-		gate.RecordScopeClean(target, revisions[configMaps], configMaps)
 		edit := echoEvent("x", "x2")
 		edit.SourceCollection = configMaps
 		edit.LastFieldManagers = []string{"kubectl-edit"}
@@ -254,9 +262,18 @@ func TestRenderFidelityHold_AnApplyOverAHeldEditRepairsItOnceItIsInGit(t *testin
 		require.NoError(t, (<-req.Result).Err, "the snapshot is used, not discarded")
 	}
 
+	// The ConfigMaps collection reports clean through the watch layer's drain, which releases the
+	// edit at the next wake.
+	configMapsClean := func(t *testing.T, f *echoFixture, revisions map[itypes.CollectionKey]uint64) {
+		t.Helper()
+		_, applied := f.worker.renderFidelityGate.RecordScopeClean(target, revisions[configMaps], configMaps)
+		require.True(t, applied)
+	}
+
 	t.Run("released", func(t *testing.T) {
 		f, requester, revisions := setup(t, "render-fidelity-hold-overwritten-released")
 		replaySecrets(t, f, revisions)
+		configMapsClean(t, f, revisions)
 		f.loop.endWake(0)
 		repaired(t, f, requester)
 	})
@@ -278,6 +295,7 @@ func TestRenderFidelityHold_AnApplyOverAHeldEditRepairsItOnceItIsInGit(t *testin
 		require.Len(t, f.loop.held[target].events, 1, "the edit is still held")
 
 		replaySecrets(t, f, revisions)
+		configMapsClean(t, f, revisions)
 		f.loop.endWake(0)
 		repaired(t, f, requester)
 	})
@@ -364,4 +382,60 @@ func TestRenderFidelityHold_ADivergenceAfterAReplayDropsWhatWasHeld(t *testing.T
 	assert.Empty(t, f.loop.held)
 	assert.Nil(t, f.loop.windows.only())
 	assert.Equal(t, int64(1), writesDropped(t, reader, writeDropRenderFidelityDiverged))
+}
+
+// withSecretsListing adds a Secrets collection that is still listing to the fixture's target, and
+// reports the ConfigMaps collection clean: one collection captures, the other waits.
+func (f *replayFixture) withSecretsListing(t *testing.T) (itypes.CollectionKey, uint64) {
+	t.Helper()
+	secrets := itypes.CollectionKeyFor(schema.GroupVersionResource{Version: "v1", Resource: "secrets"}, "default")
+	_, revisions := f.gate.Reconcile(f.target,
+		[]itypes.CollectionKey{f.scope.Collection, secrets}, []itypes.CollectionKey{secrets})
+	_, applied := f.gate.RecordScopeClean(f.target, revisions[f.scope.Collection], f.scope.Collection)
+	require.True(t, applied)
+	return secrets, revisions[secrets]
+}
+
+// TestRenderFidelityHold_ACleanCollectionCapturesWhileAnotherIsPending: an edit waits for its own
+// collection only. A Secrets list that takes minutes, or whose replay was refused and so never
+// reported clean, does not hold a ConfigMap edit: it is committed by its author at once.
+func TestRenderFidelityHold_ACleanCollectionCapturesWhileAnotherIsPending(t *testing.T) {
+	f := newReplayFixture(t, "render-fidelity-hold-per-collection")
+	secrets, _ := f.withSecretsListing(t)
+
+	f.send(f.streamEvent("edited", "alice", itypes.OperationUpdate))
+	assert.Equal(t, []string{"edited"}, f.windowNames(), "not held behind the Secrets list")
+	assert.Equal(t, "alice", f.loop.windows.only().Author)
+	assert.Empty(t, f.loop.held)
+
+	secret := configMapTargetEvent("token", "bob", ledgerTargetName)
+	secret.SourceCollection = secrets
+	f.send(secret)
+	require.NotNil(t, f.loop.held[f.target], "the Secrets edit waits for its own collection")
+	assert.Equal(t, []string{"edited"}, f.windowNames())
+}
+
+// TestRenderFidelityHold_AnObjectsEditsKeepTheirOrderAcrossCollections: one object can reach a
+// GitTarget through two collections, a namespace's and the cluster-wide one. An edit of it held
+// for the pending collection keeps a later edit of it, through the clean collection, waiting
+// behind it, so the older value is never written over the newer.
+func TestRenderFidelityHold_AnObjectsEditsKeepTheirOrderAcrossCollections(t *testing.T) {
+	f := newReplayFixture(t, "render-fidelity-hold-object-order")
+	secrets, revision := f.withSecretsListing(t)
+
+	older := f.streamEvent("shared", "alice", itypes.OperationUpdate)
+	older.SourceCollection = secrets
+	f.send(older)
+	f.send(f.streamEvent("shared", "alice", itypes.OperationUpdate))
+	require.Nil(t, f.loop.windows.only(), "the later edit waits behind the earlier one")
+	require.Len(t, f.loop.held[f.target].events, 2)
+
+	_, applied := f.gate.RecordScopeClean(f.target, revision, secrets)
+	require.True(t, applied)
+	f.loop.endWake(0)
+
+	require.Empty(t, f.loop.held)
+	events := f.loop.windows.only().orderedEvents()
+	require.Len(t, events, 1, "both edit one file")
+	assert.Equal(t, f.scope.Collection, events[0].SourceCollection, "the later edit is the one that stands")
 }

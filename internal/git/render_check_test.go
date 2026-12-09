@@ -41,7 +41,7 @@ func renderCheckTree() []manifestedit.FileContent {
 // planner would record for it: governed, desiring the object the new content holds.
 func renderCheckBatch(t *testing.T, rel, content string) *writeBatch {
 	t.Helper()
-	scoped, err := scanRenderScope(viewOfFiles(renderCheckTree()), "app")
+	scoped, err := scanRenderScope(viewOfFiles(renderCheckTree()), "app", nil)
 	require.NoError(t, err)
 	wb := newWriteBatch(context.Background(), newContentWriter(types.SensitiveResourcePolicy{}), nil,
 		scoped, batchTarget{})

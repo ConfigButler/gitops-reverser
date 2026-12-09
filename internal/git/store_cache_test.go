@@ -40,7 +40,7 @@ func storeOf(t *testing.T, stores *storeCache, files []manifestedit.FileContent,
 	t.Helper()
 	view := viewOfFiles(files)
 	view.stores = stores
-	scoped, err := scanRenderScope(view, "app")
+	scoped, err := scanRenderScope(view, "app", nil)
 	require.NoError(t, err)
 	return folderStore(context.Background(), scoped, mapper, namespacePolicy{})
 }
@@ -107,4 +107,118 @@ func TestFolderStore_AMappingWithoutARevisionBuildsEveryTime(t *testing.T) {
 	plain := struct{ typeset.Lookup }{mapper}
 	first := storeOf(t, stores, storeCacheTree(nil), plain)
 	assert.NotSame(t, first, storeOf(t, stores, storeCacheTree(nil), plain))
+}
+
+// storeOfFolder is the store a batch of the folder at base builds over files with the GitTarget's
+// spec.ignoredFiles, in a view sharing stores, and whether the folder is refused.
+func storeOfFolder(t *testing.T, stores *storeCache, files []manifestedit.FileContent, base string,
+	ignored []string,
+) (*manifestanalyzer.ManifestStore, bool) {
+	t.Helper()
+	view := viewOfFiles(files)
+	view.stores = stores
+	scoped, err := scanRenderScope(view, base, ignored)
+	require.NoError(t, err)
+	store := folderStore(context.Background(), scoped, nil, namespacePolicy{})
+	return store, !manifestanalyzer.AcceptStructureOnly(store).Accepted
+}
+
+// A folder refused for YAML that holds no object is accepted once spec.ignoredFiles names the file:
+// the patterns are part of what the store is built from, so the cached refusal is not handed back.
+// The pattern also reaches the shadow check the store carries.
+func TestFolderStore_AChangedIgnoreListBuildsANewStore(t *testing.T) {
+	stores := newStoreCache()
+	files := []manifestedit.FileContent{
+		{Path: "app/cm.yaml", Content: []byte(configMapDoc("app", "cm", nil))},
+		{Path: "app/notes.yaml", Content: []byte("just: data\n")},
+	}
+	_, refused := storeOfFolder(t, stores, files, "app", nil)
+	require.True(t, refused, "notes.yaml holds no object")
+
+	store, refused := storeOfFolder(t, stores, files, "app", []string{"notes.yaml"})
+	assert.False(t, refused, "the folder is accepted once the file is ignored")
+	assert.Equal(t, "notes.yaml", store.Ignore.MatchingPattern("notes.yaml", false))
+}
+
+// A Chart.yaml added above a folder makes the folder part of a chart, which is refused, even when the
+// folder's own files did not change and its store was cached.
+func TestFolderStore_AChartAddedAboveTheFolderRefusesIt(t *testing.T) {
+	stores := newStoreCache()
+	files := []manifestedit.FileContent{
+		{Path: "chart/templates/cm.yaml", Content: []byte(configMapDoc("app", "cm", nil))},
+	}
+	_, refused := storeOfFolder(t, stores, files, "chart/templates", nil)
+	require.False(t, refused, "no chart yet")
+
+	files = append(files, manifestedit.FileContent{
+		Path: "chart/Chart.yaml", Content: []byte("apiVersion: v2\nname: shop\nversion: 0.1.0\n"),
+	})
+	_, refused = storeOfFolder(t, stores, files, "chart/templates", nil)
+	assert.True(t, refused, "the folder is inside a chart now")
+}
+
+// chartReadTree is a folder whose kustomization lists a static template of a chart in the folder: a
+// chart's file is never managed, so the scan holds only what it reports about it, but the build
+// reads the file's bytes.
+func chartReadTree(namespace string) []manifestedit.FileContent {
+	return []manifestedit.FileContent{
+		{Path: "app/kustomization.yaml", Content: []byte("resources: [chart/templates/cm.yaml]\n")},
+		{Path: "app/chart/Chart.yaml", Content: []byte("apiVersion: v2\nname: shop\nversion: 0.1.0\n")},
+		{Path: "app/chart/templates/cm.yaml", Content: []byte(configMapDoc(namespace, "cm", nil))},
+	}
+}
+
+// A build reads a chart's static template: an edit of that file changes what the folder renders, so
+// the folder gets a new store, not the cached render of the old bytes.
+func TestFolderStore_AnEditOfAChartFileABuildReadsBuildsANewStore(t *testing.T) {
+	stores := newStoreCache()
+	mapper := &revisionedLookup{revision: 1}
+	before := storeOfFolderWith(t, stores, chartReadTree("app"), mapper)
+	after := storeOfFolderWith(t, stores, chartReadTree("other"), mapper)
+	assert.NotSame(t, before, after, "the build reads the edited file")
+}
+
+// Every file the folder's builds read is part of the key: changing the bytes of any one of them, in
+// the folder or outside it, chart files included, builds a new store. A build input the key leaves
+// out would hand the folder the render of bytes it no longer has.
+func TestFolderStore_EveryFileABuildReadsIsInTheKey(t *testing.T) {
+	trees := map[string][]manifestedit.FileContent{
+		"a chart file in the folder": chartReadTree("app"),
+		"a base outside the folder":  storeCacheTree(nil),
+	}
+	for name, files := range trees {
+		t.Run(name, func(t *testing.T) {
+			view := viewOfFiles(files)
+			scoped, err := scanRenderScope(view, "app", nil)
+			require.NoError(t, err)
+			spec, err := view.scanSubtree("app", nil)
+			require.NoError(t, err)
+			reads := view.readScope("app", spec.YAMLFiles)
+			require.NotEmpty(t, reads.all, "the builds read files")
+			for _, read := range reads.all {
+				edited := make([]manifestedit.FileContent, 0, len(files))
+				for _, f := range files {
+					if f.Path == read {
+						f.Content = append(append([]byte(nil), f.Content...), []byte("# edited\n")...)
+					}
+					edited = append(edited, f)
+				}
+				editedScope, err := scanRenderScope(viewOfFiles(edited), "app", nil)
+				require.NoError(t, err)
+				assert.NotEqual(t, scoped.storeKey, editedScope.storeKey, "an edit of %s, which a build reads", read)
+			}
+		})
+	}
+}
+
+// storeOfFolderWith is the store a batch of the folder app builds over files with mapper, in a view
+// sharing stores.
+func storeOfFolderWith(t *testing.T, stores *storeCache, files []manifestedit.FileContent, mapper typeset.Lookup,
+) *manifestanalyzer.ManifestStore {
+	t.Helper()
+	view := viewOfFiles(files)
+	view.stores = stores
+	scoped, err := scanRenderScope(view, "app", nil)
+	require.NoError(t, err)
+	return folderStore(context.Background(), scoped, mapper, namespacePolicy{})
 }

@@ -208,6 +208,12 @@ func BuildStore(ctx context.Context, fsys fs.FS, lookup typeset.Lookup) *Manifes
 	return buildStoreFS(ctx, fsys, lookup, Allowlist{})
 }
 
+// BuildStoreIgnoring is BuildStore for a GitTarget whose spec.ignoredFiles holds ignored: the files
+// they match are left out of the scan, as the writer leaves them out.
+func BuildStoreIgnoring(ctx context.Context, fsys fs.FS, lookup typeset.Lookup, ignored []string) *ManifestStore {
+	return buildStore(ctx, collectFilesIgnoring(fsys, ignored), lookup, Allowlist{})
+}
+
 // buildStoreFS is BuildStore with an explicit allowlist: a record whose GVK the
 // allowlist matches is retained (kept out of FilesByPath) instead of materialised.
 func buildStoreFS(
@@ -279,15 +285,19 @@ func projectReport(store *ManifestStore, yamlFiles []manifestedit.FileContent, n
 	}
 }
 
-// collectFiles walks fsys into a FolderScan: the YAML files to model, the non-YAML
-// inventory, the foreign entries to refuse, and the active root .gittargetignore matcher.
-// The matcher is loaded once up front (order-independent, never relying on walk order) and
-// every entry is classified through the shared ClassifyEntry policy, so the analyzer scan
-// and the live writer's worktree scan apply the foreign-content and ignore rules
-// identically. An ignored entry — file, symlink, or whole subtree — is never read.
-func collectFiles(fsys fs.FS) FolderScan {
-	ignore, ignoreIssues := loadRootGitTargetIgnore(fsys)
-	scan := FolderScan{Ignore: ignore, IgnoreIssues: ignoreIssues}
+// collectFiles walks fsys into a FolderScan with nothing ignored.
+func collectFiles(fsys fs.FS) FolderScan { return collectFilesIgnoring(fsys, nil) }
+
+// collectFilesIgnoring walks fsys into a FolderScan: the YAML files to model, the non-YAML
+// inventory, the foreign entries to refuse, and the matcher of the GitTarget's spec.ignoredFiles,
+// ignored. Every entry is classified through the shared ClassifyEntry policy, so the analyzer scan
+// and the live writer's scan apply the foreign-content and ignore rules identically. An ignored
+// entry — file, symlink, or whole subtree — is never read.
+func collectFilesIgnoring(fsys fs.FS, ignored []string) FolderScan {
+	ignore, ignoreIssues := ParseIgnorePatterns(ignored)
+	charts := findChartsFS(fsys)
+	scan := FolderScan{Ignore: ignore, IgnoreIssues: ignoreIssues, RootChart: charts.RootChart()}
+	chartContents := map[string][]byte{}
 
 	walkErr := fs.WalkDir(fsys, ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -300,9 +310,12 @@ func collectFiles(fsys fs.FS) FolderScan {
 		if path == "." {
 			return nil
 		}
-		switch ClassifyEntry(path, d, ignore) {
+		switch ClassifyEntryIn(path, d, ignore, charts) {
 		case RoleSkipDir:
 			return fs.SkipDir
+		case RoleChartFile:
+			// A chart file that cannot be read is listed with nothing read from it.
+			chartContents[path], _ = fs.ReadFile(fsys, path)
 		case RoleManagedYAML:
 			content, readErr := fs.ReadFile(fsys, path)
 			if readErr != nil {
@@ -313,8 +326,10 @@ func collectFiles(fsys fs.FS) FolderScan {
 				return nil //nolint:nilerr // an unreadable file must not abort the whole scan
 			}
 			scan.YAMLFiles = append(scan.YAMLFiles, manifestedit.FileContent{Path: path, Content: content})
-		case RoleOperatorArtifact, RoleBenignPassenger:
+		case RoleOperatorArtifact:
 			scan.NonYAML = append(scan.NonYAML, path)
+		case RoleObsoleteFile:
+			scan.Obsolete = append(scan.Obsolete, path)
 		case RoleForeignFile:
 			scan.NonYAML = append(scan.NonYAML, path)
 			scan.Foreign = append(scan.Foreign, ForeignEntry{Path: path, Kind: ForeignFile})
@@ -332,8 +347,10 @@ func collectFiles(fsys fs.FS) FolderScan {
 		)
 	}
 
+	scan.Charts = ScanCharts(charts, chartContents)
 	sort.Slice(scan.YAMLFiles, func(i, j int) bool { return scan.YAMLFiles[i].Path < scan.YAMLFiles[j].Path })
 	sort.Strings(scan.NonYAML)
+	sort.Strings(scan.Obsolete)
 	sort.Slice(scan.Foreign, func(i, j int) bool { return scan.Foreign[i].Path < scan.Foreign[j].Path })
 	AttachGeneratorInputs(&scan, func(p string) ([]byte, bool) {
 		content, err := fs.ReadFile(fsys, p)
@@ -567,7 +584,7 @@ func buildIssues(
 			case ClassNonKRM:
 				issues = append(issues, AcceptanceIssue{
 					Kind: IssueNonKRM, Path: f.Path, DocumentIndex: d.Index,
-					Message:  "YAML is not a Kubernetes manifest",
+					Message:  "YAML with no recognized role; remove it, or name it in spec.ignoredFiles",
 					Solvable: true, Actor: ActorRepositoryAuthor,
 				})
 			case ClassInvalidYAML:
@@ -596,4 +613,26 @@ func identityRef(id manifestedit.Identity) string {
 // isYAMLFile reports whether a path is a YAML file by extension.
 func isYAMLFile(path string) bool {
 	return strings.HasSuffix(path, ".yaml") || strings.HasSuffix(path, ".yml")
+}
+
+// findChartsFS finds the charts of fsys: every Chart.yaml outside .git, whatever the ignore patterns
+// say, since a chart's files are chart material whether a pattern matches them or not.
+func findChartsFS(fsys fs.FS) *ChartSet {
+	var charts []string
+	_ = fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil //nolint:nilerr // the main walk reports unreadable entries
+		}
+		if d.IsDir() && filepathBase(p) == gitDirName {
+			return fs.SkipDir
+		}
+		if !d.IsDir() && d.Type()&fs.ModeSymlink == 0 && filepathBase(p) == chartFileName {
+			charts = append(charts, p)
+		}
+		return nil
+	})
+	return FindCharts(charts, func(p string) ([]byte, bool) {
+		content, err := fs.ReadFile(fsys, p)
+		return content, err == nil
+	})
 }

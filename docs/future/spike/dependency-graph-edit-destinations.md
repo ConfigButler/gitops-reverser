@@ -160,7 +160,7 @@ July's Option C, used as a destination instead of an editing surface. A `GitTarg
 `apps/podinfo/base` owns the base folder; every overlay target still treats it as read-only by L1.
 
 **This conflicts with L2 under the production plan, and the conflict is not decided.** The
-[plan's step 1](../dependency-graph-in-production.md#step-1-the-worker-owns-the-graph-and-the-writer-reads-through-it)
+[plan's step 1](../dependency-graph-plan-and-backlog.md#what-each-step-decides)
 counts fan-in across every `GitTarget`. The overlays still read `base/deployment.yaml`, so its
 fan-in stays three with a base target beside them, and L2 refuses the base target's write. A
 separate target does not make fan-in one; it only moves which target asks. Two ways out:

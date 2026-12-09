@@ -64,8 +64,8 @@ func reach(g *Graph, changed []string) []string {
 	return sortedKeys(set)
 }
 
-// A GitTarget is reached by what changes how the writer reads its folder: its root .gittargetignore,
-// and a kustomization coming or going under it. A plain file coming, and a value change of a
+// A GitTarget is reached by what changes how the writer reads its folder: a kustomization coming or
+// going under it. Which files it leaves alone is its spec.ignoredFiles, not a file of the tree. A plain file coming, and a value change of a
 // document, are not such changes, so two windows that each add a file, or edit a document, of one
 // folder stay apart.
 func TestTargets(t *testing.T) {
@@ -79,8 +79,6 @@ func TestTargets(t *testing.T) {
 		after []manifestedit.FileContent
 		want  []string
 	}{
-		{"ignore file added", targetTree(map[string]string{"teams/a/.gittargetignore": "settings.yaml\n"}),
-			[]string{"target:a"}},
 		{"new file in b", targetTree(map[string]string{"teams/b/extra.yaml": coverageConfigMap("x", "team-b", "red")}),
 			nil},
 		{"kustomization added in b", targetTree(map[string]string{"teams/b/kustomization.yaml": coverageKustomization +

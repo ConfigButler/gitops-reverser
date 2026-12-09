@@ -75,6 +75,12 @@ type renderFidelityTargetState struct {
 	// same "a complete fresh measurement is the only recovery route" rule it had when it was
 	// stored as a pseudo-scope that a fresh epoch wiped.
 	writeDivergence *manifestanalyzer.RenderDivergence
+	// recovering says that a divergence this target recorded has been restarted away but not yet
+	// re-measured: a diverged scope was given a fresh revision, or a full restart cleared a write
+	// divergence. The reduced state is already Unknown then, and that keeps every collection's live
+	// writes closed, not only the pending ones (ScopeStatus), until every scope has reported clean.
+	// A restart must not reopen a known divergence one clean collection at a time.
+	recovering bool
 }
 
 // RenderFidelityGate is the concurrency-safe ownership point for the RenderMatchesLive state
@@ -135,6 +141,9 @@ func (g *RenderFidelityGate) Reconcile(
 	for _, scope := range scopes {
 		result, carried := state.scopes[scope]
 		if _, restarting := restart[scope]; restarting || !carried {
+			if carried && result.divergence != nil {
+				state.recovering = true
+			}
 			state.revision++
 			result = renderFidelityScopeResult{revision: state.revision}
 			fresh++
@@ -148,8 +157,9 @@ func (g *RenderFidelityGate) Reconcile(
 	// stopped selecting anything would clear a write divergence it never repaired, and the
 	// writes that do not come from a watch — a CommitRequest — would be
 	// admitted again on the strength of nothing.
-	if len(scopes) > 0 && fresh == len(scopes) {
+	if len(scopes) > 0 && fresh == len(scopes) && state.writeDivergence != nil {
 		state.writeDivergence = nil
+		state.recovering = true
 	}
 	// The invalidation is cleared by a completed plan, INCLUDING an empty one. A divergence needs
 	// a measurement to repair it, which an empty plan is not; an invalidation needs a plan that
@@ -159,8 +169,10 @@ func (g *RenderFidelityGate) Reconcile(
 	if fresh == len(scopes) {
 		state.awaitingFreshMeasurement = false
 	}
+	status := reduceRenderFidelity(state)
+	settleRecovery(&state, status)
 	g.targets[target.Key()] = state
-	return reduceRenderFidelity(state), revisions
+	return status, revisions
 }
 
 // RecordScopeClean records a completed clean result. It ignores a result carrying any revision
@@ -219,8 +231,17 @@ func (g *RenderFidelityGate) recordScope(
 	result.clean = divergence == nil
 	result.divergence = divergence
 	state.scopes[scope] = result
+	status := reduceRenderFidelity(state)
+	settleRecovery(&state, status)
 	g.targets[target.Key()] = state
-	return reduceRenderFidelity(state), true
+	return status, true
+}
+
+// settleRecovery ends a recovery once the target is measured clean in full.
+func settleRecovery(state *renderFidelityTargetState, status RenderFidelityStatus) {
+	if status.State == RenderFidelityTrue {
+		state.recovering = false
+	}
 }
 
 // Fail closes a target immediately when a steady-state write discovers a divergence. It does not
@@ -256,10 +277,51 @@ func (g *RenderFidelityGate) Status(target types.ResourceReference) RenderFideli
 	return reduceRenderFidelity(state)
 }
 
-// AllowsWrites reports whether a target may accept a normal live write. Resync work is
-// deliberately not gated here: it is how the current plan measures and repairs the Git tree.
+// AllowsWrites reports whether a target may accept a normal live write of every collection. Resync
+// work is deliberately not gated here: it is how the current plan measures and repairs the Git tree.
 func (g *RenderFidelityGate) AllowsWrites(target types.ResourceReference) bool {
 	return g.Status(target).State == RenderFidelityTrue
+}
+
+// ScopeStatus returns the target's status, and whether it closes a live write of one collection.
+//
+// A live edit waits for its own collection only. One collection that is still listing, or whose
+// replay was refused, holds back its own edits, not those of a collection that has reported clean:
+// a write is verified against every build it reaches and refused when it moves an object it did
+// not set out to touch, so an edit of a clean collection cannot change a pending collection's
+// render unseen. What closes every collection is what says the target as a whole cannot be
+// trusted: a divergence anywhere (False), a divergence restarted but not yet re-measured
+// (recovering), and a repository not yet measured since the worker moved to it
+// (awaitingFreshMeasurement).
+//
+// A write that names no collection (the zero key: a producer other than a target watch) and one of
+// a collection the plan does not hold are judged on the whole target, as every write was before.
+func (g *RenderFidelityGate) ScopeStatus(
+	target types.ResourceReference,
+	scope types.CollectionKey,
+) (RenderFidelityStatus, bool) {
+	if g == nil {
+		return renderFidelityReadyStatus(0, 0, 0), false
+	}
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	state, found := g.targets[target.Key()]
+	if !found {
+		return renderFidelityReadyStatus(0, 0, 0), false
+	}
+	status := reduceRenderFidelity(state)
+	switch {
+	case status.State == RenderFidelityTrue:
+		return status, false
+	case status.State == RenderFidelityFalse, state.awaitingFreshMeasurement, state.recovering,
+		scope == (types.CollectionKey{}):
+		return status, true
+	}
+	result, held := state.scopes[scope]
+	if !held {
+		return status, true
+	}
+	return status, !result.finished || !result.clean
 }
 
 // Invalidate says that everything this target has proved was proved about a repository it no
@@ -291,6 +353,7 @@ func (g *RenderFidelityGate) Invalidate(target types.ResourceReference) {
 	// A divergence found in the old repository says nothing about the new one, and the fresh
 	// measurement this is waiting for is exactly what would have cleared it.
 	state.writeDivergence = nil
+	state.recovering = false
 	state.awaitingFreshMeasurement = true
 	g.targets[target.Key()] = state
 }

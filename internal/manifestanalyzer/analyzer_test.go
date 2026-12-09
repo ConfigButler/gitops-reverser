@@ -133,6 +133,9 @@ func TestAnalyze_Issues(t *testing.T) {
 		IssueRenderRefused:        0,
 		IssueUnplaceableEdit:      0,
 		IssueUnownedDeletePatch:   0,
+		IssueChartAtRoot:          0,
+		IssueWriteIntoChart:       0,
+		IssueSecondCopy:           0,
 	}
 	for kind, n := range want {
 		if got := countIssues(rep, kind); got != n {

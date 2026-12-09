@@ -23,8 +23,10 @@ explains the race, shows it in a CI log, and lays out the two proposed fixes.
 ## The short version
 
 1. Each collection a GitTarget watches has a **render-fidelity scope**. A new scope starts out
-   pending, and the GitTarget stays closed to live writes until **every** scope has reported
-   clean.
+   pending, and the GitTarget stayed closed to live writes until **every** scope had reported
+   clean. Since #532 a live edit waits for its own scope only
+   ([render-fidelity.md](support-boundary/render-fidelity.md)); the race below still holds for an
+   edit of the scope whose replay is being recorded.
 2. A scope reports clean when the branch worker has applied that collection's first snapshot (the
    replay resync). The worker answers the resync on its own goroutine, and a *separate* goroutine
    receives the answer and records the scope clean.

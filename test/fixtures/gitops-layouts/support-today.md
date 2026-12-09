@@ -28,18 +28,18 @@ Reading rules:
 | Fixture | rc | Outcome | Accepted | Refused | Layouts | Unsupported constructs | Reported refusal signal |
 |---|---:|---|---:|---:|---|---|---|
 | 1-desired-state/argocd-app-of-apps | 0 | All reported candidates accepted | 4 | 0 | plain=4 | - | None |
-| 1-desired-state/argocd-plain | 0 | Partial | 1 | 1 | plain=2 | - | non-krm-yaml [solvable]: ci-metadata.yaml: YAML is not a Kubernetes manifest |
+| 1-desired-state/argocd-plain | 0 | Partial | 1 | 1 | plain=2 | - | non-krm-yaml [solvable]: ci-metadata.yaml: YAML with no recognized role; remove it, or name it in spec.ignoredFiles |
 | 1-desired-state/flux-monorepo | 0 | All reported candidates accepted | 6 | 0 | kustomize-overlay=2, kustomize-single=4 | - | None |
 | 1-desired-state/repo-per-environment | 0 | All reported candidates accepted | 9 | 0 | plain=9 | - | None |
 | 2-rendered/argocd-external-helm | 0 | All reported candidates accepted | 3 | 0 | plain=3 | - | None |
-| 2-rendered/helm-chart | 0 | All reported candidates accepted | 1 | 0 | plain=1 | - | None |
+| 2-rendered/helm-chart | 0 | No candidates reported | 0 | 0 | - | - | None |
 | 2-rendered/helm-environment-values | 0 | All reported candidates accepted | 1 | 0 | plain=1 | - | None |
 | 2-rendered/kustomize-overlay-minimal | 0 | All reported candidates accepted | 2 | 0 | kustomize-overlay=2 | - | None |
 | 2-rendered/kustomize-overlays | 0 | Partial | 1 | 3 | kustomize-single=1, refused-structural=3 | configMapGenerator-name-hash, namePrefix, nameSuffix, remote-base, secretGenerator | refused-structural [not solvable]: kustomization uses unsupported feature(s): remote-base<br>refused-structural [not solvable]: kustomization uses unsupported feature(s): configMapGenerator-name-hash, nameSuffix, secretGenerator (set disableNameSuffixHash: true in generatorOptions or on the entry)<br>refused-structural [not solvable]: kustomization uses unsupported feature(s): configMapGenerator-name-hash, namePrefix (set disableNameSuffixHash: true in generatorOptions or on the entry) |
 | 2-rendered/rendered-manifests | 0 | Partial | 3 | 2 | plain=3, refused-structural=2 | namePrefix | refused-structural [not solvable]: kustomization uses unsupported feature(s): namePrefix<br>refused-structural [not solvable]: kustomization uses unsupported feature(s): namePrefix |
 | 3-expanded/argocd-applicationset-directories | 0 | All reported candidates accepted | 5 | 0 | plain=5 | - | None |
-| 3-expanded/argocd-applicationset-files | 0 | No reported candidates accepted | 0 | 1 | plain=1 | - | non-krm-yaml [solvable]: chart/Chart.yaml: YAML is not a Kubernetes manifest<br>foreign-file [solvable]: chart/templates/_helpers.tpl: foreign file chart/templates/_helpers.tpl is not a managed manifest; remove it or name it in .gittargetignore<br>non-krm-yaml [solvable]: chart/templates/deployment.yaml: YAML is not a Kubernetes manifest<br>non-krm-yaml [solvable]: chart/templates/service.yaml: YAML is not a Kubernetes manifest<br>+5 more |
-| 3-expanded/argocd-cluster-inputs | 0 | Partial | 2 | 1 | plain=3 | - | invalid-yaml [solvable]: ingress.yaml: invalid YAML: yaml: did not find expected node content |
+| 3-expanded/argocd-applicationset-files | 0 | No reported candidates accepted | 0 | 1 | plain=1 | - | non-krm-yaml [solvable]: deployments/dev/backend.yaml: YAML with no recognized role; remove it, or name it in spec.ignoredFiles<br>non-krm-yaml [solvable]: deployments/dev/frontend.yaml: YAML with no recognized role; remove it, or name it in spec.ignoredFiles<br>non-krm-yaml [solvable]: deployments/production/backend.yaml: YAML with no recognized role; remove it, or name it in spec.ignoredFiles<br>non-krm-yaml [solvable]: deployments/production/frontend.yaml: YAML with no recognized role; remove it, or name it in spec.ignoredFiles |
+| 3-expanded/argocd-cluster-inputs | 0 | All reported candidates accepted | 2 | 0 | plain=2 | - | None |
 | 3-expanded/argocd-multicluster-matrix | 0 | All reported candidates accepted | 4 | 0 | plain=4 | - | None |
 | 3-expanded/flux-cluster-inputs | 0 | All reported candidates accepted | 4 | 0 | kustomize-single=4 | - | None |
 | 3-expanded/flux-helmrelease | 0 | All reported candidates accepted | 4 | 0 | kustomize-single=4 | - | None |
@@ -47,7 +47,7 @@ Reading rules:
 | 3-expanded/flux-resourceset-pull-requests | 0 | All reported candidates accepted | 1 | 0 | plain=1 | - | None |
 | 4-machine-written/flux-image-automation | 0 | All reported candidates accepted | 3 | 0 | kustomize-single=3 | - | None |
 | 5-opaque/sops-encrypted | 0 | All reported candidates accepted | 3 | 0 | kustomize-single=2, plain=1 | - | None |
-| 6-hostile/mixed-and-hostile | 0 | Partial | 3 | 2 | plain=4, refused-structural=1 | unparseable | refused-structural [solvable]: kustomization has a fault that can be fixed in the repository: unparseable (invalid Kustomization: json: unknown field "spec")<br>impure-managed-file [solvable]: bundle.yaml: a file with managed resources may contain only valid KRM documents; document #1 is a non-KRM document<br>impure-managed-file [solvable]: bundle.yaml: a file with managed resources may contain only valid KRM documents; document #2 is an empty document<br>foreign-file [solvable]: deployment.json: foreign file deployment.json is not a managed manifest; remove it or name it in .gittargetignore |
+| 6-hostile/mixed-and-hostile | 0 | Partial | 3 | 2 | plain=4, refused-structural=1 | unparseable | refused-structural [solvable]: kustomization has a fault that can be fixed in the repository: unparseable (invalid Kustomization: json: unknown field "spec")<br>impure-managed-file [solvable]: bundle.yaml: a file with managed resources may contain only valid KRM documents; document #1 is a non-KRM document<br>impure-managed-file [solvable]: bundle.yaml: a file with managed resources may contain only valid KRM documents; document #2 is an empty document<br>foreign-file [solvable]: deployment.json: foreign file deployment.json is not a managed manifest; remove it or name it in spec.ignoredFiles |
 
 ## 1-desired-state/argocd-app-of-apps
 
@@ -68,7 +68,7 @@ Unsupported constructs: `none`.
 
 | Candidate | Layout | Accepted today | Namespace | rendered/editable/non-KRM | Refusal reasons |
 |---|---|---|---|---|---|
-| `apps/frontend` | `plain` | false | `frontend` | 6/6/1 | non-krm-yaml [solvable]: ci-metadata.yaml: YAML is not a Kubernetes manifest |
+| `apps/frontend` | `plain` | false | `frontend` | 6/6/1 | non-krm-yaml [solvable]: ci-metadata.yaml: YAML with no recognized role; remove it, or name it in spec.ignoredFiles |
 | `argocd` | `plain` | true | `argocd` | 1/1/0 | none |
 
 ## 1-desired-state/flux-monorepo
@@ -120,12 +120,10 @@ Unsupported constructs: `none`.
 
 ## 2-rendered/helm-chart
 
-Reported rc `0`. Accepted `1`, refused `0`.
+Reported rc `0`. Accepted `0`, refused `0`.
 Unsupported constructs: `none`.
 
-| Candidate | Layout | Accepted today | Namespace | rendered/editable/non-KRM | Refusal reasons |
-|---|---|---|---|---|---|
-| `charts/frontend/crds` | `plain` | true | `-` | 1/1/0 | none |
+_No candidate folders reported._
 
 ## 2-rendered/helm-environment-values
 
@@ -206,18 +204,17 @@ Unsupported constructs: `none`.
 
 | Candidate | Layout | Accepted today | Namespace | rendered/editable/non-KRM | Refusal reasons |
 |---|---|---|---|---|---|
-| `.` | `plain` | false | `argocd` | 1/1/9 | non-krm-yaml [solvable]: chart/Chart.yaml: YAML is not a Kubernetes manifest<br>foreign-file [solvable]: chart/templates/_helpers.tpl: foreign file chart/templates/_helpers.tpl is not a managed manifest; remove it or name it in .gittargetignore<br>non-krm-yaml [solvable]: chart/templates/deployment.yaml: YAML is not a Kubernetes manifest<br>non-krm-yaml [solvable]: chart/templates/service.yaml: YAML is not a Kubernetes manifest<br>non-krm-yaml [solvable]: chart/values.yaml: YAML is not a Kubernetes manifest<br>non-krm-yaml [solvable]: deployments/dev/backend.yaml: YAML is not a Kubernetes manifest<br>non-krm-yaml [solvable]: deployments/dev/frontend.yaml: YAML is not a Kubernetes manifest<br>non-krm-yaml [solvable]: deployments/production/backend.yaml: YAML is not a Kubernetes manifest<br>non-krm-yaml [solvable]: deployments/production/frontend.yaml: YAML is not a Kubernetes manifest |
+| `.` | `plain` | false | `argocd` | 1/1/4 | non-krm-yaml [solvable]: deployments/dev/backend.yaml: YAML with no recognized role; remove it, or name it in spec.ignoredFiles<br>non-krm-yaml [solvable]: deployments/dev/frontend.yaml: YAML with no recognized role; remove it, or name it in spec.ignoredFiles<br>non-krm-yaml [solvable]: deployments/production/backend.yaml: YAML with no recognized role; remove it, or name it in spec.ignoredFiles<br>non-krm-yaml [solvable]: deployments/production/frontend.yaml: YAML with no recognized role; remove it, or name it in spec.ignoredFiles |
 
 ## 3-expanded/argocd-cluster-inputs
 
-Reported rc `0`. Accepted `2`, refused `1`.
+Reported rc `0`. Accepted `2`, refused `0`.
 Unsupported constructs: `none`.
 
 | Candidate | Layout | Accepted today | Namespace | rendered/editable/non-KRM | Refusal reasons |
 |---|---|---|---|---|---|
 | `argocd` | `plain` | true | `argocd` | 1/1/0 | none |
 | `bootstrap` | `plain` | true | `argocd` | 1/1/0 | none |
-| `charts/frontend/templates` | `plain` | false | `-` | 1/1/0 | invalid-yaml [solvable]: ingress.yaml: invalid YAML: yaml: did not find expected node content |
 
 ## 3-expanded/argocd-multicluster-matrix
 
@@ -305,5 +302,5 @@ Unsupported constructs: `unparseable`.
 | `.` | `refused-structural` | false | `backend` | 0/0/5 | refused-structural [solvable]: kustomization has a fault that can be fixed in the repository: unparseable (invalid Kustomization: json: unknown field "spec") |
 | `crossplane` | `plain` | true | `-` | 1/1/0 | none |
 | `kro` | `plain` | true | `-` | 1/1/0 | none |
-| `mixed` | `plain` | false | `-` | 3/3/2 | impure-managed-file [solvable]: bundle.yaml: a file with managed resources may contain only valid KRM documents; document #1 is a non-KRM document<br>impure-managed-file [solvable]: bundle.yaml: a file with managed resources may contain only valid KRM documents; document #2 is an empty document<br>foreign-file [solvable]: deployment.json: foreign file deployment.json is not a managed manifest; remove it or name it in .gittargetignore |
+| `mixed` | `plain` | false | `-` | 3/3/2 | impure-managed-file [solvable]: bundle.yaml: a file with managed resources may contain only valid KRM documents; document #1 is a non-KRM document<br>impure-managed-file [solvable]: bundle.yaml: a file with managed resources may contain only valid KRM documents; document #2 is an empty document<br>foreign-file [solvable]: deployment.json: foreign file deployment.json is not a managed manifest; remove it or name it in spec.ignoredFiles |
 | `secrets` | `plain` | true | `backend` | 1/1/0 | none |

@@ -58,6 +58,10 @@ type LayoutResolution struct {
 	// relative to it, sorted. Non-empty exactly when Mode is LayoutModeKustomizeOverlay, and it
 	// is what a WriteBoundaryRefused message is predictable from.
 	ReadOnlyBases []string
+	// ObsoleteFiles are the files of the folder the operator used to read and no longer does, a
+	// leftover .gittargetignore, relative to spec.path and sorted. They refuse nothing and reach no
+	// status: the operator logs a warning when one appears.
+	ObsoleteFiles []string
 }
 
 // LayoutMode is how a folder is written. It mirrors v1alpha3.PlacementMode, which is the
@@ -84,7 +88,7 @@ const (
 func ResolveLayout(store *ManifestStore, writeScope string) LayoutResolution {
 	roots := writableRenderRoots(store, writeScope)
 	bases := readOnlyBases(store, writeScope)
-	resolution := LayoutResolution{RenderRoots: roots, ReadOnlyBases: bases}
+	resolution := LayoutResolution{RenderRoots: roots, ReadOnlyBases: bases, ObsoleteFiles: store.Obsolete}
 
 	switch {
 	case len(roots) == 0:

@@ -30,7 +30,7 @@ import (
 // with the one renderer the write path uses. A plan reads the files of its folder and of the
 // bases it renders through the view, and the store takes its builds from the view's renderer, so
 // nothing walks a folder or runs kustomize a second time. See
-// docs/future/dependency-graph-in-production.md, step 1.
+// docs/future/dependency-graph-plan-and-backlog.md, step 1.
 
 // treeView is the dependency graph of one tree, with the tree's entries that are not regular
 // files. A view is never changed once built; an update makes a new one.
@@ -219,12 +219,10 @@ func linkAboveError(base, link string) error {
 // scanSubtree is the view's files under base (slash, "" for the whole tree) as a FolderScan,
 // classified by the same ClassifyEntry the analyzer uses, so a plan and a dry-run scan agree. A
 // folder the view does not hold scans as empty. A file whose content cannot be read fails the scan:
-// planning against a partial view would re-create the file it skipped.
-func (v *treeView) scanSubtree(base string) (manifestanalyzer.FolderScan, error) {
-	ignore, ignoreIssues, err := v.gitTargetIgnore(base)
-	if err != nil {
-		return manifestanalyzer.FolderScan{}, err
-	}
+// planning against a partial view would re-create the file it skipped. ignored is the GitTarget's
+// spec.ignoredFiles, relative to base.
+func (v *treeView) scanSubtree(base string, ignored []string) (manifestanalyzer.FolderScan, error) {
+	ignore, ignoreIssues := manifestanalyzer.ParseIgnorePatterns(ignored)
 	scan := manifestanalyzer.FolderScan{Ignore: ignore, IgnoreIssues: ignoreIssues}
 	entries := v.graph.FilesUnder(base)
 	for p := range v.links {
@@ -237,18 +235,64 @@ func (v *treeView) scanSubtree(base string) (manifestanalyzer.FolderScan, error)
 			entries = append(entries, p)
 		}
 	}
+	charts := v.chartsUnder(base, entries)
+	scan.RootChart = charts.RootChart() || v.insideChart(base)
+	chartContents := map[string][]byte{}
 	skipped := map[string]bool{}
 	for _, p := range entries {
 		rel := relUnder(base, p)
-		if rel == "" || v.underSkippedDir(rel, ignore, skipped) {
+		if rel == "" {
 			continue
 		}
-		if err := v.addEntry(&scan, p, rel, ignore); err != nil {
+		if _, inChart := charts.ChartOf(rel); !inChart && v.underSkippedDir(rel, ignore, skipped) {
+			continue
+		}
+		if err := v.addEntry(&scan, p, rel, ignore, charts, chartContents); err != nil {
 			return manifestanalyzer.FolderScan{}, err
 		}
 	}
+	scan.Charts = manifestanalyzer.ScanCharts(charts, chartContents)
 	sortScan(&scan)
 	return scan, nil
+}
+
+// insideChart reports whether a folder above base is a chart, so base is inside one: its files are
+// the chart's, and the operator does not write them.
+func (v *treeView) insideChart(base string) bool {
+	for base != "" && base != "." {
+		parent := path.Dir(base)
+		file := "Chart.yaml"
+		if parent != "." {
+			file = parent + "/" + file
+		}
+		set := manifestanalyzer.FindCharts([]string{"Chart.yaml"}, func(string) ([]byte, bool) {
+			content, held, err := v.file(file)
+			return content, held && err == nil
+		})
+		if set.RootChart() {
+			return true
+		}
+		base = parent
+	}
+	return false
+}
+
+// chartsUnder finds the charts among the view's entries under base, relative to base: every
+// Chart.yaml the view holds, whatever the ignore patterns say.
+func (v *treeView) chartsUnder(base string, entries []string) *manifestanalyzer.ChartSet {
+	var charts []string
+	for _, p := range entries {
+		if _, link := v.links[p]; link {
+			continue
+		}
+		if rel := relUnder(base, p); rel != "" && path.Base(rel) == "Chart.yaml" {
+			charts = append(charts, rel)
+		}
+	}
+	return manifestanalyzer.FindCharts(charts, func(rel string) ([]byte, bool) {
+		content, _, err := v.file(cleanSlash(path.Join(base, rel)))
+		return content, err == nil
+	})
 }
 
 // addEntry adds one entry of the view, at p in the tree and rel in the folder, to scan as its role
@@ -257,6 +301,8 @@ func (v *treeView) addEntry(
 	scan *manifestanalyzer.FolderScan,
 	p, rel string,
 	ignore *manifestanalyzer.IgnoreMatcher,
+	charts *manifestanalyzer.ChartSet,
+	chartContents map[string][]byte,
 ) error {
 	if _, ok := v.unheld[p]; ok {
 		if fileIgnored(rel, ignore) {
@@ -273,15 +319,21 @@ func (v *treeView) addEntry(
 	if !link {
 		mode = filemode.Regular
 	}
-	switch manifestanalyzer.ClassifyEntry(rel, entryOf(rel, mode), ignore) {
+	switch manifestanalyzer.ClassifyEntryIn(rel, entryOf(rel, mode), ignore, charts) {
 	case manifestanalyzer.RoleManagedYAML:
 		content, _, err := v.file(p)
 		if err != nil {
 			return fmt.Errorf("read %s: %w", p, err)
 		}
 		scan.YAMLFiles = append(scan.YAMLFiles, manifestedit.FileContent{Path: rel, Content: content})
-	case manifestanalyzer.RoleOperatorArtifact, manifestanalyzer.RoleBenignPassenger:
+	case manifestanalyzer.RoleChartFile:
+		// For the report only: a chart file the view cannot read is listed with nothing read from it.
+		content, _, _ := v.file(p)
+		chartContents[rel] = content
+	case manifestanalyzer.RoleOperatorArtifact:
 		scan.NonYAML = append(scan.NonYAML, rel)
+	case manifestanalyzer.RoleObsoleteFile:
+		scan.Obsolete = append(scan.Obsolete, rel)
 	case manifestanalyzer.RoleForeignFile:
 		scan.NonYAML = append(scan.NonYAML, rel)
 		scan.Foreign = append(
@@ -299,13 +351,26 @@ func (v *treeView) addEntry(
 	return nil
 }
 
-// scanLeavesOut reports a file, at rel in a folder, that the folder's scan never reads by the
-// folder's .gittargetignore: the file is ignored, or a directory above it is.
-func (v *treeView) scanLeavesOut(rel string, ignore *manifestanalyzer.IgnoreMatcher) bool {
-	return v.underSkippedDir(rel, ignore, map[string]bool{}) || fileIgnored(rel, ignore)
+// scanLeavesOut names what leaves a file, at rel in a folder, out of the folder's scan: the pattern
+// that ignores the file, or a directory above it. It is "" for a file the scan reads.
+func (v *treeView) scanLeavesOut(rel string, ignore *manifestanalyzer.IgnoreMatcher) string {
+	parts := strings.Split(rel, "/")
+	for i := 1; i < len(parts); i++ {
+		dir := strings.Join(parts[:i], "/")
+		if manifestanalyzer.ClassifyEntry(dir, entryOf(dir, filemode.Dir), ignore) == manifestanalyzer.RoleSkipDir {
+			if by := ignore.Describe(dir, true); by != "" {
+				return by
+			}
+			return "the folder rule" // a .git directory
+		}
+	}
+	if fileIgnored(rel, ignore) {
+		return ignore.Describe(rel, false)
+	}
+	return ""
 }
 
-// fileIgnored reports a file, at rel in a folder, that the folder's .gittargetignore excludes, as
+// fileIgnored reports a file, at rel in a folder, that the folder's spec.ignoredFiles excludes, as
 // ClassifyEntry decides: an operator artifact or a build directive is never ignored.
 func fileIgnored(rel string, ignore *manifestanalyzer.IgnoreMatcher) bool {
 	return manifestanalyzer.ClassifyEntry(rel, entryOf(rel, filemode.Regular), ignore) ==
@@ -333,52 +398,45 @@ func (v *treeView) underSkippedDir(
 	return false
 }
 
-// gitTargetIgnore reads and parses the one honoured .gittargetignore at base. A missing one, or one
-// that is not a regular file, is no matcher and no issue.
-func (v *treeView) gitTargetIgnore(base string) (
-	*manifestanalyzer.IgnoreMatcher, []manifestanalyzer.AcceptanceIssue, error,
-) {
-	content, held, err := v.file(path.Join(base, manifestanalyzer.GitTargetIgnoreFileName))
-	switch {
-	case !held:
-		return nil, nil, nil
-	case err != nil:
-		return nil, nil, fmt.Errorf("read %s: %w", manifestanalyzer.GitTargetIgnoreFileName, err)
-	}
-	matcher, issues := manifestanalyzer.LoadGitTargetIgnore(content)
-	return matcher, issues, nil
-}
-
 // readScope is what the builds of the folder read outside base: every file kustomize opened while
 // building a directory the store builds (manifestanalyzer.RenderTargets), a base, a patch, a
 // component or a generator input, and every directory it looked into. The builds are the view's:
 // the render targets of the tree are already built, and any other is built once, now.
 func (v *treeView) readScope(base string, specFiles []manifestedit.FileContent) buildScope {
 	read, probed := map[string]struct{}{}, map[string]struct{}{}
+	all, allProbed := map[string]struct{}{}, map[string]struct{}{}
 	scope := buildScope{complete: true}
 	for _, dir := range manifestanalyzer.RenderTargets(specFiles) {
 		r := v.graph.Render(treeDir(base, dir))
 		scope.complete = scope.complete && r.Err == nil
 		for _, f := range r.Reads.Files {
+			all[f] = struct{}{}
 			if !pathWithin(f, base) {
 				read[f] = struct{}{}
 			}
 		}
 		for _, d := range r.Reads.Dirs {
+			allProbed[d] = struct{}{}
 			if !pathWithin(d, base) {
 				probed[d] = struct{}{}
 			}
 		}
 	}
 	scope.files, scope.dirs = sortedKeys(read), sortedKeys(probed)
+	scope.all, scope.allDirs = sortedKeys(all), sortedKeys(allProbed)
 	return scope
 }
 
-// buildScope is what the builds of a folder read outside it.
+// buildScope is what the builds of a folder read.
 type buildScope struct {
-	// files are the files they read, and dirs the directories whose contents they looked at, a
-	// file appearing in one of which can change a build. Sorted, slash, from the tree root.
+	// files are the files they read outside the folder, and dirs the directories outside it whose
+	// contents they looked at, a file appearing in one of which can change a build. Sorted, slash,
+	// from the tree root.
 	files, dirs []string
+	// all and allDirs are every file they read and every directory they looked into, in the folder
+	// or outside it: a chart's file a kustomization lists is read by the build and is no document of
+	// the scan. Sorted, slash, from the tree root.
+	all, allDirs []string
 	// complete is false when one of the builds fails: kustomize stops reading at its first error,
 	// so what it read is not all it reads.
 	complete bool
@@ -386,19 +444,22 @@ type buildScope struct {
 
 // builds is the view's builds, anchored at renderBase, for a store keyed relative to it. A build
 // that reads an ignored file fails, naming it: the scan never reads a file its GitTarget's
-// .gittargetignore excludes, so a build that needs one is one the writer cannot reason about. The
+// spec.ignoredFiles excludes, so a build that needs one is one the writer cannot reason about. The
 // graph holds the file's content all the same, so its whole-tree reader count includes that build
-// (docs/spec/gitpath-foreign-content-stringency.md §4).
-func (v *treeView) builds(renderBase string, ignored func(file string) bool) manifestanalyzer.Builds {
+// (docs/future/dependency-graph-plan-and-backlog.md, "The folder rule").
+func (v *treeView) builds(renderBase string, ignored func(file string) string) manifestanalyzer.Builds {
 	return manifestanalyzer.BuildsUnder(renderBase, func(dir string) ([]manifestanalyzer.RenderedEvidence, error) {
 		r := v.graph.Render(dir)
 		if r.Err != nil {
 			return nil, r.Err
 		}
 		for _, f := range r.Reads.Files {
-			if ignored != nil && ignored(f) {
+			if ignored == nil {
+				continue
+			}
+			if by := ignored(f); by != "" {
 				return nil, fmt.Errorf("build %s reads %s, which %s excludes: an ignored file is never read",
-					dir, f, manifestanalyzer.GitTargetIgnoreFileName)
+					dir, f, by)
 			}
 		}
 		return r.Objects, nil
@@ -422,6 +483,7 @@ func entryOf(rel string, mode filemode.FileMode) viewEntry {
 func sortScan(scan *manifestanalyzer.FolderScan) {
 	sort.Slice(scan.YAMLFiles, func(i, j int) bool { return scan.YAMLFiles[i].Path < scan.YAMLFiles[j].Path })
 	sort.Strings(scan.NonYAML)
+	sort.Strings(scan.Obsolete)
 	sort.Slice(scan.Foreign, func(i, j int) bool { return scan.Foreign[i].Path < scan.Foreign[j].Path })
 }
 

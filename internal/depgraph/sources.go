@@ -105,7 +105,8 @@ func holdsDocuments(p string, content []byte) bool {
 	return isManifestPath(p) && (!isKustomizationFile(p) || isFluxKustomizationCR(content))
 }
 
-// parseDocuments reads every document of a file that carries a kind, with its node ID.
+// parseDocuments reads every object a file declares, with its node ID: each document that carries a
+// kind, and each item of a list in place of the list (listItems).
 func parseDocuments(p string, content []byte) []sourceDoc {
 	var out []sourceDoc
 	for i, body := range documentBodies(content) {
@@ -113,11 +114,74 @@ func parseDocuments(p string, content []byte) []sourceDoc {
 		if err := yaml.Unmarshal(body, &obj.Object); err != nil || obj.GetKind() == "" {
 			continue
 		}
-		out = append(out, sourceDoc{
-			id: string(KindDocument) + ":" + docKey(p, obj, i), file: p, obj: obj, digest: contentDigest(obj),
-		})
+		items, isList := listItems(obj)
+		if !isList {
+			out = append(out, sourceDoc{
+				id: string(KindDocument) + ":" + docKey(p, obj, i), file: p, obj: obj, digest: contentDigest(obj),
+			})
+			continue
+		}
+		for j, item := range items {
+			// An unnamed item is told apart by its place in the list, after its document's.
+			out = append(out, sourceDoc{
+				id:   string(KindDocument) + ":" + docKey(p, item, i*listIndexStride+j+1),
+				file: p, obj: item, digest: contentDigest(item),
+			})
+		}
 	}
 	return out
+}
+
+// listIndexStride spaces the positions of a list's items apart from the next document's.
+const listIndexStride = 1 << 16
+
+// listItems is what an applier makes of a list: kustomize, and so Flux, and Argo CD each apply the
+// items of a kind ending in "List" that holds an items array, never the list itself, and a list
+// among the items is expanded the same way (inlineAnyEmbeddedLists in kustomize's resource factory).
+// An item that is not an object with a kind is dropped, as a document without one is. isList is false
+// for any other object.
+func listItems(obj *unstructured.Unstructured) ([]*unstructured.Unstructured, bool) {
+	raw, held := obj.Object["items"]
+	if !strings.HasSuffix(obj.GetKind(), "List") || !held {
+		return nil, false
+	}
+	slice, _ := raw.([]any)
+	var out []*unstructured.Unstructured
+	for _, it := range slice {
+		m, isObject := it.(map[string]any)
+		if !isObject {
+			continue
+		}
+		item := &unstructured.Unstructured{Object: m}
+		if item.GetKind() == "" {
+			continue
+		}
+		if nested, isList := listItems(item); isList {
+			out = append(out, nested...)
+			continue
+		}
+		out = append(out, item)
+	}
+	return out, true
+}
+
+// HoldsList reports a manifest file holding a list: a document of a kind ending in "List" with an
+// items array, which appliers expand into its items. The operator manages documents, not the items
+// of a list, so a file holding one is a file it cannot manage.
+func HoldsList(p string, content []byte) bool {
+	if !isManifestPath(p) {
+		return false
+	}
+	for _, body := range documentBodies(content) {
+		obj := &unstructured.Unstructured{}
+		if err := yaml.Unmarshal(body, &obj.Object); err != nil {
+			continue
+		}
+		if _, isList := listItems(obj); isList {
+			return true
+		}
+	}
+	return false
 }
 
 // documentBodies is every document of a file, empty ones included. manifestedit.DocumentCount

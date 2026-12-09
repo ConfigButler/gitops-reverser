@@ -81,6 +81,7 @@ func (w *BranchWorker) resolveEventsForPendingWrite(
 		if event.Path == "" {
 			event.Path = targetMetadata.Path
 		}
+		event.IgnoredFiles = targetMetadata.IgnoredFiles
 		event.GitTargetName = targetMetadata.Name
 		event.GitTargetNamespace = targetMetadata.Namespace
 		event.BootstrapOptions = targetMetadata.BootstrapOptions
@@ -116,6 +117,7 @@ func (w *BranchWorker) resolveTargetMetadata(
 		Name:             target.Name,
 		Namespace:        target.Namespace,
 		Path:             target.Spec.Path,
+		IgnoredFiles:     target.Spec.IgnoredFiles,
 		BootstrapOptions: buildBootstrapOptions(encryptionConfig),
 		EncryptionConfig: encryptionConfig,
 		CommitMessage:    commitMessageSpecOf(target),
@@ -354,7 +356,13 @@ func (p PendingWrite) Target() ResolvedTargetMetadata {
 	if md := p.findTargetMetadata(name, namespace); md.Name != "" {
 		return md
 	}
-	return ResolvedTargetMetadata{Name: name, Namespace: namespace}
+	// A write no GitTarget resolves for commits at its events' own path, as the commit groups them
+	// (byBase): its plan must be made there too.
+	md := ResolvedTargetMetadata{Name: name, Namespace: namespace}
+	if len(p.Events) > 0 {
+		md.Path, md.IgnoredFiles = p.Events[0].Path, p.Events[0].IgnoredFiles
+	}
+	return md
 }
 
 // targetIdentity names the GitTarget a write is for. A resync and an empty commit carry no event to

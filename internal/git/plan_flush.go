@@ -87,6 +87,15 @@ func (w *BranchWorker) planEventsToWorktree(
 	return changed, planned.changedBy, err
 }
 
+// ignoredFilesOf is the spec.ignoredFiles of the GitTarget a base's events write, which every one of
+// them carries.
+func ignoredFilesOf(events []Event) []string {
+	if len(events) == 0 {
+		return nil
+	}
+	return events[0].IgnoredFiles
+}
+
 // plannedBatch is one GitTarget base's events folded into a write batch, in memory: nothing is
 // written until the batch is flushed. A candidate (planned_candidate.go) is the same batch, planned
 // over a scratch copy of a tree and never flushed.
@@ -110,7 +119,7 @@ func (w *BranchWorker) planBatch(
 	pruneMode v1alpha3.PruneMode,
 	layout func(*writeBatch),
 ) (plannedBatch, error) {
-	scoped, err := scanRenderScope(view, base)
+	scoped, err := scanRenderScope(view, base, ignoredFilesOf(events))
 	if err != nil {
 		return plannedBatch{}, err
 	}
@@ -248,9 +257,10 @@ type writeBatch struct {
 	// planned write is counted over it.
 	view       *treeView
 	renderBase string
-	// ignored reports a file of the tree the GitTarget's .gittargetignore excludes: a build that
-	// reads one fails (treeView.builds).
-	ignored func(file string) bool
+	// ignored names what leaves a file of the tree out of the GitTarget's folder, a default ignore
+	// pattern or a spec.ignoredFiles entry, "" for a file it does not: a build that reads one fails
+	// (treeView.builds).
+	ignored func(file string) string
 	// committed is the view of the tree this batch would commit, once fanInPrecondition built it:
 	// the candidate the worker's view takes over when the batch is flushed.
 	committed *treeView
@@ -277,6 +287,24 @@ type writeBatch struct {
 	// touched records, while one event is applied, each file it touched with that file's bytes
 	// before the event. Nil when nothing is recorded. See beginEvent.
 	touched map[string]touchedFile
+	// creates are the objects this batch placed a new document for, each with its path, for
+	// secondCopyPrecondition.
+	creates []plannedCreate
+}
+
+// recordCreate keeps an object the batch placed a new document for, at path, for
+// secondCopyPrecondition. An event without an object places nothing to check.
+func (wb *writeBatch) recordCreate(object *unstructured.Unstructured, path string) {
+	if object != nil {
+		wb.creates = append(wb.creates, plannedCreate{object: object, path: path})
+	}
+}
+
+// plannedCreate is an object a batch placed a new document for: the live object, and the path of
+// the document, relative to the render anchor.
+type plannedCreate struct {
+	object *unstructured.Unstructured
+	path   string
 }
 
 // touchedFile is a file's bytes as they were before the event being applied touched it, and
@@ -384,7 +412,7 @@ func newWriteBatch(
 	// not documents to materialise or to mis-refuse as standalone non-KRM. Every other KRM
 	// document is still materialised: the live writer indexes the whole subtree for
 	// placement. The scan also carries the foreign-content view and the active
-	// .gittargetignore, so the structure-only acceptance gate (run by writeBatch.refusal) and
+	// spec.ignoredFiles, so the structure-only acceptance gate (run by writeBatch.refusal) and
 	// the write-plan precondition (run by writeBatch.flush) read both from the store.
 	store := folderStore(ctx, scoped, mapper, target.namespaces)
 	// Surface the store's build-time warnings (ambiguous namespace or override
@@ -801,6 +829,7 @@ func (wb *writeBatch) createNew(ctx context.Context, event Event) (upsertOutcome
 	// partition every new resource instead of double-counting the ones that resolved and
 	// then could not be written.
 	recordPlacement(ctx, wb.target, event.Identifier, placement.Source, placement.Append)
+	wb.recordCreate(live, placement.Path)
 
 	// AFTER the write, for the same reason the placement is counted here. placeNewDocument can
 	// still decline — a multi-document target it will not overwrite, or a new file that would
@@ -1567,7 +1596,7 @@ func sortedContentKeys(m map[string][]byte) []string {
 }
 
 // applyOverrideEdits folds routed override edits into their kustomization file
-// buffers, so they flush (and hit the .gittargetignore shadow precondition)
+// buffers, so they flush (and hit the spec.ignoredFiles shadow precondition)
 // exactly like any other planned write. It reports whether any buffer changed.
 // A skipped edit (drifted or missing entry) is logged and dropped — the source
 // file was deliberately left in its source form, so the next event or resync
@@ -1915,14 +1944,14 @@ func currentDocIndex(filePath string, content []byte, id manifestedit.Identity) 
 // flush writes every dirty buffer and removes every deleted one, staging each change.
 //
 // Before touching a byte it enforces the write-plan precondition: no path about to be written may
-// be shadowed by the active .gittargetignore. A precondition rather than a detector, so the
+// be shadowed by the GitTarget's spec.ignoredFiles. A precondition rather than a detector, so the
 // unrecoverable state (an ignored file the operator can no longer see) is never reached.
-// See docs/spec/gitpath-foreign-content-stringency.md §4.3.
+// See docs/future/dependency-graph-plan-and-backlog.md, "The shadowing invariant".
 func (wb *writeBatch) flush(ctx context.Context, worktree *gogit.Worktree, root, base string) (bool, error) {
 	// Write-plan preconditions run before any byte is touched, so a violation aborts the
 	// whole flush and commits nothing (each reuses the existing "refusal aborts before a file
 	// is written" seam). They enforce, at the one moment the planned paths are known, the two
-	// write-boundary invariants the operator must never break: the .gittargetignore shadow
+	// write-boundary invariants the operator must never break: the spec.ignoredFiles shadow
 	// guard (§4.3), the L1 write-scope jail (writes stay inside spec.path), and the L2
 	// write-fan-in = 1 rule (never write a live change through into context shared by more
 	// than one render root). See
@@ -1964,6 +1993,12 @@ func (wb *writeBatch) preconditions() error {
 	if err := wb.pathScopePrecondition(); err != nil {
 		return err
 	}
+	if err := wb.chartPrecondition(); err != nil {
+		return err
+	}
+	if err := wb.secondCopyPrecondition(); err != nil {
+		return err
+	}
 	if err := wb.fanInPrecondition(); err != nil {
 		return err
 	}
@@ -1971,7 +2006,7 @@ func (wb *writeBatch) preconditions() error {
 }
 
 // ignoreShadowPrecondition tests every planned write in the batch — a created or edited
-// file (dirty) and a removed file (deleted) — against the active .gittargetignore matcher.
+// file (dirty) and a removed file (deleted) — against the matcher of spec.ignoredFiles.
 // On a match it returns an *AcceptanceRefusedError carrying one IssueIgnoreShadowsManaged
 // per shadowed path, naming both the path and the matching pattern, so the whole flush is
 // aborted and nothing is committed. The write path is unknowable ahead of time (it is
@@ -1988,7 +2023,7 @@ func (wb *writeBatch) ignoreShadowPrecondition() error {
 		if !buf.dirty() && !buf.deleted() {
 			continue
 		}
-		// The .gittargetignore matcher is scoped to spec.path and matches spec.path-relative
+		// The spec.ignoredFiles matcher is scoped to spec.path and matches spec.path-relative
 		// paths, but a buffer is keyed relative to the render anchor. Translate it back to the
 		// write scope before matching; a buffer outside the write jail is refused by the
 		// path-scope precondition and never reaches a legitimate ignore match here.
@@ -2000,13 +2035,13 @@ func (wb *writeBatch) ignoreShadowPrecondition() error {
 				// The same answer the parse-time denylist gives, and it has to be given
 				// again here: a pattern narrow enough to pass the initial scan can still
 				// match a write planned later, and that refusal reaches the same reader.
-				// Narrowing the pattern is the author's to do.
+				// Narrowing the pattern is the GitTarget owner's to do: it is in spec.ignoredFiles.
 				Solvable: true,
-				Actor:    manifestanalyzer.ActorRepositoryAuthor,
+				Actor:    manifestanalyzer.ActorPlatformOperator,
 				Message: fmt.Sprintf(
 					"%s pattern %q shadows the managed write path %s; the operator would be blind to its own "+
 						"file. Remove the pattern or move the resource out of its match",
-					manifestanalyzer.GitTargetIgnoreFileName, pattern, rel),
+					manifestanalyzer.IgnoredFilesField, pattern, rel),
 			})
 		}
 	}
@@ -2014,6 +2049,124 @@ func (wb *writeBatch) ignoreShadowPrecondition() error {
 		return nil
 	}
 	return &manifestanalyzer.AcceptanceRefusedError{Issues: issues}
+}
+
+// chartPrecondition refuses a planned write into a Helm chart of the folder: chart files are never
+// written, created or removed, as no file outside spec.path is. Placement never puts a new object in
+// a chart by design; this makes it a rule. A buffer is keyed relative to the render anchor, and the
+// store's charts relative to spec.path, so the path is translated back first, as the ignore check
+// does.
+func (wb *writeBatch) chartPrecondition() error {
+	var issues []manifestanalyzer.AcceptanceIssue
+	for _, rel := range sortedBufferKeys(wb.buffers) {
+		buf := wb.buffers[rel]
+		if !buf.dirty() && !buf.deleted() {
+			continue
+		}
+		chart, inChart := wb.store.ChartDirOf(relUnder(wb.writeSubdir, rel))
+		if !inChart {
+			continue
+		}
+		issues = append(issues, manifestanalyzer.AcceptanceIssue{
+			Kind:     manifestanalyzer.IssueWriteIntoChart,
+			Path:     rel,
+			Solvable: true,
+			Actor:    manifestanalyzer.ActorPlatformOperator,
+			Message: fmt.Sprintf("planned write path %q is inside the Helm chart %s, which the operator never "+
+				"writes; leave the object out with the WatchRule's objectSelector", rel, chart),
+		})
+	}
+	if len(issues) == 0 {
+		return nil
+	}
+	return &manifestanalyzer.AcceptanceRefusedError{Issues: issues}
+}
+
+// secondCopyPrecondition refuses a batch that creates a document for an object a file the folder
+// ignores already declares: the applier reads an ignored file as a plain manifest, so the new file
+// would put a second copy of the object in one build, which kustomize refuses and Flux then stops
+// applying the whole folder over. Deleting the object would not help: the applier recreates it from
+// the ignored file. The documents come from the graph, which holds every file, ignored ones
+// included. A chart's file is chart material whatever the patterns say, so it is not read here. A
+// document without a namespace matches the object in any namespace, since an applier may set it.
+// See docs/future/dependency-graph-plan-and-backlog.md, "No second copy of an ignored object".
+func (wb *writeBatch) secondCopyPrecondition() error {
+	if len(wb.creates) == 0 || wb.view == nil || wb.ignored == nil {
+		return nil
+	}
+	base := cleanSlash(path.Join(wb.renderBase, wb.writeSubdir))
+	var issues []manifestanalyzer.AcceptanceIssue
+	seen := map[string]bool{}
+	for _, c := range wb.creates {
+		for _, file := range wb.ignoredDeclarations(base, c.object) {
+			key := c.path + "|" + file
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			content, _, _ := wb.view.file(file)
+			issues = append(issues, secondCopyIssue(c, relUnder(wb.writeSubdir, c.path),
+				relUnder(base, file), wb.ignored(file), depgraph.HoldsList(file, content)))
+		}
+	}
+	if len(issues) == 0 {
+		return nil
+	}
+	return &manifestanalyzer.AcceptanceRefusedError{Issues: issues}
+}
+
+// ignoredDeclarations are the files, slash from the tree root, under the folder at base that the
+// folder ignores and that declare obj: a document of the same group, kind and name, in obj's
+// namespace or in none. Sorted.
+func (wb *writeBatch) ignoredDeclarations(base string, obj *unstructured.Unstructured) []string {
+	kind, ns, name := qualifiedKind(obj.GetAPIVersion(), obj.GetKind()), obj.GetNamespace(), obj.GetName()
+	files := map[string]struct{}{}
+	for _, id := range wb.view.graph.ObjectsNamed(obj.GetKind(), name) {
+		if !strings.HasPrefix(id, string(depgraph.KindDocument)+":") {
+			continue
+		}
+		file, nk, nns, nname, ok := objectIdentity(id)
+		if !ok || nk != kind || nname != name || (nns != "" && nns != ns) || !pathWithin(file, base) {
+			continue
+		}
+		if _, inChart := wb.store.ChartDirOf(relUnder(base, file)); inChart {
+			continue
+		}
+		if wb.ignored(file) != "" {
+			files[file] = struct{}{}
+		}
+	}
+	return sortedKeys(files)
+}
+
+// secondCopyIssue is the refusal of a create whose object the ignored file declares. writePath and
+// file are relative to spec.path; by names the pattern that ignores the file; list says the file
+// holds a list, whose items appliers apply. The fix depends on the file: one the operator could
+// manage loses its pattern, one it cannot is rewritten (JSON, while it waits in the backlog, as YAML;
+// a list as one document per object); either way the object can be left out of the WatchRule.
+func secondCopyIssue(c plannedCreate, writePath, file, by string, list bool) manifestanalyzer.AcceptanceIssue {
+	object := c.object.GetKind() + " " + c.object.GetName()
+	if ns := c.object.GetNamespace(); ns != "" {
+		object = c.object.GetKind() + " " + ns + "/" + c.object.GetName()
+	}
+	fix := "remove the pattern so the operator owns the file, or leave the object out with the " +
+		"WatchRule's objectSelector"
+	switch {
+	case path.Ext(file) == ".json":
+		fix = "the operator does not manage JSON yet: rewrite the file as YAML, or leave the object out " +
+			"with the WatchRule's objectSelector"
+	case list:
+		fix = "the operator does not manage the items of a List: rewrite the file as one document per " +
+			"object, or leave the object out with the WatchRule's objectSelector"
+	}
+	return manifestanalyzer.AcceptanceIssue{
+		Kind:     manifestanalyzer.IssueSecondCopy,
+		Path:     c.path,
+		Solvable: true,
+		Actor:    manifestanalyzer.ActorPlatformOperator,
+		Message: fmt.Sprintf("%s is declared in %s, which %s ignores; writing it to %s would put a "+
+			"second copy in the folder's build: %s", object, file, by, writePath, fix),
+	}
 }
 
 // pathScopePrecondition enforces the L1 write-boundary invariant: every planned write stays

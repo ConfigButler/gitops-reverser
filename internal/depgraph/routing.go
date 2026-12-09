@@ -291,22 +291,18 @@ func stripProvenance(obj *unstructured.Unstructured) *unstructured.Unstructured 
 }
 
 // target draws a GitTarget the caller names, with what changes how the writer reads its folder:
-// the root .gittargetignore, which decides what the folder holds, and every kustomization at or
-// under the folder, which decides where a document is placed and what governs it. A plain file
-// coming or going changes only its own documents, which a write of them touches by name, so the
-// folder's membership is not an input of the target: two writes that each add a file of their
-// own do not depend on each other through it.
+// every kustomization at or under the folder, which decides where a document is placed and what
+// governs it. Which files the writer leaves alone is the GitTarget's spec.ignoredFiles, not a file
+// of the tree: a change of it is a new generation of the GitTarget, which closes its windows. A
+// plain file coming or going changes only its own documents, which a write of them touches by name,
+// so the folder's membership is not an input of the target: two writes that each add a file of
+// their own do not depend on each other through it.
 func (b *builder) target(t Target) {
 	dir := strings.Trim(t.Path, "/")
 	if dir == "" {
 		dir = "."
 	}
 	target := b.g.node(KindTarget, t.Name)
-	ignore := manifestanalyzer.GitTargetIgnoreFileName
-	if dir != "." {
-		ignore = dir + "/" + ignore
-	}
-	b.g.edge(b.g.node(KindFile, ignore), target, EdgeControlsDiscovery, "the root .gittargetignore")
 	if fault(faultTargetIgnoresKustomizations) {
 		return
 	}

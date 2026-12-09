@@ -7,6 +7,47 @@ guidance that the changelog's breaking-change entries link to.
 We are pre-1.0, so breaking changes bump the **minor** version (release-please is configured with
 `bump-minor-pre-major`) rather than the major. Read the relevant entry before upgrading across it.
 
+## `spec.ignoredFiles` replaces `.gittargetignore`
+
+The files in a `GitTarget`'s folder that the operator leaves alone are listed in the `GitTarget`,
+in `spec.ignoredFiles`: one `.gitignore` line per entry, relative to `spec.path`. The operator no
+longer reads `<spec.path>/.gittargetignore`, and a folder's bootstrap files no longer include one.
+
+To upgrade, move each folder's patterns into its `GitTarget`, and delete the file:
+
+```yaml
+spec:
+  path: apps/shop
+  ignoredFiles:
+    - scripts/
+    - legacy/*.yaml
+    - "!legacy/keep.yaml"
+```
+
+A `.gittargetignore` left in a folder refuses nothing, and its patterns are no longer applied. The
+operator logs a warning once when it finds one: move any active patterns to `spec.ignoredFiles`,
+then delete the file.
+
+A pattern that matches every file or every manifest (`*`, `**`, `/`, `**/*`, `*.yaml`, `*.yml`,
+`**/*.yaml`, `**/*.yml`) is rejected when the `GitTarget` is applied. A refusal that named
+`.gittargetignore` names `spec.ignoredFiles`, and the operator is the one to fix it, since the
+patterns are the `GitTarget`'s. A Helm chart in the folder needs no pattern: its files are read,
+and never managed or written.
+
+Documentation, licenses and Git files need no entry either: default patterns, read before
+`spec.ignoredFiles`, ignore `*.md`, `*.markdown`, `LICENSE`, `LICENCE`, `COPYING`, `NOTICE` (each
+also with `.txt`), `.gitignore`, `.gitattributes`, `.gitkeep` and `.keep`. An entry overrides a
+default as in any `.gitignore`: `!docs/guide.md` takes one file back, `!*.md` every Markdown file.
+A file a default ignores is never read, so a `configMapGenerator` that reads `docs/guide.md` refuses
+the folder until an entry takes the file back; the refusal names the entry to add. The operator's
+own `README.md`, `.sops.yaml` and `kustomization.yaml` are never ignored.
+
+An ignored file is not hidden from Flux or Argo CD, so a watched object it declares is refused
+rather than written a second time: the write or resync that would create it fails with reason
+`WriteBoundaryRefused`, naming the object and both files. Leave the object out with the
+`WatchRule`'s `objectSelector` to keep the file by hand, or remove the pattern so the operator owns
+the file.
+
 ## A window closes early only when the graph ties the two writes together
 
 Commit windows stay open side by side unless one window's change reaches what the other changes or

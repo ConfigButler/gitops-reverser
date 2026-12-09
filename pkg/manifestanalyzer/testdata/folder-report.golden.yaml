@@ -19,7 +19,7 @@ status:
     documentIndex: 0
     kind: foreign-file
     message: foreign file notes.txt is not a managed manifest; remove it or name it
-      in .gittargetignore
+      in spec.ignoredFiles
     path: notes.txt
     solvable: true
   retained:

@@ -20,7 +20,7 @@ import (
 
 // A randomized model of open windows, checked against processing every write in arrival order
 // (docs/future/spike-2-0-dependency-graph.md, "Window selection and the window model"). It is the
-// gate for window admission from the graph (step 3 of docs/future/dependency-graph-in-production.md).
+// gate for window admission from the graph (step 3 of docs/future/dependency-graph-plan-and-backlog.md).
 //
 // The sweep in window_pair_graph_test.go pairs fixed writes, one per window. The model draws
 // three or four windows over a mixed tree, each holding one or two writes, interleaves their writes
@@ -398,8 +398,6 @@ func (h pairHarness) modelIncoming(base plannedTree, s modelScenario, stats *mod
 func modelIncomingCommits(base plannedTree) map[string]plannedTree {
 	kust := "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - "
 	return map[string]plannedTree{
-		"ignore team-a settings": withFile(base, "teams/a/.gittargetignore", "settings.yaml\n"),
-		"ignore team-b settings": withFile(base, "teams/b/.gittargetignore", "settings.yaml\n"),
 		"team-a kustomization of all.yaml only": withFile(base, "teams/a/kustomization.yaml",
 			kust+"all.yaml\n"),
 		"team-b new file": withFile(base, "teams/b/extra.yaml",

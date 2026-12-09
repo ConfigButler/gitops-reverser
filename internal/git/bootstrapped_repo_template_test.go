@@ -46,8 +46,9 @@ func bootstrapRepo(t *testing.T) (*gogit.Repository, string) {
 	return repo, dir
 }
 
-// The folder bootstrap the write path stages before a GitTarget's first document: a README and the
-// commented .gittargetignore always, a .sops.yaml only once encryption resolves recipients (it is
+// The folder bootstrap the write path stages before a GitTarget's first document: a README always,
+// and no ignore file (spec.ignoredFiles is in the GitTarget); a .sops.yaml only once encryption
+// resolves recipients (it is
 // added on a later write, not withheld forever), every recipient rendered, and a file somebody
 // already wrote never overwritten. Staging twice is a no-op.
 func TestEnsureBootstrapTemplateInPath_StagesTheFolderFiles(t *testing.T) {
@@ -64,8 +65,8 @@ func TestEnsureBootstrapTemplateInPath_StagesTheFolderFiles(t *testing.T) {
 	readme, err := os.ReadFile(filepath.Join(folder, "README.md"))
 	require.NoError(t, err)
 	assert.Equal(t, custom, string(readme), "an existing file is never overwritten")
-	_, err = os.Stat(filepath.Join(folder, gitTargetIgnoreFileName))
-	require.NoError(t, err)
+	_, err = os.Stat(filepath.Join(folder, ".gittargetignore"))
+	assert.True(t, os.IsNotExist(err), "the ignore patterns are spec.ignoredFiles, not a file in the folder")
 	_, err = os.Stat(filepath.Join(folder, sopsConfigFileName))
 	assert.True(t, os.IsNotExist(err), "no .sops.yaml before encryption resolves recipients")
 

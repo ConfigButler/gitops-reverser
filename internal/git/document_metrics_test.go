@@ -3,8 +3,6 @@
 package git
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -46,7 +44,7 @@ func TestDocumentCensus_ResyncPublishesUnderTheBatchTarget(t *testing.T) {
 // A flush that aborts must publish nothing.
 //
 // This is the property the batch tally exists for: a resync applies every document into buffers and
-// can then be refused by a write-boundary precondition, writing no bytes at all. The .gittargetignore
+// can then be refused by a write-boundary precondition, writing no bytes at all. The spec.ignoredFiles
 // shadow guard is the cheapest real precondition to trip, and it aborts before any file is written.
 func TestDocumentCensus_AbortedFlushPublishesNothing(t *testing.T) {
 	reader, err := telemetry.InitTestExporter()
@@ -55,15 +53,12 @@ func TestDocumentCensus_AbortedFlushPublishesNothing(t *testing.T) {
 	writer := newContentWriter(types.SensitiveResourcePolicy{})
 	worktree := newWorktreeForTest(t)
 
-	// An ignore rule covering the path the resync is about to write. Planning proceeds and the
+	// An ignore pattern covering the path the resync is about to write. Planning proceeds and the
 	// documents reach the buffers; flush then refuses the whole batch.
-	root := worktree.Filesystem().Root()
-	require.NoError(t, os.WriteFile(filepath.Join(root, ".gittargetignore"), []byte("**/*.yaml\n"), 0o600))
-
 	w := &BranchWorker{contentWriter: writer, mapper: configMapMapper()}
 	_, changed, err := w.applyResyncToWorktree(
 		t.Context(), worktree, "",
-		ResolvedTargetMetadata{Namespace: "apps", Name: "acme"},
+		ResolvedTargetMetadata{Namespace: "apps", Name: "acme", IgnoredFiles: []string{"default/"}},
 		[]manifestanalyzer.DesiredResource{desiredCM("keep", "blue")},
 		nil,
 	)

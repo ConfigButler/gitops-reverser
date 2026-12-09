@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
-	"sort"
 	"sync"
 
 	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
@@ -97,12 +96,19 @@ func mapperKey(mapper typeset.Lookup) (string, bool) {
 	return fmt.Sprintf("%p@%d,%t", mapper, r.Revision(), mapper.Ready()), true
 }
 
-// scopeKey is a digest of everything a folder's store reads from the view: every entry under
-// base (a file by its content, a link or a file the graph cannot hold by its path), and what the
-// folder's builds read outside it (each file by its content, each directory they looked into by
-// the files it holds). It is "" when a build failed: what a failed build reads is not known.
-func (v *treeView) scopeKey(base string, reads buildScope) string {
+// scopeKey is a digest of everything a folder's store is built from: the scan (its files and their
+// contents, the ignore patterns, the charts, a chart above the folder; FolderScan.Digest), every file
+// its builds read, by content, in the folder or outside it (a chart's file a kustomization lists is
+// read by the build and is no document of the scan), and every directory they looked into, by the
+// files it holds, since a file appearing in one can change a build. It is "" when a build failed: what a failed build reads is
+// not known. The type mapping and the declared namespace join it in folderStore: with the scan and
+// the builds, they are every argument of BuildStoreFromScan.
+func (v *treeView) scopeKey(scan manifestanalyzer.FolderScan, reads buildScope) string {
 	if !reads.complete {
+		return ""
+	}
+	digest := scan.Digest()
+	if digest == "" {
 		return ""
 	}
 	h := sha256.New()
@@ -112,36 +118,16 @@ func (v *treeView) scopeKey(base string, reads buildScope) string {
 			_, _ = h.Write([]byte{0})
 		}
 	}
-	write("base", base)
-	files := v.graph.FilesUnder(base)
-	files = append(files, reads.files...)
-	for _, f := range files {
-		digest, _ := v.graph.Digest(f)
-		write("file", f, digest)
+	write("scan", digest)
+	for _, f := range reads.all {
+		content, _ := v.graph.Digest(f)
+		write("read", f, content)
 	}
-	for _, d := range reads.dirs {
+	for _, d := range reads.allDirs {
 		write("dir", d)
 		for _, f := range v.graph.FilesUnder(d) {
 			write(f)
 		}
 	}
-	for _, p := range sortedKeysUnder(v.links, base) {
-		write("link", p, v.links[p].String())
-	}
-	for _, p := range sortedKeysUnder(v.unheld, base) {
-		write("unheld", p)
-	}
 	return hex.EncodeToString(h.Sum(nil))
-}
-
-// sortedKeysUnder are the keys of m at or under base, sorted.
-func sortedKeysUnder[V any](m map[string]V, base string) []string {
-	var out []string
-	for p := range m {
-		if pathWithin(p, base) {
-			out = append(out, p)
-		}
-	}
-	sort.Strings(out)
-	return out
 }

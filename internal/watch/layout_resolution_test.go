@@ -84,3 +84,21 @@ func TestSameLayout_ChangedReadOnlyBasesAreAChange(t *testing.T) {
 
 	assert.False(t, sameLayout(prior, next))
 }
+
+// A leftover .gittargetignore reaches no status: it does not make a layout a new one, so it writes no
+// status and enqueues no reconcile.
+func TestSameLayout_AnObsoleteFileIsNoLayoutChange(t *testing.T) {
+	prior := layoutReportFor(manifestanalyzer.LayoutNone, "", "9f3c1ab")
+	next := layoutReportFor(manifestanalyzer.LayoutNone, "", "9f3c1ab")
+	next.ObsoleteFiles = []string{".gittargetignore"}
+
+	assert.True(t, sameLayout(prior, next))
+}
+
+// The warning is logged for a file once, when it appears: a later scan that reports it again warns
+// about nothing new.
+func TestNewStrings_OnlyTheFilesThatAppeared(t *testing.T) {
+	assert.Equal(t, []string{"sub/.gittargetignore"},
+		newStrings([]string{".gittargetignore"}, []string{".gittargetignore", "sub/.gittargetignore"}))
+	assert.Empty(t, newStrings([]string{".gittargetignore"}, []string{".gittargetignore"}))
+}

@@ -17,7 +17,7 @@ import (
 )
 
 // What a write touches and reaches, over the dependency graph of the tree it is planned on
-// (docs/future/dependency-graph-in-production.md, step 3). It is the one definition of what a
+// (docs/future/dependency-graph-plan-and-backlog.md, step 3). It is the one definition of what a
 // window touches: window admission asks it whether two open windows depend on each other, a resync
 // asks it which windows it reaches, and the check before a commit compares the commit with the
 // plan it made.
@@ -459,13 +459,23 @@ func folderTouch(view *treeView, md ResolvedTargetMetadata, rev viewRevision, wh
 func (w *BranchWorker) plannedChanges(view *treeView, md ResolvedTargetMetadata, events []Event) (
 	[]depgraph.FileChange, error,
 ) {
+	changes, _, err := w.plannedEventChanges(view, md, events)
+	return changes, err
+}
+
+// plannedEventChanges is plannedChanges, and says, by event and in order, whether that event changed
+// the tree, as the commit's plan says it (planPendingWriteEvents).
+func (w *BranchWorker) plannedEventChanges(view *treeView, md ResolvedTargetMetadata, events []Event) (
+	[]depgraph.FileChange, []bool, error,
+) {
+	changedBy := make([]bool, len(events))
 	if md.Suspend || len(events) == 0 {
-		return nil, nil
+		return nil, changedBy, nil
 	}
 	base := sanitizePath(md.Path)
 	bootstrap, err := missingBootstrapChanges(view, base, md.BootstrapOptions)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	planView := view
 	if len(bootstrap) > 0 {
@@ -477,15 +487,22 @@ func (w *BranchWorker) plannedChanges(view *treeView, md ResolvedTargetMetadata,
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	planned, err := w.planBatch(ctx, planView, base, events, md.Placement, md.Namespaces, md.PruneMode, nil)
+	// The commit plans events resolved against the GitTarget, which carry its spec.ignoredFiles; so
+	// does this plan, which must change what the commit changes.
+	stamped := make([]Event, len(events))
+	for i, e := range events {
+		e.IgnoredFiles = md.IgnoredFiles
+		stamped[i] = e
+	}
+	planned, err := w.planBatch(ctx, planView, base, stamped, md.Placement, md.Namespaces, md.PruneMode, nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	changes := planned.batch.bufferChanges()
 	if len(changes) == 0 {
-		return nil, nil
+		return nil, planned.changedBy, nil
 	}
-	return append(bootstrap, changes...), nil
+	return append(bootstrap, changes...), planned.changedBy, nil
 }
 
 // missingBootstrapChanges is the bootstrap files of the folder at base that the view does not hold,

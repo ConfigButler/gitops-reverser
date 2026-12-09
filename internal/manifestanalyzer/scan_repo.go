@@ -205,6 +205,10 @@ type RepoReport struct {
 	Candidates []RepoCandidate `json:"candidates"`
 	// Summary is the repo-level roll-up.
 	Summary RepoSummary `json:"summary"`
+	// Charts are the Helm charts the repository holds, sorted by directory: each file's role,
+	// which templates hold "{{" and so render other than as written, the keys values.yaml sets,
+	// and whether a schema is present. The operator never writes a chart; this is what it read.
+	Charts []ChartScan `json:"charts,omitempty"`
 }
 
 // ScanRepo is the whole-repo discovery pass (the library entry point; the CLI
@@ -253,6 +257,7 @@ func scanRepoFS(ctx context.Context, fsys fs.FS) RepoReport {
 	return RepoReport{
 		Candidates: candidates,
 		Summary:    summary,
+		Charts:     scan.Charts,
 	}
 }
 
@@ -955,6 +960,7 @@ func RenderRepoText(w io.Writer, rep RepoReport) {
 			fmt.Fprintf(w, "  %-40s read by: %s\n", dir, strings.Join(readersOf(rep.Summary.ReadEdges, dir), ", "))
 		}
 	}
+	renderChartsText(w, rep.Charts)
 	fmt.Fprintf(w, "summary: accepted=%d refused=%d", rep.Summary.Accepted, rep.Summary.Refused)
 	if len(rep.Summary.OverlapConflicts) > 0 {
 		fmt.Fprintf(w, " overlap-conflicts=%d", len(rep.Summary.OverlapConflicts))
@@ -963,4 +969,28 @@ func RenderRepoText(w io.Writer, rep RepoReport) {
 		fmt.Fprintf(w, " unsupported=[%s]", strings.Join(rep.Summary.UnsupportedConstructs, ", "))
 	}
 	fmt.Fprintln(w)
+}
+
+// renderChartsText lists the charts, with how many templates render as written.
+func renderChartsText(w io.Writer, charts []ChartScan) {
+	if len(charts) == 0 {
+		return
+	}
+	fmt.Fprintf(w, "charts: %d\n", len(charts))
+	for _, c := range charts {
+		static, templated := 0, 0
+		for _, f := range c.Files {
+			switch {
+			case f.Role == ChartRoleTemplate && f.Templated:
+				templated++
+			case f.Role == ChartRoleTemplate, f.Role == ChartRoleCRD:
+				static++
+			}
+		}
+		fmt.Fprintf(w, "  %-40s %s %s files=%d static=%d templated=%d schema=%t\n",
+			c.Dir, c.Name, c.Version, len(c.Files), static, templated, c.HasSchema)
+		for _, problem := range c.Problems {
+			fmt.Fprintf(w, "      problem: %s\n", problem)
+		}
+	}
 }
