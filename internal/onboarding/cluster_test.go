@@ -435,3 +435,22 @@ func TestCheck_AdmissionRunsWhenTheFolderIsAbsent(t *testing.T) {
 	assert.Equal(t, CheckFailed, checkNamed(t, r, admissionCheckName).Status)
 	assert.Equal(t, ExitFailed, r.ExitCode)
 }
+
+// Two rules whose collections overlap: the operator keeps the older rule's, by creation time and then
+// name. The file has no creation times, so the estimate keeps the lower name, whatever the file's
+// order, and says the cluster's creation order decides.
+func TestCheck_OverlappingRulesKeepTheOlderByName(t *testing.T) {
+	root := repoWith(t, map[string]string{"apps/shop/cm.yaml": cm("cm", "v")})
+	cluster, _ := liveCluster(t, standardDiscovery())
+	rule := func(name, selector string) string {
+		return "---\napiVersion: configbutler.ai/v1alpha3\nkind: WatchRule\nmetadata:\n  name: " + name +
+			"\n  namespace: team-a\nspec:\n  gitTargetRef: {name: shop}\n  rules:\n    - resources: [configmaps]\n" +
+			"      objectSelector:\n        matchLabels: {tier: " + selector + "}\n"
+	}
+	r := check(t, root, localTarget()+rule("zeta", "a")+rule("alpha", "b"), onCluster(cluster))
+	require.NotNil(t, r.Estimate)
+	require.Len(t, r.Estimate.NotWatched, 1, "%v", r.Estimate.NotWatched)
+	refused := r.Estimate.NotWatched[0]
+	assert.True(t, strings.HasPrefix(refused, "WatchRule team-a/zeta:"), refused)
+	assert.Contains(t, refused, "the one created first wins")
+}

@@ -272,8 +272,8 @@ func planPolicy(mode configv1alpha3.PruneMode) manifestanalyzer.Policy {
 func (in estimateInput) collections() ([]collection, []string) {
 	set := collectionSet{byKey: map[types.CollectionKey]*collection{}}
 	var notWatched []string
-	var held []types.CollectionKey
-	for _, wr := range in.rules {
+	var held []heldCollection
+	for _, wr := range olderFirst(in.rules) {
 		if wr.refused {
 			continue
 		}
@@ -297,22 +297,47 @@ func (in estimateInput) collections() ([]collection, []string) {
 			canonical, _ := types.CanonicalLabelSelector(item.ObjectSelector) // validated when the rule was read
 			notWatched = append(notWatched, in.addItem(&own, item, namespace, wr.selectors[i], canonical)...)
 		}
-		if reason := overlapReason(own.order, held); reason != "" {
+		if reason := overlapReason(own.order, held, wr); reason != "" {
 			notWatched = append(notWatched, fmt.Sprintf("%s: %s, so the operator refuses the rule", name, reason))
 			continue
 		}
 		for _, k := range own.order {
 			c := own.byKey[k]
 			set.add(c.gvr, k.Namespace, c.selectors[0], k.LabelSelector)
-			held = append(held, k)
+			held = append(held, heldCollection{key: k, rule: wr})
 		}
 	}
 	return set.sorted(), notWatched
 }
 
+// heldCollection is a collection an admitted rule keeps, with that rule.
+type heldCollection struct {
+	key  types.CollectionKey
+	rule *watchRule
+}
+
+// olderFirst orders the rules as the operator does when two conflict: the older creation timestamp,
+// then the lower name, then namespace (selectingRule.olderThan in internal/watch).
+func olderFirst(rules []*watchRule) []*watchRule {
+	out := append([]*watchRule(nil), rules...)
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i].rule.ObjectMeta, out[j].rule.ObjectMeta
+		if !a.CreationTimestamp.Equal(&b.CreationTimestamp) {
+			return a.CreationTimestamp.Before(&b.CreationTimestamp)
+		}
+		if a.Name != b.Name {
+			return a.Name < b.Name
+		}
+		return a.Namespace < b.Namespace
+	})
+	return out
+}
+
 // overlapReason says why a rule's collections cannot be watched beside those already held: two
-// distinct collections that can hold one object, as the operator decides it.
-func overlapReason(own, held []types.CollectionKey) string {
+// distinct collections that can hold one object, as the operator decides it. When the older rule is
+// decided by name alone, because the file gives no creation times, the reason says the cluster's
+// creation order decides.
+func overlapReason(own []types.CollectionKey, held []heldCollection, rule *watchRule) string {
 	for i, c := range own {
 		for _, other := range own[i+1:] {
 			if c != other && c.Overlaps(other) {
@@ -320,9 +345,16 @@ func overlapReason(own, held []types.CollectionKey) string {
 			}
 		}
 		for _, h := range held {
-			if c != h && c.Overlaps(h) {
-				return fmt.Sprintf("it selects %s, which overlaps %s an earlier rule selects", c, h)
+			if c == h.key || !c.Overlaps(h.key) {
+				continue
 			}
+			older := objectName("WatchRule", h.rule.rule.Namespace, h.rule.rule.Name)
+			reason := fmt.Sprintf("it selects %s, which overlaps %s that %s selects", c, h.key, older)
+			if h.rule.rule.CreationTimestamp.IsZero() || rule.rule.CreationTimestamp.IsZero() {
+				reason += fmt.Sprintf("; the older rule keeps its collections, and with no creation times "+
+					"the estimate takes %s, the lower name: in the cluster the one created first wins", older)
+			}
+			return reason
 		}
 	}
 	return ""
