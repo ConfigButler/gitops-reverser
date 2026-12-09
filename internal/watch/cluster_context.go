@@ -47,8 +47,9 @@ const inClusterConfigVersion = "in-cluster"
 // lives in source_cluster_resolver.go.
 type SourceClusterResolver interface {
 	// ResolveSourceCluster returns the rest.Config for a KubeProvider, and an opaque version token
-	// that changes when the resolved config changes (the provider's UID and generation, and the
-	// kubeconfig Secret's resourceVersion). An unknown or unreadable provider is an error:
+	// that changes when the resolved config changes (the provider's UID, the Secret, key and
+	// resourceVersion it reads, and the client throttle), and only then: a change restarts every
+	// watch on the cluster. An unknown or unreadable provider is an error:
 	// mirroring the wrong cluster into a folder is worse than mirroring none.
 	//
 	// A NIL config with a nil error means the provider sets spec.inCluster and the installation
