@@ -509,10 +509,13 @@ or `unknown`. `scan-folder` keeps its exit codes for the tools that run it.
 
 ## Order of work
 
-One pull request, one commit per part, each with its tests:
+One pull request per step, each usable on its own and reviewable on its own. #535 holds parts 1 and
+2; each later part is a pull request of its own, with its tests, and carries the documentation of
+what it ships: its section of `cmd/manifest-analyzer/README.md`, which the first of them starts
+with `check`, and the guides it changes.
 
-1. The docs sweep, the use cases and this design.
-2. **Built.** A basic offline `check`, on the scanner alone, as `--mode check` until part 6 brings the
+1. **Built, #535.** The docs sweep, the use cases and this design.
+2. **Built, #535.** A basic offline `check`, on the scanner alone, as `--mode check` until part 6 brings the
    subcommands. Coverage needs kind-to-resource names, so the part brings the offline half of type
    resolution: the built-in table and the CRDs the repository holds, each answer with its source.
    A kind neither names is unknown; nothing is pluralized by guess. Coverage of what a kustomize
@@ -529,14 +532,13 @@ One pull request, one commit per part, each with its tests:
      may carry, ignore precedence (negations, defaults, inputs, never-ignorable files), an
      unresolved kind, and which exit code wins when several findings apply.
 3. The graph and the rest of the type resolution: rendered objects, readers, appliers, mirror
-   fitness, uncertainty, and the served answers' groundwork. The largest part.
+   fitness, uncertainty, and the served answers' groundwork. The largest part. Since the graph
+   replaces the scan's walk, discovery by file in `scan-repo` and the leftover `.gittargetignore`
+   come with it.
 4. `new-target`: the two outcomes, the rules with their scope, the suggestions with their reasons
    and matches, the rescan, the next steps.
 5. The cluster: `--kubeconfig` and `--api-resources`, served answers, and the estimate.
 6. Cobra subcommands, and the guided setup with Huh over parts 2 to 5.
-7. Discovery by file in `scan-repo`, the leftover `.gittargetignore`, the README.
-
-The pull request may split after part 3 if it grows past review.
 
 ## Not in scope
 
