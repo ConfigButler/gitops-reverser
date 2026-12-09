@@ -14,6 +14,18 @@ a folder once a `GitTarget` points at it is [adopting a repository](adopting-a-r
 
 Neither should have to apply something to a cluster to learn whether it would work.
 
+## Two ways to hold a folder
+
+- **The cluster is the truth.** The folder is exactly what runs: every manifest in it is a watched
+  object, a manifest whose object is gone is removed, and nothing is kept there by hand. This is the
+  direction GitOps Reverser is built for, and a plain folder of manifests fits it best: every file
+  is one the operator owns.
+- **Git and the cluster share the folder.** Mirrored objects sit beside files the team keeps by
+  hand, and a removal is mirrored only when the operator sees it happen.
+
+A team chooses one per folder. The tool serves both, says which folders fit the first, and makes
+the consequences of the choice visible before anything is switched on.
+
 ## The journey
 
 **Discover, then generate, then edit, then check.** A team new to the product walks all four in
@@ -33,6 +45,7 @@ A useful answer lists the folders worth trying, and for each:
 
 - what applies it to a cluster, where the repository says so;
 - what else it depends on, such as a shared base or a file another folder reads;
+- whether it can be a mirror of the cluster, or only shares its contents with one;
 - what would stop GitOps Reverser from adopting it, in words the team can act on;
 - what could not be judged from the repository alone, such as an applier defined somewhere else.
 
@@ -41,18 +54,26 @@ informed one.
 
 ### O2. Create my first target
 
-> "I chose this folder. Help me configure it."
+> "I chose this folder. Help me configure it, and what it watches."
 
 The team has picked a folder, and the platform team has given it a branch and a cluster connection
-to use. It wants a configuration it can apply, not a list of fields to look up.
+to use. It wants a configuration it can apply as it stands.
 
-A useful answer is a complete draft: every required setting filled in from what the team supplied
-and what the repository shows, nothing optional added for its own sake, and nothing invented that
-the team did not give. Alongside it:
+A useful answer is a complete draft of both halves: where the changes go, and which objects are
+mirrored. Every required setting is filled in from what the team supplied and what the repository
+shows, nothing optional is added for its own sake, and nothing is invented that the team did not
+give.
 
-- the exclusions the folder needs, as suggestions (O3);
-- the next steps a `GitTarget` alone does not cover: choosing what to mirror, and, when Flux or
-  Argo CD applies the same folder, coordinating with it.
+- **What it watches starts from what the folder holds.** Every kind of object in the folder, in
+  every namespace it uses, is covered, so no manifest is left outside the mirror by accident. The
+  team adds what it wants mirrored beyond that.
+- **Where the repository cannot tell, the draft says so.** Naming a type of object for the cluster
+  needs to know the cluster's types, custom ones included. A draft made without the cluster
+  resolves what the repository and the standard types allow, and names the rest instead of
+  guessing.
+- **Alongside it:** the exclusions the folder needs, as suggestions (O3), and the next steps the
+  draft cannot cover, such as access the platform team must grant, or coordinating with Flux or
+  Argo CD when one applies the same folder.
 
 ### O3. Decide what to leave alone
 
@@ -67,8 +88,9 @@ A useful answer suggests exclusions for the team to review, never decides them:
 - each suggestion says why it is made, and which files in the folder it matches today;
 - a suggestion that would also match files added later says so;
 - it suggests nothing it cannot back up, such as excluding a file it found something reading;
-- where the right answer depends on what the team means, such as a manifest nothing seems to
-  apply, it asks instead of suggesting.
+- a manifest is never suggested: in a folder that mirrors the cluster, a manifest's fate is the
+  cluster's, and keeping one by hand is a choice the team makes about both the folder and what it
+  watches.
 
 A complete list is not the goal. A short list the team understands, and can change, is.
 
@@ -76,35 +98,51 @@ A complete list is not the goal. A short list the team understands, and can chan
 
 > "I edited the generated configuration. Does it still work?"
 
-The team changed the draft: renamed it, dropped a suggestion, added a pattern of its own. Or it
-wrote the configuration by hand. Before applying it, it wants to know where it stands.
+The team changed the draft: renamed it, dropped a suggestion, narrowed what it watches. Or it wrote
+the configuration by hand. Before applying it, it wants to know where it stands.
 
 A useful answer checks the configuration the team will apply, and says:
 
 - what each exclusion matches now, including one that matches nothing;
+- which manifests in the folder nothing it watches covers: in a mirror, these would stay forever,
+  neither updated nor removed;
 - whether the folder passes the checks the repository allows, for this version of it;
 - what is left: each remaining blocker with its fix, what the repository could not tell, and the
-  checks that only the cluster can make, such as whether a watched object is already declared in
-  a file the team excluded.
+  checks only the cluster can make.
 
 Run again after every edit, this is the loop that gets a team to a configuration it trusts.
+
+### O5. Know what switching it on will do
+
+> "If the cluster is the truth for this folder, what happens to Git when I switch it on?"
+
+A team that chooses the mirror wants to see its first commit before it happens: which manifests
+will be removed because their objects do not exist, which will change, and which objects will be
+added. A surprise here is a deleted file in a team's repository.
+
+A useful answer is a preview, made with read access to the cluster and the configuration the team
+will apply. Without that access, it says what cannot be known yet, and that the first commit will
+decide it. It names whose access the preview used: what the team can read may differ from what
+GitOps Reverser's own connection reads.
 
 ## What every answer holds to
 
 - **Say what the repository shows, and no more.** "No reader was found in this repository" is a
   finding; "nothing reads this file" is a guess, since a script or a deployer elsewhere may read
   it.
-- **Suggest for review.** The team decides what is managed. Every suggestion can be edited, and
-  the next check uses the edit.
+- **Suggest for review.** The team decides what is managed and what is watched. Every suggestion
+  can be edited, and the next check uses the edit.
 - **Name what remains.** A passing check covers the folder as the repository shows it. The
-  decisions left to the team and the checks left to the cluster are listed, not implied away.
-- **Need no cluster, change nothing.** Every step reads the repository and prints its answer.
-  Applying it is the team's step.
+  decisions left to the team and the checks left to the cluster are listed.
+- **Read, never change.** Every step reads the repository, and the cluster only when given access,
+  and prints its answer. Applying it is the team's step.
 
 ## How we will know it serves them
 
 - A team new to the product gets from a repository to an applied `GitTarget` without a refusal it
   could have seen beforehand.
+- A team that chooses the mirror finds no manifest removed in its first commit that the preview did
+  not show, and no manifest left outside what it watches without being told.
 - Every blocker the tool reports comes with a fix the team can carry out, and every check left to
   the cluster is one the operator then makes.
 - A suggestion the team accepts never excludes a file the folder's build or applier needs.
