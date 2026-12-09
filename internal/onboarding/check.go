@@ -118,6 +118,9 @@ type CheckReport struct {
 	// Estimate is what a first sync would do to the folder, from the live objects of every collection
 	// the rules watch; nil when the check read no object.
 	Estimate *EstimateReport `json:"estimate,omitempty"`
+	// EstimateWithheld says why a check that read a cluster gives no estimate: the rules watch another
+	// cluster, or the operator would write nothing.
+	EstimateWithheld string `json:"estimateWithheld,omitempty"`
 	// Checks are the checks, each with its status.
 	Checks []CheckResult `json:"checks"`
 
@@ -206,6 +209,7 @@ func inspect(ctx context.Context, opts CheckOptions) (*CheckReport, *folderGraph
 		}
 	}
 	if opts.view != nil {
+		opts.view.locateSource(ctx, cfg.target)
 		report.Cluster = opts.view.summary()
 	}
 	var graph *folderGraph
@@ -230,7 +234,7 @@ func checkFolder(ctx context.Context, report *CheckReport, cfg configuration, op
 	if err != nil {
 		return nil, err
 	}
-	resolver.cluster = opts.view
+	resolver.cluster = opts.view.source()
 	folder := targetFolder(target.Spec.Path)
 	summary := &TargetSummary{
 		Name: target.Name, Namespace: target.Namespace, Path: target.Spec.Path, Folder: folder,
@@ -297,7 +301,7 @@ func checkFolder(ctx context.Context, report *CheckReport, cfg configuration, op
 		}, true)
 	}
 	mirror := mirrorEvidenceOf(store, report.Coverage, report.FolderChecks.Status == CheckPassed, graph)
-	report.KeepingInSync = keepingInSync(target, report.Coverage, mirror, report.Types, report.Estimate)
+	report.KeepingInSync = keepingInSync(target, report.Coverage, mirror, report.Types, report)
 	report.Remaining = append(report.Remaining, repositoryRemaining(graph)...)
 	return graph, nil
 }
@@ -312,12 +316,13 @@ func absentFolder(ctx context.Context, report *CheckReport, cfg configuration, o
 	report.Remaining = append(report.Remaining, fmt.Sprintf(
 		"%s is not in this checkout: the operator creates it, so there is nothing to check yet", folder))
 	report.KeepingInSync = keepingInSync(cfg.target, nil,
-		manifestanalyzer.MirrorEvidence{Accepted: true, ReadsComplete: true}, nil, nil)
+		manifestanalyzer.MirrorEvidence{Accepted: true, ReadsComplete: true}, nil, report)
 }
 
 // checkCluster asks the operator's admission, and, with withEstimate and when the cluster's objects
 // can be listed, estimates the first sync of every collection the admission grants. An admission
-// that could not be read gives no estimate: its scope is unknown.
+// that could not be read gives no estimate: its scope is unknown. Nor does a KubeProvider of another
+// cluster, whose objects this one does not hold, or a folder the writer refuses for its namespaces.
 func checkCluster(ctx context.Context, report *CheckReport, in estimateInput, withEstimate bool) {
 	adm, allows, err := in.view.admit(ctx, in.target, in.rules)
 	report.admission = &adm
@@ -326,7 +331,18 @@ func checkCluster(ctx context.Context, report *CheckReport, in estimateInput, wi
 		report.admission.Status, report.admission.Detail = CheckUnknown, "the read failed; see the cluster errors"
 		return
 	}
-	if withEstimate && in.view.c.Dynamic != nil {
+	if in.view.c.Dynamic == nil {
+		return
+	}
+	report.EstimateWithheld = in.view.elsewhere
+	if report.EstimateWithheld == "" {
+		report.EstimateWithheld = sourceNamespacesRefusal(in.target, in.rules)
+	}
+	if report.EstimateWithheld != "" {
+		report.Remaining = append(report.Remaining, "no estimate of the first sync: "+report.EstimateWithheld)
+		return
+	}
+	if withEstimate {
 		in.allowsNamespace = allows
 		report.Estimate = estimate(ctx, in)
 	}

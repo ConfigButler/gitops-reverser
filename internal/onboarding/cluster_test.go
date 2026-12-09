@@ -5,9 +5,11 @@ package onboarding
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -90,9 +92,17 @@ func liveCluster(
 	t.Helper()
 	return liveClusterWith(t, disco, []client.Object{
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}},
-		&configv1alpha3.KubeProvider{ObjectMeta: metav1.ObjectMeta{Name: "local", Namespace: "team-a"}},
+		inClusterProvider(),
 		&configv1alpha3.GitBranch{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: "team-a"}},
 	}, objects...)
+}
+
+// inClusterProvider is the KubeProvider "local" in team-a, which mirrors the cluster it is in.
+func inClusterProvider() *configv1alpha3.KubeProvider {
+	return &configv1alpha3.KubeProvider{
+		ObjectMeta: metav1.ObjectMeta{Name: "local", Namespace: "team-a"},
+		Spec:       configv1alpha3.KubeProviderSpec{InCluster: &configv1alpha3.KubeProviderInCluster{}},
+	}
 }
 
 // liveClusterWith is a cluster of the given objects, whose control objects are control.
@@ -101,10 +111,12 @@ func liveClusterWith(t *testing.T, disco fakeDiscovery, control []client.Object,
 ) {
 	t.Helper()
 	listKinds := map[schema.GroupVersionResource]string{
-		{Version: "v1", Resource: "configmaps"}:                    "ConfigMapList",
-		{Group: "apps", Version: "v1", Resource: "deployments"}:    "DeploymentList",
-		{Group: "batch", Version: "v1", Resource: "cronjobs"}:      "CronJobList",
-		{Group: "example.com", Version: "v1", Resource: "widgets"}: "WidgetList",
+		{Version: "v1", Resource: "configmaps"}:                                    "ConfigMapList",
+		{Group: "apps", Version: "v1", Resource: "deployments"}:                    "DeploymentList",
+		{Group: "batch", Version: "v1", Resource: "cronjobs"}:                      "CronJobList",
+		{Group: "example.com", Version: "v1", Resource: "widgets"}:                 "WidgetList",
+		{Group: "configbutler.ai", Version: "v1alpha3", Resource: "gitbranches"}:   "GitBranchList",
+		{Group: "configbutler.ai", Version: "v1alpha3", Resource: "kubeproviders"}: "KubeProviderList",
 	}
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
@@ -277,10 +289,11 @@ func TestCheck_TheOperatorsAdmissionDecides(t *testing.T) {
 	branch := &configv1alpha3.GitBranch{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: "team-a"}}
 	otherNamespaceOnly := &configv1alpha3.KubeProvider{
 		ObjectMeta: metav1.ObjectMeta{Name: "local", Namespace: "team-a"},
-		Spec: configv1alpha3.KubeProviderSpec{AllowedGitTargets: []configv1alpha3.KubeProviderGitTargetGrant{{
-			ConsumerNamespaces: configv1alpha3.ConsumerNamespaces{From: configv1alpha3.GrantFromNames,
-				Names: []configv1alpha3.GrantNamespace{"team-b"}},
-		}}},
+		Spec: configv1alpha3.KubeProviderSpec{InCluster: &configv1alpha3.KubeProviderInCluster{},
+			AllowedGitTargets: []configv1alpha3.KubeProviderGitTargetGrant{{
+				ConsumerNamespaces: configv1alpha3.ConsumerNamespaces{From: configv1alpha3.GrantFromNames,
+					Names: []configv1alpha3.GrantNamespace{"team-b"}},
+			}}},
 	}
 	cases := map[string]struct {
 		control []client.Object
@@ -291,8 +304,7 @@ func TestCheck_TheOperatorsAdmissionDecides(t *testing.T) {
 		"a grant for another namespace": {[]client.Object{ns, branch, otherNamespaceOnly}, configMapRule,
 			"NamespaceNotAuthorized"},
 		"a source namespace not granted": {
-			[]client.Object{ns, branch, &configv1alpha3.KubeProvider{
-				ObjectMeta: metav1.ObjectMeta{Name: "local", Namespace: "team-a"}}},
+			[]client.Object{ns, branch, inClusterProvider()},
 			"    - resources: [configmaps]\n      sourceNamespace: team-b\n", `grants no source namespace "team-b"`},
 	}
 	for name, c := range cases {
@@ -376,10 +388,11 @@ func TestNewTarget_AClusterNamesKindsAndWhatTheRulesAdd(t *testing.T) {
 func TestCheck_ARuleOfOverlappingCollectionsIsNotEstimated(t *testing.T) {
 	root := repoWith(t, map[string]string{"apps/shop/cm.yaml": cm("cm", "v")})
 	everywhere := &configv1alpha3.KubeProvider{ObjectMeta: metav1.ObjectMeta{Name: "local", Namespace: "team-a"},
-		Spec: configv1alpha3.KubeProviderSpec{AllowedGitTargets: []configv1alpha3.KubeProviderGitTargetGrant{{
-			ConsumerNamespaces: configv1alpha3.ConsumerNamespaces{From: configv1alpha3.GrantFromSame},
-			SourceNamespaces:   []configv1alpha3.ScopeNamespace{"*"},
-		}}}}
+		Spec: configv1alpha3.KubeProviderSpec{InCluster: &configv1alpha3.KubeProviderInCluster{},
+			AllowedGitTargets: []configv1alpha3.KubeProviderGitTargetGrant{{
+				ConsumerNamespaces: configv1alpha3.ConsumerNamespaces{From: configv1alpha3.GrantFromSame},
+				SourceNamespaces:   []configv1alpha3.ScopeNamespace{"*"},
+			}}}}
 	cluster, _ := liveClusterWith(t, standardDiscovery(), []client.Object{
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}}, everywhere,
 		&configv1alpha3.GitBranch{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: "team-a"}},
@@ -459,4 +472,174 @@ func TestCheck_OverlappingRulesKeepTheOlderByName(t *testing.T) {
 	refused := r.Estimate.NotWatched[0]
 	assert.True(t, strings.HasPrefix(refused, "WatchRule team-a/zeta:"), refused)
 	assert.Contains(t, refused, "the one created first wins")
+}
+
+// remoteCluster is a cluster whose KubeProvider mirrors another one, through a kubeconfig Secret.
+func remoteCluster(t *testing.T, disco fakeDiscovery, objects ...runtime.Object) (
+	*Cluster, *dynamicfake.FakeDynamicClient,
+) {
+	t.Helper()
+	remote := inClusterProvider()
+	remote.Spec = configv1alpha3.KubeProviderSpec{SecretRef: &fluxmeta.SecretKeyReference{Name: "kubeconfig"}}
+	return liveClusterWith(t, disco, []client.Object{
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}}, remote,
+		&configv1alpha3.GitBranch{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: "team-a"}},
+	}, objects...)
+}
+
+// A KubeProvider of another cluster: the connected one answers the admission, and nothing about the
+// types or objects the rules watch. No object is listed, and no estimate is given.
+func TestCheck_AKubeProviderOfAnotherClusterGivesNoEstimate(t *testing.T) {
+	root := repoWith(t, map[string]string{"apps/shop/cm.yaml": cm("settings", "v")})
+	cluster, dyn := remoteCluster(t, standardDiscovery(),
+		object("v1", "ConfigMap", "team-a", "of-the-management-cluster", nil, map[string]any{"k": "v"}))
+	r := check(t, root, localTarget()+watchRuleYAML(configMapRule), onCluster(cluster))
+
+	assert.Nil(t, r.Estimate)
+	assert.Contains(t, r.EstimateWithheld, "spec.secretRef")
+	assert.Empty(t, dyn.Actions(), "the connected cluster's objects are not the ones the rules watch")
+	assert.Equal(t, CheckPassed, checkNamed(t, r, admissionCheckName).Status)
+	assert.Equal(t, CheckNotPerformed, checkNamed(t, r, "types served by the cluster").Status)
+	assert.Equal(t, CheckNotPerformed, checkNamed(t, r, "an estimate of the first sync").Status)
+	assert.Empty(t, r.Types[0].Served)
+	assert.Contains(t, r.Cluster.Note, "KubeProvider and the GitBranch only")
+	assert.Contains(t, strings.Join(r.Remaining, "\n"), "no estimate of the first sync: ")
+	assert.Contains(t, r.KeepingInSync.Circumstances[2].Detail, "no estimate: ")
+	assert.Equal(t, ExitPassed, r.ExitCode)
+}
+
+// new-target takes no resource name from a cluster the KubeProvider does not mirror.
+func TestNewTarget_AKubeProviderOfAnotherClusterNamesNoKind(t *testing.T) {
+	root := repoWith(t, map[string]string{
+		"apps/shop/widget.yaml": "apiVersion: example.com/v1\nkind: Widget\nmetadata: {name: w, namespace: team-a}\n",
+	})
+	widgets := &metav1.APIResourceList{GroupVersion: "example.com/v1", APIResources: []metav1.APIResource{
+		{Name: "widgets", Kind: "Widget", Namespaced: true, Verbs: watchVerbs},
+	}}
+	cluster, _ := remoteCluster(t, standardDiscovery(widgets))
+	report, err := NewTarget(context.Background(), NewTargetOptions{
+		RepoRoot: root, Path: "apps/shop", Name: "shop", Namespace: "team-a", Branch: "main", Provider: "local",
+		Cluster: cluster,
+	})
+	require.NoError(t, err)
+	assert.NotContains(t, report.Manifests, "resources: [widgets]")
+	assert.Equal(t, OutcomeIncomplete, report.Outcome)
+}
+
+// In a folder declared namespace-free, a document with no namespace is the object of the one source
+// namespace: gone from the cluster it is removed under "Always", and one that is as it lives is no
+// change, though the live object has a namespace and the file none.
+func TestCheck_ANamespaceFreeFolderIsEstimatedInItsSourceNamespace(t *testing.T) {
+	bare := func(name, value string) string {
+		return "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: " + name + "\ndata:\n  k: " + value + "\n"
+	}
+	root := repoWith(t, map[string]string{
+		"apps/shop/gone.yaml": bare("gone", "v"), "apps/shop/same.yaml": bare("same", "v"),
+		"apps/shop/changed.yaml": bare("changed", "old"),
+	})
+	cluster, _ := liveCluster(t, standardDiscovery(),
+		object("v1", "ConfigMap", "team-a", "same", nil, map[string]any{"k": "v"}),
+		object("v1", "ConfigMap", "team-a", "changed", nil, map[string]any{"k": "new"}))
+	r := check(t, root, localTarget()+"  serializeNamespace: false\n"+watchRuleYAML(configMapRule), onCluster(cluster))
+
+	require.NotNil(t, r.Estimate)
+	always := r.Estimate.Estimates[0]
+	assert.Equal(t, []FileEstimate{{Path: "gone.yaml", Documents: []string{"ConfigMap team-a/gone"}}}, always.Removals)
+	assert.Equal(t, []FileEstimate{{Path: "changed.yaml", Documents: []string{"ConfigMap team-a/changed"}}},
+		always.Changes)
+	assert.Empty(t, always.Additions)
+	assert.Equal(t, 1, r.Estimate.Estimates[1].Retained)
+}
+
+// A document whose kustomization sets its namespace is as it lives without one in its file.
+func TestCheck_ANamespaceAKustomizationSetsIsNoChange(t *testing.T) {
+	root := repoWith(t, map[string]string{
+		"apps/shop/kustomization.yaml": "namespace: team-a\nresources: [cm.yaml]\n",
+		"apps/shop/cm.yaml":            "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: same\ndata:\n  k: v\n",
+	})
+	cluster, _ := liveCluster(t, standardDiscovery(),
+		object("v1", "ConfigMap", "team-a", "same", nil, map[string]any{"k": "v"}))
+	r := check(t, root, localTarget()+watchRuleYAML(configMapRule), onCluster(cluster))
+	require.NotNil(t, r.Estimate)
+	assert.Empty(t, r.Estimate.Estimates[0].Changes)
+	assert.Empty(t, r.Estimate.Estimates[0].Removals)
+}
+
+// A discovery that fails for a group a rule watches hides its collections: the estimate is incomplete
+// and the check fails with 2, so the removals it does not name are never read as none. A failed group
+// no rule watches leaves the estimate whole.
+func TestCheck_AFailedDiscoveryMakesTheEstimateIncomplete(t *testing.T) {
+	root := repoWith(t, map[string]string{
+		"apps/shop/deploy.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web, namespace: team-a}\n",
+	})
+	failing := func(group string, drop bool) fakeDiscovery {
+		d := standardDiscovery()
+		if drop {
+			d.resources = slices.DeleteFunc(d.resources, func(l *metav1.APIResourceList) bool {
+				return l.GroupVersion == group+"/v1"
+			})
+		}
+		d.err = &discovery.ErrGroupDiscoveryFailed{Groups: map[schema.GroupVersion]error{
+			{Group: group, Version: "v1"}: errors.New("unavailable"),
+		}}
+		return d
+	}
+	named := "    - apiGroups: [apps]\n      resources: [deployments]\n"
+	ungrouped := "    - resources: [deployments]\n"
+	everything := "    - apiGroups: [\"*\"]\n      resources: [\"*\"]\n"
+	cases := map[string]struct {
+		disco      fakeDiscovery
+		rules      string
+		incomplete bool
+	}{
+		"the group the rule names":    {failing("apps", true), named, true},
+		"a rule without apiGroups":    {failing("apps", true), ungrouped, true},
+		"every type of every group":   {failing("apps", true), everything, true},
+		"a group no rule names":       {failing("metrics.k8s.io", false), named, false},
+		"a name another group serves": {failing("metrics.k8s.io", false), ungrouped, false},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			cluster, _ := liveCluster(t, c.disco)
+			r := check(t, root, localTarget()+watchRuleYAML(c.rules), onCluster(cluster))
+			require.NotNil(t, r.Estimate)
+			if !c.incomplete {
+				assert.Equal(t, EstimateComplete, r.Estimate.Estimates[0].Status, "%v", r.Estimate.Incomplete)
+				assert.Len(t, r.Estimate.Estimates[0].Removals, 1)
+				assert.Equal(t, ExitPassed, r.ExitCode)
+				return
+			}
+			require.Len(t, r.Estimate.Incomplete, 1)
+			assert.Contains(t, r.Estimate.Incomplete[0], "apps/v1: discovery failed")
+			assert.Equal(t, EstimateIncomplete, r.Estimate.Estimates[0].Status)
+			assert.Equal(t, CheckFailed, checkNamed(t, r, "an estimate of the first sync").Status)
+			assert.Equal(t, CircumstanceUnknown, r.KeepingInSync.Circumstances[2].Status, "Always is not recommended")
+			assert.Equal(t, ExitInvalid, r.ExitCode)
+		})
+	}
+}
+
+// A type the cluster does not serve is not watched, and the estimate says it leaves it out: no
+// removal of it is no evidence for "Always".
+func TestCheck_ATypeTheClusterDoesNotServeIsNamedAsNotWatched(t *testing.T) {
+	root := repoWith(t, map[string]string{"apps/shop/cm.yaml": cm("cm", "v")})
+	cluster, _ := liveCluster(t, standardDiscovery())
+	r := check(t, root, localTarget()+watchRuleYAML("    - apiGroups: [example.com]\n      resources: [widgets]\n"),
+		onCluster(cluster))
+	require.NotNil(t, r.Estimate)
+	require.Len(t, r.Estimate.NotWatched, 1)
+	assert.Contains(t, r.Estimate.NotWatched[0], "widgets: the cluster does not serve it")
+	assert.Equal(t, CircumstanceUnknown, r.KeepingInSync.Circumstances[2].Status)
+}
+
+// The writer writes nothing into a namespace-free folder two source namespaces reach: the
+// configuration is refused, and no first sync is estimated.
+func TestCheck_ARefusedNamespaceFreeFolderGivesNoEstimate(t *testing.T) {
+	root := repoWith(t, map[string]string{"apps/shop/cm.yaml": cm("cm", "v")})
+	cluster, _ := liveCluster(t, standardDiscovery())
+	r := check(t, root, localTarget()+"  serializeNamespace: false\n"+watchRuleYAML(
+		configMapRule+"    - resources: [configmaps]\n      sourceNamespace: team-b\n"), onCluster(cluster))
+	assert.Nil(t, r.Estimate)
+	assert.Contains(t, r.EstimateWithheld, "admits exactly one source namespace")
+	assert.Equal(t, ExitInvalid, r.ExitCode)
 }

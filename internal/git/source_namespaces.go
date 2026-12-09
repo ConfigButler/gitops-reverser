@@ -43,10 +43,18 @@ func resolveSourceNamespaces(
 			target.Namespace, target.Name, err)
 	}
 
+	namespaces, wildcard := SourceNamespacesOf(target, rules.Items)
+	return namespaces, wildcard, nil
+}
+
+// SourceNamespacesOf is the decision of resolveSourceNamespaces over WatchRules already read: the
+// source namespaces that reach target, sorted, and whether a rule names "*". The onboarding CLI asks
+// it about the rules of a file, so its check and the writer cannot count them differently.
+func SourceNamespacesOf(target *v1alpha3.GitTarget, rules []v1alpha3.WatchRule) ([]string, bool) {
 	wildcard := false
 	seen := map[string]struct{}{target.Namespace: {}}
-	for i := range rules.Items {
-		rule := &rules.Items[i]
+	for i := range rules {
+		rule := &rules[i]
 		if rule.Spec.GitTargetRef.Name != target.Name {
 			continue
 		}
@@ -64,5 +72,5 @@ func resolveSourceNamespaces(
 		namespaces = append(namespaces, ns)
 	}
 	sort.Strings(namespaces)
-	return namespaces, wildcard, nil
+	return namespaces, wildcard
 }

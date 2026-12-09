@@ -50,12 +50,12 @@ func keepingInSync(
 	cov []ManifestCoverage,
 	mirror manifestanalyzer.MirrorEvidence,
 	types []TypeAnswer,
-	estimate *EstimateReport,
+	report *CheckReport,
 ) KeepingInSync {
 	out := KeepingInSync{Circumstances: []Circumstance{
 		fullMirror(mirror),
-		everyManifestCovered(cov, types, mirror.Failure, estimate),
-		removalsReviewed(estimate),
+		everyManifestCovered(cov, types, mirror.Failure, report.Estimate),
+		removalsReviewed(report.Estimate, report.EstimateWithheld),
 		{
 			Name:   "nothing in the folder is kept by hand in Git alone",
 			Status: CircumstanceConfirm,
@@ -78,23 +78,31 @@ func keepingInSync(
 }
 
 // removalsReviewed is the third circumstance. Only the team reviews the removals; the estimate says
-// what they are, and while one is undecided, or a list failed, they cannot be reviewed.
-func removalsReviewed(e *EstimateReport) Circumstance {
+// what they are, and while one is undecided, a collection could not be read, or the operator refuses
+// one the file names, they cannot be reviewed. withheld is why a check of a cluster gives no estimate.
+func removalsReviewed(e *EstimateReport, withheld string) Circumstance {
 	c := Circumstance{
 		Name:   "the removals of a first sync under \"Always\" have been reviewed",
 		Status: CircumstanceConfirm,
 		Detail: "this check read no cluster, so it estimates no first sync; run it with --kubeconfig, or point a " +
 			"first GitTarget at a branch nothing deploys and read its first commit",
 	}
+	if withheld != "" {
+		c.Detail = "no estimate: " + withheld + "; point a first GitTarget at a branch nothing deploys and read " +
+			"its first commit"
+	}
 	if e == nil || len(e.Estimates) == 0 {
 		return c
 	}
 	switch {
 	case len(e.Incomplete) > 0:
-		c.Status, c.Detail = CircumstanceUnknown, "the estimate is incomplete: a list failed"
+		c.Status, c.Detail = CircumstanceUnknown, "the estimate is incomplete: a collection could not be read"
 	case len(e.Undecided) > 0:
 		c.Status = CircumstanceUnknown
 		c.Detail = fmt.Sprintf("%d objects another applier owns are not decided by the estimate", len(e.Undecided))
+	case len(e.NotWatched) > 0:
+		c.Status = CircumstanceUnknown
+		c.Detail = "the estimate leaves out what the operator would not watch: " + strings.Join(e.NotWatched, "; ")
 	default:
 		c.Detail = estimateDetail(e) + "; review the removals file by file in the estimate"
 	}

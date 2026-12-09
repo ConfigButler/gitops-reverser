@@ -5,6 +5,7 @@ package onboarding
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -15,6 +16,7 @@ import (
 
 	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 	"github.com/ConfigButler/gitops-reverser/internal/git"
+	"github.com/ConfigButler/gitops-reverser/internal/git/manifestedit"
 	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 	"github.com/ConfigButler/gitops-reverser/internal/manifestreport"
 	"github.com/ConfigButler/gitops-reverser/internal/types"
@@ -35,10 +37,10 @@ const listPageSize = 500
 type EstimateStatus string
 
 const (
-	// EstimateComplete is an estimate whose every list came back whole.
+	// EstimateComplete is an estimate whose every collection was found and listed whole.
 	EstimateComplete EstimateStatus = "complete"
-	// EstimateIncomplete is an estimate a list failed for: it is not given for that collection,
-	// never an empty desired set that reads as removals.
+	// EstimateIncomplete is an estimate a list or a discovery failed for: it is not given for that
+	// collection, never an empty desired set that reads as removals.
 	EstimateIncomplete EstimateStatus = "incomplete"
 )
 
@@ -67,7 +69,8 @@ type FileEstimate struct {
 // EstimateReport is the estimate under "Always", and under the file's mode when it differs.
 type EstimateReport struct {
 	Estimates []Estimate `json:"estimates"`
-	// Incomplete are the collections a list failed for, each with the error.
+	// Incomplete are the collections a list failed for, each with the error, and the group versions
+	// whose discovery failed that may hold a collection a rule names.
 	Incomplete []string `json:"incomplete,omitempty"`
 	// Undecided are the live objects another applier owns: the operator's sync leaves such an object,
 	// and its document, alone in a folder whose applier claim names another applier. Which applier
@@ -114,12 +117,13 @@ type estimateInput struct {
 func estimate(ctx context.Context, in estimateInput) *EstimateReport {
 	report := &EstimateReport{Note: "for this checkout, this file as written, and the cluster at the moment of " +
 		"the lists, read with your credential; any of them can change before the GitTarget is applied"}
-	colls, notWatched := in.collections()
-	report.NotWatched = notWatched
+	colls, notWatched, undiscovered := in.collections()
+	report.NotWatched, report.Incomplete = notWatched, undiscovered
 	desired, listed, live := in.gather(ctx, colls, report)
 	sort.Strings(report.Undecided)
 	report.LiveLabels = in.liveLabels(live)
 	store := manifestanalyzer.BuildStoreFromScan(ctx, in.scan, in.view.registry, manifestanalyzer.WriterAllowlist(),
+		manifestanalyzer.WithDeclaredNamespace(declaredNamespace(in.target, in.rules)),
 		manifestanalyzer.WithBuilds(in.graph.storeBuilds()))
 	inScope := in.scope(store, colls, listed)
 	status := EstimateComplete
@@ -132,7 +136,7 @@ func estimate(ctx context.Context, in estimateInput) *EstimateReport {
 	}
 	generated, refused := in.generatorWrites(store, desired)
 	for _, mode := range modes {
-		plan := manifestanalyzer.BuildScopedPlan(store, in.scan.YAMLFiles, desired, planPolicy(mode), inScope)
+		plan := manifestanalyzer.BuildScopedPlan(store, in.scan.YAMLFiles, desired, in.planPolicy(store, mode), inScope)
 		e := summarizePlan(plan, mode)
 		e.Changes = mergeFiles(e.Changes, generated)
 		e.Skipped = mergeFiles(e.Skipped, refused)
@@ -259,14 +263,32 @@ func mergeFiles(a, b []FileEstimate) []FileEstimate {
 }
 
 // planPolicy is the planning policy a resync under mode runs with (resyncPlanPolicy in
-// internal/git): the writer's projection and edit options, and the sweep the mode allows.
-func planPolicy(mode configv1alpha3.PruneMode) manifestanalyzer.Policy {
+// internal/git): the writer's projection and edit options, and the sweep the mode allows. The
+// projection leaves the namespace out where the writer does (patchExisting in internal/git): the
+// resync plans a patch for a document whose file holds no namespace, and the writer then finds
+// nothing to change, where the estimate has only the plan.
+func (in estimateInput) planPolicy(store *manifestanalyzer.ManifestStore, mode configv1alpha3.PruneMode,
+) manifestanalyzer.Policy {
 	sweep := manifestanalyzer.SweepRetainOrphans
 	if mode.SweepsOrphans() {
 		sweep = manifestanalyzer.SweepDropOrphans
 	}
+	project := func(obj *unstructured.Unstructured) *unstructured.Unstructured {
+		dm := store.ByManifestIdentity[manifestedit.Identity{
+			APIVersion: obj.GetAPIVersion(), Kind: obj.GetKind(), Namespace: obj.GetNamespace(), Name: obj.GetName(),
+		}]
+		omit := dm != nil && dm.NamespaceAbsentFromFile()
+		if serialize := in.target.Spec.SerializeNamespace; serialize != nil {
+			omit = !*serialize
+		}
+		if omit {
+			obj = obj.DeepCopy()
+			obj.SetNamespace("")
+		}
+		return manifestreport.Project(obj)
+	}
 	return manifestanalyzer.Policy{
-		Project: manifestreport.Project, EditOptions: manifestreport.EditOptions(), Sweep: sweep,
+		Project: project, EditOptions: manifestreport.EditOptions(), Sweep: sweep,
 	}
 }
 
@@ -274,10 +296,11 @@ func planPolicy(mode configv1alpha3.PruneMode) manifestanalyzer.Policy {
 // its source namespace, "" for every namespace, with its selector. notWatched are those the operator
 // refuses: a source namespace the KubeProvider does not grant, a name without apiGroups that more
 // than one group serves, and every collection of a rule that selects collections overlapping each
-// other or an older rule's (refuseCollectionOverlaps in internal/watch).
-func (in estimateInput) collections() ([]collection, []string) {
+// other or an older rule's (refuseCollectionOverlaps in internal/watch). undiscovered are the failed
+// group versions that may hold a collection an item names, so what it watches is not known.
+func (in estimateInput) collections() ([]collection, []string, []string) {
 	set := collectionSet{byKey: map[types.CollectionKey]*collection{}}
-	var notWatched []string
+	var notWatched, undiscovered []string
 	var held []heldCollection
 	for _, wr := range olderFirst(in.rules) {
 		if wr.refused {
@@ -300,6 +323,7 @@ func (in estimateInput) collections() ([]collection, []string) {
 			if namespace == configv1alpha3.SourceNamespaceWildcard {
 				namespace = ""
 			}
+			undiscovered = append(undiscovered, in.view.hiddenFrom(item)...)
 			canonical, _ := types.CanonicalLabelSelector(item.ObjectSelector) // validated when the rule was read
 			notWatched = append(notWatched, in.addItem(&own, item, namespace, wr.selectors[i], canonical)...)
 		}
@@ -313,7 +337,8 @@ func (in estimateInput) collections() ([]collection, []string) {
 			held = append(held, heldCollection{key: k, rule: wr})
 		}
 	}
-	return set.sorted(), notWatched
+	sort.Strings(undiscovered)
+	return set.sorted(), notWatched, slices.Compact(undiscovered)
 }
 
 // heldCollection is a collection an admitted rule keeps, with that rule.
@@ -367,7 +392,8 @@ func overlapReason(own []types.CollectionKey, held []heldCollection, rule *watch
 }
 
 // addItem adds the collections one rule item watches, and names the resources it names that the
-// operator would not watch: without apiGroups, a name more than one group serves is refused.
+// operator would not watch: one the cluster does not serve, and, without apiGroups, a name more than
+// one group serves, which it refuses.
 func (in estimateInput) addItem(set *collectionSet, item configv1alpha3.ResourceRule, namespace string,
 	selector labels.Selector, canonical string,
 ) []string {
@@ -378,7 +404,7 @@ func (in estimateInput) addItem(set *collectionSet, item configv1alpha3.Resource
 			byResource[e.GVR.Resource] = append(byResource[e.GVR.Resource], e)
 		}
 	}
-	var notWatched []string
+	notWatched := in.view.notServed(item)
 	for _, resource := range sortedKeys(byResource) {
 		entries := byResource[resource]
 		if len(item.APIGroups) == 0 && len(entries) > 1 {

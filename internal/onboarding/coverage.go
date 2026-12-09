@@ -5,6 +5,7 @@ package onboarding
 import (
 	"fmt"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 
@@ -13,6 +14,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
+	"github.com/ConfigButler/gitops-reverser/internal/git"
 	"github.com/ConfigButler/gitops-reverser/internal/git/manifestedit"
 	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 	"github.com/ConfigButler/gitops-reverser/internal/types"
@@ -378,32 +380,34 @@ func effect(answer CoverageAnswer, mode configv1alpha3.PruneMode) string {
 }
 
 // declaredNamespace is the namespace of a namespace-less document in a folder the GitTarget declares
-// namespace-free (spec.serializeNamespace: false): the one source namespace its rules reach. It is
-// empty when the folder keeps namespaces, or when the rules reach none or more than one, which the
-// operator refuses.
+// namespace-free (spec.serializeNamespace: false): the one source namespace that reaches it, as the
+// writer decides it (namespacePolicy.declaredNamespace in internal/git). It is empty when the folder
+// keeps namespaces, or when more than one reaches it, which the operator refuses.
 func declaredNamespace(target *configv1alpha3.GitTarget, rules []*watchRule) string {
-	if target.Spec.SerializeNamespace == nil || *target.Spec.SerializeNamespace {
+	namespaces, wildcard := reachingNamespaces(target, rules)
+	if !declaresNamespaceFree(target) || wildcard || len(namespaces) != 1 {
 		return ""
 	}
-	reached := map[string]struct{}{}
+	return namespaces[0]
+}
+
+// declaresNamespaceFree reports a GitTarget that sets spec.serializeNamespace to false.
+func declaresNamespaceFree(target *configv1alpha3.GitTarget) bool {
+	return target.Spec.SerializeNamespace != nil && !*target.Spec.SerializeNamespace
+}
+
+// reachingNamespaces are the source namespaces that reach the GitTarget, by the writer's own count:
+// its own namespace and those its rules name, refused rules included, and whether one names "*". A
+// namespace the file leaves out is not counted: it can only be one more.
+func reachingNamespaces(target *configv1alpha3.GitTarget, rules []*watchRule) ([]string, bool) {
+	read := make([]configv1alpha3.WatchRule, 0, len(rules))
 	for _, wr := range rules {
-		if wr.refused {
-			continue
-		}
-		ruleNamespace := ruleNamespaceOf(wr, target)
-		for i := range wr.rule.Spec.Rules {
-			reached[wr.rule.Spec.Rules[i].EffectiveSourceNamespace(ruleNamespace)] = struct{}{}
-		}
+		rule := wr.rule
+		rule.Namespace = ruleNamespaceOf(wr, target)
+		read = append(read, rule)
 	}
-	if len(reached) != 1 {
-		return ""
-	}
-	for ns := range reached {
-		if ns != configv1alpha3.SourceNamespaceWildcard {
-			return ns
-		}
-	}
-	return ""
+	namespaces, wildcard := git.SourceNamespacesOf(target, read)
+	return slices.DeleteFunc(namespaces, func(ns string) bool { return ns == "" }), wildcard
 }
 
 // gitLabels are the labels a document carries in Git.

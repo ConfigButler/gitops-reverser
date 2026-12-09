@@ -427,7 +427,14 @@ version is an **object-level estimate**, and says so:
   removal is undecided.
 - **Every list is complete, or the estimate is not given.** A failed or interrupted list, or a page
   that does not come, makes the estimate "incomplete" for that collection, never an empty desired
-  set that reads as deletions.
+  set that reads as deletions. So does a failed discovery of a group a rule watches: the
+  collections it hides are named, never read as none.
+- **It reads the source cluster, or is withheld.** The kubeconfig names the cluster that holds the
+  `KubeProvider`. Under `spec.inCluster` that is also the source cluster. Under `spec.secretRef`
+  the source is another cluster, which `check` does not read: it gives no served types and no
+  estimate, and says why.
+- **A namespace-free folder is read as the writer reads it.** Under `serializeNamespace: false`, a
+  document with no namespace belongs to the one source namespace that reaches the `GitTarget`.
 
 The estimate holds for the checked tree, the file as written, the cluster at the moment of the
 lists and the credential used. Any of them can change before the `GitTarget` is applied, and the
@@ -437,10 +444,11 @@ output says so.
 
 | Finding | Exit |
 | --- | --- |
-| The file does not parse, holds no `GitTarget` or more than one, or holds a configuration error the API or the operator refuses: a field the schema rejects, a selector that does not parse, a `WatchRule` naming another `GitTarget` | fails (2) |
+| The file does not parse, holds no `GitTarget` or more than one, or holds a configuration error the API or the operator refuses: a field the schema rejects, a selector that does not parse, a `WatchRule` naming another `GitTarget`, `serializeNamespace: false` with more than one source namespace | fails (2) |
 | A refusal remains in the folder checks | fails (1) |
 | A kind is unknown, or a manifest is outside every rule or of unknown coverage | fails (1) under `--strict`; advice otherwise |
-| `--kubeconfig` was given and a list or discovery failed | fails (2): a check the person asked for did not run |
+| `--kubeconfig` was given and a list, or the discovery of a group a rule watches, failed | fails (2): a check the person asked for did not run |
+| The `KubeProvider` mirrors another cluster (`spec.secretRef`) | not a failure in itself: the served types and the estimate are listed as not performed, with why |
 | Run offline | not a failure in itself: the cluster checks are listed as not performed, and every other row still applies |
 | A circumstance for keeping in sync is missing | advice; a warning when the file sets `Always` |
 

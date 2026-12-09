@@ -89,6 +89,9 @@ type clusterView struct {
 	failedVersions map[schema.GroupVersion]bool
 	// scanned and failed are the groups discovery answered for, and those it failed for.
 	scanned, failed map[string]bool
+	// elsewhere says why the types and objects the rules watch are in another cluster than this
+	// one, "" when they are in this one, or when the KubeProvider could not be read to say.
+	elsewhere string
 }
 
 // newClusterView reads the cluster's discovery. The error is a discovery that gave nothing.
@@ -130,6 +133,70 @@ func newClusterView(c *Cluster) (*clusterView, error) {
 	return v, nil
 }
 
+// locateSource reads where the GitTarget's source cluster is. The KubeProvider is in this cluster, and
+// what it mirrors is too only under spec.inCluster: with spec.secretRef it is the cluster of a
+// kubeconfig this check does not read, and this one says nothing about its types or objects. A read
+// that fails decides nothing here: the admission reads the same KubeProvider and reports it.
+func (v *clusterView) locateSource(ctx context.Context, target *configv1alpha3.GitTarget) {
+	if v == nil || v.c.Reader == nil || target == nil {
+		return
+	}
+	provider := &configv1alpha3.KubeProvider{}
+	if err := v.c.Reader.Get(ctx, target.KubeProviderKey(), provider); err != nil || provider.IsInCluster() {
+		return
+	}
+	v.elsewhere = fmt.Sprintf("the KubeProvider %s mirrors the cluster its spec.secretRef names, which this "+
+		"check does not read", target.KubeProviderKey())
+}
+
+// source is the view when the rules watch this cluster, nil when they watch another.
+func (v *clusterView) source() *clusterView {
+	if v == nil || v.elsewhere != "" {
+		return nil
+	}
+	return v
+}
+
+// hiddenFrom names each group version whose discovery failed that may serve what a rule item names:
+// the collections the item watches are then not known. An item without apiGroups takes the one group
+// that serves a name, so a failed group hides nothing of a name another group serves.
+func (v *clusterView) hiddenFrom(item configv1alpha3.ResourceRule) []string {
+	var out []string
+	for gv := range v.failedVersions {
+		if !groupAllowed(item.APIGroups, gv.Group) {
+			continue
+		}
+		var names []string
+		for _, r := range item.Resources {
+			if len(item.APIGroups) == 0 && r != "*" && v.knowsResource(r, nil) &&
+				!v.knowsResource(r, []string{gv.Group}) {
+				continue
+			}
+			names = append(names, r)
+		}
+		if len(names) > 0 {
+			out = append(out, fmt.Sprintf("%s: discovery failed, so the objects a rule watches there (%s) are "+
+				"unknown", gv, strings.Join(names, ", ")))
+		}
+	}
+	return out
+}
+
+// notServed names each resource a rule item names that the cluster serves in none of its groups, by a
+// discovery that failed for none of them.
+func (v *clusterView) notServed(item configv1alpha3.ResourceRule) []string {
+	if len(v.hiddenFrom(item)) > 0 {
+		return nil
+	}
+	var out []string
+	for _, r := range item.Resources {
+		if r != "*" && !v.knowsResource(r, item.APIGroups) {
+			out = append(out, r+": the cluster does not serve it, so nothing is watched until its CRD is installed")
+		}
+	}
+	return out
+}
+
 func hasVerb(verbs []string, verb string) bool {
 	for _, v := range verbs {
 		if v == verb {
@@ -142,10 +209,13 @@ func hasVerb(verbs []string, verb string) bool {
 // summary describes the cluster for the report.
 func (v *clusterView) summary() *ClusterSummary {
 	s := &ClusterSummary{Name: v.c.Name, Captured: v.c.Captured}
-	if v.c.Captured {
+	switch {
+	case v.elsewhere != "":
+		s.Note = "read for the KubeProvider and the GitBranch only: " + v.elsewhere
+	case v.c.Captured:
 		s.Note = "what the cluster the dump came from served when the dump was taken; nothing about " +
 			"another cluster, or now, and no object"
-	} else {
+	default:
 		s.Note = "read with your credential, which may read more or less than the KubeProvider's; it holds " +
 			"for the cluster as it is now"
 	}
@@ -292,9 +362,12 @@ func clusterChecks(view *clusterView, r *CheckReport, cfg configuration) []Check
 	owned := CheckResult{Name: "objects another applier owns, which the sweep leaves alone", Status: CheckNotPerformed}
 	beyond := CheckResult{Name: "the objects each rule watches beyond the folder", Status: CheckNotPerformed}
 	first := CheckResult{Name: "an estimate of the first sync", Status: CheckNotPerformed}
-	if view != nil {
+	if view.source() != nil {
 		served = servedCheck(r.Types, view.c.Captured)
+	} else if view != nil {
+		served.Detail = view.elsewhere
 	}
+	first.Detail = r.EstimateWithheld
 	if r.admission != nil {
 		admission = *r.admission
 	}
@@ -385,7 +458,7 @@ func estimateDetail(e *EstimateReport) string {
 		plural(docs(a.Removals), "document"), plural(len(a.Removals), "file"), plural(docs(a.Changes), "document"),
 		plural(len(a.Changes), "file"), plural(len(a.Additions), "object"))
 	if len(e.Incomplete) > 0 {
-		text += fmt.Sprintf("; incomplete: %s could not be listed", plural(len(e.Incomplete), "collection"))
+		text += fmt.Sprintf("; incomplete: %s could not be read", plural(len(e.Incomplete), "collection"))
 	}
 	return text
 }

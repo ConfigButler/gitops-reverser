@@ -147,12 +147,12 @@ func NewTarget(ctx context.Context, opts NewTargetOptions) (*NewTargetReport, er
 		if draft.view, err = newClusterView(opts.Cluster); err != nil {
 			return nil, fmt.Errorf("discovery of %s: %w", opts.Cluster.Name, err)
 		}
-		resolver.cluster = draft.view
 	}
 	first, graph, err := inspect(ctx, draft.checkOptions(opts, draft.render(nil, nil, nil)))
 	if err != nil {
 		return nil, err
 	}
+	resolver.cluster = draft.view.source() // the check read where the KubeProvider's cluster is
 	report := &NewTargetReport{
 		RepoRoot: opts.RepoRoot, Folder: targetFolder(opts.Path), Missing: []string{},
 		SuggestedIgnoredFiles: []SuggestedLine{}, NextSteps: []string{},
@@ -721,7 +721,7 @@ func failedReads(final *CheckReport) []string {
 	}
 	if final.Estimate != nil {
 		for _, e := range final.Estimate.Incomplete {
-			out = append(out, "a list that failed, so the estimate is incomplete: "+e)
+			out = append(out, "a collection that could not be read, so the estimate is incomplete: "+e)
 		}
 	}
 	for _, c := range final.Checks {

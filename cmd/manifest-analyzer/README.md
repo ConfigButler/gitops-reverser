@@ -321,8 +321,13 @@ your credential, which may read more or less than the `KubeProvider`'s. They rea
 - **the live objects of every collection the rules watch,** for an estimate of the first sync.
   The selectors filter them by their live labels, and the planner the operator's resync runs
   decides, scoped as its sweep is. It runs under `Always`, and under the file's mode when that
-  differs: removals and changes by file, additions by object. A list that fails makes the
-  estimate incomplete, and the check fails with 2.
+  differs: removals and changes by file, additions by object. A list that fails, or a failed
+  discovery of a group a rule watches, makes the estimate incomplete, and the check fails with 2.
+
+Name the cluster that holds the `KubeProvider` and the `GitBranch`. With `spec.inCluster`, the rules
+watch that same cluster. With `spec.secretRef`, they watch another one, which these commands do not
+read: the admission is still checked, and the report says why it gives no served types and no
+estimate.
 
 A folder of two ConfigMaps in `kube-public`, against a test cluster that holds neither. Under
 `Always` the first sync removes both documents; the default keeps them. The cluster's own
