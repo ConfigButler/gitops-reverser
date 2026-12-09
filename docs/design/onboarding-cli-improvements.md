@@ -4,8 +4,8 @@
 >
 > Status, 2026-12-09. The next pull requests of
 > [the dependency graph plan](../future/dependency-graph-plan-and-backlog.md): three stacked
-> pull requests, #535 (parts 1 and 2), #536 (part 3a) and part 3b, then one pull request per later
-> part ([order of work](#order-of-work)). The needs it serves are
+> pull requests in all, #535 (parts 1 and 2), #536 (parts 3 and 4: everything offline) and a
+> third for parts 5 and 6 ([order of work](#order-of-work)). The needs it serves are
 > [the onboarding use cases](../future/onboarding-use-cases.md) O1 to O5.
 
 **Help a team choose a folder, create a `GitTarget` and the `WatchRule`s that fill it, and check
@@ -523,10 +523,18 @@ or `unknown`. `scan-folder` keeps its exit codes for the tools that run it.
 
 ## Order of work
 
-Three stacked pull requests carry parts 1 to 3, each reviewable on its own: #535 holds parts 1 and
-2, #536 (part 3a) is stacked on it, and part 3b on #536. Parts 4 to 6 follow, one pull request each.
-Every pull request carries its tests and the documentation of what it ships: its section of
-`cmd/manifest-analyzer/README.md`, which #536 starts with `check`, and the guides it changes.
+Three stacked pull requests carry the whole plan:
+
+| Pull request | Parts | What it needs |
+| --- | --- | --- |
+| #535 | 1 and 2: the design, and a basic offline `check` | the repository |
+| #536, on #535 | 3 and 4: the graph under `check` and `scan-repo`, and `new-target` | the repository |
+| the third, on #536 | 5 and 6: the cluster answers and the estimate, Cobra subcommands and the guided setup | a cluster, a terminal, and the new dependencies (Huh) |
+
+The cut is offline against online: #536 holds everything that reads only the repository, the
+third everything that reads a cluster or asks a person. Every pull request carries its tests and
+the documentation of what it ships: its sections of `cmd/manifest-analyzer/README.md`, which #536
+starts with `check`, and the guides it changes.
 
 1. **Built, #535.** The docs sweep, the use cases and this design.
 2. **Built, #535.** A basic offline `check`, on the scanner alone, as `--mode check` until part 6 brings the
@@ -545,8 +553,8 @@ Every pull request carries its tests and the documentation of what it ships: its
    - tests cover a selector that does not parse, Git labels that differ from what the live object
      may carry, ignore precedence (negations, defaults, inputs, never-ignorable files), an
      unresolved kind, and which exit code wins when several findings apply.
-3. The graph, in two pull requests, since it is the largest part:
-   - **3a, built, #536: `check` asks the graph.** One graph per run, from the repository root.
+3. **#536.** The graph, in two steps:
+   - **3a, built: `check` asks the graph.** One graph per run, from the repository root.
      Coverage of what a kustomize build renders, generated objects included, by the rendered
      namespace and labels; a build that fails stays unknown, with its error. Who applies the
      folder, and the transforms they inject; `--self-url`. The files the builds read outside the
@@ -556,12 +564,13 @@ Every pull request carries its tests and the documentation of what it ships: its
      compare against.
    - **3b: `scan-repo` moves onto the graph.** The graph replaces the scan's own walk
      (`reachedResourceFilesFrom`, the generator parse); discovery lists refusals by file, and a
-     leftover `.gittargetignore`. It changes the JSON a tool outside this repository reads, so it
-     is reviewed on its own, with the golden-file tests as the guard.
-4. `new-target`: the two outcomes, the rules with their scope, the suggestions with their reasons
-   and matches, the rescan, the next steps.
-5. The cluster: `--kubeconfig` and `--api-resources`, served answers, and the estimate.
-6. Cobra subcommands, and the guided setup with Huh over parts 2 to 5.
+     leftover `.gittargetignore`. It changes the JSON a tool outside this repository reads, so the
+     golden-file tests guard it, and the pull request description names every change to it.
+4. **#536.** `new-target`: the two outcomes, the rules with their scope, the suggestions with their
+   reasons and matches, the rescan, the next steps.
+5. **The third pull request.** The cluster: `--kubeconfig` and `--api-resources`, served answers,
+   and the estimate.
+6. **The third pull request.** Cobra subcommands, and the guided setup with Huh over parts 2 to 5.
 
 ## Not in scope
 
