@@ -39,6 +39,10 @@ const (
 	// surface it; the structural fs.FS walk does not currently detect submodules (a nested
 	// .git directory is skipped like any VCS metadata), so this is reserved for that hardening.
 	ForeignSubmodule ForeignKind = "submodule"
+	// ForeignUnlisted is a folder on the way to a generator input that cannot be listed, such as
+	// one with no read permission. What it holds cannot be checked for a link out of the
+	// subtree, so the input is not read. It is refused as a foreign file.
+	ForeignUnlisted ForeignKind = "unlisted"
 )
 
 // ForeignEntry is one filesystem entry under spec.path that matches no recognized role
@@ -395,7 +399,7 @@ func foreignIssueKind(k ForeignKind) IssueKind {
 		return IssueForeignSymlink
 	case ForeignSubmodule:
 		return IssueForeignSubmodule
-	case ForeignFile:
+	case ForeignFile, ForeignUnlisted:
 		return IssueForeignFile
 	default:
 		return IssueForeignFile
@@ -414,6 +418,9 @@ func foreignMessage(f ForeignEntry) string {
 	case ForeignFile:
 		return "foreign file " + f.Path + " is not a managed manifest; remove it or name it in " +
 			IgnoredFilesField
+	case ForeignUnlisted:
+		return "folder " + f.Path + " cannot be listed, so a generator input under it is not read; " +
+			"make it readable"
 	default:
 		return "foreign content " + f.Path + " is not managed; remove it or name it in " + IgnoredFilesField
 	}

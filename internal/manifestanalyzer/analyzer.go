@@ -362,8 +362,8 @@ func collectFilesIgnoring(fsys fs.FS, ignored []string) FolderScan {
 func attachInputsFS(scan *FolderScan, fsys fs.FS) {
 	var refused []ForeignEntry
 	AttachGeneratorInputs(scan, func(p string) ([]byte, bool) {
-		if entry, kind, outside := inputBoundary(fsys, p); outside {
-			refused = append(refused, ForeignEntry{Path: entry, Kind: kind})
+		if entry, outside := inputBoundary(fsys, p); outside {
+			refused = append(refused, entry)
 			return nil, false
 		}
 		content, err := fs.ReadFile(fsys, p)
@@ -377,12 +377,13 @@ func attachInputsFS(scan *FolderScan, fsys fs.FS) {
 // never follows a link, and fs.ReadFile would. A link at the input, or at a folder above it, could
 // lead out of the folder, so the input is refused as that link, as the writer's own scan refuses
 // one (treeView.scanSubtree). An input that is not a regular file, such as a named pipe, is refused
-// before it is opened. A path the tree does not hold is not refused here: reading it fails, and the
-// build reports the missing file.
+// before it is opened. A folder on the way that cannot be listed, such as one with no read
+// permission, hides whether the rest is a link, so the input is refused as that folder. A path the
+// tree does not hold is not refused here: reading it fails, and the build reports the missing file.
 //
 // Each step is read from its folder's listing, which reports a link as a link on any fs.FS, where
 // fs.Stat would follow it.
-func inputBoundary(fsys fs.FS, p string) (string, ForeignKind, bool) {
+func inputBoundary(fsys fs.FS, p string) (ForeignEntry, bool) {
 	parts := strings.Split(filepathToSlash(p), "/")
 	for i, name := range parts {
 		parent := "."
@@ -391,22 +392,24 @@ func inputBoundary(fsys fs.FS, p string) (string, ForeignKind, bool) {
 		}
 		entries, err := fs.ReadDir(fsys, parent)
 		if err != nil {
-			return "", "", false
+			return ForeignEntry{Path: parent, Kind: ForeignUnlisted}, true
 		}
 		at := slices.IndexFunc(entries, func(e fs.DirEntry) bool { return e.Name() == name })
 		if at < 0 {
-			return "", "", false
+			return ForeignEntry{}, false
 		}
 		here := strings.Join(parts[:i+1], "/")
 		mode := entries[at].Type()
 		switch {
 		case mode&fs.ModeSymlink != 0:
-			return here, ForeignSymlink, true
+			return ForeignEntry{Path: here, Kind: ForeignSymlink}, true
 		case i == len(parts)-1 && !mode.IsRegular():
-			return here, ForeignFile, true
+			return ForeignEntry{Path: here, Kind: ForeignFile}, true
+		case i < len(parts)-1 && !mode.IsDir():
+			return ForeignEntry{}, false // a file where a folder should be: reading fails, and the build says so
 		}
 	}
-	return "", "", false
+	return ForeignEntry{}, false
 }
 
 // refuseInputs records the inputs the scan would not read as the foreign entries they are, each

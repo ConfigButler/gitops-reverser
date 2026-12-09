@@ -120,3 +120,26 @@ func TestCollectFiles_AGeneratorInputThatIsAPipeIsNeverOpened(t *testing.T) {
 	root := seedBoundaryCase(t, tc)
 	assertBoundary(t, tc, collectFilesIgnoring(os.DirFS(root), tc.ignored))
 }
+
+// A folder on the way that the scan may enter but not list hides whether the input is a link out of
+// the folder, so the input is refused as that folder and never opened.
+func TestCollectFiles_AGeneratorInputUnderAFolderThatCannotBeListedIsNeverOpened(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root lists every folder")
+	}
+	tc := boundaryCase{
+		input: "docs/guide.md", ignored: []string{"docs/"},
+		seed: func(t *testing.T, root, outside string) {
+			docs := filepath.Join(root, "docs")
+			require.NoError(t, os.Mkdir(docs, 0o750))
+			require.NoError(t, os.Symlink(filepath.Join(outside, "secret.md"), filepath.Join(docs, "guide.md")))
+			require.NoError(t, os.Chmod(docs, 0o100)) // enter, but not list
+			t.Cleanup(func() { _ = os.Chmod(docs, 0o750) })
+		},
+		foreign: []ForeignEntry{{Path: "docs", Kind: ForeignUnlisted}},
+	}
+	root := seedBoundaryCase(t, tc)
+	scan := collectFilesIgnoring(os.DirFS(root), tc.ignored)
+	assertBoundary(t, tc, scan)
+	assert.Empty(t, scan.InputFiles, "the input is not read")
+}
