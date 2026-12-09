@@ -64,6 +64,23 @@ operator today decide what onboarding has to do for it.
    resources (`configmaps`); a manifest names a kind (`ConfigMap`). The plural of a custom type is
    the cluster's, or its CRD's, to say.
 
+### When keeping in sync is the best way
+
+`Always` is the best way to hold a folder when four things are true. The CLI presents it as the
+best way when they are, and says which is missing when they are not:
+
+| Circumstance | How the CLI knows |
+| --- | --- |
+| The folder can be a full mirror: a plain folder, or a kustomize folder whose build renders every manifest it holds | Discovery |
+| Every manifest is covered by a rule, and every kind in it has a resource name | `check`: no uncovered manifest, no unresolved kind |
+| The first sync has been seen, and its removals are expected | The preview, with `--kubeconfig`; otherwise not known, and the CLI names the preview branch as the other way to see it |
+| Nothing in the folder is kept by hand in Git alone | Only the team knows: the CLI asks |
+
+The API default of `spec.prune.mode` stays `OnEvent` (decided 2026-12-09). The advice belongs
+where a person chooses, with its circumstances and its risk in front of them; a `GitTarget`
+written by hand, or by a tool that never showed them, stays on the answer that removes nothing by
+inference. Switching later is one field.
+
 Not changed here, and worth deciding on its own: whether the operator should report a manifest no
 rule covers, as it reports retained documents in `status.retention`. Deleting one is not proposed:
 it would turn a narrowed rule into a deleted folder, which is the failure the deletion policy
@@ -92,13 +109,20 @@ The API is where you edit; Git follows it.
 ? KubeProvider the platform team gave you (namespace/name): gitops-reverser/local
 
   Keeping the folder in sync with the cluster
-  Advised: the folder then holds exactly what runs. A manifest whose object is deleted is removed,
-  and so is one whose object the cluster does not have when GitOps Reverser starts.
-  Take care: the first commit removes every manifest the cluster does not account for, such as
-  one Flux has not applied yet. Removed files stay in Git's history.
-  This run cannot see the cluster. To see that commit first, run check with --kubeconfig, or
-  point a first GitTarget at a branch nothing deploys (team onboarding: adopt a repository safely).
-? Keep apps/shop fully in sync with the cluster? (Y/n)
+  The best way to hold a folder, when it fits: the folder then holds exactly what runs. A
+  manifest whose object is deleted is removed, and so is one whose object the cluster does not
+  have when GitOps Reverser starts. The first commit removes every manifest the cluster does not
+  account for, such as one Flux has not applied yet. Removed files stay in Git's history.
+
+    [x] apps/shop is a plain folder: it can be a full mirror
+    [x] every manifest in it is covered by the WatchRule
+    [ ] the first sync has been seen: this run cannot see the cluster. Run check with
+        --kubeconfig, or point a first GitTarget at a branch nothing deploys
+    [?] nothing in it is kept by hand: only you know
+
+  Until every box is checked, keep the default, which removes nothing by inference, and switch
+  spec.prune.mode to Always once they are.
+? Keep apps/shop fully in sync with the cluster? (y/N)
 
   2 suggestions for files GitOps Reverser cannot manage, with no reader in this repository:
 ? Leave /scripts/ alone? Matches scripts/deploy.sh, scripts/seed.sh, and files added later. (Y/n)
@@ -110,20 +134,23 @@ The API is where you edit; Git follows it.
 
 Wrote ./shop-onboarding.yaml. The same setup as one command:
   manifest-analyzer --mode new-target --path apps/shop --name shop --namespace team-a \
-    --branch platform/main --provider gitops-reverser/local --prune Always \
+    --branch platform/main --provider gitops-reverser/local \
     --suggest=false --ignore /scripts/ --ignore /values-dev.yaml ~/src/team-repo
 Next: manifest-analyzer --mode check --gittarget ./shop-onboarding.yaml ~/src/team-repo
 ```
 
 The rules it keeps:
 
-- **The advice, at the question.** The direction and the advice to keep the folder in sync are
-  stated where pruning is chosen, with what it removes and how to see that first. With
-  `--kubeconfig`, the explanation carries the preview's counts instead: "the first commit removes
-  3 manifests and adds 5", and the files on request.
-- **Recommended, and chosen by a person.** Keeping the folder in sync is the recommended answer, so Enter
-  chooses it. `--yes`, which accepts every default without a person reading, never does: it
-  takes `spec.prune.mode` from `--prune`, and without it leaves the field out.
+- **The advice, at the question, with its circumstances.** The direction and the advice to keep
+  the folder in sync are stated where pruning is chosen: what it removes, and the four
+  circumstances ([when keeping in sync is the best way](#when-keeping-in-sync-is-the-best-way)),
+  each checked, missing or unknown. With `--kubeconfig`, the first-sync line carries the preview's
+  counts: "the first commit removes 3 manifests and adds 5", and the files on request.
+- **Recommended only where it fits.** Enter chooses `Always` only when every circumstance the CLI
+  can check holds and the person confirms the one it cannot; otherwise Enter keeps the default,
+  and the text says what is missing. `--yes`, which accepts every default without a person
+  reading, never chooses `Always`: it takes `spec.prune.mode` from `--prune`, and without it
+  leaves the field out.
 - **Scriptable.** Every question has a flag, the conversation ends by printing the command that
   gives the same answers, and without a terminal on stdin there is no conversation: the mode
   behaves as `new-target`, and a missing answer is an error naming its flag.
@@ -167,7 +194,8 @@ The handoff is the one [team onboarding](../team-onboarding.md#5-team-choose-the
 the platform team supplies the `GitBranch` and the `KubeProvider`, the team chooses the name and
 the folder. The CLI requires those inputs and invents none of them. `--prune` is the team's
 choice; without it the field is left out, the default, `OnEvent`, applies, and a comment in the
-output gives the advice to keep the folder in sync and what it removes. `--ignore LINE` adds a line
+output lists the circumstances under which `Always` is the better choice, as far as the
+repository shows them. `--ignore LINE` adds a line
 of the team's own; `--suggest=false` leaves the suggestions out, so a script can name exactly the
 lines it wants.
 
@@ -279,7 +307,10 @@ the file. It prints, in order:
    `GitTarget` with no `WatchRule` in the file lists every manifest, and says so.
 3. **The folder checks:** "Folder checks pass with these patterns for this checkout", or each
    remaining refusal with its file and its fix.
-4. **What remains:** the uncertainty from discovery for this folder, and the checks only the
+4. **Keeping in sync:** the four circumstances, each checked, missing or unknown, whatever
+   `spec.prune.mode` the file sets. A file that sets `Always` while one is missing gets a warning
+   naming it.
+5. **What remains:** the uncertainty from discovery for this folder, and the checks only the
    cluster makes, such as whether a watched object is already declared in an excluded file.
 
 With `--kubeconfig`, `check` also previews the first resync (O5). It reads the cluster's discovery
@@ -356,8 +387,5 @@ One pull request, one commit per part, each with its tests:
 - Should the operator report a manifest no rule covers in a `GitTarget` with `spec.prune.mode:
   Always`, as it reports retained documents? Reporting fits the direction; deleting does not (see
   above).
-- Should the API default of `spec.prune.mode` stay `OnEvent`? The proposal keeps it: the advice is
-  given where a person chooses, with its risk, while a `GitTarget` written by hand, or by a tool
-  that never read the advice, stays on the answer that removes nothing by inference.
 - Should `check` take a file of several `GitTarget`s and check each, so one command checks a whole
   rollout?

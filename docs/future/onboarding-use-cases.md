@@ -23,10 +23,18 @@ Neither should have to apply something to a cluster to learn whether it would wo
 - **Git and the cluster share the folder.** Mirrored objects sit beside files the team keeps by
   hand, and a removal is mirrored only when the operator sees it happen.
 
-GitOps Reverser advises the first. The Kubernetes API is where changes are made, and Git follows it
-completely: that is why keeping the folder fully in sync, pruning included, is the advice. It is
-also why the advice needs care. Switched on carelessly, pruning removes files a team still wanted:
-every manifest whose object the cluster does not have, in the first commit.
+GitOps Reverser advises the first, where it fits. The Kubernetes API is where changes are made,
+and Git follows it completely: that is why keeping the folder fully in sync, pruning included, is
+the best way to hold a folder. It is also why the advice needs care. Switched on carelessly,
+pruning removes files a team still wanted: every manifest whose object the cluster does not have,
+in the first commit. It is the best way when:
+
+- the folder can mirror the cluster in full, which a plain folder of manifests always can;
+- everything the folder holds is something GitOps Reverser watches;
+- the team has seen what the first sync will do, and expects it;
+- nothing in the folder is kept by hand in Git alone.
+
+Until then, the safe default stays: nothing is removed on a guess, only when a removal is seen.
 
 A team chooses one per folder. The tool tells it about the direction and the advice where the
 choice is made, says which folders fit the first, and makes the consequences of the choice visible
