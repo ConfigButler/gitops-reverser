@@ -408,21 +408,27 @@ func TestCheck_AnotherVersionOfAServedKindIsNotServed(t *testing.T) {
 	assert.Equal(t, ExitFailed, r.ExitCode)
 }
 
-// A generated ConfigMap whose live data differs from what its generator renders is a change: the
-// resync writes the live data back into the generator's inputs.
+// A generated ConfigMap whose live data differs from what its generator renders is a change, in the
+// file the writer would write it back into; one the writer refuses to write back, a binaryData key
+// it has no input file for, is a skip with the reason; one that matches is nothing.
 func TestCheck_AGeneratedConfigMapThatDiffersIsAChange(t *testing.T) {
 	root := repoWith(t, map[string]string{
 		"apps/shop/kustomization.yaml": "generatorOptions:\n  disableNameSuffixHash: true\nconfigMapGenerator:\n" +
 			"  - name: settings\n    namespace: team-a\n    literals: [k=old]\n  - name: same\n    namespace: team-a\n" +
-			"    literals: [k=v]\n",
+			"    literals: [k=v]\n  - name: binary\n    namespace: team-a\n    literals: [k=v]\n",
 	})
+	binary := object("v1", "ConfigMap", "team-a", "binary", nil, map[string]any{"k": "v"})
+	binary.Object["binaryData"] = map[string]any{"logo": "AAE="}
 	cluster, _ := liveCluster(t, standardDiscovery(),
 		object("v1", "ConfigMap", "team-a", "settings", nil, map[string]any{"k": "new"}),
-		object("v1", "ConfigMap", "team-a", "same", nil, map[string]any{"k": "v"}))
+		object("v1", "ConfigMap", "team-a", "same", nil, map[string]any{"k": "v"}), binary)
 	r := check(t, root, localTarget()+watchRuleYAML(configMapRule), onCluster(cluster))
 	require.NotNil(t, r.Estimate)
+	always := r.Estimate.Estimates[0]
 	assert.Equal(t, []FileEstimate{{Path: "kustomization.yaml",
-		Documents: []string{"ConfigMap team-a/settings (its generator's inputs)"}}}, r.Estimate.Estimates[0].Changes)
+		Documents: []string{"ConfigMap team-a/settings (its generator's inputs)"}}}, always.Changes)
+	require.Len(t, always.Skipped, 1, "the writer refuses a binaryData change: %+v", always.Skipped)
+	assert.Contains(t, always.Skipped[0].Documents[0], "binaryData changed")
 }
 
 // The cluster may refuse a GitTarget whose folder is not in the checkout yet: the admission runs

@@ -8,7 +8,6 @@ import (
 	"sort"
 	"strings"
 
-	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
@@ -131,11 +130,12 @@ func estimate(ctx context.Context, in estimateInput) *EstimateReport {
 	if mode := in.target.EffectivePruneMode(); mode != configv1alpha3.PruneAlways {
 		modes = append(modes, mode)
 	}
-	generated := in.generatorChanges(desired)
+	generated, refused := in.generatorWrites(store, desired)
 	for _, mode := range modes {
 		plan := manifestanalyzer.BuildScopedPlan(store, in.scan.YAMLFiles, desired, planPolicy(mode), inScope)
 		e := summarizePlan(plan, mode)
 		e.Changes = mergeFiles(e.Changes, generated)
+		e.Skipped = mergeFiles(e.Skipped, refused)
 		e.Status = status
 		report.Estimates = append(report.Estimates, e)
 	}
@@ -197,50 +197,56 @@ func (in estimateInput) undecided(obj *unstructured.Unstructured) string {
 		owner.Kind, qualified(owner.Namespace, owner.Name))
 }
 
-// generatorChanges are the generated objects whose live data differs from what their generator
-// renders: the resync writes the live data back into the generator's inputs, which the planner does
-// not plan. They are listed under the kustomization that declares the generator.
-func (in estimateInput) generatorChanges(desired []manifestanalyzer.DesiredResource) []FileEstimate {
-	live := map[string]*unstructured.Unstructured{}
+// generatorWrites plans, as the writer does (writeGenerated in internal/git), the write of every
+// desired object a configMapGenerator of the folder renders into that generator's inputs, which the
+// planner does not plan: the files it rewrites are changes, and a write the writer refuses is a skip
+// with its reason. An object its generator already renders as it lives plans nothing.
+func (in estimateInput) generatorWrites(store *manifestanalyzer.ManifestStore,
+	desired []manifestanalyzer.DesiredResource,
+) ([]FileEstimate, []FileEstimate) {
+	tree := manifestanalyzer.GeneratorTree{Read: in.readScanned()}
+	changes, skipped := map[string][]string{}, map[string][]string{}
 	for _, d := range desired {
-		live[liveKey(d.Resource.Group, d.Object.GetKind(), d.Object.GetNamespace(), d.Object.GetName())] = d.Object
-	}
-	changed := map[string][]string{}
-	for _, o := range in.graph.rendered {
-		if o.ev.GeneratedBy.ConfiguredIn == "" || o.ev.Object == nil {
-			continue
+		for _, gen := range store.GeneratedObjectsFor(d.Object) {
+			name := fmt.Sprintf("%s %s (its generator's inputs)", d.Object.GetKind(),
+				qualified(d.Object.GetNamespace(), d.Object.GetName()))
+			want := manifestreport.Project(d.Object)
+			for _, field := range []string{"data", "binaryData"} {
+				if m, found, _ := unstructured.NestedMap(want.Object, field); found && len(m) == 0 {
+					unstructured.RemoveNestedField(want.Object, field)
+				}
+			}
+			if len(manifestanalyzer.RenderTokenDivergences(gen.Rendered.Object, want.Object)) > 0 {
+				skipped[gen.GeneratedIn] = append(skipped[gen.GeneratedIn], name+": a substituted token would "+
+					"be written back over its variable")
+				continue
+			}
+			writes, err := manifestanalyzer.PlanGeneratedWrite(gen, want, tree)
+			if err != nil {
+				skipped[gen.GeneratedIn] = append(skipped[gen.GeneratedIn], fmt.Sprintf("%s: %v", name, err))
+				continue
+			}
+			for _, w := range writes {
+				changes[w.Path] = append(changes[w.Path], name)
+			}
 		}
-		obj := o.ev.Object
-		group := obj.GroupVersionKind().Group
-		current := live[liveKey(group, obj.GetKind(), obj.GetNamespace(), obj.GetName())]
-		if current == nil || sameGeneratedData(obj, current) {
-			continue
-		}
-		file := relativeTo(in.graph.folder, o.ev.GeneratedBy.ConfiguredIn)
-		changed[file] = append(changed[file], fmt.Sprintf("%s %s (its generator's inputs)", obj.GetKind(),
-			qualified(obj.GetNamespace(), obj.GetName())))
 	}
-	return byFile(changed)
+	return byFile(changes), byFile(skipped)
 }
 
-// sameGeneratedData reports whether a generated object and its live object hold the same data.
-func sameGeneratedData(rendered, current *unstructured.Unstructured) bool {
-	for _, field := range []string{"data", "binaryData"} {
-		a, _, _ := unstructured.NestedFieldNoCopy(rendered.Object, field)
-		b, _, _ := unstructured.NestedFieldNoCopy(current.Object, field)
-		if !equality.Semantic.DeepEqual(emptyToNil(a), emptyToNil(b)) {
-			return false
-		}
+// readScanned reads a file of the folder's scan, by its path relative to the folder.
+func (in estimateInput) readScanned() func(string) ([]byte, bool) {
+	content := map[string][]byte{}
+	for _, f := range in.scan.YAMLFiles {
+		content[f.Path] = f.Content
 	}
-	return true
-}
-
-// emptyToNil reads an empty map as no map.
-func emptyToNil(v any) any {
-	if m, ok := v.(map[string]any); ok && len(m) == 0 {
-		return nil
+	for _, f := range in.scan.InputFiles {
+		content[f.Path] = f.Content
 	}
-	return v
+	return func(p string) ([]byte, bool) {
+		c, ok := content[p]
+		return c, ok
+	}
 }
 
 // mergeFiles merges two lists of files, by path.
