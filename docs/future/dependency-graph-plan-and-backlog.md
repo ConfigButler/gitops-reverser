@@ -1,7 +1,7 @@
 # The dependency graph: next pull request, and backlog
 
-Status, 2026-12-08. The dependency graph ([internal/depgraph](../../internal/depgraph/graph.go))
-decides, on the write path, what a change reaches. Steps 0 to 9 are built
+Status, 2026-12-09. The dependency graph ([internal/depgraph](../../internal/depgraph/graph.go))
+decides, on the write path, what a change reaches. Steps 0 to 9 are on main
 (#523, #529, #530, #532, #533). Step 9 makes a file a `configMapGenerator` reads a
 [generator input](../spec/gittarget-folder-rule.md#generator-inputs), read whatever the ignore
 patterns say.
@@ -14,7 +14,16 @@ The order of what follows: safe adoption, then refusals a team can fix from thei
 evidence from real repositories, and Helm last. Fully
 reversing Helm, writing a live change back through a chart or its values, is not expected soon.
 
-## Recommended next pull request: prove adoption on repository examples
+## Next pull requests: the onboarding CLI
+
+The operator now reads a folder through the graph, and the onboarding CLI does not: it drafts no
+`GitTarget`, and walks kustomizations on its own. [The onboarding CLI design](../design/onboarding-cli-improvements.md)
+serves [the onboarding use cases](onboarding-use-cases.md): find a folder, create a `GitTarget` with
+exclusions to review, and check it before applying. It is also the tool the check below runs. #535
+shipped its first step, an offline check of a `GitTarget` and its `WatchRule`s; the graph, the
+generated configuration, the cluster and the guided setup follow, one pull request each.
+
+## Then: prove adoption on repository examples
 
 Run the onboarding scan and the write path over the
 [Argo CD](../../test/fixtures/layout-corpus/specific-examples/homelab-argocd/README.md) and
@@ -168,7 +177,7 @@ Each item moves toward Helm one step, and each is its own decision.
 - **`planCandidate` has no production caller.** Move it to the tests that use it.
 - **The onboarding scan** (`reachedResourceFilesFrom` in
   [scan_repo.go](../../internal/manifestanalyzer/scan_repo.go)) still walks kustomizations on its
-  own.
+  own: part of [the onboarding CLI](../design/onboarding-cli-improvements.md).
 
 ### Directions
 

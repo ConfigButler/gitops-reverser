@@ -286,6 +286,17 @@ func projectReport(store *ManifestStore, yamlFiles []manifestedit.FileContent, n
 	}
 }
 
+// CollectFolder walks the folder fsys as the writer does, with ignored as its spec.ignoredFiles
+// (after the default patterns): the scan BuildStoreFromScan and Accept take. It is the same walk
+// ScanDir runs, with the folder's own lines.
+func CollectFolder(fsys fs.FS, ignored []string) FolderScan {
+	return collectFilesIgnoring(fsys, ignored)
+}
+
+// FindChartsFS finds the Helm charts of the folder fsys, as the folder walk does: the set
+// ClassifyEntryIn decides chart files by.
+func FindChartsFS(fsys fs.FS) *ChartSet { return findChartsFS(fsys) }
+
 // collectFiles walks fsys into a FolderScan with nothing ignored.
 func collectFiles(fsys fs.FS) FolderScan { return collectFilesIgnoring(fsys, nil) }
 

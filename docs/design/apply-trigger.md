@@ -298,7 +298,7 @@ deletes its file the applier leaves it on the cluster, and a later resync writes
   that comes due before stays pending.
 - **The folder exists before it is applied.** A resync of a `GitTarget` that names a trigger, into
   a folder the branch does not hold yet, commits the folder's bootstrap files (`README.md`,
-  `.gittargetignore`, and `.sops.yaml` with encryption) even when it has no object to write. Argo CD
+  and `.sops.yaml` with encryption) even when it has no object to write. Argo CD
   retries a sync of a missing path for minutes, and Flux fails it; the bootstrap files are never
   deleted, so the folder outlives its last resource.
 - **An empty tip asks nothing.** When the remote does not carry the branch, nothing is sent, and the

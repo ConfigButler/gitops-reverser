@@ -249,7 +249,7 @@ candidate for removal. No projection is needed, because the question is asked of
 files rather than of collections.
 
 This is the right layer for it. Deciding what may be removed from Git already
-lives on the Git side, along with the acceptance gate, `.gittargetignore`, and
+lives on the Git side, along with the acceptance gate, `spec.ignoredFiles`, and
 the retention policy. The watch layer's whole contribution is a complete desired
 set plus an assertion that the set is authoritative.
 

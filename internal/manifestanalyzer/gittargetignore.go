@@ -319,6 +319,75 @@ func (m *IgnoreMatcher) Describe(path string, isDir bool) string {
 	return ""
 }
 
+// IgnoreLine is one line of a folder's matcher, in the order Match reads them: the default patterns
+// first, then each active spec.ignoredFiles entry (ActiveIgnoreEntry).
+type IgnoreLine struct {
+	// Pattern is the line as the matcher holds it, trimmed.
+	Pattern string
+	// Default says the line is one of DefaultIgnoredFiles.
+	Default bool
+}
+
+// Lines returns the matcher's lines, in order. A nil matcher has none.
+func (m *IgnoreMatcher) Lines() []IgnoreLine {
+	if m == nil {
+		return nil
+	}
+	out := make([]IgnoreLine, len(m.raw))
+	for i, raw := range m.raw {
+		out[i] = IgnoreLine{Pattern: raw, Default: i < m.defaults}
+	}
+	return out
+}
+
+// PatternVerdict is what the lines alone decide for path: the index into Lines of the last line
+// that matches it, and whether that line ignores it (true) or takes it back with "!" (false). It is
+// -1 when no line matches. It does not apply the exemptions Match does: an operator file or a
+// generator input can have a verdict that ignores it, and is still never ignored. That difference
+// is what lets a report say a line matched a file and ignored nothing.
+func (m *IgnoreMatcher) PatternVerdict(path string, isDir bool) (int, bool) {
+	if m == nil {
+		return -1, false
+	}
+	parts := strings.Split(path, "/")
+	for i := len(m.patterns) - 1; i >= 0; i-- {
+		switch m.patterns[i].Match(parts, isDir) {
+		case gitignore.Exclude:
+			return i, true
+		case gitignore.Include:
+			return i, false
+		case gitignore.NoMatch:
+		}
+	}
+	return -1, false
+}
+
+// LineMatches reports whether line i of Lines matches path, as an ignoring line or as a "!" line.
+func (m *IgnoreMatcher) LineMatches(i int, path string, isDir bool) bool {
+	if m == nil || i < 0 || i >= len(m.patterns) {
+		return false
+	}
+	return m.patterns[i].Match(strings.Split(path, "/"), isDir) != gitignore.NoMatch
+}
+
+// NeverIgnored reports a file no pattern ignores, whatever the lines say: the operator's own files
+// and the kustomize build directives, matched by basename.
+func NeverIgnored(path string) bool { return isRecognizedArtifact(path) }
+
+// ActiveIgnoreEntry is the line a spec.ignoredFiles entry becomes, trimmed, and false for a blank
+// entry or a comment, which ParseIgnorePatterns skips.
+func ActiveIgnoreEntry(entry string) (string, bool) {
+	trimmed := strings.TrimSpace(entry)
+	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+		return "", false
+	}
+	return trimmed, true
+}
+
+// IsCatastrophicIgnorePattern reports whether an active line is one the denylist refuses: a pattern
+// that matches every file or every manifest. The GitTarget schema refuses the same lines.
+func IsCatastrophicIgnorePattern(line string) bool { return isCatastrophicIgnorePattern(line) }
+
 // isCatastrophicIgnorePattern reports whether a pattern is in the tiny parse-time denylist
 // of whole-space patterns that would shadow essentially every managed write path (§4.3). It
 // is deliberately NOT a collision prover — proving the general case is infeasible because
@@ -347,8 +416,8 @@ func ParseIgnorePatterns(entries []string) (*IgnoreMatcher, []AcceptanceIssue) {
 	}
 	var issues []AcceptanceIssue
 	for _, entry := range entries {
-		trimmed := strings.TrimSpace(entry)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+		trimmed, active := ActiveIgnoreEntry(entry)
+		if !active {
 			continue
 		}
 		if isCatastrophicIgnorePattern(trimmed) {

@@ -86,6 +86,18 @@ func FolderScanPlanPolicy() Policy {
 	return Policy{Sweep: SweepDropOrphans}
 }
 
+// FolderScanPolicy is the structure-only adoption gate of a folder scan (scan-folder, and
+// pkg/manifestanalyzer's ScanFolder): the writer's allowlist, no followability lookup, and the
+// folder plan policy. The allowlist is the writer's, not the analyze mode's DefaultAllowlist: the
+// operator writes a .sops.yaml into every folder it encrypts, and a scan that refused that file
+// would refuse a folder the operator accepts.
+func FolderScanPolicy() ScanPolicy {
+	return ScanPolicy{
+		Acceptance: AcceptancePolicy{Allowlist: WriterAllowlist()},
+		Plan:       FolderScanPlanPolicy(),
+	}
+}
+
 // ScanResult is the dry-run outcome: the built store, the acceptance decision, and
 // the full plan. It carries everything needed to render the human, JSON, and status
 // views without recomputation.

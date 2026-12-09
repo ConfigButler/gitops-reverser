@@ -308,8 +308,8 @@ simulated repo root in `11-repo-per-environment` is refused for carrying a
 `.gitignore`. Real repository roots always carry `.gitignore`, `README.md`, and
 `LICENSE`.
 
-The refusal message already names the remedy (`.gittargetignore`). Onboarding
-should **propose** that file rather than report a refusal, and an Argo CD
+The refusal message already names the remedy (`spec.ignoredFiles`). Onboarding
+should **propose** those lines rather than report a refusal, and an Argo CD
 interpreter can seed it from `directory.exclude`. This is a report-quality bug,
 not a boundary question.
 

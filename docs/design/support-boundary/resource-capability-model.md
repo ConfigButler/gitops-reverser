@@ -190,7 +190,7 @@ incrementally.
 
 - **Not a plugin API.** A compiled-in table of three or four classifiers. If
   users need to describe their own CRDs, the escape hatch is the existing
-  `.gittargetignore`, not a DSL.
+  `spec.ignoredFiles`, not a DSL.
 - **Not a decryption interface.** No knob asks for a key. `opaque` is terminal.
 - **Not controller emulation.** The registry never unseals, fetches, or renders.
 - **Not a fifth knob.** If a kind seems to need one, check first whether the fact

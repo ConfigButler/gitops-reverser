@@ -11,8 +11,9 @@
 //	manifest-analyzer [flags] <dir>
 //	manifest-analyzer --mode scan-repo [flags] <repo-root>
 //	manifest-analyzer --mode discovery [flags]
+//	manifest-analyzer --mode check --gittarget FILE [--ignore LINE]... [--strict] <repo-root>
 //
-//	--mode   analyze|scan-folder|scan-repo|discovery  what to produce (default analyze)
+//	--mode   analyze|scan-folder|scan-repo|check|discovery  what to produce (default analyze)
 //	                                 analyze:     the structural report (files, GVK inventory)
 //	                                 scan-folder: may THIS folder become a GitTarget? The
 //	                                              adoption dry-run (acceptance + plan), the
@@ -22,16 +23,30 @@
 //	                                              candidate. Report-only: --policy is not
 //	                                              applied (the repo-level refuse gate is
 //	                                              deferred)
+//	                                 check:       does the GitTarget and WatchRules in FILE work
+//	                                              for this repository? Offline: each file's
+//	                                              answer under the ignore lines, each
+//	                                              manifest's coverage, the folder checks, and
+//	                                              what only the cluster can tell
 //	                                 discovery:   raw Kubernetes API discovery dump
 //	--format text|json|yaml
-//	                       output format (default text). yaml is the KRM report modes only
-//	                       (scan-folder, scan-repo): it is the same document as json, in the
-//	                       serialization a human can read and commit
+//	                       output format (default text). yaml is the report modes only
+//	                       (scan-folder, scan-repo, check): it is the same document as json,
+//	                       in the serialization a human can read and commit
+//	--gittarget FILE       check: the file the team will apply, one GitTarget and the
+//	                       WatchRules that name it
+//	--ignore LINE          check: a spec.ignoredFiles line to try after the file's own;
+//	                       repeatable
+//	--strict               check: also fail (exit 1) on an unknown kind, or a manifest
+//	                       outside every rule or of unknown coverage
 //	--version              print the release and the report apiVersion, then exit
 //	--policy report|refuse
 //	                       report: always exit 0 (analysis only)
 //	                       refuse: exit 1 when the folder would be refused
 //	                               (analyze: any acceptance issue; scan-folder: not accepted)
+//	                       check has its own exit codes: 2 for a configuration the API
+//	                       server or the operator refuses, 1 for a refusal in the folder
+//	                       checks (or a --strict finding), the highest winning
 //
 // The tool is structure-only and needs no cluster: it reports duplicate
 // identities, KRM vs. non-KRM classification, multi-document files, and the
@@ -61,8 +76,8 @@ import (
 // Process exit codes.
 const (
 	exitOK      = 0 // success
-	exitRefused = 1 // acceptance issues found under --policy refuse
-	exitUsage   = 2 // usage or I/O error
+	exitRefused = 1 // acceptance issues found under --policy refuse; check: a folder refusal
+	exitUsage   = 2 // usage or I/O error; check: a configuration error
 )
 
 type discoveryClient interface {
@@ -94,8 +109,8 @@ func runWithDiscoveryClientFactory(
 ) int {
 	fs := flag.NewFlagSet("manifest-analyzer", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	mode := fs.String("mode", "analyze", "what to produce: analyze|scan-folder|scan-repo|discovery")
-	format := fs.String("format", "text", "output format: text|json|yaml (yaml: scan-folder/scan-repo only)")
+	mode := fs.String("mode", "analyze", "what to produce: analyze|scan-folder|scan-repo|check|discovery")
+	format := fs.String("format", "text", "output format: text|json|yaml (yaml: scan-folder/scan-repo/check only)")
 	policy := fs.String("policy", "report", "adoption policy: report|refuse (scan-repo is report-only)")
 	kubeconfig := fs.String(
 		"kubeconfig",
@@ -104,10 +119,22 @@ func runWithDiscoveryClientFactory(
 	)
 	contextName := fs.String("context", "", "kubeconfig context for --mode discovery")
 	showVersion := fs.Bool("version", false, "print the release and the report apiVersion, then exit")
+	gitTarget := fs.String("gittarget", "", "check: the file holding the GitTarget and its WatchRules")
+	var ignoreLines []string
+	fs.Func("ignore", "check: a spec.ignoredFiles line to try after the file's own (repeatable)",
+		func(line string) error {
+			ignoreLines = append(ignoreLines, line)
+			return nil
+		})
+	strict := fs.Bool("strict", false, "check: fail on an unknown kind, or a manifest outside every rule")
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, "usage: manifest-analyzer [flags] <dir>")
 		fmt.Fprintln(stderr, "       manifest-analyzer --version")
 		fmt.Fprintln(stderr, "       manifest-analyzer --mode scan-repo [flags] <repo-root>")
+		fmt.Fprintln(
+			stderr,
+			"       manifest-analyzer --mode check --gittarget FILE [--ignore LINE]... [--strict] <repo-root>",
+		)
 		fmt.Fprintln(stderr, "       manifest-analyzer --mode discovery [flags]")
 		fs.PrintDefaults()
 	}
@@ -119,7 +146,7 @@ func runWithDiscoveryClientFactory(
 		printVersion(stdout)
 		return exitOK
 	}
-	if !validChoices(*mode, *format, *policy, stderr) {
+	if !validChoices(*mode, *format, *policy, stderr) || !validModeFlags(fs, *mode, *gitTarget, stderr) {
 		return exitUsage
 	}
 	if *mode == "discovery" {
@@ -135,7 +162,37 @@ func runWithDiscoveryClientFactory(
 		fs.Usage()
 		return exitUsage
 	}
+	if *mode == "check" {
+		return runCheck(checkArgs{
+			repoRoot: fs.Arg(0), configPath: *gitTarget, ignore: ignoreLines, strict: *strict, format: *format,
+		}, stdout, stderr)
+	}
 	return runDirMode(*mode, fs.Arg(0), *format, *policy, stdout, stderr)
+}
+
+// validModeFlags refuses a flag the mode does not read, and a check without its file, so a flag is
+// never silently ignored.
+func validModeFlags(fs *flag.FlagSet, mode, gitTarget string, stderr io.Writer) bool {
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	if mode != "check" {
+		for _, name := range []string{"gittarget", "ignore", "strict"} {
+			if set[name] {
+				fmt.Fprintf(stderr, "error: --%s is only available for --mode check\n", name)
+				return false
+			}
+		}
+		return true
+	}
+	if set["policy"] {
+		fmt.Fprintln(stderr, "error: --policy does not apply to --mode check, which has its own exit codes")
+		return false
+	}
+	if gitTarget == "" {
+		fmt.Fprintln(stderr, "error: --mode check needs --gittarget FILE")
+		return false
+	}
+	return true
 }
 
 // printVersion answers both version questions in one exec: which release this binary is,
@@ -156,13 +213,13 @@ func printVersion(stdout io.Writer) {
 func validChoices(mode, format, policy string, stderr io.Writer) bool {
 	switch {
 	case !knownMode(mode):
-		fmt.Fprintf(stderr, "error: unknown mode %q (want analyze|scan-folder|scan-repo|discovery)\n", mode)
+		fmt.Fprintf(stderr, "error: unknown mode %q (want analyze|scan-folder|scan-repo|check|discovery)\n", mode)
 	case format != "text" && format != "json" && format != "yaml":
 		fmt.Fprintf(stderr, "error: unknown format %q (want text|json|yaml)\n", format)
 	case format == "yaml" && !reportsKRM(mode):
-		// yaml serializes the KRM report. The other modes render the engine's own
+		// yaml serializes a report. The other modes render the engine's own
 		// structural report, which is not that document and not a published contract.
-		fmt.Fprintf(stderr, "error: --format yaml is only available for --mode scan-folder or scan-repo\n")
+		fmt.Fprintf(stderr, "error: --format yaml is only available for --mode scan-folder, scan-repo or check\n")
 	case policy != "report" && policy != "refuse":
 		fmt.Fprintf(stderr, "error: unknown policy %q (want report|refuse)\n", policy)
 	default:
@@ -173,13 +230,14 @@ func validChoices(mode, format, policy string, stderr io.Writer) bool {
 
 // knownMode reports whether mode is one the CLI implements.
 func knownMode(mode string) bool {
-	return mode == "analyze" || mode == "scan-folder" || mode == "scan-repo" || mode == "discovery"
+	return mode == "analyze" || mode == "scan-folder" || mode == "scan-repo" || mode == "check" ||
+		mode == "discovery"
 }
 
-// reportsKRM reports whether mode emits the published KRM document (the two scan modes)
-// rather than the engine's own structural report.
+// reportsKRM reports whether mode emits a report document (the two scan modes' published KRM
+// document, or check's report) rather than the engine's own structural report.
 func reportsKRM(mode string) bool {
-	return mode == "scan-folder" || mode == "scan-repo"
+	return mode == "scan-folder" || mode == "scan-repo" || mode == "check"
 }
 
 // runDirMode dispatches the directory-argument modes (everything but discovery).
@@ -296,11 +354,7 @@ func runScanFolder(dir, format, policy string, stdout, stderr io.Writer) int {
 		return scanExitCode(policy, report.Status.Accepted)
 	}
 
-	scanPolicy := manifestanalyzer.ScanPolicy{
-		Acceptance: manifestanalyzer.AcceptancePolicy{Allowlist: manifestanalyzer.DefaultAllowlist()},
-		Plan:       manifestanalyzer.FolderScanPlanPolicy(),
-	}
-	result, err := manifestanalyzer.ScanDir(context.Background(), dir, nil, nil, scanPolicy)
+	result, err := manifestanalyzer.ScanDir(context.Background(), dir, nil, nil, manifestanalyzer.FolderScanPolicy())
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return exitUsage

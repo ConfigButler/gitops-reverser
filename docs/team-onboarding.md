@@ -289,11 +289,17 @@ What it can edit depends on how the folder is written:
 | Plain Kubernetes manifests | Updates existing documents in place, and adds new ones |
 | A supported Kustomize layout | Edits source manifests, image and replica declarations, and `configMapGenerator` inputs; adds and removes resources |
 | A Flux `HelmRelease` or Argo CD `Application` | Mirrors the declaration, including chart versions and inline values |
-| Helm templates, or a layout it cannot edit safely | Refuses the folder before writing anything: `Stalled=True`, with the reason in `GitPathAccepted` |
+| A Helm chart | Reads it for the report, and never writes into it |
+| A file it has no role for, or a layout it cannot edit safely | Refuses the folder before writing anything: `Stalled=True`, with the reason and the fix in `GitPathAccepted` |
 
 The [Kustomize support in the target path](configuration.md#kustomize-support-in-the-target-path)
 section lists the exact subset. To inspect a repository without a cluster, use the
 `manifest-analyzer` CLI.
+
+A folder the team keeps scripts or other files in is adopted as it stands: list them in the
+`GitTarget`'s `spec.ignoredFiles`, one `.gitignore` line each, and nothing is committed to the
+repository for it. Markdown, licenses and Git files need no line. What each file in the folder is to
+the operator is in [the folder rule](spec/gittarget-folder-rule.md).
 
 ### Choose the deletion policy
 
@@ -306,8 +312,15 @@ cluster no longer contains it. `spec.prune.mode` treats them separately:
 | `Always` | Removed | Removed | A folder that should match the cluster exactly |
 | `Never` | Kept | Kept | An archive that only ever gains documents |
 
-Start with `OnEvent` when the folder already holds files. `Always` deletes every file the snapshot
-does not account for, so a watch rule narrower than you meant becomes deleted manifests.
+GitOps Reverser treats the Kubernetes API as the place to edit, and Git as following it, so a
+folder fully in sync, `Always`, is the best way to hold a folder when it fits: the folder is plain
+(or its build renders every manifest in it), a watch rule covers everything it holds, you have seen
+the first sync, and nobody keeps a file in it by hand. Get there with care. The first resync under `Always`
+removes every file the snapshot does not account for, such as a manifest Flux has not applied yet,
+and a watch rule narrower than you meant becomes deleted manifests. Point a first `GitTarget` with
+`Always` at a preview branch ([adopt an existing repository safely](#adopt-an-existing-repository-safely)):
+its first commit shows every removal before the folder on `main` changes. `OnEvent`, the default,
+removes nothing by inference.
 [The deletion policy reference](configuration.md#deletion-policy-specprunemode) explains the risk in
 full.
 

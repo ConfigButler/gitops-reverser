@@ -339,7 +339,8 @@ or an onboarding report can be checked against. Five verdicts, deliberately few:
 | kustomize base + un-fancy overlays | **Editable, narrow** | external-base overlays may edit existing overlay-local documents and declared image/replica entries; base context is read-only. New object + `resources:` creation remains planned |
 | kustomize base shared by >1 overlay, edited in place | **Refused** | write-fan-in > 1 (L2) |
 | kustomize path strategic-merge `patches:` | **Tolerated, not authored** | local path patches are read-only build context; patch authoring is planned |
-| kustomize generators, `components`, `namePrefix`/`nameSuffix`, remote bases, other patch forms | **Refused** | non-invertible or not a sparse KRM write unit |
+| kustomize `configMapGenerator` with the name hash off and no `behavior` | **Editable** | an edit lands in the `files:` file, on the `envs:` line or in the `literals:` item it came from ([generator inputs](../../spec/gittarget-folder-rule.md#generator-inputs)) |
+| kustomize `secretGenerator`, a hashed or `behavior` generator, `components`, `namePrefix`/`nameSuffix`, remote bases, other patch forms | **Refused** | non-invertible or not a sparse KRM write unit |
 | kustomize `helmCharts:` (inflation) | **Refused** | we never render a chart |
 | Helm chart (the whole folder: `Chart.yaml` + `templates/` + `values.yaml` + `crds/`) | **Skipped as a unit** | decision 4 — detect the chart by its folder structure and skip it whole; report it as a `helm-chart` layout, not as silence |
 | Flux `HelmRelease` / Argo `Application` Helm knobs (chart version, inline values, parameters) | **Editable** | the Helm surface people actually use — see the Helm section below |

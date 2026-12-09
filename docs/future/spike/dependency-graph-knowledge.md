@@ -250,9 +250,8 @@ windows.
 
 **A read set says when the reference must replan.** A file that does not exist is never read, so a
 new `.gittargetignore` hiding the window's file looked harmless while replanning refuses the write.
-The reference replans every incoming commit. Tests:
-`TestIncomingCommit_IgnoreFileHidingTheWindowsFileRefusesIt`, the selection case "a .gittargetignore
-hiding the window's file".
+The reference replans every incoming commit. The case is gone since #532: ignore patterns are
+`spec.ignoredFiles` on the `GitTarget`, so no commit adds one.
 
 **A YAML file no render root reads is deployed on its own.** Flux and Argo CD build a kustomize
 directory and apply only what it lists, so the view leaves out a file with a kustomization above it.

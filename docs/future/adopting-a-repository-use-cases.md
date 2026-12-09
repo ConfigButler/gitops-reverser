@@ -1,12 +1,11 @@
 # Adopting a repository: who it serves, and what each situation looks like
 
-Status, 2026-12-08: **the use cases [the plan and backlog](dependency-graph-plan-and-backlog.md)
+Status, 2026-12-09: **the use cases [the plan and backlog](dependency-graph-plan-and-backlog.md)
 aims at.** Each use case says what a person does, what they see, and what the operator promises and
 does not promise. A rule in the plan that serves none of these needs a use case first. Commit
 windows have a catalog of their own: [commit-window-use-cases.md](commit-window-use-cases.md).
 
-"Today" means main on 2026-12-08. "After #532" means the release the plan gates on #532. "Later"
-means a backlog item.
+Everything here is on main (#532, #533), except what is marked **Later**, which is a backlog item.
 
 ## Who it serves
 
@@ -53,9 +52,7 @@ Two things it does not promise:
 The platform team points a `GitTarget` at `apps/shop`, which the application team owns. The folder
 holds manifests, a `scripts/` folder and a `Makefile`.
 
-- **Today:** the folder is refused, file by file. To go on, someone adds `.gittargetignore` to the
-  application team's repository before the operator has written anything.
-- **After #532:** the platform team lists the files in the `GitTarget` it owns:
+- The platform team lists the files in the `GitTarget` it owns:
 
   ```yaml
   spec:
@@ -69,14 +66,16 @@ holds manifests, a `scripts/` folder and a `Makefile`.
   line: default patterns, read before the list, ignore them (R12). The operator's first commit holds
   what it mirrors, with the bootstrap files the folder lacks: `README.md`, and `.sops.yaml` when the
   `GitTarget` encrypts.
+- **Finding the lines** takes a refusal per try: the onboarding scan cannot yet be given the
+  `GitTarget`'s patterns, so it reports the folder as the operator sees it with no line.
+- **Later:** the onboarding CLI drafts the `GitTarget` with exclusions to review, and checks the
+  edited one before it is applied ([onboarding use cases](onboarding-use-cases.md) O2 to O4).
 
 ### R2. A folder holds manifests beside a Helm chart
 
 `apps/shop` holds manifests and `chart/`, a chart a `HelmRelease` elsewhere installs.
 
-- **Today:** the folder is refused: `Chart.yaml` and `values.yaml` as YAML that is not a manifest,
-  each template with `{{` as invalid YAML, `_helpers.tpl` as a foreign file.
-- **After #532:** the folder is accepted with no line in `spec.ignoredFiles`, and a `chart/` line
+- The folder is accepted with no line in `spec.ignoredFiles`, and a `chart/` line
   would change nothing. The operator never writes or places anything under `chart/`. It scans the
   chart for the report: which templates are static (no `{{`), which objects its CRDs and static
   templates declare, the values it sets, and whether it has a schema. A chart file that does not
@@ -109,8 +108,7 @@ holds manifests, a `scripts/` folder and a `Makefile`.
 
 `apps/web` is an Argo CD directory source holding `deployment.json`.
 
-- **Today:** refused as a foreign file.
-- **After #532:** still refused, with the fix in the message: remove it, which rewriting it as YAML
+- Refused as a foreign file, with the fix in the message: remove it, which rewriting it as YAML
   does, or name it in `spec.ignoredFiles`. Refusing it keeps JSON support an addition that breaks nobody.
 - **Later:** `deployment.json` is a manifest. An edit of the Deployment in the cluster is
   written back into `deployment.json`, as JSON, with its key order and indent. A new object beside
@@ -121,11 +119,10 @@ holds manifests, a `scripts/` folder and a `Makefile`.
 `legacy-old.yaml` declares Pod `default/pod-x`, and `spec.ignoredFiles` holds `legacy-*.yaml`. The
 cluster runs the Pod, and a `WatchRule` watches it.
 
-- **Today:** at the first resync, or the next time the object changes, the operator writes
-  `default/pods/pod-x.yaml`. The folder now declares the Pod twice,
-  kustomize refuses the build, and Flux stops applying the whole folder. Deleting the object does
-  not help: Flux recreates it from the other file.
-- **After #532:** the first resync of Pods finds it: a resync plans every watched object of its
+- **What a write would do:** `default/pods/pod-x.yaml` beside `legacy-old.yaml` declares the Pod
+  twice, kustomize refuses the build, and Flux stops applying the whole folder. Deleting the object
+  does not help: Flux recreates it from the other file.
+- **What the operator does:** the first resync of Pods finds it: a resync plans every watched object of its
   type from the cluster, and this one is declared in an ignored file. The write
   is refused before any byte is written, naming both files, and the `GitTarget` says how to fix it
   ([what a refusal looks like](#what-a-refusal-looks-like)). So the conflict shows when the team
@@ -140,7 +137,7 @@ cluster runs the Pod, and a `WatchRule` watches it.
 
 Alice edits `team-a`'s Deployment while Bob edits `team-b`'s ConfigMap, on one branch.
 
-- **Today and after #532:** their windows stay open side by side unless one reaches what the other
+- Their windows stay open side by side unless one reaches what the other
   changes or reads. Where the graph cannot tell, it closes the earlier window (`reach_unknown`):
   Alice's change is committed sooner, never lost. Details in
   [commit-window-use-cases.md](commit-window-use-cases.md).
@@ -149,21 +146,20 @@ Alice edits `team-a`'s Deployment while Bob edits `team-b`'s ConfigMap, on one b
 
 Carol pushes to `team-a`'s folder while Alice's window is open in `team-b`'s.
 
-- **Today:** a push closes only the windows an affected applier's apply would overwrite, or that the
-  push reaches. Alice's window stays open. One case is wrong: a write decided while the checkout
-  lagged the push, and first committed after a fetch, can commit its stale value over Carol's.
-- **After #532:** that stale value is not committed.
+- A push closes only the windows an affected applier's apply would overwrite, or that the push
+  reaches. Alice's window stays open. A write decided while the checkout lagged the push, and first
+  committed after a fetch, does not commit its stale value over Carol's.
 
 ### R7. A large repository
 
 The platform team adopts a monorepo of 20,000 files.
 
-- **Today:** the operator's first view of the repository retains about 37 KB per file and peaks at
-  about twice that while it builds. At 20,000 files the build peaks at 1,181 MB, past the chart's
-  default 1 GiB limit, and the pod is killed and restarts into the same build. Several branches of
-  one repository start their builds together, and their peaks add up.
-- **After #532:** unchanged. A repository of a few thousand files needs well under 1 GiB (73 MB
-  retained at 2,000 files); a much larger one needs a higher memory limit.
+- The operator's first view of the repository retains about 37 KB per file and peaks at about
+  twice that while it builds. At 20,000 files the build peaks at 1,181 MB, past the chart's default
+  1 GiB limit, and the pod is killed and restarts into the same build. Several branches of one
+  repository start their builds together, and their peaks add up.
+- A repository of a few thousand files needs well under 1 GiB (73 MB retained at 2,000 files); a
+  much larger one needs a higher memory limit.
 - **Later:** a line in the configuration guide on sizing, and a budget per worker only if large
   repositories show up.
 
@@ -172,7 +168,7 @@ The platform team adopts a monorepo of 20,000 files.
 The application team wants to change `replicas` for `shop`, which a chart renders from
 `values-prod.yaml`.
 
-- **Today and after #532:** the operator does not edit values. A live edit of the rendered
+- The operator does not edit values. A live edit of the rendered
   Deployment is not written back into a values file: one value can shape many objects, and a
   rendered field does not say which value made it.
 - **Later:** an explicit request to change a value, which the operator commits to the values file
@@ -221,9 +217,6 @@ first and the other two would still have committed.
 - **What the team sees:** a `GitTarget` that is half adopted. Git holds the ConfigMaps and
   Deployments; it holds no Service; the condition says why. Live edits of ConfigMaps and
   Deployments are committed as usual, with their authors.
-- **Today, before #532:** live capture waits for the whole `GitTarget`: a ConfigMap edit is held
-  until the Services resync, and held longer than 10 minutes it is dropped for a fresh snapshot,
-  which commits the change without its author. #532 makes the wait per type.
 - **The extra work this brings:** the team decides who owns `shop/api`. Either it removes `legacy/`
   from `spec.ignoredFiles` and the operator owns the file, or it leaves the Service out with the
   `objectSelector` and keeps the file. Then the next resync of Services commits and clears the
@@ -243,16 +236,13 @@ The `GitTarget` watches ConfigMaps, Deployments and Secrets, and the namespace h
 The operator restarts, and every type lists its objects again. The Secrets take minutes; the others
 take seconds. Meanwhile Alice edits a Deployment.
 
-- **Today:** every type's live edits wait until the last list, the Secrets, has been resynced.
-  Alice's edit is held. If the Secrets take longer than 10 minutes, it is dropped, and a fresh
-  snapshot commits the Deployment without her name.
-- **After #532:** Alice's edit waits only for the Deployments' own resync, seconds after the
+- Alice's edit waits only for the Deployments' own resync, seconds after the
   restart, and is committed with her name, unless that resync's snapshot already holds her change,
   in which case the snapshot's commit carries it without her name. Only an edit of a Secret waits
   for the Secrets. A save she asks for waits for every type, Secrets included: until then it fails,
   since it cannot yet say it holds every edit she made.
 - **What still stops everything:** a render divergence, a rendered token whose live value differs,
-  found in any type. That fails the whole `GitTarget` at once, as today: the folder no longer
+  found in any type. That fails the whole `GitTarget` at once: the folder no longer
   renders what the cluster runs, and no write is trusted until a fresh measurement of every type.
 
 ### R12. A team manages what the defaults ignore
@@ -260,7 +250,7 @@ take seconds. Meanwhile Alice edits a Deployment.
 `apps/site` holds manifests, `LICENSE`, `docs/guide.md` and `docs/faq.md`. A later feature of the
 operator, or a team's own `configMapGenerator`, wants the Markdown as a website's ConfigMap.
 
-- **After #532:** default patterns are read before `spec.ignoredFiles`: `*.md`, `*.markdown`,
+- Default patterns are read before `spec.ignoredFiles`: `*.md`, `*.markdown`,
   `LICENSE`, `COPYING`, `NOTICE`, `.gitignore`, `.gitattributes`, `.gitkeep` and similar. The folder
   is accepted with no line, and the operator never reads those files. The operator's own
   `README.md`, `.sops.yaml` and `kustomization.yaml` are never ignored, whatever the patterns say.
@@ -277,7 +267,7 @@ operator, or a team's own `configMapGenerator`, wants the Markdown as a website'
   `docs/guide.md` is then read like any other file of the folder. `!*.md` takes every Markdown file
   back at once; then a Markdown file nothing reads is a file of no known type, and refuses the
   folder, naming it.
-- **A team's `configMapGenerator` needs no line (#533):** a file a generator reads is a
+- **A team's `configMapGenerator` needs no line:** a file a generator reads is a
   [generator input](../spec/gittarget-folder-rule.md#generator-inputs), whose role is decided before
   the patterns. A generator that reads `docs/guide.md` is accepted as it stands, `docs/faq.md`
   stays ignored, and a live edit of the website's `guide.md` key rewrites `docs/guide.md`. An input
@@ -293,7 +283,7 @@ operator, or a team's own `configMapGenerator`, wants the Markdown as a website'
 
 Every refusal names the file or object, says what conflicts, and gives the fix. The `GitTarget`
 reports it as `GitPathAccepted` `False` and `Stalled`, with the message, until the fix lands. The
-refusals of the folder rule, after #532:
+refusals of the folder rule:
 
 | Refusal | Example message | Fix |
 | --- | --- | --- |

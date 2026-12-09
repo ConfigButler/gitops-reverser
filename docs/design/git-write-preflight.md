@@ -177,7 +177,7 @@ Answerable from the offline copy, and therefore reliable:
 | Is this field owned by a base outside the target's write scope? | render attribution, [shape 8][shape8] |
 | Would the planned write escape `spec.path`? | `pathScopePrecondition` |
 | Would it write into context shared by more than one render root? | `fanInPrecondition` |
-| Would it land on a path `.gittargetignore` shadows? | `ignoreShadowPrecondition` |
+| Would it land on a path a `spec.ignoredFiles` pattern shadows? | `ignoreShadowPrecondition` |
 | Would the resulting render move an object this change did not intend? | `renderPrecondition` |
 | Is this field supplied by a build transformer or owned by a tolerated patch? | source-form and patch checks |
 | Is the folder structurally unsupported (undecodable build file, remote base)? | acceptance gate |
@@ -207,7 +207,7 @@ facts, not admission facts; the webhook still needs its own persistence and warn
 
 | Source shape | Useful preflight answers | First-version limits |
 |---|---|---|
-| Flat and tree folders, namespaces serialized ([shapes 1 and 3][shape-readme]) | Placement, in-place edits, `pathScopePrecondition`, `.gittargetignore` shadow checks, and fan-in checks where a plan touches shared context. | No claim about a downstream deployer that later rewrites the object. |
+| Flat and tree folders, namespaces serialized ([shapes 1 and 3][shape-readme]) | Placement, in-place edits, `pathScopePrecondition`, ignore-pattern shadow checks, and fan-in checks where a plan touches shared context. | No claim about a downstream deployer that later rewrites the object. |
 | Namespace-free flat/tree folders ([shapes 2 and 4][shape-readme]) | The same file-placement and write-boundary answers, plus the existing one-source-namespace fence. | The external namespace supplier is intentionally unverifiable. |
 | Single Kustomize folders ([shape 5][shape-readme]) | Resource registration, namespace inference, supported direct edits, and render verification. | Render cost may force `Cannot assess` under the admission budget. |
 | Base/overlay and layered Kustomize folders ([shapes 6-8][shape-readme]) | Overlay-local new objects, image and replica override authoring, base-owned unsupported-field refusals, shared-entry sibling refusals, and unsupported source-form refusals. | Single-object admission cannot represent coordinated sibling changes; direct Git remains the batch route. |

@@ -8,6 +8,8 @@
 > this adds a new entry point plus a report contract. See
 > [First cut (shipped)](#first-cut-shipped-2026-07-09) for what actually landed and where
 > it refines the sketch below.
+> The next step, a CLI that takes the `GitTarget` and asks the dependency graph, is
+> [onboarding-cli-improvements.md](../onboarding-cli-improvements.md) (2026-12-09).
 > Captured: 2026-07-09
 > Related:
 > [README.md](README.md),
@@ -103,7 +105,7 @@ contract**.
 
 ```mermaid
 flowchart TD
-    A[Walk whole repo once<br/>respect .git + .gittargetignore] --> B[Build kustomization graph<br/>across the repo]
+    A[Walk whole repo once<br/>skip .git, default ignore patterns] --> B[Build kustomization graph<br/>across the repo]
     B --> C[Enumerate candidate subtrees]
     C --> C1[render roots<br/>renderRoots]
     C --> C2[plain leaf KRM folders<br/>no kustomization]
@@ -115,8 +117,9 @@ flowchart TD
 ```
 
 1. **Walk the whole repo once.** Reuse `collectFiles` semantics but over the
-   full tree rather than a single subtree; skip `.git`; honour a root
-   `.gittargetignore`; never follow symlinks (matches `ScanDir`).
+   full tree rather than a single subtree; skip `.git`; apply the default
+   ignore patterns only, since `spec.ignoredFiles` belongs to a `GitTarget` the scan does not
+   have yet; never follow symlinks (matches `ScanDir`).
 2. **Build the kustomization graph** across the repo and compute render roots
    (`renderRoots`). A render root reached by no other kustomization is a natural
    target unit; its inferred `namespace:` (when set) is the variant identity.
