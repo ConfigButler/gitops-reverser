@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
@@ -130,9 +131,11 @@ func estimate(ctx context.Context, in estimateInput) *EstimateReport {
 	if mode := in.target.EffectivePruneMode(); mode != configv1alpha3.PruneAlways {
 		modes = append(modes, mode)
 	}
+	generated := in.generatorChanges(desired)
 	for _, mode := range modes {
 		plan := manifestanalyzer.BuildScopedPlan(store, in.scan.YAMLFiles, desired, planPolicy(mode), inScope)
 		e := summarizePlan(plan, mode)
+		e.Changes = mergeFiles(e.Changes, generated)
 		e.Status = status
 		report.Estimates = append(report.Estimates, e)
 	}
@@ -194,6 +197,61 @@ func (in estimateInput) undecided(obj *unstructured.Unstructured) string {
 		owner.Kind, qualified(owner.Namespace, owner.Name))
 }
 
+// generatorChanges are the generated objects whose live data differs from what their generator
+// renders: the resync writes the live data back into the generator's inputs, which the planner does
+// not plan. They are listed under the kustomization that declares the generator.
+func (in estimateInput) generatorChanges(desired []manifestanalyzer.DesiredResource) []FileEstimate {
+	live := map[string]*unstructured.Unstructured{}
+	for _, d := range desired {
+		live[liveKey(d.Resource.Group, d.Object.GetKind(), d.Object.GetNamespace(), d.Object.GetName())] = d.Object
+	}
+	changed := map[string][]string{}
+	for _, o := range in.graph.rendered {
+		if o.ev.GeneratedBy.ConfiguredIn == "" || o.ev.Object == nil {
+			continue
+		}
+		obj := o.ev.Object
+		group := obj.GroupVersionKind().Group
+		current := live[liveKey(group, obj.GetKind(), obj.GetNamespace(), obj.GetName())]
+		if current == nil || sameGeneratedData(obj, current) {
+			continue
+		}
+		file := relativeTo(in.graph.folder, o.ev.GeneratedBy.ConfiguredIn)
+		changed[file] = append(changed[file], fmt.Sprintf("%s %s (its generator's inputs)", obj.GetKind(),
+			qualified(obj.GetNamespace(), obj.GetName())))
+	}
+	return byFile(changed)
+}
+
+// sameGeneratedData reports whether a generated object and its live object hold the same data.
+func sameGeneratedData(rendered, current *unstructured.Unstructured) bool {
+	for _, field := range []string{"data", "binaryData"} {
+		a, _, _ := unstructured.NestedFieldNoCopy(rendered.Object, field)
+		b, _, _ := unstructured.NestedFieldNoCopy(current.Object, field)
+		if !equality.Semantic.DeepEqual(emptyToNil(a), emptyToNil(b)) {
+			return false
+		}
+	}
+	return true
+}
+
+// emptyToNil reads an empty map as no map.
+func emptyToNil(v any) any {
+	if m, ok := v.(map[string]any); ok && len(m) == 0 {
+		return nil
+	}
+	return v
+}
+
+// mergeFiles merges two lists of files, by path.
+func mergeFiles(a, b []FileEstimate) []FileEstimate {
+	m := map[string][]string{}
+	for _, f := range append(append([]FileEstimate(nil), a...), b...) {
+		m[f.Path] = append(m[f.Path], f.Documents...)
+	}
+	return byFile(m)
+}
+
 // planPolicy is the planning policy a resync under mode runs with (resyncPlanPolicy in
 // internal/git): the writer's projection and edit options, and the sweep the mode allows.
 func planPolicy(mode configv1alpha3.PruneMode) manifestanalyzer.Policy {
@@ -207,17 +265,21 @@ func planPolicy(mode configv1alpha3.PruneMode) manifestanalyzer.Policy {
 }
 
 // collections are the collections the rules watch: every served, listable type an item names, in
-// its source namespace, "" for every namespace. notWatched are those the operator refuses: a source
-// namespace the KubeProvider does not grant, and a name without apiGroups that more than one group
-// serves.
+// its source namespace, "" for every namespace, with its selector. notWatched are those the operator
+// refuses: a source namespace the KubeProvider does not grant, a name without apiGroups that more
+// than one group serves, and every collection of a rule that selects collections overlapping each
+// other or an older rule's (refuseCollectionOverlaps in internal/watch).
 func (in estimateInput) collections() ([]collection, []string) {
 	set := collectionSet{byKey: map[types.CollectionKey]*collection{}}
 	var notWatched []string
+	var held []types.CollectionKey
 	for _, wr := range in.rules {
 		if wr.refused {
 			continue
 		}
+		own := collectionSet{byKey: map[types.CollectionKey]*collection{}}
 		ruleNamespace := ruleNamespaceOf(wr, in.target)
+		name := objectName("WatchRule", wr.rule.Namespace, wr.rule.Name)
 		for i := range wr.rule.Spec.Rules {
 			item := wr.rule.Spec.Rules[i]
 			namespace := item.EffectiveSourceNamespace(ruleNamespace)
@@ -226,22 +288,50 @@ func (in estimateInput) collections() ([]collection, []string) {
 			}
 			if in.allowsNamespace != nil && !in.allowsNamespace(namespace) {
 				notWatched = append(notWatched, fmt.Sprintf("%s rules[%d]: the KubeProvider grants no source "+
-					"namespace %q", objectName("WatchRule", wr.rule.Namespace, wr.rule.Name), i, namespace))
+					"namespace %q", name, i, namespace))
 				continue
 			}
 			if namespace == configv1alpha3.SourceNamespaceWildcard {
 				namespace = ""
 			}
-			notWatched = append(notWatched, in.addItem(&set, item, namespace, wr.selectors[i])...)
+			canonical, _ := types.CanonicalLabelSelector(item.ObjectSelector) // validated when the rule was read
+			notWatched = append(notWatched, in.addItem(&own, item, namespace, wr.selectors[i], canonical)...)
+		}
+		if reason := overlapReason(own.order, held); reason != "" {
+			notWatched = append(notWatched, fmt.Sprintf("%s: %s, so the operator refuses the rule", name, reason))
+			continue
+		}
+		for _, k := range own.order {
+			c := own.byKey[k]
+			set.add(c.gvr, k.Namespace, c.selectors[0], k.LabelSelector)
+			held = append(held, k)
 		}
 	}
 	return set.sorted(), notWatched
 }
 
+// overlapReason says why a rule's collections cannot be watched beside those already held: two
+// distinct collections that can hold one object, as the operator decides it.
+func overlapReason(own, held []types.CollectionKey) string {
+	for i, c := range own {
+		for _, other := range own[i+1:] {
+			if c != other && c.Overlaps(other) {
+				return fmt.Sprintf("its items select overlapping collections, %s and %s", c, other)
+			}
+		}
+		for _, h := range held {
+			if c != h && c.Overlaps(h) {
+				return fmt.Sprintf("it selects %s, which overlaps %s an earlier rule selects", c, h)
+			}
+		}
+	}
+	return ""
+}
+
 // addItem adds the collections one rule item watches, and names the resources it names that the
 // operator would not watch: without apiGroups, a name more than one group serves is refused.
 func (in estimateInput) addItem(set *collectionSet, item configv1alpha3.ResourceRule, namespace string,
-	selector labels.Selector,
+	selector labels.Selector, canonical string,
 ) []string {
 	byResource := map[string][]typeset.Entry{}
 	for _, e := range in.view.served {
@@ -259,7 +349,7 @@ func (in estimateInput) addItem(set *collectionSet, item configv1alpha3.Resource
 			continue
 		}
 		for _, e := range entries {
-			set.add(e.GVR, namespace, selector)
+			set.add(e.GVR, namespace, selector, canonical)
 		}
 	}
 	return notWatched
@@ -281,8 +371,11 @@ type collectionSet struct {
 	order []types.CollectionKey
 }
 
-func (s *collectionSet) add(gvr schema.GroupVersionResource, namespace string, selector labels.Selector) {
+func (s *collectionSet) add(gvr schema.GroupVersionResource, namespace string, selector labels.Selector,
+	canonical string,
+) {
 	key := types.CollectionKeyFor(gvr, namespace)
+	key.LabelSelector = canonical
 	c := s.byKey[key]
 	if c == nil {
 		c = &collection{key: key, gvr: gvr}

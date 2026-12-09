@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -130,6 +131,10 @@ func outcomeLine(r *onboarding.NewTargetReport, out string) string {
 // manifest the operator manages, and an existing file. Both paths are compared after their links
 // are resolved, so a link into the folder is inside it.
 func checkDestination(out, repoRoot, folder string) error {
+	if slices.Contains(strings.Split(filepath.ToSlash(out), "/"), "..") {
+		// A link followed by ".." leads elsewhere than the path reads: name the file plainly.
+		return fmt.Errorf("%s: name the destination without \"..\"", out)
+	}
 	dest, err := resolvedPath(out)
 	if err != nil {
 		return err
@@ -171,12 +176,25 @@ func resolvedPath(p string) (string, error) {
 	}
 }
 
-// writeFile writes the destination: a new file, or, when overwrite is set, over the one there.
+// writeFile writes the destination: a new file, or, when overwrite is set, over the one there, which
+// is replaced only once the new file is whole.
 func writeFile(name string, content []byte, overwrite bool) error {
-	if overwrite {
-		return os.WriteFile(name, content, 0o600)
+	if !overwrite {
+		return writeNew(name, content)
 	}
-	return writeNew(name, content)
+	tmp, err := os.CreateTemp(filepath.Dir(name), "."+filepath.Base(name)+".*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	if _, err := tmp.Write(content); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), name)
 }
 
 // writeNew writes a file that must not exist yet.

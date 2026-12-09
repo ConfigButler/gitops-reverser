@@ -174,3 +174,17 @@ func TestRun_NewTargetOutThroughALinkIntoTheFolderIsRefused(t *testing.T) {
 		t.Error("the file was written inside the folder")
 	}
 }
+
+// A destination with ".." is refused: through a link it can lead elsewhere than it reads.
+func TestRun_NewTargetOutWithDotDotIsRefused(t *testing.T) {
+	root := newTargetRepo(t)
+	var out, errBuf bytes.Buffer
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "a"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dest := dir + "/a/../gt.yaml"
+	if code := run(newTargetArgsFor(root, "--out", dest), &out, &errBuf); code != exitUsage {
+		t.Fatalf("exit = %d, want %d", code, exitUsage)
+	}
+}

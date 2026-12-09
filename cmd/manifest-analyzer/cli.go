@@ -392,6 +392,7 @@ func newTargetCommand(env *commandEnv) *cobra.Command {
 		if a.opts.Cluster, err = cluster.cluster(env.newCluster); err != nil {
 			return err
 		}
+		a.opts.ClusterArgs = cluster.args()
 		a.opts.RepoRoot, a.format = args[0], *format
 		*env.code = runNewTarget(a, env.stdout, env.stderr)
 		return nil

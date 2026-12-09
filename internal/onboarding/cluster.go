@@ -81,8 +81,12 @@ type clusterView struct {
 	c        *Cluster
 	scan     typeset.Scan
 	registry *typeset.Registry
-	// served is the preferred top-level entry of each kind the cluster serves.
-	served map[schema.GroupKind]typeset.Entry
+	// served is the preferred top-level entry of each kind the cluster serves; versions holds every
+	// group, version and kind it serves, as the operator's registry indexes them.
+	served   map[schema.GroupKind]typeset.Entry
+	versions map[schema.GroupVersionKind]bool
+	// failedVersions are the group versions whose discovery failed.
+	failedVersions map[schema.GroupVersion]bool
 	// scanned and failed are the groups discovery answered for, and those it failed for.
 	scanned, failed map[string]bool
 }
@@ -99,6 +103,7 @@ func newClusterView(c *Cluster) (*clusterView, error) {
 	}
 	v := &clusterView{
 		c: c, scan: scan, registry: typeset.NewRegistry(), served: map[schema.GroupKind]typeset.Entry{},
+		versions: map[schema.GroupVersionKind]bool{}, failedVersions: map[schema.GroupVersion]bool{},
 		scanned: map[string]bool{}, failed: map[string]bool{},
 	}
 	v.registry.UpdateFromScan(scan)
@@ -107,8 +112,12 @@ func newClusterView(c *Cluster) (*clusterView, error) {
 	}
 	for _, gv := range scan.FailedGroupVersions {
 		v.failed[gv.Group] = true
+		v.failedVersions[gv] = true
 	}
 	for _, e := range scan.Entries {
+		if !e.Subresource {
+			v.versions[e.GVK] = true
+		}
 		if e.Subresource || !hasVerb(e.Verbs, "list") || !hasVerb(e.Verbs, "watch") {
 			continue
 		}
@@ -153,24 +162,16 @@ func (v *clusterView) annotate(a *TypeAnswer) {
 	gk := schema.GroupKind{Group: gv.Group, Kind: a.Kind}
 	e, ok := v.served[gk]
 	switch {
+	case ok && !v.versions[gv.WithKind(a.Kind)]:
+		// The operator's registry indexes the full group, version and kind: another version of the
+		// kind does not serve this one.
+		a.Served, a.ServedDetail = ServedNo, fmt.Sprintf("the cluster serves %s as %s, not %s", a.Kind,
+			e.GVK.GroupVersion(), a.APIVersion)
+		if v.failedVersions[gv] {
+			a.Served, a.ServedDetail = ServedUnknown, fmt.Sprintf("discovery failed for %s", a.APIVersion)
+		}
 	case ok:
-		a.Served = ServedLive
-		if v.c.Captured {
-			a.Served = ServedCaptured
-		}
-		if !e.Allowed {
-			a.Served = ServedNotMirrored
-			a.ServedDetail = e.PolicyReason
-		}
-		if !a.Known || a.Resource != e.GVR.Resource || a.Namespaced != e.Namespaced {
-			if a.Known {
-				a.ServedDetail = strings.TrimPrefix(a.ServedDetail+fmt.Sprintf(
-					"; the cluster names it %s, not %s as %s does", e.GVR.Resource, a.Resource, a.Source), "; ")
-			} else {
-				a.Source, a.SourcePath = SourceDiscovery, ""
-			}
-			a.Known, a.Resource, a.Namespaced, a.Reason = true, e.GVR.Resource, e.Namespaced, ""
-		}
+		v.annotateServed(a, e)
 	case v.failed[gv.Group]:
 		a.Served = ServedUnknown
 		a.ServedDetail = fmt.Sprintf("discovery failed for the group %q", gv.Group)
@@ -178,6 +179,29 @@ func (v *clusterView) annotate(a *TypeAnswer) {
 		a.Served = ServedNo
 		a.ServedDetail = "a rule for it fails until its CRD is installed"
 	}
+}
+
+// annotateServed records a kind the cluster serves in this version: mirrored or not, and the
+// resource name discovery gives it when no offline source names it, or names it otherwise.
+func (v *clusterView) annotateServed(a *TypeAnswer, e typeset.Entry) {
+	a.Served = ServedLive
+	if v.c.Captured {
+		a.Served = ServedCaptured
+	}
+	if !e.Allowed {
+		a.Served = ServedNotMirrored
+		a.ServedDetail = e.PolicyReason
+	}
+	if a.Known && a.Resource == e.GVR.Resource && a.Namespaced == e.Namespaced {
+		return
+	}
+	if a.Known {
+		a.ServedDetail = strings.TrimPrefix(a.ServedDetail+fmt.Sprintf(
+			"; the cluster names it %s, not %s as %s does", e.GVR.Resource, a.Resource, a.Source), "; ")
+	} else {
+		a.Source, a.SourcePath = SourceDiscovery, ""
+	}
+	a.Known, a.Resource, a.Namespaced, a.Reason = true, e.GVR.Resource, e.Namespaced, ""
 }
 
 // knowsResource reports a resource the cluster serves in one of groups.

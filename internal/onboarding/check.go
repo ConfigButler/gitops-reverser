@@ -252,16 +252,7 @@ func checkFolder(ctx context.Context, report *CheckReport, cfg configuration, op
 	info, statErr := os.Stat(dir)
 	switch {
 	case errors.Is(statErr, fs.ErrNotExist):
-		report.FolderChecks.Status = CheckPassed
-		report.Remaining = append(report.Remaining, fmt.Sprintf(
-			"%s is not in this checkout: the operator creates it, so there is nothing to check yet", folder))
-		report.KeepingInSync = keepingInSync(
-			target,
-			nil,
-			manifestanalyzer.MirrorEvidence{Accepted: true, ReadsComplete: true},
-			nil,
-			nil,
-		)
+		absentFolder(ctx, report, cfg, opts, folder)
 		return nil, nil //nolint:nilnil // the folder is not in the checkout: there is no graph of it
 	case statErr != nil:
 		return nil, statErr
@@ -303,7 +294,7 @@ func checkFolder(ctx context.Context, report *CheckReport, cfg configuration, op
 		checkCluster(ctx, report, estimateInput{
 			view: opts.view, target: target, rules: cfg.rules, scan: scan, graph: graph, cov: report.Coverage,
 			resolver: resolver,
-		})
+		}, true)
 	}
 	mirror := mirrorEvidenceOf(store, report.Coverage, report.FolderChecks.Status == CheckPassed, graph)
 	report.KeepingInSync = keepingInSync(target, report.Coverage, mirror, report.Types, report.Estimate)
@@ -311,15 +302,31 @@ func checkFolder(ctx context.Context, report *CheckReport, cfg configuration, op
 	return graph, nil
 }
 
-// checkCluster asks the operator's admission, and, when the cluster's objects can be listed,
-// estimates the first sync of every collection the admission grants.
-func checkCluster(ctx context.Context, report *CheckReport, in estimateInput) {
+// absentFolder answers a folder that is not in the checkout: nothing to check in it, but the cluster
+// may refuse the GitTarget whatever the folder holds, so an absent folder does not skip the admission.
+func absentFolder(ctx context.Context, report *CheckReport, cfg configuration, opts CheckOptions, folder string) {
+	if opts.view != nil {
+		checkCluster(ctx, report, estimateInput{view: opts.view, target: cfg.target, rules: cfg.rules}, false)
+	}
+	report.FolderChecks.Status = CheckPassed
+	report.Remaining = append(report.Remaining, fmt.Sprintf(
+		"%s is not in this checkout: the operator creates it, so there is nothing to check yet", folder))
+	report.KeepingInSync = keepingInSync(cfg.target, nil,
+		manifestanalyzer.MirrorEvidence{Accepted: true, ReadsComplete: true}, nil, nil)
+}
+
+// checkCluster asks the operator's admission, and, with withEstimate and when the cluster's objects
+// can be listed, estimates the first sync of every collection the admission grants. An admission
+// that could not be read gives no estimate: its scope is unknown.
+func checkCluster(ctx context.Context, report *CheckReport, in estimateInput, withEstimate bool) {
 	adm, allows, err := in.view.admit(ctx, in.target, in.rules)
+	report.admission = &adm
 	if err != nil {
 		report.ClusterErrors = append(report.ClusterErrors, err.Error())
+		report.admission.Status, report.admission.Detail = CheckUnknown, "the read failed; see the cluster errors"
+		return
 	}
-	report.admission = &adm
-	if in.view.c.Dynamic != nil {
+	if withEstimate && in.view.c.Dynamic != nil {
 		in.allowsNamespace = allows
 		report.Estimate = estimate(ctx, in)
 	}

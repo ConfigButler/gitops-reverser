@@ -267,3 +267,11 @@ func TestNewTarget_ATypeTheOperatorNeverMirrorsGetsNoRule(t *testing.T) {
 	cron := coverageOf(t, report.Check, "CronJob", "nightly")
 	assert.Equal(t, CoverageOutside, cron.Answer)
 }
+
+// The check command the next steps print reads what new-target read: the self URLs and the cluster.
+func TestCheckCommand_RepeatsTheClusterAndTheSelfURLs(t *testing.T) {
+	got := CheckCommand(NewTargetOptions{RepoRoot: "repo", ConfigPath: "shop.yaml",
+		SelfURLs: []string{"https://example.com/r.git"}, ClusterArgs: []string{"--context", "staging"}})
+	assert.Equal(t, "manifest-analyzer check --gittarget shop.yaml --self-url https://example.com/r.git "+
+		"--context staging repo", got)
+}

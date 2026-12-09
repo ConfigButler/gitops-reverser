@@ -64,6 +64,7 @@ func initCommand(env *commandEnv) *cobra.Command {
 		if a.nt.opts.Cluster, err = a.cluster.cluster(env.newCluster); err != nil {
 			return err
 		}
+		a.nt.opts.ClusterArgs = a.cluster.args()
 		a.nt.opts.RepoRoot, a.format = args[0], *format
 		set := map[string]bool{}
 		c.Flags().Visit(func(f *pflag.Flag) { set[f.Name] = true })
@@ -135,11 +136,40 @@ type huhAsker struct {
 	in         io.Reader
 	out        io.Writer
 	accessible bool
+	// ended records that the input ended: accessible mode then keeps a question's default, and the
+	// setup must stop instead.
+	ended *endReader
 }
 
-func (h *huhAsker) run(field huh.Field) error {
-	return huh.NewForm(huh.NewGroup(field)).WithAccessible(h.accessible).WithInput(h.in).WithOutput(h.out).
+// endReader records that its reader ended.
+type endReader struct {
+	r     io.Reader
+	ended bool
+}
+
+func (e *endReader) Read(p []byte) (int, error) {
+	n, err := e.r.Read(p)
+	if errors.Is(err, io.EOF) {
+		e.ended = true
+	}
+	return n, err
+}
+
+// run asks one question. In accessible mode the description is printed first, which Huh's plain
+// prompts leave out, and an input that ends cancels the setup rather than taking the default.
+func (h *huhAsker) run(field huh.Field, description string) error {
+	if h.ended == nil {
+		h.ended = &endReader{r: h.in}
+	}
+	if h.accessible && description != "" {
+		fmt.Fprintln(h.out, description)
+	}
+	err := huh.NewForm(huh.NewGroup(field)).WithAccessible(h.accessible).WithInput(h.ended).WithOutput(h.out).
 		WithShowHelp(!h.accessible).Run()
+	if err == nil && h.accessible && h.ended.ended {
+		return huh.ErrUserAborted
+	}
+	return err
 }
 
 func (h *huhAsker) selectOne(title, description string, options []choice, value *string) error {
@@ -148,7 +178,7 @@ func (h *huhAsker) selectOne(title, description string, options []choice, value 
 		opts = append(opts, huh.NewOption(c.key, c.value))
 	}
 	return h.run(huh.NewSelect[string]().Title(title).Description(description).Options(opts...).
-		Filtering(true).Value(value))
+		Filtering(true).Value(value), description)
 }
 
 func (h *huhAsker) input(title, description string, value *string, validate func(string) error) error {
@@ -163,7 +193,7 @@ func (h *huhAsker) input(title, description string, value *string, validate func
 			return validate(v)
 		})
 	}
-	if err := h.run(field); err != nil {
+	if err := h.run(field, description); err != nil {
 		return err
 	}
 	if validate != nil {
@@ -177,15 +207,16 @@ func (h *huhAsker) multi(title, description string, options []choice, values *[]
 	for _, c := range options {
 		opts = append(opts, huh.NewOption(c.key, c.value).Selected(c.selected))
 	}
-	return h.run(huh.NewMultiSelect[string]().Title(title).Description(description).Options(opts...).Value(values))
+	return h.run(huh.NewMultiSelect[string]().Title(title).Description(description).Options(opts...).Value(values),
+		description)
 }
 
 func (h *huhAsker) confirm(title, description string, value *bool) error {
-	return h.run(huh.NewConfirm().Title(title).Description(description).Value(value))
+	return h.run(huh.NewConfirm().Title(title).Description(description).Value(value), description)
 }
 
 func (h *huhAsker) note(title, body string) error {
-	return h.run(huh.NewNote().Title(title).Description(body))
+	return h.run(huh.NewNote().Title(title).Description(body), "") // a note prints its own body
 }
 
 // defaultsAsker answers every question with its default, as --yes does: a required value with no
@@ -540,9 +571,8 @@ func (s *setup) write(ctx context.Context) (int, error) {
 			return 0, err
 		}
 	}
-	fmt.Fprintf(s.env.stderr, "%s The same setup as one command:\n  %s\nNext: manifest-analyzer check "+
-		"--gittarget %s %s\n", outcomeLine(report, a.out), s.equivalent(report), shellArg(a.out),
-		shellArg(a.opts.RepoRoot))
+	fmt.Fprintf(s.env.stderr, "%s The same setup as one command:\n  %s\nNext: %s\n", outcomeLine(report, a.out),
+		s.equivalent(report), onboarding.CheckCommand(a.opts))
 	return report.ExitCode, nil
 }
 
@@ -611,14 +641,7 @@ func (s *setup) equivalent(r *onboarding.NewTargetReport) string {
 	for _, u := range o.SelfURLs {
 		args = append(args, "--self-url", u)
 	}
-	c := s.args.cluster
-	for _, f := range []struct{ name, value string }{
-		{"--kubeconfig", c.kubeconfig}, {"--context", c.contextName}, {"--api-resources", c.apiResources},
-	} {
-		if f.value != "" {
-			args = append(args, f.name, f.value)
-		}
-	}
+	args = append(args, s.args.cluster.args()...)
 	args = append(args, "--out", a.out, o.RepoRoot)
 	quoted := make([]string, len(args))
 	for i, v := range args {

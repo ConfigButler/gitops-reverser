@@ -43,6 +43,19 @@ func (a *clusterArgs) flags(cmd *cobra.Command) {
 		"types its cluster served when it was taken, and no object")
 }
 
+// args are the flags as given, for a command that repeats them.
+func (a *clusterArgs) args() []string {
+	var out []string
+	for _, f := range []struct{ name, value string }{
+		{"--kubeconfig", a.kubeconfig}, {"--context", a.contextName}, {"--api-resources", a.apiResources},
+	} {
+		if f.value != "" {
+			out = append(out, f.name, f.value)
+		}
+	}
+	return out
+}
+
 // cluster is the cluster the flags name, nil when they name none.
 func (a *clusterArgs) cluster(connect clusterFactory) (*onboarding.Cluster, error) {
 	live := a.kubeconfig != "" || a.contextName != ""

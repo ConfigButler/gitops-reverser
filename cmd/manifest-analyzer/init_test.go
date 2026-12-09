@@ -217,3 +217,17 @@ func TestOperatorBinaryLinksNoTerminalLibrary(t *testing.T) {
 		}
 	}
 }
+
+// Input that ends at the last question cancels the setup: the default destination is never taken
+// for an answer, and nothing is written.
+func TestRun_InitInputThatEndsAtTheDestinationWritesNothing(t *testing.T) {
+	root := initRepo(t)
+	answers := []string{"", "", "", "main", "local", "0", "1", "n", "n", ""}
+	code, _, stderr := runInitWith(t, answers, root)
+	if code != exitUsage || !strings.Contains(stderr, "Canceled: nothing was written.") {
+		t.Fatalf("exit = %d\n%s", code, stderr)
+	}
+	if entries, _ := os.ReadDir("."); len(entries) != 0 {
+		t.Errorf("nothing is written: %v", entries)
+	}
+}

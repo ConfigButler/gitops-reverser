@@ -370,3 +370,68 @@ func TestNewTarget_AClusterNamesKindsAndWhatTheRulesAdd(t *testing.T) {
 	assert.Equal(t, OutcomeComplete, report.Outcome, "missing: %v", report.Missing)
 	assert.Contains(t, strings.Join(report.NextSteps, "\n"), "ConfigMap: 1")
 }
+
+// A WatchRule whose items select overlapping collections, every namespace and one of them, is
+// refused by the operator: the estimate watches neither, and says why.
+func TestCheck_ARuleOfOverlappingCollectionsIsNotEstimated(t *testing.T) {
+	root := repoWith(t, map[string]string{"apps/shop/cm.yaml": cm("cm", "v")})
+	everywhere := &configv1alpha3.KubeProvider{ObjectMeta: metav1.ObjectMeta{Name: "local", Namespace: "team-a"},
+		Spec: configv1alpha3.KubeProviderSpec{AllowedGitTargets: []configv1alpha3.KubeProviderGitTargetGrant{{
+			ConsumerNamespaces: configv1alpha3.ConsumerNamespaces{From: configv1alpha3.GrantFromSame},
+			SourceNamespaces:   []configv1alpha3.ScopeNamespace{"*"},
+		}}}}
+	cluster, _ := liveClusterWith(t, standardDiscovery(), []client.Object{
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}}, everywhere,
+		&configv1alpha3.GitBranch{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: "team-a"}},
+	}, object("v1", "ConfigMap", "team-a", "added", nil, map[string]any{"k": "v"}))
+	r := check(t, root, localTarget()+watchRuleYAML(configMapRule+
+		"    - resources: [configmaps]\n      sourceNamespace: \"*\"\n"), onCluster(cluster))
+	require.NotNil(t, r.Estimate)
+	require.Len(t, r.Estimate.NotWatched, 1, "%v", r.Estimate.NotWatched)
+	assert.Contains(t, r.Estimate.NotWatched[0], "overlapping collections")
+	assert.Empty(t, r.Estimate.Estimates[0].Additions)
+	assert.Empty(t, r.Estimate.Estimates[0].Removals)
+}
+
+// The cluster serves a kind in one version: a manifest of another version of it is not served, as
+// the operator's registry indexes the full version.
+func TestCheck_AnotherVersionOfAServedKindIsNotServed(t *testing.T) {
+	root := repoWith(t, map[string]string{
+		"apps/shop/deploy.yaml": "apiVersion: apps/v1beta1\nkind: Deployment\nmetadata: {name: web, namespace: team-a}\n",
+	})
+	cluster, _ := liveCluster(t, standardDiscovery())
+	r := check(t, root, localTarget()+watchRuleYAML("    - apiGroups: [apps]\n      resources: [deployments]\n"),
+		onCluster(cluster))
+	require.Len(t, r.Types, 1)
+	assert.Equal(t, ServedNo, r.Types[0].Served)
+	assert.Contains(t, r.Types[0].ServedDetail, "as apps/v1, not apps/v1beta1")
+	assert.Equal(t, ExitFailed, r.ExitCode)
+}
+
+// A generated ConfigMap whose live data differs from what its generator renders is a change: the
+// resync writes the live data back into the generator's inputs.
+func TestCheck_AGeneratedConfigMapThatDiffersIsAChange(t *testing.T) {
+	root := repoWith(t, map[string]string{
+		"apps/shop/kustomization.yaml": "generatorOptions:\n  disableNameSuffixHash: true\nconfigMapGenerator:\n" +
+			"  - name: settings\n    namespace: team-a\n    literals: [k=old]\n  - name: same\n    namespace: team-a\n" +
+			"    literals: [k=v]\n",
+	})
+	cluster, _ := liveCluster(t, standardDiscovery(),
+		object("v1", "ConfigMap", "team-a", "settings", nil, map[string]any{"k": "new"}),
+		object("v1", "ConfigMap", "team-a", "same", nil, map[string]any{"k": "v"}))
+	r := check(t, root, localTarget()+watchRuleYAML(configMapRule), onCluster(cluster))
+	require.NotNil(t, r.Estimate)
+	assert.Equal(t, []FileEstimate{{Path: "kustomization.yaml",
+		Documents: []string{"ConfigMap team-a/settings (its generator's inputs)"}}}, r.Estimate.Estimates[0].Changes)
+}
+
+// The cluster may refuse a GitTarget whose folder is not in the checkout yet: the admission runs
+// whatever the folder holds.
+func TestCheck_AdmissionRunsWhenTheFolderIsAbsent(t *testing.T) {
+	root := repoWith(t, map[string]string{"README.md": "x\n"})
+	cluster, _ := liveClusterWith(t, standardDiscovery(), []client.Object{
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}}})
+	r := check(t, root, localTarget()+watchRuleYAML(configMapRule), onCluster(cluster))
+	assert.Equal(t, CheckFailed, checkNamed(t, r, admissionCheckName).Status)
+	assert.Equal(t, ExitFailed, r.ExitCode)
+}

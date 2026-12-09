@@ -76,6 +76,9 @@ type NewTargetOptions struct {
 	// Cluster is the cluster to read, nil offline: it names the kinds no offline source does, and the
 	// check of the result estimates its first sync.
 	Cluster *Cluster
+	// ClusterArgs are the command-line flags that named the cluster, repeated in the check command the
+	// next steps print, so the check reads the cluster too.
+	ClusterArgs []string
 }
 
 // InputError is an input new-target needs and did not get, or got in a form it cannot use. Flag
@@ -781,13 +784,7 @@ func nextSteps(opts NewTargetOptions, final *CheckReport, rules draftRules) []st
 			"sync adds them. Narrow a rule with --selector, or leave them in.", strings.Join(e.BeyondFolder, ", ")))
 	}
 	steps = append(steps, keepingInSyncStep(opts, final))
-	check := "manifest-analyzer check --gittarget "
-	if opts.ConfigPath != "" {
-		check += shellQuote(opts.ConfigPath)
-	} else {
-		check += "FILE"
-	}
-	return append(steps, "After editing, check it again:\n"+check+" "+shellQuote(opts.RepoRoot))
+	return append(steps, "After editing, check it again:\n"+CheckCommand(opts))
 }
 
 // grantSteps are the grants the KubeProvider and the GitBranch must hold for the GitTarget.
@@ -817,6 +814,24 @@ func grantSteps(opts NewTargetOptions, rules draftRules) []string {
 	}
 	return []string{grant + ".", fmt.Sprintf("The GitBranch %s/%s's spec.allowedGitTargets must admit "+
 		"GitTargets in %s.", branchNS, branch, opts.Namespace)}
+}
+
+// CheckCommand is the check command that checks the configuration as new-target did: the same
+// file, repository, self URLs and cluster.
+func CheckCommand(opts NewTargetOptions) string {
+	args := []string{"manifest-analyzer", "check", "--gittarget"}
+	if opts.ConfigPath != "" {
+		args = append(args, shellQuote(opts.ConfigPath))
+	} else {
+		args = append(args, "FILE")
+	}
+	for _, u := range opts.SelfURLs {
+		args = append(args, "--self-url", shellQuote(u))
+	}
+	for _, a := range opts.ClusterArgs {
+		args = append(args, shellQuote(a))
+	}
+	return strings.Join(append(args, shellQuote(opts.RepoRoot)), " ")
 }
 
 // applierSteps name the claim that lets GitOps Reverser coordinate with each applier of the folder.
