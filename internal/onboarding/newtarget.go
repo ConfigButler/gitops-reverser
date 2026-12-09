@@ -818,9 +818,9 @@ func grantSteps(opts NewTargetOptions, rules draftRules) []string {
 func applierSteps(folder string, appliers []ApplierAnswer) []string {
 	var out []string
 	for _, a := range appliers {
-		claim, guide := "FluxClaim", "docs/bi-directional-flux.md"
+		claim, guide := "a FluxClaim", "docs/bi-directional-flux.md"
 		if a.Kind == "Application" {
-			claim, guide = "ArgoCDClaim", "docs/bi-directional-argocd.md"
+			claim, guide = "an ArgoCDClaim", "docs/bi-directional-argocd.md"
 		}
 		if a.Kind != "Kustomization" && a.Kind != "Application" {
 			continue
@@ -829,7 +829,7 @@ func applierSteps(folder string, appliers []ApplierAnswer) []string {
 		if a.Applies == ApplierMayApply {
 			verb = "may apply " + folder + " (" + a.Reason + ")"
 		}
-		out = append(out, fmt.Sprintf("%s %s. To let GitOps Reverser coordinate with it, add a %s and "+
+		out = append(out, fmt.Sprintf("%s %s. To let GitOps Reverser coordinate with it, add %s and "+
 			"spec.applierClaimRef: see %s.", a.Name, verb, claim, guide))
 	}
 	return out

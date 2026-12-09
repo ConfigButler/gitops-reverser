@@ -146,9 +146,9 @@ next diff. The walkthrough includes status checks, troubleshooting, and cleanup.
 - **Secrets never reach Git in plaintext.** Resources classified as sensitive are encrypted with
   SOPS and age before commit, or the write is rejected. The operator creates the encryption
   configuration and can generate a missing age key. See [SOPS and age](docs/sops-age-guide.md).
-- **Inspect a repo before you point at it.** `manifest-analyzer --mode scan-repo` classifies
-  every candidate folder under a repo root, read-only and with no cluster. See
-  [`cmd/manifest-analyzer/`](cmd/manifest-analyzer/).
+- **Inspect a repo before you point at it.** `manifest-analyzer init` finds the folders that could
+  become a `GitTarget`, writes the `GitTarget` and `WatchRule` for one, and checks them, read-only;
+  given a cluster, it estimates the first sync. See [`cmd/manifest-analyzer/`](cmd/manifest-analyzer/).
 - **The operational basics.** [SSH-signed commits](docs/commit-signing.md) and
   [custom commit message templates](docs/commit-messages.md). Conditions follow the kstatus
   convention, so `kubectl wait` works on every resource
