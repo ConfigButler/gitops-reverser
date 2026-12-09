@@ -5,6 +5,33 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.61.0](https://github.com/ConfigButler/gitops-reverser/compare/v0.60.1...v0.61.0) (2026-12-09)
+
+
+### ⚠ BREAKING CHANGES
+
+* the operator no longer reads <spec.path>/.gittargetignore. Move its patterns into spec.ignoredFiles and delete the file.
+
+### Features
+
+* a file a configMapGenerator reads is used, whatever the patterns say ([#533](https://github.com/ConfigButler/gitops-reverser/issues/533)) ([d5f3903](https://github.com/ConfigButler/gitops-reverser/commit/d5f3903e885f7128776caaf0a854760839e8e6c3))
+* **depgraph:** draw the graph by pieces, so an update costs what a change reaches ([#523](https://github.com/ConfigButler/gitops-reverser/issues/523)) ([8fadd4a](https://github.com/ConfigButler/gitops-reverser/commit/8fadd4ae183771bf34fa6dcec23098f91863bfc8))
+* **manifest-analyzer:** add offline GitTarget configuration checks ([#535](https://github.com/ConfigButler/gitops-reverser/issues/535)) ([30a896c](https://github.com/ConfigButler/gitops-reverser/commit/30a896c7dda4716335b4418766c6c774d72c6ac3))
+* **manifest-analyzer:** new-target, the cluster estimate and the guided setup ([#538](https://github.com/ConfigButler/gitops-reverser/issues/538)) ([5d1fc4f](https://github.com/ConfigButler/gitops-reverser/commit/5d1fc4fb64839c70be72132b338108408342b054))
+* **manifest-analyzer:** the offline onboarding CLI on the dependency graph ([#536](https://github.com/ConfigButler/gitops-reverser/issues/536)) ([dee3ff7](https://github.com/ConfigButler/gitops-reverser/commit/dee3ff7fcd388f6620c26945e871a320f306c3ac))
+* the folder rule: Helm charts read, no second copy of an ignored object, spec.ignoredFiles ([#532](https://github.com/ConfigButler/gitops-reverser/issues/532)) ([abd7303](https://github.com/ConfigButler/gitops-reverser/commit/abd7303aa05a2c0dbe73c79fa3fd16cf73472ad7))
+* the write path and the appliers ask the dependency graph ([#529](https://github.com/ConfigButler/gitops-reverser/issues/529)) ([e6b6276](https://github.com/ConfigButler/gitops-reverser/commit/e6b62762da6ab22147a7219f539be47b1f305eca))
+
+
+### Bug Fixes
+
+* the dependency graph's five release-gating defects ([#530](https://github.com/ConfigButler/gitops-reverser/issues/530)) ([cf1d317](https://github.com/ConfigButler/gitops-reverser/commit/cf1d317e2962126c962e2eabf01a2abfcc9bb45d))
+
+
+### Documentation
+
+* **articles:** your settings deserve a pipeline too ([#524](https://github.com/ConfigButler/gitops-reverser/issues/524)) ([d2f7e1d](https://github.com/ConfigButler/gitops-reverser/commit/d2f7e1d1309ae767ce31f066d5a10ff226acab94))
+
 ## [0.60.1](https://github.com/ConfigButler/gitops-reverser/compare/v0.60.0...v0.60.1) (2026-12-03)
 
 
