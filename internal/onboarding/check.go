@@ -158,12 +158,19 @@ type CheckResult struct {
 // only for I/O: a repository root that cannot be read. Every finding about the configuration or the
 // folder is in the report.
 func Check(ctx context.Context, opts CheckOptions) (*CheckReport, error) {
+	report, _, err := inspect(ctx, opts)
+	return report, err
+}
+
+// inspect is Check, with the graph of the folder when the check read the folder: what the report
+// does not carry, and new-target asks.
+func inspect(ctx context.Context, opts CheckOptions) (*CheckReport, *folderGraph, error) {
 	info, err := os.Stat(opts.RepoRoot)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !info.IsDir() {
-		return nil, fmt.Errorf("not a directory: %s", opts.RepoRoot)
+		return nil, nil, fmt.Errorf("not a directory: %s", opts.RepoRoot)
 	}
 	report := &CheckReport{
 		ConfigFile: opts.ConfigPath, RepoRoot: opts.RepoRoot, Strict: opts.Strict,
@@ -174,23 +181,27 @@ func Check(ctx context.Context, opts CheckOptions) (*CheckReport, error) {
 	cfg := readConfiguration(ctx, opts.Config)
 	report.ConfigErrors = append(report.ConfigErrors, cfg.errors...)
 	report.NotChecked = cfg.notChecked
+	var graph *folderGraph
 	if cfg.target != nil && validTargetPath(cfg.target.Spec.Path) {
-		if err := checkFolder(ctx, report, cfg, opts); err != nil {
-			return nil, err
+		if graph, err = checkFolder(ctx, report, cfg, opts); err != nil {
+			return nil, nil, err
 		}
 	}
 	finish(report)
-	return report, nil
+	return report, graph, nil
 }
 
 // checkFolder fills in everything the folder answers: the files and lines, the types, the coverage,
-// the folder checks and the keeping-in-sync checklist.
-func checkFolder(ctx context.Context, report *CheckReport, cfg configuration, opts CheckOptions) error {
+// the folder checks and the keeping-in-sync checklist. The graph is nil when the folder is not in
+// the checkout.
+func checkFolder(ctx context.Context, report *CheckReport, cfg configuration, opts CheckOptions) (
+	*folderGraph, error,
+) {
 	target := cfg.target
 	repo := os.DirFS(opts.RepoRoot)
 	resolver, err := newTypeResolver(repo)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	folder := targetFolder(target.Spec.Path)
 	summary := &TargetSummary{
@@ -222,22 +233,22 @@ func checkFolder(ctx context.Context, report *CheckReport, cfg configuration, op
 			manifestanalyzer.MirrorEvidence{Accepted: true, ReadsComplete: true},
 			nil,
 		)
-		return nil
+		return nil, nil //nolint:nilnil // the folder is not in the checkout: there is no graph of it
 	case statErr != nil:
-		return statErr
+		return nil, statErr
 	case !info.IsDir():
 		report.ConfigErrors = append(report.ConfigErrors, ConfigError{
 			Object:  objectName("GitTarget", target.Namespace, target.Name),
 			Message: fmt.Sprintf("spec.path %q is a file in this checkout, not a folder", target.Spec.Path),
 		})
-		return nil
+		return nil, nil //nolint:nilnil // a file, not a folder: a configuration error, and no graph
 	}
 	summary.FolderExists = true
 
 	fsys := os.DirFS(dir)
 	scan, graph, store, err := scanFolder(ctx, fsys, folder, lines, opts)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	report.Builds, report.BuildReads, report.AppliedBy = graph.builds, &graph.reads, &graph.applied
 	acceptance := manifestanalyzer.Accept(store, manifestanalyzer.AcceptancePolicy{
@@ -262,7 +273,7 @@ func checkFolder(ctx context.Context, report *CheckReport, cfg configuration, op
 	mirror := mirrorEvidenceOf(store, report.Coverage, report.FolderChecks.Status == CheckPassed, graph)
 	report.KeepingInSync = keepingInSync(target, report.Coverage, mirror, report.Types)
 	report.Remaining = append(report.Remaining, repositoryRemaining(graph)...)
-	return nil
+	return graph, nil
 }
 
 // refusalsByPath is the first refusal of each file, by its path.
