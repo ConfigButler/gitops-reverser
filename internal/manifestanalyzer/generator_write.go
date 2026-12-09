@@ -50,12 +50,6 @@ type GeneratedObject struct {
 	Entry *ConfigMapGeneratorEntry
 	// Rendered is the object as the render produces it.
 	Rendered *unstructured.Unstructured
-	// Roots are the render roots that render this entry, in any namespace, sorted.
-	Roots []string
-	// SharedInputs are the entry's input files something else also reads: another generator
-	// entry, a resources: entry, a patch or a release's values files. A delete of the object
-	// keeps them.
-	SharedInputs map[string]struct{}
 	// ValuesInputs are the entry's input files a release names as a values file: an Argo CD
 	// Application's helm.valueFiles or a Flux HelmRelease's valuesFiles. A write to one is
 	// refused, since the render shows nothing of what it does to the release.
@@ -106,96 +100,44 @@ func (s *ManifestStore) resolveGeneratedResources(
 	}
 }
 
-// generatedRender is one generated object one render root produced.
+// generatedRender is one generated object one render root produced, with the transformations
+// kustomize recorded on it.
 type generatedRender struct {
-	root   string
-	in     string
-	object *unstructured.Unstructured
+	root     string
+	in       string
+	rendered RenderedEvidence
 }
 
 // generatedObjects groups the generated renders of a scan into one GeneratedObject per entry and
-// namespace, each naming every root that renders the entry. valuesFiles are the files a release
-// names as a values file (helmValueFileRefs).
+// namespace. valuesFiles are the files a release names as a values file (helmValueFileRefs).
+//
+// Whether two render roots share an entry, and what else reads its inputs, is the dependency
+// graph's to say, on the write path: the fan-in check refuses a write into a file two roots read,
+// and the writer tells PlanGeneratedDelete which inputs are shared.
 func generatedObjects(
 	renders []generatedRender,
 	kusts map[string]*kustomizationDoc,
 	valuesFiles map[string]struct{},
 ) []*GeneratedObject {
-	type entryKey struct{ in, kind, name string }
-	type objectKey struct {
-		entry     entryKey
-		namespace string
-	}
-	roots := map[entryKey]map[string]struct{}{}
-	byObject := map[objectKey]*GeneratedObject{}
-	inputUses := inputUseCounts(kusts, valuesFiles)
-	var order []objectKey
+	type objectKey struct{ in, kind, name, namespace string }
+	seen := map[objectKey]struct{}{}
+	var out []*GeneratedObject
 	for _, r := range renders {
-		ek := entryKey{in: r.in, kind: r.object.GetKind(), name: r.object.GetName()}
-		if roots[ek] == nil {
-			roots[ek] = map[string]struct{}{}
+		key := objectKey{
+			in: r.in, kind: r.rendered.Object.GetKind(), name: r.rendered.Object.GetName(),
+			namespace: r.rendered.Object.GetNamespace(),
 		}
-		roots[ek][r.root] = struct{}{}
-		ok := objectKey{entry: ek, namespace: r.object.GetNamespace()}
-		if _, seen := byObject[ok]; seen {
+		if _, dup := seen[key]; dup {
 			continue
 		}
-		entry := generatorEntryFor(kusts[slashDir(r.in)], r.object)
-		byObject[ok] = &GeneratedObject{
+		seen[key] = struct{}{}
+		entry := generatorEntryFor(kusts[slashDir(r.in)], r)
+		out = append(out, &GeneratedObject{
 			GeneratedIn:  r.in,
 			Entry:        entry,
-			Rendered:     r.object,
-			SharedInputs: sharedInputsOf(entry, inputUses),
+			Rendered:     r.rendered.Object,
 			ValuesInputs: valuesInputsOf(entry, valuesFiles),
-		}
-		order = append(order, ok)
-	}
-	out := make([]*GeneratedObject, 0, len(order))
-	for _, ok := range order {
-		g := byObject[ok]
-		g.Roots = sortedKeysOfSet(roots[ok.entry])
-		out = append(out, g)
-	}
-	return out
-}
-
-// inputUseCounts counts, per file, how many generator entries, resources: entries and patches of
-// the scan read it, and one more for a file a release names as a values file.
-func inputUseCounts(kusts map[string]*kustomizationDoc, valuesFiles map[string]struct{}) map[string]int {
-	uses := map[string]int{}
-	for _, doc := range kusts {
-		for _, entry := range doc.configMapGenerators {
-			seen := map[string]struct{}{}
-			for _, p := range entry.inputPaths() {
-				if _, dup := seen[p]; !dup {
-					seen[p] = struct{}{}
-					uses[p]++
-				}
-			}
-		}
-		for _, p := range doc.patches {
-			uses[p]++
-		}
-	}
-	for p := range reachedResourceFiles(kusts) {
-		uses[p]++
-	}
-	for p := range valuesFiles {
-		uses[p]++
-	}
-	return uses
-}
-
-// sharedInputsOf is the entry's inputs that more than one reader reads.
-func sharedInputsOf(entry *ConfigMapGeneratorEntry, uses map[string]int) map[string]struct{} {
-	if entry == nil {
-		return nil
-	}
-	out := map[string]struct{}{}
-	for _, p := range entry.inputPaths() {
-		if uses[p] > 1 {
-			out[p] = struct{}{}
-		}
+		})
 	}
 	return out
 }
@@ -214,31 +156,21 @@ func valuesInputsOf(entry *ConfigMapGeneratorEntry, valuesFiles map[string]struc
 	return out
 }
 
-// generatorEntryFor finds the entry that rendered obj: the one entry of its name, or, when two
-// entries share a name, the one whose own namespace is the object's.
-func generatorEntryFor(doc *kustomizationDoc, obj *unstructured.Unstructured) *ConfigMapGeneratorEntry {
+// generatorEntryFor finds the entry that rendered a generated object, when the render proves one
+// (GeneratorEntryOf).
+func generatorEntryFor(doc *kustomizationDoc, r generatedRender) *ConfigMapGeneratorEntry {
 	if doc == nil {
 		return nil
 	}
-	var named []*ConfigMapGeneratorEntry
-	for i := range doc.configMapGenerators {
-		if doc.configMapGenerators[i].Name == obj.GetName() {
-			named = append(named, &doc.configMapGenerators[i])
-		}
+	candidates := make([]GeneratorCandidate, len(doc.configMapGenerators))
+	for i, e := range doc.configMapGenerators {
+		candidates[i] = e.candidate
 	}
-	if len(named) == 1 {
-		return named[0]
+	i, ok := GeneratorEntryOf(candidates, r.rendered)
+	if !ok {
+		return nil
 	}
-	var match *ConfigMapGeneratorEntry
-	for _, e := range named {
-		if e.Namespace == obj.GetNamespace() {
-			if match != nil {
-				return nil
-			}
-			match = e
-		}
-	}
-	return match
+	return &doc.configMapGenerators[i]
 }
 
 // GeneratedObjectsFor returns every generated object the live object can be: same apiVersion,
@@ -264,20 +196,50 @@ func (s *ManifestStore) GeneratedObjectsFor(live *unstructured.Unstructured) []*
 }
 
 // GeneratedWrite is one file a generator write rewrites: an input file, or the kustomization for
-// a literal or a removed entry. A nil Content deletes the file.
+// a literal, a files: item or a removed entry. A nil Content deletes the file.
 type GeneratedWrite struct {
 	Path    string
 	Content []byte
+	// NewInput says the file is new, written for a new key and added to the entry's files: list: it
+	// is a generator input before any scan has registered it as one.
+	NewInput bool
 }
+
+// GeneratorTree is what a generator write reads of the tree, every path slash and relative to the
+// scan root.
+type GeneratorTree struct {
+	// WriteScope is the write jail: empty, everything is writable.
+	WriteScope string
+	// Read returns a file's current bytes, as the batch has left them.
+	Read func(path string) ([]byte, bool)
+	// Shared reports an input something besides the entry reads: another generator entry, a
+	// resources: entry, a patch, a release. A file it reports is kept when the entry stops reading
+	// it. Nil reports every file shared.
+	Shared func(path string) bool
+	// Occupied reports a path the tree holds, as a file of any kind or as a folder, whether or not
+	// the scan reads it: a new input file is never written over one. Nil reports every path
+	// occupied.
+	Occupied func(path string) bool
+}
+
+// shared is Shared, or true when it is nil.
+func (t GeneratorTree) shared(path string) bool { return t.Shared == nil || t.Shared(path) }
+
+// occupied is Occupied, or true when it is nil.
+func (t GeneratorTree) occupied(path string) bool { return t.Occupied == nil || t.Occupied(path) }
 
 // errGeneratedWrite marks a generated object the writer cannot write back. The message says why;
 // the caller names the object and the kustomization.
 var errGeneratedWrite = errors.New("no destination for the change")
 
 // PlanGeneratedWrite plans the write of desired, the live object as the writer projects it, into
-// the inputs of the generator that renders gen. writeScope is the write jail (empty: everything
-// is writable), and read returns an input file's current bytes. An error is a refusal and names
-// the reason; nothing has been written.
+// the inputs of the generator that renders gen, over tree. An error is a refusal and names the
+// reason; nothing has been written.
+//
+// A changed key lands in the input it came from. A new key lands in the entry's one env file, else
+// in its literals:, else in a new file named after the key in the folder of its files: inputs, or
+// beside the kustomization when it has none, which joins files:. A removed key leaves its env line,
+// its literal or its files: item; a file no other input reads goes with its item.
 //
 // A desired object the generator already renders plans nothing, and so needs no input it may
 // write: a generator in a read-only base, or one two render roots share, is matched as it stands.
@@ -285,13 +247,12 @@ var errGeneratedWrite = errors.New("no destination for the change")
 func PlanGeneratedWrite(
 	gen *GeneratedObject,
 	desired *unstructured.Unstructured,
-	writeScope string,
-	read func(path string) ([]byte, bool),
+	tree GeneratorTree,
 ) ([]GeneratedWrite, error) {
 	if rendersUnchanged(gen.Rendered, desired) {
 		return nil, nil
 	}
-	entry, err := writableEntry(gen, writeScope)
+	entry, err := writableEntry(gen, tree.WriteScope)
 	if err != nil {
 		return nil, err
 	}
@@ -300,7 +261,7 @@ func PlanGeneratedWrite(
 			"not from an input file", errGeneratedWrite, strings.Join(fields, ", "))
 	}
 
-	current, err := readGeneratorSources(entry, read)
+	current, err := readGeneratorSources(entry, tree.Read)
 	if err != nil {
 		return nil, err
 	}
@@ -311,7 +272,8 @@ func PlanGeneratedWrite(
 	}
 
 	plan := generatorPlan{
-		entry: entry, writeScope: writeScope, valuesInputs: gen.ValuesInputs, read: read, files: map[string][]byte{},
+		entry: entry, tree: tree, valuesInputs: gen.ValuesInputs,
+		files: map[string][]byte{}, created: map[string]bool{}, dropped: map[string]bool{},
 	}
 	liveData, _, _ := unstructured.NestedStringMap(desired.Object, "data")
 	for _, key := range sortedKeysOfSet(unionStringKeys(liveData, current.data)) {
@@ -322,7 +284,10 @@ func PlanGeneratedWrite(
 	if err := plan.applyLiterals(); err != nil {
 		return nil, err
 	}
-	return plan.writes(read), nil
+	if err := plan.applyFileEdits(); err != nil {
+		return nil, err
+	}
+	return plan.writes(), nil
 }
 
 // rendersUnchanged reports whether rendered, the generator's render as Git stands, already is
@@ -342,16 +307,13 @@ func rendersUnchanged(rendered, desired *unstructured.Unstructured) bool {
 }
 
 // writableEntry is the entry behind gen, or the refusal that says why its inputs are not this
-// target's to write: no single entry, an entry two render roots share, or one in a read-only base.
+// target's to write: no single entry, or one in a read-only base. An entry two render roots share
+// is the fan-in check's to refuse, which counts the roots that read each file the write changes.
 func writableEntry(gen *GeneratedObject, writeScope string) (*ConfigMapGeneratorEntry, error) {
 	entry := gen.Entry
 	if entry == nil {
 		return nil, fmt.Errorf("%w: %s holds no single configMapGenerator entry named %q",
 			errGeneratedWrite, gen.GeneratedIn, gen.Rendered.GetName())
-	}
-	if len(gen.Roots) > 1 {
-		return nil, fmt.Errorf("%w: the generator is rendered by %d render roots (%s), so its inputs are shared",
-			errGeneratedWrite, len(gen.Roots), strings.Join(gen.Roots, ", "))
 	}
 	if writeScope != "" && !pathWithin(entry.KustomizationPath, writeScope) {
 		return nil, fmt.Errorf("%w: the generator lives in %s, which this target reads and never writes",
@@ -361,19 +323,17 @@ func writableEntry(gen *GeneratedObject, writeScope string) (*ConfigMapGenerator
 }
 
 // PlanGeneratedDelete plans the removal of the object gen renders: its entry leaves
-// configMapGenerator:, and every input file only that entry reads is deleted. An input something
-// else also reads stays, and so does one outside the write jail. read returns a file's current
-// bytes. An error is a refusal and names the reason.
-func PlanGeneratedDelete(
-	gen *GeneratedObject,
-	writeScope string,
-	read func(path string) ([]byte, bool),
-) ([]GeneratedWrite, error) {
-	entry, err := writableEntry(gen, writeScope)
+// configMapGenerator:, and every input file only that entry reads is deleted. An input shared
+// reports stays, and so does one a release names as a values file and one outside the write jail.
+// read returns a file's current bytes; shared reports an input something besides this entry reads:
+// another generator entry, a resources: entry, a patch, a release. An error is a refusal and names
+// the reason.
+func PlanGeneratedDelete(gen *GeneratedObject, tree GeneratorTree) ([]GeneratedWrite, error) {
+	entry, err := writableEntry(gen, tree.WriteScope)
 	if err != nil {
 		return nil, err
 	}
-	kustomization, ok := read(entry.KustomizationPath)
+	kustomization, ok := tree.Read(entry.KustomizationPath)
 	if !ok {
 		return nil, fmt.Errorf("%w: cannot read %s", errGeneratedWrite, entry.KustomizationPath)
 	}
@@ -384,14 +344,20 @@ func PlanGeneratedDelete(
 	}
 	writes := []GeneratedWrite{{Path: entry.KustomizationPath, Content: res.Content}}
 	for _, p := range sortedKeysOfSet(pathsSet(entry.inputPaths())) {
-		_, shared := gen.SharedInputs[p]
-		_, present := read(p)
-		if shared || !present || (writeScope != "" && !pathWithin(p, writeScope)) {
+		if !deletable(p, gen.ValuesInputs, tree) {
 			continue
 		}
 		writes = append(writes, GeneratedWrite{Path: p})
 	}
 	return writes, nil
+}
+
+// deletable reports an input the entry stops reading that can go with it: the tree holds it inside
+// the write jail, and nothing else reads it, a release's values file included.
+func deletable(p string, valuesInputs map[string]struct{}, tree GeneratorTree) bool {
+	_, values := valuesInputs[p]
+	_, present := tree.Read(p)
+	return present && !values && !tree.shared(p) && (tree.WriteScope == "" || pathWithin(p, tree.WriteScope))
 }
 
 func pathsSet(paths []string) map[string]struct{} {
@@ -416,14 +382,18 @@ func diagnosticSuffix(diags []manifestedit.Diagnostic) string {
 
 // generatorPlan accumulates the new content of each input file a write touches.
 type generatorPlan struct {
-	entry      *ConfigMapGeneratorEntry
-	writeScope string
+	entry *ConfigMapGeneratorEntry
+	tree  GeneratorTree
 	// valuesInputs are the inputs a release names as a values file, which no write may touch.
 	valuesInputs map[string]struct{}
-	read         func(string) ([]byte, bool)
 	files        map[string][]byte
-	// literals are the literals: edits, applied to the kustomization in one call at the end.
-	literals []manifestedit.LiteralEdit
+	// created are the new files written for new keys; dropped are the files: items removed keys
+	// leave, by source.
+	created, dropped map[string]bool
+	// literals and fileEdits are the literals: and files: edits, applied to the kustomization in one
+	// call each at the end.
+	literals  []manifestedit.LiteralEdit
+	fileEdits []manifestedit.FileSourceEdit
 }
 
 // key routes one data key's difference between the live object and the inputs.
@@ -472,9 +442,102 @@ func (p *generatorPlan) added(key, value string) error {
 		p.literals = append(p.literals, manifestedit.LiteralEdit{Key: key, Value: value})
 		return nil
 	default:
-		return fmt.Errorf("%w: key %q is new, and the entry has no envs: file or literals: to add it to",
-			errGeneratedWrite, key)
+		return p.addFile(key, value)
 	}
+}
+
+// addFile writes a new key of an entry with no env file and no literals: to a file named after the
+// key, in the one folder of the entry's files: inputs, or beside the kustomization when it has none,
+// and adds the file to files:. Inputs in more than one folder leave no folder to choose; a file or
+// folder the tree holds at that path is never written over.
+func (p *generatorPlan) addFile(key, value string) error {
+	dir, err := p.newInputFolder(key)
+	if err != nil {
+		return err
+	}
+	if key == "." || key == ".." || strings.ContainsAny(key, "/=") || isRecognizedArtifact(key) ||
+		key == ObsoleteIgnoreFile {
+		return fmt.Errorf("%w: key %q is new, and it cannot name a file of its own", errGeneratedWrite, key)
+	}
+	target := cleanJoin(dir, key)
+	if _, planned := p.files[target]; planned || p.tree.occupied(target) {
+		return fmt.Errorf("%w: key %q is new, and %s already exists", errGeneratedWrite, key, target)
+	}
+	if err := p.writable(target); err != nil {
+		return err
+	}
+	source, ok := relativeTo(slashDir(p.entry.KustomizationPath), target)
+	if !ok || strings.Contains(source, "=") {
+		return fmt.Errorf("%w: key %q is new, and the files: list cannot name %s", errGeneratedWrite, key, target)
+	}
+	p.files[target] = []byte(value)
+	p.created[target] = true
+	p.fileEdits = append(p.fileEdits, manifestedit.FileSourceEdit{Source: source})
+	return nil
+}
+
+// newInputFolder is the folder a new key's file goes to: the one folder of the entry's files:
+// inputs, or the kustomization's own when it has none.
+func (p *generatorPlan) newInputFolder(key string) (string, error) {
+	folders := map[string]struct{}{}
+	for _, f := range p.entry.Files {
+		folders[slashDir(f.Path)] = struct{}{}
+	}
+	switch len(folders) {
+	case 0:
+		return slashDir(p.entry.KustomizationPath), nil
+	case 1:
+		for dir := range folders {
+			return dir, nil
+		}
+	}
+	return "", fmt.Errorf("%w: key %q is new, and the entry's files: inputs are in %d folders (%s), "+
+		"so no single one to add it to", errGeneratedWrite, key, len(folders),
+		strings.Join(orDotAll(sortedKeysOfSet(folders)), ", "))
+}
+
+// orDotAll is dirs with the tree root named ".".
+func orDotAll(dirs []string) []string {
+	out := make([]string, len(dirs))
+	for i, d := range dirs {
+		out[i] = orDot(d)
+	}
+	return out
+}
+
+// relativeTo is target as a path relative to dir, both slash and relative to one root: what a
+// kustomization in dir lists to read target.
+func relativeTo(dir, target string) (string, bool) {
+	if dir == "" || dir == "." {
+		return target, target != ""
+	}
+	if rest, ok := strings.CutPrefix(target, dir+"/"); ok {
+		return rest, true
+	}
+	parent := slashDir(dir)
+	up, ok := relativeTo(parent, target)
+	if !ok {
+		return "", false
+	}
+	return "../" + up, true
+}
+
+// applyFileEdits folds the files: edits into the kustomization, in one edit of the entry.
+func (p *generatorPlan) applyFileEdits() error {
+	if len(p.fileEdits) == 0 {
+		return nil
+	}
+	path := p.entry.KustomizationPath
+	res, diags := manifestedit.EditConfigMapGeneratorFiles(path, p.content(path), p.entry.ID(), p.fileEdits)
+	switch res.Mode {
+	case manifestedit.EditPatched:
+		p.files[path] = res.Content
+		return nil
+	case manifestedit.EditNoChange:
+		return nil
+	case manifestedit.EditSkipped, manifestedit.EditDeleted, manifestedit.EditWholeReplace:
+	}
+	return fmt.Errorf("%w: the files: of the entry cannot be edited%s", errGeneratedWrite, diagnosticSuffix(diags))
 }
 
 // applyLiterals folds the literal edits into the kustomization, in one edit of the entry.
@@ -497,10 +560,12 @@ func (p *generatorPlan) applyLiterals() error {
 }
 
 // removed routes a key the inputs have and the live object does not: its env line goes, and a
-// files: key, whose value is a whole file, has no line to remove.
+// files: key's item leaves files:, with the file when nothing else reads it (writes).
 func (p *generatorPlan) removed(key string, src generatorSource) error {
 	if src.kind == sourceFile {
-		return fmt.Errorf("%w: key %q was removed, and its value is the whole of %s", errGeneratedWrite, key, src.path)
+		p.dropped[src.item] = true
+		p.fileEdits = append(p.fileEdits, manifestedit.FileSourceEdit{Source: src.item, Remove: true})
+		return nil
 	}
 	if err := p.writable(src.path); err != nil {
 		return err
@@ -525,7 +590,7 @@ func (p *generatorPlan) setEnv(path, key, value string) error {
 // writable refuses an input file outside the write jail, and one a release reads as a values file:
 // the oracle renders the kustomization, and cannot see what the edit does to the release.
 func (p *generatorPlan) writable(path string) error {
-	if p.writeScope != "" && !pathWithin(path, p.writeScope) {
+	if p.tree.WriteScope != "" && !pathWithin(path, p.tree.WriteScope) {
 		return fmt.Errorf("%w: %s is outside spec.path", errGeneratedWrite, path)
 	}
 	if _, values := p.valuesInputs[path]; values {
@@ -540,12 +605,16 @@ func (p *generatorPlan) content(path string) []byte {
 	if c, ok := p.files[path]; ok {
 		return c
 	}
-	c, _ := p.read(path)
+	c, _ := p.tree.Read(path)
 	return c
 }
 
-// writes returns the planned files that differ from what read holds, sorted by path.
-func (p *generatorPlan) writes(read func(string) ([]byte, bool)) []GeneratedWrite {
+// writes returns the planned files that differ from what the tree holds, and the files dropped
+// items leave that nothing reads any more, sorted by path.
+func (p *generatorPlan) writes() []GeneratedWrite {
+	for _, path := range p.unread() {
+		p.files[path] = nil
+	}
 	paths := make([]string, 0, len(p.files))
 	for path := range p.files {
 		paths = append(paths, path)
@@ -553,10 +622,33 @@ func (p *generatorPlan) writes(read func(string) ([]byte, bool)) []GeneratedWrit
 	sort.Strings(paths)
 	var out []GeneratedWrite
 	for _, path := range paths {
-		if before, ok := read(path); ok && bytes.Equal(before, p.files[path]) {
+		if before, ok := p.tree.Read(path); ok && p.files[path] != nil && bytes.Equal(before, p.files[path]) {
 			continue
 		}
-		out = append(out, GeneratedWrite{Path: path, Content: p.files[path]})
+		out = append(out, GeneratedWrite{Path: path, Content: p.files[path], NewInput: p.created[path]})
+	}
+	return out
+}
+
+// unread lists the files the dropped files: items read that can go: no item of the entry left reads
+// them, and deletable says nothing else does.
+func (p *generatorPlan) unread() []string {
+	if len(p.dropped) == 0 {
+		return nil
+	}
+	kept := pathsSet(p.entry.Envs)
+	for _, f := range p.entry.Files {
+		if !p.dropped[f.Source] {
+			kept[f.Path] = struct{}{}
+		}
+	}
+	var out []string
+	for _, f := range p.entry.Files {
+		if _, read := kept[f.Path]; !p.dropped[f.Source] || read || !deletable(f.Path, p.valuesInputs, p.tree) {
+			continue
+		}
+		kept[f.Path] = struct{}{} // listed twice under one source: deleted once
+		out = append(out, f.Path)
 	}
 	return out
 }
@@ -609,6 +701,8 @@ const (
 type generatorSource struct {
 	kind sourceKind
 	path string
+	// item is a files: source's item as the list holds it.
+	item string
 }
 
 // generatorSources is the data an entry's inputs produce, read the way kustomize reads them
@@ -684,7 +778,8 @@ func (g generatorSources) readFile(f GeneratorFileSource, read func(string) ([]b
 	if !ok {
 		return fmt.Errorf("%w: cannot read %s", errGeneratedWrite, f.Path)
 	}
-	if err := g.add(f.Key, string(content), generatorSource{kind: sourceFile, path: f.Path}); err != nil {
+	src := generatorSource{kind: sourceFile, path: f.Path, item: f.Source}
+	if err := g.add(f.Key, string(content), src); err != nil {
 		return err
 	}
 	if !utf8.Valid(content) {

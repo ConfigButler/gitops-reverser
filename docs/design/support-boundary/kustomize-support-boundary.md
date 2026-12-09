@@ -13,10 +13,10 @@ language.
 | Class | Fields | Boundary |
 |---|---|---|
 | Editable declarations | local `resources`/`bases`, `namespace`, `images`, `replicas` | supported where the layout provides one write home |
-| Editable inputs | `configMapGenerator` with `disableNameSuffixHash: true` and no `behavior: merge`/`replace` | an edit lands in the `files:` file, on the `envs:` line or in the `literals:` item it came from; a delete removes the entry |
-| Tolerated build context | `patches:` with local strategic-merge `path:` documents | rendered and retained, but neither authored nor edited |
+| Editable inputs | `configMapGenerator` with `disableNameSuffixHash: true` and no `behavior: merge`/`replace` | an edit lands in the `files:` file, on the `envs:` line or in the `literals:` item it came from; a new or removed key follows the [generator-input rules](../../spec/gittarget-folder-rule.md#generator-inputs); a delete removes the entry |
+| Tolerated build context | `patches:` with local strategic-merge `path:` documents | rendered and retained, never edited; the one patch authored is a `$patch: delete` for an object an overlay inherits |
 | Planned authoring surface | scalar strategic-merge patch for an inherited field | see [patch authoring](patch-authoring.md) |
-| Refused | inline/JSON6902/deprecated patches, `secretGenerator`, hash-suffixed or merging `configMapGenerator`, `components`, `namePrefix`/`nameSuffix`, remote bases, `helmCharts`, plugins, `replacements`, `vars` | no safe or owned inverse in the current model |
+| Refused | inline/JSON6902/deprecated patches, `secretGenerator`, a hash-suffixed `configMapGenerator` or one with `behavior: merge`/`replace`, `components`, `namePrefix`/`nameSuffix`, remote bases, `helmCharts`, plugins (`generators`, `transformers`, `validators`), `replacements`, `vars` | no safe or owned inverse in the current model |
 | Refused for editor safety | `configurations`, `openapi`, `crds` | they alter merge semantics that the writer must not guess |
 
 `labels`, `commonLabels`, and `commonAnnotations` are not field-authoring channels.

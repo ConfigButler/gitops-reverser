@@ -90,9 +90,10 @@ repos, branches, and folders. See [Configuration](docs/configuration.md).
 
 Local Kustomize bases and overlays work, with the base kept read-only. A `configMapGenerator` with
 `disableNameSuffixHash: true` is writable: a ConfigMap edit lands in the file, `.env` line or
-literal it came from, and deleting the ConfigMap removes its generator entry. `secretGenerator`,
-hash-suffixed generators, components, and remote bases are unsupported; such a folder is refused
-with `Stalled=True` before anything is written. See the [supported
+literal it came from, a new key joins an input or becomes a file of its own, and deleting the
+ConfigMap removes its generator entry. `secretGenerator`, hash-suffixed generators, components,
+`namePrefix`/`nameSuffix`, and remote bases are unsupported; such a folder is refused with
+`Stalled=True` before anything is written. See the [supported
 subset](docs/configuration.md#kustomize-support-in-the-target-path).
 
 Watch the resources that express your intent, such as a `HelmRelease` rather than the workloads it

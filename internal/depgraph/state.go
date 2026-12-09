@@ -163,6 +163,8 @@ type frag struct {
 	// configuration, a Helm chart). A failed build reads no more than this (Graph.mayRead).
 	named      []buildRead
 	opensOther bool
+	// gens are the kustomization's generator entries (Graph.GeneratorInputs).
+	gens []generatorDecl
 	// render
 	spec  renderSpec
 	res   *renderResult

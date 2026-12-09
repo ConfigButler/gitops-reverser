@@ -22,7 +22,7 @@ const gitDirName = ".git"
 
 // ForeignKind classifies a non-managed filesystem entry found under a GitTarget path —
 // the foreign role of the folder rule in
-// docs/future/dependency-graph-plan-and-backlog.md. A foreign entry is refused, not
+// docs/spec/gittarget-folder-rule.md. A foreign entry is refused, not
 // ignored: the path is an operator-exclusive subtree.
 type ForeignKind string
 
@@ -39,6 +39,10 @@ const (
 	// surface it; the structural fs.FS walk does not currently detect submodules (a nested
 	// .git directory is skipped like any VCS metadata), so this is reserved for that hardening.
 	ForeignSubmodule ForeignKind = "submodule"
+	// ForeignUnlisted is a folder on the way to a generator input that cannot be listed, such as
+	// one with no read permission. What it holds cannot be checked for a link out of the
+	// subtree, so the input is not read. It is refused as a foreign file.
+	ForeignUnlisted ForeignKind = "unlisted"
 )
 
 // ForeignEntry is one filesystem entry under spec.path that matches no recognized role
@@ -90,7 +94,7 @@ const (
 // path relative to the scanned root; d is its directory entry; ignore is the folder's matcher
 // (ParseIgnorePatterns: the default patterns, then spec.ignoredFiles; nil matches nothing). It is
 // a pure function, the single source of truth for the precedence of the folder rule
-// (docs/future/dependency-graph-plan-and-backlog.md, "The folder rule"):
+// (docs/spec/gittarget-folder-rule.md, "The folder rule"):
 //
 //	operator artifacts + build directives  →  ignore patterns  →  managed KRM  →  foreign
 //
@@ -188,7 +192,7 @@ const sopsConfigBasename = ".sops.yaml"
 // README.md is matched before any pattern, so "*.md" never hides it.
 //
 // The list stays small and closed: accepting a file type is hard to undo
-// (docs/future/dependency-graph-plan-and-backlog.md, "Unknown file types stay refused"), so it holds
+// (docs/spec/gittarget-folder-rule.md, "Unknown file types stay refused"), so it holds
 // no loose application data such as notes.txt, values.json or deploy.sh.
 func DefaultIgnoredFiles() []string {
 	return []string{
@@ -216,12 +220,46 @@ type IgnoreMatcher struct {
 	raw      []string
 	// defaults is how many of patterns, from the start, are DefaultIgnoredFiles.
 	defaults int
+	// inputs are the folder's generator inputs (WithInputs), which no pattern matches.
+	inputs map[string]struct{}
+}
+
+// WithInputs is the matcher with the folder's generator inputs registered: files, slash and
+// relative to spec.path as the patterns are, that a configMapGenerator of the folder reads. No
+// pattern matches one, as none matches an operator file: the kustomization registers it as used,
+// so its role is decided before the patterns (docs/spec/gittarget-folder-rule.md). A directory
+// pattern still keeps the walk out of the directory above one; the walk reads the input by path.
+// m is left as it is. A nil matcher stays nil: it matches nothing anyway.
+func (m *IgnoreMatcher) WithInputs(paths []string) *IgnoreMatcher {
+	if m == nil || len(paths) == 0 {
+		return m
+	}
+	out := *m
+	out.inputs = make(map[string]struct{}, len(paths))
+	for _, p := range paths {
+		out.inputs[p] = struct{}{}
+	}
+	return &out
+}
+
+// IsInput reports a file WithInputs registered as a generator input of the folder.
+func (m *IgnoreMatcher) IsInput(path string) bool {
+	if m == nil {
+		return false
+	}
+	_, ok := m.inputs[path]
+	return ok
+}
+
+// exempt reports a file no pattern matches: an operator file or a generator input.
+func (m *IgnoreMatcher) exempt(path string, isDir bool) bool {
+	return !isDir && (isRecognizedArtifact(path) || m.IsInput(path))
 }
 
 // Match reports whether the slash-separated path is ignored (isDir distinguishes a
 // directory match such as "docs/"). A nil matcher never matches.
 func (m *IgnoreMatcher) Match(path string, isDir bool) bool {
-	if m == nil || len(m.patterns) == 0 {
+	if m == nil || len(m.patterns) == 0 || (!isDir && m.IsInput(path)) {
 		return false
 	}
 	parts := strings.Split(path, "/")
@@ -239,10 +277,10 @@ func (m *IgnoreMatcher) Match(path string, isDir bool) bool {
 
 // MatchingPattern returns the raw pattern that causes path to be ignored, or "" when the
 // path is not ignored. It mirrors Match's last-wins priority so a shadowing diagnostic can
-// name the exact pattern at fault. An operator file is never ignored, so it returns "" for one, as
-// a nil matcher does.
+// name the exact pattern at fault. An operator file or a generator input is never ignored, so it
+// returns "" for one, as a nil matcher does.
 func (m *IgnoreMatcher) MatchingPattern(path string, isDir bool) string {
-	if m == nil || (!isDir && isRecognizedArtifact(path)) {
+	if m == nil || m.exempt(path, isDir) {
 		return ""
 	}
 	parts := strings.Split(path, "/")
@@ -261,7 +299,7 @@ func (m *IgnoreMatcher) MatchingPattern(path string, isDir bool) string {
 // Describe names what makes path ignored for a refusal: the spec.ignoredFiles entry, or the default
 // pattern, the last one that matches it. It is "" when the path is not ignored.
 func (m *IgnoreMatcher) Describe(path string, isDir bool) string {
-	if m == nil || (!isDir && isRecognizedArtifact(path)) {
+	if m == nil || m.exempt(path, isDir) {
 		return ""
 	}
 	parts := strings.Split(path, "/")
@@ -361,7 +399,7 @@ func foreignIssueKind(k ForeignKind) IssueKind {
 		return IssueForeignSymlink
 	case ForeignSubmodule:
 		return IssueForeignSubmodule
-	case ForeignFile:
+	case ForeignFile, ForeignUnlisted:
 		return IssueForeignFile
 	default:
 		return IssueForeignFile
@@ -380,6 +418,9 @@ func foreignMessage(f ForeignEntry) string {
 	case ForeignFile:
 		return "foreign file " + f.Path + " is not a managed manifest; remove it or name it in " +
 			IgnoredFilesField
+	case ForeignUnlisted:
+		return "folder " + f.Path + " cannot be listed, so a generator input under it is not read; " +
+			"make it readable"
 	default:
 		return "foreign content " + f.Path + " is not managed; remove it or name it in " + IgnoredFilesField
 	}

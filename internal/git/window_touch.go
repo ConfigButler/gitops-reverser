@@ -17,7 +17,7 @@ import (
 )
 
 // What a write touches and reaches, over the dependency graph of the tree it is planned on
-// (docs/future/dependency-graph-plan-and-backlog.md, step 3). It is the one definition of what a
+// (docs/spec/dependency-graph-on-the-write-path.md, step 3). It is the one definition of what a
 // window touches: window admission asks it whether two open windows depend on each other, a resync
 // asks it which windows it reaches, and the check before a commit compares the commit with the
 // plan it made.

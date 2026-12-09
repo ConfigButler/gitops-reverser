@@ -13,7 +13,7 @@
 > [kustomize-support-boundary.md](kustomize-support-boundary.md)
 > (§4 invariant, §5 overlay model),
 > [Git write preflight](../git-write-preflight.md),
-> [the folder rule](../../future/dependency-graph-plan-and-backlog.md#the-folder-rule)
+> [the folder rule](../../spec/gittarget-folder-rule.md)
 
 ## Purpose
 

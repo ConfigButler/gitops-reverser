@@ -35,7 +35,7 @@ func RenderTokenDivergences(rendered, live map[string]interface{}) []RenderDiver
 
 // RenderTokenDivergencesPredicted is RenderTokenDivergences with a prediction: predicted is the
 // object as the deployer that applies it lands it, substitution and all, when the tree alone says
-// what that is (docs/future/dependency-graph-plan-and-backlog.md, step 6). A live value equal to the
+// what that is (docs/spec/dependency-graph-on-the-write-path.md, step 6). A live value equal to the
 // prediction at a token's place is the substitution, not an edit: it is no divergence, and the
 // token is put back in live, so a source form built from live keeps the token and never writes the
 // expansion into Git. A live value that differs from the prediction too is an edit over the token,

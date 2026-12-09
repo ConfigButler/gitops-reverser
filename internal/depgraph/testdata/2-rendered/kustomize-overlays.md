@@ -10,6 +10,8 @@ flowchart LR
   classDef file fill:#f1f5f9,stroke:#64748b,color:#0f172a
   classDef doc fill:#ffffff,stroke:#64748b,color:#0f172a
   classDef build fill:#dbeafe,stroke:#2563eb,color:#0f172a
+  classDef generator fill:#cffafe,stroke:#0891b2,color:#0f172a
+  classDef transformer fill:#fef3c7,stroke:#d97706,color:#0f172a
   classDef chart fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
   classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
@@ -53,7 +55,7 @@ flowchart LR
     end
     n29["apps/frontend/overlays/staging/kustomization.yaml"]:::file
   end
-  subgraph builds["Builds and charts"]
+  subgraph builds["Builds, generators, transformers and charts"]
     n0["kustomize build<br/>apps/backend/base"]:::build
     n1["kustomize build<br/>apps/backend/base (as a render target)"]:::build
     n2["kustomize build<br/>apps/backend/overlays/production<br/>unmodelled: remote-base"]:::build
@@ -62,31 +64,37 @@ flowchart LR
     n5["kustomize build<br/>apps/frontend/overlays/production (as a render target)"]:::build
     n6["kustomize build<br/>apps/frontend/overlays/staging<br/>unmodelled: configMapGenerator-name-hash,namePrefix"]:::build
     n7["kustomize build<br/>apps/frontend/overlays/staging (as a render target)"]:::build
+    n30["configMapGenerator frontend-config<br/>apps/frontend/overlays/production"]:::generator
+    n31["secretGenerator frontend-secrets<br/>apps/frontend/overlays/production"]:::generator
+    n32["configMapGenerator frontend-config<br/>apps/frontend/overlays/staging"]:::generator
+    n42["ImageTagTransformer ghcr.io/example-org/backend<br/>apps/backend/overlays/production"]:::transformer
+    n43["ImageTagTransformer ghcr.io/example-org/frontend<br/>apps/frontend/overlays/production"]:::transformer
+    n44["ImageTagTransformer ghcr.io/example-org/frontend<br/>apps/frontend/overlays/staging"]:::transformer
   end
   subgraph output["Output: what gets applied"]
     subgraph o0["rendered by apps/backend/base"]
-      n30["Deployment backend"]:::rendered
-      n31["Service backend"]:::rendered
+      n33["Deployment backend"]:::rendered
+      n34["Service backend"]:::rendered
     end
     subgraph o1["rendered by apps/frontend/overlays/production"]
-      n32["ConfigMap frontend-production/frontend-config-prod-h5bb2ftt6t"]:::rendered
-      n33["Deployment frontend-production/frontend-prod"]:::rendered
-      n34["Secret frontend-production/frontend-secrets-prod-f55g98kh6g"]:::rendered
-      n35["Service frontend-production/frontend-prod"]:::rendered
+      n35["ConfigMap frontend-production/frontend-config-prod-h5bb2ftt6t"]:::rendered
+      n36["Deployment frontend-production/frontend-prod"]:::rendered
+      n37["Secret frontend-production/frontend-secrets-prod-f55g98kh6g"]:::rendered
+      n38["Service frontend-production/frontend-prod"]:::rendered
     end
     subgraph o2["rendered by apps/frontend/overlays/staging"]
-      n36["ConfigMap frontend-staging/staging-frontend-config-g28bcttkb7"]:::rendered
-      n37["Deployment frontend-staging/staging-frontend"]:::rendered
-      n38["Service frontend-staging/staging-frontend"]:::rendered
+      n39["ConfigMap frontend-staging/staging-frontend-config-g28bcttkb7"]:::rendered
+      n40["Deployment frontend-staging/staging-frontend"]:::rendered
+      n41["Service frontend-staging/staging-frontend"]:::rendered
     end
   end
   n0 -->|"produces"| o0
-  n1 -.->|"controls-discovery: an output only while the build is a render targ…"| n30
-  n1 -.->|"controls-discovery: an output only while the build is a render targ…"| n31
-  n10 -->|"produces"| n33
-  n10 -->|"produces"| n37
-  n11 -->|"produces"| n35
+  n1 -.->|"controls-discovery: an output only while the build is a render targ…"| n33
+  n1 -.->|"controls-discovery: an output only while the build is a render targ…"| n34
+  n10 -->|"produces"| n36
+  n10 -->|"produces"| n40
   n11 -->|"produces"| n38
+  n11 -->|"produces"| n41
   n12 -->|"may-influence: patches[0] (read for its content)<br/>reads: patches[0] (the file is read whole)"| n4
   n13 -->|"may-influence: patches[0] (read for its content)<br/>reads: patches[0] (the file is read whole)"| n6
   n14 -->|"reads: resources"| n2
@@ -94,31 +102,45 @@ flowchart LR
   n16 -.->|"defines"| n0
   n17 -->|"reads: resources"| n0
   n18 -.->|"defines"| n2
+  n18 -->|"contains: images[0]"| n42
   n19 -->|"reads: resources"| n3
   n20 -.->|"defines"| n3
   n21 -->|"reads: resources"| n3
+  n23 -->|"reads: envs"| n30
   n23 -->|"reads: generator frontend-config"| n4
   n24 -->|"reads: patches[0]"| n4
+  n25 -->|"contains: configMapGenerator[0]"| n30
+  n25 -->|"contains: secretGenerator[0]"| n31
   n25 -.->|"defines"| n4
+  n25 -->|"contains: images[0]"| n43
+  n26 -->|"reads: envs"| n31
   n26 -->|"reads: generator frontend-secrets"| n4
+  n27 -->|"reads: envs"| n32
   n27 -->|"reads: generator frontend-config"| n6
   n28 -->|"reads: patches[0]"| n6
+  n29 -->|"contains: configMapGenerator[0]"| n32
+  n29 -->|"contains: images[0]"| n44
   n29 -.->|"defines"| n6
   n3 -->|"reads: resources"| n4
   n3 -->|"reads: resources"| n6
-  n4 ==>|"supplies: images[0] name of containers/frontend<br/>supplies: images[0] tag of containers/frontend<br/>supplies: replicas[0]"| n33
+  n30 -->|"generates"| n35
+  n31 -->|"generates"| n37
+  n32 -->|"generates"| n39
+  n4 ==>|"supplies: replicas[0]"| n36
   n4 -->|"produces<br/>generates<br/>transforms: ImageTag, Namespace, Patch, ReplicaCount, Suffix"| o1
-  n5 -.->|"controls-discovery: an output only while the build is a render targ…"| n32
-  n5 -.->|"controls-discovery: an output only while the build is a render targ…"| n33
-  n5 -.->|"controls-discovery: an output only while the build is a render targ…"| n34
+  n43 ==>|"supplies: images[0] name of containers/frontend<br/>supplies: images[0] tag of containers/frontend"| n36
+  n44 ==>|"supplies: images[0] tag of containers/frontend"| n40
   n5 -.->|"controls-discovery: an output only while the build is a render targ…"| n35
-  n6 ==>|"supplies: images[0] tag of containers/frontend<br/>supplies: replicas[0]"| n37
+  n5 -.->|"controls-discovery: an output only while the build is a render targ…"| n36
+  n5 -.->|"controls-discovery: an output only while the build is a render targ…"| n37
+  n5 -.->|"controls-discovery: an output only while the build is a render targ…"| n38
+  n6 ==>|"supplies: replicas[0]"| n40
   n6 -->|"produces<br/>generates<br/>transforms: ImageTag, Namespace, Patch, Prefix, ReplicaCount"| o2
-  n7 -.->|"controls-discovery: an output only while the build is a render targ…"| n36
-  n7 -.->|"controls-discovery: an output only while the build is a render targ…"| n37
-  n7 -.->|"controls-discovery: an output only while the build is a render targ…"| n38
-  n8 -->|"produces"| n30
-  n9 -->|"produces"| n31
+  n7 -.->|"controls-discovery: an output only while the build is a render targ…"| n39
+  n7 -.->|"controls-discovery: an output only while the build is a render targ…"| n40
+  n7 -.->|"controls-discovery: an output only while the build is a render targ…"| n41
+  n8 -->|"produces"| n33
+  n9 -->|"produces"| n34
 ```
 
 ## Shared sources

@@ -10,6 +10,8 @@ flowchart LR
   classDef file fill:#f1f5f9,stroke:#64748b,color:#0f172a
   classDef doc fill:#ffffff,stroke:#64748b,color:#0f172a
   classDef build fill:#dbeafe,stroke:#2563eb,color:#0f172a
+  classDef generator fill:#cffafe,stroke:#0891b2,color:#0f172a
+  classDef transformer fill:#fef3c7,stroke:#d97706,color:#0f172a
   classDef chart fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
   classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
@@ -69,7 +71,7 @@ flowchart LR
       n48["OCIRepository flux-system/podinfo"]:::doc
     end
   end
-  subgraph builds["Builds and charts"]
+  subgraph builds["Builds, generators, transformers and charts"]
     n15["kustomize build<br/>apps/frontend"]:::build
     n16["kustomize build<br/>apps/frontend (as a render target)"]:::build
     n17["kustomize build<br/>clusters/production"]:::build
@@ -80,6 +82,7 @@ flowchart LR
     n22["kustomize build<br/>infrastructure/controllers/ingress-nginx (as a render target)"]:::build
     n23["kustomize build<br/>infrastructure/sources"]:::build
     n24["kustomize build<br/>infrastructure/sources (as a render target)"]:::build
+    n69["configMapGenerator frontend-values<br/>apps/frontend"]:::generator
   end
   subgraph deployers["Deployers and GitTargets: what reads the tree"]
     n29["deployer: Kustomization flux-system/flux-system<br/>build:clusters/production"]:::deployer
@@ -108,27 +111,27 @@ flowchart LR
     n49["expanded: HelmRelease production/frontend<br/>build:clusters/production"]:::expanded
     n50["expanded: HelmRelease flux-system/ingress-nginx<br/>build:clusters/production"]:::expanded
     subgraph o0["rendered by apps/frontend"]
-      n69["ConfigMap frontend-values"]:::rendered
-      n70["HelmRelease frontend"]:::rendered
+      n70["ConfigMap frontend-values"]:::rendered
+      n71["HelmRelease frontend"]:::rendered
     end
     subgraph o1["rendered by clusters/production"]
-      n71["Deployment flux-system/helm-controller"]:::rendered
-      n72["GitRepository flux-system/flux-system"]:::rendered
-      n73["Kustomization flux-system/apps"]:::rendered
-      n74["Kustomization flux-system/flux-system"]:::rendered
-      n75["Kustomization flux-system/infra-controllers"]:::rendered
-      n76["Kustomization flux-system/infra-sources"]:::rendered
-      n77["Namespace flux-system"]:::rendered
+      n72["Deployment flux-system/helm-controller"]:::rendered
+      n73["GitRepository flux-system/flux-system"]:::rendered
+      n74["Kustomization flux-system/apps"]:::rendered
+      n75["Kustomization flux-system/flux-system"]:::rendered
+      n76["Kustomization flux-system/infra-controllers"]:::rendered
+      n77["Kustomization flux-system/infra-sources"]:::rendered
+      n78["Namespace flux-system"]:::rendered
     end
     subgraph o2["rendered by infrastructure/controllers/ingress-nginx"]
-      n78["ConfigMap flux-system/ingress-nginx-tuning"]:::rendered
-      n79["ConfigMap flux-system/ingress-nginx-values"]:::rendered
-      n80["HelmRelease flux-system/ingress-nginx"]:::rendered
+      n79["ConfigMap flux-system/ingress-nginx-tuning"]:::rendered
+      n80["ConfigMap flux-system/ingress-nginx-values"]:::rendered
+      n81["HelmRelease flux-system/ingress-nginx"]:::rendered
     end
     subgraph o3["rendered by infrastructure/sources"]
-      n81["HelmRepository flux-system/ingress-nginx"]:::rendered
-      n82["HelmRepository flux-system/podinfo"]:::rendered
-      n83["OCIRepository flux-system/podinfo"]:::rendered
+      n82["HelmRepository flux-system/ingress-nginx"]:::rendered
+      n83["HelmRepository flux-system/podinfo"]:::rendered
+      n84["OCIRepository flux-system/podinfo"]:::rendered
     end
   end
   n0 -->|"applies: spec.path"| n30
@@ -138,14 +141,14 @@ flowchart LR
   n10 -.->|"may-influence: the deployer's definition"| n1
   n10 -->|"applies: spec.path"| n29
   n10 -->|"produces: declares"| n30
-  n10 -.->|"controls-discovery: applied by a deployer: applied by hand without …"| n70
+  n10 -.->|"controls-discovery: applied by a deployer: applied by hand without …"| n71
   n11 -->|"applies: spec.path"| n29
   n12 -.->|"may-influence: the deployer's definition"| n2
   n12 -->|"applies: spec.path"| n29
   n12 -.->|"may-influence: the deployer's definition"| n3
   n12 -->|"produces: declares"| n32
   n12 -.->|"may-influence: the deployer's definition"| n4
-  n12 -.->|"controls-discovery: applied by a deployer: applied by hand without …"| n80
+  n12 -.->|"controls-discovery: applied by a deployer: applied by hand without …"| n81
   n13 -->|"applies: spec.path"| n29
   n13 -->|"produces: declares"| n34
   n13 -.->|"may-influence: the deployer's definition"| n5
@@ -155,21 +158,21 @@ flowchart LR
   n15 -.->|"controls-discovery: spec.path"| n30
   n15 -.->|"controls-discovery: read by the build: applied by hand without it"| n35
   n15 -->|"produces<br/>generates"| o0
-  n16 -.->|"controls-discovery: an output only while the build is a render targ…"| n69
   n16 -.->|"controls-discovery: an output only while the build is a render targ…"| n70
+  n16 -.->|"controls-discovery: an output only while the build is a render targ…"| n71
   n17 -.->|"controls-discovery: spec.path"| n29
   n17 -.->|"controls-discovery: read by the build: applied by hand without it"| n36
   n17 -.->|"controls-discovery: read by the build: applied by hand without it"| n40
   n17 -.->|"controls-discovery: read by the build: applied by hand without it"| n41
   n17 -.->|"controls-discovery: read by the build: applied by hand without it"| n42
   n17 -->|"produces"| o1
-  n18 -.->|"controls-discovery: an output only while the build is a render targ…"| n71
   n18 -.->|"controls-discovery: an output only while the build is a render targ…"| n72
   n18 -.->|"controls-discovery: an output only while the build is a render targ…"| n73
   n18 -.->|"controls-discovery: an output only while the build is a render targ…"| n74
   n18 -.->|"controls-discovery: an output only while the build is a render targ…"| n75
   n18 -.->|"controls-discovery: an output only while the build is a render targ…"| n76
   n18 -.->|"controls-discovery: an output only while the build is a render targ…"| n77
+  n18 -.->|"controls-discovery: an output only while the build is a render targ…"| n78
   n19 -->|"reads: resources"| n17
   n19 -.->|"controls-discovery: read by the build: applied by hand without it"| n40
   n2 -->|"applies: spec.path"| n32
@@ -181,14 +184,14 @@ flowchart LR
   n21 -.->|"controls-discovery: spec.path (generated kustomization)"| n32
   n21 -.->|"controls-discovery: read by the build: applied by hand without it"| n43
   n21 -->|"produces"| o2
-  n22 -.->|"controls-discovery: an output only while the build is a render targ…"| n78
   n22 -.->|"controls-discovery: an output only while the build is a render targ…"| n79
   n22 -.->|"controls-discovery: an output only while the build is a render targ…"| n80
+  n22 -.->|"controls-discovery: an output only while the build is a render targ…"| n81
   n23 -.->|"controls-discovery: spec.path"| n34
   n23 -->|"produces"| o3
-  n24 -.->|"controls-discovery: an output only while the build is a render targ…"| n81
   n24 -.->|"controls-discovery: an output only while the build is a render targ…"| n82
   n24 -.->|"controls-discovery: an output only while the build is a render targ…"| n83
+  n24 -.->|"controls-discovery: an output only while the build is a render targ…"| n84
   n25 -->|"reads: spec.postBuild.substituteFrom[0] (not in the tr…"| n30
   n26 -->|"reads: spec.postBuild.substituteFrom[1] optional (not …"| n30
   n27 -->|"reads: spec.secretRef (not in the tree)"| n39
@@ -196,33 +199,35 @@ flowchart LR
   n3 -->|"applies: spec.path"| n32
   n31 -->|"produces: chart render"| n49
   n33 ==>|"produces: chart render<br/>supplies: spec.values"| n50
-  n35 -->|"produces"| n70
-  n36 -->|"produces"| n73
-  n37 -->|"produces"| n71
-  n38 -->|"produces"| n77
-  n39 -->|"produces"| n72
+  n35 -->|"produces"| n71
+  n36 -->|"produces"| n74
+  n37 -->|"produces"| n72
+  n38 -->|"produces"| n78
+  n39 -->|"produces"| n73
   n4 -->|"applies: spec.path"| n32
   n4 -->|"produces: declares"| n33
-  n40 -->|"produces"| n74
-  n41 -->|"produces: origin (traced)"| n75
-  n42 -->|"produces: origin (traced)"| n76
-  n43 -->|"produces"| n80
+  n40 -->|"produces"| n75
+  n41 -->|"produces: origin (traced)"| n76
+  n42 -->|"produces: origin (traced)"| n77
+  n43 -->|"produces"| n81
   n44 ==>|"supplies: spec.valuesFrom[2] targetPath controller.replic…"| n50
-  n44 -->|"produces: origin (traced)"| n78
+  n44 -->|"produces: origin (traced)"| n79
   n45 ==>|"supplies: spec.valuesFrom[0] (held in the tree)"| n50
-  n45 -->|"produces: origin (traced)"| n79
+  n45 -->|"produces: origin (traced)"| n80
   n46 -->|"reads: spec.chart.spec.sourceRef (held in the tree)"| n33
-  n46 -->|"produces: origin (traced)"| n81
-  n47 -->|"produces: origin (traced)"| n82
+  n46 -->|"produces: origin (traced)"| n82
+  n47 -->|"produces: origin (traced)"| n83
   n48 -->|"reads: spec.chartRef (held in the tree)"| n31
-  n48 -->|"produces"| n83
+  n48 -->|"produces"| n84
   n5 -->|"applies: spec.path"| n34
   n51 -->|"reads: spec.url"| n46
   n52 -->|"reads: spec.url"| n47
   n53 -->|"reads: spec.url"| n48
   n54 -->|"reads: resources"| n15
   n55 -.->|"defines"| n15
+  n55 -->|"contains: configMapGenerator[0]"| n69
   n56 -->|"reads: generator frontend-values"| n15
+  n56 -->|"reads: files: values.yaml"| n69
   n57 -->|"reads: resources"| n17
   n58 -->|"reads: resources"| n19
   n59 -->|"reads: resources"| n19
@@ -236,58 +241,59 @@ flowchart LR
   n66 -->|"reads: resources"| n21
   n67 -.->|"defines"| n23
   n68 -->|"reads: resources"| n23
-  n69 -->|"produces: applied"| n0
-  n69 ==>|"supplies: spec.valuesFrom[0] (held in the tree)"| n49
+  n69 -->|"generates"| n70
   n7 -->|"applies: spec.path"| n34
-  n70 -->|"produces: applied"| n1
-  n71 -->|"produces: applied"| n8
-  n72 -.->|"controls-discovery: the source it applies from: this tree or another"| n0
-  n72 -.->|"controls-discovery: the source it applies from: this tree or another"| n1
-  n72 -.->|"controls-discovery: the source it applies from: this tree or another"| n10
-  n72 -.->|"controls-discovery: the source it applies from: this tree or another"| n11
-  n72 -.->|"controls-discovery: the source it applies from: this tree or another"| n12
-  n72 -.->|"controls-discovery: the source it applies from: this tree or another"| n13
-  n72 -.->|"controls-discovery: the source it applies from: this tree or another"| n14
-  n72 -.->|"controls-discovery: the source it applies from: this tree or another"| n2
-  n72 -->|"reads: spec.sourceRef (held in the tree)"| n29
-  n72 -.->|"controls-discovery: the source it applies from: this tree or another"| n3
-  n72 -->|"reads: spec.sourceRef (held in the tree)"| n30
-  n72 -->|"reads: spec.sourceRef (held in the tree)"| n32
-  n72 -->|"reads: spec.sourceRef (held in the tree)"| n34
-  n72 -.->|"controls-discovery: the source it applies from: this tree or another"| n4
-  n72 -.->|"controls-discovery: the source it applies from: this tree or another"| n5
-  n72 -.->|"controls-discovery: the source it applies from: this tree or another"| n6
-  n72 -.->|"controls-discovery: the source it applies from: this tree or another"| n7
-  n72 -.->|"controls-discovery: applied by a deployer: applied by hand without …"| n70
-  n72 -.->|"controls-discovery: the source it applies from: this tree or another"| n8
-  n72 -.->|"controls-discovery: applied by a deployer: applied by hand without …"| n80
-  n72 -->|"controls-discovery: the source it applies from: this tree or another<br/>produces: applied"| n9
-  n73 -->|"produces: applied"| n10
-  n74 -.->|"may-influence: the deployer's definition"| n10
-  n74 -->|"may-influence: the deployer's definition<br/>produces: applied"| n11
-  n74 -.->|"may-influence: the deployer's definition"| n12
-  n74 -.->|"may-influence: the deployer's definition"| n13
-  n74 -.->|"may-influence: the deployer's definition"| n14
-  n74 -->|"produces: declares"| n29
-  n74 -.->|"controls-discovery: the bootstrap: a root of its own without it"| n73
-  n74 -.->|"controls-discovery: the bootstrap: a root of its own without it"| n75
-  n74 -.->|"controls-discovery: the bootstrap: a root of its own without it"| n76
-  n74 -.->|"may-influence: the deployer's definition"| n8
-  n74 -.->|"may-influence: the deployer's definition"| n9
-  n75 -->|"produces: applied"| n12
-  n76 -->|"produces: applied"| n13
-  n77 -->|"produces: applied"| n14
-  n78 -->|"produces: applied"| n2
-  n78 -->|"reads: ConfigMap flux-system/ingress-nginx-tuning: a c…"| n50
-  n79 -->|"produces: applied"| n3
-  n79 -->|"reads: ConfigMap flux-system/ingress-nginx-values: a c…"| n50
+  n70 -->|"produces: applied"| n0
+  n70 ==>|"supplies: spec.valuesFrom[0] (held in the tree)"| n49
+  n71 -->|"produces: applied"| n1
+  n72 -->|"produces: applied"| n8
+  n73 -.->|"controls-discovery: the source it applies from: this tree or another"| n0
+  n73 -.->|"controls-discovery: the source it applies from: this tree or another"| n1
+  n73 -.->|"controls-discovery: the source it applies from: this tree or another"| n10
+  n73 -.->|"controls-discovery: the source it applies from: this tree or another"| n11
+  n73 -.->|"controls-discovery: the source it applies from: this tree or another"| n12
+  n73 -.->|"controls-discovery: the source it applies from: this tree or another"| n13
+  n73 -.->|"controls-discovery: the source it applies from: this tree or another"| n14
+  n73 -.->|"controls-discovery: the source it applies from: this tree or another"| n2
+  n73 -->|"reads: spec.sourceRef (held in the tree)"| n29
+  n73 -.->|"controls-discovery: the source it applies from: this tree or another"| n3
+  n73 -->|"reads: spec.sourceRef (held in the tree)"| n30
+  n73 -->|"reads: spec.sourceRef (held in the tree)"| n32
+  n73 -->|"reads: spec.sourceRef (held in the tree)"| n34
+  n73 -.->|"controls-discovery: the source it applies from: this tree or another"| n4
+  n73 -.->|"controls-discovery: the source it applies from: this tree or another"| n5
+  n73 -.->|"controls-discovery: the source it applies from: this tree or another"| n6
+  n73 -.->|"controls-discovery: the source it applies from: this tree or another"| n7
+  n73 -.->|"controls-discovery: applied by a deployer: applied by hand without …"| n71
+  n73 -.->|"controls-discovery: the source it applies from: this tree or another"| n8
+  n73 -.->|"controls-discovery: applied by a deployer: applied by hand without …"| n81
+  n73 -->|"controls-discovery: the source it applies from: this tree or another<br/>produces: applied"| n9
+  n74 -->|"produces: applied"| n10
+  n75 -.->|"may-influence: the deployer's definition"| n10
+  n75 -->|"may-influence: the deployer's definition<br/>produces: applied"| n11
+  n75 -.->|"may-influence: the deployer's definition"| n12
+  n75 -.->|"may-influence: the deployer's definition"| n13
+  n75 -.->|"may-influence: the deployer's definition"| n14
+  n75 -->|"produces: declares"| n29
+  n75 -.->|"controls-discovery: the bootstrap: a root of its own without it"| n74
+  n75 -.->|"controls-discovery: the bootstrap: a root of its own without it"| n76
+  n75 -.->|"controls-discovery: the bootstrap: a root of its own without it"| n77
+  n75 -.->|"may-influence: the deployer's definition"| n8
+  n75 -.->|"may-influence: the deployer's definition"| n9
+  n76 -->|"produces: applied"| n12
+  n77 -->|"produces: applied"| n13
+  n78 -->|"produces: applied"| n14
+  n79 -->|"produces: applied"| n2
+  n79 -->|"reads: ConfigMap flux-system/ingress-nginx-tuning: a c…"| n50
   n8 -->|"applies: spec.path"| n29
-  n80 -->|"produces: applied"| n4
-  n81 -->|"reads: HelmRepository flux-system/ingress-nginx: a cop…"| n33
-  n81 -->|"produces: applied"| n5
-  n82 -->|"produces: applied"| n6
-  n83 -->|"reads: OCIRepository flux-system/podinfo: a copy of eq…"| n31
-  n83 -->|"produces: applied"| n7
+  n80 -->|"produces: applied"| n3
+  n80 -->|"reads: ConfigMap flux-system/ingress-nginx-values: a c…"| n50
+  n81 -->|"produces: applied"| n4
+  n82 -->|"reads: HelmRepository flux-system/ingress-nginx: a cop…"| n33
+  n82 -->|"produces: applied"| n5
+  n83 -->|"produces: applied"| n6
+  n84 -->|"reads: OCIRepository flux-system/podinfo: a copy of eq…"| n31
+  n84 -->|"produces: applied"| n7
   n9 -->|"applies: spec.path"| n29
 ```
 

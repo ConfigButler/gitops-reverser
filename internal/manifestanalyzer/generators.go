@@ -44,6 +44,8 @@ type ConfigMapGeneratorEntry struct {
 	Envs []string
 	// Literals are the literals: entries, raw ("KEY=value").
 	Literals []string
+	// candidate is the entry as GeneratorEntryOf matches it.
+	candidate GeneratorCandidate
 }
 
 // GeneratorFileSource is one files: source: the data key and the file whose whole content is
@@ -51,6 +53,8 @@ type ConfigMapGeneratorEntry struct {
 type GeneratorFileSource struct {
 	Key  string
 	Path string
+	// Source is the item as the files: list holds it ("pages/guide.txt", "guide=pages/guide.txt").
+	Source string
 }
 
 // ID names the entry in its kustomization: by its name and namespace, which an edit of the file
@@ -93,6 +97,7 @@ func configMapGenerators(k kustypes.Kustomization, kustomizationPath string) ([]
 		}
 		entry, ok := generatorEntry(g, kustomizationPath, dir)
 		if ok {
+			entry.candidate = GeneratorCandidateOf(g.GeneratorArgs, k.GeneratorOptions)
 			out = append(out, entry)
 		}
 	}
@@ -113,7 +118,7 @@ func generatorEntry(g kustypes.ConfigMapArgs, kustomizationPath, dir string) (Co
 		if !ok {
 			return ConfigMapGeneratorEntry{}, false
 		}
-		entry.Files = append(entry.Files, GeneratorFileSource{Key: key, Path: cleanJoin(dir, file)})
+		entry.Files = append(entry.Files, GeneratorFileSource{Key: key, Path: cleanJoin(dir, file), Source: source})
 	}
 	for _, env := range g.EnvSources {
 		entry.Envs = append(entry.Envs, cleanJoin(dir, env))
@@ -138,8 +143,10 @@ func parseFileSource(source string) (string, string, bool) {
 
 // AttachGeneratorInputs moves every file a configMapGenerator reads into scan.InputFiles: out of
 // YAMLFiles, so a settings file is never indexed as a manifest or refused as non-KRM YAML, and
-// out of Foreign, so a .env or .properties file is not refused as foreign content. read returns a
-// scanned path's bytes; it is called only for files the walk did not already read.
+// out of Foreign, so a .env or .properties file is not refused as foreign content. An input the
+// walk left out, which an ignore pattern hid, is read as well: its role is decided before the
+// patterns (docs/spec/gittarget-folder-rule.md). read returns a scanned path's bytes; it is called
+// only for files the walk did not already read.
 //
 // The inputs are named context, kept in the scan so the render can read them and the writer can
 // edit them, and never modelled as documents. A file that a kustomization also lists under
@@ -168,7 +175,18 @@ func AttachGeneratorInputs(scan *FolderScan, read func(path string) ([]byte, boo
 			a.readInput(p)
 		}
 	}
+	for _, p := range sortedKeysOfSet(inputs) {
+		if a.isInput(p) {
+			a.readInput(p) // one the walk left out; a file the tree does not hold fails the build
+		}
+	}
 	sort.Slice(scan.InputFiles, func(i, j int) bool { return scan.InputFiles[i].Path < scan.InputFiles[j].Path })
+}
+
+// GeneratorInputFiles is every file a configMapGenerator entry of the tree's kustomizations reads,
+// as the scan resolves it without a dependency graph (AttachGeneratorInputs), sorted.
+func GeneratorInputFiles(files []manifestedit.FileContent) []string {
+	return sortedKeysOfSet(generatorInputSet(parseKustomizations(files)))
 }
 
 // generatorInputSet is every file a configMapGenerator entry of the scan reads.

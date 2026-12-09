@@ -75,10 +75,29 @@ func (g *treeGen) base(i int) {
 	}
 	k := coverageKustomization + "resources: [" + strings.Join(resources, ", ") + "]\n"
 	if g.r.IntN(3) == 0 {
-		k += "configMapGenerator:\n- name: generated\n  literals: [size=" + strconv.Itoa(g.r.IntN(9)) + "]\n"
+		k += g.generator(dir)
 	}
 	g.tree[dir+"/kustomization.yaml"] = k
 	g.builds = append(g.builds, dir)
+}
+
+// generator is a base's configMapGenerator entry: literals, and a files: input, an envs: input,
+// both or neither, which the commits edit line by line (appendLine); its name hash on or off.
+func (g *treeGen) generator(dir string) string {
+	entry := "- name: generated\n  literals: [size=" + strconv.Itoa(g.r.IntN(9)) + "]\n"
+	inputs := g.r.IntN(4)
+	if inputs&1 != 0 {
+		g.tree[dir+"/banner.txt"] = "welcome " + g.pick([]string{"home", "back"}) + "\n"
+		entry += "  files: [banner.txt]\n"
+	}
+	if inputs&2 != 0 {
+		g.tree[dir+"/settings.env"] = "SHADE=" + g.pick([]string{"dark", "light"}) + "\n"
+		entry += "  envs: [settings.env]\n"
+	}
+	if g.r.IntN(2) == 0 {
+		entry += "  options:\n    disableNameSuffixHash: true\n"
+	}
+	return "configMapGenerator:\n" + entry
 }
 
 // component is one Component with one feature, perhaps including an earlier component.
@@ -395,6 +414,11 @@ func TestGeneratedStructures(t *testing.T) {
 	}
 }
 
+// generatedBlocks are what the generator composes, each a string a tree holding it contains.
+var generatedBlocks = []string{"kind: Component", "components:", "replacements:", "namePrefix:",
+	"configurations:", "substitute:", "kind: Application", "path: /spec/source/path", "child.yaml",
+	"files: [banner.txt]", "envs: [settings.env]", "disableNameSuffixHash: true"}
+
 // The generator composes what it says: every block appears over a range of seeds, and every
 // generated tree builds.
 func TestGenerateTree_Variety(t *testing.T) {
@@ -402,8 +426,7 @@ func TestGenerateTree_Variety(t *testing.T) {
 	for seed := range uint64(60) {
 		tree := generateTree(seed)
 		all := strings.Join(mapValues(tree), "\n")
-		for _, block := range []string{"kind: Component", "components:", "replacements:", "namePrefix:",
-			"configurations:", "substitute:", "kind: Application", "path: /spec/source/path", "child.yaml"} {
+		for _, block := range generatedBlocks {
 			if strings.Contains(all, block) {
 				seen[block] = true
 			}
@@ -412,8 +435,7 @@ func TestGenerateTree_Variety(t *testing.T) {
 			t.Errorf("seed %d: an empty graph", seed)
 		}
 	}
-	for _, block := range []string{"kind: Component", "components:", "replacements:", "namePrefix:",
-		"configurations:", "substitute:", "kind: Application", "path: /spec/source/path", "child.yaml"} {
+	for _, block := range generatedBlocks {
 		if !seen[block] {
 			t.Errorf("no generated tree holds %q", block)
 		}

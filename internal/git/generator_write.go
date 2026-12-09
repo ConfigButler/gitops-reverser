@@ -6,10 +6,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	"github.com/ConfigButler/gitops-reverser/internal/depgraph"
 	"github.com/ConfigButler/gitops-reverser/internal/git/manifestedit"
 	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 	"github.com/ConfigButler/gitops-reverser/internal/manifestreport"
@@ -18,7 +20,8 @@ import (
 
 // writeGenerated writes a live ConfigMap that a configMapGenerator renders back into the
 // generator's input files: a files: source gets the live value as its content, an envs: line is
-// edited in place. manifestanalyzer.PlanGeneratedWrite decides where each key goes; the oracle
+// edited in place, and a new key of an entry with only files: inputs becomes a file of its own
+// (newInputs). manifestanalyzer.PlanGeneratedWrite decides where each key goes; the oracle
 // then re-renders the folder and refuses the flush unless the generator produces the live object.
 //
 // A change with no destination (binaryData, a label, a key with no single input to land in) is
@@ -42,6 +45,13 @@ func (wb *writeBatch) writeGenerated(
 	}
 
 	desired := manifestreport.Project(live)
+	// A ConfigMap with no keys left has no data to kustomize, which renders an entry with no inputs
+	// without the field: an empty map is the same object (the API server omits it too).
+	for _, field := range []string{"data", "binaryData"} {
+		if m, found, _ := unstructured.NestedMap(desired.Object, field); found && len(m) == 0 {
+			unstructured.RemoveNestedField(desired.Object, field)
+		}
+	}
 	// The same render-fidelity fence a document's edit passes: a ${...} token the input holds that
 	// the live object carries expanded was substituted downstream (Flux postBuild), and writing the
 	// expansion back into the input is the corruption no re-render can see, since it then matches.
@@ -51,14 +61,21 @@ func (wb *writeBatch) writeGenerated(
 		return upsertNoChange, renderFidelityRefusal(
 			gen.GeneratedIn, id, &renderFidelityRefusedError{Divergences: divergences})
 	}
-	writes, err := manifestanalyzer.PlanGeneratedWrite(gen, desired, wb.writeSubdir, wb.currentContent)
+	writes, err := manifestanalyzer.PlanGeneratedWrite(gen, desired, wb.generatorTree(gen))
 	if err != nil {
 		return upsertNoChange, generatedRefusal(live, gen.GeneratedIn, err)
 	}
 	for _, w := range writes {
 		wb.buffer(w.Path).current = w.Content
+		if w.NewInput {
+			if wb.newInputs == nil {
+				wb.newInputs = map[string]bool{}
+			}
+			wb.newInputs[w.Path] = true
+		}
 		log.FromContext(ctx).Info("Routed live change to configMapGenerator input",
-			"kustomization", gen.GeneratedIn, "file", w.Path, "resource", event.Identifier.String())
+			"kustomization", gen.GeneratedIn, "file", w.Path, "resource", event.Identifier.String(),
+			"newFile", w.NewInput, "deleted", w.Content == nil)
 	}
 
 	// Declared whether or not this event wrote anything, as for a governed document: an input
@@ -121,7 +138,7 @@ func (wb *writeBatch) removeGenerated(
 	if wb.removedGenerated[gen] {
 		return false, nil
 	}
-	writes, err := manifestanalyzer.PlanGeneratedDelete(gen, wb.writeSubdir, wb.currentContent)
+	writes, err := manifestanalyzer.PlanGeneratedDelete(gen, wb.generatorTree(gen))
 	if err != nil {
 		return false, generatedRefusal(obj, gen.GeneratedIn, err)
 	}
@@ -148,6 +165,66 @@ func (wb *writeBatch) removeGenerated(
 	log.FromContext(ctx).Info("Removed configMapGenerator entry for a deleted ConfigMap",
 		"kustomization", gen.GeneratedIn, "files", len(writes)-1, "resource", identifier.String())
 	return true, nil
+}
+
+// ignoredFile names what leaves a file of the tree out of the folder's scan, as the scan decided
+// (renderScopeResult.ignored), and "" for a file the scan reads or one this batch adds to a
+// generator's files:, which is an input from the moment it is planned: the render after the write
+// reads it.
+func (wb *writeBatch) ignoredFile(file string) string {
+	if wb.scanIgnored == nil {
+		return ""
+	}
+	if rel := relUnder(wb.renderBase, file); wb.newInputs[rel] && pathWithin(file, wb.renderBase) {
+		return ""
+	}
+	return wb.scanIgnored(file)
+}
+
+// generatorTree is what a write of gen's entry reads of the tree: the batch's bytes, what else reads an
+// input, and which paths the tree holds.
+func (wb *writeBatch) generatorTree(gen *manifestanalyzer.GeneratedObject) manifestanalyzer.GeneratorTree {
+	return manifestanalyzer.GeneratorTree{
+		WriteScope: wb.writeSubdir,
+		Read:       wb.currentContent,
+		Shared:     wb.inputSharedBeyond(gen),
+		Occupied:   wb.occupied,
+	}
+}
+
+// occupied reports a path, keyed relative to the render anchor, that the batch has written or the
+// tree holds: a file the scan reads or ignores, one the graph cannot hold, a link, or a folder. Nil
+// view: every path, so no new file is planned blind.
+func (wb *writeBatch) occupied(rel string) bool {
+	if b, ok := wb.buffers[rel]; ok && b.current != nil {
+		return true
+	}
+	if _, ok := wb.contentByPath[rel]; ok {
+		return true
+	}
+	if wb.view == nil {
+		return true
+	}
+	return wb.view.holds(cleanSlash(path.Join(wb.renderBase, rel)))
+}
+
+// inputSharedBeyond reports, for an input of gen's entry keyed relative to the render anchor, a file
+// something else in the tree reads (depgraph.Graph.ReadersOf): another generator entry, a build
+// under a field of its own, a release. A delete of gen keeps such a file.
+func (wb *writeBatch) inputSharedBeyond(gen *manifestanalyzer.GeneratedObject) func(string) bool {
+	if gen.Entry == nil || wb.view == nil {
+		return func(string) bool { return true } // nothing proves the file is the entry's alone
+	}
+	own := depgraph.GeneratorNode(path.Join(wb.renderBase, path.Dir(gen.Entry.KustomizationPath)), "ConfigMap",
+		gen.Entry.Namespace, gen.Entry.Name)
+	return func(rel string) bool {
+		for _, r := range wb.view.graph.ReadersOf(cleanSlash(path.Join(wb.renderBase, rel))) {
+			if r.Node != own {
+				return true
+			}
+		}
+		return false
+	}
 }
 
 // objectNamed is a bodiless object with the given identity, enough to look a generated object up.

@@ -10,6 +10,8 @@ flowchart LR
   classDef file fill:#f1f5f9,stroke:#64748b,color:#0f172a
   classDef doc fill:#ffffff,stroke:#64748b,color:#0f172a
   classDef build fill:#dbeafe,stroke:#2563eb,color:#0f172a
+  classDef generator fill:#cffafe,stroke:#0891b2,color:#0f172a
+  classDef transformer fill:#fef3c7,stroke:#d97706,color:#0f172a
   classDef chart fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
   classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
@@ -42,7 +44,7 @@ flowchart LR
     end
     n19["infrastructure/secrets/kustomization.yaml"]:::file
   end
-  subgraph builds["Builds and charts"]
+  subgraph builds["Builds, generators, transformers and charts"]
     n2["kustomize build<br/>apps/frontend"]:::build
     n3["kustomize build<br/>apps/frontend (as a render target)"]:::build
     n4["kustomize build<br/>infrastructure/secrets"]:::build

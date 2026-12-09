@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 	"testing/fstest"
 )
@@ -282,5 +284,40 @@ func TestScanRepo_SopsBootstrapAcceptedLikeWriter(t *testing.T) {
 func TestScanRepo_NotADirectory(t *testing.T) {
 	if _, err := ScanRepo(context.Background(), filepath.Join("testdata", "does-not-exist")); err == nil {
 		t.Fatal("expected an error for a missing root")
+	}
+}
+
+// TestScanRepo_NamesEachGeneratorInputAndItsReader: an overlay whose base generator reads a Markdown
+// file and an env file is adopted, with no spec.ignoredFiles entry for the Markdown file, and the
+// report names each input with the kustomization and entry that read it.
+func TestScanRepo_NamesEachGeneratorInputAndItsReader(t *testing.T) {
+	fsys := fstest.MapFS{
+		"apps/base/kustomization.yaml": {Data: []byte("configMapGenerator:\n- name: site\n" +
+			"  files: [docs/guide.md]\n  envs: [site.env]\ngeneratorOptions:\n  disableNameSuffixHash: true\n")},
+		"apps/base/docs/guide.md":      {Data: []byte("# guide\n")},
+		"apps/base/site.env":           {Data: []byte("COLOR=blue\n")},
+		"apps/prod/kustomization.yaml": {Data: []byte("namespace: prod\nresources: [../base]\n")},
+	}
+	rep := scanRepoFS(context.Background(), fsys)
+	if len(rep.Candidates) != 1 {
+		t.Fatalf("want the overlay alone, got %+v", rep.Candidates)
+	}
+	c := rep.Candidates[0]
+	if !c.AcceptedByOperator {
+		t.Errorf("the overlay is adopted, its Markdown input included; reasons=%+v", c.RefusalReasons)
+	}
+	want := []GeneratorInputReport{
+		{File: "apps/base/docs/guide.md", Kustomization: "apps/base/kustomization.yaml", Entry: "site",
+			Field: "files", Key: "guide.md"},
+		{File: "apps/base/site.env", Kustomization: "apps/base/kustomization.yaml", Entry: "site", Field: "envs"},
+	}
+	if !reflect.DeepEqual(c.GeneratorInputs, want) {
+		t.Errorf("generator inputs = %+v, want %+v", c.GeneratorInputs, want)
+	}
+	var text strings.Builder
+	RenderRepoText(&text, rep)
+	if line := "input: apps/base/docs/guide.md, read by apps/base/kustomization.yaml configMapGenerator site " +
+		"(files: guide.md)"; !strings.Contains(text.String(), line) {
+		t.Errorf("the text report names the input and its reader:\n%s", text.String())
 	}
 }

@@ -239,7 +239,7 @@ func TestPlanGeneratedWrite_RoutesEachKey(t *testing.T) {
 	generated := generatedFor(t, fsys, live)
 	require.Len(t, generated, 1)
 
-	writes, err := PlanGeneratedWrite(generated[0], live, "", read)
+	writes, err := PlanGeneratedWrite(generated[0], live, GeneratorTree{Read: read})
 	require.NoError(t, err)
 	require.Equal(t, []GeneratedWrite{{
 		Path:    "flags.env",
@@ -250,20 +250,14 @@ func TestPlanGeneratedWrite_RoutesEachKey(t *testing.T) {
 	inSync := liveConfigMap("coffee", "coffee-menu", map[string]interface{}{"menu.yaml": coffeeMenu})
 	generated = generatedFor(t, fsys, inSync)
 	require.Len(t, generated, 1)
-	writes, err = PlanGeneratedWrite(generated[0], inSync, "", read)
+	writes, err = PlanGeneratedWrite(generated[0], inSync, GeneratorTree{Read: read})
 	require.NoError(t, err)
 	require.Empty(t, writes)
 }
 
+// A base two overlays render is the fan-in check's to refuse, on the write path
+// (TestPlanFlush_AnInputTwoRenderRootsReadIsRefusedNamingThem).
 func TestPlanGeneratedWrite_Refusals(t *testing.T) {
-	sharedBase := fstest.MapFS{
-		"base/kustomization.yaml": {Data: []byte("configMapGenerator:\n  - name: menu\n    envs: [menu.env]\n" +
-			"generatorOptions:\n  disableNameSuffixHash: true\n")},
-		"base/menu.env":                    {Data: []byte("A=1\n")},
-		"overlays/a/kustomization.yaml":    {Data: []byte("resources: [../../base]\n")},
-		"overlays/b/kustomization.yaml":    {Data: []byte("resources: [../../base]\n")},
-		"overlays/b/unrelated-config.yaml": {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: x}\n")},
-	}
 	readFrom := func(fsys fstest.MapFS) func(string) ([]byte, bool) {
 		return func(p string) ([]byte, bool) {
 			f, ok := fsys[p]
@@ -280,11 +274,6 @@ func TestPlanGeneratedWrite_Refusals(t *testing.T) {
 		writeScope string
 		want       string
 	}{
-		"a base two overlays render shares its inputs": {
-			fsys: sharedBase,
-			live: liveConfigMap("", "menu", map[string]interface{}{"A": "2"}),
-			want: "rendered by 2 render roots (overlays/a, overlays/b)",
-		},
 		"a value with a newline has no env line to hold it": {
 			fsys: coffeeFS(),
 			live: liveConfigMap("coffee", "coffee-flags", map[string]interface{}{
@@ -303,7 +292,8 @@ func TestPlanGeneratedWrite_Refusals(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			generated := generatedFor(t, tc.fsys, tc.live)
 			require.NotEmpty(t, generated)
-			_, err := PlanGeneratedWrite(generated[0], tc.live, tc.writeScope, readFrom(tc.fsys))
+			tree := GeneratorTree{WriteScope: tc.writeScope, Read: readFrom(tc.fsys)}
+			_, err := PlanGeneratedWrite(generated[0], tc.live, tree)
 			require.ErrorIs(t, err, errGeneratedWrite)
 			require.ErrorContains(t, err, tc.want)
 		})
@@ -358,8 +348,8 @@ func readerOf(files []manifestedit.FileContent) func(string) ([]byte, bool) {
 	}
 }
 
-// A delete keeps an input another entry also reads, and an input outside the write jail; a
-// generator in a read-only base is refused, as an edit to it is.
+// A delete keeps an input its caller reports another reader of, and an input outside the write
+// jail; a generator in a read-only base is refused, as an edit to it is.
 func TestPlanGeneratedDelete(t *testing.T) {
 	fsys := fstest.MapFS{
 		"kustomization.yaml": {Data: []byte("configMapGenerator:\n" +
@@ -379,7 +369,8 @@ func TestPlanGeneratedDelete(t *testing.T) {
 	generated := generatedFor(t, fsys, liveConfigMap("", "a", nil))
 	require.Len(t, generated, 1)
 
-	writes, err := PlanGeneratedDelete(generated[0], "", read)
+	sharedWithB := func(p string) bool { return p == "shared.env" }
+	writes, err := PlanGeneratedDelete(generated[0], GeneratorTree{Read: read, Shared: sharedWithB})
 	require.NoError(t, err)
 	require.Equal(t, []GeneratedWrite{
 		{Path: "kustomization.yaml", Content: []byte("configMapGenerator:\n" +
@@ -388,7 +379,8 @@ func TestPlanGeneratedDelete(t *testing.T) {
 		{Path: "own.env"},
 	}, writes, "shared.env is read by entry b too, so it stays")
 
-	_, err = PlanGeneratedDelete(generated[0], "overlays/prod", read)
+	prod := GeneratorTree{WriteScope: "overlays/prod", Read: read, Shared: sharedWithB}
+	_, err = PlanGeneratedDelete(generated[0], prod)
 	require.ErrorContains(t, err, "which this target reads and never writes")
 }
 
@@ -477,9 +469,12 @@ func TestPlanGeneratedWrite_AnUnchangedObjectNeedsNoWritableEntry(t *testing.T) 
 		t.Run(name, func(t *testing.T) {
 			generated := generatedFor(t, tc.fsys, tc.live)
 			require.NotEmpty(t, generated)
-			writes, err := PlanGeneratedWrite(generated[0], tc.live, tc.writeScope, func(string) ([]byte, bool) {
-				t.Fatal("an unchanged object reads no input")
-				return nil, false
+			writes, err := PlanGeneratedWrite(generated[0], tc.live, GeneratorTree{
+				WriteScope: tc.writeScope,
+				Read: func(string) ([]byte, bool) {
+					t.Fatal("an unchanged object reads no input")
+					return nil, false
+				},
 			})
 			require.NoError(t, err)
 			require.Empty(t, writes)
@@ -509,7 +504,8 @@ func TestGeneratedInputs_AReleasesValuesFileIsKeptAndNeverWritten(t *testing.T) 
 	generated := generatedFor(t, fsys, live)
 	require.Len(t, generated, 1)
 
-	writes, err := PlanGeneratedDelete(generated[0], "", read)
+	alone := GeneratorTree{Read: read, Shared: func(string) bool { return false }}
+	writes, err := PlanGeneratedDelete(generated[0], alone)
 	require.NoError(t, err)
 	require.Equal(t, []string{"kustomization.yaml"}, pathsOf(toFileContents(writes)), "values.yaml stays")
 
@@ -520,8 +516,7 @@ func TestGeneratedInputs_AReleasesValuesFileIsKeptAndNeverWritten(t *testing.T) 
 			"chart-values",
 			map[string]interface{}{"values.yaml": "replicas: 3\n", "MODE": "a"},
 		),
-		"",
-		read,
+		GeneratorTree{Read: read},
 	)
 	require.ErrorContains(t, err, "values.yaml is also a release's values file")
 
@@ -532,8 +527,7 @@ func TestGeneratedInputs_AReleasesValuesFileIsKeptAndNeverWritten(t *testing.T) 
 			"chart-values",
 			map[string]interface{}{"values.yaml": "replicas: 2\n", "MODE": "b"},
 		),
-		"",
-		read,
+		GeneratorTree{Read: read},
 	)
 	require.NoError(t, err, "a key of another input is written as before")
 	require.Equal(t, []string{"kustomization.yaml"}, pathsOf(toFileContents(writes)))
@@ -574,4 +568,108 @@ func TestVerifyBatchRenders_GeneratedObjectsInTwoNamespaces(t *testing.T) {
 	written.SetNamespace("eu")
 	require.Error(t, VerifyBatchRenders(before, after, []WriteIntent{intent}, RenderSources{}, VerifyOptions{}),
 		"eu did not move, and us moved without an intent")
+}
+
+// fsTree is a GeneratorTree over fsys: a file it holds is occupied, as is a folder of files.
+func fsTree(fsys fstest.MapFS) GeneratorTree {
+	return GeneratorTree{
+		Read: func(p string) ([]byte, bool) {
+			f, ok := fsys[p]
+			if !ok {
+				return nil, false
+			}
+			return f.Data, true
+		},
+		Shared: func(string) bool { return false },
+		Occupied: func(p string) bool {
+			for name := range fsys {
+				if name == p || strings.HasPrefix(name, p+"/") {
+					return true
+				}
+			}
+			return false
+		},
+	}
+}
+
+// A new key of an entry with only files: inputs becomes a file named after the key in their one
+// folder, listed the way the kustomization reaches it, ../ included. A key that names an operator
+// file, or the place of a file or folder the tree holds, is refused.
+func TestPlanGeneratedWrite_ANewKeyOfAFilesEntry(t *testing.T) {
+	fsys := fstest.MapFS{
+		"app/kustomization.yaml": {Data: []byte("configMapGenerator:\n  - name: pages\n    files: [../shared/a.md]\n" +
+			"generatorOptions:\n  disableNameSuffixHash: true\n")},
+		"shared/a.md":     {Data: []byte("A\n")},
+		"shared/b.md":     {Data: []byte("not read\n")},
+		"shared/sub/c.md": {Data: []byte("not read\n")},
+	}
+	plan := func(key string) ([]GeneratedWrite, error) {
+		live := liveConfigMap("", "pages", map[string]interface{}{"a.md": "A\n", key: "new\n"})
+		generated := generatedFor(t, fsys, live)
+		require.Len(t, generated, 1)
+		return PlanGeneratedWrite(generated[0], live, fsTree(fsys))
+	}
+
+	writes, err := plan("d.md")
+	require.NoError(t, err)
+	require.Equal(t, []GeneratedWrite{
+		{Path: "app/kustomization.yaml", Content: []byte("configMapGenerator:\n  - name: pages\n" +
+			"    files: [../shared/a.md, ../shared/d.md]\ngeneratorOptions:\n  disableNameSuffixHash: true\n")},
+		{Path: "shared/d.md", Content: []byte("new\n"), NewInput: true},
+	}, writes)
+
+	for key, want := range map[string]string{
+		"b.md":               "shared/b.md already exists",
+		"sub":                "shared/sub already exists",
+		"README.md":          `key "README.md" is new, and it cannot name a file of its own`,
+		"kustomization.yaml": `key "kustomization.yaml" is new, and it cannot name a file of its own`,
+	} {
+		_, err := plan(key)
+		require.ErrorIs(t, err, errGeneratedWrite, key)
+		require.ErrorContains(t, err, want, key)
+	}
+}
+
+// A removed files: key leaves the list; its file goes only when nothing else reads it: not a
+// release's values file, and not one another item of the entry lists.
+func TestPlanGeneratedWrite_ARemovedFilesKey(t *testing.T) {
+	fsys := fstest.MapFS{
+		"kustomization.yaml": {Data: []byte("resources: [release.yaml]\n" +
+			"configMapGenerator:\n  - name: pages\n    files: [a.md, again=a.md, values.yaml]\n" +
+			"generatorOptions:\n  disableNameSuffixHash: true\n")},
+		"release.yaml": {Data: []byte("apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\n" +
+			"metadata: {name: shop}\nspec:\n  chart:\n    spec:\n      chart: shop\n      valuesFiles: [values.yaml]\n")},
+		"a.md":        {Data: []byte("A\n")},
+		"values.yaml": {Data: []byte("replicas: 2\n")},
+	}
+	all := map[string]interface{}{"a.md": "A\n", "again": "A\n", "values.yaml": "replicas: 2\n"}
+	generated := generatedFor(t, fsys, liveConfigMap("", "pages", all))
+	require.Len(t, generated, 1)
+	without := func(keys ...string) *unstructured.Unstructured {
+		data := map[string]interface{}{}
+		for k, v := range all {
+			data[k] = v
+		}
+		for _, k := range keys {
+			delete(data, k)
+		}
+		return liveConfigMap("", "pages", data)
+	}
+
+	writes, err := PlanGeneratedWrite(generated[0], without("a.md"), fsTree(fsys))
+	require.NoError(t, err)
+	require.Equal(t, []string{"kustomization.yaml"}, pathsOf(toFileContents(writes)), "again still reads a.md")
+
+	writes, err = PlanGeneratedWrite(generated[0], without("a.md", "again"), fsTree(fsys))
+	require.NoError(t, err)
+	require.Equal(t, []GeneratedWrite{
+		{Path: "a.md"},
+		{Path: "kustomization.yaml", Content: []byte("resources: [release.yaml]\n" +
+			"configMapGenerator:\n  - name: pages\n    files: [values.yaml]\n" +
+			"generatorOptions:\n  disableNameSuffixHash: true\n")},
+	}, writes)
+
+	writes, err = PlanGeneratedWrite(generated[0], without("values.yaml"), fsTree(fsys))
+	require.NoError(t, err)
+	require.Equal(t, []string{"kustomization.yaml"}, pathsOf(toFileContents(writes)), "the release reads values.yaml")
 }

@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -30,7 +31,7 @@ import (
 // with the one renderer the write path uses. A plan reads the files of its folder and of the
 // bases it renders through the view, and the store takes its builds from the view's renderer, so
 // nothing walks a folder or runs kustomize a second time. See
-// docs/future/dependency-graph-plan-and-backlog.md, step 1.
+// docs/spec/dependency-graph-on-the-write-path.md, step 1.
 
 // treeView is the dependency graph of one tree, with the tree's entries that are not regular
 // files. A view is never changed once built; an update makes a new one.
@@ -188,6 +189,32 @@ func blobReader(repo *gogit.Repository) func(string) ([]byte, error) {
 	}
 }
 
+// holds reports a path the view holds as a file of any kind, a link, a file the graph cannot hold, or
+// a folder of files.
+func (v *treeView) holds(p string) bool {
+	if _, held, _ := v.file(p); held {
+		return true
+	}
+	_, link := v.links[p]
+	_, unheld := v.unheld[p]
+	return link || unheld || len(v.graph.FilesUnder(p)) > 0 || v.underLinkOrUnheld(p)
+}
+
+// underLinkOrUnheld reports a link or a file the graph cannot hold under p, so p is a folder.
+func (v *treeView) underLinkOrUnheld(p string) bool {
+	for q := range v.links {
+		if pathWithin(q, p) && q != p {
+			return true
+		}
+	}
+	for q := range v.unheld {
+		if pathWithin(q, p) && q != p {
+			return true
+		}
+	}
+	return false
+}
+
 // file is the content of a file of the view: ok is false for a file it does not hold, and err says
 // why one it holds could not be read.
 func (v *treeView) file(p string) ([]byte, bool, error) {
@@ -221,8 +248,14 @@ func linkAboveError(base, link string) error {
 // folder the view does not hold scans as empty. A file whose content cannot be read fails the scan:
 // planning against a partial view would re-create the file it skipped. ignored is the GitTarget's
 // spec.ignoredFiles, relative to base.
+//
+// The folder's generator inputs (generatorInputs) are registered with the matcher before anything is
+// classified, so no pattern hides one, and one under an ignored directory is read by its path. A
+// kustomization the scan itself leaves out registers none.
 func (v *treeView) scanSubtree(base string, ignored []string) (manifestanalyzer.FolderScan, error) {
 	ignore, ignoreIssues := manifestanalyzer.ParseIgnorePatterns(ignored)
+	inputs := v.generatorInputs(base, ignore)
+	ignore = ignore.WithInputs(inputs)
 	scan := manifestanalyzer.FolderScan{Ignore: ignore, IgnoreIssues: ignoreIssues}
 	entries := v.graph.FilesUnder(base)
 	for p := range v.links {
@@ -244,16 +277,68 @@ func (v *treeView) scanSubtree(base string, ignored []string) (manifestanalyzer.
 		if rel == "" {
 			continue
 		}
-		if _, inChart := charts.ChartOf(rel); !inChart && v.underSkippedDir(rel, ignore, skipped) {
+		if _, inChart := charts.ChartOf(rel); !inChart && !ignore.IsInput(rel) &&
+			v.underSkippedDir(rel, ignore, skipped) {
 			continue
 		}
 		if err := v.addEntry(&scan, p, rel, ignore, charts, chartContents); err != nil {
 			return manifestanalyzer.FolderScan{}, err
 		}
 	}
+	v.refuseLinkedInputs(&scan, base, inputs)
 	scan.Charts = manifestanalyzer.ScanCharts(charts, chartContents)
 	sortScan(&scan)
 	return scan, nil
+}
+
+// refuseLinkedInputs refuses the link at or above each generator input, relative to base, as the
+// onboarding scan does (manifestanalyzer.inputBoundary): the tree holds no file under a link, so the
+// build would fail on the input, and the refusal names the link a team can remove. A link the walk
+// already refused is not refused twice.
+func (v *treeView) refuseLinkedInputs(scan *manifestanalyzer.FolderScan, base string, inputs []string) {
+	for _, in := range inputs {
+		link := v.linkAbove(cleanSlash(path.Join(base, in)))
+		if link == "" || !pathWithin(link, base) {
+			continue
+		}
+		entry := manifestanalyzer.ForeignEntry{Path: relUnder(base, link), Kind: manifestanalyzer.ForeignSymlink}
+		if !slices.Contains(scan.Foreign, entry) {
+			scan.Foreign = append(scan.Foreign, entry)
+		}
+	}
+}
+
+// generatorInputs are the files, relative to base, that a configMapGenerator entry of a kustomization
+// the folder's builds run reads inside base (depgraph.Graph.GeneratorInputsRun): one at or under
+// base, or a base outside the folder that one of them includes and that reads ../overlay/guide.md.
+// The kustomization registers them as used. A file a build also reads under another field, such as a
+// resources: entry or a patch, keeps that role and is not among them: a pattern over a resource
+// still refuses its build.
+//
+// Only a kustomization the scan reads starts a build of the folder. One the patterns leave out, such
+// as examples/kustomization.yaml under an ignored examples/, is no build of the folder: its inputs,
+// and those of the bases it includes, stay what the patterns make them, so an ignored example
+// reading a Markdown file refuses nothing.
+func (v *treeView) generatorInputs(base string, ignore *manifestanalyzer.IgnoreMatcher) []string {
+	runs := func(kustomization string) bool { return v.scanLeavesOut(relUnder(base, kustomization), ignore) == "" }
+	var out []string
+	for _, in := range v.graph.GeneratorInputsRun(base, runs) {
+		if in.Kind != "ConfigMap" || !pathWithin(in.File, base) || readByABuild(v.graph, in.File) {
+			continue
+		}
+		out = append(out, relUnder(base, in.File))
+	}
+	return out
+}
+
+// readByABuild reports a file a build reads under a field of its own, not as a generator's input.
+func readByABuild(g *depgraph.Graph, file string) bool {
+	for _, r := range g.ReadersOf(file) {
+		if g.Kind(r.Node) == depgraph.KindBuild {
+			return true
+		}
+	}
+	return false
 }
 
 // insideChart reports whether a folder above base is a chart, so base is inside one: its files are
@@ -352,8 +437,12 @@ func (v *treeView) addEntry(
 }
 
 // scanLeavesOut names what leaves a file, at rel in a folder, out of the folder's scan: the pattern
-// that ignores the file, or a directory above it. It is "" for a file the scan reads.
+// that ignores the file, or a directory above it. It is "" for a file the scan reads, a generator
+// input among them.
 func (v *treeView) scanLeavesOut(rel string, ignore *manifestanalyzer.IgnoreMatcher) string {
+	if ignore.IsInput(rel) {
+		return "" // read by its path, whatever a directory above it says (scanSubtree)
+	}
 	parts := strings.Split(rel, "/")
 	for i := 1; i < len(parts); i++ {
 		dir := strings.Join(parts[:i], "/")
@@ -446,7 +535,7 @@ type buildScope struct {
 // that reads an ignored file fails, naming it: the scan never reads a file its GitTarget's
 // spec.ignoredFiles excludes, so a build that needs one is one the writer cannot reason about. The
 // graph holds the file's content all the same, so its whole-tree reader count includes that build
-// (docs/future/dependency-graph-plan-and-backlog.md, "The folder rule").
+// (docs/spec/gittarget-folder-rule.md, "The folder rule").
 func (v *treeView) builds(renderBase string, ignored func(file string) string) manifestanalyzer.Builds {
 	return manifestanalyzer.BuildsUnder(renderBase, func(dir string) ([]manifestanalyzer.RenderedEvidence, error) {
 		r := v.graph.Render(dir)

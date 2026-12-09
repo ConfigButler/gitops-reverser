@@ -5,7 +5,7 @@ package depgraph
 // Package depgraph is a dependency graph over one repository tree: for a change to the tree, it
 // says what the change can affect, and says so when it cannot know. See
 // docs/future/spike-2-0-dependency-graph.md for the rules it follows and the evidence behind them,
-// and docs/future/dependency-graph-plan-and-backlog.md for what the operator asks it.
+// and docs/spec/dependency-graph-on-the-write-path.md for what the operator asks it.
 //
 // It reaches the analyzer only through manifestanalyzer.TreeRenderer: the renderer decides what
 // kustomize does, never this package.
@@ -58,6 +58,16 @@ const (
 	KindBuild NodeKind = "build"
 	// KindChart is a local Helm chart directory.
 	KindChart NodeKind = "chart"
+	// KindGenerator is one configMapGenerator or secretGenerator entry of a kustomization: the files
+	// it reads fill it, and it produces the objects the render proves it made. Keyed
+	// "<dir>|<ConfigMap or Secret>|<namespace>|<name>", by the entry's own namespace and name.
+	KindGenerator NodeKind = "generator"
+	// KindTransformer is one builtin transformer a kustomization configures, as kustomize runs it:
+	// each images: entry, which kustomize runs as an ImageTagTransformer of its own. Keyed
+	// "<dir>|<builtin>|<name>", by the image name the entry matches. The kustomization holds it, its
+	// configurations: files are read by it (they can give it paths beyond kustomize's own), and it
+	// supplies the image values it sets.
+	KindTransformer NodeKind = "transformer"
 	// KindRendered is one object a kustomize build produced, keyed by the directory built.
 	KindRendered NodeKind = "rendered"
 	// KindApplied is one object as a deployer applies it: after the deployer's own transforms

@@ -20,7 +20,7 @@ import (
 
 // A randomized model of open windows, checked against processing every write in arrival order
 // (docs/future/spike-2-0-dependency-graph.md, "Window selection and the window model"). It is the
-// gate for window admission from the graph (step 3 of docs/future/dependency-graph-plan-and-backlog.md).
+// gate for window admission from the graph (step 3 of docs/spec/dependency-graph-on-the-write-path.md).
 //
 // The sweep in window_pair_graph_test.go pairs fixed writes, one per window. The model draws
 // three or four windows over a mixed tree, each holding one or two writes, interleaves their writes
@@ -589,6 +589,10 @@ func (h pairHarness) deployedBy(tree plannedTree, a modelApplier) map[string]str
 		for key, value := range view {
 			rest, ok := strings.CutPrefix(key, target.path+"#")
 			if !ok {
+				continue
+			}
+			if rest == renderFailed {
+				out[renderFailed] = value // it fails to apply what the target's folder renders
 				continue
 			}
 			_, identity, _ := strings.Cut(rest, "|")

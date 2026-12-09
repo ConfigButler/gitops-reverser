@@ -1,0 +1,68 @@
+A parent's substitution leaves a child's inline variable empty, and the child fails
+The child sets color: ${color} under postBuild.substitute. Once the parent's substituteFrom
+source is in the tree, and holds no color, the parent's substitution renders it empty: a null,
+and Flux fails every object of a Kustomization whose substitute map holds a value that is not a
+string. Nothing the child applies is predicted.
+-- options --
+self: https://example.org/self.git
+-- expect --
+changed: Kustomization.kustomize.toolkit.fluxcd.io/flux-system/child|!error
+fallback: yes
+predicted: plain/b.yaml ConfigMap/plain-b no
+-- clusters/c/repo.yaml --
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: self
+  namespace: flux-system
+spec:
+  url: https://example.org/self.git
+-- clusters/c/parent.yaml --
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: parent
+  namespace: flux-system
+spec:
+  path: ./children
+  sourceRef:
+    kind: GitRepository
+    name: self
+  postBuild:
+    substituteFrom:
+    - kind: ConfigMap
+      name: vars
+-- children/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [child.yaml]
+-- children/child.yaml --
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: child
+  namespace: flux-system
+spec:
+  path: ./plain
+  sourceRef:
+    kind: GitRepository
+    name: self
+    namespace: flux-system
+  postBuild:
+    substitute:
+      color: ${color}
+-- plain/b.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: plain-b
+data:
+  color: $color
+-- commit: clusters/c/vars.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vars
+  namespace: flux-system
+data:
+  shade: dark

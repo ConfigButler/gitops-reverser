@@ -4,7 +4,7 @@ Status: **built and ready to release.** Stages 1 to 3 are built (`internal/git/w
 `window_admission.go`), stage 4 was decided against, and stage 5 is proposed. Which windows may stay
 open side by side is no longer decided by the footprints this page describes: the dependency graph
 decides it, from each window's plan (`window_touch.go`, step 3 of
-[the dependency graph in production](../future/dependency-graph-plan-and-backlog.md#what-each-step-decides)).
+[the dependency graph in production](../spec/dependency-graph-on-the-write-path.md#what-each-step-decides)).
 Two windows stay apart unless one reaches what the other changes or reads. The close reasons are
 `path_conflict`, `reaches` and `reach_unknown`, and a commit is checked against its window's plan
 (`plan_fallback`). The rules below about revisions, close triggers, commit order and saves stand. Stage 2

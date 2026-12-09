@@ -31,6 +31,12 @@ import (
 //     re-checked by Settle: the precision the scenario promises;
 //   - the graph Apply builds from the commit before equals the one New builds.
 //
+// "unchanged:" and "unreached:" say different things. "unchanged:" is about the tree: the output
+// model sees the output come out the same. "unreached:" is about the graph: the output is not in
+// Settle's answer. Settle may still have visited it, rendered it again and stopped there because it
+// came out the same (settled), so "unreached:" does not say the walk never visited it; no line
+// does.
+//
 // The file format, with txtar's sections:
 //
 //	The first line is the title; the rest of the comment says what the scenario is about.
@@ -40,8 +46,9 @@ import (
 //	-- <path> --               a file of the tree before the first commit
 //	-- commit[ N]: <path> --   the file's content after commit N (1 when omitted)
 //	-- delete[ N]: <path> --   the file is deleted in commit N
-//	-- expect[ N] --           lines of "changed:", "unchanged:", "unreached:" (a substring of an
-//	                           output key) and "fallback: yes|no"; about an applier of the options,
+//	-- expect[ N] --           lines of "changed:", "unchanged:" (the model's answer), "unreached:"
+//	                           (Settle's answer), each a substring of an output key, and
+//	                           "fallback: yes|no"; about an applier of the options,
 //	                           in the graph after the commit (<ns>/<name>@<path> picks one of two
 //	                           appliers of one name by the path it was observed applying):
 //	                           "bound: <Kind> <ns>/<name> -> <a

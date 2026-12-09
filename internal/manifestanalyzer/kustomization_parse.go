@@ -131,6 +131,7 @@ func parseKustomization(content []byte, path string, tree map[string][]byte) (*k
 
 	doc.namespace = strings.TrimSpace(k.Namespace)
 	doc.resources = trimmedEntries(k.Resources)
+	doc.components = trimmedEntries(k.Components)
 
 	features := map[string]struct{}{}
 	for _, name := range unmodelledFields(k) {

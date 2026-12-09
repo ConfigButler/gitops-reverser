@@ -10,6 +10,8 @@ flowchart LR
   classDef file fill:#f1f5f9,stroke:#64748b,color:#0f172a
   classDef doc fill:#ffffff,stroke:#64748b,color:#0f172a
   classDef build fill:#dbeafe,stroke:#2563eb,color:#0f172a
+  classDef generator fill:#cffafe,stroke:#0891b2,color:#0f172a
+  classDef transformer fill:#fef3c7,stroke:#d97706,color:#0f172a
   classDef chart fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
   classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
@@ -50,13 +52,16 @@ flowchart LR
     n30["src/frontend/overlays/production/kustomization.yaml"]:::file
     n31["src/frontend/overlays/staging/kustomization.yaml"]:::file
   end
-  subgraph builds["Builds and charts"]
+  subgraph builds["Builds, generators, transformers and charts"]
     n3["kustomize build<br/>argocd/production.yaml#35;Application.argoproj.io/argocd/frontend-production (manifest generation)"]:::build
     n4["kustomize build<br/>src/frontend/base<br/>unmodelled: configMapGenerator-name-hash"]:::build
     n5["kustomize build<br/>src/frontend/overlays/production<br/>unmodelled: namePrefix"]:::build
     n6["kustomize build<br/>src/frontend/overlays/production (as a render target)"]:::build
     n7["kustomize build<br/>src/frontend/overlays/staging<br/>unmodelled: namePrefix"]:::build
     n8["kustomize build<br/>src/frontend/overlays/staging (as a render target)"]:::build
+    n32["configMapGenerator frontend-config<br/>src/frontend/base"]:::generator
+    n39["ImageTagTransformer ghcr.io/example-org/frontend<br/>src/frontend/overlays/production"]:::transformer
+    n40["ImageTagTransformer ghcr.io/example-org/frontend<br/>src/frontend/overlays/staging"]:::transformer
   end
   subgraph deployers["Deployers and GitTargets: what reads the tree"]
     n9["deployer: Application argocd/frontend-production<br/>argocd/production.yaml"]:::deployer
@@ -66,14 +71,14 @@ flowchart LR
     n1["Deployment frontend-production/prod-frontend<br/>applied by Application argocd/frontend-production"]:::applied
     n2["Service frontend-production/prod-frontend<br/>applied by Application argocd/frontend-production"]:::applied
     subgraph o0["rendered by src/frontend/overlays/production"]
-      n32["ConfigMap frontend-production/prod-frontend-config-gfbk92tg7t"]:::rendered
-      n33["Deployment frontend-production/prod-frontend"]:::rendered
-      n34["Service frontend-production/prod-frontend"]:::rendered
+      n33["ConfigMap frontend-production/prod-frontend-config-gfbk92tg7t"]:::rendered
+      n34["Deployment frontend-production/prod-frontend"]:::rendered
+      n35["Service frontend-production/prod-frontend"]:::rendered
     end
     subgraph o1["rendered by src/frontend/overlays/staging"]
-      n35["ConfigMap frontend-staging/staging-frontend-config-gfbk92tg7t"]:::rendered
-      n36["Deployment frontend-staging/staging-frontend"]:::rendered
-      n37["Service frontend-staging/staging-frontend"]:::rendered
+      n36["ConfigMap frontend-staging/staging-frontend-config-gfbk92tg7t"]:::rendered
+      n37["Deployment frontend-staging/staging-frontend"]:::rendered
+      n38["Service frontend-staging/staging-frontend"]:::rendered
     end
   end
   n0 -->|"applies: spec.source"| n9
@@ -85,10 +90,10 @@ flowchart LR
   n11 -->|"produces: applied"| n0
   n12 -->|"produces: applied"| n1
   n13 -->|"produces: applied"| n2
-  n17 -->|"produces"| n33
-  n17 -->|"produces"| n36
-  n18 -->|"produces"| n34
-  n18 -->|"produces"| n37
+  n17 -->|"produces"| n34
+  n17 -->|"produces"| n37
+  n18 -->|"produces"| n35
+  n18 -->|"produces"| n38
   n2 -->|"applies: spec.source"| n9
   n20 -.->|"controls-discovery: source[0] directory membership"| n9
   n21 -.->|"controls-discovery: source[0] type: a directory while Chart.yaml is…"| n3
@@ -96,28 +101,33 @@ flowchart LR
   n24 -.->|"controls-discovery: source[0] type: a directory while kustomization…"| n3
   n25 -.->|"controls-discovery: source[0] type: a directory while kustomization…"| n3
   n27 -->|"reads: resources"| n4
+  n28 -->|"contains: configMapGenerator[0]"| n32
   n28 -.->|"defines"| n4
   n29 -->|"reads: resources"| n4
   n3 -.->|"controls-discovery: applied as one set"| n0
   n3 -.->|"controls-discovery: applied as one set"| n1
   n3 -.->|"controls-discovery: applied as one set"| n2
   n3 -.->|"controls-discovery: manifest generation fails as one"| n9
+  n30 -->|"contains: images[0]"| n39
   n30 -.->|"defines"| n5
+  n31 -->|"contains: images[0]"| n40
   n31 -.->|"defines"| n7
-  n4 -->|"generates"| n32
-  n4 -->|"generates"| n35
+  n32 -->|"generates"| n33
+  n32 -->|"generates"| n36
+  n39 ==>|"supplies: images[0] tag of containers/frontend"| n34
+  n4 -->|"generates"| n33
+  n4 -->|"generates"| n36
   n4 -->|"reads: resources"| n5
   n4 -->|"reads: resources"| n7
-  n5 ==>|"supplies: images[0] tag of containers/frontend"| n33
+  n40 ==>|"supplies: images[0] tag of containers/frontend"| n37
   n5 -->|"produces<br/>transforms: ImageTag, Namespace, Prefix"| o0
-  n6 -.->|"controls-discovery: an output only while the build is a render targ…"| n32
   n6 -.->|"controls-discovery: an output only while the build is a render targ…"| n33
   n6 -.->|"controls-discovery: an output only while the build is a render targ…"| n34
-  n7 ==>|"supplies: images[0] tag of containers/frontend"| n36
+  n6 -.->|"controls-discovery: an output only while the build is a render targ…"| n35
   n7 -->|"produces<br/>transforms: ImageTag, Namespace, Prefix"| o1
-  n8 -.->|"controls-discovery: an output only while the build is a render targ…"| n35
   n8 -.->|"controls-discovery: an output only while the build is a render targ…"| n36
   n8 -.->|"controls-discovery: an output only while the build is a render targ…"| n37
+  n8 -.->|"controls-discovery: an output only while the build is a render targ…"| n38
 ```
 
 ## Shared sources
@@ -126,6 +136,7 @@ Files whose content more than one build or deployer consumes.
 
 ```text
 file:src/frontend/base/deployment.yaml -> builds [src/frontend/overlays/production src/frontend/overlays/staging], deployers []
+file:src/frontend/base/kustomization.yaml -> builds [src/frontend/overlays/production src/frontend/overlays/staging], deployers []
 file:src/frontend/base/service.yaml -> builds [src/frontend/overlays/production src/frontend/overlays/staging], deployers []
 ```
 

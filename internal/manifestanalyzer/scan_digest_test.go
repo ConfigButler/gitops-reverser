@@ -4,6 +4,7 @@ package manifestanalyzer
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 	"testing/fstest"
 
@@ -68,6 +69,34 @@ func TestFolderScanDigest_CoversEveryField(t *testing.T) {
 		if a.Digest() == "" || a.Digest() == b.Digest() {
 			t.Errorf("FolderScan.Digest does not see a change of %s", field.Name)
 		}
+	}
+}
+
+// TestIgnoreMatcherDigest_CoversEveryField: the matcher's state changes what a store sees, but its
+// fields are unexported and encode to nothing, so Digest reads them one by one. A matcher that
+// differs only in its generator inputs is another key: with a build's input taken back, a pattern
+// matches the file again, and the folder is refused. A field added to the matcher fails here until
+// Digest reads it and the list below names it.
+func TestIgnoreMatcherDigest_CoversEveryField(t *testing.T) {
+	// patterns and defaults follow from raw: ParseIgnorePatterns builds all three from one list.
+	read := []string{"patterns", "raw", "defaults", "inputs"}
+	typ := reflect.TypeFor[IgnoreMatcher]()
+	for i := range typ.NumField() {
+		if name := typ.Field(i).Name; !slices.Contains(read, name) {
+			t.Errorf("IgnoreMatcher.%s: make FolderScan.Digest read it, then list it here", name)
+		}
+	}
+
+	m, _ := ParseIgnorePatterns(nil)
+	without := FolderScan{Ignore: m}.Digest()
+	with := FolderScan{Ignore: m.WithInputs([]string{"guide.md"})}.Digest()
+	other := FolderScan{Ignore: m.WithInputs([]string{"notes.md"})}.Digest()
+	if without == with || with == other {
+		t.Errorf("FolderScan.Digest does not see the generator inputs: %s, %s, %s", without, with, other)
+	}
+	both := FolderScan{Ignore: m.WithInputs([]string{"a.md", "b.md"})}.Digest()
+	if again := (FolderScan{Ignore: m.WithInputs([]string{"b.md", "a.md"})}.Digest()); both != again {
+		t.Errorf("the order the inputs were registered in changed the digest")
 	}
 }
 

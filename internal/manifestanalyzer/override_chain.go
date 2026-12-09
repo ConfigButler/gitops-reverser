@@ -180,7 +180,7 @@ func renderChains(
 				// A generated resource has no source document; a configMapGenerator's is
 				// recorded so the writer can route an edit into the generator's inputs.
 				if ro.GeneratedIn != "" {
-					generated = append(generated, generatedRender{root: rootDir, in: ro.GeneratedIn, object: ro.Object})
+					generated = append(generated, generatedRender{root: rootDir, in: ro.GeneratedIn, rendered: ro})
 				}
 				continue
 			}

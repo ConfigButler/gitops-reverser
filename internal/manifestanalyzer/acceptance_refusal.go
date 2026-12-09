@@ -25,11 +25,16 @@ func (e *AcceptanceRefusedError) Error() string {
 		return "Git path refused: unspecified unsupported content"
 	}
 	first := e.Issues[0]
-	if len(e.Issues) == 1 {
-		return fmt.Sprintf("Git path refused at %s: %s", first.Path, first.Message)
+	// An issue about the write as a whole, such as a render proof naming the other object an
+	// edit would change, has no path of its own.
+	at := "Git path refused"
+	if first.Path != "" {
+		at += " at " + first.Path
 	}
-	return fmt.Sprintf("Git path refused at %s: %s (and %d more issue(s))",
-		first.Path, first.Message, len(e.Issues)-1)
+	if len(e.Issues) == 1 {
+		return fmt.Sprintf("%s: %s", at, first.Message)
+	}
+	return fmt.Sprintf("%s: %s (and %d more issue(s))", at, first.Message, len(e.Issues)-1)
 }
 
 const acceptanceBlockMessageMax = 512

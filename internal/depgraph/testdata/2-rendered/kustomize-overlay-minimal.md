@@ -10,6 +10,8 @@ flowchart LR
   classDef file fill:#f1f5f9,stroke:#64748b,color:#0f172a
   classDef doc fill:#ffffff,stroke:#64748b,color:#0f172a
   classDef build fill:#dbeafe,stroke:#2563eb,color:#0f172a
+  classDef generator fill:#cffafe,stroke:#0891b2,color:#0f172a
+  classDef transformer fill:#fef3c7,stroke:#d97706,color:#0f172a
   classDef chart fill:#dbeafe,stroke:#2563eb,color:#0f172a
   classDef deployer fill:#ede9fe,stroke:#7c3aed,color:#0f172a
   classDef target fill:#e0e7ff,stroke:#4338ca,color:#0f172a
@@ -32,12 +34,14 @@ flowchart LR
     n10["overlays/production/kustomization.yaml"]:::file
     n11["overlays/staging/kustomization.yaml"]:::file
   end
-  subgraph builds["Builds and charts"]
+  subgraph builds["Builds, generators, transformers and charts"]
     n0["kustomize build<br/>base"]:::build
     n1["kustomize build<br/>overlays/production"]:::build
     n2["kustomize build<br/>overlays/production (as a render target)"]:::build
     n3["kustomize build<br/>overlays/staging"]:::build
     n4["kustomize build<br/>overlays/staging (as a render target)"]:::build
+    n16["ImageTagTransformer ghcr.io/example-org/frontend<br/>overlays/production"]:::transformer
+    n17["ImageTagTransformer ghcr.io/example-org/frontend<br/>overlays/staging"]:::transformer
   end
   subgraph output["Output: what gets applied"]
     subgraph o0["rendered by overlays/production"]
@@ -51,13 +55,15 @@ flowchart LR
   end
   n0 -->|"reads: resources"| n1
   n0 -->|"reads: resources"| n3
-  n1 ==>|"supplies: images[0] tag of containers/frontend"| n12
   n1 -->|"produces<br/>transforms: ImageTag, Namespace"| o0
   n10 -.->|"defines"| n1
+  n10 -->|"contains: images[0]"| n16
+  n11 -->|"contains: images[0]"| n17
   n11 -.->|"defines"| n3
+  n16 ==>|"supplies: images[0] tag of containers/frontend"| n12
+  n17 ==>|"supplies: images[0] tag of containers/frontend"| n14
   n2 -.->|"controls-discovery: an output only while the build is a render targ…"| n12
   n2 -.->|"controls-discovery: an output only while the build is a render targ…"| n13
-  n3 ==>|"supplies: images[0] tag of containers/frontend"| n14
   n3 -->|"produces<br/>transforms: ImageTag, Namespace"| o1
   n4 -.->|"controls-discovery: an output only while the build is a render targ…"| n14
   n4 -.->|"controls-discovery: an output only while the build is a render targ…"| n15

@@ -978,7 +978,13 @@ func (b *builder) fluxVariables(dep string, spec map[string]any, ns string, xf *
 			xf.vars[k] = strings.ReplaceAll(v, "\n", "")
 		}
 	}
-	inline, _, _ := unstructured.NestedStringMap(spec, "postBuild", "substitute")
+	inline, _, err := unstructured.NestedStringMap(spec, "postBuild", "substitute")
+	if err != nil && !fault(faultSubstituteValuesUnchecked) {
+		// Flux reads the map for every object it substitutes, and fails on a value that is not a
+		// string: a parent's substitution that leaves "color: ${color}" empty makes it null.
+		b.g.gapf(dep, "%s: spec.postBuild.substitute holds a value that is not a string; the substitution of "+
+			"every object fails", dep)
+	}
 	xf.inline = inline
 	for k, v := range inline {
 		xf.vars[k] = strings.ReplaceAll(v, "\n", "")

@@ -274,13 +274,17 @@ operator, or a team's own `configMapGenerator`, wants the Markdown as a website'
       - "!docs/guide.md"
   ```
 
-  `docs/guide.md` is then read like any other file of the folder, so a `configMapGenerator` may read
-  it as an input, as it may read any other file the folder holds. `!*.md` takes
-  every Markdown file back at once; then a Markdown file nothing reads is a file of no known type,
-  and refuses the folder, naming it.
-- **What a build that reads an ignored file sees:** a `configMapGenerator` that reads
-  `docs/guide.md` while the default still ignores it refuses the folder, naming the default pattern
-  and the line that takes the file back.
+  `docs/guide.md` is then read like any other file of the folder. `!*.md` takes every Markdown file
+  back at once; then a Markdown file nothing reads is a file of no known type, and refuses the
+  folder, naming it.
+- **A team's `configMapGenerator` needs no line (#533):** a file a generator reads is a
+  [generator input](../spec/gittarget-folder-rule.md#generator-inputs), whose role is decided before
+  the patterns. A generator that reads `docs/guide.md` is accepted as it stands, `docs/faq.md`
+  stays ignored, and a live edit of the website's `guide.md` key rewrites `docs/guide.md`. An input
+  under a folder `spec.ignoredFiles` names is read by its path, and a line naming an input changes
+  nothing.
+- **What a build that reads an ignored file sees:** a build that reads such a file as a resource or
+  a patch refuses the folder, naming the pattern; a file a generator reads is the exception above.
 - **Why defaults, and not a schema default on the field:** a schema default is replaced when the
   field is set, so a team adding `scripts/` would suddenly find its other Markdown refused. An entry
   that repeats a default is harmless.
@@ -295,8 +299,8 @@ refusals of the folder rule, after #532:
 | --- | --- | --- |
 | YAML with no recognized role | `deployments/dev.yaml: YAML with no recognized role; remove it, or name it in spec.ignoredFiles` | Remove the file, or list it |
 | A file of an unknown type, `.json` and `.jsonnet` included | `foreign file deploy.sh is not a managed manifest; remove it or name it in spec.ignoredFiles` | Remove the file, or list it |
-| Markdown a `!*.md` entry took back | `foreign file docs/guide.md is not a managed manifest; remove it or name it in spec.ignoredFiles` | Narrow the entry to the files something reads (R12) |
-| A build that reads a file a default pattern ignores | `build . reads docs/guide.md, which the default ignore pattern "*.md" (a spec.ignoredFiles entry "!docs/guide.md" takes it back) excludes: an ignored file is never read` | Add the entry |
+| Markdown a `!*.md` entry took back | `foreign file docs/faq.md is not a managed manifest; remove it or name it in spec.ignoredFiles` | Remove the entry: a file a generator reads needs none (R12) |
+| A build that reads, as a resource or a patch, a file a pattern ignores | `build . reads legacy/cm.yaml, which spec.ignoredFiles entry "legacy/" excludes: an ignored file is never read` | Narrow the pattern |
 | A second copy, in an ignored file | `Pod default/pod-x is declared in legacy-old.yaml, which spec.ignoredFiles entry "legacy-*.yaml" ignores; writing it to default/pods/pod-x.yaml would put a second copy in the folder's build: remove the pattern so the operator owns the file, or leave the object out with the WatchRule's objectSelector` | One of the two |
 | A second copy, in an ignored JSON file | `ConfigMap shop/settings is declared in settings.json, which spec.ignoredFiles entry "*.json" ignores; writing it to shop/configmaps/settings.yaml would put a second copy in the folder's build: the operator does not manage JSON yet: rewrite the file as YAML, or leave the object out with the WatchRule's objectSelector` | One of the two |
 | A chart at the folder root | `the GitTarget path is a Helm chart, or inside one: Argo CD renders a chart's path as Helm, so manifests the operator writes there would never be applied; point spec.path at a folder beside the chart` | Change `spec.path` |

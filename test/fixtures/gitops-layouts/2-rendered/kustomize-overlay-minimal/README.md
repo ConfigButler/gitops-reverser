@@ -2,15 +2,14 @@
 
 The **minimal** kustomize overlay: an overlay whose kustomization declares nothing but a
 `namespace`, a `resources:` pointing at a base **outside its own subtree** (`../../base`), and
-an `images:` entry. No `namePrefix`/`nameSuffix`, no patches, no generators — the constructs
-that make every other overlay in this corpus refuse *structurally* before its overlay nature
-is ever visible.
+an `images:` entry. No `namePrefix`/`nameSuffix`, no patches, no generators.
 
-It exists to make the `kustomize-overlay` layout observable on its own. Every other overlay
-here (`rendered-manifests`, `kustomize-overlays`, `flux-monorepo`) also uses `namePrefix` or
-`patches`, so `refused-structural` fires first and hides the overlay verdict. Delete those
-keys and you get this: `overlay-fan-out-unsupported` — a base read from outside the subtree,
-shared by two render roots.
+It exists to make the `kustomize-overlay` layout observable on its own. `rendered-manifests` and
+`kustomize-overlays` use `namePrefix`, a hashed generator or a remote base, so `refused-structural`
+fires first and hides the overlay verdict; `flux-monorepo` reaches the same verdict through its
+strategic-merge patches, which are tolerated as build context. Here both overlays are accepted as
+`kustomize-overlay`: a base read from outside the subtree, shared by two render roots, is read and
+never written.
 
 ```yaml
 base/                       # the shared base (a Deployment + a Service)

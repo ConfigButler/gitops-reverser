@@ -22,7 +22,7 @@ import (
 	"github.com/ConfigButler/gitops-reverser/internal/depgraph"
 )
 
-// Commits arriving from the remote (docs/future/dependency-graph-plan-and-backlog.md, step 5). A commit
+// Commits arriving from the remote (docs/spec/dependency-graph-on-the-write-path.md, step 5). A commit
 // this worker did not push is applied by the appliers whose deployers it reaches, and an apply writes
 // everything its applier applies: the open windows whose edits it would overwrite must close, so
 // their edits are published first, and the appliers it does not reach have nothing to apply.

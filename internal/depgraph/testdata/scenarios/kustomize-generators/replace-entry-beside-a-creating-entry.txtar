@@ -1,0 +1,34 @@
+A replace entry beside a creating entry
+The base generates settings; the overlay replaces it with an entry of its own and creates sidecar.
+kustomize gives the replaced object the overlay's origin, as it does the created one, so the
+overlay holds two entries that make objects, and each is proven by its name: settings by the
+replace entry, sidecar by the creating one. An edit of the replace entry's input changes settings
+alone.
+-- expect --
+changed: rendered:overlay|ConfigMap||settings
+unchanged: rendered:overlay|ConfigMap||sidecar
+fallback: no
+-- base/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+configMapGenerator:
+- name: settings
+  literals: [color=blue]
+generatorOptions:
+  disableNameSuffixHash: true
+-- overlay/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [../base]
+configMapGenerator:
+- name: settings
+  behavior: replace
+  envs: [settings.env]
+- name: sidecar
+  literals: [image=proxy]
+generatorOptions:
+  disableNameSuffixHash: true
+-- overlay/settings.env --
+color=green
+-- commit: overlay/settings.env --
+color=red

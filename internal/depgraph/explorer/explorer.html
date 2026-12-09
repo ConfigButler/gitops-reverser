@@ -95,15 +95,16 @@ svg.focus .e.on{opacity:.95;stroke-width:2}
 const DATA = /*GRAPH-DATA*/null;
 (() => {
 const COLS = [["Outside the tree", ["cluster", "external"]], ["Files", ["file"]], ["Documents", ["doc"]],
-  ["Builds and charts", ["build", "chart"]], ["Deployers and GitTargets", ["deployer", "target"]],
+  ["Builds, generators, transformers and charts", ["build", "generator", "transformer", "chart"]], ["Deployers and GitTargets", ["deployer", "target"]],
   ["Rendered objects", ["rendered"]], ["Applied and expanded", ["applied", "expanded"]]];
-const KIND_FILL = {file: "#eef1f4", doc: "#ffffff", build: "#dbeafe", chart: "#dbeafe", deployer: "#ede9fe",
-  target: "#e0e7ff", rendered: "#dcfce7", applied: "#fef3c7", expanded: "#fde68a", cluster: "#f1f5f9", external: "#f1f5f9"};
-const KIND_STROKE = {file: "#64748b", doc: "#64748b", build: "#2563eb", chart: "#2563eb", deployer: "#7c3aed",
-  target: "#4338ca", rendered: "#16a34a", applied: "#b45309", expanded: "#b45309", cluster: "#94a3b8", external: "#94a3b8"};
+const KIND_FILL = {file: "#eef1f4", doc: "#ffffff", build: "#dbeafe", generator: "#cffafe", transformer: "#fef3c7", chart: "#dbeafe",
+  deployer: "#ede9fe", target: "#e0e7ff", rendered: "#dcfce7", applied: "#fef3c7", expanded: "#fde68a", cluster: "#f1f5f9", external: "#f1f5f9"};
+const KIND_STROKE = {file: "#64748b", doc: "#64748b", build: "#2563eb", generator: "#0891b2", transformer: "#d97706", chart: "#2563eb",
+  deployer: "#7c3aed", target: "#4338ca", rendered: "#16a34a", applied: "#b45309", expanded: "#b45309", cluster: "#94a3b8", external: "#94a3b8"};
 const EDGE = {contains: "#94a3b8", reads: "#2563eb", produces: "#334155", supplies: "#0b5d63",
   "may-influence": "#d97706", applies: "#7c3aed", "controls-discovery": "#64748b", writes: "#c8102e"};
-const EDGE_ABOUT = {contains: "a file holds a document", reads: "a build or deployer reads it",
+const EDGE_ABOUT = {contains: "a file holds a document, a generator entry or a transformer",
+  reads: "a build, generator, transformer or deployer reads it",
   produces: "it becomes this object", supplies: "a field's value comes from it", "may-influence": "a transformer may change it",
   applies: "a deployer applies it", "controls-discovery": "whether it exists or is found", writes: "a controller writes it back"};
 const NW = 236, NH = 28, GAP = 8, CGAP = 110, TOP = 46, PAD = 30;

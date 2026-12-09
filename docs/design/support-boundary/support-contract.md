@@ -1,29 +1,28 @@
 # The support contract: what we edit, what we refuse, and why
 
-> **design** — the single statement of the boundary. Index: [`../../INDEX.md`](../../INDEX.md)
+> **Design and implementation record:** the single statement of the boundary. Index: [`../../INDEX.md`](../../INDEX.md)
 >
 > Status: the front door for the **target** boundary. Captured 2026-07-11, rows checked against
-> the code on 2026-11-10.
-> This page combines shipped behaviour with the design that must precede the rest
+> the code on 2026-11-10; chart recognition and generator inputs updated for #532 and #533.
+> This page combines implemented behavior with the design that must precede the rest
 > of the boundary. Rows marked **planned** state the intended contract, not
-> implemented behaviour; other rows describe the current runtime. If a claim here
-> and a claim there disagree, this page is wrong and should be fixed — the boundary
-> has one home now.
+> implemented behavior; other rows describe the current runtime. If a claim here
+> and a claim there disagree, update this page against the implementation and
+> the linked folder contract.
 
 ## The contract, in one sentence
 
 > **GitOps Reverser should edit the intent layer. It must never edit the expansion
 > layer.**
 
-Every GitOps repository has an **intent layer** — the documents a human authored
-and committed — and an **expansion layer** — the objects a controller derived from
-them. We mirror and edit the intent layer, because that is the layer with a home in
+Every GitOps repository has an **intent layer** (the documents a human authored
+and committed) and an **expansion layer** (the objects a controller derived from
+them). We mirror and edit the intent layer, because that is the layer with a home in
 Git and the layer a careful human would edit anyway. The target boundary refuses the
 expansion layer, because expansion is a one-way function and its output has nowhere to
 go.
 
-That refusal is **the operator's defensible support contract, not a gap** — but the
-live-object provenance gate that enforces it is not implemented yet. In particular,
+The live-object provenance gate that enforces this intended boundary is not implemented yet. In particular,
 the runtime currently does not distinguish controller-expanded objects before
 sanitization. See [expansion-boundary-and-corpus-organisation.md](expansion-boundary-and-corpus-organisation.md).
 
@@ -35,13 +34,13 @@ doc.
 | # | Question | Failure if we get it wrong | Where it is argued |
 |---|---|---|---|
 | 1 | **Is it KRM, and may I read/write it?** | we corrupt a document we did not understand | [resource-capability-model.md](resource-capability-model.md) |
-| 2 | **Can this edit be written back to exactly one document?** | we cannot express the change, or we change more than one thing | [kustomize-support-boundary.md](kustomize-support-boundary.md), [gittarget-granularity-and-cross-environment-edits.md §1](gittarget-granularity-and-cross-environment-edits.md) |
-| 3 | **Does that document already have another writer — and does this object even have a home in Git?** | we destroy someone else's invariant, or invent a second source of truth | [orchestrator-knowledge-boundary.md](orchestrator-knowledge-boundary.md), [expansion-boundary-and-corpus-organisation.md](expansion-boundary-and-corpus-organisation.md) |
+| 2 | **Can this edit be written back within its owned source?** | we cannot express the change, or we change more than one thing | [kustomize-support-boundary.md](kustomize-support-boundary.md), [gittarget-granularity-and-cross-environment-edits.md §1](gittarget-granularity-and-cross-environment-edits.md) |
+| 3 | **Does that document already have another writer, and does this object even have a home in Git?** | we destroy someone else's invariant, or invent a second source of truth | [orchestrator-knowledge-boundary.md](orchestrator-knowledge-boundary.md), [expansion-boundary-and-corpus-organisation.md](expansion-boundary-and-corpus-organisation.md) |
 
-**The governing rule of question 2 is fan-in = 1: we never change more than one
-thing.** An edit may be written to a document only if exactly one live object
-derives from it. That single rule refuses shared kustomize bases, ApplicationSet
-templates, and multi-input ResourceSet templates alike. It is specified once, in
+**The governing write rule is render-root fan-in at most one.** A file read by multiple render
+roots is not edited in place. Within one root, render verification checks that the proposed batch
+changes only its intended objects. A ConfigMap generator edit can update several input files.
+ApplicationSet and ResourceSet expansion also need the provenance boundary described above. It is specified once, in
 [gittarget-granularity-and-cross-environment-edits.md §1](gittarget-granularity-and-cross-environment-edits.md)
 (the two-layer write boundary, L1/L2); everywhere else it is quoted, not redefined.
 
@@ -51,7 +50,7 @@ templates, and multi-input ResourceSet templates alike. It is specified once, in
 |---|---|
 | **Editable** | We mirror it and write edits back to its file. |
 | **Read-only context** | We read it to understand the folder; we never write it. |
-| **Not mirrored** | It exists live, but a controller synthesised it and Git has no home for it. This needs the planned provenance gate. |
+| **Not mirrored** | It exists live, but a controller synthesized it and Git has no home for it. This needs the planned provenance gate. |
 | **Refused** | The folder cannot be written safely. We say why, and fail the target. |
 | **Write-only** | We can describe and replace it, but never read it (SOPS). |
 
@@ -59,10 +58,10 @@ templates, and multi-input ResourceSet templates alike. It is specified once, in
 
 | Construct | Layer | Verdict | Why |
 |---|---|---|---|
-| Plain KRM folder | intent | **Editable** | the files *are* the objects — the first-class target |
+| Plain KRM folder | intent | **Editable** | the files *are* the objects: the first-class target |
 | Argo CD `Application` (hand-written) | intent | **Editable** | ordinary KRM |
 | Argo CD `Application` generated by an `ApplicationSet` | expansion | **Planned: not mirrored** | carries an `ownerReference`; no home file |
-| Argo CD `ApplicationSet` (the CR) | intent | **Editable as a document** | but its `template` has fan-in N — see below |
+| Argo CD `ApplicationSet` (the CR) | intent | **Editable as a document** | but its `template` has fan-in N; see below |
 | App-of-apps root `Application` | intent | Editable, flagged **cluster entry point** | not an onboarding answer |
 | Flux `Kustomization`, `GitRepository`, `OCIRepository`, `HelmRepository` | intent | **Editable** | ordinary KRM |
 | Flux `HelmRelease` | intent | **Editable** | shipped; an ordinary KRM document like any other |
@@ -84,17 +83,17 @@ templates, and multi-input ResourceSet templates alike. It is specified once, in
 | Change a base-supplied image/replica in one overlay | **Editable** | the writer authors a new `images:`/`replicas:` entry in the overlay's own kustomization (the base stays read-only), verified by re-render; proven by `TestOverlayAuthors_ImageEntry_ForBaseSuppliedImage` / `..._ReplicaEntry_ForBaseSuppliedCount` |
 | Delete a base-inherited object in one overlay | **Editable** | the writer authors a `$patch: delete` (patch file plus `patches:` entry) in the overlay, verified by re-render that the object leaves the render; the base is untouched. Proven by `TestOverlayAuthors_DeletePatch_ForInheritedObject`. A patch that fails to match is refused by the oracle, not committed |
 | kustomize base shared by >1 overlay, edited in place | **Refused** | fan-in > 1 |
-| kustomize `patches:` — a strategic-merge document named by `path:` | **Tolerated, not authored** | the folder is accepted and the render is mirrored; the patch is read-only build context. An edit to a field the patch OWNS is refused per object, not per folder |
-| kustomize `patches:` — inline, JSON6902, or a path outside the tree | **Refused** | not a sparse KRM document we can read; refused by name |
+| kustomize `patches:`: a strategic-merge document named by `path:` | **Tolerated, not authored** | the folder is accepted and the render is mirrored; the patch is read-only build context. An edit to a field the patch OWNS is refused per object, not per folder |
+| kustomize `patches:`: inline, JSON6902, or a path outside the tree | **Refused** | not a sparse KRM document we can read; refused by name |
 | kustomize `patchesStrategicMerge`, `patchesJson6902` (deprecated spellings) | **Refused** | kustomize does not fold them into `patches:` (measured), so they refuse under their own names |
-| kustomize `configMapGenerator` with `disableNameSuffixHash: true` | **Editable** | the edit lands in the `files:` file, on the `envs:` line or in the `literals:` item it came from, and a delete removes the entry, checked by re-render; a change with no single input is refused per object |
-| kustomize `secretGenerator`, hash-suffixed or merging `configMapGenerator`, `components`, `namePrefix`/`nameSuffix`, remote bases | **Refused** | non-invertible |
+| kustomize `configMapGenerator` with `disableNameSuffixHash: true` | **Editable** | the edit lands in the `files:` file, on the `envs:` line or in the `literals:` item it came from, and a delete removes the entry, checked by re-render; a change with no single input is refused per object. Input files bypass ignore patterns; new and removed keys follow the [generator-input rules](../../spec/gittarget-folder-rule.md#generator-inputs). |
+| kustomize `secretGenerator`, a hash-suffixed `configMapGenerator` or one with `behavior: merge`/`replace`, `components`, `namePrefix`/`nameSuffix`, remote bases | **Refused** | non-invertible |
 | kustomize `helmCharts:` (inflation) | **Refused** | we never render a chart |
-| A Helm chart (`Chart.yaml` + `templates/` + `values.yaml` + `crds/`) | **Planned: skipped as a unit** | this needs chart-folder detection; today `scan-repo` can report an incidental `crds/` directory as accepted |
-| Helm knobs on a `HelmRelease` / `Application` (chart version, inline values, parameters) | **Editable** | the Helm surface people actually use — see below |
+| A Helm chart (`Chart.yaml` + `templates/` + `values.yaml` + `crds/`) | **Read-only chart material** | chart detection keeps its files out of managed manifests and placement; a target rooted at or inside a chart is refused. See the [folder rule](../../spec/gittarget-folder-rule.md#what-chart-membership-decides). |
+| Helm knobs on a `HelmRelease` / `Application` (chart version, inline values, parameters) | **Editable** | the Helm surface people use; see below |
 | Helm values file named by a `HelmRelease` (`spec.chart.spec.valuesFiles`) or an Argo CD `Application` (`helm.valueFiles`) | **Read-only context** | retained, never written, never a reason to refuse the folder; editing it is the planned `ValuesFile` projection ([values-file-projection.md](values-file-projection.md), Move 2) |
 | Free-standing Helm values file no release names | **Refused** | `non-krm-yaml`: not KRM, and nothing in the folder names it |
-| CI-rendered `rendered/` output | **Refused** | the next render destroys the edit |
+| CI-rendered `rendered/` output | **Planned: refused** | the next render destroys the edit |
 
 ## Machine-written Git, and secrets
 
@@ -104,15 +103,15 @@ templates, and multi-input ResourceSet templates alike. It is specified once, in
 | `.argocd-source*.yaml` (Argo CD Image Updater) | **Planned: read-only** | written by a bot, and it outranks the config a reader would inspect. Nothing detects it today |
 | SOPS `Secret` | **Write-only** | not schema-conformant; the `mac` binds the whole document |
 | `SealedSecret` | **Editable** | ordinary KRM; each value sealed independently |
-| `ExternalSecret` | **Editable** | ordinary KRM; the value simply lives elsewhere |
+| `ExternalSecret` | **Editable** | ordinary KRM; the value lives elsewhere |
 | `Secret` derived by ESO / sealed-secrets | expansion → **Planned: not mirrored** | carries an `ownerReference`; the mirror-path gate is unbuilt |
 
 ## What "we do not do Helm" gets wrong
 
 We already do more Helm than that sentence admits, and the honest headline is:
 
-> **We support Helm the way GitOps repositories actually use it — as a declaration
-> you edit, not a chart you render.**
+> **We support Helm the way GitOps repositories use it: edit the release declaration.
+> Chart rendering remains outside the writer’s current support boundary.**
 
 The most common Helm operations in a GitOps repo are *bump the chart version* and
 *change a value on a `HelmRelease`*, and both have worked since higher-level KRM
@@ -129,14 +128,14 @@ store; that is Move 2 of [values-file-projection.md](values-file-projection.md).
 
 - **No orchestrator emulation.** We do not resolve a Helm chart, evaluate an
   ApplicationSet generator or a ResourceSet template, decrypt SOPS, or contact a
-  registry. **We do run kustomize** — the real `sigs.k8s.io/kustomize/api`, the library
-  Flux itself renders with — locally, with plugins disabled, and **never on a remote
+  registry. **We do run kustomize** (`sigs.k8s.io/kustomize/api`, the library
+  Flux itself renders with) locally, with plugins disabled, and **never on a remote
   base**: a remote resource is refused before the build is invoked. Using the renderer
   is the opposite of emulating it; see
   [kustomize-support-boundary.md](kustomize-support-boundary.md) §4.
 - **No Argo CD or Flux Go dependency.** Their kinds are matched by group and kind
   over `unstructured`; the upstream checkouts under `external-sources/` are
-  reference material, never vendored code. (`sigs.k8s.io/kustomize` is neither — it is
+  reference material, never vendored code. (`sigs.k8s.io/kustomize` is
   a Kubernetes SIG library, already in this module's requirement graph.)
 - **We never widen the boundary by guessing.** Ownership and provenance only ever
   *refuse more*. Everything refused for renderability stays refused.
@@ -145,10 +144,10 @@ store; that is Move 2 of [values-file-projection.md](values-file-projection.md).
 
 | Doc | What it settles |
 |---|---|
-| [`../../facts/expansion-provenance-markers.md`](../../facts/expansion-provenance-markers.md) | **the measured evidence each producer leaves behind** — and why the `ownerReference` gate catches one producer in five |
+| [`../../facts/expansion-provenance-markers.md`](../../facts/expansion-provenance-markers.md) | **the measured evidence each producer leaves behind**, and why the `ownerReference` gate catches one producer in five |
 | [README.md](README.md) | the index of this folder, and the summary of what works today |
 | [kustomize-support-boundary.md](kustomize-support-boundary.md) | the kustomization field taxonomy and the supported-layout allowlist |
-| [gittarget-granularity-and-cross-environment-edits.md](gittarget-granularity-and-cross-environment-edits.md) | **the write boundary (L1/L2) — the one home of fan-in = 1** |
+| [gittarget-granularity-and-cross-environment-edits.md](gittarget-granularity-and-cross-environment-edits.md) | **the write boundary (L1/L2): the one home of fan-in = 1** |
 | [orchestrator-knowledge-boundary.md](orchestrator-knowledge-boundary.md) | where Flux/Argo knowledge lives: claims about paths, not a dependency |
 | [expansion-boundary-and-corpus-organisation.md](expansion-boundary-and-corpus-organisation.md) | the provenance axis; ApplicationSet vs ResourceSet; the Helm surface |
 | [resource-capability-model.md](resource-capability-model.md) | what may I do to *this document* (schema conformance, visibility, write unit) |

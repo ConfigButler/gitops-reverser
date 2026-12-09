@@ -4,8 +4,9 @@ Status: finished spike, 2026-12-05. The graph is the package
 [internal/depgraph](../../internal/depgraph/graph.go). The write path asks it since #529. Three
 documents sit beside this one:
 
-- [Plan and backlog](dependency-graph-plan-and-backlog.md): what the graph decides on the write
-  path, what is left before the release, and the backlog.
+- [On the write path](../spec/dependency-graph-on-the-write-path.md): what the graph decides in
+  production, step by step. The [plan and backlog](dependency-graph-plan-and-backlog.md) holds what
+  is next.
 - [Knowledge](spike/dependency-graph-knowledge.md): corrected assumptions, verified facts and
   pitfalls. Read it before changing a rule.
 - [Performance](spike/dependency-graph-performance.md): what an update costs, and what a flat update
@@ -36,7 +37,7 @@ What the spike does not settle:
 - **A reference two declarations answer differently is a gap.** A reference resolves to the one
   candidate in the tree, or to the one in the deployer's own deployment context; the claims
   (`FluxClaim`, `ArgoCDClaim`) bind deployers to what a cluster runs
-  ([step 4](dependency-graph-plan-and-backlog.md#what-each-step-decides)).
+  ([step 4](../spec/dependency-graph-on-the-write-path.md#what-each-step-decides)).
 
 ## The question
 
@@ -61,6 +62,8 @@ route needs.
 | `file:<path>` | A file. `file:<dir>/` is the set of files in a directory (a file appearing or going away), and `file:<dir>/**` everything under it, content included |
 | `doc:<file>#<kind>/<ns>/<name>` | One document of a file |
 | `build:<dir>` | A kustomization: what kustomize builds or includes. A build a controller rewrites first is a node of its own, such as `build:app with components ../c` |
+| `generator:<dir>\|<kind>\|<ns>\|<name>` | One `configMapGenerator` or `secretGenerator` entry: the files it reads fill it, and it produces the objects the render proves it made |
+| `transformer:<dir>\|<builtin>\|<name>` | One builtin transformer a kustomization configures, as kustomize runs it: each `images:` entry is an `ImageTagTransformer`. Its `configurations:` files are read by it, and it supplies the image values it sets |
 | `chart:<dir>` | A local Helm chart |
 | `rendered:<build>\|<kind>\|<ns>\|<name>` | An object a build produces |
 | `deployer:<chain>` | A Flux or Argo CD object as the cluster runs it |
@@ -362,22 +365,15 @@ apps.
 
 ## Next
 
-1. **Step 1 of the production plan:** the branch worker holds the graph, and the writer reads the
-   tree through it ([the plan](dependency-graph-plan-and-backlog.md#what-each-step-decides)).
-2. **Argo CD evidence.** Run the subset against a pinned repo server (directory parsing, filtering,
-   source selection, transformed child Applications) and widen it only where the comparison agrees.
-   Only the plan's applier steps (4 and 5) rely on it.
-3. **Turn gaps into models where the corpus needs them.** A parent's Flux `patches`, `images` and
-   name prefixes (the graph could build Flux's generated kustomization whole, as it does for
-   components), Argo CD `kustomize` options and `.argocd-source` overrides, and other
-   `ApplicationSet` generators.
-4. **Deployment context and bindings.** Resolve references within the entry a deployer runs under,
-   and bind deployers through `FluxClaim` and `ArgoCDClaim` instead of URLs the caller names.
-5. **Narrower rules** for the five unnecessary checks among the 36 window pairs, each keeping every
-   scenario passing and every fault caught.
-6. **Edit destinations.** Field ownership, a destinations planner and graph queries for a GUI
-   ([edit destinations](spike/dependency-graph-edit-destinations.md)). One decision is open there:
-   whether the fan-in refusal also governs an explicitly requested shared edit.
+The production integration, deployment context, and claim bindings from the spike's original next
+steps are built. Their current contract is
+[the dependency graph on the write path](../spec/dependency-graph-on-the-write-path.md).
+The [next pull request and backlog](dependency-graph-plan-and-backlog.md) own the remaining work;
+this spike records the model and its evidence.
+
+One validation question remains separate from the output model: compare the modeled Argo CD subset
+with a pinned repo server, including directory parsing, filtering, source selection, and transformed
+child Applications. Agreement with the local output model alone does not establish that parity.
 
 A new rule comes with a scenario that fails without it and a fault the tests catch. A new deployer
 feature goes into the output model first, so the graph is measured against it.

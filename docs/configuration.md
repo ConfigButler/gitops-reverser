@@ -115,7 +115,7 @@ The destination fields are immutable: to move a target, delete it and create a n
 |---|---|---|
 | `gitBranchRef` | **required** | The `GitBranch` this target writes: its own namespace, or `namespace` names another. Its `allowedGitTargets` must admit this namespace |
 | `path` | **required** | Folder within the repository. `.` targets the root; empty is rejected |
-| `ignoredFiles` | Markdown, licenses and Git files only | Files in the folder the operator leaves alone, each one `.gitignore` line relative to `path`, read after default patterns for Markdown, licenses and Git files (`!*.md` takes Markdown back). An ignored file still deploys, and a watched object it declares refuses its write. A Helm chart needs no entry |
+| `ignoredFiles` | Markdown, licenses and Git files only | Files in the folder the operator leaves alone, each one `.gitignore` line relative to `path`, read after default patterns for Markdown, licenses and Git files (`!*.md` takes Markdown back). An ignored file still deploys, and a watched object it declares refuses its write. A Helm chart needs no entry, and neither does a file a `configMapGenerator` reads: it is read whatever the patterns say |
 | `kubeProviderRef` | **required** | The `KubeProvider` to mirror from: its own namespace, or `namespace` names another. Its `allowedGitTargets` must admit this namespace |
 | `commit.window.idleTimeout` | `5s` | Close a commit window after this much silence. `0s` closes it after each write, unless a save attached to it brings its own timers. See [the commit window](#the-commit-window-speccommitwindow) |
 | `commit.window.maxDuration` | `1m` | Close a commit window this long after it opened, however much keeps arriving |
@@ -2816,29 +2816,37 @@ A target path may contain `kustomization.yaml` files. The operator retains them 
 - **`images:` and `replicas:` overrides**: a live change *produced by* an override entry (an image
   tag, name, or digest pinned by `images:`, or a replica count pinned by `replicas:` (including
   `kubectl scale`) is written back **to that entry**, preserving comments, and the source manifest
-  keeps its bytes. Only fields the entry already declares are updated; the operator never adds or
-  removes entries. Note that one entry is a shared knob, exactly as in kustomize itself: updating it
-  affects every resource in the build whose image matches.
+  keeps its bytes. Only fields the entry already declares are updated. The one entry the operator
+  adds is in an overlay over a base outside the folder: a change to an image or replica count the
+  base supplies gets a new entry in the overlay's own kustomization, since the base is never
+  written. Note that one entry is a shared knob, exactly as in kustomize itself: updating it affects
+  every resource in the build whose image matches.
 - **`configMapGenerator` with `disableNameSuffixHash: true`** (in `generatorOptions:` or on the
   entry): a live change to the generated ConfigMap is written into the generator's inputs. A
   `files:` key's file gets the live value as its content; an `envs:` key's line and a `literals:`
-  key's `KEY=value` item are edited in place, and a removed key's line or item is removed. A new key
-  is appended to the entry's `envs:` file when it has exactly one, and otherwise to its `literals:`
-  when it has some. Deleting the ConfigMap removes the entry from `configMapGenerator:`, and the
-  input files no other entry, resource or patch reads; under `spec.prune.mode: Always` a resync
-  sweeps the entry of a generated ConfigMap the cluster no longer has, as it sweeps a document. A
-  change with no single input to land in is refused per object: `binaryData`, a label or annotation,
-  a new key with several `envs:` files or only `files:` sources, a removed `files:` key, and a
-  generator in a read-only base. The input files are build inputs, never foreign content.
+  key's `KEY=value` item are edited in place, and a removed key's line or item is removed. A removed
+  `files:` key leaves `files:`, and its file is deleted when nothing else reads it. A new key is
+  appended to the entry's `envs:` file when it has exactly one, and otherwise to its `literals:`
+  when it has some; otherwise it becomes a new file named after the key, in the folder of the entry's
+  `files:` inputs (beside the kustomization when it has none), listed in `files:`. Deleting the
+  ConfigMap removes the entry from `configMapGenerator:`, and the input files no other entry,
+  resource or patch reads; under `spec.prune.mode: Always` a resync sweeps the entry of a generated
+  ConfigMap the cluster no longer has, as it sweeps a document. A change with no single input to land
+  in is refused per object: `binaryData`, a label or annotation, a new key with several `envs:`
+  files, a new key whose `files:` inputs are in more than one folder or whose file would replace one
+  the repository holds, and a generator in a read-only base. The input files are build inputs, never
+  foreign content.
 
 Two kustomize shapes beyond that subset are **supported without being authored**:
 
 - A **path-based strategic-merge `patches:` entry** is tolerated as read-only build context: the
-  folder is accepted and what it renders is mirrored, but nothing is ever written into a patch
-  file, and an edit to a field the patch *owns* is refused per object (not per folder).
+  folder is accepted and what it renders is mirrored, but an existing patch file is never edited,
+  and an edit to a field the patch *owns* is refused per object (not per folder).
 - An **overlay that reads a base outside its own folder** (`resources: [../../base]`) is rendered
   by reading that base as read-only context; writes stay inside `spec.path`, and an image/replica
-  edit lands on the overlay's own entry.
+  edit lands on the overlay's own entry. A new object lands in a file of the overlay, listed in its
+  own `resources:`, and deleting an object the overlay inherits writes a `$patch: delete` patch
+  file and its `patches:` entry in the overlay.
 
 Everything else outside the modeled subset **refuses the whole target path before anything is
 written**: inline or JSON6902 patches and the deprecated `patchesStrategicMerge`/`patchesJson6902`
@@ -2846,8 +2854,10 @@ spellings, `secretGenerator`, a `configMapGenerator` whose name hash is not disa
 says to set `disableNameSuffixHash: true`) or whose `behavior:` is `merge` or `replace`,
 `components`, Helm fields, `replacements`, `transformers`,
 `namePrefix`/`nameSuffix`, remote bases, and `images:`/`replicas:` values that do not parse (those
-would fail `kustomize build` too). A refusal is loud: the target reports `GitPathAccepted=False`,
-`Stalled=True`, and `Ready=False` with reason `UnsupportedContent` until the path is cleaned up.
+would fail `kustomize build` too). The subset is an allowlist: any other field, such as `vars`,
+`configurations`, `crds`, `openapi`, `generators` or `validators`, refuses the path by its own name.
+A refusal is loud: the target reports `GitPathAccepted=False`, `Stalled=True`, and `Ready=False`
+with reason `UnsupportedContent` until the path is cleaned up.
 
 Two situations fall back to plain in-place editing of the source manifest instead of refusing:
 a resource file reachable from more than one render root with differing override chains

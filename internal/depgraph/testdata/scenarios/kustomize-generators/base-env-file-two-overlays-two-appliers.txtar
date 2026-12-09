@@ -1,0 +1,81 @@
+An env file of a base, built by two overlays a Flux Kustomization each applies
+Each overlay renders the base's ConfigMap in its own namespace. An edit of the env file changes
+both, and both appliers are affected.
+-- options --
+self: https://example.org/self.git
+applier: Kustomization flux-system/prod path=./apps/prod
+applier: Kustomization flux-system/staging path=./apps/staging
+-- expect --
+changed: rendered:apps/prod|ConfigMap|prod|site
+changed: rendered:apps/staging|ConfigMap|staging|site
+unchanged: Deployment.apps
+fallback: no
+affected: Kustomization flux-system/prod yes
+affected: Kustomization flux-system/staging yes
+-- clusters/prod/sync.yaml --
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: self
+  namespace: flux-system
+spec:
+  url: https://example.org/self.git
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: prod
+  namespace: flux-system
+spec:
+  path: ./apps/prod
+  sourceRef:
+    kind: GitRepository
+    name: self
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: staging
+  namespace: flux-system
+spec:
+  path: ./apps/staging
+  sourceRef:
+    kind: GitRepository
+    name: self
+-- apps/base/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [deployment.yaml]
+configMapGenerator:
+- name: site
+  envs: [config/site.env]
+generatorOptions:
+  disableNameSuffixHash: true
+-- apps/base/deployment.yaml --
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  template:
+    spec:
+      containers:
+      - name: web
+        image: web:1
+        envFrom:
+        - configMapRef:
+            name: site
+-- apps/base/config/site.env --
+COLOR=blue
+-- apps/prod/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: prod
+resources: [../base]
+-- apps/staging/kustomization.yaml --
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: staging
+resources: [../base]
+-- commit: apps/base/config/site.env --
+COLOR=green

@@ -2,7 +2,9 @@
 
 > **Status: direction-setting.** This records the architecture needed to expose Git-authored
 > values as an editing surface. It does not make Helm rendering, free-standing values-file
-> editing, or Kustomize generators supported today.
+> editing, or Helm inversion supported. ConfigMap generator write-through is implemented
+> separately; its current rules are in the
+> [generator-input contract](../../spec/gittarget-folder-rule.md#generator-inputs).
 >
 > **Related:** [support contract](support-contract.md),
 > [values-file projection](values-file-projection.md),
@@ -120,7 +122,7 @@ author:
   It may not rewrite the release object, a generated ConfigMap, or a chart-rendered workload to
   simulate the outcome.
 - **Loop discipline:** a later Argo/Flux apply will produce normal Kubernetes events. The capture
-  pipeline must recognise the already-committed source form as a no-op and must not create a second
+  pipeline must recognize the already-committed source form as a no-op and must not create a second
   reverse-mirror commit.
 
 The open policy choice is whether this gateway pushes directly to a protected branch or always
@@ -141,21 +143,21 @@ locations and safety rules.
 | Change a private, single-release `values.yaml` | free-standing Git file | virtual values editing surface writes the file | Planned |
 | Inspect a private values file without editing it | free-standing Git file | virtual read-only surface with provenance | Planned before writing |
 | Change a shared `common.yaml` | one file consumed by several releases | show the consumers and refuse the edit | Refuse initially |
-| Change a generated ConfigMap's source `values.yaml` | file read by `configMapGenerator` | edit the file, then prove the Kustomize render | Deferred: generators are currently refused |
+| Change a generated ConfigMap's source `values.yaml` | file read by `configMapGenerator` | edit the file, then prove the Kustomize render | Supported with the hash disabled and a single writable input; direct release values-file inputs stay read-only |
 | Change chart templates or rendered output | chart package / controller output | no surface | Permanent refusal |
 
 The useful product promise is not "edit whatever Helm rendered." It is: **edit an authored
 configuration input when the system can prove its one writable home and its effects are not
 ambiguous.**
 
-## Where the current branch is
+## Implemented foundation: named values context
 
-The branch delivers a deliberately small Move 1: a recognised values file can be **read-only
-context**, rather than a stray non-KRM YAML document that refuses its whole folder.
+Move 1 retains a recognized values file as **read-only context**. This acceptance rule is
+implemented; the virtual values editing surface remains a proposal.
 
 The current implementation is:
 
-1. `FolderScan` retains YAML bytes, while `ManifestStore.FilesByPath` materialises only KRM-bearing
+1. `FolderScan` retains YAML bytes, while `ManifestStore.FilesByPath` materializes only KRM-bearing
    files.
 2. `helmValueFileRefs` in
    [`internal/manifestanalyzer/valuefiles.go`](../../../internal/manifestanalyzer/valuefiles.go)
@@ -170,9 +172,9 @@ The current implementation is:
 That separation is the correct first principle: context must not accidentally become managed KRM.
 It is not yet an editable-file architecture.
 
-There is no current virtual content API and no current direct-cluster values write. The branch only
-changes acceptance classification; it neither commits values content nor changes an `Application`,
-`HelmRelease`, ConfigMap, or chart output.
+There is no virtual content API. Move 1 changes acceptance classification only. Ordinary KRM edits
+and supported ConfigMap generator writes use the existing writer; neither supplies the proposed
+source-aware values editing surface.
 
 ### A path-shaped reference is not yet a proven deployment input
 
@@ -196,7 +198,7 @@ Move 1 acceptance policy.
 ### How Argo CD and Flux resolve values-file paths
 
 The tool semantics matter most once the product makes a claim beyond benign context. The following
-describes the current upstream resolution models; it is not behaviour implemented by this branch.
+describes the current upstream resolution models; it is not behavior implemented by this branch.
 
 | Tool and spelling | Where the deployer resolves it | Is a co-located GitTarget file necessarily consumed? | Consequence for a future editor |
 |---|---|---|---|
@@ -316,7 +318,7 @@ content-surface update therefore serialize in the same branch worker and never c
 in-memory copies.
 
 Secrets need a separate capability decision: their data representation and encryption policy may
-make a nested editable view unsafe. They must not inherit ConfigMap behaviour by accident.
+make a nested editable view unsafe. They must not inherit ConfigMap behavior by accident.
 
 ## Layering and generated inputs
 
@@ -343,9 +345,11 @@ values.yaml --generator input--> generated ConfigMap.data["values.yaml"]
             --valuesFrom--> HelmRelease
 ```
 
-The writable home is the file, never the generated ConfigMap. Supporting it requires Kustomize
-generator support and a render proof that the proposed source edit changes only the intended derived
-content. The current support boundary correctly refuses this shape; it should remain deferred.
+The writable home is the file. With the hash disabled, the existing writer routes a live
+ConfigMap data edit back to that input and verifies the Kustomize render. This proves the
+ConfigMap change, without modeling what Helm subsequently renders from `valuesFrom`. A file
+that a release also names directly as a values file stays read-only. Exposing either path through
+the proposed virtual values API still needs source bindings, precedence, and release-level proof.
 
 ## Recommended delivery sequence
 
@@ -364,18 +368,19 @@ content. The current support boundary correctly refuses this shape; it should re
    product permanently declines free-standing file writes.
 4. **Write one free-standing file through Git.** Support an exact, single-release, unlayered local
    values file through an authenticated `ContentPatch` plus an optimistic content revision. Prove
-   byte-stable no-op behaviour, branch-worker conflict handling, and an Argo/Flux apply that follows
+   byte-stable no-op behavior, branch-worker conflict handling, and an Argo/Flux apply that follows
    the Git change rather than a direct Kubernetes mutation.
 5. **Add ConfigMap data-key views.** Reuse the same artifact/editor contract, but bind a nested YAML
    view to the existing ConfigMap document buffer. Test a simultaneous ordinary ConfigMap update and
    virtual-content edit.
-6. **Consider generators last.** Only after Kustomize generator modelling and before/after render
-   verification can establish source form and blast radius.
+6. **Integrate generator-backed values with the virtual surface.** Reuse the implemented
+   ConfigMap write-through, then prove the release binding and values precedence. Kustomize render
+   verification alone does not establish Helm output.
 
 Every source-aware or write step should add corpus fixtures and an integration test that uses a real
 source relationship: an Argo `$ref` whose repo is the test GitTarget, or a Flux Git source that
 demonstrably contains the values file. A Move 1 test that only proves the GitTarget accepts a folder
-is sufficient for its narrow no-write classification—but it does not prove the release consumes the
+is sufficient for its narrow no-write classification, but it does not prove the release consumes the
 file.
 
 ## Non-goals
@@ -387,5 +392,4 @@ file.
 - Using a values edit to mutate a release or workload directly in the cluster.
 - Making a Secret editable as if it were a plain ConfigMap.
 
-These limits are what let a future editing experience be powerful without turning GitOps Reverser
-into a Helm renderer or a second configuration authority.
+These limits keep the proposed editing surface within GitOps Reverser’s existing authoring boundary.

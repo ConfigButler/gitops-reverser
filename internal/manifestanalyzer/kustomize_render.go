@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -108,6 +109,9 @@ type renderedObject struct {
 	// generator (configMapGenerator, secretGenerator, helmCharts). Zero for an object read
 	// from a file.
 	GeneratedBy transformation
+	// NamesConfigured says a kustomization of the build declares configurations:
+	// (RenderedEvidence.NamesConfigured).
+	NamesConfigured bool
 }
 
 // transformation is one entry of kustomize's transformations annotation: which
@@ -146,7 +150,49 @@ func renderParsed(
 	if err != nil {
 		return nil, fmt.Errorf("kustomize build: %w", err)
 	}
-	return collectRendered(resMap, rootDir)
+	objects, err := collectRendered(resMap, rootDir)
+	if err == nil {
+		markConfiguredFieldSpecs(objects, kusts, rootDir)
+	}
+	return objects, err
+}
+
+// markConfiguredFieldSpecs sets NamesConfigured on every object a build of rootDir produced when a
+// kustomization of the build declares configurations:. A configuration can give any builtin a
+// metadata/name path (images: at metadata/name renames ConfigMap site to the entry's newName), and
+// kustomize merges a base's or a component's configuration into the including build. That includes
+// the name reference transformer, which kustomize does not record on the object: a nameReference
+// to a Secret at ConfigMap metadata/name renames a ConfigMap with no transformation listed. So the
+// mark is on the object, whatever transformations it carries. No other field can write a name: a
+// labels: entry's own fields at metadata/name fails the build.
+func markConfiguredFieldSpecs(objects []renderedObject, kusts map[string]*kustomizationDoc, rootDir string) {
+	if !declaresConfigurations(rootDir, kusts, map[string]bool{}) {
+		return
+	}
+	for i := range objects {
+		objects[i].NamesConfigured = true
+	}
+}
+
+// declaresConfigurations reports a kustomization at dir, or one it includes through resources: or
+// components:, that declares configurations:.
+func declaresConfigurations(dir string, kusts map[string]*kustomizationDoc, seen map[string]bool) bool {
+	doc := kusts[dir]
+	if doc == nil || seen[dir] {
+		return false
+	}
+	seen[dir] = true
+	if slices.Contains(doc.features, "configurations") {
+		return true
+	}
+	for _, list := range [][]string{doc.resources, doc.components} {
+		for _, entry := range list {
+			if sub := cleanJoin(dir, entry); sub != "" && declaresConfigurations(sub, kusts, seen) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // replacedFiles returns a copy of files with replace layered over it, keyed by slash path.

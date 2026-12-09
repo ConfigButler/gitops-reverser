@@ -74,7 +74,8 @@ func (b rebasedBuilds) rebase(o RenderedEvidence) RenderedEvidence {
 	out.GeneratedBy.ConfiguredIn = b.rel(o.GeneratedBy.ConfiguredIn)
 	out.TransformedBy = make([]Transformation, len(o.TransformedBy))
 	for i, t := range o.TransformedBy {
-		out.TransformedBy[i] = Transformation{ConfiguredIn: b.rel(t.ConfiguredIn), Kind: t.Kind}
+		out.TransformedBy[i] = t
+		out.TransformedBy[i].ConfiguredIn = b.rel(t.ConfiguredIn)
 	}
 	if o.Overrides != nil {
 		out.Overrides = b.rebaseOverrides(o.Overrides)

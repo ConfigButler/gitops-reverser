@@ -333,6 +333,9 @@ func (b *builder) declFrag(dir string) *frag {
 			}
 			f.opensOther = f.opensOther || opensOtherFiles(r.field)
 		}
+		f.gens = kustomizationGenerators(&kt)
+		b.drawGenerators(dir, file, f.gens)
+		b.drawTransformers(dir, file, &kt)
 		f.opensOther = f.opensOther || len(kt.HelmCharts) > 0
 		for _, h := range kt.HelmCharts {
 			ext := b.g.node(KindExternal, "helm:"+h.Repo+"/"+h.Name+"@"+h.Version)
@@ -342,6 +345,169 @@ func (b *builder) declFrag(dir string) *frag {
 			b.g.edge(buildID, buildID, EdgeMayInfluence, "unmodelled: "+strings.Join(features, ","))
 		}
 	})
+}
+
+// generatorDecl is one configMapGenerator or secretGenerator entry of a kustomization, as the graph
+// draws it: its field, the kind it generates, the entry as the analyzer matches a rendered object
+// to it, and the files it reads.
+type generatorDecl struct {
+	// field names the entry in the kustomization: "configMapGenerator[0]".
+	field string
+	// kind is the object it generates, "ConfigMap" or "Secret"; builtin is the generator as
+	// kustomize names it in a generated object's origin, "ConfigMapGenerator" or "SecretGenerator".
+	kind, builtin string
+	candidate     manifestanalyzer.GeneratorCandidate
+	inputs        []generatorInput
+}
+
+// generatorInput is one file an entry reads, as the entry names it, with the field it reads it under
+// ("files" or "envs") and, for a files: source, the data key.
+type generatorInput struct{ entry, field, key string }
+
+// evidence is the input's edge evidence: "files: <key>" or "envs".
+func (in generatorInput) evidence() string {
+	if in.field == "files" {
+		return "files: " + in.key
+	}
+	return in.field
+}
+
+// kustomizationGenerators lists every generator entry of a kustomization, configMapGenerator first,
+// each in field order. A files: source that does not parse names no file: kustomize fails the build
+// on it.
+func kustomizationGenerators(kt *kustypes.Kustomization) []generatorDecl {
+	var out []generatorDecl
+	add := func(field, kind string, i int, args kustypes.GeneratorArgs) {
+		d := generatorDecl{
+			field: fmt.Sprintf("%s[%d]", field, i), kind: kind, builtin: kind + "Generator",
+			candidate: manifestanalyzer.GeneratorCandidateOf(args, kt.GeneratorOptions),
+		}
+		for _, src := range args.FileSources {
+			if key, file, ok := manifestanalyzer.SplitGeneratorFileSource(src); ok {
+				d.inputs = append(d.inputs, generatorInput{entry: file, field: "files", key: key})
+			}
+		}
+		for _, env := range args.EnvSources {
+			if env != "" {
+				d.inputs = append(d.inputs, generatorInput{entry: env, field: "envs"})
+			}
+		}
+		out = append(out, d)
+	}
+	for i, g := range kt.ConfigMapGenerator {
+		add("configMapGenerator", "ConfigMap", i, g.GeneratorArgs)
+	}
+	for i, g := range kt.SecretGenerator {
+		add("secretGenerator", "Secret", i, g.GeneratorArgs)
+	}
+	return out
+}
+
+// generatorKey is the key of one generator entry's node: "<dir>|<kind>|<namespace>|<name>".
+func generatorKey(dir string, d generatorDecl) string {
+	return strings.TrimPrefix(GeneratorNode(dir, d.kind, d.candidate.Namespace, d.candidate.Name),
+		string(KindGenerator)+":")
+}
+
+// drawGenerators draws every generator entry of the kustomization in dir: the kustomization holds
+// it, and each file it reads that the tree holds fills it. What the entry produces the render draws
+// (generatorOf).
+func (b *builder) drawGenerators(dir, file string, gens []generatorDecl) {
+	for _, d := range gens {
+		id := b.g.node(KindGenerator, generatorKey(dir, d))
+		b.g.edge(b.g.node(KindFile, file), id, EdgeContains, d.field)
+		for _, in := range d.inputs {
+			if manifestanalyzer.IsRemoteKustomizeEntry(in.entry) {
+				continue
+			}
+			target := manifestanalyzer.KustomizeEntryPath(dir, in.entry)
+			if target != "" && b.exists(target) {
+				b.g.edge(b.g.node(KindFile, target), id, EdgeReads, in.evidence())
+			}
+		}
+	}
+}
+
+// imageTransformer is the builtin kustomize runs for an images: entry.
+const imageTransformer = "ImageTagTransformer"
+
+// transformerNode is the node of a transformer: "transformer:<dir>|<builtin>|<name>".
+func transformerNode(dir, builtin, name string) string {
+	return string(KindTransformer) + ":" + cleanPath(dir) + "|" + builtin + "|" + name
+}
+
+// drawTransformers draws every images: entry of the kustomization in dir as the ImageTagTransformer
+// kustomize runs for it: the kustomization holds it, and each configurations: file the kustomization
+// names is read by it, since one can give it paths beyond kustomize's own. What it supplies the dye
+// draws (attributionOf); which objects it touched, kustomize records per kustomization, not per
+// entry, so that stays the build's may-influence edge.
+func (b *builder) drawTransformers(dir, file string, kt *kustypes.Kustomization) {
+	for i, img := range kt.Images {
+		id := b.nodeOf(transformerNode(dir, imageTransformer, img.Name))
+		b.g.edge(b.g.node(KindFile, file), id, EdgeContains, fmt.Sprintf("images[%d]", i))
+		for _, c := range kt.Configurations {
+			target := manifestanalyzer.KustomizeEntryPath(dir, c)
+			if !manifestanalyzer.IsRemoteKustomizeEntry(c) && target != "" && b.exists(target) {
+				b.g.edge(b.g.node(KindFile, target), id, EdgeReads, "configurations")
+			}
+		}
+	}
+}
+
+// nodeOf adds a node by its ID, "<kind>:<key>".
+func (b *builder) nodeOf(id string) string {
+	kind, key, _ := strings.Cut(id, ":")
+	return b.g.node(NodeKind(kind), key)
+}
+
+// generatorOf is the key of the generator node of the entry that made a generated object, when the
+// render proves the entry (manifestanalyzer.GeneratorEntryOf), and "" otherwise. decls caches the
+// entries of each kustomization the render names, read as inputs of the render.
+func (b *builder) generatorOf(dir string, ro manifestanalyzer.RenderedEvidence,
+	decls map[string][]generatorDecl,
+) string {
+	in := ro.GeneratedBy.ConfiguredIn
+	if in == "" || (fault(faultGeneratorOwnBuildOnly) && slashDir(in) != dir) {
+		return ""
+	}
+	all, parsed := decls[in]
+	if !parsed {
+		raw, _ := b.content(in)
+		var kt kustypes.Kustomization
+		if err := kt.Unmarshal(raw); err == nil {
+			kt.FixKustomization()
+			all = kustomizationGenerators(&kt)
+		}
+		decls[in] = all
+	}
+	var of []generatorDecl
+	var candidates []manifestanalyzer.GeneratorCandidate
+	for _, d := range all {
+		if d.builtin == ro.GeneratedBy.Kind {
+			of = append(of, d)
+			candidates = append(candidates, d.candidate)
+		}
+	}
+	i, proven := manifestanalyzer.GeneratorEntryOf(candidates, ro)
+	if fault(faultGeneratorByRenderedName) {
+		i, proven = entryByRenderedName(candidates, ro.Object.GetName())
+	}
+	if !proven {
+		return ""
+	}
+	return generatorKey(slashDir(in), of[i])
+}
+
+// entryByRenderedName is the entry whose own name is the rendered name: the match the writer once
+// made, which a prefix that renders one entry under another's name defeats. Only
+// faultGeneratorByRenderedName uses it.
+func entryByRenderedName(candidates []manifestanalyzer.GeneratorCandidate, name string) (int, bool) {
+	for i, c := range candidates {
+		if c.Name == name {
+			return i, true
+		}
+	}
+	return 0, false
 }
 
 // opensOtherFiles reports a kustomization field whose files list inputs of their own that the graph
@@ -388,13 +554,9 @@ func kustomizationReads(kt *kustypes.Kustomization) []buildRead {
 	for i, p := range kt.Replacements {
 		add(fmt.Sprintf("replacements[%d]", i), p.Path)
 	}
-	gens := append(append([]kustypes.ConfigMapArgs(nil), kt.ConfigMapGenerator...),
-		secretAsConfigMapArgs(kt.SecretGenerator)...)
-	for _, gen := range gens {
-		for _, src := range append(append([]string(nil), gen.FileSources...), gen.EnvSources...) {
-			if _, file, ok := manifestanalyzer.SplitGeneratorFileSource(src); ok {
-				add("generator "+gen.Name, file)
-			}
+	for _, gen := range kustomizationGenerators(kt) {
+		for _, in := range gen.inputs {
+			add(generatorReadField+gen.candidate.Name, in.entry)
 		}
 	}
 	for _, h := range kt.HelmCharts {
@@ -411,6 +573,9 @@ func kustomizationReads(kt *kustypes.Kustomization) []buildRead {
 	return out
 }
 
+// generatorReadField starts the field of a build's read of a generator input: "generator <name>".
+const generatorReadField = "generator "
+
 // kustomizationFields classifies every field of a kustomization: whether kustomizationReads
 // lists the files it names. TestKustomizationFieldsClassified fails on a field kustomize adds that
 // is in neither list, so a new file-bearing field cannot be forgotten silently.
@@ -426,14 +591,6 @@ func kustomizationFields() ([]string, []string) {
 		"helmChartInflationGenerator", "generatorOptions", "buildMetadata",
 	}
 	return readsFiles, noFiles
-}
-
-func secretAsConfigMapArgs(in []kustypes.SecretArgs) []kustypes.ConfigMapArgs {
-	out := make([]kustypes.ConfigMapArgs, 0, len(in))
-	for _, s := range in {
-		out = append(out, kustypes.ConfigMapArgs{GeneratorArgs: s.GeneratorArgs})
-	}
-	return out
 }
 
 // buildReads records that the build in dir reads one entry: a file, another build, or
@@ -582,6 +739,7 @@ func (b *builder) render(f *frag, dir string) {
 		return
 	}
 	origins := b.origins(dir, r.objects)
+	decls := map[string][]generatorDecl{}
 	for i, ro := range r.objects {
 		key := renderedKey(dir, ro.Object)
 		id := string(KindRendered) + ":" + key
@@ -592,18 +750,20 @@ func (b *builder) render(f *frag, dir string) {
 			f.notes = append(f.notes, "no origin reported for "+key)
 		}
 		attribution := attributionOf(ro.Overrides)
+		gen := b.generatorOf(dir, ro, decls)
 		sig := canonicalJSON([]any{dir, r.digests[i], ro.OriginPath, ro.GeneratedBy, ro.TransformedBy,
-			attributionSig(attribution), origins[i].docs, origins[i].evidence})
+			attributionSig(attribution), origins[i].docs, origins[i].evidence, gen})
 		digest := r.digests[i]
 		b.drawPiece(id, sig, func(*piece) {
-			b.drawRendered(buildID, dir, key, ro, origins[i], attribution, digest)
+			b.drawRendered(buildID, dir, key, ro, origins[i], attribution, digest, gen)
 		})
 	}
 }
 
-// drawRendered draws one object a build renders.
+// drawRendered draws one object a build renders. gen is the key of the generator node of the entry
+// that made it, when the render proves one.
 func (b *builder) drawRendered(buildID, dir, key string, ro manifestanalyzer.RenderedEvidence, o origin,
-	attribution []attributed, digest string,
+	attribution []attributed, digest, gen string,
 ) {
 	id := b.g.node(KindRendered, key)
 	if digest != "" {
@@ -620,12 +780,15 @@ func (b *builder) drawRendered(buildID, dir, key string, ro manifestanalyzer.Ren
 	case ro.GeneratedBy.ConfiguredIn != "":
 		b.g.edge(b.g.node(KindBuild, slashDir(ro.GeneratedBy.ConfiguredIn)), id, EdgeProduces,
 			generatorEvidence(ro.GeneratedBy.Kind))
+		if gen != "" {
+			b.g.edge(b.g.node(KindGenerator, gen), id, EdgeProduces, generatorEvidence(ro.GeneratedBy.Kind))
+		}
 	}
 	for _, t := range ro.TransformedBy {
 		b.g.edge(b.g.node(KindBuild, slashDir(t.ConfiguredIn)), id, EdgeMayInfluence, t.Kind)
 	}
 	for _, a := range attribution {
-		b.g.edge(b.g.node(KindBuild, slashDir(a.source)), id, EdgeSupplies, a.evidence)
+		b.g.edge(b.nodeOf(a.node), id, EdgeSupplies, a.evidence)
 	}
 }
 
@@ -722,15 +885,16 @@ func (b *builder) drawnAsInput(file string) bool {
 	return isBuildFile && isKustomizationFile(file)
 }
 
-// attributed is one supplies edge the dye draws: the kustomization whose images: or replicas:
-// entry supplies a value, and which entry.
-type attributed struct{ source, evidence string }
+// attributed is one supplies edge the dye draws: the node that supplies a value, and which entry. An
+// images: entry's value comes from its transformer, a replicas: entry's from its kustomization's
+// build.
+type attributed struct{ node, evidence string }
 
 // attributionSig is attribution as a piece's signature.
 func attributionSig(attribution []attributed) []string {
 	out := make([]string, len(attribution))
 	for i, a := range attribution {
-		out[i] = a.source + "\x00" + a.evidence
+		out[i] = a.node + "\x00" + a.evidence
 	}
 	return out
 }
@@ -752,7 +916,7 @@ func attributionOf(rd *manifestanalyzer.RenderedOverrides) []attributed {
 		}{{"digest", img.Digest}, {"name", img.Name}, {"tag", img.Tag}} {
 			if field.entry != nil {
 				out = append(out, attributed{
-					source:   field.entry.Source,
+					node:     transformerNode(slashDir(field.entry.Source), imageTransformer, field.entry.Name),
 					evidence: fmt.Sprintf("images[%d] %s of %s", field.entry.Index, field.name, label),
 				})
 			}
@@ -760,7 +924,8 @@ func attributionOf(rd *manifestanalyzer.RenderedOverrides) []attributed {
 	}
 	if rd.Replicas != nil && rd.Replicas.Entry != nil {
 		out = append(out, attributed{
-			source: rd.Replicas.Entry.Source, evidence: fmt.Sprintf("replicas[%d]", rd.Replicas.Entry.Index),
+			node:     string(KindBuild) + ":" + slashDir(rd.Replicas.Entry.Source),
+			evidence: fmt.Sprintf("replicas[%d]", rd.Replicas.Entry.Index),
 		})
 	}
 	return out

@@ -703,6 +703,26 @@ tasks:
       - DEPGRAPH_EXPLORER='{{.OUT}}' go test ./internal/depgraph -run '^TestExplorer$' -count=1
       - echo "open {{.OUT}} in a browser"
 
+  depgraph-explorer-scenarios-serve:
+    desc: 'Write the scenario explorer page and serve it on 127.0.0.1:8484 (PORT=<n> to change). Run it again to pick up changes'
+    interactive: true
+    vars:
+      PORT: '{{.PORT | default "8484"}}'
+      PAGE: '{{.ROOT_DIR}}/bin/depgraph-explorer.html'
+    cmds:
+      - task: depgraph-explorer-scenarios
+        vars:
+          OUT: '{{.PAGE}}'
+      - echo "serving http://localhost:{{.PORT}}/"
+      # Node is in the devcontainer for markdownlint; its http module serves the one page.
+      - >-
+        node -e 'const fs = require("fs");
+        require("http").createServer((req, res) => {
+        res.writeHead(200, {"Content-Type": "text/html; charset=utf-8"});
+        fs.createReadStream(process.argv[1]).pipe(res);
+        }).listen(Number(process.argv[2]), "127.0.0.1");'
+        '{{.PAGE}}' '{{.PORT}}'
+
   build:
     desc: Build manager binary
     deps:

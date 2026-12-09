@@ -117,11 +117,17 @@ func (r *secretSourceClusterResolver) ResolveSourceCluster(
 	// timeout; list callers pass a context deadline).
 	cfg.Dial = (&net.Dialer{Timeout: sourceClusterDialTimeout, KeepAlive: sourceClusterKeepAlive}).DialContext
 
-	// The version token changes exactly when the resolved config could change: on a kubeconfig
-	// Secret rotation (its resourceVersion), on a provider spec change that alters qps/burst (its
-	// generation), and on a provider deleted and recreated under the same name (its UID, since a new
-	// object starts at generation 1 again). A change in any re-resolves and rebuilds the clients.
-	version := fmt.Sprintf("%s/%d/%s", provider.UID, provider.Generation, secret.ResourceVersion)
+	// The version token changes exactly when the resolved config could change: on a provider
+	// deleted and recreated under the same name (its UID), on a repoint at another Secret or key,
+	// on a kubeconfig Secret rotation (its resourceVersion), and on a new effective qps/burst. A
+	// change in any rebuilds the clients and restarts every watch on the cluster.
+
+	// It names the inputs, not the provider's generation: any other spec change (commitRequests,
+	// attribution, the consumer namespaces) leaves the connection as it is, and restarting the
+	// watches for it turned a live edit made during the restart into a resync commit, which no
+	// waiting CommitRequest attaches to.
+	version := fmt.Sprintf("%s/%s/%s/%s/%g/%d",
+		provider.UID, ref.Name, usedKey, secret.ResourceVersion, cfg.QPS, cfg.Burst)
 	return cfg, version, nil
 }
 

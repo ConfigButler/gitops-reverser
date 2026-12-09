@@ -365,6 +365,15 @@ const (
 	// faultUnheldOnlyWhenReached affects an applier no claim holds only when the change reaches a
 	// deployer it binds.
 	faultUnheldOnlyWhenReached = "unheld-only-when-reached"
+	// faultGeneratorByRenderedName credits a generated object to the entry whose name is the
+	// rendered name, whatever renamed it.
+	faultGeneratorByRenderedName = "generator-by-rendered-name"
+	// faultGeneratorOwnBuildOnly draws a generator's objects only where its own kustomization is the
+	// build, missing every overlay that renders them.
+	faultGeneratorOwnBuildOnly = "generator-own-build-only"
+	// faultSubstituteValuesUnchecked takes a postBuild.substitute value that is not a string as no
+	// variable, where Flux fails every object.
+	faultSubstituteValuesUnchecked = "substitute-values-unchecked"
 )
 
 // The reasons of the gaps that say a kustomization's declaration is not known.

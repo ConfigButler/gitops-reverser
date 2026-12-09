@@ -17,7 +17,7 @@ import (
 )
 
 // The render-versus-live fence asks the graph which deployer substitutes a document, and what it
-// lands (docs/future/dependency-graph-plan-and-backlog.md, step 6). A Flux Kustomization's inline
+// lands (docs/spec/dependency-graph-on-the-write-path.md, step 6). A Flux Kustomization's inline
 // postBuild.substitute predicts the live value of every ${...} token it fills; a live field equal
 // to that prediction is the substitution, not an edit. Variables from substituteFrom are the
 // cluster's, and a token they fill keeps the fence as it was.

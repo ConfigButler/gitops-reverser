@@ -134,13 +134,46 @@ func TestResolveSourceCluster_ValidAppliesThrottleAndVersion(t *testing.T) {
 	assert.Equal(t, "https://192.0.2.1:6443", cfg.Host)
 	assert.InDelta(t, 20.0, cfg.QPS, 0.001, "the default source-cluster QPS applies")
 	assert.Equal(t, 30, cfg.Burst, "the default source-cluster burst applies")
-	assert.Equal(t, "uid-1/3/42", version,
-		"the provider UID + generation + Secret resourceVersion form the version token")
+	assert.Equal(t, "uid-1/kc/value/42/20/30", version,
+		"the provider UID, the Secret, its key and resourceVersion, and the throttle form the version token")
+}
+
+// TestResolveSourceCluster_VersionFollowsTheConnectionNotTheGeneration: a change of the token
+// restarts every watch on the cluster, so a provider spec change that leaves the connection as it is
+// (serving CommitRequests) keeps the token, and one that changes the client throttle moves it.
+func TestResolveSourceCluster_VersionFollowsTheConnectionNotTheGeneration(t *testing.T) {
+	resolve := func(provider *configv1alpha3.KubeProvider) string {
+		t.Helper()
+		_, version, err := newResolver(t, kubeconfig.SafetyPolicy{},
+			provider, kubeconfigSecret("value", resolverKubeConfig)).
+			ResolveSourceCluster(context.Background(), resolverProviderKey)
+		require.NoError(t, err)
+		return version
+	}
+	original := resolve(kubeProvider("value"))
+
+	serving := kubeProvider("value")
+	serving.Generation = 4
+	serving.Spec.CommitRequests = configv1alpha3.CommitRequestsReconcileAndDeleteFinished
+	assert.Equal(t, original, resolve(serving), "serving CommitRequests leaves the connection as it is")
+
+	qps := int32(5)
+	throttled := kubeProvider("value")
+	throttled.Generation = 4
+	throttled.Spec.Client = &configv1alpha3.KubeProviderClient{QPS: &qps}
+	assert.NotEqual(t, original, resolve(throttled), "a new qps rebuilds the clients")
+
+	repointed := kubeProvider("other")
+	_, version, err := newResolver(t, kubeconfig.SafetyPolicy{},
+		repointed, kubeconfigSecret("other", resolverKubeConfig)).
+		ResolveSourceCluster(context.Background(), resolverProviderKey)
+	require.NoError(t, err)
+	assert.NotEqual(t, original, version, "a repoint at another key rebuilds the clients")
 }
 
 // TestResolveSourceCluster_VersionChangesWithTheProvidersUID: a provider deleted and recreated under
-// the same name starts at generation 1 again, and its Secret may be untouched, so only the UID tells
-// the two objects apart. Without it the refresh would keep the old object's clients.
+// the same name may point at the same untouched Secret, so only the UID tells the two objects
+// apart. Without it the refresh would keep the old object's clients.
 func TestResolveSourceCluster_VersionChangesWithTheProvidersUID(t *testing.T) {
 	original := kubeProvider("value")
 	recreated := kubeProvider("value")

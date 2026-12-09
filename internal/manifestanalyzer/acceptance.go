@@ -81,7 +81,7 @@ const (
 	IssueUnsupportedKustomize IssueKind = "unsupported-kustomize"
 	// IssueForeignFile marks a non-YAML regular file under spec.path that matches no
 	// recognized role — the operator-exclusive subtree refuses content it cannot manage
-	// (docs/future/dependency-graph-plan-and-backlog.md, "The folder rule"). Foreign YAML is already
+	// (docs/spec/gittarget-folder-rule.md, "The folder rule"). Foreign YAML is already
 	// refused as IssueNonKRM; this is the non-YAML case the gate was previously blind to.
 	IssueForeignFile IssueKind = "foreign-file"
 	// IssueForeignSymlink marks any symlink under spec.path. A writer could follow it out
@@ -99,7 +99,7 @@ const (
 	// IssueSecondCopy marks a planned write that creates an object a document in an ignored file
 	// under spec.path already declares: the applier reads the ignored file as a plain manifest, so a
 	// second file for the object puts two copies in one build
-	// (docs/future/dependency-graph-plan-and-backlog.md, "No second copy of an ignored object").
+	// (docs/spec/gittarget-folder-rule.md, "No second copy of an ignored object").
 	IssueSecondCopy IssueKind = "second-copy"
 	// IssueIgnoreShadowsManaged marks a spec.ignoredFiles pattern that would blind the operator to a
 	// path it writes (§4.3): a catastrophic parse-time pattern, or — via the writer's

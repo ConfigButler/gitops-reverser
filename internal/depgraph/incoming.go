@@ -9,7 +9,7 @@ import (
 )
 
 // What a commit arriving from the remote does to the appliers a cluster runs from this tree
-// (docs/future/dependency-graph-plan-and-backlog.md, step 5). An applier the commit affects applies
+// (docs/spec/dependency-graph-on-the-write-path.md, step 5). An applier the commit affects applies
 // the new revision, and an apply writes everything the applier applies, not only what changed: a
 // commit to one folder makes an applier that also applies another overwrite that folder's live
 // edits with what Git holds.
