@@ -58,6 +58,12 @@ func (l *branchWorkerEventLoop) applyResync(req *ResyncRequest) {
 		req.reply(ResyncResult{Err: err})
 		return
 	}
+	for _, desired := range req.Desired {
+		if !pendingWrite.Target().Namespaces.admits(desired.Resource.Namespace) {
+			l.discardSnapshot(req, snapshotNotWatched)
+			return
+		}
+	}
 	pendingWrite.Desired, pendingWrite.ownedElsewhere = l.withoutOwnedElsewhere(req)
 	// The snapshot holds what the cluster runs, a withheld apply's values included: they are set
 	// back as in a live event, and an object only a withheld apply made again is left out

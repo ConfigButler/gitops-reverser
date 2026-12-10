@@ -116,6 +116,29 @@ abnormal-true pair first, and `Ready` only as a fallback when neither decides, s
 flipped from `Failed` to `InProgress`, and `kubectl wait` and every CI gate built on it waited out
 its timeout on an object that was never going to converge.
 
+### Who writes which status
+
+**The status of a configuration object is written by its own reconciler, once per reconcile, through
+`reconcileStatus`.** Anything another goroutine learns, such as a branch worker's push, a refused
+folder or the last commit, is kept in memory. It wakes the reconciler, which reads it and writes it. This
+holds for `GitProvider`, `GitBranch`, `KubeProvider`, `GitReceiver`, `GitTarget`, `WatchRule` and
+`ClusterWatchRule`.
+
+Four writes are outside that rule, each for a reason that has to hold for a new one too:
+
+| Written | By | Why not at the end of the reconcile |
+| --- | --- | --- |
+| An applier claim's `status.operation` and `status.repairPending` | `StatusWriter` in `internal/applier`, for the branch worker | The operation must be stored before the write that starts the apply, or a crash between the two leaves an apply nobody follows. It writes these two fields alone, on the `resourceVersion` it read |
+| An applier claim's `status.previousSuspendState` | Its reconciler, ahead of the commit | The same: how the applier stood has to be stored before it is changed. On a hand-over, the reconciler of the claim that lets go writes it on its successor |
+| A `CommitRequest` | Its reconciler, on a source cluster the server that watches it, and at shutdown `CommitRequestsInFlight.Settle` | It runs once and reports each phase as it happens, and no reconcile runs after the workers stop |
+| A `CommitWindow` | The record writer in `internal/commitwindow` | It is a record with no spec to converge on, so it has no reconciler |
+
+The trio has one writer everywhere: the first two rows write no condition.
+
+**A controller never writes the `spec` of these objects.** The user owns it, often through Git. A
+finalizer or an annotation is a patch of the metadata alone: a full update sends back the spec as Go
+writes it, which turns `1m` into `1m0s` and takes ownership of the field from whatever applied it.
+
 ### Status writes are suppressed when nothing changed
 
 `reconcileStatus.commit` computes the difference between the status as read and the status as
@@ -129,11 +152,11 @@ making every object mutable on read.
 The write is a status **patch with optimistic concurrency**, and a conflict drops the write rather
 than retrying it: a conflict means the object moved under this reconcile, so the status it
 computed describes a `resourceVersion` that is no longer current, and publishing it would publish a
-stale observation. The conflict is cache lag (one status writer per kind, and controller-runtime
-never reconciles one key twice at once), and nothing else re-enqueues the object, because the
-`For()` of every controller using `reconcileStatus` filters status-only updates
-(`GenerationChangedPredicate`, or a variant of it that also admits a reconcile request). So the loss is
-recorded, and the reconcile comes back after `RequeueWriteLostInterval` (100ms) instead of on its
+stale observation. The conflict is nearly always cache lag (controller-runtime never reconciles one key
+twice at once, and only an applier claim has a [second writer](#who-writes-which-status)), and nothing
+else re-enqueues the object, because the `For()` of every controller using `reconcileStatus` filters
+status-only updates (`GenerationChangedPredicate`, or a variant of it that also admits a reconcile
+request). So the loss is recorded, and the reconcile comes back after `RequeueWriteLostInterval` (100ms) instead of on its
 normal cadence, and recomputes from fresh data. `CommitRequest` does not use this helper: its
 `For()` has no such filter, and it retries its terminal status write in place.
 

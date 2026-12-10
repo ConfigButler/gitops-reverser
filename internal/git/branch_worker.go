@@ -1185,9 +1185,9 @@ type branchWorkerEventLoop struct {
 	// retry.go.
 	retry retrySchedule
 
-	// snapshotRerequests are the GitTargets whose snapshot was discarded as stale, until a fresh one
-	// is asked for; snapshotHeldSince is when each GitTarget's first one was, until one is used. See
-	// apply_epoch.go.
+	// snapshotRerequests are the GitTargets that need a fresh snapshot, because one was discarded as stale
+	// or edits were left out of a write, until it is asked for; snapshotHeldSince is when each GitTarget
+	// first needed it, until a snapshot is used. See apply_epoch.go.
 	snapshotRerequests map[string]itypes.ResourceReference
 	snapshotHeldSince  map[string]time.Time
 	// awaitingFolders are the GitTargets whose folder the branch did not hold when their applier was
@@ -1864,7 +1864,7 @@ func (l *branchWorkerEventLoop) finalizeWindow(window *openWindow, reason window
 	pendingWrite.ChangeKey = window.ChangeKey
 	pendingWrite.WindowAuthor = window.authorInfo
 	pendingWrite.CoAuthors = slices.Clone(window.coAuthors)
-	pendingCR, proceed := l.gateBuiltWindow(window, pendingCR, pendingWrite.Target(), reason)
+	pendingCR, proceed := l.gateBuiltWindow(window, pendingCR, pendingWrite, reason)
 	if !proceed {
 		return
 	}
@@ -1937,14 +1937,28 @@ func (l *branchWorkerEventLoop) carryRequestOnWrite(pendingWrite *PendingWrite, 
 // commits, so the two can never disagree. Suspension is different: the write still runs, so the
 // target's scan stays fresh, but it commits nothing, and the push would report that as
 // AlreadyPresent, so only the request fails. See write_gate.go.
+//
+// Edits of a namespace the target no longer watches are left out of the write. The rest commits, and
+// the request fails, since the commit does not hold everything its author saved.
 func (l *branchWorkerEventLoop) gateBuiltWindow(
-	window *openWindow, pendingCR *commitRequestID, target ResolvedTargetMetadata, reason windowFinalizeReason,
+	window *openWindow, pendingCR *commitRequestID, pendingWrite *PendingWrite, reason windowFinalizeReason,
 ) (*commitRequestID, bool) {
+	target := pendingWrite.Target()
 	if err := l.windowWriteRefusal(window); err != nil {
 		l.w.Log.V(1).Info("Discarding built window: render fidelity closed while it was finalized",
 			"reason", string(reason), "gitTarget", target.Namespace+"/"+target.Name)
 		l.dropWindow(window, pendingCR, err)
 		return nil, false
+	}
+	if l.leaveOutUnwatchedNamespaces(pendingWrite) {
+		if len(pendingWrite.Events) == 0 {
+			l.dropWindow(window, pendingCR, errNamespaceNotWatched)
+			return nil, false
+		}
+		if pendingCR != nil {
+			l.resolveCommitRequest(*pendingCR, FinalizeResult{Err: errNamespaceNotWatched})
+			return nil, true
+		}
 	}
 	if pendingCR != nil {
 		if err := l.saveHeldBack(itypes.NewResourceReference(target.Name, target.Namespace)); err != nil {

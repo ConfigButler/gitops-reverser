@@ -149,7 +149,6 @@ Audit-ID-Strong: 5e21d0c4-8a3b-4f6e-b0d2-1c9e7f4a3b85 (delete_uid)
 Audit-ID-Weak: 9d4f2b17-3e6a-4c1d-8f0b-7a2e5c9d1b34 (name_only)
 Audit-Strong-Count: 2
 Audit-Weak-Count: 1
-Audit-Unattributed-Count: 0
 Commit-Request: team-a/save-7f3a 3c9e2d1a-6f0b-4e8c-a5d7-2b1f9e8c4a60
 ```
 
@@ -162,10 +161,11 @@ The keys follow the strengths: `Audit-ID-<Strength>` lists a strength's audit ID
 - **`Audit-ID-Weak: <id> (<match>)`**, the same for a weak record. See
   [a weak match is listed apart](#a-weak-match-is-listed-apart).
 - **`Audit-Strong-Count`**, **`Audit-Weak-Count`** and **`Audit-Unattributed-Count`**, record counts,
-  always written, zero included: a count that is left out reads like one that was not taken. They
-  add up to every record. An ID line names a request once; a count counts its associations, so a
-  collection delete of ten objects is one ID line and a count of ten. Weak and unattributed counts
-  of zero say every observed write was linked strongly (finding 4).
+  each left out when it is zero. A block with any `Audit-*` line has at least one count, so a missing
+  one is zero and not a count that was not taken. They add up to every record. An ID line names a
+  request once; a count counts its associations, so a collection delete of ten objects is one ID line
+  and a count of ten. A block whose only count is `Audit-Strong-Count` says every observed write was
+  linked strongly (finding 4).
 - **`Commit-Request`**, when a save is attached, whether or not it set the message.
 - **Attribution off**: no `Audit-*` lines at all, since nothing was attempted. Only `Commit-Request`
   remains.
@@ -270,8 +270,8 @@ An ID's absence proves nothing. A write can be missing from the `Audit-ID-Strong
 
 The counts are the only lines that make a claim, and the claim is narrow: weak and unattributed
 counts of zero say every association the reverser observed for the commit's objects was linked
-strongly. A consumer reads the counts, which are always written; it never infers completeness from
-silence.
+strongly. A consumer reads the counts, where a missing one is zero beside another `Audit-*` line; it
+never infers completeness from a commit with no `Audit-*` line at all.
 
 A summary line, `Audit-Matched: all` or `partial`, was dropped before #498 shipped (2026-11-30):
 `partial` read the same for a write with no request and for a weak match, which is missing
@@ -393,7 +393,7 @@ for step 0. The `UPGRADING.md` entry describes the final keys and fields, as a n
   limit is added when someone asks for one.
 - **One word per strength** (2026-11-30): strengths Strong and Weak; `Audit-ID-<Strength>` lists
   a strength's IDs as `<id> (<match>)`, and `Audit-<Strength>-Count` counts its records, with
-  `Audit-Unattributed-Count` beside them, every count written, zero included. `.Strength` and
+  `Audit-Unattributed-Count` beside them, a count of zero left out (revised 2026-12-10). `.Strength` and
   `.Account.Strong` use the same words. A save's message may not carry any `Audit-` key.
 - **Every ID line names its match** (revised 2026-11-30, from weak lines only), in the match names
   `.Match` and the metrics use. Both keys are distinct by ID and match.

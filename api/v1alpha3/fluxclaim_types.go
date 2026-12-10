@@ -48,10 +48,11 @@ type FluxClaimSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self.name != ''",message="spec.kustomizationRef.name must not be empty"
 	KustomizationRef meta.NamespacedObjectReference `json:"kustomizationRef"`
 
-	// Why a timer: a push of GitOps Reverser's own needs no apply for the cluster (the flush
-	// already put the edit there), so none is asked for at once; but what reads the applier's own
-	// state (its applied revision, its source artifact) would stay at the last foreign commit until
-	// someone else pushed. One apply per interval keeps that level and batches a burst of saves.
+	// Why off by default: a push of GitOps Reverser's own needs no apply for the cluster, which holds
+	// the edit already, while every apply closes the open commit windows it could overwrite and can
+	// revert an edit made while it runs. Only what reads the applier's own state (its applied
+	// revision, its source artifact) gains from one, and that reader turns it on. It is a timer, not
+	// an apply per push, so a burst of saves costs one apply.
 
 	// CatchUpAfter is how long the Kustomization stays behind the branch after
 	// a push of GitOps Reverser's own before an apply of the tip is asked for,
@@ -63,11 +64,12 @@ type FluxClaimSpec struct {
 	// none. The apply can still wait for startup, a retry backoff or edits
 	// being published. "0s" never asks for this reason, and drops an apply it
 	// asked for that has not started. Otherwise at least "10s" and at most
-	// "24h". Defaults to "1m".
+	// "24h". Set it only when something reads that status or artifact: an
+	// apply closes open commit windows. Defaults to "0s".
 	// +optional
 	// +kubebuilder:validation:Type=string
 	// +kubebuilder:validation:Pattern="^([0-9]+(\\.[0-9]+)?(ns|us|µs|μs|ms|s|m|h))+$"
-	// +kubebuilder:default="1m"
+	// +kubebuilder:default="0s"
 	// +kubebuilder:validation:XValidation:rule="duration(self) == duration('0s') || (duration(self) >= duration('10s') && duration(self) <= duration('24h'))",message="spec.catchUpAfter must be 0s, or a Go duration from 10s to 24h"
 	CatchUpAfter *metav1.Duration `json:"catchUpAfter,omitempty"`
 }
@@ -242,9 +244,6 @@ func init() {
 	SchemeBuilder.Register(&FluxClaim{}, &FluxClaimList{})
 }
 
-// DefaultFluxCatchUpAfter is a FluxClaim's spec.catchUpAfter when it is omitted.
-const DefaultFluxCatchUpAfter = time.Minute
-
 var _ ApplierClaim = (*FluxClaim)(nil)
 
 // ClaimKind is FluxClaim.
@@ -283,9 +282,9 @@ func (t *FluxClaim) SharedSource() (types.NamespacedName, bool) {
 	return types.NamespacedName{Namespace: source.Namespace, Name: source.Name}, true
 }
 
-// CatchUpAfter is spec.catchUpAfter, or DefaultFluxCatchUpAfter when it is omitted.
+// CatchUpAfter is spec.catchUpAfter, or DefaultCatchUpAfter when it is omitted.
 func (t *FluxClaim) CatchUpAfter() time.Duration {
-	return durationOr(t.Spec.CatchUpAfter, DefaultFluxCatchUpAfter)
+	return durationOr(t.Spec.CatchUpAfter, DefaultCatchUpAfter)
 }
 
 // Operation is status.operation.

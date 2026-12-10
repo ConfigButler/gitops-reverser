@@ -528,3 +528,15 @@ func TestCallersFallBackOnlyWhenTheGraphCannotSay(t *testing.T) {
 		})
 	}
 }
+
+// An applier the tree does not declare names itself once, its claim, and the folder it was observed
+// applying: the text reaches a GitTarget's ApplierClaimReady condition.
+func TestAppliesFolder_AnUndeclaredApplierSaysWhichItIs(t *testing.T) {
+	tenant := Applier{Kind: "Kustomization", Namespace: "tenant-x", Name: "sel", Path: "./apps", Held: true}
+	opts := queryOptions()
+	opts.Appliers = []Applier{tenant}
+	answer := New(coverageFiles(queryTree()), opts).AppliesFolder(tenant, "apps")
+	assert.Equal(t, FolderUnknown, answer.Verdict)
+	assert.Equal(t, "Kustomization tenant-x/sel is an applier a claim holds, and the tree declares no "+
+		"Kustomization of that name that applies apps: what it applies is not known", answer.Reason)
+}

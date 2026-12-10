@@ -56,9 +56,9 @@ type ArgoCDClaimSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self.name != ''",message="spec.applicationRef.name must not be empty"
 	ApplicationRef meta.NamespacedObjectReference `json:"applicationRef"`
 
-	// Why off by default, where a FluxClaim's is on: a sync runs the Application's hooks, which
-	// cost more than a no-op apply, and Argo CD's own refresh already compares the live state
-	// against the tip without a sync. Only the last sync's revision lags.
+	// Why off by default: as for a FluxClaim, and a sync also runs the Application's hooks, while
+	// Argo CD's own refresh already compares the live state against the tip without a sync. Only the
+	// last sync's revision lags.
 
 	// CatchUpAfter is how long the Application stays behind the branch after
 	// a push of GitOps Reverser's own before a sync of the tip is asked for,
@@ -235,9 +235,6 @@ func init() {
 	SchemeBuilder.Register(&ArgoCDClaim{}, &ArgoCDClaimList{})
 }
 
-// DefaultArgoCDCatchUpAfter is an ArgoCDClaim's spec.catchUpAfter when it is omitted: off.
-const DefaultArgoCDCatchUpAfter = 0
-
 var _ ApplierClaim = (*ArgoCDClaim)(nil)
 
 // ClaimKind is ArgoCDClaim.
@@ -278,9 +275,9 @@ func (t *ArgoCDClaim) SharedSource() (types.NamespacedName, bool) {
 	return types.NamespacedName{}, false
 }
 
-// CatchUpAfter is spec.catchUpAfter, or DefaultArgoCDCatchUpAfter when it is omitted.
+// CatchUpAfter is spec.catchUpAfter, or DefaultCatchUpAfter when it is omitted.
 func (t *ArgoCDClaim) CatchUpAfter() time.Duration {
-	return durationOr(t.Spec.CatchUpAfter, DefaultArgoCDCatchUpAfter)
+	return durationOr(t.Spec.CatchUpAfter, DefaultCatchUpAfter)
 }
 
 // Operation is status.operation.

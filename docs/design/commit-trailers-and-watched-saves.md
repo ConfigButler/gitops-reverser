@@ -107,7 +107,6 @@ Audit-ID-Strong: chg-7f3a.2 (delete_uid)
 Audit-ID-Weak: chg-7f3a.3 (name_only)
 Audit-Strong-Count: 2
 Audit-Weak-Count: 1
-Audit-Unattributed-Count: 0
 Commit-Request: team-a/save-7f3a 3c9e2d1a-...
 ```
 
@@ -120,7 +119,7 @@ strengths:
 - **`Audit-ID-Weak: <id> (<match>)`**: the same for a weak record, so a reader of
   `Audit-ID-Strong` gets the strong links alone.
 - **`Audit-Strong-Count`**, **`Audit-Weak-Count`** and **`Audit-Unattributed-Count`**: record
-  counts, always written, zero included. They are the only lines that make a claim, and only about
+  counts, each left out when zero. They are the only lines that make a claim, and only about
   the requests the reverser observed; an absent ID proves nothing.
 - **`Commit-Request`**: the request's namespace, name and UID, when a save is attached, whether or
   not it set the message.

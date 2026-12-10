@@ -263,9 +263,16 @@ operator can write no `namespace:` at all, so it creates a root that supplies no
 namespace-less documents beneath it — the operator actively constructing the silent-mislabel folder.
 This is the one place refusing is not merely permissible but the only defensible behavior.
 
-**It needs no scan and no repository state.** The set of source namespaces reaching a target is
-`{the target's own namespace} ∪ {the explicit rules[].sourceNamespace names of every WatchRule
-pointing at it}`, all of it in the config cluster.
+**It needs no scan and no repository state.** The set of source namespaces reaching a target is what
+the `WatchRule`s pointing at it watch: each item's `sourceNamespace`, or the rule's own namespace when
+the item names none. All of it is in the config cluster. A target no rule points at is reached by its
+own namespace, so a folder that holds documents already can still be read.
+
+The target's own namespace used to be in the set always. That refused a target whose rules all watch
+one other namespace, such as a `GitTarget` on a management cluster that mirrors a tenant's cluster. The
+price of leaving it out is that changing the only rule's `sourceNamespace` is not refused: it
+re-points the folder at the objects of another namespace.
+
 A `sourceNamespace: "*"` item is refused outright and statically, with no enumeration. `*` is one
 cluster-wide watch
 ([definition of record](../design/source-scope-simplification.md#sourcenamespace--needs-its-own-decision)),

@@ -552,8 +552,7 @@ func (r *ApplierClaimReconciler) retire(
 			claim.ApplierKind(), claim.Applier(), applierTool(claim), releaseDeadline, pending.left)
 	}
 	if check == nil {
-		controllerutil.RemoveFinalizer(claim, claimFinalizer(claim))
-		return ctrl.Result{}, client.IgnoreNotFound(r.Update(ctx, claim))
+		return ctrl.Result{}, client.IgnoreNotFound(r.setFinalizer(ctx, st, claim, false))
 	}
 	if err := r.setFinalizer(ctx, st, claim, false); err != nil {
 		return ctrl.Result{}, err
@@ -694,6 +693,10 @@ func (r *ApplierClaimReconciler) letGoOfOperation(claim configbutleraiv1alpha3.A
 // write left into the status session, so the status patch that follows is made against it. The
 // finalizer is what hands the applier back, so it is in place before the first write that holds it,
 // and off once the applier claim has handed the applier back or over.
+//
+// It writes nothing when the finalizer is already as asked, and otherwise patches the metadata alone. An
+// update would carry the whole spec as Go writes it ("1m" as "1m0s"), under this controller's field
+// manager, and whatever applies the claim from Git would put it back.
 func (r *ApplierClaimReconciler) setFinalizer(
 	ctx context.Context, st *reconcileStatus, claim configbutleraiv1alpha3.ApplierClaim, present bool,
 ) error {
@@ -702,14 +705,15 @@ func (r *ApplierClaimReconciler) setFinalizer(
 		return fmt.Errorf("a copy of %s %s/%s is no applier claim", claim.ClaimKind(), claim.GetNamespace(),
 			claim.GetName())
 	}
-	changed := controllerutil.RemoveFinalizer(update, claimFinalizer(claim))
+	edit := controllerutil.RemoveFinalizer
 	if present {
-		changed = controllerutil.AddFinalizer(update, claimFinalizer(claim))
+		edit = controllerutil.AddFinalizer
 	}
-	if !changed {
+	if !edit(update, claimFinalizer(claim)) {
 		return nil
 	}
-	if err := r.Update(ctx, update); err != nil {
+	if err := r.Patch(ctx, update,
+		client.MergeFromWithOptions(claim, client.MergeFromWithOptimisticLock{})); err != nil {
 		return err
 	}
 	claim.SetFinalizers(update.GetFinalizers())

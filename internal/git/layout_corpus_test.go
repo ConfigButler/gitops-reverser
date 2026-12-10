@@ -486,8 +486,7 @@ func readCorpusGitTarget(t *testing.T, path string) v1alpha3.GitTarget {
 }
 
 // readCorpusSourceNamespaces derives the source namespaces a scenario's target is reached by, from
-// the WatchRules the fixture folder holds — the same set resolveSourceNamespaces computes from the
-// cluster: the target's own namespace plus every explicit rules[].sourceNamespace.
+// the WatchRules the fixture folder holds, as resolveSourceNamespaces does from the cluster.
 //
 // Which rules belong to a scenario is decided by the config's own name, because a folder can hold
 // two configs that differ only in the rules pointing at them: shape 2's gittarget.yaml and
@@ -505,8 +504,7 @@ func readCorpusSourceNamespaces(
 	t.Helper()
 	variant := strings.TrimSuffix(strings.TrimPrefix(configFile, "gittarget"), ".yaml")
 
-	seen := map[string]struct{}{target.Namespace: {}}
-	wildcard := false
+	var rules []v1alpha3.WatchRule
 	for _, name := range []string{"watchrule.yaml", "watchrule" + variant + ".yaml"} {
 		path := filepath.Join(folder, "config", name)
 		raw, err := os.ReadFile(path)
@@ -520,21 +518,9 @@ func readCorpusSourceNamespaces(
 		require.NoError(t, yaml.UnmarshalStrict(raw, &rule), "parsing %s", path)
 		require.Equal(t, target.Name, rule.Spec.GitTargetRef.Name,
 			"%s points at a different GitTarget than the scenario's config", path)
-		for _, item := range rule.Spec.Rules {
-			if item.IsSourceNamespaceWildcard() {
-				wildcard = true
-				continue
-			}
-			seen[item.EffectiveSourceNamespace(rule.Namespace)] = struct{}{}
-		}
+		rules = append(rules, rule)
 	}
-
-	namespaces := make([]string, 0, len(seen))
-	for ns := range seen {
-		namespaces = append(namespaces, ns)
-	}
-	sort.Strings(namespaces)
-	return namespaces, wildcard
+	return SourceNamespacesOf(&target, rules)
 }
 
 // readCorpusInput decodes the live object a scenario receives. It is deliberately the

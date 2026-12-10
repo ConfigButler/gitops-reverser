@@ -158,15 +158,15 @@ func messageBeforeTrailers(message string) string {
 }
 
 // expectEveryRecordStrong fails unless the commit at rev linked every write it observed by a strong
-// match: at least one strong record, and no weak or unattributed one.
+// match: a count of strong records, and no count of weak or unattributed ones, since a zero is left out.
 func expectEveryRecordStrong(g Gomega, checkoutDir, rev string) {
 	GinkgoHelper()
 
-	g.Expect(commitTrailerValues(g, checkoutDir, rev, "Audit-Strong-Count")).To(HaveExactElements(Not(Equal("0"))),
+	g.Expect(commitTrailerValues(g, checkoutDir, rev, "Audit-Strong-Count")).To(HaveLen(1),
 		"commit %s counts its strong records", rev)
-	g.Expect(commitTrailerValues(g, checkoutDir, rev, "Audit-Weak-Count")).To(Equal([]string{"0"}),
+	g.Expect(commitTrailerValues(g, checkoutDir, rev, "Audit-Weak-Count")).To(BeEmpty(),
 		"commit %s has no weak record", rev)
-	g.Expect(commitTrailerValues(g, checkoutDir, rev, "Audit-Unattributed-Count")).To(Equal([]string{"0"}),
+	g.Expect(commitTrailerValues(g, checkoutDir, rev, "Audit-Unattributed-Count")).To(BeEmpty(),
 		"commit %s has no unattributed record", rev)
 }
 

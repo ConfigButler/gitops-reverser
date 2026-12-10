@@ -103,6 +103,42 @@ func TestFluxClaim_AReadErrorKeepsTheHold(t *testing.T) {
 	assert.Empty(t, f.events())
 }
 
+// TestFluxClaim_TheFinalizerIsOneWriteOfMetadataAlone: an applier claim that has its finalizer is not
+// written again, and the write that adds it leaves the spec alone. A claim in Git that says "1m" is
+// otherwise rewritten to "1m0s", and whatever applies it from Git puts it back.
+func TestFluxClaim_TheFinalizerIsOneWriteOfMetadataAlone(t *testing.T) {
+	claim := testFluxClaim(claimLocalProvider)
+	claim.Spec.CatchUpAfter = &metav1.Duration{Duration: time.Minute}
+	f := newHoldFixture(t, claim)
+	var patches []string
+	updates := 0
+	f.r.Client = interceptor.NewClient(f.r.Client.(ctrlclient.WithWatch), interceptor.Funcs{
+		Patch: func(ctx context.Context, c ctrlclient.WithWatch, obj ctrlclient.Object, patch ctrlclient.Patch,
+			opts ...ctrlclient.PatchOption) error {
+			body, err := patch.Data(obj)
+			require.NoError(t, err)
+			patches = append(patches, string(body))
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+		Update: func(ctx context.Context, c ctrlclient.WithWatch, obj ctrlclient.Object,
+			opts ...ctrlclient.UpdateOption) error {
+			updates++
+			return c.Update(ctx, obj, opts...)
+		},
+	})
+
+	reconcileClaim(t, f.r)
+	for range 3 {
+		_, err := f.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: claimKey})
+		require.NoError(t, err)
+	}
+
+	require.Len(t, patches, 1, "the finalizer is added once")
+	assert.Contains(t, patches[0], configbutleraiv1alpha3.FluxClaimFinalizer)
+	assert.NotContains(t, patches[0], "spec")
+	assert.Zero(t, updates, "an update would carry the spec")
+}
+
 // TestFluxClaim_ADenialKeepsASuspendedKustomizationSuspended: the hand-back restores the state
 // recorded before adoption.
 func TestFluxClaim_ADenialKeepsASuspendedKustomizationSuspended(t *testing.T) {

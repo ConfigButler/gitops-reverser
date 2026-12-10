@@ -55,7 +55,29 @@ closed other people's open commit windows and could lose their messages.
 
 Leave `catchUp` out of the requests you create; an API server that validates strictly refuses it.
 Wait for `Ready=True` with `Pushed=True` where you waited for `Applied`. To keep a `Kustomization`'s
-`status.lastAppliedRevision` level with the branch, use the `FluxClaim`'s `spec.catchUpAfter`.
+`status.lastAppliedRevision` level with the branch, use the `FluxClaim`'s `spec.catchUpAfter`, which is
+[off by default](#fluxclaimspeccatchupafter-is-off-by-default).
+
+## `FluxClaim.spec.catchUpAfter` is off by default
+
+The default is `0s`, where it was `1m`. A `Kustomization` is no longer applied a minute after a push of
+GitOps Reverser's own: the cluster already holds that edit, and the apply closed open commit windows and
+could revert an edit made while it ran. Applies that bring something to the cluster are unchanged.
+
+- **If something reads `status.lastAppliedRevision` or the `GitRepository`'s artifact,** such as a commit
+  status or a step that publishes what was applied, set `catchUpAfter: 1m` on the `FluxClaim`.
+- **A `FluxClaim` that exists keeps `1m`.** The API server stored the old default in it. Set
+  `catchUpAfter: 0s` to turn it off.
+
+## `serializeNamespace: false` counts only the namespaces that are watched
+
+A `GitTarget` with `serializeNamespace: false` whose `WatchRule`s all watch one other namespace is
+accepted. It was refused with `MultipleSourceNamespaces`, because the `GitTarget`'s own namespace was
+counted too.
+
+Changing the only rule's `sourceNamespace` on such a target is therefore no longer refused. It re-points
+the folder: its documents then stand for the objects of the new namespace. See
+[whether documents carry their namespace](configuration.md#whether-documents-carry-their-namespace-specserializenamespace).
 
 ## A restart ends a save
 

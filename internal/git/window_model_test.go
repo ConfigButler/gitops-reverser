@@ -1139,7 +1139,7 @@ func (m *windowModel) pendingCharge() int64 {
 // modelTrailers is the trailer block the model expects on a commit of changes: an Audit-ID-Strong line
 // for each new audit ID and match of an exact, deletion or delete-only latest match, then an
 // Audit-ID-Weak line for each of a weak one, in the order of the changes and, within one, of its
-// records; the strong, weak and unattributed records counted; the window's Change line; then the save's
+// records; the strong, weak and unattributed records counted, a zero left out; the window's Change line; then the save's
 // Commit-Request line.
 // Written out here rather than through LiveCommitMessageData.Trailers, so the model checks the
 // worker's.
@@ -1152,9 +1152,14 @@ func modelTrailers(changes []modelEdit, key string, save *modelSave) string {
 	for _, named := range a.weakIDs {
 		lines = append(lines, "Audit-ID-Weak: "+named)
 	}
-	if a.strong+a.weak+a.unattributed > 0 {
-		lines = append(lines, fmt.Sprintf("Audit-Strong-Count: %d", a.strong),
-			fmt.Sprintf("Audit-Weak-Count: %d", a.weak), fmt.Sprintf("Audit-Unattributed-Count: %d", a.unattributed))
+	if a.strong > 0 {
+		lines = append(lines, fmt.Sprintf("Audit-Strong-Count: %d", a.strong))
+	}
+	if a.weak > 0 {
+		lines = append(lines, fmt.Sprintf("Audit-Weak-Count: %d", a.weak))
+	}
+	if a.unattributed > 0 {
+		lines = append(lines, fmt.Sprintf("Audit-Unattributed-Count: %d", a.unattributed))
 	}
 	if key != "" {
 		lines = append(lines, "Change: "+key)

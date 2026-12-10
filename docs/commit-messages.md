@@ -125,7 +125,6 @@ Audit-ID-Strong: 5e21d0c4-8a3b-4f6e-b0d2-1c9e7f4a3b85 (delete_uid)
 Audit-ID-Weak: 9d4f2b17-3e6a-4c1d-8f0b-7a2e5c9d1b34 (name_only)
 Audit-Strong-Count: 2
 Audit-Weak-Count: 1
-Audit-Unattributed-Count: 0
 Change: cart-limit
 Commit-Request: team-a/save-7f3a 3c9e2d1a-6f0b-4e8c-a5d7-2b1f9e8c4a60
 ```
@@ -167,9 +166,10 @@ as the write that made it.
 
 - **IDs and counts measure different things.** An ID line names a request once, however many
   objects it touched. A count counts records: one per object and version, so one collection delete
-  of ten objects is one `Audit-ID-Strong` line and `Audit-Strong-Count: 10`. The three counts are
-  always written, zero included, and add up to every record of the commit. A commit whose weak and
-  unattributed counts are both zero linked every write it observed strongly.
+  of ten objects is one `Audit-ID-Strong` line and `Audit-Strong-Count: 10`. The three counts
+  add up to every record of the commit, and a count of zero is left out. A commit with any `Audit-*`
+  line has at least one count, so there a missing count is zero: one with only `Audit-Strong-Count`
+  linked every write it observed strongly.
 - **IDs are listed in the commit's order**: by resource, then by arrival. A write that a later write
   in the same commit replaced is listed too: both requests were linked to an object the commit
   writes. A client that sends its own `Audit-ID` header finds that value here.

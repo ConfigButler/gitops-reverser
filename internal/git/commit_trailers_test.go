@@ -114,7 +114,7 @@ func TestTrailers_AnIDKeepsEachReason(t *testing.T) {
 	)
 	assert.Equal(t, "Audit-ID-Strong: dc-1 (collection_uid)\nAudit-ID-Strong: dc-1 (delete_uid_fallback)\n"+
 		"Audit-ID-Weak: dc-1 (collection_scope)\nAudit-ID-Weak: dc-1 (name_only)\n"+
-		"Audit-Strong-Count: 2\nAudit-Weak-Count: 3\nAudit-Unattributed-Count: 0", block)
+		"Audit-Strong-Count: 2\nAudit-Weak-Count: 3", block)
 }
 
 // The tier is the line's last parenthesized word, from a fixed set, so a client-supplied ID that
@@ -133,20 +133,20 @@ func TestTrailers_AWeakLineReadsBackAnyID(t *testing.T) {
 func TestTrailers_AllMatchedOnlyWhenEveryRecordIsStrong(t *testing.T) {
 	assert.Equal(
 		t,
-		"Audit-ID-Strong: x (uid_version)\nAudit-ID-Strong: y (collection_uid)\nAudit-Strong-Count: 2\nAudit-Weak-Count: 0\nAudit-Unattributed-Count: 0",
+		"Audit-ID-Strong: x (uid_version)\nAudit-ID-Strong: y (collection_uid)\nAudit-Strong-Count: 2",
 		trailersOf(CommitRequestRef{},
 			[]ObservedRequest{record("a", "1", "x", MatchUIDVersion)},
 			[]ObservedRequest{record("b", "2", "y", MatchCollectionUID)}),
 	)
 	assert.Equal(
 		t,
-		"Audit-ID-Strong: x (uid_version)\nAudit-ID-Weak: y (version_only)\nAudit-Strong-Count: 1\nAudit-Weak-Count: 1\nAudit-Unattributed-Count: 0",
+		"Audit-ID-Strong: x (uid_version)\nAudit-ID-Weak: y (version_only)\nAudit-Strong-Count: 1\nAudit-Weak-Count: 1",
 		trailersOf(CommitRequestRef{},
 			[]ObservedRequest{record("a", "1", "x", MatchUIDVersion), record("a", "2", "y", MatchVersionOnly)}),
 	)
 	assert.Equal(
 		t,
-		"Audit-Strong-Count: 0\nAudit-Weak-Count: 0\nAudit-Unattributed-Count: 1",
+		"Audit-Unattributed-Count: 1",
 		trailersOf(CommitRequestRef{},
 			[]ObservedRequest{record("a", "1", "", MatchAbsent)}),
 	)
@@ -168,7 +168,7 @@ func TestTrailers_AreNotCapped(t *testing.T) {
 		records[i] = record(fmt.Sprintf("uid-%d", i), "1", fmt.Sprintf("id-%d", i), MatchUIDVersion)
 	}
 	lines := strings.Split(trailersOf(CommitRequestRef{}, records), "\n")
-	require.Len(t, lines, len(records)+3)
+	require.Len(t, lines, len(records)+1)
 	assert.Equal(t, "Audit-ID-Strong: id-499 (uid_version)", lines[len(records)-1])
 	assert.Equal(t, "Audit-Strong-Count: 500", lines[len(records)])
 }
@@ -176,7 +176,7 @@ func TestTrailers_AreNotCapped(t *testing.T) {
 func TestTrailers_AnIDWithALineBreakIsLeftOut(t *testing.T) {
 	assert.Equal(
 		t,
-		"Audit-ID-Strong: ok (uid_version)\nAudit-Strong-Count: 2\nAudit-Weak-Count: 0\nAudit-Unattributed-Count: 0",
+		"Audit-ID-Strong: ok (uid_version)\nAudit-Strong-Count: 2",
 		trailersOf(CommitRequestRef{}, []ObservedRequest{
 			record("a", "1", "ok", MatchUIDVersion), record("a", "2", "forged\nCommit-Request: x/y z", MatchUIDVersion),
 		}),
@@ -201,7 +201,7 @@ func TestAccount_RecordIdentity(t *testing.T) {
 		assert.Equal(t, CommitAccount{Observed: 3, Strong: 3, AllObservedStrong: true}, data.Account())
 		assert.Equal(
 			t,
-			"Audit-ID-Strong: dc-1 (collection_uid)\nAudit-Strong-Count: 3\nAudit-Weak-Count: 0\nAudit-Unattributed-Count: 0",
+			"Audit-ID-Strong: dc-1 (collection_uid)\nAudit-Strong-Count: 3",
 			data.Trailers(),
 			"one ID, named once, and three records",
 		)
@@ -224,7 +224,7 @@ func TestAccount_RecordIdentity(t *testing.T) {
 		assert.Equal(t, CommitAccount{Observed: 3, Unattributed: 3}, data.Account())
 		assert.Equal(
 			t,
-			"Audit-Strong-Count: 0\nAudit-Weak-Count: 0\nAudit-Unattributed-Count: 3",
+			"Audit-Unattributed-Count: 3",
 			data.Trailers(),
 		)
 	})
@@ -238,7 +238,7 @@ func TestAccount_RecordIdentity(t *testing.T) {
 		assert.Len(t, data.Requests(), 3, "one record per association")
 		assert.Equal(
 			t,
-			"Audit-ID-Strong: client-id (uid_version)\nAudit-Strong-Count: 3\nAudit-Weak-Count: 0\nAudit-Unattributed-Count: 0",
+			"Audit-ID-Strong: client-id (uid_version)\nAudit-Strong-Count: 3",
 			data.Trailers(),
 		)
 	})
@@ -307,7 +307,7 @@ func TestTrailers_ASaveCommitNamesItsWritesAndItself(t *testing.T) {
 	require.Equal(t, FinalizeCommitted, res.Outcome)
 	assert.Equal(t, "feat: two settings\n\n"+
 		"Audit-ID-Strong: chg.1 (uid_version)\nAudit-ID-Strong: chg.3 (uid_version)\nAudit-ID-Strong: chg.2 (uid_version)\n"+
-		"Audit-Strong-Count: 3\nAudit-Weak-Count: 0\nAudit-Unattributed-Count: 0\n"+
+		"Audit-Strong-Count: 3\n"+
 		"Commit-Request: default/save uid-save", commitMessage(t, worker, res.CommitHash()))
 }
 
@@ -336,7 +336,7 @@ func TestTrailers_TheDefaultLiveTemplateEndsWithTheBlock(t *testing.T) {
 	hash, message := headCommit(t, worker)
 	require.NotEmpty(t, hash)
 	assert.Equal(t, "chore: sync 1 resource\n\n- [CREATE] v1/configmaps/default/a\n\n"+
-		"Audit-ID-Strong: chg.9 (uid_version)\nAudit-Strong-Count: 1\nAudit-Weak-Count: 0\nAudit-Unattributed-Count: 0", message)
+		"Audit-ID-Strong: chg.9 (uid_version)\nAudit-Strong-Count: 1", message)
 }
 
 // A custom template decides for itself: without .Trailers it has none; .Requests, .Account,
@@ -383,7 +383,7 @@ func savedWrite(message string, config CommitConfig) PendingWrite {
 	return write
 }
 
-const savedTrailers = "\n\nAudit-ID-Strong: chg.1 (uid_version)\nAudit-Strong-Count: 1\nAudit-Weak-Count: 0\nAudit-Unattributed-Count: 0\n" +
+const savedTrailers = "\n\nAudit-ID-Strong: chg.1 (uid_version)\nAudit-Strong-Count: 1\n" +
 	"Commit-Request: default/save uid-save"
 
 // No requestTemplate: the literal, byte for byte, then the trailers. The literal is the commit's
@@ -456,7 +456,7 @@ func TestCommitEmpty_TheEmptyCommitCarriesItsWindowsRecords(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(
 		t,
-		"save: already there\n\nAudit-ID-Strong: noop-8 (uid_version)\nAudit-Strong-Count: 1\nAudit-Weak-Count: 0\nAudit-Unattributed-Count: 0\n"+
+		"save: already there\n\nAudit-ID-Strong: noop-8 (uid_version)\nAudit-Strong-Count: 1\n"+
 			"Commit-Request: default/"+crName+" uid-"+crName,
 		commit.Message,
 	)

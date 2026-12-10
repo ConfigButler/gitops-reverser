@@ -299,9 +299,10 @@ kinds:
         doc: >-
           How long the `Kustomization` stays behind the branch after a push of GitOps Reverser's own
           before an apply of the tip is asked for. Such a push needs no apply for the cluster, but leaves
-          `status.lastAppliedRevision` and the `GitRepository`'s artifact at the commit before it. The
-          interval starts when the `Kustomization` is first seen behind, so a burst of saves costs one
-          apply; the apply can still wait for startup, a retry backoff or edits being published, and an
+          `status.lastAppliedRevision` and the `GitRepository`'s artifact at the commit before it. Set it
+          only when something reads those: every apply closes the open commit windows it could overwrite,
+          and can revert an edit made while it runs until the repair. The interval starts when the
+          `Kustomization` is first seen behind, so a burst of saves costs one apply; the apply can still wait for startup, a retry backoff or edits being published, and an
           edit arriving before the resume defers it by an interval. `0s` never asks for this reason, and
           drops an apply it asked for that has not started; otherwise `10s` to `24h`
 
@@ -320,8 +321,8 @@ kinds:
       - path: catchUpAfter
         doc: >-
           As a `FluxClaim`'s: how long the `Application`'s last sync stays behind the branch after a push
-          of GitOps Reverser's own before a sync of the tip is asked for. Off by default, since a sync runs
-          the `Application`'s hooks and Argo CD's refresh already compares the live state against the tip.
+          of GitOps Reverser's own before a sync of the tip is asked for. A sync also runs
+          the `Application`'s hooks, and Argo CD's refresh already compares the live state against the tip.
           Otherwise `10s` to `24h`
 
   - kind: CommitRequest

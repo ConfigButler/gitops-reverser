@@ -34,8 +34,8 @@ import (
 //     apply that keeps failing must not leave drift unmirrored for as long as it fails. The C2
 //     policy, API wins, then applies to whatever the push changed.
 
-// snapshotHoldLimit is how long F3 may hold off a GitTarget's resyncs, from the first snapshot it
-// discarded: applierRetryMax, so an applier at full backoff gets at least one more attempt first.
+// snapshotHoldLimit is how long F3 may hold off a GitTarget's resyncs, from the first snapshot asked
+// for again: applierRetryMax, so an applier at full backoff gets at least one more attempt first.
 const snapshotHoldLimit = applierRetryMax
 
 // Stale snapshot outcomes, the outcome label of apply_stale_snapshots_total.
@@ -50,6 +50,7 @@ const (
 	snapshotAcrossApply    = "collected across an apply"
 	snapshotAheadOnArrival = "arrived while Git is ahead of the cluster"
 	snapshotForeignFetch   = "its fetch found a commit the cluster does not run yet"
+	snapshotNotWatched     = "it holds objects of a namespace the GitTarget's WatchRules no longer watch"
 )
 
 // ApplyState reports where this worker's appliers stand, for the watch side to read when a
@@ -151,10 +152,18 @@ func (l *branchWorkerEventLoop) discardSnapshot(req *ResyncRequest, reason strin
 		"gitTarget", key, "scope", req.Scope.String(), "reason", reason)
 	req.reply(ResyncResult{Err: fmt.Errorf("%w: %s", ErrResyncDiscarded, reason)})
 	l.recordStaleSnapshot(staleSnapshotDiscarded)
+	l.rerequestSnapshot(itypes.NewResourceReference(req.GitTargetName, req.GitTargetNamespace))
+}
+
+// rerequestSnapshot notes a GitTarget whose snapshots are asked for again (rerequestSnapshots). Its hold
+// starts here, unless one runs already, so an apply that keeps failing delays the request for
+// snapshotHoldLimit at most.
+func (l *branchWorkerEventLoop) rerequestSnapshot(target itypes.ResourceReference) {
 	if l.snapshotRerequests == nil {
 		l.snapshotRerequests = map[string]itypes.ResourceReference{}
 	}
-	l.snapshotRerequests[key] = itypes.NewResourceReference(req.GitTargetName, req.GitTargetNamespace)
+	key := target.String()
+	l.snapshotRerequests[key] = target
 	if l.snapshotHeldSince == nil {
 		l.snapshotHeldSince = map[string]time.Time{}
 	}
@@ -202,7 +211,7 @@ func (l *branchWorkerEventLoop) rerequestSnapshots() {
 		if l.w.resyncRecheck == nil {
 			continue
 		}
-		l.w.Log.Info("Asking for a fresh snapshot of a GitTarget whose snapshot was discarded",
+		l.w.Log.Info("Asking for a fresh snapshot of a GitTarget",
 			"gitTarget", key)
 		l.w.resyncRecheck(target)
 	}

@@ -13,9 +13,10 @@ import (
 )
 
 // resolveSourceNamespaces returns the source namespaces that reach a GitTarget, as
-// docs/layout/model.md defines the set: the target's OWN namespace, plus the explicit
-// rules[].sourceNamespace of every WatchRule pointing at it. It reads the config cluster and
-// nothing else — no scan, no repository state.
+// docs/layout/model.md defines the set: the namespace each rules[] item of every WatchRule pointing
+// at it watches, which is the WatchRule's own when the item names none. A target no WatchRule points
+// at is reached by its own namespace. It reads the config cluster and nothing else — no scan, no
+// repository state.
 //
 // Three things it deliberately is not:
 //
@@ -51,13 +52,14 @@ func resolveSourceNamespaces(
 // source namespaces that reach target, sorted, and whether a rule names "*". The onboarding CLI asks
 // it about the rules of a file, so its check and the writer cannot count them differently.
 func SourceNamespacesOf(target *v1alpha3.GitTarget, rules []v1alpha3.WatchRule) ([]string, bool) {
-	wildcard := false
-	seen := map[string]struct{}{target.Namespace: {}}
+	wildcard, ruled := false, false
+	seen := map[string]struct{}{}
 	for i := range rules {
 		rule := &rules[i]
 		if rule.Spec.GitTargetRef.Name != target.Name {
 			continue
 		}
+		ruled = true
 		for _, item := range rule.Spec.Rules {
 			if item.IsSourceNamespaceWildcard() {
 				wildcard = true
@@ -65,6 +67,12 @@ func SourceNamespacesOf(target *v1alpha3.GitTarget, rules []v1alpha3.WatchRule) 
 			}
 			seen[item.EffectiveSourceNamespace(rule.Namespace)] = struct{}{}
 		}
+	}
+
+	// Without a rule the folder may hold documents already, and they belong to some namespace: the
+	// target's own, which a rule naming no sourceNamespace would watch.
+	if !ruled {
+		seen[target.Namespace] = struct{}{}
 	}
 
 	namespaces := make([]string, 0, len(seen))

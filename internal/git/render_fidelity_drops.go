@@ -25,6 +25,9 @@ import (
 const (
 	writeDropRenderFidelityPending  = "render_fidelity_pending"
 	writeDropRenderFidelityDiverged = "render_fidelity_diverged"
+	// writeDropNamespaceNotWatched is no verdict of the gate: the GitTarget's WatchRules stopped watching
+	// the edit's namespace while it waited (leaveOutUnwatchedNamespaces).
+	writeDropNamespaceNotWatched = "namespace_not_watched"
 )
 
 // renderFidelityDropMark is the gate status a GitTarget's last Info-logged drop was made under.
