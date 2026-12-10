@@ -253,7 +253,7 @@ func (v *treeView) scanSubtree(base string, ignored []string) (manifestanalyzer.
 	}
 	charts := v.chartsUnder(base, entries)
 	scan.RootChart = charts.RootChart() || v.insideChart(base)
-	chartContents := map[string][]byte{}
+	chartContents := map[string]manifestanalyzer.ChartContent{}
 	skipped := map[string]bool{}
 	for _, p := range entries {
 		rel := relUnder(base, p)
@@ -370,7 +370,7 @@ func (v *treeView) addEntry(
 	p, rel string,
 	ignore *manifestanalyzer.IgnoreMatcher,
 	charts *manifestanalyzer.ChartSet,
-	chartContents map[string][]byte,
+	chartContents map[string]manifestanalyzer.ChartContent,
 ) error {
 	if _, ok := v.unheld[p]; ok {
 		if fileIgnored(rel, ignore) {
@@ -397,7 +397,7 @@ func (v *treeView) addEntry(
 			return fmt.Errorf("read %s: %w", p, err)
 		}
 	case manifestanalyzer.RoleChartFile:
-		// For the report only: a chart file the view cannot read is listed with nothing read from it.
+		// For the report only, which says which chart files could not be read.
 		chartContents[rel] = charts.ContentOf(rel, read)
 	case manifestanalyzer.RoleOperatorArtifact:
 		scan.NonYAML = append(scan.NonYAML, rel)

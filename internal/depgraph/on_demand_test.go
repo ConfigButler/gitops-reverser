@@ -22,6 +22,8 @@ import (
 type blobStore struct {
 	blobs map[string][]byte
 	read  []string
+	// failing is a content whose read fails, as one from a disk that is gone does.
+	failing string
 }
 
 func newBlobStore() *blobStore { return &blobStore{blobs: map[string][]byte{}} }
@@ -37,6 +39,9 @@ func (s *blobStore) reader(blob string, limit int64) ([]byte, error) {
 	content, ok := s.blobs[blob]
 	if !ok {
 		return nil, errors.New("no such blob")
+	}
+	if s.failing != "" && string(content) == s.failing {
+		return nil, errors.New("input/output error")
 	}
 	if size := int64(len(content)); size > limit {
 		return nil, &manifestanalyzer.FileTooLargeError{Size: size, Limit: limit}
@@ -202,6 +207,68 @@ func TestGraphOfBlobs_AFileOverTheLimit(t *testing.T) {
 
 	fixed := g.Apply([]FileChange{{Path: "app/cm.yaml", Blob: store.blob([]byte(webTree()["app/cm.yaml"]))}})
 	assert.Empty(t, graphDiff(fixed, New(coverageFiles(webTree()), Options{})))
+}
+
+// A kustomization over the limit fails every build that reads it, as its own root or as a base of
+// another: it is never taken as one that declares nothing.
+func TestGraphOfBlobs_AKustomizationOverTheLimitFailsItsBuilds(t *testing.T) {
+	store := newBlobStore()
+	tree := webTree()
+	tree["app/kustomization.yaml"] = webKustomization + "# " + strings.Repeat("x", manifestanalyzer.MaxManifestBytes)
+	tree["overlay/kustomization.yaml"] = coverageKustomization + "resources: [../app]\n"
+	g := store.graph(coverageFiles(tree), Options{})
+	for _, dir := range []string{"app", "overlay"} {
+		err := g.Render(dir).Err
+		require.Error(t, err, dir)
+		assert.Contains(t, err.Error(), "app/kustomization.yaml", dir)
+		assert.Contains(t, err.Error(), "more than the 10 MiB", dir)
+	}
+
+	tree["app/kustomization.yaml"] = webKustomization
+	fixed := g.Apply([]FileChange{{Path: "app/kustomization.yaml", Blob: store.blob([]byte(webKustomization))}})
+	assert.Empty(t, graphDiff(fixed, New(coverageFiles(tree), Options{})))
+}
+
+// A read on demand that fails is tried again once the file is named again, although its blob is the
+// same: the builds that needed it are drawn again, and so is what was decided from a patch that could
+// not be read.
+func TestGraphOfBlobs_AFailedReadIsTriedAgain(t *testing.T) {
+	for p, content := range map[string]string{"app/guide.md": "# Guide\n", "app/color.patch": webPatch} {
+		t.Run(p, func(t *testing.T) {
+			store := newBlobStore()
+			store.failing = content
+			g := store.graph(coverageFiles(webTree()), Options{})
+			require.Error(t, g.Render("app").Err)
+			assert.True(t, g.Unread(p))
+			assert.False(t, g.Unread("media/intro.mp4"), "a file nothing read did not fail")
+
+			again := []FileChange{{Path: p, Blob: store.blob([]byte(content))}}
+			still := g.Apply(again)
+			require.Error(t, still.Render("app").Err)
+			assert.True(t, still.Unread(p), "it failed again")
+
+			store.failing = ""
+			read := still.Apply(again)
+			assert.False(t, read.Unread(p))
+			assert.Empty(t, graphDiff(read, New(coverageFiles(webTree()), Options{})))
+			assert.Same(t, read, read.Apply(again), "once read, the blob it holds is no change")
+		})
+	}
+}
+
+// A chart's template the graph cannot read may read cluster state: a gap says so.
+func TestGraphOfBlobs_AChartTemplateOverTheLimitIsAGap(t *testing.T) {
+	files := coverageFiles(map[string]string{
+		"chart/Chart.yaml":         "apiVersion: v2\nname: web\nversion: 1.0.0\n",
+		"chart/templates/_big.tpl": "{{ lookup }}" + strings.Repeat("x", manifestanalyzer.MaxInputBytes),
+		"release.yaml": "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: web\n" +
+			"spec:\n  chart:\n    spec:\n      chart: ./chart\n      sourceRef:\n        kind: GitRepository\n" +
+			"        name: repo\n---\napiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n" +
+			"  name: repo\nspec:\n  url: " + measureSelfURL + "\n",
+	})
+	g := newBlobStore().graph(files, Options{SelfURLs: []string{measureSelfURL}})
+	gaps := fmt.Sprint(g.GapsReached([]string{"chart:chart"}))
+	assert.Contains(t, gaps, "chart/templates/_big.tpl: its content could not be read")
 }
 
 // appValues is the one data value of every ConfigMap the build of app renders, by name.

@@ -27,8 +27,9 @@ import (
 // Repo is the dependency graph of one repository.
 type Repo struct {
 	g *depgraph.Graph
-	// declared memoizes declaredAppliers.
+	// declared memoizes declaredAppliers, and unread the manifests it could not read, each with why.
 	declared []declaredApplier
+	unread   []string
 	read     bool
 	// out are the graph's edges by the node they leave, built on first use.
 	out map[string][]depgraph.Edge
@@ -50,7 +51,9 @@ func (r *Repo) Graph() *depgraph.Graph { return r.g }
 
 // AppliedBy are the Flux and Argo CD objects that apply the folder, and those that may.
 func (r *Repo) AppliedBy(folder string) manifestanalyzer.AppliedBy {
-	out := manifestanalyzer.AppliedBy{Appliers: []manifestanalyzer.ApplierAnswer{}, Complete: true}
+	r.declaredAppliers()
+	// A manifest that was not read may declare an applier of the folder: Unknown names each.
+	out := manifestanalyzer.AppliedBy{Appliers: []manifestanalyzer.ApplierAnswer{}, Complete: len(r.unread) == 0}
 	applying := r.g.DeployersApplying(folder)
 	for _, dep := range applying {
 		a := r.describeApplier(dep)
@@ -142,7 +145,9 @@ func (r *Repo) declaredAppliers() []declaredApplier {
 		}
 		content, _, err := r.g.File(file)
 		if err != nil {
-			continue // the graph's gap at the file says it
+			r.unread = append(r.unread, fmt.Sprintf("%s is not read, so whether it declares a Flux or Argo CD object "+
+				"that applies the folder is unknown: %v", file, err))
+			continue
 		}
 		for _, o := range declaredObjects(content) {
 			if !isApplierKind(o) {
@@ -444,7 +449,8 @@ func (r *Repo) Unknown(folder string, failures []BuildFailure, buildGaps []depgr
 	for _, a := range applied.Appliers {
 		listed[a.Name] = true
 	}
-	out := []string{}
+	r.declaredAppliers()
+	out := append([]string{}, r.unread...)
 	seen := map[string]bool{}
 	for _, f := range failures {
 		text := fmt.Sprintf("the kustomize build of %s fails, so what it renders is unknown: %s", f.Dir, f.Err)

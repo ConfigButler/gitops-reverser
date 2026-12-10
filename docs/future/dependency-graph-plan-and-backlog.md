@@ -73,6 +73,10 @@ Groups in the order above. In no fixed order within a group.
   the chart's default 1 GiB limit. A line in the configuration guide covers the large case; a budget
   per worker, reported on its `GitBranch`, comes only if large repositories show up.
 
+- **Cloning large files that resemble each other.** go-git rebuilds every delta of a pack in memory:
+  two similar 200 MB files peak at about 1.2 GB during the clone. Nothing the operator holds
+  afterwards costs that. It needs a streaming delta in go-git, or a clone that skips large blobs.
+
 ### Helm groundwork, not Helm support
 
 Each item moves toward Helm one step, and each is its own decision.

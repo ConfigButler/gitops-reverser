@@ -7,13 +7,16 @@ import (
 	"crypto/rand"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 
 	gogit "github.com/go-git/go-git/v6"
+	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/object"
+	"github.com/go-git/go-git/v6/storage/filesystem"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -128,7 +131,8 @@ func TestScanRenderScope_AFileTooLargeRefusesTheFolder(t *testing.T) {
 		foreign []manifestanalyzer.ForeignEntry
 	}{
 		"a generator input": {path: "guide.md", content: bigInput,
-			foreign: []manifestanalyzer.ForeignEntry{{Path: "guide.md", Kind: manifestanalyzer.ForeignTooLarge}}},
+			foreign: []manifestanalyzer.ForeignEntry{
+				{Path: "guide.md", Kind: manifestanalyzer.ForeignInputTooLarge}}},
 		"a manifest": {path: "bundle.yaml", content: bigManifest,
 			foreign: []manifestanalyzer.ForeignEntry{{Path: "bundle.yaml", Kind: manifestanalyzer.ForeignTooLarge}}},
 		"a manifest the folder ignores": {path: "bundle.yaml", content: bigManifest, ignored: []string{"bundle.yaml"}},
@@ -160,4 +164,68 @@ func TestScanRenderScope_AFileTooLargeRefusesTheFolder(t *testing.T) {
 			assert.Contains(t, refusal.Error(), tc.path)
 		})
 	}
+}
+
+// An input over the limit that a base outside the folder reads is not the folder's content. The build
+// fails, which refuses the folder, and the failure names the file.
+func TestScanRenderScope_AnInputTooLargeOutsideTheFolderIsTheBuildsFailure(t *testing.T) {
+	tree := guideTree()
+	tree["app/guide.md"] = bytes.Repeat([]byte("g"), manifestanalyzer.MaxInputBytes+1)
+	tree["overlay/kustomization.yaml"] = []byte("resources: [../app]\n")
+	view, err := (&BranchWorker{}).checkoutView(committedTree(t, tree))
+	require.NoError(t, err)
+	scoped, err := scanRenderScope(view, "overlay", nil)
+	require.NoError(t, err)
+	assert.Empty(t, scoped.scan.Foreign)
+	refusal := newWriteBatch(t.Context(), newContentWriter(types.SensitiveResourcePolicy{}), nil, scoped,
+		batchTarget{}).refusal()
+	require.Error(t, refusal)
+	assert.ErrorContains(t, view.graph.Render("overlay").Err, "read app/guide.md: the file is 1.1 MiB")
+}
+
+// A clone holds files that resemble each other as deltas. The size of one is read from its delta: a
+// file over the limit is refused without being built in memory, and one within it reads as it is.
+func TestBlobSource_AFileAPackHoldsAsADelta(t *testing.T) {
+	const size = 64 << 20
+	big := make([]byte, size)
+	_, err := rand.Read(big)
+	require.NoError(t, err)
+	edited := append(bytes.Clone(big), []byte("one more line")...)
+	small := bytes.Repeat([]byte("# a line of the guide\n"), 1000)
+	tree := plannedTree{"a.mp4": big, "b.mp4": edited, "a.md": small, "b.md": append(bytes.Clone(small), '!')}
+	repo := committedTree(t, tree)
+	worktree, err := repo.Worktree()
+	require.NoError(t, err)
+	root := worktree.Filesystem().Root()
+	out, err := exec.Command("git", "-C", root, "repack", "-adfq").CombinedOutput()
+	require.NoError(t, err, string(out))
+	repo, err = gogit.PlainOpen(root)
+	require.NoError(t, err)
+	idx, err := repo.Storer.Index()
+	require.NoError(t, err)
+
+	source := &blobSource{}
+	defer source.during(repo)()
+	deltas := 0
+	for _, e := range idx.Entries {
+		obj, err := repo.Storer.(*filesystem.Storage).DeltaObject(plumbing.AnyObject, e.Hash)
+		require.NoError(t, err)
+		if _, ok := obj.(plumbing.DeltaObject); ok {
+			deltas++
+		}
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		content, err := source.read(e.Hash.String(), manifestanalyzer.MaxFileBytes(e.Name))
+		runtime.ReadMemStats(&after)
+		if filepath.Ext(e.Name) == ".md" {
+			require.NoError(t, err)
+			assert.Equal(t, string(tree[e.Name]), string(content), e.Name)
+			continue
+		}
+		var tooLarge *manifestanalyzer.FileTooLargeError
+		require.ErrorAs(t, err, &tooLarge, e.Name)
+		assert.Equal(t, int64(len(tree[e.Name])), tooLarge.Size, e.Name)
+		assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(4<<20), "%s was built to learn its size", e.Name)
+	}
+	assert.Equal(t, 2, deltas, "each pair is stored as one file and its delta")
 }

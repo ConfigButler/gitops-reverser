@@ -95,7 +95,19 @@ func advance(old *state, changes []FileChange, opts Options) *Graph {
 	b.updateRenders()
 	b.updateDeployers(changed)
 	b.updateDerived(changed)
+	b.retryFailedReads()
 	return &Graph{st: b.s, work: b.work}
+}
+
+// retryFailedReads marks the files whose read on demand failed while the graph was drawn, so that a
+// change naming one again reads it again (Graph.Unread).
+func (b *builder) retryFailedReads() {
+	for p := range b.s.rend.failed.take() {
+		if e, held := b.s.files.get(p); held && e.onDemand {
+			e.retry = true
+			b.s.files = b.s.files.set(p, e)
+		}
+	}
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -471,7 +483,12 @@ func (b *builder) applyTree(changes []FileChange) []string {
 			b.s.files = b.s.files.del(p)
 		} else {
 			c.Path = p
-			b.s.files = b.s.files.set(p, entryOf(c, b.s.opts.Read))
+			before, next := b.s.files.at(p), entryOf(c, b.s.opts.Read)
+			if before.retry && next.onDemand && next.blob == before.blob {
+				next.tries = before.tries + 1
+				next.sum = fmt.Sprintf("%s\x00%d", next.sum, next.tries)
+			}
+			b.s.files = b.s.files.set(p, next)
 		}
 		paths = append(paths, p)
 		b.markDirty(tokContent + p)
@@ -491,8 +508,8 @@ func (b *builder) applyTree(changes []FileChange) []string {
 }
 
 // newRenderer is a renderer of the tree.
-func (s *state) newRenderer() *manifestanalyzer.TreeRenderer {
-	r := manifestanalyzer.NewTreeRenderer(nil, treeRenderOptions(s.opts.Read))
+func (s *state) newRenderer(failed *failedReads) *manifestanalyzer.TreeRenderer {
+	r := manifestanalyzer.NewTreeRenderer(nil, treeRenderOptions(s.opts.Read, failed))
 	paths := s.files.keys()
 	changes := make([]manifestanalyzer.FileChange, len(paths))
 	for i, p := range paths {
@@ -668,13 +685,15 @@ func (b *builder) updateBuilds(changed []string) {
 func (b *builder) takeRenderer(changed []string) {
 	slot := b.old.rend
 	if slot == nil || slot.at != b.old {
-		slot = &rendererSlot{r: b.s.newRenderer()}
+		slot = &rendererSlot{failed: &failedReads{}}
+		slot.r = b.s.newRenderer(slot.failed)
 	} else {
 		updates := make([]manifestanalyzer.FileChange, len(changed))
 		for i, p := range changed {
 			updates[i] = b.s.rendererChange(p)
 		}
-		slot.r.ReadWith(treeRenderOptions(b.s.opts.Read).Read)
+		slot.failed.take() // of a build asked for after the graph was drawn: nothing was drawn from it
+		slot.r.ReadWith(treeRenderOptions(b.s.opts.Read, slot.failed).Read)
 		slot.r.Update(updates)
 	}
 	slot.at = b.s
@@ -1051,12 +1070,13 @@ func (b *builder) restoreDrawing(s savedDrawing) {
 // ---------------------------------------------------------------------------------------------
 // Phase 5 and 6 helpers shared by the deployers: reads with their tokens.
 
-// content is a file's bytes, read as an input: nil for a file that is not there.
+// content is a file's bytes, read as an input: nil for a file that is not there or cannot be read.
 func (b *builder) content(p string) []byte {
 	if !b.dependsOn(p) {
 		return nil
 	}
-	return b.bytesOf(p)
+	content, _ := b.bytesOf(p)
+	return content
 }
 
 // dependsOn reports whether a file is there, with its content read as an input: for a piece that
@@ -1067,15 +1087,16 @@ func (b *builder) dependsOn(p string) bool {
 	return ok
 }
 
-// bytesOf is a file's bytes, nil when they cannot be read. It records no input: the caller did. A
-// piece drawn without bytes that may read next time is drawn again on every update.
-func (b *builder) bytesOf(p string) []byte {
+// bytesOf is a file's bytes, or why they cannot be read, which the caller draws as a gap. It records
+// no input: the caller did. A read on demand that may succeed another time is noted for it
+// (retryFailedReads).
+func (b *builder) bytesOf(p string) ([]byte, error) {
 	e := b.s.files.at(p)
 	content, err := b.s.bytesOf(p, e)
 	if err != nil && e.unread == nil && !manifestanalyzer.IsFileTooLarge(err) {
-		b.g.read(tokAlways, "")
+		b.s.rend.failed.note(p)
 	}
-	return content
+	return content, err
 }
 
 // exists reports whether a file is there, read as an input.

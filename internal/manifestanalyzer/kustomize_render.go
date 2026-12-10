@@ -146,9 +146,13 @@ func (r *TreeRenderer) renderParsed(
 	if err != nil {
 		return nil, err
 	}
-	resMap, err := build(r.filesystem(held, replace), path.Join(renderMountPoint, rootDir))
+	fSys := r.filesystem(held, replace)
+	if err := fSys.refuseUnreadRoot(rootDir); err != nil {
+		return nil, err
+	}
+	resMap, err := fSys.build(fSys, rootDir)
 	if err != nil {
-		return nil, fmt.Errorf("kustomize build: %w", err)
+		return nil, err
 	}
 	objects, err := collectRendered(resMap, rootDir)
 	if err == nil {

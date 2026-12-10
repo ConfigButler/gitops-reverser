@@ -54,7 +54,10 @@ func (b *builder) chart(dir string) {
 		if !strings.Contains(q, "/templates/") {
 			continue
 		}
-		content := b.bytesOf(q)
+		content, err := b.bytesOf(q)
+		if err != nil {
+			b.g.gapf(chartID, "%s: "+unreadableContent+": %v", q, err)
+		}
 		for _, use := range clusterStateUses() {
 			if use.pattern.Match(content) {
 				b.g.edge(b.g.node(KindCluster, use.reads), chartID, EdgeReads, q)
@@ -1209,7 +1212,11 @@ func (b *builder) invalidMembers(set, dir string) {
 		if !fault(faultNoMemberFiles) {
 			b.g.edge(b.g.node(KindFile, p), set, EdgeMayInfluence, "a member file of the generated kustomization")
 		}
-		for _, body := range documentBodies(b.bytesOf(p)) {
+		content, err := b.bytesOf(p)
+		if err != nil {
+			b.g.gapf(set, "%s: %s: "+unreadableContent+": %v", set, p, err)
+		}
+		for _, body := range documentBodies(content) {
 			var obj map[string]any
 			if err := yaml.Unmarshal(body, &obj); err != nil {
 				b.g.gapf(set, "%s: %s does not parse; Flux's generated build fails", set, p)
@@ -1414,11 +1421,18 @@ func (b *builder) fluxImage(d sourceDoc) {
 		dep := b.docDeployer(d)
 		dir := strings.TrimPrefix(path.Clean(nestedStr(spec, "update", "path")), "/")
 		for _, p := range b.filesUnder(dir) {
-			if isYAMLPath(p) && imagePolicyMarker.Match(b.bytesOf(p)) {
+			if isYAMLPath(p) && len(b.imageMarkers(p)) > 0 {
 				b.g.edge(dep, b.g.node(KindFile, p), EdgeWrites, "spec.update.path "+dir)
 			}
 		}
 	}
+}
+
+// imageMarkers are the image policy markers of a file. One that cannot be read has none: it carries a
+// gap of its own, or is read again (retryFailedReads).
+func (b *builder) imageMarkers(p string) [][][]byte {
+	content, _ := b.bytesOf(p)
+	return imagePolicyMarker.FindAllSubmatch(content, -1)
 }
 
 // imagePolicy: a policy supplies every line that carries its marker.
@@ -1430,7 +1444,7 @@ func (b *builder) imagePolicy(d sourceDoc, spec map[string]any, ns string) {
 		if !isYAMLPath(p) {
 			continue
 		}
-		for _, m := range imagePolicyMarker.FindAllSubmatch(b.bytesOf(p), -1) {
+		for _, m := range b.imageMarkers(p) {
 			if string(m[1]) == key || strings.HasPrefix(string(m[1]), key+":") {
 				b.g.edge(d.id, b.g.node(KindFile, p), EdgeSupplies, "$imagepolicy "+string(m[1]))
 			}
@@ -1797,8 +1811,12 @@ func (b *builder) argoSelectedFile(dep, gen, p, field string) []string {
 		b.g.gapf(dep, "%s: %s is evaluated as Jsonnet, which is not modeled", dep, p)
 		return nil
 	}
-	content := b.content(p)
+	b.dependsOn(p)
+	content, err := b.bytesOf(p)
 	decoded := argoDecode(p, content)
+	if err != nil {
+		decoded = argoDecoded{outcome: argoFileFails, unmodeled: unreadableContent + ": " + err.Error()}
+	}
 	if decoded.outcome == argoFileApplies && !holdsDocuments(p, content) {
 		decoded.unmodeled = "is applied as a manifest, which the graph reads as a kustomization"
 	}

@@ -43,9 +43,13 @@ const (
 	// one with no read permission. What it holds cannot be checked for a link out of the
 	// subtree, so the input is not read. It is refused as a foreign file.
 	ForeignUnlisted ForeignKind = "unlisted"
-	// ForeignTooLarge is a manifest, or a generator input, larger than the operator reads
-	// (MaxFileBytes). Nothing is known of what it holds. It is refused as a foreign file.
+	// ForeignTooLarge is a manifest larger than the operator reads (MaxFileBytes). Nothing is known
+	// of what it holds. It is refused as a foreign file.
 	ForeignTooLarge ForeignKind = "too-large"
+	// ForeignInputTooLarge is a generator input larger than the operator reads. No ignore pattern
+	// takes it out of the folder, since the build reads it whatever the patterns say. It is refused as
+	// a foreign file.
+	ForeignInputTooLarge ForeignKind = "input-too-large"
 )
 
 // ForeignEntry is one filesystem entry under spec.path that matches no recognized role
@@ -471,7 +475,7 @@ func foreignIssueKind(k ForeignKind) IssueKind {
 		return IssueForeignSymlink
 	case ForeignSubmodule:
 		return IssueForeignSubmodule
-	case ForeignFile, ForeignUnlisted, ForeignTooLarge:
+	case ForeignFile, ForeignUnlisted, ForeignTooLarge, ForeignInputTooLarge:
 		return IssueForeignFile
 	default:
 		return IssueForeignFile
@@ -497,6 +501,10 @@ func foreignMessage(f ForeignEntry) string {
 		return "file " + f.Path + " is larger than the " + mebibytes(MaxFileBytes(f.Path)) +
 			" GitOps Reverser reads of such a file, so it is not read; make it smaller, move it out of the folder, " +
 			"or name it in " + IgnoredFilesField
+	case ForeignInputTooLarge:
+		return "generator input " + f.Path + " is larger than the " + mebibytes(MaxFileBytes(f.Path)) +
+			" GitOps Reverser reads of such a file, so it is not read; make it smaller, or take it out of the " +
+			"generator"
 	default:
 		return "foreign content " + f.Path + " is not managed; remove it or name it in " + IgnoredFilesField
 	}

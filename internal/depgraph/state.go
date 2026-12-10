@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
@@ -65,6 +66,33 @@ type state struct {
 type rendererSlot struct {
 	r  *manifestanalyzer.TreeRenderer
 	at *state
+	// failed are the files a read on demand failed for while a graph was drawn.
+	failed *failedReads
+}
+
+// failedReads notes the files that could not be read on demand, and may be read another time: what was
+// drawn without them is drawn again once they are named again (fileEntry.retry).
+type failedReads struct {
+	mu    sync.Mutex
+	paths map[string]struct{}
+}
+
+func (f *failedReads) note(p string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.paths == nil {
+		f.paths = map[string]struct{}{}
+	}
+	f.paths[p] = struct{}{}
+}
+
+// take returns the files noted so far, and forgets them.
+func (f *failedReads) take() map[string]struct{} {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	paths := f.paths
+	f.paths = nil
+	return paths
 }
 
 // fileEntry is one file of the tree: its content, the identity of the content, and the blob it
@@ -81,6 +109,11 @@ type fileEntry struct {
 	// its size, so reading it again would give the same answer.
 	unread   error
 	tooLarge bool
+	// retry says a read of an onDemand file failed while the graph was drawn, and may succeed another
+	// time. tries counts the times it was named again for that: it is part of sum, so that what was
+	// drawn without the content is drawn again.
+	retry bool
+	tries int
 }
 
 // maxIdleBytes is the largest YAML or JSON file whose content the graph holds although it declares

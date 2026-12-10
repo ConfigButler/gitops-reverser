@@ -309,7 +309,7 @@ func collectFilesIgnoring(fsys fs.FS, ignored []string) FolderScan {
 	ignore, ignoreIssues := ParseIgnorePatterns(ignored)
 	charts := findChartsFS(fsys)
 	scan := FolderScan{Ignore: ignore, IgnoreIssues: ignoreIssues, RootChart: charts.RootChart()}
-	chartContents := map[string][]byte{}
+	chartContents := map[string]ChartContent{}
 
 	walkErr := fs.WalkDir(fsys, ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -326,7 +326,6 @@ func collectFilesIgnoring(fsys fs.FS, ignored []string) FolderScan {
 		case RoleSkipDir:
 			return fs.SkipDir
 		case RoleChartFile:
-			// A chart file that cannot be read is listed with nothing read from it.
 			chartContents[path] = charts.ContentOf(path, func() ([]byte, error) { return ReadFileFS(fsys, path) })
 		case RoleManagedYAML:
 			readErr := AddManifest(&scan, path, func() ([]byte, error) { return ReadFileFS(fsys, path) })
@@ -378,7 +377,7 @@ func attachInputsFS(scan *FolderScan, fsys fs.FS) {
 		}
 		content, err := ReadFileFS(fsys, p)
 		if IsFileTooLarge(err) {
-			refused = append(refused, ForeignEntry{Path: p, Kind: ForeignTooLarge})
+			refused = append(refused, ForeignEntry{Path: p, Kind: ForeignInputTooLarge})
 		}
 		return content, err == nil
 	})
@@ -426,14 +425,12 @@ func inputBoundary(fsys fs.FS, p string) (ForeignEntry, bool) {
 }
 
 // RefuseInputs records the inputs a scan would not read as the foreign entries they are, each once,
-// among those the walk found. One too large takes the place of the plain foreign file the walk found
-// at its path: the size is what keeps it from being an input.
+// among those the walk found. One too large takes the place of what the walk found at its path, a
+// plain foreign file or a manifest too large: the size is what keeps it from being an input.
 func RefuseInputs(scan *FolderScan, entries []ForeignEntry) {
 	for _, entry := range entries {
-		if entry.Kind == ForeignTooLarge {
-			scan.Foreign = slices.DeleteFunc(scan.Foreign, func(f ForeignEntry) bool {
-				return f == ForeignEntry{Path: entry.Path, Kind: ForeignFile}
-			})
+		if entry.Kind == ForeignInputTooLarge {
+			scan.Foreign = slices.DeleteFunc(scan.Foreign, func(f ForeignEntry) bool { return f.Path == entry.Path })
 		}
 		if !slices.Contains(scan.Foreign, entry) {
 			scan.Foreign = append(scan.Foreign, entry)

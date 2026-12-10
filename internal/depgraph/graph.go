@@ -383,7 +383,7 @@ func (g *Graph) WithOptions(opts Options) *Graph {
 		// The same tree: the lineage's renderer goes on with the new graph, as it would after an
 		// Apply.
 		s.rend.at = &s
-		s.rend.r.ReadWith(treeRenderOptions(opts.Read).Read)
+		s.rend.r.ReadWith(treeRenderOptions(opts.Read, s.rend.failed).Read)
 	}
 	return &Graph{st: &s}
 }
@@ -416,6 +416,9 @@ func (g *Graph) effective(changes []FileChange) []FileChange {
 func (g *Graph) sameContent(old fileEntry, c FileChange) bool {
 	if old.unread != nil {
 		return old.tooLarge && c.Blob != "" && c.Blob == old.blob
+	}
+	if old.retry {
+		return false
 	}
 	if c.Blob != "" && old.blob != "" {
 		return c.Blob == old.blob

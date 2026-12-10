@@ -307,11 +307,11 @@ type faultyFS struct {
 	failReadDir  string
 }
 
-func (f faultyFS) ReadFile(name string) ([]byte, error) {
+func (f faultyFS) Open(name string) (fs.File, error) {
 	if name == f.failReadFile {
 		return nil, errors.New("synthetic read error")
 	}
-	return f.MapFS.ReadFile(name)
+	return f.MapFS.Open(name)
 }
 
 func (f faultyFS) ReadDir(name string) ([]fs.DirEntry, error) {

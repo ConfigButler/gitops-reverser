@@ -5,6 +5,7 @@ package repograph
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -291,4 +292,26 @@ spec:
 	unknown := repo.Unknown("apps/shop", nil, nil, applied)
 	require.NotEmpty(t, unknown)
 	assert.Contains(t, unknown[0], "filters the files it serves")
+}
+
+// A manifest too large to read may declare the applier of any folder, so "nothing applies it" is not
+// known, and the answer names the file.
+func TestAppliedBy_AManifestThatIsNotReadLeavesTheAnswerOpen(t *testing.T) {
+	root := t.TempDir()
+	for p, content := range map[string]string{
+		"apps/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n",
+		"controllers/apply.yaml": "apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n" +
+			"  name: apps\nspec:\n  path: ./apps\n# " + strings.Repeat("x", manifestanalyzer.MaxManifestBytes),
+	} {
+		full := filepath.Join(root, filepath.FromSlash(p))
+		require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o750))
+		require.NoError(t, os.WriteFile(full, []byte(content), 0o600))
+	}
+	repo, err := Open(root, nil, nil)
+	require.NoError(t, err)
+	applied := repo.AppliedBy("apps")
+	assert.Empty(t, applied.Appliers)
+	assert.False(t, applied.Complete)
+	unknown := strings.Join(repo.Unknown("apps", nil, nil, applied), "\n")
+	assert.Contains(t, unknown, "controllers/apply.yaml is not read")
 }

@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path"
+	"strings"
 
+	"sigs.k8s.io/kustomize/api/resmap"
 	"sigs.k8s.io/kustomize/kyaml/filesys"
 )
 
@@ -74,6 +77,23 @@ type onDemandFS struct {
 	// blobs maps the tree path of each file that is only named to its blob.
 	blobs map[string]string
 	read  func(path, blob string) ([]byte, error)
+	// failure is the first read that failed since build was called.
+	failure error
+}
+
+// build runs kustomize over dir of the filesystem seen through fSys, which is f or wraps it. Kustomize
+// reports a base whose kustomization it cannot read as one that has none, so a failed build carries
+// the read that failed when its own error does not.
+func (f *onDemandFS) build(fSys filesys.FileSystem, dir string) (resmap.ResMap, error) {
+	f.failure = nil
+	resMap, err := build(fSys, path.Join(renderMountPoint, dir))
+	switch {
+	case err == nil:
+		return resMap, nil
+	case f.failure != nil && !strings.Contains(err.Error(), f.failure.Error()):
+		return nil, fmt.Errorf("kustomize build: %w: %w", f.failure, err)
+	}
+	return nil, fmt.Errorf("kustomize build: %w", err)
 }
 
 // name makes the file at tree path p one that is read when it is opened.
@@ -84,6 +104,21 @@ func (f *onDemandFS) name(p, blob string) {
 	f.blobs[p] = blob
 }
 
+// refuseUnreadRoot fails a build of dir whose own kustomization could not be read. A build rewrites
+// its root's kustomization before kustomize opens it, so kustomize would not meet the failure.
+func (f *onDemandFS) refuseUnreadRoot(dir string) error {
+	for p := range f.blobs {
+		if !isKustomizationFile(p) || slashDir(p) != dir {
+			continue
+		}
+		if _, err := f.ReadFile(path.Join(renderMountPoint, p)); err != nil {
+			return err
+		}
+		return fmt.Errorf("%s could not be read when the tree was", p)
+	}
+	return nil
+}
+
 func (f *onDemandFS) ReadFile(p string) ([]byte, error) {
 	r := rel(p)
 	blob, named := f.blobs[r]
@@ -92,7 +127,11 @@ func (f *onDemandFS) ReadFile(p string) ([]byte, error) {
 	}
 	content, err := f.read(r, blob)
 	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", r, err)
+		err = fmt.Errorf("read %s: %w", r, err)
+		if f.failure == nil {
+			f.failure = err
+		}
+		return nil, err
 	}
 	return content, nil
 }

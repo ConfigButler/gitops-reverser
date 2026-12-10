@@ -20,7 +20,9 @@ type FileChange struct {
 	// Content is the file's content after the change; unused when Removed or when Blob is set.
 	Content []byte
 	// Blob, when set, names the content without giving it: the renderer reads it through
-	// TreeRenderOptions.Read when a build opens the file. A kustomization file carries its content.
+	// TreeRenderOptions.Read when a build opens the file. A kustomization file that names one could
+	// not be read: what it declares is not known, so it is parsed as one that declares nothing, and
+	// every build that reads it fails.
 	Blob string
 	// Removed says the commit deleted the file.
 	Removed bool
@@ -53,10 +55,12 @@ func (r *TreeRenderer) Update(changes []FileChange) {
 		if _, had := r.content[p]; !had && isKustomizationFile(p) {
 			r.kustFiles = insertedPath(r.kustFiles, p)
 		}
-		if c.Blob != "" && !isKustomizationFile(p) {
-			delete(r.content, p)
+		if c.Blob != "" {
 			r.onDemand[p] = c.Blob
-			continue
+			if !isKustomizationFile(p) {
+				delete(r.content, p)
+				continue
+			}
 		}
 		r.content[p] = c.Content
 	}

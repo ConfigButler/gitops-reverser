@@ -119,8 +119,10 @@ func scanRenderScope(v *treeView, base string, ignored []string) (renderScopeRes
 	var refused []manifestanalyzer.ForeignEntry
 	manifestanalyzer.AttachGeneratorInputs(&scan, func(rel string) ([]byte, bool) {
 		content, held, readErr := v.file(cleanSlash(path.Join(renderBase, rel)))
-		if manifestanalyzer.IsFileTooLarge(readErr) {
-			refused = append(refused, manifestanalyzer.ForeignEntry{Path: rel, Kind: manifestanalyzer.ForeignTooLarge})
+		// One outside the folder is not the folder's content: the build that reads it fails, and says why.
+		if manifestanalyzer.IsFileTooLarge(readErr) && pathWithin(rel, writeSubdir) {
+			refused = append(refused,
+				manifestanalyzer.ForeignEntry{Path: rel, Kind: manifestanalyzer.ForeignInputTooLarge})
 		}
 		return content, held && readErr == nil
 	})

@@ -117,6 +117,9 @@ func (t *preparedTree) render(dir string) ([]renderedObject, error) {
 	if err := refuseBeforeBuild(t.kusts, dir); err != nil {
 		return nil, err
 	}
+	if err := t.named.refuseUnreadRoot(dir); err != nil {
+		return nil, err
+	}
 	for _, f := range t.roots[dir] {
 		content, err := rootWithBuildMetadata(f.Path, f.Content)
 		if err != nil {
@@ -131,9 +134,9 @@ func (t *preparedTree) render(dir string) ([]renderedObject, error) {
 			_ = t.fSys.WriteFile(path.Join(renderMountPoint, f.Path), f.Content)
 		}
 	}()
-	resMap, err := build(t.fSys, path.Join(renderMountPoint, dir))
+	resMap, err := t.named.build(t.fSys, dir)
 	if err != nil {
-		return nil, fmt.Errorf("kustomize build: %w", err)
+		return nil, err
 	}
 	objects, err := collectRendered(resMap, dir)
 	if err == nil {
@@ -196,7 +199,9 @@ func (r *TreeRenderer) files() []manifestedit.FileContent {
 	if r.sorted == nil {
 		r.sorted = make([]manifestedit.FileContent, 0, len(r.content)+len(r.onDemand))
 		for p := range r.onDemand {
-			r.sorted = append(r.sorted, manifestedit.FileContent{Path: p})
+			if _, unreadKustomization := r.content[p]; !unreadKustomization {
+				r.sorted = append(r.sorted, manifestedit.FileContent{Path: p})
+			}
 		}
 		for p, c := range r.content {
 			r.sorted = append(r.sorted, manifestedit.FileContent{Path: p, Content: c})

@@ -3,11 +3,16 @@
 package git
 
 import (
+	"bufio"
 	"fmt"
+	"math"
+	"path"
 	"sync"
 
 	gogit "github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
+	packutil "github.com/go-git/go-git/v6/plumbing/format/packfile/util"
+	"github.com/go-git/go-git/v6/storage/filesystem"
 
 	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 )
@@ -43,7 +48,7 @@ func (s *blobSource) during(repo *gogit.Repository) func() {
 }
 
 // read returns a blob's content, or a manifestanalyzer.FileTooLargeError for one of more than limit
-// bytes, whose size is read from its header alone.
+// bytes, whose content is never built (blobSize).
 func (s *blobSource) read(hash string, limit int64) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -61,7 +66,7 @@ func (s *blobSource) read(hash string, limit int64) ([]byte, error) {
 // readBlobWithin reads a blob of the repository's object store, unless it holds more than limit bytes.
 func readBlobWithin(repo *gogit.Repository, hash string, limit int64) ([]byte, error) {
 	h := plumbing.NewHash(hash)
-	size, err := repo.Storer.EncodedObjectSize(h)
+	size, err := blobSize(repo, h)
 	if err != nil {
 		return nil, err
 	}
@@ -78,4 +83,47 @@ func readBlobWithin(repo *gogit.Repository, hash string, limit int64) ([]byte, e
 	}
 	defer func() { _ = r.Close() }()
 	return manifestanalyzer.ReadWithin(r, size, limit)
+}
+
+// blobSize is the size of a blob, without building its content. EncodedObjectSize does build it for a
+// blob a pack holds as a delta, which is how a clone holds every file that resembles another one: it
+// applies the delta to its base, in memory, to count the result. The delta itself begins with that
+// count, so only the delta is read here.
+func blobSize(repo *gogit.Repository, h plumbing.Hash) (int64, error) {
+	storage, ok := repo.Storer.(*filesystem.Storage)
+	if !ok || isLoose(storage, h) {
+		return repo.Storer.EncodedObjectSize(h) // a loose object's header holds its size
+	}
+	obj, err := storage.DeltaObject(plumbing.AnyObject, h)
+	if err != nil {
+		return 0, err
+	}
+	delta, ok := obj.(plumbing.DeltaObject)
+	if !ok {
+		return obj.Size(), nil
+	}
+	r, err := delta.Reader()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = r.Close() }()
+	head := bufio.NewReader(r)
+	if _, err := packutil.DecodeLEB128FromReader(head); err != nil { // the size of the base
+		return 0, fmt.Errorf("read the delta of %s: %w", h, err)
+	}
+	size, err := packutil.DecodeLEB128FromReader(head)
+	if err != nil {
+		return 0, fmt.Errorf("read the delta of %s: %w", h, err)
+	}
+	if size > math.MaxInt64 {
+		return 0, fmt.Errorf("the delta of %s says its size is %d", h, size)
+	}
+	return int64(size), nil
+}
+
+// isLoose reports an object the repository holds in a file of its own, not in a pack.
+func isLoose(storage *filesystem.Storage, h plumbing.Hash) bool {
+	name := h.String()
+	_, err := storage.Filesystem().Stat(path.Join("objects", name[:2], name[2:]))
+	return err == nil
 }

@@ -118,24 +118,27 @@ func (s *ChartSet) ChartOf(rel string) (string, bool) {
 	return "", false
 }
 
+// ChartContent is a chart's file as its report reads it: its content, or why it could not be read.
+type ChartContent struct {
+	Content []byte
+	Err     error
+}
+
 // ContentOf is the content of a chart's file, at rel relative to the scan root, for the chart's report
-// (ScanCharts): read only for a file whose content the report uses, and nil for the rest, such as a
-// packaged subchart, and for one that cannot be read.
-func (s *ChartSet) ContentOf(rel string, read func() ([]byte, error)) []byte {
+// (ScanCharts): read only for a file whose content the report uses, and empty for the rest, such as a
+// packaged subchart.
+func (s *ChartSet) ContentOf(rel string, read func() ([]byte, error)) ChartContent {
 	dir, ok := s.ChartOf(rel)
 	if !ok {
-		return nil
+		return ChartContent{}
 	}
 	switch chartFileRole(strings.TrimPrefix(rel, dir+"/")) {
 	case ChartRoleTemplate, ChartRoleValues, ChartRoleSchema:
 		content, err := read()
-		if err != nil {
-			return nil
-		}
-		return content
+		return ChartContent{Content: content, Err: err}
 	case ChartRoleMetadata, ChartRoleCRD, ChartRoleHelper, ChartRolePackagedSubchart, ChartRoleOther:
 	}
-	return nil
+	return ChartContent{}
 }
 
 // Dirs is the chart directories, sorted.
@@ -161,7 +164,7 @@ type ChartScan struct {
 	ValuesKeys []string `json:"valuesKeys,omitempty"`
 	// HasSchema says whether the chart has a values.schema.json that parses.
 	HasSchema bool `json:"hasSchema"`
-	// Problems are the chart files that did not parse, each with why. They are reported, never
+	// Problems are the chart files that could not be read or did not parse, each with why. They are reported, never
 	// refused: the operator does not use these files.
 	Problems []string `json:"problems,omitempty"`
 }
@@ -173,13 +176,14 @@ type ChartFile struct {
 	Role ChartFileRole `json:"role"`
 	// Templated says whether a template holds "{{". Helm interprets every "{{", one in a quoted
 	// string or a comment included, so a template without one renders byte for byte as written: its
-	// documents are the chart's known output. Set only for a template.
+	// documents are the chart's known output. Set only for a template, and for one that could not be
+	// read (ChartScan.Problems names it), which may hold one.
 	Templated bool `json:"templated,omitempty"`
 }
 
 // ScanCharts reports the charts of set from their files' contents, by path relative to the scan
 // root. A file the contents do not hold is listed with its role and nothing read from it.
-func ScanCharts(set *ChartSet, contents map[string][]byte) []ChartScan {
+func ScanCharts(set *ChartSet, contents map[string]ChartContent) []ChartScan {
 	if set == nil || len(set.dirs) == 0 {
 		return nil
 	}
@@ -208,8 +212,16 @@ func ScanCharts(set *ChartSet, contents map[string][]byte) []ChartScan {
 }
 
 // add records one file of the chart, at p with role, from its content.
-func (scan *ChartScan) add(p string, role ChartFileRole, content []byte) {
+func (scan *ChartScan) add(p string, role ChartFileRole, read ChartContent) {
 	file := ChartFile{Path: p, Role: role}
+	if read.Err != nil {
+		// What it holds is not known, so nothing says the template renders as written.
+		file.Templated = role == ChartRoleTemplate
+		scan.Problems = append(scan.Problems, p+": "+read.Err.Error())
+		scan.Files = append(scan.Files, file)
+		return
+	}
+	content := read.Content
 	switch role {
 	case ChartRoleTemplate:
 		file.Templated = bytes.Contains(content, []byte("{{"))

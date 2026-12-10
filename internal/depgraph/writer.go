@@ -25,11 +25,11 @@ func (g *Graph) File(p string) ([]byte, bool, error) {
 	return content, true, err
 }
 
-// Unread reports a file whose blob could not be read, where reading it again may succeed: a caller
-// names the blob again (Apply) to do so.
+// Unread reports a file whose blob could not be read when the graph was drawn, where reading it again
+// may succeed: a caller names the blob again (Apply) to do so, and what needed it is drawn again.
 func (g *Graph) Unread(p string) bool {
 	e := g.st.files.at(filepathToSlash(p))
-	return e.unread != nil && !e.tooLarge
+	return e.retry || (e.unread != nil && !e.tooLarge)
 }
 
 // FilesUnder lists the files of the tree at or under dir, sorted. "" and "." are the whole tree.
@@ -74,16 +74,22 @@ func (g *Graph) renderer() *manifestanalyzer.TreeRenderer {
 	if slot := g.st.rend; slot != nil && slot.at == g.st {
 		return slot.r
 	}
-	return g.st.newRenderer()
+	return g.st.newRenderer(&failedReads{})
 }
 
 // treeRenderOptions are the options every renderer of the graph is built with: a Flux
 // Kustomization saved as kustomization.yaml is not a build, and a file the graph does not hold is read
-// when a build opens it.
-func treeRenderOptions(read BlobReader) manifestanalyzer.TreeRenderOptions {
+// when a build opens it. A read that fails is noted in failed, unless the file is too large to read.
+func treeRenderOptions(read BlobReader, failed *failedReads) manifestanalyzer.TreeRenderOptions {
 	return manifestanalyzer.TreeRenderOptions{
 		NotABuild: func(_ string, content []byte) bool { return isFluxKustomizationCR(content) },
-		Read:      func(p, blob string) ([]byte, error) { return readBlob(read, p, blob) },
+		Read: func(p, blob string) ([]byte, error) {
+			content, err := readBlob(read, p, blob)
+			if err != nil && !manifestanalyzer.IsFileTooLarge(err) {
+				failed.note(p)
+			}
+			return content, err
+		},
 	}
 }
 

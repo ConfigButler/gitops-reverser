@@ -74,14 +74,16 @@ func mebibytes(n int64) string {
 // ReadFileFS reads the file at p of fsys within its limit (MaxFileBytes), and reads nothing of a
 // larger one.
 func ReadFileFS(fsys fs.FS, p string) ([]byte, error) {
-	info, err := fs.Stat(fsys, p)
+	f, err := fsys.Open(p)
 	if err != nil {
 		return nil, err
 	}
-	if limit := MaxFileBytes(p); info.Size() > limit {
-		return nil, &FileTooLargeError{Size: info.Size(), Limit: limit}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
 	}
-	return fs.ReadFile(fsys, p)
+	return ReadWithin(f, info.Size(), MaxFileBytes(p))
 }
 
 // ReadWithin reads r, whose content is size bytes long, unless that is more than limit. A content
