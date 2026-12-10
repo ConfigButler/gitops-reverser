@@ -167,6 +167,9 @@ func TestDesiredStateChangeFilter_ComparesWhatGitHolds(t *testing.T) {
 		"status": func(o *unstructured.Unstructured) {
 			o.Object["status"] = map[string]interface{}{"phase": "Ready"}
 		},
+		"a last-commit stamp": func(o *unstructured.Unstructured) {
+			o.SetAnnotations(map[string]string{"note": "kept", "configbutler.ai/last-commit": `{"hash":"4a18337"}`})
+		},
 		"resourceVersion and generation": func(o *unstructured.Unstructured) {
 			o.SetResourceVersion("99")
 			o.SetGeneration(7)
