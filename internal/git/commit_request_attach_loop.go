@@ -63,7 +63,6 @@ func (w *BranchWorker) recordCommitRequestOutcomeLocked(id commitRequestID, resu
 			w.crOwners.release(k, w)
 		}
 	}
-	w.collectSaveApplies(now)
 }
 
 // countQueuedAttach records an attach entering the FIFO. The caller holds pendingResyncsMu, so the
@@ -75,6 +74,14 @@ func (w *BranchWorker) countQueuedAttach(id commitRequestID) {
 		w.crQueuedAttaches = map[commitRequestID]int{}
 	}
 	w.crQueuedAttaches[id]++
+}
+
+// attachQueued reports whether an attach is on the FIFO that the loop has not handled yet. The wake that
+// handles it looks again, so nothing held back for it is held for long.
+func (w *BranchWorker) attachQueued() bool {
+	w.crOutcomesMu.Lock()
+	defer w.crOutcomesMu.Unlock()
+	return len(w.crQueuedAttaches) > 0
 }
 
 // uncountQueuedAttach records an attach leaving the FIFO: handled by the loop, dropped on a full
@@ -222,7 +229,6 @@ func (l *branchWorkerEventLoop) handleAttachCommitRequest(req *AttachCommitReque
 		idleTimeout:        req.IdleTimeout,
 		maxDuration:        req.MaxDuration,
 		commitEmpty:        req.CommitEmpty,
-		catchUpNow:         req.CatchUpNow,
 	}
 	if l.followClosedWindow(pcr) {
 		return
@@ -594,15 +600,12 @@ func (l *branchWorkerEventLoop) resolveCommitRequest(id commitRequestID, result 
 	}
 	result.Timing.ResolvedAt = l.w.now()
 	l.w.recordCommitRequestOutcome(id, result)
-	if pcr != nil && pcr.catchUpNow {
-		l.catchUpAfterSave(pcr, result.Commit)
-	}
 	delete(l.pendingCRs, id)
 	l.w.setCommitRequestPhase(id, "")
 	l.w.Log.Info("CommitRequest resolved",
 		"request", id.Namespace+"/"+id.Name,
 		"outcome", string(result.Outcome),
-		"commit", result.Commit,
+		"commit", result.CommitHash(),
 		"windowClosedEarly", result.WindowClosedEarly,
 		"err", result.Err)
 }

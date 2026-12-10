@@ -209,7 +209,7 @@ func TestWriteGate_ARequestOnARefusingTargetFails(t *testing.T) {
 					res, ok := worker.LookupCommitRequestOutcome("default", req.Name, req.UID)
 					require.True(t, ok, "the request is resolved")
 					require.ErrorIs(t, res.Err, gate.want, "a refused save is a failure, never Ready=True")
-					assert.Empty(t, res.Commit)
+					assert.Empty(t, res.CommitHash())
 					assert.Equal(t, before, remoteHead(t, serverRepo), "nothing reached the remote")
 					assert.Empty(t, loop.pendingWrites, "nothing is retained for the request")
 				})
@@ -303,7 +303,7 @@ func TestWriteGate_AGateClosingAfterTheLocalCommitDoesNotRetractIt(t *testing.T)
 				assert.Equal(
 					t,
 					remoteHead(t, serverRepo).String(),
-					res.Commit,
+					res.CommitHash(),
 					"the commit made before the gate closed",
 				)
 			})

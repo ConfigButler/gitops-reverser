@@ -197,7 +197,7 @@ func TestSaveFolder_AnAppliedFolderMakesOneCommitUnderTheRequestsMessage(t *test
 			assert.Equal(t, FinalizeCommitted, res.Outcome)
 			commits := r.commits()
 			require.Len(t, commits, 1, "one commit: %+v", commits)
-			assert.Equal(t, res.Commit, commits[0].hash)
+			assert.Equal(t, res.CommitHash(), commits[0].hash)
 			assert.Equal(t, "alice", commits[0].author)
 			assert.Equal(t, message, withoutTrailers(commits[0].message))
 			assert.Equal(t, []string{"app-config", "app-flags"}, commits[0].configMaps)
@@ -243,7 +243,7 @@ func TestSaveFolder_ThreeSavesInARowKeepEachMessageOnItsOwnChange(t *testing.T) 
 		require.NotNil(t, holding, "%s's write is on the remote: %+v", name, commits)
 		assert.Equal(t, "feat: "+name, withoutTrailers(holding.message), "%s's message is on its own write", name)
 		res, _ := r.outcome(name)
-		assert.Equal(t, holding.hash, res.Commit, "%s reports the commit holding its write", name)
+		assert.Equal(t, holding.hash, res.CommitHash(), "%s reports the commit holding its write", name)
 	}
 	assert.Equal(t, []string{"edit-of-save-1", "unclaimed"}, commits[0].configMaps,
 		"the unclaimed write shares the first save's commit, as CurrentOrNext documents")

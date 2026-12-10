@@ -60,6 +60,20 @@ func (o AttributionOutcome) NamesActor() bool {
 	return o == AttributionResolved
 }
 
+// Reported is the outcome as a status spells it. A value it does not know named nobody.
+func (o AttributionOutcome) Reported() v1alpha3.AuthorAttribution {
+	switch o {
+	case AttributionResolved:
+		return v1alpha3.AuthorAttributionResolved
+	case AttributionNotAttempted:
+		return v1alpha3.AuthorAttributionNotAttempted
+	case AttributionUnresolved:
+		return v1alpha3.AuthorAttributionUnresolved
+	default:
+		return v1alpha3.AuthorAttributionUnresolved
+	}
+}
+
 // UnresolvedAuthor is the identity written to the Git AUTHOR HEADER when attribution ran and
 // did not resolve an actor. It exists so an unresolved attribution is visible in `git log`
 // instead of being indistinguishable from a configured-author commit.
@@ -480,6 +494,8 @@ type PendingWrite struct {
 	// rebase-replay (so it is never a stale pre-rebase hash). Zero when the write
 	// produced no commit (no diff).
 	CommitSHA plumbing.Hash
+	// lastCommit is that commit as a status reports it, stamped beside CommitSHA; nil when that is zero.
+	lastCommit *v1alpha3.LastCommit
 }
 
 // WorkItem is the unit of work in the BranchWorker queue. Exactly one of

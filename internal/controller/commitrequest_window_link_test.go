@@ -23,7 +23,7 @@ func TestApplyFinalizeResultToStatus_NamesTheWindowItAttachedTo(t *testing.T) {
 		want   *configv1alpha3.CommitWindowReference
 	}{
 		"committed": {
-			result: git.FinalizeResult{Outcome: git.FinalizeCommitted, Commit: "abc", Window: window},
+			result: git.FinalizeResult{Outcome: git.FinalizeCommitted, LastCommit: madeCommit("abc"), Window: window},
 			want:   &configv1alpha3.CommitWindowReference{Name: "shop-apps-7k2xq", Namespace: "shop"},
 		},
 		"already present": {
@@ -68,7 +68,7 @@ func TestApplyFinalizeResultToStatus_ListsTheEarlierWindowsOfItsChange(t *testin
 	}
 
 	cr := &configv1alpha3.CommitRequest{}
-	applyFinalizeResultToStatus(cr, git.FinalizeResult{Outcome: git.FinalizeCommitted, Commit: "abc",
+	applyFinalizeResultToStatus(cr, git.FinalizeResult{Outcome: git.FinalizeCommitted, LastCommit: madeCommit("abc"),
 		Window: &git.WindowName{Name: "shop-apps-3cccc", Namespace: "shop"}, EarlierWindows: earlier}, nil)
 	assert.Equal(t, want, cr.Status.EarlierCommitWindows)
 	require.NotNil(t, cr.Status.CommitWindow)
@@ -80,7 +80,11 @@ func TestApplyFinalizeResultToStatus_ListsTheEarlierWindowsOfItsChange(t *testin
 	assert.Nil(t, cr.Status.CommitWindow)
 
 	cr = &configv1alpha3.CommitRequest{}
-	applyFinalizeResultToStatus(cr, git.FinalizeResult{Outcome: git.FinalizeCommitted, Commit: "abc"}, nil)
+	applyFinalizeResultToStatus(
+		cr,
+		git.FinalizeResult{Outcome: git.FinalizeCommitted, LastCommit: madeCommit("abc")},
+		nil,
+	)
 	assert.Empty(t, cr.Status.EarlierCommitWindows)
 }
 
@@ -90,7 +94,7 @@ func TestAttachFor_CarriesTheChangeKey(t *testing.T) {
 	cr.Namespace, cr.Name = "shop", "save"
 	cr.Spec.GitTargetRef.Name = "apps"
 	cr.Spec.ChangeKey = "edit-1"
-	assert.Equal(t, "edit-1", (&commitRequestCore{}).attachFor(cr).ChangeKey)
+	assert.Equal(t, "edit-1", (&commitRequestCore{}).attachFor(cr, requestClaim{}).ChangeKey)
 	cr.Spec.ChangeKey = ""
-	assert.Empty(t, (&commitRequestCore{}).attachFor(cr).ChangeKey)
+	assert.Empty(t, (&commitRequestCore{}).attachFor(cr, requestClaim{}).ChangeKey)
 }

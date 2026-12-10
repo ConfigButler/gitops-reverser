@@ -2,7 +2,11 @@
 
 package git
 
-import "time"
+import (
+	"time"
+
+	"github.com/ConfigButler/gitops-reverser/api/v1alpha3"
+)
 
 // ObservationSource names what proved an observation. It separates "this revision is our own
 // work, and the server took it" from "we went and looked, and this is what was there", which is
@@ -34,6 +38,10 @@ type RemoteObservation struct {
 	// carry the branch: a branch does not exist without a commit, so "no revision" and "no
 	// branch" are the same fact and do not need two fields.
 	Commit string
+	// LastCommit is that commit as the checkout holds it, for GitBranch.status.lastCommit. Nil when there
+	// is none, or when the checkout does not hold it yet: an advertisement names a commit before a
+	// fetch brings it.
+	LastCommit *v1alpha3.LastCommit
 	// At is when the observation was made.
 	At time.Time
 	// By is what proved it.

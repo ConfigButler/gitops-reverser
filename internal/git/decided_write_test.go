@@ -99,9 +99,9 @@ func TestDecidedWrite_SurvivesAFailedRebuildAndLandsThroughTheRetry(t *testing.T
 	require.True(t, resolved)
 	require.NoError(t, res.Err)
 	assert.Equal(t, FinalizeCommitted, res.Outcome)
-	assert.Contains(t, gitOut(t, f.repoDir, "log", "-1", "--format=%B", res.Commit), "save during the outage",
+	assert.Contains(t, gitOut(t, f.repoDir, "log", "-1", "--format=%B", res.CommitHash()), "save during the outage",
 		"the save's own message reached Git")
-	assert.Contains(t, gitOut(t, f.repoDir, "log", "-1", "--format=%an", res.Commit), "alice",
+	assert.Contains(t, gitOut(t, f.repoDir, "log", "-1", "--format=%an", res.CommitHash()), "alice",
 		"the window's own author reached Git")
 	names := remoteFileNames(t, f.repoDir)
 	for _, name := range []string{"retained", "saved-during-outage", "also-during-outage"} {
@@ -332,7 +332,7 @@ func TestDecidedWrite_SameObjectEditsReplayAsDecidedOntoARemoteHoldingTheLast(t 
 	outcome, ok := f.worker.LookupCommitRequestOutcome(save.Namespace, save.Name, save.UID)
 	require.True(t, ok)
 	assert.Equal(t, FinalizeCommitted, outcome.Outcome, "the save resolves on its own write's commit")
-	assert.Equal(t, replayed[1].Hash.String(), outcome.Commit)
+	assert.Equal(t, replayed[1].Hash.String(), outcome.CommitHash())
 }
 
 // noOpBeforePush sets up a write whose first commit waits for a fetch that brings a push from outside:
@@ -406,7 +406,7 @@ func TestDecidedWrite_ASaveRecordsANoOpEditWithoutRevertingAPush(t *testing.T) {
 	assert.Equal(t, FinalizeCommitted, res.Outcome)
 	assert.Equal(t, pushed, gitOut(t, f.repoDir, "show", "main:"+gitPath), "the push from outside stays")
 	assert.Contains(t, remoteFileNames(t, f.repoDir), "added", "the save's change lands")
-	assert.Contains(t, gitOut(t, f.repoDir, "log", "-1", "--format=%B", res.Commit), "save settings and added")
+	assert.Contains(t, gitOut(t, f.repoDir, "log", "-1", "--format=%B", res.CommitHash()), "save settings and added")
 }
 
 // fileAt is the content of path in commit's tree.

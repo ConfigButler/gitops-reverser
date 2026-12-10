@@ -42,36 +42,6 @@ type CommitWindowSpec struct {
 	GitTargetRef meta.LocalObjectReference `json:"gitTargetRef"`
 }
 
-// CommitWindowAttribution is how the author of a window's writes was
-// established.
-// +kubebuilder:validation:Enum=Resolved;Unresolved;NotAttempted
-type CommitWindowAttribution string
-
-const (
-	// CommitWindowAttributionResolved means an audit event named the author.
-	CommitWindowAttributionResolved CommitWindowAttribution = "Resolved"
-	// CommitWindowAttributionUnresolved means no audit event named an author.
-	CommitWindowAttributionUnresolved CommitWindowAttribution = "Unresolved"
-	// CommitWindowAttributionNotAttempted means author attribution is off.
-	CommitWindowAttributionNotAttempted CommitWindowAttribution = "NotAttempted"
-)
-
-// CommitWindowAuthor is who made the writes a window collects.
-type CommitWindowAuthor struct {
-	// Username is the Kubernetes username of the writes' author. Empty when
-	// no audit event named one.
-	// +optional
-	Username string `json:"username,omitempty"`
-
-	// Attribution is how the author was established:
-	//
-	// - "Resolved": an audit event named the author.
-	// - "Unresolved": no audit event named one.
-	// - "NotAttempted": author attribution is off.
-	// +required
-	Attribution CommitWindowAttribution `json:"attribution"`
-}
-
 // CommitWindowTimerSource is where the timer in force came from.
 // +kubebuilder:validation:Enum=GitTarget;CommitRequest;Default
 type CommitWindowTimerSource string
@@ -397,7 +367,7 @@ type CommitWindowStatus struct {
 	// event of the write that opened it. In a shared window it is the first
 	// writer, and status.coAuthors are the others.
 	// +optional
-	Author *CommitWindowAuthor `json:"author,omitempty"`
+	Author *AttributedAuthor `json:"author,omitempty"`
 
 	// CoAuthors are the other people who wrote in the window, in the order of
 	// their first write, when its GitTarget shares windows
@@ -407,7 +377,7 @@ type CommitWindowStatus struct {
 	// +optional
 	// +kubebuilder:validation:MaxItems=7
 	// +listType=atomic
-	CoAuthors []CommitWindowAuthor `json:"coAuthors,omitempty"`
+	CoAuthors []AttributedAuthor `json:"coAuthors,omitempty"`
 
 	// ChangeKey is the change the window collects: the first key a write in
 	// it carried, in its Audit-ID header or its configbutler.ai/change-key

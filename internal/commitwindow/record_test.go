@@ -24,11 +24,6 @@ import (
 
 // The record spells the worker's values the way the CRD's enums do.
 func TestRecordSpellings(t *testing.T) {
-	assert.Equal(t, v1alpha3.CommitWindowAttributionResolved, attribution(git.AttributionResolved))
-	assert.Equal(t, v1alpha3.CommitWindowAttributionUnresolved, attribution(git.AttributionUnresolved))
-	assert.Equal(t, v1alpha3.CommitWindowAttributionNotAttempted, attribution(git.AttributionNotAttempted))
-	assert.Equal(t, v1alpha3.CommitWindowAttributionUnresolved, attribution("garbled"))
-
 	assert.Equal(t, v1alpha3.CommitWindowRequestStrengthStrong, strength(git.StrengthStrong))
 	assert.Equal(t, v1alpha3.CommitWindowRequestStrengthWeak, strength(git.StrengthWeak))
 	assert.Equal(t, v1alpha3.CommitWindowRequestStrengthNone, strength(git.StrengthNone))

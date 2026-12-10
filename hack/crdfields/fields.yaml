@@ -353,11 +353,6 @@ kinds:
         doc: Close the attached window this long after the attach
       - path: whenNothingToCommit
         doc: "`CommitEmpty` records the message in an empty commit when nothing changed"
-      - path: catchUp
-        doc: >-
-          `AfterPush` asks the `GitTarget`'s applier to apply the branch tip right after the commit is
-          pushed, instead of after the applier claim's `catchUpAfter`. The tip may hold later commits,
-          and saves pushed close together can share one apply; the `Applied` condition reports it
 
 
   - kind: CommitWindow

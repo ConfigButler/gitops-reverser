@@ -239,10 +239,14 @@ a durable journal, which this is not.
 `status.remote`.
 
 **Commit.** A bare Git commit hash, wherever one appears in the API: `status.remote.commit`,
-`status.remote.parent.commit`, `CommitRequest.status.commit`, `status.placement.resolvedAtCommit`.
+`status.remote.parent.commit`, `CommitWindow.status.commit`, `status.placement.resolvedAtCommit`.
 Not "sha", which names an algorithm Git is in the middle of changing, and not "revision", which Flux uses for a polymorphic
 identifier that may be a tag, a chart version or a composite like `main@sha1:<hash>`. If this project
 ever needs that composite, `revision` is the word waiting for it.
+
+**Last commit.** A commit described: its `hash`, the `subject` of its message, the author Git names and
+when it was committed. `CommitRequest.status.lastCommit` is the commit the request made. Its
+`author` is not `status.author`, who asked for the save: in a shared window they can be two people.
 
 **Document.** One YAML document in a file of the tree, the text between `---` separators, as Git
 holds it. An **object** is what the Kubernetes API holds, or would: a live object on a source

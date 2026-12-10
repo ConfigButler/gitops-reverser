@@ -29,6 +29,7 @@ const (
 	crReasonSaveInProgress     = "SaveInProgress"
 	crReasonGitTargetNotFound  = "GitTargetNotFound"
 	crReasonAuthorUnresolved   = "AuthorUnresolved"
+	crReasonInterrupted        = "Interrupted"
 	// crReasonSaving is the progress reason of a request just claimed, before the worker reports a
 	// phase.
 	crReasonSaving = "Saving"
@@ -49,6 +50,8 @@ const (
 	crOutcomeFailed         = "failed"
 	// crOutcomeAuthorUnresolved is a request no audit fact names, on a cluster that sends them.
 	crOutcomeAuthorUnresolved = "author_unresolved"
+	// crOutcomeInterrupted is a request whose process restarted before it ended.
+	crOutcomeInterrupted = "interrupted"
 )
 
 // commitRequestOutcomeValue maps one finalize result to its counter value.
@@ -259,7 +262,7 @@ func applyFinalizeResultToStatus(
 
 	switch result.Outcome {
 	case git.FinalizeCommitted:
-		cr.Status.Commit = result.Commit
+		cr.Status.LastCommit = result.LastCommit
 		const committedMsg = "the open commit window was closed, committed, and pushed"
 		setCommitRequestCondition(cr, ConditionTypeReconciling, metav1.ConditionFalse, crReasonCommitted, committedMsg)
 		setCommitRequestCondition(cr, ConditionTypeStalled, metav1.ConditionFalse, crReasonCommitted, notStalledMessage)
@@ -350,19 +353,27 @@ const recordedEmptyMessage = "; the message was recorded in an empty commit"
 
 // resolveNothingToCommit records an outcome with nothing to commit. Without a commit it is a benign
 // rejection. With one, whenNothingToCommit: CommitEmpty recorded the message: the reason keeps the
-// cause, and status.commit and Pushed=True say the empty commit reached the remote.
+// cause, and status.lastCommit and Pushed=True say the empty commit reached the remote.
 func resolveNothingToCommit(cr *configv1alpha3.CommitRequest, result git.FinalizeResult, reason, message string) {
-	if result.Commit == "" {
+	if result.LastCommit == nil {
 		rejectCommitRequest(cr, reason, message)
 		return
 	}
-	cr.Status.Commit = result.Commit
+	cr.Status.LastCommit = result.LastCommit
 	message += recordedEmptyMessage
 	setCommitRequestCondition(cr, ConditionTypeReconciling, metav1.ConditionFalse, reason, message)
 	setCommitRequestCondition(cr, ConditionTypeStalled, metav1.ConditionFalse, reason, notStalledMessage)
 	setCommitRequestCondition(cr, ConditionTypePushed, metav1.ConditionTrue, ReasonSucceeded,
 		"the empty commit was pushed to the remote repository")
 	setCommitRequestCondition(cr, ConditionTypeReady, metav1.ConditionTrue, reason, message)
+}
+
+// commitRequestHash is the hash of the commit the request's status reports, empty when it reports none.
+func commitRequestHash(cr *configv1alpha3.CommitRequest) string {
+	if cr.Status.LastCommit == nil {
+		return ""
+	}
+	return cr.Status.LastCommit.Hash
 }
 
 // rejectCommitRequest records a benign terminal outcome that produced no commit:
@@ -391,8 +402,9 @@ func commitRequestIsTerminal(cr *configv1alpha3.CommitRequest) bool {
 		conditionIsTrue(cr.Status.Conditions, ConditionTypeStalled)
 }
 
-// commitRequestClaimed reports whether a request's owner claimed it and its save has not ended:
-// Ready=Unknown.
+// commitRequestClaimed reports whether a request's status says that its owner claimed it and that its
+// save has not ended: Ready=Unknown. It is what the status says, not proof: whether this process claimed
+// the request is CommitRequestsInFlight's to answer.
 func commitRequestClaimed(cr *configv1alpha3.CommitRequest) bool {
 	ready := apimeta.FindStatusCondition(cr.Status.Conditions, ConditionTypeReady)
 	return ready != nil && ready.Status == metav1.ConditionUnknown && !commitRequestIsTerminal(cr)

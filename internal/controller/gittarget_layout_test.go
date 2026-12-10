@@ -17,6 +17,7 @@ import (
 	"github.com/ConfigButler/gitops-reverser/internal/layoutfixture"
 	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 	"github.com/ConfigButler/gitops-reverser/internal/types"
+	"github.com/ConfigButler/gitops-reverser/internal/watch"
 )
 
 func layoutTestTarget() *configbutleraiv1alpha3.GitTarget {
@@ -279,4 +280,46 @@ func TestReconcileRequestedOrSpecChanged(t *testing.T) {
 	assert.False(t, p.Update(event.UpdateEvent{
 		ObjectOld: annotated("now", 1), ObjectNew: annotated("now", 1),
 	}), "a status-only write must still be filtered")
+}
+
+// status.lastCommit is the newest commit seen to reach the folder while this process runs. Until one is,
+// what an earlier process published stands. A commit seen for a GitTarget recreated since is not its
+// successor's, and one seen through a GitBranch or GitProvider recreated since is taken back.
+func TestPublishLastCommit(t *testing.T) {
+	manager := &watch.Manager{}
+	r := &GitTargetReconciler{EventRouter: &watch.EventRouter{WatchManager: manager}}
+	branch := &configbutleraiv1alpha3.GitBranch{ObjectMeta: metav1.ObjectMeta{UID: "branch-1"}}
+	provider := &configbutleraiv1alpha3.GitProvider{ObjectMeta: metav1.ObjectMeta{UID: "provider-1"}}
+	dest := gitDestination{branch: branch, provider: provider}
+	target := layoutTestTarget()
+	target.UID = "uid-1"
+	target.Status.LastCommit = madeCommit("before")
+
+	r.publishLastCommit(target, dest)
+	assert.Equal(t, "before", target.Status.LastCommit.Hash, "nothing was seen yet")
+
+	manager.ReportLastCommit(types.NewResourceReference(target.Name, target.Namespace), git.ReachedCommit{
+		Commit: *madeCommit("c0ffee"), GitTarget: "uid-1", GitBranch: "branch-1",
+		Repo: git.RepoIdentity{ProviderUID: "provider-1"},
+	})
+	r.publishLastCommit(target, dest)
+	assert.Equal(t, madeCommit("c0ffee"), target.Status.LastCommit)
+
+	successor := layoutTestTarget()
+	successor.UID = "uid-2"
+	r.publishLastCommit(successor, dest)
+	assert.Nil(t, successor.Status.LastCommit)
+
+	for name, recreated := range map[string]gitDestination{
+		"the GitBranch": {provider: provider,
+			branch: &configbutleraiv1alpha3.GitBranch{ObjectMeta: metav1.ObjectMeta{UID: "branch-2"}}},
+		"the GitProvider": {branch: branch,
+			provider: &configbutleraiv1alpha3.GitProvider{ObjectMeta: metav1.ObjectMeta{UID: "provider-2"}}},
+	} {
+		t.Run(name+" was recreated", func(t *testing.T) {
+			moved := target.DeepCopy()
+			r.publishLastCommit(moved, recreated)
+			assert.Nil(t, moved.Status.LastCommit)
+		})
+	}
 }

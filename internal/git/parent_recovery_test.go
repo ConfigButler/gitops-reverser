@@ -378,7 +378,7 @@ func TestParentRecovery_AHeldCommitRequestIsCommittedAfterALongRecovery(t *testi
 	require.NoError(t, res.Err)
 	assert.Equal(t, FinalizeCommitted, res.Outcome)
 	tip := f.ref("feature")
-	assert.Equal(t, res.Commit, tip.String())
+	assert.Equal(t, res.CommitHash(), tip.String())
 	assert.Equal(t, []plumbing.Hash{release}, f.parentOf(tip))
 }
 
@@ -406,7 +406,7 @@ func TestParentRecovery_AnEmptySaveWaitsForTheParent(t *testing.T) {
 	res, resolved := outcome(t, f.worker)
 	require.True(t, resolved)
 	require.NoError(t, res.Err)
-	assert.NotEmpty(t, res.Commit, "the message is recorded in Git")
+	assert.NotEmpty(t, res.CommitHash(), "the message is recorded in Git")
 	open, _ := f.worker.ParentRecovery()
 	assert.False(t, open)
 }

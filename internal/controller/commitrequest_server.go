@@ -113,8 +113,7 @@ type CommitRequestServer struct {
 	// Wakes wakes a request's steps as soon as its branch worker reports a change, so a registered
 	// request is polled only as the fallback. Nil polls every request.
 	Wakes *CommitRequestWakes
-	// InFlight remembers the requests the server attached, so a shutdown writes the outcomes their
-	// workers decide while they drain, through the identity that serves them. Nil remembers nothing.
+	// InFlight is the CommitRequestReconciler's: see there.
 	InFlight *CommitRequestsInFlight
 	// Barrier holds a request back until the watch has queued every write accepted before it, so a
 	// save filed after its writes attaches after them. Nil attaches without waiting.
@@ -126,8 +125,8 @@ type CommitRequestServer struct {
 	reports  map[k8stypes.NamespacedName]CommitRequestsReport
 	events   chan event.GenericEvent
 
-	streamsOnce sync.Once
-	streams     *commitRequestStreams
+	once    sync.Once
+	streams *commitRequestStreams
 	// notes are the barrier notes of the requests claimed here, shared by every core built: the step
 	// that writes a request's outcome is rarely the one that claimed it.
 	notes barrierNotes
@@ -676,7 +675,12 @@ func serveDeliveredObject(
 }
 
 func (s *CommitRequestServer) core() *commitRequestCore {
-	s.streamsOnce.Do(func() { s.streams = &commitRequestStreams{set: s.FactStreams} })
+	s.once.Do(func() {
+		s.streams = &commitRequestStreams{set: s.FactStreams}
+		if s.InFlight == nil {
+			s.InFlight = &CommitRequestsInFlight{}
+		}
+	})
 	return &commitRequestCore{
 		reader: s.Client, controlRequests: s.APIReader, finalizer: s.Finalizer, authors: s.Authors,
 		streams: s.streams, ttl: s.TTL, wakeFallback: s.Wakes.fallback(), inFlight: s.InFlight,

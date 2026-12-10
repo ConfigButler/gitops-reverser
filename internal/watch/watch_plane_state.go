@@ -48,6 +48,9 @@ type watchPlaneState struct {
 	// status.placement and the LayoutResolved condition. It is a report from a scan, not from a
 	// write, so it is present for a target that has never written and for a suspended one.
 	layouts map[string]git.LayoutReport
+	// lastCommits is the newest commit seen to reach each GitTarget's folder since this process started,
+	// published as status.lastCommit.
+	lastCommits map[string]git.ReachedCommit
 	// bindings is whether the applier each GitTarget's claim holds applies its folder, as the
 	// branch's tree last said, folded into the ApplierClaimReady condition.
 	bindings map[string]git.BindingReport
@@ -107,6 +110,7 @@ func newWatchPlaneState() *watchPlaneState {
 		pruneModes:  map[string]v1alpha3.PruneMode{},
 		passes:      map[string]targetPassStatus{},
 		layouts:     map[string]git.LayoutReport{},
+		lastCommits: map[string]git.ReachedCommit{},
 		bindings:    map[string]git.BindingReport{},
 	}
 }
@@ -126,6 +130,7 @@ func (s *watchPlaneState) clone() *watchPlaneState {
 		pruneModes:  copyMap(s.pruneModes),
 		passes:      copyMap(s.passes),
 		layouts:     copyMap(s.layouts),
+		lastCommits: copyMap(s.lastCommits),
 		bindings:    copyMap(s.bindings),
 	}
 	for key, collections := range s.streams {

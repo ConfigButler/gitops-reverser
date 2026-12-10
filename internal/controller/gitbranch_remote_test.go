@@ -677,3 +677,29 @@ func TestPublishPushNotice(t *testing.T) {
 	assert.Equal(t, start.Add(5*time.Second), branch.Status.LastPushNoticeAt.Time,
 		"a worker that knows of no notice keeps what was published")
 }
+
+// status.lastCommit describes the commit status.remote names: the two are written, held back and taken
+// back together.
+func TestPublishRemote_LastCommitFollowsRemote(t *testing.T) {
+	r := &GitBranchReconciler{}
+	branch := remoteTestTarget()
+	start := time.Now()
+	seen := func(hash string, at time.Time) git.RemoteObservation {
+		o := observation(hash, at, git.ObservedByPush, git.RepoIdentity{})
+		if hash != "" {
+			o.LastCommit = madeCommit(hash)
+		}
+		return o
+	}
+
+	publishPersisted(r, branch, seen("aaaa", start), true, git.RepoIdentity{}, start)
+	assert.Equal(t, madeCommit("aaaa"), branch.Status.LastCommit)
+
+	publishPersisted(r, branch, seen("bbbb", start.Add(time.Second)), true, git.RepoIdentity{}, start.Add(time.Second))
+	assert.Equal(t, branch.Status.Remote.Commit, branch.Status.LastCommit.Hash, "both wait for the floor")
+	assert.Equal(t, "aaaa", branch.Status.LastCommit.Hash)
+
+	later := start.Add(2 * time.Minute)
+	publishPersisted(r, branch, seen("", later), true, git.RepoIdentity{}, later)
+	assert.Nil(t, branch.Status.LastCommit, "the branch is not on the remote")
+}

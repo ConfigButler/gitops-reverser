@@ -95,8 +95,8 @@ var ErrCommitRequestWithdrawn = errors.New("the CommitRequest was withdrawn befo
 type FinalizeResult struct {
 	// Outcome is set when Err is nil.
 	Outcome FinalizeOutcome
-	// Commit is the resulting commit Commit when Outcome is FinalizeCommitted.
-	Commit string
+	// LastCommit is the commit the request made, as Git holds it after the push. Nil when it made none.
+	LastCommit *v1alpha3.LastCommit
 	// Branch is the branch the worker operates on.
 	Branch string
 	// Err is set when the request could not be completed.
@@ -219,9 +219,6 @@ type AttachCommitRequest struct {
 	// CommitEmpty records Message in an empty commit when the request ends with nothing to
 	// commit: whenNothingToCommit: CommitEmpty.
 	CommitEmpty bool
-	// CatchUpNow asks the GitTarget's applier to apply the tip as soon as the request's commit is
-	// pushed: catchUp: AfterPush.
-	CatchUpNow bool
 }
 
 // commitRequestID is the worker-local key for a CommitRequest: its namespaced
@@ -266,8 +263,6 @@ type pendingCommitRequest struct {
 	// commitEmpty records the message in an empty commit when the request ends with nothing to
 	// commit. Never for a WindowMismatch: that would claim more than happened.
 	commitEmpty bool
-	// catchUpNow asks the GitTarget's applier for a converge once the request's commit is pushed.
-	catchUpNow bool
 	// attached is true once this request is bound to a write: its message to the open window, or
 	// its own empty-commit record. From then on only that write's outcome settles it, and it stays
 	// set while the write is pending, waiting for the push.

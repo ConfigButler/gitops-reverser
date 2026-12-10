@@ -42,9 +42,6 @@ type CommitRequestFinalizer interface {
 	// LookupCommitRequestOutcome reports the outcome the worker that holds the request decided, and
 	// false while it decided none or no worker holds it. It sends nothing to the worker.
 	LookupCommitRequestOutcome(ctx context.Context, attach git.AttachCommitRequest) (git.FinalizeResult, bool, error)
-	// LookupCommitRequestApply reports where the apply a request with catchUp:
-	// AfterPush asked for stands, and false while the worker knows nothing of it.
-	LookupCommitRequestApply(ctx context.Context, attach git.AttachCommitRequest) (git.SaveApply, bool, error)
 }
 
 // saveInProgressMessage explains the one-message refusal: an earlier save of the same author and a
@@ -177,8 +174,9 @@ type CommitRequestReconciler struct {
 	// request is polled only as the fallback. Nil polls every request.
 	Wakes *CommitRequestWakes
 
-	// InFlight remembers the requests this reconciler attached, so a shutdown writes the outcomes
-	// their workers decide while they drain. Nil remembers nothing.
+	// InFlight remembers the requests claimed, with who created each and which GitTarget admitted it, and
+	// has a shutdown write the outcomes their workers decide while they drain. Share one with the
+	// CommitRequestServer: a claimed request that none remembers ends Interrupted. Nil makes one of its own.
 	InFlight *CommitRequestsInFlight
 	// Barrier holds a request back until the watch has queued every write accepted before it, so a
 	// save filed after its writes attaches after them. Nil attaches without waiting.
@@ -187,8 +185,8 @@ type CommitRequestReconciler struct {
 	// are served as the write's save (filed_saves.go). Nil serves every request as a person's.
 	Filed *FiledSaves
 
-	streamsOnce sync.Once
-	streams     *commitRequestStreams
+	once    sync.Once
+	streams *commitRequestStreams
 	// notes are the barrier notes of the requests claimed here, shared by every core built: the step
 	// that writes a request's outcome is rarely the one that claimed it.
 	notes barrierNotes
@@ -213,7 +211,12 @@ func (r *CommitRequestReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 
 // core is the shared core over this reconciler's clients.
 func (r *CommitRequestReconciler) core() *commitRequestCore {
-	r.streamsOnce.Do(func() { r.streams = &commitRequestStreams{set: r.FactStreams} })
+	r.once.Do(func() {
+		r.streams = &commitRequestStreams{set: r.FactStreams}
+		if r.InFlight == nil {
+			r.InFlight = &CommitRequestsInFlight{}
+		}
+	})
 	return &commitRequestCore{
 		reader: r.Client, finalizer: r.Finalizer, authors: r.Authors, streams: r.streams, ttl: r.TTL,
 		wakeFallback: r.Wakes.fallback(), inFlight: r.InFlight, barrier: r.Barrier, notes: &r.notes,

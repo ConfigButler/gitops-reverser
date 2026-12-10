@@ -136,6 +136,12 @@ type BranchWorker struct {
 	// alongside pathRefusal; a nil reporter only drops the projection.
 	layoutReporter LayoutReporter
 
+	// lastCommitReporter publishes the newest commit that reached a target's folder, projected as
+	// status.lastCommit, and follower holds the commits not reported yet (commit_follow.go). The
+	// reporter is set by the WorkerManager before Start; nil drops the projection.
+	lastCommitReporter LastCommitReporter
+	follower           tipFollower
+
 	// bindingReporter publishes whether the applier a GitTarget's claim holds applies its folder,
 	// projected onto the ApplierClaimReady condition (applier_binding.go). Set by the WorkerManager
 	// before Start, alongside layoutReporter; nil drops the projection.
@@ -419,9 +425,6 @@ type BranchWorker struct {
 	// crPhases holds where each unresolved CommitRequest stands, for the controller to report
 	// while it waits. Guarded by crOutcomesMu; the event loop is the only writer.
 	crPhases map[commitRequestID]CommitRequestPhase
-	// crApplies holds where the apply each CommitRequest asked for stands (save_apply.go). Guarded by
-	// crOutcomesMu; the event loop is the only writer.
-	crApplies map[commitRequestID]saveApplyEntry
 	// crQueuedAttaches counts, per request, the attaches on the FIFO that the loop has not handled
 	// yet. An outcome is not collected while any are queued: the outcome is what turns a late attach
 	// into a no-op, so collecting it first would let that attach register a withdrawn request
@@ -1202,10 +1205,6 @@ type branchWorkerEventLoop struct {
 	// filedClosed remembers the windows a save was filed for that closed before its request attached,
 	// and how their writes ended (save_filing.go), so the request takes that outcome rather than waiting.
 	filedClosed filedWindowsClosed
-	// savedCatchUps is the CommitRequests, by GitTarget, whose pushed commit asked their applier to
-	// catch up at once (catchUp: AfterPush), with that commit, until the appliers are next listed
-	// (takeReasons, save_apply.go).
-	savedCatchUps map[itypes.ResourceReference]map[commitRequestID]string
 	// crSeq numbers registrations, so competing requests attach first come, first served.
 	crSeq uint64
 	// changes is the windows of each keyed change that closed before a save finished it. Loop-goroutine
@@ -1380,6 +1379,7 @@ func (l *branchWorkerEventLoop) handleQueueItem(item WorkItem) {
 //     their initial snapshots published (serviceAppliers).
 //   - Ask again for the snapshots discarded as stale once Git is no longer ahead, and publish the
 //     ApplyState (apply_epoch.go).
+//   - Tell the GitTargets that the branch's new commits reached (reportLastCommits).
 //   - Publish the result, moving the handled item's charge to what the loop holds.
 func (l *branchWorkerEventLoop) endWake(released int64) {
 	l.serviceHeldWrites()
@@ -1388,6 +1388,7 @@ func (l *branchWorkerEventLoop) endWake(released int64) {
 	l.advance()
 	l.serviceAppliers()
 	l.rerequestSnapshots()
+	l.reportLastCommits()
 	l.publishApplyState()
 	l.publishLoopState(released)
 }
@@ -2103,16 +2104,16 @@ func (l *branchWorkerEventLoop) resolvePushedCommitRequests() {
 			// Nothing changed, and the request asked to record its message anyway. The outcome
 			// keeps the cause, and the commit proves the message is in Git.
 			l.resolveCommitRequest(*pw.CommitRequest, FinalizeResult{
-				Outcome: pw.nothingToCommitOutcome(),
-				Commit:  pw.CommitSHA.String(),
-				Branch:  l.w.Branch,
+				Outcome:    pw.nothingToCommitOutcome(),
+				LastCommit: pw.lastCommit,
+				Branch:     l.w.Branch,
 			})
 			continue
 		}
 		l.resolveCommitRequest(*pw.CommitRequest, FinalizeResult{
-			Outcome: FinalizeCommitted,
-			Commit:  pw.CommitSHA.String(),
-			Branch:  l.w.Branch,
+			Outcome:    FinalizeCommitted,
+			LastCommit: pw.lastCommit,
+			Branch:     l.w.Branch,
 		})
 	}
 }
@@ -3443,7 +3444,26 @@ func (w *BranchWorker) recordRemoteObservation(revision string, by ObservationSo
 		w.recordAbsentBranch(w.lastUnbornHead(), "", by)
 		return
 	}
-	w.publishObservation(RemoteObservation{Commit: revision, At: time.Now(), By: by, Repo: w.repo})
+	w.publishObservation(RemoteObservation{
+		Commit: revision, LastCommit: w.describeTip(revision), At: time.Now(), By: by, Repo: w.repo,
+	})
+}
+
+// describeTip is the commit the remote was observed at as the checkout holds it, nil when it does not.
+// The same tip is observed over and over, and is read once.
+func (w *BranchWorker) describeTip(revision string) *configv1alpha3.LastCommit {
+	if last := w.lastObservation.Load(); last != nil && last.Commit == revision && last.LastCommit != nil {
+		return last.LastCommit
+	}
+	repo, err := gogit.PlainOpen(w.repoPath())
+	if err != nil {
+		return nil
+	}
+	commit, err := describeCommit(repo, plumbing.NewHash(revision))
+	if err != nil {
+		return nil
+	}
+	return commit
 }
 
 // recordMissingParent records that the write branch is absent and so is the parent it would be
@@ -3486,6 +3506,7 @@ func (w *BranchWorker) publishObservation(observed RemoteObservation) {
 	// still describes the repository the GitTarget points at. See RemoteObservation.Repo.
 	w.lastObservation.Store(&observed)
 	w.inbox.observe(observed)
+	w.follower.observe(observed)
 	// Delivered here, at the one point where an observation is made, rather than by each caller
 	// against whichever GitTargets it happened to be holding. The fact is about the BRANCH, so it
 	// goes to the branch, and every target on it reads the same answer with the time it was

@@ -96,7 +96,7 @@ func TestSaveOrder_ASaveAfterItsWritesEndsTheChange(t *testing.T) {
 	require.True(t, ok)
 	require.NoError(t, res.Err)
 	require.Equal(t, FinalizeCommitted, res.Outcome)
-	files := committedFiles(t, worker, res.Commit)
+	files := committedFiles(t, worker, res.CommitHash())
 	assert.ElementsMatch(t, []string{configMapFile("first"), configMapFile("second")}, files,
 		"the save holds exactly the writes queued before it")
 
@@ -123,12 +123,12 @@ func TestSaveOrder_AWriteQueuedAfterItsSaveMissesIt(t *testing.T) {
 	res, ok := outcome(t, worker)
 	require.True(t, ok)
 	require.Equal(t, FinalizeCommitted, res.Outcome)
-	assert.ElementsMatch(t, []string{configMapFile("early")}, committedFiles(t, worker, res.Commit),
+	assert.ElementsMatch(t, []string{configMapFile("early")}, committedFiles(t, worker, res.CommitHash()),
 		"a save holds what is queued before it, not what its author meant")
 
 	closeOnlyWindow(t, loop)
 	hash, headMessage := headCommit(t, worker)
-	assert.NotEqual(t, res.Commit, hash, "the late write is a commit of its own")
+	assert.NotEqual(t, res.CommitHash(), hash, "the late write is a commit of its own")
 	assert.ElementsMatch(t, []string{configMapFile("late")}, committedFiles(t, worker, hash))
 	assert.NotContains(t, headMessage, message, "without the save's message")
 }
@@ -154,7 +154,7 @@ func TestSaveOrder_AnotherAuthorsWriteBeforeTheSaveStaysOut(t *testing.T) {
 	res, ok := outcome(t, worker)
 	require.True(t, ok)
 	require.Equal(t, FinalizeCommitted, res.Outcome)
-	assert.ElementsMatch(t, []string{configMapFile("alices")}, committedFiles(t, worker, res.Commit))
+	assert.ElementsMatch(t, []string{configMapFile("alices")}, committedFiles(t, worker, res.CommitHash()))
 
 	open := loop.windows.all()
 	require.Len(t, open, 1)

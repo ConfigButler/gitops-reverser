@@ -27,7 +27,7 @@ else once:
 
 The core takes one step at a time, each decided again from the object as it is stored. Its
 responsibilities, in order: admission by `spec.allowedCommitRequests`; the request's author; the
-attach and its outcome; the apply `catchUp: AfterPush` asked for; and retention.
+attach and its outcome; and retention.
 
 ### Which path owns a request
 
@@ -61,9 +61,18 @@ Three rules keep several observers of one request safe:
    writes, so a later conflict comes from its own writes, and an outcome the worker produced is
    written onto the fresh object as it is; the save is never restarted.
 
-Ownership is structural, not "the process that wrote the status": after a restart, the owner is
-still the path the `KubeProvider` picks, finds its own claim, and resumes with the author it
-recorded.
+**The status is a report, never read back as proof.** Who created a request and which `GitTarget`
+admitted it are kept in memory, by the request's UID. Whoever may write `commitrequests/status` could
+otherwise put another person's name there and save as them, and an administrator of a source cluster
+may.
+
+**A save does not outlive the process that claimed it.** A request whose status says it is claimed, and
+that no path of this process claimed, ends `Interrupted`: the process restarted, or somebody else wrote
+that status, and the two need no telling apart, because neither is continued. In its first 30 seconds a
+process leaves such claims alone, since a rollout starts it while the old one still settles its saves.
+On the control cluster any such request is ended, also one no path owns any more. On a source cluster
+only the owner ends it, since another GitOps Reverser may serve requests there. A request nobody had
+claimed yet is served as a new one.
 
 A control-cluster request for a `GitTarget` that mirrors another cluster is refused rather than
 served, because its author would come from the control cluster's audit and its edits' from the
@@ -84,15 +93,15 @@ and only on the control-cluster path. `sourceNamespaces` admits it on a source c
 `"*"`, only on the source-cluster path, and only when the `KubeProvider` lends that namespace to the
 `GitTarget` in `spec.allowedGitTargets`. Omitted, the list is `[{consumerNamespaces: {from: Same}}]`.
 A request no grant admits is `NotAllowed`, with a message naming the field that applies. The
-`GitTarget` that admitted a request is recorded in `status.gitTargetUID`: a `GitTarget` of that name
-with another UID replaced it and must admit the request again, and its refusal is written only once
-no worker holds the request.
+`GitTarget` that admitted a request is remembered by its UID: a `GitTarget` of that name with another
+UID replaced it and must admit the request again, and its refusal is written only once no worker holds
+the request.
 
 ## Request and window contract
 
 The request identifies the target in `spec.gitTargetRef`, may provide `spec.message`, and sets
 `spec.window` (which window to attach to, how long to wait for one, and the timers that close it),
-`spec.whenNothingToCommit` and `spec.catchUp`. It is handled by the target’s single branch worker,
+and `spec.whenNothingToCommit`. It is handled by the target’s single branch worker,
 so resource events and the attach request share one FIFO.
 
 The worker attaches a request only when all of these match an open window:
@@ -152,7 +161,7 @@ truncates accepted text. With the default `whenNothingToCommit: Resolve`, a no-o
 `CommitEmpty` records the message in an empty commit instead. The message does not change Git
 identities.
 
-Automation stops on `Ready=True` or `Stalled=True`. Require `Pushed=True` and `status.commit` when a
+Automation stops on `Ready=True` or `Stalled=True`. Require `Pushed=True` and `status.lastCommit` when a
 pushed commit is required; `Ready=True` also includes successful no-commit outcomes.
 
 ## Authorship
@@ -169,13 +178,14 @@ route, so the fact follower reads those audit facts at all.
 | Outcome | The request |
 |---|---|
 | attribution is off | names no author, and nothing waits for one |
-| a fact names the creator | names them, in `status.author` (`username`, and the `name` and `email` the login carried) |
+| a fact names the creator | names them, in `status.author`: `username`, with `attribution: Resolved` |
 | no fact, on a provider whose `AuditFactsReceived` is not `True` | names no author: the cluster sends no audit |
-| no fact, on a provider that has received facts | `Ready=True`, reason `AuthorUnresolved`: its fact went missing, so it saves nothing rather than take the window that should stay unattributed |
+| no fact, on a provider that has received facts | `Ready=False`, reason `AuthorUnresolved`: its fact went missing, so it saves nothing rather than take the window that should stay unattributed |
 
 The wait runs whenever attribution is on; whether the provider has received facts is checked only
 after it, so a request is not refused while its provider's first audit event is still in transit.
-The author is written in the claim, and read from there afterwards.
+The author is remembered with the claim, name and email included, and `status.author` reports the
+username.
 
 The author decides which window the request attaches to. The matched window decides the Git author:
 
@@ -192,15 +202,16 @@ The owner claims the request, attaches it at once, and polls the worker.
 
 | Outcome | Conditions |
 |---|---|
-| Commit pushed | `Ready=True`, `Pushed=True`, reason `Committed`; `status.commit` and `status.branch` are set |
+| Commit pushed | `Ready=True`, `Pushed=True`, reason `Committed`; `status.lastCommit` and `status.branch` are set |
 | No same window before deadline | `Ready=True`, `Pushed=False`, reason `NoWindow` or `WindowMismatch` |
-| Nothing to commit, with `whenNothingToCommit: CommitEmpty` | `Ready=True`, `Pushed=True`, reason `NoWindow` or `AlreadyPresent`; `status.commit` is the empty commit |
+| Nothing to commit, with `whenNothingToCommit: CommitEmpty` | `Ready=True`, `Pushed=True`, reason `NoWindow` or `AlreadyPresent`; `status.lastCommit` is the empty commit |
 | Window produced no diff, and the remote agreed | `Ready=True`, `Pushed=False`, reason `AlreadyPresent` |
 | Terminal write failure, withdrawal before the worker holds it, shutdown with an unresolved held write, or a target that may not be written | `Ready=False`, `Pushed=False`, `Stalled=True`, reason `FinalizeFailed` |
 | Refused by the grants, or made on the wrong cluster | `Ready=False`, `Stalled=True`, reason `NotAllowed` |
 | The `GitTarget` did not exist within `attachTimeout` | `Ready=False`, `Stalled=True`, reason `GitTargetNotFound` |
 | An earlier save of the same author on the `GitTarget` still in progress | `Ready=False`, `Stalled=True`, reason `SaveInProgress` |
-| No audit fact names the creator, on a cluster that sends them | `Ready=True`, `Pushed=False`, reason `AuthorUnresolved` |
+| GitOps Reverser restarted before it ended | `Ready=False`, `Pushed=False`, `Stalled=True`, reason `Interrupted` |
+| No audit fact names the creator, on a cluster that sends them | `Ready=False`, `Pushed=False`, `Stalled=True`, reason `AuthorUnresolved`: its message is lost, so a client must not read success |
 
 A retryable materialization or push failure keeps a held request in `WaitingForPush`; it is not a
 terminal outcome. Publication has to settle the request or the worker must establish that it will
@@ -291,8 +302,7 @@ refused at admission and the controller sends it again; past its safety window, 
 A finished request (`Ready=True` or `Stalled=True`) is stamped `configbutler.ai/delete-after`, now
 plus `--commit-request-ttl`, and deleted once that time has passed; the delete is conditional on the
 version that was judged. The annotation is the contract: removing it keeps the request, and a value
-already there is never replaced. A request that asked to catch up is deleted only once `Applied` is
-settled. On the control cluster this always applies. On a source cluster only
+already there is never replaced. On the control cluster this always applies. On a source cluster only
 `commitRequests: ReconcileAndDeleteFinished` stamps and deletes; with `Reconcile` nothing is stamped,
 and an annotation stamped before a switch back to `Reconcile` stays without effect.
 
@@ -326,11 +336,10 @@ and once every worker has stopped the controller writes each settled outcome to 
 through the path that attached it, as one more conditional step (`CommitRequestsInFlight.Settle`).
 Both are bounded (10s for the workers, 5s for the statuses) to fit the chart's 20s grace period; what
 runs over is left as a crash leaves it. A request still waiting for a window, or whose attach was
-still queued, is not committed; the next process attaches it again from its status. Restarting the
-process does not otherwise preserve its attachments or outcome receipts: nothing is persisted.
-Startup replays current watched state, subject to pruning, but cannot recreate the same save history.
-A push accepted immediately before a crash can therefore be followed by another empty commit when
-the request is resent. A lost push response also needs remote
+still queued, is not committed, and ends `Interrupted`; the next process ends what a crash left the
+same way. Nothing is persisted: startup replays current watched state, subject to pruning, but cannot
+recreate the same save history. An `Interrupted` request's commit can have reached the remote just
+before the crash. A lost push response also needs remote
 evidence; equal tree content alone cannot prove that an empty save's message was published. Durable
 save recovery belongs to the [future HA plan](../future/ha-gittarget-distribution-plan.md).
 

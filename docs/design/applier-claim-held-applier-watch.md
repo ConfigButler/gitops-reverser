@@ -78,7 +78,7 @@ claim takes over the applier" from a one-minute poll to a real control loop.
   switch flipped. Lined up against the times of incoming edits, that shows which edits landed during
   a sync and what became of them, in logs and in the test assertions.
 - **Alerting.** The gitops-api team asked for a metric of applies the claim did not start (their
-  ask #31, in [the gitops-api asks](../future/gitops-api-open-asks.md)); they saw the detection time
+  ask #31); they saw the detection time
   vary from 2s to about 75s, which is the poll. A watch makes that metric exact.
 
 **Now.** The applier claim reconciler reads the applier on a timer (`heldClaimSteadyInterval`, one

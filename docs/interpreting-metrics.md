@@ -221,7 +221,7 @@ boundary, the commit, the push. Background:
 | `git_next_retry_timestamp_seconds` | gauge | `gitbranch_namespace`, `gitbranch_name`, `provider_namespace`, `provider_name` | When the next attempt at the pending writes is due, as a Unix timestamp. No sample while no retry is scheduled. |
 | `git_materialization_failures_total` | counter | `gitbranch_namespace`, `gitbranch_name`, `provider_namespace`, `provider_name`, `reason` | Attempts to commit decided writes that stopped before any push: `reason` is `unreachable` or `parent_unavailable`. Nothing is lost; the writes wait for the retry. A failure `git_pushes_total` cannot see, because no push cycle started. |
 | `git_branch_targets` | gauge | `gitbranch_namespace`, `gitbranch_name`, `gittarget_namespace`, `gittarget_name`, `source_cluster` | Always 1. The **join** between the GitTarget-labeled half of the pipeline and the GitBranch-labeled half: the `GitTarget`'s `spec.gitBranchRef`. Published per configured GitTarget, whether or not its GitBranch exists or its worker runs. |
-| `commit_requests_total` | counter | `outcome`, `gittarget_namespace`, `gittarget_name` | One per `CommitRequest` terminal **decision**. `outcome` is `committed` / `no_window` / `window_mismatch` / `already_present` / `save_in_progress` (refused: an earlier save of the same author on the target was in progress) / `author_unresolved` (no audit event named the request's creator, on a cluster that sends them) / `failed`. Requests served on a source cluster count here too. A target that never resolved publishes the empty pair. See the counting note below. |
+| `commit_requests_total` | counter | `outcome`, `gittarget_namespace`, `gittarget_name` | One per `CommitRequest` terminal **decision**. `outcome` is `committed` / `no_window` / `window_mismatch` / `already_present` / `save_in_progress` (refused: an earlier save of the same author on the target was in progress) / `author_unresolved` (no audit event named the request's creator, on a cluster that sends them) / `interrupted` (GitOps Reverser restarted before it ended) / `failed`. Requests served on a source cluster count here too. A target that never resolved publishes the empty pair. See the counting note below. |
 | `commit_request_duration_seconds` | histogram | `outcome` | A `CommitRequest` from when this process first saw it to the outcome the controller decided: for `committed`, after its commit reached the remote, which is what a client waiting on `Ready` sees. `outcome` is `commit_requests_total`'s, observed once the outcome is written to the request's status, so a failed status write records nothing and its retry measures from the first step. The API server's delivery of the request to the watch is not inside; a request served across a restart is measured from the restart. See [how long until a change is in Git](#how-long-until-a-change-is-in-git). |
 | `commit_request_stage_duration_seconds` | histogram | `stage` | A committed save split into its stages, which add up to its `commit_request_duration_seconds`: `claim` (its own audit fact, the save barrier, the claim), `attach` (the worker's queue and the wait for a window), `window` (attached until its window closed), `publish` (the commit, the push cooldown and the push) and `report` (the controller's poll and the status write that records the outcome, with its retries). A save another process saw part of splits nothing. |
 | `commit_request_barrier_duration_seconds` | histogram | `outcome` | How long a save's barrier held the request before its claim: its lists and its wait for the watch streams ([how the save barrier works](design/save-barrier.md)). `outcome` is `waited`, `timed_out` (the 10-second limit; the request attached without it and says so on `Ready`) or `not_established` (a list failed). Part of the `claim` stage. |
@@ -592,7 +592,7 @@ reaching an open window, but omitted messages, saves that were no-ops, and pushe
 landed all read the same way here, because none of them produce a commit carrying a request
 message. Confirm against the requests themselves before changing the window: a request that
 attached reports `Ready=True`, one that produced a pushed commit also reports `Pushed=True` with
-`status.commit`, and one that gave up reports `Stalled=True`. Only if those show requests resolving
+`status.lastCommit`, and one that gave up reports `Stalled=True`. Only if those show requests resolving
 without their message reaching a commit is the request's `window` worth tuning.
 
 `commit_requests_total` answers the same question in aggregate, which per-object conditions cannot:
@@ -628,7 +628,7 @@ seen during its wait, so a foreign window that closes before `attachTimeout` run
 
 **What one increment means.** One terminal DECISION, recorded outside the status-write retry loop.
 That is not one per `CommitRequest`: a terminal status that never persisted is re-decided when the
-request is redelivered, and a restart re-reconciles anything non-terminal. Read rates and ratios
+request is redelivered. Read rates and ratios
 from it rather than exact request counts.
 
 ### Tuning commit windows

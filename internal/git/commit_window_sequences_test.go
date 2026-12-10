@@ -225,7 +225,7 @@ func TestSequence_S1_AKeylessWriteJoinsTheNamedChange(t *testing.T) {
 	assert.Equal(t, []string{echoFile("x"), echoFile("z")}, commits[0].files)
 	result := s.result(save)
 	assert.Equal(t, FinalizeCommitted, result.Outcome)
-	assert.Equal(t, commits[0].sha, result.Commit)
+	assert.Equal(t, commits[0].sha, result.CommitHash())
 	assert.Empty(t, result.EarlierWindows)
 }
 
@@ -322,7 +322,7 @@ func TestSequence_S3_AnotherKeyClosesTheWindowAndALateSaveFindsNone(t *testing.T
 			assert.Equal(t, "save save-a", commits[2].subject(), "the message is recorded after a's commit")
 			assert.Empty(t, commits[2].allFiles, "in an empty commit")
 			assert.Equal(t, []string{"a"}, commits[2].trailer("Change"))
-			assert.Equal(t, commits[2].sha, result.Commit)
+			assert.Equal(t, commits[2].sha, result.CommitHash())
 		})
 	}
 }
@@ -620,7 +620,7 @@ func TestSequence_S10_AFiledSaveIsTimedAsAnyCommitRequest(t *testing.T) {
 		assert.Equal(t, []string{"default/" + filed.Name + " " + filed.UID}, commits[0].trailer("Commit-Request"))
 		result := s.result(filed)
 		assert.Equal(t, FinalizeCommitted, result.Outcome)
-		assert.Equal(t, commits[0].sha, result.Commit)
+		assert.Equal(t, commits[0].sha, result.CommitHash())
 		assert.Equal(t, s.start.Add(time.Second), result.Timing.AttachedAt)
 		assert.False(t, result.FiledWindowClosed, "it attached to its window")
 	})
@@ -651,8 +651,8 @@ func TestSequence_S10_AFiledSaveIsTimedAsAnyCommitRequest(t *testing.T) {
 		}
 		assert.Equal(t, []string{echoFile("x")}, commits[0].files)
 		assert.Equal(t, []string{echoFile("z")}, commits[1].files)
-		assert.Equal(t, commits[0].sha, s.result(firstSave).Commit)
-		assert.Equal(t, commits[1].sha, s.result(secondSave).Commit)
+		assert.Equal(t, commits[0].sha, s.result(firstSave).CommitHash())
+		assert.Equal(t, commits[1].sha, s.result(secondSave).CommitHash())
 	})
 }
 
@@ -693,7 +693,7 @@ func TestSequence_S11_FilingRestartsNoDeadline(t *testing.T) {
 		assert.Empty(t, commits[0].trailer("Commit-Request"), "the commit was made before the request existed")
 		result := s.result(filed)
 		assert.Equal(t, FinalizeCommitted, result.Outcome, "the request takes that commit")
-		assert.Equal(t, commits[0].sha, result.Commit)
+		assert.Equal(t, commits[0].sha, result.CommitHash())
 		assert.True(t, result.FiledWindowClosed, "its window closed before it arrived")
 		assert.Empty(t, result.WindowClosedEarly, "the window's own timer closed it")
 	})
@@ -716,7 +716,7 @@ func TestSequence_S11_FilingRestartsNoDeadline(t *testing.T) {
 		commits := s.published()
 		require.Len(t, commits, 1)
 		assert.Equal(t, seqMessage, commits[0].subject())
-		assert.Equal(t, commits[0].sha, s.result(filed).Commit)
+		assert.Equal(t, commits[0].sha, s.result(filed).CommitHash())
 	})
 }
 
@@ -753,7 +753,7 @@ func TestSequence_S12_AZeroIdleTimeoutCommitsEachAnnotatedWriteAlone(t *testing.
 	for i, req := range []*AttachCommitRequest{first, second} {
 		result := s.result(req)
 		assert.Equal(t, FinalizeCommitted, result.Outcome, req.Name)
-		assert.Equal(t, commits[i].sha, result.Commit, "each request takes its own window's commit")
+		assert.Equal(t, commits[i].sha, result.CommitHash(), "each request takes its own window's commit")
 		assert.Empty(t, commits[i].trailer("Commit-Request"), "made before the request existed")
 		assert.True(t, result.FiledWindowClosed, req.Name)
 	}

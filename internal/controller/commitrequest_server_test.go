@@ -722,9 +722,6 @@ func TestCommitRequestServer_AnOldEventOfAClaimedRequestIsReadAgain(t *testing.T
 
 	stored := fetchCommitRequest(t, c, "save")
 	claimEvent := stored.DeepCopy() // how the claim reads, as its event will deliver it
-	var target configv1alpha3.GitTarget
-	require.NoError(t, c.Get(ctx, types.NamespacedName{Namespace: "default", Name: "team-a-config"}, &target))
-	claimEvent.Status.GitTargetUID = string(target.UID)
 	markCommitRequestProgressing(claimEvent, "", "")
 
 	deliver(&stored)

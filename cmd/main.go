@@ -175,6 +175,7 @@ func main() {
 	// healthy; the resync path already reports its own refusals through the router.
 	workerManager.SetPathRefusalReporter(watchMgr.ReportGitPathRefusal)
 	workerManager.SetLayoutReporter(watchMgr.ReportLayoutResolved)
+	workerManager.SetLastCommitReporter(watchMgr.ReportLastCommit)
 	// Whether the applier a GitTarget's claim holds applies its folder, as the branch's tree says:
 	// folded into ApplierClaimReady.
 	workerManager.SetBindingReporter(watchMgr.ReportApplierBinding)
@@ -354,7 +355,9 @@ func main() {
 	// At shutdown the workers settle every save they hold as they stop, and the CommitRequest
 	// controllers stop with them: the requests either path attached have their outcomes written once
 	// the workers have stopped, before the process exits.
-	commitRequestsInFlight := &controller.CommitRequestsInFlight{Log: ctrl.Log.WithName("commitrequests")}
+	commitRequestsInFlight := &controller.CommitRequestsInFlight{
+		Started: time.Now(), Log: ctrl.Log.WithName("commitrequests"),
+	}
 	workerManager.SetAfterWorkersStopped(commitRequestsInFlight.Settle)
 	commitRequestServer := &controller.CommitRequestServer{
 		Client:      mgr.GetClient(),

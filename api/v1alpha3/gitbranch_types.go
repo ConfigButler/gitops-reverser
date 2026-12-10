@@ -127,6 +127,15 @@ type GitBranchStatus struct {
 	// +optional
 	Remote *GitBranchRemoteStatus `json:"remote,omitempty"`
 
+	// LastCommit describes the commit status.remote.commit names: the branch's
+	// tip when the remote was last checked, whoever made it. It is written
+	// together with status.remote, and only while GitOps Reverser runs. Absent
+	// while the branch is not on the remote, and until GitOps Reverser has
+	// fetched it, which it does for its first GitTarget that has something to
+	// compare or write.
+	// +optional
+	LastCommit *LastCommit `json:"lastCommit,omitempty"`
+
 	// GitTargetCount is how many GitTargets, in any namespace, reference this
 	// GitBranch. Each one reports its own folder's health in its own conditions.
 	// +optional

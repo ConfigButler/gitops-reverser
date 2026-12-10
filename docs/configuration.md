@@ -189,7 +189,6 @@ The references are immutable: to hold another `Application`, delete the applier 
 | `window.idleTimeout` | no idle close | Close the attached window after this much silence |
 | `window.maxDuration` | `2s` | Close the attached window this long after the attach |
 | `whenNothingToCommit` | `Resolve` | `CommitEmpty` records the message in an empty commit when nothing changed |
-| `catchUp` | `AsDefinedOnClaim` | `AfterPush` asks the `GitTarget`'s applier to apply the branch tip right after the commit is pushed, instead of after the applier claim's `catchUpAfter`. The tip may hold later commits, and saves pushed close together can share one apply; the `Applied` condition reports it |
 
 ### `CommitWindow` (namespaced, written by GitOps Reverser): a record of one commit window
 
@@ -1869,6 +1868,44 @@ status:
 `kubectl get gitbranch` shows `commit` in the `Commit` column, and `-o wide` shows
 `lastVerifiedAt` as an age, in the `Verified` column.
 
+### The last commit (`status.lastCommit`)
+
+A `GitBranch` and a `GitTarget` each describe one commit, in the shape a
+[`CommitRequest`](#its-status) uses:
+
+```yaml
+status:
+  lastCommit:
+    hash: 4a183373e097305619a1f2091f719bf5bda4ef5e
+    message:
+      subject: "update app: data.logLevel"
+    author:
+      name: Alice Jansen
+      email: alice@example.com
+    committedAt: "2026-12-09T09:14:02Z"
+```
+
+- **On a `GitBranch`** it is the branch's tip: the commit `status.remote.commit` names. The two are
+  written together, at most once a minute.
+- **On a `GitTarget`** it is the newest commit that changed a file in its folder, or a file elsewhere
+  that the folder's kustomize builds read, such as a base. Every commit counts, whoever made it. A
+  commit that changes neither leaves it alone.
+
+**It is recorded while GitOps Reverser runs, and older history is not searched.** So on a `GitTarget`:
+
+- It is absent until the first such commit arrives.
+- A commit pushed while GitOps Reverser was not running is missed: after a restart the field can name
+  an older commit until the next one.
+- Of several commits somebody else pushed at once, only the last is seen, and it is named for
+  everything they changed, also when an earlier one of them changed the folder. GitOps Reverser's own
+  commits are always told apart.
+
+On a `GitBranch` it is absent until GitOps Reverser has fetched the branch, which it does for the first
+`GitTarget` that has something to compare or write; until then only the hash is known. It is what GitOps
+Reverser observed, so for the exact history of a file, ask Git.
+
+Whoever can read the object sees the author's name and email, also without access to the repository.
+
 Two things renew it. A **push** does, for free: the push session reads the remote's advertisement
 and the server names the hash it accepted, on the connection the push was making anyway. So a
 target that is publishing never needs anything else. An **idle** target is asked to re-prove it on
@@ -2057,7 +2094,7 @@ for a `Kustomization` and an `Application`.
 | `ForeignCommit` | The branch gained a commit GitOps Reverser did not push. The pending writes are replayed onto it and pushed first, so the request names that pushed commit | Every applier declared on the branch, once per applier |
 | `Refusal` | An eligible refused edit, with `spec.onRefusal: Reapply` | This target's applier |
 | `Repair` | An apply reverted an API edit made after the flush; Git kept the edit | That applier |
-| `CatchUp` | To adopt: the API created an object in the folder, or a resync added an object to Git. To converge: once when the operator starts, once when a `GitTarget` first names the applier claim, once the applier claim's `catchUpAfter` has passed since a push of GitOps Reverser's own, and after a `CommitRequest` with [`catchUp: AfterPush`](#applying-a-save-at-once) pushed a commit | To adopt, that folder's applier; to converge, every applier declared on the branch at start, the newly named one, the one left behind, or the requesting `GitTarget`'s |
+| `CatchUp` | To adopt: the API created an object in the folder, or a resync added an object to Git. To converge: once when the operator starts, once when a `GitTarget` first names the applier claim, and once the applier claim's `catchUpAfter` has passed since a push of GitOps Reverser's own | To adopt, that folder's applier; to converge, every applier declared on the branch at start, the newly named one, or the one left behind |
 
 An API edit asks for no apply, and neither does a push of GitOps Reverser's own, at once: the cluster
 already runs what they hold. Only the applier's own state is left behind, which `catchUpAfter`
@@ -3147,8 +3184,6 @@ The important fields are:
   [the request window](#the-request-window-specwindow)
 - `spec.whenNothingToCommit`: what to do when the request ends with nothing to commit; see
   [when there is nothing to commit](#when-there-is-nothing-to-commit)
-- `spec.catchUp`: whether the applier is asked to apply the save at once; see
-  [applying a save at once](#applying-a-save-at-once)
 
 Example:
 
@@ -3448,18 +3483,20 @@ A request no grant admits fails before it attaches: `Ready=False`, `Stalled=True
 
 A request's author is found from its own audit event, on the cluster it was created on, the same
 way an edit's author is: from the same index, with the same `--author-attribution-grace`. So a save
-attaches only to its creator's windows, by the ordinary author rule, and `status.author` names the
-creator: `username`, plus the `name` and `email` the login carried (an OIDC name and email claim),
-when it carried them. The author is recorded in the request's first status write, before it
-attaches. Create a
-request on a source cluster as JSON: `kubectl` and browsers send JSON, and an API server that drops
-the audit event of a YAML body loses the save's author without an error.
+attaches only to its creator's windows, by the ordinary author rule. `status.author` names the
+creator from the request's first status write on, before it attaches: the `username`, and an
+`attribution` that says how it was established (`Resolved`, `Unresolved`, or `NotAttempted` with
+attribution off). It is a report: GitOps Reverser never reads it back, so write access to
+`commitrequests/status` lets nobody save as somebody else.
+
+Create a request on a source cluster as JSON: `kubectl` and browsers send JSON, and an API server that
+drops the audit event of a YAML body loses the save's author without an error.
 
 | The cluster the request was made on | The save |
 | --- | --- |
 | sends audit events, and one names the creator | attaches to the creator's windows; `status.author` names them |
 | sends no audit events at all (its `KubeProvider` never received one) | names nobody, and attaches to a window whose edits name nobody; the commit's author stays unresolved |
-| sends audit events, but none names the creator | is refused, `Ready=True` with reason `AuthorUnresolved`: its event went missing, and attaching it would claim the window that should stay unattributed. Save again |
+| sends audit events, but none names the creator | is refused, `Ready=False` with reason `AuthorUnresolved`: its event went missing, and attaching it would claim the window that should stay unattributed. Save again |
 | any, with author attribution off | names nobody, and attaches to the `GitTarget`'s one unnamed window; the committer authors the commit |
 
 Who may save is decided by `allowedCommitRequests`; who authored the commit is decided by audit, or
@@ -3541,9 +3578,9 @@ open window, not that the change saw no writes.
 Every commit of a keyed change ends with a `Change: <key>` [trailer](commit-messages.md#commit-trailers),
 and its [record](#commit-window-records) carries the key. A `CommitRequest` on a
 [source cluster](#serving-the-commitrequests-of-a-source-cluster) needs the CRD of this release
-there, schema revision 5 or later. An older CRD drops `spec.changeKey` without an error unless the
-request is sent with strict field validation, as `kubectl` sends it by default, so a client that
-sends keys sets `fieldValidation=Strict` on the create.
+there, schema revision 7 or later. One older than revision 5 also drops `spec.changeKey` without an
+error unless the request is sent with strict field validation, as `kubectl` sends it by default, so a
+client that sends keys sets `fieldValidation=Strict` on the create.
 
 ### Reading the key from your own audit IDs
 
@@ -3720,7 +3757,7 @@ reason, without changing Git.
 | The commit or the empty commit failed | `FinalizeFailed` | `FinalizeFailed` |
 | The push failed | `WaitingForPush`, with the cause, until a push lands; `FinalizeFailed` if the worker stops first | the same |
 
-The `Ready` reason keeps the cause, and `status.commit` with `Pushed=True` says the empty commit
+The `Ready` reason keeps the cause, and `status.lastCommit` with `Pushed=True` says the empty commit
 reached the remote. A hash proves the message is in Git; `NoWindow` says the request saw no writes,
 so a write delayed past `attachTimeout` is not in that commit. A request that only saw another
 author's window never records one, because the history would then claim more than happened.
@@ -3734,18 +3771,42 @@ Progress and outcome are reported through kstatus-compatible **conditions** (no 
 `kubectl get commitrequest` shows `Ready`, its `Reason`, the `Author` and the `Commit`; `-o wide`
 adds `Pushed` and `Applied`. Automation must stop on either `Ready=True` or `Stalled=True`;
 `kubectl wait --for=condition=Ready` alone keeps waiting on terminal failures. `Ready=True` includes
-successful no-commit outcomes. Require `Pushed=True` and `status.commit` for evidence that the
-request produced a pushed commit:
+successful no-commit outcomes. Require `Pushed=True` and `status.lastCommit` for evidence that the
+request produced a pushed commit.
+
+`status.lastCommit` is that commit, as Git holds it:
+
+```yaml
+status:
+  author:                    # who asked for the save
+    username: oidc:bob
+    attribution: Resolved
+  lastCommit:                # what is in Git
+    hash: 4a183373e097305619a1f2091f719bf5bda4ef5e
+    message:
+      subject: "Raise the log level"
+    author:
+      name: Alice Jansen
+      email: alice@example.com
+    committedAt: "2026-12-09T09:14:02Z"
+```
+
+The two authors can differ. In a [shared window](#sharing-windows-speccommitwindowotherauthors) anyone
+who wrote in it may save it, and Git names its first writer. `message.subject` is the commit's first
+line, at most 256 characters; a `requestTemplate` can make it differ from `spec.message`.
+
+The conditions:
 
 - **Ready** (summary): `Unknown` while the save runs, from the first status write, which records the
   author. `True` once the request reached a non-error terminal outcome. The `Ready` condition's
-  `reason` says which: `Committed` (a commit was pushed; `status.branch`/`status.commit` set), or an
-  outcome with nothing to commit: `NoWindow`, `WindowMismatch`, `AlreadyPresent`, or
-  `AuthorUnresolved`. With [`CommitEmpty`](#when-there-is-nothing-to-commit), `NoWindow` and
-  `AlreadyPresent` can come with a recorded empty commit. `Ready=False` with `Stalled=True` is a
+  `reason` says which: `Committed` (a commit was pushed; `status.branch`/`status.lastCommit` set), or an
+  outcome with nothing to commit: `NoWindow`, `WindowMismatch` or `AlreadyPresent`. With
+  [`CommitEmpty`](#when-there-is-nothing-to-commit), `NoWindow` and `AlreadyPresent` can come with a
+  recorded empty commit. `Ready=False` with `Stalled=True` is a
   failure: `NotAllowed` when the `GitTarget` does not admit the request, or the request was made on
   the wrong cluster; `GitTargetNotFound` when the `GitTarget` did not exist within `attachTimeout`;
-  `SaveInProgress`; or `FinalizeFailed`.
+  `AuthorUnresolved` when its cluster sends audit events and none names its creator; `SaveInProgress`;
+  [`Interrupted`](#a-restart-ends-a-save); or `FinalizeFailed`.
 
   `SaveInProgress` means an earlier request of the same author on the same `GitTarget` was still
   waiting for a commit window, or collecting one, when this one arrived, and the two have the same
@@ -3783,19 +3844,24 @@ request produced a pushed commit:
   written as soon as the branch worker reports it.
   `Stalled=True` when the request failed and needs attention (kstatus reports the object Failed).
 - **Pushed**: `True` once the commit, empty or not, is in the remote repository.
-- **Applied**: only with [`catchUp: AfterPush`](#applying-a-save-at-once), once `Ready=True`:
-  whether the applier caught up with the commit. It never changes `Ready`, so `Ready=True` alone
-  does not mean the commit was applied.
 
-A request is served again after GitOps Reverser restarts: the path that owns it finds its own
-claim, and resumes with the author it recorded. A graceful stop, such as an upgrade or a rollout,
-first finishes the saves it holds: a request collecting its window is committed with its message,
-pushed, and its outcome written before the pod exits. Edits the branch worker had already accepted
-are committed too, each in its author's window; an edit still on its way from the cluster is not,
-and the next pod's startup replay writes it under a generated message. A request still waiting for
-a window is picked up again by the next pod. A crash, or a stop that runs out of its grace period, loses the
-open window: the next pod's startup replay writes its edits under a generated message, and the
-request attaches again as if new, so it can end `NoWindow`.
+A save is finished when it is in Git. The cluster already runs it, so nothing has to apply it, and no
+condition waits for an applier; the applier claim's `catchUpAfter` says when the applier's own state
+follows.
+
+#### A restart ends a save
+
+A save does not continue after GitOps Reverser restarts. A graceful stop, such as an upgrade or a
+rollout, first finishes the saves it holds: a request collecting its window is committed with its
+message, pushed, and its outcome written before the pod exits. Every other request that was claimed and
+not finished ends `Ready=False`, `Stalled=True`, reason `Interrupted`: one still waiting for a window at
+a graceful stop, and any that a crash cut off. The new pod waits 30 seconds before it ends those, so that
+an old pod that is still stopping can finish its own.
+
+No edit is lost. What the worker had accepted is committed at a graceful stop, and the next pod's startup
+replay writes the rest under a generated message. What can be missing is the save's message, and after a
+crash it can also be there, when the push came just before. So look at the branch, and save again if you
+need to. A request created while GitOps Reverser was down is served normally once it is back.
 
 ### How long a request lives
 
@@ -3808,38 +3874,13 @@ own, and the status says which limit ended it. To save again, create a new reque
 | Waiting for a window (`WaitingForWindow`) | `attachTimeout` | `Ready=True`, reason `NoWindow` (see [When there is nothing to commit](#when-there-is-nothing-to-commit)) |
 | Collecting its window (`CollectingWindow`) | `maxDuration`, at most `5m` | the window closes and is committed |
 | Waiting for the push (`WaitingForPush`) | no limit of its own | stays `Ready=Unknown`; `Reconciling` says why the push waits |
-| Waiting for its apply, with `catchUp: AfterPush` | 10 minutes from `Ready` | `Applied=Unknown`, reason `TimedOut` (see [Applying a save at once](#applying-a-save-at-once)) |
+| Any, when GitOps Reverser restarts | the restart | `Ready=False`, `Stalled=True`, reason `Interrupted` (see [A restart ends a save](#a-restart-ends-a-save)) |
 | Finished | 48 hours, by default | deleted (see [Finished requests are deleted after 48 hours](#finished-requests-are-deleted-after-48-hours)) |
 
 The push is the one wait without a limit, deliberately. Once the window is committed, the commit is
 going to the remote: failing the request while the worker still retries, every 10 seconds doubling
 to 5 minutes, would report a save as failed that then lands. A worker that stops before the push
 fails the request instead. A request that waits there needs the remote fixed, not a new request.
-
-### Applying a save at once
-
-A save is in Git once it is pushed, and the cluster already runs it, so by default nothing applies
-it: the applier claim's `catchUpAfter` brings the applier's own state (a `Kustomization`'s
-`status.lastAppliedRevision`, its `GitRepository`'s artifact) level later. A request that needs that
-state at once, to publish what was applied, sets `spec.catchUp: AfterPush`. Its
-`GitTarget`'s applier is then asked to apply the branch tip right after the commit is pushed. The
-tip may hold later commits, saves pushed close together can share one apply, and an applier
-already at the tip needs none. The request reports the outcome in its `Applied` condition:
-
-| `Applied` | Reason | Means |
-| --- | --- | --- |
-| `Unknown` | `Applying` | the apply is asked for or runs |
-| `Unknown` | `Retrying` | it did not complete and is asked again; the message says why |
-| `True` | `Applied` | the applier applied a revision that holds the commit; `status.appliedRevision` names it, as the applier reported it |
-| `True` | `NothingToApply`, `NoApplierClaim`, `ApplierGone` | no apply was needed: the request pushed no commit, or the `GitTarget` names no applier claim, or stopped naming the one asked. The cluster already holds what was saved |
-| `False` | `CommitDropped` | the branch no longer holds the commit: its history was rewritten after the push. The only `False` |
-| `Unknown` | `TimedOut` | the apply did not settle within 10 minutes of `Ready`, so the request stopped following it. The commit stays pushed, and the applier may still apply it; the message says where the apply last stood, and the applier claim's status reports later applies |
-| `Unknown` | `Lost` | GitOps Reverser restarted before it learnt how the apply went |
-
-Wait for `Applied=True` for "saved and applied"; `Ready=True` stays "saved". A request follows its
-apply for 10 minutes at most: an applier that cannot catch up does not keep it open, and a request
-that ends `TimedOut` needs the applier looked at, not a new request. A finished request is deleted
-only after its `Applied` condition is settled.
 
 ### Finished requests are deleted after 48 hours
 

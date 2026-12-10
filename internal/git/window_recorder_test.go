@@ -226,7 +226,7 @@ func TestWindowRecorder_AnAttachedSaveAndItsWindowNameEachOther(t *testing.T) {
 	require.NoError(t, res.Err)
 	require.NotNil(t, res.Window)
 	assert.Equal(t, WindowName{Name: window.name, Namespace: "default"}, *res.Window)
-	assert.Equal(t, res.Commit, recorder.ended(window.name)[0].Commit)
+	assert.Equal(t, res.CommitHash(), recorder.ended(window.name)[0].Commit)
 }
 
 // A save no window reached names none.

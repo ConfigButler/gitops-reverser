@@ -145,6 +145,18 @@ var _ = Describe("Manager Remote Refresh", Label("manager", "refresh"), Ordered,
 					"re-reading the folder is free, and it is most of what an operator reads")
 		}, 2*time.Minute, 5*time.Second).Should(Succeed())
 
+		By("and both the GitBranch and the GitTarget describe the other writer's commit")
+		described, err := gitRun(repo.CheckoutDir, "log", "-1", "--pretty=%H%n%s%n%an%n%ae", movedCommit)
+		Expect(err).NotTo(HaveOccurred())
+		const lastCommit = `{.status.lastCommit.hash}{"\n"}{.status.lastCommit.message.subject}{"\n"}` +
+			`{.status.lastCommit.author.name}{"\n"}{.status.lastCommit.author.email}`
+		Eventually(func(g Gomega) {
+			g.Expect(gitTargetField(g, destName, testNs, lastCommit)).To(Equal(strings.TrimSpace(described)))
+			out, getErr := kubectlRunInNamespace(testNs, "get", "gitbranch", branchName, "-o", "jsonpath="+lastCommit)
+			g.Expect(getErr).NotTo(HaveOccurred())
+			g.Expect(strings.TrimSpace(out)).To(Equal(strings.TrimSpace(described)))
+		}, 2*time.Minute, 5*time.Second).Should(Succeed())
+
 		By("and the GitProvider says when its credential was last proved")
 		Eventually(func(g Gomega) {
 			out, err := kubectlRunInNamespace(testNs, "get", "gitprovider", providerName,

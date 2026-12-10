@@ -40,8 +40,10 @@ import (
 //     attaches. After the claim only the owner writes, so a later conflict comes from its own writes,
 //     and an outcome the worker produced is written onto the fresh object as it is.
 //
-// Every step is decided again from the object as it is stored, so the owner is structural rather than
-// "the process that wrote the status": after a restart, the owner finds its own claim and resumes.
+// The status is a report. Who created a request and which GitTarget admitted it are kept in memory
+// (CommitRequestsInFlight), never read back from the object. A save does not outlive the process that
+// claimed it either: a request that says it is claimed, and that no path of this process claimed, ends
+// Interrupted (serveUnknownClaim). One nobody claimed yet is served as any new one.
 
 // commitRequestGVR is the served resource of a CommitRequest, on whichever cluster it lives.
 func commitRequestGVR() schema.GroupVersionResource {
@@ -112,7 +114,8 @@ type commitRequestCore struct {
 	streams *commitRequestStreams
 	// ttl is how long a finished request is kept, written as its delete-after time; zero writes none.
 	ttl time.Duration
-	// inFlight remembers the requests this core attached, for the shutdown to settle; nil remembers none.
+	// inFlight remembers the requests claimed, with what each claim established. It outlives the core,
+	// and every path of the process shares it.
 	inFlight *CommitRequestsInFlight
 	// barrier holds a request back until the watch has queued every write accepted before it; nil
 	// attaches without waiting.
@@ -136,10 +139,11 @@ type commitRequestCore struct {
 func (c *commitRequestCore) serve(
 	ctx context.Context, p commitRequestPath, key types.NamespacedName,
 ) (time.Duration, error) {
+	before := c.inFlight.uidAt(p, key)
 	cr, err := p.store.get(ctx, key)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
-			c.inFlight.forget(p, key)
+			c.inFlight.forget(p, key, before)
 			c.notes.forget(p, key)
 			c.timings.forget(p, key)
 			if p.controlCluster() {
@@ -149,13 +153,13 @@ func (c *commitRequestCore) serve(
 		return 0, client.IgnoreNotFound(err)
 	}
 	if !cr.DeletionTimestamp.IsZero() {
-		c.inFlight.forget(p, key)
+		c.inFlight.forget(p, key, cr.UID)
 		c.notes.forget(p, key)
 		c.timings.forget(p, key)
 		return 0, nil
 	}
 	if commitRequestIsTerminal(cr) {
-		c.inFlight.forget(p, key)
+		c.inFlight.forget(p, key, cr.UID)
 		c.notes.forget(p, key)
 		c.timings.forget(p, key)
 		return c.serveFinished(ctx, p, cr)
@@ -203,17 +207,30 @@ func (c *commitRequestCore) serveOpen(
 	if err != nil {
 		return 0, err
 	}
-	if !found {
-		if commitRequestClaimed(cr) {
-			// Its GitTarget went away after the claim. Only a worker that holds the request can still
-			// say how it ends, and that answer is true for every observer.
-			return c.drive(ctx, p, cr, nil, nil)
-		}
+	claim, known := c.inFlight.claimOf(p, cr)
+	known = known && commitRequestClaimed(cr)
+	switch {
+	case !known && commitRequestClaimed(cr):
+		return c.serveUnknownClaim(ctx, p, cr, target, found)
+	case !found && known:
+		// Its GitTarget went away after the claim. Only a worker that holds the request can still say
+		// how it ends, and that answer is true for every observer.
+		return c.drive(ctx, p, cr, claim, nil, nil)
+	case !found:
 		return c.awaitGitTarget(ctx, p, cr, targetKey)
 	}
 	if after, served, err := c.serveFiled(ctx, p, cr, target); served {
 		return after, err
 	}
+	return c.serveOwned(ctx, p, cr, target, claim, known)
+}
+
+// serveOwned is the step of a request whose GitTarget exists, and whose claim, if it has one, is this
+// path's (known): it leaves the request to the path that owns it, or claims and drives it as its owner.
+func (c *commitRequestCore) serveOwned(
+	ctx context.Context, p commitRequestPath, cr *configbutleraiv1alpha3.CommitRequest,
+	target *configbutleraiv1alpha3.GitTarget, claim requestClaim, known bool,
+) (time.Duration, error) {
 	provider, owner, refusal, err := c.owns(ctx, p, cr, target)
 	if err != nil {
 		return 0, err
@@ -228,10 +245,41 @@ func (c *commitRequestCore) serveOpen(
 		c.timings.forget(p, client.ObjectKeyFromObject(cr))
 		return commitRequestUnownedRecheck, nil
 	}
-	if commitRequestClaimed(cr) {
-		return c.drive(ctx, p, cr, target, provider)
+	if known {
+		return c.drive(ctx, p, cr, claim, target, provider)
 	}
 	return c.claim(ctx, p, cr, target, provider)
+}
+
+// serveUnknownClaim is the step of a request whose status says it is claimed, and that this path did not
+// claim. Another path of this process may hold it. Otherwise GitOps Reverser restarted since: what the
+// claim established is gone, and so is the window, so the request ends Interrupted, and nothing in its
+// status is trusted to continue it.
+//
+// Right after a start the process before this one may still be draining: a rollout starts the new pod while
+// the old one finishes its saves and writes their outcomes. So nothing is ended until that time has passed.
+//
+// On a source cluster only the owner ends it: another GitOps Reverser may serve requests there. target is
+// meaningful only when found.
+func (c *commitRequestCore) serveUnknownClaim(
+	ctx context.Context, p commitRequestPath, cr *configbutleraiv1alpha3.CommitRequest,
+	target *configbutleraiv1alpha3.GitTarget, found bool,
+) (time.Duration, error) {
+	if c.inFlight.claimedElsewhere(p, cr) {
+		return commitRequestUnownedRecheck, nil
+	}
+	if wait := c.inFlight.predecessorMayDrain(time.Now()); wait > 0 {
+		return wait, nil
+	}
+	if !p.controlCluster() {
+		if !found {
+			return commitRequestUnownedRecheck, nil
+		}
+		if _, owner, _, err := c.owns(ctx, p, cr, target); err != nil || !owner {
+			return commitRequestUnownedRecheck, err
+		}
+	}
+	return c.decide(ctx, p, cr, commitRequestOutcome{interrupted: true}, false)
 }
 
 // gitTarget reads the GitTarget key names; found is false when there is none, or it is being deleted.
@@ -386,9 +434,9 @@ func (c *commitRequestCore) admit(
 	return true, nil, nil
 }
 
-// claim takes an unclaimed request that p owns: it checks the message and the GitTarget's grants,
-// finds the request's creator, and writes the first status, which records the author. Only once that
-// write landed is the request attached.
+// claim takes a request that p owns and has no claim on: it checks the message and the GitTarget's
+// grants, finds the request's creator, and writes the first status, which reports the author. Only once
+// that write landed is the request attached.
 func (c *commitRequestCore) claim(
 	ctx context.Context, p commitRequestPath, cr *configbutleraiv1alpha3.CommitRequest,
 	target *configbutleraiv1alpha3.GitTarget, provider *configbutleraiv1alpha3.KubeProvider,
@@ -411,17 +459,31 @@ func (c *commitRequestCore) claim(
 		return 0, err
 	}
 	if refused {
-		return c.decide(ctx, p, cr, commitRequestOutcome{authorUnresolved: true}, false)
+		return c.decide(ctx, p, cr, commitRequestOutcome{authorUnresolved: true,
+			author: requestClaim{attribution: git.AttributionUnresolved}.reported()}, false)
 	}
 	c.notes.remember(p, cr, c.awaitEarlierWrites(ctx, p, cr, target).note())
 
-	claimed, err := c.writeClaim(ctx, p, cr, author, string(target.UID))
+	claim := c.newClaim(author, target)
+	claimed, err := c.writeClaim(ctx, p, cr, claim)
 	if err != nil || !claimed {
 		return commitRequestRequeueNow, err
 	}
 	p.log.Info("CommitRequest claimed", "name", client.ObjectKeyFromObject(cr),
 		"gitTarget", client.ObjectKeyFromObject(target), "author", author.Username)
-	return c.drive(ctx, p, cr, target, provider)
+	return c.drive(ctx, p, cr, claim, target, provider)
+}
+
+// newClaim is the claim of a request author created and target admitted.
+func (c *commitRequestCore) newClaim(author git.UserInfo, target *configbutleraiv1alpha3.GitTarget) requestClaim {
+	claim := requestClaim{author: author, attribution: git.AttributionNotAttempted, gitTargetUID: string(target.UID)}
+	switch {
+	case author.Username != "":
+		claim.attribution = git.AttributionResolved
+	case c.authors != nil:
+		claim.attribution = git.AttributionUnresolved
+	}
+	return claim
 }
 
 // serveFiled takes the step of a request the operator filed for a write that carried its message, on
@@ -439,8 +501,8 @@ func (c *commitRequestCore) serveFiled(
 		// is. Until then it is neither claimed as filed nor looked up as a person's.
 		return filedSavePendingRecheck, true, nil
 	case filed:
-		if commitRequestClaimed(cr) {
-			after, err := c.drive(ctx, p, cr, target, nil)
+		if claim, known := c.inFlight.claimOf(p, cr); known && commitRequestClaimed(cr) {
+			after, err := c.drive(ctx, p, cr, claim, target, nil)
 			return after, true, err
 		}
 		after, err := c.claimFiled(ctx, p, cr, target, save)
@@ -465,14 +527,15 @@ func (c *commitRequestCore) claimFiled(
 	if err := git.ValidateLiteralCommitMessage(cr.Spec.Message); err != nil {
 		return c.decide(ctx, p, cr, commitRequestOutcome{err: err, fallbackTarget: true}, false)
 	}
-	claimed, err := c.writeClaim(ctx, p, cr, save.author, string(target.UID))
+	claim := c.newClaim(save.author, target)
+	claimed, err := c.writeClaim(ctx, p, cr, claim)
 	if err != nil || !claimed {
 		return commitRequestRequeueNow, err
 	}
 	p.log.Info("CommitRequest claimed for the write that carried its message", "name", client.ObjectKeyFromObject(cr),
 		"gitTarget", client.ObjectKeyFromObject(target), "author", save.author.Username,
 		"messageFrom", string(save.messageFrom))
-	return c.drive(ctx, p, cr, target, nil)
+	return c.drive(ctx, p, cr, claim, target, nil)
 }
 
 // creator is the request's author, found from its audit fact on the route of the GitTarget's
@@ -482,7 +545,7 @@ func (c *commitRequestCore) claimFiled(
 //
 // The lookup asks for the fact that created the request, by its uid: a later write to it, such as a
 // label patch, names who wrote that, not who asked for the save, and must not take that actor's
-// window. It is made only before the claim, and the claim records the answer.
+// window. It is made once, for the claim, which remembers the answer.
 //
 // Whether the provider has received audit facts is read after the wait, not from provider: the first
 // facts may arrive during it, and a request whose own fact is still missing then must be refused
@@ -519,16 +582,16 @@ func (c *commitRequestCore) creator(
 	), nil
 }
 
-// writeClaim writes the first status of a request: its author, the GitTarget that admitted it, and
-// Ready=Unknown. A conflict reads the request again, and the claim is written onto it only while it is
-// still unclaimed; otherwise claimed=false, and the next step decides from what is there.
+// writeClaim remembers the claim, and writes the first status of a request, its author and
+// Ready=Unknown. It remembers first, so no path ever sees a claim of this process it cannot find. A
+// conflict reads the request again, and the claim is written onto it only while its status is
+// still empty; otherwise claimed=false, and the next step decides from what is there.
 func (c *commitRequestCore) writeClaim(
-	ctx context.Context, p commitRequestPath, cr *configbutleraiv1alpha3.CommitRequest, author git.UserInfo,
-	targetUID string,
+	ctx context.Context, p commitRequestPath, cr *configbutleraiv1alpha3.CommitRequest, claim requestClaim,
 ) (bool, error) {
+	c.inFlight.remember(c, p, cr, claim)
 	for attempt := 1; ; attempt++ {
-		cr.Status.Author = commitRequestAuthor(author)
-		cr.Status.GitTargetUID = targetUID
+		cr.Status.Author = claim.reported()
 		markCommitRequestProgressing(cr, "", "")
 		c.notes.appendTo(p, cr)
 		err := p.store.updateStatus(ctx, cr)
@@ -546,26 +609,6 @@ func (c *commitRequestCore) writeClaim(
 	}
 }
 
-// commitRequestAuthor is the status.author that records user: nil when attribution named nobody.
-// The UID is left out; nothing the worker does with a request's author reads it.
-func commitRequestAuthor(user git.UserInfo) *configbutleraiv1alpha3.CommitRequestAuthor {
-	if user.Username == "" {
-		return nil
-	}
-	return &configbutleraiv1alpha3.CommitRequestAuthor{
-		Username: user.Username, Name: user.DisplayName, Email: user.Email,
-	}
-}
-
-// requestAuthorUserInfo is the identity status.author records, as ResolveAuthor returned it, so a
-// commit the request makes on its own is signed as that person's other commits are.
-func requestAuthorUserInfo(author *configbutleraiv1alpha3.CommitRequestAuthor) git.UserInfo {
-	if author == nil {
-		return git.UserInfo{}
-	}
-	return git.UserInfo{Username: author.Username, DisplayName: author.Name, Email: author.Email}
-}
-
 // reread reads cr again; same is false when it is gone or was replaced by another request of its name.
 func (c *commitRequestCore) reread(
 	ctx context.Context, p commitRequestPath, cr *configbutleraiv1alpha3.CommitRequest,
@@ -577,26 +620,22 @@ func (c *commitRequestCore) reread(
 	return fresh, fresh.UID == cr.UID, nil
 }
 
-// attachFor is the attach of a claimed request to its GitTarget's window.
-func (c *commitRequestCore) attachFor(cr *configbutleraiv1alpha3.CommitRequest) git.AttachCommitRequest {
+// attachFor is the attach of a claimed request to its GitTarget's window. Who it saves for comes from the
+// claim, never from the status.
+func (c *commitRequestCore) attachFor(
+	cr *configbutleraiv1alpha3.CommitRequest, claim requestClaim,
+) git.AttachCommitRequest {
 	window := resolveRequestWindow(cr.Spec)
-	attribution := git.AttributionNotAttempted
-	switch {
-	case cr.Status.Author != nil:
-		attribution = git.AttributionResolved
-	case c.authors != nil:
-		attribution = git.AttributionUnresolved
-	}
 	key := cr.GitTargetKey()
 	return git.AttachCommitRequest{
 		Namespace:          cr.Namespace,
 		Name:               cr.Name,
 		UID:                string(cr.UID),
-		Author:             requestAuthorUserInfo(cr.Status.Author),
-		Attribution:        attribution,
+		Author:             claim.author,
+		Attribution:        claim.attribution,
 		GitTargetName:      key.Name,
 		GitTargetNamespace: key.Namespace,
-		GitTargetUID:       cr.Status.GitTargetUID,
+		GitTargetUID:       claim.gitTargetUID,
 		ChangeKey:          cr.Spec.ChangeKey,
 		Message:            cr.Spec.Message,
 		Window:             c.filed.window(cr),
@@ -605,7 +644,6 @@ func (c *commitRequestCore) attachFor(cr *configbutleraiv1alpha3.CommitRequest) 
 		IdleTimeout:        window.idleTimeout,
 		MaxDuration:        window.maxDuration,
 		CommitEmpty:        cr.Spec.WhenNothingToCommit == configbutleraiv1alpha3.NothingToCommitCommitEmpty,
-		CatchUpNow:         cr.Spec.CatchUp == configbutleraiv1alpha3.CatchUpAfterPush,
 	}
 }
 
@@ -614,34 +652,30 @@ func (c *commitRequestCore) attachFor(cr *configbutleraiv1alpha3.CommitRequest) 
 // nil when the GitTarget is gone.
 //
 // A GitTarget with another UID than the one that admitted the request replaced it, and admitted
-// nothing: it is asked again. Its admission is recorded before anything is attached to it; its
+// nothing: it is asked again. Its admission joins the claim before anything is attached to it; its
 // refusal is written only once no worker holds the request, because the GitTarget it replaced may
 // have had the request committed.
 func (c *commitRequestCore) drive(
-	ctx context.Context, p commitRequestPath, cr *configbutleraiv1alpha3.CommitRequest,
+	ctx context.Context, p commitRequestPath, cr *configbutleraiv1alpha3.CommitRequest, claim requestClaim,
 	target *configbutleraiv1alpha3.GitTarget, provider *configbutleraiv1alpha3.KubeProvider,
 ) (time.Duration, error) {
-	// Remembered before anything reaches a worker, so whatever it decides is written at shutdown.
-	c.inFlight.track(c, p, client.ObjectKeyFromObject(cr))
-	attach := c.attachFor(cr)
-	if target != nil && string(target.UID) != cr.Status.GitTargetUID {
+	attach := c.attachFor(cr, claim)
+	if target != nil && string(target.UID) != claim.gitTargetUID {
 		admitted, refusal, err := c.admit(ctx, p, cr, target, provider)
 		if err != nil {
 			return 0, err
 		}
 		if !admitted {
-			return c.refuseOnceUnheld(ctx, p, cr, attach, refusal)
+			return c.refuseOnceUnheld(ctx, p, cr, claim, attach, refusal)
 		}
-		cr.Status.GitTargetUID = string(target.UID)
-		if err := p.store.updateStatus(ctx, cr); err != nil {
-			return commitRequestRequeueNow, ignoreConflict(err)
-		}
-		attach.GitTargetUID = cr.Status.GitTargetUID
+		claim.gitTargetUID = string(target.UID)
+		c.inFlight.remember(c, p, cr, claim)
+		attach.GitTargetUID = claim.gitTargetUID
 	}
 	if time.Since(cr.CreationTimestamp.Time) >= resolveRequestWindow(cr.Spec).resolveTimeout() {
 		// Past the bound only the withdraw is sent: an attach sent now would sit behind it on the
 		// worker's FIFO and could register the request after it was cancelled.
-		return c.withdraw(ctx, p, cr, attach)
+		return c.withdraw(ctx, p, cr, claim, attach)
 	}
 	c.timings.sending(p, cr)
 	result, resolved, err := c.finalizer.ServiceCommitRequest(ctx, attach)
@@ -650,20 +684,21 @@ func (c *commitRequestCore) drive(
 			p.log.V(1).Info("CommitRequest attach not yet serviceable; will retry",
 				"name", client.ObjectKeyFromObject(cr), "err", err.Error())
 		}
-		return c.recordPhase(ctx, p, cr, result.Phase, result.Held)
+		return c.recordPhase(ctx, p, cr, claim, result.Phase, result.Held)
 	}
 	if result.Err != nil {
 		p.log.Error(result.Err, "CommitRequest finalize failed", "name", client.ObjectKeyFromObject(cr),
 			"gitTarget", cr.GitTargetKey().String())
 	}
-	return c.decide(ctx, p, cr, commitRequestOutcome{result: result, err: result.Err}, true)
+	return c.decide(ctx, p, cr, commitRequestOutcome{result: result, err: result.Err,
+		author: claim.reported()}, true)
 }
 
 // withdraw handles a claimed request past its safety window. A request the worker holds keeps polling
 // with no bound of its own: only the worker can say how it ends. Any other request is withdrawn, and
 // fails only on the worker's answer, so a request reported failed can never be committed afterwards.
 func (c *commitRequestCore) withdraw(
-	ctx context.Context, p commitRequestPath, cr *configbutleraiv1alpha3.CommitRequest,
+	ctx context.Context, p commitRequestPath, cr *configbutleraiv1alpha3.CommitRequest, claim requestClaim,
 	attach git.AttachCommitRequest,
 ) (time.Duration, error) {
 	result, resolved, err := c.finalizer.WithdrawCommitRequest(ctx, attach)
@@ -672,11 +707,12 @@ func (c *commitRequestCore) withdraw(
 			p.log.V(1).Info("CommitRequest withdraw not yet serviceable; will retry",
 				"name", client.ObjectKeyFromObject(cr), "err", err.Error())
 		}
-		return c.recordPhase(ctx, p, cr, result.Phase, result.Held)
+		return c.recordPhase(ctx, p, cr, claim, result.Phase, result.Held)
 	}
 	if !errors.Is(result.Err, git.ErrCommitRequestWithdrawn) {
 		// The worker resolved it on its own before the withdraw: report that outcome.
-		return c.decide(ctx, p, cr, commitRequestOutcome{result: result, err: result.Err}, true)
+		return c.decide(ctx, p, cr, commitRequestOutcome{result: result, err: result.Err,
+			author: claim.reported()}, true)
 	}
 	message := resolveTimeoutMessage
 	switch {
@@ -688,7 +724,7 @@ func (c *commitRequestCore) withdraw(
 	p.log.Info("CommitRequest was not acted on within the safety window; withdrawn and failed closed",
 		"name", client.ObjectKeyFromObject(cr), "reason", message)
 	// A worker's answer carries the branch, and only then is the request's GitTarget known.
-	return c.decide(ctx, p, cr, commitRequestOutcome{err: errors.New(message),
+	return c.decide(ctx, p, cr, commitRequestOutcome{err: errors.New(message), author: claim.reported(),
 		fallbackTarget: result.Branch == ""}, true)
 }
 
@@ -696,33 +732,37 @@ func (c *commitRequestCore) withdraw(
 // hold it answers first: its outcome is reported, and a request it holds is waited for. The refusal is
 // written only once the request is withdrawn, or nothing held it.
 func (c *commitRequestCore) refuseOnceUnheld(
-	ctx context.Context, p commitRequestPath, cr *configbutleraiv1alpha3.CommitRequest,
+	ctx context.Context, p commitRequestPath, cr *configbutleraiv1alpha3.CommitRequest, claim requestClaim,
 	attach git.AttachCommitRequest, refusal error,
 ) (time.Duration, error) {
 	result, resolved, err := c.finalizer.WithdrawCommitRequest(ctx, attach)
 	if err != nil || !resolved {
-		return c.recordPhase(ctx, p, cr, result.Phase, result.Held)
+		return c.recordPhase(ctx, p, cr, claim, result.Phase, result.Held)
 	}
 	outcome := commitRequestOutcome{result: result, err: result.Err}
 	if errors.Is(result.Err, git.ErrCommitRequestWithdrawn) {
 		outcome = commitRequestOutcome{err: refusal}
 	}
+	outcome.author = claim.reported()
 	return c.decide(ctx, p, cr, outcome, true)
 }
 
 // recordPhase reports the phase the worker says the request is in, and polls again. It writes only on
-// a change; a conflict is left to the next poll, which reads the request again.
+// a change, of the phase or of an author somebody else wrote over; a conflict is left to the next poll,
+// which reads the request again.
 func (c *commitRequestCore) recordPhase(
-	ctx context.Context, p commitRequestPath, cr *configbutleraiv1alpha3.CommitRequest,
+	ctx context.Context, p commitRequestPath, cr *configbutleraiv1alpha3.CommitRequest, claim requestClaim,
 	phase git.CommitRequestPhase, held string,
 ) (time.Duration, error) {
 	poll := commitRequestPollInterval
 	if registered(phase) {
 		poll = c.registeredPoll()
 	}
-	if progressRecorded(cr, phase, held) {
+	author := claim.reported()
+	if progressRecorded(cr, phase, held) && cr.Status.Author != nil && *cr.Status.Author == *author {
 		return poll, nil
 	}
+	cr.Status.Author = author
 	markCommitRequestProgressing(cr, phase, held)
 	c.notes.appendTo(p, cr)
 	if err := p.store.updateStatus(ctx, cr); err != nil {

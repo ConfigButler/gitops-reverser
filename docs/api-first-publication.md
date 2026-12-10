@@ -315,7 +315,7 @@ the request with an error rather than leaving it to time out, so a shutdown mid-
 reported as a failure and not as silence. Either outcome is written to the request's status before
 the process exits.
 
-Use `Pushed=True` plus `status.commit` when a particular commit must exist in Git. `Ready=True` also
+Use `Pushed=True` plus `status.lastCommit` when a particular commit must exist in Git. `Ready=True` also
 covers successful outcomes with no commit. Status visibility follows the controller's polling
 cadence and Kubernetes status writes. A request the worker holds (attached to a window, or committed
 and waiting for the push) has no controller-side timeout: it ends when the worker says so, however

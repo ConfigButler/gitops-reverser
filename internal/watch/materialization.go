@@ -113,12 +113,14 @@ func (m *Manager) tearDownGitTarget(gitDest types.ResourceReference) {
 		_, hadPass := s.passes[gitDest.Key()]
 		_, hadLayout := s.layouts[gitDest.Key()]
 		_, hadBinding := s.bindings[gitDest.Key()]
-		if !hadPass && !hadLayout && !hadBinding {
+		_, hadCommit := s.lastCommits[gitDest.Key()]
+		if !hadPass && !hadLayout && !hadBinding && !hadCommit {
 			return false
 		}
 		delete(s.passes, gitDest.Key())
 		delete(s.layouts, gitDest.Key())
 		delete(s.bindings, gitDest.Key())
+		delete(s.lastCommits, gitDest.Key())
 		return true
 	})
 }

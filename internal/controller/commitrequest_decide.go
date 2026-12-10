@@ -31,12 +31,23 @@ var errGitTargetNotFound = errors.New("the GitTarget does not exist")
 const authorUnresolvedMessage = "no audit event names who created this request, though its cluster sends " +
 	"audit events: its event went missing, so it saves nothing. Save again"
 
+// interruptedMessage explains a save that GitOps Reverser's restart ended. It cannot say more: a crash
+// may have come just after the push.
+const interruptedMessage = "GitOps Reverser restarted before this save ended, and a save does not continue " +
+	"after that. Its edits are in Git or will be, possibly under a generated message: check the branch, and " +
+	"save again if the message is missing"
+
 // commitRequestOutcome is how one request ended, before it is written.
 type commitRequestOutcome struct {
 	result git.FinalizeResult
 	err    error
+	// author is who the request was established to be from, as status.author reports it; nil when it
+	// ended before that was looked up.
+	author *configbutleraiv1alpha3.AttributedAuthor
 	// authorUnresolved is a request no audit fact names on a cluster that sends them.
 	authorUnresolved bool
+	// interrupted is a request whose process restarted before it ended.
+	interrupted bool
 	// pruned is a request whose spec names no GitTarget.
 	pruned bool
 	// fallbackTarget counts the outcome under empty GitTarget labels: the GitTarget was never resolved.
@@ -50,12 +61,16 @@ func (o commitRequestOutcome) metricOutcome() string {
 		return crOutcomeFailed
 	case o.authorUnresolved:
 		return crOutcomeAuthorUnresolved
+	case o.interrupted:
+		return crOutcomeInterrupted
 	}
 	return commitRequestOutcomeValue(o.result, o.err)
 }
 
-// apply writes the outcome onto cr's conditions.
+// apply writes the outcome onto cr. It is the whole status: of what was there only the conditions are
+// kept, for their transition times.
 func (o commitRequestOutcome) apply(cr *configbutleraiv1alpha3.CommitRequest) {
+	cr.Status = configbutleraiv1alpha3.CommitRequestStatus{Conditions: cr.Status.Conditions, Author: o.author}
 	switch {
 	case o.pruned:
 		cr.Status.ObservedGeneration = cr.Generation
@@ -65,7 +80,10 @@ func (o commitRequestOutcome) apply(cr *configbutleraiv1alpha3.CommitRequest) {
 				"one cannot be repaired — delete it and create a new one.")
 	case o.authorUnresolved:
 		cr.Status.ObservedGeneration = cr.Generation
-		rejectCommitRequest(cr, crReasonAuthorUnresolved, authorUnresolvedMessage)
+		failCommitRequest(cr, crReasonAuthorUnresolved, authorUnresolvedMessage)
+	case o.interrupted:
+		cr.Status.ObservedGeneration = cr.Generation
+		failCommitRequest(cr, crReasonInterrupted, interruptedMessage)
 	default:
 		applyFinalizeResultToStatus(cr, o.result, o.err)
 	}
@@ -95,30 +113,31 @@ func (c *commitRequestCore) decide(
 	if err != nil || !written {
 		if err == nil && current != nil && commitRequestIsTerminal(current) {
 			// Another write got there first, and the request is finished all the same.
-			c.inFlight.forget(p, client.ObjectKeyFromObject(current))
+			c.inFlight.forget(p, client.ObjectKeyFromObject(current), current.UID)
 		}
 		return commitRequestRequeueNow, err
 	}
-	c.inFlight.forget(p, client.ObjectKeyFromObject(current))
+	c.inFlight.forget(p, client.ObjectKeyFromObject(current), current.UID)
 	if !afterClaim {
 		recordCommitRequestOutcome(ctx, o.metricOutcome(), target)
 	}
 	c.recordCommitRequestTiming(ctx, p, cr, o)
 	c.stampDeleteAfter(ctx, p, current)
 	readyReason, readyMessage := commitRequestReadyReason(current)
+	author := ""
+	if current.Status.Author != nil {
+		author = current.Status.Author.Username
+	}
 	p.log.Info("CommitRequest finalized",
 		"name", client.ObjectKeyFromObject(current),
 		"ready", commitRequestConditionStatus(current, ConditionTypeReady),
 		"reason", readyReason,
 		"message", readyMessage,
-		"author", requestAuthorUserInfo(current.Status.Author).Username,
+		"author", author,
 		"branch", current.Status.Branch,
-		"commit", current.Status.Commit,
+		"commit", commitRequestHash(current),
 		"gitTarget", current.GitTargetKey().String(),
 		"age", time.Since(current.CreationTimestamp.Time).String())
-	if followsApply(current) {
-		return commitRequestPollInterval, nil
-	}
 	return c.expireFinished(ctx, p, current)
 }
 
@@ -159,12 +178,12 @@ func (c *commitRequestCore) writeOutcome(
 	}
 }
 
-// serveFinished is the step of a request whose save ended: following the apply it asked for, and then
-// its retention, both only on a path that keeps the request.
+// serveFinished is the step of a request whose save ended: its retention, only on a path that keeps the
+// request.
 func (c *commitRequestCore) serveFinished(
 	ctx context.Context, p commitRequestPath, cr *configbutleraiv1alpha3.CommitRequest,
 ) (time.Duration, error) {
-	if !followsApply(cr) && !expires(p, cr) {
+	if !expires(p, cr) {
 		return 0, nil
 	}
 	keeps, err := c.keeps(ctx, p, cr)
@@ -174,14 +193,11 @@ func (c *commitRequestCore) serveFinished(
 	if !keeps {
 		return commitRequestUnownedRecheck, nil
 	}
-	if followsApply(cr) {
-		return c.followApply(ctx, p, cr)
-	}
 	return c.expireFinished(ctx, p, cr)
 }
 
-// keeps decides whether path p keeps a finished request: follows its apply and deletes it once its
-// delete-after time has passed. That is the owner, or the path that refused the request because no path
+// keeps decides whether path p keeps a finished request: deletes it once its delete-after time has
+// passed. That is the owner, or the path that refused the request because no path
 // serves its GitTarget. A request whose GitTarget is gone, or that names none, has no owner left, and
 // what is asked of it is true for every observer, so any path keeps it.
 //

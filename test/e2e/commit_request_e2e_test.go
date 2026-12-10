@@ -101,7 +101,7 @@ var _ = Describe("Save Request", Label("commit-request", "audit-consumer"), Orde
 			headSHA, shaErr := gitRun(repo.CheckoutDir, "rev-parse", "HEAD")
 			g.Expect(shaErr).NotTo(HaveOccurred())
 			g.Expect(strings.TrimSpace(headSHA)).To(Equal(reportedSHA),
-				"status.commit should match the commit on the branch\n%s",
+				"status.lastCommit should match the commit on the branch\n%s",
 				recentCommitDiagnostics(repo.CheckoutDir, basePath))
 
 			// Exactly one new commit: this is the first commit on a fresh
@@ -129,6 +129,19 @@ var _ = Describe("Save Request", Label("commit-request", "audit-consumer"), Orde
 				"the request's own maxDuration closed the window it attached to")
 			g.Expect(window.objectNames()).To(ContainElement(deployName))
 		}, time.Minute, 2*time.Second).Should(Succeed())
+
+		By("verifying the CommitRequest describes the commit as Git holds it")
+		described, err := gitRun(repo.CheckoutDir, "log", "-1", "--pretty=%H%n%s%n%an%n%ae")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(commitRequestField(Default, testNs, commitRequestName,
+			`{.status.lastCommit.hash}{"\n"}{.status.lastCommit.message.subject}{"\n"}`+
+				`{.status.lastCommit.author.name}{"\n"}{.status.lastCommit.author.email}`)).
+			To(Equal(strings.TrimSpace(described)))
+
+		By("verifying the GitTarget names it as the last commit that reached its folder")
+		Eventually(func(g Gomega) {
+			g.Expect(gitTargetField(g, gitTargetName, testNs, "{.status.lastCommit.hash}")).To(Equal(reportedSHA))
+		}, 30*time.Second, time.Second).Should(Succeed())
 
 		if !configuredAuthorModeEnabled() {
 			// The round trip admission used to stand in for: the request's author comes from its own
@@ -416,7 +429,7 @@ var _ = Describe("Save Request Bundle (UC2)", Label("commit-request", "audit-con
 			headSHA, shaErr := gitRun(repo.CheckoutDir, "rev-parse", "HEAD")
 			g.Expect(shaErr).NotTo(HaveOccurred())
 			g.Expect(strings.TrimSpace(headSHA)).To(Equal(reportedSHA),
-				"status.commit should match the single bundle commit\n%s",
+				"status.lastCommit should match the single bundle commit\n%s",
 				recentCommitDiagnostics(repo.CheckoutDir, basePath))
 
 			for _, name := range deployNames {
@@ -827,7 +840,7 @@ const commitRequestReasonCommitted = "Committed"
 // Ready=True alone cannot answer that, and reading it as "it committed" is how this suite went
 // blind. A benign rejection — no window collected in the grace, a foreign author's window, a
 // change already present on the remote — is deliberately Ready=True with Pushed=False and an
-// empty status.commit, so that kstatus reads Current rather than Failed (see rejectCommitRequest).
+// empty status.lastCommit, so that kstatus reads Current rather than Failed (see rejectCommitRequest).
 // A spec asserting Ready=True therefore PASSES on a request that committed nothing, then fails
 // seconds later on the empty sha with "<string>: not to be empty" and no reason attached.
 type commitRequestOutcome struct {
@@ -864,7 +877,7 @@ func readCommitRequestOutcome(g Gomega, namespace, name string) commitRequestOut
 		Message: commitRequestField(g, namespace, name, readyPath+`.message}`),
 		Stalled: commitRequestCondition(g, namespace, name, "Stalled"),
 		Pushed:  commitRequestCondition(g, namespace, name, "Pushed"),
-		Commit:  commitRequestField(g, namespace, name, "{.status.commit}"),
+		Commit:  commitRequestField(g, namespace, name, "{.status.lastCommit.hash}"),
 		Branch:  commitRequestField(g, namespace, name, "{.status.branch}"),
 	}
 }
@@ -889,7 +902,7 @@ func expectCommitRequestCommitted(g Gomega, namespace, name, diagnostics string)
 		"Ready=True must mean a commit, not a benign rejection\n%s\n%s", outcome, diagnostics)
 	g.Expect(outcome.Pushed).To(Equal("True"),
 		"a committed CommitRequest must report Pushed=True\n%s", outcome)
-	g.Expect(outcome.Commit).NotTo(BeEmpty(), "a committed CommitRequest must report status.commit\n%s", outcome)
+	g.Expect(outcome.Commit).NotTo(BeEmpty(), "a committed CommitRequest must report status.lastCommit\n%s", outcome)
 	return outcome.Commit
 }
 

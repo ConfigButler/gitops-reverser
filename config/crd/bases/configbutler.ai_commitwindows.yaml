@@ -118,8 +118,8 @@ spec:
                     type: string
                   username:
                     description: |-
-                      Username is the Kubernetes username of the writes' author. Empty when
-                      no audit event named one.
+                      Username is the Kubernetes username of the author. Omitted when no audit
+                      event named one.
                     type: string
                 required:
                 - attribution
@@ -183,8 +183,9 @@ spec:
                   Co-authored-by trailer, at most seven. Omitted when status.author made
                   every write.
                 items:
-                  description: CommitWindowAuthor is who made the writes a window
-                    collects.
+                  description: |-
+                    AttributedAuthor is who did something, and how that was established. It
+                    informs a reader: GitOps Reverser decides nothing from it.
                   properties:
                     attribution:
                       description: |-
@@ -200,8 +201,8 @@ spec:
                       type: string
                     username:
                       description: |-
-                        Username is the Kubernetes username of the writes' author. Empty when
-                        no audit event named one.
+                        Username is the Kubernetes username of the author. Omitted when no audit
+                        event named one.
                       type: string
                   required:
                   - attribution

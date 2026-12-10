@@ -7,6 +7,69 @@ guidance that the changelog's breaking-change entries link to.
 We are pre-1.0, so breaking changes bump the **minor** version (release-please is configured with
 `bump-minor-pre-major`) rather than the major. Read the relevant entry before upgrading across it.
 
+## `CommitRequest.status` describes the commit, and is no longer trusted
+
+`status.lastCommit` replaces `status.commit` on a `CommitRequest`. It is the commit the request made, as
+Git holds it, where `status.commit` was the hash alone:
+
+```yaml
+status:
+  author:
+    username: oidc:alice
+    attribution: Resolved
+  lastCommit:
+    hash: 4a183373e097305619a1f2091f719bf5bda4ef5e
+    message:
+      subject: "Raise the log level"
+    author:
+      name: Alice Jansen
+      email: alice@example.com
+    committedAt: "2026-12-09T09:14:02Z"
+```
+
+| Was | Is |
+| --- | --- |
+| `status.commit` | `status.lastCommit.hash` |
+| `status.author.name`, `status.author.email` | `status.lastCommit.author`, for the commit's author |
+| `status.author` omitted | `status.author.attribution` says why there is no `username` |
+| `status.gitTargetUID` | gone |
+
+**Upgrade for this if anybody but you can write `commitrequests/status`.** Earlier versions read the
+request's author back from its status. Whoever could write that status, which includes every
+administrator of a source cluster that serves `CommitRequest`s, could save under another person's name,
+and past a `GitTarget` that did not admit the request. Both are now kept in memory.
+
+To upgrade:
+
+1. Let the saves in progress finish. Finished requests can stay: they are still readable, without
+   their commit.
+2. Apply this release's `commitrequest-crd.yaml` on each source cluster that serves `CommitRequest`s
+   (`spec.commitRequests` on its `KubeProvider`). It is at schema revision 7, and an older CRD rejects
+   the new `status.author`, so a request there is never claimed.
+
+## `CommitRequest.spec.catchUp` is gone
+
+`spec.catchUp`, the `Applied` condition and `status.appliedRevision` are removed. A save is finished when
+it is in Git: the cluster already runs it, and an apply right after it changed nothing there, while it
+closed other people's open commit windows and could lose their messages.
+
+Leave `catchUp` out of the requests you create; an API server that validates strictly refuses it.
+Wait for `Ready=True` with `Pushed=True` where you waited for `Applied`. To keep a `Kustomization`'s
+`status.lastAppliedRevision` level with the branch, use the `FluxClaim`'s `spec.catchUpAfter`.
+
+## A restart ends a save
+
+A `CommitRequest` that was claimed and not finished when GitOps Reverser stops no longer continues
+afterwards. It ends `Ready=False` with `Stalled=True`, reason `Interrupted`. Saves that are collecting
+their window at a graceful stop are still committed and reported, as before. No edit is lost; save again
+if the message is missing. See [A restart ends a save](configuration.md#a-restart-ends-a-save).
+
+## `AuthorUnresolved` is a failure
+
+A `CommitRequest` that no audit event names, on a cluster that sends audit events, ends `Ready=False`
+with `Stalled=True`. It was `Ready=True`, which reads as success, although the save's message is lost.
+A client that handles `Stalled=True` needs no change.
+
 ## Encrypted files are rewritten once, then survive a restart
 
 Every file the operator encrypts starts with a comment that names the live version it was written from:

@@ -61,9 +61,9 @@ func jane() *fakeAuthors {
 var janeUser = git.UserInfo{Username: "jane@example.com", DisplayName: "Jane Doe", Email: "jane.doe@example.com"}
 
 // janeStatus is status.author as the claim records janeUser.
-func janeStatus() *configv1alpha3.CommitRequestAuthor {
-	return &configv1alpha3.CommitRequestAuthor{
-		Username: "jane@example.com", Name: "Jane Doe", Email: "jane.doe@example.com",
+func janeStatus() *configv1alpha3.AttributedAuthor {
+	return &configv1alpha3.AttributedAuthor{
+		Username: "jane@example.com", Attribution: configv1alpha3.AuthorAttributionResolved,
 	}
 }
 
@@ -113,7 +113,8 @@ func mirroringTarget(provider string) *configv1alpha3.GitTarget {
 
 func committed() *fakeFinalizer {
 	return &fakeFinalizer{
-		resolved: true, result: git.FinalizeResult{Outcome: git.FinalizeCommitted, Commit: "c0ffee", Branch: "main"},
+		resolved: true,
+		result:   git.FinalizeResult{Outcome: git.FinalizeCommitted, LastCommit: madeCommit("c0ffee"), Branch: "main"},
 	}
 }
 
@@ -340,7 +341,7 @@ func TestCommitRequestCore_AConflictAfterTheOutcomeReappliesIt(t *testing.T) {
 			return c.SubResource(sub).Update(ctx, obj, opts...)
 		},
 	}
-	c := newCommitRequestClient(t, &fns, withInProgress(newCommitRequest("save")))
+	c := newCommitRequestClient(t, &fns, newCommitRequest("save"))
 	f := committed()
 	serveStep(t, &commitRequestCore{reader: c, finalizer: f}, controlPath(c), "save")
 
@@ -348,24 +349,7 @@ func TestCommitRequestCore_AConflictAfterTheOutcomeReappliesIt(t *testing.T) {
 	ready := commitRequestReady(t, c, "save")
 	require.NotNil(t, ready)
 	assert.Equal(t, crReasonCommitted, ready.Reason)
-	assert.Equal(t, "c0ffee", fetchCommitRequest(t, c, "save").Status.Commit)
-}
-
-// After a restart, the owner finds its own claim and resumes the save with the author it recorded,
-// without looking the author up again: the claim moved the resourceVersion the fact was keyed by.
-func TestCommitRequestCore_ARestartResumesAClaimedSave(t *testing.T) {
-	cr := withInProgress(newCommitRequest("save"))
-	cr.Status.Author = janeStatus()
-	c := newCommitRequestClient(t, nil, cr)
-	authors := jane()
-	f := committed()
-	serveStep(t, &commitRequestCore{reader: c, finalizer: f, authors: authors}, controlPath(c), "save")
-
-	require.Len(t, f.calls, 1)
-	assert.Equal(t, janeUser, f.calls[0].Author, "the recorded author, name and email included")
-	assert.Equal(t, git.AttributionResolved, f.calls[0].Attribution)
-	assert.Zero(t, authors.lookups(), "the recorded author is used")
-	assert.Equal(t, crReasonCommitted, commitRequestReady(t, c, "save").Reason)
+	assert.Equal(t, "c0ffee", savedCommit(t, c, "save"))
 }
 
 // A request's author comes from its own audit fact, on the route of its GitTarget's KubeProvider, and
@@ -451,8 +435,10 @@ func TestCommitRequestCore_ARequestNoFactNames(t *testing.T) {
 		assert.Empty(t, f.calls)
 		ready := commitRequestReady(t, c, "save")
 		require.NotNil(t, ready)
-		assert.Equal(t, metav1.ConditionTrue, ready.Status)
+		assert.Equal(t, metav1.ConditionFalse, ready.Status, "its message is lost: a client must not read success")
 		assert.Equal(t, crReasonAuthorUnresolved, ready.Reason)
+		got := fetchCommitRequest(t, c, "save")
+		requireCondition(t, got, ConditionTypeStalled, metav1.ConditionTrue, crReasonAuthorUnresolved)
 	})
 	t.Run("on a provider that did not", func(t *testing.T) {
 		c := newCommitRequestClient(t, nil, newCommitRequest("save"))
@@ -463,32 +449,6 @@ func TestCommitRequestCore_ARequestNoFactNames(t *testing.T) {
 		assert.Empty(t, f.calls[0].Author.Username)
 		assert.Equal(t, git.AttributionUnresolved, f.calls[0].Attribution)
 	})
-}
-
-// TestCommitRequestCore_ARefusedRequestHasNothingToApply: a request that asked to catch up and was
-// refused before any worker heard of it, as AuthorUnresolved is, settles Applied=True, NothingToApply,
-// without asking the worker, which would know nothing of it and report it lost.
-func TestCommitRequestCore_ARefusedRequestHasNothingToApply(t *testing.T) {
-	provider := &configv1alpha3.KubeProvider{
-		ObjectMeta: metav1.ObjectMeta{Name: localProvider, Namespace: "default"},
-		Spec:       configv1alpha3.KubeProviderSpec{InCluster: &configv1alpha3.KubeProviderInCluster{}},
-		Status: configv1alpha3.KubeProviderStatus{Conditions: []metav1.Condition{{
-			Type: KubeProviderConditionAuditFactsReceived, Status: metav1.ConditionTrue, Reason: "Received",
-		}}},
-	}
-	cr := newCommitRequest("save")
-	cr.Spec.CatchUp = configv1alpha3.CatchUpAfterPush
-	c := newCommitRequestClient(t, nil, cr, mirroringTarget(localProvider), provider)
-	f := committed()
-	core := &commitRequestCore{reader: c, finalizer: f, authors: &fakeAuthors{outcome: git.AttributionUnresolved}}
-	serveStep(t, core, controlPath(c), "save")
-	serveStep(t, core, controlPath(c), "save")
-
-	got := fetchCommitRequest(t, c, "save")
-	requireCondition(t, got, ConditionTypeReady, metav1.ConditionTrue, crReasonAuthorUnresolved)
-	requireCondition(t, got, ConditionTypeApplied, metav1.ConditionTrue, git.SaveApplyNothingToApply)
-	assert.Zero(t, f.applyLookups, "no worker heard of it")
-	assert.False(t, followsApply(&got), "settled")
 }
 
 // factsArriveDuringTheWait names nobody, and while it waits the provider's first audit facts arrive:

@@ -208,7 +208,7 @@ func TestWriter_RecordsAWindowFromOpenToOutcome(t *testing.T) {
 	assert.Equal(t, "main", status.Branch)
 	assert.Equal(
 		t,
-		v1alpha3.CommitWindowAuthor{Username: "jane", Attribution: v1alpha3.CommitWindowAttributionResolved},
+		v1alpha3.AttributedAuthor{Username: "jane", Attribution: v1alpha3.AuthorAttributionResolved},
 		*status.Author,
 	)
 	assert.Equal(t, "a1", status.OpenedBy.AuditID)
@@ -859,8 +859,8 @@ func TestWriter_RecordsWhoWroteInASharedWindow(t *testing.T) {
 			}
 		}
 		if shared {
-			assert.Equal(t, []v1alpha3.CommitWindowAuthor{
-				{Username: "bob", Attribution: v1alpha3.CommitWindowAttributionResolved},
+			assert.Equal(t, []v1alpha3.AttributedAuthor{
+				{Username: "bob", Attribution: v1alpha3.AuthorAttributionResolved},
 			}, status.CoAuthors)
 			assert.Equal(t, []string{"jane", "bob", "bob"}, users)
 		} else {

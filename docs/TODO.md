@@ -73,8 +73,6 @@ green in CI on PR #476.
 
 ## The gitops-api team's asks
 
-Their argument for each is in [gitops-api-open-asks.md](future/gitops-api-open-asks.md).
-
 - [x] **Keyed writes and keyed saves** (replaces #45): a change key in a write's `Audit-ID`
   (`chg-<key>.<n>`), windows keyed by it as well, `CommitRequest.spec.changeKey`,
   `CommitWindow.status.changeKey`, and a `Change` trailer.
@@ -84,6 +82,23 @@ Their argument for each is in [gitops-api-open-asks.md](future/gitops-api-open-a
 - [ ] **#34**: an e2e with an in-cluster applier and a remote source cluster, provoking one apply
   window collision.
 - [ ] **#10**: consider the namespace when placement follows siblings. Cosmetic.
+- [x] **#49: an apply closed a window whose save was already queued,** so the save lost its message.
+  An apply, and a push a Git host reports, now wait for the saves on the queue.
+- [x] **#36: `AuthorUnresolved` is a failure,** and `CommitRequest.spec.catchUp` is gone (#58).
+- [ ] **#59: `setFinalizer` rewrites a claim on every reconcile** (`internal/controller/fluxclaim_hold.go`),
+  which turns `catchUpAfter: 1m` into `1m0s` and fights whatever applies the claim. Write only when the
+  finalizer is missing, and patch the metadata alone.
+- [ ] **#58, the rest: `FluxClaim.spec.catchUpAfter` defaults to `1m`.** Decide on `0s`, as for an
+  `ArgoCDClaim`: a catch-up apply closes open windows and changes nothing on the cluster.
+- **#37** (an omitted `gitTargetRef.namespace` on a source cluster) is declined: two `KubeProvider`s may
+  connect to one cluster from two namespaces, and one request would then name two `GitTarget`s.
+- [ ] **#50: `serializeNamespace: false` counts a namespace no rule watches.** In `SourceNamespacesOf`, count
+  the `GitTarget`'s own namespace only when no rule names the `GitTarget`. Never counting it breaks two
+  overlay tests. Consequence to document: pointing the only rule at another namespace then re-points the
+  folder instead of being refused. Update `layout/model.md` and `configuration.md`.
+- [x] **#51: the last commit** in the status of a `CommitRequest`, a `GitBranch` and a `GitTarget`.
+  [last-commit.md](design/last-commit.md).
+- [ ] **#52: the last commit on each object.** [last-commit-on-objects.md](design/last-commit-on-objects.md).
 - **#28** (two instances sharing one cluster) is deferred, not open work: one instance serving many
   namespaces is the tenancy model, and the restart cost behind the ask is the durable queue's.
 
@@ -220,7 +235,7 @@ Their argument for each is in [gitops-api-open-asks.md](future/gitops-api-open-a
   none would inherit whichever container ran before it, and a `BeforeAll` runs before its own
   container's `BeforeEach`. Needs a full e2e run to verify.
 - [ ] e2e for the commit-window stack: E5 extended to the withheld-field carry; a restart of a
-  source cluster's controller with a save in flight; `catchUp: AfterPush` at shutdown. (Two and
+  source cluster's controller with a save in flight. (Two and
   three authors at once and a `path_conflict` are covered since #478.)
 - [ ] e2e Test A: a delete missed while the controller is scaled to 0; then Tests B and C.
   [e2e-coverage-gaps-and-improvements-plan.md](design/e2e-coverage-gaps-and-improvements-plan.md).

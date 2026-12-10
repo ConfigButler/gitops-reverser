@@ -14,6 +14,7 @@ import (
 	"github.com/go-git/go-git/v6/plumbing"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	v1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 )
 
@@ -88,6 +89,10 @@ func (w *BranchWorker) runPendingWrites(
 		// before it.
 		before := headOr(repo, start)
 		created, hash, source, err := w.executePendingWrite(ctx, repo, worktree, &pendingWrites[i])
+		var made *v1alpha3.LastCommit
+		if err == nil && !hash.IsZero() {
+			made, err = describeCommit(repo, hash)
+		}
 		if err != nil && skipRefused && undoRefusedWrite(repo, before, err) {
 			refusals[i] = err
 			continue
@@ -104,6 +109,7 @@ func (w *BranchWorker) runPendingWrites(
 			return commitsCreated, nil, err
 		}
 		pendingWrites[i].CommitSHA = hash
+		pendingWrites[i].lastCommit = made
 		pendingWrites[i].emptyCommitted = pendingWrites[i].mayCommitEmpty() && isEmptyCommit(repo, hash)
 		// Stamped for the same reason the hash is: publishCommitsForPush runs after the push and
 		// would otherwise recompute the source from the write, which cannot know that a

@@ -251,15 +251,17 @@ func (l *branchWorkerEventLoop) recordWindowEnded(
 	ref *windowRef, outcome v1alpha3.CommitWindowOutcome, message string,
 ) {
 	l.w.recordWindowEnded(ref, outcome, message)
-	l.filedClosed.noteEnded(ref, windowEndResult(outcome, message, ""))
+	l.filedClosed.noteEnded(ref, windowEndResult(outcome, message, nil))
 }
 
 // windowEndResult is how a request riding a window's write would have been resolved, for the outcome
 // the write ended with.
-func windowEndResult(outcome v1alpha3.CommitWindowOutcome, message, commit string) FinalizeResult {
+func windowEndResult(
+	outcome v1alpha3.CommitWindowOutcome, message string, commit *v1alpha3.LastCommit,
+) FinalizeResult {
 	switch outcome {
 	case v1alpha3.CommitWindowOutcomeCommitted:
-		return FinalizeResult{Outcome: FinalizeCommitted, Commit: commit}
+		return FinalizeResult{Outcome: FinalizeCommitted, LastCommit: commit}
 	case v1alpha3.CommitWindowOutcomeNoChange:
 		return FinalizeResult{Outcome: FinalizeAlreadyPresent}
 	case v1alpha3.CommitWindowOutcomeDropped, v1alpha3.CommitWindowOutcomeRefused,
