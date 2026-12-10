@@ -196,6 +196,10 @@ type Source struct {
 	// Path is the folder of the repository the applier applies: a Kustomization's spec.path, an
 	// Application's spec.source.path.
 	Path string
+	// Declaration is the applier's object (depgraph.DeclarationOf), from which the dependency graph
+	// draws an applier the repository does not declare. Empty when its spec does not say what it
+	// applies: its GitRepository leaves files out, or adds some.
+	Declaration string
 	// AppliedRevision is the revision the applier applied last, whoever asked for it: a
 	// Kustomization's status.lastAppliedRevision, the revision of an Application's last sync that
 	// succeeded.

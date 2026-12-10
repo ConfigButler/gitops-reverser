@@ -14,9 +14,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/yaml"
 
 	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
+	"github.com/ConfigButler/gitops-reverser/internal/depgraph"
 	itypes "github.com/ConfigButler/gitops-reverser/internal/types"
 )
 
@@ -37,6 +40,15 @@ type teamsFixture struct {
 type teamsKustomization struct {
 	name, path string
 	targets    []string
+	// undeclared leaves it out of the repository: only its cluster holds it.
+	undeclared bool
+}
+
+// manifest is the Kustomization as its cluster runs it.
+func (k teamsKustomization) manifest() string {
+	return fmt.Sprintf("apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n"+
+		"  name: %s\n  namespace: default\nspec:\n  path: %s\n  sourceRef:\n    kind: GitRepository\n"+
+		"    name: self\n    namespace: flux-system\n", k.name, k.path)
 }
 
 func teamFile(target, name string) string {
@@ -64,9 +76,9 @@ func newTeamsFixture(t *testing.T, slug string, kustomizations ...teamsKustomiza
 	fmt.Fprintf(&sync, "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: self\n"+
 		"  namespace: flux-system\nspec:\n  url: %s\n  ref:\n    branch: main\n", f.worker.repo.URL)
 	for _, k := range kustomizations {
-		fmt.Fprintf(&sync, "---\napiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n"+
-			"  name: %s\n  namespace: default\nspec:\n  path: %s\n  sourceRef:\n    kind: GitRepository\n"+
-			"    name: self\n    namespace: flux-system\n", k.name, k.path)
+		if !k.undeclared {
+			sync.WriteString("---\n" + k.manifest())
+		}
 	}
 	tf := &teamsFixture{echoFixture: f}
 	tf.pushFile("clusters/kind/sync.yaml", sync.String())
@@ -193,6 +205,72 @@ func TestIncoming_APushToOneTeamsFolderLeavesTheOtherTeamsWindowOpen(t *testing.
 	f.loop.finalizeOpenWindowWithReason(windowFinalizeReasonIdleTimeout)
 	f.loop.pushPending()
 	assert.Equal(t, echoDocument("b1", "b11"), f.onMain(teamFile("team-b", "b1")), "bob's edit is published whole")
+}
+
+// undeclaredTeams are separateTeams' Kustomizations, held by their cluster and declared nowhere in the
+// repository: a platform applies its customers' folders this way.
+var undeclaredTeams = []teamsKustomization{
+	{name: "apps-a", path: "./teams/a", targets: []string{"team-a"}, undeclared: true},
+	{name: "apps-b", path: "./teams/b", targets: []string{"team-b"}, undeclared: true},
+}
+
+// readByTheirClaims records what each team's claim read of its Kustomization, as the claim reconciler
+// does.
+func (f *teamsFixture) readByTheirClaims(kustomizations []teamsKustomization) {
+	f.t.Helper()
+	f.worker.observed = &ObservedAppliers{}
+	for _, k := range kustomizations {
+		obj := &unstructured.Unstructured{}
+		require.NoError(f.t, yaml.Unmarshal([]byte(k.manifest()), &obj.Object))
+		for _, target := range k.targets {
+			var claim configv1alpha3.FluxClaim
+			key := client.ObjectKey{Namespace: "default", Name: target + "-claim"}
+			require.NoError(f.t, f.worker.Client.Get(f.worker.ctx, key, &claim))
+			f.worker.observed.Observe(&claim, depgraph.DeclarationOf(obj), k.path)
+		}
+	}
+}
+
+// TestIncoming_APushToTheApplicationsSourceLeavesEveryWindowOpen: no team's Kustomization is declared
+// in the repository, and somebody pushes to the application's source beside the folders they apply. No
+// applier applies it, so nobody's window closes and nothing is applied. Before the claims read their
+// Kustomizations, what they apply is unknown, and the same push closes both windows.
+func TestIncoming_APushToTheApplicationsSourceLeavesEveryWindowOpen(t *testing.T) {
+	for _, read := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the claims read their appliers: %t", read), func(t *testing.T) {
+			f := newTeamsFixture(t, fmt.Sprintf("incoming-source-%t", read), undeclaredTeams...)
+			if read {
+				f.readByTheirClaims(undeclaredTeams)
+			}
+			f.write(teamEvent("team-a", "alice", "x", "x2"))
+			f.write(teamEvent("team-b", "bob", "b1", "b11"))
+
+			f.pushFile("src/main.go", "package main\n")
+			f.hint()
+
+			assert.Equal(t, read, f.windowOf("team-a") != nil, "alice's window is open")
+			assert.Equal(t, read, f.windowOf("team-b") != nil, "bob's window is open")
+			assert.Equal(t, read, len(f.requester.taken()) == 0, "nothing is applied")
+		})
+	}
+}
+
+// TestIncoming_AnUndeclaredApplierClosesOnlyTheWindowsItOverwrites is
+// TestIncoming_APushToOneTeamsFolderLeavesTheOtherTeamsWindowOpen for Kustomizations the repository
+// does not declare.
+func TestIncoming_AnUndeclaredApplierClosesOnlyTheWindowsItOverwrites(t *testing.T) {
+	f := newTeamsFixture(t, "incoming-undeclared", undeclaredTeams...)
+	f.readByTheirClaims(undeclaredTeams)
+	f.write(teamEvent("team-a", "alice", "x", "x2"))
+	f.write(teamEvent("team-b", "bob", "b1", "b11"))
+
+	f.pushFile(teamFile("team-a", "z"), echoDocument("z", "z-outside"))
+	f.hint()
+
+	assert.Nil(t, f.windowOf("team-a"), "alice's window closed for the push")
+	assert.NotNil(t, f.windowOf("team-b"), "bob's window is left open")
+	assert.Equal(t, map[string]configv1alpha3.ApplyReason{"apps-a": configv1alpha3.ApplyReasonForeignCommit},
+		appliersAsked(f.requester.taken()), "the push asks only the applier it reaches")
 }
 
 // TestIncoming_ASharedApplierClosesTheWindowOfEveryFolderItApplies: one Kustomization applies both

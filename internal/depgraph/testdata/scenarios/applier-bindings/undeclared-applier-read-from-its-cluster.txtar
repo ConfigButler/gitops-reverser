@@ -1,0 +1,60 @@
+A platform holds the Kustomization of a customer's folder in its own cluster
+The customer's repository declares no deployer, so the graph draws the Kustomization from what the
+platform's cluster runs. A commit to the application's source reaches nothing it applies. A commit
+to the folder it applies does, and its apply overwrites the object in the targetNamespace.
+-- options --
+self: https://example.org/customer.git
+applier: Kustomization tenant-x/site path=./k8s
+-- runs --
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: site
+  namespace: tenant-x
+spec:
+  path: ./k8s
+  targetNamespace: repo-site
+  sourceRef:
+    kind: GitRepository
+    name: site
+-- expect 1 --
+fallback: no
+bound: Kustomization tenant-x/site -> observed:Kustomization/tenant-x/site@k8s
+applies: Kustomization tenant-x/site k8s Applied
+applies: Kustomization tenant-x/site src NotApplied
+affected: Kustomization tenant-x/site no
+-- expect 2 --
+fallback: no
+affected: Kustomization tenant-x/site yes
+overwrites: Kustomization tenant-x/site |ConfigMap|repo-site|settings
+overwrites: Kustomization tenant-x/site doc:k8s/settings.yaml#ConfigMap/settings
+-- k8s/settings.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: settings
+data:
+  color: blue
+-- src/fixtures/kustomization.yaml --
+resources: [settings.yaml]
+-- src/fixtures/settings.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fixture
+data:
+  color: blue
+-- commit 1: src/fixtures/settings.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fixture
+data:
+  color: green
+-- commit 2: k8s/settings.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: settings
+data:
+  color: green

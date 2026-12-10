@@ -19,12 +19,13 @@ import (
 // Binding is the deployers of the tree one observed applier binds, and what they apply.
 type Binding struct {
 	// Deployers are the deployer nodes the applier binds, sorted: every instance the tree runs
-	// under its kind, namespace and name, and under its path when that was observed.
+	// under its kind, namespace and name, and under its path when that was observed. When the tree
+	// declares none, the deployer drawn from what its cluster runs (Applier.Declaration).
 	Deployers []string
 	// Applies is what they apply (AppliedBy), sorted: the applier's apply scope.
 	Applies []string
-	// Unknown says why Applies may miss something: the tree declares no deployer for the
-	// applier, or a deployer it binds carries a gap. Empty when the binding is proven.
+	// Unknown says why Applies may miss something: the tree declares no deployer for the applier and
+	// no claim read it, or a deployer it binds carries a gap. Empty when the binding is proven.
 	Unknown []Gap
 }
 
@@ -143,8 +144,8 @@ func (g *Graph) AppliesFolder(a Applier, dir string) FolderAnswer {
 	for _, dep := range binding.Deployers {
 		if contains(setOfStrings(applying), dep) {
 			answer.Verdict = FolderApplied
-			answer.Reason = fmt.Sprintf("%s %s/%s is declared at %s, and applies %s", a.Kind, a.Namespace, a.Name,
-				declarationOf(g, dep), dir)
+			answer.Reason = fmt.Sprintf("%s %s/%s %s, and applies %s", a.Kind, a.Namespace, a.Name,
+				foundAt(g, dep), dir)
 			return answer
 		}
 	}
@@ -159,9 +160,17 @@ func (g *Graph) AppliesFolder(a Applier, dir string) FolderAnswer {
 		return answer
 	}
 	answer.Verdict = FolderNotApplied
-	answer.Reason = fmt.Sprintf("%s %s/%s is declared at %s, and applies nothing under %s", a.Kind, a.Namespace,
-		a.Name, declarationOf(g, binding.Deployers[0]), dir)
+	answer.Reason = fmt.Sprintf("%s %s/%s %s, and applies nothing under %s", a.Kind, a.Namespace,
+		a.Name, foundAt(g, binding.Deployers[0]), dir)
 	return answer
+}
+
+// foundAt says where the graph has a deployer from: its declaration in the tree, or its cluster.
+func foundAt(g *Graph, dep string) string {
+	if g.observedDeployer(dep) {
+		return "is read from its cluster"
+	}
+	return "is declared at " + declarationOf(g, dep)
 }
 
 // holdsContent reports whether a folder holds a file with something to apply: a file other than a
@@ -291,6 +300,9 @@ func (g *Graph) DeployerName(dep string) string {
 	identity = strings.TrimSpace(strings.TrimPrefix(identity, ">"))
 	kindGroup, ref, _ := strings.Cut(identity, "/")
 	kind, _, _ := strings.Cut(kindGroup, ".")
+	if g.observedDeployer(dep) {
+		return fmt.Sprintf("%s %s (read from its cluster)", kind, ref)
+	}
 	return fmt.Sprintf("%s %s (declared at %s)", kind, ref, declarationOf(g, dep))
 }
 

@@ -117,6 +117,36 @@ func TestBindingOf_SaysWhetherTheClaimedApplierAppliesTheFolder(t *testing.T) {
 	}
 }
 
+// A claim created again under its old name, for another applier or in another cluster, does not inherit
+// what the one before read.
+func TestObservedAppliers_AReadingIsOfTheApplierTheClaimNamesNow(t *testing.T) {
+	var none *ObservedAppliers
+	claim := observedFluxClaim("web", bindingTestRepo, "")
+	none.Observe(claim, "{}", "")
+	none.Forget(claim.ClaimKind(), client.ObjectKeyFromObject(claim))
+	_, _, ok := none.Of(claim)
+	assert.False(t, ok, "a nil one observes nothing")
+
+	observed := &ObservedAppliers{}
+	observed.Observe(claim, "{}", "")
+	_, path, ok := observed.Of(claim)
+	require.True(t, ok)
+	assert.Equal(t, ".", path, "a Kustomization that names no path applies the whole repository")
+
+	other := claim.DeepCopy()
+	other.Spec.KustomizationRef.Name = "api"
+	_, _, ok = observed.Of(other)
+	assert.False(t, ok, "another Kustomization")
+	elsewhere := claim.DeepCopy()
+	elsewhere.Spec.KubeProviderRef.Name = "another-cluster"
+	_, _, ok = observed.Of(elsewhere)
+	assert.False(t, ok, "another cluster")
+
+	observed.Observe(claim, "", "")
+	_, _, ok = observed.Of(claim)
+	assert.False(t, ok, "a check that read nothing takes it back")
+}
+
 func TestBindingOf_SaysNothingOfAClaimObservingAnotherRepository(t *testing.T) {
 	target := applierTestTarget("web", true)
 	l, _ := applierClaimLoop(t, target, observedFluxClaim("web", "https://github.com/acme/other", "./apps/web"))

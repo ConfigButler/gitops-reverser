@@ -28,6 +28,7 @@ import (
 	configbutleraiv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 	"github.com/ConfigButler/gitops-reverser/internal/applier"
 	"github.com/ConfigButler/gitops-reverser/internal/authz"
+	"github.com/ConfigButler/gitops-reverser/internal/git"
 	"github.com/ConfigButler/gitops-reverser/internal/telemetry"
 )
 
@@ -141,6 +142,8 @@ type ApplierClaimReconciler struct {
 	Follower        OperationFollower
 	UnfollowedGrace time.Duration
 	unfollowed      unfollowedOperations
+	// Observed is where the branch workers find what a claim read of its applier. Nil records nothing.
+	Observed *git.ObservedAppliers
 	// newApplier builds the client that checks an applier of a kind; nil is applier.NewClient. A
 	// test sets it to answer the access review without a real API server.
 	newApplier func(kind string, client dynamic.Interface) applier.Client
@@ -165,6 +168,7 @@ func (r *ApplierClaimReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	if err := r.Get(ctx, req.NamespacedName, claim); err != nil {
 		if apierrors.IsNotFound(err) {
 			telemetry.ForgetResourceConditions(r.Kind, req.Namespace, req.Name)
+			r.Observed.Forget(r.Kind, req.NamespacedName)
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, err
@@ -194,6 +198,7 @@ func reconcileHeldClaim[C configbutleraiv1alpha3.ApplierClaim](
 	}
 	check := r.configuredVerdict(ctx, claim)
 	publishCheck(st, claim, check)
+	r.observe(claim, check)
 	if check.retiring(claim) {
 		return r.retire(ctx, st, claim, &check)
 	}
@@ -211,6 +216,18 @@ func publishCheck(st *reconcileStatus, claim configbutleraiv1alpha3.ApplierClaim
 	st.setValue(ApplierClaimConditionConfigured, check.configured)
 	if check.checked {
 		setClaimSource(claim, check.source)
+	}
+}
+
+// observe hands the branch workers what the check read of the applier, and takes it back once a check
+// was made that read nothing.
+func (r *ApplierClaimReconciler) observe(claim configbutleraiv1alpha3.ApplierClaim, check claimCheck) {
+	switch {
+	case !check.checked:
+	case check.source == nil:
+		r.Observed.Observe(claim, "", "")
+	default:
+		r.Observed.Observe(claim, check.source.Declaration, check.source.Path)
 	}
 }
 

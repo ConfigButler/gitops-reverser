@@ -231,6 +231,7 @@ func appliersValue(appliers []Applier) string {
 		if a.Path == "" {
 			out[i] = a.Key() + "\x01\x01" + boolValue(a.Held)
 		}
+		out[i] += "\x01" + a.Declaration
 	}
 	sort.Strings(out)
 	return joined(out)

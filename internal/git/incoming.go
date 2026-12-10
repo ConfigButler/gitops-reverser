@@ -483,7 +483,9 @@ func (w *BranchWorker) scopeInputs(ref ApplierClaimRef, applied, unsettled strin
 	if cond := meta.FindStatusCondition(*claim.StatusConditions(), claimConditionInControl); cond != nil {
 		control = string(cond.Status) + "/" + cond.Reason
 	}
+	declaration, declaredPath, _ := w.observed.Of(claim)
 	return strings.Join([]string{applied, unsettled, url, branch, strconv.FormatBool(known), appliedPath(claim),
+		declaredPath, declaration,
 		claimAppliedRevision(claim), claimAttemptedRevision(claim), control,
 		strconv.FormatBool(claim.GetDeletionTimestamp().IsZero())}, "\x00")
 }

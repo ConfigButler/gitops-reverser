@@ -12,6 +12,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/yaml"
 )
 
 // The graph is drawn by pieces and kept in persistent maps (drawing.go, pmap.go): an update shares
@@ -79,9 +81,14 @@ func TestWithOptions_IsTheGraphNewBuildsUnderThem(t *testing.T) {
 	observedElsewhere := queryOptions()
 	observedElsewhere.SelfURLs = nil
 	observedElsewhere.Appliers = observed.Appliers
+	undeclared := queryOptions()
+	undeclared.Appliers = []Applier{
+		observedKustomization(t, "by-hand", "./apps/web", ""), observedKustomization(t, "by-hand", "./apps/web", "x"),
+		observedKustomization(t, "api", "./apps/api", "declared-in-the-tree"),
+	}
 	for name, opts := range map[string]Options{
 		"targets": moved, "self URLs": unbound, "observed appliers": observed,
-		"observed appliers without self URLs": observedElsewhere,
+		"observed appliers without self URLs": observedElsewhere, "undeclared appliers": undeclared,
 	} {
 		t.Run(name, func(t *testing.T) {
 			after := g.WithOptions(opts)
@@ -93,6 +100,21 @@ func TestWithOptions_IsTheGraphNewBuildsUnderThem(t *testing.T) {
 	assert.Same(t, g, g.WithOptions(queryOptions()), "the same options change nothing")
 	assert.Empty(t, graphDiff(g.WithOptions(observed).WithOptions(before), New(files, before)),
 		"an applier no longer observed binds nothing")
+	assert.Empty(t, graphDiff(g.WithOptions(undeclared).WithOptions(before), New(files, before)),
+		"an applier drawn from its cluster leaves with the observation")
+	assert.Empty(t, graphDiff(g.WithOptions(undeclared).WithOptions(observed), New(files, observed)))
+}
+
+// observedKustomization is a held Flux Kustomization as a claim read it on its cluster.
+func observedKustomization(t *testing.T, name, path, targetNamespace string) Applier {
+	t.Helper()
+	obj := &unstructured.Unstructured{}
+	require.NoError(t, yaml.Unmarshal([]byte(queryDeployer(name, path, "")), &obj.Object))
+	if targetNamespace != "" {
+		require.NoError(t, unstructured.SetNestedField(obj.Object, targetNamespace, "spec", "targetNamespace"))
+	}
+	return Applier{Kind: "Kustomization", Namespace: "flux-system", Name: name, Path: path,
+		Declaration: DeclarationOf(obj), Held: true}
 }
 
 // A graph is read on other goroutines (the GUI queries) while the worker builds the next one from

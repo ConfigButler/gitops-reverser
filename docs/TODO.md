@@ -93,8 +93,8 @@ green in CI on PR #476.
   without a wait, and commit it as its author's. Needs a decision on splitting a resync's commit.
 - [ ] **#56, the rest: a Secret an applier wrote after its stamp is encrypted again at a restart.** Measure
   what is left with `catchUpAfter: 0s` first.
-- [ ] **#54: bind an applier the tree does not declare by the path its claim observed**
-  (`internal/depgraph/appliers.go`), so an apply or a push closes only the windows it reaches.
+- [x] **#54: an applier the repository does not declare is bound by the object its claim read,** so an
+  apply or a push closes only the windows it reaches.
 - [ ] **#53: `pkg/manifestanalyzer` takes ignore lines and returns suggested ones,** and a file over the
   read limit gets an issue kind of its own instead of `foreign-file`.
 - **#37** (an omitted `gitTargetRef.namespace` on a source cluster) is declined: two `KubeProvider`s may

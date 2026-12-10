@@ -25,6 +25,7 @@ import (
 
 	"github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 	"github.com/ConfigButler/gitops-reverser/internal/applier/fluxsim"
+	"github.com/ConfigButler/gitops-reverser/internal/depgraph"
 	"github.com/ConfigButler/gitops-reverser/internal/git"
 )
 
@@ -378,6 +379,7 @@ func TestFluxValidate_ReportsTheSource(t *testing.T) {
 	assert.Equal(t, &Source{
 		GitRepository: types.NamespacedName{Namespace: fluxSystemNS, Name: "platform"},
 		URL:           testRepoURL, Revision: testBranch, Path: "./apps", AppliedRevision: "main@sha1:" + testCommit,
+		Declaration: depgraph.DeclarationOf(ks),
 	}, got.Source)
 }
 

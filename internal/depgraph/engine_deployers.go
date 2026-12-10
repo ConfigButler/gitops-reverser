@@ -17,6 +17,7 @@ func (b *builder) updateDeployers(changed []string) {
 	b.updateTargets()
 	b.updateEntries(changed)
 	b.updateInstances()
+	b.updateObserved()
 	b.updateKept()
 }
 
@@ -308,7 +309,7 @@ func (b *builder) drawInstance(in instance) {
 		f.base = newDrawing()
 		b.cur = &instCtx{f: f, in: in, sets: map[string]string{}}
 		b.g.read(tokSpawn+in.chain, in.sig)
-		if !strings.HasPrefix(in.decl, string(KindApplied)+":") {
+		if !carriesItsObject(in.decl) {
 			in.obj = b.object(in.decl)
 			b.cur.in = in
 		}
@@ -328,6 +329,7 @@ func (b *builder) drawInstance(in instance) {
 // applies, which keep them in use, the builds and documents it covers, the override files it
 // reads.
 func (b *builder) retire(old, next *frag) {
+	b.countDeclared(old, next)
 	var before, after *frag
 	before, after = old, next
 	reqs := func(f *frag) []string {

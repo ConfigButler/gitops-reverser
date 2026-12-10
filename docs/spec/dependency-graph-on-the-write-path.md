@@ -59,6 +59,7 @@ described case is enough.
 | An object is the same object in every cluster | A key across `GitTarget`s holds the cluster (`clusterObject`) | `TestIncoming_AnEditInOneClusterLeavesAnotherClustersApplyAlone` |
 | A claim's applier is held | `Held` is `InControl` `True`, or not reported | `TestIncoming_APushOutsideTheFolderOfAnApplierItsClaimReleasedClosesItsWindow` |
 | A resync plans like a live write | One constructor sets every field a plan reads (`targetWriteBatch`) | `TestSubstitutionFence_AResyncOfASubstitutedFolderKeepsTheToken` |
+| An applier is declared in the repository it applies | One the tree does not declare is drawn from the object its claim read (`Applier.Declaration`); a declaration in the tree comes first | `TestObservedApplier_AppliesWhatItsDeclarationApplied` |
 | An applier is known by its name | An observed applier is keyed by name and path (`nodeKey`) | `applier-bindings/two-clusters-run-the-same-applier-name` |
 
 ## Tests that decide a change

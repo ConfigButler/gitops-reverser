@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 
+	"github.com/ConfigButler/gitops-reverser/internal/depgraph"
 	"github.com/ConfigButler/gitops-reverser/internal/git"
 	"github.com/ConfigButler/gitops-reverser/internal/repourl"
 )
@@ -899,6 +900,9 @@ func (f *Flux) Validate(ctx context.Context, ref types.NamespacedName) Verdict {
 	path, _, _ := unstructured.NestedString(ks.Object, "spec", "path")
 	read := &Source{GitRepository: sourceRef, URL: url, Revision: branch, Path: path,
 		AppliedRevision: statusString(ks, "lastAppliedRevision"), AttemptedRevision: fluxAttemptedRevision(ks)}
+	if !filtersFiles(source) {
+		read.Declaration = depgraph.DeclarationOf(ks)
+	}
 	if msg := sourceUnsupported(source, sourceRef); msg != "" {
 		return Verdict{Reason: ReasonUnsupportedSource, Message: msg, Source: read}
 	}
@@ -927,6 +931,17 @@ func (f *Flux) Validate(ctx context.Context, ref types.NamespacedName) Verdict {
 			kindKustomization, ref, kindGitRepository, sourceRef, branch, url),
 		Source: read,
 	}
+}
+
+// filtersFiles reports a GitRepository that serves other files than its repository holds: ones it ignores
+// are left out, and included repositories add theirs.
+func filtersFiles(source *unstructured.Unstructured) bool {
+	for _, field := range []string{"ignore", "include"} {
+		if _, found, _ := unstructured.NestedFieldNoCopy(source.Object, "spec", field); found {
+			return true
+		}
+	}
+	return false
 }
 
 // sourceUnsupported returns why a GitRepository does not follow a branch, or "" when it does. A ref
