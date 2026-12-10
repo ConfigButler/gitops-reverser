@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.61.1](https://github.com/ConfigButler/gitops-reverser/compare/v0.61.0...v0.61.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **depgraph:** a file that cannot be a manifest costs no memory ([#539](https://github.com/ConfigButler/gitops-reverser/issues/539)) ([44fde05](https://github.com/ConfigButler/gitops-reverser/commit/44fde057b4c440e2bd8910634d3866d29b3bc34e))
+* **git:** a restart does not encrypt unchanged Secrets again ([#540](https://github.com/ConfigButler/gitops-reverser/issues/540)) ([2c4aeb9](https://github.com/ConfigButler/gitops-reverser/commit/2c4aeb9f00bf1392186439aa2713041482f102a8))
+
 ## [0.61.0](https://github.com/ConfigButler/gitops-reverser/compare/v0.60.1...v0.61.0) (2026-12-09)
 
 
