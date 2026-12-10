@@ -580,6 +580,7 @@ tasks:
     sources:
       - .github/workflows/*.yml
       - .github/workflows/*.yaml
+      - .github/actionlint.yaml
     # No path arg: actionlint auto-discovers every workflow under
     # .github/workflows/, so newly added pipelines are checked automatically.
     cmds:

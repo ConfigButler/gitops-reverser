@@ -75,7 +75,9 @@ Push to main
      not yet tagged.
    - **Cut pass** (`release-please` job in `release.yml`, if tests pass): if the previous
      Release PR was merged, cut its GitHub Release (created as a *draft*, see step 4). This
-     pass uses `skip-github-pull-request`, so it does **not** open the next PR.
+     pass uses `skip-github-pull-request`, so it does **not** open the next PR. It does nothing
+     when the version in its own commit is already tagged, so you can merge the Release PR while
+     an earlier push is still in CI: the Release PR's own run, queued behind it, cuts the release.
    - **PR pass after a release** (`release-please-pr` job in `release.yml`): open the next
      Release PR **after** the release is published, so it sees the just-published release
      instead of the draft. Without this split, the run that cut a draft would open a PR
