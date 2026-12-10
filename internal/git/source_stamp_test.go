@@ -118,21 +118,25 @@ func liveSecret(uid, resourceVersion string, data map[string]any) manifestanalyz
 	}
 }
 
-func password(value string) map[string]any { return map[string]any{"password": value} }
+// Two contents of the Secret, as the API serves them: base64 of "red" and "blue".
+var (
+	redSecret  = map[string]any{"color": "cmVk"}
+	blueSecret = map[string]any{"color": "Ymx1ZQ=="}
+)
 
 func TestSourceStamp_ANewFileNamesTheVersionItWasWrittenFrom(t *testing.T) {
 	m := newStampedMirror(t)
-	require.True(t, m.resync(liveSecret("uid-1", "10", password("b25l"))))
+	require.True(t, m.resync(liveSecret("uid-1", "10", redSecret)))
 
 	first, rest, _ := strings.Cut(m.file(), "\n")
 	assert.Equal(t, "# configbutler.ai/source: uid=uid-1 resourceVersion=10", first)
 	assert.NotContains(t, rest, "configbutler.ai/source", "the stamp is a comment only, and never reaches the object")
-	assert.NotContains(t, m.file(), "b25l")
+	assert.NotContains(t, m.file(), "cmVk")
 }
 
 func TestSourceStamp_ARestartKeepsAnUnchangedSecret(t *testing.T) {
 	m := newStampedMirror(t)
-	live := liveSecret("uid-1", "10", password("b25l"))
+	live := liveSecret("uid-1", "10", redSecret)
 	require.True(t, m.resync(live))
 	written := m.file()
 
@@ -145,20 +149,20 @@ func TestSourceStamp_ARestartKeepsAnUnchangedSecret(t *testing.T) {
 }
 
 func TestSourceStamp_ARestartWritesWhatTheStampDoesNotVouchFor(t *testing.T) {
-	written := liveSecret("uid-1", "10", password("b25l"))
+	written := liveSecret("uid-1", "10", redSecret)
 	dropStamp := func(file string) string { _, rest, _ := strings.Cut(file, "\n"); return rest }
 	tests := map[string]struct {
 		edit func(string) string
 		live manifestanalyzer.DesiredResource
 	}{
-		"changed while the operator was down": {live: liveSecret("uid-1", "11", password("dHdv"))},
-		"deleted and created again":           {live: liveSecret("uid-2", "10", password("b25l"))},
+		"changed while the operator was down": {live: liveSecret("uid-1", "11", blueSecret)},
+		"deleted and created again":           {live: liveSecret("uid-2", "10", redSecret)},
 		"a longer resourceVersion that starts the same": {
-			live: liveSecret("uid-1", "101", password("dHdv"))},
+			live: liveSecret("uid-1", "101", blueSecret)},
 		"a file from before the stamp":    {edit: dropStamp, live: written},
-		"a live object without a version": {live: liveSecret("", "", password("b25l"))},
+		"a live object without a version": {live: liveSecret("", "", redSecret)},
 		"a stamp somebody moved down":     {edit: func(f string) string { return "# note\n" + f }, live: written},
-		"a stamp with no resourceVersion": {edit: emptyStamp, live: liveSecret("uid-1", "", password("b25l"))},
+		"a stamp with no resourceVersion": {edit: emptyStamp, live: liveSecret("uid-1", "", redSecret)},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -185,21 +189,21 @@ func emptyStamp(file string) string {
 // knows the content is the same; one that started since does not, and catches up once.
 func TestSourceStamp_AVersionThatMovedWithoutContent(t *testing.T) {
 	m := newStampedMirror(t)
-	require.True(t, m.resync(liveSecret("uid-1", "10", password("b25l"))))
-	assert.False(t, m.resync(liveSecret("uid-1", "11", password("b25l"))), "the process that wrote it")
+	require.True(t, m.resync(liveSecret("uid-1", "10", redSecret)))
+	assert.False(t, m.resync(liveSecret("uid-1", "11", redSecret)), "the process that wrote it")
 
 	m.restart()
-	assert.True(t, m.resync(liveSecret("uid-1", "11", password("b25l"))), "one rewrite, stamped with 11")
+	assert.True(t, m.resync(liveSecret("uid-1", "11", redSecret)), "one rewrite, stamped with 11")
 	m.restart()
-	assert.False(t, m.resync(liveSecret("uid-1", "11", password("b25l"))))
-	assert.False(t, m.resync(liveSecret("uid-1", "12", password("b25l"))),
+	assert.False(t, m.resync(liveSecret("uid-1", "11", redSecret)))
+	assert.False(t, m.resync(liveSecret("uid-1", "12", redSecret)),
 		"the process that kept the file knows its content too")
 }
 
 // `sops updatekeys` changes who can read a file and leaves the encrypted values alone. The operator
 // keeps the result, whether it is running at the time or starts afterwards.
 func TestSourceStamp_AFileRewrappedForNewRecipientsIsKept(t *testing.T) {
-	live := liveSecret("uid-1", "10", password("b25l"))
+	live := liveSecret("uid-1", "10", redSecret)
 	for name, restarts := range map[string]bool{"running": false, "after a restart": true} {
 		t.Run(name, func(t *testing.T) {
 			m := newStampedMirror(t)
@@ -220,7 +224,7 @@ func TestSourceStamp_AFileRewrappedForNewRecipientsIsKept(t *testing.T) {
 // The stamp is trusted: an encrypted value edited in Git outlives a restart, and goes at the Secret's
 // next change. A running process knows what it wrote, and puts it back as it always has.
 func TestSourceStamp_AnEncryptedValueEditedInGit(t *testing.T) {
-	live := liveSecret("uid-1", "10", password("b25l"))
+	live := liveSecret("uid-1", "10", redSecret)
 	edit := func(m *stampedMirror) string {
 		edited := strings.Replace(m.file(), "data:run1", "data:edited", 1)
 		m.editInGit(edited)
@@ -237,14 +241,14 @@ func TestSourceStamp_AnEncryptedValueEditedInGit(t *testing.T) {
 	m.restart()
 	assert.False(t, m.resync(live))
 	assert.Equal(t, edited, m.file())
-	assert.True(t, m.resync(liveSecret("uid-1", "11", password("dHdv"))))
+	assert.True(t, m.resync(liveSecret("uid-1", "11", blueSecret)))
 	assert.NotContains(t, m.file(), "edited")
 }
 
 // A target that lost its encryption says so at its next resync, also for a Secret whose file is current.
 func TestSourceStamp_ATargetWithoutEncryptionStillFails(t *testing.T) {
 	m := newStampedMirror(t)
-	live := liveSecret("uid-1", "10", password("b25l"))
+	live := liveSecret("uid-1", "10", redSecret)
 	require.True(t, m.resync(live))
 
 	m.restart()
@@ -260,7 +264,7 @@ func TestSourceStamp_ATargetWithoutEncryptionStillFails(t *testing.T) {
 func TestSourceStamp_AFileDecryptedInPlaceIsNotKept(t *testing.T) {
 	meta := ResourceMeta{UID: "uid-1", ResourceVersion: "10"}
 	encrypted := "apiVersion: v1\nkind: Secret\nsops:\n  version: 3.13.3\n"
-	decrypted := "apiVersion: v1\nkind: Secret\ndata:\n  password: b25l\n"
+	decrypted := "apiVersion: v1\nkind: Secret\ndata:\n  color: cmVk\n"
 
 	assert.True(t, stampedFrom([]byte(sourceStamp(meta)+encrypted), meta))
 	assert.False(t, stampedFrom([]byte(sourceStamp(meta)+decrypted), meta))
@@ -289,7 +293,7 @@ func TestSourceStamp_ARuleThatReadsCommentsGetsNoStamp(t *testing.T) {
 		t.Run(option, func(t *testing.T) {
 			m := newStampedMirror(t)
 			m.encryptor.sopsOptions = map[string]any{option: "config"}
-			live := liveSecret("uid-1", "10", password("b25l"))
+			live := liveSecret("uid-1", "10", redSecret)
 			require.True(t, m.resync(live))
 			assert.NotContains(t, m.file(), sourceStampPrefix)
 
