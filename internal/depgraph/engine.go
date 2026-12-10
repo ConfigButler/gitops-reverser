@@ -484,7 +484,7 @@ func (b *builder) applyTree(changes []FileChange) []string {
 		} else {
 			c.Path = p
 			before, next := b.s.files.at(p), entryOf(c, b.s.opts.Read)
-			if before.retry && next.onDemand && next.blob == before.blob {
+			if before.retry && next.blob == before.blob {
 				next.tries = before.tries + 1
 				next.sum = fmt.Sprintf("%s\x00%d", next.sum, next.tries)
 			}
@@ -535,7 +535,8 @@ func (b *builder) updateFiles(changed []string) {
 		b.replaceFile(p, old, next)
 		if next != nil && len(next.docs) == 0 && entry.blob != "" && len(entry.content) > maxIdleBytes &&
 			!isKustomizationFile(p) {
-			b.s.files = b.s.files.set(p, fileEntry{sum: entry.sum, blob: entry.blob, onDemand: true})
+			entry.content, entry.onDemand = nil, true
+			b.s.files = b.s.files.set(p, entry)
 		}
 	}
 }

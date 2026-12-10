@@ -22,8 +22,10 @@ import (
 type blobStore struct {
 	blobs map[string][]byte
 	read  []string
-	// failing is a content whose read fails, as one from a disk that is gone does.
+	// failing is a content whose read fails, as one from a disk that is gone does, once it was read
+	// passes times.
 	failing string
+	passes  int
 }
 
 func newBlobStore() *blobStore { return &blobStore{blobs: map[string][]byte{}} }
@@ -41,7 +43,10 @@ func (s *blobStore) reader(blob string, limit int64) ([]byte, error) {
 		return nil, errors.New("no such blob")
 	}
 	if s.failing != "" && string(content) == s.failing {
-		return nil, errors.New("input/output error")
+		if s.passes == 0 {
+			return nil, errors.New("input/output error")
+		}
+		s.passes--
 	}
 	if size := int64(len(content)); size > limit {
 		return nil, &manifestanalyzer.FileTooLargeError{Size: size, Limit: limit}
@@ -290,6 +295,56 @@ func TestGraphOfBlobs_AFailedReadIsTriedAgain(t *testing.T) {
 			assert.Same(t, read, read.Apply(again), "once read, the blob it holds is no change")
 		})
 	}
+}
+
+// A caller that names the blob again may give its content with it. The read is then not needed, and what
+// was drawn without the content is drawn again all the same.
+func TestGraphOfBlobs_AFailedReadIsTriedAgainWithTheContentGiven(t *testing.T) {
+	store := newBlobStore()
+	store.failing = webPatch
+	g := store.graph(coverageFiles(webTree()), Options{})
+	require.Error(t, g.Render("app").Err)
+
+	given := []FileChange{{Path: "app/color.patch", Blob: store.blob([]byte(webPatch)), Content: []byte(webPatch)}}
+	read := g.Apply(given)
+	assert.False(t, read.Unread("app/color.patch"))
+	assert.Empty(t, graphDiff(read, New(coverageFiles(webTree()), Options{})))
+}
+
+// The graph lets go of a large values file once it knows the file declares no object, and reads it again
+// to look for image policy markers. When that read fails, whether the policy writes the file is unknown,
+// and a gap says so until the file reads again.
+func TestGraphOfBlobs_AValuesFileThatStopsReadingLeavesItsMarkersUnknown(t *testing.T) {
+	values := "tag: v1 # {\"$imagepolicy\": \"flux-system:web\"}\npadding: " + strings.Repeat("x", maxIdleBytes) + "\n"
+	tree := map[string]string{
+		"chart/values.yaml": values,
+		"images.yaml": "apiVersion: image.toolkit.fluxcd.io/v1beta2\nkind: ImagePolicy\nmetadata:\n  name: web\n" +
+			"  namespace: flux-system\nspec:\n  imageRepositoryRef:\n    name: web\n---\n" +
+			"apiVersion: image.toolkit.fluxcd.io/v1beta2\nkind: ImageUpdateAutomation\nmetadata:\n  name: all\n" +
+			"  namespace: flux-system\nspec:\n  update:\n    path: ./chart\n",
+	}
+	const unread = "chart/values.yaml: its content could not be read"
+	intact := New(coverageFiles(tree), Options{})
+	assert.NotContains(t, fmt.Sprint(intact.Gaps()), unread)
+
+	store := newBlobStore()
+	store.failing, store.passes = values, 1
+	g := store.graph(coverageFiles(tree), Options{})
+	assert.Equal(
+		t,
+		2,
+		strings.Count(fmt.Sprint(g.Gaps()), unread),
+		"the policy and the automation both look: %v",
+		g.Gaps(),
+	)
+	require.True(t, g.Unread("chart/values.yaml"))
+
+	store.failing = ""
+	read := g.Apply([]FileChange{{Path: "chart/values.yaml", Blob: store.blob([]byte(values))}})
+	assert.False(t, read.Unread("chart/values.yaml"))
+	assert.Empty(t, graphDiff(read, intact))
+	assert.NotEqual(t, g.st.files.at("chart/values.yaml").sum, read.st.files.at("chart/values.yaml").sum,
+		"what read the file before is drawn again")
 }
 
 // A chart's template the graph cannot read may read cluster state: a gap says so.

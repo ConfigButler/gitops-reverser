@@ -1421,17 +1421,21 @@ func (b *builder) fluxImage(d sourceDoc) {
 		dep := b.docDeployer(d)
 		dir := strings.TrimPrefix(path.Clean(nestedStr(spec, "update", "path")), "/")
 		for _, p := range b.filesUnder(dir) {
-			if isYAMLPath(p) && len(b.imageMarkers(p)) > 0 {
+			if isYAMLPath(p) && len(b.imageMarkers(dep, p)) > 0 {
 				b.g.edge(dep, b.g.node(KindFile, p), EdgeWrites, "spec.update.path "+dir)
 			}
 		}
 	}
 }
 
-// imageMarkers are the image policy markers of a file. One that cannot be read has none: it carries a
-// gap of its own, or is read again (retryFailedReads).
-func (b *builder) imageMarkers(p string) [][][]byte {
-	content, _ := b.bytesOf(p)
+// imageMarkers are the image policy markers of a file, which node looks for. One that cannot be read has
+// none that are known: the file carries the gap when it was not read at all, and node when only this
+// read failed.
+func (b *builder) imageMarkers(node, p string) [][][]byte {
+	content, err := b.bytesOf(p)
+	if err != nil && b.s.files.at(p).unread == nil {
+		b.g.gapf(node, "%s: "+unreadableContent+": %v", p, err)
+	}
 	return imagePolicyMarker.FindAllSubmatch(content, -1)
 }
 
@@ -1444,7 +1448,7 @@ func (b *builder) imagePolicy(d sourceDoc, spec map[string]any, ns string) {
 		if !isYAMLPath(p) {
 			continue
 		}
-		for _, m := range b.imageMarkers(p) {
+		for _, m := range b.imageMarkers(d.id, p) {
 			if string(m[1]) == key || strings.HasPrefix(string(m[1]), key+":") {
 				b.g.edge(d.id, b.g.node(KindFile, p), EdgeSupplies, "$imagepolicy "+string(m[1]))
 			}

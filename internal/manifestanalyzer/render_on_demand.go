@@ -82,14 +82,16 @@ type onDemandFS struct {
 }
 
 // build runs kustomize over dir of the filesystem seen through fSys, which is f or wraps it. Kustomize
-// reports a base whose kustomization it cannot read as one that has none, so a failed build carries
-// the read that failed when its own error does not.
+// reports a base whose kustomization it cannot read as one that has none, or builds it from a second
+// kustomization file beside it. So a read that failed fails the build, and the build's error carries it.
 func (f *onDemandFS) build(fSys filesys.FileSystem, dir string) (resmap.ResMap, error) {
 	f.failure = nil
 	resMap, err := build(fSys, path.Join(renderMountPoint, dir))
 	switch {
-	case err == nil:
+	case err == nil && f.failure == nil:
 		return resMap, nil
+	case err == nil:
+		return nil, fmt.Errorf("kustomize build: %w", f.failure)
 	case f.failure != nil && !strings.Contains(err.Error(), f.failure.Error()):
 		return nil, fmt.Errorf("kustomize build: %w: %w", f.failure, err)
 	}
@@ -111,14 +113,15 @@ func (f *onDemandFS) refuseUnreadRoot(dir string) error {
 		if !isKustomizationFile(p) || slashDir(p) != dir {
 			continue
 		}
-		if _, err := f.ReadFile(path.Join(renderMountPoint, p)); err != nil {
-			return err
-		}
-		return fmt.Errorf("%s could not be read when the tree was", p)
+		_, err := f.ReadFile(path.Join(renderMountPoint, p))
+		return err
 	}
 	return nil
 }
 
+// ReadFile reads a file that is only named through read. A kustomization is named only when it could
+// not be read as the tree was, so what it declares was never checked (refuseBeforeBuild): it stays
+// unread until an update gives its content, or a base that reads again could fetch over the network.
 func (f *onDemandFS) ReadFile(p string) ([]byte, error) {
 	r := rel(p)
 	blob, named := f.blobs[r]
@@ -126,6 +129,9 @@ func (f *onDemandFS) ReadFile(p string) ([]byte, error) {
 		return f.FileSystem.ReadFile(p)
 	}
 	content, err := f.read(r, blob)
+	if err == nil && isKustomizationFile(r) {
+		err = errors.New("it could not be read when the tree was")
+	}
 	if err != nil {
 		err = fmt.Errorf("read %s: %w", r, err)
 		if f.failure == nil {
