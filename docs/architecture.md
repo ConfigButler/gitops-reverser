@@ -1816,8 +1816,9 @@ to one core, which takes one step at a time, each decided again from the object 
    author state and GitTarget match, first come first served, and replaces the window's timers with the
    request's own, so time spent waiting never shortens the collection. It **never finalizes another
    author's window**; a window carries at most one request. The author and the admitting `GitTarget`
-   are kept in memory and never read back from the status, so after a restart the owner repeats
-   step 2. The owner reports the phase the worker reports: `WaitingForWindow`, `CollectingWindow`, `WaitingForPush`.
+   are kept in memory and never read back from the status, so a restart ends the save
+   (`Interrupted`). The owner reports the phase the worker reports: `WaitingForWindow`,
+   `CollectingWindow`, `WaitingForPush`.
 4. The window finalizes when the request's timers close it (or when it closes for any other reason).
    If a finalize closes an open window, the worker always schedules a push, so a window closed by an
    otherwise no-op resync is not stranded.

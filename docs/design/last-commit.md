@@ -66,6 +66,7 @@ reaches.
 **What this gives up,** in exchange for no extra fetch:
 
 - The first tip the worker sees is where it starts. A commit pushed while it was down is missed.
+- It is what was observed, not a query of the history: for the exact last change of a file, ask Git.
 - The checkout is fetched with depth 1, so of several commits somebody else pushed at once it holds
   the last alone. That one is named for everything they changed.
 
@@ -124,37 +125,29 @@ sign as another.
 ### The rule: nothing is decided from what the status says about a person or a commit
 
 **The author lives in memory, by the request's UID,** from the claim until the request ends, with name
-and email, and with the UID of the `GitTarget` that admitted it. The controller already remembers every
-request it has in flight, so this adds two facts to an existing record.
+and email, and with the UID of the `GitTarget` that admitted it. It is part of the record the controller
+keeps of every request in flight.
 
-**After a restart it asks again.** A request that says it is claimed, and that this process does not know,
-goes through the same two checks as a new one:
-
-1. **The grant,** which reads the `GitTarget` as it is now.
-2. **The author,** from the audit fact of the request's own creation. That lookup uses the request's UID,
-   so later writes to the request do not disturb it.
+**A restart ends the save.** That memory is gone then, and so is the window. A request that says it is
+claimed, and that this process did not claim, ends `Interrupted`. Whether the process restarted or
+somebody wrote that status makes no difference: neither is continued.
 
 | Situation | Before | Now |
 | --- | --- | --- |
 | No restart | Author from status | Author from memory |
-| Restart within ten minutes | Author from status | Author from the audit fact, name and email included |
-| Longer, or facts kept in memory only | Author from status | `AuthorUnresolved`, nothing saved |
-| Attribution off | Nobody, or whoever the status names | Nobody |
-| Status filled in by somebody else | Believed | Ignored, and overwritten with the truth |
-
-Little is lost in the third row. Redis keeps facts for ten minutes, and a restart also ends the open
-windows, so a resumed request usually has no window left to save.
+| A graceful stop, the save collecting its window | Committed and reported | The same |
+| A restart otherwise | Resumed with the author from status, usually without a window left to save | `Interrupted` |
+| Status filled in before the claim | Believed | `Interrupted` |
+| Status written over during the save | Believed | Ignored, and overwritten with the truth |
 
 **`lastCommit` follows the same rule.** Somebody who can write the status can still put a false commit in
 it, as in any Kubernetes status, but it saves nothing and signs nothing, and the request's own outcome
 writes over it.
 
-**Requests GitOps Reverser files itself,** for a write that carried its message, need one extra rule. Their
-creation fact names the operator, not the author. After a restart the operator no longer knows whose
-write it was, so such a request ends without saving and points to its `CommitWindow`, which says how
-that write ended. It is recognized by its `configbutler.ai/message-from` annotation. That proves
-nothing, so it may only end a request, never save one: a person who set it on their own request gets
-no save across a restart.
+**Considered and dropped:** looking the author up again after a restart, from the audit fact of the
+request's creation. It worked, within the time Redis keeps facts. But a resumed save rarely has a window
+left, and it needed its own rules: for a fact that had expired, for a `GitTarget` that had gone, and for
+the saves GitOps Reverser files itself, whose creation fact names the operator.
 
 **Considered and dropped:** signing the status, so the controller can recognize its own. It needs a key
 to manage, and still leaves the decision in an object others can write.

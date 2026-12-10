@@ -1,7 +1,7 @@
 # The last commit, on each object
 
-> **design**: a problem statement and a direction (2026-12-10). Only the part that keeps the annotation
-> out of Git is built, in #543. Ask #52 of the gitops-api team. The version for a whole folder is
+> **design**: a problem statement and a direction (2026-12-10). Nothing is built here; #543
+> keeps the annotation out of Git. Ask #52 of the gitops-api team. The version for a whole folder is
 > [its own page](last-commit.md), and does not wait for this one. Index: [`../INDEX.md`](../INDEX.md)
 
 ## Short answer
@@ -73,10 +73,11 @@ Git is the `GitTarget`'s `status.lastCommit`.
 
 ## Keep it out of Git
 
-**Built in #543.** The key is on the exact-match list in `isOperationalAnnotation`
-([`sanitize/types.go`](../../internal/sanitize/types.go)), next to `argocd.argoproj.io/tracking-id`. A
+**#543 does this, and has to be merged and released before a client stamps.** It puts the key on the
+exact-match list in `isOperationalAnnotation` ([`sanitize/types.go`](../../internal/sanitize/types.go)),
+next to `argocd.argoproj.io/tracking-id`. A
 write that changes only this annotation is dropped as "no desired state changed", like a status update:
-no commit, and nobody's open window is closed. So once that is released, a client can stamp.
+no commit, and nobody's open window is closed.
 
 The annotation could not live in Git anyway. A commit cannot contain its own hash, and a second commit
 that adds it becomes the file's last commit.
@@ -120,9 +121,10 @@ A spike in a repository of its own, for Flux and plain manifests only. It should
   applier. That needs a test here before we recommend the pair.
 - What rendering backward costs on a real kustomize repository, before promising kustomize at all.
 
-**What a client can do today.** For commits GitOps Reverser made, no history is needed: a `CommitWindow`
-lists its `objects` and its `commit` for 48 hours. That is exact, kustomize or not, and covers "somebody
-just changed this" in an editor. It does not cover pushes from outside.
+**What a client can do today.** For "somebody just changed this" in an editor, no history is needed: a
+`CommitWindow` lists the `objects` written in it and its `commit`, for 48 hours by default. It lists
+collected writes, not what the commit changed: an object changed and changed back is listed too, and a
+long list is cut (`status.truncated`). It does not cover pushes from outside.
 
 ## Decisions for you
 

@@ -691,9 +691,7 @@ func TestCommitRequestReconcile_ObjectDeletedIsBenign(t *testing.T) {
 }
 
 func TestCommitRequestReconcile_TerminalWriteRetriesOnConflict(t *testing.T) {
-	// Already in-progress: this models a post-restart redelivery, so the only
-	// status write is the terminal one — the write the conflict hits.
-	cr := withInProgress(newCommitRequest("save-retry"))
+	cr := newCommitRequest("save-retry")
 
 	conflicts := 1
 	fns := interceptor.Funcs{
@@ -704,7 +702,7 @@ func TestCommitRequestReconcile_TerminalWriteRetriesOnConflict(t *testing.T) {
 			obj client.Object,
 			opts ...client.SubResourceUpdateOption,
 		) error {
-			if conflicts > 0 {
+			if cr, ok := obj.(*configv1alpha3.CommitRequest); ok && conflicts > 0 && commitRequestIsTerminal(cr) {
 				conflicts--
 				return apierrors.NewConflict(
 					schema.GroupResource{Group: "configbutler.ai", Resource: "commitrequests"},

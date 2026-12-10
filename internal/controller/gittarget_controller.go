@@ -313,7 +313,7 @@ func (r *GitTargetReconciler) publishAheadOfGates(
 ) {
 	layout, scanned := r.observeLayout(target)
 	publishLayout(st, target, layout, scanned)
-	r.publishLastCommit(target)
+	r.publishLastCommit(target, dest)
 	// The GitBranch labels join git_pushes_total, which the worker labels with the GitBranch it
 	// writes for. They come from spec.gitBranchRef alone, so a GitBranch that does not exist yet is
 	// still named.

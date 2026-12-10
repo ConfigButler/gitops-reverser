@@ -29,8 +29,13 @@ var errGitTargetNotFound = errors.New("the GitTarget does not exist")
 // authorUnresolvedMessage explains a request whose own audit event went missing on a cluster that sends
 // them.
 const authorUnresolvedMessage = "no audit event names who created this request, though its cluster sends " +
-	"audit events: its event went missing, or was too old to look up after a restart, so it saves nothing. " +
-	"Save again"
+	"audit events: its event went missing, so it saves nothing. Save again"
+
+// interruptedMessage explains a save that GitOps Reverser's restart ended. It cannot say more: a crash
+// may have come just after the push.
+const interruptedMessage = "GitOps Reverser restarted before this save ended, and a save does not continue " +
+	"after that. Its edits are in Git or will be, possibly under a generated message: check the branch, and " +
+	"save again if the message is missing"
 
 // commitRequestOutcome is how one request ended, before it is written.
 type commitRequestOutcome struct {
@@ -41,6 +46,8 @@ type commitRequestOutcome struct {
 	author *configbutleraiv1alpha3.AttributedAuthor
 	// authorUnresolved is a request no audit fact names on a cluster that sends them.
 	authorUnresolved bool
+	// interrupted is a request whose process restarted before it ended.
+	interrupted bool
 	// pruned is a request whose spec names no GitTarget.
 	pruned bool
 	// fallbackTarget counts the outcome under empty GitTarget labels: the GitTarget was never resolved.
@@ -54,6 +61,8 @@ func (o commitRequestOutcome) metricOutcome() string {
 		return crOutcomeFailed
 	case o.authorUnresolved:
 		return crOutcomeAuthorUnresolved
+	case o.interrupted:
+		return crOutcomeInterrupted
 	}
 	return commitRequestOutcomeValue(o.result, o.err)
 }
@@ -72,6 +81,9 @@ func (o commitRequestOutcome) apply(cr *configbutleraiv1alpha3.CommitRequest) {
 	case o.authorUnresolved:
 		cr.Status.ObservedGeneration = cr.Generation
 		failCommitRequest(cr, crReasonAuthorUnresolved, authorUnresolvedMessage)
+	case o.interrupted:
+		cr.Status.ObservedGeneration = cr.Generation
+		failCommitRequest(cr, crReasonInterrupted, interruptedMessage)
 	default:
 		applyFinalizeResultToStatus(cr, o.result, o.err)
 	}
@@ -101,13 +113,11 @@ func (c *commitRequestCore) decide(
 	if err != nil || !written {
 		if err == nil && current != nil && commitRequestIsTerminal(current) {
 			// Another write got there first, and the request is finished all the same.
-			c.inFlight.forget(p, client.ObjectKeyFromObject(current))
-			c.claims.drop(p, current)
+			c.inFlight.forget(p, client.ObjectKeyFromObject(current), current.UID)
 		}
 		return commitRequestRequeueNow, err
 	}
-	c.inFlight.forget(p, client.ObjectKeyFromObject(current))
-	c.claims.drop(p, current)
+	c.inFlight.forget(p, client.ObjectKeyFromObject(current), current.UID)
 	if !afterClaim {
 		recordCommitRequestOutcome(ctx, o.metricOutcome(), target)
 	}

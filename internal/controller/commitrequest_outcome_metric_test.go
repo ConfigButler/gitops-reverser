@@ -229,7 +229,7 @@ func TestCommitRequestMetric_ConflictRetriesIncrementOnce(t *testing.T) {
 			obj client.Object,
 			opts ...client.SubResourceUpdateOption,
 		) error {
-			if conflicts > 0 {
+			if cr, ok := obj.(*configv1alpha3.CommitRequest); ok && conflicts > 0 && commitRequestIsTerminal(cr) {
 				conflicts--
 				return apierrors.NewConflict(
 					schema.GroupResource{Group: "configbutler.ai", Resource: "commitrequests"},
@@ -238,7 +238,7 @@ func TestCommitRequestMetric_ConflictRetriesIncrementOnce(t *testing.T) {
 			return c.SubResource(subResource).Update(ctx, obj, opts...)
 		},
 	}
-	c := newCommitRequestClient(t, &fns, withInProgress(newCommitRequest("save-conflict")))
+	c := newCommitRequestClient(t, &fns, newCommitRequest("save-conflict"))
 	f := &fakeFinalizer{
 		result:   git.FinalizeResult{Outcome: git.FinalizeCommitted, LastCommit: madeCommit("abc"), Branch: "main"},
 		resolved: true,
@@ -262,16 +262,19 @@ func TestCommitRequestMetric_FailedStatusWriteThenRedeliveryCountsTwice(t *testi
 
 	fns := interceptor.Funcs{
 		SubResourceUpdate: func(
-			_ context.Context,
-			_ client.Client,
-			_ string,
-			_ client.Object,
-			_ ...client.SubResourceUpdateOption,
+			ctx context.Context,
+			c client.Client,
+			sub string,
+			obj client.Object,
+			opts ...client.SubResourceUpdateOption,
 		) error {
+			if cr, ok := obj.(*configv1alpha3.CommitRequest); ok && !commitRequestIsTerminal(cr) {
+				return c.SubResource(sub).Update(ctx, obj, opts...)
+			}
 			return apierrors.NewInternalError(errors.New("status write is down"))
 		},
 	}
-	c := newCommitRequestClient(t, &fns, withInProgress(newCommitRequest("save-lost")))
+	c := newCommitRequestClient(t, &fns, newCommitRequest("save-lost"))
 	f := &fakeFinalizer{
 		result:   git.FinalizeResult{Outcome: git.FinalizeCommitted, LastCommit: madeCommit("abc"), Branch: "main"},
 		resolved: true,

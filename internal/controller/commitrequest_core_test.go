@@ -341,7 +341,7 @@ func TestCommitRequestCore_AConflictAfterTheOutcomeReappliesIt(t *testing.T) {
 			return c.SubResource(sub).Update(ctx, obj, opts...)
 		},
 	}
-	c := newCommitRequestClient(t, &fns, withInProgress(newCommitRequest("save")))
+	c := newCommitRequestClient(t, &fns, newCommitRequest("save"))
 	f := committed()
 	serveStep(t, &commitRequestCore{reader: c, finalizer: f}, controlPath(c), "save")
 
@@ -350,24 +350,6 @@ func TestCommitRequestCore_AConflictAfterTheOutcomeReappliesIt(t *testing.T) {
 	require.NotNil(t, ready)
 	assert.Equal(t, crReasonCommitted, ready.Reason)
 	assert.Equal(t, "c0ffee", savedCommit(t, c, "save"))
-}
-
-// After a restart, the owner finds a claim it does not know. It looks the creator up again, by the fact
-// that created the request, and resumes the save with the whole identity, which the status never had.
-func TestCommitRequestCore_ARestartFindsTheAuthorAgain(t *testing.T) {
-	cr := withInProgress(newCommitRequest("save"))
-	cr.Status.Author = janeStatus()
-	c := newCommitRequestClient(t, nil, cr)
-	authors := jane()
-	f := committed()
-	serveStep(t, &commitRequestCore{reader: c, finalizer: f, authors: authors}, controlPath(c), "save")
-
-	require.Len(t, f.calls, 1)
-	assert.Equal(t, janeUser, f.calls[0].Author, "name and email included")
-	assert.Equal(t, git.AttributionResolved, f.calls[0].Attribution)
-	require.Len(t, authors.queries, 1)
-	assert.True(t, authors.queries[0].Creation)
-	assert.Equal(t, crReasonCommitted, commitRequestReady(t, c, "save").Reason)
 }
 
 // A request's author comes from its own audit fact, on the route of its GitTarget's KubeProvider, and

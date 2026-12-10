@@ -8,29 +8,30 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/ConfigButler/gitops-reverser/api/v1alpha3"
+	"github.com/ConfigButler/gitops-reverser/internal/git"
 	"github.com/ConfigButler/gitops-reverser/internal/types"
 )
 
-// The newest report stands, for the GitTarget object it was made for, until that GitTarget is gone.
+// The newest report stands until the GitTarget is gone.
 func TestReportLastCommit(t *testing.T) {
 	m := &Manager{}
 	ref := types.NewResourceReference("web", "shop")
-	_, ok := m.LastCommitForGitTarget(ref, "uid-1")
+	_, ok := m.LastCommitForGitTarget(ref)
 	assert.False(t, ok)
 
-	m.ReportLastCommit(ref, "uid-1", v1alpha3.LastCommit{Hash: "aaaa"})
+	reached := git.ReachedCommit{GitTarget: "uid-1", Commit: v1alpha3.LastCommit{Hash: "aaaa"}}
+	m.ReportLastCommit(ref, reached)
 	published := m.watchPlane()
-	m.ReportLastCommit(ref, "uid-1", v1alpha3.LastCommit{Hash: "aaaa"})
+	m.ReportLastCommit(ref, reached)
 	assert.Same(t, published, m.watchPlane(), "the same commit again is no news")
-	m.ReportLastCommit(ref, "uid-1", v1alpha3.LastCommit{Hash: "bbbb"})
+	reached.Commit.Hash = "bbbb"
+	m.ReportLastCommit(ref, reached)
 
-	commit, ok := m.LastCommitForGitTarget(ref, "uid-1")
+	got, ok := m.LastCommitForGitTarget(ref)
 	assert.True(t, ok)
-	assert.Equal(t, "bbbb", commit.Hash)
-	_, ok = m.LastCommitForGitTarget(ref, "uid-2")
-	assert.False(t, ok, "a successor of its name")
+	assert.Equal(t, reached, got)
 
 	m.tearDownGitTarget(ref)
-	_, ok = m.LastCommitForGitTarget(ref, "uid-1")
+	_, ok = m.LastCommitForGitTarget(ref)
 	assert.False(t, ok)
 }

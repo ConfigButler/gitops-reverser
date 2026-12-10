@@ -50,7 +50,7 @@ type watchPlaneState struct {
 	layouts map[string]git.LayoutReport
 	// lastCommits is the newest commit seen to reach each GitTarget's folder since this process started,
 	// published as status.lastCommit.
-	lastCommits map[string]reachedCommit
+	lastCommits map[string]git.ReachedCommit
 	// bindings is whether the applier each GitTarget's claim holds applies its folder, as the
 	// branch's tree last said, folded into the ApplierClaimReady condition.
 	bindings map[string]git.BindingReport
@@ -110,7 +110,7 @@ func newWatchPlaneState() *watchPlaneState {
 		pruneModes:  map[string]v1alpha3.PruneMode{},
 		passes:      map[string]targetPassStatus{},
 		layouts:     map[string]git.LayoutReport{},
-		lastCommits: map[string]reachedCommit{},
+		lastCommits: map[string]git.ReachedCommit{},
 		bindings:    map[string]git.BindingReport{},
 	}
 }

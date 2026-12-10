@@ -174,8 +174,9 @@ type CommitRequestReconciler struct {
 	// request is polled only as the fallback. Nil polls every request.
 	Wakes *CommitRequestWakes
 
-	// InFlight remembers the requests this reconciler attached, so a shutdown writes the outcomes
-	// their workers decide while they drain. Nil remembers nothing.
+	// InFlight remembers the requests claimed, with who created each and which GitTarget admitted it, and
+	// has a shutdown write the outcomes their workers decide while they drain. Share one with the
+	// CommitRequestServer: a claimed request that none remembers ends Interrupted. Nil makes one of its own.
 	InFlight *CommitRequestsInFlight
 	// Barrier holds a request back until the watch has queued every write accepted before it, so a
 	// save filed after its writes attaches after them. Nil attaches without waiting.
@@ -184,13 +185,11 @@ type CommitRequestReconciler struct {
 	// are served as the write's save (filed_saves.go). Nil serves every request as a person's.
 	Filed *FiledSaves
 
-	streamsOnce sync.Once
-	streams     *commitRequestStreams
+	once    sync.Once
+	streams *commitRequestStreams
 	// notes are the barrier notes of the requests claimed here, shared by every core built: the step
 	// that writes a request's outcome is rarely the one that claimed it.
 	notes barrierNotes
-	// claims are who created each request claimed here and which GitTarget admitted it.
-	claims requestClaims
 	// timings holds when each request was first seen and its attach first sent (requestTimings).
 	timings requestTimings
 }
@@ -212,11 +211,16 @@ func (r *CommitRequestReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 
 // core is the shared core over this reconciler's clients.
 func (r *CommitRequestReconciler) core() *commitRequestCore {
-	r.streamsOnce.Do(func() { r.streams = &commitRequestStreams{set: r.FactStreams} })
+	r.once.Do(func() {
+		r.streams = &commitRequestStreams{set: r.FactStreams}
+		if r.InFlight == nil {
+			r.InFlight = &CommitRequestsInFlight{}
+		}
+	})
 	return &commitRequestCore{
 		reader: r.Client, finalizer: r.Finalizer, authors: r.Authors, streams: r.streams, ttl: r.TTL,
 		wakeFallback: r.Wakes.fallback(), inFlight: r.InFlight, barrier: r.Barrier, notes: &r.notes,
-		timings: &r.timings, claims: &r.claims, filed: r.Filed,
+		timings: &r.timings, filed: r.Filed,
 	}
 }
 

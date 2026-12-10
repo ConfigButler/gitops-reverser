@@ -37,9 +37,7 @@ status:
 **Upgrade for this if anybody but you can write `commitrequests/status`.** Earlier versions read the
 request's author back from its status. Whoever could write that status, which includes every
 administrator of a source cluster that serves `CommitRequest`s, could save under another person's name,
-and past a `GitTarget` that did not admit the request. The author is now kept in memory and looked up
-from the audit events again after a restart. If that takes longer than ten minutes, a save in progress
-ends `AuthorUnresolved` and commits nothing.
+and past a `GitTarget` that did not admit the request. Both are now kept in memory.
 
 To upgrade:
 
@@ -58,6 +56,13 @@ closed other people's open commit windows and could lose their messages.
 Leave `catchUp` out of the requests you create; an API server that validates strictly refuses it.
 Wait for `Ready=True` with `Pushed=True` where you waited for `Applied`. To keep a `Kustomization`'s
 `status.lastAppliedRevision` level with the branch, use the `FluxClaim`'s `spec.catchUpAfter`.
+
+## A restart ends a save
+
+A `CommitRequest` that was claimed and not finished when GitOps Reverser stops no longer continues
+afterwards. It ends `Ready=False` with `Stalled=True`, reason `Interrupted`. Saves that are collecting
+their window at a graceful stop are still committed and reported, as before. No edit is lost; save again
+if the message is missing. See [A restart ends a save](configuration.md#a-restart-ends-a-save).
 
 ## `AuthorUnresolved` is a failure
 

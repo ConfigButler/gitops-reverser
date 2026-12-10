@@ -110,10 +110,10 @@ func TestCommitRequestsInFlight_TheShutdownWritesWhatTheWorkerSettled(t *testing
 // A failure the worker decided at shutdown, its last push refused, is written too: the request
 // reports it instead of being sent to a new worker that never saw it.
 func TestCommitRequestsInFlight_AFailureAtShutdownIsWritten(t *testing.T) {
-	c := newCommitRequestClient(t, nil, withInProgress(newCommitRequest("save")))
+	c := newCommitRequestClient(t, nil, newCommitRequest("save"))
 	worker := &drainingWorker{}
 	inFlight := &CommitRequestsInFlight{Log: logr.Discard()}
-	core := &commitRequestCore{reader: c, finalizer: worker, inFlight: inFlight, claims: &requestClaims{}}
+	core := &commitRequestCore{reader: c, finalizer: worker, inFlight: inFlight}
 	serveStep(t, core, controlPath(c), "save")
 
 	worker.stop(git.FinalizeResult{Branch: "main", Err: git.ErrBranchWorkerStopped})
@@ -123,21 +123,19 @@ func TestCommitRequestsInFlight_AFailureAtShutdownIsWritten(t *testing.T) {
 	assert.True(t, stalled, "the request fails with the worker's answer")
 }
 
-// A request no worker decided anything for, waiting for a window or still on its way to one, keeps its
-// status: the next process attaches it again from there. Settle writes nothing for it.
-func TestCommitRequestsInFlight_ARequestNoWorkerDecidedIsLeftForTheNextProcess(t *testing.T) {
-	c := newCommitRequestClient(t, nil, withInProgress(newCommitRequest("save")))
-	worker := &drainingWorker{}
+// A request no worker decided anything for, waiting for a window or still on its way to one, ends
+// Interrupted at the shutdown: no worker runs any more, and the next process does not continue it.
+func TestCommitRequestsInFlight_ARequestNoWorkerDecidedEndsInterrupted(t *testing.T) {
+	c := newCommitRequestClient(t, nil, newCommitRequest("save"))
 	inFlight := &CommitRequestsInFlight{Log: logr.Discard()}
-	core := &commitRequestCore{reader: c, finalizer: worker, inFlight: inFlight, claims: &requestClaims{}}
+	core := &commitRequestCore{reader: c, finalizer: &drainingWorker{}, inFlight: inFlight, authors: jane()}
 	serveStep(t, core, controlPath(c), "save")
-	before := fetchCommitRequest(t, c, "save")
 
 	inFlight.Settle(context.Background())
 
-	after := fetchCommitRequest(t, c, "save")
-	assert.Equal(t, before.ResourceVersion, after.ResourceVersion, "nothing is written")
-	assert.Len(t, inFlight.remembered(), 1, "it stays in flight")
+	requireInterrupted(t, c, "save")
+	assert.Equal(t, janeStatus(), fetchCommitRequest(t, c, "save").Status.Author)
+	assert.Empty(t, inFlight.remembered())
 }
 
 // Settle's write is the owner's write: a conflict reads the request again and applies the worker's
@@ -155,12 +153,12 @@ func TestCommitRequestsInFlight_AConflictReappliesTheOutcome(t *testing.T) {
 			return c.SubResource(sub).Update(ctx, obj, opts...)
 		},
 	}
-	c := newCommitRequestClient(t, &fns, withInProgress(newCommitRequest("save")))
+	c := newCommitRequestClient(t, &fns, newCommitRequest("save"))
 	worker := &drainingWorker{}
 	inFlight := &CommitRequestsInFlight{Log: logr.Discard()}
 	serveStep(
 		t,
-		&commitRequestCore{reader: c, finalizer: worker, inFlight: inFlight, claims: &requestClaims{}},
+		&commitRequestCore{reader: c, finalizer: worker, inFlight: inFlight},
 		controlPath(c),
 		"save",
 	)
@@ -199,12 +197,12 @@ func TestCommitRequestsInFlight_AnOutcomeWrittenFirstIsForgotten(t *testing.T) {
 			return c.SubResource(sub).Update(ctx, obj, opts...)
 		},
 	}
-	c := newCommitRequestClient(t, &fns, withInProgress(newCommitRequest("save")))
+	c := newCommitRequestClient(t, &fns, newCommitRequest("save"))
 	worker := &drainingWorker{}
 	inFlight := &CommitRequestsInFlight{Log: logr.Discard()}
 	serveStep(
 		t,
-		&commitRequestCore{reader: c, finalizer: worker, inFlight: inFlight, claims: &requestClaims{}},
+		&commitRequestCore{reader: c, finalizer: worker, inFlight: inFlight},
 		controlPath(c),
 		"save",
 	)
@@ -245,7 +243,7 @@ func TestCommitRequestsInFlight_ASourceClusterRequestIsSettledOnItsCluster(t *te
 	controlTarget := &configv1alpha3.GitTarget{
 		ObjectMeta: metav1.ObjectMeta{Name: "control-config", Namespace: "default"},
 	}
-	c := newCommitRequestClient(t, nil, mirroringTarget("edge"), provider, controlTarget, withInProgress(control))
+	c := newCommitRequestClient(t, nil, mirroringTarget("edge"), provider, controlTarget, control)
 	gvr := commitRequestGVR()
 	source := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
 		map[schema.GroupVersionResource]string{gvr: "CommitRequestList"}, sourceCommitRequest("save"))
@@ -272,7 +270,7 @@ func TestCommitRequestsInFlight_ASourceClusterRequestIsSettledOnItsCluster(t *te
 		10*time.Second, 20*time.Millisecond, "the request is attached through the provider's watch")
 	serveStep(
 		t,
-		&commitRequestCore{reader: c, finalizer: worker, inFlight: inFlight, claims: &requestClaims{}},
+		&commitRequestCore{reader: c, finalizer: worker, inFlight: inFlight},
 		controlPath(c),
 		"save",
 	)
@@ -294,20 +292,20 @@ func TestCommitRequestsInFlight_ASourceClusterRequestIsSettledOnItsCluster(t *te
 func TestCommitRequestsInFlight_Nil(t *testing.T) {
 	var inFlight *CommitRequestsInFlight
 	assert.NotPanics(t, func() {
-		inFlight.track(&commitRequestCore{}, commitRequestPath{}, types.NamespacedName{Name: "save"})
-		inFlight.forget(commitRequestPath{}, types.NamespacedName{Name: "save"})
+		inFlight.remember(&commitRequestCore{}, commitRequestPath{}, newCommitRequest("save"), requestClaim{})
+		inFlight.forget(commitRequestPath{}, types.NamespacedName{Name: "save"}, "")
 		inFlight.Settle(context.Background())
 	})
 }
 
-// A shutdown out of time writes nothing more: what is left is attached again by the next process.
+// A shutdown out of time writes nothing more: what is left is ended by the next process.
 func TestCommitRequestsInFlight_OutOfTimeLeavesTheRest(t *testing.T) {
-	c := newCommitRequestClient(t, nil, withInProgress(newCommitRequest("save")))
+	c := newCommitRequestClient(t, nil, newCommitRequest("save"))
 	worker := &drainingWorker{}
 	inFlight := &CommitRequestsInFlight{Log: logr.Discard()}
 	serveStep(
 		t,
-		&commitRequestCore{reader: c, finalizer: worker, inFlight: inFlight, claims: &requestClaims{}},
+		&commitRequestCore{reader: c, finalizer: worker, inFlight: inFlight},
 		controlPath(c),
 		"save",
 	)

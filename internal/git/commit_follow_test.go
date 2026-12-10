@@ -3,13 +3,16 @@
 package git
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	k8stypes "k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 	itypes "github.com/ConfigButler/gitops-reverser/internal/types"
@@ -18,10 +21,8 @@ import (
 // followLastCommits records, by GitTarget, the subject of the last commit the worker reports for it.
 func followLastCommits(f *echoFixture) map[string]string {
 	reached := map[string]string{}
-	f.worker.lastCommitReporter = func(
-		target itypes.ResourceReference, _ k8stypes.UID, commit configv1alpha3.LastCommit,
-	) {
-		reached[target.Name] = commit.Message.Subject
+	f.worker.lastCommitReporter = func(target itypes.ResourceReference, commit ReachedCommit) {
+		reached[target.Name] = commit.Commit.Message.Subject
 	}
 	return reached
 }
@@ -176,4 +177,51 @@ func TestCommitsOver_TheFirstCommitOfABranch(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, commits)
 	assert.Contains(t, commits[0].paths, echoFile("x"))
+}
+
+// An open window keeps the checkout behind the remote, and what the folders' builds read is asked of the
+// commit the remote holds: an overlay moved to another base follows that base at once.
+func TestLastCommit_FollowsTheRemoteWhileAWindowIsOpen(t *testing.T) {
+	f := newOverlayResyncFixture(t, "follow-lagging")
+	f.loop.pushPending()
+	f.loop.endWake(0)
+	reached := followLastCommits(f)
+	f.pullOutside()
+	f.loop.handleQueueItem(WorkItem{Request: &WriteRequest{Events: []Event{baseEdit("ghcr.io/example/podinfo:2.0.0")}}})
+	require.True(t, f.loop.windows.anyOpen())
+
+	f.commitOutside("base-c/kustomization.yaml", kustomizationOf("deployment.yaml"), "add base c")
+	f.commitOutside("base-c/deployment.yaml", overlayBaseDeploymentYAML, "fill base c")
+	f.commitOutside("team-b/kustomization.yaml", "apiVersion: kustomize.config.k8s.io/v1beta1\n"+
+		"kind: Kustomization\nnamespace: production\nresources:\n- ../base-c\n", "switch to base c")
+	f.pushOutside()
+	assert.Equal(t, "switch to base c", reached["team-b"])
+
+	f.commitOutside("base-c/deployment.yaml", overlayBaseDeploymentYAML+"# touched\n", "touch base c")
+	f.pushOutside()
+	assert.Equal(t, "touch base c", reached["team-b"])
+}
+
+// A listing that fails keeps the commits for the next wake.
+func TestLastCommit_AFailedListingIsTriedAgain(t *testing.T) {
+	f := newAdmissionFixture(t, "follow-retry", nil)
+	f.loop.pushPending()
+	f.loop.endWake(0)
+	reached := followLastCommits(f)
+	f.pullOutside()
+	f.commitOutside(echoFile("z"), echoDocument("z", "z9"), "change z")
+	gitIn(t, f.clone, "push", "--quiet", "origin", "HEAD:main")
+	f.loop.handleRefreshRequest(&RefreshRequest{PushNotice: true})
+
+	working := f.worker.Client
+	f.worker.Client = interceptor.NewClient(working.(client.WithWatch), interceptor.Funcs{
+		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+			return errors.New("the API server is away")
+		},
+	})
+	f.loop.reportLastCommits()
+	require.Empty(t, reached)
+	f.worker.Client = working
+	f.loop.reportLastCommits()
+	assert.Equal(t, map[string]string{"team-a": "change z"}, reached)
 }

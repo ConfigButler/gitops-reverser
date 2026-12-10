@@ -102,7 +102,7 @@ func barrierCore(
 	t.Helper()
 	c := newCommitRequestClient(t, nil, newCommitRequest("save"))
 	core := &commitRequestCore{reader: c, finalizer: f, barrier: barrier, barrierLimit: limit,
-		notes: &barrierNotes{}, claims: &requestClaims{}}
+		notes: &barrierNotes{}, inFlight: &CommitRequestsInFlight{}}
 	return core, controlPath(c), c
 }
 
@@ -131,7 +131,7 @@ func TestCommitRequestBarrier_ASaveThatDidNotWaitSaysSoThroughToItsFinalStatus(t
 
 			// A later step is served by another core, as every reconcile builds one: the note is
 			// carried by the notes they share, not by the core that claimed.
-			next := &commitRequestCore{reader: c, finalizer: committed(), notes: core.notes, claims: core.claims}
+			next := &commitRequestCore{reader: c, finalizer: committed(), notes: core.notes, inFlight: core.inFlight}
 			serveStep(t, next, path, "save")
 			ready = commitRequestReady(t, c, "save")
 			assert.Equal(t, metav1.ConditionTrue, ready.Status, "the save committed, and is not failed")

@@ -61,17 +61,18 @@ Three rules keep several observers of one request safe:
    writes, so a later conflict comes from its own writes, and an outcome the worker produced is
    written onto the fresh object as it is; the save is never restarted.
 
-Ownership is structural, not "the process that wrote the status": after a restart, the owner is
-still the path the `KubeProvider` picks, and finds a claim it does not know.
-
 **The status is a report, never read back as proof.** Who created a request and which `GitTarget`
 admitted it are kept in memory, by the request's UID. Whoever may write `commitrequests/status` could
 otherwise put another person's name there and save as them, and an administrator of a source cluster
-may. So an owner that finds a claim it does not know, after a restart, checks the grant and looks up
-the creating audit fact again, as for a new request, and then resumes. Redis keeps facts for ten
-minutes; once the fact is gone the request ends `AuthorUnresolved` and saves nothing. A request
-GitOps Reverser filed itself, for a write that carried its message, ends `NoWindow`: its fact names
-the operator, and its window already closed under that message.
+may.
+
+**A save does not outlive the process that claimed it.** A request whose status says it is claimed, and
+that no path of this process claimed, ends `Interrupted`: the process restarted, or somebody else wrote
+that status, and the two need no telling apart, because neither is continued. In its first 30 seconds a
+process leaves such claims alone, since a rollout starts it while the old one still settles its saves.
+On the control cluster any such request is ended, also one no path owns any more. On a source cluster
+only the owner ends it, since another GitOps Reverser may serve requests there. A request nobody had
+claimed yet is served as a new one.
 
 A control-cluster request for a `GitTarget` that mirrors another cluster is refused rather than
 served, because its author would come from the control cluster's audit and its edits' from the
@@ -209,6 +210,7 @@ The owner claims the request, attaches it at once, and polls the worker.
 | Refused by the grants, or made on the wrong cluster | `Ready=False`, `Stalled=True`, reason `NotAllowed` |
 | The `GitTarget` did not exist within `attachTimeout` | `Ready=False`, `Stalled=True`, reason `GitTargetNotFound` |
 | An earlier save of the same author on the `GitTarget` still in progress | `Ready=False`, `Stalled=True`, reason `SaveInProgress` |
+| GitOps Reverser restarted before it ended | `Ready=False`, `Pushed=False`, `Stalled=True`, reason `Interrupted` |
 | No audit fact names the creator, on a cluster that sends them | `Ready=False`, `Pushed=False`, `Stalled=True`, reason `AuthorUnresolved`: its message is lost, so a client must not read success |
 
 A retryable materialization or push failure keeps a held request in `WaitingForPush`; it is not a
@@ -334,11 +336,10 @@ and once every worker has stopped the controller writes each settled outcome to 
 through the path that attached it, as one more conditional step (`CommitRequestsInFlight.Settle`).
 Both are bounded (10s for the workers, 5s for the statuses) to fit the chart's 20s grace period; what
 runs over is left as a crash leaves it. A request still waiting for a window, or whose attach was
-still queued, is not committed; the next process attaches it again from its status. Restarting the
-process does not otherwise preserve its attachments or outcome receipts: nothing is persisted.
-Startup replays current watched state, subject to pruning, but cannot recreate the same save history.
-A push accepted immediately before a crash can therefore be followed by another empty commit when
-the request is resent. A lost push response also needs remote
+still queued, is not committed, and ends `Interrupted`; the next process ends what a crash left the
+same way. Nothing is persisted: startup replays current watched state, subject to pruning, but cannot
+recreate the same save history. An `Interrupted` request's commit can have reached the remote just
+before the crash. A lost push response also needs remote
 evidence; equal tree content alone cannot prove that an empty save's message was published. Durable
 save recovery belongs to the [future HA plan](../future/ha-gittarget-distribution-plan.md).
 

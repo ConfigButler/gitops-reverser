@@ -1900,6 +1900,10 @@ status:
   everything they changed, also when an earlier one of them changed the folder. GitOps Reverser's own
   commits are always told apart.
 
+On a `GitBranch` it is absent until GitOps Reverser has fetched the branch, which it does for the first
+`GitTarget` that has something to compare or write; until then only the hash is known. It is what GitOps
+Reverser observed, so for the exact history of a file, ask Git.
+
 Whoever can read the object sees the author's name and email, also without access to the repository.
 
 Two things renew it. A **push** does, for free: the push session reads the remote's advertisement
@@ -3483,9 +3487,7 @@ attaches only to its creator's windows, by the ordinary author rule. `status.aut
 creator from the request's first status write on, before it attaches: the `username`, and an
 `attribution` that says how it was established (`Resolved`, `Unresolved`, or `NotAttempted` with
 attribution off). It is a report: GitOps Reverser never reads it back, so write access to
-`commitrequests/status` lets nobody save as somebody else. After a restart the author is looked up
-again, and a save whose audit event is gone by then, ten minutes after it was made, ends
-`AuthorUnresolved`.
+`commitrequests/status` lets nobody save as somebody else.
 
 Create a request on a source cluster as JSON: `kubectl` and browsers send JSON, and an API server that
 drops the audit event of a YAML body loses the save's author without an error.
@@ -3576,9 +3578,9 @@ open window, not that the change saw no writes.
 Every commit of a keyed change ends with a `Change: <key>` [trailer](commit-messages.md#commit-trailers),
 and its [record](#commit-window-records) carries the key. A `CommitRequest` on a
 [source cluster](#serving-the-commitrequests-of-a-source-cluster) needs the CRD of this release
-there, schema revision 7 or later. An older CRD drops `spec.changeKey` without an error unless the
-request is sent with strict field validation, as `kubectl` sends it by default, so a client that
-sends keys sets `fieldValidation=Strict` on the create.
+there, schema revision 7 or later. One older than revision 5 also drops `spec.changeKey` without an
+error unless the request is sent with strict field validation, as `kubectl` sends it by default, so a
+client that sends keys sets `fieldValidation=Strict` on the create.
 
 ### Reading the key from your own audit IDs
 
@@ -3804,7 +3806,7 @@ The conditions:
   failure: `NotAllowed` when the `GitTarget` does not admit the request, or the request was made on
   the wrong cluster; `GitTargetNotFound` when the `GitTarget` did not exist within `attachTimeout`;
   `AuthorUnresolved` when its cluster sends audit events and none names its creator; `SaveInProgress`;
-  or `FinalizeFailed`.
+  [`Interrupted`](#a-restart-ends-a-save); or `FinalizeFailed`.
 
   `SaveInProgress` means an earlier request of the same author on the same `GitTarget` was still
   waiting for a commit window, or collecting one, when this one arrived, and the two have the same
@@ -3847,15 +3849,19 @@ A save is finished when it is in Git. The cluster already runs it, so nothing ha
 condition waits for an applier; the applier claim's `catchUpAfter` says when the applier's own state
 follows.
 
-A request is served again after GitOps Reverser restarts: the path that owns it checks the grant and
-looks its author up again, and resumes. A graceful stop, such as an upgrade or a rollout,
-first finishes the saves it holds: a request collecting its window is committed with its message,
-pushed, and its outcome written before the pod exits. Edits the branch worker had already accepted
-are committed too, each in its author's window; an edit still on its way from the cluster is not,
-and the next pod's startup replay writes it under a generated message. A request still waiting for
-a window is picked up again by the next pod. A crash, or a stop that runs out of its grace period, loses the
-open window: the next pod's startup replay writes its edits under a generated message, and the
-request attaches again as if new, so it can end `NoWindow`.
+#### A restart ends a save
+
+A save does not continue after GitOps Reverser restarts. A graceful stop, such as an upgrade or a
+rollout, first finishes the saves it holds: a request collecting its window is committed with its
+message, pushed, and its outcome written before the pod exits. Every other request that was claimed and
+not finished ends `Ready=False`, `Stalled=True`, reason `Interrupted`: one still waiting for a window at
+a graceful stop, and any that a crash cut off. The new pod waits 30 seconds before it ends those, so that
+an old pod that is still stopping can finish its own.
+
+No edit is lost. What the worker had accepted is committed at a graceful stop, and the next pod's startup
+replay writes the rest under a generated message. What can be missing is the save's message, and after a
+crash it can also be there, when the push came just before. So look at the branch, and save again if you
+need to. A request created while GitOps Reverser was down is served normally once it is back.
 
 ### How long a request lives
 
@@ -3868,6 +3874,7 @@ own, and the status says which limit ended it. To save again, create a new reque
 | Waiting for a window (`WaitingForWindow`) | `attachTimeout` | `Ready=True`, reason `NoWindow` (see [When there is nothing to commit](#when-there-is-nothing-to-commit)) |
 | Collecting its window (`CollectingWindow`) | `maxDuration`, at most `5m` | the window closes and is committed |
 | Waiting for the push (`WaitingForPush`) | no limit of its own | stays `Ready=Unknown`; `Reconciling` says why the push waits |
+| Any, when GitOps Reverser restarts | the restart | `Ready=False`, `Stalled=True`, reason `Interrupted` (see [A restart ends a save](#a-restart-ends-a-save)) |
 | Finished | 48 hours, by default | deleted (see [Finished requests are deleted after 48 hours](#finished-requests-are-deleted-after-48-hours)) |
 
 The push is the one wait without a limit, deliberately. Once the window is committed, the commit is

@@ -149,7 +149,7 @@ func TestRecordCommitRequestTiming_AFailedStatusWriteRecordsNothing(t *testing.T
 			return c.SubResource(sub).Update(ctx, obj, opts...)
 		},
 	}
-	c := newCommitRequestClient(t, &fns, withInProgress(newCommitRequest("save-timed")))
+	c := newCommitRequestClient(t, &fns, newCommitRequest("save-timed"))
 	f := &fakeFinalizer{
 		result:   git.FinalizeResult{Outcome: git.FinalizeCommitted, LastCommit: madeCommit("abc"), Branch: "main"},
 		resolved: true,

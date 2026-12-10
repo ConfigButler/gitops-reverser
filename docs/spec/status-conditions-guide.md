@@ -357,7 +357,7 @@ Canonical reads:
   outcome). With `whenNothingToCommit: CommitEmpty`, nothing to save or already present records an
   empty commit instead: `Pushed=True`, the reason still naming the cause
 - failed: `Ready=False`, `Stalled=True`, reason `FinalizeFailed`, `NotAllowed`, `GitTargetNotFound`,
-  `AuthorUnresolved` or `SaveInProgress` → kstatus Failed
+  `AuthorUnresolved`, `Interrupted` or `SaveInProgress` → kstatus Failed
 
 `status.author` without a `username` means no audit fact named the creator, or attribution is off, and
 its `attribution` says which: the request

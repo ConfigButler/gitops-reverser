@@ -29,6 +29,7 @@ const (
 	crReasonSaveInProgress     = "SaveInProgress"
 	crReasonGitTargetNotFound  = "GitTargetNotFound"
 	crReasonAuthorUnresolved   = "AuthorUnresolved"
+	crReasonInterrupted        = "Interrupted"
 	// crReasonSaving is the progress reason of a request just claimed, before the worker reports a
 	// phase.
 	crReasonSaving = "Saving"
@@ -49,6 +50,8 @@ const (
 	crOutcomeFailed         = "failed"
 	// crOutcomeAuthorUnresolved is a request no audit fact names, on a cluster that sends them.
 	crOutcomeAuthorUnresolved = "author_unresolved"
+	// crOutcomeInterrupted is a request whose process restarted before it ended.
+	crOutcomeInterrupted = "interrupted"
 )
 
 // commitRequestOutcomeValue maps one finalize result to its counter value.
@@ -401,7 +404,7 @@ func commitRequestIsTerminal(cr *configv1alpha3.CommitRequest) bool {
 
 // commitRequestClaimed reports whether a request's status says that its owner claimed it and that its
 // save has not ended: Ready=Unknown. It is what the status says, not proof: whether this process claimed
-// the request is requestClaims' to answer.
+// the request is CommitRequestsInFlight's to answer.
 func commitRequestClaimed(cr *configv1alpha3.CommitRequest) bool {
 	ready := apimeta.FindStatusCondition(cr.Status.Conditions, ConditionTypeReady)
 	return ready != nil && ready.Status == metav1.ConditionUnknown && !commitRequestIsTerminal(cr)

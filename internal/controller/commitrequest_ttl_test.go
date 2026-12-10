@@ -123,7 +123,7 @@ func TestCommitRequestTTL_AnUnreadableTimeKeepsTheRequest(t *testing.T) {
 
 // A request still waiting for its outcome is neither stamped nor deleted; it is polled as before.
 func TestCommitRequestTTL_LeavesARequestInProgressAlone(t *testing.T) {
-	cr := withInProgress(newCommitRequest("save-pending"))
+	cr := newCommitRequest("save-pending")
 	cr.CreationTimestamp = metav1.Now() // inside the resolve window, so it polls rather than fails closed
 	c := newCommitRequestClient(t, nil, cr)
 	f := &fakeFinalizer{resolved: false}

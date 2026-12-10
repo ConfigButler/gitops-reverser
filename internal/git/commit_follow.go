@@ -12,6 +12,7 @@ import (
 	k8stypes "k8s.io/apimachinery/pkg/types"
 
 	"github.com/ConfigButler/gitops-reverser/api/v1alpha3"
+	"github.com/ConfigButler/gitops-reverser/internal/depgraph"
 	itypes "github.com/ConfigButler/gitops-reverser/internal/types"
 )
 
@@ -24,9 +25,18 @@ import (
 // past it: what changed a folder before is not looked up. The checkout is shallow, so of a push by
 // somebody else it holds the last commit alone, and that one stands for everything the push changed.
 
+// ReachedCommit is the newest commit that reached a GitTarget's folder, with the objects that is true of:
+// a GitTarget, a GitBranch or a GitProvider recreated under its name is another folder's history.
+type ReachedCommit struct {
+	Commit    v1alpha3.LastCommit
+	GitTarget k8stypes.UID
+	GitBranch k8stypes.UID
+	Repo      RepoIdentity
+}
+
 // LastCommitReporter publishes the newest commit that reached a GitTarget's folder to the layer that owns
-// GitTarget status. uid is the GitTarget the commit reached, so a successor of its name does not get it.
-type LastCommitReporter func(target itypes.ResourceReference, uid k8stypes.UID, commit v1alpha3.LastCommit)
+// GitTarget status.
+type LastCommitReporter func(target itypes.ResourceReference, reached ReachedCommit)
 
 // maxFollowedCommits bounds the commits read for one move of the tip. A longer stretch is this worker's
 // own after a long outage: the oldest one read stands for those before it.
@@ -87,42 +97,54 @@ func (l *branchWorkerEventLoop) reportLastCommits() {
 	if !ok {
 		return
 	}
-	defer w.follower.reported(move.to)
 	if w.lastCommitReporter == nil || w.Client == nil {
+		w.follower.reported(move.to)
+		return
+	}
+	var targets v1alpha3.GitTargetList
+	if err := w.Client.List(w.ctx, &targets); err != nil {
+		w.Log.Error(err, "Cannot list the GitTargets the branch's new commits may have reached; the next wake "+
+			"looks again", "branch", w.Branch)
 		return
 	}
 	commits, err := w.commitsOver(move)
-	if err == nil {
-		err = w.reportCommitsTo(commits)
-	}
 	if err != nil {
 		w.Log.Info("Cannot tell which GitTargets the branch's new commits reached; their status.lastCommit stays",
 			"branch", w.Branch, "from", short(move.from), "to", short(move.to), "why", err.Error())
 	}
+	w.reportCommitsTo(targets.Items, commits, w.graphAt(move.to))
+	w.follower.reported(move.to)
 }
 
-// reportCommitsTo reports, to each GitTarget on the branch, the first of commits (newest first) that
-// changed a file under its folder, or one its builds read.
-func (w *BranchWorker) reportCommitsTo(commits []followedCommit) error {
-	var targets v1alpha3.GitTargetList
-	if err := w.Client.List(w.ctx, &targets); err != nil {
-		return fmt.Errorf("list GitTargets: %w", err)
-	}
-	// The files a folder's builds read change only through a file that is one of them, so the graph of
-	// the checkout answers for every commit of the stretch. Without it a folder is judged by its own files.
+// graphAt is the graph of the tree the branch holds at commit, which the checkout can be behind while
+// windows are open. Nil when it cannot be read: a folder is then judged by its own files.
+func (w *BranchWorker) graphAt(commit string) *depgraph.Graph {
 	view, err := w.currentView()
 	if err != nil {
 		w.Log.Info("Cannot read what the folders' builds read; a commit counts for a GitTarget only by the files "+
 			"in its folder", "branch", w.Branch, "why", err.Error())
+		return nil
 	}
-	for i := range targets.Items {
-		target := &targets.Items[i]
+	// Nil also when the checkout holds that tree.
+	at, why := w.appliedGraph(view, commit)
+	if at == nil || why != "" {
+		return view.graph
+	}
+	return at
+}
+
+// reportCommitsTo reports, to each GitTarget on the branch, the first of commits (newest first) that
+// changed a file under its folder, or one its builds read. The files a build reads change only through a
+// file that is one of them, so g, the graph of the newest commit, answers for every one of them.
+func (w *BranchWorker) reportCommitsTo(targets []v1alpha3.GitTarget, commits []followedCommit, g *depgraph.Graph) {
+	for i := range targets {
+		target := &targets[i]
 		if !target.DeletionTimestamp.IsZero() || !WritesThrough(target, w.GitBranch) {
 			continue
 		}
 		folder, reads := sanitizePath(target.Spec.Path), map[string]bool{}
-		if view != nil {
-			for _, file := range view.graph.ReadScope(target.Namespace + "/" + target.Name).Items {
+		if g != nil {
+			for _, file := range g.ReadScope(target.Namespace + "/" + target.Name).Items {
 				reads[file] = true
 			}
 		}
@@ -130,11 +152,12 @@ func (w *BranchWorker) reportCommitsTo(commits []followedCommit) error {
 			if !reachesFolder(c.paths, folder, reads) {
 				continue
 			}
-			w.lastCommitReporter(itypes.NewResourceReference(target.Name, target.Namespace), target.UID, c.commit)
+			w.lastCommitReporter(itypes.NewResourceReference(target.Name, target.Namespace), ReachedCommit{
+				Commit: c.commit, GitTarget: target.UID, GitBranch: w.GitBranchUID, Repo: w.repo,
+			})
 			break
 		}
 	}
-	return nil
 }
 
 // reachesFolder reports whether one of paths is under folder or among the files its builds read.

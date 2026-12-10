@@ -231,7 +231,8 @@ type CommitRequestStatus struct {
 	// - Ready (kstatus): Unknown while the save runs. True once the request
 	//   ended without error, with a pushed commit or with nothing to save.
 	//   False when it failed: reason NotAllowed, GitTargetNotFound,
-	//   AuthorUnresolved, SaveInProgress or FinalizeFailed.
+	//   AuthorUnresolved, SaveInProgress, Interrupted or FinalizeFailed.
+	//   Interrupted: GitOps Reverser restarted before the save ended.
 	// - Pushed: True once the commit is on the remote.
 	// +optional
 	// +listType=map
