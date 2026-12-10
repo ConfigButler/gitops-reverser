@@ -826,11 +826,16 @@ func (b *builder) renderWithComponents(f *frag, spec renderSpec) {
 	key := spec.key()
 	buildID := b.g.node(KindBuild, key)
 	file, _ := b.buildOf(spec.dir)
-	raw := b.content(file)
+	b.dependsOn(file)
 	b.work.BuildsRendered++
 	r := &renderResult{}
-	replace := map[string][]byte{file: withComponents(raw, spec.components)}
-	r.objects, r.reads, r.err = b.renderer.RenderWithRecorded(spec.dir, replace)
+	if raw, err := b.bytesOf(file); err != nil {
+		// Appended to, it would be a kustomization that declares the components and nothing else.
+		r.reads.Files, r.err = []string{file}, fmt.Errorf("read %s: %w", file, err)
+	} else {
+		replace := map[string][]byte{file: withComponents(raw, spec.components)}
+		r.objects, r.reads, r.err = b.renderer.RenderWithRecorded(spec.dir, replace)
+	}
 	r.digests = digestsOf(r.objects)
 	f.res = r
 	b.readBuild(r)

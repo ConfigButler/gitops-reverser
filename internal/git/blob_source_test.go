@@ -183,49 +183,110 @@ func TestScanRenderScope_AnInputTooLargeOutsideTheFolderIsTheBuildsFailure(t *te
 	assert.ErrorContains(t, view.graph.Render("overlay").Err, "read app/guide.md: the file is 1.1 MiB")
 }
 
-// A clone holds files that resemble each other as deltas. The size of one is read from its delta: a
-// file over the limit is refused without being built in memory, and one within it reads as it is.
+// A clone holds files that resemble each other as deltas. The size of one is read from the start of its
+// delta: a file over the limit is refused without building it, and without loading a delta that is
+// itself large, and one within the limit reads as it is. A pack names a delta's base by its offset or
+// by its hash.
 func TestBlobSource_AFileAPackHoldsAsADelta(t *testing.T) {
-	const size = 64 << 20
+	const size, changed = 32 << 20, 4 << 20
 	big := make([]byte, size)
 	_, err := rand.Read(big)
 	require.NoError(t, err)
-	edited := append(bytes.Clone(big), []byte("one more line")...)
+	edited := bytes.Clone(big)
+	_, err = rand.Read(edited[size-changed:])
+	require.NoError(t, err)
 	small := bytes.Repeat([]byte("# a line of the guide\n"), 1000)
-	tree := plannedTree{"a.mp4": big, "b.mp4": edited, "a.md": small, "b.md": append(bytes.Clone(small), '!')}
+	tree := plannedTree{
+		"a.mp4": big, "b.mp4": append(edited, '!'),
+		"a.md": small, "b.md": append(bytes.Clone(small), '!'),
+	}
+
+	for name, tc := range map[string]struct {
+		byOffset string
+		delta    plumbing.ObjectType
+	}{
+		"a base named by its offset": {byOffset: "true", delta: plumbing.OFSDeltaObject},
+		"a base named by its hash":   {byOffset: "false", delta: plumbing.REFDeltaObject},
+	} {
+		t.Run(name, func(t *testing.T) {
+			worktree, err := committedTree(t, tree).Worktree()
+			require.NoError(t, err)
+			root := worktree.Filesystem().Root()
+			out, err := exec.Command("git", "-C", root, "-c", "repack.useDeltaBaseOffset="+tc.byOffset,
+				"repack", "-adfq").CombinedOutput()
+			require.NoError(t, err, string(out))
+			repo, err := gogit.PlainOpen(root)
+			require.NoError(t, err)
+			defer func() { _ = repo.Close() }()
+			idx, err := repo.Storer.Index()
+			require.NoError(t, err)
+
+			source := &blobSource{}
+			defer source.during(repo)()
+			deltas, largest := 0, int64(0)
+			for _, e := range idx.Entries {
+				obj, err := repo.Storer.(*filesystem.Storage).DeltaObject(plumbing.AnyObject, e.Hash)
+				require.NoError(t, err)
+				if _, ok := obj.(plumbing.DeltaObject); ok {
+					assert.Equal(t, tc.delta, obj.Type(), e.Name)
+					deltas, largest = deltas+1, max(largest, obj.Size())
+				}
+				var before, after runtime.MemStats
+				runtime.ReadMemStats(&before)
+				content, err := source.read(e.Hash.String(), manifestanalyzer.MaxFileBytes(e.Name))
+				runtime.ReadMemStats(&after)
+				if filepath.Ext(e.Name) == ".md" {
+					require.NoError(t, err)
+					assert.Equal(t, string(tree[e.Name]), string(content), e.Name)
+					continue
+				}
+				var tooLarge *manifestanalyzer.FileTooLargeError
+				require.ErrorAs(t, err, &tooLarge, e.Name)
+				assert.Equal(t, int64(len(tree[e.Name])), tooLarge.Size, e.Name)
+				assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(1<<20),
+					"%s: its size is read without its content, or its delta", e.Name)
+			}
+			assert.Equal(t, 2, deltas, "each pair is stored as one file and its delta")
+			assert.Greater(t, largest, int64(changed), "the delta of the large pair is itself large")
+		})
+	}
+}
+
+// The size the pack declares is the size of the content, for every kind of object and however long the
+// chain of deltas behind it, and an object no pack holds is asked of the repository.
+func TestPackedSizes_IsTheSizeOfEveryObject(t *testing.T) {
+	tree := plannedTree{}
+	guide := bytes.Repeat([]byte("# a line of the guide\n"), 500)
+	for i := range 20 {
+		guide = append(bytes.Clone(guide), fmt.Sprintf("edit %d\n", i)...)
+		tree[fmt.Sprintf("guide-%02d.md", i)] = guide
+	}
 	repo := committedTree(t, tree)
 	worktree, err := repo.Worktree()
 	require.NoError(t, err)
 	root := worktree.Filesystem().Root()
+	check := func(repo *gogit.Repository) {
+		sizes := newPackedSizes(repo)
+		objects, err := repo.Storer.IterEncodedObjects(plumbing.AnyObject)
+		require.NoError(t, err)
+		seen := 0
+		require.NoError(t, objects.ForEach(func(o plumbing.EncodedObject) error {
+			got, err := sizes.size(o.Hash())
+			require.NoError(t, err)
+			assert.Equal(t, o.Size(), got, "%s %s", o.Type(), o.Hash())
+			seen++
+			return nil
+		}))
+		assert.GreaterOrEqual(t, seen, len(tree))
+		_, err = sizes.size(plumbing.NewHash(strings.Repeat("ab", 20)))
+		require.ErrorIs(t, err, plumbing.ErrObjectNotFound)
+		require.NoError(t, sizes.close())
+	}
+	check(repo)
 	out, err := exec.Command("git", "-C", root, "repack", "-adfq").CombinedOutput()
 	require.NoError(t, err, string(out))
-	repo, err = gogit.PlainOpen(root)
+	packed, err := gogit.PlainOpen(root)
 	require.NoError(t, err)
-	idx, err := repo.Storer.Index()
-	require.NoError(t, err)
-
-	source := &blobSource{}
-	defer source.during(repo)()
-	deltas := 0
-	for _, e := range idx.Entries {
-		obj, err := repo.Storer.(*filesystem.Storage).DeltaObject(plumbing.AnyObject, e.Hash)
-		require.NoError(t, err)
-		if _, ok := obj.(plumbing.DeltaObject); ok {
-			deltas++
-		}
-		var before, after runtime.MemStats
-		runtime.ReadMemStats(&before)
-		content, err := source.read(e.Hash.String(), manifestanalyzer.MaxFileBytes(e.Name))
-		runtime.ReadMemStats(&after)
-		if filepath.Ext(e.Name) == ".md" {
-			require.NoError(t, err)
-			assert.Equal(t, string(tree[e.Name]), string(content), e.Name)
-			continue
-		}
-		var tooLarge *manifestanalyzer.FileTooLargeError
-		require.ErrorAs(t, err, &tooLarge, e.Name)
-		assert.Equal(t, int64(len(tree[e.Name])), tooLarge.Size, e.Name)
-		assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(4<<20), "%s was built to learn its size", e.Name)
-	}
-	assert.Equal(t, 2, deltas, "each pair is stored as one file and its delta")
+	defer func() { _ = packed.Close() }()
+	check(packed)
 }

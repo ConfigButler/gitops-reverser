@@ -229,6 +229,42 @@ func TestGraphOfBlobs_AKustomizationOverTheLimitFailsItsBuilds(t *testing.T) {
 	assert.Empty(t, graphDiff(fixed, New(coverageFiles(tree), Options{})))
 }
 
+// A deployer's components are appended to the kustomization of the folder it applies. One over the limit
+// fails that build as it fails the folder's own: it is never replaced by one that lists the components
+// and nothing else, which would render no object and report no problem.
+func TestGraphOfBlobs_AKustomizationOverTheLimitFailsItsBuildWithComponents(t *testing.T) {
+	store := newBlobStore()
+	tree := webTree()
+	tree["app/kustomization.yaml"] = webKustomization + "# " + strings.Repeat("x", manifestanalyzer.MaxManifestBytes)
+	tree["component/kustomization.yaml"] = "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\n" +
+		"commonAnnotations:\n  owner: team\n"
+	tree["sync.yaml"] = "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: self\n" +
+		"  namespace: flux-system\nspec:\n  url: " + measureSelfURL + "\n---\n" +
+		"apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: app\n" +
+		"  namespace: flux-system\nspec:\n  path: ./app\n  components: [../component]\n" +
+		"  sourceRef:\n    kind: GitRepository\n    name: self\n"
+	opts := Options{SelfURLs: []string{measureSelfURL}}
+	spec := renderSpec{dir: "app", components: []string{"../component"}, appended: true}
+	buildWithComponents := func(g *Graph) *renderResult {
+		f, ok := g.st.frags.get(fragRender + spec.key())
+		require.True(t, ok, "the Kustomization applies the build with its components")
+		return f.res
+	}
+
+	g := store.graph(coverageFiles(tree), opts)
+	build := "build:" + spec.key()
+	require.Error(t, buildWithComponents(g).err)
+	gaps := fmt.Sprint(g.GapsReached([]string{build}))
+	assert.Contains(t, gaps, "read app/kustomization.yaml: the file is 10.1 MiB, more than the 10 MiB")
+	assert.Contains(t, g.Dependents("file:app/kustomization.yaml"), build)
+
+	tree["app/kustomization.yaml"] = webKustomization
+	fixed := g.Apply([]FileChange{{Path: "app/kustomization.yaml", Blob: store.blob([]byte(webKustomization))}})
+	require.NoError(t, buildWithComponents(fixed).err)
+	assert.Len(t, buildWithComponents(fixed).objects, 2)
+	assert.Empty(t, graphDiff(fixed, New(coverageFiles(tree), opts)))
+}
+
 // A read on demand that fails is tried again once the file is named again, although its blob is the
 // same: the builds that needed it are drawn again, and so is what was decided from a patch that could
 // not be read.
