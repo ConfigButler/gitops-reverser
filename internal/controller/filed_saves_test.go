@@ -154,7 +154,7 @@ func TestCommitRequestCore_AFiledSaveWhoseWindowClosedSaysSo(t *testing.T) {
 		wantText   string
 	}{
 		"its window committed": {
-			result: git.FinalizeResult{Outcome: git.FinalizeCommitted, Commit: "abc123", Branch: "main",
+			result: git.FinalizeResult{Outcome: git.FinalizeCommitted, LastCommit: madeCommit("abc123"), Branch: "main",
 				FiledWindowClosed: true, WindowClosedEarly: git.WindowClosedEarlyPathConflict},
 			wantReason: crReasonCommitted,
 			wantText:   "its commit may not name this request",

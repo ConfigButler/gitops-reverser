@@ -8,6 +8,7 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	configbutleraiv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
@@ -29,12 +30,16 @@ var errGitTargetNotFound = errors.New("the GitTarget does not exist")
 // authorUnresolvedMessage explains a request whose own audit event went missing on a cluster that sends
 // them.
 const authorUnresolvedMessage = "no audit event names who created this request, though its cluster sends " +
-	"audit events: its event went missing, so it saves nothing. Save again"
+	"audit events: its event went missing, or was too old to look up after a restart, so it saves nothing. " +
+	"Save again"
 
 // commitRequestOutcome is how one request ended, before it is written.
 type commitRequestOutcome struct {
 	result git.FinalizeResult
 	err    error
+	// author is who the request was established to be from, as status.author reports it; nil when it
+	// ended before that was looked up.
+	author *configbutleraiv1alpha3.AttributedAuthor
 	// authorUnresolved is a request no audit fact names on a cluster that sends them.
 	authorUnresolved bool
 	// pruned is a request whose spec names no GitTarget.
@@ -54,8 +59,11 @@ func (o commitRequestOutcome) metricOutcome() string {
 	return commitRequestOutcomeValue(o.result, o.err)
 }
 
-// apply writes the outcome onto cr's conditions.
+// apply writes the outcome onto cr. It is the whole status: of what was there only the conditions are
+// kept, for their transition times, and not Applied, which nothing sets before the outcome.
 func (o commitRequestOutcome) apply(cr *configbutleraiv1alpha3.CommitRequest) {
+	cr.Status = configbutleraiv1alpha3.CommitRequestStatus{Conditions: cr.Status.Conditions, Author: o.author}
+	apimeta.RemoveStatusCondition(&cr.Status.Conditions, ConditionTypeApplied)
 	switch {
 	case o.pruned:
 		cr.Status.ObservedGeneration = cr.Generation
@@ -96,24 +104,30 @@ func (c *commitRequestCore) decide(
 		if err == nil && current != nil && commitRequestIsTerminal(current) {
 			// Another write got there first, and the request is finished all the same.
 			c.inFlight.forget(p, client.ObjectKeyFromObject(current))
+			c.claims.drop(p, current)
 		}
 		return commitRequestRequeueNow, err
 	}
 	c.inFlight.forget(p, client.ObjectKeyFromObject(current))
+	c.claims.drop(p, current)
 	if !afterClaim {
 		recordCommitRequestOutcome(ctx, o.metricOutcome(), target)
 	}
 	c.recordCommitRequestTiming(ctx, p, cr, o)
 	c.stampDeleteAfter(ctx, p, current)
 	readyReason, readyMessage := commitRequestReadyReason(current)
+	author := ""
+	if current.Status.Author != nil {
+		author = current.Status.Author.Username
+	}
 	p.log.Info("CommitRequest finalized",
 		"name", client.ObjectKeyFromObject(current),
 		"ready", commitRequestConditionStatus(current, ConditionTypeReady),
 		"reason", readyReason,
 		"message", readyMessage,
-		"author", requestAuthorUserInfo(current.Status.Author).Username,
+		"author", author,
 		"branch", current.Status.Branch,
-		"commit", current.Status.Commit,
+		"commit", commitRequestHash(current),
 		"gitTarget", current.GitTargetKey().String(),
 		"age", time.Since(current.CreationTimestamp.Time).String())
 	if followsApply(current) {

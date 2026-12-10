@@ -192,7 +192,7 @@ With `CommitEmpty`, a save records its message even when nothing it collected ch
 | Only another author's window was open | no commit, `WindowMismatch` | no commit, `WindowMismatch` |
 | Commit or push failed, or the target is suspended or its render fidelity not established | the failure | the failure |
 
-The cause stays in the `Ready` reason, and `status.commit` with `Pushed=True` says a commit was
+The cause stays in the `Ready` reason, and `status.lastCommit` with `Pushed=True` says a commit was
 recorded. A caller reads both: a hash proves the message is in Git, and `NoWindow` says the save saw
 no writes, so a write that was delayed past `attachTimeout` is not in that commit. A mismatch never
 falls back to an empty commit, because recording a save while another author's work is in flight
@@ -213,7 +213,7 @@ Conditions stay the interface. The progress reasons under `Reconciling=True` bec
 `WaitingForWindow` (before the attach), `CollectingWindow` (after it) and `WaitingForPush` (committed
 locally, not yet on the remote). The terminal `Ready` reasons tell apart an ordinary commit
 (`Committed`), the two no-change causes (`AlreadyPresent`, `NoWindow`, which replaces
-`NoWindowInGrace`), `WindowMismatch`, and failures. `Pushed=True` and `status.commit` appear only
+`NoWindowInGrace`), `WindowMismatch`, and failures. `Pushed=True` and `status.lastCommit` appear only
 after the remote confirmed the push.
 
 Every one of these comes from the worker. Sending an attach does not prove an attach, so the

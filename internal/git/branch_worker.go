@@ -2103,16 +2103,16 @@ func (l *branchWorkerEventLoop) resolvePushedCommitRequests() {
 			// Nothing changed, and the request asked to record its message anyway. The outcome
 			// keeps the cause, and the commit proves the message is in Git.
 			l.resolveCommitRequest(*pw.CommitRequest, FinalizeResult{
-				Outcome: pw.nothingToCommitOutcome(),
-				Commit:  pw.CommitSHA.String(),
-				Branch:  l.w.Branch,
+				Outcome:    pw.nothingToCommitOutcome(),
+				LastCommit: pw.lastCommit,
+				Branch:     l.w.Branch,
 			})
 			continue
 		}
 		l.resolveCommitRequest(*pw.CommitRequest, FinalizeResult{
-			Outcome: FinalizeCommitted,
-			Commit:  pw.CommitSHA.String(),
-			Branch:  l.w.Branch,
+			Outcome:    FinalizeCommitted,
+			LastCommit: pw.lastCommit,
+			Branch:     l.w.Branch,
 		})
 	}
 }

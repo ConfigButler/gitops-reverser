@@ -206,26 +206,6 @@ type CommitRequestWindow struct {
 	MaxDuration *metav1.Duration `json:"maxDuration,omitempty"`
 }
 
-// CommitRequestAuthor is who created a CommitRequest. A commit the request
-// makes on its own, with nothing else in it, is authored by this person.
-type CommitRequestAuthor struct {
-	// Username is the Kubernetes username. The request saves only writes
-	// whose author has this username.
-	// +required
-	// +kubebuilder:validation:MinLength=1
-	Username string `json:"username"`
-
-	// Name is the display name the login carried, such as the OIDC name
-	// claim. Omitted, a commit names the author by username.
-	// +optional
-	Name string `json:"name,omitempty"`
-
-	// Email is the address the login carried, such as the OIDC email claim.
-	// Omitted, a commit gets an address made from the username.
-	// +optional
-	Email string `json:"email,omitempty"`
-}
-
 // CommitWindowReference names a CommitWindow.
 type CommitWindowReference struct {
 	// Name is the CommitWindow's name.
@@ -258,11 +238,16 @@ type CommitRequestStatus struct {
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
 	// Author is who created this request, as the audit events of the cluster
-	// it was created on name them. Omitted when they name nobody, or when
-	// author attribution is off: then the request saves only writes that name
-	// nobody either.
+	// it was created on name them. The request saves only writes of this
+	// author, or of a shared window this author wrote in; without a username
+	// it saves only writes that name nobody either. Omitted when the request
+	// ended before its author was looked up.
+	//
+	// It is a report: nothing reads it back, so editing it changes nothing.
+	// status.lastCommit.author is who Git names, which in a shared window can
+	// be somebody else.
 	// +optional
-	Author *CommitRequestAuthor `json:"author,omitempty"`
+	Author *AttributedAuthor `json:"author,omitempty"`
 
 	// Conditions are the latest observations of this CommitRequest's state.
 	// Reconciling and Stalled follow kstatus.
@@ -299,19 +284,14 @@ type CommitRequestStatus struct {
 	// +patchMergeKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty" patchStrategy:"merge" patchMergeKey:"type"`
 
-	// GitTargetUID is the UID of the GitTarget whose spec.allowedCommitRequests
-	// admitted this request. A GitTarget with another UID, such as one created
-	// after the request under the same name, must admit it again.
-	// +optional
-	GitTargetUID string `json:"gitTargetUID,omitempty"`
-
 	// Branch is the branch the commit is made on. Set once the request ends.
 	// +optional
 	Branch string `json:"branch,omitempty"`
 
-	// Commit is the commit hash. Set once the commit is pushed (Pushed=True).
+	// LastCommit is the commit this request made. Set once the commit is
+	// pushed (Pushed=True).
 	// +optional
-	Commit string `json:"commit,omitempty"`
+	LastCommit *LastCommit `json:"lastCommit,omitempty"`
 
 	// CommitWindow names the CommitWindow this request attached to, on the
 	// cluster GitOps Reverser runs in. Set once the request ends, whatever its
@@ -352,7 +332,7 @@ type CommitRequestStatus struct {
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].reason`
 // +kubebuilder:printcolumn:name="Author",type=string,JSONPath=`.status.author.username`
-// +kubebuilder:printcolumn:name="Commit",type=string,JSONPath=`.status.commit`
+// +kubebuilder:printcolumn:name="Commit",type=string,JSONPath=`.status.lastCommit.hash`
 // +kubebuilder:printcolumn:name="Pushed",type=string,JSONPath=`.status.conditions[?(@.type=="Pushed")].status`,priority=1
 // +kubebuilder:printcolumn:name="Applied",type=string,JSONPath=`.status.conditions[?(@.type=="Applied")].status`,priority=1
 // +kubebuilder:printcolumn:name="Branch",type=string,JSONPath=`.status.branch`,priority=1
@@ -363,10 +343,10 @@ type CommitRequestStatus struct {
 // commit window on a GitTarget, closes that window on its own timers, and
 // gives the commit its message. Create it on the cluster GitOps Reverser runs
 // in, or on a source cluster whose KubeProvider sets spec.commitRequests. Its
-// spec is immutable, and status.commit reports the commit once it is on the
-// remote.
+// spec is immutable, and status.lastCommit reports the commit once it is on
+// the remote.
 //
-// Schema revision 6, compatible from revision 5.
+// Schema revision 7, compatible from revision 7.
 type CommitRequest struct {
 	metav1.TypeMeta `json:",inline"`
 
@@ -408,8 +388,8 @@ func (s *CommitRequest) GitTargetKey() types.NamespacedName {
 // schema this operator was built with, and the oldest revision it can serve: the last line of the
 // kind's description.
 const (
-	CommitRequestSchemaRevision = 6
-	CommitRequestSchemaFloor    = 5
+	CommitRequestSchemaRevision = 7
+	CommitRequestSchemaFloor    = 7
 )
 
 func init() {

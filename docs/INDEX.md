@@ -135,10 +135,12 @@ decided), **design, decided** (decision made, not built), **partly built**, **bu
 **deferred** (parked, kept as a decision record). The label is the first thing in the page,
 so you never have to read a proposal to find out it already shipped.
 
-### Open (35 pages)
+### Open (37 pages)
 
 | Doc | Open question |
 |---|---|
+| [`last-commit.md`](design/last-commit.md) | **partly built.** One object, `status.lastCommit`, on three kinds. Built: on a `CommitRequest`, the commit it made, with the fix that the controller no longer decides whose writes a request saves from `status.author`. Proposed (#51): the branch tip on a `GitBranch`, and on a `GitTarget` the newest commit that touched the folder or a file its builds read, such as an overlay's base. That last one needs a history without file contents (measured: 2.3 MB against 39 MB). Also proposes one installation-wide setting for author details |
+| [`last-commit-on-objects.md`](design/last-commit-on-objects.md) | **design, not built.** The same as a JSON annotation on each object (#52), never written to Git. Why naming the right commit for a rendered object is hard, why a new cluster needs no special case, and why it belongs in a project of its own |
 | [`commit-window-grouping.md`](design/commit-window-grouping.md) | **built**: one window per person in #515, `Join` narrowed and `concurrency: Serial` in #517. Whose commit a write ends up in, from the use cases: a person has one open window, a change key names it and a different key closes it, a keyless save saves what its author has open. Under `window.otherAuthors: Join` another person's write joins only when it shares the window's key or an object it holds; `concurrency: Serial` collects one window at a time. Sequences S1 to S12 and J1 to J13 are the acceptance tests. Metadata grouping deferred |
 | [`join-related-work.md`](design/join-related-work.md) | **built** in #517, stacked on #515, for 0.60.0. `otherAuthors: Join` joins related work only: the same change key or the same object, never the same target alone or a layout that cannot be proven apart. Adds `concurrency: Serial \| Concurrent`. What a user saw on #515, the contract and its invariants, how the worker's structure changed, and the tests |
 | [`commit-window-timing-defaults.md`](design/commit-window-timing-defaults.md) | **five-minute ceiling built; `maxDuration` default stays `1m` (decided).** All target and request timers cap at `5m`. A shorter default would need measurement and compatibility checks first |

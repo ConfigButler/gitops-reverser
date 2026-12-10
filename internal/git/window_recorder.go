@@ -318,7 +318,7 @@ func (l *branchWorkerEventLoop) recordPushedWindows() {
 			continue
 		}
 		l.filedClosed.noteEnded(ref, windowEndResult(configv1alpha3.CommitWindowOutcomeCommitted, "",
-			pendingWrite.CommitSHA.String()))
+			pendingWrite.lastCommit))
 		l.w.recordWindow(WindowUpdate{Kind: WindowEnded, Name: ref.name, ID: ref.id, Namespace: ref.namespace,
 			GitTarget: ref.gitTarget, Outcome: configv1alpha3.CommitWindowOutcomeCommitted,
 			Commit: pendingWrite.CommitSHA.String(), Retained: retainedVersions(pendingWrite)})

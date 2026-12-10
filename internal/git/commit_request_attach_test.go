@@ -157,7 +157,7 @@ func TestAttach_CommitsOpenWindow(t *testing.T) {
 	require.True(t, ok)
 	require.NoError(t, res.Err)
 	assert.Equal(t, FinalizeCommitted, res.Outcome)
-	require.NotEmpty(t, res.Commit)
+	require.NotEmpty(t, res.CommitHash())
 	assert.Nil(t, loop.windows.only(), "the open window must be finalized")
 	assert.Empty(t, loop.pendingWrites, "the pushed write is cleared on success")
 
@@ -167,7 +167,7 @@ func TestAttach_CommitsOpenWindow(t *testing.T) {
 	require.NoError(t, err)
 	ref, err := repo.Reference(plumbing.NewBranchReferenceName("main"), true)
 	require.NoError(t, err)
-	assert.Equal(t, ref.Hash().String(), res.Commit)
+	assert.Equal(t, ref.Hash().String(), res.CommitHash())
 	commit, err := repo.CommitObject(ref.Hash())
 	require.NoError(t, err)
 	assert.Equal(t, message, withoutTrailers(commit.Message), "the attached message must be used verbatim")
@@ -333,7 +333,7 @@ func TestAttach_WritesAfterTheClaimJoinOneCommit(t *testing.T) {
 
 	repo, err := gogit.PlainOpen(worker.repoPath())
 	require.NoError(t, err)
-	commit, err := repo.CommitObject(plumbing.NewHash(res.Commit))
+	commit, err := repo.CommitObject(plumbing.NewHash(res.CommitHash()))
 	require.NoError(t, err)
 	assert.Equal(t, "save: two writes", withoutTrailers(commit.Message))
 	stats, err := commit.Stats()
@@ -703,7 +703,7 @@ func TestAttach_NoDiffResolvesAlreadyPresentOnceTheRemoteConfirms(t *testing.T) 
 	require.NoError(t, res.Err)
 	assert.Equal(t, FinalizeAlreadyPresent, res.Outcome,
 		"the remote agreed there was nothing to add")
-	assert.Empty(t, res.Commit, "no commit was made, so there is no SHA")
+	assert.Empty(t, res.CommitHash(), "no commit was made, so there is no SHA")
 }
 
 // pushCompetingCommit advances the remote's main from a second clone, so a worker's
@@ -762,13 +762,13 @@ func TestAttach_ResyncCutOffCarriesMessageAndResolvesOnPush(t *testing.T) {
 	require.True(t, ok, "the cut-off commit's push must resolve the request")
 	require.NoError(t, res.Err)
 	assert.Equal(t, FinalizeCommitted, res.Outcome)
-	require.NotEmpty(t, res.Commit)
+	require.NotEmpty(t, res.CommitHash())
 
 	// The commit on the remote carries the user's message verbatim (not the generated
 	// grouped message), and its SHA equals the reported SHA.
 	ref, err := serverRepo.Reference(plumbing.NewBranchReferenceName("main"), true)
 	require.NoError(t, err)
-	assert.Equal(t, ref.Hash().String(), res.Commit, "the reported SHA must be the commit on the remote")
+	assert.Equal(t, ref.Hash().String(), res.CommitHash(), "the reported SHA must be the commit on the remote")
 	commit, err := serverRepo.CommitObject(ref.Hash())
 	require.NoError(t, err)
 	assert.Equal(
@@ -822,8 +822,8 @@ func TestAttach_ConflictReplayResolvesToPostReplaySHA(t *testing.T) {
 	// pre-replay local hash.
 	ref, err := serverRepo.Reference(plumbing.NewBranchReferenceName("main"), true)
 	require.NoError(t, err)
-	assert.Equal(t, ref.Hash().String(), res.Commit, "the reported SHA must be the commit on the remote")
-	assert.NotEqual(t, localSHA.String(), res.Commit, "the SHA must be refreshed to the post-replay hash")
+	assert.Equal(t, ref.Hash().String(), res.CommitHash(), "the reported SHA must be the commit on the remote")
+	assert.NotEqual(t, localSHA.String(), res.CommitHash(), "the SHA must be refreshed to the post-replay hash")
 	commit, err := serverRepo.CommitObject(ref.Hash())
 	require.NoError(t, err)
 	assert.Equal(t, message, withoutTrailers(commit.Message), "the replayed commit keeps the user's message")
@@ -1005,7 +1005,7 @@ func TestAttach_ReSentAttachDuringPushCooldownDoesNotResolve(t *testing.T) {
 
 	ref, err := serverRepo.Reference(plumbing.NewBranchReferenceName("main"), true)
 	require.NoError(t, err)
-	assert.Equal(t, ref.Hash().String(), res.Commit, "the reported SHA is the commit on the remote")
+	assert.Equal(t, ref.Hash().String(), res.CommitHash(), "the reported SHA is the commit on the remote")
 }
 
 // TestAttach_ReSentAttachDuringAFailedPushDoesNotResolve is the same gap unbounded. A cooldown is

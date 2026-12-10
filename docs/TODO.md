@@ -84,6 +84,17 @@ Their argument for each is in [gitops-api-open-asks.md](future/gitops-api-open-a
 - [ ] **#34**: an e2e with an in-cluster applier and a remote source cluster, provoking one apply
   window collision.
 - [ ] **#10**: consider the namespace when placement follows siblings. Cosmetic.
+- [ ] **#49: an apply closes a window whose save is already queued,** so the save loses its message. An
+  apply waits for registered saves (`writeBusy`, `internal/git/applier_claim.go`); count the queued ones
+  (`crQueuedAttaches`) too. Reproduced with two authors saving at once; with that one condition both
+  messages are kept and the other `internal/git` tests pass. `closeWindowForPushHint` has the same gap.
+- [ ] **#50: `serializeNamespace: false` counts a namespace no rule watches.** In `SourceNamespacesOf`, count
+  the `GitTarget`'s own namespace only when no rule names the `GitTarget`. Never counting it breaks two
+  overlay tests. Consequence to document: pointing the only rule at another namespace then re-points the
+  folder instead of being refused. Update `layout/model.md` and `configuration.md`.
+- [ ] **#51 and #52: the last commit**, in status and on objects. Built: `CommitRequest.status`. Next:
+  `GitBranch.status`, then `GitTarget.status`.
+  [last-commit.md](design/last-commit.md), [last-commit-on-objects.md](design/last-commit-on-objects.md).
 - **#28** (two instances sharing one cluster) is deferred, not open work: one instance serving many
   namespaces is the tenancy model, and the restart cost behind the ask is the durable queue's.
 

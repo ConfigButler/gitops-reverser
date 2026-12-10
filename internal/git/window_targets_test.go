@@ -238,11 +238,11 @@ func TestWindowTargets_ASaveInEachTargetAtOnce(t *testing.T) {
 		require.NoError(t, result.Err, save.Name)
 		assert.Equal(t, FinalizeCommitted, result.Outcome, save.Name)
 		assert.Empty(t, result.WindowClosedEarly, save.Name)
-		assert.NotEmpty(t, result.Commit, save.Name)
+		assert.NotEmpty(t, result.CommitHash(), save.Name)
 	}
 	aliceResult, _ := outcome(t, f.worker)
 	bobResult, _ := f.worker.LookupCommitRequestOutcome(bobSave.Namespace, bobSave.Name, bobSave.UID)
-	assert.NotEqual(t, aliceResult.Commit, bobResult.Commit, "one commit each")
+	assert.NotEqual(t, aliceResult.CommitHash(), bobResult.CommitHash(), "one commit each")
 	assert.Equal(t, teamBDocument("b2"), f.onMain(teamBFile()))
 	assert.Equal(t, echoDocument("x", "x2"), f.onMain(echoFile("x")))
 }

@@ -131,9 +131,6 @@ func withInProgress(cr *configv1alpha3.CommitRequest) *configv1alpha3.CommitRequ
 		Type: ConditionTypeReconciling, Status: metav1.ConditionTrue,
 		Reason: string(git.PhaseWaitingForWindow), Message: "in progress",
 	})
-	// Admitted when it was first seen, by the GitTarget withGitTargets gives it.
-	key := cr.GitTargetKey()
-	cr.Status.GitTargetUID = "uid-" + key.Namespace + "-" + key.Name
 	return cr
 }
 
@@ -226,6 +223,23 @@ func reconcileCommitRequest(t *testing.T, r *CommitRequestReconciler, name strin
 	return res
 }
 
+// savedCommit is the hash of the commit the stored request reports, empty when it reports none.
+func savedCommit(t *testing.T, c client.Client, name string) string {
+	t.Helper()
+	cr := fetchCommitRequest(t, c, name)
+	return commitRequestHash(&cr)
+}
+
+// madeCommit is a commit of hash, as a worker reports the one it made.
+func madeCommit(hash string) *configv1alpha3.LastCommit {
+	return &configv1alpha3.LastCommit{
+		Hash:        hash,
+		Message:     configv1alpha3.LastCommitMessage{Subject: "Raise the log level"},
+		Author:      configv1alpha3.LastCommitAuthor{Name: "Jane Doe", Email: "jane.doe@example.com"},
+		CommittedAt: metav1.NewTime(time.Date(2026, 12, 9, 9, 14, 2, 0, time.UTC)),
+	}
+}
+
 func fetchCommitRequest(t *testing.T, c client.Client, name string) configv1alpha3.CommitRequest {
 	t.Helper()
 	var cr configv1alpha3.CommitRequest
@@ -256,7 +270,7 @@ func TestCommitRequestReconcile_Committed(t *testing.T) {
 	cr := newCommitRequest("save-1")
 	c := newCommitRequestClient(t, nil, cr)
 	f := &fakeFinalizer{
-		result:   git.FinalizeResult{Outcome: git.FinalizeCommitted, Commit: "abc123", Branch: "main"},
+		result:   git.FinalizeResult{Outcome: git.FinalizeCommitted, LastCommit: madeCommit("abc123"), Branch: "main"},
 		resolved: true,
 	}
 	r := &CommitRequestReconciler{Client: c, APIReader: c, Finalizer: f}
@@ -268,7 +282,7 @@ func TestCommitRequestReconcile_Committed(t *testing.T) {
 	requireCondition(t, got, ConditionTypePushed, metav1.ConditionTrue, ReasonSucceeded)
 	requireCondition(t, got, ConditionTypeReconciling, metav1.ConditionFalse, "")
 	requireCondition(t, got, ConditionTypeStalled, metav1.ConditionFalse, "")
-	assert.Equal(t, "abc123", got.Status.Commit)
+	assert.Equal(t, "abc123", commitRequestHash(&got))
 	assert.Equal(t, "main", got.Status.Branch)
 
 	require.Len(t, f.calls, 1)
@@ -297,7 +311,7 @@ func TestCommitRequestReconcile_NoOpenWindow(t *testing.T) {
 	requireCondition(t, got, ConditionTypeReady, metav1.ConditionTrue, crReasonNoWindow)
 	requireCondition(t, got, ConditionTypePushed, metav1.ConditionFalse, crReasonNoWindow)
 	requireCondition(t, got, ConditionTypeStalled, metav1.ConditionFalse, "")
-	assert.Empty(t, got.Status.Commit)
+	assert.Empty(t, commitRequestHash(&got))
 }
 
 // whenNothingToCommit: CommitEmpty reaches the worker, and a recorded empty commit reports its
@@ -315,7 +329,7 @@ func TestCommitRequestReconcile_CommitEmptyRecordsTheMessageAndKeepsTheCause(t *
 			cr.Spec.WhenNothingToCommit = configv1alpha3.NothingToCommitCommitEmpty
 			c := newCommitRequestClient(t, nil, cr)
 			f := &fakeFinalizer{
-				result:   git.FinalizeResult{Outcome: tc.outcome, Commit: "abc123", Branch: "main"},
+				result:   git.FinalizeResult{Outcome: tc.outcome, LastCommit: madeCommit("abc123"), Branch: "main"},
 				resolved: true,
 			}
 			r := &CommitRequestReconciler{Client: c, APIReader: c, Finalizer: f}
@@ -328,7 +342,7 @@ func TestCommitRequestReconcile_CommitEmptyRecordsTheMessageAndKeepsTheCause(t *
 			requireCondition(t, got, ConditionTypeReady, metav1.ConditionTrue, tc.reason)
 			requireCondition(t, got, ConditionTypePushed, metav1.ConditionTrue, ReasonSucceeded)
 			requireCondition(t, got, ConditionTypeStalled, metav1.ConditionFalse, "")
-			assert.Equal(t, "abc123", got.Status.Commit)
+			assert.Equal(t, "abc123", commitRequestHash(&got))
 			ready := apimeta.FindStatusCondition(got.Status.Conditions, ConditionTypeReady)
 			assert.Contains(t, ready.Message, "recorded in an empty commit")
 		})
@@ -352,7 +366,7 @@ func TestCommitRequestReconcile_WindowMismatchIsExplained(t *testing.T) {
 	ready := requireCondition(t, got, ConditionTypeReady, metav1.ConditionTrue, crReasonWindowMismatch)
 	assert.Equal(t, windowMismatchMessage, ready.Message)
 	requireCondition(t, got, ConditionTypePushed, metav1.ConditionFalse, crReasonWindowMismatch)
-	assert.Empty(t, got.Status.Commit)
+	assert.Empty(t, commitRequestHash(&got))
 }
 
 // A matching window that finalized with no diff (loop prevention) reports the
@@ -371,7 +385,7 @@ func TestCommitRequestReconcile_AlreadyPresentRejected(t *testing.T) {
 	got := fetchCommitRequest(t, c, "save-noop")
 	requireCondition(t, got, ConditionTypeReady, metav1.ConditionTrue, crReasonAlreadyPresent)
 	requireCondition(t, got, ConditionTypePushed, metav1.ConditionFalse, crReasonAlreadyPresent)
-	assert.Empty(t, got.Status.Commit)
+	assert.Empty(t, commitRequestHash(&got))
 }
 
 // A resolved outcome that carries an error becomes a Failed (Stalled=True) request.
@@ -535,7 +549,7 @@ func TestCommitRequestReconcile_AHeldRequestOutlivesTheBound(t *testing.T) {
 			assert.False(t, commitRequestIsTerminal(&got))
 
 			// The push lands much later: the request resolves Committed, not FinalizeFailed.
-			f.result = git.FinalizeResult{Outcome: git.FinalizeCommitted, Commit: "abc", Branch: "main"}
+			f.result = git.FinalizeResult{Outcome: git.FinalizeCommitted, LastCommit: madeCommit("abc"), Branch: "main"}
 			f.resolved = true
 			reconcileCommitRequest(t, r, "save-held")
 			got = fetchCommitRequest(t, c, "save-held")
@@ -576,7 +590,11 @@ func TestCommitRequestReconcile_AWithdrawThatLostTheRaceReportsTheRealOutcome(t 
 	cr := pastTheBound(newCommitRequest("save-late"))
 	c := newCommitRequestClient(t, nil, cr)
 	f := &fakeFinalizer{
-		withdrawResult:   git.FinalizeResult{Outcome: git.FinalizeCommitted, Commit: "abc", Branch: "main"},
+		withdrawResult: git.FinalizeResult{
+			Outcome:    git.FinalizeCommitted,
+			LastCommit: madeCommit("abc"),
+			Branch:     "main",
+		},
 		withdrawResolved: true,
 	}
 	r := &CommitRequestReconciler{Client: c, APIReader: c, Finalizer: f}
@@ -585,7 +603,7 @@ func TestCommitRequestReconcile_AWithdrawThatLostTheRaceReportsTheRealOutcome(t 
 
 	got := fetchCommitRequest(t, c, "save-late")
 	requireCondition(t, got, ConditionTypeReady, metav1.ConditionTrue, crReasonCommitted)
-	assert.Equal(t, "abc", got.Status.Commit)
+	assert.Equal(t, "abc", commitRequestHash(&got))
 }
 
 // A GitTarget that never started a branch worker is named as the cause.
@@ -643,7 +661,7 @@ func TestCommitRequestReconcile_ConfiguredAuthorCommitsWithoutWaiting(t *testing
 	cr.CreationTimestamp = metav1.Now() // fresh: a waiting path would requeue instead of commit
 	c := newCommitRequestClient(t, nil, cr)
 	f := &fakeFinalizer{
-		result:   git.FinalizeResult{Outcome: git.FinalizeCommitted, Commit: "c0ffee", Branch: "main"},
+		result:   git.FinalizeResult{Outcome: git.FinalizeCommitted, LastCommit: madeCommit("c0ffee"), Branch: "main"},
 		resolved: true,
 	}
 	r := &CommitRequestReconciler{Client: c, APIReader: c, Finalizer: f}
@@ -654,7 +672,7 @@ func TestCommitRequestReconcile_ConfiguredAuthorCommitsWithoutWaiting(t *testing
 	got := fetchCommitRequest(t, c, "save-configured-author")
 	requireCondition(t, got, ConditionTypeReady, metav1.ConditionTrue, crReasonCommitted)
 	requireCondition(t, got, ConditionTypePushed, metav1.ConditionTrue, ReasonSucceeded)
-	assert.Equal(t, "c0ffee", got.Status.Commit)
+	assert.Equal(t, "c0ffee", commitRequestHash(&got))
 	require.Len(t, f.calls, 1, "the attach is sent immediately, with no attribution wait")
 	assert.Empty(t, f.calls[0].Author, "webhook-disabled mode attaches with a blank author")
 }
@@ -710,7 +728,7 @@ func TestCommitRequestReconcile_TerminalWriteRetriesOnConflict(t *testing.T) {
 	}
 	c := newCommitRequestClient(t, &fns, cr)
 	f := &fakeFinalizer{
-		result:   git.FinalizeResult{Outcome: git.FinalizeCommitted, Commit: "ddd111", Branch: "main"},
+		result:   git.FinalizeResult{Outcome: git.FinalizeCommitted, LastCommit: madeCommit("ddd111"), Branch: "main"},
 		resolved: true,
 	}
 	r := &CommitRequestReconciler{Client: c, APIReader: c, Finalizer: f}
@@ -719,7 +737,7 @@ func TestCommitRequestReconcile_TerminalWriteRetriesOnConflict(t *testing.T) {
 
 	got := fetchCommitRequest(t, c, "save-retry")
 	requireCondition(t, got, ConditionTypeReady, metav1.ConditionTrue, crReasonCommitted)
-	assert.Equal(t, "ddd111", got.Status.Commit)
+	assert.Equal(t, "ddd111", commitRequestHash(&got))
 	require.Len(t, f.calls, 1, "the conflict retry must re-write status, not re-attach")
 }
 
@@ -739,9 +757,9 @@ func TestApplyFinalizeResultToStatus(t *testing.T) {
 		applyFinalizeResultToStatus(
 			&cr,
 			git.FinalizeResult{
-				Outcome: git.FinalizeCommitted,
-				Commit:  "abc",
-				Branch:  "main",
+				Outcome:    git.FinalizeCommitted,
+				LastCommit: madeCommit("abc"),
+				Branch:     "main",
 			},
 			nil,
 		)
@@ -749,7 +767,7 @@ func TestApplyFinalizeResultToStatus(t *testing.T) {
 		requireCondition(t, cr, ConditionTypePushed, metav1.ConditionTrue, ReasonSucceeded)
 		requireCondition(t, cr, ConditionTypeReconciling, metav1.ConditionFalse, "")
 		requireCondition(t, cr, ConditionTypeStalled, metav1.ConditionFalse, "")
-		assert.Equal(t, "abc", cr.Status.Commit)
+		assert.Equal(t, "abc", commitRequestHash(&cr))
 		assert.Equal(t, "main", cr.Status.Branch)
 	})
 
@@ -759,7 +777,7 @@ func TestApplyFinalizeResultToStatus(t *testing.T) {
 			git.FinalizeResult{Outcome: git.FinalizeNoOpenWindow, Branch: "main"}, nil)
 		requireCondition(t, cr, ConditionTypeReady, metav1.ConditionTrue, crReasonNoWindow)
 		requireCondition(t, cr, ConditionTypePushed, metav1.ConditionFalse, crReasonNoWindow)
-		assert.Empty(t, cr.Status.Commit)
+		assert.Empty(t, commitRequestHash(&cr))
 	})
 
 	t.Run("window mismatch surfaces the reason", func(t *testing.T) {
@@ -775,13 +793,13 @@ func TestApplyFinalizeResultToStatus(t *testing.T) {
 		applyFinalizeResultToStatus(&cr,
 			git.FinalizeResult{Outcome: git.FinalizeAlreadyPresent, Branch: "main"}, nil)
 		requireCondition(t, cr, ConditionTypeReady, metav1.ConditionTrue, crReasonAlreadyPresent)
-		assert.Empty(t, cr.Status.Commit)
+		assert.Empty(t, commitRequestHash(&cr))
 	})
 
 	t.Run("finalize error stalls", func(t *testing.T) {
 		var cr configv1alpha3.CommitRequest
 		applyFinalizeResultToStatus(&cr,
-			git.FinalizeResult{Outcome: git.FinalizeCommitted, Commit: "abc"},
+			git.FinalizeResult{Outcome: git.FinalizeCommitted, LastCommit: madeCommit("abc")},
 			errors.New("boom"))
 		requireCondition(t, cr, ConditionTypeReady, metav1.ConditionFalse, crReasonFinalizeFailed)
 		stalled := requireCondition(t, cr, ConditionTypeStalled, metav1.ConditionTrue, crReasonFinalizeFailed)
@@ -793,8 +811,12 @@ func TestApplyFinalizeResultToStatus(t *testing.T) {
 			note := windowClosedEarlyNote(closedEarly)
 			for _, outcome := range []git.FinalizeOutcome{git.FinalizeCommitted, git.FinalizeAlreadyPresent} {
 				var cr configv1alpha3.CommitRequest
-				applyFinalizeResultToStatus(&cr, git.FinalizeResult{Outcome: outcome, Commit: "abc", Branch: "main",
-					WindowClosedEarly: closedEarly}, nil)
+				applyFinalizeResultToStatus(
+					&cr,
+					git.FinalizeResult{Outcome: outcome, LastCommit: madeCommit("abc"), Branch: "main",
+						WindowClosedEarly: closedEarly},
+					nil,
+				)
 				want := "; the window closed early, because " + note +
 					": edits made after that are not part of this save"
 				for _, conditionType := range []string{ConditionTypeReady, ConditionTypeReconciling} {
@@ -991,7 +1013,10 @@ func TestCommitRequestAttach_AGitTargetCreatedLaterMustAdmitTheRequest(t *testin
 	c := newCommitRequestClient(t, nil, cr, &configv1alpha3.GitTarget{
 		ObjectMeta: metav1.ObjectMeta{Name: "unrelated", Namespace: "platform"},
 	})
-	f := &fakeFinalizer{resolved: true, result: git.FinalizeResult{Outcome: git.FinalizeCommitted, Commit: "c0ffee"}}
+	f := &fakeFinalizer{
+		resolved: true,
+		result:   git.FinalizeResult{Outcome: git.FinalizeCommitted, LastCommit: madeCommit("c0ffee")},
+	}
 	r := &CommitRequestReconciler{Client: c, APIReader: c, Finalizer: f}
 
 	res := reconcileCommitRequest(t, r, "save")
@@ -1029,8 +1054,6 @@ func TestCommitRequestAttach_ALoweredGrantKeepsARequestItAdmitted(t *testing.T) 
 	reconcileCommitRequest(t, r, "save")
 	require.Len(t, f.calls, 1)
 	assert.Equal(t, string(target.UID), f.calls[0].GitTargetUID, "the attach is bound to the admitting GitTarget")
-	got := fetchCommitRequest(t, c, "save")
-	assert.Equal(t, string(target.UID), got.Status.GitTargetUID)
 
 	require.NoError(t, c.Get(context.Background(), client.ObjectKeyFromObject(target), target))
 	target.Spec.AllowedCommitRequests = []configv1alpha3.GitTargetCommitRequestGrant{}
@@ -1038,7 +1061,7 @@ func TestCommitRequestAttach_ALoweredGrantKeepsARequestItAdmitted(t *testing.T) 
 	reconcileCommitRequest(t, r, "save")
 
 	assert.Len(t, f.calls, 2, "the attach is sent again, as before the grant was lowered")
-	got = fetchCommitRequest(t, c, "save")
+	got := fetchCommitRequest(t, c, "save")
 	ready := apimeta.FindStatusCondition(got.Status.Conditions, ConditionTypeReady)
 	require.NotNil(t, ready)
 	assert.NotEqual(t, crReasonNotAllowed, ready.Reason)
@@ -1056,8 +1079,12 @@ func TestCommitRequestAttach_ARefusingReplacementAsksTheWorkerFirst(t *testing.T
 		wantCommit string
 	}{
 		{
-			name:       "the worker committed it",
-			withdraw:   git.FinalizeResult{Outcome: git.FinalizeCommitted, Commit: "c0ffee", Branch: "main"},
+			name: "the worker committed it",
+			withdraw: git.FinalizeResult{
+				Outcome:    git.FinalizeCommitted,
+				LastCommit: madeCommit("c0ffee"),
+				Branch:     "main",
+			},
 			resolved:   true,
 			wantReason: crReasonCommitted,
 			wantCommit: "c0ffee",
@@ -1102,7 +1129,6 @@ func TestCommitRequestAttach_ARefusingReplacementAsksTheWorkerFirst(t *testing.T
 			require.Len(t, f.withdrawCalls, 1)
 			assert.Equal(t, "uid-first", f.withdrawCalls[0].GitTargetUID, "the worker is asked about the first one")
 			got := fetchCommitRequest(t, c, "save")
-			assert.Equal(t, "uid-first", got.Status.GitTargetUID)
 			ready := apimeta.FindStatusCondition(got.Status.Conditions, ConditionTypeReady)
 			require.NotNil(t, ready)
 			if tc.wantReason == "" {
@@ -1112,7 +1138,7 @@ func TestCommitRequestAttach_ARefusingReplacementAsksTheWorkerFirst(t *testing.T
 				return
 			}
 			assert.Equal(t, tc.wantReason, ready.Reason)
-			assert.Equal(t, tc.wantCommit, got.Status.Commit)
+			assert.Equal(t, tc.wantCommit, commitRequestHash(&got))
 		})
 	}
 }

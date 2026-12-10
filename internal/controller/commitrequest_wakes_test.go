@@ -39,7 +39,11 @@ func (w *simulatedWorker) ServiceCommitRequest(
 	defer w.mu.Unlock()
 	w.steps++
 	if w.resolved {
-		return git.FinalizeResult{Outcome: git.FinalizeCommitted, Commit: "c0ffee", Branch: "main"}, true, nil
+		return git.FinalizeResult{
+			Outcome:    git.FinalizeCommitted,
+			LastCommit: madeCommit("c0ffee"),
+			Branch:     "main",
+		}, true, nil
 	}
 	return git.FinalizeResult{Phase: w.phase}, false, nil
 }
@@ -56,7 +60,11 @@ func (w *simulatedWorker) LookupCommitRequestOutcome(
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.resolved {
-		return git.FinalizeResult{Outcome: git.FinalizeCommitted, Commit: "c0ffee", Branch: "main"}, true, nil
+		return git.FinalizeResult{
+			Outcome:    git.FinalizeCommitted,
+			LastCommit: madeCommit("c0ffee"),
+			Branch:     "main",
+		}, true, nil
 	}
 	return git.FinalizeResult{}, false, nil
 }

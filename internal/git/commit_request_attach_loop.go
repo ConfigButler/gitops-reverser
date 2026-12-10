@@ -595,14 +595,14 @@ func (l *branchWorkerEventLoop) resolveCommitRequest(id commitRequestID, result 
 	result.Timing.ResolvedAt = l.w.now()
 	l.w.recordCommitRequestOutcome(id, result)
 	if pcr != nil && pcr.catchUpNow {
-		l.catchUpAfterSave(pcr, result.Commit)
+		l.catchUpAfterSave(pcr, result.CommitHash())
 	}
 	delete(l.pendingCRs, id)
 	l.w.setCommitRequestPhase(id, "")
 	l.w.Log.Info("CommitRequest resolved",
 		"request", id.Namespace+"/"+id.Name,
 		"outcome", string(result.Outcome),
-		"commit", result.Commit,
+		"commit", result.CommitHash(),
 		"windowClosedEarly", result.WindowClosedEarly,
 		"err", result.Err)
 }

@@ -33,10 +33,10 @@ func commitEmptyReq(author, message string) *AttachCommitRequest {
 // changed no file.
 func requirePushedEmptyCommit(t *testing.T, serverRepo *gogit.Repository, res FinalizeResult, message string) {
 	t.Helper()
-	require.NotEmpty(t, res.Commit, "a recorded message must come with the commit that holds it")
+	require.NotEmpty(t, res.CommitHash(), "a recorded message must come with the commit that holds it")
 	head, err := serverRepo.Reference(plumbing.NewBranchReferenceName("main"), true)
 	require.NoError(t, err)
-	assert.Equal(t, res.Commit, head.Hash().String(), "the empty commit is what the remote now holds")
+	assert.Equal(t, res.CommitHash(), head.Hash().String(), "the empty commit is what the remote now holds")
 	commit, err := serverRepo.CommitObject(head.Hash())
 	require.NoError(t, err)
 	assert.Equal(t, message, withoutTrailers(commit.Message))
@@ -70,7 +70,7 @@ func TestCommitEmpty_NoWindowBeforeTheTimeoutRecordsTheMessage(t *testing.T) {
 	assert.Equal(t, FinalizeNoOpenWindow, res.Outcome, "the cause is kept: no window arrived in time")
 	requirePushedEmptyCommit(t, serverRepo, res, "save: nothing changed")
 
-	commit, err := serverRepo.CommitObject(plumbing.NewHash(res.Commit))
+	commit, err := serverRepo.CommitObject(plumbing.NewHash(res.CommitHash()))
 	require.NoError(t, err)
 	assert.Equal(t, "alice", commit.Author.Name, "the empty commit is authored by the request's submitter")
 }
@@ -102,7 +102,7 @@ func TestCommitEmpty_IsAuthoredAsTheSubmittersWindowCommits(t *testing.T) {
 	require.True(t, ok)
 	require.NoError(t, res.Err)
 	requirePushedEmptyCommit(t, serverRepo, res, "save: nothing changed")
-	emptyCommit, err := serverRepo.CommitObject(plumbing.NewHash(res.Commit))
+	emptyCommit, err := serverRepo.CommitObject(plumbing.NewHash(res.CommitHash()))
 	require.NoError(t, err)
 	windowCommit, err := emptyCommit.Parent(0)
 	require.NoError(t, err)
@@ -171,7 +171,11 @@ func TestCommitEmpty_AWindowMismatchNeverFallsBackToAnEmptyCommit(t *testing.T) 
 	res, ok := outcome(t, worker)
 	require.True(t, ok)
 	assert.Equal(t, FinalizeWindowMismatch, res.Outcome)
-	assert.Empty(t, res.Commit, "recording bob's save while alice's work is in flight would claim more than happened")
+	assert.Empty(
+		t,
+		res.CommitHash(),
+		"recording bob's save while alice's work is in flight would claim more than happened",
+	)
 	assert.Empty(t, loop.pendingWrites, "no record write was made")
 	after, err := serverRepo.Reference(plumbing.NewBranchReferenceName("main"), true)
 	require.NoError(t, err)
@@ -193,7 +197,7 @@ func TestCommitEmpty_ResolveIsTheDefaultAndCommitsNothing(t *testing.T) {
 	res, ok := outcome(t, worker)
 	require.True(t, ok)
 	assert.Equal(t, FinalizeNoOpenWindow, res.Outcome)
-	assert.Empty(t, res.Commit)
+	assert.Empty(t, res.CommitHash())
 	assert.Empty(t, loop.pendingWrites)
 }
 
@@ -301,7 +305,7 @@ func TestCommitEmpty_AFailedPushTreatsEveryCommitShapeAlike(t *testing.T) {
 			}
 			head, err := serverRepo.Reference(plumbing.NewBranchReferenceName("main"), true)
 			require.NoError(t, err)
-			assert.Equal(t, head.Hash().String(), res.Commit)
+			assert.Equal(t, head.Hash().String(), res.CommitHash())
 		})
 	}
 }
@@ -320,7 +324,7 @@ func TestCommitEmpty_AFailedRecordFailsTheRequest(t *testing.T) {
 	res, ok := outcome(t, worker)
 	require.True(t, ok)
 	require.Error(t, res.Err, "a record that could not be made fails the request")
-	assert.Empty(t, res.Commit)
+	assert.Empty(t, res.CommitHash())
 }
 
 // TestCommitEmpty_ARecordThatFailedToPushLandsInOrderAfterTheRemoteMoved pins WHERE a retried empty
@@ -398,8 +402,8 @@ func TestCommitEmpty_ARecordThatFailedToPushLandsInOrderAfterTheRemoteMoved(t *t
 	require.True(t, ok)
 	require.NoError(t, res.Err)
 	assert.Equal(t, FinalizeNoOpenWindow, res.Outcome)
-	assert.Equal(t, record.Hash.String(), res.Commit, "the request reports the replayed record")
-	assert.NotEqual(t, staleRecordSHA.String(), res.Commit, "never its pre-replay hash")
+	assert.Equal(t, record.Hash.String(), res.CommitHash(), "the request reports the replayed record")
+	assert.NotEqual(t, staleRecordSHA.String(), res.CommitHash(), "never its pre-replay hash")
 }
 
 // TestCommitEmpty_AZeroAttachTimeoutStillSeesAnotherAuthorsWindow pins the refusal for a request
@@ -429,7 +433,7 @@ func TestCommitEmpty_AZeroAttachTimeoutStillSeesAnotherAuthorsWindow(t *testing.
 			res, ok := outcome(t, worker)
 			require.True(t, ok, "a request that never waits resolves on the pass that registered it")
 			assert.Equal(t, FinalizeWindowMismatch, res.Outcome)
-			assert.Empty(t, res.Commit)
+			assert.Empty(t, res.CommitHash())
 			assert.Empty(t, loop.pendingWrites, "no record was made")
 			require.NotNil(t, loop.windows.only(), "and alice's window is left alone")
 			assert.Nil(t, loop.windows.only().pendingCR)
@@ -456,9 +460,9 @@ func TestCommitEmpty_ARecordOnARepositoryWithNoHistoryKeepsItsCause(t *testing.T
 	require.True(t, ok)
 	require.NoError(t, res.Err)
 	assert.Equal(t, FinalizeNoOpenWindow, res.Outcome, "the cause is kept on a root commit too")
-	require.NotEmpty(t, res.Commit)
+	require.NotEmpty(t, res.CommitHash())
 
-	commit, err := serverRepo.CommitObject(plumbing.NewHash(res.Commit))
+	commit, err := serverRepo.CommitObject(plumbing.NewHash(res.CommitHash()))
 	require.NoError(t, err)
 	assert.Equal(t, 0, commit.NumParents(), "it is the branch's first commit")
 	tree, err := commit.Tree()
@@ -490,7 +494,7 @@ func TestCommitEmpty_ABufferFlushStillServesTheWaitingSaves(t *testing.T) {
 		require.True(t, ok)
 		require.NoError(t, res.Err)
 		assert.Equal(t, FinalizeCommitted, res.Outcome, "the save took the write, not NoWindow")
-		commit, err := serverRepo.CommitObject(plumbing.NewHash(res.Commit))
+		commit, err := serverRepo.CommitObject(plumbing.NewHash(res.CommitHash()))
 		require.NoError(t, err)
 		assert.Equal(t, "save: the flushed write", withoutTrailers(commit.Message))
 	})
@@ -512,7 +516,7 @@ func TestCommitEmpty_ABufferFlushStillServesTheWaitingSaves(t *testing.T) {
 		res, ok := outcome(t, worker)
 		require.True(t, ok)
 		assert.Equal(t, FinalizeWindowMismatch, res.Outcome)
-		assert.Empty(t, res.Commit)
+		assert.Empty(t, res.CommitHash())
 		assert.Len(t, loop.pendingWrites, 1, "no record was made while alice's work was in flight")
 	})
 }

@@ -46,7 +46,7 @@ func TestShutdown_TheLastWindowIsPushedOnceTheManagerCancels(t *testing.T) {
 	assert.Equal(t, FinalizeCommitted, res.Outcome)
 	assert.Contains(t, configMapFileNames(t, f.repoDir), "saved-at-shutdown.yaml")
 	tip := remoteTip(t, f.repoDir)
-	assert.Equal(t, tip.Hash.String(), res.Commit, "the save reports the commit on the remote")
+	assert.Equal(t, tip.Hash.String(), res.CommitHash(), "the save reports the commit on the remote")
 	assert.Equal(t, message, withoutTrailers(tip.Message))
 }
 
@@ -94,7 +94,7 @@ func TestShutdown_AWorkerStoppedWhileTheProcessRunsPushesItsLastWindow(t *testin
 	require.NoError(t, res.Err)
 	assert.Equal(t, FinalizeCommitted, res.Outcome)
 	tip := remoteTip(t, f.repoDir)
-	assert.Equal(t, tip.Hash.String(), res.Commit, "the save reports the commit on the remote")
+	assert.Equal(t, tip.Hash.String(), res.CommitHash(), "the save reports the commit on the remote")
 	assert.Equal(t, message, withoutTrailers(tip.Message))
 }
 

@@ -423,9 +423,9 @@ fields:
   default) and `maxDuration` (default `2s`). A request never opens a window; only writes do.
 - `spec.whenNothingToCommit`: `Resolve` (default) or `CommitEmpty`, which records the message in an
   empty commit when the request ends with nothing to commit.
-- `status.author`: the creator, as the request's audit event names them: `username`, and the `name`
-  and `email` the login carried, if any. Omitted when it names nobody, and then the request can
-  attach only to an unnamed window.
+- `status.author`: the creator, as the request's audit event names them: `username`, and the
+  `attribution` that says how that was established. Without a username the request can attach only to
+  an unnamed window. It is a report: nothing reads it back.
 - `status.conditions`: kstatus-compatible. **Ready** is the summary (Unknown while the save runs, True
   once the request reached a terminal outcome that is not an error: a pushed commit, or a benign
   no-commit); **Reconciling**/**Stalled** are the kstatus progress/blocked pair. **Pushed** reports
@@ -433,7 +433,8 @@ fields:
   condition's `reason` carries `Committed`, `NoWindow`, `WindowMismatch`, `AlreadyPresent`, or
   `FinalizeFailed`. A benign no-commit (e.g. `NoWindow`) is `Ready=True`, `Stalled=False`, a correct
   non-error outcome, whereas a `FinalizeFailed` is `Ready=False`, `Stalled=True`.
-- `status.branch` / `status.commit`: set when the commit was pushed (`Pushed=True`).
+- `status.branch` / `status.lastCommit`: set when the commit was pushed (`Pushed=True`). `lastCommit` is
+  the commit as Git holds it: `hash`, `message.subject`, `author` (name and email) and `committedAt`.
 
 How attribution and finalization interact is described under
 [CommitRequest Finalize](#commitrequest-finalize).
@@ -792,7 +793,7 @@ flowchart TD
 ```
 
 For a `CommitRequest`, success is reported only after the push reaches the remote. If the push had to
-replay on top of someone else's commit, `status.commit` is the refreshed post-replay commit, not the stale
+replay on top of someone else's commit, `status.lastCommit` is the refreshed post-replay commit, not the stale
 local commit from before the retry.
 
 ### Somebody else pushed, and the cluster has to follow
@@ -1814,13 +1815,14 @@ to one core, which takes one step at a time, each decided again from the object 
    window until `registration + attachTimeout`. The worker binds it to an open window only when the
    author state and GitTarget match, first come first served, and replaces the window's timers with the
    request's own, so time spent waiting never shortens the collection. It **never finalizes another
-   author's window**; a window carries at most one request. The owner reports the phase the worker
-   reports: `WaitingForWindow`, `CollectingWindow`, `WaitingForPush`.
+   author's window**; a window carries at most one request. The author and the admitting `GitTarget`
+   are kept in memory and never read back from the status, so after a restart the owner repeats
+   step 2. The owner reports the phase the worker reports: `WaitingForWindow`, `CollectingWindow`, `WaitingForPush`.
 4. The window finalizes when the request's timers close it (or when it closes for any other reason).
    If a finalize closes an open window, the worker always schedules a push, so a window closed by an
    otherwise no-op resync is not stranded.
 5. Outcomes resolve on push and are reported as conditions: a pushed commit sets `Ready=True` /
-   `Pushed=True` with `branch`/`commit`; a benign no-commit sets `Ready=True` with the reason on `Ready` and
+   `Pushed=True` with `branch`/`lastCommit`; a benign no-commit sets `Ready=True` with the reason on `Ready` and
    `Pushed=False`; a failure sets `Ready=False` / `Stalled=True` with a message. **Between the window's
    finalize and that push the request is still in flight**, which matters because the owner keeps
    re-sending its attach until it reads an outcome: the worker marks the request committed rather than

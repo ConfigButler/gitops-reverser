@@ -275,7 +275,7 @@ func TestSaveFiling_ARequestBoundToAPushedWindowTakesItsCommit(t *testing.T) {
 	require.True(t, ok, "resolved at once")
 	require.NoError(t, result.Err)
 	assert.Equal(t, FinalizeCommitted, result.Outcome)
-	assert.Equal(t, commit, result.Commit, "the commit of its own window, not a later one")
+	assert.Equal(t, commit, result.CommitHash(), "the commit of its own window, not a later one")
 	assert.True(t, result.FiledWindowClosed)
 	assert.Equal(t, WindowClosedEarlySingleWindow, result.WindowClosedEarly)
 	require.NotNil(t, result.Window)
@@ -305,7 +305,7 @@ func TestSaveFiling_ARequestBoundToAWindowAwaitingItsPushWaitsForIt(t *testing.T
 	require.True(t, ok)
 	require.NoError(t, result.Err)
 	assert.Equal(t, FinalizeCommitted, result.Outcome)
-	assert.Equal(t, strings.TrimSpace(gitIn(t, f.repoDir, "rev-parse", "main")), result.Commit)
+	assert.Equal(t, strings.TrimSpace(gitIn(t, f.repoDir, "rev-parse", "main")), result.CommitHash())
 	assert.True(t, result.FiledWindowClosed)
 }
 
@@ -330,7 +330,7 @@ func TestSaveFiling_ARequestBoundToADroppedWindowFails(t *testing.T) {
 	require.True(t, ok)
 	require.Error(t, result.Err)
 	assert.Contains(t, result.Err.Error(), "Dropped")
-	assert.Empty(t, result.Commit)
+	assert.Empty(t, result.CommitHash())
 }
 
 // A window closed before its request arrived whose write changed nothing: AlreadyPresent, as for a
@@ -360,7 +360,7 @@ func TestSaveFiling_ARequestBoundToAnUnknownWindowEndsAtOnce(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, FinalizeNoOpenWindow, result.Outcome)
 	assert.True(t, result.FiledWindowClosed)
-	assert.Empty(t, result.Commit)
+	assert.Empty(t, result.CommitHash())
 }
 
 // A person's save of the same change, made while the request a write's message filed is still being

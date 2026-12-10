@@ -22,7 +22,7 @@ import (
 // path, and once every worker has stopped (git.WorkerManager.SetAfterWorkersStopped), Settle writes
 // the outcome each worker decided through the request's own path: the same decide a step makes,
 // conditional on the resourceVersion, re-applying the outcome on a conflict. A request no worker
-// decided anything for is left as it is: the next process attaches it again, from its status.
+// decided anything for is left as it is: the next process claims and attaches it again.
 //
 // Nothing is persisted. A crash, or a shutdown that runs out of time, behaves as before.
 
@@ -134,16 +134,18 @@ func (c *commitRequestCore) settle(ctx context.Context, p commitRequestPath, key
 		}
 		return client.IgnoreNotFound(err)
 	}
-	if !cr.DeletionTimestamp.IsZero() || !commitRequestClaimed(cr) {
+	claim, known := c.claims.of(p, cr)
+	if !cr.DeletionTimestamp.IsZero() || commitRequestIsTerminal(cr) || !known {
 		c.inFlight.forget(p, key)
 		return nil
 	}
-	result, resolved, err := c.finalizer.LookupCommitRequestOutcome(ctx, c.attachFor(cr))
+	result, resolved, err := c.finalizer.LookupCommitRequestOutcome(ctx, c.attachFor(cr, claim))
 	if err != nil || !resolved {
 		return err
 	}
 	p.log.Info("CommitRequest settled at shutdown", "name", key, "outcome", string(result.Outcome),
-		"commit", result.Commit, "err", result.Err)
-	_, err = c.decide(ctx, p, cr, commitRequestOutcome{result: result, err: result.Err}, true)
+		"commit", result.CommitHash(), "err", result.Err)
+	_, err = c.decide(ctx, p, cr, commitRequestOutcome{result: result, err: result.Err,
+		author: claim.reported()}, true)
 	return err
 }

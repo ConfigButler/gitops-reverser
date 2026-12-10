@@ -865,7 +865,7 @@ spec:
 			Eventually(func(g Gomega) {
 				g.Expect(saveField(g, `{.status.conditions[?(@.type=="Ready")].status}`)).To(Equal("True"))
 				g.Expect(saveField(g, `{.status.conditions[?(@.type=="Ready")].reason}`)).To(Equal("Committed"))
-				commit = saveField(g, "{.status.commit}")
+				commit = saveField(g, "{.status.lastCommit.hash}")
 				g.Expect(commit).NotTo(BeEmpty())
 				g.Expect(saveField(g, "{.status.author.username}")).To(BeEmpty(), "kcp sends no audit facts")
 				g.Expect(saveField(g, `{.metadata.annotations.configbutler\.ai/delete-after}`)).NotTo(BeEmpty(),
@@ -907,7 +907,7 @@ spec:
 					g.Expect(field(g, name, `{.status.conditions[?(@.type=="Ready")].status}`)).To(Equal("True"))
 					g.Expect(field(g, name, `{.status.conditions[?(@.type=="Ready")].reason}`)).
 						To(Equal(commitRequestReasonCommitted))
-					commits[name] = field(g, name, "{.status.commit}")
+					commits[name] = field(g, name, "{.status.lastCommit.hash}")
 					g.Expect(commits[name]).NotTo(BeEmpty())
 				}, 2*time.Minute, 2*time.Second).Should(Succeed())
 				committed, inGit := r.committedValue(Default, timingConfigMap)

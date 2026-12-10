@@ -343,7 +343,7 @@ const (
 
 A request's progress runs through the phases the branch worker reports: waiting for a window,
 collecting in it, and waiting for the push. Its author is found from its audit event before its first
-status write, which records it in `status.author`, so no condition carries it.
+status write, which reports it in `status.author`, so no condition carries it.
 
 Canonical reads:
 
@@ -359,7 +359,8 @@ Canonical reads:
 - failed: `Ready=False`, `Stalled=True`, reason `FinalizeFailed`, `NotAllowed`, `GitTargetNotFound` or
   `SaveInProgress` → kstatus Failed
 
-`status.author` omitted means no audit fact named the creator, or attribution is off: the request
+`status.author` without a `username` means no audit fact named the creator, or attribution is off, and
+its `attribution` says which: the request
 claims no actor and can attach only to an unnamed window. That does not itself determine the Git
 author: the attached watch window is configured-author (the committer) when watch attribution is
 disabled, or explicitly unresolved when watch attribution ran but could not name an actor.

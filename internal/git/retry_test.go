@@ -223,7 +223,7 @@ func TestPublicationRetry_AHeldCommitRequestIsCommittedWithoutAnotherWrite(t *te
 	res, _ := outcome(t, f.worker)
 	require.NoError(t, res.Err)
 	assert.Equal(t, FinalizeCommitted, res.Outcome)
-	assert.Equal(t, f.ref("feature").String(), res.Commit)
+	assert.Equal(t, f.ref("feature").String(), res.CommitHash())
 	assert.Equal(t, int32(2), attempts.Load(), "one failed push, then the retry")
 }
 

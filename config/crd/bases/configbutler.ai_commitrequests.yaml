@@ -27,7 +27,7 @@ spec:
     - jsonPath: .status.author.username
       name: Author
       type: string
-    - jsonPath: .status.commit
+    - jsonPath: .status.lastCommit.hash
       name: Commit
       type: string
     - jsonPath: .status.conditions[?(@.type=="Pushed")].status
@@ -57,10 +57,10 @@ spec:
           commit window on a GitTarget, closes that window on its own timers, and
           gives the commit its message. Create it on the cluster GitOps Reverser runs
           in, or on a source cluster whose KubeProvider sets spec.commitRequests. Its
-          spec is immutable, and status.commit reports the commit once it is on the
-          remote.
+          spec is immutable, and status.lastCommit reports the commit once it is on
+          the remote.
 
-          Schema revision 6, compatible from revision 5.
+          Schema revision 7, compatible from revision 7.
         properties:
           apiVersion:
             description: |-
@@ -287,36 +287,38 @@ spec:
               author:
                 description: |-
                   Author is who created this request, as the audit events of the cluster
-                  it was created on name them. Omitted when they name nobody, or when
-                  author attribution is off: then the request saves only writes that name
-                  nobody either.
+                  it was created on name them. The request saves only writes of this
+                  author, or of a shared window this author wrote in; without a username
+                  it saves only writes that name nobody either. Omitted when the request
+                  ended before its author was looked up.
+
+                  It is a report: nothing reads it back, so editing it changes nothing.
+                  status.lastCommit.author is who Git names, which in a shared window can
+                  be somebody else.
                 properties:
-                  email:
+                  attribution:
                     description: |-
-                      Email is the address the login carried, such as the OIDC email claim.
-                      Omitted, a commit gets an address made from the username.
-                    type: string
-                  name:
-                    description: |-
-                      Name is the display name the login carried, such as the OIDC name
-                      claim. Omitted, a commit names the author by username.
+                      Attribution is how the author was established:
+
+                      - "Resolved": an audit event named the author.
+                      - "Unresolved": no audit event named one.
+                      - "NotAttempted": author attribution is off.
+                    enum:
+                    - Resolved
+                    - Unresolved
+                    - NotAttempted
                     type: string
                   username:
                     description: |-
-                      Username is the Kubernetes username. The request saves only writes
-                      whose author has this username.
-                    minLength: 1
+                      Username is the Kubernetes username of the author. Omitted when no audit
+                      event named one.
                     type: string
                 required:
-                - username
+                - attribution
                 type: object
               branch:
                 description: Branch is the branch the commit is made on. Set once
                   the request ends.
-                type: string
-              commit:
-                description: Commit is the commit hash. Set once the commit is pushed
-                  (Pushed=True).
                 type: string
               commitWindow:
                 description: |-
@@ -448,12 +450,48 @@ spec:
                 maxItems: 10
                 type: array
                 x-kubernetes-list-type: atomic
-              gitTargetUID:
+              lastCommit:
                 description: |-
-                  GitTargetUID is the UID of the GitTarget whose spec.allowedCommitRequests
-                  admitted this request. A GitTarget with another UID, such as one created
-                  after the request under the same name, must admit it again.
-                type: string
+                  LastCommit is the commit this request made. Set once the commit is
+                  pushed (Pushed=True).
+                properties:
+                  author:
+                    description: Author is who Git names as the author.
+                    properties:
+                      email:
+                        description: Email is the author's email address.
+                        type: string
+                      name:
+                        description: Name is the author's name.
+                        type: string
+                    required:
+                    - email
+                    - name
+                    type: object
+                  committedAt:
+                    description: CommittedAt is when the commit was made.
+                    format: date-time
+                    type: string
+                  hash:
+                    description: Hash is the commit hash.
+                    type: string
+                  message:
+                    description: Message is the commit message.
+                    properties:
+                      subject:
+                        description: Subject is the first line of the message, cut
+                          at 256 characters.
+                        maxLength: 256
+                        type: string
+                    required:
+                    - subject
+                    type: object
+                required:
+                - author
+                - committedAt
+                - hash
+                - message
+                type: object
               observedGeneration:
                 description: ObservedGeneration is the latest generation observed
                   by the controller.

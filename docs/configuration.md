@@ -3448,12 +3448,16 @@ A request no grant admits fails before it attaches: `Ready=False`, `Stalled=True
 
 A request's author is found from its own audit event, on the cluster it was created on, the same
 way an edit's author is: from the same index, with the same `--author-attribution-grace`. So a save
-attaches only to its creator's windows, by the ordinary author rule, and `status.author` names the
-creator: `username`, plus the `name` and `email` the login carried (an OIDC name and email claim),
-when it carried them. The author is recorded in the request's first status write, before it
-attaches. Create a
-request on a source cluster as JSON: `kubectl` and browsers send JSON, and an API server that drops
-the audit event of a YAML body loses the save's author without an error.
+attaches only to its creator's windows, by the ordinary author rule. `status.author` names the
+creator from the request's first status write on, before it attaches: the `username`, and an
+`attribution` that says how it was established (`Resolved`, `Unresolved`, or `NotAttempted` with
+attribution off). It is a report: GitOps Reverser never reads it back, so write access to
+`commitrequests/status` lets nobody save as somebody else. After a restart the author is looked up
+again, and a save whose audit event is gone by then, ten minutes after it was made, ends
+`AuthorUnresolved`.
+
+Create a request on a source cluster as JSON: `kubectl` and browsers send JSON, and an API server that
+drops the audit event of a YAML body loses the save's author without an error.
 
 | The cluster the request was made on | The save |
 | --- | --- |
@@ -3541,7 +3545,7 @@ open window, not that the change saw no writes.
 Every commit of a keyed change ends with a `Change: <key>` [trailer](commit-messages.md#commit-trailers),
 and its [record](#commit-window-records) carries the key. A `CommitRequest` on a
 [source cluster](#serving-the-commitrequests-of-a-source-cluster) needs the CRD of this release
-there, schema revision 5 or later. An older CRD drops `spec.changeKey` without an error unless the
+there, schema revision 7 or later. An older CRD drops `spec.changeKey` without an error unless the
 request is sent with strict field validation, as `kubectl` sends it by default, so a client that
 sends keys sets `fieldValidation=Strict` on the create.
 
@@ -3720,7 +3724,7 @@ reason, without changing Git.
 | The commit or the empty commit failed | `FinalizeFailed` | `FinalizeFailed` |
 | The push failed | `WaitingForPush`, with the cause, until a push lands; `FinalizeFailed` if the worker stops first | the same |
 
-The `Ready` reason keeps the cause, and `status.commit` with `Pushed=True` says the empty commit
+The `Ready` reason keeps the cause, and `status.lastCommit` with `Pushed=True` says the empty commit
 reached the remote. A hash proves the message is in Git; `NoWindow` says the request saw no writes,
 so a write delayed past `attachTimeout` is not in that commit. A request that only saw another
 author's window never records one, because the history would then claim more than happened.
@@ -3734,12 +3738,35 @@ Progress and outcome are reported through kstatus-compatible **conditions** (no 
 `kubectl get commitrequest` shows `Ready`, its `Reason`, the `Author` and the `Commit`; `-o wide`
 adds `Pushed` and `Applied`. Automation must stop on either `Ready=True` or `Stalled=True`;
 `kubectl wait --for=condition=Ready` alone keeps waiting on terminal failures. `Ready=True` includes
-successful no-commit outcomes. Require `Pushed=True` and `status.commit` for evidence that the
-request produced a pushed commit:
+successful no-commit outcomes. Require `Pushed=True` and `status.lastCommit` for evidence that the
+request produced a pushed commit.
+
+`status.lastCommit` is that commit, as Git holds it:
+
+```yaml
+status:
+  author:                    # who asked for the save
+    username: oidc:bob
+    attribution: Resolved
+  lastCommit:                # what is in Git
+    hash: 4a183373e097305619a1f2091f719bf5bda4ef5e
+    message:
+      subject: "Raise the log level"
+    author:
+      name: Alice Jansen
+      email: alice@example.com
+    committedAt: "2026-12-09T09:14:02Z"
+```
+
+The two authors can differ. In a [shared window](#sharing-windows-speccommitwindowotherauthors) anyone
+who wrote in it may save it, and Git names its first writer. `message.subject` is the commit's first
+line, at most 256 characters; a `requestTemplate` can make it differ from `spec.message`.
+
+The conditions:
 
 - **Ready** (summary): `Unknown` while the save runs, from the first status write, which records the
   author. `True` once the request reached a non-error terminal outcome. The `Ready` condition's
-  `reason` says which: `Committed` (a commit was pushed; `status.branch`/`status.commit` set), or an
+  `reason` says which: `Committed` (a commit was pushed; `status.branch`/`status.lastCommit` set), or an
   outcome with nothing to commit: `NoWindow`, `WindowMismatch`, `AlreadyPresent`, or
   `AuthorUnresolved`. With [`CommitEmpty`](#when-there-is-nothing-to-commit), `NoWindow` and
   `AlreadyPresent` can come with a recorded empty commit. `Ready=False` with `Stalled=True` is a

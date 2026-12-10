@@ -38,7 +38,7 @@ func commitRequestExists(t *testing.T, c client.Client, name string) bool {
 
 func committedFinalizer() *fakeFinalizer {
 	return &fakeFinalizer{
-		result:   git.FinalizeResult{Outcome: git.FinalizeCommitted, Commit: "c0ffee", Branch: "main"},
+		result:   git.FinalizeResult{Outcome: git.FinalizeCommitted, LastCommit: madeCommit("c0ffee"), Branch: "main"},
 		resolved: true,
 	}
 }

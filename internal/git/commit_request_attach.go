@@ -95,8 +95,8 @@ var ErrCommitRequestWithdrawn = errors.New("the CommitRequest was withdrawn befo
 type FinalizeResult struct {
 	// Outcome is set when Err is nil.
 	Outcome FinalizeOutcome
-	// Commit is the resulting commit Commit when Outcome is FinalizeCommitted.
-	Commit string
+	// LastCommit is the commit the request made, as Git holds it after the push. Nil when it made none.
+	LastCommit *v1alpha3.LastCommit
 	// Branch is the branch the worker operates on.
 	Branch string
 	// Err is set when the request could not be completed.

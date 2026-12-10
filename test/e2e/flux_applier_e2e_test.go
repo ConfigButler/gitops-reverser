@@ -391,7 +391,7 @@ spec:
 			g.Expect(commitRequestCondition(g, testNs, request, "Ready")).To(Equal("True"))
 			g.Expect(commitRequestField(g, testNs, request, "{.status.conditions[?(@.type==\"Ready\")].reason}")).
 				To(Equal(commitRequestReasonCommitted))
-			commit = commitRequestField(g, testNs, request, "{.status.commit}")
+			commit = commitRequestField(g, testNs, request, "{.status.lastCommit.hash}")
 			g.Expect(commit).NotTo(BeEmpty())
 		}, 2*time.Minute, 2*time.Second).Should(Succeed())
 

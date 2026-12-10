@@ -211,7 +211,7 @@ func TestCatchUpAfter_ASaveThatAsksCatchesUpAtOnce(t *testing.T) {
 		loop.pendingCRs[id] = &pendingCommitRequest{
 			id: id, gitTargetName: "alpha", gitTargetNamespace: "team-a", catchUpNow: true,
 		}
-		loop.resolveCommitRequest(id, FinalizeResult{Outcome: FinalizeCommitted, Commit: commit})
+		loop.resolveCommitRequest(id, FinalizeResult{Outcome: FinalizeCommitted, LastCommit: commitNamed(commit)})
 	}
 
 	save("nothing-pushed", "")
@@ -243,7 +243,7 @@ func TestSaveApply_FollowsTheAttemptThatCarriesIt(t *testing.T) {
 		loop.pendingCRs[id] = &pendingCommitRequest{
 			id: id, gitTargetName: target, gitTargetNamespace: "team-a", catchUpNow: true,
 		}
-		loop.resolveCommitRequest(id, FinalizeResult{Outcome: FinalizeCommitted, Commit: commit})
+		loop.resolveCommitRequest(id, FinalizeResult{Outcome: FinalizeCommitted, LastCommit: commitNamed(commit)})
 		return id
 	}
 	lookup := func(id commitRequestID) SaveApply {
@@ -297,7 +297,7 @@ func TestSaveApply_AnApplierAlreadyAtTheTipSettlesIt(t *testing.T) {
 		gitTargetNamespace: "team-a",
 		catchUpNow:         true,
 	}
-	loop.resolveCommitRequest(id, FinalizeResult{Outcome: FinalizeCommitted, Commit: "aaa"})
+	loop.resolveCommitRequest(id, FinalizeResult{Outcome: FinalizeCommitted, LastCommit: commitNamed("aaa")})
 
 	loop.serviceAppliers()
 	assert.Empty(t, requester.taken())
@@ -337,7 +337,7 @@ func TestCatchUpAfter_TurningItOffCancelsAPendingConverge(t *testing.T) {
 	loop.pendingCRs[id] = &pendingCommitRequest{
 		id: id, gitTargetName: "alpha", gitTargetNamespace: "team-a", catchUpNow: true,
 	}
-	loop.resolveCommitRequest(id, FinalizeResult{Outcome: FinalizeCommitted, Commit: "bbb"})
+	loop.resolveCommitRequest(id, FinalizeResult{Outcome: FinalizeCommitted, LastCommit: commitNamed("bbb")})
 	loop.serviceAppliers()
 	asked := requester.taken()
 	require.Len(t, asked, 1, "a save that asks is no timed converge")
@@ -408,7 +408,7 @@ func TestSaveApply_AppliedOnlyWhenTheRevisionHoldsItsCommit(t *testing.T) {
 			loop.pendingCRs[id] = &pendingCommitRequest{
 				id: id, gitTargetName: "alpha", gitTargetNamespace: "team-a", catchUpNow: true,
 			}
-			loop.resolveCommitRequest(id, FinalizeResult{Outcome: FinalizeCommitted, Commit: saved})
+			loop.resolveCommitRequest(id, FinalizeResult{Outcome: FinalizeCommitted, LastCommit: commitNamed(saved)})
 			tip, by := tc.tip(base, saved, later, rewritten)
 			loop.w.inbox.observe(RemoteObservation{Commit: tip, By: by})
 			loop.serviceAppliers()

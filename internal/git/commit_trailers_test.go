@@ -308,7 +308,7 @@ func TestTrailers_ASaveCommitNamesItsWritesAndItself(t *testing.T) {
 	assert.Equal(t, "feat: two settings\n\n"+
 		"Audit-ID-Strong: chg.1 (uid_version)\nAudit-ID-Strong: chg.3 (uid_version)\nAudit-ID-Strong: chg.2 (uid_version)\n"+
 		"Audit-Strong-Count: 3\nAudit-Weak-Count: 0\nAudit-Unattributed-Count: 0\n"+
-		"Commit-Request: default/save uid-save", commitMessage(t, worker, res.Commit))
+		"Commit-Request: default/save uid-save", commitMessage(t, worker, res.CommitHash()))
 }
 
 // sumOfCharges is what a window's events cost to keep, records included.
@@ -452,7 +452,7 @@ func TestCommitEmpty_TheEmptyCommitCarriesItsWindowsRecords(t *testing.T) {
 	res, ok := outcome(t, worker)
 	require.True(t, ok)
 	require.Equal(t, FinalizeAlreadyPresent, res.Outcome)
-	commit, err := serverRepo.CommitObject(plumbing.NewHash(res.Commit))
+	commit, err := serverRepo.CommitObject(plumbing.NewHash(res.CommitHash()))
 	require.NoError(t, err)
 	assert.Equal(
 		t,

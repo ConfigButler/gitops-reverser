@@ -77,8 +77,8 @@ func newRecord(update git.WindowUpdate, seq uint64) *record {
 	}
 	openedAt := metav1.NewTime(update.At)
 	r.status.Branch = update.Branch
-	r.status.Author = &v1alpha3.CommitWindowAuthor{
-		Username: update.Author, Attribution: attribution(update.Attribution),
+	r.status.Author = &v1alpha3.AttributedAuthor{
+		Username: update.Author, Attribution: update.Attribution.Reported(),
 	}
 	r.status.ChangeKey = update.ChangeKey
 	r.status.OpenedAt = &openedAt
@@ -107,8 +107,8 @@ func (r *record) apply(update git.WindowUpdate) {
 			r.status.ChangeKey = update.ChangeKey
 		}
 		if update.CoAuthor != "" {
-			r.status.CoAuthors = append(r.status.CoAuthors, v1alpha3.CommitWindowAuthor{
-				Username: update.CoAuthor, Attribution: v1alpha3.CommitWindowAttributionResolved,
+			r.status.CoAuthors = append(r.status.CoAuthors, v1alpha3.AttributedAuthor{
+				Username: update.CoAuthor, Attribution: v1alpha3.AuthorAttributionResolved,
 			})
 		}
 	case git.WindowAttached:
@@ -211,20 +211,6 @@ func (r *record) snapshot() v1alpha3.CommitWindowStatus {
 		status.Objects[i] = *object.DeepCopy()
 	}
 	return status
-}
-
-// attribution is the record's spelling of a write's attribution outcome.
-func attribution(outcome git.AttributionOutcome) v1alpha3.CommitWindowAttribution {
-	switch outcome {
-	case git.AttributionResolved:
-		return v1alpha3.CommitWindowAttributionResolved
-	case git.AttributionUnresolved:
-		return v1alpha3.CommitWindowAttributionUnresolved
-	case git.AttributionNotAttempted:
-		return v1alpha3.CommitWindowAttributionNotAttempted
-	default:
-		return v1alpha3.CommitWindowAttributionUnresolved
-	}
 }
 
 // strength is the record's spelling of a record's strength.

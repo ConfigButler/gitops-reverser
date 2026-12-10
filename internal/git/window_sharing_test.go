@@ -163,7 +163,10 @@ func TestWindowSharing_ACoAuthorSavesTheSharedWindow(t *testing.T) {
 
 	f.closeNow(window)
 	f.loop.pushPending()
-	assert.Equal(t, FinalizeCommitted, keyedOutcome(t, f.worker, "save-bob").Outcome)
+	saved := keyedOutcome(t, f.worker, "save-bob")
+	assert.Equal(t, FinalizeCommitted, saved.Outcome)
+	require.NotNil(t, saved.LastCommit)
+	assert.Equal(t, "alice", saved.LastCommit.Author.Name, "bob asked for the save; Git names the first writer")
 	out := gitIn(t, f.repoDir, "log", "-1", "--format=%an%n%B", "main")
 	assert.True(t, strings.HasPrefix(out, "alice\nsave save-bob\n"), out)
 	assert.Equal(t, 1, strings.Count(out, "Co-authored-by:"), out)

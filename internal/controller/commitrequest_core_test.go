@@ -61,9 +61,9 @@ func jane() *fakeAuthors {
 var janeUser = git.UserInfo{Username: "jane@example.com", DisplayName: "Jane Doe", Email: "jane.doe@example.com"}
 
 // janeStatus is status.author as the claim records janeUser.
-func janeStatus() *configv1alpha3.CommitRequestAuthor {
-	return &configv1alpha3.CommitRequestAuthor{
-		Username: "jane@example.com", Name: "Jane Doe", Email: "jane.doe@example.com",
+func janeStatus() *configv1alpha3.AttributedAuthor {
+	return &configv1alpha3.AttributedAuthor{
+		Username: "jane@example.com", Attribution: configv1alpha3.AuthorAttributionResolved,
 	}
 }
 
@@ -113,7 +113,8 @@ func mirroringTarget(provider string) *configv1alpha3.GitTarget {
 
 func committed() *fakeFinalizer {
 	return &fakeFinalizer{
-		resolved: true, result: git.FinalizeResult{Outcome: git.FinalizeCommitted, Commit: "c0ffee", Branch: "main"},
+		resolved: true,
+		result:   git.FinalizeResult{Outcome: git.FinalizeCommitted, LastCommit: madeCommit("c0ffee"), Branch: "main"},
 	}
 }
 
@@ -348,12 +349,12 @@ func TestCommitRequestCore_AConflictAfterTheOutcomeReappliesIt(t *testing.T) {
 	ready := commitRequestReady(t, c, "save")
 	require.NotNil(t, ready)
 	assert.Equal(t, crReasonCommitted, ready.Reason)
-	assert.Equal(t, "c0ffee", fetchCommitRequest(t, c, "save").Status.Commit)
+	assert.Equal(t, "c0ffee", savedCommit(t, c, "save"))
 }
 
-// After a restart, the owner finds its own claim and resumes the save with the author it recorded,
-// without looking the author up again: the claim moved the resourceVersion the fact was keyed by.
-func TestCommitRequestCore_ARestartResumesAClaimedSave(t *testing.T) {
+// After a restart, the owner finds a claim it does not know. It looks the creator up again, by the fact
+// that created the request, and resumes the save with the whole identity, which the status never had.
+func TestCommitRequestCore_ARestartFindsTheAuthorAgain(t *testing.T) {
 	cr := withInProgress(newCommitRequest("save"))
 	cr.Status.Author = janeStatus()
 	c := newCommitRequestClient(t, nil, cr)
@@ -362,9 +363,10 @@ func TestCommitRequestCore_ARestartResumesAClaimedSave(t *testing.T) {
 	serveStep(t, &commitRequestCore{reader: c, finalizer: f, authors: authors}, controlPath(c), "save")
 
 	require.Len(t, f.calls, 1)
-	assert.Equal(t, janeUser, f.calls[0].Author, "the recorded author, name and email included")
+	assert.Equal(t, janeUser, f.calls[0].Author, "name and email included")
 	assert.Equal(t, git.AttributionResolved, f.calls[0].Attribution)
-	assert.Zero(t, authors.lookups(), "the recorded author is used")
+	require.Len(t, authors.queries, 1)
+	assert.True(t, authors.queries[0].Creation)
 	assert.Equal(t, crReasonCommitted, commitRequestReady(t, c, "save").Reason)
 }
 

@@ -2,7 +2,7 @@
 # window for the referenced GitTarget, gives that window its message, and
 # replaces the window's timers with its own. A window is only ever opened by a
 # write; a request waits for one and never opens one. The resulting commit is
-# reported in .status.commit once it has been pushed.
+# reported in .status.lastCommit once it has been pushed.
 #
 # Frontends typically use metadata.generateName so each "save" is a fresh
 # object. The referenced GitTarget is in the same namespace unless

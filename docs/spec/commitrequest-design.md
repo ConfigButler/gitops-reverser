@@ -62,8 +62,16 @@ Three rules keep several observers of one request safe:
    written onto the fresh object as it is; the save is never restarted.
 
 Ownership is structural, not "the process that wrote the status": after a restart, the owner is
-still the path the `KubeProvider` picks, finds its own claim, and resumes with the author it
-recorded.
+still the path the `KubeProvider` picks, and finds a claim it does not know.
+
+**The status is a report, never read back as proof.** Who created a request and which `GitTarget`
+admitted it are kept in memory, by the request's UID. Whoever may write `commitrequests/status` could
+otherwise put another person's name there and save as them, and an administrator of a source cluster
+may. So an owner that finds a claim it does not know, after a restart, checks the grant and looks up
+the creating audit fact again, as for a new request, and then resumes. Redis keeps facts for ten
+minutes; once the fact is gone the request ends `AuthorUnresolved` and saves nothing. A request
+GitOps Reverser filed itself, for a write that carried its message, ends `NoWindow`: its fact names
+the operator, and its window already closed under that message.
 
 A control-cluster request for a `GitTarget` that mirrors another cluster is refused rather than
 served, because its author would come from the control cluster's audit and its edits' from the
@@ -84,9 +92,9 @@ and only on the control-cluster path. `sourceNamespaces` admits it on a source c
 `"*"`, only on the source-cluster path, and only when the `KubeProvider` lends that namespace to the
 `GitTarget` in `spec.allowedGitTargets`. Omitted, the list is `[{consumerNamespaces: {from: Same}}]`.
 A request no grant admits is `NotAllowed`, with a message naming the field that applies. The
-`GitTarget` that admitted a request is recorded in `status.gitTargetUID`: a `GitTarget` of that name
-with another UID replaced it and must admit the request again, and its refusal is written only once
-no worker holds the request.
+`GitTarget` that admitted a request is remembered by its UID: a `GitTarget` of that name with another
+UID replaced it and must admit the request again, and its refusal is written only once no worker holds
+the request.
 
 ## Request and window contract
 
@@ -152,7 +160,7 @@ truncates accepted text. With the default `whenNothingToCommit: Resolve`, a no-o
 `CommitEmpty` records the message in an empty commit instead. The message does not change Git
 identities.
 
-Automation stops on `Ready=True` or `Stalled=True`. Require `Pushed=True` and `status.commit` when a
+Automation stops on `Ready=True` or `Stalled=True`. Require `Pushed=True` and `status.lastCommit` when a
 pushed commit is required; `Ready=True` also includes successful no-commit outcomes.
 
 ## Authorship
@@ -169,13 +177,14 @@ route, so the fact follower reads those audit facts at all.
 | Outcome | The request |
 |---|---|
 | attribution is off | names no author, and nothing waits for one |
-| a fact names the creator | names them, in `status.author` (`username`, and the `name` and `email` the login carried) |
+| a fact names the creator | names them, in `status.author`: `username`, with `attribution: Resolved` |
 | no fact, on a provider whose `AuditFactsReceived` is not `True` | names no author: the cluster sends no audit |
 | no fact, on a provider that has received facts | `Ready=True`, reason `AuthorUnresolved`: its fact went missing, so it saves nothing rather than take the window that should stay unattributed |
 
 The wait runs whenever attribution is on; whether the provider has received facts is checked only
 after it, so a request is not refused while its provider's first audit event is still in transit.
-The author is written in the claim, and read from there afterwards.
+The author is remembered with the claim, name and email included, and `status.author` reports the
+username.
 
 The author decides which window the request attaches to. The matched window decides the Git author:
 
@@ -192,9 +201,9 @@ The owner claims the request, attaches it at once, and polls the worker.
 
 | Outcome | Conditions |
 |---|---|
-| Commit pushed | `Ready=True`, `Pushed=True`, reason `Committed`; `status.commit` and `status.branch` are set |
+| Commit pushed | `Ready=True`, `Pushed=True`, reason `Committed`; `status.lastCommit` and `status.branch` are set |
 | No same window before deadline | `Ready=True`, `Pushed=False`, reason `NoWindow` or `WindowMismatch` |
-| Nothing to commit, with `whenNothingToCommit: CommitEmpty` | `Ready=True`, `Pushed=True`, reason `NoWindow` or `AlreadyPresent`; `status.commit` is the empty commit |
+| Nothing to commit, with `whenNothingToCommit: CommitEmpty` | `Ready=True`, `Pushed=True`, reason `NoWindow` or `AlreadyPresent`; `status.lastCommit` is the empty commit |
 | Window produced no diff, and the remote agreed | `Ready=True`, `Pushed=False`, reason `AlreadyPresent` |
 | Terminal write failure, withdrawal before the worker holds it, shutdown with an unresolved held write, or a target that may not be written | `Ready=False`, `Pushed=False`, `Stalled=True`, reason `FinalizeFailed` |
 | Refused by the grants, or made on the wrong cluster | `Ready=False`, `Stalled=True`, reason `NotAllowed` |

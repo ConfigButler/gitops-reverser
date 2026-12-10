@@ -4,6 +4,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -60,7 +61,7 @@ func (c *commitRequestCore) followApply(
 ) (time.Duration, error) {
 	apply := nothingToApply()
 	known := false
-	if cr.Status.Commit != "" {
+	if conditionIsTrue(cr.Status.Conditions, ConditionTypePushed) {
 		attach := git.AttachCommitRequest{
 			Namespace: cr.Namespace, Name: cr.Name, UID: string(cr.UID),
 			GitTargetName: cr.GitTargetKey().Name, GitTargetNamespace: cr.GitTargetKey().Namespace,
@@ -119,10 +120,12 @@ func unknownApply(cr *configbutleraiv1alpha3.CommitRequest) git.SaveApply {
 // timedOutApply is the apply of a request whose applier did not apply its commit within
 // git.SaveApplyTimeout of Ready, last standing at apply.
 func timedOutApply(cr *configbutleraiv1alpha3.CommitRequest, apply git.SaveApply) git.SaveApply {
-	return git.SaveApply{Reason: crReasonApplyTimedOut,
-		Message: "the applier did not apply commit " + cr.Status.Commit + " within " + git.SaveApplyTimeout.String() +
-			" of the push, so this request stopped following it; the commit stays pushed, and the GitTarget's " +
-			"applier claim reports its applies. Last seen: " + apply.Message}
+	return git.SaveApply{
+		Reason: crReasonApplyTimedOut,
+		Message: fmt.Sprintf("the applier did not apply commit %s within %s of the push, so this request stopped "+
+			"following it; the commit stays pushed, and the GitTarget's applier claim reports its applies. Last seen: %s",
+			commitRequestHash(cr), git.SaveApplyTimeout, apply.Message),
+	}
 }
 
 // readyFor is how long the request has been Ready, zero while it is not.

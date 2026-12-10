@@ -81,7 +81,11 @@ func (w *drainingWorker) counts() (int, int) {
 	return w.attaches, w.lookups
 }
 
-var shutdownCommit = git.FinalizeResult{Outcome: git.FinalizeCommitted, Commit: "c0ffee", Branch: "main"}
+var shutdownCommit = git.FinalizeResult{
+	Outcome:    git.FinalizeCommitted,
+	LastCommit: madeCommit("c0ffee"),
+	Branch:     "main",
+}
 
 // The race a clean shutdown had: the reconciler attached the save, the worker settled it while it
 // stopped, and no step of the reconciler ran after that to read the outcome. Settle writes it, from
@@ -102,7 +106,7 @@ func TestCommitRequestsInFlight_TheShutdownWritesWhatTheWorkerSettled(t *testing
 
 	stored := fetchCommitRequest(t, c, "save")
 	assert.Equal(t, crReasonCommitted, commitRequestReady(t, c, "save").Reason)
-	assert.Equal(t, "c0ffee", stored.Status.Commit)
+	assert.Equal(t, "c0ffee", commitRequestHash(&stored))
 	attaches, lookups := worker.counts()
 	assert.Equal(t, attachedBefore, attaches, "the shutdown attaches nothing")
 	assert.Equal(t, 1, lookups)
@@ -115,7 +119,7 @@ func TestCommitRequestsInFlight_AFailureAtShutdownIsWritten(t *testing.T) {
 	c := newCommitRequestClient(t, nil, withInProgress(newCommitRequest("save")))
 	worker := &drainingWorker{}
 	inFlight := &CommitRequestsInFlight{Log: logr.Discard()}
-	core := &commitRequestCore{reader: c, finalizer: worker, inFlight: inFlight}
+	core := &commitRequestCore{reader: c, finalizer: worker, inFlight: inFlight, claims: &requestClaims{}}
 	serveStep(t, core, controlPath(c), "save")
 
 	worker.stop(git.FinalizeResult{Branch: "main", Err: git.ErrBranchWorkerStopped})
@@ -131,7 +135,7 @@ func TestCommitRequestsInFlight_ARequestNoWorkerDecidedIsLeftForTheNextProcess(t
 	c := newCommitRequestClient(t, nil, withInProgress(newCommitRequest("save")))
 	worker := &drainingWorker{}
 	inFlight := &CommitRequestsInFlight{Log: logr.Discard()}
-	core := &commitRequestCore{reader: c, finalizer: worker, inFlight: inFlight}
+	core := &commitRequestCore{reader: c, finalizer: worker, inFlight: inFlight, claims: &requestClaims{}}
 	serveStep(t, core, controlPath(c), "save")
 	before := fetchCommitRequest(t, c, "save")
 
@@ -160,14 +164,19 @@ func TestCommitRequestsInFlight_AConflictReappliesTheOutcome(t *testing.T) {
 	c := newCommitRequestClient(t, &fns, withInProgress(newCommitRequest("save")))
 	worker := &drainingWorker{}
 	inFlight := &CommitRequestsInFlight{Log: logr.Discard()}
-	serveStep(t, &commitRequestCore{reader: c, finalizer: worker, inFlight: inFlight}, controlPath(c), "save")
+	serveStep(
+		t,
+		&commitRequestCore{reader: c, finalizer: worker, inFlight: inFlight, claims: &requestClaims{}},
+		controlPath(c),
+		"save",
+	)
 
 	worker.stop(shutdownCommit)
 	inFlight.Settle(context.Background())
 
 	assert.Zero(t, conflicts)
 	assert.Equal(t, crReasonCommitted, commitRequestReady(t, c, "save").Reason)
-	assert.Equal(t, "c0ffee", fetchCommitRequest(t, c, "save").Status.Commit)
+	assert.Equal(t, "c0ffee", savedCommit(t, c, "save"))
 }
 
 // A conflict whose fresh object holds an outcome already, written by a step that ran before the stop,
@@ -186,7 +195,7 @@ func TestCommitRequestsInFlight_AnOutcomeWrittenFirstIsForgotten(t *testing.T) {
 					return err
 				}
 				applyFinalizeResultToStatus(first, git.FinalizeResult{
-					Outcome: git.FinalizeCommitted, Commit: "beef", Branch: "main",
+					Outcome: git.FinalizeCommitted, LastCommit: madeCommit("beef"), Branch: "main",
 				}, nil)
 				if err := c.SubResource(sub).Update(ctx, first, opts...); err != nil {
 					return err
@@ -199,13 +208,18 @@ func TestCommitRequestsInFlight_AnOutcomeWrittenFirstIsForgotten(t *testing.T) {
 	c := newCommitRequestClient(t, &fns, withInProgress(newCommitRequest("save")))
 	worker := &drainingWorker{}
 	inFlight := &CommitRequestsInFlight{Log: logr.Discard()}
-	serveStep(t, &commitRequestCore{reader: c, finalizer: worker, inFlight: inFlight}, controlPath(c), "save")
+	serveStep(
+		t,
+		&commitRequestCore{reader: c, finalizer: worker, inFlight: inFlight, claims: &requestClaims{}},
+		controlPath(c),
+		"save",
+	)
 
 	worker.stop(shutdownCommit)
 	inFlight.Settle(context.Background())
 
 	assert.Zero(t, conflicts)
-	assert.Equal(t, "beef", fetchCommitRequest(t, c, "save").Status.Commit, "the outcome written first stays")
+	assert.Equal(t, "beef", savedCommit(t, c, "save"), "the outcome written first stays")
 	assert.Empty(t, inFlight.remembered(), "a request that holds an outcome is finished")
 }
 
@@ -262,7 +276,12 @@ func TestCommitRequestsInFlight_ASourceClusterRequestIsSettledOnItsCluster(t *te
 	}
 	require.Eventually(t, func() bool { return readReady() == string(git.PhaseCollectingWindow) },
 		10*time.Second, 20*time.Millisecond, "the request is attached through the provider's watch")
-	serveStep(t, &commitRequestCore{reader: c, finalizer: worker, inFlight: inFlight}, controlPath(c), "save")
+	serveStep(
+		t,
+		&commitRequestCore{reader: c, finalizer: worker, inFlight: inFlight, claims: &requestClaims{}},
+		controlPath(c),
+		"save",
+	)
 	require.Equal(t, string(git.PhaseCollectingWindow), commitRequestReady(t, c, "save").Reason,
 		"the control-cluster request is attached too")
 	cancel()
@@ -292,7 +311,12 @@ func TestCommitRequestsInFlight_OutOfTimeLeavesTheRest(t *testing.T) {
 	c := newCommitRequestClient(t, nil, withInProgress(newCommitRequest("save")))
 	worker := &drainingWorker{}
 	inFlight := &CommitRequestsInFlight{Log: logr.Discard()}
-	serveStep(t, &commitRequestCore{reader: c, finalizer: worker, inFlight: inFlight}, controlPath(c), "save")
+	serveStep(
+		t,
+		&commitRequestCore{reader: c, finalizer: worker, inFlight: inFlight, claims: &requestClaims{}},
+		controlPath(c),
+		"save",
+	)
 	worker.stop(shutdownCommit)
 
 	ctx, cancel := context.WithCancel(context.Background())
