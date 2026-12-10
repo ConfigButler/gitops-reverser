@@ -295,9 +295,6 @@ type applierState struct {
 	// lag is whether the converge pending is only scheduleConverges': nothing else asks for the tip,
 	// so its attempt yields to an edit (convergeHolds).
 	lag bool
-	// waitingSaves is the CommitRequests waiting for this applier's next apply that succeeds, each
-	// with the commit it pushed (save_apply.go); the attempt sent next carries them.
-	waitingSaves map[commitRequestID]string
 	// appliedRevision is the revision the last operation that succeeded applied, as the applier
 	// reported it, recovered on restart from the applier claim's status.operation. A converge of the commit
 	// it names asks nothing.
@@ -354,11 +351,9 @@ func (s *applierState) restoreLag(attempt *inflightAttempt) {
 }
 
 // onlyLag reports whether scheduleConverges' converge is all that is pending for the applier, given its
-// unsent refusals: an attempt carrying nothing else yields to an edit (convergeHolds). One that carries
-// a save is never only a lag, whatever lag says: a save asked for its apply, and a lag-only attempt that
-// went stale would not give it back.
+// unsent refusals: an attempt carrying nothing else yields to an edit (convergeHolds).
 func (s *applierState) onlyLag(refusals map[refusalKey]unsentRefusal) bool {
-	return s.lag && !s.foreign && !s.adopt && !s.repair && len(refusals) == 0 && len(s.waitingSaves) == 0
+	return s.lag && !s.foreign && !s.adopt && !s.repair && len(refusals) == 0
 }
 
 // repairPending reports whether a Repair is pending: not yet carried, or carried by the attempt out.
@@ -377,9 +372,6 @@ type inflightAttempt struct {
 	refusals map[refusalKey]unsentRefusal
 	// lag is whether it carries only scheduleConverges' converge.
 	lag bool
-	// saves is the CommitRequests whose apply it carries, each with the commit it pushed
-	// (save_apply.go).
-	saves map[commitRequestID]string
 	// phase is the last report of its operation, empty before the first.
 	phase ApplyOutcome
 	// previous is the operation recorded before this attempt's, with the attempt it belonged to,
@@ -410,10 +402,11 @@ const barrierRecheckInterval = time.Second
 // writeBusy reports whether the loop is in a state in which no flush can be made, and so no request
 // sent: a registered CommitRequest, whose save defines its own commit boundary (a save is announced
 // before its writes arrive, and an apply landing between the two would revert its first edits before
-// they reach Git), a parent recovery, or a checkout a failed write left dirty. In the last two the
-// worker cannot say what is published.
+// they reach Git), one whose attach is still queued behind its writes (a flush would close its window
+// before the save reaches it, and the commit would lose the save's message), a parent recovery, or a
+// checkout a failed write left dirty. In the last two the worker cannot say what is published.
 func (l *branchWorkerEventLoop) writeBusy() bool {
-	return len(l.pendingCRs) > 0 || l.recovery.active || l.w.worktreeDirty()
+	return len(l.pendingCRs) > 0 || l.w.attachQueued() || l.recovery.active || l.w.worktreeDirty()
 }
 
 // closeWindowForPushHint closes the open commit windows a push a Git host reported must not stay open
@@ -421,7 +414,9 @@ func (l *branchWorkerEventLoop) writeBusy() bool {
 // timers allow: the windows whose edits an applier the push affects would overwrite when it applies
 // the push, and the windows whose touch the push reaches (closeWindowsForIncoming). The push was
 // fetched without a reset when it was reported (fetchPushNotice); one that could not be fetched or
-// inspected closes every window. A window a CommitRequest holds is left to its save.
+// inspected closes every window. A window a CommitRequest holds is left to its save. While an attach
+// is queued the hint is kept for the wake that handles it: until then nothing says which window the
+// save holds.
 //
 // Only a branch with an applier is closed. Git never needs the close: a window published after the
 // move is rejected, fetches, and replays onto it, and its commit still says what the cluster runs.
@@ -429,6 +424,9 @@ func (l *branchWorkerEventLoop) writeBusy() bool {
 // nothing applies the move, so a push to one folder does not split the commits of the people editing
 // in others.
 func (l *branchWorkerEventLoop) closeWindowForPushHint() {
+	if l.w.attachQueued() {
+		return
+	}
 	hinted, failed := l.pushHinted, l.hintFailed
 	l.pushHinted, l.hintFailed = false, ""
 	if !hinted || l.w.applyRequester == nil || len(l.windows.all()) == 0 {
@@ -592,8 +590,7 @@ func (w *BranchWorker) catchUpAfterOf(state *applierState) time.Duration {
 func (l *branchWorkerEventLoop) takeReasons() bool {
 	w := l.w
 	r := w.inbox.take()
-	if !r.foreign && !r.converge && len(l.unsentRefusals) == 0 && len(l.savedCatchUps) == 0 &&
-		!l.appliersHaveWork() {
+	if !r.foreign && !r.converge && len(l.unsentRefusals) == 0 && !l.appliersHaveWork() {
 		return false
 	}
 	targets, err := w.appliersOnBranch(w.ctx)
@@ -612,7 +609,6 @@ func (l *branchWorkerEventLoop) takeReasons() bool {
 		state.converge = state.converge || r.converge
 		state.lag = state.lag && !r.converge
 	}
-	l.takeSavedCatchUps()
 	return true
 }
 
@@ -648,9 +644,6 @@ func (l *branchWorkerEventLoop) dueAppliers(now time.Time) ([]*applierState, tim
 		refusals := l.unsentRefusalsFor(state)
 		if l.alreadyConverged(state, refusals, tip) {
 			state.converge, state.lag = false, false
-			saves := state.waitingSaves
-			state.waitingSaves = nil
-			l.settleSaves(state, saves, state.appliedRevision)
 			l.w.Log.V(1).Info("The applier already applied the tip; the converge asks nothing",
 				"branch", l.w.Branch, "applier", state.ref.String(), "commit", tip)
 		}
@@ -967,7 +960,6 @@ func (l *branchWorkerEventLoop) syncAppliers(targets []branchTarget) {
 	l.forgetFolders(listed)
 	for ref, state := range l.appliers {
 		if _, ok := named[ref]; !ok {
-			l.dropSaves(state)
 			l.dropWithheldOf(state)
 			if state.inflight != nil {
 				state.inflight.abandon()
@@ -1088,10 +1080,9 @@ func (l *branchWorkerEventLoop) sendAttempt(state *applierState, tip string, ref
 		id: l.nextApplyID, foreign: state.foreign, adopt: state.adopt, converge: state.converge,
 		repair: state.repair, refusals: refusals, abandon: abandon,
 		previous: state.operation, previousID: state.operationID,
-		lag: state.onlyLag(refusals), saves: state.waitingSaves,
+		lag: state.onlyLag(refusals),
 	}
 	state.foreign, state.adopt, state.converge, state.repair, state.lag = false, false, false, false, false
-	state.waitingSaves = nil
 	state.behindSince = time.Time{}
 	state.inflight = attempt
 	state.lastTurn = attempt.id
@@ -1179,7 +1170,6 @@ func (l *branchWorkerEventLoop) settleApplyResults(now time.Time) {
 			if state.appliedRevision == "" && state.operation != nil {
 				state.appliedRevision = state.operation.Commit
 			}
-			l.settleSaves(state, attempt.saves, state.appliedRevision)
 			continue
 		case ApplyStale:
 			if attempt.lag {
@@ -1219,7 +1209,6 @@ func (l *branchWorkerEventLoop) settleApplyFailure(
 	state.failures++
 	state.retryAt = now.Add(applierRetryDelay(state.failures, res.Outcome == ApplyRejected))
 	l.restoreAttempt(state, attempt)
-	l.retrySaves(attempt.saves, errString(res.Err))
 	l.lookIfSourceMoved(state, res)
 	message := "An apply attempt did not deliver; deciding it again after its backoff"
 	if res.Outcome == ApplyFailed {
@@ -1409,9 +1398,6 @@ func (l *branchWorkerEventLoop) restoreAttempt(state *applierState, attempt *inf
 	state.restoreLag(attempt)
 	state.converge = state.converge || attempt.converge
 	state.repair = state.repair || attempt.repair
-	for id, commit := range attempt.saves {
-		state.waitSave(id, commit)
-	}
 	for key, refusal := range attempt.refusals {
 		if !l.w.refusalStands(key) {
 			continue

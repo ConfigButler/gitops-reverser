@@ -68,12 +68,6 @@ func (w *drainingWorker) LookupCommitRequestOutcome(
 	return w.outcome, w.stopped, nil
 }
 
-func (w *drainingWorker) LookupCommitRequestApply(
-	context.Context, git.AttachCommitRequest,
-) (git.SaveApply, bool, error) {
-	return git.SaveApply{}, false, nil
-}
-
 // counts are the attaches and the lookups the worker was asked for.
 func (w *drainingWorker) counts() (int, int) {
 	w.mu.Lock()

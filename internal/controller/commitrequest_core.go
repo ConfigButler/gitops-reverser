@@ -672,7 +672,6 @@ func (c *commitRequestCore) attachFor(
 		IdleTimeout:        window.idleTimeout,
 		MaxDuration:        window.maxDuration,
 		CommitEmpty:        cr.Spec.WhenNothingToCommit == configbutleraiv1alpha3.NothingToCommitCommitEmpty,
-		CatchUpNow:         cr.Spec.CatchUp == configbutleraiv1alpha3.CatchUpAfterPush,
 	}
 }
 

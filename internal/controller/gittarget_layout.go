@@ -46,6 +46,19 @@ func (r *GitTargetReconciler) observeLayout(
 		types.NewResourceReference(target.Name, target.Namespace))
 }
 
+// publishLastCommit writes the newest commit the data plane saw reach the folder. It knows none until a
+// commit arrives while this process runs, and then what was published before stands.
+func (r *GitTargetReconciler) publishLastCommit(target *configbutleraiv1alpha3.GitTarget) {
+	if r.EventRouter == nil || r.EventRouter.WatchManager == nil {
+		return
+	}
+	commit, reached := r.EventRouter.WatchManager.LastCommitForGitTarget(
+		types.NewResourceReference(target.Name, target.Namespace), target.UID)
+	if reached {
+		target.Status.LastCommit = &commit
+	}
+}
+
 // publishLayout writes status.placement and the LayoutResolved condition.
 //
 // It runs before every gate, so a target held unready still shows what its folder resolved to.

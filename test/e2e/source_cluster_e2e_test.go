@@ -860,7 +860,7 @@ spec:
 			}, 2*time.Minute, time.Second).Should(Succeed(), "the request is claimed and waits for a window")
 			r.editThroughAPI(timingConfigMap, "saved-1")
 
-			By("the save commits the edit, and reports the commit, the apply and its deletion time on the request")
+			By("the save commits the edit, and reports the commit and its deletion time on the request")
 			var commit string
 			Eventually(func(g Gomega) {
 				g.Expect(saveField(g, `{.status.conditions[?(@.type=="Ready")].status}`)).To(Equal("True"))
@@ -878,68 +878,13 @@ spec:
 			Expect(err).NotTo(HaveOccurred())
 			Expect(messageBeforeTrailers(body)).To(Equal(message))
 
-			Eventually(func(g Gomega) {
-				g.Expect(saveField(g, `{.status.conditions[?(@.type=="Applied")].status}`)).To(Equal("True"))
-				g.Expect(saveField(g, `{.status.conditions[?(@.type=="Applied")].reason}`)).To(Equal("Applied"))
-				g.Expect(saveField(g, "{.status.appliedRevision}")).To(ContainSubstring(commit))
-				g.Expect(fluxLastAppliedRevision(g, ksName)).To(ContainSubstring(commit))
-			}, echoApplyBudget, 2*time.Second).Should(Succeed())
 			r.consistentlyEverywhere(timingConfigMap, "saved-1")
-		})
-
-		// Saves on the workspace's GitTarget that ask to catch up are applied once they are pushed, and
-		// each request reports the apply: Applied=True, with the revision Flux applied. The second save
-		// is made as soon as the first is pushed, so the two may share one apply. Every event from the
-		// workspace waits out the attribution grace first, so the requests wait longer than that for their
-		// window.
-		It("saves edits in the workspace, and reports the apply on each of two saves", func() {
-			names := []string{"sc-flux-save-1", "sc-flux-save-2"}
-			field := func(g Gomega, name, jsonPath string) string {
-				return workspaceCommitRequestField(g, kcp, hash, testNs, name, jsonPath)
-			}
-			commits := map[string]string{}
-			for i, name := range names {
-				value := fmt.Sprintf("saved-%d", i+2)
-				createWorkspaceCommitRequest(kcp, hash, testNs, name, "e2e: save "+name+" and apply it", testNs,
-					p.targetName, "45s")
-				r.editThroughAPI(timingConfigMap, value)
-				Eventually(func(g Gomega) {
-					g.Expect(field(g, name, `{.status.conditions[?(@.type=="Ready")].status}`)).To(Equal("True"))
-					g.Expect(field(g, name, `{.status.conditions[?(@.type=="Ready")].reason}`)).
-						To(Equal(commitRequestReasonCommitted))
-					commits[name] = field(g, name, "{.status.lastCommit.hash}")
-					g.Expect(commits[name]).NotTo(BeEmpty())
-				}, 2*time.Minute, 2*time.Second).Should(Succeed())
-				committed, inGit := r.committedValue(Default, timingConfigMap)
-				Expect(inGit).To(BeTrue())
-				Expect(committed).To(Equal(value), "the save's commit holds its edit")
-			}
-
-			last := commits[names[len(names)-1]]
-			Eventually(func(g Gomega) {
-				for _, name := range names {
-					applied := field(g, name, `{.status.conditions[?(@.type=="Applied")].status}`)
-					reason := field(g, name, `{.status.conditions[?(@.type=="Applied")].reason}`)
-					if applied == "False" {
-						StopTrying(fmt.Sprintf("CommitRequest %s is Applied=False (%s): only a commit the branch "+
-							"lost may be", name, reason)).Now()
-					}
-					g.Expect(applied).To(Equal("True"), "CommitRequest %s Applied (%s)", name, reason)
-					g.Expect(reason).To(Equal("Applied"))
-					// A later save's commit holds the earlier one's, so one apply may settle both.
-					g.Expect(field(g, name, "{.status.appliedRevision}")).
-						To(Or(ContainSubstring(commits[name]), ContainSubstring(last)))
-				}
-				g.Expect(field(g, names[len(names)-1], "{.status.appliedRevision}")).To(ContainSubstring(last))
-				g.Expect(fluxLastAppliedRevision(g, ksName)).To(ContainSubstring(last))
-			}, echoApplyBudget, 2*time.Second).Should(Succeed())
-			r.eventuallyEverywhere(timingConfigMap, "saved-3", echoApplyBudget)
 		})
 	})
 })
 
 // createWorkspaceCommitRequest creates the CommitRequest name in namespace of a workspace, saving the
-// GitTarget targetNS/target and asking to catch up, as JSON. It waits up to attachTimeout for a window:
+// GitTarget targetNS/target, as JSON. It waits up to attachTimeout for a window:
 // an edit from a cluster with no audit stream reaches its window only after the attribution grace.
 func createWorkspaceCommitRequest(
 	kcp *kcpTunnel, hash, namespace, name, message, targetNS, target, attachTimeout string,
@@ -950,7 +895,7 @@ func createWorkspaceCommitRequest(
 	defer func() { _ = os.Remove(f.Name()) }()
 	_, err = fmt.Fprintf(f, `{"apiVersion": "configbutler.ai/v1alpha3", "kind": "CommitRequest",
 "metadata": {"name": %q, "namespace": %q},
-"spec": {"gitTargetRef": {"namespace": %q, "name": %q}, "message": %q, "catchUp": "AfterPush",
+"spec": {"gitTargetRef": {"namespace": %q, "name": %q}, "message": %q,
 "window": {"attachTimeout": %q, "maxDuration": "4s"}}}
 `, name, namespace, targetNS, target, message, attachTimeout)
 	Expect(err).NotTo(HaveOccurred())

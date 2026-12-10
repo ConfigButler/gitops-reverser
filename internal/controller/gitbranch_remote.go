@@ -94,7 +94,7 @@ func (r *GitBranchReconciler) observeRemote(key git.BranchKey) (git.RemoteObserv
 	return r.WorkerManager.RemoteForBranch(key)
 }
 
-// publishRemote writes status.remote, sampled onto this reconcile and rate-limited.
+// publishRemote writes status.remote and status.lastCommit, sampled onto this reconcile and rate-limited.
 //
 // The branch worker wakes the GitBranch whenever it proves something (GitBranchEvents), and a busy
 // branch proves something on every push. A status write per push would invalidate the cached copy
@@ -125,7 +125,7 @@ func (r *GitBranchReconciler) publishRemote(
 	if withdrawRemote(staleRepository, seen, observed, repo) {
 		// Nothing proved about the repository in use now, so there is nothing to replace what is
 		// published with, and it has to go rather than go stale.
-		branch.Status.Remote = nil
+		branch.Status.Remote, branch.Status.LastCommit = nil, nil
 		st.afterPersist(func() { r.remotePublications.forget(ref) })
 		return 0
 	}
@@ -147,7 +147,8 @@ func (r *GitBranchReconciler) publishRemote(
 	if everPublished && !staleRepository && now.Sub(published.at) < RemotePublicationInterval {
 		return published.at.Add(RemotePublicationInterval).Sub(now)
 	}
-	branch.Status.Remote = next
+	// Written together, so the two always describe one commit.
+	branch.Status.Remote, branch.Status.LastCommit = next, observed.LastCommit
 	// Only once the write has landed, and dated THEN rather than now. A patch refused by the
 	// optimistic lock leaves the object holding the winner's older answer, and a ledger that
 	// recorded this publication anyway would hold the retry off behind a cooldown for a revision

@@ -8,6 +8,7 @@ import (
 
 	gogit "github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
+	"github.com/go-git/go-git/v6/plumbing/object"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
@@ -23,15 +24,21 @@ func describeCommit(repo *gogit.Repository, hash plumbing.Hash) (*configv1alpha3
 	if err != nil {
 		return nil, fmt.Errorf("read commit %s: %w", hash, err)
 	}
-	return &configv1alpha3.LastCommit{
-		Hash:    hash.String(),
+	described := lastCommitOf(commit)
+	return &described, nil
+}
+
+// lastCommitOf is a commit as a status reports it.
+func lastCommitOf(commit *object.Commit) configv1alpha3.LastCommit {
+	return configv1alpha3.LastCommit{
+		Hash:    commit.Hash.String(),
 		Message: configv1alpha3.LastCommitMessage{Subject: commitSubject(commit.Message)},
 		Author: configv1alpha3.LastCommitAuthor{
 			Name:  strings.ToValidUTF8(commit.Author.Name, "�"),
 			Email: strings.ToValidUTF8(commit.Author.Email, "�"),
 		},
 		CommittedAt: metav1.NewTime(commit.Committer.When),
-	}, nil
+	}
 }
 
 // commitSubject is the first line of a commit message, cut at maxCommitSubject characters. Git does not

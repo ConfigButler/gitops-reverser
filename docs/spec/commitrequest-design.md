@@ -27,7 +27,7 @@ else once:
 
 The core takes one step at a time, each decided again from the object as it is stored. Its
 responsibilities, in order: admission by `spec.allowedCommitRequests`; the request's author; the
-attach and its outcome; the apply `catchUp: AfterPush` asked for; and retention.
+attach and its outcome; and retention.
 
 ### Which path owns a request
 
@@ -100,7 +100,7 @@ the request.
 
 The request identifies the target in `spec.gitTargetRef`, may provide `spec.message`, and sets
 `spec.window` (which window to attach to, how long to wait for one, and the timers that close it),
-`spec.whenNothingToCommit` and `spec.catchUp`. It is handled by the target’s single branch worker,
+and `spec.whenNothingToCommit`. It is handled by the target’s single branch worker,
 so resource events and the attach request share one FIFO.
 
 The worker attaches a request only when all of these match an open window:
@@ -179,7 +179,7 @@ route, so the fact follower reads those audit facts at all.
 | attribution is off | names no author, and nothing waits for one |
 | a fact names the creator | names them, in `status.author`: `username`, with `attribution: Resolved` |
 | no fact, on a provider whose `AuditFactsReceived` is not `True` | names no author: the cluster sends no audit |
-| no fact, on a provider that has received facts | `Ready=True`, reason `AuthorUnresolved`: its fact went missing, so it saves nothing rather than take the window that should stay unattributed |
+| no fact, on a provider that has received facts | `Ready=False`, reason `AuthorUnresolved`: its fact went missing, so it saves nothing rather than take the window that should stay unattributed |
 
 The wait runs whenever attribution is on; whether the provider has received facts is checked only
 after it, so a request is not refused while its provider's first audit event is still in transit.
@@ -209,7 +209,7 @@ The owner claims the request, attaches it at once, and polls the worker.
 | Refused by the grants, or made on the wrong cluster | `Ready=False`, `Stalled=True`, reason `NotAllowed` |
 | The `GitTarget` did not exist within `attachTimeout` | `Ready=False`, `Stalled=True`, reason `GitTargetNotFound` |
 | An earlier save of the same author on the `GitTarget` still in progress | `Ready=False`, `Stalled=True`, reason `SaveInProgress` |
-| No audit fact names the creator, on a cluster that sends them | `Ready=True`, `Pushed=False`, reason `AuthorUnresolved` |
+| No audit fact names the creator, on a cluster that sends them | `Ready=False`, `Pushed=False`, `Stalled=True`, reason `AuthorUnresolved`: its message is lost, so a client must not read success |
 
 A retryable materialization or push failure keeps a held request in `WaitingForPush`; it is not a
 terminal outcome. Publication has to settle the request or the worker must establish that it will
@@ -300,8 +300,7 @@ refused at admission and the controller sends it again; past its safety window, 
 A finished request (`Ready=True` or `Stalled=True`) is stamped `configbutler.ai/delete-after`, now
 plus `--commit-request-ttl`, and deleted once that time has passed; the delete is conditional on the
 version that was judged. The annotation is the contract: removing it keeps the request, and a value
-already there is never replaced. A request that asked to catch up is deleted only once `Applied` is
-settled. On the control cluster this always applies. On a source cluster only
+already there is never replaced. On the control cluster this always applies. On a source cluster only
 `commitRequests: ReconcileAndDeleteFinished` stamps and deletes; with `Reconcile` nothing is stamped,
 and an annotation stamped before a switch back to `Reconcile` stays without effect.
 

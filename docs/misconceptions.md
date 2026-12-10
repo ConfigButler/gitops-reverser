@@ -116,8 +116,7 @@ Two habits caused more of these than any single gap in knowledge. They are liste
   ([e2e-bi-directional-corner.md](spec/e2e-bi-directional-corner.md)).
 - **Filtering writes by identity or field manager is needed to stop the echo of our own commit.**
   The echo ends by itself. gitops-api's filter caused a two-and-a-half-minute flip-flop with every
-  commit unattributed. Withdrawn on 2026-07-14
-  ([gitops-api-open-asks.md](future/gitops-api-open-asks.md)).
+  commit unattributed. Withdrawn on 2026-07-14.
 - **A live edit that meets a pending render-fidelity gate is safely dropped, because the replay
   covers it.** The scope was marked clean on a different goroutine from the worker's answer, so
   edits in that gap were lost for good, and

@@ -69,12 +69,6 @@ func (w *simulatedWorker) LookupCommitRequestOutcome(
 	return git.FinalizeResult{}, false, nil
 }
 
-func (w *simulatedWorker) LookupCommitRequestApply(
-	context.Context, git.AttachCommitRequest,
-) (git.SaveApply, bool, error) {
-	return git.SaveApply{}, false, nil
-}
-
 // report applies a change to the worker's state and reports it. The channel is buffered: on the
 // polled path nothing reads it.
 func (w *simulatedWorker) report(change func(*simulatedWorker)) {

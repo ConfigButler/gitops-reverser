@@ -138,6 +138,11 @@ var _ = Describe("Save Request", Label("commit-request", "audit-consumer"), Orde
 				`{.status.lastCommit.author.name}{"\n"}{.status.lastCommit.author.email}`)).
 			To(Equal(strings.TrimSpace(described)))
 
+		By("verifying the GitTarget names it as the last commit that reached its folder")
+		Eventually(func(g Gomega) {
+			g.Expect(gitTargetField(g, gitTargetName, testNs, "{.status.lastCommit.hash}")).To(Equal(reportedSHA))
+		}, 30*time.Second, time.Second).Should(Succeed())
+
 		if !configuredAuthorModeEnabled() {
 			// The round trip admission used to stand in for: the request's author comes from its own
 			// audit event, and it is the author of the edit's window, which it saved.

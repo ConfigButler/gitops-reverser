@@ -14,14 +14,6 @@ import (
 	"github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 )
 
-// commitNamed is a commit of hash as a result carries it, and nil for an empty hash: no commit was made.
-func commitNamed(hash string) *v1alpha3.LastCommit {
-	if hash == "" {
-		return nil
-	}
-	return &v1alpha3.LastCommit{Hash: hash}
-}
-
 // A status carries the first line of a message, and no more of it than its schema allows.
 func TestCommitSubject(t *testing.T) {
 	long := strings.Repeat("é", maxCommitSubject)

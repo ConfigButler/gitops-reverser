@@ -1,23 +1,19 @@
 # The last commit in status, and who a save belongs to
 
-> **partly built** (2026-12-10). The `CommitRequest` half is built: `status.lastCommit`, and a fix for a
-> status the controller trusted. The `GitBranch` and the `GitTarget` halves (ask #51 of the gitops-api
-> team) and the author setting are proposals. The same on every object is
-> [a separate page](last-commit-on-objects.md). Index: [`../INDEX.md`](../INDEX.md)
+> **built** (2026-12-10), except [the author setting](#later-one-setting-for-author-details), which is a
+> proposal. Ask #51 of the gitops-api team, and a security fix in `CommitRequest` that changed the same
+> status. The same on every object is [a separate page](last-commit-on-objects.md). What a reader of the
+> status needs is in [configuration.md](../configuration.md#the-last-commit-statuslastcommit). Index:
+> [`../INDEX.md`](../INDEX.md)
 
 ## Short answer
 
-- **One object, `status.lastCommit`, on three kinds:** the commit a `CommitRequest` made, the newest
-  commit that could have changed a `GitTarget`'s folder, and the tip of a `GitBranch`.
-- **On a `CommitRequest` it replaced the bare hash** in `status.commit`. The worker made that commit, so it
-  costs nothing to find.
-- **The same change closed a security hole.** The controller believed the author it found in a request's
-  status, so whoever could write that status could save as somebody else. It now keeps the author in
-  memory. The status only informs people, and nothing is decided from it.
-- **The two fit together.** `status.author` keeps who *asked*, as a username. `lastCommit.author` says
-  whom *Git* names, with name and email.
-- **Only the `GitTarget` needs new machinery:** commit history, fetched without file contents. That is
-  2.3 MB for this repository.
+- **One object, `status.lastCommit`, on three kinds:** the commit a `CommitRequest` made, the tip of a
+  `GitBranch`, and the newest commit that reached a `GitTarget`'s folder.
+- **Recorded while GitOps Reverser runs, never calculated back.** A commit it was not there for is missed.
+  The field descriptions say so.
+- **A `CommitRequest`'s status only informs people.** The controller read the author of a save back from
+  it, so whoever could write that status could save as somebody else. It now keeps the author in memory.
 
 ## The object
 
@@ -35,70 +31,69 @@ lastCommit:
 - **`message` is an object with one field on purpose.** A body or trailers can be added later without
   moving `subject`, which is the first line, cut at 256 characters.
 - **`hash`, not `sha`.** [`definitions.md`](../definitions.md) rules out `sha` as a name.
-- **`author` is the Git author**, and `committedAt` the committer's date.
 - **It is read from the commit itself,** by one function for all three kinds, so they cannot disagree
   about the same commit.
 
-| | Which commit | Moves | Needs |
-| --- | --- | --- | --- |
-| `CommitRequest` | The one this request pushed | Never, once set | The commit the worker just made |
-| `GitBranch` | The branch tip | With `status.remote`, at most once a minute | The tip, which the worker has |
-| `GitTarget` | The newest that could have changed the folder's outcome | With commits that reach the folder | History, and the dependency graph |
+| | Which commit | Written |
+| --- | --- | --- |
+| `CommitRequest` | The one this request pushed | Once, when the request ends |
+| `GitBranch` | The branch's tip | With `status.remote`, at most once a minute |
+| `GitTarget` | The newest that reached the folder | When such a commit arrives |
 
 **Why both the `GitBranch` and the `GitTarget`?** On a branch with ten folders, nine out of ten changes are
-about somebody else's folder, so the `GitBranch` alone does not answer #51. The `GitBranch` half is cheap,
-and turns the hash in `status.remote.commit` into something a person can read.
+about somebody else's folder, so the `GitBranch` alone does not say whether yours moved.
 
-We had a branch fact on every `GitTarget` before: `status.remote` moved to the `GitBranch` because ten
-folders on one branch turned one commit into ten status writes. This does not bring that back. A
-commit writes only the `GitTarget`s it reaches.
+`CommitWindow` keeps its bare `status.commit`. It can get the same object when somebody asks.
 
-## CommitRequest: what changed (built)
+## GitTarget: which commit counts
 
-```yaml
-# before                                 # now
-status:                                  status:
-  author:                                  author:
-    username: oidc:bob                       username: oidc:bob
-    name: Bob de Vries                       attribution: Resolved
-    email: bob@example.com                 lastCommit:
-  commit: 4a183373…                          hash: 4a183373…
-  gitTargetUID: 0c1e…                        message:
-                                               subject: "Raise the log level"
-                                             author:
-                                               name: Alice Jansen
-                                               email: alice@example.com
-                                             committedAt: "2026-12-09T09:14:02Z"
-```
+**The newest that changed a file in the folder, or a file its kustomize builds read.** The second half is
+there for overlays: `overlays/prod` renders `../../base`, so a commit to the base changes what the
+folder produces while the folder itself does not move. The dependency graph lists those files
+(`ReadScope`, [`queries.go`](../../internal/depgraph/queries.go)).
+
+- **The list as it is now answers for every commit of a stretch.** Which files a build reads can only
+  change through a file that is on the list already, such as a `kustomization.yaml` that gains a base.
+- **It says "could have", not "did".** A changed comment in the base counts. For a whole folder, a commit
+  too many is harmless.
+- **What happens after the folder is not seen,** such as `patches` on a Flux `Kustomization`.
+
+Each time the branch's tip moves, by our push or somebody else's, the worker reads the commits between
+the old tip and the new one from its checkout, and tells each `GitTarget` the newest that reached it
+([`commit_follow.go`](../../internal/git/commit_follow.go)). A commit writes only the `GitTarget`s it
+reaches.
+
+**What this gives up,** in exchange for no extra fetch:
+
+- The first tip the worker sees is where it starts. A commit pushed while it was down is missed.
+- The checkout is fetched with depth 1, so of several commits somebody else pushed at once it holds
+  the last alone. That one is named for everything they changed.
+
+**Considered and dropped:** a second repository with the whole history and no file contents
+(`blob:none`). It would answer exactly, also for what happened before the start, and it is small: 2.3 MB
+for this repository's 1,133 commits, against 39 MB with contents. But it is a second fetch to run,
+bound and repair, and not every server supports the filter. It can be added later behind the same
+field.
+
+## CommitRequest: what changed
 
 | Field | Change | Why |
 | --- | --- | --- |
-| `lastCommit` | New | Set once the commit is pushed, an empty one included |
-| `commit` | Removed | It is `lastCommit.hash` |
-| `author.username` | Stays, now optional | Who asked for the save. The `Author` column reads it |
-| `author.attribution` | New: `Resolved`, `Unresolved` or `NotAttempted` | Says why a username is missing. `CommitWindow.status.author` has this shape already, so both kinds share one type |
-| `author.name`, `author.email` | Removed | They were there for a restarted operator to sign an empty commit with. The audit fact has them |
+| `lastCommit` | New, replaces `commit` | The worker made the commit, so describing it costs nothing |
+| `author.username` | Stays, now optional | Who asked for the save |
+| `author.attribution` | New: `Resolved`, `Unresolved` or `NotAttempted` | Says why a username is missing. `CommitWindow.status.author` has the same type |
+| `author.name`, `author.email` | Removed | A restarted operator signed an empty commit with them. The audit fact has them |
 | `gitTargetUID` | Removed | Only the controller used it, and it must not trust it |
 
-**The two authors can be different people,** as above. In a shared window
+**The two authors can be different people.** In a shared window
 (`spec.commit.window.otherAuthors: Join`) anyone who wrote in it can save it, and the commit's author is
-its first writer. Here Alice opened the window and Bob saved it. Bob then sees Alice's name and email in
-his request, as he would in Git.
-
-**The subject can differ from `spec.message`,** which the `GitTarget`'s `requestTemplate` may frame.
+its first writer.
 
 **`lastCommit` as the name here too,** although a request makes only one commit. It gives every kind one
 path, `.status.lastCommit.hash`. Turning `commit` from a string into this object would be worse: the
 operator could no longer read the requests already stored, and one of those fails a whole typed list.
 
-**`spec` does not change.** In particular it gets no author field: a name the requester fills in proves
-nothing. The schema revision goes from 6 to 7, compatible from 7, so a source cluster that serves
-`CommitRequest`s needs the new CRD with the same release. A client that reads `status.commit` reads
-`status.lastCommit.hash` instead.
-
-**`CommitWindow` keeps its bare `status.commit`.** It can get the same object when somebody asks.
-
-## CommitRequest: who a save belongs to (built)
+## CommitRequest: who a save belongs to
 
 ### What went wrong
 
@@ -164,82 +159,7 @@ no save across a restart.
 **Considered and dropped:** signing the status, so the controller can recognize its own. It needs a key
 to manage, and still leaves the decision in an object others can write.
 
-## GitTarget: which commit counts
-
-The obvious answer is the commit `git log -1 -- <spec.path>` prints, and it is wrong for an overlay.
-`overlays/prod` renders `../../base`, so a commit to the base changes what the folder produces while
-the folder itself does not move.
-
-**Proposal: the newest commit that touched the folder, or any file its builds read.**
-
-The graph has that list: `ReadScope`
-([`queries.go`](../../internal/depgraph/queries.go)) names every file kustomize opened to build the
-folder, inside it or outside. The writer already uses it to decide which commit windows depend on each
-other. Tried on an overlay with a base, where the newest commits are, in order: an edit of the
-overlay, an edit of the base, a README added to the base, and an unrelated file:
-
-| Asked about | Answer |
-| --- | --- |
-| The folder | "edit overlay", which misses the base |
-| **The folder and what its build reads** | **"edit base"** |
-
-The README is left out, since no build reads it.
-
-- **The list as it is now is enough,** for every older commit too. Which files a build reads can only
-  change through a file that is on the list already, such as a `kustomization.yaml` that gains or loses
-  a base. That commit is then found as well.
-- **A folder without kustomize keeps the obvious answer.** It reads nothing outside itself, so it gets
-  exactly what `git log` and the Git host show for the folder.
-- **It says "could have", not "did".** A changed comment in the base counts. Proving a real change means
-  rendering before and after, which is what makes [the per-object
-  version](last-commit-on-objects.md) hard. For a whole folder, a commit too many is harmless.
-- **Every file in the folder counts,** also one in `spec.ignoredFiles`.
-- **What happens after the folder is not seen:** `patches` or `postBuild` on a Flux `Kustomization`, or
-  an override on an Argo CD `Application`. They change what the cluster runs, not what the folder
-  holds.
-- **When the list is incomplete, the field is absent.** That is a build that fails, or one with a remote
-  base, and the `GitTarget` already refuses the remote base.
-
-## GitTarget: history without file contents
-
-The worker fetches with depth 1: the tip and nothing before it. That shows *that* a file changed. It
-does not show *which* commit changed it when one push brings several, or when the operator starts and
-the newest commit is about another folder.
-
-So the worker keeps a second, bare repository beside its checkout, fetched with the `blob:none`
-filter: commits and directory listings, no file contents. Measured with our go-git version against
-a local `git http-backend`, on this repository (1,133 commits):
-
-| Fetch | On the wire |
-| --- | --- |
-| Today's depth 1, with contents | 7.0 MB |
-| All history, with contents | 39 MB |
-| **All history, `blob:none`** | **2.3 MB** |
-| Newest 200 commits, `blob:none` | 0.9 MB |
-| The next 5 commits, into an existing history | 0.09 MB |
-
-Finding a folder's commit took 1 to 90 ms, up to 981 commits back, and gave the same answer as
-`git log -1` for all five paths tried. Asking for a list of files walks the same history once.
-
-### How it stays current
-
-- **After the worker's own push** it needs no fetch. It made the commit, and compares its files with
-  each `GitTarget`'s list: a commit to a base also counts for the overlays that read it.
-- **After a push from outside** it fetches the new commits. It sees that push when it sees any: at once
-  with a `GitReceiver`, otherwise at its next fetch.
-- **It runs beside the worker's loop,** with its own repository and lock, so a slow or failed history
-  fetch never delays a commit. Only the list of files comes from the loop, which owns the graph.
-- **Depth is bounded.** It starts at 200 commits and deepens, up to 10,000, while a folder has no
-  answer. Past that, the field is absent.
-- **It is never knowingly wrong.** When something on the list changed and the commit cannot be named, the
-  field is cleared.
-
-**A server may not support the filter.** go-git then fails before it downloads anything. I propose no
-fallback that downloads contents: 100 commits with contents cost 9.4 MB here against 0.6 MB without.
-The `GitBranch` field still works there, and the `GitTarget` field appears after our own pushes. Which
-hosts this affects, Azure DevOps first, is to be measured before building.
-
-## Author details: one setting for the installation
+## Later: one setting for author details
 
 Whoever can read one of these objects sees the name and email of the commit's author, also without
 access to the repository. That question is larger than this field, because usernames are in the
@@ -264,22 +184,3 @@ today's behavior. `none` leaves people out of every status and log line:
   `--author-attribution=false` already turns that off.
 - **It changes no save,** because a save never reads `status.author`. So it breaks nothing and can wait
   until somebody asks.
-
-## Order
-
-1. **`CommitRequest`: built.** The trust fix, the removed fields, and `lastCommit` with its shared type.
-   It is the only breaking step.
-2. **`GitBranch.status.lastCommit`:** the same type, and no new fetch.
-3. **`GitTarget.status.lastCommit`,** which is what #51 asks for: the history and the list of files.
-4. **`--author-details`,** when somebody asks.
-
-## Decisions
-
-Decided on 2026-12-10:
-
-- A commit to a base counts for the overlay's `lastCommit`, in the one field.
-- A `CommitRequest` carries the same object, and `commit`, `author.name`, `author.email` and
-  `gitTargetUID` are gone from its status.
-- A save that was in progress when the operator went down for more than ten minutes ends
-  `AuthorUnresolved`, and saves nothing.
-- The field is `hash`. gitops-api asked for `sha`.

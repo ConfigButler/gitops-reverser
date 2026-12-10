@@ -42,9 +42,6 @@ type CommitRequestFinalizer interface {
 	// LookupCommitRequestOutcome reports the outcome the worker that holds the request decided, and
 	// false while it decided none or no worker holds it. It sends nothing to the worker.
 	LookupCommitRequestOutcome(ctx context.Context, attach git.AttachCommitRequest) (git.FinalizeResult, bool, error)
-	// LookupCommitRequestApply reports where the apply a request with catchUp:
-	// AfterPush asked for stands, and false while the worker knows nothing of it.
-	LookupCommitRequestApply(ctx context.Context, attach git.AttachCommitRequest) (git.SaveApply, bool, error)
 }
 
 // saveInProgressMessage explains the one-message refusal: an earlier save of the same author and a

@@ -175,6 +175,7 @@ func main() {
 	// healthy; the resync path already reports its own refusals through the router.
 	workerManager.SetPathRefusalReporter(watchMgr.ReportGitPathRefusal)
 	workerManager.SetLayoutReporter(watchMgr.ReportLayoutResolved)
+	workerManager.SetLastCommitReporter(watchMgr.ReportLastCommit)
 	// Whether the applier a GitTarget's claim holds applies its folder, as the branch's tree says:
 	// folded into ApplierClaimReady.
 	workerManager.SetBindingReporter(watchMgr.ReportApplierBinding)

@@ -136,6 +136,9 @@ type WorkerManager struct {
 	// surface. Set once at startup (SetLayoutReporter) before any worker is created; nil in the
 	// CLI and in tests that do not assert on status.placement.
 	layoutReporter LayoutReporter
+	// lastCommitReporter publishes the newest commit that reached each target's folder to the GitTarget
+	// status surface. Set once at startup (SetLastCommitReporter) before any worker is created.
+	lastCommitReporter LastCommitReporter
 	// bindingReporter publishes each GitTarget's applier binding verdict (SetBindingReporter).
 	bindingReporter BindingReporter
 
@@ -356,6 +359,15 @@ func (m *WorkerManager) SetLayoutReporter(reporter LayoutReporter) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.layoutReporter = reporter
+}
+
+// SetLastCommitReporter injects the hook every worker calls when a commit reached a target's folder, so
+// status.lastCommit names it. Like SetLayoutReporter, it is called once at startup before any worker is
+// created.
+func (m *WorkerManager) SetLastCommitReporter(reporter LastCommitReporter) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.lastCommitReporter = reporter
 }
 
 // SetBindingReporter injects the hook every worker calls with whether the applier a GitTarget's
@@ -583,6 +595,7 @@ func (m *WorkerManager) startWorkerLocked(key BranchKey, req WorkerRequest, gitB
 	worker.credentialPolicy = m.credentialPolicy
 	worker.pathRefusal = m.pathRefusal
 	worker.layoutReporter = m.layoutReporter
+	worker.lastCommitReporter = m.lastCommitReporter
 	worker.bindingReporter = m.bindingReporter
 	worker.remoteReporter = func(observed RemoteObservation) { m.recordRemoteObservation(key, observed) }
 	managerCtx := m.ctx // read under m.mu; the worker's loop calls the reporter later

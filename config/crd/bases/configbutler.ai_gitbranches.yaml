@@ -359,6 +359,50 @@ spec:
                   GitBranch. Each one reports its own folder's health in its own conditions.
                 format: int32
                 type: integer
+              lastCommit:
+                description: |-
+                  LastCommit describes the commit status.remote.commit names: the branch's
+                  tip when the remote was last checked, whoever made it. It is written
+                  together with status.remote, and only while GitOps Reverser runs. Absent
+                  while the branch is not on the remote.
+                properties:
+                  author:
+                    description: Author is who Git names as the author.
+                    properties:
+                      email:
+                        description: Email is the author's email address.
+                        type: string
+                      name:
+                        description: Name is the author's name.
+                        type: string
+                    required:
+                    - email
+                    - name
+                    type: object
+                  committedAt:
+                    description: CommittedAt is when the commit was made.
+                    format: date-time
+                    type: string
+                  hash:
+                    description: Hash is the commit hash.
+                    type: string
+                  message:
+                    description: Message is the commit message.
+                    properties:
+                      subject:
+                        description: Subject is the first line of the message, cut
+                          at 256 characters.
+                        maxLength: 256
+                        type: string
+                    required:
+                    - subject
+                    type: object
+                required:
+                - author
+                - committedAt
+                - hash
+                - message
+                type: object
               lastPushNoticeAt:
                 description: |-
                   LastPushNoticeAt is when a GitReceiver last delivered a push for this

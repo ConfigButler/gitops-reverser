@@ -351,13 +351,13 @@ Canonical reads:
   `WaitingForWindow`, `CollectingWindow` or `WaitingForPush` as the worker reports it,
   `Pushed=Unknown` → kstatus InProgress
 - committed: `Ready=True`, `Pushed=True`, `Stalled=False`, reason `Committed` → kstatus Current
-- benign no-commit (nothing to save / already present / foreign open window / a missing audit fact):
+- benign no-commit (nothing to save / already present / foreign open window):
   `Ready=True`, `Pushed=False`, `Stalled=False`, with the specific reason on `Ready` (`NoWindow`,
-  `AlreadyPresent`, `WindowMismatch`, `AuthorUnresolved`) → kstatus Current (a correct, non-error
+  `AlreadyPresent`, `WindowMismatch`) → kstatus Current (a correct, non-error
   outcome). With `whenNothingToCommit: CommitEmpty`, nothing to save or already present records an
   empty commit instead: `Pushed=True`, the reason still naming the cause
-- failed: `Ready=False`, `Stalled=True`, reason `FinalizeFailed`, `NotAllowed`, `GitTargetNotFound` or
-  `SaveInProgress` → kstatus Failed
+- failed: `Ready=False`, `Stalled=True`, reason `FinalizeFailed`, `NotAllowed`, `GitTargetNotFound`,
+  `AuthorUnresolved` or `SaveInProgress` → kstatus Failed
 
 `status.author` without a `username` means no audit fact named the creator, or attribution is off, and
 its `attribution` says which: the request

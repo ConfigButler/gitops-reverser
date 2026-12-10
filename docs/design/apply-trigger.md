@@ -277,17 +277,10 @@ deletes its file the applier leaves it on the cluster, and a later resync writes
   fresh interval rather than going again after the next flush. While a burst of edits lasts, it
   lands in the first quiet moment. Every other reason applies regardless, as the flush guarantees
   ([above](#flush-then-apply)).
-- **A save can ask to catch up at once.** A `CommitRequest` with `catchUp: AfterPush`
-  leaves a converge pending for its `GitTarget`'s applier as soon as its commit is pushed, without
-  waiting for `catchUpAfter`. It was asked for, so it does not yield to an edit. A save that pushed
-  no commit asks nothing. The save waits on its applier, with its commit, until an attempt that
-  carries it succeeds, and is settled applied only when the applied revision holds that commit: a
-  force-push that dropped it settles it not applied, and a revision the checkout does not hold yet
-  keeps it waiting while the remote is looked at. The request's `Applied` condition reports it:
-  retried with the applier's backoff, or settled applied, also when no apply was needed (nothing
-  was pushed, or no applier is named: the cluster already holds the save). `False` is kept for
-  something wrong, a dropped commit, so a client never sees it for a save that went fine
-  (`save_apply.go`).
+- **A save asks for nothing.** `CommitRequest.spec.catchUp: AfterPush` asked for an apply right after the
+  save's push, and was removed on 2026-12-10. Its one user measured what it cost: with two people
+  saving at once, 7 of 60 saves lost their message to the flush of the other's apply, and none did
+  without it. A save is finished when it is in Git, and the cluster already runs it.
 - **No apply before every initial snapshot is published.** An applier is asked for nothing, for any
   reason, until every collection of every `GitTarget` it covers has a settled snapshot (applied,
   refused or failed; tracked per collection on the watch side) and the worker has published every

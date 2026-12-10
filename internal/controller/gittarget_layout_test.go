@@ -17,6 +17,7 @@ import (
 	"github.com/ConfigButler/gitops-reverser/internal/layoutfixture"
 	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 	"github.com/ConfigButler/gitops-reverser/internal/types"
+	"github.com/ConfigButler/gitops-reverser/internal/watch"
 )
 
 func layoutTestTarget() *configbutleraiv1alpha3.GitTarget {
@@ -279,4 +280,27 @@ func TestReconcileRequestedOrSpecChanged(t *testing.T) {
 	assert.False(t, p.Update(event.UpdateEvent{
 		ObjectOld: annotated("now", 1), ObjectNew: annotated("now", 1),
 	}), "a status-only write must still be filtered")
+}
+
+// status.lastCommit is the newest commit seen to reach the folder while this process runs. Until one is,
+// what an earlier process published stands; and a GitTarget recreated under its name starts with none.
+func TestPublishLastCommit(t *testing.T) {
+	manager := &watch.Manager{}
+	r := &GitTargetReconciler{EventRouter: &watch.EventRouter{WatchManager: manager}}
+	target := layoutTestTarget()
+	target.UID = "uid-1"
+	target.Status.LastCommit = madeCommit("before")
+	ref := types.NewResourceReference(target.Name, target.Namespace)
+
+	r.publishLastCommit(target)
+	assert.Equal(t, "before", target.Status.LastCommit.Hash, "nothing was seen yet")
+
+	manager.ReportLastCommit(ref, "uid-1", *madeCommit("c0ffee"))
+	r.publishLastCommit(target)
+	assert.Equal(t, madeCommit("c0ffee"), target.Status.LastCommit)
+
+	successor := layoutTestTarget()
+	successor.UID = "uid-2"
+	r.publishLastCommit(successor)
+	assert.Nil(t, successor.Status.LastCommit)
 }

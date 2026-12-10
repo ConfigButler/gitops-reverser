@@ -49,6 +49,22 @@ To upgrade:
    (`spec.commitRequests` on its `KubeProvider`). It is at schema revision 7, and an older CRD rejects
    the new `status.author`, so a request there is never claimed.
 
+## `CommitRequest.spec.catchUp` is gone
+
+`spec.catchUp`, the `Applied` condition and `status.appliedRevision` are removed. A save is finished when
+it is in Git: the cluster already runs it, and an apply right after it changed nothing there, while it
+closed other people's open commit windows and could lose their messages.
+
+Leave `catchUp` out of the requests you create; an API server that validates strictly refuses it.
+Wait for `Ready=True` with `Pushed=True` where you waited for `Applied`. To keep a `Kustomization`'s
+`status.lastAppliedRevision` level with the branch, use the `FluxClaim`'s `spec.catchUpAfter`.
+
+## `AuthorUnresolved` is a failure
+
+A `CommitRequest` that no audit event names, on a cluster that sends audit events, ends `Ready=False`
+with `Stalled=True`. It was `Ready=True`, which reads as success, although the save's message is lost.
+A client that handles `Stalled=True` needs no change.
+
 ## Encrypted files are rewritten once, then survive a restart
 
 Every file the operator encrypts starts with a comment that names the live version it was written from:

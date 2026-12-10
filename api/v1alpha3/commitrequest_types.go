@@ -23,7 +23,7 @@ import (
 // including one that only touches metadata — was rejected as a spec change.
 // CommitRequestWindow compares its durations as durations, which compares what
 // the fields mean instead of how they were spelled.
-// +kubebuilder:validation:XValidation:rule="self.gitTargetRef == oldSelf.gitTargetRef && has(self.message) == has(oldSelf.message) && (!has(self.message) || self.message == oldSelf.message) && has(self.window) == has(oldSelf.window) && has(self.whenNothingToCommit) == has(oldSelf.whenNothingToCommit) && (!has(self.whenNothingToCommit) || self.whenNothingToCommit == oldSelf.whenNothingToCommit) && has(self.catchUp) == has(oldSelf.catchUp) && (!has(self.catchUp) || self.catchUp == oldSelf.catchUp) && has(self.changeKey) == has(oldSelf.changeKey) && (!has(self.changeKey) || self.changeKey == oldSelf.changeKey)",message="CommitRequest spec is immutable after creation"
+// +kubebuilder:validation:XValidation:rule="self.gitTargetRef == oldSelf.gitTargetRef && has(self.message) == has(oldSelf.message) && (!has(self.message) || self.message == oldSelf.message) && has(self.window) == has(oldSelf.window) && has(self.whenNothingToCommit) == has(oldSelf.whenNothingToCommit) && (!has(self.whenNothingToCommit) || self.whenNothingToCommit == oldSelf.whenNothingToCommit) && has(self.changeKey) == has(oldSelf.changeKey) && (!has(self.changeKey) || self.changeKey == oldSelf.changeKey)",message="CommitRequest spec is immutable after creation"
 // +kubebuilder:validation:XValidation:rule="!has(self.whenNothingToCommit) || self.whenNothingToCommit != 'CommitEmpty' || has(self.message)",message="whenNothingToCommit: CommitEmpty requires spec.message, because a message is all an empty commit records"
 type CommitRequestSpec struct {
 	// GitTargetRef names the GitTarget whose commit window this request
@@ -103,31 +103,7 @@ type CommitRequestSpec struct {
 	// +kubebuilder:validation:Enum=Resolve;CommitEmpty
 	// +kubebuilder:default=Resolve
 	WhenNothingToCommit NothingToCommitAction `json:"whenNothingToCommit,omitempty"`
-
-	// CatchUp decides when the GitTarget's applier is asked to apply the branch
-	// after this request pushes a commit. "AsDefinedOnClaim" leaves it to the
-	// applier claim's spec.catchUpAfter. "AfterPush" asks right after the push.
-	// The apply takes the latest branch tip, which may hold later commits, and
-	// saves pushed close together can share one apply; the Applied condition
-	// reports how it went. The cluster already holds the saved objects:
-	// the apply brings the applier's own state, such as a Kustomization's
-	// status.lastAppliedRevision, to the tip. Defaults to "AsDefinedOnClaim".
-	// +optional
-	// +kubebuilder:validation:Enum=AsDefinedOnClaim;AfterPush
-	// +kubebuilder:default=AsDefinedOnClaim
-	CatchUp CatchUpPolicy `json:"catchUp,omitempty"`
 }
-
-// CatchUpPolicy is when a CommitRequest's commit is applied by the GitTarget's
-// applier.
-type CatchUpPolicy string
-
-const (
-	// CatchUpAsDefinedOnClaim leaves the apply to the applier claim's spec.catchUpAfter.
-	CatchUpAsDefinedOnClaim CatchUpPolicy = "AsDefinedOnClaim"
-	// CatchUpAfterPush asks the applier to apply the tip right after the commit is pushed.
-	CatchUpAfterPush CatchUpPolicy = "AfterPush"
-)
 
 // NothingToCommitAction is what a CommitRequest does when it ends with nothing
 // to commit.
@@ -230,8 +206,6 @@ type CommitWindowReference struct {
 //     Reconciling=True while finalizing; Stalled=True when the finalize failed
 //     and needs attention.
 //   - Pushed (domain): True once the commit is in the remote repository.
-//   - Applied (domain): with spec.catchUp "AfterPush", whether the applier
-//     caught up with the commit. It never affects Ready.
 type CommitRequestStatus struct {
 	// ObservedGeneration is the latest generation observed by the controller.
 	// +optional
@@ -252,31 +226,13 @@ type CommitRequestStatus struct {
 	// Conditions are the latest observations of this CommitRequest's state.
 	// Reconciling and Stalled follow kstatus.
 	//
-	// Three conditions say how far the save got:
+	// Two conditions say how far the save got:
 	//
 	// - Ready (kstatus): Unknown while the save runs. True once the request
-	//   ended without error, with a pushed commit or with nothing to save; it
-	//   never waits for an apply. False when it failed: reason NotAllowed,
-	//   GitTargetNotFound, SaveInProgress or FinalizeFailed.
+	//   ended without error, with a pushed commit or with nothing to save.
+	//   False when it failed: reason NotAllowed, GitTargetNotFound,
+	//   AuthorUnresolved, SaveInProgress or FinalizeFailed.
 	// - Pushed: True once the commit is on the remote.
-	// - Applied: set only with spec.catchUp "AfterPush", once Ready is True.
-	//
-	// Applied says whether the cluster's applier caught up with the commit:
-	//
-	// - Unknown, reason Applying or Retrying: the apply runs, or did not
-	//   complete and is asked again; the message says why.
-	// - True, reason Applied: the applier applied a revision that holds the
-	//   commit, named in status.appliedRevision.
-	// - True, reason NothingToApply, NoApplierClaim or ApplierGone: no apply
-	//   was needed. The request pushed no commit, or the GitTarget names no
-	//   applier claim, or stopped naming the one asked; the cluster already
-	//   holds the saved objects.
-	// - False, reason CommitDropped: the branch no longer holds the commit;
-	//   its history was rewritten after the push. Only this is False.
-	// - Unknown, reason TimedOut: the apply did not settle within 10 minutes
-	//   of Ready, so the request stopped following it. The commit stays
-	//   pushed; the message says where the apply last stood.
-	// - Unknown, reason Lost: GitOps Reverser restarted before it knew.
 	// +optional
 	// +listType=map
 	// +listMapKey=type
@@ -309,13 +265,6 @@ type CommitRequestStatus struct {
 	// +listType=atomic
 	// +kubebuilder:validation:MaxItems=10
 	EarlierCommitWindows []CommitWindowReference `json:"earlierCommitWindows,omitempty"`
-
-	// AppliedRevision is the revision the GitTarget's applier reported applying
-	// for this request, as in a Kustomization's status.lastAppliedRevision. It
-	// holds the request's commit, and may be a later one. Set once Applied is
-	// True with reason Applied.
-	// +optional
-	AppliedRevision string `json:"appliedRevision,omitempty"`
 }
 
 // The last line of the kind's description is its schema revision, which a cluster that installed the
@@ -334,7 +283,6 @@ type CommitRequestStatus struct {
 // +kubebuilder:printcolumn:name="Author",type=string,JSONPath=`.status.author.username`
 // +kubebuilder:printcolumn:name="Commit",type=string,JSONPath=`.status.lastCommit.hash`
 // +kubebuilder:printcolumn:name="Pushed",type=string,JSONPath=`.status.conditions[?(@.type=="Pushed")].status`,priority=1
-// +kubebuilder:printcolumn:name="Applied",type=string,JSONPath=`.status.conditions[?(@.type=="Applied")].status`,priority=1
 // +kubebuilder:printcolumn:name="Branch",type=string,JSONPath=`.status.branch`,priority=1
 // +kubebuilder:printcolumn:name="Message",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].message`,priority=1
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`

@@ -518,6 +518,21 @@ type GitTargetStatus struct {
 	// renders but may not write. The LayoutResolved condition gives the verdict.
 	// +optional
 	Placement *GitTargetPlacementStatus `json:"placement,omitempty"`
+
+	// LastCommit is the newest commit that GitOps Reverser saw change a file in
+	// this folder, or a file elsewhere that the folder's kustomize builds read,
+	// such as a base. Every commit counts, whoever made it.
+	//
+	// It is recorded only while GitOps Reverser runs, and older history is not
+	// searched:
+	//
+	// - Absent until the first such commit arrives.
+	// - A commit pushed while GitOps Reverser was not running is missed, so
+	//   after a restart this can name an older commit until the next one.
+	// - Of several commits that somebody else pushed at once, only the last is
+	//   seen, and it is named for all of them.
+	// +optional
+	LastCommit *LastCommit `json:"lastCommit,omitempty"`
 }
 
 // resolvedAtCommit and resolvedAt are not re-stamped on every scan: republishing an unchanged

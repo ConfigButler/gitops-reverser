@@ -8,7 +8,6 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	configbutleraiv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
@@ -60,10 +59,9 @@ func (o commitRequestOutcome) metricOutcome() string {
 }
 
 // apply writes the outcome onto cr. It is the whole status: of what was there only the conditions are
-// kept, for their transition times, and not Applied, which nothing sets before the outcome.
+// kept, for their transition times.
 func (o commitRequestOutcome) apply(cr *configbutleraiv1alpha3.CommitRequest) {
 	cr.Status = configbutleraiv1alpha3.CommitRequestStatus{Conditions: cr.Status.Conditions, Author: o.author}
-	apimeta.RemoveStatusCondition(&cr.Status.Conditions, ConditionTypeApplied)
 	switch {
 	case o.pruned:
 		cr.Status.ObservedGeneration = cr.Generation
@@ -73,7 +71,7 @@ func (o commitRequestOutcome) apply(cr *configbutleraiv1alpha3.CommitRequest) {
 				"one cannot be repaired — delete it and create a new one.")
 	case o.authorUnresolved:
 		cr.Status.ObservedGeneration = cr.Generation
-		rejectCommitRequest(cr, crReasonAuthorUnresolved, authorUnresolvedMessage)
+		failCommitRequest(cr, crReasonAuthorUnresolved, authorUnresolvedMessage)
 	default:
 		applyFinalizeResultToStatus(cr, o.result, o.err)
 	}
@@ -130,9 +128,6 @@ func (c *commitRequestCore) decide(
 		"commit", commitRequestHash(current),
 		"gitTarget", current.GitTargetKey().String(),
 		"age", time.Since(current.CreationTimestamp.Time).String())
-	if followsApply(current) {
-		return commitRequestPollInterval, nil
-	}
 	return c.expireFinished(ctx, p, current)
 }
 
@@ -173,12 +168,12 @@ func (c *commitRequestCore) writeOutcome(
 	}
 }
 
-// serveFinished is the step of a request whose save ended: following the apply it asked for, and then
-// its retention, both only on a path that keeps the request.
+// serveFinished is the step of a request whose save ended: its retention, only on a path that keeps the
+// request.
 func (c *commitRequestCore) serveFinished(
 	ctx context.Context, p commitRequestPath, cr *configbutleraiv1alpha3.CommitRequest,
 ) (time.Duration, error) {
-	if !followsApply(cr) && !expires(p, cr) {
+	if !expires(p, cr) {
 		return 0, nil
 	}
 	keeps, err := c.keeps(ctx, p, cr)
@@ -188,14 +183,11 @@ func (c *commitRequestCore) serveFinished(
 	if !keeps {
 		return commitRequestUnownedRecheck, nil
 	}
-	if followsApply(cr) {
-		return c.followApply(ctx, p, cr)
-	}
 	return c.expireFinished(ctx, p, cr)
 }
 
-// keeps decides whether path p keeps a finished request: follows its apply and deletes it once its
-// delete-after time has passed. That is the owner, or the path that refused the request because no path
+// keeps decides whether path p keeps a finished request: deletes it once its delete-after time has
+// passed. That is the owner, or the path that refused the request because no path
 // serves its GitTarget. A request whose GitTarget is gone, or that names none, has no owner left, and
 // what is asked of it is true for every observer, so any path keeps it.
 //
