@@ -126,6 +126,26 @@ type Graph struct {
 	gaps  []Gap
 }
 
+// New builds the dependency graph of one tree from scratch: an update of the empty graph that adds
+// every file. The graph keeps the files' content as given: a caller must not change it afterwards.
+func New(files []manifestedit.FileContent, opts Options) *Graph {
+	last := map[string][]byte{}
+	for _, f := range files {
+		last[filepathToSlash(f.Path)] = f.Content
+	}
+	changes := make([]FileChange, 0, len(last))
+	for _, p := range sortedKeys(last) {
+		changes = append(changes, FileChange{Path: p, Content: last[p]})
+	}
+	return advance(emptyState(), changes, opts)
+}
+
+// Empty is the graph of the empty tree under opts: what a caller over a Git object store applies
+// the entries of a tree to, each a FileChange that names its blob.
+func Empty(opts Options) *Graph {
+	return advance(emptyState(), nil, opts)
+}
+
 // Work is what one build of a graph had to do, counted, not timed: the files it parsed, the builds
 // it rendered, the objects a deployer transformed, and the nodes and edges it drew, each left out
 // when Apply took it over from the graph before. An isolated change costs the same work whatever
@@ -274,26 +294,6 @@ type sourceDoc struct {
 	file   string
 	obj    *unstructured.Unstructured
 	digest string
-}
-
-// New builds the dependency graph of one tree from scratch: an update of the empty graph that adds
-// every file. The graph keeps the files' content as given: a caller must not change it afterwards.
-func New(files []manifestedit.FileContent, opts Options) *Graph {
-	last := map[string][]byte{}
-	for _, f := range files {
-		last[filepathToSlash(f.Path)] = f.Content
-	}
-	changes := make([]FileChange, 0, len(last))
-	for _, p := range sortedKeys(last) {
-		changes = append(changes, FileChange{Path: p, Content: last[p]})
-	}
-	return advance(emptyState(), changes, opts)
-}
-
-// Empty is the graph of the empty tree under opts: what a caller over a Git object store applies
-// the entries of a tree to, each a FileChange that names its blob.
-func Empty(opts Options) *Graph {
-	return advance(emptyState(), nil, opts)
 }
 
 // FileChange is one file a commit changed: its content after the commit, or its removal. One

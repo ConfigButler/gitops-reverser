@@ -6,9 +6,10 @@ tool github.com/getsops/sops/v3/cmd/sops
 
 require (
 	github.com/getsops/sops/v3 v3.13.3
-	golang.org/x/crypto v0.59.0
-	golang.org/x/net v0.63.0
-	google.golang.org/grpc v1.85.0
+	github.com/go-jose/go-jose/v4 v4.1.9
+	golang.org/x/crypto v0.61.0
+	golang.org/x/net v0.65.0
+	google.golang.org/grpc v1.85.1
 )
 
 require (
@@ -66,7 +67,6 @@ require (
 	github.com/fatih/color v1.19.0 // indirect
 	github.com/felixge/httpsnoop v1.1.0 // indirect
 	github.com/getsops/gopgagent v0.0.0-20241224165529-7044f28e491e // indirect
-	github.com/go-jose/go-jose/v4 v4.1.4 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/go-viper/mapstructure/v2 v2.5.0 // indirect
@@ -123,9 +123,9 @@ require (
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
 	golang.org/x/oauth2 v0.36.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
-	golang.org/x/term v0.48.0 // indirect
-	golang.org/x/text v0.44.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
+	golang.org/x/term v0.49.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
 	golang.org/x/time v0.15.0 // indirect
 	google.golang.org/api v0.289.0 // indirect
 	google.golang.org/genproto v0.0.0-20260720171339-e059f2f05d78 // indirect
