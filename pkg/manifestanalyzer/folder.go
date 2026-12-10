@@ -45,6 +45,10 @@ const (
 	IssueUnsupportedKustomize IssueKind = "unsupported-kustomize"
 	// IssueForeignFile marks a non-YAML regular file the operator cannot manage.
 	IssueForeignFile IssueKind = "foreign-file"
+	// IssueFileTooLarge marks a file larger than the operator reads: 10 MiB of YAML or JSON, or
+	// 1 MiB of any other file a generator reads. The file may hold manifests, or be what a build
+	// needs, so ask its author to make it smaller before offering to ignore it.
+	IssueFileTooLarge IssueKind = "file-too-large"
 	// IssueForeignSymlink marks a symlink, which a writer could follow out of the subtree.
 	IssueForeignSymlink IssueKind = "foreign-symlink"
 	// IssueForeignSubmodule marks a nested Git submodule.

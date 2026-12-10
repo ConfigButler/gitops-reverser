@@ -44,11 +44,10 @@ const (
 	// subtree, so the input is not read. It is refused as a foreign file.
 	ForeignUnlisted ForeignKind = "unlisted"
 	// ForeignTooLarge is a manifest larger than the operator reads (MaxFileBytes). Nothing is known
-	// of what it holds. It is refused as a foreign file.
+	// of what it holds.
 	ForeignTooLarge ForeignKind = "too-large"
 	// ForeignInputTooLarge is a generator input larger than the operator reads. No ignore pattern
-	// takes it out of the folder, since the build reads it whatever the patterns say. It is refused as
-	// a foreign file.
+	// takes it out of the folder, since the build reads it whatever the patterns say.
 	ForeignInputTooLarge ForeignKind = "input-too-large"
 )
 
@@ -449,7 +448,8 @@ func ParseIgnorePatterns(entries []string) (*IgnoreMatcher, []AcceptanceIssue) {
 // foreignContentRefusals turns every surviving foreign entry into an acceptance refusal,
 // naming the offending path so a human (and GitTarget status) can resolve it — git rm the
 // file or name it in spec.ignoredFiles. Symlinks and submodules carry their own
-// kinds; a non-YAML regular file is IssueForeignFile (foreign YAML is already IssueNonKRM).
+// kinds, and so does a file too large to read; a non-YAML regular file is IssueForeignFile (foreign
+// YAML is already IssueNonKRM).
 func foreignContentRefusals(store *ManifestStore) []AcceptanceIssue {
 	out := make([]AcceptanceIssue, 0, len(store.Foreign))
 	for _, f := range store.Foreign {
@@ -475,7 +475,9 @@ func foreignIssueKind(k ForeignKind) IssueKind {
 		return IssueForeignSymlink
 	case ForeignSubmodule:
 		return IssueForeignSubmodule
-	case ForeignFile, ForeignUnlisted, ForeignTooLarge, ForeignInputTooLarge:
+	case ForeignTooLarge, ForeignInputTooLarge:
+		return IssueFileTooLarge
+	case ForeignFile, ForeignUnlisted:
 		return IssueForeignFile
 	default:
 		return IssueForeignFile

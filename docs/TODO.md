@@ -95,8 +95,8 @@ green in CI on PR #476.
   what is left with `catchUpAfter: 0s` first.
 - [x] **#54: an applier the repository does not declare is bound by the object its claim read,** so an
   apply or a push closes only the windows it reaches.
-- [ ] **#53: `pkg/manifestanalyzer` takes ignore lines and returns suggested ones,** and a file over the
-  read limit gets an issue kind of its own instead of `foreign-file`.
+- [x] **#53: `pkg/manifestanalyzer` takes ignore lines and returns suggested ones,** and a file over the
+  read limit has an issue kind of its own, `file-too-large`.
 - **#37** (an omitted `gitTargetRef.namespace` on a source cluster) is declined: two `KubeProvider`s may
   connect to one cluster from two namespaces, and one request would then name two `GitTarget`s.
 - [x] **#50: `serializeNamespace: false` counts only the namespaces the rules watch,** and the
@@ -205,6 +205,9 @@ green in CI on PR #476.
   on the Argo CD and Flux homelab examples, record actionable refusals and window closures, then
   repeat on pinned repository snapshots. See the
   [next graph pull request](future/dependency-graph-plan-and-backlog.md#recommended-next-pull-request-prove-adoption-on-repository-examples).
+- [ ] **`manifest-analyzer check` refuses an overlay whose patch lies outside the folder**
+  (`patches-outside-tree`), and so `new-target` calls it incomplete, while `scan-repo` accepts it. The
+  fixture is `internal/manifestanalyzer/testdata/scan-repo/supported/external-patch`.
 - [ ] **Scalar strategic-merge patch authoring**: an env var or a limit edited in one overlay is
   still refused, and since #419 the user sees the edit reverted. Decide "we author patches", then
   about two weeks. [patch-authoring.md](design/support-boundary/patch-authoring.md).

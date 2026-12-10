@@ -134,6 +134,17 @@ type Candidate struct {
 	// AcceptedByOperator reports whether the operator would adopt this folder today.
 	AcceptedByOperator bool            `json:"acceptedByOperator"`
 	RefusalReasons     []RefusalReason `json:"refusalReasons,omitempty"`
+	// SuggestedIgnoredFiles are the spec.ignoredFiles lines that would clear refusals of this
+	// folder: one for each refused file that is no manifest and that nothing in the repository is
+	// shown to read, or one for a whole folder of them. They are the lines `manifest-analyzer
+	// new-target` writes into the GitTarget it generates. They come after the lines the scan was
+	// given ([WithIgnoredFiles]). A person decides: a reader outside the repository is not seen.
+	SuggestedIgnoredFiles []SuggestedLine `json:"suggestedIgnoredFiles,omitempty"`
+	// NotSuggested are the refused files a line could clear and that get none, each with why.
+	NotSuggested []NotSuggested `json:"notSuggested,omitempty"`
+	// AcceptedWithSuggestions reports whether the operator would adopt this folder with
+	// SuggestedIgnoredFiles in its GitTarget. False when nothing is suggested.
+	AcceptedWithSuggestions bool `json:"acceptedWithSuggestions,omitempty"`
 	// RenderRoot reports whether the candidate is a kustomize render root.
 	RenderRoot bool `json:"renderRoot"`
 	// ReadScope lists the directories outside this candidate's subtree whose files its
@@ -194,6 +205,24 @@ type Candidate struct {
 	// on: a build that fails, an applier whose source the scan cannot tie to this repository,
 	// output the graph does not model. Empty when the repository answers all it is asked.
 	Unknown []string `json:"unknown,omitempty"`
+}
+
+// SuggestedLine is one suggested spec.ignoredFiles line.
+type SuggestedLine struct {
+	// Line is the line as the GitTarget lists it, relative to the candidate: "/notes.txt".
+	Line string `json:"line"`
+	// Reason says why, human-readable and not a stable string.
+	Reason string `json:"reason"`
+	// Folder says the line names a folder: it also matches files added there later.
+	Folder bool `json:"folder,omitempty"`
+}
+
+// NotSuggested is a refused file that gets no suggested line.
+type NotSuggested struct {
+	// Path is the file, relative to the candidate.
+	Path string `json:"path"`
+	// Reason says why, human-readable and not a stable string.
+	Reason string `json:"reason"`
 }
 
 // ApplierVerdict says whether an object applies a folder.
@@ -341,6 +370,8 @@ type RepoReportSpec struct {
 	Mode string `json:"mode"`
 	// SelfURLs are the Git URLs given as addressing this repository ([WithSelfURLs]).
 	SelfURLs []string `json:"selfURLs,omitempty"`
+	// IgnoredFiles are the spec.ignoredFiles lines given ([WithIgnoredFiles]).
+	IgnoredFiles []string `json:"ignoredFiles,omitempty"`
 }
 
 // RepoReportStatus is what the scan found.
@@ -410,6 +441,7 @@ type RepoOption func(*repoOptions)
 
 type repoOptions struct {
 	selfURLs []string
+	ignored  []string
 }
 
 // WithSelfURLs names the Git URLs that address the scanned repository, so a Flux or Argo CD
@@ -417,6 +449,18 @@ type repoOptions struct {
 // only may apply the folders its path meets ([ApplierMayApply]).
 func WithSelfURLs(urls ...string) RepoOption {
 	return func(o *repoOptions) { o.selfURLs = append(o.selfURLs, urls...) }
+}
+
+// WithIgnoredFiles checks every candidate as if its GitTarget had these spec.ignoredFiles lines,
+// which are relative to the candidate, as a GitTarget's are to its spec.path. To check one folder
+// with the lines a person chose for it, scan with them and read that folder's candidate.
+//
+// The lines decide whether a candidate is accepted, its refusals and what is suggested after them.
+// The rest of the report is the folder as the repository holds it: its counts, its rendered types
+// and which folders are candidates. A line the GitTarget schema refuses, such as "*", refuses every
+// candidate.
+func WithIgnoredFiles(lines ...string) RepoOption {
+	return func(o *repoOptions) { o.ignored = append(o.ignored, lines...) }
 }
 
 // ScanRepo walks a whole repository and enumerates the folders that could become
@@ -429,12 +473,12 @@ func ScanRepo(ctx context.Context, root string, opts ...RepoOption) (RepoReport,
 	for _, opt := range opts {
 		opt(&o)
 	}
-	rep, err := repograph.ScanRepo(ctx, root, o.selfURLs)
+	rep, err := repograph.ScanRepo(ctx, root, o.selfURLs, o.ignored)
 	if err != nil {
 		return RepoReport{}, err
 	}
 	out := repoReportFrom(rep)
-	out.Spec.SelfURLs = o.selfURLs
+	out.Spec.SelfURLs, out.Spec.IgnoredFiles = o.selfURLs, o.ignored
 	return out, nil
 }
 
@@ -546,6 +590,13 @@ func candidateFrom(cand internalanalyzer.RepoCandidate) Candidate {
 			Fix:      reason.Fix,
 		})
 	}
+	for _, l := range cand.SuggestedIgnoredFiles {
+		out.SuggestedIgnoredFiles = append(out.SuggestedIgnoredFiles, SuggestedLine(l))
+	}
+	for _, n := range cand.NotSuggested {
+		out.NotSuggested = append(out.NotSuggested, NotSuggested(n))
+	}
+	out.AcceptedWithSuggestions = cand.AcceptedWithSuggestions
 	out.AppliedBy = AppliedBy{Appliers: make([]Applier, 0, len(cand.AppliedBy.Appliers)),
 		Complete: cand.AppliedBy.Complete}
 	for _, a := range cand.AppliedBy.Appliers {

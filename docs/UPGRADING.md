@@ -17,6 +17,15 @@ It also checks the folder. A `GitTarget` whose applier claim holds an undeclared
 was `Ready`; it is now `ApplierClaimReady=False`, reason `PathNotApplied`. Point the claim at the applier
 that applies the `GitTarget`'s `spec.path`.
 
+## `pkg/manifestanalyzer` gives a file that is too large a code of its own
+
+A manifest over 10 MiB, or a generator input over 1 MiB, is refused as `file-too-large`
+(`IssueFileTooLarge`), where it was `foreign-file`. A consumer that offers to ignore a `foreign-file` no
+longer offers it for a file that may hold manifests. The same code is in the `GitTarget`'s message.
+
+`ScanRepo` takes `spec.ignoredFiles` lines (`WithIgnoredFiles`), and each candidate carries the lines
+`new-target` would suggest, with whether they are enough: there is no need to delete files and scan again.
+
 ## `CommitRequest.status` describes the commit, and is no longer trusted
 
 `status.lastCommit` replaces `status.commit` on a `CommitRequest`. It is the commit the request made, as

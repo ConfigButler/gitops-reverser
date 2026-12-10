@@ -30,8 +30,6 @@ import (
 const (
 	// commentWidth is the width of a comment's text in the generated file.
 	commentWidth = 92
-	// minFolderFiles is how many qualifying files a folder holds before it gets one line.
-	minFolderFiles = 2
 )
 
 // NewTargetOutcome says whether the generated configuration is complete.
@@ -90,22 +88,16 @@ type InputError struct {
 
 func (e *InputError) Error() string { return fmt.Sprintf("--%s: %s", e.Flag, e.Message) }
 
-// SuggestedLine is one suggested spec.ignoredFiles line, with why, and what it matches in this
-// checkout.
+// SuggestedLine is one suggested spec.ignoredFiles line, with what it matches in this checkout.
 type SuggestedLine struct {
-	Line   string `json:"line"`
-	Reason string `json:"reason"`
+	manifestanalyzer.SuggestedLine
+
 	// Matches are the files the line ignores in this checkout, relative to the folder.
 	Matches []string `json:"matches"`
-	// Folder says the line names a folder: it also matches files added there later.
-	Folder bool `json:"folder,omitempty"`
 }
 
 // NotSuggested is a refused file that a line could clear and that gets none, with why.
-type NotSuggested struct {
-	Path   string `json:"path"`
-	Reason string `json:"reason"`
-}
+type NotSuggested = manifestanalyzer.NotSuggested
 
 // NewTargetReport is the generated configuration, and what the check of it found.
 type NewTargetReport struct {
@@ -542,123 +534,26 @@ func wrapComment(text string, width int) []string {
 	return lines
 }
 
-// suggestibleReason is why a refused file's fix is a spec.ignoredFiles line, "" for a refusal
-// whose fix is another.
-func suggestibleReason(kind string) string {
-	return map[string]string{
-		string(manifestanalyzer.IssueForeignFile):      "A file GitOps Reverser cannot manage",
-		string(manifestanalyzer.IssueForeignSymlink):   "A symbolic link, which GitOps Reverser never follows",
-		string(manifestanalyzer.IssueForeignSubmodule): "A Git submodule, which GitOps Reverser cannot manage",
-		string(manifestanalyzer.IssueNonKRM):           "YAML with no recognized role",
-	}[kind]
-}
-
-// suggest proposes a line for each refused file whose fix is a line, and that no build, generator or
-// release of the analyzed repository reads. A folder whose every file qualifies gets one line.
-// Never a manifest: a manifest's fate is the cluster's.
+// suggest is the suggestion for each refused file of a check (manifestanalyzer.SuggestIgnoredFiles).
 func suggest(first *CheckReport, graph *folderGraph) ([]SuggestedLine, []NotSuggested) {
-	reasons, notSuggested := suggestionReasons(first.FolderChecks.Refusals, graph)
+	refusals := make([]manifestanalyzer.AcceptanceIssue, 0, len(first.FolderChecks.Refusals))
+	for _, r := range first.FolderChecks.Refusals {
+		refusals = append(refusals, manifestanalyzer.AcceptanceIssue{
+			Kind: manifestanalyzer.IssueKind(r.Kind), Path: r.Path, Message: r.Message,
+		})
+	}
+	files := make([]manifestanalyzer.FolderFile, 0, len(first.Files))
+	for _, f := range first.Files {
+		files = append(files, manifestanalyzer.FolderFile{Path: f.Path, Ignored: f.Answer == FileIgnored})
+	}
+	suggested, notSuggested := manifestanalyzer.SuggestIgnoredFiles(refusals, files, func(p string) []string {
+		return graph.readersOf(path.Join(graph.folder, p))
+	})
 	var lines []SuggestedLine
-	covered := map[string]bool{}
-	for _, dir := range wholeFolders(first.Files, reasons) {
-		lines = append(lines, SuggestedLine{Line: "/" + dir + "/", Folder: true,
-			Reason: "A folder of files GitOps Reverser cannot manage; no reader was found in the analyzed repository"})
-		for p := range reasons {
-			if within(p, dir) {
-				covered[p] = true
-			}
-		}
+	for _, l := range suggested {
+		lines = append(lines, SuggestedLine{SuggestedLine: l})
 	}
-	for p, reason := range reasons {
-		if reason != "" && !covered[p] {
-			lines = append(lines, SuggestedLine{Line: "/" + p, Reason: reason})
-		}
-	}
-	sort.Slice(lines, func(i, j int) bool { return lines[i].Line < lines[j].Line })
 	return lines, notSuggested
-}
-
-// suggestionReasons are the refused files a line could clear, by path: the reason for a line, or ""
-// for a file that gets none, which notSuggested then names with why.
-func suggestionReasons(refusals []Refusal, graph *folderGraph) (map[string]string, []NotSuggested) {
-	reasons := map[string]string{}
-	var notSuggested []NotSuggested
-	for _, r := range refusals {
-		reason := suggestibleReason(r.Kind)
-		if reason == "" || r.Path == "" || !strings.Contains(r.Message, manifestanalyzer.IgnoredFilesField) {
-			continue
-		}
-		if _, done := reasons[r.Path]; done {
-			continue
-		}
-		reasons[r.Path] = ""
-		if readers := graph.readersOf(path.Join(graph.folder, r.Path)); len(readers) > 0 {
-			notSuggested = append(notSuggested, NotSuggested{Path: r.Path, Reason: fmt.Sprintf(
-				"read by %s: ignored, it would fail that reader", strings.Join(readers, "; "))})
-			continue
-		}
-		if !exactLine(r.Path) {
-			notSuggested = append(notSuggested, NotSuggested{Path: r.Path,
-				Reason: "no anchored line names this path exactly; name it by hand"})
-			continue
-		}
-		reasons[r.Path] = reason + "; no reader was found in the analyzed repository"
-	}
-	return reasons, notSuggested
-}
-
-// lineSpecial are the characters an ignore line reads as a pattern, and a trailing space it trims.
-const lineSpecial = "*?[]\\!#"
-
-// exactLine reports whether "/"+p is a line that names p alone.
-func exactLine(p string) bool {
-	return !strings.ContainsAny(p, lineSpecial) && strings.TrimSpace(p) == p && !strings.ContainsAny(p, "\r\n")
-}
-
-// wholeFolders are the topmost folders below the folder's root that hold at least two qualifying
-// files and nothing else but files already ignored.
-func wholeFolders(files []FileAnswer, reasons map[string]string) []string {
-	candidates := map[string]struct{}{}
-	for p, reason := range reasons {
-		if reason == "" {
-			continue
-		}
-		for dir := path.Dir(p); dir != "." && dir != "/"; dir = path.Dir(dir) {
-			candidates[dir] = struct{}{}
-		}
-	}
-	var top []string
-	for _, dir := range sortedSet(candidates) {
-		if len(top) > 0 && within(dir, top[len(top)-1]) {
-			continue
-		}
-		if folderQualifies(dir, files, reasons) {
-			top = append(top, dir)
-		}
-	}
-	return top
-}
-
-// folderQualifies reports a folder whose every file is a qualifying refusal or already ignored, with
-// at least minFolderFiles of the first.
-func folderQualifies(dir string, files []FileAnswer, reasons map[string]string) bool {
-	if !exactLine(dir) {
-		return false
-	}
-	n := 0
-	for _, f := range files {
-		if !within(f.Path, dir) {
-			continue
-		}
-		switch {
-		case reasons[f.Path] != "":
-			n++
-		case f.Answer == FileIgnored:
-		default:
-			return false
-		}
-	}
-	return n >= minFolderFiles
 }
 
 // matchesFromCheck fills each suggestion's matches from the check of the generated file: what the

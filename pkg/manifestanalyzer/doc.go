@@ -47,6 +47,10 @@
 // describes this release and makes no promise about the future, so read it on every scan
 // rather than caching a mapping from it.
 //
+// When the solution is to leave files out of the folder, [Candidate.SuggestedIgnoredFiles] lists the
+// spec.ignoredFiles lines that do it, and [Candidate.AcceptedWithSuggestions] says whether they are
+// enough. [WithIgnoredFiles] scans with the lines a person chose.
+//
 // The field is always present. A report produced before it shipped carries no `solvable`
 // key at all, which is the one case where "nobody said" is distinguishable from "no".
 //

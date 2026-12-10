@@ -387,7 +387,7 @@ func TestCheck_AndScanRepoAgreeOnAFullMirror(t *testing.T) {
 		"apps/cm.yaml":                  "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: cm, namespace: team-a}\n",
 		"apps/extra/kustomization.yaml": "resources: [../../base]\n",
 	})
-	scan, err := repograph.ScanRepo(context.Background(), root, nil)
+	scan, err := repograph.ScanRepo(context.Background(), root, nil, nil)
 	require.NoError(t, err)
 	for _, folder := range []string{"envs", "apps"} {
 		r := check(t, root, targetAt(folder)+watchRuleYAML("    - resources: [configmaps]\n"))

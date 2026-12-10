@@ -22,7 +22,7 @@ import (
 
 // scanRepo scans the repository at root over its graph.
 func scanRepo(root string) (ma.RepoReport, error) {
-	return repograph.ScanRepo(context.Background(), root, nil)
+	return repograph.ScanRepo(context.Background(), root, nil, nil)
 }
 
 // scanMapFS writes fsys to a directory and scans it: the graph reads a checkout on disk.
