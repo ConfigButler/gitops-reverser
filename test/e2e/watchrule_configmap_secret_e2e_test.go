@@ -282,6 +282,12 @@ spec:
 			g.Expect(string(content)).To(ContainSubstring("sops:"))
 			g.Expect(string(content)).NotTo(ContainSubstring("do-not-commit"))
 
+			version, versionErr := kubectlRunInNamespace(testNs, "get", "secret", secretName,
+				"-o", "jsonpath=uid={.metadata.uid} resourceVersion={.metadata.resourceVersion}")
+			g.Expect(versionErr).NotTo(HaveOccurred())
+			g.Expect(string(content)).To(HavePrefix("# configbutler.ai/source: "+strings.TrimSpace(version)+"\n"),
+				"the file names the live version it was written from")
+
 			bootstrapSOPSFile := filepath.Join(watchRuleRepo.CheckoutDir, "e2e/secret-encryption-test", ".sops.yaml")
 			bootstrapContent, bootstrapErr := os.ReadFile(bootstrapSOPSFile)
 			g.Expect(bootstrapErr).NotTo(

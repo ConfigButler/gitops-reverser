@@ -140,6 +140,10 @@ is never set, and Secret `data` is never handed to the `sops` process as environ
 when the recipient is derived from a cluster age-key Secret, which the controller reads once to take
 the public half.
 
+Each encrypted file starts with a comment that names the UID and resourceVersion of the live object it
+was written from, so a restart can tell that the file is current without decrypting it. Neither says
+anything about the value.
+
 So: only watch `Secret` types you intend to commit, and prefer encryption. Secret-shaped custom
 resource types can opt into the same encryption path at controller startup. See
 [`sops-age-guide.md`](sops-age-guide.md).

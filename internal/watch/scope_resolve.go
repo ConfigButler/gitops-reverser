@@ -98,7 +98,12 @@ func desiredFromObject(
 		return manifestanalyzer.DesiredResource{}, false
 	}
 	id := types.NewResourceIdentifier(gvr.Group, gvr.Version, gvr.Resource, u.GetNamespace(), u.GetName())
-	return manifestanalyzer.DesiredResource{Resource: id, Object: sanitize.Sanitize(u)}, true
+	return manifestanalyzer.DesiredResource{
+		Resource:        id,
+		Object:          sanitize.Sanitize(u),
+		UID:             string(u.GetUID()),
+		ResourceVersion: u.GetResourceVersion(),
+	}, true
 }
 
 // DesiredFromObject is desiredFromObject for a reader outside the watch plane: the onboarding

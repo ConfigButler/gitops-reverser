@@ -7,6 +7,19 @@ guidance that the changelog's breaking-change entries link to.
 We are pre-1.0, so breaking changes bump the **minor** version (release-please is configured with
 `bump-minor-pre-major`) rather than the major. Read the relevant entry before upgrading across it.
 
+## Encrypted files are rewritten once, then survive a restart
+
+Every file the operator encrypts starts with a comment that names the live version it was written from:
+`# configbutler.ai/source: uid=… resourceVersion=…`. After a restart, a file whose version is still live
+is kept, where every restart used to encrypt every Secret again and commit the result.
+
+Files written by an earlier version have no comment, so the first start after the upgrade encrypts each
+of them once more: expect `chore: reconcile` commits in every repository that mirrors Secrets. Nothing
+needs to be done.
+
+A restart no longer re-encrypts files after `.sops.yaml` changed. Run `sops updatekeys` on the existing
+files, as in [Rotation](sops-age-guide.md#rotation-new-recipientkey).
+
 ## `spec.ignoredFiles` replaces `.gittargetignore`
 
 The files in a `GitTarget`'s folder that the operator leaves alone are listed in the `GitTarget`,

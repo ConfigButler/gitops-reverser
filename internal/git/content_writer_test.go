@@ -140,92 +140,6 @@ func TestBuildContentForWrite_AdditionalSensitiveResourceEncrypts(t *testing.T) 
 	assert.Equal(t, 1, enc.callCount)
 }
 
-func TestBuildContentForWrite_SecretEncryptionCacheMarkerReuse(t *testing.T) {
-	writer := newContentWriter(types.SensitiveResourcePolicy{})
-
-	enc := &stubEncryptor{result: []byte("encrypted: true\nsops:\n  version: 3.9.0\n")}
-	writer.setEncryptor(enc, "test-scope")
-
-	obj := &unstructured.Unstructured{
-		Object: map[string]interface{}{
-			"apiVersion": "v1",
-			"kind":       "Secret",
-			"metadata": map[string]interface{}{
-				"name":            "my-secret",
-				"namespace":       "default",
-				"uid":             "uid-1",
-				"resourceVersion": "10",
-				"generation":      int64(1),
-			},
-			"data": map[string]interface{}{
-				"password": "cGxhaW4=",
-			},
-		},
-	}
-
-	event := Event{
-		Identifier: types.ResourceIdentifier{
-			Group:     "",
-			Version:   "v1",
-			Resource:  "secrets",
-			Namespace: "default",
-			Name:      "my-secret",
-		},
-		Object: obj,
-	}
-
-	first, err := writer.buildContentForWrite(context.Background(), placementTarget{}, event)
-	require.NoError(t, err)
-	second, err := writer.buildContentForWrite(context.Background(), placementTarget{}, event)
-	require.NoError(t, err)
-	assert.Equal(t, 1, enc.callCount)
-	assert.Equal(t, first, second)
-}
-
-func TestBuildContentForWrite_SecretUIDChangeForcesReencrypt(t *testing.T) {
-	writer := newContentWriter(types.SensitiveResourcePolicy{})
-
-	enc := &stubEncryptor{result: []byte("encrypted: true\nsops:\n  version: 3.9.0\n")}
-	writer.setEncryptor(enc, "test-scope")
-
-	makeSecret := func(uid string) *unstructured.Unstructured {
-		return &unstructured.Unstructured{
-			Object: map[string]interface{}{
-				"apiVersion": "v1",
-				"kind":       "Secret",
-				"metadata": map[string]interface{}{
-					"name":            "my-secret",
-					"namespace":       "default",
-					"uid":             uid,
-					"resourceVersion": "10",
-					"generation":      int64(1),
-				},
-				"data": map[string]interface{}{
-					"password": "cGxhaW4=",
-				},
-			},
-		}
-	}
-
-	event := Event{
-		Identifier: types.ResourceIdentifier{
-			Group:     "",
-			Version:   "v1",
-			Resource:  "secrets",
-			Namespace: "default",
-			Name:      "my-secret",
-		},
-		Object: makeSecret("uid-1"),
-	}
-	_, err := writer.buildContentForWrite(context.Background(), placementTarget{}, event)
-	require.NoError(t, err)
-
-	event.Object = makeSecret("uid-2")
-	_, err = writer.buildContentForWrite(context.Background(), placementTarget{}, event)
-	require.NoError(t, err)
-	assert.Equal(t, 2, enc.callCount)
-}
-
 func TestBuildContentForWrite_SecretEncryptionFailure(t *testing.T) {
 	writer := newContentWriter(types.SensitiveResourcePolicy{})
 
@@ -337,7 +251,7 @@ func TestBuildContentForWrite_CountsEncryptionsPerGitTarget(t *testing.T) {
 	}
 
 	writer.setEncryptor(&stubEncryptor{err: errors.New("no key")}, "scope")
-	_, err = writer.buildContentForWrite(context.Background(), target, secretEventWithUID("uid-1"))
+	_, err = writer.buildContentForWrite(context.Background(), target, secretWrite())
 	require.Error(t, err)
 	failed, ok := telemetry.CollectInt64Sum(reader, "gitopsreverser_secret_encryptions_total", labels("failed"))
 	require.True(t, ok)
@@ -345,7 +259,7 @@ func TestBuildContentForWrite_CountsEncryptionsPerGitTarget(t *testing.T) {
 
 	writer.setEncryptor(&stubEncryptor{result: []byte("encrypted: true\n")}, "scope")
 	for range 2 {
-		_, err = writer.buildContentForWrite(context.Background(), target, secretEventWithUID("uid-1"))
+		_, err = writer.buildContentForWrite(context.Background(), target, secretWrite())
 		require.NoError(t, err)
 	}
 	cached, ok := telemetry.CollectInt64Sum(reader, "gitopsreverser_secret_encryptions_total", labels("cached"))
@@ -353,17 +267,15 @@ func TestBuildContentForWrite_CountsEncryptionsPerGitTarget(t *testing.T) {
 	assert.Equal(t, int64(1), cached)
 }
 
-// secretEventWithUID is a v1 Secret write carrying the identity the encryption cache keys on.
-func secretEventWithUID(uid string) Event {
+// secretWrite is one v1 Secret write.
+func secretWrite() Event {
 	return Event{
 		Identifier: types.ResourceIdentifier{Version: "v1", Resource: "secrets", Namespace: "default", Name: "s"},
 		Object: &unstructured.Unstructured{Object: map[string]interface{}{
 			"apiVersion": "v1",
 			"kind":       "Secret",
-			"metadata": map[string]interface{}{
-				"name": "s", "namespace": "default", "uid": uid, "resourceVersion": "10",
-			},
-			"data": map[string]interface{}{"password": "cGxhaW4="},
+			"metadata":   map[string]interface{}{"name": "s", "namespace": "default"},
+			"data":       map[string]interface{}{"password": "cGxhaW4="},
 		}},
 	}
 }

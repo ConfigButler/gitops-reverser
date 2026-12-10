@@ -1408,6 +1408,7 @@ func targetWatchGitEvent(gvr schema.GroupVersionResource, u *unstructured.Unstru
 		Identifier: types.NewResourceIdentifier(
 			gvr.Group, gvr.Version, gvr.Resource, u.GetNamespace(), u.GetName()),
 		Operation:       op,
+		UID:             string(u.GetUID()),
 		ResourceVersion: u.GetResourceVersion(),
 		Generation:      u.GetGeneration(),
 	}
