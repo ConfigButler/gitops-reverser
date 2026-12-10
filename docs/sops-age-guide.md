@@ -24,6 +24,30 @@ controllerManager:
 Entries use `resource` for the core API group or `group/resource` for grouped APIs. The bootstrapped
 SOPS rule still encrypts Secret-shaped `data` and `stringData` fields.
 
+### Unchanged Secrets are not rewritten
+
+Encrypting the same Secret twice gives different bytes, and the operator never decrypts, so it cannot
+compare a file in Git with the live Secret. Each file it encrypts starts with a comment that names the
+live version the file was written from:
+
+```yaml
+# configbutler.ai/source: uid=6d0c… resourceVersion=48213
+```
+
+After a restart, a file whose comment names the version that is still live is kept. Any other encrypted
+file is written again.
+
+- It is a comment and not an annotation, because an applier such as Flux would copy an annotation to the
+  live Secret. That changes the resourceVersion, so the annotation would always be out of date.
+- The comment is trusted. An encrypted file edited in Git that keeps its comment also outlives a
+  restart, and is replaced when the Secret next changes. Delete the comment line and restart the
+  operator to have a Secret's values encrypted again.
+- `sops updatekeys` keeps the comment, so files [re-wrapped for new recipients](#rotation-new-recipientkey)
+  are kept too. Adding a recipient to `.sops.yaml` alone does not re-encrypt existing files.
+- A file gets no comment when its creation rule sets `encrypted_comment_regex` or
+  `unencrypted_comment_regex`. Those rules let a comment decide what is encrypted, so ours could make the
+  file impossible to decrypt. Such a file is written again after every restart.
+
 Operator/runtime notes:
 
 - `--sops-binary-path` can override the `sops` binary path.

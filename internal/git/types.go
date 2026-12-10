@@ -748,12 +748,17 @@ type Event struct {
 	// onto Object.
 	//
 	// Stamped where the object is observed — the live watch holds the unsanitized object there
-	// and nowhere downstream does. Producers with no observed object (reconcile, bootstrap)
-	// leave it empty.
+	// and nowhere downstream does. Producers with no observed object (bootstrap) leave it
+	// empty; a resync's entries carry the version its snapshot listed.
 	//
 	// Unlike the object-derived fields, a DELETE CAN carry one: the watch Deleted frame
 	// delivers the final object, so this names the last version that existed.
 	ResourceVersion string
+
+	// UID is the metadata.uid of the observed object, with the same rule as ResourceVersion:
+	// provenance carried beside the object, since sanitize strips it. The two together name one
+	// version of one object, which is what an encrypted file's stamp records (source_stamp.go).
+	UID string
 
 	// Generation is the metadata.generation of the observed state — the DESIRED state's counter,
 	// where ResourceVersion counts every write. Same provenance-not-content rule: sanitize strips

@@ -312,7 +312,10 @@ counting as `editable` — the fix already named in the boundary doc.
 
 ## Open questions
 
-1. **Convergence without a diff.** Two encryptions of identical plaintext are
+1. **Convergence without a diff.** *Answered: each encrypted file starts with a comment naming the UID
+   and resourceVersion it was written from ([how it works](../../sops-age-guide.md#unchanged-secrets-are-not-rewritten)).
+   A plaintext fingerprint would also recognise a version that moved without a content change, but needs
+   a key to manage and shows when a value returns to an earlier one.* Two encryptions of identical plaintext are
    byte-different, so the writer cannot ask "has this changed?" by comparing.
    Today [`secretEncryptionCacheScope`](../../../internal/git/encryption.go)
    scopes a cache to avoid re-encrypting. Is that sufficient across restarts and

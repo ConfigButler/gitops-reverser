@@ -38,6 +38,9 @@ func TestTargetWatchGitEvent_StampsObservedResourceVersion(t *testing.T) {
 	if event.Generation != 3 {
 		t.Errorf("event.Generation = %d, want the observed 3", event.Generation)
 	}
+	if want := "2f1c8f1e-0000-4000-8000-000000000001"; event.UID != want {
+		t.Errorf("event.UID = %q, want the observed %s", event.UID, want)
+	}
 	if event.Object == nil {
 		t.Fatal("an UPDATE must carry the sanitized object")
 	}
@@ -46,6 +49,9 @@ func TestTargetWatchGitEvent_StampsObservedResourceVersion(t *testing.T) {
 	}
 	if got := event.Object.GetGeneration(); got != 0 {
 		t.Errorf("the object the writer commits still carries generation %d", got)
+	}
+	if got := event.Object.GetUID(); got != "" {
+		t.Errorf("the object the writer commits still carries uid %q", got)
 	}
 }
 

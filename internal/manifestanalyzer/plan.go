@@ -138,6 +138,11 @@ func (p Plan) Counts() map[PlanActionKind]int {
 type DesiredResource struct {
 	Resource types.ResourceIdentifier
 	Object   *unstructured.Unstructured
+	// UID and ResourceVersion name the live version Object was read at. They are carried beside it
+	// because a sanitized object has neither; the planner does not read them, and a producer that
+	// observed no live object leaves them empty.
+	UID             string
+	ResourceVersion string
 }
 
 // SweepMode decides whether the Git-only mark-and-sweep may turn an unmatched managed

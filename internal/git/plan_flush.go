@@ -722,7 +722,9 @@ func (wb *writeBatch) upsert(ctx context.Context, event Event) (upsertOutcome, e
 	return wb.rewriteSensitive(ctx, event, filePath, dm)
 }
 
-// rewriteSensitive re-encrypts a sensitive document wholesale at its existing path.
+// rewriteSensitive re-encrypts a sensitive document wholesale at its existing path, unless the file
+// there is already the ciphertext of this object: one this process wrote, or one whose stamp names the
+// live version (source_stamp.go).
 //
 // Its intent is UNCHECKED: the file is SOPS ciphertext, so kustomize renders the encrypted
 // blob and no plaintext live object can ever equal it. The oracle is told to expect this
@@ -743,6 +745,9 @@ func (wb *writeBatch) rewriteSensitive(
 		event.Object.SetNamespace("")
 	}
 
+	if err := wb.writer.adoptStamped(event, wb.buffer(filePath).current); err != nil {
+		return upsertNoChange, err
+	}
 	outcome, err := wb.writeWholeFile(ctx, event, filePath)
 	if err == nil && wroteBytes(outcome) {
 		wb.intend(markUnchecked(intentFor(live, filePath, false), true))
@@ -1768,7 +1773,7 @@ func (wb *writeBatch) removeDocument(
 	target deleteTarget,
 	outcome string,
 ) (bool, error) {
-	// Its ciphertext can never be reused: an object created again under the name has another UID.
+	// Its ciphertext goes with its file: an object created again under the name starts over.
 	if wb.writer != nil {
 		wb.writer.forgetEncrypted(identifier)
 	}

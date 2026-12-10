@@ -42,6 +42,9 @@ var _ = Describe("Restart Reconcile Safety", Label("restart-reconcile"), Serial,
 		providerName  = "restart-reconcile-provider"
 		gitTargetName = "restart-reconcile-target"
 		watchRuleName = "restart-reconcile-wildcard"
+
+		secretWatchRuleName = "restart-reconcile-secrets"
+		secretName          = "restart-quiet-secret"
 	)
 
 	// orderNames are "quiet" resources: created once and never touched again.
@@ -84,6 +87,7 @@ var _ = Describe("Restart Reconcile Safety", Label("restart-reconcile"), Serial,
 		// stays Terminating forever and cleanupNamespace below never completes.
 		removeIceCreamOrderFinalizers(testNs, terminatingOrder)
 		cleanupWatchRule(watchRuleName, testNs)
+		cleanupWatchRule(secretWatchRuleName, testNs)
 		cleanupNamespace(testNs)
 	})
 
@@ -145,6 +149,11 @@ var _ = Describe("Restart Reconcile Safety", Label("restart-reconcile"), Serial,
 				g.Expect(statErr).NotTo(HaveOccurred(), "expected committed file %q", relPath)
 			}
 		}, 2*time.Minute, 3*time.Second).Should(Succeed())
+
+		By("mirroring an encrypted Secret that nobody changes after this")
+		secretPath := filepath.Join(gitTargetPath, testNs, "secrets", secretName+".sops.yaml")
+		mirrorQuietSecret(testNs, secretWatchRuleName, gitTargetName, secretName)
+		secretBeforeRestart := waitForCommittedFile(restartRepo.CheckoutDir, secretPath)
 
 		By("creating a finalizer-held order, then deleting it so it is Terminating across the restart")
 		createIceCreamOrder(crdGroupRestartReconcile, testNs, terminatingOrder)
@@ -232,6 +241,19 @@ var _ = Describe("Restart Reconcile Safety", Label("restart-reconcile"), Serial,
 			90*time.Second,
 		)
 
+		// The writer counts a decision per Secret, so this proves the new process met the Secrets
+		// and reused their files, where a check of Git alone could run before it looked at them.
+		waitForMetricWithTimeout(
+			fmt.Sprintf(
+				`sum(gitopsreverser_secret_encryptions_total`+
+					`{gittarget_namespace=%q,gittarget_name=%q,pod=%q,outcome="cached"}) or vector(0)`,
+				testNs, gitTargetName, newControllerPod,
+			),
+			func(v float64) bool { return v > 0 },
+			"the new controller pod reused an encrypted file instead of writing it again",
+			90*time.Second,
+		)
+
 		// A short stability window guards against a delayed second reconcile and
 		// against any Prometheus cross-restart sample staleness in the gates
 		// above: a quiet order, once wiped, never comes back, so a mirror that
@@ -244,6 +266,10 @@ var _ = Describe("Restart Reconcile Safety", Label("restart-reconcile"), Serial,
 				g.Expect(statErr).NotTo(HaveOccurred(),
 					"file %q disappeared after the controller restart — startup reconcile wiped the mirror", relPath)
 			}
+			secretAfterRestart, readErr := os.ReadFile(filepath.Join(restartRepo.CheckoutDir, secretPath))
+			g.Expect(readErr).NotTo(HaveOccurred())
+			g.Expect(string(secretAfterRestart)).To(Equal(secretBeforeRestart),
+				"the restart encrypted an unchanged Secret again")
 			// The replay LISTed this object (it is still in the API, held by its finalizer), and
 			// the reconcile gate above proves that replay's resync APPLIED — so this assertion
 			// cannot pass vacuously. A snapshot that treats a Terminating object as desired
@@ -273,6 +299,29 @@ var _ = Describe("Restart Reconcile Safety", Label("restart-reconcile"), Serial,
 			"a commit after the restart deleted tracked files:\n%s", deletions)
 	})
 })
+
+// mirrorQuietSecret creates a Secret and the WatchRule that mirrors the namespace's Secrets.
+func mirrorQuietSecret(ns, watchRuleName, gitTargetName, secretName string) {
+	_, err := kubectlRunInNamespace(ns, "create", "secret", "generic", secretName, "--from-literal=password=quiet")
+	Expect(err).NotTo(HaveOccurred(), "failed to create Secret %s/%s", ns, secretName)
+	Expect(applyFromTemplate("test/e2e/templates/watchrule-secret.tmpl", struct {
+		Name, Namespace, DestinationName string
+	}{Name: watchRuleName, Namespace: ns, DestinationName: gitTargetName}, ns)).
+		To(Succeed(), "failed to apply the Secret WatchRule")
+	verifyResourceStatus("watchrule", watchRuleName, ns, "True", "Succeeded", "")
+}
+
+// waitForCommittedFile waits until relPath is in Git, and returns its content.
+func waitForCommittedFile(checkoutDir, relPath string) string {
+	var content []byte
+	Eventually(func(g Gomega) {
+		pullLatestRepoState(g, checkoutDir)
+		var err error
+		content, err = os.ReadFile(filepath.Join(checkoutDir, relPath))
+		g.Expect(err).NotTo(HaveOccurred(), "expected committed file %q", relPath)
+	}, 2*time.Minute, 3*time.Second).Should(Succeed())
+	return string(content)
+}
 
 // createIceCreamOrder applies a minimal IceCreamOrder custom resource for the
 // given CRD group.

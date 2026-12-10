@@ -1773,8 +1773,13 @@ unsafely: logged per-resource, counted in the resync summary as `placementSkippe
   [sops_encryptor.go](../internal/git/sops_encryptor.go),
   [sensitivity policy](../internal/types/sensitive_resource.go)): core Secrets are sensitive by default;
   `--additional-sensitive-resources` adds more. Sensitive resources are **never written in plaintext**. If
-  encryption is required and unavailable, the write fails before any plaintext file is created. Encrypted
-  output is cached by metadata + plaintext digest to avoid redundant SOPS work.
+  encryption is required and unavailable, the write fails before any plaintext file is created. Encrypting
+  the same object twice gives different bytes, so two things keep an unchanged object from being
+  committed again. A cache in memory reuses the ciphertext while the plaintext is the same. After a
+  restart, when the cache is empty, the comment each encrypted file starts with
+  ([source_stamp.go](../internal/git/source_stamp.go)) names the live version the file was written from,
+  and a file whose version is still live is kept. See
+  [Unchanged Secrets are not rewritten](sops-age-guide.md#unchanged-secrets-are-not-rewritten).
 - **Signing** ([signing.go](../internal/git/signing.go), [sshsig/](../internal/sshsig/)): commits use
   OpenSSH signatures, with the key read from `GitProvider.spec.commit.signing.secretRef` or generated when
   configured.

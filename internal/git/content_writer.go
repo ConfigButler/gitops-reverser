@@ -18,19 +18,6 @@ import (
 	"github.com/ConfigButler/gitops-reverser/internal/types"
 )
 
-type resourceMeta struct {
-	Identifier      types.ResourceIdentifier
-	UID             string
-	ResourceVersion string
-	Generation      int64
-}
-
-type sensitiveMarker struct {
-	UID             string
-	ResourceVersion string
-	Generation      int64
-}
-
 type contentWriter struct {
 	encryptor          Encryptor
 	sensitiveResources types.SensitiveResourcePolicy
@@ -45,15 +32,15 @@ type contentWriter struct {
 
 // maxCiphertextCacheBytes bounds the ciphertext a branch worker keeps for reuse. A Secret's
 // ciphertext is at most a few MiB, and the cache only saves a sops run for an object encrypted
-// again at the same version (a replay, a resync, a retried commit), so a small budget loses
+// again with the same content (a replay, a resync, a retried commit), so a small budget loses
 // little.
 const maxCiphertextCacheBytes = 16 << 20
 
-// ciphertextCache keeps, per scoped identity, the ciphertext of the last version encrypted: a
-// hit needs the same marker (UID, resourceVersion, generation) and the same plaintext digest, so
-// an earlier version of the object can never be reused and keeping it would only cost memory.
-// Storing a new version replaces the old one; the total stays within maxBytes, evicting the least
-// recently used identity first; a deleted object's entry is forgotten.
+// ciphertextCache keeps, per scoped identity, the ciphertext of the last plaintext encrypted, and a
+// hit needs the same plaintext. The object's version is deliberately not compared: it moves without
+// the content changing (an applier adds its labels), and a miss then would commit new ciphertext for
+// nothing. Storing a new plaintext replaces the old one; the total stays within maxBytes, evicting the
+// least recently used identity first; a deleted object's entry is forgotten.
 type ciphertextCache struct {
 	maxBytes int
 	bytes    int
@@ -62,7 +49,6 @@ type ciphertextCache struct {
 }
 
 type ciphertextEntry struct {
-	marker     sensitiveMarker
 	digest     [sha256.Size]byte
 	ciphertext []byte
 	lastUse    uint64
@@ -72,11 +58,17 @@ func newCiphertextCache(maxBytes int) *ciphertextCache {
 	return &ciphertextCache{maxBytes: maxBytes, entries: map[string]*ciphertextEntry{}}
 }
 
-// get returns a copy of the ciphertext stored for key, when it was made for this marker and
+// holds reports whether the cache has an entry for key, whatever plaintext it was made from.
+func (c *ciphertextCache) holds(key string) bool {
+	_, ok := c.entries[key]
+	return ok
+}
+
+// get returns a copy of the ciphertext stored for key, when it was made from the plaintext of this
 // digest, and marks it recently used.
-func (c *ciphertextCache) get(key string, marker sensitiveMarker, digest [sha256.Size]byte) ([]byte, bool) {
+func (c *ciphertextCache) get(key string, digest [sha256.Size]byte) ([]byte, bool) {
 	entry, ok := c.entries[key]
-	if !ok || entry.marker != marker || entry.digest != digest {
+	if !ok || entry.digest != digest {
 		return nil, false
 	}
 	c.clock++
@@ -86,14 +78,14 @@ func (c *ciphertextCache) get(key string, marker sensitiveMarker, digest [sha256
 
 // put stores a copy of ciphertext as key's only entry, then evicts until the budget holds. A
 // ciphertext larger than the whole budget is not stored, and drops the entry it would replace.
-func (c *ciphertextCache) put(key string, marker sensitiveMarker, digest [sha256.Size]byte, ciphertext []byte) {
+func (c *ciphertextCache) put(key string, digest [sha256.Size]byte, ciphertext []byte) {
 	c.forget(key)
 	if len(ciphertext) > c.maxBytes {
 		return
 	}
 	c.clock++
 	c.entries[key] = &ciphertextEntry{
-		marker: marker, digest: digest, ciphertext: append([]byte(nil), ciphertext...), lastUse: c.clock,
+		digest: digest, ciphertext: append([]byte(nil), ciphertext...), lastUse: c.clock,
 	}
 	c.bytes += len(ciphertext)
 	for c.bytes > c.maxBytes {
@@ -131,6 +123,9 @@ type eventContentWriter interface {
 	buildContentForWrite(ctx context.Context, target placementTarget, event Event) ([]byte, error)
 	filePathForIdentifier(id types.ResourceIdentifier) string
 	isSensitiveIdentifier(id types.ResourceIdentifier) bool
+	// adoptStamped takes file, what Git holds for a sensitive object, as its current ciphertext when
+	// the cache knows nothing about the object and the file's stamp names its live version.
+	adoptStamped(event Event, file []byte) error
 	// forgetEncrypted drops what is cached for a sensitive object that is being deleted.
 	forgetEncrypted(id types.ResourceIdentifier)
 }
@@ -176,8 +171,7 @@ func (w *contentWriter) isSensitiveIdentifier(id types.ResourceIdentifier) bool 
 }
 
 // forgetEncrypted drops the cached ciphertext of a deleted object under the current encryption
-// scope. Under another scope it ages out of the budget; it can never be reused, since a new
-// object of that name has another UID.
+// scope. Under another scope it ages out of the budget.
 func (w *contentWriter) forgetEncrypted(id types.ResourceIdentifier) {
 	if !w.isSensitiveIdentifier(id) {
 		return
@@ -185,6 +179,33 @@ func (w *contentWriter) forgetEncrypted(id types.ResourceIdentifier) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.encrypted.forget(scopedIdentityKey(w.encryptionScope, id.Key()))
+}
+
+// adoptStamped fills an empty cache entry from Git, so the write that follows reuses the file instead
+// of encrypting the object again. That is what a restart needs: the cache is empty, and the file was
+// written from the version that is still live.
+//
+// Only an empty entry is filled. Once this process has encrypted or adopted the object it knows which
+// plaintext its ciphertext holds, which is more than a stamp can say. Without an encryptor nothing is
+// adopted either, so a target that lost its encryption reports it instead of looking healthy until a
+// Secret changes.
+func (w *contentWriter) adoptStamped(event Event, file []byte) error {
+	meta := buildResourceMeta(event)
+	w.mu.RLock()
+	key := scopedIdentityKey(w.encryptionScope, meta.Identifier.Key())
+	skip := w.encryptor == nil || w.encrypted.holds(key)
+	w.mu.RUnlock()
+	if skip || !stampedFrom(file, meta) {
+		return nil
+	}
+	plain, err := sanitize.MarshalToOrderedYAML(event.Object)
+	if err != nil {
+		return fmt.Errorf("failed to marshal object to YAML: %w", err)
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.encrypted.put(key, sha256.Sum256(plain), file)
+	return nil
 }
 
 // scopedIdentityKey is the cache key of one identity under one encryption scope.
@@ -200,11 +221,6 @@ func (w *contentWriter) encryptSensitiveContent(
 ) ([]byte, error) {
 	meta := buildResourceMeta(event)
 	digest := sha256.Sum256(plain)
-	currentMarker := sensitiveMarker{
-		UID:             meta.UID,
-		ResourceVersion: meta.ResourceVersion,
-		Generation:      meta.Generation,
-	}
 
 	w.mu.RLock()
 	encryptor := w.encryptor
@@ -214,7 +230,7 @@ func (w *contentWriter) encryptSensitiveContent(
 	key := scopedIdentityKey(scope, meta.Identifier.Key())
 
 	w.mu.Lock()
-	cached, ok := w.encrypted.get(key, currentMarker, digest)
+	cached, ok := w.encrypted.get(key, digest)
 	w.mu.Unlock()
 	if ok {
 		recordSecretEncryption(ctx, target, secretEncryptionCached)
@@ -225,31 +241,30 @@ func (w *contentWriter) encryptSensitiveContent(
 		return nil, errors.New("secret encryption is required but no encryptor is configured")
 	}
 
-	encrypted, err := encryptor.Encrypt(ctx, plain, ResourceMeta(meta))
+	encrypted, err := encryptor.Encrypt(ctx, plain, meta)
 	if err != nil {
 		recordSecretEncryption(ctx, target, secretEncryptionFailed)
 		return nil, fmt.Errorf("secret encryption failed: %w", err)
 	}
 	recordSecretEncryption(ctx, target, secretEncryptionEncrypted)
+	encrypted = stampSource(encrypted, meta)
 
 	w.mu.Lock()
-	w.encrypted.put(key, currentMarker, digest, encrypted)
+	w.encrypted.put(key, digest, encrypted)
 	w.mu.Unlock()
 
 	return encrypted, nil
 }
 
-func buildResourceMeta(event Event) resourceMeta {
-	meta := resourceMeta{
-		Identifier: event.Identifier,
+// buildResourceMeta names the version an event describes. It reads the event and not its object:
+// sanitize strips the UID, resourceVersion and generation from the object.
+func buildResourceMeta(event Event) ResourceMeta {
+	return ResourceMeta{
+		Identifier:      event.Identifier,
+		UID:             event.UID,
+		ResourceVersion: event.ResourceVersion,
+		Generation:      event.Generation,
 	}
-	if event.Object == nil {
-		return meta
-	}
-	meta.UID = string(event.Object.GetUID())
-	meta.ResourceVersion = event.Object.GetResourceVersion()
-	meta.Generation = event.Object.GetGeneration()
-	return meta
 }
 
 // Secret encryption outcome label values. The set partitions every decision the encryption path

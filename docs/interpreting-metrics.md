@@ -1498,7 +1498,7 @@ Secrets are never committed in plaintext; these metrics confirm the encryption p
 
 | Metric | Type | Notes |
 | --- | --- | --- |
-| `secret_encryptions_total` | counter | One per encryption decision, labeled by the `GitTarget` (`gittarget_namespace`, `gittarget_name`) and `outcome`: `encrypted`, `failed` (the write is rejected), or `cached` (unchanged content reused). |
+| `secret_encryptions_total` | counter | One per encryption decision, labeled by the `GitTarget` (`gittarget_namespace`, `gittarget_name`) and `outcome`: `encrypted`, `failed` (the write is rejected), or `cached` (unchanged content reused, from memory or, after a restart, from the file in Git). |
 
 **Encryption failure rate** should be zero; non-zero means Secret writes are being rejected:
 

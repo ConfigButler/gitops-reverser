@@ -758,9 +758,11 @@ func (wb *writeBatch) tallyPruneRetention(plan manifestanalyzer.Plan) {
 // everything placement, rendering, and sensitive-resource encryption need.
 func eventForDesired(dr manifestanalyzer.DesiredResource) Event {
 	return Event{
-		Object:     dr.Object,
-		Identifier: dr.Resource,
-		Operation:  "RECONCILE",
+		Object:          dr.Object,
+		Identifier:      dr.Resource,
+		UID:             dr.UID,
+		ResourceVersion: dr.ResourceVersion,
+		Operation:       "RECONCILE",
 	}
 }
 
