@@ -18,9 +18,11 @@ import (
 // A FluxClaim, named by a GitTarget's spec.applierClaimRef, against a real Flux, from what a request is allowed to do to how GitOps
 // Reverser learns that it has to make one. See docs/design/apply-trigger.md.
 //
-// The Kustomization applies its own folder (fluxApplierFolder) into a namespace the WatchRule does
-// not watch, so nothing Flux applies is mirrored back and every commit on the branch is either this
-// spec's API edit or this spec's Git-side push. Once the applier claim holds it, the Kustomization is
+// The Kustomization applies fluxApplierPath, which holds the GitTarget's folder, as an applier claim's
+// applier must, and beside it the folder another writer pushes to (fluxApplierFolder). What that writer
+// pushes lands in a namespace the WatchRule does not watch, so it is not mirrored back, and every commit
+// on the branch is either this spec's API edit or this spec's Git-side push. No file of the repository
+// declares the Kustomization: GitOps Reverser knows what it applies from the object in the cluster. Once the applier claim holds it, the Kustomization is
 // suspended, and no Flux Receiver is wired to the repository, so any apply inside the spec is one
 // GitOps Reverser started.
 var _ = Describe("Manager Flux Applier", Label("manager", "flux-applier"), Ordered, SpecPriority(90), func() {
@@ -85,7 +87,7 @@ var _ = Describe("Manager Flux Applier", Label("manager", "flux-applier"), Order
 	// applier claim again adopts it anew.
 	It("holds the Kustomization only while an eligible GitTarget names its applier claim", func() {
 		By("creating the Kustomization, with a GitRepository that follows the release branch")
-		applyFluxApplier(testNs, repo, fluxName, fluxSecretName, "release", "./"+fluxApplierFolder)
+		applyFluxApplier(testNs, repo, fluxName, fluxSecretName, "release", "./"+fluxApplierPath)
 
 		By("creating an applier claim no GitTarget names: it is Ready, and does nothing")
 		createGitTarget(destName, testNs, providerName, gitPath, "main")
@@ -205,6 +207,10 @@ var _ = Describe("Manager Flux Applier", Label("manager", "flux-applier"), Order
 		Expect(strings.Count(gitTargetEventMessages(Default, testNs, destName, "ApplyRequested"),
 			"(ForeignCommit)")).To(BeNumerically(">", foreignBefore),
 			"the apply must come from a ForeignCommit request, not from Flux's own schedule")
+
+		By("the repository declares no Kustomization, and the GitTarget still says this one applies its folder")
+		verifyResourceCondition("gittarget", destName, testNs, "ApplierClaimReady", "True", "Succeeded",
+			"is read from its cluster, and applies "+gitPath)
 	})
 
 	// The receiver's handler and the worker's discovery of a foreign push were each unit-tested, and
@@ -370,8 +376,12 @@ data:
 	})
 })
 
-// fluxApplierFolder is the folder the Manager Flux Applier spec's Kustomization applies.
-const fluxApplierFolder = "flux/applier"
+// fluxApplierPath is what the Manager Flux Applier spec's Kustomization applies: the GitTarget's folder,
+// and fluxApplierFolder, which another writer pushes to.
+const (
+	fluxApplierPath   = "apps"
+	fluxApplierFolder = fluxApplierPath + "/outside"
+)
 
 // applyFluxApplier creates a GitRepository following branch and a Kustomization applying path from
 // it, both on a 24h interval, and waits for the Kustomization's first apply, made before any applier claim

@@ -24,8 +24,9 @@ const GitTargetConditionApplierClaimReady = "ApplierClaimReady"
 // not exist in its namespace.
 const ReasonApplierClaimNotFound = "ApplierClaimNotFound"
 
-// ReasonPathNotApplied is ApplierClaimReady=False for a GitTarget whose claim holds an applier the
-// branch's tree shows applying other folders, none under spec.path: asking it to apply would not
+// ReasonPathNotApplied is ApplierClaimReady=False for a GitTarget whose claim holds an applier that its
+// declaration on the branch, or its object when the branch declares none, shows applying other folders,
+// none under spec.path: asking it to apply would not
 // publish what the GitTarget writes.
 const ReasonPathNotApplied = "PathNotApplied"
 
