@@ -69,23 +69,33 @@ func (f *namespaceFreeFixture) publish() {
 	f.loop.pushPending()
 }
 
-// An edit waits in a commit window while the WatchRule is pointed at another namespace. Its document names
-// no namespace, so written now it would be a second document of one identity. It is left out, counted, and
-// the GitTarget's snapshots are asked for again.
+// An edit waits in a commit window while the WatchRule is pointed at another namespace, and the window's
+// timer fires before the watch plane moves its streams, so the render-fidelity gate is still open for the
+// namespace the rule left. The document names no namespace, so written now it would be a second document of
+// one identity. It is left out, counted, and the GitTarget's snapshots are asked for again.
 func TestNamespaceFreeFolder_AnEditOfTheNamespaceItLeftIsNotWritten(t *testing.T) {
 	reader, err := telemetry.InitTestExporter()
 	require.NoError(t, err)
 	f := newNamespaceFreeFixture(t, "namespace-left-edit")
-	f.writeIn("default", "x", "x2")
+	gate, target, scope := NewRenderFidelityGate(), itypes.NewResourceReference(echoTarget, "default"),
+		echoScope().Collection
+	f.worker.renderFidelityGate = gate
+	_, revisions := gate.Reconcile(target, []itypes.CollectionKey{scope}, []itypes.CollectionKey{scope})
+	gate.RecordScopeClean(target, revisions[scope], scope)
+	edit := echoEvent("x", "x2")
+	edit.SourceCollection = scope
+	f.writeWindow(edit)
 	require.Len(t, f.loop.windows.all(), 1)
 
 	f.watch("billing")
-	f.publish()
+	f.loop.finalizeOpenWindowWithReason(windowFinalizeReasonIdleTimeout)
+	f.loop.endWake(0)
+	f.loop.pushPending()
 
 	assert.Equal(t, namespaceFree(echoDocument("x", "x1")), f.onMain(echoFile("x")))
 	assert.Empty(t, f.loop.windows.all())
 	assert.Equal(t, int64(1), writesDropped(t, reader, writeDropNamespaceNotWatched))
-	assert.Equal(t, []itypes.ResourceReference{itypes.NewResourceReference(echoTarget, "default")}, f.asked)
+	assert.Equal(t, []itypes.ResourceReference{target}, f.asked)
 }
 
 // A window can hold edits from before and after the change. Those of the namespace watched now commit; the
