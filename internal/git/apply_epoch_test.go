@@ -185,3 +185,40 @@ func TestApplyEpoch_AHeldGitTargetIsAskedAgainAtTheLimit(t *testing.T) {
 	assert.Equal(t, []itypes.ResourceReference{itypes.NewResourceReference("alpha", "team-a")}, *asked)
 	assert.True(t, loop.snapshotHoldDeadline().IsZero(), "nothing is waiting any more")
 }
+
+// TestApplyEpoch_AnEditLeftOutIsRecoveredAtTheLimit: an edit of a namespace the GitTarget no longer
+// watches is left out of its write, and the fresh snapshot that stands in for it waits for an apply that
+// keeps failing no longer than a discarded one does. A second edit left out does not extend the wait.
+func TestApplyEpoch_AnEditLeftOutIsRecoveredAtTheLimit(t *testing.T) {
+	loop, _, asked := epochLoop(t)
+	now := time.Now()
+	loop.w.clock = func() time.Time { return now }
+	observeForeignCommit(loop.w)
+	leaveOut := func() {
+		edit := echoEvent("x", "x2")
+		edit.GitTargetName, edit.GitTargetNamespace = "alpha", "team-a"
+		write := PendingWrite{
+			Events: []Event{edit},
+			Targets: map[pendingTargetKey]ResolvedTargetMetadata{
+				{Name: "alpha", Namespace: "team-a"}: {
+					Name: "alpha", Namespace: "team-a", Namespaces: serializeNamespacePolicy(false, "billing"),
+				},
+			},
+		}
+		require.True(t, loop.leaveOutUnwatchedNamespaces(&write))
+		require.Empty(t, write.Events)
+	}
+
+	leaveOut()
+	limit := now.Add(snapshotHoldLimit)
+	assert.Equal(t, limit, loop.snapshotHoldDeadline())
+	now = now.Add(snapshotHoldLimit / 2)
+	leaveOut()
+	assert.Equal(t, limit, loop.snapshotHoldDeadline(), "the first edit started the wait")
+	loop.rerequestSnapshots()
+	assert.Empty(t, *asked, "Git is ahead, and the limit is not reached")
+
+	now = limit
+	loop.rerequestSnapshots()
+	assert.Equal(t, []itypes.ResourceReference{alphaRef}, *asked)
+}

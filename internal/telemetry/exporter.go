@@ -248,9 +248,10 @@ var (
 	// GitWritesDroppedTotal counts the live events a branch worker dropped, labelled by {gitbranch_*,
 	// provider_*, reason}. reason is `render_fidelity_pending` (a scope of the GitTarget has not
 	// reported under its current revision yet), `render_fidelity_diverged` (a rendered value does not
-	// match the live object) or `namespace_not_watched` (the GitTarget writes no namespaces, and its
-	// WatchRules stopped watching the edit's namespace while the edit waited). A dropped write is not retried: the edit is missing from Git until the object
-	// changes again or its collection replays.
+	// match the live object) or `namespace_not_watched` (the GitTarget leaves the namespace out of
+	// its documents, and its WatchRules stopped watching the edit's namespace while the edit waited). A
+	// dropped write is not retried: the edit is missing from Git until the object changes again or its
+	// collection replays.
 	GitWritesDroppedTotal metric.Int64Counter
 	// GitCommitWindowsTotal counts closed commit windows, labelled by {gittarget_namespace,
 	// gittarget_name, close_reason, timer_source}. close_reason says what ended the window

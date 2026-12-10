@@ -1185,9 +1185,9 @@ type branchWorkerEventLoop struct {
 	// retry.go.
 	retry retrySchedule
 
-	// snapshotRerequests are the GitTargets whose snapshot was discarded as stale, until a fresh one
-	// is asked for; snapshotHeldSince is when each GitTarget's first one was, until one is used. See
-	// apply_epoch.go.
+	// snapshotRerequests are the GitTargets that need a fresh snapshot, because one was discarded as stale
+	// or edits were left out of a write, until it is asked for; snapshotHeldSince is when each GitTarget
+	// first needed it, until a snapshot is used. See apply_epoch.go.
 	snapshotRerequests map[string]itypes.ResourceReference
 	snapshotHeldSince  map[string]time.Time
 	// awaitingFolders are the GitTargets whose folder the branch did not hold when their applier was
