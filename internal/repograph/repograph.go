@@ -38,11 +38,11 @@ type Repo struct {
 // so a deployer whose source names one reads this repository; targets are the GitTargets whose
 // folders the graph builds as their writers do.
 func Open(root string, selfURLs []string, targets []depgraph.Target) (*Repo, error) {
-	files, err := depgraph.ReadDir(root)
+	g, err := depgraph.FromDir(root, depgraph.Options{SelfURLs: selfURLs, Targets: targets})
 	if err != nil {
 		return nil, err
 	}
-	return &Repo{g: depgraph.New(files, depgraph.Options{SelfURLs: selfURLs, Targets: targets})}, nil
+	return &Repo{g: g}, nil
 }
 
 // Graph is the graph itself, for the queries this package does not word.
@@ -136,18 +136,22 @@ func (r *Repo) declaredAppliers() []declaredApplier {
 		return r.declared
 	}
 	r.read = true
-	for _, f := range r.g.Files() {
-		if ext := path.Ext(f.Path); ext != ".yaml" && ext != ".yml" && ext != ".json" {
+	for _, file := range r.g.FilesUnder(".") {
+		if !manifestanalyzer.MayHoldManifests(file) {
 			continue
 		}
-		for _, o := range declaredObjects(f.Content) {
+		content, _, err := r.g.File(file)
+		if err != nil {
+			continue // the graph's gap at the file says it
+		}
+		for _, o := range declaredObjects(content) {
 			if !isApplierKind(o) {
 				continue
 			}
 			r.declared = append(r.declared, declaredApplier{
 				name: fmt.Sprintf("%s %s (declared at %s)", o.GetKind(),
-					qualifiedName(o.GetNamespace(), o.GetName()), f.Path),
-				key: applierKey(f.Path, o.GetKind(), o.GetName()),
+					qualifiedName(o.GetNamespace(), o.GetName()), file),
+				key: applierKey(file, o.GetKind(), o.GetName()),
 				obj: o,
 			})
 		}

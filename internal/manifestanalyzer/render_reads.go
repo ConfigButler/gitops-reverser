@@ -38,8 +38,7 @@ func (r *TreeRenderer) ReadsWith(dir string, replace map[string][]byte) (BuildRe
 	if len(replace) == 0 {
 		return r.Reads(dir)
 	}
-	input := replacedFiles(r.files(), replace)
-	return prepareTree(input, r.parsedWith(input, replace)).reads(dir)
+	return r.prepareTree(replace, r.parsedWith(replace)).reads(dir)
 }
 
 // RenderRecorded is Render and Reads in one build: the plain build runs over the recording
@@ -71,8 +70,7 @@ func readsAny(reads BuildReads, files map[string][]byte) bool {
 func (r *TreeRenderer) RenderWithRecorded(
 	dir string, replace map[string][]byte,
 ) ([]RenderedEvidence, BuildReads, error) {
-	input := replacedFiles(r.files(), replace)
-	objects, reads, err := prepareTree(input, r.parsedWith(input, replace)).recorded(dir)
+	objects, reads, err := r.prepareTree(replace, r.parsedWith(replace)).recorded(dir)
 	if err != nil {
 		return nil, reads, err
 	}
@@ -153,7 +151,9 @@ func (f *recordingFS) probe(p string) {
 }
 
 // Open and ReadFile record a file only when it is there: kustomize reads every name a
-// kustomization file may have, and a name that is not there is a probe of its directory.
+// kustomization file may have, and a name that is not there is a probe of its directory. A file that
+// is there and could not be read is one the build reads, so a caller that reads the same files meets
+// the same error; one over the limit is not, because nothing ever reads it.
 func (f *recordingFS) Open(p string) (filesys.File, error) {
 	file, err := f.FileSystem.Open(p)
 	f.opened(p, err)
@@ -167,7 +167,7 @@ func (f *recordingFS) ReadFile(p string) ([]byte, error) {
 }
 
 func (f *recordingFS) opened(p string, err error) {
-	if err != nil {
+	if err != nil && (IsFileTooLarge(err) || !f.FileSystem.Exists(p) || f.FileSystem.IsDir(p)) {
 		f.probe(p)
 		return
 	}

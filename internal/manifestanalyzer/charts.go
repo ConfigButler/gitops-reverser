@@ -118,6 +118,26 @@ func (s *ChartSet) ChartOf(rel string) (string, bool) {
 	return "", false
 }
 
+// ContentOf is the content of a chart's file, at rel relative to the scan root, for the chart's report
+// (ScanCharts): read only for a file whose content the report uses, and nil for the rest, such as a
+// packaged subchart, and for one that cannot be read.
+func (s *ChartSet) ContentOf(rel string, read func() ([]byte, error)) []byte {
+	dir, ok := s.ChartOf(rel)
+	if !ok {
+		return nil
+	}
+	switch chartFileRole(strings.TrimPrefix(rel, dir+"/")) {
+	case ChartRoleTemplate, ChartRoleValues, ChartRoleSchema:
+		content, err := read()
+		if err != nil {
+			return nil
+		}
+		return content
+	case ChartRoleMetadata, ChartRoleCRD, ChartRoleHelper, ChartRolePackagedSubchart, ChartRoleOther:
+	}
+	return nil
+}
+
 // Dirs is the chart directories, sorted.
 func (s *ChartSet) Dirs() []string {
 	if s == nil {

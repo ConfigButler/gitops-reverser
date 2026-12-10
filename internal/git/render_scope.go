@@ -116,10 +116,15 @@ func scanRenderScope(v *treeView, base string, ignored []string) (renderScopeRes
 	sortScan(&scan)
 	// The files a configMapGenerator reads move out of the documents the store models into its
 	// render inputs.
+	var refused []manifestanalyzer.ForeignEntry
 	manifestanalyzer.AttachGeneratorInputs(&scan, func(rel string) ([]byte, bool) {
 		content, held, readErr := v.file(cleanSlash(path.Join(renderBase, rel)))
+		if manifestanalyzer.IsFileTooLarge(readErr) {
+			refused = append(refused, manifestanalyzer.ForeignEntry{Path: rel, Kind: manifestanalyzer.ForeignTooLarge})
+		}
 		return content, held && readErr == nil
 	})
+	manifestanalyzer.RefuseInputs(&scan, refused)
 	return renderScopeResult{
 		scan: scan, renderBase: renderBase, writeSubdir: writeSubdir, view: v, readsKnown: readsKnown,
 		storeKey: v.scopeKey(scan, reads),

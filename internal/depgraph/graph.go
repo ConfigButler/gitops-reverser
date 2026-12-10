@@ -124,7 +124,6 @@ type Graph struct {
 	nodes map[string]NodeKind
 	edges []Edge
 	gaps  []Gap
-	files []manifestedit.FileContent
 }
 
 // Work is what one build of a graph had to do, counted, not timed: the files it parsed, the builds
@@ -141,7 +140,7 @@ type Work struct {
 // Work returns what building this graph had to do.
 func (g *Graph) Work() Work { return g.work }
 
-// export lists the graph's nodes, edges, gaps and files once, for a caller that wants all of them:
+// export lists the graph's nodes, edges and gaps once, for a caller that wants all of them:
 // an export or a test. Nothing on an update's path calls it.
 func (g *Graph) export() {
 	g.once.Do(func() {
@@ -153,7 +152,6 @@ func (g *Graph) export() {
 		for _, node := range g.st.gaps.keys() {
 			g.gaps = append(g.gaps, g.st.gaps.at(node)...)
 		}
-		g.files = g.st.sortedFiles()
 	})
 }
 
@@ -209,10 +207,18 @@ type Options struct {
 	// and a deployer it binds reads this tree whatever URL its source names. See Bind.
 	Appliers []Applier
 	// Read returns the content of a blob, for a FileChange that names one instead of carrying its
-	// content. Apply and ChangedNodes call it only for the files a change adds or edits. Nil
-	// reads nothing: such a change must carry its content.
-	Read func(blob string) ([]byte, error)
+	// content. Nil reads nothing: such a change must carry its content. See BlobReader.
+	Read BlobReader
 }
+
+// BlobReader returns the content of a blob, or a manifestanalyzer.FileTooLargeError without reading
+// one of more than limit bytes.
+//
+// A graph does not read every file of its tree: a repository holds images and videos as well. Apply
+// and ChangedNodes read the changed files whose name says they can hold manifests. Any other file is
+// read when something asks for its bytes, such as a build that opens it, and its content is not
+// kept. So the reader is called for as long as the graph is used, from any goroutine that uses it.
+type BlobReader func(blob string, limit int64) ([]byte, error)
 
 // Target is a GitTarget as the graph sees it: a reader of one folder.
 //
@@ -295,7 +301,7 @@ func Empty(opts Options) *Graph {
 //
 // A caller over a Git object store names the file's blob instead of its content: the blob is then
 // the file's identity, so a change to the blob the file already holds is no change, and the graph
-// reads the content through Options.Read.
+// reads the content through Options.Read when it needs it.
 type FileChange struct {
 	// Path is the file's slash path, relative to the tree root.
 	Path string
@@ -329,11 +335,17 @@ func Diff(before, after []manifestedit.FileContent) []FileChange {
 	return out
 }
 
-// Files returns the tree the graph describes, in path order. The slice is the graph's own: a
-// caller must not change it.
+// Files reads the whole tree the graph describes, in path order, for an export or a test: the
+// content the graph does not hold is read on every call. A file that cannot be read has none. A caller
+// that needs some files takes FilesUnder and File.
 func (g *Graph) Files() []manifestedit.FileContent {
-	g.export()
-	return g.files
+	paths := g.st.files.keys()
+	out := make([]manifestedit.FileContent, 0, len(paths))
+	for _, p := range paths {
+		content, _ := g.st.bytesOf(p, g.st.files.at(p))
+		out = append(out, manifestedit.FileContent{Path: p, Content: content})
+	}
+	return out
 }
 
 // Apply returns the graph of the tree after changes, under the same options. g stays as it was.
@@ -371,6 +383,7 @@ func (g *Graph) WithOptions(opts Options) *Graph {
 		// The same tree: the lineage's renderer goes on with the new graph, as it would after an
 		// Apply.
 		s.rend.at = &s
+		s.rend.r.ReadWith(treeRenderOptions(opts.Read).Read)
 	}
 	return &Graph{st: &s}
 }
@@ -387,7 +400,7 @@ func (g *Graph) effective(changes []FileChange) []FileChange {
 	for _, p := range sortedKeys(last) {
 		c := last[p]
 		old, existed := g.st.files.get(p)
-		if (c.Removed && existed) || (!c.Removed && (!existed || !sameContent(old, c))) {
+		if (c.Removed && existed) || (!c.Removed && (!existed || !g.sameContent(old, c))) {
 			if c.Removed && fault(faultKeepsRemovedFiles) {
 				continue
 			}
@@ -398,11 +411,11 @@ func (g *Graph) effective(changes []FileChange) []FileChange {
 }
 
 // sameContent reports a change that leaves a file's content as it is: the same blob, or the same
-// bytes. A file whose blob could not be read is never the same: a change naming it again is how a
-// caller retries the read.
-func sameContent(old fileEntry, c FileChange) bool {
-	if old.unread != "" {
-		return false
+// bytes. A file whose blob could not be read is never the same, unless it is too large to read: a
+// change naming it again is how a caller retries the read.
+func (g *Graph) sameContent(old fileEntry, c FileChange) bool {
+	if old.unread != nil {
+		return old.tooLarge && c.Blob != "" && c.Blob == old.blob
 	}
 	if c.Blob != "" && old.blob != "" {
 		return c.Blob == old.blob
@@ -410,7 +423,8 @@ func sameContent(old fileEntry, c FileChange) bool {
 	if c.Content == nil && c.Blob != "" {
 		return false
 	}
-	return bytes.Equal(old.content, c.Content)
+	before, err := g.st.bytesOf(c.Path, old)
+	return err == nil && bytes.Equal(before, c.Content)
 }
 
 // isFluxKustomizationCR reports a Flux Kustomization custom resource. Saved as

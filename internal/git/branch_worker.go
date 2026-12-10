@@ -350,6 +350,8 @@ type BranchWorker struct {
 	// view is the dependency graph of the tree the checkout's index held when a decision last asked
 	// for it (checkoutView). Protected by repoMu.
 	view *treeView
+	// blobs reads the files of that tree whose content the graph does not hold.
+	blobs blobSource
 
 	// firsts surfaces the first successful commit and push at default verbosity.
 	firsts branchWorkerLogFirsts

@@ -114,7 +114,7 @@ const (
 // tree is the scanned file set, needed because a `patches:` entry names a FILE and what that file
 // holds decides whether we can tolerate it. A nil tree means the caller has no file set, and every
 // patch path is then refused as unreadable rather than assumed benign.
-func parseKustomization(content []byte, path string, tree map[string][]byte) (*kustomizationDoc, []string) {
+func parseKustomization(content []byte, path string, tree fileLookup) (*kustomizationDoc, []string) {
 	doc := &kustomizationDoc{path: path}
 
 	// Unmarshal then FixKustomization is exactly what kustomize's own loader does, so we model
@@ -171,7 +171,7 @@ func parseKustomization(content []byte, path string, tree map[string][]byte) (*k
 
 // patchRefusals names every patch entry the operator will not tolerate. See the feature constants
 // for why each shape is its own answer rather than a generic "unsupported".
-func patchRefusals(entries []kustypes.Patch, dir string, tree map[string][]byte) []string {
+func patchRefusals(entries []kustypes.Patch, dir string, tree fileLookup) []string {
 	var out []string
 	for _, entry := range entries {
 		switch {
@@ -207,7 +207,7 @@ func patchInputs(entries []kustypes.Patch, dir string) []string {
 
 // patchPathRefusal distinguishes "we cannot read that file" from "that file is not a patch we can
 // tolerate", because they are different things for a user to fix.
-func patchPathRefusal(entryPath, dir string, tree map[string][]byte) string {
+func patchPathRefusal(entryPath, dir string, tree fileLookup) string {
 	if resolvePatchPath(entryPath, dir, tree) == "" {
 		return featurePatchOutsideTree
 	}
@@ -221,7 +221,7 @@ func patchPathRefusal(entryPath, dir string, tree map[string][]byte) string {
 //
 // That a patch produces no object of its own is not our claim — it is the RENDER's: a patch file
 // never appears as a rendered object's origin. TestRetain_PatchFileIsNeverARenderOrigin pins it.
-func patchPaths(entries []kustypes.Patch, dir string, tree map[string][]byte) []string {
+func patchPaths(entries []kustypes.Patch, dir string, tree fileLookup) []string {
 	var out []string
 	for _, entry := range entries {
 		if strings.TrimSpace(entry.Patch) != "" {
@@ -242,7 +242,7 @@ func patchPaths(entries []kustypes.Patch, dir string, tree map[string][]byte) []
 // A sparse strategic-merge patch is a KRM document with most of its fields missing, so apiVersion
 // + kind is the whole test — the fields it does carry are the patch. A JSON6902 op list decodes as
 // a YAML SEQUENCE, so it fails this and is refused by name.
-func patchFileIsSparseKRM(entryPath, dir string, tree map[string][]byte) bool {
+func patchFileIsSparseKRM(entryPath, dir string, tree fileLookup) bool {
 	resolved := resolvePatchPath(entryPath, dir, tree)
 	if resolved == "" {
 		return false
@@ -251,7 +251,8 @@ func patchFileIsSparseKRM(entryPath, dir string, tree map[string][]byte) bool {
 		APIVersion string `json:"apiVersion"`
 		Kind       string `json:"kind"`
 	}
-	if err := yaml.Unmarshal(tree[resolved], &doc); err != nil {
+	content, _ := tree.get(resolved)
+	if err := yaml.Unmarshal(content, &doc); err != nil {
 		return false
 	}
 	return doc.APIVersion != "" && doc.Kind != ""
@@ -259,7 +260,7 @@ func patchFileIsSparseKRM(entryPath, dir string, tree map[string][]byte) bool {
 
 // resolvePatchPath resolves a patches: entry's path against the kustomization's own directory,
 // returning "" when it is empty, remote, escapes the scanned tree, or names no file in it.
-func resolvePatchPath(entryPath, dir string, tree map[string][]byte) string {
+func resolvePatchPath(entryPath, dir string, tree fileLookup) string {
 	entryPath = strings.TrimSpace(entryPath)
 	if entryPath == "" || isRemoteResource(entryPath) {
 		return ""
@@ -268,7 +269,7 @@ func resolvePatchPath(entryPath, dir string, tree map[string][]byte) string {
 	if resolved == "" {
 		return ""
 	}
-	if _, found := tree[resolved]; !found {
+	if _, found := tree.get(resolved); !found {
 		return ""
 	}
 	return resolved
@@ -402,7 +403,7 @@ func IsFluxKustomizationResource(content []byte) bool {
 // names a file, and what that file holds decides whether the folder can be tolerated. Every
 // consumer reads the doc this produces, so none of them can drift on what "unsupported" means.
 func parseKustomizations(files []manifestedit.FileContent) map[string]*kustomizationDoc {
-	tree := contentByPath(files)
+	tree := lookupIn(contentByPath(files))
 	out := map[string]*kustomizationDoc{}
 	for _, f := range files {
 		if !isKustomizationFile(f.Path) {

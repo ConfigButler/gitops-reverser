@@ -27,8 +27,7 @@ func (g *Graph) Candidate(changes []FileChange) *Graph {
 	}
 	var undo []manifestanalyzer.FileChange
 	for _, change := range g.effective(changes) {
-		e, held := g.st.files.get(change.Path)
-		undo = append(undo, manifestanalyzer.FileChange{Path: change.Path, Content: e.content, Removed: !held})
+		undo = append(undo, g.st.rendererChange(change.Path))
 	}
 	slot.r.Update(undo)
 	slot.at = g.st

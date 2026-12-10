@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/ConfigButler/gitops-reverser/internal/git/manifestedit"
+	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 )
 
 // Small path and YAML helpers. They are copies of the analyzer's, kept here so that the graph
@@ -49,7 +50,7 @@ func isYAMLPath(p string) bool {
 // resources and Argo CD directory sources read as well. Each reader still applies its own
 // rule: Flux's generated kustomization takes only YAML.
 func isManifestPath(p string) bool {
-	return isYAMLPath(p) || path.Ext(p) == ".json"
+	return manifestanalyzer.MayHoldManifests(p)
 }
 
 func isKustomizationFile(p string) bool {

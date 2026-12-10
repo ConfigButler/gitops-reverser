@@ -10,7 +10,6 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/ConfigButler/gitops-reverser/internal/git/manifestedit"
 	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 )
 
@@ -471,6 +470,7 @@ func (b *builder) applyTree(changes []FileChange) []string {
 		if c.Removed {
 			b.s.files = b.s.files.del(p)
 		} else {
+			c.Path = p
 			b.s.files = b.s.files.set(p, entryOf(c, b.s.opts.Read))
 		}
 		paths = append(paths, p)
@@ -490,27 +490,36 @@ func (b *builder) applyTree(changes []FileChange) []string {
 	return paths
 }
 
-// sortedFiles is the tree in path order.
-func (s *state) sortedFiles() []manifestedit.FileContent {
-	out := make([]manifestedit.FileContent, 0, s.files.len())
-	for _, p := range s.files.keys() {
-		out = append(out, manifestedit.FileContent{Path: p, Content: s.files.at(p).content})
+// newRenderer is a renderer of the tree.
+func (s *state) newRenderer() *manifestanalyzer.TreeRenderer {
+	r := manifestanalyzer.NewTreeRenderer(nil, treeRenderOptions(s.opts.Read))
+	paths := s.files.keys()
+	changes := make([]manifestanalyzer.FileChange, len(paths))
+	for i, p := range paths {
+		changes[i] = s.rendererChange(p)
 	}
-	return out
+	r.Update(changes)
+	return r
 }
 
 // ---------------------------------------------------------------------------------------------
 // Phase 1: the documents of every changed file.
 
+// updateFiles parses them, and lets go of the content of a large file that declares no object
+// (maxIdleBytes): nothing but its bytes says what it is, so it is read once to know.
 func (b *builder) updateFiles(changed []string) {
 	for _, p := range changed {
 		old, _ := b.s.frags.get(fragFile + p)
 		entry, present := b.s.files.get(p)
 		var next *frag
-		if present && (holdsDocuments(p, entry.content) || entry.unread != "") {
+		if present && (holdsDocuments(p, entry.content) || entry.unread != nil) {
 			next = b.fileFrag(p, entry, old)
 		}
 		b.replaceFile(p, old, next)
+		if next != nil && len(next.docs) == 0 && entry.blob != "" && len(entry.content) > maxIdleBytes &&
+			!isKustomizationFile(p) {
+			b.s.files = b.s.files.set(p, fileEntry{sum: entry.sum, blob: entry.blob, onDemand: true})
+		}
 	}
 }
 
@@ -659,13 +668,13 @@ func (b *builder) updateBuilds(changed []string) {
 func (b *builder) takeRenderer(changed []string) {
 	slot := b.old.rend
 	if slot == nil || slot.at != b.old {
-		slot = &rendererSlot{r: manifestanalyzer.NewTreeRenderer(b.s.sortedFiles(), treeRenderOptions())}
+		slot = &rendererSlot{r: b.s.newRenderer()}
 	} else {
 		updates := make([]manifestanalyzer.FileChange, len(changed))
 		for i, p := range changed {
-			e, held := b.s.files.get(p)
-			updates[i] = manifestanalyzer.FileChange{Path: p, Content: e.content, Removed: !held}
+			updates[i] = b.s.rendererChange(p)
 		}
+		slot.r.ReadWith(treeRenderOptions(b.s.opts.Read).Read)
 		slot.r.Update(updates)
 	}
 	slot.at = b.s
@@ -1042,11 +1051,31 @@ func (b *builder) restoreDrawing(s savedDrawing) {
 // ---------------------------------------------------------------------------------------------
 // Phase 5 and 6 helpers shared by the deployers: reads with their tokens.
 
-// content is a file's bytes, read as an input.
-func (b *builder) content(p string) ([]byte, bool) {
-	b.g.read(tokContent+p, b.s.files.at(p).sum)
+// content is a file's bytes, read as an input: nil for a file that is not there.
+func (b *builder) content(p string) []byte {
+	if !b.dependsOn(p) {
+		return nil
+	}
+	return b.bytesOf(p)
+}
+
+// dependsOn reports whether a file is there, with its content read as an input: for a piece that
+// changes with the content, and does not need the bytes itself.
+func (b *builder) dependsOn(p string) bool {
 	e, ok := b.s.files.get(p)
-	return e.content, ok
+	b.g.read(tokContent+p, e.sum)
+	return ok
+}
+
+// bytesOf is a file's bytes, nil when they cannot be read. It records no input: the caller did. A
+// piece drawn without bytes that may read next time is drawn again on every update.
+func (b *builder) bytesOf(p string) []byte {
+	e := b.s.files.at(p)
+	content, err := b.s.bytesOf(p, e)
+	if err != nil && e.unread == nil && !manifestanalyzer.IsFileTooLarge(err) {
+		b.g.read(tokAlways, "")
+	}
+	return content
 }
 
 // exists reports whether a file is there, read as an input.
@@ -1088,16 +1117,17 @@ func (b *builder) pathsUnder(dir string) []string {
 	return out
 }
 
-// filesUnder lists the files under a directory with their content, read as an input.
-func (b *builder) filesUnder(dir string) []manifestedit.FileContent {
+// filesUnder lists the files under a directory, sorted, with the content of each read as an input: the
+// caller takes the bytes of the ones it needs (bytesOf).
+func (b *builder) filesUnder(dir string) []string {
 	b.g.read(tokSubtree+dir, "")
-	var out []manifestedit.FileContent
-	b.s.files.each(func(p string, e fileEntry) {
+	var out []string
+	b.s.files.each(func(p string, _ fileEntry) {
 		if under(p, dir) {
-			out = append(out, manifestedit.FileContent{Path: p, Content: e.content})
+			out = append(out, p)
 		}
 	})
-	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	sort.Strings(out)
 	return out
 }
 

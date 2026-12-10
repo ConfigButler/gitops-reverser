@@ -15,7 +15,7 @@ import (
 	"github.com/go-git/go-git/v6/plumbing/object"
 
 	"github.com/ConfigButler/gitops-reverser/internal/depgraph"
-	"github.com/ConfigButler/gitops-reverser/internal/git/manifestedit"
+	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 )
 
 // GitOptions says which history of a repository to draw.
@@ -55,7 +55,7 @@ func FromGit(dir string, opts GitOptions) (Data, error) {
 	if graphOpts.SelfURLs == nil {
 		graphOpts.SelfURLs = remoteURLs(repo)
 	}
-	graphOpts.Read = func(blob string) ([]byte, error) { return readBlob(repo, blob) }
+	graphOpts.Read = func(blob string, limit int64) ([]byte, error) { return readBlob(repo, blob, limit) }
 
 	base := history[0]
 	entries, err := treeEntries(base)
@@ -157,8 +157,16 @@ func changesBetween(before, after map[string]string) []depgraph.FileChange {
 	return out
 }
 
-func readBlob(repo *gogit.Repository, blob string) ([]byte, error) {
-	b, err := repo.BlobObject(plumbing.NewHash(blob))
+func readBlob(repo *gogit.Repository, blob string, limit int64) ([]byte, error) {
+	hash := plumbing.NewHash(blob)
+	size, err := repo.Storer.EncodedObjectSize(hash)
+	if err != nil {
+		return nil, err
+	}
+	if size > limit {
+		return nil, &manifestanalyzer.FileTooLargeError{Size: size, Limit: limit}
+	}
+	b, err := repo.BlobObject(hash)
 	if err != nil {
 		return nil, err
 	}
@@ -194,26 +202,16 @@ func subject(c *object.Commit) string {
 // FromDir draws the files under dir as they are on disk: one tree, no history. The .git
 // directory and symlinks are left out.
 func FromDir(dir string, opts depgraph.Options) (Data, error) {
-	files, err := readDir(dir)
+	g, err := depgraph.FromDir(dir, opts)
 	if err != nil {
 		return Data{}, err
 	}
-	g := depgraph.New(files, opts)
+	if len(g.FilesUnder(".")) == 0 {
+		return Data{}, errors.New(dir + " holds no files") // there is nothing to draw
+	}
 	return Data{
 		Title:  "Dependency graph explorer",
 		Source: dir,
 		Graphs: []Graph{{Name: "tree", Group: "Directory", Title: dir, States: []State{TreeState(g, "Tree")}}},
 	}, nil
-}
-
-// readDir is the tree under dir, refusing one that holds no file: there is nothing to draw.
-func readDir(dir string) ([]manifestedit.FileContent, error) {
-	files, err := depgraph.ReadDir(dir)
-	if err != nil {
-		return nil, err
-	}
-	if len(files) == 0 {
-		return nil, errors.New(dir + " holds no files")
-	}
-	return files, nil
 }

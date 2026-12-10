@@ -223,6 +223,9 @@ func runScenario(sc scenario) ([]string, []commitResult) {
 	tree := sc.tree
 	files := coverageFiles(tree)
 	g := New(files, opts)
+	// The same tree as the operator reads it, each file named by its blob.
+	store := newBlobStore()
+	ofBlobs := store.graph(files, opts)
 	before := oracleOutputs(files, sc.self)
 	for i, c := range sc.commits {
 		n := i + 1
@@ -234,6 +237,14 @@ func runScenario(sc scenario) ([]string, []commitResult) {
 			fail(n, "Apply differs from New:\n  %s", strings.Join(diff, "\n  "))
 		}
 		changedNodes := changedNodes(files, afterFiles)
+		named := store.named(Diff(files, afterFiles))
+		if of := ofBlobs.ChangedNodes(named); !slices.Equal(of, changedNodes) {
+			fail(n, "ChangedNodes of the blobs differs: %v, not %v", of, changedNodes)
+		}
+		ofBlobs = ofBlobs.Apply(named)
+		if diff := graphDiff(ofBlobs, gAfter); len(diff) > 0 {
+			fail(n, "the graph of the blobs differs from New:\n  %s", strings.Join(diff, "\n  "))
+		}
 
 		reached, reachGaps := Reach(changedNodes, g, gAfter)
 		var r mutationResult

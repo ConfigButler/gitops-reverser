@@ -142,7 +142,7 @@ func TestApply_ChangesThatNameABlob(t *testing.T) {
 	store := map[string][]byte{}
 	var read []string
 	opts := queryOptions()
-	opts.Read = func(blob string) ([]byte, error) {
+	opts.Read = func(blob string, _ int64) ([]byte, error) {
 		read = append(read, blob)
 		content, ok := store[blob]
 		if !ok {
@@ -203,7 +203,7 @@ func TestChangedNodes_ChangesThatNameABlob(t *testing.T) {
 	edited := queryDeployer("web-staging", "./apps/web/staging", "") + "---\n" +
 		queryDeployer("api", "./apps/api", "      region: eu\n")
 	opts := queryOptions()
-	opts.Read = func(blob string) ([]byte, error) {
+	opts.Read = func(blob string, _ int64) ([]byte, error) {
 		if blob != "blob-edited" {
 			return nil, fmt.Errorf("blob %s is not in the store", blob)
 		}
@@ -238,7 +238,9 @@ func TestChangedNodes_ChangesThatNameABlob(t *testing.T) {
 func TestWithOptions_ANewReader(t *testing.T) {
 	tree := queryTree()
 	opts := queryOptions()
-	opts.Read = func(blob string) ([]byte, error) { return []byte(tree[strings.TrimPrefix(blob, "blob-")]), nil }
+	opts.Read = func(blob string, _ int64) ([]byte, error) {
+		return []byte(tree[strings.TrimPrefix(blob, "blob-")]), nil
+	}
 	var changes []FileChange
 	for _, p := range sortedKeys(tree) {
 		changes = append(changes, FileChange{Path: p, Blob: "blob-" + p})

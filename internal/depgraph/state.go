@@ -4,6 +4,7 @@ package depgraph
 
 import (
 	"crypto/sha256"
+	"errors"
 	"slices"
 	"sort"
 	"strings"
@@ -67,24 +68,40 @@ type rendererSlot struct {
 }
 
 // fileEntry is one file of the tree: its content, the identity of the content, and the blob it
-// was read from when a change named one. unread says why the content could not be read.
+// was read from when a change named one.
 type fileEntry struct {
 	content []byte
 	sum     string
 	blob    string
-	unread  string
+	// onDemand says content is not held: the file is known by its blob, and read when something asks
+	// for its bytes (state.bytesOf). It is every file that cannot hold manifests by its name, and
+	// every large one that could and does not (updateFiles).
+	onDemand bool
+	// unread says why the content could not be read, nil when it could. tooLarge says the reason is
+	// its size, so reading it again would give the same answer.
+	unread   error
+	tooLarge bool
 }
+
+// maxIdleBytes is the largest YAML or JSON file whose content the graph holds although it declares
+// no object, such as a values file. A larger one, such as a package lock or a data set, is read
+// again when a piece asks for it.
+const maxIdleBytes = 16 << 10
 
 func newFileEntry(content []byte) fileEntry {
 	sum := sha256.Sum256(content)
 	return fileEntry{content: content, sum: string(sum[:])}
 }
 
-// entryOf is the file a change leaves: its content as given, or read from its blob.
-func entryOf(c FileChange, read func(string) ([]byte, error)) fileEntry {
-	content, unread := contentOf(c, read)
-	if unread != "" {
-		return unreadEntry(c.Blob, unread)
+// entryOf is the file a change leaves: its content as given, or read from its blob. A file named by
+// its blob that cannot hold manifests is not read.
+func entryOf(c FileChange, read BlobReader) fileEntry {
+	if c.Content == nil && c.Blob != "" && !isManifestPath(c.Path) {
+		return fileEntry{sum: "blob:" + c.Blob, blob: c.Blob, onDemand: true}
+	}
+	content, err := contentOf(c, read)
+	if err != nil {
+		return unreadEntry(c.Blob, err)
 	}
 	e := newFileEntry(content)
 	if c.Blob != "" {
@@ -93,26 +110,52 @@ func entryOf(c FileChange, read func(string) ([]byte, error)) fileEntry {
 	return e
 }
 
-// contentOf is the content a change leaves: as given, or read from its blob. unread says why a
-// blob could not be read; the content is then nil.
-func contentOf(c FileChange, read func(string) ([]byte, error)) ([]byte, string) {
+// contentOf is the content a change leaves: as given, or read from its blob.
+func contentOf(c FileChange, read BlobReader) ([]byte, error) {
 	if c.Content != nil || c.Blob == "" {
-		return c.Content, ""
+		return c.Content, nil
 	}
+	return readBlob(read, c.Path, c.Blob)
+}
+
+// readBlob reads the file at p by its blob, never more than the operator reads of such a file.
+func readBlob(read BlobReader, p, blob string) ([]byte, error) {
 	if read == nil {
-		return nil, "no reader for blob " + c.Blob
+		return nil, errors.New("no reader for blob " + blob)
 	}
-	content, err := read(c.Blob)
-	if err != nil {
-		return nil, err.Error()
+	return read(blob, manifestanalyzer.MaxFileBytes(p))
+}
+
+// bytesOf is the content of a file of the tree, read now when the graph holds only its blob.
+func (s *state) bytesOf(p string, e fileEntry) ([]byte, error) {
+	switch {
+	case e.unread != nil:
+		return nil, e.unread
+	case e.onDemand:
+		return readBlob(s.opts.Read, p, e.blob)
 	}
-	return content, ""
+	return e.content, nil
+}
+
+// rendererChange is the file at p as the renderer is given it: its content, or its blob when the graph
+// does not hold the content, so that a build that opens the file reads it, or fails with why it
+// cannot.
+func (s *state) rendererChange(p string) manifestanalyzer.FileChange {
+	e, held := s.files.get(p)
+	c := manifestanalyzer.FileChange{Path: p, Content: e.content, Removed: !held}
+	if e.onDemand || e.unread != nil {
+		c.Blob = e.blob
+	}
+	return c
 }
 
 // unreadEntry is a file whose blob could not be read. Its identity is not the blob's: once the
 // blob reads, the file's content changes, and with it every piece that read the file.
-func unreadEntry(blob, reason string) fileEntry {
-	return fileEntry{sum: "unread:" + blob + "\x00" + reason, blob: blob, unread: reason}
+func unreadEntry(blob string, err error) fileEntry {
+	return fileEntry{
+		sum: "unread:" + blob + "\x00" + err.Error(), blob: blob, unread: err,
+		tooLarge: manifestanalyzer.IsFileTooLarge(err),
+	}
 }
 
 // objRec is an object a reference can resolve to: a document or a rendered object.

@@ -14,7 +14,7 @@ import (
 
 // A checkout on disk is read as the tree a commit holds: its regular files by slash path, without
 // the .git directory or a symlink, which no commit tree of the graph holds either.
-func TestReadDir_ReadsACheckoutAsATree(t *testing.T) {
+func TestFromDir_ReadsACheckoutAsATree(t *testing.T) {
 	dir := t.TempDir()
 	for p, content := range map[string]string{
 		"apps/shop/cm.yaml": "kind: ConfigMap\n",
@@ -27,18 +27,18 @@ func TestReadDir_ReadsACheckoutAsATree(t *testing.T) {
 	}
 	require.NoError(t, os.Symlink("cm.yaml", filepath.Join(dir, "apps", "shop", "link.yaml")))
 
-	files, err := ReadDir(dir)
+	g, err := FromDir(dir, Options{})
 	require.NoError(t, err)
-	var paths []string
-	for _, f := range files {
-		paths = append(paths, f.Path)
-	}
-	assert.Equal(t, []string{"README.md", "apps/shop/cm.yaml"}, paths)
+	assert.Equal(t, []string{"README.md", "apps/shop/cm.yaml"}, g.FilesUnder("."))
+	readme, held, err := g.File("README.md")
+	require.NoError(t, err)
+	assert.True(t, held)
+	assert.Equal(t, "x\n", string(readme), "a file that holds no manifest is read when it is asked for")
 
-	empty, err := ReadDir(t.TempDir())
+	empty, err := FromDir(t.TempDir(), Options{})
 	require.NoError(t, err)
-	assert.Empty(t, empty, "an empty tree is a tree")
-	_, err = ReadDir(filepath.Join(dir, "missing"))
+	assert.Empty(t, empty.FilesUnder("."), "an empty tree is a tree")
+	_, err = FromDir(filepath.Join(dir, "missing"), Options{})
 	require.Error(t, err)
 }
 
