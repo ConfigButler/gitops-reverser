@@ -22,10 +22,13 @@ env:
 permissions:
   contents: read
 
-# Never cancel a release mid-publish; a follow-up push queues behind it.
+# Never cancel a release mid-publish; a follow-up push queues behind it. queue: max keeps every
+# queued run: by default a newer push cancels the waiting one, and when that is the run of the
+# release PR's merge commit, the newer commit would cut the release with its own change in it.
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
+  queue: max
 
 jobs:
   ci:

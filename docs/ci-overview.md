@@ -57,7 +57,8 @@ These properties are worth calling out:
   PR and ignores which commit the run is for, so on its own it would let that earlier run
   publish artifacts built before the version bump. The `release-please` job therefore reads the
   version from its own checkout: if that version already has a tag, the run releases nothing and
-  the run queued behind it cuts the release. Before the cut,
+  the run queued behind it cuts the release. `queue: max` on the workflow's concurrency group
+  keeps that queued run when more pushes land; by default the newest push cancels it. Before the cut,
   [verify-bundle.sh](../hack/release/verify-bundle.sh) also checks that the chart and
   `install.yaml` carry that version. CI runs the same script on every commit.
 
