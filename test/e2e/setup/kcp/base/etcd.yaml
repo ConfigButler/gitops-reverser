@@ -32,7 +32,7 @@ spec:
     spec:
       containers:
         - name: etcd
-          image: gcr.io/etcd-development/etcd:v3.7.4
+          image: gcr.io/etcd-development/etcd:v3.6.17
           command: ["/usr/local/bin/etcd"]
           args:
             - --name=etcd0
