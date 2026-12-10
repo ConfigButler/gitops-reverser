@@ -202,7 +202,7 @@ sequenceDiagram
 | `ForeignCommit` | The branch gained a commit GitOps Reverser did not push | The appliers whose deployers the commit reaches; every applier when the commit cannot be followed |
 | `Refusal` | An edit was refused and the target has `onRefusal: Reapply` | The refusing target's applier |
 | `Repair` | An apply reverted an API edit made after the flush; Git kept the edit | That applier |
-| `CatchUp` | To **adopt**: the API created an object in a folder the applier applies, or a resync added an object to Git. To **converge**: once when the operator starts, and once when a `GitTarget` first names the applier claim | To adopt, that folder's applier; to converge, every applier on the branch at start, and the newly named one |
+| `CatchUp` | To **adopt**: the API created an object in a folder the applier applies, or a resync added an object to Git. To **converge**: once when the operator starts, once when a `GitTarget` first names the applier claim, and, only when the applier claim sets `spec.catchUpAfter`, that long after a push of GitOps Reverser's own | To adopt, that folder's applier; to converge, every applier on the branch at start, the newly named one, or the one left behind |
 
 The same rule holds for a Flux `Kustomization` and an Argo CD `Application`. The two differ only in
 how an apply is carried out, never in when one is asked for.
@@ -210,6 +210,12 @@ how an apply is carried out, never in when one is asked for.
 **An API edit asks for no apply.** The cluster already runs the edit, and the object keeps the owner
 labels or tracking annotation an earlier apply stamped on it. GitOps Reverser's own pushes leave
 nothing pending either.
+
+Only the applier's own state stays behind: a `Kustomization`'s `status.lastAppliedRevision`, or an
+`Application`'s last sync, names the commit before the push. If something reads that, such as a
+commit status or a step that publishes what was applied, set `spec.catchUpAfter` on the applier claim.
+Otherwise leave it at `0s`: every apply closes the open commit windows it could overwrite, so
+somebody's save can lose its message, and an edit made while it runs is reverted until the repair.
 
 **A create is adopted.** An applier prunes only what it applied: Flux deletes only objects that
 carry its owner labels and are in its inventory, and Argo CD prunes only objects that carry its

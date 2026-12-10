@@ -48,6 +48,14 @@ var _ = Describe("Applier claim schema", func() {
 		}
 	}
 
+	It("leaves the catch-up apply off unless it is asked for", func() {
+		fluxDefault, argoDefault := flux("flux-catch-up-default"), argo("argo-catch-up-default")
+		Expect(create(fluxDefault)).To(Succeed())
+		Expect(create(argoDefault)).To(Succeed())
+		Expect(fluxDefault.Spec.CatchUpAfter).To(HaveValue(Equal(metav1.Duration{})))
+		Expect(argoDefault.Spec.CatchUpAfter).To(HaveValue(Equal(metav1.Duration{})))
+	})
+
 	It("requires names", func() {
 		// A reference naming only a namespace names no KubeProvider; there is no default to fall
 		// back to.

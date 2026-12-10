@@ -234,10 +234,12 @@ func (s *reconcileStatus) commit(ctx context.Context) error {
 	// longer current. Dropping the WRITE is right — publishing a stale observation is worse.
 	//
 	// The conflict is cache lag, not contention, and saying so saves the reader hunting for a
-	// second writer: there is exactly ONE status writer per kind (this helper, from that kind's
-	// reconciler) and controller-runtime never reconciles one key twice concurrently, so the loser
-	// is racing itself — reconcile N stores rv=2, reconcile N+1 reads rv=1 from a cache that has
-	// not caught up, and patches if-match rv=1.
+	// second writer: this helper, from that kind's reconciler, is the only one, and
+	// controller-runtime never reconciles one key twice concurrently, so the loser is racing
+	// itself — reconcile N stores rv=2, reconcile N+1 reads rv=1 from a cache that has not caught
+	// up, and patches if-match rv=1. The exception is an applier claim, whose status.operation and
+	// status.repairPending the branch worker publishes (applier.StatusWriter). See "Who writes which
+	// status" in docs/spec/status-conditions-guide.md.
 	//
 	// Dropping the RECONCILE along with the write is what made that a defect. Nothing re-enqueues
 	// the object: the winning write is status-only and every For() here carries a

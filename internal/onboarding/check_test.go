@@ -457,8 +457,8 @@ func TestCheck_CoverageOutsideAndUnknown(t *testing.T) {
 		"a folder declared namespace-free takes its one source namespace")
 }
 
-// A folder declared namespace-free admits one source namespace, as the writer counts them: the
-// GitTarget's own and each its rules name. A second, or "*", is a configuration the operator refuses.
+// A folder declared namespace-free admits one source namespace, as the writer counts them: those
+// its rules watch. A second, or "*", is a configuration the operator refuses.
 func TestCheck_ANamespaceFreeFolderAdmitsOneSourceNamespace(t *testing.T) {
 	root := repoWith(t, map[string]string{"apps/shop/cm.yaml": shopConfigMap})
 	from := func(ns string) string {
@@ -468,7 +468,7 @@ func TestCheck_ANamespaceFreeFolderAdmitsOneSourceNamespace(t *testing.T) {
 	cases := map[string]struct{ config, want string }{
 		"its own namespace":            {free + watchRuleYAML(from("team-a")), ""},
 		"two its rule names":           {free + watchRuleYAML(from("team-a")+from("team-b")), "[team-a team-b]"},
-		"one that is not its own":      {free + watchRuleYAML(from("team-b")), "[team-a team-b]"},
+		"one that is not its own":      {free + watchRuleYAML(from("team-b")), ""},
 		"every namespace":              {free + watchRuleYAML(from("*")), "cannot be shown to be one namespace"},
 		"two, with namespaces written": {gitTarget("") + watchRuleYAML(from("team-a")+from("team-b")), ""},
 	}

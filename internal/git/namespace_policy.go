@@ -19,9 +19,8 @@ type namespacePolicy struct {
 	// Serialize is spec.serializeNamespace: nil infers per document, true always writes
 	// metadata.namespace, false never does.
 	Serialize *bool
-	// SourceNamespaces are the source namespaces reaching this target, sorted — the target's own
-	// namespace plus the explicit rules[].sourceNamespace of every WatchRule naming it (see
-	// resolveSourceNamespaces). It is read only when Serialize is explicitly false, because that
+	// SourceNamespaces are the source namespaces reaching this target, sorted: those the WatchRules
+	// naming it watch, or the target's own when none names it (see resolveSourceNamespaces). It is read only when Serialize is explicitly false, because that
 	// is the only setting whose meaning depends on how many namespaces there are.
 	SourceNamespaces []string
 	// SourceNamespaceWildcard records that some rule names "*", so the set above is not the whole

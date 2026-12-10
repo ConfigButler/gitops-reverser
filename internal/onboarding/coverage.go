@@ -397,7 +397,8 @@ func declaresNamespaceFree(target *configv1alpha3.GitTarget) bool {
 }
 
 // reachingNamespaces are the source namespaces that reach the GitTarget, by the writer's own count:
-// its own namespace and those its rules name, refused rules included, and whether one names "*". A
+// those its rules watch, refused rules included, or its own when no rule names it, and whether one
+// names "*". A
 // namespace the file leaves out is not counted: it can only be one more.
 func reachingNamespaces(target *configv1alpha3.GitTarget, rules []*watchRule) ([]string, bool) {
 	read := make([]configv1alpha3.WatchRule, 0, len(rules))

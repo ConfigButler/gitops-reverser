@@ -265,9 +265,10 @@ deletes its file the applier leaves it on the cluster, and a later resync writes
   commit-status notifications, a step that publishes what was applied). So once an applier has
   stayed behind the tip for its claim's `spec.catchUpAfter`, a converge is pending for it. The
   clock starts on the first pass that finds it behind and again on every send, so a burst of saves
-  inside one interval costs one apply, and an applier at the tip costs nothing. A `FluxClaim`
-  defaults to `1m`; an `ArgoCDClaim` to `0s`, never, since a sync runs the `Application`'s hooks
-  and Argo CD's refresh already compares the live state against the tip. Setting `0s` also drops
+  inside one interval costs one apply, and an applier at the tip costs nothing. Both kinds default to
+  `0s`, never: most installations have no such reader, and every apply closes open commit windows and
+  can revert an edit made while it runs. A `FluxClaim` defaulted to `1m` until 2026-12-10. Setting
+  `0s` also drops
   an interval converge still pending, behind the barrier or a backoff; a converge something else
   asked for stays.
 - **An interval converge yields to an edit.** Its fetch writes nothing to the cluster; its apply

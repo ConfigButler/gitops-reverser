@@ -165,7 +165,7 @@ The references are immutable: to hold another `Kustomization`, delete the applie
 |---|---|---|
 | `kubeProviderRef` | **required** | The `KubeProvider` whose cluster holds the `Kustomization`: the applier claim's own namespace, or `namespace` names another. Its `allowedApplierClaims` must admit this namespace |
 | `kustomizationRef` | **required** | The `Kustomization` that applies the folders of the `GitTarget`s naming this applier claim. See [who applies this folder](#who-applies-this-folder-specapplierclaimref) |
-| `catchUpAfter` | `1m` | How long the `Kustomization` stays behind the branch after a push of GitOps Reverser's own before an apply of the tip is asked for. Such a push needs no apply for the cluster, but leaves `status.lastAppliedRevision` and the `GitRepository`'s artifact at the commit before it. The interval starts when the `Kustomization` is first seen behind, so a burst of saves costs one apply; the apply can still wait for startup, a retry backoff or edits being published, and an edit arriving before the resume defers it by an interval. `0s` never asks for this reason, and drops an apply it asked for that has not started; otherwise `10s` to `24h` |
+| `catchUpAfter` | `0s` | How long the `Kustomization` stays behind the branch after a push of GitOps Reverser's own before an apply of the tip is asked for. Such a push needs no apply for the cluster, but leaves `status.lastAppliedRevision` and the `GitRepository`'s artifact at the commit before it. Set it only when something reads those: every apply closes the open commit windows it could overwrite, and can revert an edit made while it runs until the repair. The interval starts when the `Kustomization` is first seen behind, so a burst of saves costs one apply; the apply can still wait for startup, a retry backoff or edits being published, and an edit arriving before the resume defers it by an interval. `0s` never asks for this reason, and drops an apply it asked for that has not started; otherwise `10s` to `24h` |
 
 ### `ArgoCDClaim` (namespaced): the Argo CD `Application` GitOps Reverser asks to sync
 
@@ -175,7 +175,7 @@ The references are immutable: to hold another `Application`, delete the applier 
 |---|---|---|
 | `kubeProviderRef` | **required** | The `KubeProvider` whose cluster holds the `Application`: the applier claim's own namespace, or `namespace` names another. Its `allowedApplierClaims` must admit this namespace |
 | `applicationRef` | **required** | The `Application`, with automated sync off, that syncs the folders of the `GitTarget`s naming this applier claim. See [who applies this folder](#who-applies-this-folder-specapplierclaimref) |
-| `catchUpAfter` | `0s` | As a `FluxClaim`'s: how long the `Application`'s last sync stays behind the branch after a push of GitOps Reverser's own before a sync of the tip is asked for. Off by default, since a sync runs the `Application`'s hooks and Argo CD's refresh already compares the live state against the tip. Otherwise `10s` to `24h` |
+| `catchUpAfter` | `0s` | As a `FluxClaim`'s: how long the `Application`'s last sync stays behind the branch after a push of GitOps Reverser's own before a sync of the tip is asked for. A sync also runs the `Application`'s hooks, and Argo CD's refresh already compares the live state against the tip. Otherwise `10s` to `24h` |
 
 ### `CommitRequest` (namespaced, here or on a source cluster): save now
 
@@ -2097,8 +2097,8 @@ for a `Kustomization` and an `Application`.
 | `CatchUp` | To adopt: the API created an object in the folder, or a resync added an object to Git. To converge: once when the operator starts, once when a `GitTarget` first names the applier claim, and once the applier claim's `catchUpAfter` has passed since a push of GitOps Reverser's own | To adopt, that folder's applier; to converge, every applier declared on the branch at start, the newly named one, or the one left behind |
 
 An API edit asks for no apply, and neither does a push of GitOps Reverser's own, at once: the cluster
-already runs what they hold. Only the applier's own state is left behind, which `catchUpAfter`
-catches up later. A create is different, because an applier prunes only what it applied: an
+already runs what they hold. Only the applier's own state is left behind, until the next apply or,
+when it is set, `catchUpAfter`. A create is different, because an applier prunes only what it applied: an
 object the API created (an `ADDED` event whose newest field managers are not an applier's) carries
 neither Flux's owner labels nor Argo CD's tracking annotation, so a later Git-side delete of its
 file would leave it running. An adopt is therefore applied even at the commit the applier last
@@ -2756,9 +2756,16 @@ so they are not two documents that collide but one document two live objects tak
 overwriting. A second `WatchRule` bringing another source namespace to such a target is refused with
 `GitPathAccepted=False`, reason `MultipleSourceNamespaces`. A rule naming `sourceNamespace: "*"` is
 refused too, without enumerating anything, because a wildcard cannot be shown to be one namespace.
-The set counted is the target's own namespace plus the explicit `rules[].sourceNamespace` of every
-`WatchRule` pointing at it. It is unrelated to the `KubeProvider` grants, which answer who may
-write here rather than what the folder means.
+The set counted is what the `WatchRule`s pointing at the target watch: each rule item's
+`sourceNamespace`, or the rule's own namespace when it names none. The target's own namespace counts
+only when an item watches it, or when no `WatchRule` points at the target yet. It is unrelated to the
+`KubeProvider` grants, which answer who may write here rather than what the folder means.
+
+**Pointing the only rule at another namespace re-points the folder.** One namespace still reaches it,
+so nothing is refused: the documents, which name no namespace, now stand for the objects of the new
+namespace. Those objects are written over them, and `spec.prune.mode` decides what happens to
+documents without a live object there. To keep both, give the new namespace a `GitTarget` and folder
+of its own.
 
 Inference is never fenced this way. A folder that is truly multi-namespace and namespace-free is
 what leaving the field **unset** is for.
@@ -3846,8 +3853,8 @@ The conditions:
 - **Pushed**: `True` once the commit, empty or not, is in the remote repository.
 
 A save is finished when it is in Git. The cluster already runs it, so nothing has to apply it, and no
-condition waits for an applier; the applier claim's `catchUpAfter` says when the applier's own state
-follows.
+condition waits for an applier. If something reads what the applier last applied, set the applier
+claim's `catchUpAfter`.
 
 #### A restart ends a save
 

@@ -160,8 +160,8 @@ Continuous editing therefore never holds an apply back. A request goes out:
   an object the API created in the folder, because an applier prunes only what it applied and a
   later Git-side delete would otherwise leave the object running; and to converge, once when the
   worker starts and once when a `GitTarget` first names the applier claim, unless the applier already
-  applied the tip. A push of GitOps Reverser's own asks for nothing: the cluster already runs the
-  edits it holds.
+  applied the tip. A push of GitOps Reverser's own asks for nothing, unless the applier claim sets
+  `spec.catchUpAfter`: the cluster already runs the edits it holds.
 
 No applier is asked for anything before every initial snapshot of the `GitTarget`s it covers is
 published, so the edits made while the operator was down reach Git before any apply. The worker

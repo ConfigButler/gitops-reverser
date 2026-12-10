@@ -48,7 +48,7 @@ func catchUpEvery(interval time.Duration) func(*configv1alpha3.FluxClaim) {
 // timer is armed for the interval; once it has passed, one CatchUp of the newest tip goes, and an
 // applier at the tip is not clocked any more.
 func TestCatchUpAfter_ABurstOfOwnPushesConvergesOnceAfterTheInterval(t *testing.T) {
-	loop, requester := manualLoop(t, applierTestTarget("alpha", true))
+	loop, requester := manualLoop(t, applierTestTarget("alpha", true), fluxClaim("alpha", catchUpEvery(time.Minute)))
 	convergedAt(t, loop, requester)
 	state := loop.appliers[applierRef("alpha")]
 
@@ -58,7 +58,7 @@ func TestCatchUpAfter_ABurstOfOwnPushesConvergesOnceAfterTheInterval(t *testing.
 		require.Empty(t, requester.taken(), "the worker's own push asks nothing at once")
 	}
 	require.NotNil(t, loop.applierTimer, "the timer wakes the loop when the interval has passed")
-	assert.Equal(t, configv1alpha3.DefaultFluxCatchUpAfter, state.catchUpAfter, "a FluxClaim's default")
+	assert.Equal(t, time.Minute, state.catchUpAfter)
 
 	intervalPassed(t, loop)
 	loop.serviceAppliers()
@@ -77,7 +77,7 @@ func TestCatchUpAfter_ABurstOfOwnPushesConvergesOnceAfterTheInterval(t *testing.
 // TestCatchUpAfter_APushDuringAnAttemptWaitsAFreshInterval: the attempt applied the tip it was sent for,
 // and the push that landed meanwhile waits an interval from the send, not from before it.
 func TestCatchUpAfter_APushDuringAnAttemptWaitsAFreshInterval(t *testing.T) {
-	loop, requester := manualLoop(t, applierTestTarget("alpha", true))
+	loop, requester := manualLoop(t, applierTestTarget("alpha", true), fluxClaim("alpha", catchUpEvery(time.Minute)))
 	convergedAt(t, loop, requester)
 	loop.w.inbox.observe(RemoteObservation{Commit: "bbb", By: ObservedByPush})
 	loop.serviceAppliers()
@@ -99,12 +99,13 @@ func TestCatchUpAfter_APushDuringAnAttemptWaitsAFreshInterval(t *testing.T) {
 	assert.Equal(t, "ccc", requests[0].Commit)
 }
 
-// TestCatchUpAfter_ZeroNeverConverges: "0s" keeps a push of the worker's own asking nothing, ever; an
-// ArgoCDClaim defaults to it, because a sync runs the Application's hooks.
+// TestCatchUpAfter_ZeroNeverConverges: "0s" keeps a push of the worker's own asking nothing, ever, and
+// both kinds default to it: the cluster already holds what was pushed.
 func TestCatchUpAfter_ZeroNeverConverges(t *testing.T) {
 	for name, objects := range map[string][]client.Object{
-		"flux 0s": {applierTestTarget("alpha", true), fluxClaim("alpha", catchUpEvery(0))},
-		"argo cd": {applierTestTarget("alpha", true, argoApplier)},
+		"flux 0s":         {applierTestTarget("alpha", true), fluxClaim("alpha", catchUpEvery(0))},
+		"flux default":    {applierTestTarget("alpha", true)},
+		"argo cd default": {applierTestTarget("alpha", true, argoApplier)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			loop, requester := manualLoop(t, objects...)
@@ -125,7 +126,7 @@ func TestCatchUpAfter_ZeroNeverConverges(t *testing.T) {
 // live edit is mirrored after its send, since the tip it fetched lacks that edit and applying it would
 // flip the object on the cluster. Stale, it waits a fresh interval, then goes for the newer tip.
 func TestCatchUpAfter_YieldsToAnEditBeforeItsResume(t *testing.T) {
-	loop, requester := manualLoop(t, applierTestTarget("alpha", true))
+	loop, requester := manualLoop(t, applierTestTarget("alpha", true), fluxClaim("alpha", catchUpEvery(time.Minute)))
 	convergedAt(t, loop, requester)
 	loop.w.inbox.observe(RemoteObservation{Commit: "bbb", By: ObservedByPush})
 	loop.serviceAppliers()
@@ -156,7 +157,7 @@ func TestCatchUpAfter_YieldsToAnEditBeforeItsResume(t *testing.T) {
 // TestCatchUpAfter_AnyOtherReasonDoesNotYield: a ForeignCommit is not a catch-up, so an edit does not make
 // it stale; the apply window repairs what it overwrites (S1).
 func TestCatchUpAfter_AnyOtherReasonDoesNotYield(t *testing.T) {
-	loop, requester := manualLoop(t, applierTestTarget("alpha", true))
+	loop, requester := manualLoop(t, applierTestTarget("alpha", true), fluxClaim("alpha", catchUpEvery(time.Minute)))
 	convergedAt(t, loop, requester)
 	loop.w.inbox.observe(RemoteObservation{Commit: "bbb", By: ObservedByFetch})
 	loop.serviceAppliers()

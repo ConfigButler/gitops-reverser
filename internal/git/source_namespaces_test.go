@@ -46,7 +46,7 @@ func TestResolveSourceNamespaces(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "checkout-artifact", Namespace: "shop"},
 	}
 
-	t.Run("the target's own namespace is always in the set", func(t *testing.T) {
+	t.Run("a target no rule names is reached by its own namespace", func(t *testing.T) {
 		c := sourceNamespaceClient(t)
 		namespaces, wildcard, err := resolveSourceNamespaces(t.Context(), c, target)
 		require.NoError(t, err)
@@ -61,7 +61,17 @@ func TestResolveSourceNamespaces(t *testing.T) {
 		assert.Equal(t, []string{"shop"}, namespaces)
 	})
 
-	t.Run("an explicit sourceNamespace is a second namespace", func(t *testing.T) {
+	t.Run("a target whose rules all name another namespace is not reached by its own", func(t *testing.T) {
+		c := sourceNamespaceClient(t,
+			sourceNamespaceRule("configmaps", "checkout-artifact", "repo-config"),
+			sourceNamespaceRule("secrets", "checkout-artifact", "repo-config"))
+		namespaces, wildcard, err := resolveSourceNamespaces(t.Context(), c, target)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"repo-config"}, namespaces)
+		assert.False(t, wildcard)
+	})
+
+	t.Run("a rule on its own namespace and one on another are two", func(t *testing.T) {
 		c := sourceNamespaceClient(t,
 			sourceNamespaceRule("content", "checkout-artifact", ""),
 			sourceNamespaceRule("content-billing", "checkout-artifact", "billing"))
@@ -83,6 +93,6 @@ func TestResolveSourceNamespaces(t *testing.T) {
 		namespaces, wildcard, err := resolveSourceNamespaces(t.Context(), c, target)
 		require.NoError(t, err)
 		assert.True(t, wildcard, "a wildcard cannot be proven to be one namespace from the spec")
-		assert.Equal(t, []string{"shop"}, namespaces, "and it adds no name of its own")
+		assert.Empty(t, namespaces, "and it adds no name of its own")
 	})
 }

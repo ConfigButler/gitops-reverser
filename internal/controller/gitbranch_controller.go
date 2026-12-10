@@ -406,7 +406,8 @@ func (r *GitBranchReconciler) ensureFinalizer(
 	if !controllerutil.AddFinalizer(update, GitBranchFinalizer) {
 		return nil
 	}
-	if err := r.Update(ctx, update); err != nil {
+	if err := r.Patch(ctx, update,
+		client.MergeFromWithOptions(branch, client.MergeFromWithOptimisticLock{})); err != nil {
 		return err
 	}
 	branch.SetFinalizers(update.GetFinalizers())
@@ -430,7 +431,8 @@ func (r *GitBranchReconciler) finalize(ctx context.Context, branch *configbutler
 
 	update := branch.DeepCopy()
 	controllerutil.RemoveFinalizer(update, GitBranchFinalizer)
-	return client.IgnoreNotFound(r.Update(ctx, update))
+	return client.IgnoreNotFound(r.Patch(ctx, update,
+		client.MergeFromWithOptions(branch, client.MergeFromWithOptimisticLock{})))
 }
 
 // relinquish gives up whatever branch claim the GitBranch has, and reports whether it held its branch.

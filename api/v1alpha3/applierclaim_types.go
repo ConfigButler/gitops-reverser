@@ -192,7 +192,7 @@ type ApplierClaim interface {
 	// false when the applier has none it shares this way or the applier claim has not read it. Appliers
 	// sharing one have one operation at a time.
 	SharedSource() (source types.NamespacedName, known bool)
-	// CatchUpAfter is spec.catchUpAfter, or the kind's default when it is omitted: how long
+	// CatchUpAfter is spec.catchUpAfter, or DefaultCatchUpAfter when it is omitted: how long
 	// the applier may stay behind the branch after a push of GitOps Reverser's own. Zero never
 	// converges for that reason.
 	CatchUpAfter() time.Duration
@@ -219,6 +219,9 @@ func NewApplierClaim(kind string) ApplierClaim {
 		return nil
 	}
 }
+
+// DefaultCatchUpAfter is an applier claim's spec.catchUpAfter when it is omitted: off.
+const DefaultCatchUpAfter time.Duration = 0
 
 // durationOr is d, or fallback when it is omitted.
 func durationOr(d *metav1.Duration, fallback time.Duration) time.Duration {

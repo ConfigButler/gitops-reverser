@@ -85,17 +85,22 @@ green in CI on PR #476.
 - [x] **#49: an apply closed a window whose save was already queued,** so the save lost its message.
   An apply, and a push a Git host reports, now wait for the saves on the queue.
 - [x] **#36: `AuthorUnresolved` is a failure,** and `CommitRequest.spec.catchUp` is gone (#58).
-- [ ] **#59: `setFinalizer` rewrites a claim on every reconcile** (`internal/controller/fluxclaim_hold.go`),
-  which turns `catchUpAfter: 1m` into `1m0s` and fights whatever applies the claim. Write only when the
-  finalizer is missing, and patch the metadata alone.
-- [ ] **#58, the rest: `FluxClaim.spec.catchUpAfter` defaults to `1m`.** Decide on `0s`, as for an
-  `ArgoCDClaim`: a catch-up apply closes open windows and changes nothing on the cluster.
+- [x] **#59: an applier claim is written only when its finalizer changes,** and the write leaves its spec
+  alone.
+- [x] **#58: `FluxClaim.spec.catchUpAfter` defaults to `0s`,** as for an `ArgoCDClaim`.
+- [ ] **#57: the author of what a first snapshot finds changed.** An edit made while a new pod starts is
+  committed as the configured author. Look each changed object up once, by UID and resourceVersion,
+  without a wait, and commit it as its author's. Needs a decision on splitting a resync's commit.
+- [ ] **#56, the rest: a Secret an applier wrote after its stamp is encrypted again at a restart.** Measure
+  what is left with `catchUpAfter: 0s` first.
+- [ ] **#54: bind an applier the tree does not declare by the path its claim observed**
+  (`internal/depgraph/appliers.go`), so an apply or a push closes only the windows it reaches.
+- [ ] **#53: `pkg/manifestanalyzer` takes ignore lines and returns suggested ones,** and a file over the
+  read limit gets an issue kind of its own instead of `foreign-file`.
 - **#37** (an omitted `gitTargetRef.namespace` on a source cluster) is declined: two `KubeProvider`s may
   connect to one cluster from two namespaces, and one request would then name two `GitTarget`s.
-- [ ] **#50: `serializeNamespace: false` counts a namespace no rule watches.** In `SourceNamespacesOf`, count
-  the `GitTarget`'s own namespace only when no rule names the `GitTarget`. Never counting it breaks two
-  overlay tests. Consequence to document: pointing the only rule at another namespace then re-points the
-  folder instead of being refused. Update `layout/model.md` and `configuration.md`.
+- [x] **#50: `serializeNamespace: false` counts only the namespaces the rules watch,** and the
+  `GitTarget`'s own when no rule names it.
 - [x] **#51: the last commit** in the status of a `CommitRequest`, a `GitBranch` and a `GitTarget`.
   [last-commit.md](design/last-commit.md).
 - [ ] **#52: the last commit on each object.** [last-commit-on-objects.md](design/last-commit-on-objects.md).

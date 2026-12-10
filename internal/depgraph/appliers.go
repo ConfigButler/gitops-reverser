@@ -93,8 +93,8 @@ func unboundReason(a Applier) string {
 	if a.Path != "" {
 		path = " that applies " + cleanPath(a.Path)
 	}
-	return fmt.Sprintf("%s %s %s/%s is %s, and the tree declares no %s of that name%s: what it applies is "+
-		"not known", a.Kind, a.Namespace, a.Name, held, a.Kind, a.Namespace+"/"+a.Name, path)
+	return fmt.Sprintf("%s %s/%s is %s, and the tree declares no %s of that name%s: what it applies is "+
+		"not known", a.Kind, a.Namespace, a.Name, held, a.Kind, path)
 }
 
 // FolderVerdict is whether an applier applies a folder.

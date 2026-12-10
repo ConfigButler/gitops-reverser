@@ -256,6 +256,7 @@ spec:
   kustomizationRef:
     namespace: flux-system     # default: the applier claim's namespace
     name: checkout
+  catchUpAfter: 0s             # default: no apply after GitOps Reverser's own pushes
 ```
 
 `kubeProviderRef` names the cluster that holds the `Kustomization`: the operator's own cluster for
@@ -263,6 +264,11 @@ an `inCluster` provider such as the chart's `local`, or a management cluster whe
 provider's `spec.allowedApplierClaims` must admit the applier claim's namespace, its own included only
 by a grant; a denial hands a held `Kustomization` back. Both
 references are immutable: delete and recreate the applier claim to hold another `Kustomization`.
+
+`catchUpAfter` asks for an apply that long after a push of GitOps Reverser's own, so that
+`status.lastAppliedRevision` and the `GitRepository`'s artifact reach that commit. Set it only when
+something reads them: the cluster already holds the edit, and
+[every apply has a cost](bi-directional.md#when-gitops-reverser-asks-for-an-apply).
 
 ### How the applier claim holds the `Kustomization`
 
