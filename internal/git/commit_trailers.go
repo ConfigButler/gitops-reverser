@@ -96,8 +96,9 @@ func (d LiveCommitMessageData) Account() CommitAccount {
 //     resource order and arrival order within a resource, then an Audit-ID-Weak line for each of a
 //     weak one: "<audit ID> (<match>)". The match is one word of a fixed set, so the ID is everything
 //     before the line's last " (", whatever it contains; one ID linked by two matches has two lines;
-//   - Audit-Strong-Count, Audit-Weak-Count and Audit-Unattributed-Count, record counts, zero
-//     included: together they say whether every record is strong;
+//   - Audit-Strong-Count, Audit-Weak-Count and Audit-Unattributed-Count, record counts, each left out
+//     when it is zero. A block with any Audit-* line has at least one of them, so a missing one is
+//     zero, not a count that was not taken;
 //   - Change, the commit's change key, when its writes carried one;
 //   - Commit-Request, when a save is attached, whether or not it set the message.
 //
@@ -109,13 +110,19 @@ func (d LiveCommitMessageData) Account() CommitAccount {
 func (d LiveCommitMessageData) Trailers() string {
 	var lines []string
 	account := d.Account()
-	if account.Strong+account.Weak+account.Unattributed > 0 {
-		lines = append(lines, d.requestLines(StrengthStrong, trailerAuditIDStrong)...)
-		lines = append(lines, d.requestLines(StrengthWeak, trailerAuditIDWeak)...)
-		lines = append(lines,
-			fmt.Sprintf("%s: %d", trailerAuditStrongCount, account.Strong),
-			fmt.Sprintf("%s: %d", trailerAuditWeakCount, account.Weak),
-			fmt.Sprintf("%s: %d", trailerAuditUnattributedCount, account.Unattributed))
+	lines = append(lines, d.requestLines(StrengthStrong, trailerAuditIDStrong)...)
+	lines = append(lines, d.requestLines(StrengthWeak, trailerAuditIDWeak)...)
+	for _, count := range []struct {
+		key   string
+		value int
+	}{
+		{trailerAuditStrongCount, account.Strong},
+		{trailerAuditWeakCount, account.Weak},
+		{trailerAuditUnattributedCount, account.Unattributed},
+	} {
+		if count.value > 0 {
+			lines = append(lines, fmt.Sprintf("%s: %d", count.key, count.value))
+		}
 	}
 	// A key is a DNS label (ValidChangeKey), so it cannot add a line of its own either.
 	if d.ChangeKey != "" && ValidChangeKey(d.ChangeKey) {

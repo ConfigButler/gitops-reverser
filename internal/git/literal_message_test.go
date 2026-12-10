@@ -160,7 +160,7 @@ func TestGeneratedBlock_TheDocumentedReadersReturnItPastADivider(t *testing.T) {
 		CommitRequest: CommitRequestRef{Namespace: "team-a", Name: "save", UID: "uid-save"},
 	}.Trailers())
 	require.NoError(t, ValidateLiteralCommitMessage("fix: a\n\n---\nbody under a rule"))
-	want := "Audit-ID-Strong: id-1 (uid_version)\nAudit-ID-Weak: id (2) (name_only)\nAudit-Strong-Count: 1\nAudit-Weak-Count: 1\nAudit-Unattributed-Count: 0\n" +
+	want := "Audit-ID-Strong: id-1 (uid_version)\nAudit-ID-Weak: id (2) (name_only)\nAudit-Strong-Count: 1\nAudit-Weak-Count: 1\n" +
 		"Commit-Request: team-a/save uid-save"
 
 	parse := exec.Command("git", "interpret-trailers", "--parse", "--no-divider")

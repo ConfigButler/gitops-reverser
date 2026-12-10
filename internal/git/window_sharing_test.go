@@ -87,7 +87,7 @@ func TestWindowSharing_TwoPeopleEditingOneObjectShareAWindow(t *testing.T) {
 	authorLine, message := f.lastCommit()
 	assert.Equal(t, "alice <alice@noreply.cluster.local>", authorLine)
 	assert.True(t, strings.HasSuffix(strings.TrimSpace(message),
-		"Audit-Unattributed-Count: 0\nCo-authored-by: bob <bob@noreply.cluster.local>"),
+		"Audit-Strong-Count: 4\nCo-authored-by: bob <bob@noreply.cluster.local>"),
 		"the co-author ends the trailer block\n%s", message)
 	f.loop.pushPending()
 	assert.Equal(t, echoDocument("x", "x4"), f.onMain(echoFile("x")))
