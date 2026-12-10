@@ -68,10 +68,14 @@ Groups in the order above. In no fixed order within a group.
 - **How often the careful answer interrupts.** The share of `git_commit_windows_total` closed by
   `reaches`, `reach_unknown`, `plan_fallback` and `foreign_commit`, on those repositories, before
   precision work is chosen.
-- **Sizing for large repositories.** A worker's view retains about 37 KB per file and peaks at
+- **Sizing for large repositories.** A worker's view retains about 37 KB per manifest and peaks at
   about twice that while it builds: 73 MB at 2,000 files, and at 20,000 files a 1,181 MB peak, past
   the chart's default 1 GiB limit. A line in the configuration guide covers the large case; a budget
   per worker, reported on its `GitBranch`, comes only if large repositories show up.
+
+- **Cloning large files that resemble each other.** go-git rebuilds every delta of a pack in memory:
+  two similar 200 MB files peak at about 1.2 GB during the clone. Nothing the operator holds
+  afterwards costs that. It needs a streaming delta in go-git, or a clone that skips large blobs.
 
 ### Helm groundwork, not Helm support
 

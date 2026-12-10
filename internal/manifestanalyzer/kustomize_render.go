@@ -130,25 +130,29 @@ type transformation struct {
 const renderMountPoint = "/scan"
 
 // renderParsed builds one render root with kustomize and returns every object it produces,
-// carrying provenance. rootDir is slash-relative to the tree, input is the tree, which becomes an
-// in-memory filesystem, so the build never touches the real disk, never executes a plugin, and
-// never reaches the network; kusts are input's kustomizations as parseKustomizations reads them.
-// The TreeRenderer calls it for a counterfactual tree, one with some files replaced.
-func renderParsed(
-	input []manifestedit.FileContent,
+// carrying provenance. rootDir is slash-relative to the tree, which becomes, with replace layered
+// over it, an in-memory filesystem, so the build never touches the real disk, never executes a
+// plugin, and never reaches the network; kusts are its kustomizations as parseKustomizations reads
+// them. It is for a counterfactual tree, one with some files replaced.
+func (r *TreeRenderer) renderParsed(
+	replace map[string][]byte,
 	kusts map[string]*kustomizationDoc,
 	rootDir string,
 ) ([]renderedObject, error) {
 	if err := refuseBeforeBuild(kusts, rootDir); err != nil {
 		return nil, err
 	}
-	fSys, err := renderFilesystem(input, rootDir)
+	held, err := renderFilesystem(replacedFiles(r.files(), replace), rootDir)
 	if err != nil {
 		return nil, err
 	}
-	resMap, err := build(fSys, path.Join(renderMountPoint, rootDir))
+	fSys := r.filesystem(held, replace)
+	if err := fSys.refuseUnreadRoot(rootDir); err != nil {
+		return nil, err
+	}
+	resMap, err := fSys.build(fSys, rootDir)
 	if err != nil {
-		return nil, fmt.Errorf("kustomize build: %w", err)
+		return nil, err
 	}
 	objects, err := collectRendered(resMap, rootDir)
 	if err == nil {

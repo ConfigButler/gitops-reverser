@@ -43,6 +43,13 @@ const (
 	// one with no read permission. What it holds cannot be checked for a link out of the
 	// subtree, so the input is not read. It is refused as a foreign file.
 	ForeignUnlisted ForeignKind = "unlisted"
+	// ForeignTooLarge is a manifest larger than the operator reads (MaxFileBytes). Nothing is known
+	// of what it holds. It is refused as a foreign file.
+	ForeignTooLarge ForeignKind = "too-large"
+	// ForeignInputTooLarge is a generator input larger than the operator reads. No ignore pattern
+	// takes it out of the folder, since the build reads it whatever the patterns say. It is refused as
+	// a foreign file.
+	ForeignInputTooLarge ForeignKind = "input-too-large"
 )
 
 // ForeignEntry is one filesystem entry under spec.path that matches no recognized role
@@ -468,7 +475,7 @@ func foreignIssueKind(k ForeignKind) IssueKind {
 		return IssueForeignSymlink
 	case ForeignSubmodule:
 		return IssueForeignSubmodule
-	case ForeignFile, ForeignUnlisted:
+	case ForeignFile, ForeignUnlisted, ForeignTooLarge, ForeignInputTooLarge:
 		return IssueForeignFile
 	default:
 		return IssueForeignFile
@@ -490,6 +497,14 @@ func foreignMessage(f ForeignEntry) string {
 	case ForeignUnlisted:
 		return "folder " + f.Path + " cannot be listed, so a generator input under it is not read; " +
 			"make it readable"
+	case ForeignTooLarge:
+		return "file " + f.Path + " is larger than the " + mebibytes(MaxFileBytes(f.Path)) +
+			" GitOps Reverser reads of such a file, so it is not read; make it smaller, move it out of the folder, " +
+			"or name it in " + IgnoredFilesField
+	case ForeignInputTooLarge:
+		return "generator input " + f.Path + " is larger than the " + mebibytes(MaxFileBytes(f.Path)) +
+			" GitOps Reverser reads of such a file, so it is not read; make it smaller, or take it out of the " +
+			"generator"
 	default:
 		return "foreign content " + f.Path + " is not managed; remove it or name it in " + IgnoredFilesField
 	}
@@ -519,4 +534,19 @@ type FolderScan struct {
 	Ignore       *IgnoreMatcher
 	IgnoreIssues []AcceptanceIssue
 	Diagnostics  []manifestedit.Diagnostic
+}
+
+// AddManifest reads the manifest at p into a scan. One too large to read is a foreign entry, which
+// refuses the folder by name; any other failure is returned, and adds nothing.
+func AddManifest(scan *FolderScan, p string, read func() ([]byte, error)) error {
+	content, err := read()
+	if IsFileTooLarge(err) {
+		scan.Foreign = append(scan.Foreign, ForeignEntry{Path: p, Kind: ForeignTooLarge})
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	scan.YAMLFiles = append(scan.YAMLFiles, manifestedit.FileContent{Path: p, Content: content})
+	return nil
 }

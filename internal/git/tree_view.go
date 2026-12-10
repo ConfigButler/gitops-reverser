@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"path"
 	"slices"
@@ -15,7 +14,6 @@ import (
 	"time"
 
 	gogit "github.com/go-git/go-git/v6"
-	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/filemode"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
@@ -27,10 +25,10 @@ import (
 )
 
 // The writer plans over a view of the tree, not over the checkout on disk: the dependency graph
-// of the tree (internal/depgraph), which holds every file's content and builds every kustomization
-// with the one renderer the write path uses. A plan reads the files of its folder and of the
-// bases it renders through the view, and the store takes its builds from the view's renderer, so
-// nothing walks a folder or runs kustomize a second time. See
+// of the tree (internal/depgraph), which knows every file, holds the content of the ones that can
+// hold manifests, and builds every kustomization with the one renderer the write path uses. A plan
+// reads the files of its folder and of the bases it renders through the view, and the store takes its
+// builds from the view's renderer, so nothing walks a folder or runs kustomize a second time. See
 // docs/spec/dependency-graph-on-the-write-path.md, step 1.
 
 // treeView is the dependency graph of one tree, with the tree's entries that are not regular
@@ -38,7 +36,7 @@ import (
 type treeView struct {
 	graph *depgraph.Graph
 	// links are the tree's entries that are not regular files, symlinks and submodules, by slash
-	// path. The graph holds no content for them, and the writer never reads or writes through one.
+	// path. The graph does not hold them, and the writer never reads or writes through one.
 	links map[string]filemode.FileMode
 	// unheld are the tree's files whose Git path the graph cannot hold as it is: a path with a
 	// backslash, which the graph would read as a separator. A scan names each as foreign content.
@@ -92,7 +90,8 @@ func (w *BranchWorker) catchUpView(repo *gogit.Repository) (*treeView, error) {
 	}
 	targets, appliers := w.graphInputs()
 	opts := depgraph.Options{SelfURLs: selfURLs(w.repo.URL), Targets: targets, Appliers: appliers,
-		Read: blobReader(repo)}
+		Read: w.blobs.read}
+	defer w.blobs.during(repo)()
 	var g *depgraph.Graph
 	stores := newStoreCache()
 	if w.view == nil {
@@ -119,7 +118,7 @@ func (w *BranchWorker) catchUpView(repo *gogit.Repository) (*treeView, error) {
 			continue
 		}
 		staged[e.Name] = struct{}{}
-		if blob, held := g.Blob(e.Name); !held || blob != e.Hash.String() || unread(g, e.Name) {
+		if blob, held := g.Blob(e.Name); !held || blob != e.Hash.String() || g.Unread(e.Name) {
 			changes = append(changes, depgraph.FileChange{Path: e.Name, Blob: e.Hash.String()})
 		}
 	}
@@ -140,13 +139,6 @@ func (w *BranchWorker) takeCommittedView(batch *writeBatch, flushErr error) {
 	if flushErr == nil && batch.committed != nil {
 		w.view = batch.committed
 	}
-}
-
-// unread reports a file of the graph whose blob could not be read. Naming the blob again reads it
-// again, so a read that failed once is retried at the next view, not kept until the file changes.
-func unread(g *depgraph.Graph, p string) bool {
-	_, _, err := g.File(p)
-	return err != nil
 }
 
 // worktreeView is the checkout view of the repository a worktree belongs to. The caller owns
@@ -173,26 +165,10 @@ func selfURLs(url string) []string {
 	return []string{url}
 }
 
-// blobReader reads a blob of the repository's object store.
-func blobReader(repo *gogit.Repository) func(string) ([]byte, error) {
-	return func(hash string) ([]byte, error) {
-		blob, err := repo.BlobObject(plumbing.NewHash(hash))
-		if err != nil {
-			return nil, err
-		}
-		r, err := blob.Reader()
-		if err != nil {
-			return nil, err
-		}
-		defer func() { _ = r.Close() }()
-		return io.ReadAll(r)
-	}
-}
-
 // holds reports a path the view holds as a file of any kind, a link, a file the graph cannot hold, or
 // a folder of files.
 func (v *treeView) holds(p string) bool {
-	if _, held, _ := v.file(p); held {
+	if v.holdsFile(p) {
 		return true
 	}
 	_, link := v.links[p]
@@ -213,6 +189,12 @@ func (v *treeView) underLinkOrUnheld(p string) bool {
 		}
 	}
 	return false
+}
+
+// holdsFile reports a regular file of the view, without reading it.
+func (v *treeView) holdsFile(p string) bool {
+	_, held := v.graph.Blob(p)
+	return held
 }
 
 // file is the content of a file of the view: ok is false for a file it does not hold, and err says
@@ -246,7 +228,8 @@ func linkAboveError(base, link string) error {
 // scanSubtree is the view's files under base (slash, "" for the whole tree) as a FolderScan,
 // classified by the same ClassifyEntry the analyzer uses, so a plan and a dry-run scan agree. A
 // folder the view does not hold scans as empty. A file whose content cannot be read fails the scan:
-// planning against a partial view would re-create the file it skipped. ignored is the GitTarget's
+// planning against a partial view would re-create the file it skipped. One that is too large to read
+// is a foreign entry, which refuses the folder until it changes. ignored is the GitTarget's
 // spec.ignoredFiles, relative to base.
 //
 // The folder's generator inputs (generatorInputs) are registered with the matcher before anything is
@@ -270,7 +253,7 @@ func (v *treeView) scanSubtree(base string, ignored []string) (manifestanalyzer.
 	}
 	charts := v.chartsUnder(base, entries)
 	scan.RootChart = charts.RootChart() || v.insideChart(base)
-	chartContents := map[string][]byte{}
+	chartContents := map[string]manifestanalyzer.ChartContent{}
 	skipped := map[string]bool{}
 	for _, p := range entries {
 		rel := relUnder(base, p)
@@ -387,7 +370,7 @@ func (v *treeView) addEntry(
 	p, rel string,
 	ignore *manifestanalyzer.IgnoreMatcher,
 	charts *manifestanalyzer.ChartSet,
-	chartContents map[string][]byte,
+	chartContents map[string]manifestanalyzer.ChartContent,
 ) error {
 	if _, ok := v.unheld[p]; ok {
 		if fileIgnored(rel, ignore) {
@@ -404,17 +387,18 @@ func (v *treeView) addEntry(
 	if !link {
 		mode = filemode.Regular
 	}
+	read := func() ([]byte, error) {
+		content, _, err := v.file(p)
+		return content, err
+	}
 	switch manifestanalyzer.ClassifyEntryIn(rel, entryOf(rel, mode), ignore, charts) {
 	case manifestanalyzer.RoleManagedYAML:
-		content, _, err := v.file(p)
-		if err != nil {
+		if err := manifestanalyzer.AddManifest(scan, rel, read); err != nil {
 			return fmt.Errorf("read %s: %w", p, err)
 		}
-		scan.YAMLFiles = append(scan.YAMLFiles, manifestedit.FileContent{Path: rel, Content: content})
 	case manifestanalyzer.RoleChartFile:
-		// For the report only: a chart file the view cannot read is listed with nothing read from it.
-		content, _, _ := v.file(p)
-		chartContents[rel] = content
+		// For the report only, which says which chart files could not be read.
+		chartContents[rel] = charts.ContentOf(rel, read)
 	case manifestanalyzer.RoleOperatorArtifact:
 		scan.NonYAML = append(scan.NonYAML, rel)
 	case manifestanalyzer.RoleObsoleteFile:

@@ -309,7 +309,7 @@ func collectFilesIgnoring(fsys fs.FS, ignored []string) FolderScan {
 	ignore, ignoreIssues := ParseIgnorePatterns(ignored)
 	charts := findChartsFS(fsys)
 	scan := FolderScan{Ignore: ignore, IgnoreIssues: ignoreIssues, RootChart: charts.RootChart()}
-	chartContents := map[string][]byte{}
+	chartContents := map[string]ChartContent{}
 
 	walkErr := fs.WalkDir(fsys, ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -326,10 +326,9 @@ func collectFilesIgnoring(fsys fs.FS, ignored []string) FolderScan {
 		case RoleSkipDir:
 			return fs.SkipDir
 		case RoleChartFile:
-			// A chart file that cannot be read is listed with nothing read from it.
-			chartContents[path], _ = fs.ReadFile(fsys, path)
+			chartContents[path] = charts.ContentOf(path, func() ([]byte, error) { return ReadFileFS(fsys, path) })
 		case RoleManagedYAML:
-			content, readErr := fs.ReadFile(fsys, path)
+			readErr := AddManifest(&scan, path, func() ([]byte, error) { return ReadFileFS(fsys, path) })
 			if readErr != nil {
 				scan.Diagnostics = append(
 					scan.Diagnostics,
@@ -337,7 +336,6 @@ func collectFilesIgnoring(fsys fs.FS, ignored []string) FolderScan {
 				)
 				return nil //nolint:nilerr // an unreadable file must not abort the whole scan
 			}
-			scan.YAMLFiles = append(scan.YAMLFiles, manifestedit.FileContent{Path: path, Content: content})
 		case RoleOperatorArtifact:
 			scan.NonYAML = append(scan.NonYAML, path)
 		case RoleObsoleteFile:
@@ -377,10 +375,13 @@ func attachInputsFS(scan *FolderScan, fsys fs.FS) {
 			refused = append(refused, entry)
 			return nil, false
 		}
-		content, err := fs.ReadFile(fsys, p)
+		content, err := ReadFileFS(fsys, p)
+		if IsFileTooLarge(err) {
+			refused = append(refused, ForeignEntry{Path: p, Kind: ForeignInputTooLarge})
+		}
 		return content, err == nil
 	})
-	refuseInputs(scan, refused)
+	RefuseInputs(scan, refused)
 	registerInputs(scan)
 }
 
@@ -423,10 +424,14 @@ func inputBoundary(fsys fs.FS, p string) (ForeignEntry, bool) {
 	return ForeignEntry{}, false
 }
 
-// refuseInputs records the inputs the scan would not read as the foreign entries they are, each
-// once, among those the walk found.
-func refuseInputs(scan *FolderScan, entries []ForeignEntry) {
+// RefuseInputs records the inputs a scan would not read as the foreign entries they are, each once,
+// among those the walk found. One too large takes the place of what the walk found at its path, a
+// plain foreign file or a manifest too large: the size is what keeps it from being an input.
+func RefuseInputs(scan *FolderScan, entries []ForeignEntry) {
 	for _, entry := range entries {
+		if entry.Kind == ForeignInputTooLarge {
+			scan.Foreign = slices.DeleteFunc(scan.Foreign, func(f ForeignEntry) bool { return f.Path == entry.Path })
+		}
 		if !slices.Contains(scan.Foreign, entry) {
 			scan.Foreign = append(scan.Foreign, entry)
 		}
@@ -718,7 +723,7 @@ func findChartsFS(fsys fs.FS) *ChartSet {
 		return nil
 	})
 	return FindCharts(charts, func(p string) ([]byte, bool) {
-		content, err := fs.ReadFile(fsys, p)
+		content, err := ReadFileFS(fsys, p)
 		return content, err == nil
 	})
 }

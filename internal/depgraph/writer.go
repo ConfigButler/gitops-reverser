@@ -3,7 +3,6 @@
 package depgraph
 
 import (
-	"errors"
 	"sort"
 
 	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
@@ -14,17 +13,23 @@ import (
 // renderer is the only one that runs kustomize on the write path.
 
 // File is the content of one file of the tree, whether the tree holds it, and why a file the tree
-// holds could not be read (its blob is missing). The content is the
-// graph's own: a caller must not change it.
+// holds could not be read: its blob is missing, or it is too large (manifestanalyzer.IsFileTooLarge).
+// A file that holds no manifest is read now (BlobReader). The content is the graph's own: a caller
+// must not change it.
 func (g *Graph) File(p string) ([]byte, bool, error) {
 	e, ok := g.st.files.get(filepathToSlash(p))
 	if !ok {
 		return nil, false, nil
 	}
-	if e.unread != "" {
-		return nil, true, errors.New(e.unread)
-	}
-	return e.content, true, nil
+	content, err := g.st.bytesOf(filepathToSlash(p), e)
+	return content, true, err
+}
+
+// Unread reports a file whose blob could not be read when the graph was drawn, where reading it again
+// may succeed: a caller names the blob again (Apply) to do so, and what needed it is drawn again.
+func (g *Graph) Unread(p string) bool {
+	e := g.st.files.at(filepathToSlash(p))
+	return e.retry || (e.unread != nil && !e.tooLarge)
 }
 
 // FilesUnder lists the files of the tree at or under dir, sorted. "" and "." are the whole tree.
@@ -69,14 +74,22 @@ func (g *Graph) renderer() *manifestanalyzer.TreeRenderer {
 	if slot := g.st.rend; slot != nil && slot.at == g.st {
 		return slot.r
 	}
-	return manifestanalyzer.NewTreeRenderer(g.st.sortedFiles(), treeRenderOptions())
+	return g.st.newRenderer(&failedReads{})
 }
 
 // treeRenderOptions are the options every renderer of the graph is built with: a Flux
-// Kustomization saved as kustomization.yaml is not a build.
-func treeRenderOptions() manifestanalyzer.TreeRenderOptions {
+// Kustomization saved as kustomization.yaml is not a build, and a file the graph does not hold is read
+// when a build opens it. A read that fails is noted in failed, unless the file is too large to read.
+func treeRenderOptions(read BlobReader, failed *failedReads) manifestanalyzer.TreeRenderOptions {
 	return manifestanalyzer.TreeRenderOptions{
 		NotABuild: func(_ string, content []byte) bool { return isFluxKustomizationCR(content) },
+		Read: func(p, blob string) ([]byte, error) {
+			content, err := readBlob(read, p, blob)
+			if err != nil && !manifestanalyzer.IsFileTooLarge(err) {
+				failed.note(p)
+			}
+			return content, err
+		},
 	}
 }
 
@@ -84,7 +97,7 @@ func treeRenderOptions() manifestanalyzer.TreeRenderOptions {
 // files with the same digest hold the same bytes. A file whose blob could not be read has none.
 func (g *Graph) Digest(p string) (string, bool) {
 	e, ok := g.st.files.get(filepathToSlash(p))
-	if !ok || e.unread != "" {
+	if !ok || e.unread != nil {
 		return "", ok
 	}
 	return e.sum, true

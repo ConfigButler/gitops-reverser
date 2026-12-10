@@ -30,6 +30,7 @@ The situations this serves, and what a team sees in each, are in
 | Any other `.yaml` or `.yml` | Refused: YAML with no recognized role |
 | Any other file, `.json` and `.jsonnet` included | Refused as foreign |
 | A symlink, a submodule | Refused: a writer could follow a link out of the folder |
+| A `.yaml` or `.yml` over 10 MiB, or a generator input over 1 MiB (10 MiB for YAML and JSON) | [Refused](#large-files): it is not read |
 | `.gittargetignore` | Obsolete: refuses nothing, its patterns are not read, and the operator logs a warning once per file |
 
 Non-Kubernetes YAML is allowed when it has a recognized role (a chart's file, a build input, a
@@ -79,6 +80,29 @@ adding `scripts/` would find its other Markdown refused.
 
 The patterns hide a file from the operator, never from Flux or Argo CD, and never hide the object
 it declares: the field's description says so.
+
+## Large files
+
+A repository may hold images, videos and data sets. A worker's model of it keeps none of them: it
+knows each file by its path and its Git blob, and reads only a file with a reason to be read.
+
+- **YAML and JSON are read,** since either can declare objects.
+- **Any other file is read when something asks for it,** such as a kustomize build that opens a
+  generator input, a patch or an OpenAPI schema. Its content is not kept.
+- **No file is read past a limit:** 10 MiB for YAML and JSON, 1 MiB for any other. The API server
+  refuses a ConfigMap over 1 MiB, so a larger input could never work.
+
+A file over its limit matters only where it is needed. In a `GitTarget`'s folder it refuses the
+folder by name, until the file is smaller, moved, or named in `spec.ignoredFiles`. An ignore pattern
+does not help for a generator input, which is read whatever the patterns say: take it out of the
+generator instead.
+A build that opens one fails, with the file and its size in the message. Anywhere else it refuses
+nothing. The check for a [second copy](#no-second-copy-of-an-ignored-object) cannot see into an
+ignored manifest over the limit.
+
+Cloning is another matter. Git stores files that resemble each other as deltas, such as two versions
+of one video, and the Git library rebuilds each in memory while it unpacks the clone: two similar
+files of 200 MB peak at about 1.2 GB. Files that resemble nothing else are streamed to disk.
 
 ## Generator inputs
 

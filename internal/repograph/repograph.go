@@ -27,8 +27,9 @@ import (
 // Repo is the dependency graph of one repository.
 type Repo struct {
 	g *depgraph.Graph
-	// declared memoizes declaredAppliers.
+	// declared memoizes declaredAppliers, and unread the manifests it could not read, each with why.
 	declared []declaredApplier
+	unread   []string
 	read     bool
 	// out are the graph's edges by the node they leave, built on first use.
 	out map[string][]depgraph.Edge
@@ -38,11 +39,11 @@ type Repo struct {
 // so a deployer whose source names one reads this repository; targets are the GitTargets whose
 // folders the graph builds as their writers do.
 func Open(root string, selfURLs []string, targets []depgraph.Target) (*Repo, error) {
-	files, err := depgraph.ReadDir(root)
+	g, err := depgraph.FromDir(root, depgraph.Options{SelfURLs: selfURLs, Targets: targets})
 	if err != nil {
 		return nil, err
 	}
-	return &Repo{g: depgraph.New(files, depgraph.Options{SelfURLs: selfURLs, Targets: targets})}, nil
+	return &Repo{g: g}, nil
 }
 
 // Graph is the graph itself, for the queries this package does not word.
@@ -50,7 +51,9 @@ func (r *Repo) Graph() *depgraph.Graph { return r.g }
 
 // AppliedBy are the Flux and Argo CD objects that apply the folder, and those that may.
 func (r *Repo) AppliedBy(folder string) manifestanalyzer.AppliedBy {
-	out := manifestanalyzer.AppliedBy{Appliers: []manifestanalyzer.ApplierAnswer{}, Complete: true}
+	r.declaredAppliers()
+	// A manifest that was not read may declare an applier of the folder: Unknown names each.
+	out := manifestanalyzer.AppliedBy{Appliers: []manifestanalyzer.ApplierAnswer{}, Complete: len(r.unread) == 0}
 	applying := r.g.DeployersApplying(folder)
 	for _, dep := range applying {
 		a := r.describeApplier(dep)
@@ -136,18 +139,24 @@ func (r *Repo) declaredAppliers() []declaredApplier {
 		return r.declared
 	}
 	r.read = true
-	for _, f := range r.g.Files() {
-		if ext := path.Ext(f.Path); ext != ".yaml" && ext != ".yml" && ext != ".json" {
+	for _, file := range r.g.FilesUnder(".") {
+		if !manifestanalyzer.MayHoldManifests(file) {
 			continue
 		}
-		for _, o := range declaredObjects(f.Content) {
+		content, _, err := r.g.File(file)
+		if err != nil {
+			r.unread = append(r.unread, fmt.Sprintf("%s is not read, so whether it declares a Flux or Argo CD object "+
+				"that applies the folder is unknown: %v", file, err))
+			continue
+		}
+		for _, o := range declaredObjects(content) {
 			if !isApplierKind(o) {
 				continue
 			}
 			r.declared = append(r.declared, declaredApplier{
 				name: fmt.Sprintf("%s %s (declared at %s)", o.GetKind(),
-					qualifiedName(o.GetNamespace(), o.GetName()), f.Path),
-				key: applierKey(f.Path, o.GetKind(), o.GetName()),
+					qualifiedName(o.GetNamespace(), o.GetName()), file),
+				key: applierKey(file, o.GetKind(), o.GetName()),
 				obj: o,
 			})
 		}
@@ -440,7 +449,8 @@ func (r *Repo) Unknown(folder string, failures []BuildFailure, buildGaps []depgr
 	for _, a := range applied.Appliers {
 		listed[a.Name] = true
 	}
-	out := []string{}
+	r.declaredAppliers()
+	out := append([]string{}, r.unread...)
 	seen := map[string]bool{}
 	for _, f := range failures {
 		text := fmt.Sprintf("the kustomize build of %s fails, so what it renders is unknown: %s", f.Dir, f.Err)

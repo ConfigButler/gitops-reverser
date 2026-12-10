@@ -17,8 +17,13 @@ import (
 type FileChange struct {
 	// Path is the file's slash path, relative to the tree root.
 	Path string
-	// Content is the file's content after the change; unused when Removed.
+	// Content is the file's content after the change; unused when Removed or when Blob is set.
 	Content []byte
+	// Blob, when set, names the content without giving it: the renderer reads it through
+	// TreeRenderOptions.Read when a build opens the file. A kustomization file that names one could
+	// not be read: what it declares is not known, so it is parsed as one that declares nothing, and
+	// every build that reads it fails.
+	Blob string
 	// Removed says the commit deleted the file.
 	Removed bool
 }
@@ -39,6 +44,7 @@ func (r *TreeRenderer) Update(changes []FileChange) {
 	for _, c := range changes {
 		p := filepathToSlash(c.Path)
 		touched[p] = struct{}{}
+		delete(r.onDemand, p)
 		if c.Removed {
 			delete(r.content, p)
 			if isKustomizationFile(p) {
@@ -49,6 +55,13 @@ func (r *TreeRenderer) Update(changes []FileChange) {
 		if _, had := r.content[p]; !had && isKustomizationFile(p) {
 			r.kustFiles = insertedPath(r.kustFiles, p)
 		}
+		if c.Blob != "" {
+			r.onDemand[p] = c.Blob
+			if !isKustomizationFile(p) {
+				delete(r.content, p)
+				continue
+			}
+		}
 		r.content[p] = c.Content
 	}
 	kustChanged := r.reparse(touched)
@@ -57,13 +70,13 @@ func (r *TreeRenderer) Update(changes []FileChange) {
 		r.replanDye()
 	}
 	if r.plain != nil {
-		r.plain.update(touched, r.content, nil)
+		r.plain.update(touched, r, nil)
 	}
 	if r.dyed != nil {
 		for p := range r.dyeChanged {
 			touched[p] = struct{}{}
 		}
-		r.dyed.update(touched, r.content, r.dye.replace)
+		r.dyed.update(touched, r, r.dye.replace)
 	}
 	r.dyeChanged = nil
 	r.noNames, r.dyedNoNames = nil, nil
@@ -114,7 +127,7 @@ func (r *TreeRenderer) parseDir(dir string) {
 		return
 	}
 	content := r.content[file]
-	doc, _ := parseKustomization(content, file, r.content)
+	doc, _ := parseKustomization(content, file, r.file)
 	var head struct {
 		Kind string `json:"kind"`
 	}
@@ -256,23 +269,25 @@ func fileImageOverrides(p string, content []byte) []ImageOverride {
 	return entries
 }
 
-// update writes the touched files into a prepared tree, with replace layered over them, and
+// update writes the touched files of r into a prepared tree, with replace layered over them, and
 // takes away the ones the tree no longer holds, with any directory left empty. It takes away
 // first: a file can take the place of a directory, as item does of item/cm.yaml, and the cleanup
 // of the emptied directory would otherwise remove the file written there.
-func (t *preparedTree) update(touched map[string]struct{}, content, replace map[string][]byte) {
+func (t *preparedTree) update(touched map[string]struct{}, r *TreeRenderer, replace map[string][]byte) {
 	if t.err != nil {
 		return
 	}
 	paths := sortedSet(touched)
 	for _, p := range paths {
-		if _, held := content[p]; !held {
+		_, held := r.content[p]
+		if _, named := r.onDemand[p]; !held && !named {
 			t.remove(p)
 		}
 	}
 	for _, p := range paths {
-		c, held := content[p]
-		if !held {
+		blob, named := r.onDemand[p]
+		c, held := r.content[p]
+		if !held && !named {
 			continue
 		}
 		if dyed, ok := replace[p]; ok {
@@ -283,6 +298,9 @@ func (t *preparedTree) update(touched map[string]struct{}, content, replace map[
 		}
 		if err := t.fSys.WriteFile(path.Join(renderMountPoint, p), c); err != nil {
 			t.err = err
+		}
+		if named {
+			t.named.name(p, blob)
 		}
 	}
 }

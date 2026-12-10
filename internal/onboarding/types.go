@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/ConfigButler/gitops-reverser/internal/git/manifestedit"
+	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 )
 
 // builtinTypesJSON is the built-in type table: the types a plain API server serves, each with its
@@ -219,7 +220,7 @@ func repositoryCRDs(repo fs.FS) []typeEntry {
 		if !d.Type().IsRegular() || (path.Ext(p) != ".yaml" && path.Ext(p) != ".yml") {
 			return nil
 		}
-		content, readErr := fs.ReadFile(repo, p)
+		content, readErr := manifestanalyzer.ReadFileFS(repo, p)
 		if readErr != nil || !bytes.Contains(content, []byte("CustomResourceDefinition")) {
 			return nil //nolint:nilerr // an unreadable file names no CRD
 		}

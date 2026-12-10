@@ -3,6 +3,7 @@
 package depgraph
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -76,8 +77,8 @@ func (b *builder) fileFrag(p string, entry fileEntry, old *frag) *frag {
 	return b.drawFrag(fragFile+p, old, func(f *frag) {
 		f.sum = entry.sum
 		fileID := b.g.node(KindFile, p)
-		if entry.unread != "" {
-			b.g.gapf(fileID, "%s: "+unreadableContent+": %s", p, entry.unread)
+		if entry.unread != nil {
+			b.g.gapf(fileID, "%s: "+unreadableContent+": %v", p, entry.unread)
 		}
 		seen := map[string]struct{}{}
 		for _, d := range parseDocuments(p, entry.content) {
@@ -108,6 +109,9 @@ func holdsDocuments(p string, content []byte) bool {
 // parseDocuments reads every object a file declares, with its node ID: each document that carries a
 // kind, and each item of a list in place of the list (listItems).
 func parseDocuments(p string, content []byte) []sourceDoc {
+	if declaresNothing(content) {
+		return nil
+	}
 	var out []sourceDoc
 	for i, body := range documentBodies(content) {
 		obj := &unstructured.Unstructured{}
@@ -130,6 +134,13 @@ func parseDocuments(p string, content []byte) []sourceDoc {
 		}
 	}
 	return out
+}
+
+// declaresNothing reports a content that cannot hold an object, without parsing it: the key "kind" is
+// nowhere in it, and neither is a backslash or a zero byte, with which a quoted key or a UTF-16 file
+// could spell it another way. Parsing a data set of 9 MB takes some 470 MB, and nothing is found.
+func declaresNothing(content []byte) bool {
+	return !bytes.Contains(content, []byte("kind")) && !bytes.ContainsAny(content, "\\\x00")
 }
 
 // listIndexStride spaces the positions of a list's items apart from the next document's.
@@ -212,15 +223,18 @@ func documentBodies(content []byte) [][]byte {
 //   - for every changed file, the subtree of every directory above it (subtreeNode).
 //
 // A change that names only a blob is read through Options.Read, as Apply reads it. A blob that
-// cannot be read leaves no content to compare: the file and every document it held change.
+// cannot be read leaves no content to compare: the file and every document it held change. A file
+// that cannot hold documents is not read: the file is what changed.
 func (g *Graph) ChangedNodes(changes []FileChange) []string {
 	set := map[string]struct{}{}
 	for _, c := range g.effective(changes) {
 		entry, existed := g.st.files.get(c.Path)
-		before := entry.content
-		var after []byte
-		if !c.Removed {
-			after, _ = contentOf(c, g.st.opts.Read)
+		var before, after []byte
+		if isManifestPath(c.Path) {
+			before, _ = g.st.bytesOf(c.Path, entry)
+			if !c.Removed {
+				after, _ = contentOf(c, g.st.opts.Read)
+			}
 		}
 		addChangedFile(set, c.Path, before, after, existed == c.Removed)
 	}
@@ -252,6 +266,9 @@ func addChangedFile(set map[string]struct{}, p string, before, after []byte, app
 func unparsedPart(p string, content []byte) bool {
 	if !holdsDocuments(p, content) {
 		return false
+	}
+	if declaresNothing(content) {
+		return len(content) > 0
 	}
 	for _, body := range documentBodies(content) {
 		var v any
@@ -322,7 +339,7 @@ func (b *builder) declFrag(dir string) *frag {
 		file, _ := b.buildOf(dir)
 		buildID := b.g.node(KindBuild, dir)
 		b.g.edge(b.g.node(KindFile, file), buildID, EdgeControlsDiscovery, "kustomization")
-		raw, _ := b.content(file)
+		raw := b.content(file)
 		var kt kustypes.Kustomization
 		if err := kt.Unmarshal(raw); err != nil {
 			b.g.gapf(buildID, "%s: "+unparseableKustomization+": %v", file, err)
@@ -478,7 +495,7 @@ func (b *builder) generatorOf(dir string, ro manifestanalyzer.RenderedEvidence,
 	}
 	all, parsed := decls[in]
 	if !parsed {
-		raw, _ := b.content(in)
+		raw := b.content(in)
 		var kt kustypes.Kustomization
 		if err := kt.Unmarshal(raw); err == nil {
 			kt.FixKustomization()
@@ -638,7 +655,7 @@ func (b *builder) buildReads(f *frag, dir, file, buildID, entry, field string) {
 	// content is an input, where only the presence of any other file is.
 	var ok bool
 	if strings.HasPrefix(field, "patches") {
-		_, ok = b.content(target)
+		ok = b.dependsOn(target)
 	} else {
 		ok = b.exists(target)
 	}
@@ -809,11 +826,16 @@ func (b *builder) renderWithComponents(f *frag, spec renderSpec) {
 	key := spec.key()
 	buildID := b.g.node(KindBuild, key)
 	file, _ := b.buildOf(spec.dir)
-	raw, _ := b.content(file)
+	b.dependsOn(file)
 	b.work.BuildsRendered++
 	r := &renderResult{}
-	replace := map[string][]byte{file: withComponents(raw, spec.components)}
-	r.objects, r.reads, r.err = b.renderer.RenderWithRecorded(spec.dir, replace)
+	if raw, err := b.bytesOf(file); err != nil {
+		// Appended to, it would be a kustomization that declares the components and nothing else.
+		r.reads.Files, r.err = []string{file}, fmt.Errorf("read %s: %w", file, err)
+	} else {
+		replace := map[string][]byte{file: withComponents(raw, spec.components)}
+		r.objects, r.reads, r.err = b.renderer.RenderWithRecorded(spec.dir, replace)
+	}
 	r.digests = digestsOf(r.objects)
 	f.res = r
 	b.readBuild(r)

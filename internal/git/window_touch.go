@@ -523,7 +523,7 @@ func missingBootstrapChanges(view *treeView, base string, options pathBootstrapO
 			continue
 		}
 		p := cleanSlash(path.Join(base, entry.Name()))
-		if _, held, _ := view.file(p); held {
+		if view.holdsFile(p) {
 			continue
 		}
 		content, err := readBootstrapTemplateContent(entry.Name(), options)

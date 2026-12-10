@@ -83,7 +83,11 @@ The figures are in [performance](../future/spike/dependency-graph-performance.md
 - **Update.** A value edit takes 4 to 10 ms from 10 to 2,222 apps. An edit that reaches a cluster
   root renders it again: 82 ms at 222 apps, 5.3 s at 2,222.
 - **Fresh build.** Once per worker start: 1.4 s at 2,006 files and 25 s at 20,006.
-- **Memory.** About 37 KB per file retained; a build peaks at about twice that.
+- **Memory.** About 37 KB per manifest retained; a build peaks at about twice that. A file of
+  any other type costs its path and its blob hash, whatever its size, and so does YAML or JSON over
+  16 KiB that declares no object and is no kustomization
+  ([large files](gittarget-folder-rule.md#large-files)). No Git object cache outlives an update.
+  Parsing one file of many objects near the 10 MiB limit peaks at several hundred MB.
 - **Queue latency.** An update runs on the worker goroutine; `git_view_update_duration_seconds`
   records it ([interpreting metrics](../interpreting-metrics.md)).
 

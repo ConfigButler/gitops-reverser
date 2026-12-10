@@ -24,7 +24,10 @@ import (
 type TreeRenderer struct {
 	opts TreeRenderOptions
 	// content is the tree, by slash path; kustFiles its kustomization files, sorted.
-	content   map[string][]byte
+	content map[string][]byte
+	// onDemand maps each file the tree only names to its blob: it is read when a build opens it
+	// (render_on_demand.go). content holds nothing for one.
+	onDemand  map[string]string
 	kustFiles []string
 	sorted    []manifestedit.FileContent
 	kusts     map[string]*kustomizationDoc
@@ -59,6 +62,8 @@ type preparedTree struct {
 	input []manifestedit.FileContent
 	kusts map[string]*kustomizationDoc
 	fSys  filesys.FileSystem
+	// named is fSys as the filesystem that reads a file the tree only names when it is opened.
+	named *onDemandFS
 	// err is why the tree could not be written; every render reports it, as renderParsed
 	// would for each root.
 	err error
@@ -66,9 +71,34 @@ type preparedTree struct {
 	roots map[string][]manifestedit.FileContent
 }
 
-func prepareTree(input []manifestedit.FileContent, kusts map[string]*kustomizationDoc) *preparedTree {
+// NewTreeRenderer prepares the builds of a tree. Nothing renders until Render is called.
+func NewTreeRenderer(files []manifestedit.FileContent, opts TreeRenderOptions) *TreeRenderer {
+	r := &TreeRenderer{
+		opts: opts, content: map[string][]byte{}, onDemand: map[string]string{}, kusts: map[string]*kustomizationDoc{},
+		parsed: map[string]*kustomizationDoc{}, patchReaders: map[string]map[string]struct{}{},
+		dye: &dyePlan{
+			replace: map[string][]byte{}, byNonce: map[string]dyeMark{}, byReplicaCount: map[int64]dyeMark{},
+		},
+		dyeFiles: map[string]*dyedFile{},
+	}
+	changes := make([]FileChange, len(files))
+	for i, f := range files {
+		changes[i] = FileChange{Path: f.Path, Content: f.Content}
+	}
+	r.Update(changes)
+	return r
+}
+
+// prepareTree writes the renderer's tree with replace layered over it, whose kustomizations are kusts.
+func (r *TreeRenderer) prepareTree(replace map[string][]byte, kusts map[string]*kustomizationDoc) *preparedTree {
+	input := replacedFiles(r.files(), replace)
 	t := &preparedTree{input: input, kusts: kusts, roots: map[string][]manifestedit.FileContent{}}
-	t.fSys, t.err = treeFilesystem(input, "")
+	held, err := treeFilesystem(input, "")
+	t.err = err
+	if err == nil {
+		t.named = r.filesystem(held, replace)
+		t.fSys = t.named
+	}
 	for _, f := range input {
 		if rel := filepathToSlash(f.Path); isKustomizationFile(rel) {
 			dir := slashDir(rel)
@@ -87,6 +117,9 @@ func (t *preparedTree) render(dir string) ([]renderedObject, error) {
 	if err := refuseBeforeBuild(t.kusts, dir); err != nil {
 		return nil, err
 	}
+	if err := t.named.refuseUnreadRoot(dir); err != nil {
+		return nil, err
+	}
 	for _, f := range t.roots[dir] {
 		content, err := rootWithBuildMetadata(f.Path, f.Content)
 		if err != nil {
@@ -101,9 +134,9 @@ func (t *preparedTree) render(dir string) ([]renderedObject, error) {
 			_ = t.fSys.WriteFile(path.Join(renderMountPoint, f.Path), f.Content)
 		}
 	}()
-	resMap, err := build(t.fSys, path.Join(renderMountPoint, dir))
+	resMap, err := t.named.build(t.fSys, dir)
 	if err != nil {
-		return nil, fmt.Errorf("kustomize build: %w", err)
+		return nil, err
 	}
 	objects, err := collectRendered(resMap, dir)
 	if err == nil {
@@ -118,6 +151,9 @@ type TreeRenderOptions struct {
 	// Flux Kustomization custom resource saved under that name. Nil treats every such file as
 	// a build.
 	NotABuild func(path string, content []byte) bool
+	// Read returns the content of a file the tree only names by its blob (FileChange.Blob). It is
+	// called when a build opens the file, and its result is not kept.
+	Read func(path, blob string) ([]byte, error)
 }
 
 // RenderedEvidence is one rendered object with the provenance kustomize reports for it.
@@ -158,28 +194,15 @@ type Transformation struct {
 	Kind string
 }
 
-// NewTreeRenderer prepares the builds of a tree. Nothing renders until Render is called.
-func NewTreeRenderer(files []manifestedit.FileContent, opts TreeRenderOptions) *TreeRenderer {
-	r := &TreeRenderer{
-		opts: opts, content: map[string][]byte{}, kusts: map[string]*kustomizationDoc{},
-		parsed: map[string]*kustomizationDoc{}, patchReaders: map[string]map[string]struct{}{},
-		dye: &dyePlan{
-			replace: map[string][]byte{}, byNonce: map[string]dyeMark{}, byReplicaCount: map[int64]dyeMark{},
-		},
-		dyeFiles: map[string]*dyedFile{},
-	}
-	changes := make([]FileChange, len(files))
-	for i, f := range files {
-		changes[i] = FileChange{Path: f.Path, Content: f.Content}
-	}
-	r.Update(changes)
-	return r
-}
-
-// files is the tree in path order.
+// files is the tree in path order, a file it only names with no content.
 func (r *TreeRenderer) files() []manifestedit.FileContent {
 	if r.sorted == nil {
-		r.sorted = make([]manifestedit.FileContent, 0, len(r.content))
+		r.sorted = make([]manifestedit.FileContent, 0, len(r.content)+len(r.onDemand))
+		for p := range r.onDemand {
+			if _, unreadKustomization := r.content[p]; !unreadKustomization {
+				r.sorted = append(r.sorted, manifestedit.FileContent{Path: p})
+			}
+		}
 		for p, c := range r.content {
 			r.sorted = append(r.sorted, manifestedit.FileContent{Path: p, Content: c})
 		}
@@ -190,9 +213,7 @@ func (r *TreeRenderer) files() []manifestedit.FileContent {
 
 // parsedWith is the tree's kustomizations with replace layered over the files: those replace
 // rewrites are parsed again, against the replaced tree; the rest are the ones parsed already.
-func (r *TreeRenderer) parsedWith(
-	input []manifestedit.FileContent, replace map[string][]byte,
-) map[string]*kustomizationDoc {
+func (r *TreeRenderer) parsedWith(replace map[string][]byte) map[string]*kustomizationDoc {
 	var rewritten []string
 	for p := range replace {
 		if isKustomizationFile(p) {
@@ -206,9 +227,15 @@ func (r *TreeRenderer) parsedWith(
 	for dir, k := range r.parsed {
 		out[dir] = k
 	}
-	tree := contentByPath(input)
+	tree := func(p string) ([]byte, bool) {
+		content, held := r.file(p)
+		if replaced, ok := replace[p]; held && ok {
+			return replaced, true
+		}
+		return content, held
+	}
 	for _, p := range rewritten {
-		if content, ok := tree[p]; ok {
+		if content, ok := tree(p); ok {
 			doc, _ := parseKustomization(content, p, tree)
 			out[slashDir(p)] = doc
 		}
@@ -226,23 +253,22 @@ func (r *TreeRenderer) render(dir string, replace map[string][]byte) ([]rendered
 		if r.dyed == nil {
 			// The dye changes only image and replica values, which no refusal reads: the dyed tree
 			// is refused exactly where the plain one is.
-			r.dyed = prepareTree(replacedFiles(r.files(), replace), r.parsed)
+			r.dyed = r.prepareTree(replace, r.parsed)
 		}
 		return r.dyed.render(dir)
 	case r.noNames != nil && sameReplacement(replace, r.noNames.replace):
 		if r.dyedNoNames == nil {
-			r.dyedNoNames = prepareTree(replacedFiles(r.files(), replace), r.parsed)
+			r.dyedNoNames = r.prepareTree(replace, r.parsed)
 		}
 		return r.dyedNoNames.render(dir)
 	}
-	input := replacedFiles(r.files(), replace)
-	return renderParsed(input, r.parsedWith(input, replace), dir)
+	return r.renderParsed(replace, r.parsedWith(replace), dir)
 }
 
 // plainTree is the tree prepared to build, prepared on first use.
 func (r *TreeRenderer) plainTree() *preparedTree {
 	if r.plain == nil {
-		r.plain = prepareTree(r.files(), r.parsed)
+		r.plain = r.prepareTree(nil, r.parsed)
 	}
 	return r.plain
 }
