@@ -45,6 +45,10 @@ var (
 	// divergence, so the save cannot know in time what it would have contained.
 	errRenderFidelityClosed = errors.New(
 		"the GitTarget's render fidelity is not established, so its writes are held back")
+	// errNamespaceNotWatched is a request's failure when edits of its window are of a namespace the
+	// GitTarget's WatchRules stopped watching while the window was open, so they are not written.
+	errNamespaceNotWatched = errors.New(
+		"the GitTarget's WatchRules no longer watch the namespace of these edits, so they are not written")
 )
 
 // targetWriteRefusal returns why a target may not be written, or nil when it may. suspended is
@@ -92,6 +96,32 @@ func (l *branchWorkerEventLoop) windowWriteRefusal(window *openWindow) error {
 		}
 	}
 	return nil
+}
+
+// leaveOutUnwatchedNamespaces takes the events the target's namespace policy does not admit out of a
+// built write, and reports whether there were any. The policy is read when the write is built, and the
+// events were admitted before: in between, a WatchRule can have been pointed at another namespace. The
+// GitTarget's snapshots are asked for again, in case the rule is pointed back before its streams move.
+func (l *branchWorkerEventLoop) leaveOutUnwatchedNamespaces(pendingWrite *PendingWrite) bool {
+	target := pendingWrite.Target()
+	kept := make([]Event, 0, len(pendingWrite.Events))
+	for _, event := range pendingWrite.Events {
+		if target.Namespaces.admits(event.Identifier.Namespace) {
+			kept = append(kept, event)
+			continue
+		}
+		l.recordWriteDropped(writeDropNamespaceNotWatched)
+	}
+	left := len(pendingWrite.Events) - len(kept)
+	if left == 0 {
+		return false
+	}
+	l.w.Log.Info("Not writing edits of a namespace the GitTarget's WatchRules no longer watch",
+		"gitTarget", target.Namespace+"/"+target.Name, "events", left, "kept", len(kept),
+		"watched", target.Namespaces.declaredNamespace())
+	pendingWrite.Events, pendingWrite.ByteSize = kept, l.w.estimateEventsSize(kept)
+	l.rerequestSnapshot(itypes.NewResourceReference(target.Name, target.Namespace))
+	return true
 }
 
 // saveHeldBack returns why a save of a target cannot report success yet, or nil. A live edit waits

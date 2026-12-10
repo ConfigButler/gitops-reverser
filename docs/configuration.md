@@ -2764,7 +2764,8 @@ only when an item watches it, or when no `WatchRule` points at the target yet. I
 **Pointing the only rule at another namespace re-points the folder.** One namespace still reaches it,
 so nothing is refused: the documents, which name no namespace, now stand for the objects of the new
 namespace. Those objects are written over them, and `spec.prune.mode` decides what happens to
-documents without a live object there. To keep both, give the new namespace a `GitTarget` and folder
+documents without a live object there. Edits of the old namespace that are not committed yet are
+dropped, and a save that holds one fails. To keep both, give the new namespace a `GitTarget` and folder
 of its own.
 
 Inference is never fenced this way. A folder that is truly multi-namespace and namespace-free is

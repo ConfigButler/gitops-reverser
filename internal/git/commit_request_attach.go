@@ -22,9 +22,10 @@ var ErrResyncSuperseded = errors.New("resync superseded by a newer request for t
 
 // ErrResyncDiscarded replies to a resync whose snapshot the worker did not use: it was collected
 // while Git was ahead of the cluster, or across an apply, so an apply was about to make it stale
-// (docs/design/applier-echoes.md, F3). It is NOT a failure: the worker asks for a fresh snapshot of
-// the GitTarget once Git is no longer ahead.
-var ErrResyncDiscarded = errors.New("resync snapshot discarded: an apply made it stale; a fresh one is requested")
+// (docs/design/applier-echoes.md, F3), or it holds objects of a namespace the GitTarget's WatchRules
+// stopped watching. It is NOT a failure: the worker asks for a fresh snapshot of the GitTarget once Git
+// is no longer ahead.
+var ErrResyncDiscarded = errors.New("resync snapshot discarded as stale; a fresh one is requested")
 
 // ErrResyncDeferred replies to a resync the worker could not apply yet because the remote could not
 // be reached, or the parent branch a new write branch is created from is missing. It is NOT lost:

@@ -82,3 +82,15 @@ func (p namespacePolicy) declaredNamespace() string {
 	}
 	return p.SourceNamespaces[0]
 }
+
+// admits reports whether an object of namespace may be written under this policy. Only a folder with one
+// declaredNamespace refuses any: its documents name no namespace, so an object of another one would be
+// written as if it were of that one, beside or over the document of the real one. A cluster-scoped
+// object has no namespace and is always admitted.
+//
+// It is asked where a write meets the policy, because the two are read at different times: an edit or a
+// snapshot can wait here while the WatchRule that brought it is pointed at another namespace.
+func (p namespacePolicy) admits(namespace string) bool {
+	declared := p.declaredNamespace()
+	return declared == "" || namespace == "" || namespace == declared
+}

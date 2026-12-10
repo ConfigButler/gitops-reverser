@@ -50,6 +50,7 @@ const (
 	snapshotAcrossApply    = "collected across an apply"
 	snapshotAheadOnArrival = "arrived while Git is ahead of the cluster"
 	snapshotForeignFetch   = "its fetch found a commit the cluster does not run yet"
+	snapshotNotWatched     = "it holds objects of a namespace the GitTarget's WatchRules no longer watch"
 )
 
 // ApplyState reports where this worker's appliers stand, for the watch side to read when a
@@ -151,16 +152,21 @@ func (l *branchWorkerEventLoop) discardSnapshot(req *ResyncRequest, reason strin
 		"gitTarget", key, "scope", req.Scope.String(), "reason", reason)
 	req.reply(ResyncResult{Err: fmt.Errorf("%w: %s", ErrResyncDiscarded, reason)})
 	l.recordStaleSnapshot(staleSnapshotDiscarded)
-	if l.snapshotRerequests == nil {
-		l.snapshotRerequests = map[string]itypes.ResourceReference{}
-	}
-	l.snapshotRerequests[key] = itypes.NewResourceReference(req.GitTargetName, req.GitTargetNamespace)
+	l.rerequestSnapshot(itypes.NewResourceReference(req.GitTargetName, req.GitTargetNamespace))
 	if l.snapshotHeldSince == nil {
 		l.snapshotHeldSince = map[string]time.Time{}
 	}
 	if _, held := l.snapshotHeldSince[key]; !held {
 		l.snapshotHeldSince[key] = l.w.now()
 	}
+}
+
+// rerequestSnapshot notes a GitTarget whose snapshots are asked for again (rerequestSnapshots).
+func (l *branchWorkerEventLoop) rerequestSnapshot(target itypes.ResourceReference) {
+	if l.snapshotRerequests == nil {
+		l.snapshotRerequests = map[string]itypes.ResourceReference{}
+	}
+	l.snapshotRerequests[target.String()] = target
 }
 
 // heldForTheLimit reports whether a GitTarget's snapshots have been held for snapshotHoldLimit: its

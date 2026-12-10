@@ -1479,7 +1479,9 @@ that is still replaying closes live writes for all of them. `RenderMatchesLive` 
   target's collections that measures them clean does.
 
 Every dropped write is counted in `git_writes_dropped_total{reason}` (`render_fidelity_pending` for
-a hold that gave up, `render_fidelity_diverged` for a divergence). Nothing replays a dropped write.
+a hold that gave up, `render_fidelity_diverged` for a divergence, `namespace_not_watched` for an edit
+of a namespace that a folder with `serializeNamespace: false` stopped mirroring while the edit waited).
+Nothing replays a dropped write.
 
 ***
 
