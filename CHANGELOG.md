@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.62.0](https://github.com/ConfigButler/gitops-reverser/compare/v0.61.1...v0.62.0) (2026-12-10)
+
+
+### ⚠ BREAKING CHANGES
+
+* CommitRequest.status.commit is status.lastCommit.hash, and status.author.name, status.author.email and status.gitTargetUID are gone. A source cluster that serves CommitRequests needs this release's commitrequest-crd.yaml, schema revision 7.
+
+### Features
+
+* describe the last commit in status, and stop trusting a CommitRequest's status ([#544](https://github.com/ConfigButler/gitops-reverser/issues/544)) ([139c1d4](https://github.com/ConfigButler/gitops-reverser/commit/139c1d4c8c3e6117a2d04b187f9d81b280496037))
+* leave Flux's catch-up apply off by default, and fix three small gitops-api asks ([#546](https://github.com/ConfigButler/gitops-reverser/issues/546)) ([333a2fd](https://github.com/ConfigButler/gitops-reverser/commit/333a2fda83ff8aad3a420099f4c133161e287692))
+
 ## [0.61.1](https://github.com/ConfigButler/gitops-reverser/compare/v0.61.0...v0.61.1) (2026-12-10)
 
 
