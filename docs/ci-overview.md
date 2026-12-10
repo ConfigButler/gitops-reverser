@@ -23,7 +23,7 @@ so local and CI results cannot drift apart.
 | Hygiene | [mutation-lab.yml](../.github/workflows/mutation-lab.yml) | nightly + manual | `GITHUB_TOKEN` (read) | none | The mutation-capture lab on its own cluster, compared to its committed corpus ([design](design/mutation-capture-lab-own-cluster.md)) |
 | Hygiene | [cache-cleanup.yml](../.github/workflows/cache-cleanup.yml) | weekly + manual | `GITHUB_TOKEN` | `actions` (cache entries) | Delete the image builds' BuildKit cache blobs created more than 30 days ago, so a blob GitHub lost cannot fail every image build until someone deletes it by hand |
 
-Three properties are worth calling out:
+These properties are worth calling out:
 
 - **One copy of the validation pipeline.** `ci.yml` runs directly for PRs and is invoked
   by `release.yml` as a [reusable workflow](https://docs.github.com/en/actions/using-workflows/reusing-workflows)
@@ -49,11 +49,17 @@ Three properties are worth calling out:
   Same guarantee, correct changelog.
 - **The release PR is refreshed without waiting for CI.** On every other push,
   [release-pr.yml](../.github/workflows/release-pr.yml) runs the PR pass at once, so the PR
-  lists a merged change minutes after the merge instead of after `release.yml`'s CI. This does
-  not weaken the guarantee above: the release is still cut only after CI passes on the commit
-  that merges the release PR, and that commit holds every change the release contains. The
-  pass is skipped while a draft release exists. release-please aborts on its own while a merged
+  lists a merged change minutes after the merge instead of after `release.yml`'s CI. The pass
+  is skipped while a draft release exists. release-please aborts on its own while a merged
   release PR is untagged.
+- **A run releases only the version its own commit carries.** The release PR can merge while an
+  earlier push's run is still in CI. release-please asks GitHub for a merged, untagged release
+  PR and ignores which commit the run is for, so on its own it would let that earlier run
+  publish artifacts built before the version bump. The `release-please` job therefore reads the
+  version from its own checkout: if that version already has a tag, the run releases nothing and
+  the run queued behind it cuts the release. Before the cut,
+  [verify-bundle.sh](../hack/release/verify-bundle.sh) also checks that the chart and
+  `install.yaml` carry that version. CI runs the same script on every commit.
 
 ## How fork PRs work
 

@@ -3,8 +3,11 @@
 #
 # This is safe to run before the tests because it only rewrites the release PR. Nothing is
 # tagged or published here (skip-github-release). A release is still cut only by release.yml,
-# after CI has passed on the commit that merges the release PR, and that commit's tree holds
-# every change the release contains.
+# after CI has passed.
+#
+# It does make the release PR mergeable while release.yml is still testing the push before it.
+# release-please alone would then cut the release from that older run, so release.yml checks
+# that its own commit carries the unreleased version before it cuts anything.
 #
 # It is a workflow of its own because release.yml's workflow-level concurrency group queues a
 # whole run behind the run before it: a job there would wait just as long.

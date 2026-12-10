@@ -452,6 +452,16 @@ jobs:
               mv gitops-reverser-*.tgz gitops-reverser.tgz
             '
 
+      # release.yml refuses to release a bundle that fails this, so find out here. The second
+      # half proves the check can fail: a version the bundle does not have must be refused.
+      - name: Verify the bundle carries this commit's version
+        run: |
+          hack/release/verify-bundle.sh "$(jq -er '."."' .release-please-manifest.json)" .
+          if hack/release/verify-bundle.sh 0.0.0-not-this-version . >/dev/null 2>&1; then
+            echo "verify-bundle.sh accepted a version the bundle does not have" >&2
+            exit 1
+          fi
+
       - name: Upload release bundle artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -53,8 +53,53 @@ jobs:
       tag_name: ${{ steps.release.outputs.tag_name }}
       version: ${{ steps.release.outputs.version }}
     steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # release-please asks GitHub for a merged, untagged release PR; it does not look at the
+      # commit this run was started for. The release PR can merge while an earlier push's run is
+      # still in CI, and that run would then cut the release from artifacts built before the
+      # version bump (this broke 0.57.0, 0.58.0 and 0.61.0 to 0.62.0). So ask this commit instead:
+      # when the version it carries is already released, it has nothing to release. The run of the
+      # release PR's own merge commit, queued behind this one, cuts the release.
+      - name: Check whether this commit carries an unreleased version
+        id: commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -o pipefail
+          version="$(jq -er '."."' .release-please-manifest.json)"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          # matching-refs matches by prefix and returns an empty list when nothing matches, so a
+          # missing tag is an answer and an API error still fails the step.
+          tagged="$(gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/v${version}" \
+            | jq --arg ref "refs/tags/v${version}" 'any(.[]; .ref == $ref)')"
+          if [[ "${tagged}" == "true" ]]; then
+            echo "::notice::v${version} is already released, so this commit releases nothing."
+            echo "unreleased=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "unreleased=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Before the cut, so that a bundle with the wrong version leaves no draft release behind.
+      - name: Download tested release bundle artifact
+        if: steps.commit.outputs.unreleased == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-bundle
+          path: release-bundle
+
+      - name: Verify the bundle carries the version to release
+        if: steps.commit.outputs.unreleased == 'true'
+        env:
+          VERSION: ${{ steps.commit.outputs.version }}
+        run: hack/release/verify-bundle.sh "${VERSION}" release-bundle
+
       - name: Run release-please
         id: release
+        if: steps.commit.outputs.unreleased == 'true'
         uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -70,6 +115,18 @@ jobs:
           # PR *after* publish-release makes the release visible; release-pr.yml
           # refreshes it on every other push, without waiting for CI.
           skip-github-pull-request: true
+
+      # The last gate before anything is published: every publish job needs this job to succeed.
+      - name: Verify release-please cut the version this commit carries
+        if: steps.release.outputs.release_created == 'true'
+        env:
+          CUT: ${{ steps.release.outputs.version }}
+          VERSION: ${{ steps.commit.outputs.version }}
+        run: |
+          if [[ "${CUT}" != "${VERSION}" ]]; then
+            echo "release-please cut ${CUT}, but this run built ${VERSION}; publishing nothing" >&2
+            exit 1
+          fi
 
   # Merge the per-arch release-grade digests — already built and pushed by the
   # `ci` run of *this* workflow (see build-release-* in ci.yml) — into one
