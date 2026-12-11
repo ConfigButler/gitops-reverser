@@ -8,6 +8,8 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -73,7 +75,11 @@ func readSlowObject(g Gomega, raw string) slowObject {
 		Data map[string]string `json:"data"`
 	}
 	g.Expect(yaml.Unmarshal([]byte(raw), &cm)).To(Succeed())
-	return slowObject{Data: cm.Data, Team: cm.Metadata.Annotations[slowAnnotation]}
+	team, kept := cm.Metadata.Annotations[slowAnnotation]
+	if kept && team == "" {
+		team = "(kept, empty)" // a removal must remove the key, not only its value
+	}
+	return slowObject{Data: cm.Data, Team: team}
 }
 
 // slowStates are the ConfigMaps names as main holds them, and as the cluster does, by name.
@@ -99,9 +105,11 @@ func (r *echoRun) slowLive(g Gomega, name string) slowObject {
 	return readSlowObject(g, raw)
 }
 
-// pushFilesFromOutside writes files, by path, and pushes them in one commit the way another writer would.
-func pushFilesFromOutside(repo *RepoArtifacts, files map[string]string, message string) {
+// pushFilesFromOutside writes files, by path, and pushes them in one commit the way another writer would. It
+// returns the commit that holds them on main.
+func pushFilesFromOutside(repo *RepoArtifacts, files map[string]string, message string) string {
 	GinkgoHelper()
+	var pushed string
 	Eventually(func() error {
 		for _, args := range [][]string{
 			{"fetch", "origin", "main"}, {"checkout", "-B", "main", "origin/main"}, {"reset", "--hard", "origin/main"},
@@ -110,53 +118,83 @@ func pushFilesFromOutside(repo *RepoArtifacts, files map[string]string, message 
 				return fmt.Errorf("git %v: %w: %s", args, err, out)
 			}
 		}
-		for path, content := range files {
-			full := filepath.Join(repo.CheckoutDir, path)
-			if err := os.MkdirAll(filepath.Dir(full), 0o750); err != nil {
-				return err
-			}
-			if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
-				return err
-			}
+		if err := stageFiles(repo.CheckoutDir, files); err != nil {
+			return err
 		}
-		for _, args := range [][]string{{"add", "-A"}, {"commit", "-m", message}, {"push", "origin", "HEAD:main"}} {
+		if _, err := gitRun(repo.CheckoutDir, "diff", "--cached", "--quiet"); err == nil {
+			// main holds them already: an earlier push landed although git reported it failed.
+			pushed, err = gitRun(repo.CheckoutDir, "rev-parse", "HEAD")
+			return err
+		}
+		for _, args := range [][]string{{"commit", "-m", message}, {"push", "origin", "HEAD:main"}} {
 			if out, err := gitRun(repo.CheckoutDir, args...); err != nil {
 				return fmt.Errorf("git %v: %w: %s", args, err, out)
 			}
 		}
-		return nil
+		var err error
+		pushed, err = gitRun(repo.CheckoutDir, "rev-parse", "HEAD")
+		return err
 	}, seedPushTimeout, seedPushInterval).Should(Succeed(), "the outside writer kept losing the push race")
+	return strings.TrimSpace(pushed)
 }
 
-// applyDone waits until the applier has no apply running, and returns the operation that ended last.
-func (r *echoRun) applyDone() claimOperation {
+// stageFiles writes files, by path, into the checkout dir and stages them, and only them.
+func stageFiles(dir string, files map[string]string) error {
+	for path, content := range files {
+		full := filepath.Join(dir, path)
+		if err := os.MkdirAll(filepath.Dir(full), 0o750); err != nil {
+			return err
+		}
+		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+			return err
+		}
+	}
+	_, err := gitRun(dir, append([]string{"add", "--"}, slices.Sorted(maps.Keys(files))...)...)
+	return err
+}
+
+// appliesPush reports whether an operation applies a commit that holds pushed: the worker can ask for a
+// tip on top of it.
+func (r *echoRun) appliesPush(g Gomega, operation claimOperation, pushed string) bool {
+	if operation.Commit == "" {
+		return false
+	}
+	_, err := gitRun(r.repo.CheckoutDir, "fetch", "origin", "main")
+	g.Expect(err).NotTo(HaveOccurred())
+	_, err = gitRun(r.repo.CheckoutDir, "merge-base", "--is-ancestor", pushed, operation.Commit)
+	return err == nil
+}
+
+// pushApplied waits until an apply of a commit that holds pushed has succeeded. Another apply, such as a
+// Repair that started just before the push, does not count.
+func (r *echoRun) pushApplied(pushed string) {
 	GinkgoHelper()
-	var last claimOperation
 	Eventually(func(g Gomega) {
-		last = r.applier.operation(g)
-		g.Expect(last.Phase).To(Equal("Succeeded"), "the apply of %s for %s", last.Commit, last.Reason)
+		operation := r.applier.operation(g)
+		g.Expect(r.appliesPush(g, operation, pushed)).To(BeTrue(), "an apply of %s, not %s", pushed, operation.Commit)
+		g.Expect(operation.Phase).To(Equal("Succeeded"))
 	}, slowApplyBudget, time.Second).Should(Succeed())
-	return last
 }
 
-// applyAsked waits until another apply is asked for than the one of token.
-func (r *echoRun) applyAsked(token string) {
+// pushAsked waits until an apply of a commit that holds pushed is asked for.
+func (r *echoRun) pushAsked(pushed string) {
 	GinkgoHelper()
 	Eventually(func(g Gomega) {
-		g.Expect(r.applier.operation(g).Token).NotTo(Equal(token), "the apply is asked for")
+		g.Expect(r.appliesPush(g, r.applier.operation(g), pushed)).To(BeTrue(), "the apply is asked for")
 	}, echoApplyBudget, 250*time.Millisecond).Should(Succeed())
 }
 
-// foreignCommitApplies are how many applies for a Git-side push the claim completed, and the seconds they
-// took together.
+// foreignCommitApplies are how many applies for a Git-side push the claim completed, and how many of
+// those took at most slowApplyAtLeast.
 func foreignCommitApplies(g Gomega, namespace, claim string) (float64, float64) {
-	read := func(series string) float64 {
-		v, err := queryPrometheus(fmt.Sprintf(`sum(%s{claim_namespace=%q,`+
-			`claim_name=%q,reason="ForeignCommit"}) or vector(0)`, series, namespace, claim))
+	read := func(series, le string) float64 {
+		v, err := queryPrometheus(fmt.Sprintf(`sum(%s{claim_namespace=%q,claim_name=%q,reason="ForeignCommit"%s})`+
+			` or vector(0)`, series, namespace, claim, le))
 		g.Expect(err).NotTo(HaveOccurred())
 		return v
 	}
-	return read("gitopsreverser_apply_duration_seconds_count"), read("gitopsreverser_apply_duration_seconds_sum")
+	return read("gitopsreverser_apply_duration_seconds_count", ""),
+		read("gitopsreverser_apply_duration_seconds_bucket", fmt.Sprintf(`,le="%g"`, slowApplyAtLeast.Seconds()))
 }
 
 // editsDuringASlowApply makes every edit a person makes during one slow apply, and expects each in Git and
@@ -185,26 +223,28 @@ func (r *echoRun) editsDuringASlowApply(claim string) {
 	}
 
 	By("pushing the folder from the Git side, and letting Flux apply it once")
-	token := r.applier.operation(Default).Token
+	countAtStart, _ := foreignCommitApplies(Default, r.testNs, claim)
 	files := fillers("f0")
 	for name, object := range start {
 		files[r.cmFile(name)] = slowManifest(r.testNs, name, object, true)
 	}
-	pushFilesFromOutside(r.repo, files, "e2e: a folder that takes Flux a while")
-	r.applyAsked(token)
+	r.pushApplied(pushFilesFromOutside(r.repo, files, "e2e: a folder that takes Flux a while"))
 	Eventually(func(g Gomega) {
 		inGit, live := r.slowStates(g, names)
 		g.Expect(live).To(Equal(start))
 		g.Expect(inGit).To(Equal(start))
 	}, slowApplyBudget, 2*time.Second).Should(Succeed())
-	token = r.applyDone().Token
-	countBefore, sumBefore := foreignCommitApplies(Default, r.testNs, claim)
+	// The baseline holds this apply once Prometheus has it: else it is counted with the two below.
+	var countBefore, fastBefore float64
+	Eventually(func(g Gomega) {
+		countBefore, fastBefore = foreignCommitApplies(g, r.testNs, claim)
+		g.Expect(countBefore).To(BeNumerically(">", countAtStart))
+	}, time.Minute, 2*time.Second).Should(Succeed())
 
 	By("pushing a change to the fillers and to early-removed, and editing the late objects while Flux checks")
 	files = fillers("f1")
 	files[r.cmFile("early-removed")] = slowManifest(r.testNs, "early-removed", team("v1"), true)
-	pushFilesFromOutside(r.repo, files, "e2e: change what Flux writes first")
-	r.applyAsked(token)
+	r.pushAsked(pushFilesFromOutside(r.repo, files, "e2e: change what Flux writes first"))
 	edited := time.Now()
 	r.editThroughAPI("late-changed", "v-edit")
 	_, err := r.liveKubectl("annotate", "configmap", "late-removed", slowAnnotation+"-")
@@ -248,16 +288,13 @@ func (r *echoRun) editsDuringASlowApply(claim string) {
 	Eventually(everywhere, slowApplyBudget, 2*time.Second).Should(Succeed())
 
 	By("pushing another Git-side change, whose apply must bring nothing back")
-	token = r.applyDone().Token
-	pushFilesFromOutside(r.repo, fillers("f2"), "e2e: one more change from the Git side")
-	r.applyAsked(token)
-	r.applyDone()
+	r.pushApplied(pushFilesFromOutside(r.repo, fillers("f2"), "e2e: one more change from the Git side"))
 	Eventually(everywhere, slowApplyBudget, 2*time.Second).Should(Succeed())
 
 	By("checking that the applies were slow: without it, nothing above was tested")
 	Eventually(func(g Gomega) {
-		count, sum := foreignCommitApplies(g, r.testNs, claim)
+		count, fast := foreignCommitApplies(g, r.testNs, claim)
 		g.Expect(count - countBefore).To(BeNumerically(">=", 2)) // the two pushes above
-		g.Expect((sum - sumBefore) / (count - countBefore)).To(BeNumerically(">=", slowApplyAtLeast.Seconds()))
+		g.Expect(fast).To(Equal(fastBefore), "neither apply took less than %s", slowApplyAtLeast)
 	}, time.Minute, 2*time.Second).Should(Succeed())
 }

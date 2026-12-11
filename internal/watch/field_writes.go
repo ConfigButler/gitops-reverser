@@ -27,6 +27,10 @@ type fieldWrite struct {
 // the fields out of the entries that held them, and drops an entry left empty. So the entries that
 // differ between a version and the next name who made the next one, and no difference names a removal.
 // One version alone cannot tell that: its latest entry is the last write that set something.
+//
+// The one write this misreads is a manager writing again within the second of its own entry: the time
+// is the same, so the entry did not move. For the applier that takes two of its writes to one object
+// in one second, with an edit between them. An apply writes each object once.
 type fieldWrites []fieldWrite
 
 // fieldWritesOf reads the entries of one version of an object. Status entries are left out, as in
