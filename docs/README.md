@@ -5,7 +5,8 @@ These pages are organized by what you want to do. If you are new, read the
 [product overview](../README.md) first, then follow **Get started** from the top.
 
 Not sure this is the right tool? [Alternatives](alternatives.md) compares nearby tools and says when
-another approach fits better.
+another approach fits better, and [what GitOps Reverser does not do](what-we-do-not-do.md) lists what
+was left out on purpose.
 
 ## Who uses GitOps Reverser
 

@@ -36,6 +36,7 @@ docs/facts/kubernetes-watch-options.md
 docs/spec/watch-event-ordering-and-attribution-grace.md
 docs/bi-directional.md
 docs/README.md
+docs/what-we-do-not-do.md
 docs/github-setup-guide.md
 docs/attribution-setup-guide.md
 docs/kcp-workspaces.md

@@ -187,7 +187,8 @@ It is pre-1.0: the CRDs are `v1alpha3`, so the configuration surface can change 
   and end-to-end on `k3s`. Other versions may work but are not in the matrix.
 
 The road to 1.0 is in [docs/TODO.md](docs/TODO.md), and longer-range directions in
-[docs/future/](docs/future/).
+[docs/future/](docs/future/). What is left out on purpose, and what to do instead, is in
+[what GitOps Reverser does not do](docs/what-we-do-not-do.md).
 
 ## Rather have it managed?
 
