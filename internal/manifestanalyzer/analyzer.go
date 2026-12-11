@@ -306,6 +306,14 @@ func collectFiles(fsys fs.FS) FolderScan { return collectFilesIgnoring(fsys, nil
 // and the live writer's scan apply the foreign-content and ignore rules identically. An ignored
 // entry — file, symlink, or whole subtree — is never read.
 func collectFilesIgnoring(fsys fs.FS, ignored []string) FolderScan {
+	scan := walkFolder(fsys, ignored)
+	attachInputsFS(&scan, fsys)
+	return scan
+}
+
+// walkFolder is the walk of collectFilesIgnoring, before the generator inputs are told apart from the
+// rest (attachInputsFS): what a build outside fsys needs of the folder is not in the walk.
+func walkFolder(fsys fs.FS, ignored []string) FolderScan {
 	ignore, ignoreIssues := ParseIgnorePatterns(ignored)
 	charts := findChartsFS(fsys)
 	scan := FolderScan{Ignore: ignore, IgnoreIssues: ignoreIssues, RootChart: charts.RootChart()}
@@ -362,7 +370,6 @@ func collectFilesIgnoring(fsys fs.FS, ignored []string) FolderScan {
 	sort.Strings(scan.NonYAML)
 	sort.Strings(scan.Obsolete)
 	sort.Slice(scan.Foreign, func(i, j int) bool { return scan.Foreign[i].Path < scan.Foreign[j].Path })
-	attachInputsFS(&scan, fsys)
 	return scan
 }
 

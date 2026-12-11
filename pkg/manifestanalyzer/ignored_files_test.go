@@ -148,3 +148,96 @@ func TestScanRepo_ALineThatHidesEveryManifestRefusesTheFolder(t *testing.T) {
 	assert.Equal(t, "spec.ignoredFiles", web.RefusalReasons[0].Path)
 	assert.Equal(t, manifestanalyzer.ActorPlatformOperator, web.RefusalReasons[0].Actor)
 }
+
+// A default pattern leaves Markdown out, and a team's line takes it back: the overlay is then refused for
+// it, as the operator refuses it, and the base's stays no business of the overlay.
+func TestScanRepo_AnOverlaysLineTakesBackADefaultPattern(t *testing.T) {
+	t.Parallel()
+	files := map[string]string{
+		"base/kustomization.yaml":          "resources: [settings.yaml]\n",
+		"base/settings.yaml":               settingsYAML,
+		"base/notes.md":                    "x",
+		"overlays/prod/kustomization.yaml": "resources: [../../base]\n",
+		"overlays/prod/notes.md":           "x",
+	}
+	assert.True(t, scanTree(t, files)["overlays/prod"].AcceptedByOperator)
+	prod := scanTree(t, files, manifestanalyzer.WithIgnoredFiles("!notes.md"))["overlays/prod"]
+	require.Len(t, prod.RefusalReasons, 1)
+	assert.Equal(t, manifestanalyzer.IssueForeignFile, prod.RefusalReasons[0].Code)
+	assert.Equal(t, "overlays/prod/notes.md", prod.RefusalReasons[0].Path)
+}
+
+// Both generators read files a pattern leaves out: the overlay's one beside its base, and the base's one
+// inside the overlay. Neither is a stray file.
+func TestScanRepo_AGeneratorInputAcrossAnOverlaysBorderIsNotForeign(t *testing.T) {
+	t.Parallel()
+	const stable = "generatorOptions:\n  disableNameSuffixHash: true\n"
+	files := map[string]string{
+		"base/kustomization.yaml": stable + "resources: [settings.yaml]\nconfigMapGenerator:\n- name: guide\n" +
+			"  files: [../overlays/prod/guide.txt]\n",
+		"base/settings.yaml": settingsYAML,
+		"base/app.env":       "COLOR=blue\n",
+		"overlays/prod/kustomization.yaml": stable + "resources: [../../base]\nconfigMapGenerator:\n- name: app\n" +
+			"  envs: [../../base/app.env]\n",
+		"overlays/prod/guide.txt": "x",
+	}
+	for _, lines := range [][]string{nil, {"*.txt", "*.env"}} {
+		prod := scanTree(t, files, manifestanalyzer.WithIgnoredFiles(lines...))["overlays/prod"]
+		assert.True(t, prod.AcceptedByOperator, "%v: %v", lines, prod.RefusalReasons)
+	}
+}
+
+// An example folder of an overlay has a build of its own, whose input is too large to read. A line over
+// the folder leaves the build out, and its input with it.
+func TestScanRepo_AnIgnoredBuildsInputIsIgnoredToo(t *testing.T) {
+	t.Parallel()
+	files := map[string]string{
+		"base/kustomization.yaml":          "resources: [settings.yaml]\n",
+		"base/settings.yaml":               settingsYAML,
+		"overlays/prod/kustomization.yaml": "resources: [../../base]\n",
+		"overlays/prod/examples/kustomization.yaml": "configMapGenerator:\n- name: guide\n" +
+			"  files: [guide.md]\n",
+		"overlays/prod/examples/guide.md": strings.Repeat("x", 2<<20),
+	}
+	assert.False(t, scanTree(t, files)["overlays/prod"].AcceptedByOperator)
+	prod := scanTree(t, files, manifestanalyzer.WithIgnoredFiles("/examples/"))["overlays/prod"]
+	assert.True(t, prod.AcceptedByOperator, "%v", prod.RefusalReasons)
+}
+
+// An operator file is never ignored, but a link under its name is no operator file: a line clears it, in
+// an overlay as in any folder.
+func TestScanRepo_ALineClearsALinkNamedAsAnOperatorFile(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	for p, content := range map[string]string{
+		"base/kustomization.yaml": "resources: [settings.yaml]\n", "base/settings.yaml": settingsYAML,
+		"overlays/prod/kustomization.yaml": "resources: [../../base]\n",
+	} {
+		full := filepath.Join(root, filepath.FromSlash(p))
+		require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o755))
+		require.NoError(t, os.WriteFile(full, []byte(content), 0o600))
+	}
+	require.NoError(t, os.Symlink("../../base/settings.yaml", filepath.Join(root, "overlays/prod/.sops.yaml")))
+	for _, tc := range []struct {
+		lines    []string
+		accepted bool
+	}{{nil, false}, {[]string{"/.sops.yaml"}, true}} {
+		report, err := manifestanalyzer.ScanRepo(t.Context(), root, manifestanalyzer.WithIgnoredFiles(tc.lines...))
+		require.NoError(t, err)
+		for _, c := range report.Status.Candidates {
+			if c.Path == "overlays/prod" {
+				assert.Equal(t, tc.accepted, c.AcceptedByOperator, "%v: %v", tc.lines, c.RefusalReasons)
+			}
+		}
+	}
+}
+
+// One line per topmost folder, also when a sibling's name sorts between a folder and what is in it.
+func TestScanRepo_AFolderInASuggestedFolderGetsNoLine(t *testing.T) {
+	t.Parallel()
+	files := map[string]string{"apps/web/settings.yaml": settingsYAML}
+	for _, dir := range []string{"a", "a-other", "a/sub"} {
+		files["apps/web/"+dir+"/one.png"], files["apps/web/"+dir+"/two.png"] = "png", "png"
+	}
+	assert.Equal(t, []string{"/a-other/", "/a/"}, linesOf(scanTree(t, files)["apps/web"]))
+}

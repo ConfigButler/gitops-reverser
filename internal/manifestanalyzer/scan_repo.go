@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 
@@ -649,52 +650,73 @@ func (g candidateGate) builds(base, dir string, ignore *IgnoreMatcher) Builds {
 // files enter the scope, never a whole base directory, so parked YAML a base does not reference
 // can never refuse the overlay.
 //
+// The overlay's own folder is walked again with its lines: the repository's scan was made without them,
+// and has no entry for a file a default pattern ignored and a line takes back.
+//
 // The scoped store keeps repo-relative paths, so `../../base` resolves exactly as kustomize
 // resolves it, and it renders through the graph's builds as the writer does. This is folder
 // adoption only; the write half is out of scope for a read-only report.
 func (g candidateGate) overlay(ctx context.Context, rootDir string, reads, ignored []string) Acceptance {
-	_, ignoreIssues := ParseIgnorePatterns(ignored)
-	ignore := ignoreOf(ignored, rootDir, g.graph)
-	scan := g.scan
-	read := make(map[string]struct{}, len(reads))
+	sub, err := fs.Sub(g.fsys, rootDir)
+	if err != nil {
+		return unreadableFolder(rootDir, err)
+	}
+	scoped := walkFolder(sub, ignored).under(rootDir)
+	outside := map[string]struct{}{}
 	for _, f := range reads {
-		read[f] = struct{}{}
+		if !pathWithin(f, rootDir) {
+			outside[f] = struct{}{}
+		}
 	}
-	own := func(p string) bool {
-		rel, inside := relativeWithin(p, rootDir)
-		return inside && LeftOut(rel, ignore) == ""
-	}
-	inScope := func(p string) bool {
-		_, ok := read[p]
-		return (ok && !pathWithin(p, rootDir)) || own(p)
-	}
-	scoped := FolderScan{IgnoreIssues: ignoreIssues}
-	for _, f := range scan.YAMLFiles {
-		if inScope(f.Path) {
+	for _, f := range g.scan.YAMLFiles {
+		if _, ok := outside[f.Path]; ok {
 			scoped.YAMLFiles = append(scoped.YAMLFiles, f)
 		}
 	}
-	// Only the overlay's OWN non-YAML/foreign content bears on its acceptance; a base's loose
-	// files are never read (the render scope pulls in read files only), just as at runtime.
-	for _, p := range scan.NonYAML {
-		if own(p) {
-			scoped.NonYAML = append(scoped.NonYAML, p)
-		}
-	}
-	for _, fe := range scan.Foreign {
-		if own(fe.Path) {
-			scoped.Foreign = append(scoped.Foreign, fe)
-		}
-	}
-	// A generator's inputs, the overlay's own or a base's, are what the build reads to generate
-	// its ConfigMaps and Secrets.
-	for _, f := range scan.InputFiles {
-		if inScope(f.Path) {
+	for _, f := range g.scan.InputFiles {
+		if _, ok := outside[f.Path]; ok {
 			scoped.InputFiles = append(scoped.InputFiles, f)
 		}
 	}
-	store := buildStore(ctx, scoped, nil, WriterAllowlist(), WithBuilds(g.builds("", rootDir, ignore)))
-	return Accept(store, AcceptancePolicy{Allowlist: WriterAllowlist()})
+	// Over the whole scope: a base outside the folder can read a generator input inside it.
+	attachInputsFS(&scoped, g.fsys)
+	// Only the overlay's OWN foreign content bears on its acceptance, just as at runtime.
+	scoped.Foreign = slices.DeleteFunc(scoped.Foreign, func(f ForeignEntry) bool {
+		return !pathWithin(f.Path, rootDir)
+	})
+	builds := g.builds("", rootDir, ignoreOf(ignored, rootDir, g.graph))
+	return Accept(buildStore(ctx, scoped, nil, WriterAllowlist(), WithBuilds(builds)),
+		AcceptancePolicy{Allowlist: WriterAllowlist()})
+}
+
+// under is the walk of the folder at dir with its paths from the repository root. Its matcher stays
+// behind: the lines are relative to the folder.
+func (s FolderScan) under(dir string) FolderScan {
+	out := FolderScan{RootChart: s.RootChart, IgnoreIssues: s.IgnoreIssues}
+	for _, f := range s.YAMLFiles {
+		f.Path = repoPath(dir, f.Path)
+		out.YAMLFiles = append(out.YAMLFiles, f)
+	}
+	for _, p := range s.NonYAML {
+		out.NonYAML = append(out.NonYAML, repoPath(dir, p))
+	}
+	for _, f := range s.Foreign {
+		f.Path = repoPath(dir, f.Path)
+		out.Foreign = append(out.Foreign, f)
+	}
+	for _, d := range s.Diagnostics {
+		d.Path = repoPath(dir, d.Path)
+		out.Diagnostics = append(out.Diagnostics, d)
+	}
+	return out
+}
+
+// unreadableFolder refuses a folder that cannot be opened.
+func unreadableFolder(dir string, err error) Acceptance {
+	return Acceptance{Issues: []AcceptanceIssue{{
+		Kind: IssueForeignFile, Path: dir, Message: err.Error(),
+		Solvable: true, Actor: ActorRepositoryAuthor,
+	}}}
 }
 
 // selfContained runs the structure-only adoption gate over the candidate subtree —
@@ -705,10 +727,7 @@ func (g candidateGate) overlay(ctx context.Context, rootDir string, reads, ignor
 func (g candidateGate) selfContained(ctx context.Context, dir string, ignored []string) Acceptance {
 	sub, err := fs.Sub(g.fsys, dir)
 	if err != nil {
-		return Acceptance{Issues: []AcceptanceIssue{{
-			Kind: IssueForeignFile, Path: dir, Message: err.Error(),
-			Solvable: true, Actor: ActorRepositoryAuthor,
-		}}}
+		return unreadableFolder(dir, err)
 	}
 	scan := collectFilesIgnoring(sub, ignored)
 	store := buildStore(ctx, scan, nil, WriterAllowlist(), WithBuilds(g.builds(dir, dir, scan.Ignore)))

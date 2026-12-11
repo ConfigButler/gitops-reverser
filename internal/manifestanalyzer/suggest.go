@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -132,7 +133,7 @@ func wholeFolders(files []FolderFile, reasons map[string]string) []string {
 	}
 	var top []string
 	for _, dir := range sortedKeysOf(candidates) {
-		if len(top) > 0 && pathWithin(dir, top[len(top)-1]) {
+		if slices.ContainsFunc(top, func(above string) bool { return pathWithin(dir, above) }) {
 			continue
 		}
 		if folderQualifies(dir, files, reasons) {
@@ -249,11 +250,15 @@ func folderFiles(fsys fs.FS, dir string, lines []string, graph RepoGraph) []Fold
 }
 
 // ignoreOf is the matcher of the folder at dir under lines, with the generator inputs of its builds,
-// which no line matches.
+// which no line matches. A build whose kustomization the lines leave out is none of the folder's, so its
+// inputs stay what the lines make them, as the writer has it (treeView.generatorInputs).
 func ignoreOf(lines []string, dir string, graph RepoGraph) *IgnoreMatcher {
 	ignore, _ := ParseIgnorePatterns(lines)
 	var inputs []string
 	for _, build := range graph.FolderBuilds(dir) {
+		if rel, ok := relativeWithin(repoPath(build, "kustomization.yaml"), dir); ok && LeftOut(rel, ignore) != "" {
+			continue
+		}
 		for _, in := range graph.GeneratorInputs(build) {
 			if rel, ok := relativeWithin(in.File, dir); ok {
 				inputs = append(inputs, rel)
