@@ -4,6 +4,7 @@ package git
 
 import (
 	"bufio"
+	"compress/zlib"
 	"errors"
 	"fmt"
 	"io"
@@ -16,7 +17,6 @@ import (
 	"github.com/go-git/go-git/v6/storage/filesystem"
 	"github.com/go-git/go-git/v6/storage/filesystem/dotgit"
 	"github.com/go-git/go-git/v6/utils/binary"
-	gogitsync "github.com/go-git/go-git/v6/utils/sync"
 )
 
 // packedSizes answers how large an object is without holding its content, whatever its size.
@@ -128,11 +128,11 @@ func entrySize(entry *bufio.Reader, hashSize int) (int64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("the base of the delta: %w", err)
 	}
-	inflated, err := gogitsync.GetZlibReader(entry)
+	inflated, err := zlib.NewReader(entry)
 	if err != nil {
 		return 0, fmt.Errorf("the delta: %w", err)
 	}
-	defer gogitsync.PutZlibReader(inflated)
+	defer func() { _ = inflated.Close() }()
 	delta := bufio.NewReader(inflated)
 	if _, err := packutil.DecodeLEB128FromReader(delta); err != nil {
 		return 0, fmt.Errorf("the size of the delta's base: %w", err)

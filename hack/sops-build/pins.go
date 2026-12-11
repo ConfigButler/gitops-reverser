@@ -28,6 +28,11 @@ import (
 	// nobody is told a newer one exists.
 	_ "github.com/getsops/sops/v3"
 
+	// github.com/go-jose/go-jose/v4: GHSA-mgcc-cww5-fp2q (HIGH, denial of service when
+	// parsing a JWK that holds an RSA key), plus GHSA-4w3g-jfj2-cw2q and
+	// GHSA-vvm8-gf78-28g4. Fixed in v4.1.6; SOPS v3.13.3 requires v4.1.4.
+	_ "github.com/go-jose/go-jose/v4"
+
 	// golang.org/x/crypto: CVE-2026-56854 (CRITICAL, ssh authorized_keys `from=`
 	// bypass), plus CVE-2026-56855 and CVE-2026-78662. Fixed in v0.56.0;
 	// SOPS v3.13.3 requires v0.54.0.

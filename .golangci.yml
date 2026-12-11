@@ -175,7 +175,7 @@ linters:
       # Default: [ switch ]
       check:
         - switch
-        - map
+        - mapliteral
 
     funcorder:
       # Checks if the exported methods of a structure are placed before the non-exported ones.
@@ -325,6 +325,11 @@ linters:
         linters: [revive]
       - text: 'exported \S+ \S+ should have comment( \(or a comment on this block\))? or be unexported'
         linters: [revive]
+      # age 1.4.0 deprecates the functions for X25519 keys in favor of its post-quantum ones.
+      # GitTargets hold X25519 keys today, and every tool that decrypts the folder has to read what
+      # replaces them, so changing the key type is a decision of its own (docs/TODO.md).
+      - text: 'SA1019: filippo\.io/age\.(Generate|Parse)X25519'
+        linters: [staticcheck]
       # Allow global variables in specific patterns (Kubernetes operator patterns)
       - text: "(scheme|setupLog|GroupVersion|SchemeBuilder|AddToScheme) is a global variable"
         linters: [gochecknoglobals]

@@ -210,6 +210,10 @@ green in CI on PR #476.
   about two weeks. [patch-authoring.md](design/support-boundary/patch-authoring.md).
 - [ ] Decide how SOPS rules cover sensitive custom resources that are not Secret-shaped (fields such
   as `spec.credentials`): an explicit field policy, or full-file encryption.
+- [ ] **Decide on post-quantum age keys.** age 1.4.0 deprecates X25519 keys: a file encrypted to one
+  today may be readable to a quantum computer later. `generateWhenMissing` creates X25519 keys
+  (`internal/controller/gittarget_controller.go`), and `publicKeys` accepts nothing else
+  (`internal/git/encryption.go`). Check first that Flux and Argo CD can decrypt the new keys.
 - [ ] Should comments survive a SOPS re-encrypt? (e2e Test C in
   [e2e-coverage-gaps-and-improvements-plan.md](design/e2e-coverage-gaps-and-improvements-plan.md)).
 - [ ] Decide the three open layout questions in [layout/model.md](layout/model.md#open-questions):
