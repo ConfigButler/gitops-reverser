@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.63.0](https://github.com/ConfigButler/gitops-reverser/compare/v0.62.1...v0.63.0) (2026-12-11)
+
+
+### Features
+
+* bind undeclared appliers, and suggest ignore lines in a repository scan ([#550](https://github.com/ConfigButler/gitops-reverser/issues/550)) ([0fee8a9](https://github.com/ConfigButler/gitops-reverser/commit/0fee8a91056022e56a4f555aabed10e942e0d04c))
+
 ## [0.62.1](https://github.com/ConfigButler/gitops-reverser/compare/v0.62.0...v0.62.1) (2026-12-10)
 
 
