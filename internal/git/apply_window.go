@@ -30,30 +30,36 @@ import (
 // The applier's write to an object nobody edited is the apply itself, landing: its content is the
 // commit's, which Git already holds. It is not mirrored either (docs/design/applier-echoes.md, F1).
 // Mirrored, it became a pending write planned from the live object, and a replay of that write onto
-// a newer tip reverted the newer tip's change to the object. The window recognizes it by the
-// applier's managers alone on an entry written at or after the earliest send of the windows still
-// open or carried; an older one is an earlier apply's entry left newest by an undo, and an edit.
+// a newer tip reverted the newer tip's change to the object.
 //
 // What the rule must never do is withhold an API edit, which would lose it outright. So it acts
-// only on proof: the object's latest managedFields entries are the applier's managers alone, and
-// they are newer than the edit. Alone is not enough: an update that removes every field a manager
-// owns deletes that manager's entry (structured-merge-diff, merge/update.go), so undoing an edit
-// (`kubectl label cm/x tmp-` after `tmp=1`) can leave the applier's entry from an earlier apply as
-// the newest. A late apply moves the applier's entry forward; an undo does not. When the
-// second-resolution times tie, with another manager or with the edit, the write could be either, and
-// it is mirrored as before; the collision is logged and counted as ambiguous so it is still seen. A
-// DELETE carries no managedFields of its deleter and is never withheld.
+// only on proof that the applier made the write, and the proof is what the write changed in
+// managedFields against the version before it (Event.WriteTrace): an apply moves the applier's entry,
+// and nobody else's. A write that only removes fields moves no entry at all, its author's included
+// (structured-merge-diff, merge/update.go), so a removal is an edit, whoever wrote the object last.
 //
-// Two clocks meet here. A send is the operator's time, a managedFields entry the source API server's,
-// to the second. An entry is compared with an edit's, the same server's clock, wherever the window
-// recorded an edit of the object, so a late apply over an edit and an undo of one are told apart
-// whatever the skew. Only an object nobody edited in the window is judged against the send, and only
-// to tell the apply landing from an undo of an edit published before it. A server clock behind the
-// operator's dates the apply before the send: it is mirrored as an edit, which costs a commit of what
-// Git holds, never an edit. A server clock ahead by more than the time between the earlier apply and
-// the send dates that undo after the send: it is not mirrored, and the next apply reverts it. A skew
-// under a second shifts neither across the send's second, and no grace is added: one would withhold
-// such an undo when the earlier apply was that close to the send.
+// The version before is not always known: a first event, an event the watch delivers again. Then the
+// version itself is all there is, and its latest entries are read as who wrote it. That is weaker.
+// After a removal, they are of the write before it. So they count as the applier's only when its
+// managers are alone on them, and they are as new as the edit, or, with no edit recorded, as the
+// earliest send of the windows still open or carried: a late apply moves the applier's entry
+// forward, and an undo (`kubectl label cm/x tmp-` after `tmp=1`) leaves an earlier apply's. A removal
+// after the apply itself landed cannot be told from that landing. When the second-resolution times
+// tie with another manager, the write could be either's, and it is mirrored; the collision is logged
+// and counted as ambiguous so it is still seen. A DELETE carries no managedFields of its deleter and
+// is never withheld.
+//
+// Two clocks meet in that weaker reading; the comparison of two versions needs neither. A send is the
+// operator's time, a managedFields entry the source API server's, to the second. An entry is compared
+// with an edit's, the same server's clock, wherever the window recorded an edit of the object, so a
+// late apply over an edit and an undo of one are told apart whatever the skew. Only an object nobody
+// edited in the window is judged against the send, and only to tell the apply landing from an undo of
+// an edit published before it. A server clock behind the operator's dates the apply before the send:
+// it is mirrored as an edit, which costs a commit of what Git holds, never an edit. A server clock
+// ahead by more than the time between the earlier apply and the send dates that undo after the send:
+// it is not mirrored, and the next apply reverts it. A skew under a second shifts neither across the
+// send's second, and no grace is added: one would withhold such an undo when the earlier apply was
+// that close to the send.
 
 // FluxFieldManager is the field manager kustomize-controller applies with (operation Apply). It is
 // fixed in Flux, not configurable (allFluxManagers in external-sources/flux/flux-operator
@@ -92,6 +98,27 @@ func (a ApplierRef) writtenBy(managers []string) (bool, bool) {
 		}
 	}
 	return some, all
+}
+
+// wrote reports whether a live event is a write of the applier's, whether it is the applier's alone,
+// and whether that is proven: read from what the write moved in managedFields, against the version
+// before it. Managers of both sides moving is no one write, so a version between the two was missed,
+// and that, as not knowing the version before, leaves the latest entries to go by (apply_window.go).
+func (a ApplierRef) wrote(event Event) (bool, bool, bool) {
+	if trace := event.WriteTrace; trace.Compared {
+		if some, all := a.writtenBy(trace.Managers); some == all {
+			return some, all, true
+		}
+	}
+	some, all := a.writtenBy(event.LastFieldManagers)
+	return some, all, false
+}
+
+// undoes reports whether a write with only the applier's entries newest, written at, is the undo of a
+// recorded edit and not the applier's write over it: its entry is older than the edit, and nothing
+// proves the write is the applier's.
+func undoes(proven bool, written, editedAt time.Time) bool {
+	return !proven && written.Before(editedAt)
 }
 
 // applyWindowGrace keeps a window open after the applier reported the apply finished. Its writes
@@ -335,7 +362,7 @@ func (l *branchWorkerEventLoop) judgeLive(applier *applierState, event Event, no
 	case applier.window.open(now):
 		return l.judgeBeyondTargets(applier, event, now)
 	case covers && event.Operation != string(itypes.OperationDelete):
-		if _, alone := applier.ref.writtenBy(event.LastFieldManagers); alone {
+		if _, alone, _ := applier.ref.wrote(event); alone {
 			// No apply this worker asked for is landing: an echo after the grace, or an apply
 			// somebody else started. It is mirrored as an edit, and counted (C3).
 			l.recordApplyEcho(echoLate)
@@ -350,11 +377,13 @@ func (l *branchWorkerEventLoop) judgeLive(applier *applierState, event Event, no
 func (l *branchWorkerEventLoop) judgeInWindow(applier *applierState, event Event, now time.Time) bool {
 	window := applier.window
 	key := clusterObjectOf(event)
-	byApplier, byApplierAlone := applier.ref.writtenBy(event.LastFieldManagers)
+	byApplier, byApplierAlone, proven := applier.ref.wrote(event)
 	written := event.LastFieldManagedAt
 	editedAt, editedSince := window.editedSince(key, now, written)
 	switch {
 	case !byApplier || event.Operation == string(itypes.OperationDelete):
+		// A removal has no entry of its own, so written is of the write before it. That is early
+		// enough: the applier's write over the removal comes after both.
 		window.recordEdit(key, written)
 	case !byApplierAlone:
 		// It may be the API edit itself, written in the same second: mirroring it is the
@@ -365,7 +394,7 @@ func (l *branchWorkerEventLoop) judgeInWindow(applier *applierState, event Event
 			l.recordApplyWindowCollision(applier, window, event, collisionAmbiguous)
 		}
 		window.recordEdit(key, written)
-	case !editedSince && written.Before(window.earliestSend(now).Truncate(time.Second)):
+	case !proven && !editedSince && written.Before(window.earliestSend(now).Truncate(time.Second)):
 		// Older than every send still open: an earlier apply's entry, left newest by an update
 		// that removed every field the editor owned. It is an edit, the undo of one. With an edit
 		// recorded, the undo is told by the edit's time instead (below), one server clock against
@@ -374,11 +403,13 @@ func (l *branchWorkerEventLoop) judgeInWindow(applier *applierState, event Event
 		window.recordEdit(key, written)
 	case !editedSince:
 		// The apply itself, on an object nobody edited since the attempt: its content is the
-		// commit's, which Git already holds. Not mirrored.
+		// commit's, which Git already holds. Not mirrored. Neither is one proven to be the
+		// applier's from before the send, an apply nobody asked for that arrives late: it holds
+		// what Git held, and this attempt applies a commit that holds every edit before it.
 		window.echoes++
 		l.recordApplyEcho(echoNotMirrored)
 		return true
-	case written.Before(editedAt):
+	case undoes(proven, written, editedAt):
 		// The applier's entry is older than the edit, so the applier did not write this: an API
 		// update that removed every field its manager owned took that entry with it, and left
 		// the applier's from an earlier apply as the newest. It is an edit, the undo of one.
@@ -387,7 +418,8 @@ func (l *branchWorkerEventLoop) judgeInWindow(applier *applierState, event Event
 		// The applier's write alone, at or after the edit. In the same second it is still the
 		// apply over the edit: events arrive in resourceVersion order, so the edit, recorded
 		// already, was written first, and mirroring this would revert it in Git and on the
-		// cluster. Only an undo in that same second is lost (C4 in docs/design/applier-echoes.md).
+		// cluster. Not proven, an undo in that same second is lost (C4 in
+		// docs/design/applier-echoes.md).
 		// An edit still held for render fidelity is repaired once it reaches Git. The fields it
 		// reverted are recorded, so the next event of the object does not carry them into Git.
 		l.recordApplyWindowCollision(applier, window, event, collisionWithheld)
@@ -420,7 +452,7 @@ func (l *branchWorkerEventLoop) judgeBeyondTargets(applier *applierState, event 
 	}
 	window := applier.window
 	key := clusterObjectOf(event)
-	byApplier, byApplierAlone := applier.ref.writtenBy(event.LastFieldManagers)
+	byApplier, byApplierAlone, proven := applier.ref.wrote(event)
 	written := event.LastFieldManagedAt
 	editedAt, editedSince := window.editedSince(key, now, written)
 	switch {
@@ -433,7 +465,7 @@ func (l *branchWorkerEventLoop) judgeBeyondTargets(applier *applierState, event 
 		window.recordEdit(key, written)
 	case !editedSince:
 		return false, false
-	case written.Before(editedAt):
+	case undoes(proven, written, editedAt):
 		window.recordEdit(key, written)
 	default:
 		l.recordApplyWindowCollision(applier, window, event, collisionWithheld)
@@ -505,8 +537,8 @@ func (l *branchWorkerEventLoop) recordApplyWindowCollision(
 			"apply puts it back on the cluster")
 	} else {
 		log.Info("Mirrored a write that may be an apply reverting a newer API edit: the applier and " +
-			"another field manager wrote the object in the same second, and only a proven late apply is " +
-			"withheld. If it was the apply, the revert is in Git as the applier's commit")
+			"another field manager wrote the object in the same second, the version before it is not " +
+			"known, and only a proven late apply is withheld. If it was the apply, the revert is in Git as the applier's commit")
 	}
 	if telemetry.ApplyWindowCollisionsTotal == nil {
 		return

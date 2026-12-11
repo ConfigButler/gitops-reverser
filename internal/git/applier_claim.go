@@ -1163,6 +1163,7 @@ func (l *branchWorkerEventLoop) settleApplyResults(now time.Time) {
 		state.inflight = nil
 		attempt.abandon()
 		l.w.raiseApplyEpoch()
+		recordApplyDuration(state, attempt, res.Outcome, now)
 		l.settleWindowOf(state, attempt, res.Outcome, now)
 		switch res.Outcome {
 		case ApplySucceeded:
