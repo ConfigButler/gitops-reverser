@@ -189,3 +189,65 @@ func TestBind_WhatOneClusterRunsSaysNothingOfAnother(t *testing.T) {
 		assert.False(t, g.Bind(a).Complete())
 	}
 }
+
+// A bootstrap only its cluster holds applies middle, which the repository declares, and middle applies
+// child. The cluster still runs the middle of before, which gives child another namespace than the
+// repository does. middle is drawn from the repository, which does not declare the child its cluster runs:
+// that one is still drawn from what its claim read, in whatever order the three are named.
+func TestBind_AChildOfAnOutdatedMiddleIsStillKnown(t *testing.T) {
+	// declaration is a Kustomization without a namespace, applying its objects into target.
+	declaration := func(name, path, target string) string {
+		return strings.Replace(queryDeployer(name, path, ""), "  namespace: flux-system\n", "", 1) +
+			"  targetNamespace: " + target + "\n"
+	}
+	files := coverageFiles(map[string]string{
+		"bootstrap/middle.yaml": declaration("middle", "./middle", "declared"),
+		"middle/child.yaml":     declaration("child", "./child", "shop"),
+		"child/site.yaml":       coverageConfigMap("site", "", "blue"),
+	})
+	for _, ns := range [][2]string{{"m", "a"}, {"m", "z"}} {
+		bootstrap := observedIn(t, "flux-system", "bootstrap", "./bootstrap", ns[0])
+		middle := observedIn(t, ns[0], "middle", "./middle", ns[1])
+		child := observedIn(t, ns[1], "child", "./child", "shop")
+		opts := Options{SelfURLs: []string{genSelf}, Appliers: []Applier{bootstrap, middle, child}}
+		g := New(files, opts)
+
+		assert.False(t, g.Bind(middle).ReadFromCluster, "the repository declares middle")
+		b := g.Bind(child)
+		assert.True(t, b.Complete(), "%v", b.Unknown)
+		assert.Len(t, b.Deployers, 1)
+		assert.True(t, b.ReadFromCluster, "no declaration is of the child in namespace %s", ns[1])
+		assert.Equal(t, []string{"ConfigMap|shop|site"}, scopeObjects(g, b, "child"))
+
+		// Once the cluster runs the declared middle, the repository declares its child as well.
+		middle = observedIn(t, ns[0], "middle", "./middle", "declared")
+		child = observedIn(t, "declared", "child", "./child", "shop")
+		opts.Appliers = []Applier{bootstrap, middle, child}
+		next := g.WithOptions(opts)
+		assert.Empty(t, graphDiff(next, New(files, opts)))
+		assert.False(t, next.Bind(child).ReadFromCluster)
+		assert.Len(t, next.Bind(child).Deployers, 1)
+	}
+}
+
+// Three appliers only their cluster holds apply each other's declaration in a ring: each applies the
+// others, so none is there only because of another, and what each applies is known.
+func TestBind_AppliersThatApplyEachOtherInARingAreKnown(t *testing.T) {
+	names := []string{"one", "two", "three"}
+	tree := map[string]string{}
+	opts := Options{SelfURLs: []string{genSelf}}
+	for i, name := range names {
+		next := names[(i+1)%len(names)]
+		declaration := strings.Replace(queryDeployer(next, "./"+next, ""), "  namespace: flux-system\n", "", 1)
+		tree[name+"/next.yaml"] = declaration + "  targetNamespace: ring\n"
+		tree[name+"/site.yaml"] = coverageConfigMap(name, "", "blue")
+		opts.Appliers = append(opts.Appliers, observedIn(t, "ring", name, "./"+name, "ring"))
+	}
+	files := coverageFiles(tree)
+	g := New(files, opts)
+	for i, a := range opts.Appliers {
+		b := g.Bind(a)
+		assert.True(t, b.Complete(), "%s: %v", a.Name, b.Unknown)
+		assert.Contains(t, g.ApplyScope(b).Objects, "ConfigMap|ring|"+names[i])
+	}
+}
