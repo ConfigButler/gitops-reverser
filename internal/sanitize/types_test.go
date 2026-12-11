@@ -318,6 +318,16 @@ func TestCleanAnnotations(t *testing.T) {
 			},
 		},
 		{
+			name: "remove the last-commit stamp, keep other configbutler.ai annotations",
+			input: map[string]string{
+				"configbutler.ai/last-commit": `{"hash":"4a183373e097305619a1f2091f719bf5bda4ef5e"}`,
+				"configbutler.ai/owner":       "kept",
+			},
+			expected: map[string]string{
+				"configbutler.ai/owner": "kept",
+			},
+		},
+		{
 			// The exact-key set exists precisely so these survive. A blanket
 			// `argocd.argoproj.io/` prefix strip would silently drop a user's sync
 			// ordering and hook declarations.

@@ -3701,6 +3701,10 @@ kubectl set image deployment/checkout app=shop:1.4.2 --record=true
 Git: they describe the write, not the object. `kubernetes.io/change-cause` stays in the file, as
 Kubernetes' own annotation that people keep in manifests on purpose.
 
+`configbutler.ai/last-commit` is kept out of Git too. GitOps Reverser does not set it; it is there for a
+tool of yours that shows, on the live object, which commit last changed it. A write that changes only
+that annotation makes no commit and closes no commit window.
+
 Limits, all from reading the write, not the object:
 
 - **Only a write that set or changed a value carries it.** Applying the same file again carries no

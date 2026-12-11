@@ -128,6 +128,11 @@ func isOperationalAnnotation(key string) bool {
 	// and people keep it in manifests on purpose.
 	case "configbutler.ai/change-key", "configbutler.ai/commit-message":
 		return true
+	// The commit that last changed the object, stamped on the live object by whoever wants to show it
+	// there; GitOps Reverser does not write it. It describes Git, so it cannot be in Git: a commit
+	// cannot hold its own hash, and a commit that added it would become the object's last commit.
+	case "configbutler.ai/last-commit":
+		return true
 	}
 
 	return strings.HasPrefix(key, "kubectl.kubernetes.io/") ||
