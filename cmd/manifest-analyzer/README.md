@@ -409,3 +409,9 @@ plain line prompts, for screen readers. Questions go to stderr: stdout carries n
 scan-folder` and `--mode scan-repo`. `manifest-analyzer version` prints the release and the
 report's `apiVersion`. `check`, `new-target` and `init` print their whole result with `--format
 json`; that shape is not a published contract yet.
+
+A refused candidate of `scan-repo` lists the lines `new-target` would suggest for it
+(`suggestedIgnoredFiles`), the files a line could clear that get none and why (`notSuggested`), and
+whether the lines are enough (`acceptedWithSuggestions`). A refusal no line clears, such as a generator
+input that is too large, is in `refusalReasons` alone. A Go program can scan with lines of its own:
+`ScanRepo(ctx, root, WithIgnoredFiles("/docs/"))`.

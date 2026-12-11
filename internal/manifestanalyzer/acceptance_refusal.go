@@ -94,6 +94,7 @@ func issueHints() map[IssueKind]string {
 			"reference to it",
 		// The message says it all for these; IssueUnsupportedKustomize's hint depends on the issue.
 		IssueDuplicate:         "",
+		IssueFileTooLarge:      "",
 		IssueImpureManagedFile: "",
 		// The fix depends on the ignored file (a YAML manifest or not), so the message carries it.
 		IssueSecondCopy:             "",

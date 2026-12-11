@@ -146,6 +146,8 @@ type BranchWorker struct {
 	// projected onto the ApplierClaimReady condition (applier_binding.go). Set by the WorkerManager
 	// before Start, alongside layoutReporter; nil drops the projection.
 	bindingReporter BindingReporter
+	// observed is what the applier claims read of their appliers, nil when nothing records it.
+	observed *ObservedAppliers
 	// targets are the GitTargets that write through this branch, and appliers the appliers their
 	// claims were observed to run, when the view was last caught up, kept for a listing that fails
 	// (graphInputs). Owned by the loop, under repoMu.

@@ -87,6 +87,8 @@ func faultCases() []faultCase {
 			"two clusters running an applier of one name, each from its own folder, each bind their own"},
 		{[]string{faultBindingKeepsURL}, "a bound deployer reads this tree, whatever URL its source spells"},
 		{[]string{faultUnboundComplete}, "an applier the tree declares no deployer for is a gap, not an empty scope"},
+		{[]string{faultObservedNotDrawn},
+			"an applier the tree does not declare applies what the object its cluster runs says"},
 		{[]string{faultBindIgnoresFeedingGaps},
 			"a bound applier whose build fails applies what the graph cannot list: its binding is not known"},
 		{[]string{faultFolderContentByAnyFile},

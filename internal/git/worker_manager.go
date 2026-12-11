@@ -141,6 +141,8 @@ type WorkerManager struct {
 	lastCommitReporter LastCommitReporter
 	// bindingReporter publishes each GitTarget's applier binding verdict (SetBindingReporter).
 	bindingReporter BindingReporter
+	// observed is what the applier claims read of their appliers (SetObservedAppliers).
+	observed *ObservedAppliers
 
 	// scanAcceptance publishes a read-only folder scan's verdict to the GitTarget status surface.
 	// Set once at startup (SetScanAcceptanceReporter) before any worker is created; nil in the CLI
@@ -379,6 +381,14 @@ func (m *WorkerManager) SetBindingReporter(reporter BindingReporter) {
 	m.bindingReporter = reporter
 }
 
+// SetObservedAppliers injects what the applier claims read of their appliers, which the applier claim
+// reconciler fills. Like SetLayoutReporter, it is called once at startup before any worker is created.
+func (m *WorkerManager) SetObservedAppliers(observed *ObservedAppliers) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.observed = observed
+}
+
 // SetScanAcceptanceReporter injects the hook the refresher calls after it re-reads a target's
 // folder, so a structural refusal that arrived in Git surfaces before anything tries to write it.
 // Like SetLayoutReporter, it is called once at startup before any worker is created.
@@ -597,6 +607,7 @@ func (m *WorkerManager) startWorkerLocked(key BranchKey, req WorkerRequest, gitB
 	worker.layoutReporter = m.layoutReporter
 	worker.lastCommitReporter = m.lastCommitReporter
 	worker.bindingReporter = m.bindingReporter
+	worker.observed = m.observed
 	worker.remoteReporter = func(observed RemoteObservation) { m.recordRemoteObservation(key, observed) }
 	managerCtx := m.ctx // read under m.mu; the worker's loop calls the reporter later
 	gitBranch := req.GitBranch

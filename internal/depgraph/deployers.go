@@ -133,8 +133,8 @@ type instance struct {
 	chain string
 	// entry is the chain's first element: what is applied by hand.
 	entry string
-	// decl is the node holding the declaration: a document, a rendered object, or an object a
-	// parent deployer applies.
+	// decl is the node holding the declaration: a document, a rendered object, an object a parent
+	// deployer applies, or the observed applier itself when the tree declares it nowhere.
 	decl string
 	obj  *unstructured.Unstructured
 	// source is the node of the source the deployer applies from, once it runs.
@@ -152,7 +152,7 @@ type instance struct {
 // so its content is part of the signature; any other declaration the instance reads itself.
 func withSig(in instance) instance {
 	parts := []any{in.chain, in.entry, in.decl, in.near, in.depth, in.idents}
-	if strings.HasPrefix(in.decl, string(KindApplied)+":") {
+	if carriesItsObject(in.decl) {
 		parts = append(parts, contentDigest(in.obj))
 	}
 	in.sig = canonicalJSON(parts)
@@ -203,7 +203,7 @@ func (b *builder) chartGap(dir string) {
 func (b *builder) drawPromotion(key string) {
 	ref := fragPromotion + key
 	var by []string
-	for _, c := range b.s.covers.at(coverKey(key)) {
+	for _, c := range b.s.covers.at(b.coverKey(key)) {
 		if b.s.kept.at(c.entry) {
 			by = append(by, c.by...)
 		}
@@ -399,7 +399,12 @@ func (b *builder) documentDeployer(d sourceDoc) {
 // deployerOf draws the node of an instance, declared by the node that holds it.
 func (b *builder) deployerOf(in instance) string {
 	id := b.g.node(KindDeployer, in.chain)
-	b.g.edge(in.decl, id, EdgeProduces, "declares")
+	evidence := "declares"
+	if key, observed := strings.CutPrefix(in.decl, string(KindApplier)+":"); observed {
+		b.g.node(KindApplier, key)
+		evidence = "runs on its cluster; the tree does not declare it"
+	}
+	b.g.edge(in.decl, id, EdgeProduces, evidence)
 	return id
 }
 

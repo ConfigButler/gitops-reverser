@@ -167,7 +167,10 @@ dirty. In the last two the branch worker cannot say what is published.
 A foreign commit is applied after the same flush. A push webhook makes the branch worker fetch the
 commit at once, without touching its checkout, and ask the dependency graph what it changes: the
 appliers whose deployers it reaches are asked to apply it, and so is every applier no claim holds,
-which applies every revision the moment it arrives. The open windows whose edits one of those
+which applies every revision the moment it arrives. What an applier applies comes from its declaration
+in the repository, or, when the repository declares none, from the object its applier claim read in the
+cluster. When that object changed since its last apply, the next apply prunes what the object before
+applied, which no commit records, so it closes every window. The open windows whose edits one of those
 appliers would overwrite, before the commit or after it, close at once, and so do the windows whose
 plan the commit changes; the others stay open. A commit that cannot be fetched or that the graph
 cannot follow closes every window and asks every applier. Without a webhook, the flush's own push is

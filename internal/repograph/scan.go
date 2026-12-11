@@ -14,8 +14,11 @@ import (
 
 // ScanRepo is the repository scan over the dependency graph of the checkout at root: one graph per
 // run, whose builds, generator inputs and appliers the scanner reports. selfURLs are the Git URLs
-// that address the repository, so a Flux or Argo CD object whose source names one applies it.
-func ScanRepo(ctx context.Context, root string, selfURLs []string) (manifestanalyzer.RepoReport, error) {
+// that address the repository, so a Flux or Argo CD object whose source names one applies it. ignored
+// are the spec.ignoredFiles lines each candidate is checked with, relative to the candidate.
+func ScanRepo(
+	ctx context.Context, root string, selfURLs, ignored []string,
+) (manifestanalyzer.RepoReport, error) {
 	info, err := os.Stat(root)
 	if err != nil {
 		return manifestanalyzer.RepoReport{}, err
@@ -27,7 +30,7 @@ func ScanRepo(ctx context.Context, root string, selfURLs []string) (manifestanal
 	if err != nil {
 		return manifestanalyzer.RepoReport{}, err
 	}
-	return manifestanalyzer.ScanRepo(ctx, root, repo.ForScan())
+	return manifestanalyzer.ScanRepo(ctx, root, repo.ForScan(), ignored)
 }
 
 // ForScan is the graph as the repository scan asks it.
@@ -94,6 +97,9 @@ func (s *scanGraph) ListedAsResource(file string) bool {
 	}
 	return false
 }
+
+// ReadersOf names what reads a file.
+func (s *scanGraph) ReadersOf(file string) []string { return s.r.ReadersOf(file) }
 
 func (s *scanGraph) AppliedBy(dir string) manifestanalyzer.AppliedBy {
 	if a, ok := s.applied[dir]; ok {

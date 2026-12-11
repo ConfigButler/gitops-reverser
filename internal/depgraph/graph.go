@@ -224,7 +224,8 @@ type Options struct {
 	// Appliers are the appliers a cluster is observed to run from this tree: the ones an applier
 	// claim holds, and the ones it lists as applying the claim's source besides. Each binds the
 	// deployers the tree declares under its kind, namespace and name (and its path, when observed),
-	// and a deployer it binds reads this tree whatever URL its source names. See Bind.
+	// and a deployer it binds reads this tree whatever URL its source names. One the tree declares no
+	// deployer for is drawn from its Declaration. See Bind.
 	Appliers []Applier
 	// Read returns the content of a blob, for a FileChange that names one instead of carrying its
 	// content. Nil reads nothing: such a change must carry its content. See BlobReader.
@@ -270,6 +271,10 @@ type Applier struct {
 	// Application's spec.source.path. Empty when not observed: the applier then binds every
 	// declaration of its name.
 	Path string
+	// Declaration is the object as its cluster runs it (DeclarationOf), when the claim read it. An
+	// applier the tree does not declare is drawn from it: without it, what such an applier applies is
+	// not known. Path is then what its spec names.
+	Declaration string
 	// Held says an applier claim holds it. An applier no claim holds applies each new revision of
 	// its source the moment it arrives.
 	Held bool

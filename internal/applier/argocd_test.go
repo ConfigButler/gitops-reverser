@@ -24,6 +24,7 @@ import (
 
 	"github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 	"github.com/ConfigButler/gitops-reverser/internal/applier/argosim"
+	"github.com/ConfigButler/gitops-reverser/internal/depgraph"
 	"github.com/ConfigButler/gitops-reverser/internal/git"
 )
 
@@ -815,8 +816,8 @@ func TestArgoCDValidate_ReportsTheSource(t *testing.T) {
 	_ = unstructured.SetNestedField(app.Object, testCommit, "status", "operationState", "syncResult", "revision")
 	verdict := pinnedArgo(newArgoSource(app)).Validate(context.Background(), platformApp)
 	require.True(t, verdict.OK, verdict.Message)
-	assert.Equal(t, &Source{URL: testRepoURL, Revision: testBranch, Path: "apps", AppliedRevision: testCommit},
-		verdict.Source)
+	assert.Equal(t, &Source{URL: testRepoURL, Revision: testBranch, Path: "apps", AppliedRevision: testCommit,
+		Declaration: depgraph.DeclarationOf(app)}, verdict.Source)
 }
 
 // TestApplicationRevisions_AFailedSyncDoesNotDisplaceTheLastThatSucceeded: the operation state holds

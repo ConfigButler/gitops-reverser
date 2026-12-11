@@ -30,7 +30,7 @@ The situations this serves, and what a team sees in each, are in
 | Any other `.yaml` or `.yml` | Refused: YAML with no recognized role |
 | Any other file, `.json` and `.jsonnet` included | Refused as foreign |
 | A symlink, a submodule | Refused: a writer could follow a link out of the folder |
-| A `.yaml` or `.yml` over 10 MiB, or a generator input over 1 MiB (10 MiB for YAML and JSON) | [Refused](#large-files): it is not read |
+| A `.yaml` or `.yml` over 10 MiB, or a generator input over 1 MiB (10 MiB for YAML and JSON) | [Refused](#large-files) as `file-too-large`: it is not read |
 | `.gittargetignore` | Obsolete: refuses nothing, its patterns are not read, and the operator logs a warning once per file |
 
 Non-Kubernetes YAML is allowed when it has a recognized role (a chart's file, a build input, a

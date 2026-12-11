@@ -162,6 +162,9 @@ func TestScanRenderScope_AFileTooLargeRefusesTheFolder(t *testing.T) {
 			var refused *manifestanalyzer.AcceptanceRefusedError
 			require.ErrorAs(t, refusal, &refused)
 			assert.Contains(t, refusal.Error(), tc.path)
+			require.NotEmpty(t, refused.Issues)
+			assert.Equal(t, manifestanalyzer.IssueFileTooLarge, refused.Issues[0].Kind,
+				"a code of its own: the file may hold manifests, or be what the build needs")
 		})
 	}
 }

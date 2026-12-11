@@ -136,6 +136,7 @@ func TestAnalyze_Issues(t *testing.T) {
 		IssueChartAtRoot:          0,
 		IssueWriteIntoChart:       0,
 		IssueSecondCopy:           0,
+		IssueFileTooLarge:         0,
 	}
 	for kind, n := range want {
 		if got := countIssues(rep, kind); got != n {

@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 
@@ -21,7 +22,8 @@ import (
 // read, and who applies a folder are the dependency graph's answers (RepoGraph), the ones the
 // operator's writer acts on; the scan holds no walk of its own over the kustomizations.
 //
-// It REPORTS, it does not PROPOSE: no GitTarget/WatchRule generation, no repo-level refuse exit.
+// It REPORTS, it does not PROPOSE: no GitTarget/WatchRule generation, no repo-level refuse exit. The
+// one thing it suggests is the spec.ignoredFiles lines that would clear a candidate's refusals.
 // See docs/design/support-boundary/repo-discovery-and-onboarding-scan.md and
 // docs/design/onboarding-cli-improvements.md.
 
@@ -133,6 +135,12 @@ type RepoCandidate struct {
 	AcceptedByOperator bool `json:"acceptedByOperator"`
 	// RefusalReasons explains a non-acceptance; empty when accepted.
 	RefusalReasons []RefusalReason `json:"refusalReasons,omitempty"`
+	// SuggestedIgnoredFiles are the spec.ignoredFiles lines that would clear refusals without taking a
+	// file from anything the repository shows reading it; NotSuggested are the refused files that get
+	// none, each with why. AcceptedWithSuggestions says the operator adopts the folder with them.
+	SuggestedIgnoredFiles   []SuggestedLine `json:"suggestedIgnoredFiles,omitempty"`
+	NotSuggested            []NotSuggested  `json:"notSuggested,omitempty"`
+	AcceptedWithSuggestions bool            `json:"acceptedWithSuggestions,omitempty"`
 	// RenderRoot reports whether the candidate is a kustomize render root (versus a
 	// plain KRM folder).
 	RenderRoot bool `json:"renderRoot"`
@@ -257,8 +265,11 @@ type RepoReport struct {
 // cluster, and never follows symlinks — the same posture as ScanDir, just over the
 // whole tree rather than one subtree. It verifies root is a directory, then walks
 // os.DirFS(root), asking graph, the dependency graph of the same checkout, what each build
-// renders and reads and who applies each folder (internal/repograph draws it).
-func ScanRepo(ctx context.Context, root string, graph RepoGraph) (RepoReport, error) {
+// renders and reads and who applies each folder (internal/repograph draws it). ignored are the
+// spec.ignoredFiles lines every candidate is checked with, relative to the candidate as a GitTarget's
+// are to its path. They decide acceptance alone: the rest of the report is the folder as the repository
+// holds it.
+func ScanRepo(ctx context.Context, root string, graph RepoGraph, ignored []string) (RepoReport, error) {
 	info, err := os.Stat(root)
 	if err != nil {
 		return RepoReport{}, err
@@ -266,14 +277,14 @@ func ScanRepo(ctx context.Context, root string, graph RepoGraph) (RepoReport, er
 	if !info.IsDir() {
 		return RepoReport{}, fmt.Errorf("not a directory: %s", root)
 	}
-	rep := scanRepoFS(ctx, os.DirFS(root), graph)
+	rep := scanRepoFS(ctx, os.DirFS(root), graph, ignored)
 	rep.Root = root
 	return rep, nil
 }
 
 // scanRepoFS is ScanRepo over an fs.FS, so it is testable against an in-memory tree; graph must
 // be the graph of the same tree.
-func scanRepoFS(ctx context.Context, fsys fs.FS, graph RepoGraph) RepoReport {
+func scanRepoFS(ctx context.Context, fsys fs.FS, graph RepoGraph, ignored []string) RepoReport {
 	scan := collectFiles(fsys)
 	// The kustomizations are the build files the graph builds: a Flux Kustomization saved as
 	// kustomization.yaml is a document of a plain folder, refused there by the gate as the writer
@@ -285,12 +296,13 @@ func scanRepoFS(ctx context.Context, fsys fs.FS, graph RepoGraph) RepoReport {
 	// per-candidate against its own subtree, not from this whole-repo store.
 	store := buildStore(ctx, scan, nil, WriterAllowlist(), WithBuilds(graphBuilds("", graph)))
 	kustContent := kustomizationContentByDir(scan)
+	gate := candidateGate{fsys: fsys, scan: scan, graph: graph, ignored: ignored}
 
 	candidates := make([]RepoCandidate, 0)
 	for _, rootDir := range graph.RenderRoots() {
-		candidates = append(candidates, classifyRenderRoot(ctx, fsys, rootDir, scan, kusts, kustContent, store, graph))
+		candidates = append(candidates, classifyRenderRoot(ctx, gate, rootDir, kusts, kustContent, store))
 	}
-	candidates = append(candidates, plainCandidates(ctx, fsys, store, kusts, graph)...)
+	candidates = append(candidates, plainCandidates(ctx, gate, store, kusts)...)
 
 	sort.Slice(candidates, func(i, j int) bool { return candidates[i].Path < candidates[j].Path })
 	detectOverlaps(candidates)
@@ -326,14 +338,13 @@ func graphBuilds(base string, graph RepoGraph) Builds {
 // adoption gate over its render scope.
 func classifyRenderRoot(
 	ctx context.Context,
-	fsys fs.FS,
+	gate candidateGate,
 	rootDir string,
-	scan FolderScan,
 	kusts map[string]*kustomizationDoc,
 	kustContent map[string][]byte,
 	store *ManifestStore,
-	graph RepoGraph,
 ) RepoCandidate {
+	graph := gate.graph
 	c := RepoCandidate{Path: rootDir, RenderRoot: true, InferredNamespace: renderRootNamespace(kusts, rootDir, store)}
 	build := graph.Build(rootDir)
 	// What the root actually renders to, from the graph's build. A root that failed to build has
@@ -346,7 +357,7 @@ func classifyRenderRoot(
 	c.ReadScope = readDirsOutside(rootDir, build.Reads)
 	c.GeneratorInputs = graph.GeneratorInputs(rootDir)
 	c.Resources = countBuild(store, rootDir, build)
-	classifyRoot(ctx, fsys, &c, scan, kusts, kustContent, graph, build)
+	classifyRoot(ctx, gate, &c, kusts, kustContent, build)
 	describeCandidate(&c, graph, store, build)
 	return c
 }
@@ -354,12 +365,10 @@ func classifyRenderRoot(
 // classifyRoot decides a render root's layout and acceptance.
 func classifyRoot(
 	ctx context.Context,
-	fsys fs.FS,
+	gate candidateGate,
 	c *RepoCandidate,
-	scan FolderScan,
 	kusts map[string]*kustomizationDoc,
 	kustContent map[string][]byte,
-	graph RepoGraph,
 	build RepoBuild,
 ) {
 	rootDir := c.Path
@@ -382,11 +391,9 @@ func classifyRoot(
 		// content in the overlay, an unbuildable base, an unsupported nested kustomization)
 		// surfaces as its own reason rather than a blanket overlay refusal.
 		c.Layout = LayoutKustomizeOverlay
-		acc := overlayCandidateAcceptance(ctx, rootDir, scan, build.Reads, graph)
-		c.AcceptedByOperator = acc.Accepted
-		if !acc.Accepted {
-			c.RefusalReasons = issuesToReasons(acc.Issues, "")
-		}
+		gate.decide(ctx, c, "", func(ctx context.Context, ignored []string) Acceptance {
+			return gate.overlay(ctx, rootDir, build.Reads, ignored)
+		})
 		return
 	}
 
@@ -395,11 +402,9 @@ func classifyRoot(
 	// refusal (duplicate, non-KRM, foreign, unsupported nested kustomization, …) is
 	// surfaced as refusal reasons rather than a bare false.
 	c.Layout = LayoutKustomizeSingle
-	acc := candidateAcceptance(ctx, fsys, rootDir, graph)
-	c.AcceptedByOperator = acc.Accepted
-	if !acc.Accepted {
-		c.RefusalReasons = issuesToReasons(acc.Issues, rootDir)
-	}
+	gate.decide(ctx, c, rootDir, func(ctx context.Context, ignored []string) Acceptance {
+		return gate.selfContained(ctx, rootDir, ignored)
+	})
 }
 
 // readsBaseOutside reports a build that reads a kustomization outside its own subtree: the
@@ -541,11 +546,11 @@ func plainFolderInventory(store *ManifestStore, dir string) RenderedTypes {
 // proposed as a bare folder).
 func plainCandidates(
 	ctx context.Context,
-	fsys fs.FS,
+	gate candidateGate,
 	store *ManifestStore,
 	kusts map[string]*kustomizationDoc,
-	graph RepoGraph,
 ) []RepoCandidate {
+	graph := gate.graph
 	dirs := map[string]struct{}{}
 	for filePath, fm := range store.FilesByPath {
 		if len(fm.Documents) == 0 {
@@ -563,93 +568,169 @@ func plainCandidates(
 
 	out := make([]RepoCandidate, 0, len(dirs))
 	for dir := range dirs {
-		acc := candidateAcceptance(ctx, fsys, dir, graph)
 		renderedTypes := plainFolderInventory(store, dir)
 		cand := RepoCandidate{
-			Path:               dir,
-			Layout:             LayoutPlain,
-			AcceptedByOperator: acc.Accepted,
-			InferredNamespace:  singleExplicitNamespace(store, dir),
-			RenderedTypes:      renderedTypes,
+			Path:              dir,
+			Layout:            LayoutPlain,
+			InferredNamespace: singleExplicitNamespace(store, dir),
+			RenderedTypes:     renderedTypes,
 			// A plain folder is applied directory-wise, so it renders its whole subtree; no
 			// kustomization graph scopes it.
 			Resources: countPlain(store, dir),
 		}
-		if !acc.Accepted {
-			cand.RefusalReasons = issuesToReasons(acc.Issues, dir)
-		}
+		gate.decide(ctx, &cand, dir, func(ctx context.Context, ignored []string) Acceptance {
+			return gate.selfContained(ctx, dir, ignored)
+		})
 		describeCandidate(&cand, graph, store, RepoBuild{})
 		out = append(out, cand)
 	}
 	return out
 }
 
-// overlayCandidateAcceptance runs the adoption gate over an overlay's RENDER SCOPE: the subtree
+// candidateGate decides whether the operator would adopt a candidate with the spec.ignoredFiles lines the
+// scan was given.
+type candidateGate struct {
+	fsys fs.FS
+	// scan is the whole repository's.
+	scan  FolderScan
+	graph RepoGraph
+	// ignored are the lines, relative to each candidate.
+	ignored []string
+}
+
+// decide fills a candidate's acceptance from accept, its gate under some ignore lines: the refusals under
+// the scan's own lines, and, for a refused candidate, the lines that would clear them and whether they
+// do. base is the directory the issues' paths are relative to, "" for the repository root.
+func (g candidateGate) decide(
+	ctx context.Context, c *RepoCandidate, base string, accept func(context.Context, []string) Acceptance,
+) {
+	acc := accept(ctx, g.ignored)
+	c.AcceptedByOperator = acc.Accepted
+	if acc.Accepted {
+		return
+	}
+	c.RefusalReasons = issuesToReasons(acc.Issues, base)
+	own := make([]AcceptanceIssue, 0, len(acc.Issues))
+	for _, issue := range acc.Issues {
+		if base != c.Path {
+			rel, inside := relativeWithin(issue.Path, c.Path)
+			if !inside {
+				continue // a file of a base: no line of this folder reaches it
+			}
+			issue.Path = rel
+		}
+		own = append(own, issue)
+	}
+	suggestFor(ctx, g.fsys, c, g.graph, own, g.ignored, accept)
+}
+
+// builds are the graph's builds for a scan anchored at base, of the folder at dir with the matcher of its
+// ignore lines: one that reads a file of the folder the lines leave out fails, as the writer fails it.
+func (g candidateGate) builds(base, dir string, ignore *IgnoreMatcher) Builds {
+	return BuildsUnder(base, func(build string) ([]RenderedEvidence, error) {
+		b := g.graph.Build(build)
+		if b.Err != nil {
+			return b.Objects, b.Err
+		}
+		for _, f := range b.Reads {
+			rel, inside := relativeWithin(f, dir)
+			if !inside {
+				continue
+			}
+			if by := LeftOut(rel, ignore); by != "" {
+				return nil, ReadsLeftOut(f, by)
+			}
+		}
+		return b.Objects, nil
+	})
+}
+
+// overlay runs the adoption gate over an overlay's RENDER SCOPE: the subtree
 // plus the exact files its build reads, matching the live writer's render-root scoping. Only read
 // files enter the scope, never a whole base directory, so parked YAML a base does not reference
 // can never refuse the overlay.
 //
+// The overlay's own folder is walked again with its lines: the repository's scan was made without them,
+// and has no entry for a file a default pattern ignored and a line takes back.
+//
 // The scoped store keeps repo-relative paths, so `../../base` resolves exactly as kustomize
 // resolves it, and it renders through the graph's builds as the writer does. This is folder
 // adoption only; the write half is out of scope for a read-only report.
-func overlayCandidateAcceptance(
-	ctx context.Context,
-	rootDir string,
-	scan FolderScan,
-	reads []string,
-	graph RepoGraph,
-) Acceptance {
-	read := make(map[string]struct{}, len(reads))
+func (g candidateGate) overlay(ctx context.Context, rootDir string, reads, ignored []string) Acceptance {
+	sub, err := fs.Sub(g.fsys, rootDir)
+	if err != nil {
+		return unreadableFolder(rootDir, err)
+	}
+	scoped := walkFolder(sub, ignored).under(rootDir)
+	outside := map[string]struct{}{}
 	for _, f := range reads {
-		read[f] = struct{}{}
+		if !pathWithin(f, rootDir) {
+			outside[f] = struct{}{}
+		}
 	}
-	inScope := func(p string) bool {
-		_, ok := read[p]
-		return ok || pathWithin(p, rootDir)
-	}
-	scoped := FolderScan{}
-	for _, f := range scan.YAMLFiles {
-		if inScope(f.Path) {
+	for _, f := range g.scan.YAMLFiles {
+		if _, ok := outside[f.Path]; ok {
 			scoped.YAMLFiles = append(scoped.YAMLFiles, f)
 		}
 	}
-	// Only the overlay's OWN non-YAML/foreign content bears on its acceptance; a base's loose
-	// files are never read (the render scope pulls in read files only), just as at runtime.
-	for _, p := range scan.NonYAML {
-		if pathWithin(p, rootDir) {
-			scoped.NonYAML = append(scoped.NonYAML, p)
-		}
-	}
-	for _, fe := range scan.Foreign {
-		if pathWithin(fe.Path, rootDir) {
-			scoped.Foreign = append(scoped.Foreign, fe)
-		}
-	}
-	// A generator's inputs, the overlay's own or a base's, are what the build reads to generate
-	// its ConfigMaps and Secrets.
-	for _, f := range scan.InputFiles {
-		if inScope(f.Path) {
+	for _, f := range g.scan.InputFiles {
+		if _, ok := outside[f.Path]; ok {
 			scoped.InputFiles = append(scoped.InputFiles, f)
 		}
 	}
-	store := buildStore(ctx, scoped, nil, WriterAllowlist(), WithBuilds(graphBuilds("", graph)))
-	return Accept(store, AcceptancePolicy{Allowlist: WriterAllowlist()})
+	// Over the whole scope: a base outside the folder can read a generator input inside it.
+	attachInputsFS(&scoped, g.fsys)
+	// Only the overlay's OWN foreign content bears on its acceptance, just as at runtime.
+	scoped.Foreign = slices.DeleteFunc(scoped.Foreign, func(f ForeignEntry) bool {
+		return !pathWithin(f.Path, rootDir)
+	})
+	builds := g.builds("", rootDir, ignoreOf(ignored, rootDir, g.graph))
+	return Accept(buildStore(ctx, scoped, nil, WriterAllowlist(), WithBuilds(builds)),
+		AcceptancePolicy{Allowlist: WriterAllowlist()})
 }
 
-// candidateAcceptance runs the structure-only adoption gate over the candidate subtree —
+// under is the walk of the folder at dir with its paths from the repository root. Its matcher stays
+// behind: the lines are relative to the folder.
+func (s FolderScan) under(dir string) FolderScan {
+	out := FolderScan{RootChart: s.RootChart, IgnoreIssues: s.IgnoreIssues}
+	for _, f := range s.YAMLFiles {
+		f.Path = repoPath(dir, f.Path)
+		out.YAMLFiles = append(out.YAMLFiles, f)
+	}
+	for _, p := range s.NonYAML {
+		out.NonYAML = append(out.NonYAML, repoPath(dir, p))
+	}
+	for _, f := range s.Foreign {
+		f.Path = repoPath(dir, f.Path)
+		out.Foreign = append(out.Foreign, f)
+	}
+	for _, d := range s.Diagnostics {
+		d.Path = repoPath(dir, d.Path)
+		out.Diagnostics = append(out.Diagnostics, d)
+	}
+	return out
+}
+
+// unreadableFolder refuses a folder that cannot be opened.
+func unreadableFolder(dir string, err error) Acceptance {
+	return Acceptance{Issues: []AcceptanceIssue{{
+		Kind: IssueForeignFile, Path: dir, Message: err.Error(),
+		Solvable: true, Actor: ActorRepositoryAuthor,
+	}}}
+}
+
+// selfContained runs the structure-only adoption gate over the candidate subtree —
 // the exact gate the operator's live writer runs (WriterAllowlist, which retains the kustomize
 // build directives and the operator's .sops.yaml bootstrap config, over the graph's builds). It
 // returns the full acceptance so a refused candidate can carry the gate's issues as refusal
 // reasons rather than collapsing them to a bare boolean.
-func candidateAcceptance(ctx context.Context, fsys fs.FS, dir string, graph RepoGraph) Acceptance {
-	sub, err := fs.Sub(fsys, dir)
+func (g candidateGate) selfContained(ctx context.Context, dir string, ignored []string) Acceptance {
+	sub, err := fs.Sub(g.fsys, dir)
 	if err != nil {
-		return Acceptance{Issues: []AcceptanceIssue{{
-			Kind: IssueForeignFile, Path: dir, Message: err.Error(),
-			Solvable: true, Actor: ActorRepositoryAuthor,
-		}}}
+		return unreadableFolder(dir, err)
 	}
-	store := buildStore(ctx, collectFiles(sub), nil, WriterAllowlist(), WithBuilds(graphBuilds(dir, graph)))
+	scan := collectFilesIgnoring(sub, ignored)
+	store := buildStore(ctx, scan, nil, WriterAllowlist(), WithBuilds(g.builds(dir, dir, scan.Ignore)))
 	return Accept(store, AcceptancePolicy{Allowlist: WriterAllowlist()})
 }
 
@@ -668,13 +749,22 @@ func issuesToReasons(issues []AcceptanceIssue, base string) []RefusalReason {
 		out = append(out, RefusalReason{
 			Code:     string(iss.Kind),
 			Detail:   detail,
-			Path:     repoPath(base, iss.Path),
+			Path:     reasonPath(base, iss.Path),
 			Fix:      issueHint(iss),
 			Solvable: iss.Solvable,
 			Actor:    iss.Actor,
 		})
 	}
 	return out
+}
+
+// reasonPath is the file a refusal is about as a path from the repo root. A refusal of an ignore line is
+// about the GitTarget's field, not a file.
+func reasonPath(base, p string) string {
+	if p == IgnoredFilesField {
+		return p
+	}
+	return repoPath(base, p)
 }
 
 // repoPath is a path relative to base as a path from the repo root, "" for none.
@@ -1035,6 +1125,23 @@ func RenderRepoText(w io.Writer, rep RepoReport) {
 	fmt.Fprintln(w)
 }
 
+// renderSuggestionsText writes the ignore lines that would clear a candidate's refusals.
+func renderSuggestionsText(w io.Writer, c RepoCandidate) {
+	for _, l := range c.SuggestedIgnoredFiles {
+		fmt.Fprintf(w, "      suggested %s line: %s (%s)\n", IgnoredFilesField, l.Line, l.Reason)
+	}
+	for _, n := range c.NotSuggested {
+		fmt.Fprintf(w, "      no line suggested for %s: %s\n", n.Path, n.Reason)
+	}
+	if len(c.SuggestedIgnoredFiles) > 0 {
+		outcome := "the folder is still refused with them"
+		if c.AcceptedWithSuggestions {
+			outcome = "the folder is accepted with them"
+		}
+		fmt.Fprintf(w, "      suggested lines: %s\n", outcome)
+	}
+}
+
 // renderCandidateText writes one candidate of the text report: its line, then what it reads, what
 // reads it, its generator inputs, who applies it, whether it can be a mirror, every refusal by file,
 // what the repository does not tell, and what it overlaps.
@@ -1076,6 +1183,7 @@ func renderCandidateText(w io.Writer, c RepoCandidate) {
 		}
 		fmt.Fprintf(w, "      refused [%s]: %s\n", r.Code, line)
 	}
+	renderSuggestionsText(w, c)
 	for _, u := range c.Unknown {
 		fmt.Fprintf(w, "      unknown: %s\n", u)
 	}

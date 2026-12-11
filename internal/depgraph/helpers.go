@@ -337,6 +337,9 @@ const (
 	// faultUnboundComplete answers an applier the tree declares no deployer for as one that
 	// applies nothing.
 	faultUnboundComplete = "unbound-complete"
+	// faultObservedNotDrawn draws nothing for an applier the tree does not declare, whatever its claim
+	// read of it.
+	faultObservedNotDrawn = "observed-not-drawn"
 	// faultBindIgnoresFeedingGaps counts only a bound deployer's own gaps, not those of the builds it
 	// applies.
 	faultBindIgnoresFeedingGaps = "bind-ignores-feeding-gaps"

@@ -1,0 +1,52 @@
+A bootstrap Kustomization only its cluster holds applies the Kustomizations the repository declares
+The repository's documents name no namespace: the bootstrap's targetNamespace gives them theirs. The
+claim on the child is bound to the declaration as the bootstrap applies it.
+-- options --
+self: https://example.org/self.git
+applier: Kustomization flux-system/bootstrap path=./clusters/prod
+applier: Kustomization team-a/web path=./apps/web
+-- runs --
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: bootstrap
+  namespace: flux-system
+spec:
+  path: ./clusters/prod
+  targetNamespace: team-a
+  sourceRef:
+    kind: GitRepository
+    name: self
+-- expect --
+bound: Kustomization flux-system/bootstrap -> observed:Kustomization/flux-system/bootstrap@clusters/prod
+bound: Kustomization team-a/web -> bootstrap > Kustomization.kustomize.toolkit.fluxcd.io/team-a/web
+applies: Kustomization team-a/web apps/web Applied
+applies: Kustomization flux-system/bootstrap apps/web NotApplied
+affected: Kustomization team-a/web yes
+affected: Kustomization flux-system/bootstrap no
+-- clusters/prod/web.yaml --
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: web
+spec:
+  path: ./apps/web
+  sourceRef:
+    kind: GitRepository
+    name: self
+-- apps/web/site.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: site
+  namespace: web
+data:
+  color: blue
+-- commit: apps/web/site.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: site
+  namespace: web
+data:
+  color: green

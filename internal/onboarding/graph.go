@@ -4,11 +4,8 @@ package onboarding
 
 import (
 	"fmt"
-	"io/fs"
-	"path"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/ConfigButler/gitops-reverser/internal/depgraph"
 	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
@@ -160,7 +157,7 @@ func (fg *folderGraph) render(dir string) ([]manifestanalyzer.RenderedEvidence, 
 			continue
 		}
 		if by := fg.leftOut(relativeTo(fg.folder, f)); by != "" {
-			return nil, fmt.Errorf("it reads %s, which %s excludes: an ignored file is never read", f, by)
+			return nil, manifestanalyzer.ReadsLeftOut(f, by)
 		}
 	}
 	return r.Objects, nil
@@ -225,46 +222,6 @@ func (fg *folderGraph) documentIndexes(file string) map[string]int {
 
 // readersOf describes what reads a file of the repository, for a person.
 func (fg *folderGraph) readersOf(file string) []string { return fg.repo.ReadersOf(file) }
-
-// scanLeavesOut names what leaves a file of the folder, at rel, out of its scan: an ignore line
-// that ignores it or a folder above it, or "" for a file the scan reads. A generator input is read
-// by its path, whatever a line says. It is the writer's rule (scanLeavesOut in internal/git).
-func scanLeavesOut(rel string, ignore *manifestanalyzer.IgnoreMatcher) string {
-	if ignore.IsInput(rel) {
-		return ""
-	}
-	parts := strings.Split(rel, "/")
-	for i := 1; i < len(parts); i++ {
-		dir := strings.Join(parts[:i], "/")
-		if manifestanalyzer.ClassifyEntry(dir, entry{name: parts[i-1], dir: true}, ignore) ==
-			manifestanalyzer.RoleSkipDir {
-			if by := ignore.Describe(dir, true); by != "" {
-				return by
-			}
-			return "the folder rule"
-		}
-	}
-	if manifestanalyzer.ClassifyEntry(rel, entry{name: path.Base(rel)}, ignore) == manifestanalyzer.RoleIgnored {
-		return ignore.Describe(rel, false)
-	}
-	return ""
-}
-
-// entry is a file or folder as a directory entry, for ClassifyEntry.
-type entry struct {
-	name string
-	dir  bool
-}
-
-func (e entry) Name() string { return e.name }
-func (e entry) IsDir() bool  { return e.dir }
-func (e entry) Type() fs.FileMode {
-	if e.dir {
-		return fs.ModeDir
-	}
-	return 0
-}
-func (e entry) Info() (fs.FileInfo, error) { return nil, fs.ErrInvalid }
 
 // within reports a slash path at or under dir; "" and "." are the whole repository.
 func within(p, dir string) bool { return repograph.Within(p, dir) }

@@ -84,6 +84,10 @@ const (
 	// (docs/spec/gittarget-folder-rule.md, "The folder rule"). Foreign YAML is already
 	// refused as IssueNonKRM; this is the non-YAML case the gate was previously blind to.
 	IssueForeignFile IssueKind = "foreign-file"
+	// IssueFileTooLarge marks a manifest or a generator input larger than the operator reads
+	// (MaxFileBytes). It is no foreign file: it may hold manifests, or be what a build needs, so leaving
+	// it out of the folder is not always the fix.
+	IssueFileTooLarge IssueKind = "file-too-large"
 	// IssueForeignSymlink marks any symlink under spec.path. A writer could follow it out
 	// of the subtree, so it is refused rather than silently skipped.
 	IssueForeignSymlink IssueKind = "foreign-symlink"

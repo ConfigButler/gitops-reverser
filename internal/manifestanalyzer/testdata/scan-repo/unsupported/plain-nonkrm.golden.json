@@ -13,6 +13,13 @@
           "actor": "repository-author"
         }
       ],
+      "suggestedIgnoredFiles": [
+        {
+          "line": "/values.yaml",
+          "reason": "YAML with no recognized role; no reader was found in the analyzed repository"
+        }
+      ],
+      "acceptedWithSuggestions": true,
       "renderRoot": false,
       "inferredNamespace": "demo",
       "resources": {

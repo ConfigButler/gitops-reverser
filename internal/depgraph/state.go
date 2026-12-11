@@ -46,6 +46,7 @@ type state struct {
 	covers       pmap[[]coverRec]  // build or document a deployer applies: who applies it
 	kept         pmap[bool]        // entry: applied by hand (keptEntries)
 	matched      pmap[int]         // .argocd-source file: how many Applications read it
+	declared     pmap[int]         // applier and path (Applier.nodeKey): how many instances of the tree declare it
 
 	// rend is the renderer of this lineage of graphs, and which state it renders (rendererSlot).
 	rend *rendererSlot

@@ -117,6 +117,45 @@ func TestBindingOf_SaysWhetherTheClaimedApplierAppliesTheFolder(t *testing.T) {
 	}
 }
 
+// A claim created again under its old name, for another applier or in another cluster, does not inherit
+// what the one before read.
+func TestObservedAppliers_AReadingIsOfTheApplierTheClaimNamesNow(t *testing.T) {
+	var none *ObservedAppliers
+	claim := observedFluxClaim("web", bindingTestRepo, "")
+	none.Observe(claim, "{}", "")
+	none.Forget(claim.ClaimKind(), client.ObjectKeyFromObject(claim))
+	_, _, ok := none.Of(claim)
+	assert.False(t, ok, "a nil one observes nothing")
+
+	observed := &ObservedAppliers{}
+	observed.Observe(claim, "{}", "")
+	_, path, ok := observed.Of(claim)
+	require.True(t, ok)
+	assert.Equal(t, ".", path, "a Kustomization that names no path applies the whole repository")
+
+	other := claim.DeepCopy()
+	other.Spec.KustomizationRef.Name = "api"
+	_, _, ok = observed.Of(other)
+	assert.False(t, ok, "another Kustomization")
+	elsewhere := claim.DeepCopy()
+	elsewhere.Spec.KubeProviderRef.Name = "another-cluster"
+	_, _, ok = observed.Of(elsewhere)
+	assert.False(t, ok, "another cluster")
+
+	otherRepository := claim.DeepCopy()
+	otherRepository.Status.Source.URL = "https://github.com/acme/other"
+	_, _, ok = observed.Of(otherRepository)
+	assert.False(t, ok, "a claim whose status is of another repository than the reading")
+	otherBranch := claim.DeepCopy()
+	otherBranch.Status.Source.Branch = "release"
+	_, _, ok = observed.Of(otherBranch)
+	assert.False(t, ok, "or of another branch")
+
+	observed.Observe(claim, "", "")
+	_, _, ok = observed.Of(claim)
+	assert.False(t, ok, "a check that read nothing takes it back")
+}
+
 func TestBindingOf_SaysNothingOfAClaimObservingAnotherRepository(t *testing.T) {
 	target := applierTestTarget("web", true)
 	l, _ := applierClaimLoop(t, target, observedFluxClaim("web", "https://github.com/acme/other", "./apps/web"))
@@ -129,4 +168,37 @@ func TestBindingOf_SaysNothingOfAClaimObservingAnotherRepository(t *testing.T) {
 func (w *BranchWorker) observedAppliers() []depgraph.Applier {
 	_, appliers := w.graphInputs()
 	return appliers
+}
+
+// After an applier's object changed, what it left applied is the object before's until the applier
+// reports that it applied another revision than that object may have. An apply running when the change was
+// seen may be the object before's.
+func TestObservedAppliers_AChangeHoldsUntilAnotherRevisionIsApplied(t *testing.T) {
+	observed := &ObservedAppliers{}
+	claim := observedFluxClaim("web", bindingTestRepo, "./apps/web")
+	read := func(declaration, applied, attempted string) bool {
+		claim.Status.Source.AppliedRevision, claim.Status.Source.AttemptedRevision = applied, attempted
+		observed.Observe(claim, declaration, "./apps/web")
+		return observed.ChangedSinceApplied(claim)
+	}
+	assert.False(t, read("{1}", "main@sha1:aaa", ""), "the first reading")
+	assert.False(t, read("{1}", "main@sha1:bbb", ""), "another revision of the same object")
+	assert.True(t, read("{2}", "main@sha1:bbb", ""), "the object changed")
+	assert.True(t, read("{2}", "main@sha1:bbb", "main@sha1:ccc"), "an apply is running")
+	assert.False(t, read("{2}", "main@sha1:ccc", ""), "it applied with the new object")
+
+	assert.True(t, read("{3}", "main@sha1:ccc", "main@sha1:ddd"), "it changed while an apply runs")
+	assert.True(t, read("{3}", "main@sha1:ddd", ""), "that apply may have read the object before")
+	assert.False(t, read("{3}", "main@sha1:eee", ""))
+
+	assert.False(t, read("", "main@sha1:eee", ""), "its GitRepository filters files now, so nothing is known at all")
+	assert.True(t, read("{3}", "main@sha1:eee", ""), "the same object, after a time nobody could tell what it was")
+	assert.False(t, read("{3}", "main@sha1:fff", ""))
+
+	observed = &ObservedAppliers{}
+	assert.False(t, read("", "main@sha1:fff", ""))
+	assert.True(t, read("{4}", "main@sha1:fff", ""), "what it applied before it could be told is not known")
+	assert.False(t, read("{4}", "main@sha1:abc", ""))
+	var none *ObservedAppliers
+	assert.False(t, none.ChangedSinceApplied(claim))
 }

@@ -179,6 +179,10 @@ func main() {
 	// Whether the applier a GitTarget's claim holds applies its folder, as the branch's tree says:
 	// folded into ApplierClaimReady.
 	workerManager.SetBindingReporter(watchMgr.ReportApplierBinding)
+	// What each applier claim read of its applier, so the graph knows what one the repository does not
+	// declare applies.
+	observedAppliers := &git.ObservedAppliers{}
+	workerManager.SetObservedAppliers(observedAppliers)
 	// The read-only twin of the refusal reporter: the refresher re-reads an idle target's folder,
 	// and a folder somebody else broke in Git produces no Kubernetes event to notice it by.
 	workerManager.SetScanAcceptanceReporter(watchMgr.ReportGitPathScan)
@@ -445,6 +449,7 @@ func main() {
 			ApplierClients: watchMgr.ApplierDynamicClient,
 			APIReader:      mgr.GetAPIReader(),
 			Follower:       applyDispatcher,
+			Observed:       observedAppliers,
 		}).SetupWithManager(mgr), "unable to create controller", "controller", kind)
 	}
 	// A CommitRequest's author comes from its audit fact on the route of its GitTarget's

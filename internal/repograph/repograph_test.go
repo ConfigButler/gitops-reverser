@@ -78,7 +78,7 @@ func TestScanRepo_CandidateUnknownLeavesOutFilesTheTargetWouldRead(t *testing.T)
 		"metadata: {name: web, namespace: demo}\n")
 	write(t, root, "broken/kustomization.yaml", "resources: [missing.yaml]\n")
 
-	rep, err := ScanRepo(t.Context(), root, nil)
+	rep, err := ScanRepo(t.Context(), root, nil, nil)
 	require.NoError(t, err)
 	byPath := map[string]manifestanalyzer.RepoCandidate{}
 	for _, c := range rep.Candidates {
@@ -102,7 +102,7 @@ func TestScanRepo_CandidateUnknownLeavesOutFilesTheTargetWouldRead(t *testing.T)
 func TestScanRepo_NotADirectory(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "file")
 	require.NoError(t, os.WriteFile(file, []byte("x"), 0o600))
-	_, err := ScanRepo(t.Context(), file, nil)
+	_, err := ScanRepo(t.Context(), file, nil, nil)
 	require.ErrorContains(t, err, "not a directory")
 }
 

@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 // The writer's queries, over one repository: an app "web" with a base and two overlays, each
@@ -539,4 +540,56 @@ func TestAppliesFolder_AnUndeclaredApplierSaysWhichItIs(t *testing.T) {
 	assert.Equal(t, FolderUnknown, answer.Verdict)
 	assert.Equal(t, "Kustomization tenant-x/sel is an applier a claim holds, and the tree declares no "+
 		"Kustomization of that name that applies apps: what it applies is not known", answer.Reason)
+}
+
+// One drawn from what its cluster runs says so: a person looks for its declaration there, not in the
+// repository.
+func TestAppliesFolder_AnApplierReadFromItsClusterSaysSo(t *testing.T) {
+	byHand := observedKustomization(t, "by-hand", "./apps/web/production", "shop")
+	opts := queryOptions()
+	opts.Appliers = []Applier{byHand}
+	g := New(coverageFiles(queryTree()), opts)
+
+	applied := g.AppliesFolder(byHand, "apps/web/production")
+	assert.Equal(t, FolderApplied, applied.Verdict)
+	assert.Equal(t, "Kustomization flux-system/by-hand is read from its cluster, and applies apps/web/production",
+		applied.Reason)
+	require.Len(t, applied.AppliedBy, 1)
+	assert.Equal(t, "Kustomization flux-system/by-hand (read from its cluster)", g.DeployerName(applied.AppliedBy[0]))
+
+	other := g.AppliesFolder(byHand, "apps/api")
+	assert.Equal(t, FolderNotApplied, other.Verdict)
+	assert.Equal(t, "Kustomization flux-system/by-hand is read from its cluster, and applies nothing under apps/api",
+		other.Reason)
+}
+
+// The repository's own declaration wins: what a claim read changes nothing while the tree declares the
+// applier, and what it read of another object, or could not be parsed, is no declaration of it.
+func TestBind_AClaimsReadingOnlyStandsInForAMissingDeclaration(t *testing.T) {
+	files := coverageFiles(queryTree())
+	declared := observedKustomization(t, "api", "./apps/api", "elsewhere")
+	with, without := queryOptions(), queryOptions()
+	with.Appliers = []Applier{declared}
+	unread := declared
+	unread.Declaration = ""
+	without.Appliers = []Applier{unread}
+	assert.Empty(t, graphDiff(New(files, with), New(files, without)))
+
+	for name, declaration := range map[string]string{
+		"of another object": observedKustomization(t, "other", "./apps/web", "").Declaration,
+		"not JSON":          "spec: {",
+		"null":              "null",
+	} {
+		t.Run(name, func(t *testing.T) {
+			byHand := Applier{Kind: "Kustomization", Namespace: "flux-system", Name: "by-hand", Path: "./apps/web",
+				Declaration: declaration, Held: true}
+			opts := queryOptions()
+			opts.Appliers = []Applier{byHand}
+			b := New(files, opts).Bind(byHand)
+			assert.Empty(t, b.Deployers)
+			assert.False(t, b.Complete())
+		})
+	}
+	assert.Empty(t, DeclarationOf(&unstructured.Unstructured{Object: map[string]any{"kind": "Kustomization"}}),
+		"an object with no spec declares nothing")
 }

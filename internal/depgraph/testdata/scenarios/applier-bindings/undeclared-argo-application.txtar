@@ -1,0 +1,51 @@
+An Argo CD Application created in the Argo CD UI applies a folder of plain manifests
+The repository declares no Application. Its destination namespace is where the folder's objects land.
+-- options --
+self: https://example.org/self.git
+applier: Application argocd/web path=apps/web
+-- runs --
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: web
+  namespace: argocd
+spec:
+  source:
+    repoURL: https://example.org/self.git
+    path: apps/web
+    targetRevision: main
+  destination:
+    namespace: web
+-- expect 1 --
+applies: Application argocd/web apps/web Applied
+applies: Application argocd/web apps/api NotApplied
+affected: Application argocd/web no
+-- expect 2 --
+affected: Application argocd/web yes
+overwrites: Application argocd/web |ConfigMap|web|site
+-- apps/web/site.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: site
+-- apps/api/kustomization.yaml --
+resources: [config.yaml]
+-- apps/api/config.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: api
+-- commit 1: apps/api/config.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: api
+data:
+  color: green
+-- commit 2: apps/web/site.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: site
+data:
+  color: green

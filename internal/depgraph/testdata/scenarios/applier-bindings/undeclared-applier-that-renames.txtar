@@ -1,0 +1,37 @@
+A Kustomization the repository does not declare gives everything it applies a name prefix
+The names it applies are then not known from the files, as for a declared one, so what it applies
+stays unknown and every apply of it closes every window.
+-- options --
+self: https://example.org/customer.git
+applier: Kustomization tenant-x/site path=./k8s
+-- runs --
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: site
+  namespace: tenant-x
+spec:
+  path: ./k8s
+  namePrefix: x-
+  sourceRef:
+    kind: GitRepository
+    name: site
+-- expect --
+affected: Kustomization tenant-x/site unknown
+-- k8s/settings.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: settings
+-- docs/example.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: example
+-- commit: docs/example.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: example
+data:
+  color: green

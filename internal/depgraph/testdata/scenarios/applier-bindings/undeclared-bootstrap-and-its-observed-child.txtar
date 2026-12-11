@@ -1,0 +1,61 @@
+A child the repository declares, applied by an undeclared bootstrap, is not drawn from its cluster too
+Both claims read their Kustomization. The bootstrap's targetNamespace gives the child's declaration its
+namespace, so the repository declares the child, and its declaration comes first: what the child's claim
+read, a targetNamespace of before, adds nothing to what the child applies.
+-- options --
+self: https://example.org/self.git
+applier: Kustomization flux-system/bootstrap path=./clusters/prod
+applier: Kustomization team-a/web path=./apps/web
+-- runs --
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: bootstrap
+  namespace: flux-system
+spec:
+  path: ./clusters/prod
+  targetNamespace: team-a
+  sourceRef:
+    kind: GitRepository
+    name: self
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: web
+  namespace: team-a
+spec:
+  path: ./apps/web
+  targetNamespace: before
+  sourceRef:
+    kind: GitRepository
+    name: self
+-- expect --
+bound: Kustomization team-a/web -> bootstrap > Kustomization.kustomize.toolkit.fluxcd.io/team-a/web
+affected: Kustomization team-a/web yes
+overwrites: Kustomization team-a/web |ConfigMap|shop|site
+-- clusters/prod/web.yaml --
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: web
+spec:
+  path: ./apps/web
+  targetNamespace: shop
+  sourceRef:
+    kind: GitRepository
+    name: self
+-- apps/web/site.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: site
+data:
+  color: blue
+-- commit: apps/web/site.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: site
+data:
+  color: green

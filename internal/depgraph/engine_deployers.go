@@ -17,6 +17,7 @@ func (b *builder) updateDeployers(changed []string) {
 	b.updateTargets()
 	b.updateEntries(changed)
 	b.updateInstances()
+	b.updateObserved()
 	b.updateKept()
 }
 
@@ -308,11 +309,12 @@ func (b *builder) drawInstance(in instance) {
 		f.base = newDrawing()
 		b.cur = &instCtx{f: f, in: in, sets: map[string]string{}}
 		b.g.read(tokSpawn+in.chain, in.sig)
-		if !strings.HasPrefix(in.decl, string(KindApplied)+":") {
+		if !carriesItsObject(in.decl) {
 			in.obj = b.object(in.decl)
 			b.cur.in = in
 		}
 		if in.obj != nil {
+			b.coversObserved(in)
 			b.run(in)
 		}
 	})
@@ -328,6 +330,7 @@ func (b *builder) drawInstance(in instance) {
 // applies, which keep them in use, the builds and documents it covers, the override files it
 // reads.
 func (b *builder) retire(old, next *frag) {
+	b.countDeclared(old, next)
 	var before, after *frag
 	before, after = old, next
 	reqs := func(f *frag) []string {
@@ -373,10 +376,13 @@ func coversSig(covers []coverRec) string {
 }
 
 // coverKey is the key under which a deployer applying an entry is recorded: the build of a render
-// target, or a document.
-func coverKey(entryKey string) string {
+// target, a document, or the observed applier an entry is drawn from.
+func (b *builder) coverKey(entryKey string) string {
 	if strings.HasPrefix(entryKey, string(KindBuild)+":") {
 		return entryKey
+	}
+	if f := b.s.frags.at(fragEntry + entryKey); f != nil && len(f.insts) > 0 && isObserved(f.insts[0].decl) {
+		return f.insts[0].decl
 	}
 	return string(KindDocument) + ":" + entryKey
 }
@@ -473,39 +479,71 @@ func (b *builder) flipKept(flipped []string, kept map[string]bool) {
 
 // keptEntries decides which entries are applied by hand: every entry except one that another
 // kept entry's deployers apply. Two entries that apply each other are both kept. entries are in
-// the order New finds them: documents, then render targets.
+// the order New finds them: documents, then render targets, then observed appliers.
+//
+// It decides from the top down: an entry is dropped once one that applies it is kept for sure, and kept
+// once every one that applies it is dropped. Two versions of one deployer, as its cluster runs it and as
+// the tree declares it, can start different children, so a dropped entry's children are not all the
+// children of the entry that replaced it. In a longer ring of entries nothing is sure: its first is kept,
+// and the rest follow from that, so no entry is dropped that no kept one applies.
 func (b *builder) keptEntries(entries []*frag) map[string]bool {
-	covers := func(entry, key string) bool {
-		for _, c := range b.s.covers.at(coverKey(key)) {
-			if c.entry == entry {
-				return true
-			}
-		}
-		return false
-	}
-	kept := map[string]bool{}
-	keys := make([]string, len(entries))
+	open := make([]string, len(entries))
 	for i, e := range entries {
-		keys[i] = strings.TrimPrefix(e.ref, fragEntry)
-		kept[keys[i]] = true
+		open[i] = strings.TrimPrefix(e.ref, fragEntry)
 	}
-	for changed := true; changed; {
-		changed = false
-		for _, t := range keys {
-			if !kept[t] {
-				continue
-			}
-			for _, c := range b.s.covers.at(coverKey(t)) {
-				other := c.entry
-				if other != t && kept[other] && !covers(t, other) {
-					kept[t] = false
-					changed = true
-					break
-				}
+	above := b.appliedByEntries(open)
+	kept := make(map[string]bool, len(entries))
+	for len(open) > 0 {
+		var left []string
+		for _, t := range open {
+			if keep, sure := keptUnder(above[t], kept); sure {
+				kept[t] = keep
+			} else {
+				left = append(left, t)
 			}
 		}
+		if len(left) == len(open) {
+			kept[left[0]], left = true, left[1:]
+		}
+		open = left
 	}
 	return kept
+}
+
+// keptUnder is whether an entry the entries of above apply is kept, and whether that is sure yet from the
+// ones decided in kept.
+func keptUnder(above []string, kept map[string]bool) (bool, bool) {
+	sure := true
+	for _, other := range above {
+		keep, decided := kept[other]
+		if keep {
+			return false, true
+		}
+		sure = sure && decided
+	}
+	return true, sure
+}
+
+// appliedByEntries is, by entry, the other entries whose deployers apply it and that it does not apply
+// in turn.
+func (b *builder) appliedByEntries(keys []string) map[string][]string {
+	by := make(map[string]map[string]struct{}, len(keys))
+	for _, t := range keys {
+		by[t] = map[string]struct{}{}
+		for _, c := range b.s.covers.at(b.coverKey(t)) {
+			by[t][c.entry] = struct{}{}
+		}
+	}
+	out := make(map[string][]string, len(keys))
+	for _, t := range keys {
+		for other := range by[t] {
+			_, mutual := by[other][t]
+			if _, entry := by[other]; entry && other != t && !mutual {
+				out[t] = append(out[t], other)
+			}
+		}
+	}
+	return out
 }
 
 // ---------------------------------------------------------------------------------------------

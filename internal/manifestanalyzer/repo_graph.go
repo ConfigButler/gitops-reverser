@@ -23,6 +23,8 @@ type RepoGraph interface {
 	// ListedAsResource reports a file a kustomization of the repository names under resources:: a
 	// folder holding it is part of that build, not a folder of its own.
 	ListedAsResource(file string) bool
+	// ReadersOf names what of the repository reads a file, for a person: a build, a generator, a release.
+	ReadersOf(file string) []string
 	// AppliedBy is who applies the folder at dir, as far as the repository says.
 	AppliedBy(dir string) AppliedBy
 	// Unknown is what the repository does not tell about the folder at dir, in words a team acts on:

@@ -366,7 +366,7 @@ func scanFolder(ctx context.Context, fsys fs.FS, folder string, lines []string, 
 ) {
 	scan := manifestanalyzer.CollectFolder(fsys, lines)
 	graph, err := newFolderGraph(opts.RepoRoot, folder, opts.SelfURLs, func(rel string) string {
-		return scanLeavesOut(rel, scan.Ignore)
+		return manifestanalyzer.LeftOut(rel, scan.Ignore)
 	})
 	if err != nil {
 		return scan, nil, nil, err

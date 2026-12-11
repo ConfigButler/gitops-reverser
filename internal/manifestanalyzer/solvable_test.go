@@ -52,6 +52,7 @@ var classificationByKind = map[IssueKind][]Classification{
 	IssueIgnoreShadowsManaged: {{Solvable: true, Actor: ActorPlatformOperator}},
 	IssueNonKRM:               {{Solvable: true, Actor: ActorRepositoryAuthor}},
 	IssueForeignFile:          {{Solvable: true, Actor: ActorRepositoryAuthor}},
+	IssueFileTooLarge:         {{Solvable: true, Actor: ActorRepositoryAuthor}},
 	IssueForeignSymlink:       {{Solvable: true, Actor: ActorRepositoryAuthor}},
 	IssueForeignSubmodule:     {{Solvable: true, Actor: ActorRepositoryAuthor}},
 	IssueOutOfScope:           {{Solvable: true, Actor: ActorPlatformOperator}},

@@ -18,6 +18,7 @@ import (
 	"k8s.io/client-go/dynamic"
 
 	"github.com/ConfigButler/gitops-reverser/api/v1alpha3"
+	"github.com/ConfigButler/gitops-reverser/internal/depgraph"
 	"github.com/ConfigButler/gitops-reverser/internal/git"
 	"github.com/ConfigButler/gitops-reverser/internal/repourl"
 )
@@ -549,7 +550,8 @@ func (a *ArgoCD) Validate(ctx context.Context, ref types.NamespacedName) Verdict
 	revision, _, _ := unstructured.NestedString(app.Object, "spec", "source", "targetRevision")
 	path, _, _ := unstructured.NestedString(app.Object, "spec", "source", "path")
 	applied, attempted := applicationRevisions(app)
-	read := &Source{URL: url, Revision: revision, Path: path, AppliedRevision: applied, AttemptedRevision: attempted}
+	read := &Source{URL: url, Revision: revision, Path: path, Declaration: depgraph.DeclarationOf(app),
+		AppliedRevision: applied, AttemptedRevision: attempted}
 	owner := switchOwner(app)
 	if owner.reason != "" && automatedSyncEnabled(app) {
 		return Verdict{Reason: owner.reason, Message: owner.refusal(ref), Source: read}

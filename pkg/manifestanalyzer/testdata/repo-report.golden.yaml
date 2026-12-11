@@ -6,6 +6,7 @@ spec:
 status:
   candidates:
   - acceptedByOperator: false
+    acceptedWithSuggestions: true
     appliedBy:
       appliers: []
       complete: true
@@ -31,6 +32,9 @@ status:
       editable: 1
       nonKrm: 1
       rendered: 1
+    suggestedIgnoredFiles:
+    - line: /values.yaml
+      reason: YAML with no recognized role; no reader was found in the analyzed repository
   generator:
     name: manifest-analyzer
     version: dev

@@ -1,0 +1,64 @@
+A Kustomization created by hand is added to the repository, and removed from it again
+While the repository declares it, the declaration says what it applies: the one in Git names another
+targetNamespace than the one its cluster still runs.
+-- options --
+self: https://example.org/self.git
+applier: Kustomization flux-system/web path=./apps/web
+-- runs --
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: web
+  namespace: flux-system
+spec:
+  path: ./apps/web
+  targetNamespace: by-hand
+  sourceRef:
+    kind: GitRepository
+    name: self
+-- expect 1 --
+bound: Kustomization flux-system/web -> clusters/prod/web.yaml
+affected: Kustomization flux-system/web yes
+overwrites: Kustomization flux-system/web |ConfigMap|by-hand|site
+overwrites: Kustomization flux-system/web |ConfigMap|declared|site
+-- expect 2 --
+bound: Kustomization flux-system/web -> observed:Kustomization/flux-system/web@apps/web
+affected: Kustomization flux-system/web yes
+-- expect 3 --
+affected: Kustomization flux-system/web yes
+overwrites: Kustomization flux-system/web |ConfigMap|by-hand|site
+-- clusters/prod/source.yaml --
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: self
+  namespace: flux-system
+spec:
+  url: https://example.org/self.git
+-- apps/web/site.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: site
+data:
+  color: blue
+-- commit 1: clusters/prod/web.yaml --
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: web
+  namespace: flux-system
+spec:
+  path: ./apps/web
+  targetNamespace: declared
+  sourceRef:
+    kind: GitRepository
+    name: self
+-- delete 2: clusters/prod/web.yaml --
+-- commit 3: apps/web/site.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: site
+data:
+  color: green

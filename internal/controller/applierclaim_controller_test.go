@@ -33,6 +33,7 @@ import (
 	"github.com/ConfigButler/gitops-reverser/internal/applier/argosim"
 	"github.com/ConfigButler/gitops-reverser/internal/applier/fluxsim"
 	"github.com/ConfigButler/gitops-reverser/internal/authz"
+	"github.com/ConfigButler/gitops-reverser/internal/git"
 )
 
 const applierTestRepo = "https://github.com/acme/platform.git"
@@ -391,6 +392,60 @@ func TestApplierClaimReconcile_ArgoCDVerdicts(t *testing.T) {
 					RepoURL: "https://github.com/acme/platform", TargetRevision: "main", Path: "apps",
 				}, claim.Status.Source)
 			}
+		})
+	}
+}
+
+// TestApplierClaimReconcile_HandsTheBranchWorkersWhatItRead: a repository may not declare the applier
+// its claim holds, so the claim's reading is what says what it applies. It leaves out what GitOps
+// Reverser itself changes for every apply, outlives a check that could not be made, and goes with the
+// claim.
+func TestApplierClaimReconcile_HandsTheBranchWorkersWhatItRead(t *testing.T) {
+	observed := &git.ObservedAppliers{}
+	c := claimTestClient(t, testFluxClaim(claimLocalProvider))
+	r := claimReconciler(c, configbutleraiv1alpha3.ApplierClaimKindFlux,
+		applierFakeSource(t, applierFluxObjects()...), nil, true)
+	r.Observed = observed
+	claim := reconcileClaim(t, r)
+	declaration, path, ok := observed.Of(claim)
+	require.True(t, ok)
+	assert.Equal(t, "./apps", path)
+	assert.JSONEq(t, `{"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
+		"metadata": {"namespace": "flux-system", "name": "checkout"},
+		"spec": {"path": "./apps", "sourceRef": {"kind": "GitRepository", "name": "platform"}}}`, declaration,
+		"the claim holds it suspended, and that is no part of what it applies")
+
+	r.ApplierClients = func(context.Context, string) (dynamic.Interface, error) {
+		return nil, errors.New("connection refused")
+	}
+	reconcileClaim(t, r)
+	_, _, ok = observed.Of(claim)
+	assert.True(t, ok, "a cluster that does not answer says nothing about the applier")
+
+	r.Client = fake.NewClientBuilder().WithScheme(c.Scheme()).Build()
+	_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: claimKey})
+	require.NoError(t, err)
+	_, _, ok = observed.Of(claim)
+	assert.False(t, ok, "the claim is gone")
+}
+
+// TestApplierClaimReconcile_AFilteredSourceSaysNothing: a GitRepository that ignores files, or includes
+// another repository, serves other files than the branch holds, so the Kustomization's spec does not say
+// what it applies.
+func TestApplierClaimReconcile_AFilteredSourceSaysNothing(t *testing.T) {
+	for field, value := range map[string]any{
+		"ignore":  "/apps/secret/",
+		"include": []any{map[string]any{"repository": map[string]any{"name": "other"}}},
+	} {
+		t.Run(field, func(t *testing.T) {
+			objects := applierFluxObjects()
+			require.NoError(t, unstructured.SetNestedField(
+				objects[1].(*unstructured.Unstructured).Object, value, "spec", field))
+			r := claimReconciler(claimTestClient(t, testFluxClaim(claimLocalProvider)),
+				configbutleraiv1alpha3.ApplierClaimKindFlux, applierFakeSource(t, objects...), nil, true)
+			r.Observed = &git.ObservedAppliers{}
+			_, _, ok := r.Observed.Of(reconcileClaim(t, r))
+			assert.False(t, ok)
 		})
 	}
 }

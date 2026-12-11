@@ -3,6 +3,7 @@
 package depgraph
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -14,6 +15,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"golang.org/x/tools/txtar"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/yaml"
 
 	"github.com/ConfigButler/gitops-reverser/internal/git/manifestedit"
 )
@@ -43,6 +46,9 @@ import (
 //	-- options --              self: <url> (one line per URL that addresses this tree)
 //	                           applier: <Kind> <namespace>/<name> [path=<dir>] [unheld]: an applier
 //	                           a cluster is observed to run from this tree (Options.Appliers)
+//	-- runs --                 the objects of those appliers as their clusters run them, YAML
+//	                           documents (Applier.Declaration), each for the applier of its kind,
+//	                           name and path
 //	-- <path> --               a file of the tree before the first commit
 //	-- commit[ N]: <path> --   the file's content after commit N (1 when omitted)
 //	-- delete[ N]: <path> --   the file is deleted in commit N
@@ -131,6 +137,8 @@ func (sc *scenario) section(f txtar.File) error {
 	switch {
 	case f.Name == "options":
 		return sc.options(string(f.Data))
+	case f.Name == "runs":
+		return sc.runs(f.Data)
 	case kind == "commit" && hasArg:
 		sc.commit(n).files[arg] = string(f.Data)
 	case kind == "delete" && hasArg:
@@ -161,6 +169,23 @@ func (sc *scenario) options(text string) error {
 			}
 			sc.appliers = append(sc.appliers, a)
 		}
+	}
+	return nil
+}
+
+// runs reads what the clusters run of the appliers named in the options.
+func (sc *scenario) runs(text []byte) error {
+	for _, doc := range bytes.Split(text, []byte("\n---\n")) {
+		obj := &unstructured.Unstructured{}
+		if err := yaml.Unmarshal(doc, &obj.Object); err != nil {
+			return fmt.Errorf("runs: %w", err)
+		}
+		ran := Applier{Kind: obj.GetKind(), Namespace: obj.GetNamespace(), Name: obj.GetName(), Path: appliesDir(obj)}
+		i := slices.IndexFunc(sc.appliers, func(a Applier) bool { return a.nodeKey() == ran.nodeKey() })
+		if i < 0 {
+			return fmt.Errorf("runs: no applier in the options is %s", ran.nodeKey())
+		}
+		sc.appliers[i].Declaration = DeclarationOf(obj)
 	}
 	return nil
 }

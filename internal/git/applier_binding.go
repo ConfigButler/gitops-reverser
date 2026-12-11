@@ -112,7 +112,7 @@ func (w *BranchWorker) addObservedAppliers(
 	if !ok {
 		return true
 	}
-	byKey[held.Key()+"\x00"+held.Path] = held
+	byKey[held.Key()+"\x00"+held.Path+"\x00"+held.Declaration] = held
 	for _, other := range unheldAppliers(claim) {
 		if _, known := byKey[other.Key()+"\x00"]; !known {
 			byKey[other.Key()+"\x00"] = other
@@ -124,7 +124,9 @@ func (w *BranchWorker) addObservedAppliers(
 // observedApplier is the applier a claim names, when the claim observed it applying this worker's
 // repository and branch. It is held while the claim holds it: a claim that reports it does not
 // (appliesOnItsOwn) leaves it reconciling every revision on its own interval. It keeps the path the
-// claim observed either way: what it applies does not depend on who decides when.
+// claim observed either way: what it applies does not depend on who decides when. With the object the
+// claim read (ObservedAppliers), the graph knows what an applier the repository does not declare
+// applies.
 func (w *BranchWorker) observedApplier(claim v1alpha3.ApplierClaim) (depgraph.Applier, bool) {
 	if claim == nil || !claim.GetDeletionTimestamp().IsZero() {
 		return depgraph.Applier{}, false
@@ -134,10 +136,14 @@ func (w *BranchWorker) observedApplier(claim v1alpha3.ApplierClaim) (depgraph.Ap
 		return depgraph.Applier{}, false
 	}
 	ref := claim.Applier()
-	return depgraph.Applier{
+	applier := depgraph.Applier{
 		Kind: claim.ApplierKind(), Namespace: ref.Namespace, Name: ref.Name, Path: appliedPath(claim),
 		Held: appliesOnItsOwn(claim) == "",
-	}, true
+	}
+	if declaration, path, ok := w.observed.Of(claim); ok {
+		applier.Path, applier.Declaration = path, declaration
+	}
+	return applier, true
 }
 
 // appliedPath is the folder a claim observed its applier applying, "" when not observed.
