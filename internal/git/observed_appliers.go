@@ -50,13 +50,10 @@ func (d observedDeclaration) sameApplier(other observedDeclaration) bool {
 }
 
 // Observe records what a claim, its status.source set by the same check, read of the applier it names: its
-// object, and the folder its spec names. An empty declaration forgets what was read before.
+// object, and the folder its spec names. An empty declaration says the check could not tell what the
+// applier applies. That is recorded too: the applier may change, and apply, before it can be told again.
 func (o *ObservedAppliers) Observe(claim v1alpha3.ApplierClaim, declaration, path string) {
 	if o == nil {
-		return
-	}
-	if declaration == "" {
-		o.Forget(claim.ClaimKind(), k8stypes.NamespacedName{Namespace: claim.GetNamespace(), Name: claim.GetName()})
 		return
 	}
 	if path == "" {
@@ -117,8 +114,9 @@ func (o *ObservedAppliers) Of(claim v1alpha3.ApplierClaim) (string, string, bool
 	return seen.declaration, seen.path, ok
 }
 
-// ChangedSinceApplied reports that the applier's object changed, and that the applier has not been read
-// applying a revision since: its next apply prunes what the object before applied, which nobody recorded.
+// ChangedSinceApplied reports that the applier's object changed, or could not be told for a while, and that
+// the applier has not been read applying a revision since: its next apply prunes what the object before
+// applied, which nobody recorded.
 // A change made while the operator was not running is not seen.
 func (o *ObservedAppliers) ChangedSinceApplied(claim v1alpha3.ApplierClaim) bool {
 	seen, ok := o.reading(claim)
@@ -135,7 +133,7 @@ func (o *ObservedAppliers) reading(claim v1alpha3.ApplierClaim) (observedDeclara
 	o.mu.RLock()
 	defer o.mu.RUnlock()
 	seen, ok := o.byClaim[keyOfClaim(claim)]
-	if !ok || !seen.sameApplier(now) {
+	if !ok || seen.declaration == "" || !seen.sameApplier(now) {
 		return observedDeclaration{}, false
 	}
 	return seen, true

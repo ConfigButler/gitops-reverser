@@ -190,6 +190,15 @@ func TestObservedAppliers_AChangeHoldsUntilAnotherRevisionIsApplied(t *testing.T
 	assert.True(t, read("{3}", "main@sha1:ccc", "main@sha1:ddd"), "it changed while an apply runs")
 	assert.True(t, read("{3}", "main@sha1:ddd", ""), "that apply may have read the object before")
 	assert.False(t, read("{3}", "main@sha1:eee", ""))
+
+	assert.False(t, read("", "main@sha1:eee", ""), "its GitRepository filters files now, so nothing is known at all")
+	assert.True(t, read("{3}", "main@sha1:eee", ""), "the same object, after a time nobody could tell what it was")
+	assert.False(t, read("{3}", "main@sha1:fff", ""))
+
+	observed = &ObservedAppliers{}
+	assert.False(t, read("", "main@sha1:fff", ""))
+	assert.True(t, read("{4}", "main@sha1:fff", ""), "what it applied before it could be told is not known")
+	assert.False(t, read("{4}", "main@sha1:abc", ""))
 	var none *ObservedAppliers
 	assert.False(t, none.ChangedSinceApplied(claim))
 }
