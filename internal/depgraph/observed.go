@@ -13,7 +13,8 @@ import (
 // An applier the tree does not declare: an object somebody created by hand, or one another
 // repository or a platform team's cluster holds. A claim that read it says what it applies and how
 // (Applier.Declaration), and the graph draws it from that as it draws a declared one: the same path,
-// transforms and gaps. A declaration in the tree comes first, so nothing is drawn twice.
+// transforms and gaps. A declaration in the tree comes first, so nothing is drawn twice: one that runs
+// whatever was observed (declares), and one another observed applier applies (coversObserved).
 
 // observedEntry begins the key of the entry of an applier drawn from what its cluster runs.
 const observedEntry = "observed:"
@@ -43,13 +44,34 @@ func declares(f *frag) string {
 	if f == nil || f.in == nil || f.in.obj == nil || strings.HasPrefix(f.in.entry, observedEntry) {
 		return ""
 	}
-	dir := appliesDir(f.in.obj)
+	return declaredKey(f.in.obj)
+}
+
+// declaredKey is the applier an object declares, as Applier.nodeKey spells it with its path, "" for an
+// object that declares none.
+func declaredKey(obj *unstructured.Unstructured) string {
+	dir := appliesDir(obj)
 	if dir == "" {
 		return ""
 	}
 	return Applier{
-		Kind: applierKindOf(f.in.obj), Namespace: f.in.obj.GetNamespace(), Name: f.in.obj.GetName(), Path: dir,
+		Kind: applierKindOf(obj), Namespace: obj.GetNamespace(), Name: obj.GetName(), Path: dir,
 	}.nodeKey()
+}
+
+// coversObserved records the applier that in is, when an observed applier applies in from a declaration
+// of the tree. The entry drawn from what that applier's own claim read is then not kept (keptEntries), as
+// a document is no entry once a deployer applies it. It does not count in declares: the declaration runs
+// only while the observed applier above it is drawn.
+func (b *builder) coversObserved(in instance) {
+	if !strings.HasPrefix(in.entry, observedEntry) || isObserved(in.decl) {
+		return
+	}
+	if key := declaredKey(in.obj); key != "" {
+		b.cur.f.covers = append(b.cur.f.covers, coverRec{
+			key: string(KindApplier) + ":" + key, entry: in.entry, chain: in.chain, by: []string{in.decl},
+		})
+	}
 }
 
 // countDeclared moves the count of the instances declaring an applier from the instance replaced to
@@ -156,6 +178,17 @@ func carriesItsObject(decl string) bool {
 
 // isObserved reports the declaration of an applier drawn from what its cluster runs.
 func isObserved(decl string) bool { return strings.HasPrefix(decl, string(KindApplier)+":") }
+
+// bindsTo reports whether a deployer the node of an applier leads to is that applier's. One drawn from
+// what a cluster runs is only the applier's whose claim read that very object: two clusters may run an
+// applier of one name and path, each its own, and what one's claim read says nothing of the other.
+func (g *Graph) bindsTo(a Applier, dep string) bool {
+	if !g.observedDeployer(dep) {
+		return true
+	}
+	read, drawn := observedObject(a), g.DeployerObject(dep)
+	return read != nil && drawn != nil && contentDigest(read) == contentDigest(drawn)
+}
 
 // observedDeployer reports a deployer drawn from what its cluster runs.
 func (g *Graph) observedDeployer(dep string) bool {

@@ -717,15 +717,16 @@ func (l *branchWorkerEventLoop) flushed(due []*applierState) bool {
 		return false
 	}
 	if !l.flushing {
-		resets := l.w.checkoutResets.Load()
+		// What the look answers from is read before it: a claim may read its applier again meanwhile.
+		resets, checked := l.w.checkoutResets.Load(), map[ApplierRef]string{}
+		for _, state := range due {
+			checked[state.ref] = l.scopeInputsOf(state)
+		}
 		spared := l.closeWindowsForApply(due, nil)
 		// A new mark publishes every edit decided before it, so those are in the commit the attempts
 		// apply: carried into their windows, they would withhold the apply's own write.
 		l.flushing, l.flushMark, l.flushEdits = true, l.decisions, map[itypes.ResourceReference]map[clusterObject]time.Time{}
-		l.flushSpared, l.flushChecked, l.flushResets = spared, map[ApplierRef]string{}, resets
-		for _, state := range due {
-			l.flushChecked[state.ref] = l.scopeInputsOf(state)
-		}
+		l.flushSpared, l.flushChecked, l.flushResets = spared, checked, resets
 		if l.pendingUpTo(l.flushMark) {
 			l.w.Log.Info("An apply is due; publishing the pending writes first", "branch", l.w.Branch,
 				"pendingWrites", len(l.pendingWrites))

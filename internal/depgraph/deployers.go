@@ -203,7 +203,7 @@ func (b *builder) chartGap(dir string) {
 func (b *builder) drawPromotion(key string) {
 	ref := fragPromotion + key
 	var by []string
-	for _, c := range b.s.covers.at(coverKey(key)) {
+	for _, c := range b.s.covers.at(b.coverKey(key)) {
 		if b.s.kept.at(c.entry) {
 			by = append(by, c.by...)
 		}

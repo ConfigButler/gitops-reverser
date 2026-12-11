@@ -361,7 +361,8 @@ func (w *BranchWorker) claimNamed(ref ApplierClaimRef) configv1alpha3.ApplierCla
 // cannot read, leaves the scope unknown: everything. So does an applier its claim does not hold: it
 // applies on its own. So does one whose applies did not all succeed since the last that did, as this
 // worker saw them (unsettled) or its claim reads them (claimAttemptedRevision): what they left
-// applied is not known.
+// applied is not known. Nor is it for an applier the repository does not declare whose object changed
+// since its last apply (ChangedSinceApplied): no commit holds the object it applied with.
 func (w *BranchWorker) flushScopeOf(ref ApplierClaimRef, applied, unsettled string, view *treeView) applyScope {
 	claim := w.claimNamed(ref)
 	applier, observed := w.observedApplier(claim)
@@ -384,6 +385,12 @@ func (w *BranchWorker) flushScopeOf(ref ApplierClaimRef, applied, unsettled stri
 			return applyScope{name: ref.String(), all: why}
 		}
 		graphs = append(graphs, before)
+	}
+	if w.observed.ChangedSinceApplied(claim) && slices.ContainsFunc(graphs, func(g *depgraph.Graph) bool {
+		return g != nil && g.Bind(applier).ReadFromCluster
+	}) {
+		return applyScope{name: ref.String(), all: "its applier, which the repository does not declare, changed in " +
+			"its cluster since its last apply, and what that apply left is not known"}
 	}
 	return scopeOverGraphs(ref.String(), applier, graphs...)
 }
@@ -485,7 +492,7 @@ func (w *BranchWorker) scopeInputs(ref ApplierClaimRef, applied, unsettled strin
 	}
 	declaration, declaredPath, _ := w.observed.Of(claim)
 	return strings.Join([]string{applied, unsettled, url, branch, strconv.FormatBool(known), appliedPath(claim),
-		declaredPath, declaration,
+		declaredPath, declaration, strconv.FormatBool(w.observed.ChangedSinceApplied(claim)),
 		claimAppliedRevision(claim), claimAttemptedRevision(claim), control,
 		strconv.FormatBool(claim.GetDeletionTimestamp().IsZero())}, "\x00")
 }

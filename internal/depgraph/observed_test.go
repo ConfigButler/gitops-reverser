@@ -107,3 +107,85 @@ func scopeObjects(g *Graph, b Binding, self string) []string {
 	}
 	return out
 }
+
+// observedIn is observedKustomization in a namespace.
+func observedIn(t *testing.T, namespace, name, path, targetNamespace string) Applier {
+	t.Helper()
+	a := observedKustomization(t, name, path, targetNamespace)
+	obj := observedObject(a)
+	obj.SetNamespace(namespace)
+	a.Namespace, a.Declaration = namespace, DeclarationOf(obj)
+	return a
+}
+
+// A bootstrap only its cluster holds applies a child the repository declares, whose namespace comes from
+// the bootstrap. The child's claim read an older child. The repository comes first: the child applies what
+// its declaration says and nothing of what was read, until the declaration goes, or the bootstrap does.
+func TestBind_AChildOfAnUndeclaredBootstrapIsDrawnOnce(t *testing.T) {
+	namespaceLess := strings.Replace(queryDeployer("web", "./apps/web", ""), "  namespace: flux-system\n", "", 1) +
+		"  targetNamespace: shop\n"
+	files := coverageFiles(map[string]string{
+		"clusters/prod/web.yaml":   namespaceLess,
+		"clusters/prod/other.yaml": coverageConfigMap("other", "", "blue"),
+		"apps/web/site.yaml":       coverageConfigMap("site", "", "blue"),
+	})
+	bootstrap := observedIn(t, "flux-system", "bootstrap", "./clusters/prod", "team-a")
+	child := observedIn(t, "team-a", "web", "./apps/web", "before")
+	opts := Options{SelfURLs: []string{genSelf}, Appliers: []Applier{bootstrap, child}}
+	g := New(files, opts)
+
+	declared := []string{"ConfigMap|shop|site"}
+	read := []string{"ConfigMap|before|site"}
+	b := g.Bind(child)
+	assert.Len(t, b.Deployers, 1)
+	assert.False(t, b.ReadFromCluster)
+	assert.Equal(t, declared, scopeObjects(g, b, "web"))
+	assert.True(t, g.Bind(bootstrap).ReadFromCluster)
+
+	without := withoutFile(files, "clusters/prod/web.yaml")
+	gone := g.Apply(Diff(files, without))
+	assert.Empty(t, graphDiff(gone, New(without, opts)))
+	assert.Equal(t, read, scopeObjects(gone, gone.Bind(child), "web"), "the repository declares it no more")
+	assert.Empty(t, graphDiff(gone.Apply(Diff(without, files)), g), "and declares it again")
+	settled, _, _ := Settle(changedNodes(files, without), g, gone)
+	i := slices.IndexFunc(Incoming(settled, g, gone), func(in IncomingApplier) bool { return in.Applier == child })
+	in := Incoming(settled, g, gone)[i]
+	assert.True(t, in.Affected, "the commit that removes the declaration changes what the child applies")
+	assert.Subset(t, sortedKeys(in.Scope.Objects), append(slices.Clone(declared), read...))
+
+	alone := opts
+	alone.Appliers = []Applier{child}
+	unapplied := g.WithOptions(alone)
+	assert.Empty(t, graphDiff(unapplied, New(files, alone)))
+	assert.Equal(t, read, scopeObjects(unapplied, unapplied.Bind(child), "web"),
+		"nobody is known to apply the declaration")
+	assert.Empty(t, graphDiff(unapplied.WithOptions(opts), g))
+}
+
+// withoutFile is files without the one at path.
+func withoutFile(files []manifestedit.FileContent, path string) []manifestedit.FileContent {
+	return slices.DeleteFunc(slices.Clone(files), func(f manifestedit.FileContent) bool { return f.Path == path })
+}
+
+// Two clusters run an applier of one name and path, which the repository does not declare. What one claim
+// read is no answer for the other: each binds its own reading, and one not read yet, as after a restart,
+// is not known.
+func TestBind_WhatOneClusterRunsSaysNothingOfAnother(t *testing.T) {
+	files := coverageFiles(map[string]string{"apps/web/site.yaml": coverageConfigMap("site", "", "blue")})
+	one := observedIn(t, "flux-system", "web", "./apps/web", "one")
+	two := observedIn(t, "flux-system", "web", "./apps/web", "two")
+	unread := one
+	unread.Declaration = ""
+	named := Applier{Kind: one.Kind, Namespace: one.Namespace, Name: one.Name}
+
+	g := New(files, Options{SelfURLs: []string{genSelf}, Appliers: []Applier{one, two}})
+	assert.Equal(t, []string{"ConfigMap|one|site"}, scopeObjects(g, g.Bind(one), "web"))
+	assert.Equal(t, []string{"ConfigMap|two|site"}, scopeObjects(g, g.Bind(two), "web"))
+
+	g = New(files, Options{SelfURLs: []string{genSelf}, Appliers: []Applier{one, unread, named}})
+	assert.True(t, g.Bind(one).Complete())
+	for _, a := range []Applier{unread, named} {
+		assert.Empty(t, g.Bind(a).Deployers)
+		assert.False(t, g.Bind(a).Complete())
+	}
+}

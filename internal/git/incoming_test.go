@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -219,6 +220,12 @@ var undeclaredTeams = []teamsKustomization{
 func (f *teamsFixture) readByTheirClaims(kustomizations []teamsKustomization) {
 	f.t.Helper()
 	f.worker.observed = &ObservedAppliers{}
+	f.observe(kustomizations)
+}
+
+// observe records another reading of each team's Kustomization by its claim.
+func (f *teamsFixture) observe(kustomizations []teamsKustomization) {
+	f.t.Helper()
 	for _, k := range kustomizations {
 		obj := &unstructured.Unstructured{}
 		require.NoError(f.t, yaml.Unmarshal([]byte(k.manifest()), &obj.Object))
@@ -988,4 +995,38 @@ func (f *teamsFixture) appliersNamed(name string) *applierState {
 	}
 	require.Failf(f.t, "no applier", "%s is not listed", name)
 	return nil
+}
+
+// TestIncoming_AnUndeclaredApplierThatChangedPrunesWhatItAppliedBefore: somebody points team-a's
+// Kustomization, which the repository does not declare, from bob's folder to alice's, and nothing has
+// applied it since. Its next apply prunes what it applied in bob's folder, and no commit says what that
+// was, so bob's window closes. Once the claim reads that it applied another revision, his stays open.
+func TestIncoming_AnUndeclaredApplierThatChangedPrunesWhatItAppliedBefore(t *testing.T) {
+	for _, applied := range []bool{false, true} {
+		t.Run(fmt.Sprintf("applied since: %t", applied), func(t *testing.T) {
+			f := newTeamsFixture(t, fmt.Sprintf("incoming-repointed-%t", applied), undeclaredTeams...)
+			before := slices.Clone(undeclaredTeams)
+			before[0].path = "./teams/b"
+			tip := "main@sha1:" + f.worker.inbox.lastTip()
+			f.updateTeamAClaim(func(c *configv1alpha3.FluxClaim) {
+				c.Status.Source.AppliedRevision = "main@sha1:" + strings.Repeat("a", 40)
+			})
+			f.readByTheirClaims(before)
+			f.observe(undeclaredTeams)
+			if applied {
+				f.updateTeamAClaim(func(c *configv1alpha3.FluxClaim) { c.Status.Source.AppliedRevision = tip })
+				f.observe(undeclaredTeams)
+			} else {
+				f.updateTeamAClaim(func(c *configv1alpha3.FluxClaim) { c.Status.Source.AppliedRevision = "" })
+			}
+			f.write(teamEvent("team-a", "alice", "x", "x2"))
+			f.write(teamEvent("team-b", "bob", "b1", "b11"))
+
+			f.appliersNamed("apps-a").repair = true
+			f.loop.endWake(0)
+
+			assert.Nil(t, f.windowOf("team-a"), "the apply overwrites alice's edit")
+			assert.Equal(t, applied, f.windowOf("team-b") != nil, "bob's window is open")
+		})
+	}
 }

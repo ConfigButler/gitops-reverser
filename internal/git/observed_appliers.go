@@ -31,14 +31,26 @@ type claimKey struct {
 	name k8stypes.NamespacedName
 }
 
-// observedDeclaration is an applier as read: where, its object, and the folder it names.
+// observedDeclaration is an applier as read: where, the repository and branch it applies, its object, and
+// the folder it names.
 type observedDeclaration struct {
 	cluster, applier  k8stypes.NamespacedName
+	url, branch       string
 	declaration, path string
+	// replaced is, after the object was seen to change, the revision an apply of the object before may
+	// still have made ("" when none was read), and changed says that it was: until the applier reports
+	// another, what it left applied is the earlier object's.
+	replaced string
+	changed  bool
 }
 
-// Observe records what a claim read of the applier it names: its object, and the folder its spec names.
-// An empty declaration forgets what was read before.
+// sameApplier reports two readings of one applier applying one branch.
+func (d observedDeclaration) sameApplier(other observedDeclaration) bool {
+	return d.cluster == other.cluster && d.applier == other.applier && d.url == other.url && d.branch == other.branch
+}
+
+// Observe records what a claim, its status.source set by the same check, read of the applier it names: its
+// object, and the folder its spec names. An empty declaration forgets what was read before.
 func (o *ObservedAppliers) Observe(claim v1alpha3.ApplierClaim, declaration, path string) {
 	if o == nil {
 		return
@@ -55,9 +67,35 @@ func (o *ObservedAppliers) Observe(claim v1alpha3.ApplierClaim, declaration, pat
 	if o.byClaim == nil {
 		o.byClaim = map[claimKey]observedDeclaration{}
 	}
-	o.byClaim[keyOfClaim(claim)] = observedDeclaration{
-		cluster: claim.KubeProviderKey(), applier: claim.Applier(), declaration: declaration, path: path,
+	url, branch, _ := claim.SourceBinding()
+	read := observedDeclaration{
+		cluster: claim.KubeProviderKey(), applier: claim.Applier(), url: url, branch: branch,
+		declaration: declaration, path: path,
 	}
+	if before, known := o.byClaim[keyOfClaim(claim)]; known {
+		applied, attempted := claimAppliedRevision(claim), claimAttemptedRevision(claim)
+		read.changed, read.replaced = read.changeSince(before, applied, attempted)
+	}
+	o.byClaim[keyOfClaim(claim)] = read
+}
+
+// changeSince is changed and replaced of a reading after before, made while the applier reported applied
+// as the revision it applied last, and attempted as that of an operation that has not succeeded.
+func (d observedDeclaration) changeSince(before observedDeclaration, applied, attempted string) (bool, string) {
+	if before.cluster != d.cluster || before.applier != d.applier {
+		return false, ""
+	}
+	if !before.sameApplier(d) || before.declaration != d.declaration {
+		if attempted != "" {
+			return true, attempted // it may be applying the object before
+		}
+		return true, applied
+	}
+	if before.changed && (attempted != "" || applied == "" ||
+		revisionNamesCommit(before.replaced, revisionCommit(applied))) {
+		return true, before.replaced
+	}
+	return false, ""
 }
 
 // Forget drops what a claim read: it is gone, or its applier can no longer be read.
@@ -71,18 +109,36 @@ func (o *ObservedAppliers) Forget(kind string, name k8stypes.NamespacedName) {
 }
 
 // Of is what a claim read of the applier it names now, its object and the folder it names: a claim
-// created again under its old name may name another, or one in another cluster.
+// created again under its old name may name another, or one in another cluster. So may the repository and
+// branch differ from the claim's status, which is written after the reading: the folder is then one of
+// another repository.
 func (o *ObservedAppliers) Of(claim v1alpha3.ApplierClaim) (string, string, bool) {
+	seen, ok := o.reading(claim)
+	return seen.declaration, seen.path, ok
+}
+
+// ChangedSinceApplied reports that the applier's object changed, and that the applier has not been read
+// applying a revision since: its next apply prunes what the object before applied, which nobody recorded.
+// A change made while the operator was not running is not seen.
+func (o *ObservedAppliers) ChangedSinceApplied(claim v1alpha3.ApplierClaim) bool {
+	seen, ok := o.reading(claim)
+	return ok && seen.changed
+}
+
+// reading is what Of answers from.
+func (o *ObservedAppliers) reading(claim v1alpha3.ApplierClaim) (observedDeclaration, bool) {
 	if o == nil {
-		return "", "", false
+		return observedDeclaration{}, false
 	}
+	url, branch, _ := claim.SourceBinding()
+	now := observedDeclaration{cluster: claim.KubeProviderKey(), applier: claim.Applier(), url: url, branch: branch}
 	o.mu.RLock()
 	defer o.mu.RUnlock()
 	seen, ok := o.byClaim[keyOfClaim(claim)]
-	if !ok || seen.applier != claim.Applier() || seen.cluster != claim.KubeProviderKey() {
-		return "", "", false
+	if !ok || !seen.sameApplier(now) {
+		return observedDeclaration{}, false
 	}
-	return seen.declaration, seen.path, true
+	return seen, true
 }
 
 func keyOfClaim(claim v1alpha3.ApplierClaim) claimKey {

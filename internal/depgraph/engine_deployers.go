@@ -314,6 +314,7 @@ func (b *builder) drawInstance(in instance) {
 			b.cur.in = in
 		}
 		if in.obj != nil {
+			b.coversObserved(in)
 			b.run(in)
 		}
 	})
@@ -375,10 +376,13 @@ func coversSig(covers []coverRec) string {
 }
 
 // coverKey is the key under which a deployer applying an entry is recorded: the build of a render
-// target, or a document.
-func coverKey(entryKey string) string {
+// target, a document, or the observed applier an entry is drawn from.
+func (b *builder) coverKey(entryKey string) string {
 	if strings.HasPrefix(entryKey, string(KindBuild)+":") {
 		return entryKey
+	}
+	if f := b.s.frags.at(fragEntry + entryKey); f != nil && len(f.insts) > 0 && isObserved(f.insts[0].decl) {
+		return f.insts[0].decl
 	}
 	return string(KindDocument) + ":" + entryKey
 }
@@ -478,7 +482,7 @@ func (b *builder) flipKept(flipped []string, kept map[string]bool) {
 // the order New finds them: documents, then render targets.
 func (b *builder) keptEntries(entries []*frag) map[string]bool {
 	covers := func(entry, key string) bool {
-		for _, c := range b.s.covers.at(coverKey(key)) {
+		for _, c := range b.s.covers.at(b.coverKey(key)) {
 			if c.entry == entry {
 				return true
 			}
@@ -497,7 +501,7 @@ func (b *builder) keptEntries(entries []*frag) map[string]bool {
 			if !kept[t] {
 				continue
 			}
-			for _, c := range b.s.covers.at(coverKey(t)) {
+			for _, c := range b.s.covers.at(b.coverKey(t)) {
 				other := c.entry
 				if other != t && kept[other] && !covers(t, other) {
 					kept[t] = false

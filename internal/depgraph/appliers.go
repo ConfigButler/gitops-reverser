@@ -24,6 +24,8 @@ type Binding struct {
 	Deployers []string
 	// Applies is what they apply (AppliedBy), sorted: the applier's apply scope.
 	Applies []string
+	// ReadFromCluster says a deployer is drawn from what its cluster runs: the tree holds no history of it.
+	ReadFromCluster bool
 	// Unknown says why Applies may miss something: the tree declares no deployer for the applier and
 	// no claim read it, or a deployer it binds carries a gap. Empty when the binding is proven.
 	Unknown []Gap
@@ -39,7 +41,7 @@ func (g *Graph) Bind(a Applier) Binding {
 	id := string(KindApplier) + ":" + a.nodeKey()
 	var out Binding
 	for _, e := range g.outEdges(id) {
-		if g.Kind(e.To) == KindDeployer {
+		if g.Kind(e.To) == KindDeployer && g.bindsTo(a, e.To) {
 			out.Deployers = append(out.Deployers, e.To)
 		}
 	}
@@ -48,6 +50,7 @@ func (g *Graph) Bind(a Applier) Binding {
 		out.Unknown = append(out.Unknown, Gap{Node: id, Reason: unboundReason(a)})
 	}
 	for _, dep := range out.Deployers {
+		out.ReadFromCluster = out.ReadFromCluster || g.observedDeployer(dep)
 		out.Applies = append(out.Applies, g.AppliedBy(dep)...)
 		out.Unknown = append(out.Unknown, g.feedingGaps(dep)...)
 	}

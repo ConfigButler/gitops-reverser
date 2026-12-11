@@ -142,6 +142,15 @@ func TestObservedAppliers_AReadingIsOfTheApplierTheClaimNamesNow(t *testing.T) {
 	_, _, ok = observed.Of(elsewhere)
 	assert.False(t, ok, "another cluster")
 
+	otherRepository := claim.DeepCopy()
+	otherRepository.Status.Source.URL = "https://github.com/acme/other"
+	_, _, ok = observed.Of(otherRepository)
+	assert.False(t, ok, "a claim whose status is of another repository than the reading")
+	otherBranch := claim.DeepCopy()
+	otherBranch.Status.Source.Branch = "release"
+	_, _, ok = observed.Of(otherBranch)
+	assert.False(t, ok, "or of another branch")
+
 	observed.Observe(claim, "", "")
 	_, _, ok = observed.Of(claim)
 	assert.False(t, ok, "a check that read nothing takes it back")
@@ -159,4 +168,28 @@ func TestBindingOf_SaysNothingOfAClaimObservingAnotherRepository(t *testing.T) {
 func (w *BranchWorker) observedAppliers() []depgraph.Applier {
 	_, appliers := w.graphInputs()
 	return appliers
+}
+
+// After an applier's object changed, what it left applied is the object before's until the applier
+// reports that it applied another revision than that object may have. An apply running when the change was
+// seen may be the object before's.
+func TestObservedAppliers_AChangeHoldsUntilAnotherRevisionIsApplied(t *testing.T) {
+	observed := &ObservedAppliers{}
+	claim := observedFluxClaim("web", bindingTestRepo, "./apps/web")
+	read := func(declaration, applied, attempted string) bool {
+		claim.Status.Source.AppliedRevision, claim.Status.Source.AttemptedRevision = applied, attempted
+		observed.Observe(claim, declaration, "./apps/web")
+		return observed.ChangedSinceApplied(claim)
+	}
+	assert.False(t, read("{1}", "main@sha1:aaa", ""), "the first reading")
+	assert.False(t, read("{1}", "main@sha1:bbb", ""), "another revision of the same object")
+	assert.True(t, read("{2}", "main@sha1:bbb", ""), "the object changed")
+	assert.True(t, read("{2}", "main@sha1:bbb", "main@sha1:ccc"), "an apply is running")
+	assert.False(t, read("{2}", "main@sha1:ccc", ""), "it applied with the new object")
+
+	assert.True(t, read("{3}", "main@sha1:ccc", "main@sha1:ddd"), "it changed while an apply runs")
+	assert.True(t, read("{3}", "main@sha1:ddd", ""), "that apply may have read the object before")
+	assert.False(t, read("{3}", "main@sha1:eee", ""))
+	var none *ObservedAppliers
+	assert.False(t, none.ChangedSinceApplied(claim))
 }

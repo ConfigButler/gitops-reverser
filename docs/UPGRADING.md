@@ -11,7 +11,8 @@ We are pre-1.0, so breaking changes bump the **minor** version (release-please i
 
 GitOps Reverser reads what a claimed `Kustomization` or `Application` applies from the object in its
 cluster when the repository does not declare it. A push or an apply then closes only the commit windows it
-overwrites, as for a declared one.
+overwrites, as for a declared one. It still closes every window when what the applier applies is not known:
+its spec renames objects (`spec.namePrefix`), or changed since its last apply.
 
 It also checks the folder. A `GitTarget` whose applier claim holds an undeclared applier of another folder
 was `Ready`; it is now `ApplierClaimReady=False`, reason `PathNotApplied`. Point the claim at the applier
@@ -19,7 +20,7 @@ that applies the `GitTarget`'s `spec.path`.
 
 ## `pkg/manifestanalyzer` gives a file that is too large a code of its own
 
-A manifest over 10 MiB, or a generator input over 1 MiB, is refused as `file-too-large`
+A YAML or JSON file over 10 MiB, or another generator input over 1 MiB, is refused as `file-too-large`
 (`IssueFileTooLarge`), where it was `foreign-file`. A consumer that offers to ignore a `foreign-file` no
 longer offers it for a file that may hold manifests. The same code is in the `GitTarget`'s message.
 

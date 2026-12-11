@@ -46,6 +46,7 @@ The scenarios are grouped by what a repository does:
 | [applier-bindings/undeclared-applier-that-renames](applier-bindings/undeclared-applier-that-renames.txtar) | A Kustomization the repository does not declare gives everything it applies a name prefix | 1 | 0 | 0 | fallback |
 | [applier-bindings/undeclared-argo-application](applier-bindings/undeclared-argo-application.txtar) | An Argo CD Application created in the Argo CD UI applies a folder of plain manifests | 1 | 1 | 0 | exact |
 |  |  | 2 | 0 | 0 | none |
+| [applier-bindings/undeclared-bootstrap-and-its-observed-child](applier-bindings/undeclared-bootstrap-and-its-observed-child.txtar) | A child the repository declares, applied by an undeclared bootstrap, is not drawn from its cluster too | 1 | 0 | 0 | none |
 | [applier-bindings/unheld-applier-of-the-same-source](applier-bindings/unheld-applier-of-the-same-source.txtar) | An applier no claim holds applies the same GitRepository | 1 | 2 | 1 | widened |
 | [argo-app-of-apps/applied-build-starts-failing](argo-app-of-apps/applied-build-starts-failing.txtar) | The build an Application applies starts failing | 1 | 6 | 0 | breaks |
 | [argo-app-of-apps/patch-moves-an-application](argo-app-of-apps/patch-moves-an-application.txtar) | A kustomize patch moves an Application to another path | 1 | 1 | 0 | exact |
