@@ -152,7 +152,12 @@ happens to the applier's own write when nobody edited the object.
 flowchart TD
     E["live event, apply window open or carried<br/>for an applier that covers its GitTarget"] --> D{"DELETE?"}
     D -- yes --> M0["an edit; F2 drops it when nothing changes"]
-    D -- no --> A{"newest managedFields entries:<br/>the applier's managers alone?"}
+    D -- no --> V{"version before known:<br/>whose entry did the write move?"}
+    V -- "somebody else's, or none: a removal" --> ED
+    V -- "the applier's" --> P{"an edit to it recorded in the window?"}
+    P -- no --> NM
+    P -- yes --> WH
+    V -- "not known" --> A{"newest managedFields entries:<br/>the applier's managers alone?"}
     A -- "no, or tied with another manager" --> ED["an edit: mirrored, recorded in the window"]
     A -- yes --> S{"entry written at or after the earliest send<br/>of any window still open or carried?"}
     S -- "no: an earlier apply's entry left newest by an undo" --> ED
@@ -173,6 +178,9 @@ flowchart TD
   arrived first, so it was written first. F1 changes only the case with no edit recorded, which today
   is mirrored "as ever".
 - **Edits are recorded from the flush mark** (S1), not only from the send.
+- **Who wrote a version is read from the version before it**, since
+  [decision 14](#decided-while-building). The entries and times below that step in the chart are what
+  is left when the version before is not known.
 
 ## F2: a write is a list of actions decided once, on its tree
 
@@ -428,10 +436,10 @@ the two writes must be; the **recovery** is how long the wrong state lasts once 
 | C1 | An API edit to an object while an apply of it runs | the apply | the cluster runs the applied value; Git is right | heals: `Repair`, seconds | `apply_window_collisions_total{withheld}`, `Repair` on the trigger |
 | C2 | An API edit or a save, and a Git-side push to the same object, before the edit is published | until the edit's push | the edit's upsert lands on the push: the API wins for every field of that object, including ones only Git changed | does not heal: the repository's "API wins" rule | the commit |
 | C3 | An echo that arrives more than 10s after its operation completed, after the worker learned of a newer tip | after the grace | mirrored as an edit, reverting that tip's change to the object | does not heal | `apply_echoes_total{outcome="late"}` |
-| C4 | An undo written in the same second as the apply's write to that object, or as the edit it undoes when an apply wrote that object in that second | one second | the undo looks like the apply and is not mirrored, or is withheld and a `Repair` puts the edit back | does not heal | not distinguishable |
+| C4 | A removal after the apply wrote that object, when the version before it is not known ([decision 14](#decided-while-building)) | until the window closes | the removal looks like the apply and is not mirrored, or is withheld and a `Repair` puts the removed field back | does not heal | not distinguishable |
 | C5 | A prune by the applier, decided after the worker learned of a newer tip that adds the object back | the apply | the delete is mirrored and applied onto the re-add | does not heal | the commit |
 | C6 | A mutating webhook or defaulting adds fields during an apply that Git does not hold | none | not mirrored (F1); a later resync mirrors them | not needed: the cluster runs them | the resync's commit |
-| C7 | The applier's write and another manager's in the same second, after the worker learned of a newer tip | one second | mirrored as ambiguous; its content can revert that tip's change to the object | does not heal | `apply_window_collisions_total{ambiguous}` |
+| C7 | The applier's write and another manager's in the same second, when the version before it is not known, after the worker learned of a newer tip | one second | mirrored as ambiguous; its content can revert that tip's change to the object | does not heal | `apply_window_collisions_total{ambiguous}` |
 | C8 | A resync's sweep deletes a document whose object is gone from the cluster, and a Git-side push edits that document before the delete is published | until the delete's push | the delete is applied onto the edit: the cluster's state wins, as `prune.mode` asks | does not heal | the commit |
 
 C2 and C8 are policies, not races. C3, C4, C5 and C7 each need a coincidence on one object around an
@@ -446,8 +454,8 @@ apply; C3 and C7 are visible as metrics.
   across an apply (F3).
 - **P3.** A replay applies only the actions its write decided: it never sweeps again, so a document a
   newer tip added survives it (F2).
-- **P4.** An API edit is mirrored, except an undo in the same second as an apply of that object (C4),
-  and an edit to an object another applier owns (F4).
+- **P4.** An API edit is mirrored, except a removal of which the version before is not known (C4), and
+  an edit to an object another applier owns (F4).
 - **P5.** An API edit an apply overwrote is put back on the cluster by one `Repair`: every edit is
   either published before the apply is sent, or recorded in its window (S1).
 - **P6.** An object the API creates in a folder an applier applies, or deletes and creates again, is
@@ -606,8 +614,8 @@ mirrors and the applier applies.
 
 ## Decided while building
 
-The build departs from the plan above in thirteen places, the first twelve decided on 2026-10-20 and
-the last on 2026-10-28:
+The build departs from the plan above in fourteen places, the first twelve decided on 2026-10-20, the
+next on 2026-10-28 and the last on 2026-12-11:
 
 1. **Siblings do not count for F3.** Whether Git is ahead, and the apply epoch, are per worker: an
    apply due on another worker writing the same branch does not hold this worker's resyncs. This
@@ -644,7 +652,7 @@ the last on 2026-10-28:
    in Git and on the cluster, which E6 caught when Flux applied within the second of an edit. The cost
    is C4's: an undo in that second, left with an applier entry of that second as the newest, is
    withheld and the `Repair` puts the edit back. A tie with another manager is still mirrored: it may
-   be the edit itself.
+   be the edit itself. Decision 14 settles both when the version before is known.
 8. **A folder an applier applies is created before it is applied.** The plan's converge on first
    naming asked Argo CD to sync a folder nothing had been mirrored into yet; Argo CD retried the
    missing path for minutes, which held every later apply of that `Application`. A resync of a
@@ -697,6 +705,17 @@ the last on 2026-10-28:
     cannot be told from carrying it either, so it is kept out of Git until the object is deleted;
     an applier that does not prune keeps it out for as long as the record lives. The record lives
     in memory, so a restart loses it ([`withheld_fields.go`](../../internal/git/withheld_fields.go)).
+14. **Who wrote a version is told by comparing it with the one before.** The plan read it from one
+    version: its newest `managedFields` entries. But a write that only removes fields moves no entry,
+    so its version still names the write before it. C4 called that a coincidence of one second. It
+    lasted until the window closed: while a slow apply ran, every removal from an object the applier
+    had written already was taken for the apply, kept out of Git, and put back by the next one. Two
+    entries of one second could not be told apart either, and a revert was mirrored as ambiguous. The
+    watch stream now keeps, per object, when each manager last wrote it, and an event carries whose
+    entry its write moved (`Event.WriteTrace`). The applier's alone is its write, whatever the times;
+    anybody else's, or nobody's, is an edit. The version before is the stream's last event or its
+    replay snapshot, so it is missing only for an object's first event and for one the watch delivers
+    again. The plan's reading decides those ([`field_writes.go`](../../internal/watch/field_writes.go)).
 
 ## References
 
