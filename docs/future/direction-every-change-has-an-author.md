@@ -157,7 +157,7 @@ What the hold buys:
 What it costs:
 
 - **Pushes wait for the apply.** An apply takes seconds, and so does a commit window. A
-  `SaveRequest` made during an apply completes after it, because a save is finished when it is in
+  `CommitRequest` made during an apply completes after it, because a save is finished when it is in
   Git.
 - **A stuck apply would hold every push of the branch.** The hold also ends after a bound, the five
   minutes after which an operation is `Unresolved` today. Pushes then resume, and edits stay
@@ -198,7 +198,7 @@ Take one branch that holds a folder per customer, each applied by its own `Kusto
    Reverser asks A's `Kustomization` to apply it. The `StatefulSet` rolls one pod at a time, and the
    health checks pass after four minutes.
 2. One minute in, customer B changes a setting in their own workspace through the API, and their
-   portal sends a `SaveRequest` so that it can show the commit.
+   portal sends a `CommitRequest` so that it can show the commit.
 3. With the whole-branch hold, B's save waits three minutes for a rollout B has nothing to do with,
    and every other customer's saves wait with it. With the applier's window, B's folder is not read
    by A's build, so B's commit is pushed and the save finishes in seconds. Only an edit to A's own
@@ -209,6 +209,47 @@ nothing. It pays where one branch carries many appliers and the applies wait for
 
 What it needs: an apply that sits in the branch worker's window set as one more window, so that
 "overlap" means one thing for both. The graph's read set and the overlap rule exist already.
+
+### Idea: a save that finishes when it is healthy
+
+The example turns around as well. Customer B's portal may want to say more than "saved": that the
+change runs, and that what it touches is healthy. Today a `CommitRequest` finishes when its commit
+is in Git, and nothing waits for an applier. An option on the request could ask for more:
+
+```yaml
+kind: CommitRequest
+spec:
+  message: "Raise the connection limit"
+  finishWhen: Healthy   # Pushed (default) | Healthy
+```
+
+With `Healthy`, the request does not finish when its commit is pushed. It finishes when every
+applier that applies one of its objects has ended an apply of a commit that holds the save, and
+reported it healthy. The applier judges health, as it does for any apply: a `Kustomization`'s
+`wait: true` or `healthChecks`, an Argo CD sync's health and hooks. GitOps Reverser only asks for
+the apply and reads the report, so it still never works out what the cluster should be.
+
+The applier windows make the order follow without anything new. An apply already in flight for
+that applier ends first: one apply at a time per applier. The apply of the save's commit comes
+after it. In the example, B's request would then finish once B's own `Kustomization` has applied
+the change and its health checks pass, whatever A's rollout does.
+
+The save never keeps an edit out of Git. The edit runs on the cluster, and Git follows the
+cluster, so the commit is pushed whatever the health. `Healthy` changes only when the request
+finishes and what it reports: `Ready=True` once healthy, or `Failed` with the applier's reason, the
+commit staying where it is. Fixing it is a new edit or a new commit, as always.
+
+Open points:
+
+- **What it asks of the applier.** Applying a commit that only holds edits the cluster already runs
+  writes nothing, so the apply is cheap. It is an apply the branch would not have asked for
+  otherwise, though, and it needs its own reason beside `CatchUp`. It has a wanted side effect:
+  the applier's `lastAppliedRevision` then names the save's commit.
+- **A folder without an applier claim.** Nothing applies it, so nothing can report health. The
+  request is refused at once with a reason, rather than silently finishing at `Pushed`.
+- **How long it may wait.** A rollout can take longer than a portal wants to wait. The request
+  needs a bound, after which it ends `Failed`, with a reason that says the health was not reported
+  in time, while the apply is still followed.
 
 ## Every change has an author
 
