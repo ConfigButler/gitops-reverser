@@ -197,6 +197,23 @@ func foreignCommitApplies(g Gomega, namespace, claim string) (float64, float64) 
 		read("gitopsreverser_apply_duration_seconds_bucket", fmt.Sprintf(`,le="%g"`, slowApplyAtLeast.Seconds()))
 }
 
+// settledForeignCommitApplies reads foreignCommitApplies once neither has changed over two scrapes, called
+// after an apply succeeded: by then Prometheus holds it, and every apply before it, as the claim asks for
+// no apply while another runs.
+func settledForeignCommitApplies(namespace, claim string) (float64, float64) {
+	GinkgoHelper()
+	const twoScrapes = 12 * time.Second // the e2e Prometheus scrapes every 5 seconds
+	var count, fast float64
+	Eventually(func(g Gomega) {
+		count, fast = foreignCommitApplies(g, namespace, claim)
+		g.Consistently(func(g Gomega) {
+			nowCount, nowFast := foreignCommitApplies(g, namespace, claim)
+			g.Expect([]float64{nowCount, nowFast}).To(Equal([]float64{count, fast}))
+		}, twoScrapes, 2*time.Second).Should(Succeed())
+	}, 2*time.Minute, time.Second).Should(Succeed())
+	return count, fast
+}
+
 // editsDuringASlowApply makes every edit a person makes during one slow apply, and expects each in Git and
 // on the cluster once the applies are done: a changed value, a removed annotation and a renamed key on
 // objects Flux has yet to reach, and an annotation removed from an object Flux just wrote.
@@ -223,7 +240,6 @@ func (r *echoRun) editsDuringASlowApply(claim string) {
 	}
 
 	By("pushing the folder from the Git side, and letting Flux apply it once")
-	countAtStart, _ := foreignCommitApplies(Default, r.testNs, claim)
 	files := fillers("f0")
 	for name, object := range start {
 		files[r.cmFile(name)] = slowManifest(r.testNs, name, object, true)
@@ -234,12 +250,8 @@ func (r *echoRun) editsDuringASlowApply(claim string) {
 		g.Expect(live).To(Equal(start))
 		g.Expect(inGit).To(Equal(start))
 	}, slowApplyBudget, 2*time.Second).Should(Succeed())
-	// The baseline holds this apply once Prometheus has it: else it is counted with the two below.
-	var countBefore, fastBefore float64
-	Eventually(func(g Gomega) {
-		countBefore, fastBefore = foreignCommitApplies(g, r.testNs, claim)
-		g.Expect(countBefore).To(BeNumerically(">", countAtStart))
-	}, time.Minute, 2*time.Second).Should(Succeed())
+	// The baseline holds this apply, and any before it: else one is counted with the two below.
+	countBefore, fastBefore := settledForeignCommitApplies(r.testNs, claim)
 
 	By("pushing a change to the fillers and to early-removed, and editing the late objects while Flux checks")
 	files = fillers("f1")
@@ -261,6 +273,9 @@ func (r *echoRun) editsDuringASlowApply(claim string) {
 	Expect(err).NotTo(HaveOccurred())
 	AddReportEntry("Flux wrote its first object after the edits",
 		time.Since(edited).Round(100*time.Millisecond).String())
+	// The phase is the branch worker's own record, which it writes when it sees the apply end: read after
+	// the removal returned, a phase still open means the removal reached the cluster before the worker
+	// closed the apply, so the worker judges it inside the apply window, which is the case under test.
 	Expect(r.applier.operation(Default).Phase).NotTo(Equal("Succeeded"), "the annotation is removed during the apply")
 
 	By("seeing Flux put the late objects back, which it checked after the edits")
