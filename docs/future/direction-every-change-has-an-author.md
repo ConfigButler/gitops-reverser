@@ -2,25 +2,29 @@
 
 > Status: proposal, 2026-12-12. It sharpens direction B of
 > [direction-and-configuration-surface.md](direction-and-configuration-surface.md) (configuration as
-> data) and turns it into three decisions and a long-term shape. Nothing here binds until it is
+> data) and turns it into four decisions and a long-term shape. Nothing here binds until it is
 > scheduled.
 
 GitOps Reverser is the engine behind a platform that offers a Kubernetes API and keeps that API's
 state in Git. Every write through the API becomes a commit that names who made it. Every commit
-somebody pushes reaches the cluster through a GitOps applier that GitOps Reverser decides for. Three
+somebody pushes reaches the cluster through a GitOps applier that GitOps Reverser decides for. Four
 decisions follow from that:
 
 1. **The primary user builds such a platform.** They own the API server, often one kcp workspace per
    customer, and so they own its audit configuration. Installing GitOps Reverser into an existing
    managed cluster to mirror it stays supported, as a one-way mirror.
-2. **Applying back requires audit.** A coordinated folder (one with an applier claim) is offered only
+2. **GitOps Reverser holds the appliers.** A folder that is applied back is applied only when
+   GitOps Reverser asks, and GitOps Reverser pushes nothing to the branch while that apply runs.
+   Flux or Argo CD still does the work. Only GitOps Reverser can decide when, because only it sees
+   the edits that are not in Git yet.
+3. **Applying back requires audit.** A coordinated folder (one with an applier claim) is offered only
    on a source cluster that sends its audit events. Who wrote each version of an object is read from
    the audit fact for that version. `managedFields` stop being evidence.
-3. **Every incoming commit is classified.** A commit that only changes content updates the dependency
+4. **Every incoming commit is classified.** A commit that only changes content updates the dependency
    graph in place. A commit that changes structure has the graph rebuilt from the new tree before any
    live event is mapped to a file again.
 
-Behind all three is one shape. A branch worker is a fold over one ordered history of events: cluster
+Behind all four is one shape. A branch worker is a fold over one ordered history of events: cluster
 writes with their authors, Git moves, and apply results. Every decision it makes is a function of
 that history.
 
@@ -51,12 +55,15 @@ These are taken as given. Each was tested at length, or is a choice the design b
   checked against the corpus in `test/fixtures/gitops-layouts/`.
 - **How much of the apply window goes.** The claim below is that its judging and its barriers go.
   That holds only once the e2e suite passes with the audit-based check alone.
+- **How long a hold may last.** A stuck apply must not hold a branch's pushes forever. Five minutes
+  is today's bound for an operation. The e2e suite and the kcp setup should show how long applies
+  really take, and whether a shorter bound is enough.
 
 ## Who it is for
 
 | Use | Audit | Appliers | Where it runs |
 | --- | --- | --- | --- |
-| **A platform that offers an API.** Customers or teams edit settings through the Kubernetes API. Git holds the history, and pull requests carry the review. | Required | Yes: Git changes are applied back | Clusters and control planes whose API server the platform configures: kcp, k3s, kubeadm, Talos, RKE2 |
+| **A platform that offers an API.** Customers or teams edit settings through the Kubernetes API. Git holds the history, and pull requests carry the review. | Required | Held by GitOps Reverser: Git changes are applied back | Clusters and control planes whose API server the platform configures: kcp, k3s, kubeadm, Talos, RKE2 |
 | **Seeing how a GitOps setup is built.** The onboarding scan and the dependency graph show which applier applies which folder, what each build reads, and where a live object would land. | Not needed | Not needed | Anywhere: it reads a repository |
 | **Mirroring a cluster one way.** Changes made with `kubectl`, a GUI or a CI job end up in Git as commits. | Optional: names the author when present | No | Any cluster, managed ones included |
 
@@ -67,6 +74,90 @@ where it works today, but it no longer sets the limits of the first.
 This is a defensible line. People who want changes to flow both ways are the people who build the
 API, so they control its audit configuration. AKS, EKS and GKE do not let you point the API server's
 audit at a webhook. Their users get the mirror, and a clear reason why they don't get applying back.
+
+## GitOps Reverser holds the appliers
+
+### Why both directions
+
+A platform that offers an API has two kinds of authors. Its customers write through the API. Its
+operators write through Git: a reviewed pull request, a change across many workspaces, a rollout.
+Both must reach the cluster, and both must end up in Git. Mirroring gives the first. The second
+needs Git to be applied back onto the same objects the API writes. That is the hard part, and it is
+what the product exists for.
+
+### Nobody else can decide when to apply
+
+An apply is safe only when nothing live is missing from the commit it applies. Between an edit and
+its push, the edit is live and not in Git: it waits in a commit window or in the branch worker's
+pending writes. Only the branch worker sees those. An applier on its own schedule (an interval, a
+webhook, Argo CD's automated sync) applies without knowing about them, and writes Git's older value
+over the edit.
+
+So a folder that is applied back has its applier held, as
+[bi-directional GitOps](../bi-directional.md) does today: a `FluxClaim` keeps its `Kustomization`
+suspended, an `ArgoCDClaim` keeps automated sync off, and GitOps Reverser asks for each apply. Flux
+and Argo CD still fetch, render, apply, prune and report health. They no longer decide when.
+
+### Would audit make an unheld applier work?
+
+It is tempting. With the author of every write known, a write by the applier is never mistaken for
+an edit, whenever it comes. An applier on its own schedule would then only make things slower: an
+edit it reverts would come back at its next apply of a commit that holds the edit.
+
+It does not hold up:
+
+- **The revert is visible.** The API accepts an edit, and an apply takes it away until the next
+  one. With Argo CD's `selfHeal`, that happens within a second of every edit. For a platform whose
+  product is the API, an accepted write that disappears for minutes is wrong, not slow.
+- **Every push races an apply.** An unheld applier applies after every push, GitOps Reverser's own
+  included. Under steady editing an edit is waiting whenever an apply runs, so the revert is the
+  normal case, not a corner.
+- **Nobody knows which commit an apply carries.** A commit pushed shortly after an apply started is
+  not in it. Flux applies whatever artifact its source fetched last, not a pinned commit, so the
+  commit an apply carried is known only afterwards, from the applier's status. When a write by the
+  applier arrives, nobody can tell whether it reverted an edit or applied a Git-side change that
+  was meant to win.
+
+An unheld applier on a folder GitOps Reverser writes stays what it is today: it works, it is
+exposed, and [bi-directional GitOps](../bi-directional.md) says so. Applying back is held, or it is
+not offered.
+
+### No push while an apply runs
+
+Holding the applier allows one more simplification. When GitOps Reverser asks for an apply of
+commit R, it pushes nothing to the branch until the apply has ended:
+
+1. **Flush.** The branch worker pushes its pending writes. The tip is now R.
+2. **Ask.** Every applier of the branch that has an apply due is asked for R, in one round.
+3. **Hold.** Until each of them reports that its apply ended, the branch worker pushes nothing.
+   Edits keep arriving, are joined to their authors, and wait. Commit windows may close and commit,
+   but the commits stay in the checkout. A commit somebody else pushes is fetched and classified,
+   and waits too.
+4. **Release.** When the last applier has reported, the held commits are pushed, and the next round
+   can start.
+
+The applier reports the end itself. A `Kustomization` records the request it handled and the
+revision it applied, and an Argo CD sync operation finishes with its revision. The applier claim's
+`status.operation` already follows both.
+
+What the hold buys:
+
+- **The applier applies R.** Nothing GitOps Reverser writes reaches the branch during the apply, so
+  Flux's source cannot fetch a newer commit of ours halfway through. Only a commit somebody else
+  pushes can still move it, and that commit does not hold our edits either.
+- **No held edit is in the applied commit.** That is true by construction, so recognizing a revert
+  needs no revision: an edit to an object, followed in that object's watch by a write by the
+  applier, was reverted. After the release, a `Repair` asks for the tip that holds the edit.
+- **An apply has one end.** The branch worker no longer judges writes in a window that closes on a
+  grace and a barrier.
+
+What it costs:
+
+- **Pushes wait for the apply.** An apply takes seconds, and so does a commit window. A
+  `SaveRequest` made during an apply completes after it.
+- **A stuck apply would hold every push of the branch.** The hold also ends after a bound, the five
+  minutes after which an operation is `Unresolved` today. Pushes then resume, and edits stay
+  covered, because the `Repair` rule reads order, not time ([below](#the-rule-it-allows)).
 
 ## Every change has an author
 
@@ -103,18 +194,25 @@ The applier's identity is known from the applier itself:
 With the writer known exactly, the judgement becomes one rule: **a write by the applier is never an
 edit.** It is never mirrored, whatever it holds. Its content is from a commit, so Git has it already.
 
-One case needs more than that rule. A person edits an object, and an apply that was asked for an
-older commit then writes the same object. The edit is in Git, or on its way there, but the cluster
-no longer has it. GitOps Reverser does not look at what the apply wrote. It sees only the order: an
-edit, then a write by the applier, from an apply of a commit that did not hold the edit yet. That
-order is enough to ask the applier to apply the tip again (a `Repair`). The applier does the fixing.
-A held applier applies only when it is asked, so without that request the edit would stay reverted
-on the cluster until the next apply.
+One case needs more than that rule: an edit that an apply writes over. With
+[no push while an apply runs](#no-push-while-an-apply-runs), it has one shape. A person edits an
+object while an apply runs, and the applier then writes the same object. The edit was not in the
+commit the apply carried, so the cluster no longer has it. GitOps Reverser does not look at what the
+apply wrote. It sees only the order: an edit, then a write by the applier. That order is enough to
+ask the applier to apply the tip again (a `Repair`) once the held edit is pushed. The applier does
+the fixing. A held applier applies only when it is asked, so without that request the edit would
+stay reverted on the cluster until the next apply.
+
+The order counts, not the moment it is seen. An apply can report its end before the watch has
+delivered its writes, and a stuck apply can still land after its hold ended. So an edit stays open
+until an apply of a commit that holds it has ended, and a write by the applier after an open edit
+asks for a `Repair`, whenever that write arrives. A late write costs at most one apply too many,
+never an edit.
 
 What goes: the judging in `internal/git/apply_window.go`, `internal/watch/field_writes.go`,
-`Event.LastFieldManagers` and `LastFieldManagedAt`, and the barrier that waits for the watch before a
-window closes. What stays: the `Repair` request, the flush before every apply request, and the
-applier claim.
+`Event.LastFieldManagers` and `LastFieldManagedAt`, and the 10-second grace and the barrier that
+wait for the watch before a window closes. What stays: the `Repair` request, the flush before every
+apply request, and the applier claim. What is new: the hold.
 
 ### How much slower
 
@@ -207,10 +305,12 @@ Each step is a pull request that can ship on its own:
 2. **Require audit for applying back.** An applier claim on a source cluster without audit reports
    why, and asks for no apply. The `README`, the platform-team page and
    [what we do not do](../what-we-do-not-do.md) say so.
-3. **Decide by author.** Switch to the rule above, and delete the `managedFields` inference and the
+3. **Hold pushes while an apply runs.** Flush, ask one round, and push nothing until every applier
+   in it has reported or the bound has passed. This does not need audit, so it can also ship first.
+4. **Decide by author.** Switch to the rule above, and delete the `managedFields` inference and the
    window's judging and barriers.
-4. **Classify commits.** Content-only or structural, with the graph rebuilt before mapping.
-5. **Keep the history.** Make the branch worker's inputs a recorded history, and its decisions
+5. **Classify commits.** Content-only or structural, with the graph rebuilt before mapping.
+6. **Keep the history.** Make the branch worker's inputs a recorded history, and its decisions
    functions of it. Replay tests come first.
-6. **Make the branch worker's queue durable.** Restart by replay, and a branch that moves to another
+7. **Make the branch worker's queue durable.** Restart by replay, and a branch that moves to another
    pod without losing its place.
