@@ -27,7 +27,8 @@ func applying(gitRepository string) func(*configv1alpha3.FluxClaim) {
 }
 
 // TestGroups_OneOperationAtATimePerSource: two Kustomizations on one GitRepository are asked one
-// after the other, and two on different GitRepositories at once.
+// after the other, and two on different GitRepositories at once. The second round goes once every
+// apply of the first ended (apply_hold.go).
 func TestGroups_OneOperationAtATimePerSource(t *testing.T) {
 	loop, requester := manualLoop(t,
 		applierTestTarget("alpha", true), fluxClaim("alpha", applying("platform")),
@@ -46,6 +47,10 @@ func TestGroups_OneOperationAtATimePerSource(t *testing.T) {
 	assert.Empty(t, requester.taken(), "bravo waits for alpha's operation on the shared source")
 
 	report(first[0], ApplySucceeded)
+	loop.serviceAppliers()
+	assert.Empty(t, requester.taken(), "charlie's apply of the round still runs")
+
+	report(first[1], ApplySucceeded)
 	loop.serviceAppliers()
 	second := requester.taken()
 	require.Len(t, second, 1)

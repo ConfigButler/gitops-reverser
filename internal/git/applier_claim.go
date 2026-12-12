@@ -499,6 +499,7 @@ func (l *branchWorkerEventLoop) serviceAppliers() {
 	now := time.Now()
 	defer l.forgetAccepted(now)
 	l.settleApplyResults(now)
+	holding := l.releaseHold(now)
 	l.followRecordedOperations(now)
 	converging := l.scheduleConverges(now)
 	work := l.takeReasons()
@@ -507,6 +508,11 @@ func (l *branchWorkerEventLoop) serviceAppliers() {
 	closing := earliest(earliest(l.reportApplyWindows(now), l.snapshotHoldDeadline()), l.listRetryAt)
 	closing = earliest(closing, converging)
 
+	if holding {
+		// One round at a time: what came due meanwhile waits for the hold to end (apply_hold.go).
+		l.armApplierTimer(now, earliest(closing, l.holdEndsAt()))
+		return
+	}
 	if !work {
 		l.endFlush()
 		l.armApplierTimer(now, closing)
@@ -530,14 +536,17 @@ func (l *branchWorkerEventLoop) serviceAppliers() {
 	// sides.
 	l.takeReasons()
 	tip := w.inbox.lastTip()
+	var sent []uint64
 	for _, state := range due {
 		if l.attemptOut(state) {
 			continue
 		}
 		l.sendAttempt(state, tip, l.unsentRefusalsFor(state))
+		sent = append(sent, state.inflight.id)
 	}
 	l.endFlush()
-	l.armApplierTimer(now, wait)
+	l.startHold(sent, tip, now)
+	l.armApplierTimer(now, earliest(wait, l.holdEndsAt()))
 }
 
 // scheduleConverges leaves a converge pending for each applier that has stayed behind the tip for its
@@ -986,6 +995,7 @@ func (l *branchWorkerEventLoop) syncAppliers(targets []branchTarget) {
 			l.dropWithheldOf(state)
 			if state.inflight != nil {
 				state.inflight.abandon()
+				l.attemptEnded(state.inflight.id)
 			}
 			if state.withdrawn != nil {
 				l.publishStatusOf(state)
@@ -1184,6 +1194,7 @@ func (l *branchWorkerEventLoop) settleApplyResults(now time.Time) {
 		}
 		state.inflight = nil
 		attempt.abandon()
+		l.attemptEnded(attempt.id)
 		l.w.raiseApplyEpoch()
 		recordApplyDuration(state, attempt, res.Outcome, now)
 		l.settleWindowOf(state, attempt, res.Outcome, now)

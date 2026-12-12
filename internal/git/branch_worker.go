@@ -1238,6 +1238,9 @@ type branchWorkerEventLoop struct {
 	appliers     map[ApplierRef]*applierState
 	nextApplyID  uint64
 	applierTimer *time.Timer
+	// hold is the round of applies the worker asked for and pushes nothing during, nil when none
+	// (apply_hold.go).
+	hold *applyHold
 	// listRetryAt is when a failed listing of the branch's appliers is tried again, zero when the
 	// last one succeeded (followRecordedOperations, takeReasons).
 	listRetryAt time.Time
@@ -1693,6 +1696,8 @@ func (l *branchWorkerEventLoop) handleShutdown() {
 	l.decideQueuedWrites()
 	l.finalizeOpenWindowWithReason(windowFinalizeReasonShutdown)
 	l.dropHeldAtShutdown()
+	// Nothing follows the applies any more: what they hold back goes out with the rest.
+	l.hold = nil
 	if len(l.pendingWrites) > 0 {
 		// Shutdown bypasses the cooldown and the retry: pending work needs to land before the
 		// worker exits, even if a push was just sent. The push commits what was just decided.
@@ -2042,6 +2047,12 @@ func (l *branchWorkerEventLoop) pendingCarriesCommitRequest() bool {
 // all settle without a push are advance's to close.
 func (l *branchWorkerEventLoop) pushPending() {
 	if len(l.pendingWrites) == 0 {
+		l.stopPushTimer()
+		return
+	}
+	if l.holdsPushes(l.w.now()) {
+		// An apply asked for is running: its end, or the hold's limit, wakes the loop, and the
+		// release publishes these (apply_hold.go).
 		l.stopPushTimer()
 		return
 	}

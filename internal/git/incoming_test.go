@@ -184,7 +184,7 @@ var separateTeams = []teamsKustomization{
 // the Kustomization that applies it, which would overwrite alice's live edit of x, so her window
 // closes and is published before the apply is asked for, with a ForeignCommit to that applier alone.
 // Bob's window in team-b's folder stays open: neither the push nor the apply reaches it, and his edit
-// is published whole when his window closes.
+// is published whole when his window closes, once the apply ended.
 func TestIncoming_APushToOneTeamsFolderLeavesTheOtherTeamsWindowOpen(t *testing.T) {
 	f := newTeamsFixture(t, "incoming-one-team", separateTeams...)
 	f.write(teamEvent("team-a", "alice", "x", "x2"))
@@ -205,7 +205,26 @@ func TestIncoming_APushToOneTeamsFolderLeavesTheOtherTeamsWindowOpen(t *testing.
 
 	f.loop.finalizeOpenWindowWithReason(windowFinalizeReasonIdleTimeout)
 	f.loop.pushPending()
+	assert.Equal(t, echoDocument("b1", "b10"), f.onMain(teamFile("team-b", "b1")),
+		"nothing is pushed while the apply runs")
+
+	f.endApplies(ApplySucceeded)
+	f.loop.pushPending()
 	assert.Equal(t, echoDocument("b1", "b11"), f.onMain(teamFile("team-b", "b1")), "bob's edit is published whole")
+}
+
+// endApplies reports every apply out as ended with outcome, and runs the wake that settles them.
+func (f *teamsFixture) endApplies(outcome ApplyOutcome) {
+	f.t.Helper()
+	for _, req := range f.requester.taken() {
+		report(req, outcome)
+	}
+	for _, state := range f.loop.appliers {
+		if state.inflight != nil {
+			f.loop.w.inbox.addResult(ApplyResult{ID: state.inflight.id, Outcome: outcome})
+		}
+	}
+	f.loop.endWake(0)
 }
 
 // undeclaredTeams are separateTeams' Kustomizations, held by their cluster and declared nowhere in the

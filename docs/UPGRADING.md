@@ -20,6 +20,10 @@ made from the audit event's `responseObject`. See
 [applying a folder back needs `RequestResponse`](attribution-setup-guide.md#applying-a-folder-back-needs-requestresponse).
 A cluster whose audit you cannot configure, such as AKS, EKS or GKE, can be mirrored one way.
 
+While an apply GitOps Reverser asked for runs, it pushes nothing to the branch, for 5 minutes at most.
+Edits made meanwhile are committed and pushed once the apply ends, so a `CommitRequest` made during an
+apply is `Committed` after it.
+
 ## An applier the repository does not declare is checked too
 
 GitOps Reverser reads what a claimed `Kustomization` or `Application` applies from the object in its

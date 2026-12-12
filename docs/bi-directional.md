@@ -145,6 +145,15 @@ before the apply is therefore in the commit it applies. When that publication is
 on a commit from outside, the tip changes, and so can what the apply overwrites: the windows the
 flush left open are looked at again before the apply goes.
 
+Every applier with an apply due is asked in one **round**, for that one tip. Until each of them
+reports that its apply ended, the branch worker **holds**: it pushes nothing to the branch. Commit
+windows still close and commit into the checkout, and a commit somebody else pushes is still fetched;
+both wait, and so does the next round. So nothing GitOps Reverser writes reaches the branch while an
+apply runs, and an edit made meanwhile is never in the commit the applier applies. A hold ends after
+5 minutes at the latest, when an operation is `Unresolved`; that applier is then asked for nothing more
+until its apply ends, and the pushes resume. A `CommitRequest` made during an apply is reported
+`Committed` after it, once its commit is pushed.
+
 An edit decided after the mark does not hold the apply back. It is recorded in the applier's apply
 window from the mark on, so an apply that writes over it is withheld from Git and repaired
 ([the life of an apply](#the-life-of-an-apply)). A user who keeps editing therefore never holds a
@@ -156,7 +165,7 @@ stateDiagram-v2
     [*] --> Due: a reason is pending, past its backoff
     Due --> Flushing: the open commit window is closed, the flush mark taken
     Flushing --> Sent: the writes up to the mark are published
-    Sent --> [*]: the operation is followed to its end
+    Sent --> [*]: the operation is followed to its end; nothing is pushed until then
     note right of Flushing
         An edit decided after the mark is recorded
         in the apply window; it does not hold the send
