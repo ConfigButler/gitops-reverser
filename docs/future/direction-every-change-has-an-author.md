@@ -211,9 +211,10 @@ time, and a rule for when that version is unknown. In audit, the removal is a `P
 person, and its fact names the version it made. Every case in the list above goes the same way:
 none needs a version before, a time, or a clock.
 
-The `resourceVersion` is the key of that join and nothing more. The join needs the version in the
-fact, which the API server writes only into the response body, so audit at `RequestResponse` level
-for the types applied back. Once an event carries its author, no decision reads its version again:
+The `resourceVersion` is the key of that join. The join needs the version in the fact, which the API
+server writes only into the response body, so audit at `RequestResponse` level for the types applied
+back. The event may keep its version, as provenance. But once an event carries its author, no
+decision reads its version again:
 "before" and "after" are the watch order, and whether an apply holds an edit is a question of
 commit ancestry.
 
@@ -319,7 +320,7 @@ commits should be rare. When one happens, it must be handled exactly.
 
 ```mermaid
 flowchart LR
-    W["Cluster write<br/>object, author"] --> H
+    W["Cluster write<br/>object, author,<br/>resourceVersion"] --> H
     G["Git move<br/>from, to"] --> H
     A["Apply result<br/>asked, landed, failed"] --> H
     S["Save request,<br/>timer"] --> H
@@ -327,9 +328,12 @@ flowchart LR
     F --> D["Decisions:<br/>commit, push, apply request, status"]
 ```
 
-Each entry keeps only what a decision reads. A cluster write is the object, its author and its place
-in the order; its `resourceVersion` served the join and is not kept. A Git move is the two commits;
-its class is worked out again from them, not stored.
+A cluster write is the object, its author, its place in the order and its `resourceVersion`. The
+history is event-sourced, so the version is part of the record and costs little to keep. It is
+provenance: it says which stored version a commit came from, and it lets a replay or a debugging
+session match the history to the API server. No decision reads it. Order comes from the watch, and
+whether an apply holds an edit is a question of commit ancestry. A Git move is the two commits; its
+class is worked out again from them, not stored.
 
 A branch worker already is most of this. It has one queue per branch, it handles every event of the
 branch in one order, and audit facts already travel as streams with a retention window. What is
