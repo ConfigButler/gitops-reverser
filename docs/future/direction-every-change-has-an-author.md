@@ -24,17 +24,33 @@ Behind all three is one shape. A branch worker is a fold over one ordered histor
 writes with their authors, Git moves, and apply results. Every decision it makes is a function of
 that history.
 
+## Ground assumptions
+
+These are taken as given. Each was tested at length, or is a choice the design builds on:
+
+- **A watch delivers its writes in order.** Within one watch, the events of a collection arrive in the
+  order the API server stored them. Every rule below reads that order and nothing else for "before"
+  and "after".
+- **An event completes in one of two ways.** Its audit fact is joined to it, and it continues with
+  its author. Or the grace runs out, and it continues with an unknown author and is still written.
+  There is no third way, and no part of the product treats an unknown author differently from any
+  other author that is not the applier.
+- **GitOps Reverser never fixes the cluster.** Putting the cluster in line with Git is the job of
+  Flux or Argo CD. GitOps Reverser never works out what an object should be, and never compares an
+  object with Git to find out. It decides only when an applier applies.
+- **Everything is designed around the branch worker.** One branch worker owns one branch and handles
+  that branch's events one at a time, in one pod. Several pods can run GitOps Reverser, but a branch
+  is always in exactly one of them: its events cannot be handled in parallel. Once a branch worker's
+  queue is durable, a restart loses nothing. That is not the case yet, and some details will be
+  hard, but nothing else has to be durable for it.
+
 ## What is not settled
 
-- **A write whose audit fact never arrives.** Mirror it as an edit and say so, or hold it until a
-  snapshot settles the object. See [the missing fact](#the-missing-fact).
 - **Where "structural" ends.** The list in [classifying a commit](#classifying-a-commit) is a first
-  cut. It has to be checked against the corpus in `test/fixtures/gitops-layouts/`.
-- **How much of the apply window goes.** The claim below is that its judging and its barriers go,
-  and the `Repair` stays. That holds only once the e2e suite passes with the audit-based check
-  alone.
-- **Whether the history is persisted.** Recovery after a restart stays in memory today. A persisted
-  history reverses that decision, so it comes last.
+  cut. The dependency graph is what can answer it: it knows which files a build reads. It has to be
+  checked against the corpus in `test/fixtures/gitops-layouts/`.
+- **How much of the apply window goes.** The claim below is that its judging and its barriers go.
+  That holds only once the e2e suite passes with the audit-based check alone.
 
 ## Who it is for
 
@@ -85,20 +101,20 @@ The applier's identity is known from the applier itself:
   `Application`'s destination.
 
 With the writer known exactly, the judgement becomes one rule: **a write by the applier is never an
-edit.** It is never mirrored. If the object afterwards differs from what the branch holds (the tip
-plus the pending writes), the applier has reverted something. A `Repair` follows, as it does today.
+edit.** It is never mirrored, whatever it holds. Its content is from a commit, so Git has it already.
 
-This covers the cases the apply window now tells apart by time:
-
-- **The apply landing:** it equals what the branch holds, so nothing follows.
-- **A late apply over a newer edit:** it differs, so a `Repair` follows.
-- **An apply somebody else started:** a `flux reconcile`, or an external resume. It differs only if it
-  applied something the branch no longer holds, and then a `Repair` follows. Today such a write is
-  mirrored as an edit.
+One case needs more than that rule. A person edits an object, and an apply that was asked for an
+older commit then writes the same object. The edit is in Git, or on its way there, but the cluster
+no longer has it. GitOps Reverser does not look at what the apply wrote. It sees only the order: an
+edit, then a write by the applier, from an apply of a commit that did not hold the edit yet. That
+order is enough to ask the applier to apply the tip again (a `Repair`). The applier does the fixing.
+A held applier applies only when it is asked, so without that request the edit would stay reverted
+on the cluster until the next apply.
 
 What goes: the judging in `internal/git/apply_window.go`, `internal/watch/field_writes.go`,
 `Event.LastFieldManagers` and `LastFieldManagedAt`, and the barrier that waits for the watch before a
-window closes. What stays: the `Repair`, the flush before every apply request, and the applier claim.
+window closes. What stays: the `Repair` request, the flush before every apply request, and the
+applier claim.
 
 ### How much slower
 
@@ -110,22 +126,15 @@ show in the commits.
 The cost is in the tail. An event whose fact is late waits the full grace, and its stream waits with
 it. That is today's behavior with attribution on, and the attribution metrics already measure it.
 
-### The missing fact
+### An event without its fact
 
-Audit is delivered on its own path: in batches, through the receiver, and through Redis. A fact can be
-late or lost. Two answers are possible:
+An event whose fact does not arrive within the grace continues with an unknown author, as every
+event does today (see [ground assumptions](#ground-assumptions)). An unknown author is not the
+applier, so the write is mirrored. If it was the applier's, Git gets a commit of what it applied,
+under an unknown author, where the attribution metrics show it.
 
-- **Mirror it as an edit, as an unresolved author.** This keeps today's rule that the API wins. If the
-  write was the applier's, Git gets a commit of what it applied. That reverts a Git-side change, but
-  the change stays in history.
-- **Hold the object until a snapshot settles it.** No guess is made. It costs a stall on the object,
-  and a resync.
-
-The proposal is the first, with a condition on the applier claim while unresolved writes keep
-arriving. Either way the missing fact shows: in the commit's author, and in a metric.
-
-Snapshots and relists carry state without a write behind it, so no fact names an author. They stay what they are today:
-reconciled, and authored as the configured committer.
+Snapshots and relists carry state without a write behind it, so no fact names an author. They stay
+what they are today: reconciled, and authored as the configured committer.
 
 ## Classifying a commit
 
@@ -158,7 +167,7 @@ flowchart LR
     A["Apply result<br/>asked, landed, failed"] --> H
     S["Save request,<br/>timer"] --> H
     H["Branch history<br/>one order"] --> F["Fold:<br/>state = f(state, event)"]
-    F --> D["Decisions:<br/>commit, push, apply request, Repair, status"]
+    F --> D["Decisions:<br/>commit, push, apply request, status"]
 ```
 
 A branch worker already is most of this. It has one queue per branch, it handles every event of the
@@ -172,8 +181,10 @@ Making the history explicit buys four things:
   replays it, instead of an e2e spec that reconstructs the timing.
 - **Every commit explains itself.** The events that led to it are a list, which commit trailers and
   the `CommitWindow` record can point at.
-- **A restart replays.** With the history retained, recovery reads it back instead of reconciling
-  from a snapshot and losing the authors of what changed while the operator was down.
+- **A restart replays.** Once the branch worker's queue is durable, recovery reads it back instead
+  of reconciling from a snapshot and losing the authors of what changed while the operator was down.
+  The pod that takes a branch over after a restart, or from another pod, starts where the queue
+  stands.
 - **The picture is the same data.** The dependency graph says how a setup is built. The history says
   what happened to it. Both can be shown, which is the graphical overview.
 
@@ -200,4 +211,6 @@ Each step is a pull request that can ship on its own:
    window's judging and barriers.
 4. **Classify commits.** Content-only or structural, with the graph rebuilt before mapping.
 5. **Keep the history.** Make the branch worker's inputs a recorded history, and its decisions
-   functions of it. Replay tests come first; persistence and restart by replay come last.
+   functions of it. Replay tests come first.
+6. **Make the branch worker's queue durable.** Restart by replay, and a branch that moves to another
+   pod without losing its place.
