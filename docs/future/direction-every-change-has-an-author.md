@@ -1,9 +1,8 @@
 # Direction: every change has an author
 
-> Status: proposal, 2026-12-12. It sharpens direction B of
-> [direction-and-configuration-surface.md](direction-and-configuration-surface.md) (configuration as
-> data) and turns it into four decisions and a long-term shape. Nothing here binds until it is
-> scheduled.
+> Status: steps 1–4 built in #554, as an exploration on `main`; steps 5–7 are proposals. It sharpens
+> direction B of [direction-and-configuration-surface.md](direction-and-configuration-surface.md)
+> (configuration as data) and turns it into four decisions and a long-term shape.
 
 GitOps Reverser is the engine behind a platform that offers a Kubernetes API and keeps that API's
 state in Git. Every write through the API becomes a commit that names who made it. Every commit
@@ -54,14 +53,43 @@ These are taken as given. Each was tested at length, or is a choice the design b
 - **Where "structural" ends.** The list in [classifying a commit](#classifying-a-commit) is a first
   cut. The dependency graph is what can answer it: it knows which files a build reads. It has to be
   checked against the corpus in `test/fixtures/gitops-layouts/`.
-- **How much of the apply window goes.** The claim below is that its judging and its barriers go.
-  That holds only once the e2e suite passes with the audit-based check alone.
 - **How long a hold may last.** A stuck apply must not hold a branch's pushes forever. Five minutes
   is today's bound for an operation. The e2e suite and the kcp setup should show how long applies
   really take, and whether a shorter bound is enough.
 - **Whether the hold needs to be scoped.** The [applier's own window](#not-built-the-apply-as-the-appliers-own-window)
   pays only where one branch carries many appliers whose applies wait for health. Whether platforms
   lay out one branch per customer or one branch for all decides whether it is built.
+
+## Found while building steps 1–4
+
+What steps 5–7 need to know, and what is still open from the build in #554:
+
+- **A no-op write's fact can take over a person's version.** The fact index keeps the last fact of a
+  `(uid, resourceVersion)`. A server-side apply that sends an unchanged object (Argo CD with
+  `ServerSideApply=true`) is answered with the version a person just wrote, its fact names the
+  applier, and the person's edit is kept out of Git. Flux skips unchanged objects after its dry run,
+  and a client-side apply sends nothing for one. Keep the first fact of a version, or drop a fact whose
+  request made no write, before server-side Argo CD is offered for applying back
+  ([`TODO.md`](../TODO.md)).
+- **Who the applier writes as is read, not configured.** Flux's `spec.serviceAccountName`, the user
+  of its `spec.kubeConfig` (read from the Secret: a client certificate's common name or a
+  ServiceAccount token's subject), or kustomize-controller's own ServiceAccount in any namespace; Argo
+  CD's application controller for an in-cluster destination. Not readable: an exec-plugin kubeconfig,
+  kustomize-controller's `--default-service-account`, Argo CD's remote destinations and its sync
+  impersonation. Those folders are not applied back (`ApplierIdentityUnknown`). No field was added.
+- **One user, many Kustomizations.** Every `Kustomization` without its own ServiceAccount writes as
+  kustomize-controller, so a write over an open edit asks each applier of that cluster for a `Repair`.
+  Correct, and some applies too many; a ServiceAccount per `Kustomization` avoids it.
+- **Open edits live in memory.** An edit pushed before a restart, that no apply holding it has ended
+  for yet, is not open after the restart: a late write of the applier's over it asks for nothing. The
+  startup converge waits for the initial snapshots, so edits made while the operator was down are
+  safe; this case is the narrow one in between, and step 7 closes it.
+- **Which edits an apply holds is the worker's own knowledge at the send**: every open edit not
+  waiting in a commit window, the render-fidelity hold or an unpushed write. Step 6 can replace it with
+  commit ancestry over the recorded history. Step 5 must keep the hold's promise that nothing of the
+  worker's reaches the branch during an apply when it rebuilds the graph for a structural commit.
+- **Step 1 became an e2e check.** The shadow check was not built. The kcp corner gives Flux an
+  identity of its own, and checks that no commit touching the objects it races on is authored by Flux.
 
 ## Who it is for
 
@@ -366,19 +394,17 @@ There are no users to migrate, so the cost of changing the format is low now and
 
 Each step is a pull request that can ship on its own:
 
-1. **Shadow, in the e2e suite only.** Check the audit author beside the `managedFields` verdict, and
-   fail where they disagree, through the e2e suite and the bi-directional corner. The check lives in
-   the tests, not in a metric, so step 4 has nothing to remove. The kcp e2e cluster needs its audit
-   events sent at `RequestResponse` level for this.
+1. **Shadow, in the e2e suite only.** Built as an e2e check that no write of the applier's reaches
+   Git; the kcp e2e cluster sends its audit events at `RequestResponse` level. (#554)
 2. **Require audit for applying back.** An applier claim on a source cluster without audit reports
    why, and asks for no apply. The `README`, the platform-team page and
-   [what we do not do](../what-we-do-not-do.md) say so.
+   [what we do not do](../what-we-do-not-do.md) say so. (#554)
 3. **Hold pushes while an apply runs.** Flush, ask one round, and push nothing until every applier
    in it has reported or the bound has passed. This does not need audit, so it can also ship first.
    Until step 4, though, telling the applier's write from an edit still uses the `managedFields`
-   judging: the hold alone removes no code.
+   judging: the hold alone removes no code. (#554)
 4. **Decide by author.** Switch to the rule above, and delete the `managedFields` inference, the
-   window's judging and barriers, and the record of reverted fields.
+   window's judging and barriers, and the record of reverted fields. (#554)
 5. **Classify commits.** Content-only or structural, with the graph rebuilt before mapping.
 6. **Keep the history.** Make the branch worker's inputs a recorded history, and its decisions
    functions of it. Replay tests come first.

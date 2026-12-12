@@ -62,9 +62,9 @@ applier claim (see "GitOps Reverser decides when Git is applied" below).
 materialized mirror of desired state from the API, ingested by **watch**; GitOps Reverser never
 reads Git as object state. An edit made in Git reaches the cluster only through Flux or Argo CD.
 When a `GitTarget` names an applier claim, those applies are coordinated: GitOps Reverser first
-publishes the API edits it has decided, then asks the applier to apply. The watch observes the
-result, and the applier's own writes during that apply (its echoes) are not mirrored, because Git
-already holds them. When a push conflicts
+publishes the API edits it has decided, then asks the applier to apply, and pushes nothing until the
+apply ends. The watch observes the result, and a write by the applier is never mirrored, because its
+content is from a commit Git already holds. When a push conflicts
 with a newer remote commit, the operator fetches the new remote state, resets its local clone, and
 replays its retained writes from the API. So the API comes first without being the only author: other
 authors can push to the same branch and their commits stay, and only where an API edit and a Git
@@ -73,8 +73,8 @@ commit touch the same object does the API's version win.
 **Watch is the only object-state source.** Each `GitTarget` names one `KubeProvider` and opens one
 Kubernetes watch per claimed `(GVR, scope)` against that source, with `sendInitialEvents=true`. For a
 namespaced type, a scope is one concrete source namespace; cluster-scoped types use the cluster-wide
-scope. Every Git write derives from persisted state the watch observed. Audit never defines *what*
-changed; it only, optionally, explains *who* caused it.
+scope. Every Git write derives from persisted state the watch observed. **Audit decides who wrote a
+version, never what changed.**
 
 **Sensitive resources are never written in plaintext.** Core Secrets and configured sensitive resource
 types must be encrypted before they touch the Git worktree. If encryption cannot be configured, the write
@@ -147,15 +147,21 @@ that is live and not yet in Git, and only the worker writing the branch can see 
 `GitTarget` names an **applier claim**, which holds its **applier** so that it applies nothing on
 its own (a Flux `Kustomization` is held suspended, an Argo CD `Application` held with automated sync off),
 and the branch worker sends **apply requests** instead. A request is sent only **after a flush**:
-when an apply comes due, the worker closes every open commit window, publishes every write decided so
-far at once, and sends the request for the tip that publication produced. An edit decided after
-that is recorded in the apply window, so an apply that overwrites it is withheld and repaired.
+when an apply comes due, the worker closes the open commit windows the apply would overwrite,
+publishes every write decided so far at once, and asks every applier with an apply due for the tip
+that publication produced, in one round. Then it **holds**: it pushes nothing to the branch until each
+of them reports that its apply ended, for 5 minutes at most. Commit windows still close and commit,
+and a commit somebody else pushes is still fetched; both wait for the hold to end. So the applier
+applies the commit it was asked for, and an edit made meanwhile is never in it. That edit stays open:
+the applier's write over it, which its audit fact names (see "Audit decides who wrote a version"
+below), is kept out of Git, and a `Repair` applies the tip that holds the edit once the hold ends.
 Continuous editing therefore never holds an apply back. A request goes out:
 
 - for a commit somebody else pushed, after replaying the pending writes onto it, so the applied
   commit carries the API side's answer;
 - for a refused edit the target opted to revert;
-- for an API edit that an apply reverted on the cluster after the edit was made, to put it back;
+- for an API edit the applier wrote over before an apply of a commit holding it had ended, to put it
+  back (`Repair`);
 - to catch up (`CatchUp`), for a Flux `Kustomization` and an Argo CD `Application` alike: to adopt
   an object the API created in the folder, because an applier prunes only what it applied and a
   later Git-side delete would otherwise leave the object running; and to converge, once when the
@@ -180,13 +186,23 @@ selectable transport, Redis Streams by default and an in-process ring with
 `--author-attribution-transport=memory`, which is refused with more than one replica. HA will require
 Redis as the shared store across replicas.
 
-**Audit is an optional attribution lookup.** When attribution is enabled, kube-apiserver posts audit
-events to `/audit-webhook/<audit-route>` (or the bare endpoint, routed by an event annotation). The route
-is `KubeProvider.spec.attribution.auditRoute`, which defaults to `<namespace>.<name>`.
-The operator appends a minimal fact to that route's per-type fact stream; every process watching the
-type follows that stream into a bounded, TTL'd in-process index, and a watch event joins against the
-index within a bounded grace window. A missing, late, or absent fact never blocks state capture; it
-only changes the author.
+**Audit stays optional for mirroring, and is required for applying back.** When attribution is
+enabled, kube-apiserver posts audit events to `/audit-webhook/<audit-route>` (or the bare endpoint,
+routed by an event annotation). The route is `KubeProvider.spec.attribution.auditRoute`, which defaults
+to `<namespace>.<name>`. The operator appends a minimal fact to that route's per-type fact stream;
+every process watching the type follows that stream into a bounded, TTL'd in-process index, and a watch
+event joins against the index within a bounded grace window. A missing, late, or absent fact never
+blocks state capture. A folder that is only mirrored needs no audit, and a missing fact costs it only
+the author. A folder that is applied back needs audit at `RequestResponse` level for its types: the
+fact of each write is the only evidence of who made it, so an applier claim on a source cluster whose
+facts do not arrive asks for no apply.
+
+**Audit decides who wrote a version, never what changed.** A write is the applier's when its fact was
+joined on the object's own uid and resourceVersion (uid for a create or a delete) and names the user
+the applier writes as; such a write is never mirrored. Every other write is an edit, mirrored with the
+author its fact names, or an unknown one. For a coordinated folder, a missing fact costs at most one
+commit of what the applier applied: the applier's write is then mirrored as an unknown author's edit,
+and that commit holds what Git already held.
 
 **Behavior is deterministic and proven by tests.** Given the same observed Kubernetes state, configuration,
 and Git base, the operator makes the same materialization decisions. Ordering, attribution fallbacks,
@@ -221,11 +237,14 @@ The solution, in the vocabulary used throughout this document:
   bookmarks.
   Unsupported initial-event requests use LIST with a buffered watch. Snapshot reconciliation
   is triggered by initialization, never by a timer.
-- **Audit, when enabled, only names the author.** It is an optional attribution lookup; a missing or
-  late fact costs author fidelity, never correctness. With attribution disabled the product commits as the
-  configured committer. With attribution enabled, an unresolved live change is visibly authored as
-  `unknown (attribution unresolved)`, so an installation that expects attribution can investigate its audit
-  policy, ingress, Redis connection, or source identity instead of mistaking the result for configured-author mode.
+- **Audit, when enabled, names the author, and decides whether a write is the applier's.** For a
+  mirrored folder it is optional, and a missing or late fact costs author fidelity, never correctness.
+  For a folder that is applied back it is required, and a missing fact costs at most one commit of what
+  the applier applied. With attribution disabled the product commits as the configured committer.
+  With attribution enabled, an unresolved live change is visibly authored as
+  `unknown (attribution unresolved)`, so an installation that expects attribution can investigate its
+  audit policy, ingress, Redis connection, or source identity instead of mistaking the result for
+  configured-author mode.
 - **One `BranchWorker` per Git branch serializes all writes.** Every write to a branch funnels through a
   single worker and its one event loop, which owns the checkout and orders every Git operation, so
   concurrent GitTargets and authors cannot race each other into a corrupt tree. The loop may hold
@@ -840,10 +859,10 @@ foreign commit on its own first would revert the pending API edits on the cluste
 apply to put them back.
 
 The same flush comes before three other requests: `Refusal`, to the refusing target's applier
-when `spec.onRefusal: Reapply` is set; `Repair`, to an applier whose late write over a newer API
-edit the apply window withheld; and `CatchUp`, to a `Kustomization` or an `Application` alike, to
-adopt an object the API created in a folder that applier applies (a live `ADDED` event whose newest
-managers are not an applier's, or an object a resync added to Git) and to converge, once when the
+when `spec.onRefusal: Reapply` is set; `Repair`, to an applier that wrote over an edit no apply of its
+held yet; and `CatchUp`, to a `Kustomization` or an `Application` alike, to adopt an object the API
+created in a folder that applier applies (a live `ADDED` event whose author is not one an applier
+writes as, or an object a resync added to Git) and to converge, once when the
 worker starts and once when a `GitTarget` first names the applier claim. A converge of the commit the
 applier last applied asks nothing; an adopt is sent even then, because applying the same commit
 again is what stamps the owner labels or tracking annotation on the new object. A push of the
@@ -858,6 +877,33 @@ remote that does not carry the branch) asks nothing until there is a commit to a
 
 One worker writes a repository branch, so the flush has every unpublished edit on the branch in
 hand, whichever namespace its `GitTarget` is in.
+
+**After the request, the hold.** Every applier with an apply due is asked in one round, for one tip,
+and the worker pushes nothing until each reports its apply ended, or 5 minutes passed. A commit
+somebody else pushes meanwhile is fetched and observed, and so it waits with the worker's own commits
+and with the next round. While the applies run, the watch delivers the applier's writes, and the worker
+reads them by their audit facts ([audit decides who wrote a version](#audit-decides-who-wrote-a-version)):
+not mirrored, and a `Repair` pending for each one over an edit no apply of that applier held yet.
+
+```mermaid
+sequenceDiagram
+    participant P as Person
+    participant W as Branch worker
+    participant G as Git
+    participant A as Applier
+    participant K as Cluster
+    W->>G: flush: push the pending writes (tip R)
+    W->>A: apply R
+    Note over W: hold: push nothing until A ends
+    P->>K: edit x
+    K-->>W: x by the person: an edit, kept open, committed locally
+    A->>K: apply R, writing x's older value
+    K-->>W: x by the applier, per its audit fact: not mirrored, Repair pending
+    A-->>W: apply ended
+    W->>G: push the edit (tip R2)
+    W->>A: Repair: apply R2, which holds the edit
+    K-->>W: x by the applier, R2 holds the edit: nothing more
+```
 
 Which apply is due lives on the worker, per applier: one attempt out at a time, and its own retry
 clock. The dispatcher in `internal/applier` carries out one attempt off the worker's queue and
@@ -976,6 +1022,9 @@ per-mutation change log.
 
 ## Optional attribution
 
+Optional for mirroring, required for applying back: the facts are what decides whether a write is the
+applier's ([audit decides who wrote a version](#audit-decides-who-wrote-a-version)).
+
 - **Handler / fact extractor**: [internal/webhook/audit_handler.go](../internal/webhook/audit_handler.go)
 - **Fact transport (per-type stream)**: [internal/queue/fact_stream.go](../internal/queue/fact_stream.go)
 - **In-process fact index**: [internal/queue/fact_index.go](../internal/queue/fact_index.go)
@@ -1020,6 +1069,47 @@ requests initial state with either configuration.
 The handler accepts a client certificate signed by the audit CA, but it does not yet bind that certificate
 to a named provider. Do not treat named routes as an isolation boundary for independently administered
 remote sources that share a client credential; provider-bound ingress authentication remains outstanding.
+
+### Audit decides who wrote a version
+
+- **Code**: [internal/git/applier_writes.go](../internal/git/applier_writes.go),
+  [internal/git/apply_hold.go](../internal/git/apply_hold.go),
+  [internal/git/applier_writers.go](../internal/git/applier_writers.go),
+  [internal/applier/writers.go](../internal/applier/writers.go)
+- **Direction**: [every change has an author](future/direction-every-change-has-an-author.md)
+
+For a mirrored folder, audit only names the author. For a folder an applier applies back, it also
+decides one thing: whether a write is the applier's. That is the whole judgement the branch worker
+makes about the applier, and it reads nothing else.
+
+- **The applier's user.** The applier claim reads who its applier writes as, from the applier and its
+  configuration ([`writers.go`](../internal/applier/writers.go)): for Flux, the ServiceAccount
+  `spec.serviceAccountName` names, which kustomize-controller impersonates; else the user of the
+  kubeconfig `spec.kubeConfig` names; else kustomize-controller's own ServiceAccount. For Argo CD, the
+  application controller's ServiceAccount, for an `Application` that syncs to its own cluster. It
+  reaches the branch workers in memory, with what the claim read of the applier; nothing is stored. A
+  user that cannot be read stops the folder being applied back (`ApplierIdentityUnknown`).
+- **The exact join.** A write is the applier's when its fact was joined on the object's own identity
+  (`uid_version` for an update, and `delete_uid`, `collection_uid` or `delete_uid_fallback` for a
+  delete: the strong tier of [the account](design/commit-account.md)) and names that user. A fact found
+  by version alone, by name or by a collection's scope names the commit's author, and the write is
+  mirrored, as is one whose fact did not arrive within the grace.
+- **Never mirrored.** A write by the applier is not an edit, whenever it arrives and whatever it holds:
+  its content is from a commit. `managedFields` are not read: a write that only removes a field moves
+  no entry, entries are stamped to the second, and an undo leaves an earlier apply's entry as the
+  newest. The audit fact has none of these cases.
+- **Open edits and the `Repair`.** Every other write in a cluster an applier applies to is an edit,
+  and stays open until an apply of a commit that holds it has ended. Which edits a commit holds is the
+  worker's own knowledge at the send: those not waiting in a commit window, the render-fidelity hold
+  or an unpushed write. The applier's write over an open edit asks for a `Repair`, unless an apply of
+  its that holds the edit is still out. Order is the watch's: an edit, then the applier's write, in
+  that object's stream. No clock decides, so a write the watch delivers late costs at most one apply
+  too many, never an edit.
+- **What it gives up.** A second edit to the same object before the `Repair` lands carries the
+  reverted value of the first, and is mirrored as it came; Git and the cluster end with the older
+  value. A server-side apply that sends an unchanged object is answered with the version a person just
+  wrote, and the fact index keeps the last fact of a version, so that person's edit can be taken for
+  the applier's ([`TODO.md`](TODO.md)).
 
 ### Optional, but never casual
 
@@ -1953,7 +2043,7 @@ The families follow the architecture, which is why this section is a map rather 
 | `watch_*` | ingest: events, sessions, replays, recoveries, resolved types, open streams | [Pipeline](interpreting-metrics.md#pipeline-watch-to-push) |
 | `git_*`, `commit_requests_total` | the branch worker: documents, windows, commits, pushes, fetches, refusals, losses, the retained backlog | [Pipeline](interpreting-metrics.md#pipeline-watch-to-push), [Tuning commit windows](interpreting-metrics.md#tuning-commit-windows) |
 | `placement*` | where a new document lands, and the ones refused | [New-file placement](interpreting-metrics.md#new-file-placement) |
-| `apply_*`, `receiver_deliveries_total` | apply requests, the apply window and the push receiver | [Apply requests](interpreting-metrics.md#apply-requests-and-the-push-receiver) |
+| `apply_*`, `receiver_deliveries_total` | apply requests, their durations and the push receiver | [Apply requests](interpreting-metrics.md#apply-requests-and-the-push-receiver) |
 | `audit_*`, `attribution_*` | the optional author lookup: the door, the fact pipeline, the join | [Audit attribution](interpreting-metrics.md#audit-attribution-optional) |
 | `api_catalog_*` | discovery, per source cluster | [API resource catalog](interpreting-metrics.md#api-resource-catalog) |
 | `watch_plan_*` | the queue that plans each `GitTarget`'s watches | [Watch plane owner](interpreting-metrics.md#watch-plane-owner) |
@@ -2023,8 +2113,10 @@ Current limitations:
   `KubeProvider` reaches (the applier claim's `spec.kubeProviderRef`), such as a management cluster.
 - **An apply request cannot reserve time.** An edit made while the requested apply runs, to a field
   the applier sets, is reverted on the cluster. Its value stays in Git, because the applier's write
-  over it is not mirrored, and the next apply restores it; until then the cluster runs the older
-  value. See [the apply window](design/apply-trigger.md#the-apply-window).
+  over it is not mirrored, and the `Repair` restores it; until then the cluster runs the older value.
+  A second edit to the same object before the `Repair` carries the reverted value, and is mirrored as
+  it came: the first edit is lost. See
+  [audit decides who wrote a version](#audit-decides-who-wrote-a-version).
 - **Audit ingress uses a shared-CA trust boundary.** Named `/audit-webhook/<audit-route>` routes and the
   annotation-routed bare endpoint both require a client certificate signed by the audit CA, but that
   certificate is not bound to one audit route. This is an accepted privileged-control-plane assumption, not
