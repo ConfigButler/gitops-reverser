@@ -903,7 +903,12 @@ func (f *Flux) Validate(ctx context.Context, ref types.NamespacedName) Verdict {
 	if !filtersFiles(source) {
 		read.Declaration = depgraph.DeclarationOf(ks)
 	}
-	read.Writers = f.writers(ctx, ks)
+	writers, err := f.writers(ctx, ks)
+	if err != nil {
+		return Verdict{Reason: ReasonCheckFailed, Err: err,
+			Message: fmt.Sprintf("could not read who %s %s writes as: %v", kindKustomization, ref, err)}
+	}
+	read.Writers = writers
 	if msg := sourceUnsupported(source, sourceRef); msg != "" {
 		return Verdict{Reason: ReasonUnsupportedSource, Message: msg, Source: read}
 	}

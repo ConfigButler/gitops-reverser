@@ -270,3 +270,23 @@ func TestApplierWriters_Wrote(t *testing.T) {
 	assert.False(t, unknown.Known())
 	assert.False(t, unknown.Wrote("flux-tenant-acme"), "nothing is the applier's while it is not known")
 }
+
+// TestDecideByAuthor_AnotherFoldersApplyDoesNotCloseAnEdit: an apply holds only the edits of the
+// folders its applier applies. Another applier's apply in the same cluster ending does not close an
+// edit of team-b's folder, so Flux's late write over it, from team-b's applier, still asks for a Repair.
+func TestDecideByAuthor_AnotherFoldersApplyDoesNotCloseAnEdit(t *testing.T) {
+	f := newTeamsFixture(t, "author-other-folder", separateTeams...)
+	f.write(teamEvent("team-b", "bob", "b1", "b11"))
+	f.loop.finalizeOpenWindowWithReason(windowFinalizeReasonIdleTimeout)
+	f.loop.endWake(0)
+	f.loop.pushPending()
+
+	startTeamARound(t, f)
+	f.endApplies(ApplySucceeded)
+	require.Contains(t, f.loop.openEdits, clusterObjectOf(teamEvent("team-b", "bob", "b1", "b11")),
+		"apps-a's apply does not hold team-b's edit")
+
+	f.appliersNamed("apps-b").repair = false
+	assert.True(t, f.loop.judgeAuthor(writtenBy(teamEvent("team-b", "bob", "b1", "b10"), fluxUser)))
+	assert.True(t, f.appliersNamed("apps-b").repair, "team-b's applier is asked to put the edit back")
+}

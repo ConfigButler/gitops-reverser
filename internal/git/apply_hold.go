@@ -22,7 +22,8 @@ import (
 //
 // A stuck apply must not hold the branch's pushes forever. The hold also ends once applyHoldLimit has
 // passed, the time after which an operation is Unresolved. The attempt stays out, and its applier is
-// asked for nothing more until it ends; the pushes resume.
+// asked for nothing more until it ends; the pushes resume. An attempt whose applier the branch no
+// longer lists is abandoned, not ended: its apply may still run, so it holds until the limit too.
 
 // applyHoldLimit bounds a hold: the time after which an operation is Unresolved
 // (applier.DefaultUnresolvedAfter).
@@ -39,19 +40,22 @@ type applyHold struct {
 	until     time.Time
 }
 
-// startHold holds the pushes for a round of attempts, sent for commit at now. A round that sent
-// nothing holds nothing.
+// startHold holds the pushes for attempts, sent or followed for commit at now. A hold already running
+// takes them in and keeps its limit; a round that sent nothing holds nothing. An attempt that follows
+// an apply recorded on the applier claim, after a restart or started elsewhere, is held from when this
+// process found it: when it was started is not known here.
 func (l *branchWorkerEventLoop) startHold(attempts []uint64, commit string, now time.Time) {
 	if len(attempts) == 0 {
 		return
 	}
-	out := make(map[uint64]bool, len(attempts))
-	for _, id := range attempts {
-		out[id] = true
+	if l.hold == nil || !l.holdsPushes(now) {
+		l.hold = &applyHold{out: map[uint64]bool{}, commit: commit, startedAt: now, until: now.Add(applyHoldLimit)}
 	}
-	l.hold = &applyHold{out: out, commit: commit, startedAt: now, until: now.Add(applyHoldLimit)}
+	for _, id := range attempts {
+		l.hold.out[id] = true
+	}
 	l.w.Log.Info("Holding pushes while the applies asked for run", "branch", l.w.Branch, "commit", commit,
-		"appliers", len(attempts), "until", l.hold.until)
+		"appliers", len(l.hold.out), "until", l.hold.until)
 }
 
 // holdsPushes reports whether a hold keeps the pushes back at now.

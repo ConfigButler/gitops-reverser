@@ -110,13 +110,11 @@ func (l *branchWorkerEventLoop) ownedElsewhere(name, namespace, object string, o
 // noteCreated leaves an adopt pending for the applier of the folder an API create landed in (S2 in
 // docs/design/applier-echoes.md). An applier prunes only what it applied, and an object the API
 // created carries neither Flux's owner labels nor Argo CD's tracking annotation, even when its
-// content equals what Git holds, so a later Git-side delete would leave it on the cluster. A create
-// whose author is one an applier writes as is that applier's own apply, and adopts nothing; one another
-// applier owns never reaches here (ownedElsewhere).
+// content equals what Git holds, so a later Git-side delete would leave it on the cluster. An applier's
+// own create is never mirrored (judgeAuthor), and one another applier owns never reaches here
+// (ownedElsewhere). A create whose fact names an applier only weakly is adopted: one apply too many at
+// most.
 func (l *branchWorkerEventLoop) noteCreated(event Event) {
-	if l.byApplier(event) {
-		return
-	}
 	l.adopt(event.GitTargetName, event.GitTargetNamespace, event.Identifier.String())
 }
 

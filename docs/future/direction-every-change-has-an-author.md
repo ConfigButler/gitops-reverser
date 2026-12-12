@@ -68,13 +68,15 @@ What steps 5–7 need to know, and what is still open from the build in #554:
   `(uid, resourceVersion)`. A server-side apply that sends an unchanged object (Argo CD with
   `ServerSideApply=true`) is answered with the version a person just wrote, its fact names the
   applier, and the person's edit is kept out of Git. Flux skips unchanged objects after its dry run,
-  and a client-side apply sends nothing for one. Keep the first fact of a version, or drop a fact whose
-  request made no write, before server-side Argo CD is offered for applying back
-  ([`TODO.md`](../TODO.md)).
+  and a client-side apply sends nothing for one. Until the index keeps the first fact of a version, or
+  drops a fact whose request made no write, an Argo CD `Application` with `ServerSideApply=true` is not
+  applied back ([`TODO.md`](../TODO.md)). The index keeping the last fact is a recorded decision of the
+  [commit account](../design/commit-account.md), so changing it is a decision of its own.
 - **Who the applier writes as is read, not configured.** Flux's `spec.serviceAccountName`, the user
   of its `spec.kubeConfig` (read from the Secret: a client certificate's common name or a
   ServiceAccount token's subject), or kustomize-controller's own ServiceAccount in any namespace; Argo
-  CD's application controller for an in-cluster destination. Not readable: an exec-plugin kubeconfig,
+  CD's application controller for an in-cluster destination. The controller's own ServiceAccount
+  matches its name in any namespace, since its namespace is not read. Not readable: an exec-plugin kubeconfig,
   kustomize-controller's `--default-service-account`, Argo CD's remote destinations and its sync
   impersonation. Those folders are not applied back (`ApplierIdentityUnknown`). No field was added.
 - **One user, many Kustomizations.** Every `Kustomization` without its own ServiceAccount writes as

@@ -62,6 +62,7 @@ func auditedProvider() *configbutleraiv1alpha3.KubeProvider {
 	provider := &configbutleraiv1alpha3.KubeProvider{
 		ObjectMeta: metav1.ObjectMeta{Name: claimLocalProvider, Namespace: "team-a"},
 	}
+	provider.Status.AuditRoute = provider.AuditRoute()
 	provider.Status.Conditions = []metav1.Condition{{
 		Type: KubeProviderConditionAuditFactsReceived, Status: metav1.ConditionTrue, Reason: ReasonFactsReceived,
 		LastTransitionTime: metav1.Now(),
@@ -323,6 +324,8 @@ func TestObserveApplierClaim_ApplyingBackRequiresAudit(t *testing.T) {
 	unknown.Status.Conditions[0].Reason = ReasonRouteUnused
 	off := auditedProvider()
 	off.Status.Conditions = nil
+	repointed := auditedProvider()
+	repointed.Spec.Attribution = &configbutleraiv1alpha3.KubeProviderAttribution{AuditRoute: "a-new-route"}
 	cases := []struct {
 		name        string
 		provider    *configbutleraiv1alpha3.KubeProvider
@@ -334,6 +337,8 @@ func TestObserveApplierClaim_ApplyingBackRequiresAudit(t *testing.T) {
 			wantMessage: "which applies this repository and branch"},
 		{name: "no fact has arrived on the route yet", provider: unknown, wantStatus: metav1.ConditionFalse,
 			wantMessage: "none has arrived on its audit route"},
+		{name: "the facts arrived on a route the provider no longer reads", provider: repointed,
+			wantStatus: metav1.ConditionFalse, wantMessage: `none has arrived on its audit route "a-new-route"`},
 		{name: "author attribution is off", provider: off, wantStatus: metav1.ConditionFalse, wantStalled: true,
 			wantMessage: "author attribution is off"},
 		{name: "the KubeProvider is gone", wantStatus: metav1.ConditionFalse, wantStalled: true,
@@ -377,4 +382,19 @@ func TestObserveApplierClaim_AnApplierWhoseUserIsNotKnownIsNotAppliedBack(t *tes
 	assert.Equal(t, ReasonApplierIdentityUnknown, verdict.value.Reason)
 	assert.Contains(t, verdict.value.Message, "set spec.serviceAccountName")
 	assert.True(t, verdict.stalled)
+}
+
+// TestObserveApplierClaim_AnApplierNotReadYetIsNotReady: until the claim read who its applier writes
+// as, after a restart for one, a branch worker asks it for nothing, and the GitTarget says so.
+func TestObserveApplierClaim_AnApplierNotReadYetIsNotReady(t *testing.T) {
+	claim := readyClaim(metav1.ConditionTrue, ReasonSucceeded, false, "main")
+	r := &GitTargetReconciler{Client: claimTestClient(t, claim), Observed: &git.ObservedAppliers{}}
+	target := claimTarget(true)
+
+	verdict, _ := r.observeApplierClaim(context.Background(), beginStatus(nil, nil, target), target,
+		claimDestination(), auditedProvider())
+
+	assert.Equal(t, metav1.ConditionUnknown, verdict.value.Status)
+	assert.Contains(t, verdict.value.Message, "has not read who its applier writes as")
+	assert.False(t, verdict.stalled)
 }

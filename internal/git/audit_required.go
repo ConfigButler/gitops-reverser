@@ -56,7 +56,8 @@ func AuditForApplyingOf(provider *configv1alpha3.KubeProvider) AuditForApplying 
 			"KubeProvider %s, and author attribution is off: no fact can name the applier's writes, so each "+
 			"would be mirrored as an edit. Turn author attribution on, and send this cluster's audit events "+
 			"at RequestResponse level for the types the folder holds", key)}
-	case cond.Status == metav1.ConditionTrue:
+	case cond.Status == metav1.ConditionTrue && provider.Status.AuditRoute == provider.AuditRoute():
+		// Earned on the route in use: one repointed keeps the old proof until it is reconciled.
 		return AuditForApplying{Arrives: true}
 	}
 	return AuditForApplying{Message: fmt.Sprintf("applying back needs the audit facts of KubeProvider %s, and "+

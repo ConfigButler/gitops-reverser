@@ -101,15 +101,6 @@ func (l *branchWorkerEventLoop) writersOf(event Event) []*applierState {
 	return writers
 }
 
-// byApplier reports whether a live event's author is one an applier on the branch writes as, however
-// the fact was found: an object an applier created carries its owner already, and needs no adopt.
-func (l *branchWorkerEventLoop) byApplier(event Event) bool {
-	author := event.UserInfo.Username
-	return author != "" && slices.ContainsFunc(l.sortedAppliers(), func(ref ApplierRef) bool {
-		return l.appliers[ref].writers.Wrote(author)
-	})
-}
-
 // judgeAuthor reports whether a live event is a write of the applier's, which is not mirrored. Every
 // other event is an edit: in a cluster an applier applies to, it is kept open until an apply of a
 // commit that holds it has ended. The applier's write over an open edit asks that applier for a
@@ -122,10 +113,11 @@ func (l *branchWorkerEventLoop) judgeAuthor(event Event) bool {
 	writers := l.writersOf(event)
 	key := clusterObjectOf(event)
 	if len(writers) == 0 {
-		l.openEdit(key)
+		l.openEdit(key, itypes.NewResourceReference(event.GitTargetName, event.GitTargetNamespace))
 		return false
 	}
-	seq, open := l.openEdits[key]
+	edit, open := l.openEdits[key]
+	seq := edit.seq
 	switch {
 	case !open:
 		l.w.Log.V(1).Info("Not mirrored: the applier wrote it", "branch", l.w.Branch,
@@ -147,9 +139,16 @@ func (l *branchWorkerEventLoop) judgeAuthor(event Event) bool {
 	return true
 }
 
-// openEdit records an edit of an object in a cluster an applier applies to. Its number replaces an
-// earlier edit's: an apply that holds the earlier one does not hold this one.
-func (l *branchWorkerEventLoop) openEdit(key clusterObject) {
+// openEdit is an edit no apply of a commit that holds it has ended for yet: its number, and the
+// GitTarget whose folder holds its object.
+type openEdit struct {
+	seq    uint64
+	target itypes.ResourceReference
+}
+
+// openEdit records an edit of an object of target's folder, in a cluster an applier applies to. Its
+// number replaces an earlier edit's: an apply that holds the earlier one does not hold this one.
+func (l *branchWorkerEventLoop) openEdit(key clusterObject, target itypes.ResourceReference) {
 	if !slices.ContainsFunc(
 		l.sortedAppliers(),
 		func(ref ApplierRef) bool { return l.appliers[ref].appliesIn(key.cluster) },
@@ -157,15 +156,17 @@ func (l *branchWorkerEventLoop) openEdit(key clusterObject) {
 		return
 	}
 	if l.openEdits == nil {
-		l.openEdits = map[clusterObject]uint64{}
+		l.openEdits = map[clusterObject]openEdit{}
 	}
 	l.editSeq++
-	l.openEdits[key] = l.editSeq
+	l.openEdits[key] = openEdit{seq: l.editSeq, target: target}
 }
 
 // editsHeldBy is the open edits an attempt for state, sent for the tip just pushed, holds: those of the
-// clusters it applies to that no longer wait in a commit window, the render-fidelity hold or a pending
-// write. Every other one was pushed, so the tip holds it.
+// folders it applies that no longer wait in a commit window, the render-fidelity hold or a pending
+// write. Every other one was pushed, so the tip holds it. An edit of another applier's folder is not
+// held, whatever the tip holds: only an apply of the applier that writes the object closes it, and
+// that applier's late write over it is still repaired.
 func (l *branchWorkerEventLoop) editsHeldBy(state *applierState) map[clusterObject]uint64 {
 	if len(l.openEdits) == 0 {
 		return nil
@@ -187,9 +188,12 @@ func (l *branchWorkerEventLoop) editsHeldBy(state *applierState) map[clusterObje
 		}
 	}
 	holds := map[clusterObject]uint64{}
-	for key, seq := range l.openEdits {
-		if state.appliesIn(key.cluster) && !unpublished[key] {
-			holds[key] = seq
+	for key, edit := range l.openEdits {
+		covered := slices.ContainsFunc(state.targets, func(target branchTarget) bool {
+			return target.ref == edit.target && target.cluster == key.cluster
+		})
+		if covered && !unpublished[key] {
+			holds[key] = edit.seq
 		}
 	}
 	return holds
@@ -204,7 +208,7 @@ func (a *inflightAttempt) holds(key clusterObject, seq uint64) bool {
 // writes a commit that holds them. An edit made since keeps its object open.
 func (l *branchWorkerEventLoop) closeEdits(attempt *inflightAttempt) {
 	for key, seq := range attempt.edits {
-		if l.openEdits[key] == seq {
+		if l.openEdits[key].seq == seq {
 			delete(l.openEdits, key)
 		}
 	}

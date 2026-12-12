@@ -97,3 +97,18 @@ func TestHold_TheNextRoundWaitsForTheHold(t *testing.T) {
 	assert.Equal(t, map[string]configv1alpha3.ApplyReason{"apps-b": configv1alpha3.ApplyReasonForeignCommit},
 		appliersAsked(f.requester.taken()), "the push that waited is applied in the next round")
 }
+
+// TestHold_AnApplyWhoseApplierIsNoLongerListedStillHolds: a GitTarget that stops naming its claim drops
+// the applier from the branch, and its apply is no longer followed. It may still run, so it keeps the
+// pushes back until the hold's limit, never shorter.
+func TestHold_AnApplyWhoseApplierIsNoLongerListedStillHolds(t *testing.T) {
+	f := newTeamsFixture(t, "hold-dropped-applier", separateTeams...)
+	startTeamARound(t, f)
+	var target configv1alpha3.GitTarget
+	require.NoError(t, f.worker.Client.Get(f.worker.ctx, keyOf("team-a"), &target))
+	target.Spec.ApplierClaimRef = nil
+	require.NoError(t, f.worker.Client.Update(f.worker.ctx, &target))
+
+	f.loop.endWake(0)
+	assert.True(t, f.loop.holdsPushes(time.Now()), "the abandoned apply still holds the pushes")
+}

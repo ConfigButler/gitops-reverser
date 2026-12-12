@@ -90,9 +90,9 @@ green in CI on PR #476.
 - [ ] **A no-op write's fact takes over a person's version.** The exact `(uid, resourceVersion)` tier of
   the fact index keeps the last fact, and a server-side apply that sends an unchanged object (Argo CD
   with `ServerSideApply=true`) is answered with the version a person just wrote. Its fact then names the
-  applier, and the person's edit is kept out of Git. Keep the first fact of a version instead, or drop a
-  fact whose request made no write. Needed before Argo CD's server-side apply is offered for applying
-  back.
+  applier, and the person's edit would be kept out of Git. Until the index keeps the first fact of a
+  version, or drops a fact whose request made no write, an `Application` with `ServerSideApply=true` is
+  not applied back (`ApplierIdentityUnknown`).
 - [ ] **#10**: consider the namespace when placement follows siblings. Cosmetic.
 - [x] **#49: an apply closed a window whose save was already queued,** so the save lost its message.
   An apply, and a push a Git host reports, now wait for the saves on the queue.

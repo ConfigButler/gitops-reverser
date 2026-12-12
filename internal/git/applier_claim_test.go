@@ -716,10 +716,12 @@ func TestServiceAppliers_AGitTargetItsProvidersDoNotAdmitAsksNothing(t *testing.
 // whose cluster sends its facts.
 func TestServiceAppliers_AFolderWhoseClusterSendsNoAuditIsNotAppliedBack(t *testing.T) {
 	provider := func(name string, conditions ...metav1.Condition) *configv1alpha3.KubeProvider {
-		return &configv1alpha3.KubeProvider{
+		p := &configv1alpha3.KubeProvider{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "team-a"},
 			Status:     configv1alpha3.KubeProviderStatus{Conditions: conditions},
 		}
+		p.Status.AuditRoute = p.AuditRoute()
+		return p
 	}
 	at := func(name string) func(*configv1alpha3.GitTarget) {
 		return func(g *configv1alpha3.GitTarget) { g.Spec.KubeProviderRef = meta.NamespacedObjectReference{Name: name} }

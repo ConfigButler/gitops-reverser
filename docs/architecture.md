@@ -1108,8 +1108,9 @@ makes about the applier, and it reads nothing else.
 - **What it gives up.** A second edit to the same object before the `Repair` lands carries the
   reverted value of the first, and is mirrored as it came; Git and the cluster end with the older
   value. A server-side apply that sends an unchanged object is answered with the version a person just
-  wrote, and the fact index keeps the last fact of a version, so that person's edit can be taken for
-  the applier's ([`TODO.md`](TODO.md)).
+  wrote, and the fact index keeps the last fact of a version, so that person's edit could be taken for
+  the applier's: an Argo CD `Application` that syncs with `ServerSideApply=true` is not applied back
+  ([`TODO.md`](TODO.md)).
 
 ### Optional, but never casual
 

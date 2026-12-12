@@ -255,7 +255,7 @@ func TestApplier_AnAttemptOutHoldsTheNext(t *testing.T) {
 }
 
 // TestApplier_ATargetThatNoLongerNamesAnApplierHasNothingPending: a report for an applier nobody names
-// any more is dropped with it.
+// any more is dropped with it, and its end releases the pushes it held.
 func TestApplier_ATargetThatNoLongerNamesAnApplierHasNothingPending(t *testing.T) {
 	loop, requester := manualLoop(t, applierTestTarget("alpha", true))
 	observeForeignCommit(loop.w)
@@ -271,6 +271,7 @@ func TestApplier_ATargetThatNoLongerNamesAnApplierHasNothingPending(t *testing.T
 
 	assert.Empty(t, loop.appliers)
 	assert.Empty(t, requester.taken())
+	assert.Nil(t, loop.hold, "the abandoned apply's end ends the hold")
 	assert.Nil(t, loop.applierTimer)
 }
 

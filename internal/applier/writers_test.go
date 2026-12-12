@@ -11,6 +11,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"math/big"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/ConfigButler/gitops-reverser/internal/git"
 )
@@ -138,7 +140,8 @@ func TestFluxWriters_WhoAKustomizationWritesAs(t *testing.T) {
 			if tc.secret != nil {
 				objs = append(objs, tc.secret)
 			}
-			writers := (&Flux{client: newSourceClient(objs...)}).writers(context.Background(), ks)
+			writers, err := (&Flux{client: newSourceClient(objs...)}).writers(context.Background(), ks)
+			require.NoError(t, err)
 			if tc.unknown != "" {
 				assert.False(t, writers.Known())
 				assert.Contains(t, writers.Unknown, tc.unknown)
@@ -147,6 +150,23 @@ func TestFluxWriters_WhoAKustomizationWritesAs(t *testing.T) {
 			assert.Equal(t, git.ApplierWriters{Users: tc.want}, writers)
 		})
 	}
+}
+
+// TestFluxWriters_ASecretReadThatMayPassKeepsThePublishedVerdict: a read of the kubeconfig Secret that
+// fails for a reason that may pass is an error, which keeps what the claim published, so an apply that
+// runs is not dropped; a missing Secret is a conclusive answer.
+func TestFluxWriters_ASecretReadThatMayPassKeepsThePublishedVerdict(t *testing.T) {
+	ks := kustomizationObj(fluxSystemNS, "apps", nil)
+	require.NoError(t, unstructured.SetNestedField(ks.Object,
+		map[string]any{"secretRef": map[string]any{"name": "remote"}}, "spec", "kubeConfig"))
+	client := newSourceClient()
+	client.PrependReactor("get", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("connection reset by peer")
+	})
+
+	_, err := (&Flux{client: client}).writers(context.Background(), ks)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "connection reset by peer")
 }
 
 // TestArgoCDWriters_OnlyTheClusterArgoCDRunsIn: the application controller writes to its own cluster as
@@ -162,4 +182,16 @@ func TestArgoCDWriters_OnlyTheClusterArgoCDRunsIn(t *testing.T) {
 	remote := argoCDWriters(app(map[string]any{"server": "https://prod.example:6443"}))
 	assert.False(t, remote.Known())
 	assert.Contains(t, remote.Unknown, `"https://prod.example:6443"`)
+}
+
+// TestArgoCDWriters_AServerSideSyncIsNotAppliedBack: a server-side apply sends unchanged objects too,
+// and the fact of its answer can name Argo CD as the writer of a person's version.
+func TestArgoCDWriters_AServerSideSyncIsNotAppliedBack(t *testing.T) {
+	app := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{
+		"destination": map[string]any{"server": "https://kubernetes.default.svc"},
+		"syncPolicy":  map[string]any{"syncOptions": []any{"CreateNamespace=true", "ServerSideApply=true"}},
+	}}}
+	writers := argoCDWriters(app)
+	assert.False(t, writers.Known())
+	assert.Contains(t, writers.Unknown, "ServerSideApply=true")
 }

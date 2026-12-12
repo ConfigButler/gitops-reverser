@@ -56,6 +56,7 @@ func TestRecovery_AnOperationLeftInFlightIsFollowed(t *testing.T) {
 	assert.Equal(t, "bbb", followed[0].Commit)
 	assert.Nil(t, followed[0].Record, "nothing is asked, so nothing is recorded first")
 	require.NotNil(t, onlyApplier(t, loop).inflight)
+	assert.True(t, loop.holdsPushes(time.Now()), "nothing is pushed while the followed apply runs")
 
 	assert.False(t, loop.judgeAuthor(deploymentWrite("alpha", "3", alice)), "the edit is mirrored")
 	assert.True(t, loop.judgeAuthor(deploymentWrite("alpha", "2", fluxUser)),

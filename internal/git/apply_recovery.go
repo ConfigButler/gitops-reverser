@@ -97,6 +97,8 @@ func (l *branchWorkerEventLoop) followRecorded(state *applierState, recorded *v1
 	for _, target := range state.targets {
 		targets = append(targets, ApplyTarget{Ref: target.ref, UID: target.uid, Reason: recorded.Reason})
 	}
+	// Nothing is pushed while it runs, as for an apply this worker asked for (apply_hold.go).
+	l.startHold([]uint64{attempt.id}, recorded.Commit, time.Now())
 	w.Log.Info("Following an apply recorded on the applier claim",
 		"branch", w.Branch, "applier", state.ref.String(), "phase", string(recorded.Phase),
 		"reason", string(recorded.Reason), "commit", recorded.Commit, "startedElsewhere", recorded.Token == "")

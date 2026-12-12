@@ -1260,7 +1260,7 @@ type branchWorkerEventLoop struct {
 	flushMark uint64
 	// openEdits are the edits, by object, that no apply of a commit holding them has ended for yet,
 	// each by its number from editSeq (applier_writes.go).
-	openEdits map[clusterObject]uint64
+	openEdits map[clusterObject]openEdit
 	editSeq   uint64
 
 	// attachTimer fires at the earliest attach deadline of a waiting CommitRequest, so a request

@@ -155,21 +155,9 @@ func (r *GitTargetReconciler) boundClaimVerdict(
 		}
 		message += "; " + binding.Message
 	}
-	if writers, read := r.Observed.WritersOf(applierClaim); read && !writers.Known() {
-		// Its configuration has to change: a human sets what the applier writes as.
-		return applierClaimVerdict{
-			value: conditionValue{
-				Status: metav1.ConditionFalse,
-				Reason: ReasonApplierIdentityUnknown,
-				Message: fmt.Sprintf(
-					"%s: %s %s: %s",
-					name,
-					applierClaim.ApplierKind(),
-					applierClaim.Applier(),
-					writers.Unknown,
-				),
-			},
-			stalled: true,
+	if r.Observed != nil {
+		if verdict, decided := writersVerdict(r.Observed, applierClaim, name); decided {
+			return verdict
 		}
 	}
 	if audit := git.AuditForApplyingOf(sourceProvider); !audit.Arrives {
@@ -186,6 +174,32 @@ func (r *GitTargetReconciler) boundClaimVerdict(
 	return applierClaimVerdict{
 		value: conditionValue{Status: metav1.ConditionTrue, Reason: ReasonSucceeded, Message: message},
 	}
+}
+
+// writersVerdict is ApplierClaimReady while who the claim's applier writes as is not known: Unknown
+// until the claim read its applier, which a branch worker waits for as well, and False, needing a human,
+// once it read one whose configuration does not say it.
+func writersVerdict(
+	observed *git.ObservedAppliers, applierClaim configbutleraiv1alpha3.ApplierClaim, name string,
+) (applierClaimVerdict, bool) {
+	writers, read := observed.WritersOf(applierClaim)
+	switch {
+	case !read:
+		return applierClaimVerdict{value: conditionValue{
+			Status: metav1.ConditionUnknown, Reason: ReasonProgressing,
+			Message: name + ": has not read who its applier writes as yet",
+		}}, true
+	case !writers.Known():
+		return applierClaimVerdict{
+			value: conditionValue{
+				Status: metav1.ConditionFalse, Reason: ReasonApplierIdentityUnknown,
+				Message: fmt.Sprintf("%s: %s %s: %s", name, applierClaim.ApplierKind(), applierClaim.Applier(),
+					writers.Unknown),
+			},
+			stalled: true,
+		}, true
+	}
+	return applierClaimVerdict{}, false
 }
 
 // applierBinding is what the branch's tree last said about the applier the GitTarget's claim holds

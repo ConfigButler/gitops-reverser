@@ -273,7 +273,9 @@ GitOps Reverser tells Flux's writes from people's by the user each write's audit
   or its ServiceAccount token's subject. The `FluxClaim`'s `KubeProvider` identity needs `get` on that
   Secret; the operator's own has it. A kubeconfig that authenticates any other way, such as through an
   exec plugin, names a user only the API server knows: set `spec.serviceAccountName`.
-- **Neither**: kustomize-controller's own ServiceAccount, in whichever namespace it runs.
+- **Neither**: kustomize-controller's own ServiceAccount. Its namespace is not read, so a
+  ServiceAccount named `kustomize-controller` in any namespace counts as Flux. In a cluster where
+  tenants create ServiceAccounts, set `spec.serviceAccountName`, which names one exactly.
 
 A kustomize-controller run with `--default-service-account` impersonates that account for each
 `Kustomization` that names none, which the `Kustomization` does not show: name the account in

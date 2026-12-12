@@ -10,8 +10,10 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -46,37 +48,44 @@ func secretsGVR() schema.GroupVersionResource {
 //
 // A kustomize-controller run with --default-service-account impersonates that account for every
 // Kustomization that names none, which its spec does not say.
-func (f *Flux) writers(ctx context.Context, ks *unstructured.Unstructured) git.ApplierWriters {
+//
+// A Secret that cannot be read for a reason that may pass (anything but missing or forbidden) is an
+// error: the claim then keeps what it published, rather than taking the applier's user for unknown and
+// dropping an apply that may be running.
+func (f *Flux) writers(ctx context.Context, ks *unstructured.Unstructured) (git.ApplierWriters, error) {
 	if sa, _, _ := unstructured.NestedString(ks.Object, "spec", "serviceAccountName"); sa != "" {
-		return git.ApplierWriters{Users: []string{git.ServiceAccountUser(ks.GetNamespace(), sa)}}
+		return git.ApplierWriters{Users: []string{git.ServiceAccountUser(ks.GetNamespace(), sa)}}, nil
 	}
 	kubeConfig, found, _ := unstructured.NestedMap(ks.Object, "spec", "kubeConfig")
 	if !found {
-		return git.DefaultApplierWriters(v1alpha3.ApplierKindKustomization)
+		return git.DefaultApplierWriters(v1alpha3.ApplierKindKustomization), nil
 	}
 	name, _, _ := unstructured.NestedString(kubeConfig, "secretRef", "name")
 	if name == "" {
 		return git.ApplierWriters{Unknown: "its spec.kubeConfig names no Secret, so who it writes as is not known; " +
-			"set spec.serviceAccountName, which kustomize-controller impersonates"}
+			"set spec.serviceAccountName, which kustomize-controller impersonates"}, nil
 	}
 	secret, err := f.client.Resource(secretsGVR()).Namespace(ks.GetNamespace()).Get(ctx, name, metav1.GetOptions{})
-	if err != nil {
-		return git.ApplierWriters{
-			Unknown: fmt.Sprintf("cannot read Secret %s/%s, its spec.kubeConfig, to learn who it "+
-				"writes as (%v); allow get on it, or set spec.serviceAccountName", ks.GetNamespace(), name, err),
-		}
+	switch {
+	case err != nil && !apierrors.IsNotFound(err) && !apierrors.IsForbidden(err):
+		return git.ApplierWriters{}, fmt.Errorf("read Secret %s/%s, its spec.kubeConfig: %w",
+			ks.GetNamespace(), name, err)
+	case err != nil:
+		return git.ApplierWriters{Unknown: fmt.Sprintf("cannot read Secret %s/%s, its spec.kubeConfig, to learn who "+
+			"it writes as (%v); allow get on it, or set spec.serviceAccountName", ks.GetNamespace(), name, err)}, nil
 	}
 	key, _, _ := unstructured.NestedString(kubeConfig, "secretRef", "key")
 	raw, err := kubeConfigData(secret, key)
 	if err != nil {
-		return git.ApplierWriters{Unknown: fmt.Sprintf("Secret %s/%s: %v", ks.GetNamespace(), name, err)}
+		return git.ApplierWriters{Unknown: fmt.Sprintf("Secret %s/%s: %v", ks.GetNamespace(), name, err)}, nil
 	}
 	user, err := kubeConfigUser(raw)
 	if err != nil {
 		return git.ApplierWriters{Unknown: fmt.Sprintf("the kubeconfig in Secret %s/%s does not say who it writes "+
-			"as (%v); set spec.serviceAccountName, which kustomize-controller impersonates", ks.GetNamespace(), name, err)}
+			"as (%v); set spec.serviceAccountName, which kustomize-controller impersonates",
+			ks.GetNamespace(), name, err)}, nil
 	}
-	return git.ApplierWriters{Users: []string{user}}
+	return git.ApplierWriters{Users: []string{user}}, nil
 }
 
 // kubeConfigData is the kubeconfig a Secret holds under key, or, with no key, under "value" or
@@ -173,7 +182,18 @@ func serviceAccountTokenUser(token string) (string, error) {
 // an Application whose destination is the cluster Argo CD runs in. Another destination is written
 // through the credentials Argo CD keeps for that cluster, which are not read; nor is the account a sync
 // impersonates when Argo CD's sync impersonation is turned on.
+//
+// An Application that syncs with ServerSideApply=true sends every object, an unchanged one too, and the
+// API server answers with the version as it stood: a person's, written just before. The fact of that
+// answer names Argo CD, and the person's edit would be taken for Argo CD's write. Such an Application is
+// not applied back until the facts tell a request that made a version from one that did not.
 func argoCDWriters(app *unstructured.Unstructured) git.ApplierWriters {
+	options, _, _ := unstructured.NestedStringSlice(app.Object, "spec", "syncPolicy", "syncOptions")
+	if slices.Contains(options, "ServerSideApply=true") {
+		return git.ApplierWriters{Unknown: "it syncs with ServerSideApply=true, which sends unchanged objects too: " +
+			"the audit fact of such a sync can name Argo CD as the writer of a person's edit, so it is not " +
+			"applied back; sync with a client-side apply"}
+	}
 	server, _, _ := unstructured.NestedString(app.Object, "spec", "destination", "server")
 	name, _, _ := unstructured.NestedString(app.Object, "spec", "destination", "name")
 	if server == inClusterServer || (server == "" && name == inClusterName) {

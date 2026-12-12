@@ -248,13 +248,13 @@ func (w *BranchWorker) appliersOnBranch(ctx context.Context) ([]branchTarget, er
 		if applierClaim == nil || !applierClaim.GetDeletionTimestamp().IsZero() {
 			continue
 		}
-		if may, err := w.mayAskApplier(ctx, target, applierClaim); err != nil || !may {
-			if err != nil {
-				return nil, err
-			}
+		writers, may, err := w.mayAskApplier(ctx, target, applierClaim)
+		if err != nil {
+			return nil, err
+		}
+		if !may {
 			continue
 		}
-		writers, _ := w.applierWritersOf(applierClaim)
 		listed = append(listed, branchTarget{
 			writers:       writers,
 			ref:           itypes.NewResourceReference(target.Name, target.Namespace),
@@ -287,31 +287,34 @@ func (w *BranchWorker) applierWritersOf(claim v1alpha3.ApplierClaim) (ApplierWri
 // worker flush, raise its apply epoch and hold the applier, or its whole source group, for an attempt
 // that cannot go. And applying back requires audit (audit_required.go): without the facts no write
 // can be told to be the applier's. The GitTarget's ApplierClaimReady condition says why it is left out.
+//
+// It returns who the applier writes as, as it was checked: the listing keeps that same reading.
 func (w *BranchWorker) mayAskApplier(
 	ctx context.Context, target *v1alpha3.GitTarget, applierClaim v1alpha3.ApplierClaim,
-) (bool, error) {
+) (ApplierWriters, bool, error) {
 	if w.applierAdmitted != nil {
 		decision, err := w.applierAdmitted(ctx, w.Client, target, applierClaim)
 		if err != nil {
-			return false, fmt.Errorf("check whether %s may ask its applier: %w", target.Name, err)
+			return ApplierWriters{}, false, fmt.Errorf("check whether %s may ask its applier: %w", target.Name, err)
 		}
 		if !decision.Allowed {
-			return false, nil
+			return ApplierWriters{}, false, nil
 		}
 	}
 	if w.auditForApplying != nil {
 		audit, err := w.auditForApplying(ctx, w.Client, target)
 		if err != nil {
-			return false, fmt.Errorf("check whether %s's source cluster sends audit facts: %w", target.Name, err)
+			return ApplierWriters{}, false,
+				fmt.Errorf("check whether %s's source cluster sends audit facts: %w", target.Name, err)
 		}
 		if !audit.Arrives {
-			return false, nil
+			return ApplierWriters{}, false, nil
 		}
 	}
 	// A write is the applier's only when its fact names who the applier writes as: an applier whose
 	// username is not known would have each of its writes mirrored as an edit (applier_writers.go).
 	writers, read := w.applierWritersOf(applierClaim)
-	return read && writers.Known(), nil
+	return writers, read && writers.Known(), nil
 }
 
 // applierState is the reasons pending for one applier on this branch, and how its attempts are going.
@@ -521,6 +524,8 @@ func (l *branchWorkerEventLoop) serviceAppliers() {
 	l.settleApplyResults(now)
 	holding := l.releaseHold(now)
 	l.followRecordedOperations()
+	// An apply started elsewhere, found just now, holds as one this worker asked for.
+	holding = holding || l.holdsPushes(now)
 	converging := l.scheduleConverges(now)
 	work := l.takeReasons()
 	// A listing that failed is retried on the applier timer (listRetryAt), which every arming below
@@ -951,8 +956,8 @@ func (l *branchWorkerEventLoop) syncAppliers(targets []branchTarget) {
 	for ref, state := range l.appliers {
 		if _, ok := named[ref]; !ok {
 			if state.inflight != nil {
+				// Not ended: the apply may still run, so it stays in the hold until the hold's limit.
 				state.inflight.abandon()
-				l.attemptEnded(state.inflight.id)
 			}
 			if state.withdrawn != nil {
 				l.publishStatusOf(state)
@@ -1124,6 +1129,10 @@ func (l *branchWorkerEventLoop) settleApplyResults(now time.Time) {
 	for _, res := range l.w.inbox.takeResults() {
 		state := l.applierAwaiting(res.ID)
 		if state == nil {
+			// An applier no longer listed: its attempt was abandoned, and held the pushes until now.
+			if res.Outcome.Ends() {
+				l.attemptEnded(res.ID)
+			}
 			continue
 		}
 		attempt := state.inflight
