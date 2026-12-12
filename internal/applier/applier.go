@@ -209,6 +209,9 @@ type Source struct {
 	// Ready, the revision of an Application's sync that is running, failed or errored. Empty once one
 	// succeeds.
 	AttemptedRevision string
+	// Writers is who the applier writes as in the cluster it applies to, read from it and its
+	// configuration (writers.go). Handed to the branch workers, never published on the claim.
+	Writers git.ApplierWriters
 }
 
 // Started is the operation one Request started, may have started (Unconfirmed), or read back from

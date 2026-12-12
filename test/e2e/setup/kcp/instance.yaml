@@ -96,3 +96,22 @@ spec:
   target:
     frontProxyRef:
       name: frontproxy
+---
+# Flux's own identity, as a platform gives its Flux one per tenant: in the same admin group, under a
+# name of its own. Flux applies into a workspace with it (spec.kubeConfig), so the workspace's audit
+# events name Flux's writes as flux-applier, and the FluxClaim reads that name from the kubeconfig.
+apiVersion: operator.kcp.io/v1alpha1
+kind: Kubeconfig
+metadata:
+  name: flux
+  namespace: kcp
+spec:
+  username: flux-applier
+  groups:
+    - system:kcp:admin
+  validity: 8766h
+  secretRef:
+    name: kcp-flux-kubeconfig
+  target:
+    frontProxyRef:
+      name: frontproxy

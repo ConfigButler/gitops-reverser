@@ -191,7 +191,6 @@ func main() {
 	workerManager.SetSnapshotHooks(watchMgr.InitialSnapshotsSettled, watchMgr.RequestRecheckForGitTarget)
 	// An apply window waits, after its operation completed, until the streams delivered every write
 	// made before then, however far behind attribution held them.
-	workerManager.SetApplyBarrier(watchMgr.ApplyBarrier)
 	// The branch workers decide when a GitTarget's applier may apply; the dispatcher delivers it,
 	// off their queues, to the applier its applier claim holds, in the applier claim's cluster. The status
 	// writer records each operation on the applier claim, also off their queues.
@@ -434,6 +433,7 @@ func main() {
 		Scheme:        mgr.GetScheme(),
 		WorkerManager: workerManager,
 		EventRouter:   eventRouter,
+		Observed:      observedAppliers,
 		Recorder:      mgr.GetEventRecorderFor("gittarget"),
 
 		GitRefreshInterval: cfg.gitRefreshInterval,

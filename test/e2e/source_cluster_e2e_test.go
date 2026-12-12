@@ -35,8 +35,9 @@ import (
 //     gitops-api runs: Flux applies a folder into a workspace through Kustomization.spec.kubeConfig,
 //     the GitTarget mirrors that workspace, and its FluxClaim holds the Kustomization through the
 //     install's own provider. It shows the startup converge landing in the workspace, an edit made
-//     there withheld from the apply's revert, and a CommitRequest created in the workspace itself. The
-//     kcp shard sends its audit events, which applying back requires.
+//     there kept through the apply's revert, and a CommitRequest created in the workspace itself. The
+//     kcp shard sends its audit events, which applying back requires, and Flux writes as a user of
+//     its own, which they name.
 //
 // The whole suite is gated by skipUnlessSourceClusterEnabled() (env E2E_ENABLE_SOURCE_CLUSTER),
 // and the kcp specs additionally Skip when kcp is not installed — so a default `task test-e2e`
@@ -643,10 +644,11 @@ spec:
 	})
 
 	// Scenario 10 — an applier in this cluster applying into the remote one: Flux applies a folder
-	// into a workspace through Kustomization.spec.kubeConfig, the GitTarget mirrors that workspace
-	// through a secretRef KubeProvider, and the FluxClaim holds the Kustomization through the
-	// install's own provider. So the apply window judges the managedFields of the REMOTE object. It
-	// has its own repository, so no GitTarget of the scenarios above shares its branch.
+	// into a workspace through Kustomization.spec.kubeConfig, with an identity of its own, the
+	// GitTarget mirrors that workspace through a secretRef KubeProvider, and the FluxClaim holds the
+	// Kustomization through the install's own provider. The claim reads who Flux writes as from that
+	// kubeconfig, and the workspace's audit facts say which writes are Flux's. It has its own
+	// repository, so no GitTarget of the scenarios above shares its branch.
 	//
 	// The kcp shard sends its audit events to the operator's bare endpoint (hack/e2e/setup-kcp-audit.sh),
 	// and the workspace's KubeProvider reads them on the workspace's logical cluster as its audit route:
@@ -732,7 +734,7 @@ spec:
 				cleanupNamespacedResource("flux-system", "secret", ksName+"-git")
 				cleanupNamespacedResource("flux-system", "secret", ksName+"-kubeconfig")
 			})
-			applyFluxIntoWorkspace(testNs, fluxRepo, ksName, kcp.operatorKubeConfig(hash), "./"+p.gitPath)
+			applyFluxIntoWorkspace(testNs, fluxRepo, ksName, kcp.fluxKubeConfig(hash), "./"+p.gitPath)
 
 			By("pushing a Git-side change the Kustomization has not fetched, then holding it with a FluxClaim")
 			r.pushFromOutside("converged", "c1")
@@ -768,24 +770,13 @@ spec:
 			r.consistentlyEverywhere(timingConfigMap, "seed")
 		})
 
-		// The collision the apply window exists for: an edit the apply reverts. E5 edits once the apply
-		// was asked for, and races Flux, which often writes first. Here every event from the workspace
-		// waits out the attribution grace before it reaches the worker (kcp sends no audit facts), and
-		// that makes the collision certain: an edit made just before a Git-side push reaches the worker
-		// only after the push was heard, its apply asked for, and Flux applied it. The commit Flux
-		// applied does not hold the edit, so Flux reverts it in the workspace. Its write reaches the
-		// worker after the edit, later still, and the window, which waits until the watch delivered every
-		// write made before the apply completed, withholds it: the object's managedFields name
-		// kustomize-controller alone, after the edit. Git keeps the edit, and a Repair puts it back.
-		//
-		// It holds while the attribution grace (10s in e2e) outlasts the time from the push to the apply
-		// request, which the receiver makes a second or two.
-		It("withholds an apply that reverts an edit made in the workspace", func() {
-			withheld := fmt.Sprintf(`sum(gitopsreverser_apply_window_collisions_total{gitbranch_namespace=%q,`+
-				`gitbranch_name=%q,outcome="withheld"}) or vector(0)`, testNs, gitBranchName(p.providerName, "main"))
-			before, err := queryPrometheus(withheld)
-			Expect(err).NotTo(HaveOccurred())
-
+		// An edit made in the workspace around an apply: made just before a Git-side push, it may reach
+		// the worker after the apply was asked for. Then it is in no commit Flux applies, and nothing is
+		// pushed while Flux applies, so Flux puts the older value back in the workspace. Its write is
+		// Flux's, as the audit fact says, so it is never mirrored: Git keeps the edit, and a Repair puts it
+		// back. Whichever way the race goes, the edit is in Git and in the workspace in the end, and no
+		// commit is authored by Flux.
+		It("keeps an edit made in the workspace around an apply, and never mirrors a write of Flux's", func() {
 			r.pushFromOutside("during", "d0")
 			r.eventuallyEverywhere("during", "d0", echoApplyBudget)
 
@@ -800,8 +791,7 @@ spec:
 			r.eventuallyEverywhere("during", "d-edit", echoApplyBudget)
 			r.eventuallyEverywhere("during-other", "o1", echoApplyBudget)
 			r.consistentlyEverywhere("during", "d-edit")
-			waitForMetricWithTimeout(withheld, func(v float64) bool { return v > before },
-				"the apply over the workspace edit is counted as a withheld collision", time.Minute)
+			expectNoCommitBy(r.repo.CheckoutDir, r.cmFile("during"), kcpFluxUser)
 		})
 
 		// A save made in the workspace itself, next to the edit: a CommitRequest created there, served
@@ -889,6 +879,18 @@ spec:
 		})
 	})
 })
+
+// expectNoCommitBy fails when a commit on main that changed path is authored by author: a write by
+// the applier is never mirrored.
+func expectNoCommitBy(checkout, path, author string) {
+	GinkgoHelper()
+	_, err := gitRun(checkout, "fetch", "origin", "main")
+	Expect(err).NotTo(HaveOccurred())
+	authors, err := gitRun(checkout, "log", "--format=%an", "origin/main", "--", path)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(strings.Split(strings.TrimSpace(authors), "\n")).NotTo(ContainElement(author),
+		"a write of the applier's reached Git")
+}
 
 // createWorkspaceCommitRequest creates the CommitRequest name in namespace of a workspace, saving the
 // GitTarget targetNS/target, as JSON. It waits up to attachTimeout for a window.

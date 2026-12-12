@@ -61,15 +61,18 @@ for dep in root-kcp frontproxy-front-proxy; do
   kc -n kcp rollout status "deployment/${dep}" --timeout="${KCP_WAIT_TIMEOUT}"
 done
 
-echo "⏳ Waiting for the admin kubeconfig Secret (kcp/kcp-admin-kubeconfig)…"
-for _ in $(seq 1 40); do
-  kc -n kcp get secret kcp-admin-kubeconfig >/dev/null 2>&1 && break
-  sleep 3
+for kubeconfig in admin flux; do
+  secret="kcp-${kubeconfig}-kubeconfig"
+  echo "⏳ Waiting for the ${kubeconfig} kubeconfig Secret (kcp/${secret})…"
+  for _ in $(seq 1 40); do
+    kc -n kcp get secret "${secret}" >/dev/null 2>&1 && break
+    sleep 3
+  done
+  kc -n kcp get secret "${secret}" >/dev/null 2>&1 || {
+    echo "ERROR: kcp ${kubeconfig} kubeconfig Secret was never minted." >&2
+    kc -n kcp get kubeconfig "${kubeconfig}" -o yaml | sed -n '/status:/,$p' >&2 || true
+    exit 1
+  }
 done
-kc -n kcp get secret kcp-admin-kubeconfig >/dev/null 2>&1 || {
-  echo "ERROR: kcp admin kubeconfig Secret was never minted." >&2
-  kc -n kcp get kubeconfig admin -o yaml | sed -n '/status:/,$p' >&2 || true
-  exit 1
-}
 
 echo "✅ kcp control plane is ready (front-proxy: frontproxy-front-proxy.kcp.svc.cluster.local:6443)."

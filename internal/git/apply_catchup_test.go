@@ -24,9 +24,9 @@ func appliedAt(revision string) func(*configv1alpha3.FluxClaim) {
 	}, false)
 }
 
-// createdEvent is a live ADDED of a Deployment in target's folder, written last by managers.
-func createdEvent(target string, managers ...string) Event {
-	event := windowEvent(target, "1", managers...)
+// createdEvent is a live ADDED of a Deployment in target's folder, by author.
+func createdEvent(target, author string) Event {
+	event := deploymentWrite(target, "1", author)
 	event.Operation = string(itypes.OperationCreate)
 	return event
 }
@@ -61,11 +61,11 @@ func TestCatchUp_TheStartupConvergeAsksNothingOfAnApplierAtTheTip(t *testing.T) 
 // adopts nothing. The same holds for an Argo CD Application.
 func TestCatchUp_AnAPICreateIsAdoptedEvenAtTheTip(t *testing.T) {
 	for name, tc := range map[string]struct {
-		target  *configv1alpha3.GitTarget
-		manager string
+		target *configv1alpha3.GitTarget
+		author string
 	}{
-		"flux":    {applierTestTarget("alpha", true), FluxFieldManager},
-		"argo cd": {applierTestTarget("alpha", true, argoApplier), ArgoCDFieldManager},
+		"flux":    {applierTestTarget("alpha", true), fluxUser},
+		"argo cd": {applierTestTarget("alpha", true, argoApplier), argoUser},
 	} {
 		t.Run(name, func(t *testing.T) {
 			loop, requester := manualLoop(t, tc.target)
@@ -77,9 +77,9 @@ func TestCatchUp_AnAPICreateIsAdoptedEvenAtTheTip(t *testing.T) {
 			loop.serviceAppliers()
 			require.Empty(t, requester.taken())
 
-			ownApply := createdEvent("alpha", tc.manager)
+			ownApply := createdEvent("alpha", tc.author)
 			loop.handleLiveEvents(&WriteRequest{Events: []Event{ownApply}})
-			owned := createdEvent("alpha", "kubectl-create")
+			owned := createdEvent("alpha", alice)
 			owned.AppliedBy = AppliedBy{Kind: configv1alpha3.ApplierKindKustomization, Namespace: "x", Name: "other"}
 			loop.handleLiveEvents(&WriteRequest{Events: []Event{owned}})
 			loop.windows.setOnly(nil)
@@ -87,7 +87,7 @@ func TestCatchUp_AnAPICreateIsAdoptedEvenAtTheTip(t *testing.T) {
 			require.Empty(t, requester.taken(), "neither is an API create of the folder's own objects")
 
 			loop.handleLiveEvents(&WriteRequest{
-				Events: []Event{createdEvent("alpha", "kubectl-create")},
+				Events: []Event{createdEvent("alpha", alice)},
 			})
 			loop.windows.setOnly(nil)
 			loop.serviceAppliers()

@@ -37,6 +37,8 @@ type observedDeclaration struct {
 	cluster, applier  k8stypes.NamespacedName
 	url, branch       string
 	declaration, path string
+	// writers is who the applier writes as (ApplierWriters).
+	writers ApplierWriters
 	// replaced is, after the object was seen to change, the revision an apply of the object before may
 	// still have made ("" when none was read), and changed says that it was: until the applier reports
 	// another, what it left applied is the earlier object's.
@@ -50,9 +52,10 @@ func (d observedDeclaration) sameApplier(other observedDeclaration) bool {
 }
 
 // Observe records what a claim, its status.source set by the same check, read of the applier it names: its
-// object, and the folder its spec names. An empty declaration says the check could not tell what the
-// applier applies. That is recorded too: the applier may change, and apply, before it can be told again.
-func (o *ObservedAppliers) Observe(claim v1alpha3.ApplierClaim, declaration, path string) {
+// object, the folder its spec names, and who it writes as. An empty declaration says the check could not
+// tell what the applier applies. That is recorded too: the applier may change, and apply, before it can be
+// told again.
+func (o *ObservedAppliers) Observe(claim v1alpha3.ApplierClaim, declaration, path string, writers ApplierWriters) {
 	if o == nil {
 		return
 	}
@@ -67,7 +70,7 @@ func (o *ObservedAppliers) Observe(claim v1alpha3.ApplierClaim, declaration, pat
 	url, branch, _ := claim.SourceBinding()
 	read := observedDeclaration{
 		cluster: claim.KubeProviderKey(), applier: claim.Applier(), url: url, branch: branch,
-		declaration: declaration, path: path,
+		declaration: declaration, path: path, writers: writers,
 	}
 	if before, known := o.byClaim[keyOfClaim(claim)]; known {
 		applied, attempted := claimAppliedRevision(claim), claimAttemptedRevision(claim)
@@ -121,6 +124,23 @@ func (o *ObservedAppliers) Of(claim v1alpha3.ApplierClaim) (string, string, bool
 func (o *ObservedAppliers) ChangedSinceApplied(claim v1alpha3.ApplierClaim) bool {
 	seen, ok := o.reading(claim)
 	return ok && seen.changed
+}
+
+// WritersOf is who the applier a claim names now writes as, as the claim last read it, and whether it
+// read it. Unlike Of, it does not need the applier's object to say what it applies.
+func (o *ObservedAppliers) WritersOf(claim v1alpha3.ApplierClaim) (ApplierWriters, bool) {
+	if o == nil {
+		return ApplierWriters{}, false
+	}
+	url, branch, _ := claim.SourceBinding()
+	now := observedDeclaration{cluster: claim.KubeProviderKey(), applier: claim.Applier(), url: url, branch: branch}
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	seen, ok := o.byClaim[keyOfClaim(claim)]
+	if !ok || !seen.sameApplier(now) {
+		return ApplierWriters{}, false
+	}
+	return seen.writers, true
 }
 
 // reading is what Of answers from.

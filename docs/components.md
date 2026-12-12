@@ -119,7 +119,7 @@ write to that branch goes through its single event loop.
 
 | Component | Path | Role |
 |---|---|---|
-| `WorkerManager` and `BranchWorker` | [`internal/git/`](../internal/git/) | clone, plan, commit window, atomic push, conflict replay, and when to ask an applier: the flush, the apply window, adopt and converge |
+| `WorkerManager` and `BranchWorker` | [`internal/git/`](../internal/git/) | clone, plan, commit window, atomic push, conflict replay, and when to ask an applier: the flush, the hold, who wrote a version, adopt and converge |
 | Manifest analyzer | [`internal/manifestanalyzer/`](../internal/manifestanalyzer/) | folder inventory, the structure-only acceptance gate, and resync planning |
 | Document editor | [`internal/git/manifestedit/`](../internal/git/manifestedit/) | edits one YAML document in place inside a multi-document file |
 | Manifest report | [`internal/manifestreport/`](../internal/manifestreport/) | projects a live object into a comparable manifest |

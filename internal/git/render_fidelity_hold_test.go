@@ -216,9 +216,7 @@ func TestRenderFidelityHold_AnApplyOverAHeldEditRepairsItOnceItIsInGit(t *testin
 			[]itypes.CollectionKey{configMaps, secrets})
 		edit := echoEvent("x", "x2")
 		edit.SourceCollection = configMaps
-		edit.LastFieldManagers = []string{"kubectl-edit"}
-		edit.LastFieldManagedAt = time.Now()
-		f.writeWindow(edit)
+		f.writeWindow(writtenBy(edit, alice))
 		require.Len(t, f.loop.held[target].events, 1)
 
 		// A push from outside is applied while the edit is held.
@@ -230,9 +228,7 @@ func TestRenderFidelityHold_AnApplyOverAHeldEditRepairsItOnceItIsInGit(t *testin
 
 		over := echoEvent("x", "x1")
 		over.SourceCollection = configMaps
-		over.LastFieldManagers = []string{FluxFieldManager}
-		over.LastFieldManagedAt = time.Now().Add(time.Second)
-		assert.True(t, f.loop.withholdLateApply(over), "the apply over the held edit is withheld")
+		assert.True(t, f.loop.judgeAuthor(writtenBy(over, fluxUser)), "the apply over the held edit is not mirrored")
 		report(sent[0], ApplySucceeded)
 		f.loop.endWake(0)
 		assert.Empty(t, requester.taken(), "no Repair goes before the edit is in Git")
@@ -286,9 +282,7 @@ func TestRenderFidelityHold_AnApplyOverAHeldEditRepairsItOnceItIsInGit(t *testin
 		require.Len(t, sent, 1, "another apply goes while the edit is held")
 		over := echoEvent("x", "x1")
 		over.SourceCollection = configMaps
-		over.LastFieldManagers = []string{FluxFieldManager}
-		over.LastFieldManagedAt = time.Now().Add(2 * time.Second)
-		assert.True(t, f.loop.withholdLateApply(over), "its window holds the edit from the send")
+		assert.True(t, f.loop.judgeAuthor(writtenBy(over, fluxUser)), "the held edit is in no commit it applies")
 		report(sent[0], ApplySucceeded)
 		f.loop.endWake(0)
 		require.Empty(t, requester.taken())

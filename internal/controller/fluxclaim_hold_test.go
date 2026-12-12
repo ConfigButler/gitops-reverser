@@ -293,7 +293,7 @@ func TestFluxClaim_AnOperationThatCompletesWhileReadIsNoExternalResume(t *testin
 // apply of that manifest would resume it.
 func TestFluxClaim_ASuspendAppliedElsewhereIsNeverHeld(t *testing.T) {
 	objs := applierFluxObjects()
-	ks := fluxsim.OwnSuspend(t, objs[0].(*unstructured.Unstructured), false, git.FluxFieldManager,
+	ks := fluxsim.OwnSuspend(t, objs[0].(*unstructured.Unstructured), false, "kustomize-controller",
 		metav1.ManagedFieldsOperationApply)
 	f := newHoldFixture(t, testFluxClaim(claimLocalProvider), ks, objs[1])
 

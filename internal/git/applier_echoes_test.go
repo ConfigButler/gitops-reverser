@@ -306,7 +306,7 @@ func (f *echoFixture) withClaim() *recordingRequester {
 	f.loop.stopTimers()
 	f.loop = newBranchWorkerEventLoop(f.worker, time.Hour)
 	f.t.Cleanup(f.loop.stopTimers)
-	f.loop.followRecordedOperations(time.Now())
+	f.loop.followRecordedOperations()
 	// The converges the start and the naming left pending, answered already: these tests drive
 	// other reasons. The applier applied the tip the worker starts on.
 	f.worker.inbox.take()
@@ -329,8 +329,8 @@ func (f *echoFixture) echoApplier() *applierState {
 
 // TestApplierEchoes_FlushThenApply is S1, driven in the worker: when an apply comes due, the open
 // window is closed and the writes up to the flush mark are published before the send, cooldown or
-// not, so the apply holds them. An edit decided after the mark does not hold the send: it is recorded
-// in the apply window, and the apply landing over it is withheld, with a Repair pending.
+// not, so the apply holds them. An edit made after the mark does not hold the send: it stays open, and
+// the apply landing over it is not mirrored, with a Repair pending.
 func TestApplierEchoes_FlushThenApply(t *testing.T) {
 	f := newEchoFixture(t, "echo-flush", configv1alpha3.PruneOnEvent, map[string]string{"x": "x1", "y": "y1"})
 	requester := f.withClaim()
@@ -344,7 +344,7 @@ func TestApplierEchoes_FlushThenApply(t *testing.T) {
 
 	assert.Nil(t, f.loop.windows.only(), "the apply closed the open window")
 	assert.Empty(t, requester.taken(), "the writes up to the mark are not published yet")
-	require.NotNil(t, f.loop.flushEdits, "edits are recorded from the mark")
+	require.True(t, f.loop.flushing, "the flush waits for its publication")
 
 	f.writeWindow(echoEvent("y", "y2")) // E1, decided after the mark
 	require.NotNil(t, f.loop.windows.only(), "it opens a window of its own")
@@ -361,19 +361,15 @@ func TestApplierEchoes_FlushThenApply(t *testing.T) {
 	assert.Equal(t, gitIn(t, f.repoDir, "rev-parse", "main"), sent[0].Commit, "for the tip the flush produced")
 	assert.Equal(t, echoDocument("y", "y1"), f.onMain(echoFile("y")), "E1 is not published yet")
 
-	// The apply writes the commit over E1, the applier's manager alone and newer than the edit.
-	late := echoEvent("y", "y1")
-	late.LastFieldManagers = []string{FluxFieldManager}
-	late.LastFieldManagedAt = time.Now().Add(time.Hour)
-	assert.True(t, f.loop.withholdLateApply(late), "E1 was recorded in the window: the apply over it is withheld")
+	// The apply writes the commit over E1, which it does not hold.
+	assert.True(t, f.loop.judgeAuthor(writtenBy(echoEvent("y", "y1"), fluxUser)), "the apply's write is not mirrored")
 	assert.True(t, f.echoApplier().repair, "and a Repair puts E1 back once it is published")
 }
 
 // TestApplierEchoes_AnApplierThatJoinsAFlushHoldsTheEditsSinceItsMark is S1 for an applier that comes
-// due while a flush waits for its publication. It is sent in that flush, for the tip it produces, so
-// an edit decided after the mark and before it came due is not in the commit it applies either. Its
-// window recorded edits only from when it joined: the apply over such an edit was taken for the apply
-// landing, not mirrored, and no Repair put the edit back on the cluster.
+// due while a flush waits for its publication. It is sent in that flush, for the tip it produces, so an
+// edit made after the mark, still in its window, is not in the commit it applies either: its write over
+// that edit asks for a Repair.
 func TestApplierEchoes_AnApplierThatJoinsAFlushHoldsTheEditsSinceItsMark(t *testing.T) {
 	const late = "team-b"
 	f := newEchoFixture(t, "echo-flush-join", configv1alpha3.PruneOnEvent, map[string]string{"x": "x1"})
@@ -419,9 +415,7 @@ func TestApplierEchoes_AnApplierThatJoinsAFlushHoldsTheEditsSinceItsMark(t *test
 	applierFor(late).repair = false
 	over := configMapTargetEvent("y", "alice", late)
 	over.Operation = string(itypes.OperationUpdate)
-	over.LastFieldManagers = []string{FluxFieldManager}
-	over.LastFieldManagedAt = time.Now().Add(time.Hour)
-	assert.True(t, f.loop.withholdLateApply(over), "the apply over the edit is withheld")
+	assert.True(t, f.loop.judgeAuthor(writtenBy(over, fluxUser)), "the apply's write is not mirrored")
 	assert.True(t, applierFor(late).repair, "and a Repair puts the edit back once it is published")
 }
 

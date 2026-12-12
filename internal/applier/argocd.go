@@ -551,7 +551,7 @@ func (a *ArgoCD) Validate(ctx context.Context, ref types.NamespacedName) Verdict
 	path, _, _ := unstructured.NestedString(app.Object, "spec", "source", "path")
 	applied, attempted := applicationRevisions(app)
 	read := &Source{URL: url, Revision: revision, Path: path, Declaration: depgraph.DeclarationOf(app),
-		AppliedRevision: applied, AttemptedRevision: attempted}
+		AppliedRevision: applied, AttemptedRevision: attempted, Writers: argoCDWriters(app)}
 	owner := switchOwner(app)
 	if owner.reason != "" && automatedSyncEnabled(app) {
 		return Verdict{Reason: owner.reason, Message: owner.refusal(ref), Source: read}

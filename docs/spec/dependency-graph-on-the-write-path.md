@@ -29,7 +29,7 @@ Code comments name these steps.
 
 What stays outside the graph: which kustomizations are roots (`renderRoots`, the graph's own
 definition), placement, the write policies (the write jail, fan-in, same-object serialization,
-`concurrency: Serial`, holds, barriers, withheld fields), and cluster observations (field-manager
+`concurrency: Serial`, holds, barriers), and cluster observations (field-manager
 ownership; the unheld appliers of a `GitRepository`, which are a graph input).
 
 ## Rules that hold

@@ -79,11 +79,20 @@ green in CI on PR #476.
   [Saving one change of several](configuration.md#saving-one-change-of-several).
 - [ ] **#48**: a key or reason on the write through an annotation a `ValidatingAdmissionPolicy`
   copies into the audit event, for clients that can't set headers. After keyed writes.
-- [x] **#34**: an e2e with an in-cluster applier and a remote source cluster, provoking apply window
-  collisions: people edit and remove while Flux applies slowly into a kcp workspace.
+- [x] **#34**: an e2e with an in-cluster applier and a remote source cluster: people edit and remove
+  while Flux applies slowly into a kcp workspace, which sends its audit events.
+- [x] **#60: an edit in the same second as the applier's write stayed reverted,** and so did a removal
+  after the applier wrote the object. Who wrote a version is decided by its audit fact (#554).
 - [x] **#61: `apply_duration_seconds` shows how long an apply takes.**
-- [ ] **#62: refuse the applier's stale write at the API server,** with a `ValidatingAdmissionPolicy`. As
-  proposed it misses removals, and needs a faster Flux first.
+- [ ] **#62: refuse the applier's stale write at the API server,** with a `ValidatingAdmissionPolicy`.
+  With the hold, the applier applies the commit it was asked for; what is left is an edit made during the
+  apply, which a `Repair` puts back. Decide whether it is still worth it.
+- [ ] **A no-op write's fact takes over a person's version.** The exact `(uid, resourceVersion)` tier of
+  the fact index keeps the last fact, and a server-side apply that sends an unchanged object (Argo CD
+  with `ServerSideApply=true`) is answered with the version a person just wrote. Its fact then names the
+  applier, and the person's edit is kept out of Git. Keep the first fact of a version instead, or drop a
+  fact whose request made no write. Needed before Argo CD's server-side apply is offered for applying
+  back.
 - [ ] **#10**: consider the namespace when placement follows siblings. Cosmetic.
 - [x] **#49: an apply closed a window whose save was already queued,** so the save lost its message.
   An apply, and a push a Git host reports, now wait for the saves on the queue.

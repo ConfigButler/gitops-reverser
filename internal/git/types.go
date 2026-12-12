@@ -515,9 +515,6 @@ type WorkItem struct {
 	// Withdraw cancels a CommitRequest the worker has not acted on yet. It rides the same FIFO as
 	// the attach, so it is always handled after every attach sent before it.
 	Withdraw *AttachCommitRequest
-	// ApplyBarrier is one answer to the barrier an apply window took (apply_barrier.go). A stream's
-	// answer rides the FIFO behind every event that stream routed before it.
-	ApplyBarrier *ApplyBarrier
 	// TargetChange reports a GitTarget's current spec: the loop closes that GitTarget's windows opened
 	// under another one (target_change.go). It rides the FIFO behind every write queued before it.
 	TargetChange *TargetChange

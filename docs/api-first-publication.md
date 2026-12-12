@@ -357,8 +357,9 @@ When Flux or Argo CD applies the same path on its own schedule, its refresh and 
 affects whether a live edit survives long enough to be published. An
 [applier claim](configuration.md#who-applies-this-folder-specapplierclaimref) takes that clock
 away: the applier then applies only when GitOps Reverser asks, after a flush that publishes every
-write decided before the apply came due. An edit decided after the flush is recorded in the apply
-window, so an apply that overwrites it is withheld and repaired. A push of GitOps Reverser's own
+write decided before the apply came due, and pushes nothing while the apply runs. An edit decided
+after the flush stays open, so the applier's write over it is kept out of Git and repaired. A push of
+GitOps Reverser's own
 asks for no apply. The
 [bi-directional guide](bi-directional.md) describes the integration choices and limitations.
 

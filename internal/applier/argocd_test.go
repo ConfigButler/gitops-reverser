@@ -817,7 +817,8 @@ func TestArgoCDValidate_ReportsTheSource(t *testing.T) {
 	verdict := pinnedArgo(newArgoSource(app)).Validate(context.Background(), platformApp)
 	require.True(t, verdict.OK, verdict.Message)
 	assert.Equal(t, &Source{URL: testRepoURL, Revision: testBranch, Path: "apps", AppliedRevision: testCommit,
-		Declaration: depgraph.DeclarationOf(app)}, verdict.Source)
+		Declaration: depgraph.DeclarationOf(app),
+		Writers:     git.DefaultApplierWriters(v1alpha3.ApplierKindApplication)}, verdict.Source)
 }
 
 // TestApplicationRevisions_AFailedSyncDoesNotDisplaceTheLastThatSucceeded: the operation state holds

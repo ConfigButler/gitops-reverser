@@ -128,6 +128,9 @@ type GitTargetReconciler struct {
 	Scheme        *runtime.Scheme
 	WorkerManager *git.WorkerManager
 	EventRouter   *watch.EventRouter
+	// Observed is what the applier claims read of their appliers, among it who each writes as
+	// (ApplierClaimReady, reason ApplierIdentityUnknown). Nil reads nothing.
+	Observed *git.ObservedAppliers
 
 	// GitRefreshInterval is how often an idle branch is asked to re-prove where its remote is,
 	// and the quantizer status.remote's clock is written against. Zero or less turns the

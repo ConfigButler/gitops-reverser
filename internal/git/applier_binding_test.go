@@ -122,13 +122,13 @@ func TestBindingOf_SaysWhetherTheClaimedApplierAppliesTheFolder(t *testing.T) {
 func TestObservedAppliers_AReadingIsOfTheApplierTheClaimNamesNow(t *testing.T) {
 	var none *ObservedAppliers
 	claim := observedFluxClaim("web", bindingTestRepo, "")
-	none.Observe(claim, "{}", "")
+	none.Observe(claim, "{}", "", ApplierWriters{})
 	none.Forget(claim.ClaimKind(), client.ObjectKeyFromObject(claim))
 	_, _, ok := none.Of(claim)
 	assert.False(t, ok, "a nil one observes nothing")
 
 	observed := &ObservedAppliers{}
-	observed.Observe(claim, "{}", "")
+	observed.Observe(claim, "{}", "", ApplierWriters{})
 	_, path, ok := observed.Of(claim)
 	require.True(t, ok)
 	assert.Equal(t, ".", path, "a Kustomization that names no path applies the whole repository")
@@ -151,7 +151,7 @@ func TestObservedAppliers_AReadingIsOfTheApplierTheClaimNamesNow(t *testing.T) {
 	_, _, ok = observed.Of(otherBranch)
 	assert.False(t, ok, "or of another branch")
 
-	observed.Observe(claim, "", "")
+	observed.Observe(claim, "", "", ApplierWriters{})
 	_, _, ok = observed.Of(claim)
 	assert.False(t, ok, "a check that read nothing takes it back")
 }
@@ -178,7 +178,7 @@ func TestObservedAppliers_AChangeHoldsUntilAnotherRevisionIsApplied(t *testing.T
 	claim := observedFluxClaim("web", bindingTestRepo, "./apps/web")
 	read := func(declaration, applied, attempted string) bool {
 		claim.Status.Source.AppliedRevision, claim.Status.Source.AttemptedRevision = applied, attempted
-		observed.Observe(claim, declaration, "./apps/web")
+		observed.Observe(claim, declaration, "./apps/web", ApplierWriters{})
 		return observed.ChangedSinceApplied(claim)
 	}
 	assert.False(t, read("{1}", "main@sha1:aaa", ""), "the first reading")

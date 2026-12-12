@@ -28,6 +28,11 @@ const ReasonApplierClaimNotFound = "ApplierClaimNotFound"
 // facts: applying back requires them, so its applier claim asks for no apply (git.AuditForApplying).
 const ReasonAuditRequired = "AuditRequired"
 
+// ReasonApplierIdentityUnknown is ApplierClaimReady=False for a GitTarget whose claim's applier writes
+// as a user its configuration does not say: its writes cannot be told from edits, so its applier claim
+// asks for no apply (git.ApplierWriters).
+const ReasonApplierIdentityUnknown = "ApplierIdentityUnknown"
+
 // ReasonPathNotApplied is ApplierClaimReady=False for a GitTarget whose claim holds an applier that its
 // declaration on the branch, or its object when the branch declares none, shows applying other folders,
 // none under spec.path: asking it to apply would not
@@ -149,6 +154,23 @@ func (r *GitTargetReconciler) boundClaimVerdict(
 			}
 		}
 		message += "; " + binding.Message
+	}
+	if writers, read := r.Observed.WritersOf(applierClaim); read && !writers.Known() {
+		// Its configuration has to change: a human sets what the applier writes as.
+		return applierClaimVerdict{
+			value: conditionValue{
+				Status: metav1.ConditionFalse,
+				Reason: ReasonApplierIdentityUnknown,
+				Message: fmt.Sprintf(
+					"%s: %s %s: %s",
+					name,
+					applierClaim.ApplierKind(),
+					applierClaim.Applier(),
+					writers.Unknown,
+				),
+			},
+			stalled: true,
+		}
 	}
 	if audit := git.AuditForApplyingOf(sourceProvider); !audit.Arrives {
 		// Waiting clears it once the first fact arrives, unless attribution is off.

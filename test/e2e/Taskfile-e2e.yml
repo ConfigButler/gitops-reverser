@@ -1087,7 +1087,8 @@ tasks:
       - test -f "{{.CS}}/kcp.ready"
       - test -z "$(find "{{.KCP_DIR}}" hack/e2e/setup-kcp.sh hack/e2e/setup-kcp-audit.sh -type f -newer "{{.CS}}/kcp.ready" -print -quit)"
       - |
-        kubectl --context "{{.CTX}}" -n kcp get secret kcp-admin-kubeconfig >/dev/null 2>&1
+        kubectl --context "{{.CTX}}" -n kcp get secret kcp-admin-kubeconfig >/dev/null 2>&1 &&
+        kubectl --context "{{.CTX}}" -n kcp get secret kcp-flux-kubeconfig >/dev/null 2>&1
     cmds:
       - >-
         CTX="{{.CTX}}" NAMESPACE="{{.NAMESPACE}}" KCP_DIR="{{.KCP_DIR}}" KCP_WAIT_TIMEOUT="{{.KCP_WAIT_TIMEOUT}}"

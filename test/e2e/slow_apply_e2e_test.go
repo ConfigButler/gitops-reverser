@@ -32,8 +32,8 @@ import (
 
 const (
 	// slowFillers is how many ConfigMaps only make the apply slow. They carry no label the WatchRule
-	// selects: each event of a kcp workspace waits out the attribution grace, and theirs would hold back
-	// the events the spec is about.
+	// selects: each event waits for its audit fact in turn, and theirs would hold back the events the
+	// spec is about.
 	slowFillers = 50
 	// slowApplyAtLeast is what the apply must take for the spec to have tested anything.
 	slowApplyAtLeast = 15 * time.Second
@@ -274,8 +274,8 @@ func (r *echoRun) editsDuringASlowApply(claim string) {
 	AddReportEntry("Flux wrote its first object after the edits",
 		time.Since(edited).Round(100*time.Millisecond).String())
 	// The phase is the branch worker's own record, which it writes when it sees the apply end: read after
-	// the removal returned, a phase still open means the removal reached the cluster before the worker
-	// closed the apply, so the worker judges it inside the apply window, which is the case under test.
+	// the removal returned, a phase still open means the removal reached the cluster while the apply ran,
+	// which is the case under test.
 	Expect(r.applier.operation(Default).Phase).NotTo(Equal("Succeeded"), "the annotation is removed during the apply")
 
 	By("seeing Flux put the late objects back, which it checked after the edits")
@@ -283,7 +283,7 @@ func (r *echoRun) editsDuringASlowApply(claim string) {
 		g.Expect(r.slowLive(g, "late-changed").Data["value"]).To(Equal("v0"), "the apply overwrites the edit")
 	}, slowApplyBudget, 200*time.Millisecond).Should(Succeed())
 
-	By("expecting every edit in Git and on the cluster, after the Repair")
+	By("expecting every edit in Git and on the cluster, after the Repair, and no commit by Flux")
 	want := maps.Clone(start)
 	want["early-removed"] = slowObject{Data: map[string]string{"value": "v1"}}
 	want["late-changed"] = team("v-edit")
@@ -301,6 +301,9 @@ func (r *echoRun) editsDuringASlowApply(claim string) {
 		AddReportEntry("Every edit at the end", string(raw))
 	})
 	Eventually(everywhere, slowApplyBudget, 2*time.Second).Should(Succeed())
+	for _, name := range names {
+		expectNoCommitBy(r.repo.CheckoutDir, r.cmFile(name), kcpFluxUser)
+	}
 
 	By("pushing another Git-side change, whose apply must bring nothing back")
 	r.pushApplied(pushFilesFromOutside(r.repo, fillers("f2"), "e2e: one more change from the Git side"))

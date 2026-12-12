@@ -359,3 +359,22 @@ func TestObserveApplierClaim_ApplyingBackRequiresAudit(t *testing.T) {
 		})
 	}
 }
+
+// TestObserveApplierClaim_AnApplierWhoseUserIsNotKnownIsNotAppliedBack: its writes could not be told
+// from edits, so the GitTarget says why, and a human sets who the applier writes as.
+func TestObserveApplierClaim_AnApplierWhoseUserIsNotKnownIsNotAppliedBack(t *testing.T) {
+	claim := readyClaim(metav1.ConditionTrue, ReasonSucceeded, false, "main")
+	observed := &git.ObservedAppliers{}
+	observed.Observe(claim.(configbutleraiv1alpha3.ApplierClaim), "", "",
+		git.ApplierWriters{Unknown: "its kubeconfig runs a plugin; set spec.serviceAccountName"})
+	r := &GitTargetReconciler{Client: claimTestClient(t, claim), Observed: observed}
+	target := claimTarget(true)
+
+	verdict, _ := r.observeApplierClaim(context.Background(), beginStatus(nil, nil, target), target,
+		claimDestination(), auditedProvider())
+
+	assert.Equal(t, metav1.ConditionFalse, verdict.value.Status)
+	assert.Equal(t, ReasonApplierIdentityUnknown, verdict.value.Reason)
+	assert.Contains(t, verdict.value.Message, "set spec.serviceAccountName")
+	assert.True(t, verdict.stalled)
+}

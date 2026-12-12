@@ -747,3 +747,38 @@ func TestServiceAppliers_AFolderWhoseClusterSendsNoAuditIsNotAppliedBack(t *test
 	assert.Equal(t, []itypes.ResourceReference{itypes.NewResourceReference("alpha", "team-a")}, targetRefs(requests[0]))
 	assert.Len(t, loop.appliers, 1, "the others name no applier to the worker")
 }
+
+// TestServiceAppliers_AnApplierWhoseUserIsNotKnownIsNotAsked: a write is the applier's only when its
+// fact names who the applier writes as. Until its claim read that, or when its configuration does not
+// say it, its writes could not be told from edits, so its folder is not applied back.
+func TestServiceAppliers_AnApplierWhoseUserIsNotKnownIsNotAsked(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		observe func(*ObservedAppliers, configv1alpha3.ApplierClaim)
+		asked   bool
+	}{
+		{name: "not read yet", observe: func(*ObservedAppliers, configv1alpha3.ApplierClaim) {}},
+		{name: "not known", observe: func(o *ObservedAppliers, claim configv1alpha3.ApplierClaim) {
+			o.Observe(claim, "", "", ApplierWriters{Unknown: "its kubeconfig runs a plugin"})
+		}},
+		{name: "known", asked: true, observe: func(o *ObservedAppliers, claim configv1alpha3.ApplierClaim) {
+			o.Observe(claim, "", "", ApplierWriters{Users: []string{"flux-tenant-acme"}})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			loop, requester := applierClaimLoop(t, applierTestTarget("alpha", true))
+			loop.w.observed = &ObservedAppliers{}
+			claim := loop.w.claimNamed(applierRef("alpha").ApplierClaim)
+			require.NotNil(t, claim)
+			tc.observe(loop.w.observed, claim)
+			observeForeignCommit(loop.w)
+
+			loop.serviceAppliers()
+
+			assert.Equal(t, tc.asked, len(requester.taken()) == 1)
+			if tc.asked {
+				assert.True(t, loop.appliers[applierRef("alpha")].writers.Wrote("flux-tenant-acme"))
+			}
+		})
+	}
+}

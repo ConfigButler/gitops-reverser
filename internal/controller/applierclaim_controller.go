@@ -225,9 +225,9 @@ func (r *ApplierClaimReconciler) observe(claim configbutleraiv1alpha3.ApplierCla
 	switch {
 	case !check.checked:
 	case check.source == nil:
-		r.Observed.Observe(claim, "", "")
+		r.Observed.Observe(claim, "", "", git.ApplierWriters{})
 	default:
-		r.Observed.Observe(claim, check.source.Declaration, check.source.Path)
+		r.Observed.Observe(claim, check.source.Declaration, check.source.Path, check.source.Writers)
 	}
 }
 
