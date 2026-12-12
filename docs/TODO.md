@@ -81,8 +81,6 @@ green in CI on PR #476.
   copies into the audit event, for clients that can't set headers. After keyed writes.
 - [x] **#34**: an e2e with an in-cluster applier and a remote source cluster, provoking apply window
   collisions: people edit and remove while Flux applies slowly into a kcp workspace.
-- [x] **#60: an edit in the same second as the applier's write stayed reverted.** Who wrote a version is
-  told by comparing it with the one before. A removal after the applier wrote the object is kept as well.
 - [x] **#61: `apply_duration_seconds` shows how long an apply takes.**
 - [ ] **#62: refuse the applier's stale write at the API server,** with a `ValidatingAdmissionPolicy`. As
   proposed it misses removals, and needs a faster Flux first.

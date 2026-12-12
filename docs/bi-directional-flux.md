@@ -491,9 +491,10 @@ life of an apply](bi-directional.md#the-life-of-an-apply)), a write by `kustomiz
 to an object nobody edited is the apply landing, and is not mirrored. A write by
 `kustomize-controller` over a newer API edit, one made after the flush included, is withheld from
 Git, and GitOps Reverser asks for a `Repair`; the applier claim shows `repairPending` until that
-apply succeeds. A removal you make after Flux wrote the object is an edit too, and is mirrored. [The life
-of an apply](bi-directional.md#the-life-of-an-apply) says how the two are told apart, and when a write
-is mirrored and counted as `ambiguous`.
+apply succeeds. Only a `kustomize-controller` entry as new as the edit or newer counts: undoing an
+edit can leave an older one as the newest entry, and that undo is mirrored. When
+`kustomize-controller` and another manager wrote in the same second, the write is mirrored and
+counted as `ambiguous`.
 
 **Reverting refused edits.** With `onRefusal: Reapply`, the target's `Kustomization` is resumed
 for one apply of the tip; no new commit is needed. If its `GitRepository` has to fetch to reach the
