@@ -58,6 +58,9 @@ These are taken as given. Each was tested at length, or is a choice the design b
 - **How long a hold may last.** A stuck apply must not hold a branch's pushes forever. Five minutes
   is today's bound for an operation. The e2e suite and the kcp setup should show how long applies
   really take, and whether a shorter bound is enough.
+- **Whether the hold needs to be scoped.** The [applier's own window](#refinement-the-apply-as-the-appliers-own-window)
+  pays only where one branch carries many appliers whose applies wait for health. Whether platforms
+  lay out one branch per customer or one branch for all decides whether it is built.
 
 ## Who it is for
 
@@ -154,10 +157,58 @@ What the hold buys:
 What it costs:
 
 - **Pushes wait for the apply.** An apply takes seconds, and so does a commit window. A
-  `SaveRequest` made during an apply completes after it.
+  `SaveRequest` made during an apply completes after it, because a save is finished when it is in
+  Git.
 - **A stuck apply would hold every push of the branch.** The hold also ends after a bound, the five
   minutes after which an operation is `Unresolved` today. Pushes then resume, and edits stay
   covered, because the `Repair` rule reads order, not time ([below](#the-rule-it-allows)).
+
+### Refinement: the apply as the applier's own window
+
+The hold above covers the whole branch. It only has to protect one thing: that no edit still in
+flight reaches the commit the applier applies. That makes the apply a commit window of its own,
+owned by the applier, and it can follow the rule every commit window already follows: **a window
+waits for another only where they overlap.**
+
+The applier's window holds everything the apply can touch:
+
+- **Files:** every file the applier's build reads, as the dependency graph says. The flush already
+  asks the graph this, and leaves open the windows of folders the applier does not apply.
+- **Objects:** every object the applier applies, in R and in the commit it applied last, because a
+  pruning apply deletes what that commit held. This is every object of the applier, not only the
+  ones R changes. Whether Flux or Argo CD writes an object depends on whether it compared that
+  object before or after an edit landed, so any edit among them can be reverted.
+
+During the apply, a commit window that overlaps the applier's window waits for the apply to end. A
+window that does not overlap commits and pushes as usual. Its push moves the tip, and Flux may then
+apply R+1 instead of R, but the graph says R and R+1 render the same for that applier. Argo CD
+syncs the pinned R anyway. When the graph cannot say, the applier's window overlaps everything, and
+this is the whole-branch hold again, the same fallback the flush has today.
+
+**When it matters.** Most applies take seconds, and then the whole-branch hold is enough. The end of
+an apply is when the applier reports it, though, and that report can wait for the workload. A Flux
+`Kustomization` with `wait: true` or `healthChecks` moves `lastAppliedRevision` only once its
+health checks pass. An Argo CD sync ends only after its hooks have run, and waits for each sync
+wave to become healthy before the next.
+
+Take one branch that holds a folder per customer, each applied by its own `Kustomization` with
+`wait: true`:
+
+1. An operator merges a pull request that raises the version of customer A's database. GitOps
+   Reverser asks A's `Kustomization` to apply it. The `StatefulSet` rolls one pod at a time, and the
+   health checks pass after four minutes.
+2. One minute in, customer B changes a setting in their own workspace through the API, and their
+   portal sends a `SaveRequest` so that it can show the commit.
+3. With the whole-branch hold, B's save waits three minutes for a rollout B has nothing to do with,
+   and every other customer's saves wait with it. With the applier's window, B's folder is not read
+   by A's build, so B's commit is pushed and the save finishes in seconds. Only an edit to A's own
+   objects waits.
+
+On a branch per customer, almost every window overlaps the applier's, and the refinement gains
+nothing. It pays where one branch carries many appliers and the applies wait for health.
+
+What it needs: an apply that sits in the branch worker's window set as one more window, so that
+"overlap" means one thing for both. The graph's read set and the overlap rule exist already.
 
 ## Every change has an author
 
