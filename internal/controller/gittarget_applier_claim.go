@@ -24,6 +24,10 @@ const GitTargetConditionApplierClaimReady = "ApplierClaimReady"
 // not exist in its namespace.
 const ReasonApplierClaimNotFound = "ApplierClaimNotFound"
 
+// ReasonAuditRequired is ApplierClaimReady=False for a GitTarget whose source cluster sends no audit
+// facts: applying back requires them, so its applier claim asks for no apply (git.AuditForApplying).
+const ReasonAuditRequired = "AuditRequired"
+
 // ReasonPathNotApplied is ApplierClaimReady=False for a GitTarget whose claim holds an applier that its
 // declaration on the branch, or its object when the branch declares none, shows applying other folders,
 // none under spec.path: asking it to apply would not
@@ -40,19 +44,22 @@ type applierClaimVerdict struct {
 // trio. present is false when the target names no applier claim, in which case the condition is removed.
 //
 // It reads the applier claim from the cache; the applier claim's own reconciler checks its applier. What is
-// left to check here is what only the GitTarget knows: the repository and branch it writes.
+// left to check here is what only the GitTarget knows: the repository and branch it writes, and whether
+// its source cluster, sourceProvider (nil when it was not found), sends the audit facts applying back
+// requires.
 func (r *GitTargetReconciler) observeApplierClaim(
 	ctx context.Context,
 	st *reconcileStatus,
 	target *configbutleraiv1alpha3.GitTarget,
 	dest gitDestination,
+	sourceProvider *configbutleraiv1alpha3.KubeProvider,
 ) (applierClaimVerdict, bool) {
 	ref := target.Spec.ApplierClaimRef
 	if ref == nil {
 		st.remove(GitTargetConditionApplierClaimReady)
 		return applierClaimVerdict{}, false
 	}
-	verdict := r.applierClaimVerdict(ctx, target, dest)
+	verdict := r.applierClaimVerdict(ctx, target, dest, sourceProvider)
 	st.setValue(GitTargetConditionApplierClaimReady, verdict.value)
 	return verdict, true
 }
@@ -61,6 +68,7 @@ func (r *GitTargetReconciler) applierClaimVerdict(
 	ctx context.Context,
 	target *configbutleraiv1alpha3.GitTarget,
 	dest gitDestination,
+	sourceProvider *configbutleraiv1alpha3.KubeProvider,
 ) applierClaimVerdict {
 	ref := target.Spec.ApplierClaimRef
 	name := fmt.Sprintf("%s %s/%s", ref.Kind, target.Namespace, ref.Name)
@@ -115,6 +123,18 @@ func (r *GitTargetReconciler) applierClaimVerdict(
 			}
 		}
 	}
+	return r.boundClaimVerdict(target, applierClaim, name, sourceProvider)
+}
+
+// boundClaimVerdict is ApplierClaimReady for a Ready applier claim whose applier applies the GitTarget's
+// repository and branch: what the branch's tree says of its folder, and whether its source cluster
+// sends the audit facts applying back requires.
+func (r *GitTargetReconciler) boundClaimVerdict(
+	target *configbutleraiv1alpha3.GitTarget,
+	applierClaim configbutleraiv1alpha3.ApplierClaim,
+	name string,
+	sourceProvider *configbutleraiv1alpha3.KubeProvider,
+) applierClaimVerdict {
 	message := fmt.Sprintf("%s holds %s %s, which applies this repository and branch",
 		name, applierClaim.ApplierKind(), applierClaim.Applier())
 	if binding, ok := r.applierBinding(target); ok {
@@ -129,6 +149,17 @@ func (r *GitTargetReconciler) applierClaimVerdict(
 			}
 		}
 		message += "; " + binding.Message
+	}
+	if audit := git.AuditForApplyingOf(sourceProvider); !audit.Arrives {
+		// Waiting clears it once the first fact arrives, unless attribution is off.
+		return applierClaimVerdict{
+			value: conditionValue{
+				Status:  metav1.ConditionFalse,
+				Reason:  ReasonAuditRequired,
+				Message: name + ": " + audit.Message,
+			},
+			stalled: audit.Off,
+		}
 	}
 	return applierClaimVerdict{
 		value: conditionValue{Status: metav1.ConditionTrue, Reason: ReasonSucceeded, Message: message},

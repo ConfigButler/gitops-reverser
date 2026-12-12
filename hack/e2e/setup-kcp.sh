@@ -11,10 +11,15 @@
 # kcp-operator is installed BY Flux (a HelmRelease), like every other e2e dependency; this
 # script only applies the manifests and waits, it does not imperatively install kcp itself.
 #
-# Env: CTX (kube context, required). Idempotent — safe to re-run against a warm cluster.
+# The root shard sends its audit events to GitOps Reverser (setup-kcp-audit.sh): its spec.audit names
+# the webhook kubeconfig and policy that script writes, so it runs before the instance is applied.
+#
+# Env: CTX (kube context, required), NAMESPACE (the operator namespace, required). Idempotent — safe
+# to re-run against a warm cluster.
 set -euo pipefail
 
 CTX="${CTX:?CTX (kube context) must be set}"
+NAMESPACE="${NAMESPACE:?NAMESPACE (the operator namespace) must be set}"
 KCP_DIR="${KCP_DIR:-test/e2e/setup/kcp}"
 KCP_WAIT_TIMEOUT="${KCP_WAIT_TIMEOUT:-300s}"
 
@@ -39,6 +44,8 @@ kc wait --for=condition=Established --timeout=120s \
 
 echo "⏳ Waiting for etcd…"
 kc -n kcp rollout status statefulset/etcd --timeout=120s
+
+CTX="${CTX}" NAMESPACE="${NAMESPACE}" KCP_WAIT_TIMEOUT="${KCP_WAIT_TIMEOUT}" bash hack/e2e/setup-kcp-audit.sh
 
 echo "⬇️  Applying the kcp instance (RootShard / FrontProxy / admin Kubeconfig)…"
 kc apply -f "${KCP_DIR}/instance.yaml"

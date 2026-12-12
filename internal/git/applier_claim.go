@@ -225,7 +225,8 @@ func gitTargetCluster(target *v1alpha3.GitTarget) string {
 // name an applier claim that exists, with the applier each applier claim holds. A GitTarget may name a
 // GitProvider in another namespace, so every namespace is looked in. The client is cached, so this
 // costs no round trip. A GitTarget whose applier claim does not exist (yet) names no applier: its
-// ApplierClaimReady condition says so, and so does one its providers do not admit.
+// ApplierClaimReady condition says so, and so does one its providers do not admit, or whose source
+// cluster sends no audit facts (AuditForApplying).
 func (w *BranchWorker) appliersOnBranch(ctx context.Context) ([]branchTarget, error) {
 	var targets v1alpha3.GitTargetList
 	if err := w.Client.List(ctx, &targets); err != nil {
@@ -245,17 +246,11 @@ func (w *BranchWorker) appliersOnBranch(ctx context.Context) ([]branchTarget, er
 		if applierClaim == nil || !applierClaim.GetDeletionTimestamp().IsZero() {
 			continue
 		}
-		// The dispatcher refuses an attempt for a GitTarget its providers do not admit. Listed, it
-		// would make the worker flush, raise its apply epoch and hold the applier, or its whole
-		// source group, for an attempt that cannot go.
-		if w.applierAdmitted != nil {
-			decision, err := w.applierAdmitted(ctx, w.Client, target, applierClaim)
+		if may, err := w.mayAskApplier(ctx, target, applierClaim); err != nil || !may {
 			if err != nil {
-				return nil, fmt.Errorf("check whether %s may ask its applier: %w", target.Name, err)
+				return nil, err
 			}
-			if !decision.Allowed {
-				continue
-			}
+			continue
 		}
 		listed = append(listed, branchTarget{
 			ref:           itypes.NewResourceReference(target.Name, target.Namespace),
@@ -271,6 +266,33 @@ func (w *BranchWorker) appliersOnBranch(ctx context.Context) ([]branchTarget, er
 	}
 	sort.Slice(listed, func(i, j int) bool { return listed[i].ref.String() < listed[j].ref.String() })
 	return listed, nil
+}
+
+// mayAskApplier reports whether a GitTarget may have its applier claim's applier asked to apply. The
+// dispatcher refuses an attempt for a GitTarget its providers do not admit: listed, it would make the
+// worker flush, raise its apply epoch and hold the applier, or its whole source group, for an attempt
+// that cannot go. And applying back requires audit (audit_required.go): without the facts no write
+// can be told to be the applier's. The GitTarget's ApplierClaimReady condition says why it is left out.
+func (w *BranchWorker) mayAskApplier(
+	ctx context.Context, target *v1alpha3.GitTarget, applierClaim v1alpha3.ApplierClaim,
+) (bool, error) {
+	if w.applierAdmitted != nil {
+		decision, err := w.applierAdmitted(ctx, w.Client, target, applierClaim)
+		if err != nil {
+			return false, fmt.Errorf("check whether %s may ask its applier: %w", target.Name, err)
+		}
+		if !decision.Allowed {
+			return false, nil
+		}
+	}
+	if w.auditForApplying != nil {
+		audit, err := w.auditForApplying(ctx, w.Client, target)
+		if err != nil {
+			return false, fmt.Errorf("check whether %s's source cluster sends audit facts: %w", target.Name, err)
+		}
+		return audit.Arrives, nil
+	}
+	return true, nil
 }
 
 // applierState is the reasons pending for one applier on this branch, and how its attempts are going.

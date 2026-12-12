@@ -56,6 +56,19 @@ func claimDestination() gitDestination {
 	}
 }
 
+// auditedProvider is claimTarget's KubeProvider, on whose audit route a fact has arrived: its
+// GitTargets' folders may be applied back.
+func auditedProvider() *configbutleraiv1alpha3.KubeProvider {
+	provider := &configbutleraiv1alpha3.KubeProvider{
+		ObjectMeta: metav1.ObjectMeta{Name: claimLocalProvider, Namespace: "team-a"},
+	}
+	provider.Status.Conditions = []metav1.Condition{{
+		Type: KubeProviderConditionAuditFactsReceived, Status: metav1.ConditionTrue, Reason: ReasonFactsReceived,
+		LastTransitionTime: metav1.Now(),
+	}}
+	return provider
+}
+
 // readyClaim is the FluxClaim checkout, as its reconciler published it: Ready with status,
 // Stalled when stalled, and applying branch of the test repository.
 func readyClaim(status metav1.ConditionStatus, reason string, stalled bool, branch string) ctrlclient.Object {
@@ -83,7 +96,7 @@ func TestObserveApplierClaim_NoReferenceRemovesTheCondition(t *testing.T) {
 	st := beginStatus(nil, nil, target)
 
 	r := &GitTargetReconciler{Client: claimTestClient(t)}
-	_, present := r.observeApplierClaim(context.Background(), st, target, claimDestination())
+	_, present := r.observeApplierClaim(context.Background(), st, target, claimDestination(), auditedProvider())
 
 	assert.False(t, present)
 	assert.Nil(t, findCondition(target.Status.Conditions, GitTargetConditionApplierClaimReady))
@@ -135,7 +148,8 @@ func TestObserveApplierClaim_Verdicts(t *testing.T) {
 			target := claimTarget(true)
 			st := beginStatus(nil, nil, target)
 
-			verdict, present := r.observeApplierClaim(context.Background(), st, target, claimDestination())
+			verdict, present := r.observeApplierClaim(context.Background(), st, target, claimDestination(),
+				auditedProvider())
 
 			require.True(t, present)
 			assert.Equal(t, tc.wantStatus, verdict.value.Status, verdict.value.Message)
@@ -166,6 +180,7 @@ func TestObserveApplierClaim_AReadyOfAnOlderGenerationIsNotReady(t *testing.T) {
 		beginStatus(nil, nil, target),
 		target,
 		claimDestination(),
+		auditedProvider(),
 	)
 
 	assert.Equal(t, metav1.ConditionUnknown, verdict.value.Status)
@@ -225,6 +240,7 @@ func TestObserveApplierClaim_AFailedReadKeepsThePublishedVerdict(t *testing.T) {
 		beginStatus(nil, nil, target),
 		target,
 		claimDestination(),
+		auditedProvider(),
 	)
 	assert.Equal(t, metav1.ConditionUnknown, verdict.value.Status, "nothing published yet")
 
@@ -237,6 +253,7 @@ func TestObserveApplierClaim_AFailedReadKeepsThePublishedVerdict(t *testing.T) {
 		beginStatus(nil, nil, target),
 		target,
 		claimDestination(),
+		auditedProvider(),
 	)
 	assert.Equal(t, metav1.ConditionTrue, verdict.value.Status, "the published verdict stands")
 }
@@ -284,13 +301,61 @@ func TestObserveApplierClaim_TheTreeSaysWhetherTheFolderIsApplied(t *testing.T) 
 			}
 			st := beginStatus(nil, nil, target)
 
-			verdict, present := r.observeApplierClaim(context.Background(), st, target, claimDestination())
+			verdict, present := r.observeApplierClaim(context.Background(), st, target, claimDestination(),
+				auditedProvider())
 
 			require.True(t, present)
 			assert.Equal(t, tc.wantStatus, verdict.value.Status, verdict.value.Message)
 			assert.Equal(t, tc.wantReason, verdict.value.Reason)
 			assert.Contains(t, verdict.value.Message, tc.wantMessage)
 			assert.Equal(t, tc.wantStalled, verdict.stalled)
+		})
+	}
+}
+
+// TestObserveApplierClaim_ApplyingBackRequiresAudit: a GitTarget whose source cluster sends no audit
+// facts cannot tell the applier's writes from edits, so its folder is not applied back. A route no fact
+// has reached yet clears once one does; attribution switched off, or a KubeProvider that is gone, needs a
+// human.
+func TestObserveApplierClaim_ApplyingBackRequiresAudit(t *testing.T) {
+	unknown := auditedProvider()
+	unknown.Status.Conditions[0].Status = metav1.ConditionUnknown
+	unknown.Status.Conditions[0].Reason = ReasonRouteUnused
+	off := auditedProvider()
+	off.Status.Conditions = nil
+	cases := []struct {
+		name        string
+		provider    *configbutleraiv1alpha3.KubeProvider
+		wantStatus  metav1.ConditionStatus
+		wantMessage string
+		wantStalled bool
+	}{
+		{name: "facts arrive on the provider's route", provider: auditedProvider(), wantStatus: metav1.ConditionTrue,
+			wantMessage: "which applies this repository and branch"},
+		{name: "no fact has arrived on the route yet", provider: unknown, wantStatus: metav1.ConditionFalse,
+			wantMessage: "none has arrived on its audit route"},
+		{name: "author attribution is off", provider: off, wantStatus: metav1.ConditionFalse, wantStalled: true,
+			wantMessage: "author attribution is off"},
+		{name: "the KubeProvider is gone", wantStatus: metav1.ConditionFalse, wantStalled: true,
+			wantMessage: "which does not exist"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &GitTargetReconciler{
+				Client: claimTestClient(t, readyClaim(metav1.ConditionTrue, ReasonSucceeded, false, "main")),
+			}
+			target := claimTarget(true)
+
+			verdict, present := r.observeApplierClaim(context.Background(), beginStatus(nil, nil, target), target,
+				claimDestination(), tc.provider)
+
+			require.True(t, present)
+			assert.Equal(t, tc.wantStatus, verdict.value.Status, verdict.value.Message)
+			assert.Contains(t, verdict.value.Message, tc.wantMessage)
+			assert.Equal(t, tc.wantStalled, verdict.stalled)
+			if tc.wantStatus == metav1.ConditionFalse {
+				assert.Equal(t, ReasonAuditRequired, verdict.value.Reason)
+			}
 		})
 	}
 }

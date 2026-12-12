@@ -7,6 +7,19 @@ guidance that the changelog's breaking-change entries link to.
 We are pre-1.0, so breaking changes bump the **minor** version (release-please is configured with
 `bump-minor-pre-major`) rather than the major. Read the relevant entry before upgrading across it.
 
+## Applying a folder back requires audit
+
+A folder whose `GitTarget` names an applier claim is applied back only when the `GitTarget`'s source
+cluster sends its audit events to GitOps Reverser, with author attribution on. Its `KubeProvider` shows
+it: `AuditFactsReceived=True`. Until then the `GitTarget` is `ApplierClaimReady=False`, reason
+`AuditRequired`, and no apply is asked for; the applier claim keeps its applier held. Mirroring needs no
+audit, as before.
+
+Cover the types the folder holds at `RequestResponse` level: the join reads the `resourceVersion` a write
+made from the audit event's `responseObject`. See
+[applying a folder back needs `RequestResponse`](attribution-setup-guide.md#applying-a-folder-back-needs-requestresponse).
+A cluster whose audit you cannot configure, such as AKS, EKS or GKE, can be mirrored one way.
+
 ## An applier the repository does not declare is checked too
 
 GitOps Reverser reads what a claimed `Kustomization` or `Application` applies from the object in its

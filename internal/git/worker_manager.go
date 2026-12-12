@@ -223,6 +223,9 @@ type WorkerManager struct {
 	// applier (authz.ApplierAdmitted), so a worker never flushes or holds an applier for a GitTarget
 	// the dispatcher would refuse. Always set by NewWorkerManager.
 	applierAdmitted ApplierAdmission
+	// auditForApplying is whether a GitTarget's source cluster sends the audit facts applying back
+	// requires (AuditForApplyingTo). Always set by NewWorkerManager.
+	auditForApplying AuditCheck
 }
 
 // ApplierAdmission reports whether target may ask the applier applierClaim holds to apply.
@@ -253,6 +256,7 @@ func NewWorkerManager(
 		commitRequestChanges: make(chan CommitRequestChange, commitRequestChangeBuffer),
 		claims:               NewBranchClaims(),
 		applierAdmitted:      authz.ApplierAdmitted,
+		auditForApplying:     AuditForApplyingTo,
 	}
 }
 
@@ -623,6 +627,7 @@ func (m *WorkerManager) startWorkerLocked(key BranchKey, req WorkerRequest, gitB
 	worker.applyBarrier = m.applyBarrier
 	worker.replacementPending = func() bool { return m.ReplacementPending(key) }
 	worker.applierAdmitted = m.applierAdmitted
+	worker.auditForApplying = m.auditForApplying
 	worker.renderFidelityGate = m.renderFidelityGate
 	worker.crOwners = m.commitRequests
 

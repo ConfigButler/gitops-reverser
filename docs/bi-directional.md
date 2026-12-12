@@ -64,6 +64,10 @@ things set that up:
    the `ArgoCDClaim` keeps its `Application`'s automated sync off.
 3. **The Git host's push webhook reaches GitOps Reverser**, so a Git-side push is applied in
    seconds. See [telling GitOps Reverser that somebody else pushed](#telling-gitops-reverser-that-somebody-else-pushed).
+4. **The source cluster sends its audit events**, at `RequestResponse` level for the types the folder
+   holds. They say which writes are the applier's. Until the first one arrives on the `KubeProvider`'s
+   route, the `GitTarget` is `ApplierClaimReady=False`, reason `AuditRequired`, and nothing is applied.
+   See [applying a folder back needs `RequestResponse`](attribution-setup-guide.md#applying-a-folder-back-needs-requestresponse).
 
 ![Bi-directional setup: a GitTarget mirrors the cluster into a branch, and an ArgoCDClaim (or a
 FluxClaim) holds the Argo CD Application that applies the same folder, so it syncs only when GitOps

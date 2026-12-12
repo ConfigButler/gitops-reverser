@@ -205,7 +205,11 @@ type BranchWorker struct {
 	// (WorkerManager.applierAdmitted). Nil, in the CLI and in tests that build a worker by hand,
 	// admits every GitTarget.
 	applierAdmitted ApplierAdmission
-	resyncRecheck   func(target itypes.ResourceReference)
+	// auditForApplying leaves out of the branch's appliers a GitTarget whose source cluster sends no
+	// audit facts: applying back requires them (audit_required.go). Nil, in the CLI and in tests that
+	// build a worker by hand, takes every GitTarget's facts as arriving.
+	auditForApplying AuditCheck
+	resyncRecheck    func(target itypes.ResourceReference)
 	// applyBarrier lets an apply window wait for the watch after its operation completed
 	// (apply_barrier.go). Set by the WorkerManager; nil in the CLI and in tests, where a window closes
 	// after its grace alone.

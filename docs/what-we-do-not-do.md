@@ -21,6 +21,21 @@ make.
 **Instead:** declare the applier in the repository, where its history is in Git. Or let it apply once
 after you change it, before people edit the old folder's objects.
 
+## Apply a folder back on a cluster that sends no audit events
+
+A folder that Flux or Argo CD applies, and GitOps Reverser writes, must not have the applier's writes
+mirrored as edits. Each one carries a commit Git already holds, and one that lands over a newer edit would
+put the older value back in Git. Only the audit fact of a write says who made it, so applying back needs
+the source cluster's audit events, at `RequestResponse` level for the types the folder holds. AKS, EKS and
+GKE do not let you point the API server's audit at a webhook.
+
+Reading `managedFields` instead was tried. A write that only removes a field leaves no trace of its author
+there, entries are stamped to the second, and an undo leaves an earlier apply's entry as the newest: each
+case needed its own rule, and some were still wrong.
+
+**Instead:** mirror such a cluster one way. Or run the API that is applied back on a cluster or control
+plane whose API server you configure, such as kcp, k3s or kubeadm.
+
 ## Keep a log of every event
 
 Git holds the state of the selected resources, not each step on the way there. A commit window groups a

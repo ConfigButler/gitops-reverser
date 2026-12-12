@@ -72,7 +72,8 @@ commit of an existing cluster's state. Nothing about your current GitOps setup c
   folder, and how to adopt an existing repository on a scratch branch first.
 
 **2. Coordinate.** Let GitOps Reverser write a folder that Flux or Argo CD applies, so a change can
-come from either side.
+come from either side. This needs the cluster's audit events, so set up
+[attribution](attribution-setup-guide.md) first.
 
 - [Bi-directional GitOps](bi-directional.md), then the [Flux](bi-directional-flux.md) or
   [Argo CD](bi-directional-argocd.md) setup.
@@ -94,7 +95,8 @@ Alongside the stages: [encrypt Secrets with SOPS](sops-age-guide.md),
 - **Git history is a record of the selected state, not of every event.** Commit windows group a
   burst of edits into one commit, and a restart resyncs instead of replaying every change.
 - **Author attribution needs the API server's audit settings.** Managed control planes that hide
-  them cannot name authors; commits then carry the configured committer.
+  them cannot name authors; commits then carry the configured committer. They cannot have a folder
+  applied back either: that needs the audit events to tell the applier's writes from edits.
 - **Mirror what people author, and leave out what controllers generate.** A `Deployment` belongs
   in Git; its `ReplicaSet`s and `Pod`s do not. See
   [installing apps as KRM](installing-apps-as-krm.md).

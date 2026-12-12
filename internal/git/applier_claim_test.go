@@ -709,3 +709,41 @@ func TestServiceAppliers_AGitTargetItsProvidersDoNotAdmitAsksNothing(t *testing.
 	_, err := loop.w.appliersOnBranch(context.Background())
 	require.Error(t, err)
 }
+
+// TestServiceAppliers_AFolderWhoseClusterSendsNoAuditIsNotAppliedBack: applying back requires audit.
+// A GitTarget whose KubeProvider has received no audit fact, or whose operator runs without
+// attribution, names no applier to the worker: a foreign commit asks only the applier of the GitTarget
+// whose cluster sends its facts.
+func TestServiceAppliers_AFolderWhoseClusterSendsNoAuditIsNotAppliedBack(t *testing.T) {
+	provider := func(name string, conditions ...metav1.Condition) *configv1alpha3.KubeProvider {
+		return &configv1alpha3.KubeProvider{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "team-a"},
+			Status:     configv1alpha3.KubeProviderStatus{Conditions: conditions},
+		}
+	}
+	at := func(name string) func(*configv1alpha3.GitTarget) {
+		return func(g *configv1alpha3.GitTarget) { g.Spec.KubeProviderRef = meta.NamespacedObjectReference{Name: name} }
+	}
+	facts := func(status metav1.ConditionStatus) metav1.Condition {
+		return metav1.Condition{Type: conditionAuditFactsReceived, Status: status, Reason: "Test",
+			LastTransitionTime: metav1.Now()}
+	}
+	loop, requester := applierClaimLoop(t,
+		provider("audited", facts(metav1.ConditionTrue)),
+		provider("silent", facts(metav1.ConditionUnknown)),
+		provider("unattributed"),
+		applierTestTarget("alpha", true, at("audited")),
+		applierTestTarget("bravo", true, at("silent")),
+		applierTestTarget("charlie", true, at("unattributed")),
+		applierTestTarget("delta", true, at("missing")),
+	)
+	loop.w.auditForApplying = AuditForApplyingTo
+	observeForeignCommit(loop.w)
+
+	loop.serviceAppliers()
+
+	requests := requester.taken()
+	require.Len(t, requests, 1, "only the folder whose cluster sends audit facts is applied back")
+	assert.Equal(t, []itypes.ResourceReference{itypes.NewResourceReference("alpha", "team-a")}, targetRefs(requests[0]))
+	assert.Len(t, loop.appliers, 1, "the others name no applier to the worker")
+}
