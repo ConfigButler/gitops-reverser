@@ -225,7 +225,7 @@ func (r *ApplierClaimReconciler) observe(claim configbutleraiv1alpha3.ApplierCla
 	switch {
 	case !check.checked:
 	case check.source == nil:
-		r.Observed.Observe(claim, "", "", git.ApplierWriters{})
+		r.Observed.Observe(claim, "", "", check.writers)
 	default:
 		r.Observed.Observe(claim, check.source.Declaration, check.source.Path, check.source.Writers)
 	}
@@ -302,6 +302,9 @@ type claimCheck struct {
 	// refs are the GitTargets naming the applier claim, judged; judged is false when they could not be.
 	refs   applier.References
 	judged bool
+	// writers is who the applier writes as, as the check read it, also when source is not published:
+	// a branch worker still asks an applier whose binding the dispatcher refuses.
+	writers git.ApplierWriters
 	// denied is a conclusive refusal by the KubeProvider's spec.allowedApplierClaims: the applier
 	// claim's namespace is not admitted, or its applier is outside the applierNamespaces it is given.
 	// A read error is never a denial.
@@ -400,11 +403,21 @@ func (r *ApplierClaimReconciler) applierVerdict(
 	case refs.Eligible():
 		return r.heldVerdict(ctx, claim, verdict, refs)
 	case refs.Refused():
-		return falseCheck(refs.Reason(), refs.Message(), refs)
+		check := falseCheck(refs.Reason(), refs.Message(), refs)
+		check.writers = sourceWriters(verdict.Source)
+		return check
 	}
 	return claimCheck{configured: conditionValue{
 		Status: metav1.ConditionUnknown, Reason: applier.ReasonNotBound, Message: refs.Message(),
-	}, checked: true, refs: refs, judged: true}
+	}, checked: true, refs: refs, judged: true, writers: sourceWriters(verdict.Source)}
+}
+
+// sourceWriters is who the applier writes as, as the check read it, zero when it read nothing.
+func sourceWriters(source *applier.Source) git.ApplierWriters {
+	if source == nil {
+		return git.ApplierWriters{}
+	}
+	return source.Writers
 }
 
 // keptCheck is a check that could not be made: the published verdict and source stay.
