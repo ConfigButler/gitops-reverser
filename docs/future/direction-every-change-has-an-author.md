@@ -18,8 +18,9 @@ decisions follow from that:
    Flux or Argo CD still does the work. Only GitOps Reverser can decide when, because only it sees
    the edits that are not in Git yet.
 3. **Applying back requires audit.** A coordinated folder (one with an applier claim) is offered only
-   on a source cluster that sends its audit events. Who wrote each version of an object is read from
-   the audit fact for that version. `managedFields` stop being evidence.
+   on a source cluster that sends its audit events at `RequestResponse` level for the types it
+   applies back. Who wrote each version of an object is read from the audit fact for that version.
+   `managedFields` stop being evidence.
 4. **Every incoming commit is classified.** A commit that only changes content updates the dependency
    graph in place. A commit that changes structure has the graph rebuilt from the new tree before any
    live event is mapped to a file again.
@@ -58,7 +59,7 @@ These are taken as given. Each was tested at length, or is a choice the design b
 - **How long a hold may last.** A stuck apply must not hold a branch's pushes forever. Five minutes
   is today's bound for an operation. The e2e suite and the kcp setup should show how long applies
   really take, and whether a shorter bound is enough.
-- **Whether the hold needs to be scoped.** The [applier's own window](#refinement-the-apply-as-the-appliers-own-window)
+- **Whether the hold needs to be scoped.** The [applier's own window](#not-built-the-apply-as-the-appliers-own-window)
   pays only where one branch carries many appliers whose applies wait for health. Whether platforms
   lay out one branch per customer or one branch for all decides whether it is built.
 
@@ -163,93 +164,20 @@ What it costs:
   minutes after which an operation is `Unresolved` today. Pushes then resume, and edits stay
   covered, because the `Repair` rule reads order, not time ([below](#the-rule-it-allows)).
 
-### Refinement: the apply as the applier's own window
+### Not built: the apply as the applier's own window
 
-The hold above covers the whole branch. It only has to protect one thing: that no edit still in
-flight reaches the commit the applier applies. That makes the apply a commit window of its own,
-owned by the applier, and it can follow the rule every commit window already follows: **a window
-waits for another only where they overlap.**
+The hold covers the whole branch, but it only has to keep edits still in flight out of the commit
+the applier applies. So the apply could be a commit window of its own, owned by the applier: every
+file its build reads, and every object it applies in R and in the commit it applied last. Other
+windows would then wait only where they overlap it, the rule commit windows already follow.
 
-The applier's window holds everything the apply can touch:
+That pays only where one branch carries many appliers whose applies wait for health: a Flux
+`Kustomization` with `wait: true` or `healthChecks`, or an Argo CD sync with hooks and waves. There,
+one customer's rollout would hold every other customer's saves for minutes. On a branch per customer
+it gains nothing. It is not built unless that layout shows up.
 
-- **Files:** every file the applier's build reads, as the dependency graph says. The flush already
-  asks the graph this, and leaves open the windows of folders the applier does not apply.
-- **Objects:** every object the applier applies, in R and in the commit it applied last, because a
-  pruning apply deletes what that commit held. This is every object of the applier, not only the
-  ones R changes. Whether Flux or Argo CD writes an object depends on whether it compared that
-  object before or after an edit landed, so any edit among them can be reverted.
-
-During the apply, a commit window that overlaps the applier's window waits for the apply to end. A
-window that does not overlap commits and pushes as usual. Its push moves the tip, and Flux may then
-apply R+1 instead of R, but the graph says R and R+1 render the same for that applier. Argo CD
-syncs the pinned R anyway. When the graph cannot say, the applier's window overlaps everything, and
-this is the whole-branch hold again, the same fallback the flush has today.
-
-**When it matters.** Most applies take seconds, and then the whole-branch hold is enough. The end of
-an apply is when the applier reports it, though, and that report can wait for the workload. A Flux
-`Kustomization` with `wait: true` or `healthChecks` moves `lastAppliedRevision` only once its
-health checks pass. An Argo CD sync ends only after its hooks have run, and waits for each sync
-wave to become healthy before the next.
-
-Take one branch that holds a folder per customer, each applied by its own `Kustomization` with
-`wait: true`:
-
-1. An operator merges a pull request that raises the version of customer A's database. GitOps
-   Reverser asks A's `Kustomization` to apply it. The `StatefulSet` rolls one pod at a time, and the
-   health checks pass after four minutes.
-2. One minute in, customer B changes a setting in their own workspace through the API, and their
-   portal sends a `CommitRequest` so that it can show the commit.
-3. With the whole-branch hold, B's save waits three minutes for a rollout B has nothing to do with,
-   and every other customer's saves wait with it. With the applier's window, B's folder is not read
-   by A's build, so B's commit is pushed and the save finishes in seconds. Only an edit to A's own
-   objects waits.
-
-On a branch per customer, almost every window overlaps the applier's, and the refinement gains
-nothing. It pays where one branch carries many appliers and the applies wait for health.
-
-What it needs: an apply that sits in the branch worker's window set as one more window, so that
-"overlap" means one thing for both. The graph's read set and the overlap rule exist already.
-
-### Idea: a save that finishes when it is healthy
-
-The example turns around as well. Customer B's portal may want to say more than "saved": that the
-change runs, and that what it touches is healthy. Today a `CommitRequest` finishes when its commit
-is in Git, and nothing waits for an applier. An option on the request could ask for more:
-
-```yaml
-kind: CommitRequest
-spec:
-  message: "Raise the connection limit"
-  finishWhen: Healthy   # Pushed (default) | Healthy
-```
-
-With `Healthy`, the request does not finish when its commit is pushed. It finishes when every
-applier that applies one of its objects has ended an apply of a commit that holds the save, and
-reported it healthy. The applier judges health, as it does for any apply: a `Kustomization`'s
-`wait: true` or `healthChecks`, an Argo CD sync's health and hooks. GitOps Reverser only asks for
-the apply and reads the report, so it still never works out what the cluster should be.
-
-The applier windows make the order follow without anything new. An apply already in flight for
-that applier ends first: one apply at a time per applier. The apply of the save's commit comes
-after it. In the example, B's request would then finish once B's own `Kustomization` has applied
-the change and its health checks pass, whatever A's rollout does.
-
-The save never keeps an edit out of Git. The edit runs on the cluster, and Git follows the
-cluster, so the commit is pushed whatever the health. `Healthy` changes only when the request
-finishes and what it reports: `Ready=True` once healthy, or `Failed` with the applier's reason, the
-commit staying where it is. Fixing it is a new edit or a new commit, as always.
-
-Open points:
-
-- **What it asks of the applier.** Applying a commit that only holds edits the cluster already runs
-  writes nothing, so the apply is cheap. It is an apply the branch would not have asked for
-  otherwise, though, and it needs its own reason beside `CatchUp`. It has a wanted side effect:
-  the applier's `lastAppliedRevision` then names the save's commit.
-- **A folder without an applier claim.** Nothing applies it, so nothing can report health. The
-  request is refused at once with a reason, rather than silently finishing at `Pushed`.
-- **How long it may wait.** A rollout can take longer than a portal wants to wait. The request
-  needs a bound, after which it ends `Failed`, with a reason that says the health was not reported
-  in time, while the apply is still followed.
+A `CommitRequest` that finishes only once its change is healthy came out of the same example. It is
+kept apart, as [an idea](idea-commitrequest-finish-when-healthy.md), because of the API it would add.
 
 ## Every change has an author
 
@@ -267,12 +195,27 @@ a person's, the apply window has to handle all of these:
 - An undo leaves an earlier apply's entry as the newest.
 - A first event, or one the watch delivers again, has no version before it to compare with.
 
-Handling those cases takes about 2,700 lines: the apply window, its tests, the write trace, and the
-[applier-echoes design](../design/applier-echoes.md) that explains them. It still has a documented
-case it gets wrong.
+The apply window's judging, the record of fields a withheld apply reverted, and the barrier that
+waits for the watch take over 3,000 lines of code and tests, and most of the
+[applier-echoes design](../design/applier-echoes.md) explains them. They still have documented
+cases they get wrong.
 
 An audit fact names the writer of one `(uid, resourceVersion)`, after the write was stored. It is the
 record the question needs. GitOps Reverser already reads it, and already joins it to the watch event.
+
+Take a person removing an annotation from an object the applier wrote a moment before. In
+`managedFields`, the removal moves nothing: the person's entry, if it owned only that annotation,
+is dropped, and the newest entry left is the applier's. The removal looks like the apply, and is
+not mirrored. Telling it apart from `managedFields` takes the version before it, each manager's
+time, and a rule for when that version is unknown. In audit, the removal is a `PATCH` by that
+person, and its fact names the version it made. Every case in the list above goes the same way:
+none needs a version before, a time, or a clock.
+
+The `resourceVersion` is the key of that join and nothing more. The join needs the version in the
+fact, which the API server writes only into the response body, so audit at `RequestResponse` level
+for the types applied back. Once an event carries its author, no decision reads its version again:
+"before" and "after" are the watch order, and whether an apply holds an edit is a question of
+commit ancestry.
 
 ### The rule it allows
 
@@ -285,6 +228,11 @@ The applier's identity is known from the applier itself:
 
 With the writer known exactly, the judgement becomes one rule: **a write by the applier is never an
 edit.** It is never mirrored, whatever it holds. Its content is from a commit, so Git has it already.
+
+Known exactly means the fact was joined on the object's own identity: its `(uid, resourceVersion)`
+for an update, its uid for a create or a delete, whose facts carry no version of their own. A fact
+found any other way (by name, or by a collection's scope) names an author for the commit, but never
+makes a write the applier's: the event is mirrored, as for an unknown author.
 
 One case needs more than that rule: an edit that an apply writes over. With
 [no push while an apply runs](#no-push-while-an-apply-runs), it has one shape. A person edits an
@@ -301,10 +249,29 @@ until an apply of a commit that holds it has ended, and a write by the applier a
 asks for a `Repair`, whenever that write arrives. A late write costs at most one apply too many,
 never an edit.
 
-What goes: the judging in `internal/git/apply_window.go`, `internal/watch/field_writes.go`,
-`Event.LastFieldManagers` and `LastFieldManagedAt`, and the 10-second grace and the barrier that
-wait for the watch before a window closes. What stays: the `Repair` request, the flush before every
-apply request, and the applier claim. What is new: the hold.
+What it gives up: a second edit to the same object before the `Repair` lands. A person edits field
+`a` during an apply, the applier writes the object and reverts `a`, and then someone edits field
+`b`. That event carries the whole object, with the old `a`, and it is mirrored as it came. Git gets
+the old `a`, and the `Repair` applies it. The first edit is lost on both sides, and Git still
+matches the cluster. Today a record of the fields a withheld apply reverted sets `a` back. That
+record compares an object with what the applier wrote, which GitOps Reverser no longer does (see
+[ground assumptions](#ground-assumptions)), so it goes. Audit cannot recover the edit either,
+short of reading request bodies to work out what the object should be. The case needs two edits
+to one object inside one apply, and it is accepted.
+
+What goes:
+
+- the judging in `internal/git/apply_window.go`, and `Event.LastFieldManagers` and
+  `LastFieldManagedAt`;
+- the record of reverted fields in `internal/git/withheld_fields.go`;
+- the 10-second grace, and the barrier that waits for the watch before a window closes
+  (`internal/git/apply_barrier.go` and `internal/watch/apply_barrier.go`).
+
+What stays: the `Repair` request, the flush before every apply request, and the applier claim. What
+is new: the hold.
+
+Nothing should be added on the `managedFields` side meanwhile. A fix for the removal case that keeps
+the version before each object, its managers and their times, would only be deleted again in step 4.
 
 ### How much slower
 
@@ -345,20 +312,24 @@ explicit:
   Events wait in order meanwhile. Pending writes are planned again on the new tree, never carried
   over as diffs. A `GitTarget` whose objects map to other files gets a fresh snapshot.
 
-Each structural commit is recorded as an Event on the `GitBranch`, with its reason, and counted by
-class. Structural commits should be rare. When one happens, it must be handled exactly.
+Each structural commit is recorded as an Event on the `GitBranch`, with its reason. Structural
+commits should be rare. When one happens, it must be handled exactly.
 
 ## The shape behind it: one history per branch
 
 ```mermaid
 flowchart LR
-    W["Cluster write<br/>object, resourceVersion, author"] --> H
-    G["Git move<br/>from, to, class"] --> H
+    W["Cluster write<br/>object, author"] --> H
+    G["Git move<br/>from, to"] --> H
     A["Apply result<br/>asked, landed, failed"] --> H
     S["Save request,<br/>timer"] --> H
     H["Branch history<br/>one order"] --> F["Fold:<br/>state = f(state, event)"]
     F --> D["Decisions:<br/>commit, push, apply request, status"]
 ```
+
+Each entry keeps only what a decision reads. A cluster write is the object, its author and its place
+in the order; its `resourceVersion` served the join and is not kept. A Git move is the two commits;
+its class is worked out again from them, not stored.
 
 A branch worker already is most of this. It has one queue per branch, it handles every event of the
 branch in one order, and audit facts already travel as streams with a retention window. What is
@@ -391,16 +362,19 @@ There are no users to migrate, so the cost of changing the format is low now and
 
 Each step is a pull request that can ship on its own:
 
-1. **Shadow.** Read the audit author beside the `managedFields` verdict, and count where they
-   disagree. Run it through the e2e suite and the bi-directional corner. The kcp e2e cluster needs its
-   audit events sent for this.
+1. **Shadow, in the e2e suite only.** Check the audit author beside the `managedFields` verdict, and
+   fail where they disagree, through the e2e suite and the bi-directional corner. The check lives in
+   the tests, not in a metric, so step 4 has nothing to remove. The kcp e2e cluster needs its audit
+   events sent at `RequestResponse` level for this.
 2. **Require audit for applying back.** An applier claim on a source cluster without audit reports
    why, and asks for no apply. The `README`, the platform-team page and
    [what we do not do](../what-we-do-not-do.md) say so.
 3. **Hold pushes while an apply runs.** Flush, ask one round, and push nothing until every applier
    in it has reported or the bound has passed. This does not need audit, so it can also ship first.
-4. **Decide by author.** Switch to the rule above, and delete the `managedFields` inference and the
-   window's judging and barriers.
+   Until step 4, though, telling the applier's write from an edit still uses the `managedFields`
+   judging: the hold alone removes no code.
+4. **Decide by author.** Switch to the rule above, and delete the `managedFields` inference, the
+   window's judging and barriers, and the record of reverted fields.
 5. **Classify commits.** Content-only or structural, with the graph rebuilt before mapping.
 6. **Keep the history.** Make the branch worker's inputs a recorded history, and its decisions
    functions of it. Replay tests come first.
