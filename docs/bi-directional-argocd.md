@@ -442,6 +442,17 @@ applied back. Argo CD's sync impersonation (`application.sync.impersonation.enab
 ServiceAccount its `AppProject` names, which GitOps Reverser does not read either: leave it off for an
 `Application` a `GitTarget` names.
 
+**`ServerSideApply=true` is not applied back.** A server-side apply sends every object, also one that
+holds what Git holds already, and the API server answers with the object's current version: possibly
+one a person wrote a moment before. The API server can finish that answer before it finishes the
+person's request, and then the audit fact naming Argo CD at the person's version arrives first, and
+the person's edit is taken for Argo CD's write and kept out of Git. An `Application` whose
+`spec.syncPolicy.syncOptions` holds `ServerSideApply=true` makes its `GitTarget`
+`ApplierClaimReady=False`, reason `ApplierIdentityUnknown`. Sync with the default client-side apply,
+which sends nothing for an unchanged object. A per-resource
+`argocd.argoproj.io/sync-options: ServerSideApply=true` annotation is not seen: leave it off the
+objects of a folder that is applied back.
+
 A request that fails, and a sync that ends `Failed` or `Error`, is decided again from scratch, after
 that `Application`'s own backoff. A sync still running after 5 minutes is `Unresolved`: GitOps
 Reverser keeps following it, records an `ApplyUnresolved` Event, and asks the `Application` nothing

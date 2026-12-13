@@ -64,12 +64,14 @@ These are taken as given. Each was tested at length, or is a choice the design b
 
 What steps 5–7 need to know, and what is still open from the build in #554:
 
-- **A no-op write's fact took over a person's version; the index now keeps the first fact.** A
-  server-side apply that sends an unchanged object (Argo CD with `ServerSideApply=true`) is answered
-  with the version a person just wrote, so its fact names that version too. The exact
-  `(uid, resourceVersion)` tier keeps the first fact of a version: one request makes a version, and its
-  fact arrives first, since audit facts are trusted to arrive in the order the API server answered.
-  Such an `Application` is applied back like any other.
+- **A no-op write's fact can take over a person's version.** A server-side apply that sends an
+  unchanged object (Argo CD with `ServerSideApply=true`) is answered with the version a person just
+  wrote, so its fact names that version too. The exact `(uid, resourceVersion)` tier keeps the first
+  fact of a version, which is usually the maker's. The API server emits a request's audit event when it
+  finishes, though, and the no-op can finish while the person's request is still sending its response
+  ([measured](../../test/mutationlab/e2e/noop_apply_order_test.go)). Such an `Application` is not
+  applied back. Flux skips unchanged objects after its dry run, and a client-side apply sends nothing
+  for one.
 - **Who the applier writes as is read, not configured.** Flux's `spec.serviceAccountName`, the user
   of its `spec.kubeConfig` (read from the Secret: a client certificate's common name or a
   ServiceAccount token's subject), or kustomize-controller's own ServiceAccount in any namespace; Argo

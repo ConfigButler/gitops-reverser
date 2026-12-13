@@ -89,10 +89,15 @@ consequence is named, and [what-we-do-not-do.md](what-we-do-not-do.md) records t
    audited at `RequestResponse` level, since the version is read from the response body. A fact that
    does not arrive costs an author (the commit reads `unknown (attribution unresolved)`); on a folder
    that is applied back, an edit the applier reverted can then be lost.
-4. **One request makes a version.** A `(uid, resourceVersion)` is created by exactly one request. A
-   later request that changes nothing (a no-op patch, a server-side apply of an unchanged object) is
-   answered with that version, and its fact arrives after the maker's. The fact index keeps the first
-   fact of a version.
+4. **One request makes a version, and an applier does not send unchanged objects.** A
+   `(uid, resourceVersion)` is created by exactly one request. A later request that changes nothing (a
+   no-op patch, a server-side apply of an unchanged object) is answered with that version, and its fact
+   names it too. The fact index keeps the first fact of a version, which is usually the maker's, but
+   the audit order is the order requests finished: a no-op that finishes while the maker is still
+   sending its response comes first (measured in
+   [the mutation lab](../test/mutationlab/e2e/noop_apply_order_test.go)). So an applier that sends an
+   unchanged object, Argo CD with `ServerSideApply=true`, is not applied back. Flux skips an unchanged
+   object after its dry run, and a client-side apply sends nothing for one.
 5. **The applier's identity is not spoofed.** Whoever can write as Flux or Argo CD already controls what
    is deployed, so GitOps Reverser does not defend against it.
 6. **A held applier applies only when asked, and reports how its apply ended.** A `Kustomization` held
@@ -239,7 +244,7 @@ entries live 10 minutes. A watch event registers a waiter on every key that coul
 once, and sleeps until a fact lands or the grace ends.
 
 **The index files a fact under the strongest key it has.** `(uid, resourceVersion)` keeps the first
-fact of a version (assumption 4). A deletion takes a uid-keyed slot no later write may replace, since
+fact of a version, usually its maker's (assumption 4). A deletion takes a uid-keyed slot no later write may replace, since
 a finalizer patch carries the deletion's version too, and a creation has a slot of its own. Weaker
 keys (version alone, name, a `deletecollection`'s scope) serve only facts that lack a uid. A
 `deletecollection` is one fact that every removal in its scope joins. Which key answered is the match

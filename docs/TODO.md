@@ -104,8 +104,10 @@ green in CI on PR #476.
   With the hold, the applier applies the commit it was asked for; what is left is an edit made during the
   apply, which a `Repair` puts back. Decide whether it is still worth it.
 - [x] **A no-op write's fact took over a person's version.** The exact `(uid, resourceVersion)` tier of
-  the fact index keeps the first fact of a version, so a server-side apply of an unchanged object (Argo CD
-  with `ServerSideApply=true`) no longer names the applier at a person's version.
+  the fact index keeps the first fact of a version, which is usually the maker's. Not always: a no-op
+  that finishes while the maker still sends its response comes first
+  ([mutation lab](../test/mutationlab/e2e/noop_apply_order_test.go)), so an Argo CD `Application` with
+  `ServerSideApply=true` stays refused (`ApplierIdentityUnknown`).
 - [ ] **`ApplierClaimReady` does not see who the applier writes as change.** The GitTarget reads it from
   memory, and nothing enqueues the GitTarget when the claim reads a new answer. A Kustomization that
   moves to an exec-plugin kubeconfig keeps `ApplierClaimReady=True` up to the steady requeue (5 min),
