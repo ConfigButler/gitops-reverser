@@ -715,9 +715,8 @@ an apply holds a mix. Decided, either reverts the push.
   push. A discarded snapshot is answered as discarded, which is no failure and is not counted as a
   failed background resync. Once Git is no longer ahead, the worker asks the watch plane to
   re-anchor that `GitTarget`'s watches (the forced recheck a refused Git path uses), which collects
-  a fresh snapshot after the apply. Until it lands, the `GitTarget`'s render-fidelity scope stays
-  pending: the render-fidelity gate holds its live writes back, and the fresh snapshot recovers
-  them.
+  a fresh snapshot after the apply. Live writes are written meanwhile, as always; the fresh
+  snapshot is newer than each of them.
 - **What never waits.** A branch with no trigger, because nothing applies its commits. A
   `GitTarget`'s initial snapshots, the first of each collection it watches until one of it settles
   (applied, refused or failed): they are the startup baseline, and no applier is asked for anything

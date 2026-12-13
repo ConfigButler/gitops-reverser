@@ -345,9 +345,8 @@ epoch change, or arriving while Git is ahead, and one whose pre-resync fetch fin
 a commit the worker did not push. A discarded snapshot is answered as discarded,
 which is not a failure and is not counted in `git_resync_failures_total`. Once Git
 is no longer ahead, the worker asks the watch plane to re-anchor that
-`GitTarget`'s streams, which collect a fresh snapshot after the apply. Until it
-lands, the `GitTarget`'s render-fidelity scope stays pending: its live writes are
-held back by the render-fidelity gate, and the fresh snapshot recovers them. No
+`GitTarget`'s streams, which collect a fresh snapshot after the apply. Live writes
+are written meanwhile, as always; the fresh snapshot is newer than each of them. No
 snapshot is ever parked.
 
 Three rules keep this from holding a resync forever:

@@ -4,6 +4,7 @@ package git
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -94,4 +95,32 @@ func TestRenderFidelityRefusal_BlocksLiveAndResyncWrites(t *testing.T) {
 			assertFileBytes(t, path, postBuildTokenManifest, "a fidelity refusal must not change Git")
 		})
 	}
+}
+
+// A window can hold edits of several collections. Its refusal is reported for the collection of the event
+// that was refused, so a clean snapshot of that collection clears it (settleFailedChange), as it clears
+// the refusal of a window of one collection.
+func TestRenderFidelityRefusal_NamesTheCollectionOfTheRefusedEvent(t *testing.T) {
+	worktree := newWorktreeForTest(t)
+	seedPostBuildTokenManifest(t, worktree.Filesystem().Root())
+	worker := &BranchWorker{
+		contentWriter: newContentWriter(types.SensitiveResourcePolicy{}),
+		mapper:        configMapMapper(),
+	}
+	other := postBuildTokenEvent()
+	other.Object = other.Object.DeepCopy()
+	other.Object.SetName("other")
+	other.Object.Object["data"] = map[string]interface{}{"value": "plain"}
+	other.Identifier.Name = "other"
+	other.SourceCollection = types.CollectionKey{Resource: "configmaps", Namespace: "default", LabelSelector: "team=a"}
+	refused := postBuildTokenEvent()
+	refused.SourceCollection = types.CollectionKey{Resource: "configmaps", Namespace: "default"}
+
+	_, err := worker.flushEventsToWorktree(context.Background(), worktree, "",
+		[]Event{other, refused}, nil, namespacePolicy{}, v1alpha3.PruneOnEvent)
+
+	var refusal *manifestanalyzer.AcceptanceRefusedError
+	require.ErrorAs(t, err, &refusal, "the plan error still unwraps to the refusal")
+	assert.Equal(t, refused.SourceCollection, refusedEventCollection(err))
+	assert.Equal(t, types.CollectionKey{}, refusedEventCollection(errors.New("not a plan error")))
 }

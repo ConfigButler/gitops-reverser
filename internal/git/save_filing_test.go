@@ -9,10 +9,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
-	itypes "github.com/ConfigButler/gitops-reverser/internal/types"
 )
 
 // recordingFiler remembers each save the worker filed.
@@ -315,12 +313,8 @@ func TestSaveFiling_ARequestBoundToADroppedWindowFails(t *testing.T) {
 	f, filer := newFilingFixture(t, "filing-bound-dropped")
 	f.writeWindow(carrying(attributedEcho("x", "x2"), "why", MessageFromCommitMessage))
 	require.Len(t, filer.filed, 1)
-	// Render fidelity closes after the write was admitted: the window's write is dropped at close.
-	gate := NewRenderFidelityGate()
-	scope := ResyncScopeFor(schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}, "default")
-	gate.Reconcile(itypes.NewResourceReference(echoTarget, "default"),
-		[]itypes.CollectionKey{scope.Collection}, []itypes.CollectionKey{scope.Collection})
-	f.worker.renderFidelityGate = gate
+	// The window's write cannot be built once it closes, so it is dropped.
+	breakWindowBuilds(f.worker)
 	f.loop.finalizeOpenWindowWithReason(windowFinalizeReasonShutdown)
 	f.loop.endWake(0)
 

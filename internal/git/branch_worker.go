@@ -121,11 +121,6 @@ type BranchWorker struct {
 	// by the WorkerManager before Start; a nil reporter only drops the status transition.
 	pathRefusal PathRefusalReporter
 
-	// renderFidelityGate closes normal live writes while a target's current render-vs-live
-	// epoch is pending or divergent. Resync remains allowed so it can measure and repair Git.
-	// Set by WorkerManager before Start, alongside pathRefusal.
-	renderFidelityGate *RenderFidelityGate
-
 	// scanAcceptance publishes what a read-only scan of the folder found, so a refusal that
 	// arrived in Git is visible before anything tries to write. Set by the WorkerManager before
 	// Start, alongside pathRefusal; a nil reporter only drops the projection.
@@ -1273,18 +1268,6 @@ type branchWorkerEventLoop struct {
 	// recovery is the open task of writing what a missing parent branch held back, and the probe
 	// that drives it. See parent_recovery.go.
 	recovery parentRecovery
-
-	// fidelityDropsLogged is, per GitTarget, the gate status under which its last drop was logged at
-	// Info, so a closed gate logs its first drop and counts the rest. See render_fidelity_drops.go.
-	fidelityDropsLogged map[string]renderFidelityDropMark
-
-	// held is, per GitTarget, the live events held while its render fidelity is pending; heldSeq
-	// numbers them, heldEventBytes is what they are charged, and holdTimer looks at their gates again
-	// (render_fidelity_hold.go).
-	held           map[itypes.ResourceReference]*heldWrites
-	heldSeq        uint64
-	heldEventBytes int64
-	holdTimer      *time.Timer
 }
 
 // commitWindowDefaults are a GitTarget's commit window settings: its timers, the defaults when it
@@ -1352,9 +1335,6 @@ func (l *branchWorkerEventLoop) run() {
 			// serviceAppliers, at the end of the wake, sends what has come due.
 		case <-l.w.applyWake:
 			// An attempt reported back; serviceAppliers settles and sends.
-		case <-l.holdTimerC():
-			l.holdTimer = nil
-			// serviceHeldWrites, at the start of the wake, looks at the held GitTargets' gates.
 		}
 		l.endWake(0)
 	}
@@ -1368,8 +1348,6 @@ func (l *branchWorkerEventLoop) handleQueueItem(item WorkItem) {
 // endWake is what every wake of the loop ends with, whatever woke it. released is the intake charge
 // of the item the wake handled, or zero.
 //
-//   - Release the live events held for a GitTarget whose render fidelity is now established, or drop
-//     them on a divergence or past the hold's bounds (serviceHeldWrites).
 //   - Bind any waiting CommitRequest to an open window, resolve any whose attach deadline has
 //     passed, and re-arm the deadline timer.
 //   - Close the open window early if a Git host reported a push (closeWindowForPushHint).
@@ -1381,7 +1359,6 @@ func (l *branchWorkerEventLoop) handleQueueItem(item WorkItem) {
 //   - Tell the GitTargets that the branch's new commits reached (reportLastCommits).
 //   - Publish the result, moving the handled item's charge to what the loop holds.
 func (l *branchWorkerEventLoop) endWake(released int64) {
-	l.serviceHeldWrites()
 	l.serviceCommitRequests()
 	l.closeWindowForPushHint()
 	l.advance()
@@ -1402,7 +1379,7 @@ func (l *branchWorkerEventLoop) endWake(released int64) {
 // publishing the flag second would let both read empty while a window is open, and a scrape landing
 // there would report a drained queue for a worker that has work.
 func (l *branchWorkerEventLoop) publishLoopState(released int64) {
-	l.w.hasUnpushedWork.Store(l.windows.anyOpen() || len(l.pendingWrites) > 0 || len(l.held) > 0)
+	l.w.hasUnpushedWork.Store(l.windows.anyOpen() || len(l.pendingWrites) > 0)
 	l.w.openWindows.Store(int64(l.windows.count()))
 	l.w.singleWindow.Store(l.singleWindow)
 	l.syncAdmission(released)
@@ -1446,8 +1423,6 @@ func (l *branchWorkerEventLoop) dispatch(item WorkItem) int64 {
 		// marker waited in the FIFO. Running it here keeps the original queue position, so a resync
 		// still lands before the live events buffered behind it.
 		req, charge := l.w.takePendingResync(item.Resync)
-		// Every live event held so far was queued before this snapshot was taken.
-		req.heldUpTo = l.heldSeq
 		l.handleResyncRequest(req)
 		return charge
 	case item.Refresh != nil:
@@ -1609,30 +1584,14 @@ func (l *branchWorkerEventLoop) nameWindow(window *openWindow, event Event) bool
 }
 
 // mirrors reports whether a live event reaches the commit window now. It does not for an object
-// another applier owns in a folder an applier claim applies (F4), for a write of the applier's
-// (applier_writes.go), and while the target's render fidelity is not established: on a divergence the
-// event is dropped, and while the gate is pending it is held, once judged as on arrival, and committed
-// in order when the gate opens (render_fidelity_hold.go). Events held for the target earlier go first,
-// once its gate opened.
+// another applier owns in a folder an applier claim applies (F4), or for a write of the applier's
+// (applier_writes.go).
 func (l *branchWorkerEventLoop) mirrors(event *Event) bool {
-	target := itypes.NewResourceReference(event.GitTargetName, event.GitTargetNamespace)
-	l.serviceHeld(target)
-	status, closed := l.w.collectionClosed(target, event.SourceCollection)
-	if closed && status.State == RenderFidelityFalse {
-		l.dropAtRenderFidelity(target, status, event.Identifier.String())
-		return false
-	}
 	if l.ownedElsewhere(event.GitTargetName, event.GitTargetNamespace, event.Identifier.String(),
 		event.AppliedBy) {
 		return false
 	}
-	// Judged when it arrives, held or not: an edit is open from when it was made.
 	if l.judgeAuthor(*event) {
-		return false
-	}
-	if closed || l.heldBehind(target, *event) {
-		// Its adoption waits with it (F-c): an apply before the create is in a commit stamps nothing.
-		l.holdAtRenderFidelity(target, *event, status)
 		return false
 	}
 	if event.Operation == string(itypes.OperationCreate) {
@@ -1674,7 +1633,6 @@ func (l *branchWorkerEventLoop) handleShutdown() {
 	l.w.Log.Info("Handling shutdown, finalizing open window and pushing pending commits")
 	l.decideQueuedWrites()
 	l.finalizeOpenWindowWithReason(windowFinalizeReasonShutdown)
-	l.dropHeldAtShutdown()
 	// Nothing follows the applies any more: what they hold back goes out with the rest.
 	l.hold = nil
 	if len(l.pendingWrites) > 0 {
@@ -1814,17 +1772,6 @@ func (l *branchWorkerEventLoop) finalizeWindow(window *openWindow, reason window
 			}
 		}
 	}
-	// The render-fidelity gate drops the whole window, request or not, when a collection one of its
-	// events came from is closed now: those events were planned against a render nobody has checked.
-	// Suspension is read from the write built below, because a suspended target still scans. See
-	// write_gate.go.
-	if err := l.windowWriteRefusal(window); err != nil {
-		l.w.Log.V(1).Info("Discarding open window while render fidelity is not established",
-			"reason", string(reason), "gitTarget", targetNamespace+"/"+targetName)
-		l.dropWindow(window, pendingCR, err)
-		return
-	}
-
 	l.w.Log.Info("Finalizing open commit window",
 		"reason", string(reason),
 		"windowAuthor", windowAuthor,
@@ -1854,7 +1801,7 @@ func (l *branchWorkerEventLoop) finalizeWindow(window *openWindow, reason window
 	pendingWrite.ChangeKey = window.ChangeKey
 	pendingWrite.WindowAuthor = window.authorInfo
 	pendingWrite.CoAuthors = slices.Clone(window.coAuthors)
-	pendingCR, proceed := l.gateBuiltWindow(window, pendingCR, pendingWrite, reason)
+	pendingCR, proceed := l.gateBuiltWindow(window, pendingCR, pendingWrite)
 	if !proceed {
 		return
 	}
@@ -1918,28 +1865,18 @@ func (l *branchWorkerEventLoop) carryRequestOnWrite(pendingWrite *PendingWrite, 
 	}
 }
 
-// gateBuiltWindow asks the write gates once more for a window whose write is built, right before
-// it commits, and returns the request the write still carries and whether to commit it at all.
+// gateBuiltWindow asks the write gates for a window whose write is built, right before it commits,
+// and returns the request the write still carries and whether to commit it at all.
 //
-// The render-fidelity gate is shared and moves concurrently, and recovering the checkout or
-// resolving the target's metadata can take long enough for it to close after the finalize's first
-// look. Whichever look sees it closed, the whole window stops: its request fails and nothing
-// commits, so the two can never disagree. Suspension is different: the write still runs, so the
-// target's scan stays fresh, but it commits nothing, and the push would report that as
-// AlreadyPresent, so only the request fails. See write_gate.go.
+// A suspended target's write still runs, so the target's scan stays fresh, but it commits nothing,
+// and the push would report that as AlreadyPresent, so only the request fails. See write_gate.go.
 //
 // Edits of a namespace the target no longer watches are left out of the write. The rest commits, and
 // the request fails, since the commit does not hold everything its author saved.
 func (l *branchWorkerEventLoop) gateBuiltWindow(
-	window *openWindow, pendingCR *commitRequestID, pendingWrite *PendingWrite, reason windowFinalizeReason,
+	window *openWindow, pendingCR *commitRequestID, pendingWrite *PendingWrite,
 ) (*commitRequestID, bool) {
 	target := pendingWrite.Target()
-	if err := l.windowWriteRefusal(window); err != nil {
-		l.w.Log.V(1).Info("Discarding built window: render fidelity closed while it was finalized",
-			"reason", string(reason), "gitTarget", target.Namespace+"/"+target.Name)
-		l.dropWindow(window, pendingCR, err)
-		return nil, false
-	}
 	if l.leaveOutUnwatchedNamespaces(pendingWrite) {
 		if len(pendingWrite.Events) == 0 {
 			l.dropWindow(window, pendingCR, errNamespaceNotWatched)
@@ -1947,14 +1884,6 @@ func (l *branchWorkerEventLoop) gateBuiltWindow(
 		}
 		if pendingCR != nil {
 			l.resolveCommitRequest(*pendingCR, FinalizeResult{Err: errNamespaceNotWatched})
-			return nil, true
-		}
-	}
-	if pendingCR != nil {
-		if err := l.saveHeldBack(itypes.NewResourceReference(target.Name, target.Namespace)); err != nil {
-			// The window commits: its own collections are clean. The save fails, since an edit of
-			// it may still be held, or not yet delivered, by a collection that is not.
-			l.resolveCommitRequest(*pendingCR, FinalizeResult{Err: err})
 			return nil, true
 		}
 	}
@@ -2164,7 +2093,6 @@ func (l *branchWorkerEventLoop) stopTimers() {
 	l.stopAttachTimer()
 	l.stopRefusalTimer()
 	l.stopApplierTimer()
-	l.stopHoldTimer()
 	if l.retry.timer != nil {
 		l.retry.timer.Stop()
 		l.retry.timer = nil

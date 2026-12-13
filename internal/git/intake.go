@@ -170,11 +170,10 @@ func (r *ResyncRequest) payloadSize() int64 {
 func (r *ResyncRequest) charge() int64 { return r.payloadSize() + pendingWriteOverheadBytes }
 
 // heldBytes is what the loop holds that is not published yet: the open window, the pending writes,
-// the live events held at a pending render-fidelity gate, and the saves waiting for a window. An
-// attached save is in the charge of the window it is attached to, and then of the write that window
+// and the saves waiting for a window. An attached save is in the charge of the window it is attached to, and then of the write that window
 // became.
 func (l *branchWorkerEventLoop) heldBytes() int64 {
-	held := l.windows.bytes() + l.pendingWritesBytes + l.heldEventBytes
+	held := l.windows.bytes() + l.pendingWritesBytes
 	for _, pcr := range l.pendingCRs {
 		if !pcr.attached {
 			held += attachCharge(pcr.message)

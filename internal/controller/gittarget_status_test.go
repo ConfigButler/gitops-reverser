@@ -20,7 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	configbutleraiv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
-	"github.com/ConfigButler/gitops-reverser/internal/git"
+	"github.com/ConfigButler/gitops-reverser/internal/types"
 	"github.com/ConfigButler/gitops-reverser/internal/watch"
 )
 
@@ -31,14 +31,13 @@ func TestGitTargetReadinessGates(t *testing.T) {
 		Total: 3, Ready: 3, Reason: watch.StreamReasonAllStreamsReady, Message: "3/3 streams running",
 	}
 	accepted := watch.GitPathAcceptanceStatus{Accepted: true}
-	matches := watch.RenderFidelityStatus{State: git.RenderFidelityTrue}
 	healthy := conditionValue{Status: metav1.ConditionTrue, Reason: ReasonSucceeded, Message: "healthy"}
 
 	tests := []struct {
 		name            string
 		streams         watch.StreamSummary
 		gitPath         watch.GitPathAcceptanceStatus
-		render          watch.RenderFidelityStatus
+		unsettled       []types.CollectionKey
 		provider        conditionValue
 		kubeProvider    conditionValue
 		sourceReach     conditionValue
@@ -46,21 +45,21 @@ func TestGitTargetReadinessGates(t *testing.T) {
 		wantReadyReason string
 	}{
 		{
-			name: "everything healthy", streams: running, gitPath: accepted, render: matches,
+			name: "everything healthy", streams: running, gitPath: accepted,
 			provider: healthy, kubeProvider: healthy, sourceReach: healthy,
 			want: kstatus.CurrentStatus, wantReadyReason: ReasonSucceeded,
 		},
 		{
 			// F2. No WatchRule has claimed this target yet — step 3 of the documented setup flow.
 			// Nothing is pending, so nothing may report as in progress.
-			name:    "no resolved types is converged, not perpetually reconciling",
-			streams: watch.StreamSummary{Reason: watch.StreamReasonNoResolvedTypes, Message: "0/0 streams running"},
-			gitPath: accepted, render: matches,
+			name:     "no resolved types is converged, not perpetually reconciling",
+			streams:  watch.StreamSummary{Reason: watch.StreamReasonNoResolvedTypes, Message: "0/0 streams running"},
+			gitPath:  accepted,
 			provider: healthy, kubeProvider: healthy, sourceReach: healthy,
 			want: kstatus.CurrentStatus, wantReadyReason: ReasonSucceeded,
 		},
 		{
-			name: "stream replaying", gitPath: accepted, render: matches,
+			name: "stream replaying", gitPath: accepted,
 			streams: watch.StreamSummary{
 				Total: 2, Ready: 1, Replaying: 1, Reason: watch.StreamReasonReplaying,
 				Message: "1/2 streams running; 1 replaying",
@@ -69,7 +68,7 @@ func TestGitTargetReadinessGates(t *testing.T) {
 			want: kstatus.InProgressStatus, wantReadyReason: watch.StreamReasonReplaying,
 		},
 		{
-			name: "stream blocked", gitPath: accepted, render: matches,
+			name: "stream blocked", gitPath: accepted,
 			streams: watch.StreamSummary{
 				Total: 2, Ready: 1, Blocked: 1, Reason: watch.StreamReasonWatchError,
 				Message: "1/2 streams running; 1 blocked",
@@ -78,7 +77,7 @@ func TestGitTargetReadinessGates(t *testing.T) {
 			want: kstatus.FailedStatus, wantReadyReason: watch.StreamReasonWatchError,
 		},
 		{
-			name: "Git path refused", streams: running, render: matches,
+			name: "Git path refused", streams: running,
 			gitPath: watch.GitPathAcceptanceStatus{
 				Accepted: false,
 				Reason:   GitTargetReasonUnsupportedContent,
@@ -90,7 +89,7 @@ func TestGitTargetReadinessGates(t *testing.T) {
 		{
 			// A write-boundary refusal is not "this folder holds content we cannot manage"; it is
 			// "this edit had nowhere safe to land". It must carry its own reason through to Stalled.
-			name: "write boundary refused", streams: running, render: matches,
+			name: "write boundary refused", streams: running,
 			gitPath: watch.GitPathAcceptanceStatus{
 				Accepted: false,
 				Reason:   GitTargetReasonWriteBoundaryRefused,
@@ -100,24 +99,25 @@ func TestGitTargetReadinessGates(t *testing.T) {
 			want: kstatus.FailedStatus, wantReadyReason: GitTargetReasonWriteBoundaryRefused,
 		},
 		{
-			name: "render diverged is terminal", streams: running, gitPath: accepted,
-			render: watch.RenderFidelityStatus{
-				State: git.RenderFidelityFalse, Reason: GitTargetReasonRenderDoesNotMatchLive, Message: "${REGION}",
+			// A live value written over a rendered ${...} token is a write refusal like any other.
+			name: "a token refusal is terminal", streams: running,
+			gitPath: watch.GitPathAcceptanceStatus{
+				Accepted: false,
+				Reason:   GitTargetReasonRenderDoesNotMatchLive,
+				Message:  `ConfigMap/region in configmap.yaml: rendered token "${REGION}" at data.region does not match live`,
 			},
 			provider: healthy, kubeProvider: healthy, sourceReach: healthy,
 			want: kstatus.FailedStatus, wantReadyReason: GitTargetReasonRenderDoesNotMatchLive,
 		},
 		{
-			name: "render rechecking is progress", streams: running, gitPath: accepted,
-			render: watch.RenderFidelityStatus{
-				State: git.RenderFidelityUnknown, Reason: GitTargetReasonRenderRechecking, Message: "waiting",
-			},
-			provider: healthy, kubeProvider: healthy, sourceReach: healthy,
-			want: kstatus.InProgressStatus, wantReadyReason: GitTargetReasonRenderRechecking,
+			name: "a first snapshot not in Git yet is progress", streams: running, gitPath: accepted,
+			unsettled: []types.CollectionKey{{Resource: "configmaps", Namespace: "apps"}},
+			provider:  healthy, kubeProvider: healthy, sourceReach: healthy,
+			want: kstatus.InProgressStatus, wantReadyReason: GitTargetReasonSnapshotsPending,
 		},
 		{
 			name: "unready GitBranch holds the target below Ready", streams: running,
-			gitPath: accepted, render: matches,
+			gitPath: accepted,
 			provider: conditionValue{
 				Status: metav1.ConditionFalse, Reason: GitTargetReasonGitBranchNotReady, Message: "no repo",
 			},
@@ -130,7 +130,7 @@ func TestGitTargetReadinessGates(t *testing.T) {
 			// Stalled=False over the refusal, flipping the object from kstatus Failed to
 			// InProgress — so `kubectl wait` and every CI gate built on kstatus waited out its
 			// timeout on a target that was never going to converge.
-			name: "refused path AND unready GitBranch stays Failed", streams: running, render: matches,
+			name: "refused path AND unready GitBranch stays Failed", streams: running,
 			gitPath: watch.GitPathAcceptanceStatus{
 				Accepted: false,
 				Reason:   GitTargetReasonUnsupportedContent,
@@ -156,12 +156,11 @@ func TestGitTargetReadinessGates(t *testing.T) {
 				axes: gitTargetAxes{
 					Streams: streamsAxis(tt.streams),
 					GitPath: gitPathAxis(tt.gitPath),
-					Render:  renderAxis(tt.render),
 				},
+				unsettled: tt.unsettled,
 			}
 			st.setValue(GitTargetConditionStreamsRunning, observed.axes.Streams)
 			st.setValue(GitTargetConditionGitPathAccepted, observed.axes.GitPath)
-			st.setValue(GitTargetConditionRenderMatchesLive, observed.axes.Render)
 
 			rd := newGitTargetReadiness()
 			gitTargetReadinessGates(rd, observed, tt.provider, tt.kubeProvider, tt.sourceReach,
@@ -246,9 +245,9 @@ func TestGitTargetRetentionStatus_ReportsTheEffectiveMode(t *testing.T) {
 // the object: every For() here carries a GenerationChangedPredicate, which exists to filter the
 // status-only updates controllers write themselves.
 //
-// A 61-scope GitTarget produced ~66 reconciles in four seconds; the one that computed
-// RenderMatchesLive=True lost the race, vanished, and left every WatchRule on that target reading
-// "Rechecking" for five minutes.
+// A 61-collection GitTarget produced ~66 reconciles in four seconds; the one that computed the
+// converged status lost the race, vanished, and left every WatchRule on that target reading an
+// older answer for five minutes.
 func TestStatusCommit_LostRaceIsRecordedSoTheCallerComesBack(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, configbutleraiv1alpha3.AddToScheme(scheme))

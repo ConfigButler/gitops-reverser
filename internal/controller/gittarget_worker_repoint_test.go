@@ -22,7 +22,6 @@ import (
 
 	configbutleraiv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 	"github.com/ConfigButler/gitops-reverser/internal/git"
-	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 	"github.com/ConfigButler/gitops-reverser/internal/types"
 	"github.com/ConfigButler/gitops-reverser/internal/watch"
 )
@@ -140,11 +139,6 @@ func TestRecoverBranchAfterReplacement_ReachesEverySiblingOnTheBranch(t *testing
 		WorkerManager: workers,
 		EventRouter:   watch.NewEventRouter(workers, manager, k8sClient, logr.Discard()),
 	}
-	// A verdict proved against the repository that is about to stop being the destination.
-	appsRef := types.NewResourceReference("apps", "shop")
-	workers.RenderFidelityGate().Fail(appsRef, manifestanalyzer.RenderDivergence{})
-	require.False(t, workers.RenderFidelityGate().AllowsWrites(appsRef))
-
 	// The snapshot records the old worker settled.
 	generations := map[string]uint64{}
 	for _, name := range []string{"apps", "infra", "release", "other"} {
@@ -164,10 +158,6 @@ func TestRecoverBranchAfterReplacement_ReachesEverySiblingOnTheBranch(t *testing
 
 	assert.ElementsMatch(t, []string{"shop/apps", "shop/infra"}, manager.ForcedRecheckTargetsForTest(),
 		"every GitTarget the replaced worker served, and nothing else")
-	assert.Equal(t, git.RenderFidelityUnknown, workers.RenderFidelityGate().Status(appsRef).State,
-		"a verdict about the other repository must not survive into this one")
-	assert.False(t, workers.RenderFidelityGate().AllowsWrites(appsRef),
-		"and nothing may be written to the new one until something has measured it")
 }
 
 // TestEnsureEventStream_ARecoveryThatCouldNotBeDeliveredIsRetried.

@@ -25,6 +25,12 @@ type RenderDivergence struct {
 	Substituted bool
 }
 
+// HoldsRenderToken reports a scalar that holds a ${...} token.
+func HoldsRenderToken(v interface{}) bool {
+	s, ok := v.(string)
+	return ok && renderTokenPattern.MatchString(s)
+}
+
 // RenderTokenDivergences returns every rendered ${...} scalar whose matching live field is absent
 // or differs. It walks parsed object values, never YAML source bytes: comments therefore do not
 // participate, and a token kustomize overwrote in the render is not considered. Only ${...} is a

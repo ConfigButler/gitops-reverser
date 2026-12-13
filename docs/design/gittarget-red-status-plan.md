@@ -38,7 +38,6 @@ already explain the summary:
 - `SourceClusterReachable`
 - `StreamsRunning`
 - `GitPathAccepted`
-- `RenderMatchesLive`
 - `LayoutResolved`
 
 The least invasive change is to make these conditions and messages complete enough that `kubectl get
@@ -77,7 +76,7 @@ The existing surface is close, but four constraints matter for this plan:
 | Common | A placement template writes a new file outside the render root of a kustomize folder. | `GitPathAccepted=False`, reason `UnrenderedPlacement`; `status.placement` gives the root. | Name the resolved path and render root; say the file would not be rendered by the folder. |
 | Less common but important | A planned edit would write outside `spec.path`. | `GitPathAccepted=False`, reason `WriteBoundaryRefused`. | Name the path and target scope; say this target reads shared context but only writes inside its path. |
 | Less common but important | A file is reached by multiple render roots, so write-through would corrupt another environment. | `GitPathAccepted=False`, reason `WriteBoundaryRefused`. | Name the shared path and say write fan-in must be 1. |
-| Less common but important | Kustomize render verification refuses the planned batch. | Pure `IssueRenderDoesNotMatchLive` goes to `RenderMatchesLive=False`; `IssueRenderRefused` goes to `GitPathAccepted=False`, reason `WriteBoundaryRefused`. | Separate "live no longer matches rendered tokens" from "the proposed write would not render correctly"; name the field/token/path when known. |
+| Less common but important | Kustomize render verification refuses the planned batch. | Pure `IssueRenderDoesNotMatchLive` goes to `GitPathAccepted=False`, reason `RenderDoesNotMatchLive`; `IssueRenderRefused` goes to `GitPathAccepted=False`, reason `WriteBoundaryRefused`. | Separate "live no longer matches rendered tokens" from "the proposed write would not render correctly"; name the field/token/path when known. |
 | Less common | The projection cannot place a field edit, usually a list without stable item identity. | `GitPathAccepted=False`, reason `WriteBoundaryRefused`. | Say this edit has no safe source-form representation and no user action can make that specific edit reversible today. |
 | Operational | The branch worker cannot be wired for this target. | `Ready=False`, reason `WorkerUnavailable`; current code folds it into the kstatus trio. | Name the provider/branch wiring failure. |
 | Operational, not target-red yet | The shared branch worker queue is full, or a background resync fails after enqueue. | Logs and metrics; queue and worker state are shared across targets. | Keep this in metrics/logs until durable queue or owner identity work can tie it to a target without lying. |

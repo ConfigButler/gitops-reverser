@@ -66,11 +66,11 @@ func TestRuleReadiness_StallsOnTheGitTargetsVerdictWhateverItsReason(t *testing.
 			},
 		}}
 	}
-	rechecking := GitTargetReasonRenderRechecking
+	pending := GitTargetReasonSnapshotsPending
 	progressingTarget := configbutleraiv1alpha3.GitTarget{Status: configbutleraiv1alpha3.GitTargetStatus{
 		Conditions: []metav1.Condition{
-			{Type: GitTargetConditionReady, Status: metav1.ConditionFalse, Reason: rechecking},
-			{Type: GitTargetConditionReconciling, Status: metav1.ConditionTrue, Reason: rechecking},
+			{Type: GitTargetConditionReady, Status: metav1.ConditionFalse, Reason: pending},
+			{Type: GitTargetConditionReconciling, Status: metav1.ConditionTrue, Reason: pending},
 			{Type: GitTargetConditionStalled, Status: metav1.ConditionFalse, Reason: ReasonProgressing},
 		},
 	}}
@@ -90,7 +90,7 @@ func TestRuleReadiness_StallsOnTheGitTargetsVerdictWhateverItsReason(t *testing.
 		{"a reason this package has never heard of", stalledTarget("SomeFutureReason"),
 			metav1.ConditionTrue, "SomeFutureReason"},
 		{"a target still converging", progressingTarget,
-			metav1.ConditionFalse, GitTargetReasonRenderRechecking},
+			metav1.ConditionFalse, GitTargetReasonSnapshotsPending},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

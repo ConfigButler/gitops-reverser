@@ -122,8 +122,9 @@ Two habits caused more of these than any single gap in knowledge. They are liste
   covers it.** The scope was marked clean on a different goroutine from the worker's answer, so
   edits in that gap were lost for good, and
   [api-first-publication.md](api-first-publication.md) documented the drop as intended. *Cost:* the
-  audit-route-override flake, nine CI failures. Fixed in #420 and Fix 2a
-  ([live-edit-dropped-while-render-fidelity-pending.md](design/live-edit-dropped-while-render-fidelity-pending.md)).
+  audit-route-override flake, nine CI failures. Fixed in #420 and Fix 2a, which held such edits; the
+  gate and its hold were removed since, and every write checks its own tokens
+  ([render-fidelity.md](design/support-boundary/render-fidelity.md)).
 
 ## Attribution
 

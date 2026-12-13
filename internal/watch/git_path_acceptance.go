@@ -87,16 +87,13 @@ func sameAs(a, b GitPathAcceptanceStatus) bool {
 // where no result channel carries the error back to the router. It is installed on the
 // WorkerManager (git.GitPathRefusalReporter) at startup, and applies the same reason mapping
 // the resync path uses, so a refusal reaches the user as GitPathAccepted=False / Stalled=True
-// whether it was a live write or a background resync that hit it.
+// whether it was a live write or a background resync that hit it. A live value written over a
+// rendered token is one of them (reason RenderDoesNotMatchLive).
 func (m *Manager) ReportGitPathRefusal(
 	gitDest types.ResourceReference,
 	collection types.CollectionKey,
 	refused *manifestanalyzer.AcceptanceRefusedError,
 ) {
-	if refused.AllIssuesOfKinds(manifestanalyzer.IssueRenderDoesNotMatchLive) {
-		m.MarkTargetRenderFidelityDiverged(gitDest, renderFidelityDivergence(refused))
-		return
-	}
 	m.MarkTargetGitPathScopeRefused(gitDest, collection, gitPathRefusalReason(refused), refused.BlockMessage())
 }
 
@@ -106,10 +103,6 @@ func (m *Manager) ReportGitPathRefusal(
 // It is the refresher's channel, and it is separate from ReportGitPathRefusal because a scan has
 // no collection: it reads the whole folder, so its verdict is target-wide and cannot take part in the
 // scoped recovery that write refusals depend on.
-//
-// Structure-only acceptance cannot produce a render-fidelity issue — that one needs the live
-// objects, which a scan does not have — so unlike ReportGitPathRefusal there is no fidelity case
-// to route away here.
 func (m *Manager) ReportGitPathScan(
 	gitDest types.ResourceReference,
 	refused *manifestanalyzer.AcceptanceRefusedError,

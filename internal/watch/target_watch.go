@@ -67,6 +67,31 @@ func targetWatchClosedErr(ctx context.Context) error {
 // other tenants.
 type targetWatchSet struct {
 	streams map[types.CollectionKey]*runningTargetWatch
+	// revisions is the incarnation of each planned collection's stream (targetWatchStream.revision).
+	revisions map[types.CollectionKey]uint64
+}
+
+// issueRevisions installs the plan's collections and returns the revision each one's stream reports
+// under: a fresh one, drawn from next, for a collection in restarted or new to the plan, and the one it
+// had for a collection whose stream was left running. A collection that left the plan is dropped, so a
+// report still in flight for it is stale by construction. Owner-loop only.
+func (s *targetWatchSet) issueRevisions(
+	collections, restarted []types.CollectionKey, next func() uint64,
+) map[types.CollectionKey]uint64 {
+	restart := make(map[types.CollectionKey]bool, len(restarted))
+	for _, collection := range restarted {
+		restart[collection] = true
+	}
+	issued := make(map[types.CollectionKey]uint64, len(collections))
+	for _, collection := range collections {
+		revision, carried := s.revisions[collection]
+		if restart[collection] || !carried {
+			revision = next()
+		}
+		issued[collection] = revision
+	}
+	s.revisions = issued
+	return issued
 }
 
 // runningTargetWatch is one live stream: what it was started for, and how to stop it.
@@ -170,11 +195,11 @@ type targetWatchStream struct {
 	key targetWatchKey
 	// gate is shared with the runningTargetWatch that stops this stream; see producerGate.
 	gate *producerGate
-	// revision is the incarnation of this stream's COLLECTION, issued by the render-fidelity gate
-	// when the stream was started. It is captured at start, not read when a replay result is
+	// revision is the incarnation of this stream's COLLECTION, issued when the stream was started
+	// (targetWatchSet.issueRevisions). It is captured at start, not read when a replay result is
 	// ready: a cancelled stream that read the current revision on its way out would report its
-	// scope clean under a revision it never replayed for. Since a fidelity scope is a collection, a
-	// stream retired by a served-version change lands on the live collection's scope rather than
+	// retention under a revision it never replayed for. Since a revision is per collection, a
+	// stream retired by a served-version change lands on the live collection's record rather than
 	// missing it, so the capture is what keeps it out.
 	revision uint64
 	// replayed is set once one of this stream's sessions has completed a replay and recorded the
@@ -206,7 +231,7 @@ func (s targetWatchStream) sourceCollection() types.CollectionKey {
 }
 
 // Collection is this stream's identity everywhere it crosses a subsystem boundary: the sweep scope
-// its replay runs under, the render-fidelity scope it reports into, and the source collection stamped
+// its replay runs under, the retention record it reports into, and the source collection stamped
 // on the work it queues. The served version stays on the key — a stream has to open a watch
 // with a concrete version — but it is not part of the collection, so the key always round-trips to
 // the boundary it sweeps.
@@ -277,8 +302,8 @@ func passDeadline(ctx context.Context, gitDest types.ResourceReference, step str
 //
 // No lock is taken. targetWatches is owned by the loop that calls this, and that is the whole
 // point: the previous version held targetWatchesMu across cancelling streams, across starting
-// them, and across a call into the render-fidelity gate's lock — three of the four things that
-// make a lock dangerous. A woken stream goroutine now unwinds and reports without contending for
+// them, and across a call into another subsystem's lock — three of the four things that make a
+// lock dangerous. A woken stream goroutine now unwinds and reports without contending for
 // anything the cancellation was issued under.
 func (m *Manager) replaceGitTargetWatches(
 	ctx context.Context,
@@ -298,7 +323,7 @@ func (m *Manager) replaceGitTargetWatches(
 	previous := set.plan()
 	diff := diffTargetWatchPlans(previous, desired, force)
 	// Cancel before starting: a restarted collection's replacement must not race its predecessor for
-	// the same collection's readiness and fidelity result.
+	// the same collection's readiness and retention result.
 	for _, collection := range diff.Stop {
 		set.stop(collection)
 	}
@@ -309,11 +334,13 @@ func (m *Manager) replaceGitTargetWatches(
 	sortCollections(starting)
 	collections := collectionsForWatchKeys(keys)
 	m.resetTargetStreamStates(table.GitDest, collections, starting)
-	revisions, fidelityChanged := m.reconcileTargetRenderFidelity(table.GitDest, collections, starting)
+	revisions := set.issueRevisions(collections, starting, m.nextStreamRevision)
 	started := m.startTargetWatchStreams(ctx, set, keysByCollection(keys), revisions, starting)
 
-	m.retainTargetRetentionScopes(table.GitDest, streamRevisions(collections, revisions))
-	if fidelityChanged {
+	m.retainTargetRetentionScopes(table.GitDest, revisions)
+	if len(starting) > 0 {
+		// A started collection has no snapshot yet, which holds the GitTarget below Ready
+		// (UnsettledSnapshots): the status is re-read now, not only once the snapshot lands.
 		m.enqueueGitTargetReconcile(table.GitDest)
 	}
 	logTargetWatchPlanDiff(log, previous, desired, diff)
@@ -325,6 +352,12 @@ func (m *Manager) replaceGitTargetWatches(
 	log.V(1).Info("watch-first target watch set reconciled",
 		"watchCount", len(keys), "streams", describeWatchKeys(keys))
 	return nil
+}
+
+// nextStreamRevision draws a stream revision no stream has held. Owner-loop only.
+func (m *Manager) nextStreamRevision() uint64 {
+	m.streamRevisionSeq++
+	return m.streamRevisionSeq
 }
 
 // targetWatchSet returns the GitTarget's running set, creating it on first use. Owner-loop only.
@@ -470,7 +503,6 @@ func (m *Manager) forgetGitTargetWatches(gitDest types.ResourceReference) {
 		delete(s.acceptance, gitDest.Key())
 		return hadStreams || hadAcceptance
 	})
-	m.forgetTargetRenderFidelity(gitDest)
 	m.forgetTargetRetention(gitDest)
 }
 
@@ -480,7 +512,7 @@ func (m *Manager) forgetGitTargetWatches(gitDest types.ResourceReference) {
 // One stream per collection is the invariant the whole sweep boundary rests on. A collection is
 // group/resource/namespace (types.CollectionKey), so two followable records of one logical resource
 // at different served versions, selected under the same scope, are ONE collection: one sweep
-// boundary, one render-fidelity scope, one coalescing key. Streaming both would mean two
+// boundary, one retention record, one coalescing key. Streaming both would mean two
 // snapshots of one boundary, each sweeping the documents the other gathered. So the version is
 // chosen once, deterministically.
 //
@@ -562,16 +594,16 @@ func (m *Manager) runTargetWatch(
 	releaseFacts := m.followFactsForWatch(gitDest, stream.key)
 	defer releaseFacts()
 
-	// Starting a stream issues its collection a fresh fidelity revision, so it must replay even
-	// when a durable cursor exists: resuming would leave that scope pending under the new
-	// revision forever. Later reconnects may resume from their cursors because they stay within
-	// the same stream, and so within the same revision.
+	// A started stream replays even when a durable cursor exists: its snapshot is what settles the
+	// collection (markSnapshotSettled), which the GitTarget's Ready and its appliers wait for, and
+	// what reports its retention under the stream's fresh revision. Later reconnects may resume from
+	// their cursors because they stay within the same stream, and so within the same revision.
 	//
 	// "Later" means after a replay of THIS stream completed, not after its first session. A
 	// session can end before its replay is accepted (the branch worker refused the snapshot under
 	// admission backpressure, or the watch failed mid-replay), and the cursor stored then is
 	// still a previous stream's: resuming from it would skip this stream's snapshot and its
-	// sweep, and leave the scope pending all the same.
+	// sweep, and leave the collection unsettled all the same.
 	stream.replayed = &atomic.Bool{}
 	stream.changes = newDesiredStateChangeFilter()
 	progress := m.trackStreamProgress(gitDest, stream.key)
@@ -1034,12 +1066,11 @@ func (m *Manager) enqueueReplayResync(
 	if m.EventRouter == nil {
 		return nil
 	}
-	// The stream's PLAN revision (stream.revision, a render-fidelity generation counter — not the
-	// resourceVersion this snapshot is pinned to) is the one this stream was STARTED with, never
-	// the collection's current one. A cancelled stream can still be in flight with a replay result, and
-	// reading that revision here would let it report a scope clean under a revision it never
-	// replayed for — reopening writes on the strength of a snapshot the new plan never gathered.
-	// The gate already ignores a superseded revision; capturing it at start is what makes it stale.
+	// The stream's PLAN revision (stream.revision, a generation counter — not the resourceVersion
+	// this snapshot is pinned to) is the one this stream was STARTED with, never the collection's
+	// current one. A cancelled stream can still be in flight with a replay result, and reading that
+	// revision here would let it report retention under a revision it never replayed for. The
+	// retention record ignores a superseded revision; capturing it at start is what makes it stale.
 	var (
 		resultCh chan git.ResyncResult
 		enqueued bool
@@ -1052,7 +1083,7 @@ func (m *Manager) enqueueReplayResync(
 	if !stream.gate.enqueue(ctx, func() {
 		resultCh, enqueued, err = m.EventRouter.enqueueScopedResync(
 			ctx, gitDest, resyncScopeForWatchKey(stream.key), stream.sourceCollection(), snapshot,
-			resourceVersion, stream.revision)
+			resourceVersion)
 	}) {
 		return nil
 	}
@@ -1062,10 +1093,10 @@ func (m *Manager) enqueueReplayResync(
 	// The drain starts whether or not the request entered the FIFO. A full queue is not a silent
 	// case: EnqueueResync has ALREADY delivered ErrFinalizeQueueFull on the reply channel for the
 	// drain to record, so returning here instead left that reply in a buffered channel nobody ever
-	// read -- and with it went the only calls that mark acceptance, render fidelity and retention
-	// for this collection. The render-fidelity scope then waited for a report at a revision no running
-	// stream would ever report again, which pins the GitTarget at Ready=False and, through it,
-	// every WatchRule pointing at it.
+	// read -- and with it went the only calls that settle the snapshot and mark acceptance and
+	// retention for this collection. The collection then waited for a snapshot no running stream
+	// would ever report again, which pins the GitTarget at Ready=False and, through it, every
+	// WatchRule pointing at it.
 	//
 	// The stream.key (GVR + namespace) is threaded to the drain for diagnostics. A refused
 	// Git path acceptance is target-level state, so the drain records GitPathAccepted=False rather
@@ -1648,21 +1679,4 @@ func sleepOrDone(ctx context.Context, d time.Duration) bool {
 	case <-timer.C:
 		return true
 	}
-}
-
-// streamRevisions is the per-collection revision map every consumer of a stream's reports is keyed by.
-// It fills in zeros when no shared render-fidelity gate is wired — the legacy data path, where a
-// zero revision is what the mark functions already treat as "not gated" — so the retention
-// roll-up still tracks exactly the collections the plan selects.
-func streamRevisions(
-	collections []types.CollectionKey, revisions map[types.CollectionKey]uint64,
-) map[types.CollectionKey]uint64 {
-	if revisions != nil {
-		return revisions
-	}
-	out := make(map[types.CollectionKey]uint64, len(collections))
-	for _, collection := range collections {
-		out[collection] = 0
-	}
-	return out
 }

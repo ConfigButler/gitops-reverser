@@ -13,7 +13,7 @@ one object says nothing about the questions another one answers.
 | What is this repository used for? | `kubectl get gitbranch`, and each one's `status.gitTargetCount` | the `GitBranch`es that name the `GitProvider` |
 | Does the source cluster send its audit events? | the `KubeProvider`'s `AuditFactsReceived` | the audit ingress, once a fact arrives on the provider's route |
 | Do my rules select what I meant? | the `WatchRule`'s or `ClusterWatchRule`'s `ResourcesResolved` | rule resolution against the source cluster's discovery |
-| Is this folder accepted, watched and in line with the cluster? | the `GitTarget`'s `GitPathAccepted`, `StreamsRunning` and `RenderMatchesLive`, and `status.placement` | the watch plane and the branch worker, per `GitTarget` |
+| Is this folder accepted, watched and in line with the cluster? | the `GitTarget`'s `GitPathAccepted` and `StreamsRunning`, `Ready` (reason `SnapshotsPending` until every watched collection's first snapshot is in Git), and `status.placement` | the watch plane and the branch worker, per `GitTarget` |
 | Are this folder's writes reaching Git? | the `GitTarget`'s `Ready`: during an outage it is `False` with `Reconciling=True`, saying since when and what failed | the branch worker, for every `GitTarget` on the branch |
 | Did my save land? | the `CommitRequest`'s `Ready` and `Pushed`, and `status.lastCommit` | the branch worker, once the push is accepted |
 | Can the applier be asked at all? | the applier claim's `Configured`, and the `GitTarget`'s `ApplierClaimReady` | the applier claim controller, reading the `Kustomization` or `Application` in its cluster |

@@ -1,15 +1,15 @@
 # Render fidelity: our render is not the orchestrator's
 
-> **design + implementation record** — the token form of this fence (5a), its write gate,
-> condition, and fixture suite shipped on 2026-07-15. The general fence (5b), remote-Git
-> revision detection, and the orchestrator reconcile barrier remain design work.
-> Captured: 2026-07-15; implementation status updated: 2026-07-15.
+> **design + implementation record**: the token form of this fence (5a) and its fixture suite shipped
+> on 2026-07-15, with a per-`GitTarget` write gate and a `RenderMatchesLive` condition. The gate and the
+> condition were removed on 2026-12-13: every write checks its own document, and a refusal is a
+> `GitPathAccepted` refusal (§6b). The general fence (5b) remains design work.
 > Related:
 > [README.md](README.md),
 > [render-root-scoping.md](render-root-scoping.md) — the overlay verification model this generalises,
 > [render-attribution.md](render-attribution.md) §5 — *attribution may be heuristic, verification
 > may not*, and the "shared blind spot" failure,
-> [render-fidelity-scenarios.md](render-fidelity-scenarios.md) — the red-first fixture and gate-state matrix,
+> [render-fidelity-scenarios.md](render-fidelity-scenarios.md) — the red-first fixture matrix,
 > [orchestrator-knowledge-boundary.md](orchestrator-knowledge-boundary.md) — reading the Flux/Argo
 > object; the `TransformedOutOfBand` claim,
 > [gittarget-granularity-and-cross-environment-edits.md](gittarget-granularity-and-cross-environment-edits.md),
@@ -21,30 +21,27 @@ render produces, and every guarantee we make by rendering is only as good as tha
 
 ## Implementation status
 
-The shipped implementation is deliberately the narrow, safe token form (§5a):
+The shipped implementation is the narrow, safe token form (§5a), checked per write:
 
 - `RenderTokenDivergences` walks parsed render values and compares every non-empty `${...}` scalar
   with sanitized live state. It uses the kustomize render for governed documents and the parsed Git
   document for plain manifests; comments and `$(...)` are outside the predicate.
-- A divergence aborts both live-event and scoped-resync writes with
-  `IssueRenderDoesNotMatchLive`. No file is changed or committed by that refused operation.
-- `RenderMatchesLive` is an independent three-state GitTarget condition. Its per-target gate keeps
-  normal writes closed while an epoch is `Unknown` or `False`; scoped resync remains allowed so it can
-  measure the current watch set.
+- Every path that writes an existing document runs it: a live window, a scoped resync (the snapshot a
+  watch sends when it starts), a `configMapGenerator` input, and a subresource field patch (`kubectl
+  scale`), which is checked as the render with its assignments set. A divergence refuses the write with
+  `IssueRenderDoesNotMatchLive`; no file is changed or committed by it.
+- The refusal is `GitPathAccepted=False`, reason `RenderDoesNotMatchLive`, for the collection the write
+  came from, and the next snapshot of that collection that writes cleanly clears it (§6b).
+- When the `GitTarget`'s applier claim observed the Flux `Kustomization` that applies the folder, the
+  dependency graph predicts what its `postBuild.substitute` lands, and a live value equal to the
+  prediction keeps the token ([substitution fence](../../spec/dependency-graph-on-the-write-path.md),
+  step 6).
 - The fixture corpus covers literal CRD/KRO/ConfigMap tokens, comments, `$(...)`, missing live
-  fields, nested lists, and source-versus-render label transforms. The gate, writer, watch, and
-  controller seams have unit coverage.
-- The direct Flux end-to-end fixture applies a real `postBuild.substitute` value, then proves the
-  resulting divergence stalls the GitTarget and preserves the unresolved source token and later live
-  edits.
+  fields, nested lists, and source-versus-render label transforms. The Flux end-to-end spec applies a
+  real `postBuild.substitute` value and proves the folder stalls on the refusal, keeps the unresolved
+  source token and refuses a later live edit of the same object.
 
-Not shipped: a remote-Git revision observer that starts a fresh fidelity epoch after someone changes
-the source, the required retained-intent/orchestrator reconciliation barrier for doing that safely,
-and the general non-token fence (§5b). Until the revision observer exists, a Git repair alone does
-**not** automatically reopen a false gate.
-
-The completed implementation prompt has been folded into this status and the scenario matrix;
-this document is now the only detailed record for the render-matches-live gate.
+Not shipped: the general non-token fence (§5b).
 
 This document names the gap, records a fence that looked obvious and was **wrong** (and why), and
 proposes the fence that is right: **measure our render against the live object, and refuse where
@@ -278,100 +275,31 @@ exception; equality with live is the discriminator.
 
 ### 6b. A GitTarget status you can read *before* you edit
 
-The same measurement, aggregated to the folder and surfaced as a standing **GitTarget condition** —
-`RenderMatchesLive` — answers a more fundamental question than any single write does:
+The folder-level answer, *do we even have a chance of tracking this folder?*, comes from the same
+per-write check, because the first write a watch makes is its snapshot. When a collection's stream
+starts, at the operator's start or when a `WatchRule` selects it, its snapshot is written through the
+check, so a folder whose live objects diverge from a rendered token is refused before anyone edits it:
+`GitPathAccepted=False`, reason `RenderDoesNotMatchLive`, naming the object, file, field and token. A
+refused `GitTarget` is checked again on each reconcile, so the next snapshot of that collection that
+writes cleanly, after a repair in Git or of the live object, clears it.
 
-> **Do we even have a chance of tracking this folder?**
+From 2026-07-15 to 2026-12-13 the same measurement also drove a per-`GitTarget` gate and its own
+condition, `RenderMatchesLive`: while any collection had not replayed clean, every live write of the
+folder was held, and after a divergence every live write was dropped until a forced recheck. It was
+removed because the per-write check already protects every token, and the gate cost more than it
+guarded:
 
-Because if our render does not match what the cluster runs, *nothing* we do on the folder is
-trustworthy — not the mirror, not edit-through, not the refusal decisions themselves — since all of
-them reason from a baseline that is wrong. A per-write refusal tells you *this edit* could not land; a
-`RenderMatchesLive=False` condition tells you *this whole folder* has live values our render did not
-produce (Flux postBuild, an Argo override, a direct live edit, admission mutation, or a divergent
-version), so you learn it **up front, from status, before you waste an edit** — rather than one refusal
-at a time.
+- **It blocked more than the danger.** One diverged token closed the whole folder, objects with no token
+  included.
+- **It held every edit at every start**, for up to 10 minutes per collection, and the hold (release in
+  order, supersede by snapshot, a `Repair` that waits for the release) is where #554's reviews found
+  three ways to lose an edit.
+- **It inferred what can now be read.** The applier claim reads the `Kustomization` that substitutes,
+  and the dependency graph turns its `postBuild` into a prediction; a folder nothing applies has nobody
+  substituting into it.
 
-The current condition carries one representative `(field, token)` in its message; the per-write
-refusal retains the file path as well. Scope reduction and the parsed-field walk are deterministic,
-but the first diverging document in one scope follows API replay order, so the representative is not
-a stable cross-run API. [Git write preflight](../git-write-preflight.md) adds admission
-rejection while retaining target errors for failures discovered after persistence. It introduces
-no `FullyReflected` condition. `RenderMatchesLive` reports whether the modeled render matches
-running values. It is recomputable when the watch manager begins a new epoch; steady-state
-write refusals can close it, but cannot clear it.
-
-This is exactly what the reverted structural check was reaching for and could not have — a folder-level
-*"can we track this?"* verdict. It failed because it tried to answer from the **disk**; the same
-question, answered from the **live object**, is both correct and precisely the up-front signal a user
-wants.
-
-`RenderMatchesLive` is deliberately **separate from `GitPathAccepted`**. The latter remains the
-structure/write-boundary claim (*can we parse and route this path safely?*). Fidelity is a live,
-epoch-scoped claim (*do the currently replayed watch scopes match the local render?*). Conflating them
-would let one clean scoped resync erase either a structural refusal or a still-diverging sibling scope.
-
-#### The folder-gate state machine
-
-The gate is a per-`GitTarget` data-plane state machine. Its unit of evidence is a watch **scope**:
-`(GVR, namespace)`, not only a GVR. In the shipped implementation, a fidelity **epoch** is the
-immutable set of active scopes installed by a target-watch declaration. It does not yet carry a Git
-revision or independently detect source changes. Results from another epoch are stale and discarded.
-
-| Derived condition | Scope evidence for the current epoch | Normal live writes |
-|---|---|---|
-| `Unknown` / `Rechecking` | One or more active scopes are pending. A newly declared target starts here. | Deny |
-| `False` / `RenderDoesNotMatchLive` | At least one completed scope found a rendered token whose live value differs. Expose one representative. | Deny |
-| `True` / `RenderMatchesLive` | Every active scope completed cleanly for the same epoch. | Allow |
-
-The transitions are deliberately strict:
-
-1. The first target-watch declaration, or a replacement whose scope set changes, begins a new epoch.
-   It snapshots the scopes, marks each pending, sets `RenderMatchesLive=Unknown`, and closes normal
-   writes. This is **not** yet tied to every `GitTarget` generation or to an incoming Git revision.
-   Beginning an epoch does not enqueue a separate branch-worker control item; if an already-open window
-   later tries to finalize, the worker sees the closed gate and discards that window rather than
-   committing it.
-2. Each scoped replay runs through the target's branch-worker FIFO. Its resync computes the predicate
-   for that scope and records `Clean` or `Diverged(sample)` **before** it replies and the worker accepts
-   the next queued write for that target. A stale `(epoch, scope)` result is ignored.
-3. The condition is derived from the complete scope map, never from the last result: any `Diverged`
-   result makes it `False`; otherwise any `Pending` result keeps it `Unknown`; only all `Clean` makes it
-   `True`.
-4. A steady-state per-write divergence immediately records `Diverged` for its scope, flips the target
-   `False`, refuses that write, and keeps later normal writes closed. A later clean result from one scope
-   cannot clear it.
-5. A resync is allowed while the gate is `Unknown` or `False`, because it is how a new epoch is
-   measured. It evaluates before writing and commits nothing when it finds divergence. Recovery requires
-   a **new complete epoch** only from `False`; it is never inferred from one unrelated clean scope or a
-   status update.
-
-The condition is target-wide; the denial of live writes is per scope (since #532,
-`RenderFidelityGate.ScopeStatus`). A live edit waits for its own scope only: one active scope that
-cannot finish replaying — for example, because RBAC permanently forbids its GVR — leaves the whole
-target `Unknown` and holds its own edits, while its healthy sibling scopes keep capturing. A write is
-verified against every build it reaches, so an edit of a clean scope cannot change a pending scope's
-render unseen. What closes every scope is a divergence (`False`), a divergence restarted but not yet
-re-measured, and a repository not yet measured since the worker moved to it. A `CommitRequest` still
-waits for the whole target, since an edit of its author may be held for a pending scope. The
-target-watch retry loop retries the same epoch; once access recovers, that scope can report clean
-and reopen the target without a re-declaration. If
-the scope is intentionally unavailable, an operator must repair access or remove/replace the scope.
-This pending-scope case is distinct from `False`: only a fresh complete epoch can clear a recorded
-divergence, and an incoming Git repair does not start one yet.
-
-The missing transition is intentional and visible: the controller does **not** yet observe an incoming
-Git revision, refresh the source, and begin a complete epoch. Therefore a human Git repair cannot by
-itself reopen a false gate. Adding that transition requires the retained-intent ordering barrier in
-[the reconcile trigger options](../push-notification-and-reconcile-trigger.md), so a source refresh cannot
-discard or race an open live-edit window. The enforcement check already belongs in the branch worker,
-not status projection: the worker rejects a `WriteRequest` before it opens a commit window. The
-controller projects the same state as `Ready=False` / `Stalled=True` for `False`, and as
-`Ready=False` / `Reconciling=True` for `Unknown`.
-
-This is deliberately strict. A `GitTarget` claims that a folder can be reverse-GitOps'd — live changes
-captured faithfully back to Git. While the claim is unmeasured or false, the folder is not tracked for
-writes. We can later loosen that to an audit-only mode if there is demand; we cannot undo a parameter we
-silently replaced.
+So a divergence found in one object no longer stops edits of the folder's other objects: they are
+written, which is the point.
 
 ### How it composes with the oracle
 
@@ -383,11 +311,7 @@ not touching — catching the blind spot the oracle cannot.
 
 ## 7. Shipped implementation: where the comparison runs
 
-The blocking decision forces the timing: `RenderMatchesLive` is computed where the operator holds both
-the Git content and the live objects, and **before the affected write** — because the first mirror of a
-diverging folder is the corruption. That path is now implemented.
-
-### The one predicate, computed once, read by both surfaces
+### The one predicate
 
 Everything reduces to a single per-document test:
 
@@ -399,72 +323,25 @@ kustomize never creates or resolves a `${...}` token, so a token in the render o
 input; if the live object holds a *different* value there, our render did not produce it (whatever
 did). Read the **render**, not the source: a transformer can overwrite a token-bearing source field
 (§5a's `labels` case), and a `patches:` block can inject a token the source never had — the render is
-what the cluster actually gets. The per-write refusal (§6a) is this predicate on the one document a
-write touches; the folder condition (§6b) is the same predicate ORed across the folder. Build it once
-and read it twice.
+what the cluster actually gets.
 
-It is the **token** form (5a) we block on, not the general render≠live form (5b), and that is a
-*requirement* of blocking rather than a shortcut: 5b would flag an HPA that scaled a Deployment, and
-blocking a folder for ordinary runtime drift would refuse to track a folder that is perfectly fine. A
-`${...}` token — which kustomize provably never produces and an HPA never introduces — has no such
-false positive. 5b, and the `managedFields` discriminator it needs, is the follow-on (§8).
+It is the **token** form (5a), not the general render≠live form (5b), and that is a *requirement* of
+refusing rather than a shortcut: 5b would flag an HPA that scaled a Deployment. A `${...}` token —
+which kustomize provably never produces and an HPA never introduces — has no such false positive. 5b,
+and the `managedFields` discriminator it needs, is the follow-on (§8).
 
 ### Where it runs
 
-**(A) Fold it into the reconcile that runs on acceptance — shipped.** When a folder is accepted, the
-watch manager first starts the fidelity epoch, then each watch opens with `SendInitialEvents` and enqueues
-a scoped **mark-and-sweep resync ahead of any live event** (the `replaying` barrier;
-[`target_watch.go`](../../../internal/watch/target_watch.go),
-[`resync_flush.go`](../../../internal/git/resync_flush.go)). That resync already scans the whole
-subtree *and* replays the live objects — the one moment both halves are in hand and nothing has been
-written. The predicate runs as a **resync write precondition**, beside the write-boundary ones: render the roots
-(already done for the oracle), walk each rendered object against its live counterpart for a token
-divergence, and record the scope result in the epoch. A diverging scope aborts that resync's writes and
-sets the aggregate condition `False`; a clean scope merely advances the epoch toward `True`. The gate
-being `Unknown` before the first scope result is what prevents an early live event from opening a write
-window. *Cost:* one field-walk on top of a render we already do — milliseconds.
-
-**(B) A distinct live-aware acceptance layer.** Keep structure-only `Accept` as it is (fast, no
-cluster), and add a *second* gate — `AcceptRenderMatchesLive(store, liveObjects)` — that runs at the same
-resync moment but is named and tested as its own function. Behaviourally this is (A); the difference is
-packaging. Worth it only if the seam buys clarity: structure-only acceptance answers *"can we parse
-and route this?"*, the fidelity gate answers *"does our render match reality?"*, and separate pure
-functions keep each independently testable.
-
-**(C) Derive the folder verdict purely from per-write refusals.** Don't compute a folder pass at all —
-refuse each diverging write (§6a) and flip `RenderMatchesLive=False` the first time one is refused for
-this reason. Simplest, and it keeps 6a and 6b in one code path — but it makes the folder *"assumed to
-match until proven otherwise, one write at a time"*, so a user only learns it is untrackable **after**
-attempting an edit. That is exactly the up-front property 6b exists to give, so (C) delivers 6a and
-loses the point of 6b.
-
-**(A) is shipped.** It is where the reads already happen, it runs before any write — so it both sets
-the verdict and prevents the corruption in one step — and it produces the up-front folder answer. (B)
-is (A) with a cleaner seam, a reasonable refinement. (C) is the fallback that keeps only the per-write
-half. Whichever computes the folder pass, the steady-state per-write check (§6a) still runs between
-resyncs, so a folder that starts diverging later (postBuild added after adoption) flips the
-condition the moment the first such write is refused — 6a keeps 6b current.
-
-### How it blocks, and how it clears
-
-The state machine in §6b is the blocking mechanism: an initial or refreshed epoch closes normal writes
-until every active `(GVR, namespace)` scope is clean, and a divergence keeps them closed. `GitPathAccepted`
-is the independent structural gate; `RenderMatchesLive` is the live-fidelity gate. Both must be `True`
-before the folder is writable.
-
-It is recomputable only when a complete fresh epoch begins. Today that happens when target watches are
-installed or their scope set is replaced. Removing postBuild configuration or changing the source in Git
-does **not** yet start that epoch automatically, so it does not automatically reopen writes. The planned
-remote-revision transition must refresh safely behind the barrier in
-[the reconcile trigger options](../push-notification-and-reconcile-trigger.md);
-once that exists, a full clean replay can reopen the gate without manual acknowledgement.
-
----
+In the write plan, on the document a write touches (`projectThroughKustomize` in
+[`plan_flush.go`](../../../internal/git/plan_flush.go); `fenceFieldPatchTokens` for a field patch; the
+generator write for a `configMapGenerator` input). A watch's snapshot is a write like any other, so the
+check runs at a collection's start, before any live event of it, and on every live write after. *Cost:*
+one field-walk on top of a render we already do.
 
 ## 8. Open questions
 
-- **5a is the gate we build; 5b is deferred** (decided). The token form (5a) is what
-  `RenderMatchesLive` blocks on — precise, cheap, and free of the runtime-drift false positive. The
+- **5a is the fence we build; 5b is deferred** (decided). The token form (5a) is what a write is
+  refused on — precise, cheap, and free of the runtime-drift false positive. The
   general render-vs-live form (5b) is the complete answer (it also catches Argo overrides and version
   skew) but must wait on the drift discriminator below before it is safe to block on.
 - **The runtime-drift discriminator.** Can we separate "an HPA changed replicas" from "postBuild

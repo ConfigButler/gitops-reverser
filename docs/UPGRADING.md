@@ -7,6 +7,29 @@ guidance that the changelog's breaking-change entries link to.
 We are pre-1.0, so breaking changes bump the **minor** version (release-please is configured with
 `bump-minor-pre-major`) rather than the major. Read the relevant entry before upgrading across it.
 
+## `RenderMatchesLive` is gone; a write over a `${...}` token is refused like any other
+
+A `GitTarget` has no `RenderMatchesLive` condition, and `kubectl get gittarget -o wide` no column for
+it. A write that would put a live value where the folder holds a `${...}` token the live object does not
+match is refused, as before. It now shows as `GitPathAccepted=False` with reason
+`RenderDoesNotMatchLive`, and `Ready=False`, `Stalled=True` with the same reason. The message names the
+object, the file, the token and the field. It clears like every other refusal: the next snapshot of that
+collection that writes cleanly clears it. A refused `GitTarget` is checked again on each reconcile, and
+the `reconcile.configbutler.ai/requestedAt` annotation asks for a check at once.
+
+Only the refused write is left out. Edits of other objects in the folder are written; they used to be
+dropped until a recheck measured the whole folder clean. A live edit made while the operator starts, or
+while a collection lists, is written as it arrives, where it used to be held until its collection had
+replayed.
+
+`Ready` still waits for every watched collection's first snapshot to reach Git, with reason
+`SnapshotsPending` and a message that names the collections; the reason was `Rechecking`. Read `Ready`
+where you waited for `RenderMatchesLive=True`.
+
+`git_writes_dropped_total` has no `render_fidelity_pending` or `render_fidelity_diverged` series. A
+refused live write is counted in `git_commit_failures_total{reason="refused"}`. A `CommitRequest` no
+longer fails because render fidelity was not established.
+
 ## Applying a folder back requires audit, and the applier's writes are told by it
 
 A folder whose `GitTarget` names an applier claim is applied back only when the `GitTarget`'s source

@@ -618,7 +618,7 @@ the default output one place to the right and then sends the reader somewhere el
 This is deliberately narrower than "drop any column whose state is already legible from `Ready`'s
 reason", which sounds like the same rule and is not. Because the trio takes its reason from the
 worst-ranked gate, that wider test would condemn nearly every domain column we have: a stalled
-`GitPathAccepted` or `RenderMatchesLive` also surfaces as `Ready`'s reason. The difference is that
+`GitPathAccepted` or `StreamsRunning` also surfaces as `Ready`'s reason. The difference is that
 those report **this** object's own work, so a column showing one of them `True` beside `Ready=False`
 tells an operator which gates are fine, which no reason can. A projection has no such content: it is
 a pointer, and `Ready` already carries the pointer.

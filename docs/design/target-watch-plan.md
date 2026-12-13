@@ -409,22 +409,21 @@ result, and a removed collection leaves the target's readiness reduction.
 The readiness store may use an internal revision to ignore a late report, but
 that revision stays an implementation detail of the store. It is not a second
 watch protocol and it does not travel through queued work. That is what
-`RenderFidelityGate` keeps: one revision per scope, issued when the collection's
-stream starts and carried by that stream alone, so a retired stream's tail is
-stale by construction.
+the watch set keeps (`targetWatchSet.issueRevisions`): one revision per
+collection, issued when the collection's stream starts and carried by that
+stream alone, so a retired stream's tail is stale by construction.
 
-An unrelated plan change must not clear a divergence. A target held open by a
-render-fidelity divergence stays held, because adding a WatchRule is no evidence
-that the divergence was resolved. Only a successful replay of the divergent
-collection clears it.
+An unrelated plan change must not clear a refusal. A target refused for one
+collection stays refused, because adding a WatchRule is no evidence that the
+refusal was resolved. Only a clean snapshot of the refused collection clears it.
 
-The gate used to key this on a single per-target epoch that every declaration
-bumped, which was coherent only while every declaration restarted every stream.
-Applying the plan per collection breaks it in both directions at once: a kept
-collection would sit pending under an epoch it never replayed for, holding the
-target Unknown and closing its writes forever, and an unrelated edit would clear
-a divergence nothing had re-measured. The revision had to become per scope
-before the diff could be applied at all.
+The render-fidelity gate (removed since) first keyed this on a single per-target
+epoch that every declaration bumped, which was coherent only while every
+declaration restarted every stream. Applying the plan per collection breaks it in
+both directions at once: a kept collection would sit pending under an epoch it
+never replayed for, holding the target Unknown and closing its writes forever,
+and an unrelated edit would clear a divergence nothing had re-measured. The
+revision had to become per scope before the diff could be applied at all.
 
 Retention rides the same revisions, because it used that epoch for scope
 eviction. The roll-up is keyed by collection, so the plan installs its selected
@@ -432,23 +431,15 @@ collections and their revisions, and a count is accepted only for a collection
 the plan holds, at the revision it holds. A collection that leaves takes its
 count with it; a collection that is kept keeps the count nothing re-measured.
 
-### The one divergence that belongs to no collection
+### A live write's refusal names the event it refused
 
-A divergence a live WRITE discovers is target-level, and it cannot be filed under
-a collection. Two facts settle that, and both were checked rather than assumed:
-
-- a commit window batches events from several collections of one GitTarget, so the
-  refused flush is not one collection's work;
-- the refusal names Git **paths**, and resolving a path back to a type needs the
-  GVK-to-GVR mapping this plan deliberately stopped depending on (see "What this
-  deletes from the plan").
-
-So the gate holds it beside the scopes rather than inside one, and only a plan
-that restarts every scope clears it: a forced recheck, or a target starting from
-nothing. That is stricter than `GitPathAccepted`, which any one successful resync
-clears, and the asymmetry is deliberate. Acceptance is a property of the subtree
-that any successful flush re-proves. Fidelity is per-collection evidence, and one
-collection's clean replay says nothing about a token another collection writes.
+A commit window batches events from several collections of one GitTarget, and a
+refusal names Git **paths**, which resolve back to a type only through the
+GVK-to-GVR mapping this plan stopped depending on. So a refused window is filed
+under the collection of the event the write plan was applying when it refused
+(`eventRefusedError`), not under a path. A clean snapshot of that collection
+clears it, and one of another collection does not: one collection's clean
+snapshot says nothing about a token another collection writes.
 
 ## Where this stands, and what to merge
 
@@ -472,7 +463,7 @@ collection and `keep` touches nothing. Readiness follows: a kept collection
 holds the result its own replay produced. Cancellation is prompt at the
 producer: a canceled stream stops enqueuing before routing a live event and
 before enqueueing a replay snapshot it can no longer report on. The
-render-fidelity revision and the retention roll-up moved with it, for the
+stream revision and the retention roll-up moved with it, for the
 reasons under "Readiness".
 
 Two mechanisms went with the wholesale replacement they existed for: the
@@ -519,11 +510,8 @@ it.
 
 ### What this left behind
 
-Two small follow-ups, recorded so they are fixed rather than discovered:
+A small follow-up, recorded so it is fixed rather than discovered:
 
-- `streamRevisions` fills in zero revisions when no shared fidelity gate is
-  wired. That path exists only because the gate can be absent in test wiring, and
-  it is a fork in the code that a required gate would delete.
 - The retention roll-up now drops a count for a collection its plan has not
   installed yet. That is the correct fence, but it is an ordering requirement a
   caller can trip, where eviction by epoch could not be got wrong.
@@ -569,8 +557,8 @@ intent is removed only under the mode the open decision names. Auxiliary and
 retained files inside an accepted folder are never touched. A sweep run twice
 with no cluster change is a no-op the second time.
 
-**Render fidelity**, covered in `internal/git/render_fidelity_gate_test.go`. A
-diverged collection stays diverged across an unrelated plan change, and writes
-do not reopen. The diverged collection reporting clean reopens writes, once. A
-divergence a live write found is cleared only by a plan that restarts every
-scope.
+**Refusals and revisions**, covered in `internal/watch/git_path_acceptance_test.go`.
+A refused collection stays refused across an unrelated plan change; a clean
+snapshot of another collection does not clear it, and one of the refused
+collection does. A kept collection keeps its stream revision, and a restarted
+one gets a fresh one.

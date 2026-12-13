@@ -9,7 +9,7 @@
 
 ## Why this matters
 
-The render-fidelity fence ([`RenderMatchesLive`](../design/support-boundary/render-fidelity.md)) uses a
+The [render-fidelity fence](../design/support-boundary/render-fidelity.md) uses a
 `${...}` token as the lever to spot a value **our render did not produce**. Two facts make it reliable:
 
 - kustomize can neither create nor resolve a `${...}` token (facts 1–2 below), so any `${...}` left in

@@ -482,9 +482,9 @@ spec:
 
 			// A running stream is not a finished first resync: the ConfigMaps already in the namespace
 			// are committed by that resync, after StreamsRunning, and a base taken before it lands
-			// counts its commit as the folder's. RenderMatchesLive is True once every watched type has
-			// resynced; the branch head is then read once it has stopped moving.
-			verifyResourceCondition("gittarget", gitTargetName, testNs, "RenderMatchesLive", "True", "", "", "150s")
+			// counts its commit as the folder's. Ready waits for every watched collection's first
+			// snapshot; the branch head is then read once it has stopped moving.
+			verifyResourceCondition("gittarget", gitTargetName, testNs, "Ready", "True", "", "", "150s")
 			baseSHA := settledRemoteHead(repo.CheckoutDir)
 
 			folder := renderFixtureFolder(fixtureRoot, map[string]string{"__E2E_GITTARGET__": gitTargetName})

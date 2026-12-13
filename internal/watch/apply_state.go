@@ -44,6 +44,33 @@ func (m *Manager) InitialSnapshotsSettled(gitDest types.ResourceReference) bool 
 	return len(collections) > 0 && m.snapshotsSettled(gitDest, collections)
 }
 
+// UnsettledSnapshots is the collections the GitTarget's current plan watches that have no settled
+// snapshot yet, in a stable order: their first snapshot since the stream started, or since the branch
+// worker was replaced (RestartInitialSnapshots), has not been applied, refused or failed. The GitTarget
+// is not Ready while any is, since what it mirrors is not in Git yet. A GitTarget with no plan, or a
+// plan of no collections, has none.
+func (m *Manager) UnsettledSnapshots(gitDest types.ResourceReference) []types.CollectionKey {
+	table, ok := m.watchedTypeTableForGitDest(gitDest)
+	if !ok {
+		return nil
+	}
+	collections := collectionsForWatchKeys(targetWatchKeys(table))
+	m.snapshotsMu.Lock()
+	defer m.snapshotsMu.Unlock()
+	var settled map[types.CollectionKey]bool
+	if record := m.settledSnapshots[gitDest.Key()]; record != nil {
+		settled = record.settled
+	}
+	var unsettled []types.CollectionKey
+	for _, collection := range collections {
+		if !settled[collection] {
+			unsettled = append(unsettled, collection)
+		}
+	}
+	sortCollections(unsettled)
+	return unsettled
+}
+
 // snapshotRecord is one GitTarget's settled snapshots, under the generation they were settled for.
 type snapshotRecord struct {
 	generation uint64
@@ -76,17 +103,28 @@ func (m *Manager) snapshotRecordLocked(gitDest types.ResourceReference) *snapsho
 // markSnapshotSettled records that a snapshot of the collection settled: a later one of it is no
 // longer initial (git.ResyncRequest.Initial). A snapshot enqueued under another generation settles
 // nothing: it was taken for a record that was restarted (RestartInitialSnapshots) or forgotten since,
-// and answered by a worker that may be gone.
+// and answered by a worker that may be gone. The first settle of a collection asks for a reconcile of
+// the GitTarget, whose Ready waits for it (UnsettledSnapshots).
 func (m *Manager) markSnapshotSettled(
 	gitDest types.ResourceReference, collection types.CollectionKey, generation uint64,
 ) {
+	if m.settleSnapshot(gitDest, collection, generation) {
+		m.enqueueGitTargetReconcile(gitDest)
+	}
+}
+
+// settleSnapshot records the settle, and reports whether the collection had none under the generation.
+func (m *Manager) settleSnapshot(
+	gitDest types.ResourceReference, collection types.CollectionKey, generation uint64,
+) bool {
 	m.snapshotsMu.Lock()
 	defer m.snapshotsMu.Unlock()
 	record := m.settledSnapshots[gitDest.Key()]
-	if record == nil || record.generation != generation {
-		return
+	if record == nil || record.generation != generation || record.settled[collection] {
+		return false
 	}
 	record.settled[collection] = true
+	return true
 }
 
 // snapshotsSettled reports whether a snapshot of every one of the collections settled.

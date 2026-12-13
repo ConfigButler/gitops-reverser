@@ -87,7 +87,7 @@ What steps 5–7 need to know, and what is still open from the build in #554:
   startup converge waits for the initial snapshots, so edits made while the operator was down are
   safe; this case is the narrow one in between, and step 7 closes it.
 - **Which edits an apply holds is the worker's own knowledge at the send**: every open edit not
-  waiting in a commit window, the render-fidelity hold or an unpushed write. Step 6 can replace it with
+  waiting in a commit window or an unpushed write. Step 6 can replace it with
   commit ancestry over the recorded history. Step 5 must keep the hold's promise that nothing of the
   worker's reaches the branch during an apply when it rebuilds the graph for a structural commit.
 - **Step 1 became an e2e check.** The shadow check was not built. The kcp corner gives Flux an

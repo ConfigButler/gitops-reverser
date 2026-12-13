@@ -105,7 +105,6 @@ func TestEnqueueScopedResync_ReportsMissingWorker(t *testing.T) {
 		types.CollectionKey{},
 		replaySnapshot{},
 		"12",
-		0,
 	)
 
 	require.Error(t, err)
@@ -138,7 +137,6 @@ func TestEnqueueScopedResync_ReportsGoneGitTargetAsTerminal(t *testing.T) {
 		types.CollectionKey{},
 		replaySnapshot{},
 		"12",
-		0,
 	)
 
 	require.Error(t, err)
@@ -577,9 +575,9 @@ func TestWithdrawCommitRequest_ADeletedGitTargetsWorkerStillAnswers(t *testing.T
 // started even when the request never entered the FIFO.
 //
 // enqueueReplayResync used to return on !enqueued BEFORE starting the drain, leaving that reply in
-// a buffered channel nobody read. With it went the only calls that mark acceptance, render
-// fidelity and retention for the collection, so the render-fidelity scope waited for a report at a revision
-// no running stream would ever report again — which pins the GitTarget at Ready=False and, through
+// a buffered channel nobody read. With it went the only calls that settle the snapshot and mark
+// acceptance and retention for the collection, so the collection waited for a snapshot no running
+// stream would ever report again — which pins the GitTarget at Ready=False and, through
 // GitTargetReady, every WatchRule pointing at it.
 //
 // The drain must consume the result rather than block on it. Nothing was written, so it also must

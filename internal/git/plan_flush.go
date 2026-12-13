@@ -158,7 +158,7 @@ func (w *BranchWorker) planBatch(
 	for i, event := range events {
 		batch.beginEvent()
 		if err := batch.applyEvent(ctx, event); err != nil {
-			return plannedBatch{}, err
+			return plannedBatch{}, &eventRefusedError{err: err, collection: event.SourceCollection}
 		}
 		changedBy[i] = batch.eventChanged()
 	}
@@ -1115,6 +1115,13 @@ func (wb *writeBatch) applyFieldPatch(ctx context.Context, event Event) error {
 		// An earlier event in this batch already removed the document; nothing to patch.
 		return nil
 	}
+	assignments, err := wb.fenceFieldPatchTokens(filePath, id, buf.current, idx, dm, assignments)
+	if err != nil {
+		return err
+	}
+	if len(assignments) == 0 {
+		return nil
+	}
 
 	res, diags := manifestedit.PatchFields(
 		buf.current, idx, id, assignments, manifestedit.EditOptions{},
@@ -1136,6 +1143,107 @@ func (wb *writeBatch) applyFieldPatch(ctx context.Context, event Event) error {
 		logManifestDiagnostics(ctx, diags)
 	}
 	return nil
+}
+
+// fenceFieldPatchTokens checks a field patch against the ${...} tokens the document renders, as
+// projectThroughKustomize checks a whole object: an assignment over a rendered token refuses the write,
+// unless the deployer that applies the document substitutes the token into exactly the assigned value.
+// Such an assignment is the substitution, not an edit, and is left out, so the token stays. A field patch
+// carries only its assignments, so the live object is taken to be the render with them set.
+func (wb *writeBatch) fenceFieldPatchTokens(
+	filePath string,
+	id manifestedit.Identity,
+	content []byte,
+	idx int,
+	dm *manifestanalyzer.DocumentModel,
+	assignments []manifestedit.FieldAssignment,
+) ([]manifestedit.FieldAssignment, error) {
+	gitRaw, parsed := gitDocRawObject(content, idx)
+	if !parsed {
+		return assignments, nil
+	}
+	rendered := gitRaw
+	if dm != nil && dm.Rendered != nil {
+		rendered = dm.Rendered.Object
+	}
+	live, ok := copyJSONValue(rendered).(map[string]interface{})
+	if !ok {
+		return assignments, nil
+	}
+	for _, a := range assignments {
+		setPath(live, a.Path, a.Value)
+	}
+	divergences := manifestanalyzer.RenderTokenDivergences(rendered, live)
+	if len(divergences) == 0 {
+		return assignments, nil
+	}
+	predicted, deployer := wb.substitutionPrediction(filePath, gitRaw, idx)
+	if predicted != nil {
+		divergences = manifestanalyzer.RenderTokenDivergencesPredicted(rendered, live, predicted)
+	}
+	if len(divergences) > 0 {
+		return nil, renderFidelityRefusal(filePath, id,
+			&renderFidelityRefusedError{Divergences: divergences, Deployer: deployer})
+	}
+	kept := make([]manifestedit.FieldAssignment, 0, len(assignments))
+	for _, a := range assignments {
+		if value, found := pathValue(rendered, a.Path); found && manifestanalyzer.HoldsRenderToken(value) {
+			continue
+		}
+		kept = append(kept, a)
+	}
+	return kept, nil
+}
+
+// copyJSONValue copies a parsed YAML or JSON value: maps and lists are copied, scalars shared.
+func copyJSONValue(v interface{}) interface{} {
+	switch v := v.(type) {
+	case map[string]interface{}:
+		out := make(map[string]interface{}, len(v))
+		for key, value := range v {
+			out[key] = copyJSONValue(value)
+		}
+		return out
+	case []interface{}:
+		out := make([]interface{}, len(v))
+		for i, value := range v {
+			out[i] = copyJSONValue(value)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+// setPath sets value at path in obj, making the maps along it.
+func setPath(obj map[string]interface{}, path []string, value interface{}) {
+	for i, key := range path {
+		if i == len(path)-1 {
+			obj[key] = value
+			return
+		}
+		next, ok := obj[key].(map[string]interface{})
+		if !ok {
+			next = map[string]interface{}{}
+			obj[key] = next
+		}
+		obj = next
+	}
+}
+
+// pathValue reads the value at path in obj.
+func pathValue(obj map[string]interface{}, path []string) (interface{}, bool) {
+	var current interface{} = obj
+	for _, key := range path {
+		m, ok := current.(map[string]interface{})
+		if !ok {
+			return nil, false
+		}
+		if current, ok = m[key]; !ok {
+			return nil, false
+		}
+	}
+	return current, true
 }
 
 // routeGovernedFieldAssignments diverts a spec.replicas assignment whose value a

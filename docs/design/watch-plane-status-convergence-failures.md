@@ -52,7 +52,7 @@ watchrule "srcns-wildcard-rule" condition Ready: status="False"
 ```
 
 That is not a stream reason. A stream failure reads `0/1 streams running (configmaps)`. This
-string is produced by [`reduceRenderFidelity`](../../internal/git/render_fidelity_gate.go), and it
+string was produced by `reduceRenderFidelity` in the render-fidelity gate (removed since), and it
 reaches the WatchRule because `Ready` gates on `GitTargetReady` as an independent prerequisite —
 see [`ruleReadiness`](../../internal/controller/stream_status.go), fed from the GitTarget's own
 published Ready by [`gitTargetReadyCondition`](../../internal/controller/gittarget_dependency_status.go).

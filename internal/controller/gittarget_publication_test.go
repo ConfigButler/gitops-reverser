@@ -27,7 +27,6 @@ func convergedObservation() dataPlaneObservation {
 	return dataPlaneObservation{axes: gitTargetAxes{
 		Streams: conditionValue{Status: metav1.ConditionTrue},
 		GitPath: conditionValue{Status: metav1.ConditionTrue},
-		Render:  conditionValue{Status: metav1.ConditionTrue},
 	}}
 }
 

@@ -360,12 +360,11 @@ Keep three distinct outcomes:
 | Cannot assess | Required context is unavailable, incomplete, unsupported by preflight, or too costly to evaluate within its budget. |
 
 `Cannot assess` is the common case, not the exceptional one, and the design has to treat it that
-way. A target whose render-vs-live epoch has not reported yet is already closed to live writes by
-the [`RenderFidelityGate`][fidelity-gate] (`Unknown` until every scope reports clean, which is the
-state at startup and after every watch-plan change). Preflight cannot assess such a target, and
-under a fail-closed reading that ordinary, self-healing condition would have denied every covered
-edit in the cluster until the scopes reported. Folding it to a warning is what makes the feature
-survivable in a real cluster.
+way. A target whose collections have not had their first snapshot written yet, which is the state at
+startup and after every watch-plan change, has no folder state to judge an edit against. Preflight
+cannot assess such a target, and under a fail-closed reading that ordinary, self-healing condition
+would have denied every covered edit in the cluster until the snapshots landed. Folding it to a
+warning is what makes the feature survivable in a real cluster.
 
 ### Rendering three outcomes onto a two-valued API
 
@@ -871,7 +870,6 @@ point where an author can most easily respond.
 [shape-readme]: ../../test/fixtures/layout-corpus/shapes/README.md
 [shape8]: ../../test/fixtures/layout-corpus/shapes/8-base-owned-field-edit/README.md
 [flush-planning]: ../../internal/git/plan_flush.go
-[fidelity-gate]: ../../internal/git/render_fidelity_gate.go
 [render-precondition]: ../../internal/git/plan_flush.go
 [validate-all-config]: ../../config/webhook/validating-webhook.yaml
 [replica-guard]: ../../charts/gitops-reverser/templates/validate-replica-count.yaml

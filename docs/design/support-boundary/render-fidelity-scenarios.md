@@ -5,8 +5,7 @@
 > layout corpus: the layout corpus has repository bytes but no corresponding live
 > objects, while fidelity is a render-**vs-live** claim.
 
-The predicate fixtures and state-machine tests below are implemented. This document keeps the
-remaining worker-sequencing and Flux end-to-end cases as follow-up acceptance criteria. A hand-written
+The predicate fixtures, the writer tests and the Flux end-to-end spec below are implemented. A hand-written
 unit test that constructs only the happy path is not an adequate substitute: the two regressions this
 fence exists to prevent are both plausible-looking shortcuts.
 
@@ -28,7 +27,7 @@ test owns:
 
 ```yaml
 condition: "True" # or "False"
-reason: "RenderMatchesLive" # or "RenderDoesNotMatchLive"
+reason: "Succeeded" # or "RenderDoesNotMatchLive"
 divergences:
   - file: deployment.yaml
     field: spec.template.spec.containers[app].env[REGION].value
@@ -65,79 +64,39 @@ The two label cases use constructs supported today. They must not be postponed b
 the later `patches:` work: a patch that injects a token is a useful future extension,
 but labels already prove the same render-not-source property.
 
-## 3. Folder-gate state tests
+## 3. Writer tests
 
-The condition must be tested separately from manifest rendering. Give the state machine
-a small, pure API and table-drive the following trace. A scope is `(GVR, namespace)`;
-the example uses `deployments.apps/default` and `configmaps/default`.
+There is no folder gate (removed on 2026-12-13, [render-fidelity.md §6b](render-fidelity.md)): every
+write checks its own document, so the tests are of the write paths.
 
-| Step | Event | Expected condition | Writes allowed? |
-|---:|---|---|---|
-| 1 | Begin epoch `E1` with both scopes pending | `Unknown/Rechecking` | No |
-| 2 | Deployment scope reports clean | `Unknown/Rechecking` | No |
-| 3 | ConfigMap scope reports clean | `True/RenderMatchesLive` | Yes |
-| 4 | Begin `E2` after a target-watch replacement; an existing window is discarded if it later finalizes while the gate is closed | `Unknown/Rechecking` | No |
-| 5 | Deployment scope reports a `${REGION}` divergence | `False/RenderDoesNotMatchLive` | No |
-| 6 | ConfigMap scope reports clean | Still `False` | No |
-| 7 | A normal live write arrives | Still `False`; no window/commit | No |
-| 8 | Stale clean result from `E1` arrives | Ignored; still `False` | No |
-| 9 | Begin `E3` through an explicit fresh watch epoch; both scopes report clean | `True/RenderMatchesLive` | Yes |
-| 10 | A steady-state write finds a divergence | Immediately `False` with a sample | No |
+- A live write and a scoped-resync write are refused alike, without changing the worktree
+  (`TestRenderFidelityRefusal_BlocksLiveAndResyncWrites`).
+- A field patch over a token is refused, one beside a token is written, and one the claimed
+  `Kustomization`'s substitution explains keeps the token (`TestSubstitutionFence_AFieldPatch*`).
+- A live value the claimed `Kustomization` substitutes keeps the token, in a plain folder and under a
+  kustomization; a value it does not, or one from `substituteFrom`, is refused by name
+  (`TestSubstitutionFence_*`).
+- A generator input that holds a token is refused like a document (`generator_write_test.go`).
+- A token refusal is published as `GitPathAccepted=False`, reason `RenderDoesNotMatchLive`, for its
+  collection, and only a clean resync of that collection clears it
+  (`TestReportGitPathRefusal_ATokenRefusalIsAGitPathRefusal`).
 
-The shipped tests cover this trace, including the zero-scope case. Once structural acceptance has passed, a target with
-no active watch scopes is `True` by vacuous comparison; it cannot receive a normal live
-write. This avoids leaving an otherwise idle target permanently `Unknown`.
+## 4. End-to-end proof
 
-The test names should make the safety contract obvious:
-
-```text
-TestRenderFidelityGate_RequiresEveryScopeInEpoch
-TestRenderFidelityGate_IgnoresStaleEpochResult
-TestRenderFidelityGate_PerWriteDivergenceClosesTarget
-TestRenderFidelityGate_FullFreshEpochReopensAfterGitRepair
-```
-
-## 4. Writer and watch integration tests
-
-The shipped writer test proves that the same refusal blocks both a live write and a scoped-resync
-write without changing the worktree. The following ordered worker trace remains to be added:
-
-1. Initial scoped resync finds `plain-postbuild-token` and creates **no** Git commit.
-2. The worker records `RenderMatchesLive=False` before it processes the next queued
-   event for that target.
-3. A clean-resource event queued behind the refusal cannot open a write window or
-   change a file.
-4. An already-open, uncommitted window is discarded if it later finalizes while a fresh epoch has the
-   gate closed; the resync must not commit it before measuring the new epoch.
-5. After a future remote-Git revision detector has safely started a fresh epoch, a complete replay of
-   the refreshed worktree reopens writes only after every scope passes.
-
-At the watch-manager layer, pin that a clean scoped resync does not overwrite another
-scope's failed result. The existing `GitPathAccepted` tests are not enough: fidelity is
-a separate condition and its result is a reduction over the epoch map, not the last
-resync reply.
-
-## 5. End-to-end proof
-
-The dedicated fixture at `test/e2e/fixtures/render-fidelity/` is implemented and runs in the
-regular `manager` E2E shard, outside the opt-in bi-directional corner. It uses a real Flux
-`Kustomization`: the repository Deployment contains `${REGION}`, while
-`postBuild.substitute` resolves it to `us-east` in the live object. Do not reuse a
+The dedicated fixture at `test/e2e/fixtures/render-fidelity/` runs in the regular `manager` E2E shard,
+outside the opt-in bi-directional corner. It uses a real Flux `Kustomization`: the repository
+Deployment contains `${REGION}`, while `postBuild.substitute` resolves it to `us-east` in the live
+object. The `GitTarget` names no applier claim, so nothing predicts the substitution. Do not reuse a
 render-root-scoping fixture: this fixture owns the render-vs-live pair directly.
 
 The e2e assertions are:
 
-1. The GitTarget reaches `RenderMatchesLive=False` with reason
+1. The Deployments' snapshot is refused: the `GitTarget` reaches `GitPathAccepted=False` with reason
    `RenderDoesNotMatchLive`, `Ready=False`, and `Stalled=True`.
 2. The Git file still contains `${REGION}` and no reverse-GitOps commit was created.
-3. A subsequent live edit to an otherwise clean object is not mirrored while the gate
-   remains false.
-4. **Future:** after a remote-Git revision detector refreshes a Git repair, a complete replay flips the
-   condition to `True` and normal writes resume.
+3. A later live edit of the same object is refused too.
+4. After the folder is repaired in Git and a recheck is requested, the snapshot writes cleanly,
+   `GitPathAccepted=True`, and the live state and a later edit reach Git.
 5. The existing CRD-lifecycle e2e remains green: its literal `${var:=default}` schema
-   description must never fail the condition.
-
-The shipped gate is protected by synthetic predicate, writer, state, watch, controller, and direct
-Flux end-to-end coverage. The test proves the actual external `postBuild` context rather than a
-hand-constructed live object; recovery is deliberately not claimed until the revision detector exists.
-The CRD lifecycle spec remains the regression guard against reviving the rejected structural check.
+   description must never be refused. It is the regression guard against reviving the rejected
+   structural check.
