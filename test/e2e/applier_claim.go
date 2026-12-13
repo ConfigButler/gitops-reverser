@@ -164,6 +164,26 @@ func kustomizationSuspended(g Gomega, name string) bool {
 	return strings.TrimSpace(out) == "true"
 }
 
+// expectKustomizationHeld waits until a FluxClaim holds its flux-system Kustomization at rest:
+// InControl=True with reason Suspended, and spec.suspend true, both in the same poll. A single read
+// right after InControl turns True is racy: the branch worker may ask an apply at once (the
+// converge when a GitTarget names the applier claim again, or a pending ForeignCommit's retry), and
+// that apply resumes the Kustomization until it ends.
+func expectKustomizationHeld(namespace, claimName, kustomizationName string) {
+	GinkgoHelper()
+	const wait, poll = 2 * time.Minute, 2 * time.Second
+	By(fmt.Sprintf("waiting until FluxClaim %q holds Kustomization %q suspended", claimName, kustomizationName))
+	Eventually(func(g Gomega) {
+		out, err := kubectlRunInNamespace(namespace, "get", fluxClaimResource, claimName, "-o",
+			`jsonpath={.status.conditions[?(@.type=="InControl")].status}/`+
+				`{.status.conditions[?(@.type=="InControl")].reason}`)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(strings.TrimSpace(out)).To(Equal("True/Suspended"), "FluxClaim InControl status/reason")
+		g.Expect(kustomizationSuspended(g, kustomizationName)).To(BeTrue(),
+			"the applier claim holds its Kustomization once no apply runs")
+	}, wait, poll).Should(Succeed())
+}
+
 // kustomizationManagers lists the field managers of a flux-system Kustomization's managedFields.
 func kustomizationManagers(g Gomega, name string) string {
 	out, err := kubectlRunInNamespace("flux-system", "get", "kustomization", name, "-o",

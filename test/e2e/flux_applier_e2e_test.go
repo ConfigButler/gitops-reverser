@@ -156,8 +156,7 @@ var _ = Describe("Manager Flux Applier", Label("manager", "flux-applier"), Order
 			g.Expect(fluxLastAppliedRevision(g, fluxName)).To(ContainSubstring(head))
 			g.Expect(appliedColor(g, appliedNs)).To(Equal("green"))
 		}, 5*time.Minute, 5*time.Second).Should(Succeed())
-		verifyResourceCondition(fluxClaimResource, fluxName, testNs, "InControl", "True", "Suspended", "")
-		Expect(kustomizationSuspended(Default, fluxName)).To(BeTrue(), "the applier claim holds its Kustomization")
+		expectKustomizationHeld(testNs, fluxName, fluxName)
 		alsoAppliedBy, err := kubectlRunInNamespace(testNs, "get", fluxClaimResource, fluxName,
 			"-o", "jsonpath={.status.source.alsoAppliedBy}")
 		Expect(err).NotTo(HaveOccurred())
@@ -180,8 +179,9 @@ var _ = Describe("Manager Flux Applier", Label("manager", "flux-applier"), Order
 
 		By("naming the applier claim again: it adopts the Kustomization anew")
 		nameApplierClaim(testNs, destName, "FluxClaim", fluxName, "")
-		verifyResourceCondition(fluxClaimResource, fluxName, testNs, "InControl", "True", "Suspended", "")
-		Expect(kustomizationSuspended(Default, fluxName)).To(BeTrue())
+		// Naming it again converges once: the worker may ask a CatchUp at once, which resumes the
+		// Kustomization until it ends.
+		expectKustomizationHeld(testNs, fluxName, fluxName)
 	})
 
 	// With no receiver and no API edit, the only thing that can find a Git-side push is the
