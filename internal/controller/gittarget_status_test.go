@@ -237,7 +237,8 @@ func TestGitTargetRetentionStatus_ReportsTheEffectiveMode(t *testing.T) {
 	assert.Equal(t, observed, projected.LastChangedAt.Time)
 }
 
-// TestStatusCommit_LostRaceIsRecordedSoTheCallerComesBack is the regression guard for Failure A.
+// TestStatusCommit_LostRaceIsRecordedSoTheCallerComesBack is the regression guard for a lost status
+// write that left a GitTarget, and every WatchRule copying its Ready, stale for five minutes (#315).
 //
 // A status write that loses an optimistic-lock race leaves the object holding the WINNER's older
 // answer. Discarding this reconcile's observation is correct — it is stale by then — but the old

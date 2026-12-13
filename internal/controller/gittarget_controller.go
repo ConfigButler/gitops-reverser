@@ -295,7 +295,7 @@ func (r *GitTargetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	requeue := st.requeueAfter(gitTargetRequeue(rd))
 	// This is the only place that publishes the axis, so it is the only place that can say what it
 	// published and how long it intends to wait before saying anything again (the diagnostic that
-	// named Failure A in docs/design/watch-plane-status-convergence-failures.md).
+	// found the lost status write of PR #315).
 	log.V(1).Info("GitTarget status published",
 		"writeLost", st.writeLost(),
 		"gitTarget", target.Namespace+"/"+target.Name,

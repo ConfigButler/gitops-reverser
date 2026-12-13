@@ -570,8 +570,8 @@ func TestWithdrawCommitRequest_ADeletedGitTargetsWorkerStillAnswers(t *testing.T
 	assert.Equal(t, "main", result.Branch, "the worker answered, not the missing GitTarget")
 }
 
-// TestDrainScopedResync_QueueFullIsDrainedNotOrphaned guards the ordering invariant behind
-// Failure A/B: EnqueueResync answers a dropped request on its reply channel, so the drain MUST be
+// TestDrainScopedResync_QueueFullIsDrainedNotOrphaned guards an ordering invariant:
+// EnqueueResync answers a dropped request on its reply channel, so the drain MUST be
 // started even when the request never entered the FIFO.
 //
 // enqueueReplayResync used to return on !enqueued BEFORE starting the drain, leaving that reply in

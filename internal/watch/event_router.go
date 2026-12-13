@@ -528,8 +528,7 @@ func (r *EventRouter) handleScopedResyncError(
 		// under a revision the plan has moved past.
 		//
 		// V(1) because coalescing is routine under exactly the load it protects against. This path
-		// skips the RETENTION report too, so raise the verbosity when reproducing Failure B of
-		// docs/design/watch-plane-status-convergence-failures.md.
+		// skips the RETENTION report too, so raise the verbosity when a retention count stays stale.
 		r.Log.V(1).Info("per-type "+kind+" superseded by a newer resync; its roll-up reports were skipped",
 			"gitDest", gitDest.String(), "collection", collection.String())
 		return
