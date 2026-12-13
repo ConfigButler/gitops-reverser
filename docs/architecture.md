@@ -411,7 +411,8 @@ shell script in a ConfigMap) is written as usual.
 **A gate per `GitTarget` holds live writes until every collection replayed clean.** While a collection
 is replaying (every collection at operator start), its live events are held and released in order once
 it reports clean; a snapshot of the collection supersedes the events held before it, except an edit an
-applier wrote over, which is committed after the snapshot. The hold is bounded at 10 minutes and by the
+applier wrote over when the snapshot holds the very version the applier wrote: that edit stays held, and
+is released after the snapshot once its collection is open. The hold is bounded at 10 minutes and by the
 branch buffer; past either, the held events are dropped and a fresh snapshot is asked for. See
 [render fidelity](design/support-boundary/render-fidelity.md).
 

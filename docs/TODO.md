@@ -43,8 +43,9 @@ green in CI on PR #476.
     edit of the folder is held, for up to 10 minutes, then dropped and snapshotted again as the operator.
   - The hold is where the bugs are. Holding, releasing in order, superseding by a snapshot, giving up,
     and a `Repair` that waits for the release (`repairOnRelease`) exist only because the gate closes
-    writes. #554's review lost an edit there: a snapshot listed after an apply superseded the edit the
-    apply wrote over.
+    writes. #554's reviews lost edits there three times: a snapshot listed after an apply superseded the
+    edit the apply wrote over; the edit kept past that snapshot was put in a window the recovering gate
+    then refused; and it was committed over a later edit only the snapshot held.
   - It measures what can now be read. The gate infers context from outside the folder by its effect on a
     replay; the applier claim reads the cause, the `Kustomization` or `Application`, and the graph
     already turns it into a prediction. A folder no applier applies has nobody substituting into it, and
