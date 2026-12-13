@@ -184,14 +184,14 @@ func TestArgoCDWriters_OnlyTheClusterArgoCDRunsIn(t *testing.T) {
 	assert.Contains(t, remote.Unknown, `"https://prod.example:6443"`)
 }
 
-// TestArgoCDWriters_AServerSideSyncIsNotAppliedBack: a server-side apply sends unchanged objects too,
-// and the fact of its answer can name Argo CD as the writer of a person's version.
-func TestArgoCDWriters_AServerSideSyncIsNotAppliedBack(t *testing.T) {
+// TestArgoCDWriters_AServerSideSyncIsAppliedBack: a server-side apply sends unchanged objects too, and
+// the fact index keeps the first fact of a version, so it writes as the application controller like any
+// other sync.
+func TestArgoCDWriters_AServerSideSyncIsAppliedBack(t *testing.T) {
 	app := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{
 		"destination": map[string]any{"server": "https://kubernetes.default.svc"},
 		"syncPolicy":  map[string]any{"syncOptions": []any{"CreateNamespace=true", "ServerSideApply=true"}},
 	}}}
-	writers := argoCDWriters(app)
-	assert.False(t, writers.Known())
-	assert.Contains(t, writers.Unknown, "ServerSideApply=true")
+	assert.Equal(t, git.ApplierWriters{Users: []string{"system:serviceaccount:*:argocd-application-controller"}},
+		argoCDWriters(app))
 }

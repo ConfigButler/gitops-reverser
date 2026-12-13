@@ -37,8 +37,7 @@ applier:
 
 A user that cannot be read, such as a kubeconfig with an exec plugin or an `Application` that syncs to
 another cluster, makes the `GitTarget` `ApplierClaimReady=False`, reason `ApplierIdentityUnknown`, and
-nothing is applied. Set `spec.serviceAccountName` on such a `Kustomization`. An `Application` that syncs
-with `ServerSideApply=true` gets the same reason: sync it with the default client-side apply.
+nothing is applied. Set `spec.serviceAccountName` on such a `Kustomization`.
 
 `apply_echoes_total`, `apply_window_collisions_total` and `apply_window_barriers_total` are gone, with
 the apply window they counted. `barrier_list_duration_seconds` has no `barrier="apply"` series any more.

@@ -516,7 +516,8 @@ func (i *FactIndex) file(facts *scopeFacts, scope factScope, fact AuthorFact, no
 	case fact.UID != "":
 		var keys []factWaiterKey
 		if fact.ResourceVersion != "" {
-			facts.putExact(fact.UID, fact.ResourceVersion, &indexedFact{fact: fact, at: now, seq: i.nextSeq()})
+			facts.putExact(fact.UID, fact.ResourceVersion, &indexedFact{fact: fact, at: now, seq: i.nextSeq()},
+				now.Add(-i.ttl))
 			keys = append(
 				keys,
 				factWaiterKey{
@@ -538,8 +539,9 @@ func (i *FactIndex) file(facts *scopeFacts, scope factScope, fact AuthorFact, no
 		}
 		if fact.Created {
 			// The creating fact also takes its own slot, which a later write may not overwrite: a
-			// no-op patch shares the creation's (uid, rv) and would replace it in the exact tier.
-			// Like the removal slot it needs no waiter key, since the latest tier's key covers it.
+			// creation query asks by uid alone, since the object may have moved past the version its
+			// creation made. Like the removal slot it needs no waiter key, since the latest tier's key
+			// covers it.
 			facts.putCreation(fact.UID, &indexedFact{fact: fact, at: now, seq: i.nextSeq()})
 		}
 		return append(keys, factWaiterKey{scope: scope, kind: factKindLatest, value: fact.UID})

@@ -10,7 +10,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -183,17 +182,10 @@ func serviceAccountTokenUser(token string) (string, error) {
 // through the credentials Argo CD keeps for that cluster, which are not read; nor is the account a sync
 // impersonates when Argo CD's sync impersonation is turned on.
 //
-// An Application that syncs with ServerSideApply=true sends every object, an unchanged one too, and the
-// API server answers with the version as it stood: a person's, written just before. The fact of that
-// answer names Argo CD, and the person's edit would be taken for Argo CD's write. Such an Application is
-// not applied back until the facts tell a request that made a version from one that did not.
+// A server-side apply (ServerSideApply=true) sends unchanged objects too, and the API server answers
+// them with the version a person may have just written. The fact index keeps the first fact of a
+// version, the person's, so such a sync does not take the person's edit over.
 func argoCDWriters(app *unstructured.Unstructured) git.ApplierWriters {
-	options, _, _ := unstructured.NestedStringSlice(app.Object, "spec", "syncPolicy", "syncOptions")
-	if slices.Contains(options, "ServerSideApply=true") {
-		return git.ApplierWriters{Unknown: "it syncs with ServerSideApply=true, which sends unchanged objects too: " +
-			"the audit fact of such a sync can name Argo CD as the writer of a person's edit, so it is not " +
-			"applied back; sync with a client-side apply"}
-	}
 	server, _, _ := unstructured.NestedString(app.Object, "spec", "destination", "server")
 	name, _, _ := unstructured.NestedString(app.Object, "spec", "destination", "name")
 	if server == inClusterServer || (server == "" && name == inClusterName) {
