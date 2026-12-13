@@ -338,9 +338,11 @@ func (m *Manager) replaceGitTargetWatches(
 	started := m.startTargetWatchStreams(ctx, set, keysByCollection(keys), revisions, starting)
 
 	m.retainTargetRetentionScopes(table.GitDest, revisions)
-	if len(starting) > 0 {
-		// A started collection has no snapshot yet, which holds the GitTarget below Ready
-		// (UnsettledSnapshots): the status is re-read now, not only once the snapshot lands.
+	if m.retainSettledSnapshots(table.GitDest, collections, starting) {
+		// A collection with no settled snapshot holds the GitTarget below Ready (UnsettledSnapshots):
+		// the status is re-read now, not only once the snapshot lands. A restart of a settled
+		// collection asks for nothing: a refused GitTarget forces one on every reconcile, and a
+		// reconcile asked for here would force the next.
 		m.enqueueGitTargetReconcile(table.GitDest)
 	}
 	logTargetWatchPlanDiff(log, previous, desired, diff)

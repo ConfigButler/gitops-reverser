@@ -34,8 +34,7 @@ green in CI on PR #476.
 - [ ] **F3: a Flux fetch is made before the hold is checked**, so a `Kustomization` resumed by hand
   applies the fetched artifact at once (`internal/applier/flux.go`, `Request`).
 - [ ] **F-h: small leaks and races.** The 5-minute hold can restart; the `Initial` flag races
-  settlement; `snapshotHeldSince`, `applierState.named` and dropped collections in
-  `settledSnapshots` leak.
+  settlement; `snapshotHeldSince` and `applierState.named` leak.
 - [ ] **Check Argo CD sync windows in `Configured`.** The guide says a sync window must not block
   GitOps Reverser's syncs; nothing checks it.
 - [ ] **Refuse or flag overrides that are not in Git** (Argo `spec.source.kustomize`; Flux
@@ -163,6 +162,10 @@ green in CI on PR #476.
   under the other. Also the HA plan's HA-0 question.
 - [ ] Accepted for now: no rate bound on push deliveries. Folding bounds the queue, not the rate, so
   a `GitReceiver` token holder can keep a worker reading; a per-worker cooldown would bound it.
+- [ ] **Delete the field-patch write path.** Nothing has built a `FieldPatch` event since `/scale` moved
+  onto its parent's stream (`4741e66e`): a scale reaches Git as the parent's whole object. The in-place
+  writer in `internal/git/plan_flush.go` (`fenceFieldPatchTokens` included), `Event.FieldPatch` and its
+  tests are dead code.
 - [ ] Re-assess unifying the pending-write kinds
   (grouped window, resync and empty commit, since #450 removed the atomic kind). Deferred.
 - [ ] Improve queue and worker observability, with more high-load tests.
@@ -173,9 +176,10 @@ green in CI on PR #476.
   has no production observer, so nothing sweeps the manifests of an uninstalled CRD, and since #419
   the operator asks Flux or Argo CD to apply that folder. Its consumer is the `stop` classification
   in [target-watch-plan.md](design/target-watch-plan.md), "What a collection leaving means".
-- [ ] Pin with a test that an unforced retention pass keeps a collection's stream revision
-  (`targetWatchSet.issueRevisions`), and close the retention revision-mismatch question in
+- [ ] Close the retention revision-mismatch question (Failure B) in
   [watch-plane-status-convergence-failures.md](design/watch-plane-status-convergence-failures.md) §3.
+  The retention roll-up is the only reader of a stream's revision now, and a test pins that an
+  unforced pass keeps it (`TestTargetWatchSet_IssuesAFreshRevisionOnlyToStartedCollections`).
 - [ ] Filter more cluster-generated noise beyond `kube-root-ca.crt` (always left out, no opt-in:
   `internal/watch/cluster_generated.go`), such as OpenShift's `openshift-service-ca.crt`, once
   measured on such a cluster.

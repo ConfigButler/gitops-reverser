@@ -143,6 +143,37 @@ func (m *Manager) snapshotsSettled(gitDest types.ResourceReference, collections 
 	return true
 }
 
+// retainSettledSnapshots drops the settles of collections that left the GitTarget's plan, so one that
+// comes back waits for its first snapshot again, and reports whether any started collection has no
+// settled snapshot. Owner-loop only, after the plan's streams were issued their revisions.
+func (m *Manager) retainSettledSnapshots(
+	gitDest types.ResourceReference, planned, started []types.CollectionKey,
+) bool {
+	m.snapshotsMu.Lock()
+	defer m.snapshotsMu.Unlock()
+	var settled map[types.CollectionKey]bool
+	if record := m.settledSnapshots[gitDest.Key()]; record != nil {
+		settled = record.settled
+	}
+	if len(settled) > 0 {
+		inPlan := make(map[types.CollectionKey]bool, len(planned))
+		for _, collection := range planned {
+			inPlan[collection] = true
+		}
+		for collection := range settled {
+			if !inPlan[collection] {
+				delete(settled, collection)
+			}
+		}
+	}
+	for _, collection := range started {
+		if !settled[collection] {
+			return true
+		}
+	}
+	return false
+}
+
 // forgetSettledSnapshots drops a torn-down GitTarget's record, so a same-name recreation starts with
 // initial snapshots again.
 func (m *Manager) forgetSettledSnapshots(gitDest types.ResourceReference) {

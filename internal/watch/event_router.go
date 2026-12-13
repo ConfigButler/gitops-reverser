@@ -442,7 +442,10 @@ func (r *EventRouter) drainScopedResyncThen(
 		if settlesSnapshot(result.Err) {
 			settled()
 			if r.WatchManager != nil {
-				r.WatchManager.markSnapshotSettled(gitDest, collection, snapshots)
+				// Last, once the refusal or the acceptance below is recorded: the first settle asks for
+				// a reconcile, and one that read no unsettled snapshot and no refusal would publish
+				// Ready for a snapshot that was refused.
+				defer r.WatchManager.markSnapshotSettled(gitDest, collection, snapshots)
 			}
 		}
 		if result.Err != nil {
