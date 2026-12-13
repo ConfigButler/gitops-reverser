@@ -21,19 +21,40 @@ green in CI on PR #476.
   all of it. Nothing is persisted. What must survive: the
   open windows with absolute deadlines, author, attribution, message and membership; each attached
   save's `attachDeadline`, `seq` and window; save outcomes until their TTL; the pending writes; the
-  withheld-field records (`internal/git/withheld_fields.go`: after a restart the next edit of such an
-  object carries the apply's values into Git again, until the `Repair` lands). "Git took the push,
+  open edits an apply has not closed yet (`openEdits`). "Git took the push,
   then the process died" is made safe by writing a push intent {old, new, request→SHA} before every
   `PushAtomic` and comparing it with the remote tip on restart: commits carry no trailers, and SHAs
   are not reproducible. Two restore traps: the startup cold replay (no Redis) closes any restored
   window (`resync_flush.go`), and `finalizeWindow` drops a window while render fidelity is Unknown,
   which it is after a restart. The worker state root `/tmp` is an `emptyDir` a new pod loses.
   [branch-worker-event-model.md](design/branch-worker-event-model.md#saves-lose-execution-identity-across-a-restart).
-- [ ] **Gaps in the withheld-field record** (`internal/git/withheld_fields.go`): a field patch in the
-  apply window forgets the object's accepted version, so a withhold over it records nothing;
-  accepted versions held
-  for render fidelity (`recordUnpublishedEdits`) and resyncs with `Initial: false` are untested;
-  no counter shows how many fields are withheld.
+- [ ] **Investigate dropping the render-fidelity gate and its hold, keeping the per-write token
+  check.** What protects a `${...}` token runs on every write: `projectThroughKustomize`
+  (`internal/git/plan_flush.go`) compares each rendered token with the live object and refuses a write
+  that would replace it, and with the dependency graph on the write path it reads the claim's applier
+  (`substitution_fence.go`): a Flux `postBuild.substitute` value is predicted, and the token stays in
+  Git. The per-`GitTarget` gate on top of that check (`internal/watch/render_fidelity_gate.go`,
+  `internal/git/render_fidelity_gate.go`, `render_fidelity_hold.go`, `render_fidelity_drops.go`, about
+  2,400 lines with tests) looks like it no longer pays for itself:
+  - It blocks more than the danger. One diverged token turns the whole target `False` and drops every
+    live write of the folder, objects with no token included, until a complete fresh measurement; only
+    a recheck reopens it (the entry below).
+  - It costs at every start. Each collection is `Unknown` until its replay reports clean, so every live
+    edit of the folder is held, for up to 10 minutes, then dropped and snapshotted again as the operator.
+  - The hold is where the bugs are. Holding, releasing in order, superseding by a snapshot, giving up,
+    and a `Repair` that waits for the release (`repairOnRelease`) exist only because the gate closes
+    writes. #554's review lost an edit there: a snapshot listed after an apply superseded the edit the
+    apply wrote over.
+  - It measures what can now be read. The gate infers context from outside the folder by its effect on a
+    replay; the applier claim reads the cause, the `Kustomization` or `Application`, and the graph
+    already turns it into a prediction. A folder no applier applies has nobody substituting into it, and
+    an undeclared applier is declined scope.
+
+  To settle: every write path runs the per-write check (live, resync, generator, atomic); what
+  `RenderMatchesLive` reports without the gate (the last refusal, per object); that nothing else leans
+  on the startup hold; and that the
+  [render-fidelity scenarios](design/support-boundary/render-fidelity-scenarios.md) and the Flux
+  `postBuild` e2e pass with the gate removed. If the gate goes, the entry below goes with it.
 - [ ] **Reopen the render-fidelity gate after a Git repair, automatically.** Today a target on
   `RenderMatchesLive=False` clears only on an explicit recheck (the
   `reconcile.configbutler.ai/requestedAt` annotation, which restarts every scope; the render
@@ -48,12 +69,6 @@ green in CI on PR #476.
   [applier-claim-held-applier-watch.md](design/applier-claim-held-applier-watch.md).
 - [ ] **F3: a Flux fetch is made before the hold is checked**, so a `Kustomization` resumed by hand
   applies the fetched artifact at once (`internal/applier/flux.go`, `Request`).
-- [ ] **The apply window's remaining clock limits** (`internal/git/apply_window.go`, file comment).
-  A server clock ahead by more than the time between an earlier apply and the send dates an undo of
-  an edit published before the send after it, so the undo is not mirrored and the next apply reverts
-  it. With an edit carried from the window before, the check against the send still mixes the two
-  clocks, and a server clock behind can withhold this attempt's own apply and ask for an unneeded
-  `Repair`. Only comparing the event's content with Git separates them.
 - [ ] **F-h: small leaks and races.** The 5-minute hold can restart; the `Initial` flag races
   settlement; `snapshotHeldSince`, `applierState.named` and dropped collections in
   `settledSnapshots` leak.

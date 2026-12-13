@@ -36,8 +36,8 @@ import (
 //     prune mode Always. An object's last held edit an applier wrote over is not superseded but
 //     committed after the snapshot: listed after the applier's write, the snapshot holds that write.
 //   - An apply sent while events are held applies a commit without them, and may overwrite them on
-//     the cluster. Its window holds them as edits from the send (recordUnpublishedEdits), so the
-//     applier's write over one is withheld. Its Repair waits for the event to reach Git, by release
+//     the cluster. A held edit is open and in no commit the apply holds (editsHeldBy), so the
+//     applier's write over it is not mirrored. Its Repair waits for the event to reach Git, by release
 //     or a snapshot superseding it (repairOnRelease): sent before, it applies a commit without the
 //     edit and is spent, and a Repair pending reads as Git ahead, so F3 discards the very snapshot
 //     the gate waits for.
