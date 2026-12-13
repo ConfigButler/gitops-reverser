@@ -17,7 +17,7 @@ import (
 // still replaying (a new or restarted collection, every collection at operator start, a snapshot F3
 // discarded, a replay refused) closes its own events, not those of a collection that reported clean.
 // A dropped event never comes back: the watch has moved past it. So an event that meets a closed
-// collection is judged at once, as on arrival (the ownership check, the apply windows), and then
+// collection is judged at once, as on arrival (the ownership check, who wrote it), and then
 // HELD:
 //
 //   - When its collection reports clean, the event is released, in arrival order with the rest of

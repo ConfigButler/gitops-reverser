@@ -85,10 +85,14 @@ func exactAuthor(event Event) string {
 }
 
 // writersOf is the appliers on the branch that made a live event's write: those applying in its
-// cluster that write as the username an exact join names.
+// cluster that write as the username an exact join names. Not only the applier of the event's GitTarget:
+// the revision an applier applies can hold an object of another applier's folder, and a Flux applier
+// writes as every Kustomization does. A write to a GitTarget no applier on the branch applies has no
+// writers: that GitTarget only mirrors the cluster, so it is mirrored whoever made it, another
+// Kustomization's writes included.
 func (l *branchWorkerEventLoop) writersOf(event Event) []*applierState {
 	author := exactAuthor(event)
-	if author == "" {
+	if author == "" || !l.appliedTarget(event) {
 		return nil
 	}
 	var writers []*applierState
@@ -146,13 +150,23 @@ type openEdit struct {
 	target itypes.ResourceReference
 }
 
-// openEdit records an edit of an object of target's folder, in a cluster an applier applies to. Its
-// number replaces an earlier edit's: an apply that holds the earlier one does not hold this one.
+// appliedTarget reports whether an applier on the branch applies the GitTarget an event is for.
+func (l *branchWorkerEventLoop) appliedTarget(event Event) bool {
+	return slices.ContainsFunc(l.sortedAppliers(), func(ref ApplierRef) bool { return l.appliers[ref].covers(event) })
+}
+
+// openEdit records an edit of an object of target's folder, in a cluster an applier applies to, when an
+// applier applies that folder. Its number replaces an earlier edit's: an apply that holds the earlier one
+// does not hold this one. An edit of a GitTarget no applier applies is not recorded: no apply would ever
+// close it (editsHeldBy), and the same object seen through such a GitTarget must not replace the edit
+// an applier's GitTarget recorded.
 func (l *branchWorkerEventLoop) openEdit(key clusterObject, target itypes.ResourceReference) {
-	if !slices.ContainsFunc(
-		l.sortedAppliers(),
-		func(ref ApplierRef) bool { return l.appliers[ref].appliesIn(key.cluster) },
-	) {
+	if !slices.ContainsFunc(l.sortedAppliers(), func(ref ApplierRef) bool {
+		state := l.appliers[ref]
+		return state.appliesIn(key.cluster) && slices.ContainsFunc(state.targets, func(listed branchTarget) bool {
+			return listed.ref == target
+		})
+	}) {
 		return
 	}
 	if l.openEdits == nil {

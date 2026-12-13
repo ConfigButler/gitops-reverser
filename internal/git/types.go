@@ -797,24 +797,11 @@ type Event struct {
 	// Operation is the admission operation (CREATE, UPDATE, DELETE).
 	Operation string
 
-	// LastFieldManagers names who wrote the object last: the managers of its managedFields
-	// entries for the object itself (not a subresource such as status) that carry the latest
-	// time. More than one when they tie, since those times resolve to the second. It is PROVENANCE
-	// like ResourceVersion, stamped where the live watch holds the unsanitized object (sanitize
-	// removes managedFields); empty for a DELETE and for producers that observed no object. The
-	// apply window reads it to tell an applier's write from an API edit (apply_window.go).
-	LastFieldManagers []string
-
 	// AppliedBy is the applier that owns the object, read from its raw labels and annotations
-	// (AppliedByOf). PROVENANCE like LastFieldManagers, stamped by the live watch; zero when no
+	// (AppliedByOf). PROVENANCE like ResourceVersion, stamped by the live watch; zero when no
 	// applier owns it. An object another applier owns is not mirrored into a coordinated folder
 	// (apply_ownership.go).
 	AppliedBy AppliedBy
-
-	// LastFieldManagedAt is when those entries were written, to the second; zero with no
-	// LastFieldManagers. The apply window compares it with the time of an API edit: a late apply
-	// moves the applier's entry forward, and an undo that deletes the editor's entry does not.
-	LastFieldManagedAt time.Time
 
 	// UserInfo contains user information for commit messages.
 	UserInfo UserInfo

@@ -1314,7 +1314,7 @@ func (l *branchWorkerEventLoop) run() {
 	defer l.stopTimers()
 
 	// Before the first live event can be mirrored: an operation an earlier process left in flight
-	// is followed again, with its apply window open.
+	// is followed again, and holds the pushes as one this worker asked for.
 	l.followRecordedOperations()
 	l.publishClaimStatus()
 	l.publishLoopState(0)
@@ -2029,7 +2029,9 @@ func (l *branchWorkerEventLoop) pushPending() {
 		l.stopPushTimer()
 		return
 	}
-	if l.holdsPushes(l.w.now()) {
+	// The hold is on the wall clock, as serviceAppliers starts and releases it: the worker's clock moves
+	// the commit windows, not an apply that is running.
+	if l.holdsPushes(time.Now()) {
 		// An apply asked for is running: its end, or the hold's limit, wakes the loop, and the
 		// release publishes these (apply_hold.go).
 		l.stopPushTimer()

@@ -162,7 +162,7 @@ func NewArgoCD(client dynamic.Interface) *ArgoCD {
 // An update that failed without saying whether it was made (a timeout, a lost connection, a server
 // timeout or internal error) may have set the operation all the same, and Argo CD may be syncing:
 // it returns an Unconfirmed operation rather than an error, which Progress follows by its token,
-// so the apply window stays open until it is known to have run or never to run (settleUnseen).
+// so the attempt stays out until it is known to have run or never to run (settleUnseen).
 //
 // The worker never asks for an empty commit: when the remote does not carry the branch there is
 // nothing to pin, and Argo CD reports the missing branch itself on its next refresh.
@@ -328,7 +328,7 @@ func abandonedOperation(app *unstructured.Unstructured) string {
 	return string(encoded)
 }
 
-// Progress reports how far Argo CD is with the sync s asked for; the apply window closes once it
+// Progress reports how far Argo CD is with the sync s asked for; the attempt ends once it
 // completed. The operation state is this request's when its info carries the request's token. It
 // is Running while its phase is Running (a failed sync waiting for Argo CD's own retry included,
 // which is Running with a finishedAt) or Terminating, Succeeded once Succeeded, and Failed once

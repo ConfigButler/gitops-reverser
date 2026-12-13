@@ -187,7 +187,7 @@ type Manager struct {
 	openWatches   map[openWatchKey]int
 
 	// streamProgress is how far each running target stream has got, by GitTarget key and
-	// collection, for the barriers apply windows take (apply_barrier.go).
+	// collection, for the barriers saves take (stream_progress.go).
 	streamProgressMu sync.Mutex
 	streamProgress   map[string]map[types.CollectionKey]*streamProgress
 

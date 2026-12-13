@@ -290,3 +290,17 @@ func TestDecideByAuthor_AnotherFoldersApplyDoesNotCloseAnEdit(t *testing.T) {
 	assert.True(t, f.loop.judgeAuthor(writtenBy(teamEvent("team-b", "bob", "b1", "b10"), fluxUser)))
 	assert.True(t, f.appliersNamed("apps-b").repair, "team-b's applier is asked to put the edit back")
 }
+
+// TestDecideByAuthor_AWriteToAGitTargetNoApplierAppliesIsMirrored: a Flux applier's default username is
+// every Kustomization's, so another Kustomization's write in the same cluster names it too. bravo, on the
+// same branch, names no applier claim and only mirrors the cluster: a write there is mirrored whoever
+// made it, and an edit there opens nothing, since no apply would ever close it.
+func TestDecideByAuthor_AWriteToAGitTargetNoApplierAppliesIsMirrored(t *testing.T) {
+	loop, _ := sentAttempt(t)
+	assert.False(t, loop.judgeAuthor(deploymentWrite("bravo", "2", fluxUser)), "mirrored into bravo's folder")
+	assert.False(t, loop.judgeAuthor(deploymentWrite("bravo", "3", alice)), "an edit there is mirrored")
+	assert.Empty(t, loop.openEdits, "and kept open for no applier")
+
+	assert.True(t, loop.judgeAuthor(deploymentWrite("alpha", "2", fluxUser)), "alpha's applier's write is not mirrored")
+	assert.False(t, onlyApplier(t, loop).repair, "an edit of bravo's folder asks alpha's applier for nothing")
+}

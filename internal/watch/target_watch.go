@@ -1517,7 +1517,7 @@ func (m *Manager) recordTargetWatchCursor(
 	rv string,
 ) error {
 	// Every event the stream handled, routed or not, and every bookmark passes through here after it
-	// was routed, which makes it where an apply window's barrier learns how far the stream has got.
+	// was routed, which makes it where a save's barrier learns how far the stream has got.
 	m.advanceStreamProgress(gitDest, key, rv)
 	uid := m.resolveGitTargetUID(gitDest)
 	if m.WatchCursorStore == nil || rv == "" || uid == "" {

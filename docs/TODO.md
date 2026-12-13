@@ -93,6 +93,15 @@ green in CI on PR #476.
   applier, and the person's edit would be kept out of Git. Until the index keeps the first fact of a
   version, or drops a fact whose request made no write, an `Application` with `ServerSideApply=true` is
   not applied back (`ApplierIdentityUnknown`).
+- [ ] **After a restart, an applier is not listed until its claim read who it writes as.** The branch
+  worker leaves out an applier whose writers the claim has not read yet, and that store is in memory. An
+  apply left running by the previous pod is then not followed and does not hold the pushes, and its
+  writes are mirrored as edits, until the claim's first check. That check can wait on a blip reading the
+  applier's cluster. Keep such an applier listed to follow and hold it, and only refuse to ask it.
+- [ ] **`ApplierClaimReady` does not see who the applier writes as change.** The GitTarget reads it from
+  memory, and nothing enqueues the GitTarget when the claim reads a new answer. A Kustomization that
+  moves to an exec-plugin kubeconfig keeps `ApplierClaimReady=True` up to the steady requeue (5 min),
+  while the worker already stopped asking it. Enqueue the claim's GitTargets when its writers change.
 - [ ] **#10**: consider the namespace when placement follows siblings. Cosmetic.
 - [x] **#49: an apply closed a window whose save was already queued,** so the save lost its message.
   An apply, and a push a Git host reports, now wait for the saves on the queue.
