@@ -462,7 +462,7 @@ since #554, and are left out:
     re-request are removed, with the tests that drove a heal by hand.
 10. **The flush covers the sibling workers** (superseded: one worker now writes a repository
     branch, through one `GitProvider`, so there are no sibling workers; see
-    [`architecture.md`](../architecture.md#gitprovider)). The plan removed sibling quietness, and S1
+    [`architecture.md`](../architecture.md#git-write-architecture)). The plan removed sibling quietness, and S1
     flushed only the sending worker. A sibling sharing the trigger then kept its unpublished edit while the apply
     reverted it on the cluster, and mirrored the revert, having sent nothing and holding no apply
     window (found in review). When an apply comes due, the worker asks each sibling to flush up to a
