@@ -87,18 +87,9 @@ green in CI on PR #476.
 - [ ] **#62: refuse the applier's stale write at the API server,** with a `ValidatingAdmissionPolicy`.
   With the hold, the applier applies the commit it was asked for; what is left is an edit made during the
   apply, which a `Repair` puts back. Decide whether it is still worth it.
-- [ ] **A no-op write's fact takes over a person's version.** The exact `(uid, resourceVersion)` tier of
-  the fact index keeps the last fact, and a server-side apply that sends an unchanged object (Argo CD
-  with `ServerSideApply=true`) is answered with the version a person just wrote. Its fact then names the
-  applier, and the person's edit would be kept out of Git. Until the index keeps the first fact of a
-  version, or drops a fact whose request made no write, an `Application` with `ServerSideApply=true` is
-  not applied back (`ApplierIdentityUnknown`).
-- [ ] **An applier the worker may not ask is not followed either.** The branch worker leaves out an
-  applier whose writers the claim has not read yet (after a restart, that store is empty until the
-  claim's first check, which can wait on a blip reading the applier's cluster), and one whose GitTarget
-  lost its audit facts or its grant. An apply still running is then not followed, and its writes are
-  mirrored as edits. Keep such an applier listed to follow, hold and judge its writes, and only refuse to
-  ask it.
+- [x] **A no-op write's fact took over a person's version.** The exact `(uid, resourceVersion)` tier of
+  the fact index keeps the first fact of a version, so a server-side apply of an unchanged object (Argo CD
+  with `ServerSideApply=true`) no longer names the applier at a person's version.
 - [ ] **`ApplierClaimReady` does not see who the applier writes as change.** The GitTarget reads it from
   memory, and nothing enqueues the GitTarget when the claim reads a new answer. A Kustomization that
   moves to an exec-plugin kubeconfig keeps `ApplierClaimReady=True` up to the steady requeue (5 min),

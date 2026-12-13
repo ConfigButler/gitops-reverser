@@ -36,6 +36,32 @@ case needed its own rule, and some were still wrong.
 **Instead:** mirror such a cluster one way. Or run the API that is applied back on a cluster or control
 plane whose API server you configure, such as kcp, k3s or kubeadm.
 
+## Keep an apply's edits safe when an audit fact does not arrive
+
+Applying back trusts the source cluster's audit: every write's fact arrives, in the order the API server
+answered, within the attribution grace period. A write whose fact does not arrive is mirrored as an
+unknown author's. When that write is the applier's revert of an edit made during the apply, Git gets the
+reverted value, and no `Repair` puts the edit back.
+
+Holding every write of an unknown author until its fact shows up, or treating it as the applier's, would
+guard against a broken audit setup with rules that are themselves a source of lost or late edits.
+
+**Instead:** send the folder's types at `RequestResponse` level, and look into any commit by
+`unknown (attribution unresolved)` on a branch that is applied back: on a working setup there are none.
+
+## Follow an apply across a restart, or across a change to its applier claim
+
+The branch worker keeps in memory which user each applier writes as, and whether it may ask that applier.
+After a restart that is empty until the applier claim reads its applier again, and a `GitTarget` that loses
+its audit facts or its grant stops being asked. An apply that is still running at such a moment is not
+followed: the worker does not hold the pushes for it, and its writes are mirrored as edits.
+
+GitOps Reverser does not yet survive a restart in the middle of its work: nothing it holds in memory is
+persisted. A durable branch history is where this gets fixed, for every case at once.
+
+**Instead:** restart the operator, and change an applier claim's grant or audit route, while its applier
+is not applying.
+
 ## Keep a log of every event
 
 Git holds the state of the selected resources, not each step on the way there. A commit window groups a
