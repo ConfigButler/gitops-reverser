@@ -12,9 +12,12 @@ import (
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	k8stypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
+	"github.com/ConfigButler/gitops-reverser/internal/git"
+	"github.com/ConfigButler/gitops-reverser/internal/rulestore"
 	"github.com/ConfigButler/gitops-reverser/internal/types"
 )
 
@@ -37,21 +40,22 @@ func TestUnsettledSnapshots_ReadyWaitsForEveryCollectionsFirstSnapshot(t *testin
 	require.Len(t, unsettled, 2, "no collection has a snapshot yet")
 	first, second := unsettled[0], unsettled[1]
 	generation := manager.snapshotGeneration(target)
+	manager.retainSettledSnapshots(target, map[types.CollectionKey]uint64{first: 1, second: 2}, unsettled)
 
-	manager.markSnapshotSettled(target, first, generation)
+	manager.markSnapshotSettled(target, first, 1, generation)
 	requireGitPathEvent(t, events)
 	assert.Equal(t, []types.CollectionKey{second}, manager.UnsettledSnapshots(target))
 
-	manager.markSnapshotSettled(target, first, generation)
+	manager.markSnapshotSettled(target, first, 1, generation)
 	assertNoGitPathEvent(t, events, "a later snapshot of a settled collection moves nothing")
 
-	manager.markSnapshotSettled(target, second, generation)
+	manager.markSnapshotSettled(target, second, 2, generation)
 	requireGitPathEvent(t, events)
 	assert.Empty(t, manager.UnsettledSnapshots(target))
 
 	manager.RestartInitialSnapshots(target)
 	assert.Len(t, manager.UnsettledSnapshots(target), 2, "a replaced worker holds none of them")
-	manager.markSnapshotSettled(target, first, generation)
+	manager.markSnapshotSettled(target, first, 1, generation)
 	assert.Len(t, manager.UnsettledSnapshots(target), 2,
 		"a snapshot the old worker answers settles nothing for the new one")
 }
@@ -94,7 +98,7 @@ func TestReplaceGitTargetWatches_AsksForAReconcileOnlyForAnUnsettledCollection(t
 	require.NoError(t, manager.replaceGitTargetWatches(ctx, table("apps")))
 	receiveOpenedWatch(t, opened)
 	requireGitPathEvent(t, events)
-	manager.markSnapshotSettled(gitDest, apps, generation)
+	manager.markSnapshotSettled(gitDest, apps, manager.targetWatchSet(gitDest).revisions[apps], generation)
 	requireGitPathEvent(t, events)
 
 	require.NoError(t, manager.replaceGitTargetWatches(ctx, table("apps"), true))
@@ -104,7 +108,7 @@ func TestReplaceGitTargetWatches_AsksForAReconcileOnlyForAnUnsettledCollection(t
 	require.NoError(t, manager.replaceGitTargetWatches(ctx, table("apps", "ops")))
 	receiveOpenedWatch(t, opened)
 	requireGitPathEvent(t, events)
-	manager.markSnapshotSettled(gitDest, ops, generation)
+	manager.markSnapshotSettled(gitDest, ops, manager.targetWatchSet(gitDest).revisions[ops], generation)
 	requireGitPathEvent(t, events)
 
 	require.NoError(t, manager.replaceGitTargetWatches(ctx, table("apps")))
@@ -116,6 +120,118 @@ func TestReplaceGitTargetWatches_AsksForAReconcileOnlyForAnUnsettledCollection(t
 	require.NoError(t, manager.replaceGitTargetWatches(ctx, table("apps", "ops")))
 	receiveOpenedWatch(t, opened)
 	requireGitPathEvent(t, events)
+}
+
+// A collection that leaves the plan while its snapshot is with the branch worker, and comes back,
+// waits for the new stream's snapshot: the retired stream's late answer settles nothing. Settled by
+// it, the collection would read as settled on its return, so Ready would not wait for its snapshot,
+// that snapshot would not be initial, and its appliers could be asked before it is in Git.
+func TestUnsettledSnapshots_ALateAnswerFromARetiredStreamSettlesNothing(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	manager, store, target := snapshotPlanManager(t)
+	router := &EventRouter{WatchManager: manager, Log: logr.Discard()}
+	events := manager.GitPathEvents()
+	rules := map[string]k8stypes.NamespacedName{}
+	addRule := func(ns string) {
+		rule := watchRuleForTarget("rule-"+ns, "snap-target", ns)
+		store.AddOrUpdateWatchRule(rule, ownNamespaceScope(rule),
+			"snap-target", "test-ns", "test-provider", "test-ns", "test-path")
+		rules[ns] = k8stypes.NamespacedName{Name: rule.Name, Namespace: rule.Namespace}
+	}
+	replan := func() {
+		t.Helper()
+		table, ok := manager.watchedTypeTableForGitDest(target)
+		require.True(t, ok)
+		require.NoError(t, manager.replaceGitTargetWatches(ctx, table))
+	}
+	addRule("ns-a")
+	addRule("ns-b")
+	replan()
+	requireGitPathEvent(t, events)
+	nsA := targetWatchKey{GVR: configmapsGVR, Namespace: "ns-a"}.Collection()
+	nsB := targetWatchKey{GVR: configmapsGVR, Namespace: "ns-b"}.Collection()
+	generation := manager.snapshotGeneration(target)
+	settle(router, target, nsA, manager.targetWatchSet(target).revisions[nsA], generation)
+	requireGitPathEvent(t, events)
+	inFlight := manager.targetWatchSet(target).revisions[nsB]
+
+	store.Delete(rules["ns-b"])
+	replan()
+	settle(router, target, nsB, inFlight, generation)
+	drainGitPathEvents(events)
+	addRule("ns-b")
+	replan()
+
+	assert.Equal(t, []types.CollectionKey{nsB}, manager.UnsettledSnapshots(target),
+		"the collection waits for its new stream's snapshot")
+	requireGitPathEvent(t, events) // the pass that starts it asks for a reconcile
+	assert.True(t, router.initialSnapshot(target, nsB), "the new stream's snapshot is initial")
+}
+
+// drainGitPathEvents drops the reconcile requests already sent, so the next check sees only new ones.
+func drainGitPathEvents(events <-chan event.GenericEvent) {
+	for {
+		select {
+		case <-events:
+		default:
+			return
+		}
+	}
+}
+
+// A collection restarted before its first snapshot settled is settled only by the new stream's
+// snapshot: the old stream's, of what may be another selection, settles nothing.
+func TestUnsettledSnapshots_ARestartBeforeTheFirstSnapshotWaitsForTheNewStream(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	manager, store, target := snapshotPlanManager(t)
+	router := &EventRouter{WatchManager: manager, Log: logr.Discard()}
+	rule := watchRuleForTarget("rule-ns-a", "snap-target", "ns-a")
+	store.AddOrUpdateWatchRule(rule, ownNamespaceScope(rule),
+		"snap-target", "test-ns", "test-provider", "test-ns", "test-path")
+	table, ok := manager.watchedTypeTableForGitDest(target)
+	require.True(t, ok)
+	nsA := targetWatchKey{GVR: configmapsGVR, Namespace: "ns-a"}.Collection()
+	generation := manager.snapshotGeneration(target)
+
+	require.NoError(t, manager.replaceGitTargetWatches(ctx, table))
+	old := manager.targetWatchSet(target).revisions[nsA]
+	require.NoError(t, manager.replaceGitTargetWatches(ctx, table, true))
+	current := manager.targetWatchSet(target).revisions[nsA]
+	require.NotEqual(t, old, current)
+
+	settle(router, target, nsA, old, generation)
+	assert.Equal(t, []types.CollectionKey{nsA}, manager.UnsettledSnapshots(target),
+		"the old stream's answer settles nothing")
+	settle(router, target, nsA, current, generation)
+	assert.Empty(t, manager.UnsettledSnapshots(target), "the new stream's answer settles it")
+}
+
+// snapshotPlanManager is a manager that resolves its GitTarget's plan from a rule store and runs its
+// streams against fake watches that never answer, so a test settles each snapshot by hand.
+func snapshotPlanManager(t *testing.T) (*Manager, *rulestore.RuleStore, types.ResourceReference) {
+	t.Helper()
+	manager, store := makeWatchedTypeManager(t)
+	target := gitDestRef("snap-target")
+	manager.WatchCursorStore = &fakeWatchCursorStore{}
+	manager.targetWatchOpen = func(
+		_ context.Context, _ schema.GroupVersionResource, _ string, _ metav1.ListOptions,
+	) (watch.Interface, error) {
+		return watch.NewFake(), nil
+	}
+	manager.rememberGitTargetUID(target.WithUID("uid-1"))
+	t.Cleanup(manager.targetWatchesRunning.Wait)
+	return manager, store, target
+}
+
+// settle answers a stream's snapshot as the branch worker would once it applied it.
+func settle(
+	router *EventRouter, gitDest types.ResourceReference, collection types.CollectionKey, revision, generation uint64,
+) {
+	resultCh := make(chan git.ResyncResult, 1)
+	resultCh <- git.ResyncResult{}
+	router.drainScopedResync(gitDest, collection, "reconcile", revision, generation, resultCh)
 }
 
 // A GitTarget that watches nothing has nothing to wait for.

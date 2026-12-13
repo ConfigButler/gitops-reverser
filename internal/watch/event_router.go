@@ -411,7 +411,8 @@ func resyncScopeForWatchKey(key targetWatchKey) git.ResyncScope {
 // never re-fires the gather.
 //
 // snapshots is the generation of the GitTarget's settled-snapshot record the resync was enqueued
-// under (Manager.snapshotGeneration): its outcome settles the collection only in that record.
+// under (Manager.snapshotGeneration), and revision the stream's that enqueued it: its outcome settles
+// the collection only in that record, and only while that stream is the one the plan runs.
 func (r *EventRouter) drainScopedResync(
 	gitDest types.ResourceReference,
 	collection types.CollectionKey,
@@ -445,7 +446,7 @@ func (r *EventRouter) drainScopedResyncThen(
 				// Last, once the refusal or the acceptance below is recorded: the first settle asks for
 				// a reconcile, and one that read no unsettled snapshot and no refusal would publish
 				// Ready for a snapshot that was refused.
-				defer r.WatchManager.markSnapshotSettled(gitDest, collection, snapshots)
+				defer r.WatchManager.markSnapshotSettled(gitDest, collection, revision, snapshots)
 			}
 		}
 		if result.Err != nil {
@@ -477,7 +478,7 @@ func (r *EventRouter) drainScopedResyncThen(
 	case <-time.After(resyncSignalTimeout):
 		settled()
 		if r.WatchManager != nil {
-			r.WatchManager.markSnapshotSettled(gitDest, collection, snapshots)
+			r.WatchManager.markSnapshotSettled(gitDest, collection, revision, snapshots)
 		}
 		r.Log.Error(nil, "per-type "+kind+" timed out", "gitDest", gitDest.String(), "collection", collection.String())
 		r.recordBackgroundResyncFailure(gitDest, resyncFailureTimeout)

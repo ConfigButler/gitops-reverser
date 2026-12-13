@@ -4,6 +4,7 @@ package watch
 
 import (
 	"context"
+	"maps"
 
 	"github.com/ConfigButler/gitops-reverser/internal/git"
 	"github.com/ConfigButler/gitops-reverser/internal/types"
@@ -74,7 +75,13 @@ func (m *Manager) UnsettledSnapshots(gitDest types.ResourceReference) []types.Co
 // snapshotRecord is one GitTarget's settled snapshots, under the generation they were settled for.
 type snapshotRecord struct {
 	generation uint64
-	settled    map[types.CollectionKey]bool
+	// revisions is the stream revision the plan runs for each planned collection
+	// (targetWatchStream.revision), installed by the pass that issues it (retainSettledSnapshots). Only
+	// that stream's snapshot settles the collection: a retired stream's answer can still be in flight
+	// under the same generation. It is a copy of targetWatchSet.revisions, which only the owner loop may
+	// read, because settles arrive on drain goroutines.
+	revisions map[types.CollectionKey]uint64
+	settled   map[types.CollectionKey]bool
 }
 
 // snapshotGeneration is the generation a snapshot of the GitTarget enqueued now settles under
@@ -101,26 +108,38 @@ func (m *Manager) snapshotRecordLocked(gitDest types.ResourceReference) *snapsho
 }
 
 // markSnapshotSettled records that a snapshot of the collection settled: a later one of it is no
-// longer initial (git.ResyncRequest.Initial). A snapshot enqueued under another generation settles
-// nothing: it was taken for a record that was restarted (RestartInitialSnapshots) or forgotten since,
-// and answered by a worker that may be gone. The first settle of a collection asks for a reconcile of
-// the GitTarget, whose Ready waits for it (UnsettledSnapshots).
+// longer initial (git.ResyncRequest.Initial). Only a snapshot of the stream the plan runs for the
+// collection settles it, under the generation it was enqueued for:
+//
+//   - one from a stream of another revision settles nothing: the stream was retired (the collection
+//     left the plan, or was restarted), and its answer was still in flight. Settled by it, a collection
+//     that comes back, or a restart that has not snapshotted yet, would read as settled before the new
+//     stream's snapshot is in Git.
+//   - one enqueued under another generation settles nothing: it was taken for a record that was
+//     restarted (RestartInitialSnapshots) or forgotten since, and answered by a worker that may be gone.
+//
+// The first settle of a collection asks for a reconcile of the GitTarget, whose Ready waits for it
+// (UnsettledSnapshots).
 func (m *Manager) markSnapshotSettled(
-	gitDest types.ResourceReference, collection types.CollectionKey, generation uint64,
+	gitDest types.ResourceReference, collection types.CollectionKey, revision, generation uint64,
 ) {
-	if m.settleSnapshot(gitDest, collection, generation) {
+	if m.settleSnapshot(gitDest, collection, revision, generation) {
 		m.enqueueGitTargetReconcile(gitDest)
 	}
 }
 
-// settleSnapshot records the settle, and reports whether the collection had none under the generation.
+// settleSnapshot records the settle, and reports whether it is the collection's first under the
+// generation from the stream the plan runs for it.
 func (m *Manager) settleSnapshot(
-	gitDest types.ResourceReference, collection types.CollectionKey, generation uint64,
+	gitDest types.ResourceReference, collection types.CollectionKey, revision, generation uint64,
 ) bool {
 	m.snapshotsMu.Lock()
 	defer m.snapshotsMu.Unlock()
 	record := m.settledSnapshots[gitDest.Key()]
 	if record == nil || record.generation != generation || record.settled[collection] {
+		return false
+	}
+	if current, planned := record.revisions[collection]; !planned || current != revision {
 		return false
 	}
 	record.settled[collection] = true
@@ -143,31 +162,27 @@ func (m *Manager) snapshotsSettled(gitDest types.ResourceReference, collections 
 	return true
 }
 
-// retainSettledSnapshots drops the settles of collections that left the GitTarget's plan, so one that
-// comes back waits for its first snapshot again, and reports whether any started collection has no
-// settled snapshot. Owner-loop only, after the plan's streams were issued their revisions.
+// retainSettledSnapshots installs the revision of each planned collection's stream, the only one whose
+// snapshot settles it from now on (markSnapshotSettled), drops the settles of collections that left the
+// GitTarget's plan, so one that comes back waits for its first snapshot again, and reports whether any
+// started collection has no settled snapshot. A restarted collection keeps its settle: a refused
+// GitTarget forces a restart of every stream on each reconcile, and the snapshot that follows is not
+// a first one. Owner-loop only, once the pass issued its revisions and before it stops or starts a
+// stream, so neither a stream it retires nor one it starts can report against the previous ones.
 func (m *Manager) retainSettledSnapshots(
-	gitDest types.ResourceReference, planned, started []types.CollectionKey,
+	gitDest types.ResourceReference, revisions map[types.CollectionKey]uint64, started []types.CollectionKey,
 ) bool {
 	m.snapshotsMu.Lock()
 	defer m.snapshotsMu.Unlock()
-	var settled map[types.CollectionKey]bool
-	if record := m.settledSnapshots[gitDest.Key()]; record != nil {
-		settled = record.settled
-	}
-	if len(settled) > 0 {
-		inPlan := make(map[types.CollectionKey]bool, len(planned))
-		for _, collection := range planned {
-			inPlan[collection] = true
-		}
-		for collection := range settled {
-			if !inPlan[collection] {
-				delete(settled, collection)
-			}
+	record := m.snapshotRecordLocked(gitDest)
+	record.revisions = maps.Clone(revisions)
+	for collection := range record.settled {
+		if _, planned := revisions[collection]; !planned {
+			delete(record.settled, collection)
 		}
 	}
 	for _, collection := range started {
-		if !settled[collection] {
+		if !record.settled[collection] {
 			return true
 		}
 	}
@@ -187,9 +202,23 @@ func (m *Manager) forgetSettledSnapshots(gitDest types.ResourceReference) {
 // until each one settled. It is for a branch worker's replacement: what settled was published by the
 // old worker, into the repository it wrote, and the new worker holds none of it. A snapshot the old
 // worker answers after this settles nothing.
+//
+// The new record keeps the planned revisions. The forced pass that follows
+// (RequestRecheckForGitTarget) restarts every planned collection under a fresh revision, and each new
+// stream's snapshot settles it. But that pass can be held back for a while (the source cluster's API
+// surface not observed yet, a type within its removal grace), and the force stays pending until one
+// runs. Until then the running streams are the plan's, and one whose snapshot is enqueued from now on
+// reads the new generation and reaches the new worker: its answer settles the collection. Without the
+// revisions it would settle nothing, and that stream, which resumes from its cursor rather than
+// replay, would not snapshot again before the pass. A snapshot answered by the old worker is still
+// refused, by its generation.
 func (m *Manager) RestartInitialSnapshots(gitDest types.ResourceReference) {
 	m.snapshotsMu.Lock()
 	defer m.snapshotsMu.Unlock()
+	var revisions map[types.CollectionKey]uint64
+	if previous := m.settledSnapshots[gitDest.Key()]; previous != nil {
+		revisions = previous.revisions
+	}
 	delete(m.settledSnapshots, gitDest.Key())
-	m.snapshotRecordLocked(gitDest)
+	m.snapshotRecordLocked(gitDest).revisions = revisions
 }

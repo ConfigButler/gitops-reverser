@@ -322,6 +322,13 @@ func (m *Manager) replaceGitTargetWatches(
 	set := m.targetWatchSet(table.GitDest)
 	previous := set.plan()
 	diff := diffTargetWatchPlans(previous, desired, force)
+	starting := append(append([]types.CollectionKey{}, diff.Start...), diff.Restart...)
+	sortCollections(starting)
+	collections := collectionsForWatchKeys(keys)
+	revisions := set.issueRevisions(collections, starting, m.nextStreamRevision)
+	// Installed before a stream is stopped: from here on only the snapshot of a stream this pass
+	// runs settles its collection, so a late answer from one it retires cannot settle it in between.
+	unsettled := m.retainSettledSnapshots(table.GitDest, revisions, starting)
 	// Cancel before starting: a restarted collection's replacement must not race its predecessor for
 	// the same collection's readiness and retention result.
 	for _, collection := range diff.Stop {
@@ -330,15 +337,11 @@ func (m *Manager) replaceGitTargetWatches(
 	for _, collection := range diff.Restart {
 		set.stop(collection)
 	}
-	starting := append(append([]types.CollectionKey{}, diff.Start...), diff.Restart...)
-	sortCollections(starting)
-	collections := collectionsForWatchKeys(keys)
 	m.resetTargetStreamStates(table.GitDest, collections, starting)
-	revisions := set.issueRevisions(collections, starting, m.nextStreamRevision)
 	started := m.startTargetWatchStreams(ctx, set, keysByCollection(keys), revisions, starting)
 
 	m.retainTargetRetentionScopes(table.GitDest, revisions)
-	if m.retainSettledSnapshots(table.GitDest, collections, starting) {
+	if unsettled {
 		// A collection with no settled snapshot holds the GitTarget below Ready (UnsettledSnapshots):
 		// the status is re-read now, not only once the snapshot lands. A restart of a settled
 		// collection asks for nothing: a refused GitTarget forces one on every reconcile, and a
