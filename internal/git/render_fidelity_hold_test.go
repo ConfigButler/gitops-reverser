@@ -306,6 +306,42 @@ func TestRenderFidelityHold_AnApplyOverAHeldEditRepairsItOnceItIsInGit(t *testin
 		require.Empty(t, f.loop.held, "the snapshot superseded the edit")
 		repaired(t, f, requester)
 	})
+
+	t.Run("snapshot listed after the apply", func(t *testing.T) {
+		f, requester, revisions := setup(t, "render-fidelity-hold-overwritten-listed-after")
+		// Listed after the apply wrote over the edit, the snapshot holds the applier's x1.
+		scope := echoScope()
+		req := &ResyncRequest{GitTargetName: echoTarget, GitTargetNamespace: "default", Scope: &scope,
+			RenderFidelityRevision: revisions[configMaps], Initial: true, Result: make(chan ResyncResult, 1),
+			Desired: []manifestanalyzer.DesiredResource{echoDesired("x", "x1")}}
+		f.loop.handleQueueItem(WorkItem{Resync: &resyncMarker{request: req}})
+		require.NoError(t, (<-req.Result).Err)
+		require.Empty(t, f.loop.held, "the edit left the hold")
+		repaired(t, f, requester)
+	})
+
+	t.Run("a later edit replaced the overwritten one", func(t *testing.T) {
+		f, requester, revisions := setup(t, "render-fidelity-hold-overwritten-then-edited")
+		later := echoEvent("x", "x3")
+		later.SourceCollection = configMaps
+		f.writeWindow(writtenBy(later, alice))
+		require.Len(t, f.loop.held[target].events, 2)
+		scope := echoScope()
+		req := &ResyncRequest{GitTargetName: echoTarget, GitTargetNamespace: "default", Scope: &scope,
+			RenderFidelityRevision: revisions[configMaps], Initial: true, Result: make(chan ResyncResult, 1),
+			Desired: []manifestanalyzer.DesiredResource{echoDesired("x", "x3")}}
+		f.loop.handleQueueItem(WorkItem{Resync: &resyncMarker{request: req}})
+		require.NoError(t, (<-req.Result).Err)
+		require.Empty(t, f.loop.held)
+		f.loop.finalizeOpenWindowWithReason(windowFinalizeReasonIdleTimeout)
+		f.loop.pushPending()
+		f.loop.endWake(0)
+		assert.Equal(t, echoDocument("x", "x3"), f.onMain(echoFile("x")),
+			"the first edit is not committed over the later one the snapshot holds")
+		sent := requester.taken()
+		require.Len(t, sent, 1)
+		assert.Equal(t, configv1alpha3.ApplyReasonRepair, sent[0].Reason)
+	})
 }
 
 // echoScope is the echo fixture's ConfigMaps collection.

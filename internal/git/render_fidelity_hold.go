@@ -33,7 +33,8 @@ import (
 //     was taken off the queue: they are older than its list, which holds their effect. A create it
 //     supersedes is noted for adoption, since the snapshot's commit holds the object. A DELETE of an
 //     object the snapshot does not hold stays held, because a snapshot removes a document only under
-//     prune mode Always.
+//     prune mode Always. An object's last held edit an applier wrote over is not superseded but
+//     committed after the snapshot: listed after the applier's write, the snapshot holds that write.
 //   - An apply sent while events are held applies a commit without them, and may overwrite them on
 //     the cluster. Its window holds them as edits from the send (recordUnpublishedEdits), so the
 //     applier's write over one is withheld. Its Repair waits for the event to reach Git, by release
@@ -233,27 +234,31 @@ func (l *branchWorkerEventLoop) supersedeHeld(req *ResyncRequest) {
 	for _, dr := range req.Desired {
 		inSnapshot[objectKey(dr.Resource)] = true
 	}
+	latest := map[string]uint64{}
+	for _, h := range held.events {
+		if supersededBy(req, h, inSnapshot) {
+			latest[objectKey(h.event.Identifier)] = h.seq
+		}
+	}
 	kept := held.events[:0]
-	superseded := 0
+	superseded, carried := 0, 0
 	for _, h := range held.events {
 		if !supersededBy(req, h, inSnapshot) {
 			kept = append(kept, h)
 			continue
 		}
-		switch itypes.OperationType(h.event.Operation) {
-		case itypes.OperationDelete:
-			held.deletes--
-		case itypes.OperationCreate:
-			l.noteCreated(h.event)
-		case itypes.OperationUpdate:
-		}
-		// The snapshot may have been listed before the apply wrote over the event, and so hold it.
-		l.repairOverwritten(h)
 		l.heldEventBytes -= h.charge
-		superseded++
+		if h.event.Operation == string(itypes.OperationDelete) {
+			held.deletes--
+		}
+		if l.supersede(h, latest[objectKey(h.event.Identifier)] == h.seq) {
+			superseded++
+		} else {
+			carried++
+		}
 	}
 	held.events = kept
-	if superseded == 0 {
+	if superseded+carried == 0 {
 		return
 	}
 	if len(kept) > 0 {
@@ -261,10 +266,29 @@ func (l *branchWorkerEventLoop) supersedeHeld(req *ResyncRequest) {
 	}
 	l.w.Log.V(1).Info("A snapshot superseded live writes held for its collection",
 		"gitTarget", target.String(), "scope", req.Scope.String(), "superseded", superseded,
-		"stillHeld", len(kept))
+		"committedAfterIt", carried, "stillHeld", len(kept))
 	if len(kept) == 0 {
 		delete(l.held, target)
 	}
+}
+
+// supersede settles one held event a snapshot covers, and reports whether the snapshot superseded it.
+// latest says it is the last event of its object the snapshot covers. When an applier wrote over that
+// last edit, the snapshot may have been listed after the write, and then holds the applier's version,
+// not the edit. A write of the applier's is never an edit, so the edit is committed after the snapshot,
+// as a release commits it, rather than lost to it. Either way the Repair its overwrite left due goes
+// once the edit is in Git: an earlier edit an applier wrote over was replaced by a later one, which the
+// snapshot holds, or which an applier's write over it marked in turn.
+func (l *branchWorkerEventLoop) supersede(h heldEvent, latest bool) bool {
+	if h.event.Operation == string(itypes.OperationCreate) {
+		l.noteCreated(h.event)
+	}
+	carried := latest && len(h.overwrittenBy) > 0
+	if carried {
+		l.appendLiveEvent(h.event)
+	}
+	l.repairOverwritten(h)
+	return !carried
 }
 
 // supersededBy reports whether an applied resync's snapshot supersedes a held event: the event was
