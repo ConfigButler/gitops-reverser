@@ -96,7 +96,7 @@ func TestVerifyBatchRenders_NoAnswerComparesEveryRoot(t *testing.T) {
 // A root that renders an object an intent checks is compared even when the graph says the write
 // changes nothing there: an unchanged render is what an overlay shadowing the edited field
 // produces, and the object then does not render to the live one. Governed or not, the write is
-// refused. An unchecked intent (a field patch, a sensitive document) has nothing to compare, and is
+// refused. An unchecked intent (a sensitive document) has nothing to compare, and is
 // compared only where the write reaches.
 func TestVerifyBatchRenders_ComparesTheRootsAnIntentChecks(t *testing.T) {
 	tree := verifyTree("blue", "blue")

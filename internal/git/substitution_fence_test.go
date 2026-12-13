@@ -21,7 +21,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	v1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
-	"github.com/ConfigButler/gitops-reverser/internal/git/manifestedit"
 	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 	"github.com/ConfigButler/gitops-reverser/internal/types"
 )
@@ -249,42 +248,4 @@ func TestSubstitutionFence_AResyncOverAnInlineVariableIsRefusedByName(t *testing
 	requireTokenRefusal(t, path, err,
 		`Kustomization flux-system/region (declared at clusters/prod/sync.yaml) substitutes the token "${REGION}" `+
 			`at data.value as "eu-west"`)
-}
-
-// regionFieldPatch is a field patch of the ConfigMap, setting value at path, for GitTarget region: what a
-// subresource write carries in place of the whole object.
-func regionFieldPatch(path []string, value any) Event {
-	event := regionEvent("", "")
-	event.Object = nil
-	event.FieldPatch = &FieldPatch{
-		Assignments: []manifestedit.FieldAssignment{{Path: path, Value: value}},
-		Source:      "configmaps/test",
-	}
-	return event
-}
-
-// A field patch carries a few assignments rather than the object, and is checked against the tokens the
-// document renders like any other write: an assignment over ${REGION} is refused, and the token stays.
-func TestSubstitutionFence_AFieldPatchOverATokenIsRefused(t *testing.T) {
-	path, err := writeRegionBy(t, regionWorker(t, false), "", nil,
-		regionFieldPatch([]string{"data", "value"}, "us-east"))
-	requireTokenRefusal(t, path, err, `rendered token "${REGION}" at data.value does not match live`)
-}
-
-// A field patch of a field that holds no token is written, whatever the document's other fields hold.
-func TestSubstitutionFence_AFieldPatchBesideATokenIsWritten(t *testing.T) {
-	path, err := writeRegionBy(t, regionWorker(t, false), "", nil,
-		regionFieldPatch([]string{"data", "note"}, "second"))
-	require.NoError(t, err)
-	got, readErr := os.ReadFile(path)
-	require.NoError(t, readErr)
-	assert.Equal(t, strings.Replace(substitutedRegion, "note: first", "note: second", 1), string(got))
-}
-
-// A field patch that sets the value the claimed Kustomization substitutes for the token is the
-// substitution, not an edit: nothing is written, and the token stays.
-func TestSubstitutionFence_AFieldPatchThePredictionExplainsKeepsTheToken(t *testing.T) {
-	path, err := writeRegion(t, inlineRegion, nil, regionFieldPatch([]string{"data", "value"}, "eu-west"))
-	require.NoError(t, err)
-	assertFileBytes(t, path, substitutedRegion, "the token stays in Git")
 }

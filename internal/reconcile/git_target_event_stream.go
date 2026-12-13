@@ -11,10 +11,9 @@ import (
 )
 
 // GitTargetEventStream forwards a GitTarget's live events to its branch worker. Every event a
-// target watch routes after the replay travels this route: a full object write, a DELETE (which
-// carries no object payload, only the identity to remove), and a /scale subresource translated
-// into a parent-manifest field patch. Only a payload-less event that is none of those carries
-// nothing to write, and it is dropped here.
+// target watch routes after the replay travels this route: a full object write, and a DELETE (which
+// carries no object payload, only the identity to remove). A payload-less event that is not a
+// DELETE carries nothing to write, and it is dropped here.
 //
 // It is deliberately thin, holding no buffer and no content hash. "Newer?" is answered by the
 // watch's own resourceVersion ordering, and "changed?" by the writer's no-op detection
@@ -50,14 +49,14 @@ func NewGitTargetEventStream(
 }
 
 // OnWatchEvent forwards a live event to the GitTarget's branch worker. An event with no object
-// payload that is neither a DELETE nor a field patch carries nothing to write and is dropped
+// payload that is not a DELETE carries nothing to write and is dropped
 // (returns nil — there is nothing to durably hand off). It returns a non-nil error only when the
 // worker refused a real event (its queue was full, or its intake paused), so the watch loop does not advance its
 // durable cursor past an event the worker never accepted: the watch reconnects from the
 // un-advanced cursor and redelivers, which is safe because the writer's no-op detection at the
 // commit boundary makes redelivery idempotent.
 func (s *GitTargetEventStream) OnWatchEvent(event git.Event) error {
-	if event.Object == nil && !event.IsFieldPatch() && event.Operation != "DELETE" {
+	if event.Object == nil && event.Operation != "DELETE" {
 		s.logger.V(1).Info("Skipping event with no object payload",
 			"resource", event.Identifier.Key(), "operation", event.Operation)
 		return nil

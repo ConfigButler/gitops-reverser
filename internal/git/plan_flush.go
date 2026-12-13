@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -169,7 +168,7 @@ func (w *BranchWorker) planBatch(
 func countDeleteEvents(events []Event) int {
 	count := 0
 	for _, event := range events {
-		if !event.IsFieldPatch() && event.Operation == "DELETE" {
+		if event.Operation == "DELETE" {
 			count++
 		}
 	}
@@ -320,8 +319,8 @@ type touchedFile struct {
 
 // beginEvent starts recording what the next event changes; eventChanged answers once it is applied.
 // A write keeps only the objects whose plan changed its tree (docs/design/applier-echoes.md, F2),
-// and the bytes are the one judge of that: every path an event takes, a field patch, an override
-// edit or a kustomization entry, reaches its file through buffer.
+// and the bytes are the one judge of that: every path an event takes, a document, an override edit
+// or a kustomization entry, reaches its file through buffer.
 func (wb *writeBatch) beginEvent() { wb.touched = map[string]touchedFile{} }
 
 // eventChanged reports whether the event applied since beginEvent changed any file's bytes, and
@@ -568,21 +567,16 @@ const (
 	upsertSkippedUnsafe
 )
 
-// applyEvent folds one event into the batch: a field patch sets bounded fields on an
-// existing parent, a DELETE removes a document, anything else is an upsert (the
-// object-bearing event the stream guarantees for non-deletes). The steady-state
+// applyEvent folds one event into the batch: a DELETE removes a document, anything else is an
+// upsert (the object-bearing event the stream guarantees for non-deletes). The steady-state
 // writer does not need the upsert outcome (it flushes by byte state), so it is
 // discarded here; the resync planner consumes it for stats.
 func (wb *writeBatch) applyEvent(ctx context.Context, event Event) error {
-	switch {
-	case event.IsFieldPatch():
-		return wb.applyFieldPatch(ctx, event)
-	case event.Operation == "DELETE":
+	if event.Operation == "DELETE" {
 		return wb.applyDelete(ctx, event)
-	default:
-		_, err := wb.applyUpsert(ctx, event)
-		return err
 	}
+	_, err := wb.applyUpsert(ctx, event)
+	return err
 }
 
 // applyUpsert resolves an object-bearing event against the subtree. When a managed
@@ -772,8 +766,8 @@ func (wb *writeBatch) createNew(ctx context.Context, event Event) (upsertOutcome
 	// to read them from. Sanitized is also what the "{label:key}" variable must see, and what the
 	// GitTarget's Validated gate assumes: a label the writer strips is already absent here, so a
 	// template naming one is refused at the gate rather than quietly bucketing every resource of
-	// its type together. An object-less event cannot reach this function (a field patch branches
-	// off in applyEvent, and a non-delete always carries an object), but if one ever did, nil
+	// its type together. An object-less event cannot reach this function (a non-delete always
+	// carries an object), but if one ever did, nil
 	// labels place it at the unlabeled sentinel rather than guess.
 	var labels map[string]string
 	if event.Object != nil {
@@ -1072,238 +1066,6 @@ func (wb *writeBatch) appendKustomizationResource(
 			"kustomization", k.Path, "entry", entry, "resource", event.Identifier.String())
 		logManifestDiagnostics(ctx, diags)
 	}
-}
-
-// applyFieldPatch sets only the patch's declared field paths on the existing parent document.
-//
-// Two refusals make a partial intent safe:
-//   - NO creation path: a patch whose parent is absent is dropped rather than fabricated.
-//   - A document that cannot be patched field-by-field is SKIPPED, never whole-replaced, which
-//     would delete every field the subresource did not mention.
-//
-// The document index is re-derived from CURRENT bytes so an earlier event in the batch that
-// shifted a multi-document file does not misdirect the edit.
-func (wb *writeBatch) applyFieldPatch(ctx context.Context, event Event) error {
-	filePath, id, ok := wb.resolveFieldPatchTarget(event)
-	if !ok {
-		log.FromContext(ctx).Info("Dropping field patch: parent manifest not present in Git",
-			"resource", event.Identifier.String(), "source", event.FieldPatch.Source,
-			"reason", "subresource_patch_no_parent")
-		return nil
-	}
-
-	assignments := event.FieldPatch.Assignments
-	dm := wb.store.ByManifestIdentity[id]
-	governed := dm != nil && dm.Overrides != nil
-	if governed {
-		assignments = wb.routeGovernedFieldAssignments(ctx, event, dm, assignments)
-		// A routed scale changes only the kustomization entry, which still moves what this
-		// document renders to — so it must be declared, or the oracle would read its own
-		// intended write as collateral damage. It is UNCHECKED because a field patch carries
-		// a few audited assignments, never a whole object to compare the render against: the
-		// oracle can still prove the write disturbs nothing else, but not that it landed.
-		wb.putToKustomize = true
-		wb.intend(fieldPatchIntent(filePath, id, governed))
-		if len(assignments) == 0 {
-			return nil
-		}
-	}
-
-	buf := wb.buffer(filePath)
-	idx, found := currentDocIndex(filePath, buf.current, id)
-	if !found {
-		// An earlier event in this batch already removed the document; nothing to patch.
-		return nil
-	}
-	assignments, err := wb.fenceFieldPatchTokens(filePath, id, buf.current, idx, dm, assignments)
-	if err != nil {
-		return err
-	}
-	if len(assignments) == 0 {
-		return nil
-	}
-
-	res, diags := manifestedit.PatchFields(
-		buf.current, idx, id, assignments, manifestedit.EditOptions{},
-	)
-	switch res.Mode {
-	case manifestedit.EditPatched:
-		buf.current = res.Content
-		if !governed {
-			wb.intend(fieldPatchIntent(filePath, id, false))
-		}
-	case manifestedit.EditNoChange, manifestedit.EditDeleted:
-		// No-op: the audited value already matched (or, impossible here, a delete).
-	case manifestedit.EditSkipped, manifestedit.EditWholeReplace:
-		// EditSkipped (encrypted, non-editable, or snapshot drift), or a defensive
-		// EditWholeReplace we must never apply from a partial desired.
-		log.FromContext(ctx).Info("Field patch not applied: parent is encrypted or not field-patchable",
-			"resource", event.Identifier.String(), "source", event.FieldPatch.Source,
-			"reason", "subresource_patch_unsafe")
-		logManifestDiagnostics(ctx, diags)
-	}
-	return nil
-}
-
-// fenceFieldPatchTokens checks a field patch against the ${...} tokens the document renders, as
-// projectThroughKustomize checks a whole object: an assignment over a rendered token refuses the write,
-// unless the deployer that applies the document substitutes the token into exactly the assigned value.
-// Such an assignment is the substitution, not an edit, and is left out, so the token stays. A field patch
-// carries only its assignments, so the live object is taken to be the render with them set.
-func (wb *writeBatch) fenceFieldPatchTokens(
-	filePath string,
-	id manifestedit.Identity,
-	content []byte,
-	idx int,
-	dm *manifestanalyzer.DocumentModel,
-	assignments []manifestedit.FieldAssignment,
-) ([]manifestedit.FieldAssignment, error) {
-	gitRaw, parsed := gitDocRawObject(content, idx)
-	if !parsed {
-		return assignments, nil
-	}
-	rendered := gitRaw
-	if dm != nil && dm.Rendered != nil {
-		rendered = dm.Rendered.Object
-	}
-	live, ok := copyJSONValue(rendered).(map[string]interface{})
-	if !ok {
-		return assignments, nil
-	}
-	for _, a := range assignments {
-		setPath(live, a.Path, a.Value)
-	}
-	divergences := manifestanalyzer.RenderTokenDivergences(rendered, live)
-	if len(divergences) == 0 {
-		return assignments, nil
-	}
-	predicted, deployer := wb.substitutionPrediction(filePath, gitRaw, idx)
-	if predicted != nil {
-		divergences = manifestanalyzer.RenderTokenDivergencesPredicted(rendered, live, predicted)
-	}
-	if len(divergences) > 0 {
-		return nil, renderFidelityRefusal(filePath, id,
-			&renderFidelityRefusedError{Divergences: divergences, Deployer: deployer})
-	}
-	kept := make([]manifestedit.FieldAssignment, 0, len(assignments))
-	for _, a := range assignments {
-		if value, found := pathValue(rendered, a.Path); found && manifestanalyzer.HoldsRenderToken(value) {
-			continue
-		}
-		kept = append(kept, a)
-	}
-	return kept, nil
-}
-
-// copyJSONValue copies a parsed YAML or JSON value: maps and lists are copied, scalars shared.
-func copyJSONValue(v interface{}) interface{} {
-	switch v := v.(type) {
-	case map[string]interface{}:
-		out := make(map[string]interface{}, len(v))
-		for key, value := range v {
-			out[key] = copyJSONValue(value)
-		}
-		return out
-	case []interface{}:
-		out := make([]interface{}, len(v))
-		for i, value := range v {
-			out[i] = copyJSONValue(value)
-		}
-		return out
-	default:
-		return v
-	}
-}
-
-// setPath sets value at path in obj, making the maps along it.
-func setPath(obj map[string]interface{}, path []string, value interface{}) {
-	for i, key := range path {
-		if i == len(path)-1 {
-			obj[key] = value
-			return
-		}
-		next, ok := obj[key].(map[string]interface{})
-		if !ok {
-			next = map[string]interface{}{}
-			obj[key] = next
-		}
-		obj = next
-	}
-}
-
-// pathValue reads the value at path in obj.
-func pathValue(obj map[string]interface{}, path []string) (interface{}, bool) {
-	var current interface{} = obj
-	for _, key := range path {
-		m, ok := current.(map[string]interface{})
-		if !ok {
-			return nil, false
-		}
-		if current, ok = m[key]; !ok {
-			return nil, false
-		}
-	}
-	return current, true
-}
-
-// routeGovernedFieldAssignments diverts a spec.replicas assignment whose value a
-// replicas override governs to its kustomization entry (the /scale subresource
-// case of the images/replicas edit-through) and returns the assignments the file
-// patch should still apply. An
-// ungoverned assignment — any other path, a non-integer value, no matching
-// entry — keeps today's bounded file patch.
-func (wb *writeBatch) routeGovernedFieldAssignments(
-	ctx context.Context,
-	event Event,
-	dm *manifestanalyzer.DocumentModel,
-	assignments []manifestedit.FieldAssignment,
-) []manifestedit.FieldAssignment {
-	kept := make([]manifestedit.FieldAssignment, 0, len(assignments))
-	for _, a := range assignments {
-		if len(a.Path) == 2 && a.Path[0] == "spec" && a.Path[1] == "replicas" {
-			if count, isInt := assignmentInt64(a.Value); isInt {
-				if edit, governed := manifestanalyzer.ReplicaCountEdit(dm, count); governed {
-					wb.applyOverrideEdits(ctx, event, []manifestanalyzer.OverrideEdit{edit})
-					continue
-				}
-			}
-		}
-		kept = append(kept, a)
-	}
-	return kept
-}
-
-// assignmentInt64 reads a field-assignment value as a whole number (audit JSON
-// may deliver it as int64 or float64).
-func assignmentInt64(v any) (int64, bool) {
-	switch n := v.(type) {
-	case int64:
-		return n, true
-	case int:
-		return int64(n), true
-	case int32:
-		return int64(n), true
-	case float64:
-		if n == math.Trunc(n) {
-			return int64(n), true
-		}
-	}
-	return 0, false
-}
-
-// resolveFieldPatchTarget locates the parent manifest a field-patch event targets.
-// The parent is resolved from its objectRef GVR through the same resource-identity
-// inventory the GVR-only delete uses (PlanDelete), which the live-catalog mapper
-// populates while scanning the GitTarget folder. The returned identity is the parent
-// document's own manifest identity (full GVK from the committed YAML), so the patch
-// is applied with the parent's real Kind, never one guessed from the subresource body.
-//
-// found is false when Git holds no managed document for the parent identity.
-func (wb *writeBatch) resolveFieldPatchTarget(event Event) (string, manifestedit.Identity, bool) {
-	if action, emitted := manifestanalyzer.PlanDelete(wb.store, event.Identifier); emitted {
-		return action.Ref.FilePath, action.Identity, true
-	}
-	return "", manifestedit.Identity{}, false
 }
 
 // patchExisting edits the managed document in place, preserving sibling bytes and hand-authored
@@ -1661,19 +1423,6 @@ func markUnchecked(in manifestanalyzer.WriteIntent, unchecked bool) manifestanal
 		in.Desired = nil
 	}
 	return in
-}
-
-// fieldPatchIntent declares a bounded field patch. It is always unchecked: the event carries
-// a handful of audited assignments, not a whole object, so there is nothing to require the
-// render to equal.
-func fieldPatchIntent(filePath string, id manifestedit.Identity, governed bool) manifestanalyzer.WriteIntent {
-	return manifestanalyzer.WriteIntent{
-		SourcePath: filePath,
-		Kind:       id.Kind,
-		Name:       id.Name,
-		Unchecked:  true,
-		Governed:   governed,
-	}
 }
 
 // files is the batch's complete tree as the flush would leave it: the worktree bytes with

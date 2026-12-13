@@ -172,36 +172,6 @@ func TestPlanFlush_RoutesReplicaCountToKustomizationEntry(t *testing.T) {
 	assert.NotContains(t, string(kust), "count: 3")
 }
 
-// A /scale field patch on a governed Deployment routes to the replicas entry;
-// spec.replicas never lands in the source manifest.
-func TestPlanFlush_RoutesScaleFieldPatchToKustomizationEntry(t *testing.T) {
-	writer := newContentWriter(types.SensitiveResourcePolicy{})
-	worktree := newWorktreeForTest(t)
-	deployPath, kustPath := seedOverridesWorktree(t, worktree.Filesystem().Root())
-
-	scale := Event{
-		Identifier: types.ResourceIdentifier{
-			Group: "apps", Version: "v1", Resource: "deployments", Namespace: "default", Name: "web",
-		},
-		Operation: "UPDATE",
-		FieldPatch: &FieldPatch{
-			Source: "scale",
-			Assignments: []manifestedit.FieldAssignment{
-				{Path: []string{"spec", "replicas"}, Value: int64(7)},
-			},
-		},
-	}
-	changed := applyEventsViaPlanFlushWithMapper(t, writer, worktree, deploymentMapper(), scale)
-	require.True(t, changed, "the scale must land in the kustomization")
-
-	assertFileBytes(t, deployPath, overridesDeploymentYAML,
-		"a governed scale must not write spec.replicas into the source manifest")
-
-	kust, err := os.ReadFile(kustPath)
-	require.NoError(t, err)
-	assert.Contains(t, string(kust), "count: 7")
-}
-
 // An override edit that cannot land (the entry lacks the field, or the
 // kustomization is not in the subtree) is dropped without touching any buffer —
 // the source file was already left in source form, so the next event re-decides.

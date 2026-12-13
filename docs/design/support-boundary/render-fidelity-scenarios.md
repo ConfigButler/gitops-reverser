@@ -71,8 +71,6 @@ write checks its own document, so the tests are of the write paths.
 
 - A live write and a scoped-resync write are refused alike, without changing the worktree
   (`TestRenderFidelityRefusal_BlocksLiveAndResyncWrites`).
-- A field patch over a token is refused, one beside a token is written, and one the claimed
-  `Kustomization`'s substitution explains keeps the token (`TestSubstitutionFence_AFieldPatch*`).
 - A live value the claimed `Kustomization` substitutes keeps the token, in a plain folder and under a
   kustomization; a value it does not, or one from `substituteFrom`, is refused by name
   (`TestSubstitutionFence_*`).

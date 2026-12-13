@@ -60,7 +60,7 @@ type Manager struct {
 	Log logr.Logger
 	// RuleStore gives access to compiled WatchRule/ClusterWatchRule.
 	RuleStore *rulestore.RuleStore
-	// EventRouter dispatches per-type reconciles/sweeps and field-patch events to branch workers.
+	// EventRouter dispatches per-type reconciles/sweeps and live events to branch workers.
 	EventRouter *EventRouter
 	// changeKeys caches each GitTarget's compiled change-key pattern (change_key_pattern.go).
 	changeKeys changeKeyMatchers

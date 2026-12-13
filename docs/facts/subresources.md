@@ -325,12 +325,12 @@ parent resource and ignores subresource events (filtering on
 HPA-driven replica change — the desired state of the workload would drift from
 what is captured in Git with no event to explain it.
 
-That is exactly why gitops-reverser supports the scale subresource explicitly. It
-recognizes the `subresource: "scale"` event, reads the desired count from the
-`Scale` payload's `spec.replicas` (here `3`) — **not** `status.replicas`, which
-is the *observed* count and is `0` in this capture — and translates it into a
-field patch on the parent Deployment's `.spec.replicas`, so the scaling change is
-materialized into Git like any other update.
+That is why GitOps Reverser follows a scale. The change itself reaches Git as the
+parent Deployment's `MODIFIED` watch event, which carries the new `.spec.replicas`,
+and is mirrored like any other update. The `subresource: "scale"` audit event only
+names who scaled. Its `Scale` payload holds the desired count in `spec.replicas`
+(here `3`), **not** in `status.replicas`, which is the *observed* count and is `0`
+in this capture.
 
 ## Built-in subresources
 

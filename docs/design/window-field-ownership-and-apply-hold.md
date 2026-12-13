@@ -71,10 +71,9 @@ answer for two authors on one object.
   other field of the document as Git holds it, including when it is the last window to close on that
   object. The values are the ones the window's own writes set
   ([what a window stores](#what-a-window-stores)), not read back from its latest event. The editing
-  primitive exists:
-  `manifestedit.PartialDesired` and `manifestedit.OwnsAssignedPaths`
-  (`internal/git/manifestedit/fieldpatch.go`) do this for subresource audit patches, and keep the
-  drift guard and the formatting preservation of the whole-object merge.
+  primitive existed for subresource audit patches (`manifestedit.PartialDesired` and
+  `OwnsAssignedPaths`, deleted with the unused field-patch writer), and kept the drift guard and the
+  formatting preservation of the whole-object merge.
 - **`path_conflict` becomes `field_conflict` for field-owned writes.** A write closes another open
   window only when it changes a field that window owns, or a parent or child of one. A removed field
   counts as owned.
@@ -134,10 +133,10 @@ window chose:
 4. Her commit sets `data.a = 1` and `data.b`. Read from the latest event, it would have set
    `data.a = 0` under her name.
 
-The commit carries the owned fields as a field patch: an `Event` already holds either a whole
-`Object` or a `FieldPatch`, and `manifestedit.PartialDesired` builds the patch from the
-assignments. So the pending write holds the window's **change**, not the whole object, which is what
-lets a replay onto a newer tip leave the newer tip's fields alone
+The commit carries the owned fields as a field patch, built from the assignments; the field-patch
+event and writer this once reused were deleted, so it would bring them back. So the pending write
+holds the window's **change**, not the whole object, which is what lets a replay onto a newer tip
+leave the newer tip's fields alone
 ([replays stop reverting Git](#side-effect-replays-stop-reverting-git)).
 
 ### A field set back is released

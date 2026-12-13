@@ -27,8 +27,8 @@ The shipped implementation is the narrow, safe token form (§5a), checked per wr
   with sanitized live state. It uses the kustomize render for governed documents and the parsed Git
   document for plain manifests; comments and `$(...)` are outside the predicate.
 - Every path that writes an existing document runs it: a live window, a scoped resync (the snapshot a
-  watch sends when it starts), a `configMapGenerator` input, and a subresource field patch (`kubectl
-  scale`), which is checked as the render with its assignments set. A divergence refuses the write with
+  watch sends when it starts) and a `configMapGenerator` input. A `kubectl scale` reaches Git as the
+  parent's whole object, through the live window. A divergence refuses the write with
   `IssueRenderDoesNotMatchLive`; no file is changed or committed by it.
 - The refusal is `GitPathAccepted=False`, reason `RenderDoesNotMatchLive`, for the collection the write
   came from, and the next snapshot of that collection that writes cleanly clears it (§6b).
@@ -333,8 +333,8 @@ and the `managedFields` discriminator it needs, is the follow-on (§8).
 ### Where it runs
 
 In the write plan, on the document a write touches (`projectThroughKustomize` in
-[`plan_flush.go`](../../../internal/git/plan_flush.go); `fenceFieldPatchTokens` for a field patch; the
-generator write for a `configMapGenerator` input). A watch's snapshot is a write like any other, so the
+[`plan_flush.go`](../../../internal/git/plan_flush.go); the generator write for a `configMapGenerator`
+input). A watch's snapshot is a write like any other, so the
 check runs at a collection's start, before any live event of it, and on every live write after. *Cost:*
 one field-walk on top of a render we already do.
 
