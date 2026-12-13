@@ -4,9 +4,9 @@ package git
 
 // An attempt that asked the applier for an apply is an operation, and the worker follows it until
 // it completes: Requested, Running, Settling, then Succeeded or Failed. An operation the dispatcher
-// stopped expecting to finish soon is Unresolved, never "delivered anyway", because a timer that
-// closes the window does not stop the apply. A late apply the window withheld leaves the cluster on
-// an older value than Git, and leaves a Repair pending. See docs/design/apply-trigger.md.
+// stopped expecting to finish soon is Unresolved, never "delivered anyway", because a timer does not
+// stop the apply. A late apply over an open edit leaves the cluster on an older value than Git, and
+// leaves a Repair pending. See docs/design/apply-trigger.md.
 
 import (
 	"context"
@@ -19,13 +19,13 @@ import (
 	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 )
 
-// TestApplier_AWithheldRollbackIsRepairedWithASecondSync is the third review's second finding. An
+// TestApplier_ARollbackOverAnEditIsRepairedWithASecondSync is the third review's second finding. An
 // Argo CD sync of replicas 2 runs, the API edits replicas to 3, and the sync's write of 2 arrives
 // after it: Argo CD wrote it, so it is not mirrored, and Git keeps 3 while the cluster runs 2. An
 // Application is never sent a CatchUp, so nothing used to sync again. The sync's write over the edit
 // leaves a Repair pending: a second sync, pinned to the tip that holds the edit, sent after a flush
 // with no quiet period.
-func TestApplier_AWithheldRollbackIsRepairedWithASecondSync(t *testing.T) {
+func TestApplier_ARollbackOverAnEditIsRepairedWithASecondSync(t *testing.T) {
 	loop, requester := manualLoop(t, applierTestTarget("alpha", true, argoApplier))
 	observeForeignCommit(loop.w)
 	loop.serviceAppliers()
@@ -367,8 +367,8 @@ func TestApplier_AnAttemptEndedAfterItsRecordWithdrawsIt(t *testing.T) {
 	assert.Equal(t, n, again, "withdrawn once")
 }
 
-// TestApplier_TheClaimStatusSaysARepairIsPending: repairPending is published from the withheld write
-// until an operation that carried the repair succeeded.
+// TestApplier_TheClaimStatusSaysARepairIsPending: repairPending is published from the applier's write
+// over an open edit until an operation that carried the repair succeeded.
 func TestApplier_TheClaimStatusSaysARepairIsPending(t *testing.T) {
 	loop, requester := manualLoop(t, applierTestTarget("alpha", true))
 	writer := &recordingStatusWriter{}
@@ -384,7 +384,7 @@ func TestApplier_TheClaimStatusSaysARepairIsPending(t *testing.T) {
 	require.True(t, loop.judgeAuthor(deploymentWrite("alpha", "2", fluxUser)))
 	loop.serviceAppliers()
 	status, _ := writer.last(applierClaim)
-	assert.True(t, status.RepairPending, "the withheld write leaves a repair pending")
+	assert.True(t, status.RepairPending, "the write over an open edit leaves a repair pending")
 
 	report(first[0], ApplySucceeded)
 	loop.serviceAppliers()

@@ -272,8 +272,8 @@ Why the first two exist matters for every later change to them:
   push notice, and a push to one folder does not split the commits of people editing in others.
 - **`apply_due` is the flush** ([S1 in applier-echoes.md](applier-echoes.md#s1-flush-then-apply)).
   It closes the windows, takes the flush mark, and publishes every write up to the mark. An edit
-  decided after the mark does not hold the apply back: the applier's apply window records it, so an
-  apply that overwrites it is withheld and repaired. That replaced the old "quiet branch" wait, which
+  decided after the mark does not hold the apply back: it stays open, so an apply that overwrites it
+  is not mirrored and asks for a `Repair`. That replaced the old "quiet branch" wait, which
   starved the apply for as long as someone kept editing. Several windows must not bring that wait
   back.
 
@@ -378,7 +378,7 @@ release, because stage 2 shipped without a flag.
    `git_commit_windows_total` by `close_reason` the forced splits (`path_conflict`,
    `unproven_footprint`, `target_changed`, `single_window`, `footprint_fallback`). Memory is not
    measured yet: the retained-byte budget charges windows and pending writes, but not the footprint
-   indexes, the accepted versions or the withheld-field records.
+   indexes.
 5. **Proposed. Reconsider the follow-ups** in
    [window-field-ownership-and-apply-hold.md](window-field-ownership-and-apply-hold.md), using those
    measurements. Field ownership and the apply hold are separate changes, each with its own
@@ -421,7 +421,7 @@ and the test driver delivers the push and retry timers too.
   which are committed), what each is charged, the total retained charge, and all four timers.
 - **Inputs added:** a Git outage that starts and ends (every push, fetch and sync fails), a restart
   mid-run (a new worker on an empty checkout), a timer overdue while an item is handled first, an
-  applier's write that lands over a newer edit (withheld, and a Repair asked for), and a push from
+  applier's write that lands over a newer edit (not mirrored, and a Repair asked for), and a push from
   outside that moves one author's document into another's file under their open windows.
 - **Profiles:** wide, concurrent (authors keep to their own files) and outage (short clock steps, so
   windows stay open across the cooldown and the retries). CI runs 20 seeds of 60 steps, about 15 s.
@@ -429,7 +429,7 @@ and the test driver delivers the push and retry timers too.
   with several windows open, `attach_next` beside another window, a reproof that finds windows
   overlap, `path_conflict`, a failed push, the cooldown and a retry wait with several windows open, a
   commit waiting for its retry, a replay with a window open, buffer pressure with several windows
-  open, an apply waiting for the retry, a restart, an overdue timer, and a withheld applier write.
+  open, an apply waiting for the retry, a restart, an overdue timer, and an applier write over an open edit.
 - **Found:** no fault of the worker. The model learned four rules it never met while it pushed at
   once: a pending resync holds every applier back (the barrier) and ends the flush; a resync's edits
   are the newest writes of their objects; a save that changes nothing commits nothing, so it adds no
@@ -449,14 +449,14 @@ Three layers, each catching what the one below cannot:
 ## What it costs
 
 - **The loop's state.** A set of windows with an opening order; the close timer is the earliest of
-  their deadlines, and every reader of the open window (attach, finalize, the apply window, resync
+  their deadlines, and every reader of the open window (attach, finalize, the open edits, resync
   cut-off, metrics) names which window, or all.
 - **Footprints at arrival.** The worker builds a placement index of the `GitTarget` subtree, rebuilt
   whenever its revision changes, every own commit included: about 3.5 ms and 3.9 MB allocated for 100
   small manifests, 33 ms and 37 MB for 1,000 (`docs/TODO.md` tracks measuring it on production-sized
   repositories).
 - **Memory.** One window per active author. The byte cap stays global, but it does not charge the
-  footprint indexes, the accepted versions or the withheld-field records.
+  footprint indexes.
 - **Metrics.** `git_commit_windows_total` has `close_reason="path_conflict"`, `"target_changed"` and
   `"footprint_fallback"`; `git_commit_windows_open` shows how often authors overlap at all, and
   `git_commit_windows_single` a worker that fell back to one window.

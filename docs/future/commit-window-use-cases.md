@@ -123,7 +123,7 @@ These need `otherAuthors: Join`. The commit's author is the first writer, the ot
 | --- | --- | --- | --- |
 | U28 | A Git push arrives while a person edits, no save attached | Their change stays one commit, and the push applies | The push hint closes the window (`foreign_commit`), so their change can split ([G6](#g6-incoming-commits-split-windows)) |
 | U29 | The same, with a save attached | Their save stays one commit | The window carrying the save stays open |
-| U30 | An apply is due while people edit | The apply goes out promptly, without undoing their edits | The flush closes every window and publishes; a later edit the apply would undo is withheld and repaired |
+| U30 | An apply is due while people edit | The apply goes out promptly, without undoing their edits | The flush closes every window and publishes; a later edit stays open, and the apply's write over it is not mirrored and repaired |
 | U34 | A developer pushes to one team's folder while a person edits another team's folder | The person's window stays open | The push hint closes every window on the branch, and so does the flush when the push makes an apply due ([G6](#g6-incoming-commits-split-windows)) |
 | U31 | A reader reverts one person's commit in Git | The cluster loses that change only | With file-disjoint windows the revert touches only that person's files, so it applies cleanly and the applier applies it |
 | U32 | A reader checks out a commit between two concurrent ones | A state the cluster ran | Not always: see [the trade](#the-trade-concurrency-makes) |

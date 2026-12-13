@@ -77,9 +77,7 @@ they fight the API-first model:
 - **Server-Side-Apply `managedFields`-driven ownership.** Principled in theory,
   but `fieldsV1` set-encoding, shared ownership across managers, and apply-vs-update
   semantics make a faithful predicate expensive to build and brittle to maintain —
-  for a guarantee bi-directional GitOps already provides without any predicate. No. (The
-  branch worker does read an object's newest `managedFields` entries, but only to
-  recognize the applier's own write, an echo; never to decide which fields Git keeps.)
+  for a guarantee bi-directional GitOps already provides without any predicate. No.
 
 If a real, concrete need for partial ownership ever appears, it must come back
 through its own proposal with a worked use case that bi-directional GitOps cannot

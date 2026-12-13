@@ -58,8 +58,9 @@ flowchart LR
   `ArgoCDClaim`.** Nothing applies that branch. It records what the cluster runs, and proposals are
   built from it.
 - **The mirror follows `main` through the cluster.** When Argo CD syncs `main`, its writes reach
-  the watch like any other write outside an apply window GitOps Reverser asked for, so they are
-  mirrored ([applier echoes](../design/applier-echoes.md) skips only those inside such a window).
+  the watch like any other write, and are mirrored: a write is the applier's, and not mirrored, only
+  for an applier a `GitTarget` of the mirrored branch names
+  ([architecture](../architecture.md#audit-decides-who-wrote-a-version)).
   Windows written by an applier never open or join a proposal.
 - **During review, Argo CD's diff view is the review.** The `Application` shows `OutOfSync` on
   exactly the objects the proposal changes.

@@ -27,10 +27,10 @@ var CommitRequestBarrierDurationSeconds metric.Float64Histogram
 // BarrierListDurationSeconds records how long one stream's list took for a barrier, labelled by
 // {barrier, at, objects}, each a frozen enum:
 //
-//	barrier — `save` or `apply`: which barrier listed.
+//	barrier — `save`: a save's barrier listed. It is the only barrier that lists.
 //	at      — `save`: as the collection stood at the save's resourceVersion, the list a save's
-//	          barrier asks for. `now`: as the collection is now, which every apply barrier takes, and
-//	          a save's when its collection refused the list at the save.
+//	          barrier asks for. `now`: as the collection is now, when its collection refused the list
+//	          at the save.
 //	objects — `metadata`: names and versions only, the list a barrier asks for. `full`: whole
 //	          objects, when the collection refused metadata-only lists.
 //

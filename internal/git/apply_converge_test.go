@@ -155,7 +155,7 @@ func TestCatchUpAfter_YieldsToAnEditBeforeItsResume(t *testing.T) {
 }
 
 // TestCatchUpAfter_AnyOtherReasonDoesNotYield: a ForeignCommit is not a catch-up, so an edit does not make
-// it stale; the apply window repairs what it overwrites (S1).
+// it stale; an apply that overwrites an open edit is repaired (S1).
 func TestCatchUpAfter_AnyOtherReasonDoesNotYield(t *testing.T) {
 	loop, requester := manualLoop(t, applierTestTarget("alpha", true), fluxClaim("alpha", catchUpEvery(time.Minute)))
 	convergedAt(t, loop, requester)

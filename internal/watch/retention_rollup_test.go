@@ -116,7 +116,7 @@ func TestRetentionRollup_AKeptScopeKeepsItsCount(t *testing.T) {
 	assert.Equal(t, 5, m.RetentionForGitTarget(gitDest).RetainedDocuments)
 }
 
-// TestRetentionRollup_StaleRevisionIsIgnored is the property inherited from RenderFidelityGate: a
+// TestRetentionRollup_StaleRevisionIsIgnored: a
 // cancelled watch's in-flight reply arrives after the new plan and must not resurrect a count for
 // a scope this target no longer has, or overwrite the replacement stream's.
 func TestRetentionRollup_StaleRevisionIsIgnored(t *testing.T) {

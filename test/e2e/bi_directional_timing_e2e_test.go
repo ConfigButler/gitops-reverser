@@ -223,8 +223,9 @@ func (p *timingPipeline) pushFromGitSide(value string) (string, time.Time) {
 	return head, time.Now()
 }
 
-// timingSettle outlasts the apply window's grace after an apply finishes (docs/design/apply-trigger.md),
-// the time the applier's own write to the object can still be on its way back through the mirror.
+// timingSettle is how long a quiet loop is watched after an apply finishes: the applier's own write to
+// the object reaches the mirror through the watch and its audit fact, after the apply reported its end,
+// and a write mirrored back would move the branch within it.
 const timingSettle = 15 * time.Second
 
 // settled holds, for timingSettle, that the branch is still at head and the live object still

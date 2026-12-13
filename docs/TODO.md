@@ -109,8 +109,8 @@ green in CI on PR #476.
 - [ ] **Release attribution per object, not per watch (head-of-line).** One slow lookup delays
   every later event on its stream. Before relying on per-object order, check three places: the
   watch cursor may advance only to the oldest unreleased event; the `producerGate` handoff on
-  retire and replace, and the snapshot-before-live boundary; and the apply window, which classifies
-  an edit by when it reaches the worker.
+  retire and replace, the snapshot-before-live boundary, and the open edits, whose order the
+  applier's write over an edit is judged by.
   [The ordering spec](spec/watch-event-ordering-and-attribution-grace.md#preserve-ordered-release-if-attribution-becomes-concurrent).
 - [ ] Two doc sentences: no condition detects an API server's 30s default
   `--audit-webhook-batch-max-wait` (say so in the `KubeProvider` docs), and a relist after a watch
@@ -125,13 +125,10 @@ green in CI on PR #476.
   layouts it proves. It is rebuilt whenever its revision changes, every local commit included; a
   review measured a rebuild at about 3.5 ms and 3.9 MB allocated for 100 small manifests, and 33 ms
   and 37 MB for 1,000 (allocation, not retained heap), against 19 µs for a reuse. The retained-byte
-  budget does not charge the indexes, the accepted versions or the withheld-field records, so a full
-  budget does not bound the worker's memory.
+  budget does not charge the indexes, so a full budget does not bound the worker's memory.
 - [ ] What the window reference model (`internal/git/window_model_test.go`) does not cover: a resync
   waiting for its retry whose fetch finds a push from outside and discards it (the model makes no
-  push from outside while a resync waits); objects of more than one field, so a withheld apply's
-  record is only ever one value; an applier write after its apply window's grace (the window runs on
-  the wall clock, so the model sends each late write inside it). Two guards no input reaches are pinned by unit
+  push from outside while a resync waits). Two guards no input reaches are pinned by unit
   tests instead: the outage ending when its writes settle with no push, and an attach that closes a
   later window in the same pass.
 - [ ] **Parent observation, step 1**: keep parent availability and its timestamp after the write
@@ -239,8 +236,8 @@ green in CI on PR #476.
   `BeforeEach` is not enough: Ginkgo runs top-level containers in random order, so a spec that sets
   none would inherit whichever container ran before it, and a `BeforeAll` runs before its own
   container's `BeforeEach`. Needs a full e2e run to verify.
-- [ ] e2e for the commit-window stack: E5 extended to the withheld-field carry; a restart of a
-  source cluster's controller with a save in flight. (Two and
+- [ ] e2e for the commit-window stack: a restart of a source cluster's controller with a save in
+  flight. (Two and
   three authors at once and a `path_conflict` are covered since #478.)
 - [ ] e2e Test A: a delete missed while the controller is scaled to 0; then Tests B and C.
   [e2e-coverage-gaps-and-improvements-plan.md](design/e2e-coverage-gaps-and-improvements-plan.md).

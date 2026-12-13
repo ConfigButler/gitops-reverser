@@ -15,7 +15,7 @@ import (
 
 // CanonicalLabelSelector validates a rule's objectSelector and returns its canonical string: the
 // selector's identity for the LIST/WATCH request, the collection key, the watch cursor, resync
-// coalescing, render fidelity and retention.
+// coalescing and retention.
 //
 // Nil and empty both select everything and yield "". That is spelled out here because
 // metav1.LabelSelectorAsSelector reads nil as "nothing", which on a mirror would be a sweep of

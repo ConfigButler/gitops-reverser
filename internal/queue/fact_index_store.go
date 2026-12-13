@@ -207,10 +207,10 @@ func (s *scopeFacts) putLatest(uid string, entry *indexedFact) {
 // That stickiness is the fix for a measured defect, and it is the reason the slot has to exist at
 // all rather than the ranking being adjusted. A human's `delete` on a finalized object and the
 // controller's `patch` that clears the finalizer both return a body carrying the resourceVersion the
-// DELETION stamped, so both facts are filed under the same (uid, rv) and the same uid. Every other
-// structure here is last-writer-wins, so the deleter's fact is not outranked by the controller's —
-// it is replaced, and no tier ordering can recover what is no longer stored. See
-// docs/spec/attribution.md.
+// DELETION stamped, so both facts are filed under the same (uid, rv) and the same uid. The latest
+// pointer is last-writer-wins, and the exact tier keeps the first fact only while it is live, so the
+// deleter's fact is not outranked by the controller's — it is replaced, and no tier ordering can
+// recover what is no longer stored. See docs/spec/attribution.md.
 //
 // A later removal fact may replace it, because that is a statement about the same question.
 func (s *scopeFacts) putRemoval(uid string, entry *indexedFact) {
