@@ -35,17 +35,10 @@ func TestEvaluate_Followable(t *testing.T) {
 	if f.Summary != "followable" {
 		t.Fatalf("summary = %q, want followable", f.Summary)
 	}
-	if len(f.Checks) != 10 {
-		t.Fatalf("got %d checks, want 10 (one per requirement)", len(f.Checks))
+	if len(f.Checks) != 9 {
+		t.Fatalf("got %d checks, want 9 (one per requirement)", len(f.Checks))
 	}
-	// Every check passes except scale, which is skipped when scale is unused.
 	for _, c := range f.Checks {
-		if c.Requirement == RequirementScale {
-			if c.Result != ResultSkip {
-				t.Errorf("scale check = %q, want skip", c.Result)
-			}
-			continue
-		}
 		if c.Result != ResultPass {
 			t.Errorf("%s check = %q, want pass", c.Requirement, c.Result)
 		}
@@ -56,7 +49,7 @@ func TestEvaluate_CheckOrderIsFunnelOrder(t *testing.T) {
 	want := []Requirement{
 		RequirementServed, RequirementTrusted, RequirementStable, RequirementIdentity,
 		RequirementScope, RequirementVerbs, RequirementOrigin, RequirementPolicy,
-		RequirementSensitivity, RequirementScale,
+		RequirementSensitivity,
 	}
 	got := Evaluate(followableObservation()).Checks
 	for i, req := range want {
@@ -176,16 +169,6 @@ func TestEvaluate_RequirementFailures(t *testing.T) {
 			verdict: VerdictRefused,
 			summary: "not followable — sensitive type without supported write handling",
 		},
-		{
-			name: "scale path unresolved",
-			mutate: func(o *Observation) {
-				o.Subresources.Scale = ScaleBinding{Enabled: true, Usable: false}
-			},
-			req:     RequirementScale,
-			reason:  ReasonScalePathUnresolved,
-			verdict: VerdictRefused,
-			summary: "not followable — scale parent replica path unresolved",
-		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -215,20 +198,27 @@ func TestEvaluate_RequirementFailures(t *testing.T) {
 	}
 }
 
-func TestEvaluate_ScaleUsablePasses(t *testing.T) {
-	obs := followableObservation()
-	binding, ok := BuiltinScale("apps", "deployments")
-	if !ok {
-		t.Fatal("expected deployments to be built-in scalable")
+// A custom resource that serves /scale is followable like any other: a scale reaches Git as its
+// parent's watch event, and GitOps Reverser writes nothing back through /scale, so where the
+// parent keeps its replica count does not matter.
+func TestEvaluate_ACustomResourceServingScaleIsFollowable(t *testing.T) {
+	entries := []Entry{
+		mkEntry("shop.example.com", "Widget", "widgets"),
+		{
+			GVK: schema.GroupVersionKind{Group: "autoscaling", Version: "v1", Kind: "Scale"},
+			GVR: schema.GroupVersionResource{
+				Group: "shop.example.com", Version: "v1", Resource: "widgets/scale",
+			},
+			Subresource: true,
+		},
 	}
-	obs.Subresources.Scale = binding
-	f := Evaluate(obs)
+	observations := ObservationsFromEntries(entries, true)
+	if len(observations) != 1 {
+		t.Fatalf("got %d observations, want only the parent", len(observations))
+	}
+	f := Evaluate(observations[0])
 	if f.Verdict != VerdictFollowable {
-		t.Fatalf("verdict = %q, want followable", f.Verdict)
-	}
-	check, _ := f.Check(RequirementScale)
-	if check.Result != ResultPass {
-		t.Errorf("scale check = %q, want pass", check.Result)
+		t.Fatalf("verdict = %q (%s), want followable", f.Verdict, f.Summary)
 	}
 }
 

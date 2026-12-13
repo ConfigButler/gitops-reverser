@@ -30,6 +30,9 @@ where you waited for `RenderMatchesLive=True`.
 refused live write is counted in `git_commit_failures_total{reason="refused"}`. A `CommitRequest` no
 longer fails because render fidelity was not established.
 
+A custom resource whose CRD serves `/scale` is mirrored like any other type. It was refused as not
+followable, with reason `scale-path-unresolved`, so a rule that selected it watched nothing of it.
+
 ## Applying a folder back requires audit, and the applier's writes are told by it
 
 A folder whose `GitTarget` names an applier claim is applied back only when the `GitTarget`'s source

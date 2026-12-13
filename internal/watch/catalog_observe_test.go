@@ -70,13 +70,10 @@ func TestObservations_FollowabilityFromCatalog(t *testing.T) {
 
 	reg := registryFromCatalog(t, catalog, types.SensitiveResourcePolicy{})
 
-	// Deployment: followable built-in with a usable scale binding folded in.
+	// Deployment: followable built-in.
 	dep := recordByGVR(t, reg, "apps", "v1", "deployments")
 	assert.True(t, dep.Followable(), "deployment should be followable: %s", dep.Followability.Summary)
 	assert.Equal(t, typeset.OriginBuiltin, dep.Origin.Kind)
-	assert.True(t, dep.Subresources.Scale.Enabled, "deployment exposes /scale")
-	assert.True(t, dep.Subresources.Scale.Usable, "built-in scale binding is usable")
-	assert.Equal(t, ".spec.replicas", dep.Subresources.Scale.SpecReplicasPath)
 
 	// CRD: followable, classified crd by group shape.
 	order := recordByGVR(t, reg, "shop.example.com", "v1alpha1", "icecreamorders")

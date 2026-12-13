@@ -14,7 +14,9 @@
 > (`translateScaleToAssignments`), `IsScaleSubresource`, `auditutil.BuiltinScaleReplicasPath`, the
 > Redis stream, the consumer and its outcomes below are gone. The writer half,
 > `git.FieldPatch` and `manifestedit.PatchFields`, was deleted on 2026-12-13: nothing produced a
-> field patch. The scope-reduction page the
+> field patch. The `scale` followability requirement, which refused a CRD that serves `/scale`
+> for want of a replica path this write-back needed, was removed the same day. The scope-reduction
+> page the
 > body links is no longer kept; those links point at this page.
 
 ## Problem

@@ -162,11 +162,6 @@ green in CI on PR #476.
   under the other. Also the HA plan's HA-0 question.
 - [ ] Accepted for now: no rate bound on push deliveries. Folding bounds the queue, not the rate, so
   a `GitReceiver` token holder can keep a worker reading; a per-worker cooldown would bound it.
-- [ ] **Drop the `scale` followability requirement** (`scaleCheck`, `internal/typeset/funnel.go`). It
-  refuses a CRD that serves `/scale` with `scale-path-unresolved`, for a write-back of the scale that
-  no longer exists: a scale reaches Git as the parent's whole object, and the field-patch writer is
-  deleted. Dropping it makes such CRDs mirrorable; check that the parent's watch event carries the
-  new count for a CRD before relying on it. [type-followability.md](spec/type-followability.md).
 - [ ] Re-assess unifying the pending-write kinds
   (grouped window, resync and empty commit, since #450 removed the atomic kind). Deferred.
 - [ ] Improve queue and worker observability, with more high-load tests.

@@ -332,6 +332,14 @@ names who scaled. Its `Scale` payload holds the desired count in `spec.replicas`
 (here `3`), **not** in `status.replicas`, which is the *observed* count and is `0`
 in this capture.
 
+A custom resource that serves `/scale` is handled the same way, and is followed like
+any other type: GitOps Reverser writes nothing back through `/scale`, so it needs no
+replica path. The API server writes the new count at the CRD's `specReplicasPath`,
+so the custom resource's own `MODIFIED` watch event carries it. It builds the
+`Scale` it answers from the updated custom resource, with that resource's `uid` and
+`resourceVersion` (`scaleFromCustomResource` in `apiextensions-apiserver`), so the
+audit event names who scaled it exactly as it does for a Deployment.
+
 ## Built-in subresources
 
 The built-in Kubernetes API uses a richer set of subresources than CRDs can.
