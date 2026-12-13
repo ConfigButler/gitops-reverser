@@ -446,7 +446,9 @@ label. The instrument list, queries and alerts are in [interpreting-metrics.md](
 
 ## Where to read more
 
-- [components.md](components.md): which package holds which responsibility.
+- [where-to-look.md](where-to-look.md): which object's status answers which question.
+- [components.md](components.md): which package holds which responsibility, how the controllers wake
+  each other, and the startup sequence.
 - [definitions.md](definitions.md): the vocabulary.
 - [spec/attribution.md](spec/attribution.md): attribution, the tier ladder and the wait.
 - [spec/watch-event-ordering-and-attribution-grace.md](spec/watch-event-ordering-and-attribution-grace.md):
