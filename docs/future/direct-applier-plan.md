@@ -1,47 +1,59 @@
-# Plan: a direct applier
+# Plan: a direct applier, in a process of its own
 
-Status: **plan**, nothing built. The decision asked now is the spike only
-([steps](#steps)); the applier itself waits for its results. Written against `main` after #554
-and #556: audit decides who wrote a version, pushes are held while an apply runs, and the
+Status: **plan**, nothing built. The decisions asked now are the ask-only webhook applier and the
+spike ([steps](#steps)); the applier itself waits for the spike's results. Written against `main`
+after #554 and #556: audit decides who wrote a version, pushes are held while an apply runs, and the
 render-fidelity gate is gone.
 
-A third applier kind beside `FluxClaim` and `ArgoCDClaim`. In this kind, GitOps Reverser applies a
-plain or kustomize folder to the source cluster itself, with server-side apply from Go, at the
-commit the branch worker last published.
+A third kind of applier beside Flux and Argo CD: GitOps Reverser's own. It applies a plain or
+kustomize folder to a cluster with server-side apply, at the commit the branch worker names. It runs
+as its own Deployment, not inside the operator. The operator asks it through the webhook applier
+that [apply-trigger.md](../design/apply-trigger.md#the-aim-beyond-flux-and-argo-cd) already plans,
+extended so that the applier reports what it will do and what it did.
 
 ## Conclusion
 
-- **Build it inside GitOps Reverser, in Go, not by running `kubectl` or `kustomize`.** The build
-  is the kustomize render GitOps Reverser already runs for its graph
-  ([`kustomize_render.go`](../../internal/manifestanalyzer/kustomize_render.go)). The apply is
-  Flux's server-side apply library, `fluxcd/pkg/ssa`, which brings staged ordering, waiting for
-  CRDs and skipping unchanged objects. The client we hand that library records the API server's
-  answer to every write. [Why not the binaries](#why-not-run-kubectl-or-kustomize) explains the
-  choice, prune included.
-- **The main gain is knowing which writes are the applier's.** The applier gets the `uid` and
-  `resourceVersion` of each of its writes from the API server's answer. So the branch worker can
-  tell the applier's writes from edits without an audit fact. Applying back then works on a cluster
-  that sends no audit events, which [what-we-do-not-do.md](../what-we-do-not-do.md) declines today.
+- **Its own process, in its own Deployment.** The operator holds the Git write credentials; the
+  applier holds the identity that writes the cluster and, where used, the SOPS keys. Neither holds
+  both. A subprocess in the operator's pod would share its ServiceAccount and filesystem, so it
+  would separate crashes but not credentials ([where it runs](#where-it-runs)).
+- **Asked through the webhook applier, which gains a report.** The webhook applier asks and never
+  reports, so any tool can sit behind it. Our applier also answers with a report: each object's
+  plan, then each write's `uid` and `resourceVersion` as the API server answers it. Other tools stay
+  ask-only and rely on audit, as Flux and Argo CD do ([the
+  protocol](#the-webhook-applier-with-a-report)).
+- **The report is the gain.** With each write's version in hand, the branch worker tells the
+  applier's writes from edits without an audit fact. Applying back then works on a cluster that
+  sends no audit events, which [what-we-do-not-do.md](../what-we-do-not-do.md) declines today.
   Applying the exact commit through our own render also removes artifact freshness, suspend and
   resume ownership, and render differences.
+- **It says what it will do and what it did, and it is not a Flux clone.** Before an apply, a
+  server-side dry run of every object and every prune; after it, every write and delete. It applies
+  one folder at one commit when asked, and nothing else: no sources, no interval, no Helm, no
+  `dependsOn`, no notifications ([what it will do, and what it
+  did](#what-it-will-do-and-what-it-did)).
+- **Built from our code, not a binary we call.** The same image and Go module as the operator: the
+  graph's kustomize render, Flux's `fluxcd/pkg/ssa` for the apply, and Flux's decryptor, ported,
+  for SOPS. [Why not `kubectl`](#why-not-run-kubectl-or-kustomize) is about `kubectl`, not about a
+  separate process.
 - **That gain holds only if no write of the applier's can become an edit.** A write can land while
-  its answer is lost, an event can arrive late, and the process can die mid-apply. The plan treats
-  each as a protocol question ([unknown outcomes](#a-write-whose-answer-is-lost),
-  [recovery](#recovery-after-a-crash)), and the spike injects each before any API exists.
+  its answer is lost, a report can break off, an event can arrive late, and either process can die
+  mid-apply. The plan treats each as a protocol question ([unknown
+  outcomes](#a-write-whose-answer-is-lost), [recovery](#recovery-after-a-crash)), and the spike
+  injects each before the applier is built.
+- **Encrypted folders are read the Flux way, in the applier's pod only.** A folder Flux can
+  decrypt, the applier decrypts, with the same Secret. The operator never reads a private key
+  ([encrypted files](#encrypted-files)).
 - **Speed is a side gain, not the argument.** No source fetch, no artifact, no suspend and resume,
   no polling of another controller's status. A modest speedup with exact classification is worth
   building; a large one with writes that can silently become edits is not.
-- **Encrypted folders are read the Flux way.** A folder Flux can decrypt, the direct applier
-  decrypts, with the same Secret. The write path keeps encrypting to public recipients only
-  ([encrypted files](#encrypted-files)).
-- **The price is that GitOps Reverser becomes a deployer.** That reverses a ground rule, needs
-  write credentials in the operator, makes prune our code, and adds a third applier to maintain. A
-  bug then changes a cluster as well as Git. Prune gets its own guards, stricter than `kubectl`'s
-  and Flux's ([prune](#prune-and-the-inventory)).
-- **Next: close the remote-fetch gap, and run the spike.** The spike needs no new kind. It measures
-  Flux against direct on equal terms and injects lost answers, late events, partial failures and
-  crashes. The applier is built only if every injected case is classified exactly or fails safe.
-  See [steps](#steps).
+- **The price is that GitOps Reverser's product deploys.** A ground rule narrows, prune is our code,
+  and there is a second Deployment and a protocol to keep, and a third applier to maintain. Write
+  access and keys leave the operator, which is what the separate process is for.
+- **Next: close the remote-fetch gap, build the ask-only webhook applier, and run the spike.** The
+  webhook applier is useful on its own and is already the next step in apply-trigger.md. The
+  applier is built only if every injected case is classified exactly or fails safe. See
+  [steps](#steps).
 
 ## Decisions to make first
 
@@ -49,37 +61,124 @@ Each changes what gets built. The recommendation is first.
 
 1. **The ground rule.** [architecture.md](../architecture.md) says "GitOps Reverser writes Git;
    Flux or Argo CD deploys", and fixing the cluster has been Flux's and Argo CD's job alone. The
-   proposal narrows the rule instead of dropping it: *the branch worker never works out what an
-   object should be; an applier applies a commit, and the direct applier is one, applying the build
-   of a commit verbatim.* If the rule must stay as written, stop here.
-2. **Whose credentials an apply uses.** Recommended: the applier names a `ServiceAccount` to
-   impersonate, or a kubeconfig `Secret` (for kcp, or a cluster reached by client certificate), and
-   one of the two is required. Never the operator's own identity: [rbac.md](../rbac.md) promises a
-   reverser that runs "without trusting it with the cluster", and an applier that writes as the
-   operator breaks that promise for every install.
-3. **Encrypted files.** Recommended: decrypt SOPS as kustomize-controller does, with the same
+   proposal narrows the rule instead of dropping it: *the operator never deploys and never works
+   out what an object should be; an applier applies a commit when asked, and GitOps Reverser ships
+   one, a separate component asked like any other.* If the rule must stay as written, stop here.
+2. **Where it runs.** Recommended: its own Deployment and ServiceAccount, from the operator's image
+   with another command, installed by the same chart and off by default
+   ([where it runs](#where-it-runs)).
+3. **How the applier gets the commit.** Recommended: the request carries the files the build reads,
+   taken from the commit the worker published. The applier then holds no Git credential, and builds
+   exactly what the graph built. The alternative, fetching the commit by hash with a read-only
+   credential, lets the applier finish an apply after its own restart, as Flux does. It costs a
+   second credential per repository and breaks a rule apply-trigger.md settled: a retry is a
+   decision, so only the worker makes one.
+4. **Whose credentials an apply uses.** Recommended: the applier's own ServiceAccount, granted per
+   installation through an opt-in `ClusterRole`. A `DirectApplier` may instead name a
+   `ServiceAccount` to impersonate, or a kubeconfig `Secret` (for kcp, or another cluster). The
+   operator needs no write access to any cluster it applies to.
+5. **Encrypted files.** Recommended: decrypt SOPS as kustomize-controller does, with the same
    `spec.decryption` field, the same Secret layout and the same document shapes, starting with
-   age. It is opt-in twice: the applier names the Secret, and the installation lists the applier,
-   as it lists a `KubeProvider` that may use `inCluster`. The price is that an install that turns
-   it on has one process holding both Git write credentials and private keys; see
+   age, in the applier's pod only. The installation consents by granting the applier's
+   ServiceAccount read access to a key Secret; the operator's ServiceAccount never gets it. See
    [encrypted files](#encrypted-files). The alternative, refusing every encrypted folder, keeps
    most folders written for Flux out of reach.
-4. **A crash in the middle of an apply.** A direct apply dies with the process and leaves the
-   folder half applied; the startup snapshots would then mirror the half not reached, which
-   reverts part of the commit in Git. Recommended: on start, a recorded operation is finished with
-   a server-side apply *without force*, before the initial snapshots of the `GitTarget`s it covers
-   are taken. A field someone changed while the operator was down conflicts instead of being
-   overwritten, so downtime edits are kept and mirrored. This changes the startup contract; see
-   [recovery](#recovery-after-a-crash), which also covers a commit that is gone or cannot apply.
-5. **What prune may delete.** Recommended for the first version: everything that left the folder,
+6. **A crash in the middle of an apply.** Recommended: the applier runs a request to its end even
+   when the operator dies, and records the outcome; the operator follows that record when it
+   starts, as it follows a Flux operation. When the applier dies, its report breaks off and the
+   worker decides again. Only when both die is the folder left half applied; then the operator asks
+   again, without force, before its snapshots ([recovery](#recovery-after-a-crash)).
+7. **What prune may delete.** Recommended for the first version: everything that left the folder,
    except `Namespace`s and `CustomResourceDefinition`s, which are reported as left behind; and
    nothing at all when the build holds no object while the inventory does. Deleting a `Namespace`
    deletes every object in it, and deleting a CRD deletes every custom resource of that type in the
    cluster, so either reaches objects the folder never held. Flux and `kubectl` both delete them.
-6. **The name.** Recommended: `DirectApplier`. [definitions.md](../definitions.md#applying-back)
-   calls the object that applies a folder an *applier*, and this kind is one, so no claim exists.
-   `GitTarget.spec.applierClaimRef` would then name something that is not a claim. Recommended:
-   keep the field and add the kind to its enum, and rename it only if a fourth kind comes.
+8. **The names.** Recommended: `WebhookApplier` on the operator's side (where to send, the signing
+   Secret), and `DirectApplier` on the applier's (the folder, the identity, prune, decryption). A
+   `GitTarget` names a `WebhookApplier` in `spec.applierClaimRef`, which keeps its name, with the
+   kind added to its enum, until a fourth kind is worth a rename. The operator then knows only the
+   protocol, and the applier only folders.
+
+## Where it runs
+
+Its own Deployment, because that is the only option that separates credentials. A subprocess in
+the operator's pod runs with the pod's ServiceAccount and sees its filesystem, Git credentials
+included, so it isolates crashes and nothing more. apply-trigger.md already refused an in-process
+plugin for the same reason: it "would run with every credential the operator holds".
+
+| | Inside the operator | A subprocess in its pod | Its own Deployment |
+| --- | --- | --- | --- |
+| Git write credentials and cluster write access | One process | One pod, one ServiceAccount | Separate pods and ServiceAccounts |
+| SOPS keys | In the process that pushes | Readable by the operator's ServiceAccount | Readable only by the applier's |
+| A crash or running out of memory | Takes the operator down | Takes the child down | Takes the applier down |
+| The operator restarts mid-apply | The apply dies with it | The apply dies with the pod | The apply finishes |
+| The render | The graph's | The graph's, same binary | The graph's, same image |
+| What it adds | Nothing to run | A child to supervise | A Deployment, a Service and a protocol |
+
+Operator and applier come from one image and one chart, so they upgrade together. The protocol
+still carries a version, since a rollout runs an old operator beside a new applier for a while.
+
+## The webhook applier, with a report
+
+[apply-trigger.md](../design/apply-trigger.md#the-aim-beyond-flux-and-argo-cd) plans the webhook
+applier: the operator POSTs `{"repository", "branch", "commit", "reason"}`, signed
+`X-Signature: sha256=<hex HMAC>` the way Flux's `generic-hmac` `Receiver` checks it. It asks and
+never reports, so any tool fits behind a small adapter. This plan keeps that, and adds a report,
+which at first only our applier sends.
+
+- **Ask-only**, as planned. The answer is `202 Accepted` and nothing more. The applier's writes are
+  told from edits by audit, as Flux's and Argo CD's are. It reports no end, which limits what the
+  worker can do around its apply; apply-trigger.md settles that for the ask-only kind.
+- **Describe.** A `GET` answers what the applier applies (repository, branch, path) and whether it
+  reports. The operator's binding check (every `GitTarget` naming it writes that branch, inside
+  that path) needs it, as a claim reads a `Kustomization`'s `spec.path`. An applier that does not
+  answer it is ask-only.
+- **The report.** A reporting applier answers `200` with a stream, one JSON line per event:
+
+  | Event | Carries |
+  | --- | --- |
+  | `plan` | Per object: the action (`create`, `update`, `unchanged`, `prune`, or `skip` with a reason), the `resourceVersion` it read, and the field paths the dry run changes. No values for an encrypted object |
+  | `write` | Per object: `uid`, the `resourceVersion` read, and the one the API server answered |
+  | `unknown` | An object whose write got no answer, with the version read ([a write whose answer is lost](#a-write-whose-answer-is-lost)) |
+  | `delete` | Per pruned object: `uid`, and whether the delete was accepted or the object is gone |
+  | `end` | `Succeeded` or `Failed`, with the reason |
+
+  The stream is the fast path, not the record. The applier also records the operation and its
+  inventory in its own status, so a stream that breaks off is resolved from that record
+  ([a report that does not arrive](#a-report-that-does-not-arrive)).
+- **Plan only.** The same request with `"mode": "plan"` runs the dry run, sends the `plan` events,
+  and writes nothing.
+- **The files.** A request to our applier carries the files its build reads
+  ([decision 3](#decisions-to-make-first)), with a size cap. Another tool fetches the commit itself.
+
+The report travels from the applier to the operator, so it must be the applier's: a forged `write`
+event would make an edit look like the applier's write. It rides the connection the operator opened
+to the applier's Service, over TLS, so forging one means impersonating that Service. That is the
+applier identity the operator does not defend against, for Flux and Argo CD as here
+([architecture.md](../architecture.md), assumption 5).
+
+## What it will do, and what it did
+
+The report is what the worker needs. It is also what a person wants from an applier and rarely gets:
+Flux reports an applied revision and a count, what changed per object is in its logs at best, and
+what an apply would change takes `flux diff` against a checkout.
+
+- **Before.** The `plan` events, kept as the `DirectApplier`'s last plan: per object, the action and
+  the changed field paths. In apply mode they come from the dry runs `ApplyAllStaged` makes anyway,
+  stage by stage, so planning costs no extra requests. In plan mode every object is dry-run up
+  front; a custom resource whose CRD the same folder adds cannot be, as with `flux diff`.
+- **After.** The last run in `status`: per object the action and the versions before and after, per
+  prune what happened, the counts and the time taken, and one Event per run. A large run keeps the
+  counts and the objects that changed, within the status size limit.
+- **Later, a plan for a commit not yet applied.** A `CommitRequest` or a pull request could show
+  what its commit would change in the cluster ("`spec.replicas` of `Deployment/web`"), from a
+  plan-mode request. That is a use of the protocol, not part of the first version.
+- **Not a Flux clone.** It copies the core of kustomize-controller's apply (staged server-side
+  apply, prune by inventory, SOPS) and nothing around it: no source fetching, no interval of its
+  own, no drift correction, no Helm, no `dependsOn`, no health checks, no notifications. A team that
+  needs those keeps Flux, behind a `FluxClaim`.
+- **Usable without the operator, as a side effect.** Anything that can sign a request, a CI job for
+  example, can ask it for a plan or an apply. The first version does not aim at that.
 
 ## What gets faster
 
@@ -88,21 +187,21 @@ the hold too.
 
 | Step | Flux today | Direct |
 | --- | --- | --- |
-| Get the commit | The `GitRepository` fetches it; the dispatcher waits for an artifact that holds it | The worker has it; the build reads blobs by hash ([`blob_source.go`](../../internal/git/blob_source.go)) |
+| Get the commit | The `GitRepository` fetches it; the dispatcher waits for an artifact that holds it | The request carries the files the build reads, from blobs the worker has ([`blob_source.go`](../../internal/git/blob_source.go)) |
 | Start | Record, resume the `Kustomization` with a token, wait for kustomize-controller to pick it up | Record, then apply |
 | Apply | kustomize-controller's client and rate; an adopter on kcp sees about 5 requests a second per kind, so 75 `ConfigMap`s take about 45 seconds | Our own client and rate; later, only the objects the commit changed ([steps](#steps), later work) |
 | End | Poll for the handled token, suspend again, wait for that suspend to be handled | The last write is answered |
 
 ## What gets simpler
 
-None of these mechanisms exists for a direct applier. The Flux and Argo CD kinds keep them.
+None of these mechanisms exists for our applier. The Flux and Argo CD kinds keep them.
 
 | Today | Direct |
 | --- | --- |
 | Holding a `Kustomization` suspended: `spec.suspend` ownership, `SuspendOwnedElsewhere`, an external resume suspended again, `Held` and `InControl`, hand-back on delete | Nothing to hold: it applies only when the worker asks |
 | A fetched artifact that is not the asked commit (`errStale`), shared sources taking turns, the residual race between the artifact recheck and the reconcile | The commit is applied by its hash |
 | An Argo CD sync somebody else started, sync windows, hooks on every sync, `ServerSideApply=true` refused | None |
-| Restart recovery of an apply another controller is still running | No apply runs outside the process; a crash in our own has [its own recovery](#recovery-after-a-crash) |
+| Restart recovery of an apply another controller is still running | The same following of a recorded operation, of an applier that never applies on its own ([recovery](#recovery-after-a-crash)) |
 | `CatchUp` adopt as a full apply, so Flux records an object it can later prune | An update to the inventory, with no write to the cluster ([prune](#prune-and-the-inventory)) |
 | `${...}` tokens: Flux may substitute them from the `Kustomization`'s `postBuild`, so a write over a rendered token is refused (`GitPathAccepted`) | Nothing substitutes: the build the graph checks is the build that is applied, tokens included |
 
@@ -121,38 +220,39 @@ for this kind instead of being taken as given.
 - **The folder rule.** The applier applies what GitOps Reverser can build. Remote bases stay
   refused, and generators, patches and overlays are applied as kustomize renders them, which the
   write path already handles.
-- **The watch and status machinery.** The direct applier is judged by the same streams, snapshots
+- **The watch and status machinery.** The applier is judged by the same streams, snapshots
   and settle rules as the claims, so it removes none of their failure modes. Work on watch and
   status convergence goes on beside the spike, and is not paused for it.
 
 ## What it costs
 
 - **A bug now changes the cluster.** Today the worst outcome of a bad decision is a commit. With
-  this kind, a wrong inventory deletes a workload. Prune is the riskiest code in the plan, and the
-  only part with no counterpart in GitOps Reverser today.
-- **Write access in the operator.** Even through impersonation, the operator needs `impersonate`
-  on the named `ServiceAccount`s, and the reach of those accounts becomes the reach of a bug or a
-  compromise of the operator. It ships as its own opt-in `ClusterRole`, as the Flux and Argo CD
-  applier roles do.
-- **Private keys in the operator, where decryption is turned on.** kustomize-controller holds
-  decryption keys and only read access to Git. An install that lets a direct applier decrypt has
-  one process with both. Installs and appliers that do not decrypt keep the guarantee of
-  [write-only encrypted secrets](../design/support-boundary/write-only-encrypted-secrets.md): the
-  operator cannot decrypt, because it never holds a key.
-- **Building and applying tenant content in the shared process.** The graph already builds every
-  folder in-process, so the build is no new exposure. Applying the result is: the remote-fetch gap
-  (a kustomization field other than `resources:` that names a URL is fetched) must be closed first,
-  or fetched content could reach a cluster.
+  this applier, a wrong inventory deletes a workload. Prune is the riskiest code in the plan, and
+  the only part with no counterpart in GitOps Reverser today.
+- **Write access moves; it does not go away.** The applier's ServiceAccount carries it, through an
+  opt-in `ClusterRole`, as the Flux and Argo CD applier roles are opt-in. Its reach is the reach of
+  a bug or a compromise of the applier. The operator needs none.
+- **A second Deployment, a Service and a protocol.** To install, secure (TLS and the request
+  signature) and version. One image and one chart keep the two in step, but not during a rollout.
+- **Private keys in the applier, where decryption is turned on.** Never in the process that holds
+  the Git write credentials, as with kustomize-controller, which holds keys and only read access to
+  Git. Installs that do not decrypt keep the guarantee of
+  [write-only encrypted secrets](../design/support-boundary/write-only-encrypted-secrets.md).
+- **Building and applying tenant content.** The graph already builds every folder in the operator,
+  so the build is no new exposure. Applying the result is: the remote-fetch gap (a kustomization
+  field other than `resources:` that names a URL is fetched) must be closed first, in the render
+  both processes share, or fetched content could reach a cluster.
 - **No health, no `dependsOn`, no hooks.** An apply ends when its writes are answered. Waiting for
   health, ordering between appliers and hooks are not offered. Appliers asked in one round run side
   by side.
-- **No tooling.** No `flux get`, no Argo CD UI. The applier's status is the only view.
-- **One replica.** The apply runs in the leader. A leader change in the middle of an apply is the
-  crash of [decision 4](#decisions-to-make-first).
-- **A third applier to maintain.** The direct kind is simpler for its users than a claim, but the
-  claims stay, so the total code to keep correct grows.
-- **Something to keep current.** `fluxcd/pkg/ssa` and its `fluxcd/cli-utils` fork become direct
-  dependencies.
+- **Little tooling.** No `flux get`, no Argo CD UI. The applier's status, its last plan and its last
+  run are the view.
+- **One replica of each.** A restart of either in the middle of an apply is a case of
+  [recovery](#recovery-after-a-crash).
+- **A third applier to maintain.** It is simpler for its users than a claim, but the claims stay, so
+  the total code to keep correct grows.
+- **Something to keep current.** `fluxcd/pkg/ssa`, its `fluxcd/cli-utils` fork and, with
+  decryption, `getsops/sops/v3` become direct dependencies.
 
 ## Why not run kubectl or kustomize
 
@@ -170,7 +270,7 @@ prune we can bound. Everything below was read in the source of `kubectl` v0.36.4
   the render-fidelity gate because the only renders left that differ from ours are `${...}`
   substitutions. A second renderer brings back a gap the graph cannot see: the write path would
   judge edits against one render and apply another.
-- **A binary reads a directory.** It needs the commit checked out on disk. The in-process build
+- **A binary reads a directory.** It needs the commit checked out on disk. Our build
   reads blobs by hash from the commit the worker published, so it never opens the worker's
   checkout while the worker writes to it.
 - **The remote-fetch gap moves out of reach.** Step 0 closes it at our loader boundary. A
@@ -194,7 +294,7 @@ prune we can bound. Everything below was read in the source of `kubectl` v0.36.4
   established. A folder that holds a CRD and its custom resources fails on its first apply.
   `ApplyAllStaged` applies CRDs, `Namespace`s and `ClusterRole`s first and waits for them.
 - **One more thing to ship.** A `kubectl` binary in the image, pinned and scanned, a kubeconfig
-  written to disk for each impersonated identity, and the built YAML on disk as well.
+  written to disk for each identity, and the built YAML on disk as well.
 
 ### Would kubectl make prune safer?
 
@@ -241,73 +341,79 @@ known instead of forgetting them. Flux fixed a leak in exactly that step (kustom
 issue #1664: a failed delete dropped the object from the inventory). Those are rules to copy, not
 code worth a subprocess.
 
-### What a subprocess would give
+### What a process of our own keeps
 
-- **Crash isolation.** A build or apply that runs out of memory kills the child, not the operator.
-  The graph already builds in-process, so the build adds no new exposure; the spike measures the
-  memory of a large folder.
-- **A command a person can rerun.** `kustomize build | kubectl apply` is easy to reproduce by hand.
-  The applier's status names the commit it applied, so `kustomize build` at that commit piped to
-  `kubectl diff --server-side` shows a person what the next apply would change.
-
-Neither outweighs an apply whose answers arrive too late to tell our writes from edits, and a
-prune whose guards we cannot add to.
+The two things a `kubectl` subprocess would give, crash isolation and a command a person can rerun,
+the applier's own Deployment gives as well: a crash or running out of memory takes down the
+applier, not the operator, and a plan-mode request answers what a commit would change without a
+checkout. It also keeps what the binaries lose: one render, a report per write as it is answered,
+and prune guards that are ours to add to.
 
 ## Design
 
-### The kind
+### The two objects
 
-`DirectApplier`, namespaced, named from `GitTarget.spec.applierClaimRef` with
-`kind: DirectApplier`.
+On the operator's side, `WebhookApplier`, namespaced, named from `GitTarget.spec.applierClaimRef`
+with `kind: WebhookApplier`. It is the same kind for our applier and for any other tool.
 
 | Field | Meaning |
 | --- | --- |
-| `spec.kubeProviderRef` | The cluster it applies to, behind that provider's `accessFrom`, as for the claims |
-| `spec.path` | The folder it builds, in the repository and branch of the `GitTarget`s that name it, as a `Kustomization`'s `spec.path` |
-| `spec.serviceAccountName` or `spec.kubeConfig.secretRef` | Who it applies as; exactly one, enforced by CEL ([decision 2](#decisions-to-make-first)) |
+| `spec.url` | Where requests go: for our applier, its Service and the `DirectApplier`'s name |
+| `spec.secretRef` | The Secret whose `token` signs requests |
+| `status.reports` | Whether the applier answered the describe call as a reporting applier |
+| `status.operation` | The `ApplyOperation` the claims record, so the worker's recovery reads one shape |
+
+On the applier's side, `DirectApplier`, namespaced, reconciled by the applier, never by the
+operator.
+
+| Field | Meaning |
+| --- | --- |
+| `spec.repository`, `spec.branch`, `spec.path` | What it applies; a request for anything else is refused |
+| `spec.serviceAccountName` or `spec.kubeConfig.secretRef` | Who it applies as, at most one; omitted, the applier's own ServiceAccount in its own cluster ([decision 4](#decisions-to-make-first)) |
 | `spec.prune` | Delete objects that left the folder. Defaults to `true` |
 | `spec.timeout` | How long one apply may take before it fails. Defaults to `5m` |
-| `spec.decryption` | `provider: sops` and a `secretRef` in the applier's namespace, as on a `Kustomization` ([encrypted files](#encrypted-files)) |
-| `status.operation` | The `ApplyOperation` the claims record, so the worker's recovery reads one shape |
-| `status.lastAppliedCommit` | The commit of the last apply that succeeded |
+| `spec.decryption` | `provider: sops` and a `secretRef` in its namespace, as on a `Kustomization` ([encrypted files](#encrypted-files)) |
+| `status.operation` | The request it is running or ran last, and its outcome |
 | `status.inventory` | What it applied, by group, kind, namespace, name and `uid` |
+| `status.lastPlan`, `status.lastRun` | [What it will do, and what it did](#what-it-will-do-and-what-it-did) |
+| `status.decryption.recipients` | The public recipients of its keys, for the write path |
 
-Its reconciler answers `Configured`: the identity can be impersonated (a `SelfSubjectAccessReview`
-for `impersonate`), and every encrypted document in the folder can be decrypted
-([the checks](#checks-made-without-decrypting)). The binding check that gives
-`SourceMismatch` for a claim becomes: every `GitTarget` naming it writes the same branch, inside
-`spec.path`.
+Its reconciler answers `Configured`: the identity can write (a `SelfSubjectAccessReview`, or one for
+`impersonate`), and every encrypted document in the folder at its last commit can be decrypted
+([the checks](#checks-made-without-decrypting)).
 
 ### How an apply runs
 
-1. The worker decides and flushes as for any applier. For the attempt it hands over the commit and
-   that commit's tree (path to blob), read on the worker's goroutine.
-2. The dispatcher's new client, `internal/applier/direct.go`, records the operation (`Requested`).
-   Then it builds `spec.path` from the tree, reading blobs by hash, and never opens the checkout.
+1. The worker decides and flushes as for any applier. The dispatcher sends the request: the
+   commit, the reason, and the files the build reads, from that commit's tree, read on the worker's
+   goroutine.
+2. The applier checks the signature and that the repository, branch and path are its
+   `DirectApplier`'s. It records the operation (`Running`) and builds the folder from the files, in
+   memory.
 3. It writes the superset of the old inventory and the new build to `status.inventory`. An object
    the build adds and the cluster does not hold yet has no `uid` there.
 4. It applies with `ApplyAllStaged` under the field manager `gitops-reverser-applier`, with force,
-   through a recording client ([next section](#telling-the-appliers-writes-from-edits)) that
-   impersonates the named identity, with its own rate limiter.
-5. Every write's answer is reported to the worker as it arrives.
-6. If every write succeeded, it prunes ([prune](#prune-and-the-inventory)). It then writes the new
-   inventory, every entry with its `uid`, and reports `Succeeded`; otherwise `Failed`. `Progress`
-   reads this from memory, since the apply runs in the process.
+   through a recording client ([next section](#telling-the-appliers-writes-from-edits)), with its
+   own rate limiter. Each dry run sends a `plan` event and each answered write a `write` event.
+5. If every write succeeded, it prunes ([prune](#prune-and-the-inventory)), sending a `delete` event
+   for each object.
+6. It writes the new inventory, every entry with its `uid`, records the outcome, and sends `end`.
 
-A graceful stop waits for a running apply, up to its timeout, before it exits.
+A graceful stop of the applier waits for a running apply, up to its timeout, before it exits.
 
 ### Telling the applier's writes from edits
 
 Each version of an object is one of three: the applier's, an edit, or unknown for now. The
-applier records the `(uid, resourceVersion)` of every write it sends that is not a dry run. A watch
-event is the applier's when its `(uid, resourceVersion)` is in that set. A version the set cannot
+applier reports the `(uid, resourceVersion)` of every write it sends that is not a dry run, and the
+worker keeps them as a set. A watch event is the applier's when its `(uid, resourceVersion)` is in
+that set. A version the set cannot
 decide yet is held, never judged an edit by default. Everything else is an edit, exactly as today,
 and an edit's author still comes from audit when audit is set up.
 
 `fluxcd/pkg/ssa` does not hand back the server's answers: it applies a deep copy of each object
 and returns only an action per object (`Created`, `Configured`, `Unchanged`). So the answers are
 taken one layer down. `ssa.NewResourceManager` takes a controller-runtime `client.Client`; the
-applier passes a recording client that wraps the impersonating one. Its `Patch` calls the inner
+applier passes a recording client that wraps the client it applies with. Its `Patch` calls the inner
 client, which fills the object with the server's answer, and reports the answer when the patch is
 not a dry run.
 
@@ -364,6 +470,20 @@ normalizing cannot make the applier's own write look like an edit. The spike che
 A read that cannot be made before the attempt's timeout fails the attempt, and the rule judges the
 versions the watch delivered until then.
 
+#### A report that does not arrive
+
+The stream can break while the applier carries on (the connection drops), or because the applier
+died. Either way it is the lost answer again, one hop later: every object of the attempt with a
+`plan` event and no `write` yet is unknown, with the version its `plan` event read. The worker holds
+those objects' versions and resolves them:
+
+1. From the record, when the applier is still running: `status.operation` says how the attempt
+   ended, and the worker reads the `DirectApplier`'s last run for the objects' versions.
+2. Otherwise by audit, when there is an audit route, or by the content rule above, as for a lost
+   answer.
+
+An object with no `plan` event yet was not reached, so it has nothing to hold.
+
 #### Deletions
 
 A deletion is the applier's when its `uid` is one the prune deleted. Getting it wrong costs
@@ -376,31 +496,40 @@ With all of this in place, applying back needs no audit for this kind, and
 ### Recovery after a crash
 
 Today the initial snapshots gate applying: no applier is asked before a `GitTarget`'s initial
-snapshots are in Git ([`apply_state.go`](../../internal/watch/apply_state.go)). A direct applier
-whose process died mid-apply reverses that order for the `GitTarget`s it covers: if their
-snapshots ran first, they would mirror the half that was not reached and revert part of the commit
-in Git.
+snapshots are in Git ([`apply_state.go`](../../internal/watch/apply_state.go)). With two processes
+there are three cases, and only the last needs a new startup path.
 
-The startup path:
+**The applier dies mid-apply.** The report breaks off, the worker resolves what was not reported
+([above](#a-report-that-does-not-arrive)) and decides again, as after any failed apply. The folder
+stays half applied until the next attempt, which comes when the applier is back. The operator
+watched throughout, so every edit in between was judged as usual, and one the next apply reverts
+gets a `Repair`.
 
-1. On start, the worker reads `status.operation` of each direct applier it serves. An operation
-   recorded as `Requested` or `Running` is recovered; any other leaves the startup as it is today.
-2. The `GitTarget`s that name a recovering applier start no collection until the recovery ends.
-   The recovery is bounded by `spec.timeout`, so their snapshots wait no longer than that.
-3. The recovery builds the recorded commit and applies it with server-side apply *without* force.
-4. It prunes as an apply does, and records `Succeeded` or `Failed`. Then the snapshots start.
+**The operator dies mid-apply.** The applier holds the files, finishes the apply and records it.
+The new operator follows the recorded operation to its end before its first snapshot, as it follows
+a Flux operation today ([restart recovery](../design/apply-trigger.md#restart-recovery)). The
+outcome is Flux's: an edit made while the operator was down is kept if it came after the apply
+reached its object, and overwritten unseen if it came before.
+
+**Both die**, a node lost with both pods on it. The record says `Running` and nothing finishes it.
+If the snapshots ran first, they would mirror the half that was not reached and revert part of the
+commit in Git. So the operator, on start:
+
+1. Reads `status.operation` of each `WebhookApplier` it serves, and the `DirectApplier`'s record. An
+   operation recorded as running that its applier no longer runs is recovered; any other leaves the
+   startup as it is today.
+2. Starts no collection for the `GitTarget`s that name that applier until the recovery ends. The
+   recovery is bounded by `spec.timeout`, so their snapshots wait no longer than that.
+3. Asks the applier again at the recorded commit, in a recovery mode that applies *without* force.
+4. Starts the snapshots when the recovery's `end` arrives, `Succeeded` or `Failed`.
 
 Why without force: a forced apply makes the applier the owner of every field it sets, so after a
-successful apply every such field is the applier's. A field someone else owns at recovery time
-was changed after that, by an edit. Without force, the API server answers such a field with a
-conflict instead of overwriting it. The recovery drops the conflicting fields from its apply,
-applies the rest, and the snapshots then mirror the edited fields as edits. Fields the applier
-still owns and that differ from the commit are the half not reached, and they get the commit's
-values.
-
-This keeps every edit made while the operator was down. Flux does not quite: it applies once
-during the downtime, so an edit made before Flux's apply is overwritten, and one made after it is
-kept. A forced replay of the whole folder would be worse than both, since it overwrites downtime
+successful apply every such field is the applier's. A field someone else owns at recovery time was
+changed after that, by an edit. Without force, the API server answers such a field with a conflict
+instead of overwriting it. The recovery drops the conflicting fields from its apply, applies the
+rest, and the snapshots then mirror the edited fields as edits. Fields the applier still owns and
+that differ from the commit are the half not reached, and they get the commit's values. This keeps
+every edit made while both were down; a forced replay of the whole folder would overwrite downtime
 edits on objects the first attempt had already finished.
 
 Two limits:
@@ -442,7 +571,7 @@ recovery could not run) is never deleted: it is dropped from the inventory and r
 these hold. Otherwise the object is dropped from the inventory and reported, never deleted.
 
 - Its `uid` is the one in the inventory, so it was not deleted and recreated by someone else.
-- It is not in another direct applier's inventory on the same cluster. Two folders can hold the
+- It is not in another `DirectApplier`'s inventory on the same cluster. Two folders can hold the
   same object through a shared base, and one folder's delete must not remove the other's object.
 - It carries no other applier's marks: Flux's owner labels or Argo CD's tracking annotation, as
   [the write path checks](../design/apply-trigger.md#another-appliers-objects) for mirroring.
@@ -482,20 +611,20 @@ owner labels or Argo CD's tracking annotation is skipped and reported.
 
 ### Encrypted files
 
-A folder that Flux's kustomize-controller can decrypt, the direct applier decrypts, with the same
-Secret and the same result. GitOps Reverser already speaks half of Flux's format: the Secret named
-by `GitProvider.spec.encryption.secretRef` holds `*.agekey` entries, the key a `GitTarget` creates
-when asked is written there, and the bi-directional e2e hands that same Secret to Flux as its
-decryption key. The direct applier reads it from the other side. The write path stays as it is: it
-encrypts to public recipients and never holds a private key
-([write-only encrypted secrets](../design/support-boundary/write-only-encrypted-secrets.md)).
+A folder that Flux's kustomize-controller can decrypt, the applier decrypts, with the same Secret
+and the same result, in its own pod. GitOps Reverser already speaks half of Flux's format: the
+Secret named by `GitProvider.spec.encryption.secretRef` holds `*.agekey` entries, the key a
+`GitTarget` creates when asked is written there, and the bi-directional e2e hands that same Secret
+to Flux as its decryption key. The applier reads it from the other side. The write path stays as it
+is: it encrypts to public recipients and never holds a private key ([write-only encrypted
+secrets](../design/support-boundary/write-only-encrypted-secrets.md)).
 
 #### What is taken from Flux
 
-| Part | Flux's | The direct applier's |
+| Part | Flux's | The applier's |
 | --- | --- | --- |
 | The field | `Kustomization.spec.decryption`: `provider: sops`, `secretRef`, `serviceAccountName` | The same field, same names, on `DirectApplier` |
-| The Secret | `*.agekey`, `*.asc`, `sops.aws-kms`, `sops.azure-kv`, `sops.gcp-kms`, `sops.vault-token` | The same layout, so one Secret serves the write path, Flux and the direct applier |
+| The Secret | `*.agekey`, `*.asc`, `sops.aws-kms`, `sops.azure-kv`, `sops.gcp-kms`, `sops.vault-token` | The same layout, so a Secret written for Flux works unchanged |
 | A whole encrypted document | Any kind with a `sops` block, decrypted after the build | The same |
 | A `Secret` whose `data` entries are SOPS files | Each entry decrypted after the build | The same |
 | `secretGenerator` sources (`envs`, `files`) | Decrypted before the build | The same, with a limit ([one render](#one-render-with-decryption)) |
@@ -524,10 +653,18 @@ target is whatever Flux does with the same build.
 
 #### Where the key and the plaintext may be
 
-- **Opt-in twice.** An applier with no `spec.decryption` refuses an encrypted folder
-  (`Configured=False`). One with it decrypts only if the installation lists it
-  (`decryptingDirectAppliers`, exact `namespace/name` entries), the way the chart lists the
-  `KubeProvider`s that may use `inCluster`. Unlisted, it reports `DecryptionNotAuthorized`.
+- **Only in the applier's pod.** The applier's ServiceAccount reads the key Secret; the
+  operator's needs no access to it. Granting the applier read access to a key Secret is the
+  installation's consent. A `DirectApplier` with no `spec.decryption` refuses an encrypted folder
+  (`Configured=False`).
+- **The recipients, published by the key holder.** The write path needs only public recipients.
+  With `recipients.extractFromSecret` it reads them from the key Secret today, so the operator reads
+  private keys to find them. Instead, the applier derives the recipients from its keys and
+  publishes them in `status.decryption.recipients`, and the write path reads them there, as
+  [publish age recipients as metadata](publish-age-recipients-as-metadata.md) proposes for an
+  annotation. A status only the applier can write keeps that idea's rule: the recipient comes from
+  the key material, never from a user. `recipients.publicKeys` keeps working, and a key a
+  `GitTarget` would generate can be generated by the applier, for the same reason.
 - **The key, per apply.** The Secret is read when an apply starts, held in memory for that apply,
   and dropped. It is never written to disk and never cached between applies.
 - **The plaintext, between the decrypt and the apply.** Never in the checkout, the graph, status,
@@ -535,9 +672,10 @@ target is whatever Flux does with the same build.
   field path and without its message, which can quote the value. For the
   [lost-answer content rule](#a-write-whose-answer-is-lost), an encrypted object's dry-run values
   are kept as hashes.
-- **The write path cannot reach the decryptor.** A `depguard` rule in `.golangci.yml` forbids
-  `internal/git` and `internal/manifestanalyzer` from importing it. "The write path holds no key"
-  then fails the build when broken, rather than relying on review.
+- **The operator's code cannot reach the decryptor.** Both processes come from one image, so a
+  `depguard` rule in `.golangci.yml` forbids `internal/git` and `internal/manifestanalyzer` from
+  importing it. RBAC already keeps the keys from the operator; the rule keeps its code from them
+  too.
 
 #### Checks made without decrypting
 
@@ -550,8 +688,7 @@ these before any apply, and names the file when one fails:
 - **What the write path writes, the applier can read.** The recipients the write path encrypts to
   for the folder (`.sops.yaml`, `GitProvider.spec.encryption`) all have a key in the decryption
   Secret. Otherwise a `Secret` mirrored from the cluster would be committed in a form that this
-  applier cannot apply. With `recipients.extractFromSecret` on the same Secret, this holds by
-  construction.
+  applier cannot apply. With the recipients the applier publishes, this holds by construction.
 
 #### Library or binary
 
@@ -579,37 +716,42 @@ home), cloud KMS and Vault credentials held in the Secret, and workload identity
 #### What does not change
 
 The write path encrypts, stamps each encrypted file with the version it was written from, and never
-decrypts ([how unchanged Secrets are kept](../sops-age-guide.md#unchanged-secrets-are-not-rewritten)).
-When the direct applier applies a `Secret` that changed in Git, the live version moves past the
-stamp, so the file is encrypted again after the next restart, exactly as it is with Flux today.
-The applier could avoid that by comparing plaintext, but only if the write path asked a key holder.
-That is declined, to keep the write path without a key.
+decrypts ([how unchanged Secrets are
+kept](../sops-age-guide.md#unchanged-secrets-are-not-rewritten)). When the applier applies a
+`Secret` that changed in Git, the live version moves past the stamp, so the file is encrypted again
+after the next restart, exactly as it is with Flux today. The applier could avoid that by comparing
+plaintext, but only if the write path asked a key holder. That is declined, to keep the write path
+without a key.
 
 ## Steps
 
-Each step is one pull request. Only steps 0 and 1 are proposed now.
+Each step is one pull request. Steps 0 and 1 go ahead whatever the spike shows.
 
 0. **Close the kustomize remote-fetch gap**, at the loader boundary rather than field by field. It
-   is a defect today, since the graph build sends requests from inside the cluster, so it goes
-   ahead whatever the spike shows. It must be closed before a build is ever applied.
-1. **Spike, no API.** A test against the e2e kcp and k3d clusters, with the apply in a child
-   process so it can be killed. It answers:
+   is a defect today, since the graph build sends requests from inside the cluster. It must be
+   closed before a build is ever applied.
+1. **The webhook applier, ask-only**, as [apply-trigger.md](../design/apply-trigger.md) plans it:
+   the `WebhookApplier` kind, the signed request, and the describe call. It lets any tool be asked,
+   and it is the protocol the applier will speak.
+2. **Spike, no API.** A prototype applier in its own process, asked over HTTP with the report
+   stream, against the e2e kcp and k3d clusters. It answers:
    - **Speed, on equal terms.** 75 `ConfigMap`s, Flux against direct, with kustomize-controller's
-     `--kube-api-qps` and `--kube-api-burst` set to the direct client's rate, and the same end for
+     `--kube-api-qps` and `--kube-api-burst` set to the applier's rate, and the same end for
      both: every write answered and seen in the watch.
    - **The set.** The recording client sees every write `ApplyAllStaged` sends; every such write
      appears in the watch with the `(uid, resourceVersion)` of its answer; an unchanged object
      makes no version; the `resourceVersion` precondition conflicts.
-   - **Lost answers.** A proxy between the client and the API server forwards a write and drops
+   - **Lost answers.** A proxy between the applier and the API server forwards a write and drops
      its answer. The write is resolved by the read or by the content rule, and the content rule
      never takes the applier's write for an edit, defaulted and normalized fields included.
+   - **Lost reports.** The stream cut while the applier carries on, and cut because it was killed.
    - **Late events.** The watch delivers events late, before and after the answers.
    - **Partial failure.** One object refused by the API server in the middle of a folder: the
-     attempt fails, nothing is pruned, and every write that landed is in the set.
-   - **Crashes.** A kill after the superset write, after a create and before its `uid` is stored,
-     in the middle of a prune, and while a finalizer holds a pruned object. Each recovery, without
-     force, ends where [recovery](#recovery-after-a-crash) says, and keeps an edit made while the
-     process was down.
+     attempt fails, nothing is pruned, and every write that landed is reported.
+   - **Crashes.** The applier killed after the superset write, after a create and before its `uid`
+     is stored, in the middle of a prune, and while a finalizer holds a pruned object; the operator
+     killed mid-apply; both killed, and the recovery without force keeping an edit made while they
+     were down.
    - **Memory** of a build and apply of a large folder, and the image size with
      `getsops/sops/v3` linked in.
    - **Decryption.** One document of each shape, decrypted by the ported decryptor with the Secret
@@ -618,44 +760,50 @@ Each step is one pull request. Only steps 0 and 1 are proposed now.
 
    The applier is built only if every injected case is classified exactly or fails safe, and
    every recovery ends in a defined state. The results go in the PR body and in this page.
-2. **The apply client, no API**: build, staged apply and the recording client with unknown
-   outcomes, in `internal/applier`, tested against envtest.
-3. **Inventory and prune**, still no API, against envtest.
-4. **The kind**: `DirectApplier`, its reconciler, the opt-in `ClusterRole`, and the dispatcher
-   wiring.
-5. **The worker's judgement** from the version set, holding unknown versions, with the
-   bi-directional e2e spec for the kind, with and without an audit route.
-6. **Recovery at startup**, with its e2e restart spec.
-7. **Decryption, age only**: `spec.decryption`, the ported decryptor, the installation's list,
-   the recipient checks and the `depguard` rule, with an e2e spec that applies a folder holding a
-   SOPS `Secret` written by the mirror.
+3. **The report**, on the operator's side: the stream, plan mode, the worker's judgement from
+   `write` events, unknown objects and their resolution.
+4. **The applier**, without prune or decryption: its command in the image; its Deployment,
+   ServiceAccount, Service, TLS and opt-in `ClusterRole` in the chart; `DirectApplier` and its
+   reconciler; the build from the request's files; the staged apply with the recording client.
+5. **Inventory and prune.**
+6. **Recovery**: following the applier's record at start, and the recovery without force when
+   both died.
+7. **Decryption, age only**: `spec.decryption`, the ported decryptor, the recipients published in
+   status, the checks and the `depguard` rule, with an e2e spec that applies a folder holding a SOPS
+   `Secret` written by the mirror.
 8. **Docs**: a `bi-directional-direct.md` guide, [configuration.md](../configuration.md),
    [rbac.md](../rbac.md), the ground rule in [architecture.md](../architecture.md), and
    [definitions.md](../definitions.md).
 
-Steps 2 to 8 follow only if the spike passes, and are released together.
+Steps 3 to 8 follow only if the spike passes, and are released together.
 
 Later, each on a measured need: apply only the objects a commit changed (a converge still applies
-all), the other SOPS providers ([providers](#providers-in-order)), and waiting for health, which a
-`CommitRequest` that finishes when healthy would use.
+all), the other SOPS providers ([providers](#providers-in-order)), plan-mode previews for a
+`CommitRequest` or a pull request, and waiting for health, which a `CommitRequest` that finishes
+when healthy would use.
 
 ## What proves it
 
 | Claim | Test |
 | --- | --- |
+| The ask-only webhook applier sends a signed request and assumes nothing else; a bad signature is refused; the describe call tells a reporting applier from an ask-only one | dispatcher and handler unit tests, then e2e with a stub applier |
+| A reporting applier streams `plan`, `write`, `unknown`, `delete` and `end`; plan mode writes nothing; a request for another repository, branch or path is refused | applier unit tests, then envtest |
 | Staged apply, the `resourceVersion` precondition, the unchanged skip, impersonation refused without the grant | envtest, against a real API server |
 | The recording client reports every answer of a non-dry-run patch, a conflict reads again, and a write with no answer makes its object unknown | client unit tests, then envtest |
 | A lost answer is resolved by the read, by audit, or by the content rule, and the content rule never judges the applier's write an edit | spike, then client and worker unit tests |
-| Prune skips a recreated object, another direct applier's object, a Flux or Argo CD object, a `Namespace`, a CRD, an annotated object and an entry without a `uid`; a change between check and delete is refused | envtest, one case each |
+| A report cut while the applier carries on is resolved from its record; one cut by its death, by audit or the content rule | spike, then worker unit tests |
+| Prune skips a recreated object, another `DirectApplier`'s object, a Flux or Argo CD object, a `Namespace`, a CRD, an annotated object and an entry without a `uid`; a change between check and delete is refused | envtest, one case each |
 | No prune after a failed write or for an empty build; a crash before the prune leaves the superset, and the next apply prunes it | client unit tests |
 | A prune is done when the delete is accepted; later versions of a terminating object are the applier's; a stuck finalizer shows in status | envtest and worker unit tests |
 | A write is the applier's exactly when its version is in the set; an event held until the attempt reports it; an answer kept until its event arrives; an edit during the apply asks for a `Repair` | worker unit tests beside the existing applier-writes tests |
 | An adopt writes nothing to the cluster and is pruned after a Git-side delete | worker and client unit tests |
 | Two API edits end at the later value with no extra commit; a Git-side push is applied; a Git-side delete is pruned; a refused edit is reapplied | e2e, a bi-directional spec for this kind |
 | The same on a cluster with no audit route | e2e, a `KubeProvider` without attribution |
-| A restart in the middle of an apply finishes it without force before the snapshots, keeps an edit made while down, and fails cleanly when the commit is gone | e2e, as the Flux restart-recovery spec does |
+| An operator restarted mid-apply follows the applier's record before its snapshots; an applier restarted mid-apply is asked again by the worker | e2e, as the Flux restart-recovery spec does |
+| Both restarted mid-apply: the recovery applies without force before the snapshots, keeps an edit made while down, and fails cleanly when the commit is gone | e2e |
 | Each of Flux's three document shapes decrypts with the Secret a `GitTarget` creates, and a document opted out stays as it is | ported decryptor tests, then envtest |
-| An applier without `spec.decryption`, or not on the installation's list, refuses an encrypted folder; a document no key can open, or a write-path recipient the Secret lacks, names its file | reconciler unit tests |
-| No plaintext reaches status, events, logs or metrics, and the write path cannot import the decryptor | a marker value searched for after an e2e run; `task lint` |
+| An applier without `spec.decryption` refuses an encrypted folder; a document no key can open, or a write-path recipient the Secret lacks, names its file; the recipients in status come from the keys | reconciler unit tests |
+| The operator's ServiceAccount cannot read a key Secret, and the write path takes recipients from the applier's status | chart RBAC test, then e2e |
+| No plaintext reaches status, events, logs, metrics or the report, and the write path cannot import the decryptor | a marker value searched for after an e2e run; `task lint` |
 | A `Secret` edited in the cluster is mirrored encrypted, and a Git-side change to it is applied decrypted | e2e, the bi-directional spec with a SOPS `Secret` |
 | 75 `ConfigMap`s on kcp within the time the spike measured | e2e on kcp |
