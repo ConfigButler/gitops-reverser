@@ -993,12 +993,8 @@ func collapseAssignments(nsByFile map[string]map[string]string) map[string]names
 	return out
 }
 
-// hasRemoteResource reports whether any resources/bases entry points outside this repository: the
-// one piece of kustomize semantics the operator must own rather than delegate.
-//
-// kustomize resolves a remote base by shelling out to `git fetch`, under LoadRestrictionsRootOnly
-// and an in-memory filesystem alike (both measured), and no build option turns it off. Refusing
-// before any build is invoked is what keeps "the operator never fetches a remote base" true.
+// hasRemoteResource reports whether any resources/bases entry points outside this repository. It
+// names the folder's refusal (featureRemoteBase); what keeps a build off the network is fetchGuard.
 func hasRemoteResource(entries []string) bool {
 	for _, e := range entries {
 		if isRemoteResource(e) {
@@ -1009,10 +1005,11 @@ func hasRemoteResource(entries []string) bool {
 }
 
 // isRemoteResource reports whether a resources entry is a remote base (a URL or a
-// git/host-qualified path) rather than a local file or directory.
+// git/host-qualified path) rather than a local file or directory: anything kustomize
+// itself would fetch (kustomizeFetches), and any URL or host-qualified path besides.
 func isRemoteResource(entry string) bool {
 	e := strings.TrimSpace(entry)
-	if strings.Contains(e, "://") || strings.Contains(e, "git@") {
+	if strings.Contains(e, "://") || strings.Contains(e, "git@") || kustomizeFetches(e) {
 		return true
 	}
 	for _, host := range []string{"github.com/", "gitlab.com/", "bitbucket.org/"} {

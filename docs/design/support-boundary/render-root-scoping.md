@@ -74,9 +74,11 @@ much smaller decision procedure:
 
 [`VerifyBatchRenders`](../../../internal/manifestanalyzer/render_verify.go) runs this test as a
 write-plan precondition. It uses Kustomize's implementation in an in-memory filesystem,
-with plugins disabled. Remote bases are rejected before the build, because Kustomize may
-otherwise invoke Git; invalid image-name regular expressions are also rejected before they
-can panic the renderer.
+with plugins disabled. A build that would reach the network is refused as Kustomize reads each
+kustomization, because Kustomize would otherwise fetch any URL a kustomization loads, with no
+timeout, and invoke Git for a remote base. Only the kustomizations the build reaches are
+checked. Invalid image-name regular expressions are rejected before they can panic the
+renderer.
 
 The renderer uses `LoadRestrictionsNone` deliberately. The in-memory filesystem is the
 jail, and Flux accepts local `../shared.yaml` references that `RootOnly` would reject. A

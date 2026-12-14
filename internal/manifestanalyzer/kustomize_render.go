@@ -51,15 +51,6 @@ const (
 	replicaCountTransformer = "ReplicaCountTransformer"
 )
 
-// errRemoteBase refuses a build whose kustomization reaches outside the repository.
-//
-// The check must run BEFORE krusty, never inside it: kustomize resolves a remote
-// base by shelling out to `git fetch`, and it does so under LoadRestrictionsRootOnly
-// and under an in-memory filesystem alike (both measured). No build option turns it
-// off, so refusing first is the only thing that keeps "the operator never fetches a
-// remote base" true.
-var errRemoteBase = errors.New("kustomization reaches a remote base; the operator never fetches one")
-
 // errInvalidImageName refuses a build whose images: entry carries a name kustomize
 // cannot compile.
 //
@@ -72,8 +63,8 @@ var errRemoteBase = errors.New("kustomization reaches a remote base; the operato
 // v0.21.2 treats an uncompilable name as matching nothing instead. We still refuse it,
 // for two reasons. Flux's kustomize-controller (v1.9.6) pins api v0.21.1, so the folder
 // does not deploy in production; refusing keeps us in step with what deploys. And an
-// entry that silently matches nothing is never what its author meant. Like the
-// remote-base check, this one runs before krusty.
+// entry that silently matches nothing is never what its author meant. The check runs
+// before krusty does.
 var errInvalidImageName = errors.New("images: entry name is not a valid regular expression")
 
 // errBuildPanicked is the net under krusty. errInvalidImageName covered the one panic we
@@ -131,8 +122,8 @@ const renderMountPoint = "/scan"
 
 // renderParsed builds one render root with kustomize and returns every object it produces,
 // carrying provenance. rootDir is slash-relative to the tree, which becomes, with replace layered
-// over it, an in-memory filesystem, so the build never touches the real disk, never executes a
-// plugin, and never reaches the network; kusts are its kustomizations as parseKustomizations reads
+// over it, an in-memory filesystem, so the build never touches the real disk and never executes a
+// plugin, and fetchGuard keeps it off the network; kusts are its kustomizations as parseKustomizations reads
 // them. It is for a counterfactual tree, one with some files replaced.
 func (r *TreeRenderer) renderParsed(
 	replace map[string][]byte,
@@ -222,13 +213,16 @@ func replacedFiles(files []manifestedit.FileContent, replace map[string][]byte) 
 //
 // LoadRestrictionsNone is what Flux itself builds with, and it is safe here for the same
 // reason it is safe there: THE FILESYSTEM IS THE JAIL. The in-memory filesystem contains
-// only the scanned tree, so "unrestricted" loading cannot reach the real disk, and a
-// remote base is refused before we get here.
+// only the scanned tree, so "unrestricted" loading cannot reach the real disk, and the
+// fetch guard refuses anything kustomize would load over the network.
 //
 // RootOnly would be the wrong kind of strict. It forbids loading a FILE from outside the
 // render root — `resources: [../shared.yaml]` — which Flux renders happily. We would then
 // fail to build a root that deploys in production, see no chain for it, and quietly stop
 // enforcing write-fan-in on the file it shares. Refusing to look is not a safety property.
+//
+// Every build runs over a fetchGuard, which refuses one that would fetch over the network
+// (errRemoteFetch). This is the one place krusty runs, so no build goes around it.
 func build(fSys filesys.FileSystem, target string) (_ resmap.ResMap, err error) {
 	// On a panic the result is the zero ResMap (nil) and err is what the deferred
 	// function leaves here, so only the error needs naming.
@@ -241,18 +235,24 @@ func build(fSys filesys.FileSystem, target string) (_ resmap.ResMap, err error) 
 		LoadRestrictions: kustypes.LoadRestrictionsNone,
 		PluginConfig:     kustypes.DisabledPluginConfig(), // no exec, no Go plugins
 	})
-	return k.Run(fSys, target)
+	guard := &fetchGuard{FileSystem: fSys}
+	resMap, err := k.Run(guard, target)
+	if guard.refusal != nil {
+		return nil, guard.refusal
+	}
+	return resMap, err
 }
 
-// refuseBeforeBuild refuses the build when any kustomization THIS ROOT REACHES is one we
-// must not hand to krusty: it declares a remote base (kustomize would fetch it), or an
-// images: entry name that is not a valid regular expression (see errInvalidImageName).
+// refuseBeforeBuild refuses the build when any kustomization THIS ROOT REACHES through
+// resources: declares an images: entry name that is not a valid regular expression (see
+// errInvalidImageName).
 //
 // Scoping it to the reachable graph is deliberate, and it is both safer and more
 // accurate than a scan-wide check: kustomize only loads what it actually reaches,
-// so a remote base in an unrelated sibling folder cannot make this build reach the
-// network — and refusing on its account would refuse a folder that is perfectly
-// renderable.
+// so a broken entry in an unrelated sibling folder cannot break this build — and
+// refusing on its account would refuse a folder that is perfectly renderable. The
+// network is not this function's job: fetchGuard refuses a fetch during the build,
+// scoped by the same rule, with kustomize itself deciding what the build reaches.
 func refuseBeforeBuild(kusts map[string]*kustomizationDoc, rootDir string) error {
 	visited := map[string]struct{}{}
 	var walk func(dir string) error
@@ -285,12 +285,9 @@ func refuseBeforeBuild(kusts map[string]*kustomizationDoc, rootDir string) error
 }
 
 // unbuildable reports why one kustomization must not be handed to krusty, or nil when
-// it may be. Both reasons are properties of the BUILD, not of what we can model: a
-// kustomization we refuse here is one kustomize would fetch the network for, or crash on.
+// it may be. The reason is a property of the BUILD, not of what we can model: a
+// kustomization we refuse here is one kustomize would crash on.
 func unbuildable(k *kustomizationDoc) error {
-	if hasRemoteResource(k.resources) {
-		return fmt.Errorf("%s: %w", k.path, errRemoteBase)
-	}
 	for _, img := range k.images {
 		if _, err := regexp.Compile(imageNamePattern(img.Name)); err != nil {
 			return fmt.Errorf("%s: images[%d].name %q: %w", k.path, img.Index, img.Name, errInvalidImageName)

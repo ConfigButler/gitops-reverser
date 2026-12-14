@@ -120,8 +120,8 @@ func (f *onDemandFS) refuseUnreadRoot(dir string) error {
 }
 
 // ReadFile reads a file that is only named through read. A kustomization is named only when it could
-// not be read as the tree was, so what it declares was never checked (refuseBeforeBuild): it stays
-// unread until an update gives its content, or a base that reads again could fetch over the network.
+// not be read as the tree was, so what it declares was never parsed or checked (refuseBeforeBuild): it
+// stays unread until an update gives its content.
 func (f *onDemandFS) ReadFile(p string) ([]byte, error) {
 	r := rel(p)
 	blob, named := f.blobs[r]

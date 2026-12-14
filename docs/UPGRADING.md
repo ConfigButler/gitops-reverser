@@ -7,6 +7,21 @@ guidance that the changelog's breaking-change entries link to.
 We are pre-1.0, so breaking changes bump the **minor** version (release-please is configured with
 `bump-minor-pre-major`) rather than the major. Read the relevant entry before upgrading across it.
 
+## A kustomization that names a URL is refused, whichever field names it
+
+GitOps Reverser builds the kustomizations of a repository without reaching the network. A folder
+whose build reaches a kustomization that names a URL or a Git repository in a field kustomize loads
+is refused as `render-failed`, and the message names the kustomization file, the field and the URL.
+That covers `patches`, `patchesStrategicMerge`, `patchesJson6902`, `replacements`, `configurations`,
+`crds`, `openapi.path`, `transformers`, `generators`, `validators`, `helmCharts` and the files and
+env files of `configMapGenerator` and `secretGenerator`, in the folder's own kustomization and in
+every base and component it reaches, whatever the file is named. Only `resources:` was checked
+before; every other field was fetched, from inside the cluster.
+
+A `transformers:`, `generators:` or `validators:` entry that names a kustomization is refused too,
+and so is plugin configuration, inline or in a file, that holds a URL in any field but its
+`metadata`. To keep such a folder, put the file in the repository and name it by its path.
+
 ## `RenderMatchesLive` is gone; a write over a `${...}` token is refused like any other
 
 GitOps Reverser no longer writes a `RenderMatchesLive` condition, and `kubectl get gittarget -o wide`
