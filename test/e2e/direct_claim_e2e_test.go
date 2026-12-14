@@ -121,13 +121,11 @@ var _ = Describe("Manager DirectClaim", Label("manager", "direct-claim"), Ordere
 		}, 3*time.Minute, 2*time.Second).Should(Succeed())
 	})
 
-	// A signing key the DirectApplier does not share: it refuses the describe call, and the claim is
-	// no longer Configured, so its GitTarget's applier claim is not ready.
+	// The signing key is rotated on GitOps Reverser's side only (spec.auth is immutable, so a key
+	// changes in its Secret): the DirectApplier, still on the old key, refuses the describe call, and
+	// the claim is no longer Configured, so its GitTarget's applier claim is not ready.
 	It("is not Configured while the DirectApplier refuses its signature", func() {
-		createSigningSecret(testNs, signingName+"-other", "a-key-the-applier-does-not-share")
-		_, err := kubectlRunInNamespace(testNs, "patch", directClaimResource, claimName, "--type=merge", "-p",
-			fmt.Sprintf(`{"spec":{"auth":{"hmac":{"secretRef":{"name":%q}}}}}`, signingName+"-other"))
-		Expect(err).NotTo(HaveOccurred())
+		setSigningKey(testNs, signingName, "a-key-the-applier-does-not-share")
 		requestClaimReconcile(testNs, directClaimResource, claimName)
 
 		verifyResourceCondition(directClaimResource, claimName, testNs, "Configured", "False", "DescribeRefused",
@@ -153,6 +151,21 @@ func createSigningSecret(namespace, name, key string) {
 	GinkgoHelper()
 	_, err := kubectlRunInNamespace(namespace, "create", "secret", "generic", name, "--from-literal=token="+key)
 	Expect(err).NotTo(HaveOccurred(), "failed to create the signing Secret %s/%s", namespace, name)
+}
+
+// setSigningKey replaces the "token" key of the Secret name in namespace. The stub DirectApplier
+// read its key when it started, so it keeps the old one.
+func setSigningKey(namespace, name, key string) {
+	GinkgoHelper()
+	manifest := fmt.Sprintf(`apiVersion: v1
+kind: Secret
+metadata:
+  name: %s
+stringData:
+  token: %q
+`, name, key)
+	_, err := kubectlRunWithStdin(namespace, manifest, "apply", "-f", "-")
+	Expect(err).NotTo(HaveOccurred(), "failed to set the signing key of %s/%s", namespace, name)
 }
 
 // deployDirectApplierStub runs the stub DirectApplier in namespace, signing with the token of the
