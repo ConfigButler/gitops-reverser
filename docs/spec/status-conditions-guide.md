@@ -240,7 +240,6 @@ const (
     TypeKubeProviderReady      = "KubeProviderReady"
     TypeStreamsRunning         = "StreamsRunning"
     TypeGitPathAccepted        = "GitPathAccepted"
-    TypeRenderMatchesLive      = "RenderMatchesLive"
     TypeLayoutResolved         = "LayoutResolved"
     TypeApplierClaimReady      = "ApplierClaimReady" // only when spec names an applier claim
 )

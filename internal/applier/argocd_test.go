@@ -384,7 +384,7 @@ func guardedUpdate(client *dynamicfake.FakeDynamicClient, obj *unstructured.Unst
 
 // TestArgoCDRequest_AnUnansweredUpdateIsFollowed is review 5's first finding: an update whose
 // answer was lost (a timeout, a reset connection, a 504) may have set the operation all the same,
-// and a RequestFailed withdrew its record and closed the apply window while Argo CD synced. Now it
+// and a RequestFailed withdrew its record and ended the apply while Argo CD synced. Now it
 // is an Unconfirmed operation, followed by its token: one that was set is followed until the sync
 // completes. One whose token is not seen is settled with a write guarded by the version read: once
 // it is made, the update can never land, and the operation is Failed, so the worker asks again. No
@@ -817,7 +817,8 @@ func TestArgoCDValidate_ReportsTheSource(t *testing.T) {
 	verdict := pinnedArgo(newArgoSource(app)).Validate(context.Background(), platformApp)
 	require.True(t, verdict.OK, verdict.Message)
 	assert.Equal(t, &Source{URL: testRepoURL, Revision: testBranch, Path: "apps", AppliedRevision: testCommit,
-		Declaration: depgraph.DeclarationOf(app)}, verdict.Source)
+		Declaration: depgraph.DeclarationOf(app),
+		Writers:     git.DefaultApplierWriters(v1alpha3.ApplierKindApplication)}, verdict.Source)
 }
 
 // TestApplicationRevisions_AFailedSyncDoesNotDisplaceTheLastThatSucceeded: the operation state holds
@@ -895,7 +896,7 @@ func TestArgoCDValidate_AsksForUpdateAndPatch(t *testing.T) {
 
 // TestArgoCD_Progress pins how an Argo CD operation is followed: Requested while this request's
 // operation is set and not started, Running while its state runs (or waits for Argo CD's own retry),
-// and complete once Succeeded, Failed or Error, which is when the apply window closes. An operation
+// and complete once Succeeded, Failed or Error, which is when the apply ends. An operation
 // cleared before it recorded an outcome ran nothing, and is Failed so the worker asks again.
 func TestArgoCD_Progress(t *testing.T) {
 	client := newArgoSource(manualApp())

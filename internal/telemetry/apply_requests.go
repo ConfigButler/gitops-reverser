@@ -55,6 +55,6 @@ var ClaimedResourceReconciledTotal metric.Int64Counter
 // commit GitOps Reverser checked, labelled as ApplyRequestsTotal is, without reason and outcome. A Flux Kustomization applies whatever
 // its GitRepository's artifact holds when it reconciles; the artifact is read again just before the
 // resume, so this is somebody stamping the GitRepository between that read and the reconcile (a
-// person, or the source's own interval). The apply window still withholds a late write over a
-// newer API edit; a steady rate means something else keeps fetching the source.
+// person, or the source's own interval). A late write over a newer API edit
+// still asks for a Repair; a steady rate means something else keeps fetching the source.
 var ApplyRevisionMismatchesTotal metric.Int64Counter

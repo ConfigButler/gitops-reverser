@@ -1409,8 +1409,8 @@ summary reason, while the domain conditions name the axis to fix:
 | `EncryptionConfigured=False` | The age/SOPS Secret and whether key generation is allowed. |
 | `GitBranchReady=False` | The `GitBranch`: whether it holds its branch, and its `GitProvider`'s URL, credential Secret, host keys, and push permissions. |
 | `KubeProviderReady=False` or `SourceClusterReachable=False` | Source-cluster credentials and access. |
-| `GitPathAccepted=False` | Repository files under `spec.path`; the message includes the issue kind, path, and actor when known. |
-| `RenderMatchesLive=False` | Fields that no longer match the rendered source, often transformer-owned values. |
+| `GitPathAccepted=False` | Repository files under `spec.path`; the message includes the issue kind, path, and actor when known. Reason `RenderDoesNotMatchLive` is a live value where the folder holds a `${...}` token, such as a Flux `postBuild.substitute` value: the write is refused so the token stays in Git. |
+| `Ready=False`, reason `SnapshotsPending` or `SnapshotFailed` | A watched collection's snapshot is not in Git yet. `SnapshotsPending` waits for the first one. `SnapshotFailed` names each collection whose last snapshot failed, with the error; every reconcile takes it again. |
 | `ApplierClaimReady=False` | The applier claim named in `spec.applierClaimRef`, and its applier: its source, its automated sync (an `Application`), and the permission to write it. Commits still flow; apply requests may not. |
 
 A green `GitTarget` with a red `WatchRule` or `ClusterWatchRule` means the destination may be fine,
@@ -2081,8 +2081,9 @@ spec:
 
 **When a request is made.** After a [flush](bi-directional.md#flush-then-apply): when an apply comes
 due, the branch worker closes every open commit window, publishes the writes decided up to that
-moment at once, and asks for the tip that publication produced. An edit decided after that is
-recorded in the apply window, so an apply that writes over it is withheld from Git and repaired. A
+moment at once, and asks for the tip that publication produced; it pushes nothing more until the
+apply ends. An edit decided after that stays open, so the applier's write over it is kept out of Git
+and repaired. A
 registered `CommitRequest` (a save sets its own commit boundary), a
 parent branch being recovered, or a checkout a failed write left dirty holds the request back. No
 applier is asked for anything until every initial snapshot of every `GitTarget` naming its applier claim
@@ -3761,7 +3762,7 @@ reason, without changing Git.
 | Only another author's window was open | no commit, `WindowMismatch` | no commit, `WindowMismatch` |
 | An earlier save of the same author on the `GitTarget` was still in progress, and the two saves have the same change key or either has none | `SaveInProgress`, at once | `SaveInProgress`, at once |
 | The window this save waited for already carries another save: one attached to it, or one a write's message filed | `SaveInProgress`, at once | `SaveInProgress`, at once |
-| The target is suspended, or its render fidelity is not established | `FinalizeFailed`, the cause | `FinalizeFailed`, the cause |
+| The target is suspended | `FinalizeFailed`, the cause | `FinalizeFailed`, the cause |
 | The commit or the empty commit failed | `FinalizeFailed` | `FinalizeFailed` |
 | The push failed | `WaitingForPush`, with the cause, until a push lands; `FinalizeFailed` if the worker stops first | the same |
 
@@ -4023,7 +4024,7 @@ shop-apps-q4w9z   flux-controller                              2                
 | (empty) | Still collecting, or closed and waiting for its commit to be pushed |
 | `Committed` | Its commit reached the remote; `commit` names it |
 | `NoChange` | Its writes already matched Git, so nothing was committed |
-| `Dropped` | No commit: the `GitTarget` was suspended or its render fidelity not established, or the write could not be built; `message` says which |
+| `Dropped` | No commit: the `GitTarget` was suspended, its `WatchRule`s stopped watching the edits' namespace, or the write could not be built; `message` says which |
 | `Refused` | Its commit was built and then refused, for example on a branch that moved; `message` says why |
 | `Interrupted` | The outcome was never recorded, because GitOps Reverser stopped or gave up updating the record. The commit may have reached the remote anyway |
 

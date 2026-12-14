@@ -401,11 +401,22 @@ the two and is gone (migration in [`../UPGRADING.md`](../UPGRADING.md)).
 
 ### Four rules that are easy to miss
 
-**A fact about a DELETION may not be replaced by a fact about a WRITE.** Every ordinary structure
-here is last-writer-wins, and a finalizer patch's fact carries the resourceVersion the **deletion**
-stamped, so it lands under the deleter's exact key and the deleter's uid key alike. That used to
-attribute a finalized deletion to the cleanup controller rather than to the human who asked for it.
-A removal fact therefore also takes a **sticky removal pointer**, keyed by uid, that only another
+**The exact tier keeps the first fact of a version; the others keep the last.** One request makes a
+version, and the exact `(uid, resourceVersion)` key keeps the first unexpired fact filed under it. A
+request that changes nothing (a no-op patch, a server-side apply of an unchanged object) is answered
+with the version as it stood, so its fact carries the maker's key; keeping the first names the maker
+in the usual order. Not always: the API server emits an audit event when its request finishes, after
+the response body is written, so a no-op that finishes while the maker is still sending its response
+is filed first ([`noop_apply_order_test.go`](../../test/mutationlab/e2e/noop_apply_order_test.go)).
+Nothing in a fact tells the two apart, which is why an Argo CD `Application` that syncs with
+`ServerSideApply=true`, sending unchanged objects too, is not applied back. The `latest`, rv-only and
+name tiers are last-writer-wins.
+
+**A fact about a DELETION may not be replaced by a fact about a WRITE.** A finalizer patch's fact
+carries the resourceVersion the **deletion** stamped, so it lands under the deleter's uid key, and
+under the deleter's exact key once that fact has expired. That used to attribute a finalized deletion
+to the cleanup controller rather than to the human who asked for it. A removal fact therefore also
+takes a **sticky removal pointer**, keyed by uid, that only another
 removal fact may fill, and a removal of a terminating object consults that pointer before the exact
 tier. It is the one structure the TTL does not bound: a uid is unique across space and time, so the
 statement can never be superseded, and its horizon is the index's caps instead. It is strictly

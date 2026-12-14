@@ -86,8 +86,8 @@ Use these where your setup needs them:
 
 - **Monitor health and resource usage:** [interpreting metrics](interpreting-metrics.md), including
   [suggested alerts](interpreting-metrics.md#suggested-alerts).
-- **Investigate a missing or unexpected change:** start from the resource's conditions
-  (`kubectl describe`), then the [metrics for the watch-to-push pipeline](interpreting-metrics.md#pipeline-watch-to-push)
+- **Investigate a missing or unexpected change:** find the object that answers your question in
+  [where to look](where-to-look.md), read its conditions (`kubectl describe`), then the [metrics for the watch-to-push pipeline](interpreting-metrics.md#pipeline-watch-to-push)
   and the [operational boundaries](architecture.md#operational-boundaries).
 - **Upgrade an installation:** [UPGRADING.md](UPGRADING.md) lists breaking changes and migration
   steps, newest first.

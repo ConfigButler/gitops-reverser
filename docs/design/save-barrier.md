@@ -89,7 +89,7 @@ are the file's.
 ## What each stream keeps
 
 A stream is one `GitTarget` watching one collection: a group and resource, a namespace, and a label
-selector. Each keeps, in memory (`streamProgress` in `internal/watch/apply_barrier.go`):
+selector. Each keeps, in memory (`streamProgress` in `internal/watch/stream_progress.go`):
 
 | Field | What it is | Written when |
 | --- | --- | --- |
@@ -198,9 +198,6 @@ sequenceDiagram
   remembered: an expired version, `429`, `503`, a timeout other than the storage's "Too large
   resource version", a `500` other than etcd's "required revision is a future revision", or a
   dropped connection. Such a list falls back for that barrier only, and the controller logs it.
-- **One code path for applies.** An apply window's barrier uses the same wait. It has no save to
-  list at, so it lists the collection as it is now, metadata only, and an apply that pruned an object
-  waits for that removal too.
 
 ## What it does not promise
 
@@ -323,9 +320,9 @@ any later write that reached the worker before the save attached
 ([what it does not promise](#what-it-does-not-promise)). The timers stay, as the bound for when an
 assumption fails.
 
-The cost is one metadata-only list per stream per save, none for a stream already past the save,
-and one per stream per apply window: a `GitTarget` that watches five quiet collections lists five
-times for each save, reading names and versions only.
+The cost is one metadata-only list per stream per save, none for a stream already past the save: a
+`GitTarget` that watches five quiet collections lists five times for each save, reading names and
+versions only.
 
 Both costs are measured: `commit_request_barrier_duration_seconds` times each barrier by how it
 ended, and `barrier_list_duration_seconds` times each stream's list by how it was served: `at` the

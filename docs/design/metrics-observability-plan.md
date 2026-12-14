@@ -190,7 +190,7 @@ ask "show me everything that did not make it".
 Carried forward from the previous revision, and still right:
 
 1. **Architecture is the spine.** Every metric maps to a named stage of
-   [Common flows](../architecture.md#common-flows).
+   [the mental model](../architecture.md#mental-model).
 2. **Every metric has a recording site and an interpretation**, both in the same change, or it does
    not merge.
 3. **Every silent drop gets a counter**, at the point the decision is made.
@@ -629,7 +629,7 @@ install for this product.
 | `git_commit_window_duration_seconds` | 20 targets × (18 buckets + `+Inf` + `_sum` + `_count`) = **420** | close reason and timer source stay on the counter beside it, per the histogram rule below |
 | `git_write_to_push_duration_seconds` | 20 targets × 2 starts × (20 buckets + `+Inf` + `_sum` + `_count`) = **920** | `start` stays on it: the two starts measure different spans, and a distribution mixing them could not be read |
 | `commit_request_duration_seconds`, `commit_request_stage_duration_seconds` | (7 outcomes + 5 stages) × (16 buckets + 3) = **228** | no GitTarget label: `commit_requests_total` beside them carries it, per the histogram rule below |
-| `commit_request_barrier_duration_seconds`, `barrier_list_duration_seconds` | (3 outcomes + 2 barriers × 2 `at` × 2 `objects`) × (14 buckets + 3) = **187** ceiling | an apply barrier lists only `at="now"`, so the real label count is nearer 9 |
+| `commit_request_barrier_duration_seconds`, `barrier_list_duration_seconds` | (3 outcomes + 1 barrier × 2 `at` × 2 `objects`) × (14 buckets + 3) = **119** ceiling | `barrier` is always `save`; the apply barrier is gone |
 | `resource_condition` | 60 config objects × 3 condition types × 3 statuses = **540** | the one family keyed on object identity, and the only one bounded by how many objects a human wrote rather than by what the cluster contains — see the identity rule below |
 | everything else | low hundreds | |
 

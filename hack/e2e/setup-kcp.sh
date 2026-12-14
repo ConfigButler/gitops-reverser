@@ -11,10 +11,15 @@
 # kcp-operator is installed BY Flux (a HelmRelease), like every other e2e dependency; this
 # script only applies the manifests and waits, it does not imperatively install kcp itself.
 #
-# Env: CTX (kube context, required). Idempotent — safe to re-run against a warm cluster.
+# The root shard sends its audit events to GitOps Reverser (setup-kcp-audit.sh): its spec.audit names
+# the webhook kubeconfig and policy that script writes, so it runs before the instance is applied.
+#
+# Env: CTX (kube context, required), NAMESPACE (the operator namespace, required). Idempotent — safe
+# to re-run against a warm cluster.
 set -euo pipefail
 
 CTX="${CTX:?CTX (kube context) must be set}"
+NAMESPACE="${NAMESPACE:?NAMESPACE (the operator namespace) must be set}"
 KCP_DIR="${KCP_DIR:-test/e2e/setup/kcp}"
 KCP_WAIT_TIMEOUT="${KCP_WAIT_TIMEOUT:-300s}"
 
@@ -40,6 +45,8 @@ kc wait --for=condition=Established --timeout=120s \
 echo "⏳ Waiting for etcd…"
 kc -n kcp rollout status statefulset/etcd --timeout=120s
 
+CTX="${CTX}" NAMESPACE="${NAMESPACE}" KCP_WAIT_TIMEOUT="${KCP_WAIT_TIMEOUT}" bash hack/e2e/setup-kcp-audit.sh
+
 echo "⬇️  Applying the kcp instance (RootShard / FrontProxy / admin Kubeconfig)…"
 kc apply -f "${KCP_DIR}/instance.yaml"
 
@@ -54,15 +61,18 @@ for dep in root-kcp frontproxy-front-proxy; do
   kc -n kcp rollout status "deployment/${dep}" --timeout="${KCP_WAIT_TIMEOUT}"
 done
 
-echo "⏳ Waiting for the admin kubeconfig Secret (kcp/kcp-admin-kubeconfig)…"
-for _ in $(seq 1 40); do
-  kc -n kcp get secret kcp-admin-kubeconfig >/dev/null 2>&1 && break
-  sleep 3
+for kubeconfig in admin flux; do
+  secret="kcp-${kubeconfig}-kubeconfig"
+  echo "⏳ Waiting for the ${kubeconfig} kubeconfig Secret (kcp/${secret})…"
+  for _ in $(seq 1 40); do
+    kc -n kcp get secret "${secret}" >/dev/null 2>&1 && break
+    sleep 3
+  done
+  kc -n kcp get secret "${secret}" >/dev/null 2>&1 || {
+    echo "ERROR: kcp ${kubeconfig} kubeconfig Secret was never minted." >&2
+    kc -n kcp get kubeconfig "${kubeconfig}" -o yaml | sed -n '/status:/,$p' >&2 || true
+    exit 1
+  }
 done
-kc -n kcp get secret kcp-admin-kubeconfig >/dev/null 2>&1 || {
-  echo "ERROR: kcp admin kubeconfig Secret was never minted." >&2
-  kc -n kcp get kubeconfig admin -o yaml | sed -n '/status:/,$p' >&2 || true
-  exit 1
-}
 
 echo "✅ kcp control plane is ready (front-proxy: frontproxy-front-proxy.kcp.svc.cluster.local:6443)."

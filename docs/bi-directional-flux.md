@@ -196,8 +196,8 @@ A suspended `Kustomization` ignores a new artifact, so the source's own `interva
 fetches, never when anything applies. Keep it longer than an apply takes, `1h` in the example: an
 apply reads the artifact again just before it resumes the `Kustomization`, and a fetch of the
 source's own between that read and the reconcile makes Flux apply another commit than the one
-GitOps Reverser checked. That is logged, counted in `apply_revision_mismatches_total`, and still
-covered by the apply window, but it is avoidable. An apply of an *older* revision than the one
+GitOps Reverser checked. That is logged and counted in `apply_revision_mismatches_total`. Its writes
+are still Flux's, and never mirrored, but it is avoidable. An apply of an *older* revision than the one
 checked counts as failed, and GitOps Reverser asks again.
 
 **Shared sources.** Several `Kustomization`s may read one `GitRepository`. The applier claim lists its
@@ -217,8 +217,11 @@ Appliers on one branch that share a source apply one at a time.
   reports `SuspendOwnedElsewhere`, naming the manager, and holds nothing. A one-off write such as
   `flux resume` is no such owner; see [overriding by hand](#overriding-by-hand).
 - `spec.interval` and `spec.retryInterval` decide nothing while it is suspended.
-- `spec.wait`, health checks and `spec.timeout` lengthen each apply, and GitOps Reverser follows it,
-  with its apply window open, for as long as it runs.
+- `spec.wait`, health checks and `spec.timeout` lengthen each apply, and GitOps Reverser follows it
+  for as long as it runs, pushing nothing to the branch meanwhile. See
+  [how long an apply takes](#how-long-an-apply-takes).
+- `spec.serviceAccountName` and `spec.kubeConfig` decide who Flux writes as; see
+  [who Flux writes as](#who-flux-writes-as).
 - `spec.dependsOn`: a dependency whose apply failed is suspended with its generation unapplied, so
   its dependents wait until GitOps Reverser's retry of it succeeds.
 - It lives in a namespace the applier claim's `KubeProvider` grants it in `allowedApplierClaims`
@@ -240,6 +243,44 @@ Appliers on one branch that share a source apply one at a time.
   `Application`, is left out: a live change to it is not mirrored, and a resync neither writes it
   nor removes its document. Two appliers applying one object fight each other. See
   [objects another applier owns](bi-directional.md#objects-another-applier-owns).
+
+### How long an apply takes
+
+An edit made while Flux applies can be reverted on the cluster until the `Repair`, which is an apply
+too. So the length of an apply decides how often people see that, and for how long.
+`gitopsreverser_apply_duration_seconds` measures it, by applier claim.
+
+**Check it above all with `spec.kubeConfig`.** Flux asks the remote API server whether it has API
+Priority and Fairness. When it does not, as with kcp, Flux sends at most 5 requests a second for each
+kind, and it needs at least two for each object: 75 ConfigMaps take about half a minute before the first
+one is written. `--kube-api-qps` does not apply to a remote cluster. To see which kind a cluster is, ask it:
+
+```bash
+kubectl get --raw /livez/ping -v=8 2>&1 | grep -i x-kubernetes-pf-flowschema-uid
+```
+
+A value means Flux sets no limit. No line, or no value, means it does. A folder of fewer objects of one kind
+is then the way to a shorter apply.
+
+### Who Flux writes as
+
+GitOps Reverser tells Flux's writes from people's by the user each write's audit fact names. The
+`FluxClaim` reads that user from the `Kustomization` and its configuration:
+
+- **`spec.serviceAccountName`**: that ServiceAccount, in the `Kustomization`'s namespace. kustomize-controller
+  impersonates it, also through a `spec.kubeConfig`.
+- **`spec.kubeConfig.secretRef`**: the user of that kubeconfig, its client certificate's common name
+  or its ServiceAccount token's subject. The `FluxClaim`'s `KubeProvider` identity needs `get` on that
+  Secret; the operator's own has it. A kubeconfig that authenticates any other way, such as through an
+  exec plugin, names a user only the API server knows: set `spec.serviceAccountName`.
+- **Neither**: kustomize-controller's own ServiceAccount. Its namespace is not read, so a
+  ServiceAccount named `kustomize-controller` in any namespace counts as Flux. In a cluster where
+  tenants create ServiceAccounts, set `spec.serviceAccountName`, which names one exactly.
+
+A kustomize-controller run with `--default-service-account` impersonates that account for each
+`Kustomization` that names none, which the `Kustomization` does not show: name the account in
+`spec.serviceAccountName`. A user that cannot be read makes the `GitTarget`
+`ApplierClaimReady=False`, reason `ApplierIdentityUnknown`, and its folder is not applied back.
 
 ## The `FluxClaim`
 
@@ -466,16 +507,10 @@ for a minute (its `GitTarget` deleted mid-apply, for example) is suspended by th
 as failed, and records an `OperationUnfollowed` Event. A resumed `Kustomization` is never left with
 nothing watching it.
 
-**The apply window.** From the moment an operation is asked for until 10 seconds after it completes,
-and until the watch has delivered every write the cluster held then, for at most two minutes ([the
-life of an apply](bi-directional.md#the-life-of-an-apply)), a write by `kustomize-controller` alone
-to an object nobody edited is the apply landing, and is not mirrored. A write by
-`kustomize-controller` over a newer API edit, one made after the flush included, is withheld from
-Git, and GitOps Reverser asks for a `Repair`; the applier claim shows `repairPending` until that
-apply succeeds. Only a `kustomize-controller` entry as new as the edit or newer counts: undoing an
-edit can leave an older one as the newest entry, and that undo is mirrored. When
-`kustomize-controller` and another manager wrote in the same second, the write is mirrored and
-counted as `ambiguous`.
+**Flux's writes.** A write by Flux is never mirrored: the audit fact of each write says who made it
+([the life of an apply](bi-directional.md#the-life-of-an-apply)). A write by Flux over an edit that
+no apply of its held yet, such as one made while the apply ran, asks for a `Repair`; the applier claim
+shows `repairPending` until that apply succeeds.
 
 **Reverting refused edits.** With `onRefusal: Reapply`, the target's `Kustomization` is resumed
 for one apply of the tip; no new commit is needed. If its `GitRepository` has to fetch to reach the
@@ -514,7 +549,8 @@ kubectl get events -n team-a --field-selector involvedObject.name=checkout,invol
 flux get ks checkout -n flux-system
 ```
 
-`gitopsreverser_apply_requests_total{reason,outcome}` counts the requests;
+`gitopsreverser_apply_requests_total{reason,outcome}` counts the requests, and
+`gitopsreverser_apply_duration_seconds` says how long each apply took;
 [interpreting metrics](interpreting-metrics.md#apply-requests-and-the-push-receiver) reads it.
 
 ## Troubleshooting
@@ -571,13 +607,13 @@ it is back, or until somebody runs `flux resume`, after which GitOps Reverser su
   that process starts, the `Kustomization` stays resumed, so Flux may also apply a new artifact on
   its own in between.
 
-An apply that was running when it stopped is not lost. The operation is recorded on the applier claim
-before the `Kustomization` is resumed, so the next process follows it to its end by its tokens, with
-the apply window open. After its first look at the remote, a `CatchUp` that converges is pending for
-every `Kustomization`, and no `ForeignCommit`. It is asked only once every initial snapshot of the
-`GitTarget`s naming the applier claim is published: an apply before that could revert edits made while the
-operator was down, before its watches caught them. A `Kustomization` whose last successful operation
-applied the tip is asked nothing.
+An apply that was running when it stopped is not lost. The operation is recorded on the applier
+claim before the `Kustomization` is resumed, so the next process follows it to its end by its
+tokens. After its first look at the remote, a `CatchUp` that converges is pending for every
+`Kustomization`, and no `ForeignCommit`. It is asked only once every initial snapshot of the
+`GitTarget`s naming the applier claim is published: an apply before that could revert edits made
+while the operator was down, before its watches caught them. A `Kustomization` whose last successful
+operation applied the tip is asked nothing.
 
 ## What the tests prove
 
@@ -589,7 +625,9 @@ applied the tip is asked nothing.
 | Adoption, an external resume suspended again with an Event each time, `SuspendOwnedElsewhere`, the hand-back on deletion (a `KubeProvider` gone included), and what else applies the source | [`fluxclaim_hold_test.go`](../internal/controller/fluxclaim_hold_test.go) |
 | An applier claim nothing names reads nothing and is `Ready`; the first eligible `GitTarget` adopts and the last releases, suspending an apply in flight first; a reference returning mid-release holds again; the binding over several `GitTarget`s; an older applier claim not in line keeps none out, and a retiring holder stays first until its release is done; `ApplierNamespaceNotAllowed` | [`applierclaim_rule_test.go`](../internal/controller/applierclaim_rule_test.go) |
 | Every operation checks the target again (incarnation, branch, admission, consent) and the source binding before it resumes, records itself first, and never asks for something weaker; a stop mid-apply suspends the `Kustomization` | [`dispatcher_test.go`](../internal/applier/dispatcher_test.go) |
-| A failed attempt is decided again; each `Kustomization` keeps its own backoff; a shared one is asked once; appliers sharing a source apply one at a time; nothing is sent while no flush can be made; an undo of an edit in the apply window is mirrored, and the applier's own write is not | [`apply_attempt_test.go`](../internal/git/apply_attempt_test.go), [`apply_groups_test.go`](../internal/git/apply_groups_test.go), [`applier_claim_test.go`](../internal/git/applier_claim_test.go), [`apply_window_test.go`](../internal/git/apply_window_test.go) |
+| A failed attempt is decided again; each `Kustomization` keeps its own backoff; a shared one is asked once; appliers sharing a source apply one at a time; nothing is sent while no flush can be made, and nothing pushed while an apply runs | [`apply_attempt_test.go`](../internal/git/apply_attempt_test.go), [`apply_groups_test.go`](../internal/git/apply_groups_test.go), [`applier_claim_test.go`](../internal/git/applier_claim_test.go), [`apply_hold_test.go`](../internal/git/apply_hold_test.go) |
+| A write is Flux's only when its audit fact, joined on the object's uid and version, names the user Flux writes as: then it is never mirrored, and over an open edit it asks for a `Repair`; a removal, an undo and a person's first event are mirrored and credited; a second edit before the `Repair` loses the first | [`applier_writes_test.go`](../internal/git/applier_writes_test.go) |
+| Who a `Kustomization` writes as: its `spec.serviceAccountName`, the user of its `spec.kubeConfig`, or kustomize-controller's own ServiceAccount | [`writers_test.go`](../internal/applier/writers_test.go) |
 | A newly named `Kustomization` converges once; the startup converge asks nothing of one at the tip; an API create is adopted even at the tip; nothing is asked before the initial snapshots are published, or for an empty tip | [`apply_catchup_test.go`](../internal/git/apply_catchup_test.go), [`applier_claim_test.go`](../internal/git/applier_claim_test.go) |
 | A burst of the worker's own pushes converges once after `spec.catchUpAfter`; `0s` never does; a changed interval applies from the next wake; an interval converge yields to an edit before its resume and waits a fresh interval, where a `ForeignCommit` does not | [`apply_converge_test.go`](../internal/git/apply_converge_test.go) |
 | An object another applier owns is neither mirrored nor swept | [`apply_ownership_test.go`](../internal/git/apply_ownership_test.go) |

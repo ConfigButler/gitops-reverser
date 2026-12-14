@@ -64,6 +64,10 @@ things set that up:
    the `ArgoCDClaim` keeps its `Application`'s automated sync off.
 3. **The Git host's push webhook reaches GitOps Reverser**, so a Git-side push is applied in
    seconds. See [telling GitOps Reverser that somebody else pushed](#telling-gitops-reverser-that-somebody-else-pushed).
+4. **The source cluster sends its audit events**, at `RequestResponse` level for the types the folder
+   holds. They say which writes are the applier's. Until the first one arrives on the `KubeProvider`'s
+   route, the `GitTarget` is `ApplierClaimReady=False`, reason `AuditRequired`, and nothing is applied.
+   See [applying a folder back needs `RequestResponse`](attribution-setup-guide.md#applying-a-folder-back-needs-requestresponse).
 
 ![Bi-directional setup: a GitTarget mirrors the cluster into a branch, and an ArgoCDClaim (or a
 FluxClaim) holds the Argo CD Application that applies the same folder, so it syncs only when GitOps
@@ -141,10 +145,18 @@ before the apply is therefore in the commit it applies. When that publication is
 on a commit from outside, the tip changes, and so can what the apply overwrites: the windows the
 flush left open are looked at again before the apply goes.
 
-An edit decided after the mark does not hold the apply back. It is recorded in the applier's apply
-window from the mark on, so an apply that writes over it is withheld from Git and repaired
-([the life of an apply](#the-life-of-an-apply)). A user who keeps editing therefore never holds a
-Git-side change back for as long as they type.
+Every applier with an apply due is asked in one **round**, for that one tip. Until each of them
+reports that its apply ended, the branch worker **holds**: it pushes nothing to the branch. Commit
+windows still close and commit into the checkout, and a commit somebody else pushes is still fetched;
+both wait, and so does the next round. So nothing GitOps Reverser writes reaches the branch while an
+apply runs, and an edit made meanwhile is never in the commit the applier applies. A hold ends after
+5 minutes at the latest, when an operation is `Unresolved`; that applier is then asked for nothing more
+until its apply ends, and the pushes resume. A `CommitRequest` made during an apply is reported
+`Committed` after it, once its commit is pushed.
+
+An edit decided after the mark does not hold the apply back. It stays open, so the applier's write
+over it is not mirrored, and asks for a `Repair` ([the life of an apply](#the-life-of-an-apply)). A
+user who keeps editing therefore never holds a Git-side change back for as long as they type.
 
 ```mermaid
 stateDiagram-v2
@@ -152,10 +164,10 @@ stateDiagram-v2
     [*] --> Due: a reason is pending, past its backoff
     Due --> Flushing: the open commit window is closed, the flush mark taken
     Flushing --> Sent: the writes up to the mark are published
-    Sent --> [*]: the operation is followed to its end
+    Sent --> [*]: the operation is followed to its end; nothing is pushed until then
     note right of Flushing
-        An edit decided after the mark is recorded
-        in the apply window; it does not hold the send
+        An edit decided after the mark stays open
+        until an apply that holds it ends; it does not hold the send
     end note
 ```
 
@@ -289,7 +301,7 @@ stateDiagram-v2
     Unresolved --> Succeeded
     Unresolved --> Failed
     Failed --> Due: after the applier's backoff
-    Succeeded --> Due: an edit was withheld during the apply (Repair)
+    Succeeded --> Due: the applier wrote over an edit it did not hold (Repair)
     Succeeded --> [*]
 ```
 
@@ -305,25 +317,26 @@ nothing else.
   `KubeProvider`s, and, for a `Refusal`, still consents; and the applier claim still holds the applier.
   When any of that changed, it asks nothing and decides again, after a new flush. It never asks for
   something weaker than what it was told.
-- **The apply window waits for the watch.** After the applier reports the apply finished, the window
-  stays open for a 10-second grace, and until the watch has delivered every write the source cluster
-  held at that moment, for at most two minutes. Each event waits for its audit fact first, and on a
-  cluster that sends none, for the whole attribution grace, so the applier's writes can reach the
-  branch worker long after the apply finished. They are still judged inside the window
-  (`apply_window_barriers_total`).
-- **The apply's own writes are not mirrored.** Inside the apply window, a write whose newest field
-  managers are the applier's alone, made since the request was sent, to an object nobody edited in
-  the window, is the apply landing. It is kept out of Git and counted in
-  `apply_echoes_total{outcome="not_mirrored"}`: mirrored, it would carry the applied commit's values
-  onto a newer tip and revert a Git-side push. The applier's managers alone with no window open are
-  mirrored as an edit and counted as `late`.
-- **An edit made after the flush keeps its value in Git.** The apply writes the older commit over it
-  on the cluster. GitOps Reverser recognizes that write by the applier's field manager, withholds
-  it from Git, and asks for a `Repair`, which applies the tip that holds the edit. Only a write
-  proven to be the applier's is withheld: its field manager alone, with an entry as new as the edit
-  or newer (in the same second, the edit arrived first). One that ties with another field manager
-  is mirrored, and a delete never is withheld. Each such write is
-  counted in `apply_window_collisions_total`.
+- **Nothing is pushed while it runs.** The branch worker holds the branch's pushes from the round's
+  request until every applier in it reports the end of its apply, for 5 minutes at most
+  ([flush, then apply](#flush-then-apply)).
+- **A write by the applier is never mirrored.** The audit fact of each write names who made it. A
+  write whose fact was joined on the object's own uid and version (uid alone for a create or a
+  delete), and names the user the applier writes as, is the applier's: its content is from a commit
+  Git holds already. Mirrored, it would carry the applied commit's values onto a newer tip and
+  revert a Git-side push. A fact found any other way (by version alone, by name, or by a
+  collection's scope) names the author of the commit, and the write is mirrored. So is a write whose
+  fact did not arrive within the attribution grace.
+- **An edit the apply writes over is repaired.** An edit made while an apply runs is not in the
+  commit it applies, so the applier writes the older value over it on the cluster. GitOps Reverser
+  sees the order: an edit, then a write by the applier, in that object's watch. Git keeps the edit,
+  and a `Repair` applies the tip that holds it, once the hold ends. An edit stays open until an
+  apply of a commit that holds it has ended, so a write by the applier that the watch delivers late
+  still asks for a `Repair`: it costs one apply too many at most, never an edit.
+- **A second edit to the same object before the `Repair` loses the first.** Somebody edits field
+  `a` during an apply, the applier reverts it, and somebody edits field `b` of the same object before
+  the `Repair`. That write carries the old `a`, and it is mirrored as it came: Git and the cluster
+  end with the old `a`. It needs two edits of one object inside one apply.
 - **A failed operation is decided again from scratch**, after that applier's own backoff (2 seconds
   doubling to 5 minutes), after a flush, at the tip as it is then.
 - **An operation still in flight after 5 minutes is `Unresolved`.** It is still followed, nothing
@@ -471,6 +484,10 @@ returns to `Ready=True` only after a resync covering the refused scope. The elig
 - **An edit made after the flush, while a requested apply runs,** is reverted on the cluster until
   the `Repair`. It keeps its value in Git. It can happen only during an apply GitOps Reverser asked
   for: after a foreign push, a refusal with `Reapply`, a `Repair`, or a `CatchUp`.
+- **Pushes wait for the apply.** A save made during an apply is committed and reported `Committed`
+  only after the apply ends and its commit is pushed.
+- **A write whose audit fact is late or missing is mirrored.** If it was the applier's, Git gets a
+  commit of what the applier applied, under an unknown author, where the attribution metrics show it.
 - **A human** running `flux resume` or pressing Sync applies whenever they do. GitOps Reverser
   suspends a resumed `Kustomization` again within a minute.
 - **GitOps Reverser becomes the only path to a deployment.** While it is down, the shared folders

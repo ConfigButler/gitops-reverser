@@ -18,8 +18,7 @@ Two habits caused more of these than any single gap in knowledge. They are liste
 - **A green run supports a fix.** Two hypotheses for PR #315's status failure were implemented and
   withdrawn. One fix passed its spec once while contradicting the logs, and would have swept under
   `always` after a user tightened the prune mode. *True:* a pass on a flaky spec proves nothing; the
-  diagnostic has to fire, and the logs have to agree. Recorded in
-  [watch-plane-status-convergence-failures.md](design/watch-plane-status-convergence-failures.md).
+  diagnostic has to fire, and the logs have to agree.
 - **Several failing specs are several flakes.** Five failing e2e specs were one bug: a deleting
   `GitTarget` flooded the shared 100-slot queue with 595 resyncs in 16 seconds. Fixed in #312.
 - **A theory built from code reading is good enough.** The Argo CD e2e failure was read as a push
@@ -59,7 +58,7 @@ Two habits caused more of these than any single gap in knowledge. They are liste
 - **An apply must wait for a quiet branch** (no open window, no pending write). The wait starved:
   someone who kept editing held a Git-side change back for as long as they typed. *Fixed:* the flush.
   The worker closes the window, takes the flush mark, publishes up to the mark and sends the apply.
-  An edit after the mark is recorded, and an apply that overwrites it is withheld and repaired (#425,
+  An edit after the mark stays open, and an apply that overwrites it is repaired (#425,
   [S1 in applier-echoes.md](design/applier-echoes.md#s1-flush-then-apply)).
 - **Closing the commit window on a push notice is about latency.** It is discovery. With a window
   open the worker reads nothing from the remote first, so publishing is how a busy branch learns
@@ -73,13 +72,14 @@ Two habits caused more of these than any single gap in knowledge. They are liste
 - **Closing the apply window ten seconds after the applier reports done catches its writes.** On a
   cluster with no audit stream every event waits the full attribution grace, one after another, so
   the applier's writes arrived after the window, were mirrored as edits, and reverted the newer API
-  edit. *Fixed:* the window closes on watch progress, with the mark taken as the newest
-  `resourceVersion` among the collection's objects, never the list's
-  (#456, `internal/git/apply_barrier.go`).
+  edit. *Fixed* by a barrier on watch progress (#456), and since #554 by having no window: an edit stays
+  open until an apply of a commit that holds it ended, whenever the applier's write arrives.
 - **The newest `managedFields` entries being the applier's alone proves the applier wrote.** An
   update that removes every field a manager owns deletes that manager's entry, so an older
   kustomize-controller entry ends up newest. *Cost:* a `kubectl label x tmp-` undo was withheld, and
-  `Repair` put `tmp=1` back in the cluster and in Git. Fixed in #420 (519b483e).
+  `Repair` put `tmp=1` back in the cluster and in Git. Fixed in #420 (519b483e), and again for a
+  removal after the apply wrote the object, until #554 stopped reading `managedFields`: the audit fact
+  of each write names its author.
 - **An applier write in the same second as a recorded edit is ambiguous, so mirror it.** Events
   arrive in `resourceVersion` order, so it is the apply over the edit. Mirroring it reverted the edit
   (caught by e2e E6, #425).
@@ -121,8 +121,9 @@ Two habits caused more of these than any single gap in knowledge. They are liste
   covers it.** The scope was marked clean on a different goroutine from the worker's answer, so
   edits in that gap were lost for good, and
   [api-first-publication.md](api-first-publication.md) documented the drop as intended. *Cost:* the
-  audit-route-override flake, nine CI failures. Fixed in #420 and Fix 2a
-  ([live-edit-dropped-while-render-fidelity-pending.md](design/live-edit-dropped-while-render-fidelity-pending.md)).
+  audit-route-override flake, nine CI failures. Fixed in #420 and Fix 2a, which held such edits; the
+  gate and its hold were removed since, and every write checks its own tokens
+  ([render-fidelity.md](design/support-boundary/render-fidelity.md)).
 
 ## Attribution
 

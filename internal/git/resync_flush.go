@@ -65,10 +65,6 @@ func (l *branchWorkerEventLoop) applyResync(req *ResyncRequest) {
 		}
 	}
 	pendingWrite.Desired, pendingWrite.ownedElsewhere = l.withoutOwnedElsewhere(req)
-	// The snapshot holds what the cluster runs, a withheld apply's values included: they are set
-	// back as in a live event, and an object only a withheld apply made again is left out
-	// (withheld_fields.go).
-	pendingWrite.Desired = l.restoreWithheldSnapshot(req, pendingWrite.Desired)
 	pendingWrite.Committed = new(bool)
 	pendingWrite.origin.resync = req
 	l.decide(*pendingWrite)
@@ -161,12 +157,11 @@ func (w *BranchWorker) executeResyncPendingWrite(
 	// resolved has already been published, so a stopped target still says what it is looking at.
 	// Returning zero commits leaves the pending write unretained and unpushed.
 	//
-	// It returns SUCCESS, so the drain marks this scope render-fidelity clean and reports zero
+	// It returns SUCCESS, so the drain clears a write refusal of this collection and reports zero
 	// retained documents without either having been measured. Both are accurate enough to leave
-	// alone and neither is load-bearing while writes are off: the fidelity gate only gates
-	// writes, and a target that wrote nothing has nothing that could have diverged. Resuming
-	// re-measures both on the first real resync. What would NOT be acceptable is returning an
-	// error here — a suspended target is not a failing one, and saying so would put it on the
+	// alone while writes are off: a target that writes nothing has no write to refuse. After a
+	// resume, the next write of the refused object, or the next resync, measures again. What would
+	// NOT be acceptable is returning an error here — a suspended target is not a failing one, and saying so would put it on the
 	// background-failure path and hold it unready.
 	if target.Suspend {
 		log.FromContext(ctx).V(1).Info("resync suppressed: GitTarget is suspended",

@@ -136,7 +136,7 @@ func TestCatchUpAfter_YieldsToAnEditBeforeItsResume(t *testing.T) {
 	require.Len(t, sent, 1)
 	require.True(t, sent[0].Current(), "nothing happened since the send")
 
-	loop.handleLiveEvents(&WriteRequest{Events: []Event{windowEvent("alpha", "2", "kubectl-edit")}})
+	loop.handleLiveEvents(&WriteRequest{Events: []Event{deploymentWrite("alpha", "2", alice)}})
 	assert.False(t, sent[0].Current(), "an edit arrived during the fetch")
 
 	report(sent[0], ApplyStale)
@@ -155,7 +155,7 @@ func TestCatchUpAfter_YieldsToAnEditBeforeItsResume(t *testing.T) {
 }
 
 // TestCatchUpAfter_AnyOtherReasonDoesNotYield: a ForeignCommit is not a catch-up, so an edit does not make
-// it stale; the apply window repairs what it overwrites (S1).
+// it stale; an apply that overwrites an open edit is repaired (S1).
 func TestCatchUpAfter_AnyOtherReasonDoesNotYield(t *testing.T) {
 	loop, requester := manualLoop(t, applierTestTarget("alpha", true), fluxClaim("alpha", catchUpEvery(time.Minute)))
 	convergedAt(t, loop, requester)
@@ -165,7 +165,7 @@ func TestCatchUpAfter_AnyOtherReasonDoesNotYield(t *testing.T) {
 	require.Len(t, sent, 1)
 	require.Equal(t, configv1alpha3.ApplyReasonForeignCommit, sent[0].Reason)
 
-	loop.handleLiveEvents(&WriteRequest{Events: []Event{windowEvent("alpha", "2", "kubectl-edit")}})
+	loop.handleLiveEvents(&WriteRequest{Events: []Event{deploymentWrite("alpha", "2", alice)}})
 	assert.True(t, sent[0].Current())
 }
 

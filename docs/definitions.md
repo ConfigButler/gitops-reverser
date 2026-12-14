@@ -348,16 +348,15 @@ on the applier claim as `status.repairPending`.
 **Flush.** What a branch worker does before it sends an apply request: it closes the open commit
 window, takes the **flush mark** (the last write decided so far), and publishes every write up to
 the mark at once, without waiting for the push cooldown. The request is sent for the tip that
-publication produced. An edit decided after the mark does not hold the request back: the applier's
-[apply window](design/apply-trigger.md#the-apply-window) records it from the mark, so an apply that
-overwrites it is withheld and a `Repair` puts it back.
+publication produced, and nothing more is pushed until the apply ends (the **hold**). An edit
+decided after the mark does not hold the request back: it stays open, so the applier's write over it
+is not mirrored, and a `Repair` puts it back.
 
-**Echo.** The applier's own write landing: the watch event of an object the applier wrote while
-applying a commit GitOps Reverser asked for. The branch worker knows one by its newest
-`managedFields` entries, which are the applier's field managers alone, written at or after the
-earliest send of the apply windows still open or carried, to an object nobody edited in the window.
-An echo is not mirrored, because its content is the commit's, which Git already holds. An applier
-write with no window open is mirrored as an edit, and counted as a late echo.
+**Echo.** The applier's own write landing: the watch event of an object the applier wrote. The
+branch worker knows one by its audit fact, joined on the object's uid and version (uid for a create
+or a delete), naming the user the applier writes as. An echo is never mirrored, because its content
+is a commit's, which Git already holds. A write whose fact is late, or found by name, version alone or
+a collection's scope, is mirrored under the author it names.
 
 **Adopt.** A `CatchUp` that has the applier take ownership of an object the API created in its
 folder. An applier prunes only what it applied, and an apply is what stamps an object as applied:
@@ -619,7 +618,7 @@ the default output one place to the right and then sends the reader somewhere el
 This is deliberately narrower than "drop any column whose state is already legible from `Ready`'s
 reason", which sounds like the same rule and is not. Because the trio takes its reason from the
 worst-ranked gate, that wider test would condemn nearly every domain column we have: a stalled
-`GitPathAccepted` or `RenderMatchesLive` also surfaces as `Ready`'s reason. The difference is that
+`GitPathAccepted` or `StreamsRunning` also surfaces as `Ready`'s reason. The difference is that
 those report **this** object's own work, so a column showing one of them `True` beside `Ready=False`
 tells an operator which gates are fine, which no reason can. A projection has no such content: it is
 a pointer, and `Ready` already carries the pointer.

@@ -60,7 +60,7 @@ type Manager struct {
 	Log logr.Logger
 	// RuleStore gives access to compiled WatchRule/ClusterWatchRule.
 	RuleStore *rulestore.RuleStore
-	// EventRouter dispatches per-type reconciles/sweeps and field-patch events to branch workers.
+	// EventRouter dispatches per-type reconciles/sweeps and live events to branch workers.
 	EventRouter *EventRouter
 	// changeKeys caches each GitTarget's compiled change-key pattern (change_key_pattern.go).
 	changeKeys changeKeyMatchers
@@ -187,7 +187,7 @@ type Manager struct {
 	openWatches   map[openWatchKey]int
 
 	// streamProgress is how far each running target stream has got, by GitTarget key and
-	// collection, for the barriers apply windows take (apply_barrier.go).
+	// collection, for the barriers saves take (stream_progress.go).
 	streamProgressMu sync.Mutex
 	streamProgress   map[string]map[types.CollectionKey]*streamProgress
 
@@ -199,6 +199,8 @@ type Manager struct {
 	// only writer and its only reader, so cancelling a stream and starting one no longer happen
 	// under a lock that the woken goroutine then has to contend for. See owner.go.
 	targetWatches map[string]*targetWatchSet
+	// streamRevisionSeq is the last stream revision issued (nextStreamRevision). Owner-loop only.
+	streamRevisionSeq uint64
 	// targetWatchesRunning counts the goroutines running a target watch. Cancelling a stream
 	// returns before its goroutine has finished its last session, so a caller that must know the
 	// streams are gone, a test resetting process-wide state, waits on it.

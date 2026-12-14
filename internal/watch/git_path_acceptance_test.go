@@ -3,7 +3,6 @@
 package watch
 
 import (
-	"strings"
 	"testing"
 	"time"
 
@@ -126,108 +125,62 @@ func TestReportGitPathRefusal_SatisfiesWorkerManagerReporter(t *testing.T) {
 	assert.NotNil(t, reporter)
 }
 
-func TestRenderFidelityStatus_ReducesTheCurrentPlansScopes(t *testing.T) {
-	workerManager := git.NewWorkerManager(
-		nil,
-		logr.Discard(),
-		git.BranchWorkerLimits{},
-		types.SensitiveResourcePolicy{},
-	)
+// A started or restarted collection gets a revision no stream has held, a collection whose stream was
+// left running keeps its own, and a collection that left the plan is dropped. A stream carries the
+// revision it was STARTED with, so a cancelled stream still in flight with a replay result reports
+// under a revision the plan has moved past, and its report is ignored (retention_rollup.go).
+func TestTargetWatchSet_IssuesAFreshRevisionOnlyToStartedCollections(t *testing.T) {
 	manager := &Manager{Log: logr.Discard()}
-	manager.EventRouter = NewEventRouter(workerManager, manager, nil, logr.Discard())
-	target := types.NewResourceReference("podinfo-test", "team-a")
-	deployment := targetWatchKey{GVR: configmapsGVR, Namespace: "apps"}
-	other := targetWatchKey{GVR: configmapsGVR, Namespace: "ops"}
+	set := manager.targetWatchSet(types.NewResourceReference("podinfo-test", "team-a"))
+	apps := targetWatchKey{GVR: configmapsGVR, Namespace: "apps"}.Collection()
+	ops := targetWatchKey{GVR: configmapsGVR, Namespace: "ops"}.Collection()
 
-	revisions := manager.restartAllFidelityScopes(target, deployment, other)
+	first := set.issueRevisions([]types.CollectionKey{apps, ops}, nil, manager.nextStreamRevision)
+	require.NotZero(t, first[apps])
+	require.NotZero(t, first[ops])
+	require.NotEqual(t, first[apps], first[ops])
 
-	manager.MarkTargetRenderFidelityScopeClean(target, revisions[deployment.Collection()], deployment.Collection())
-	assert.Equal(t, git.RenderFidelityUnknown, manager.RenderFidelityForGitTarget(target).State)
-	manager.MarkTargetRenderFidelityScopeDiverged(target, revisions[other.Collection()], other.Collection(),
-		manifestanalyzer.RenderDivergence{Field: "data.region", Token: "${REGION}"})
-	assert.Equal(t, git.RenderFidelityFalse, manager.RenderFidelityForGitTarget(target).State)
+	second := set.issueRevisions([]types.CollectionKey{apps, ops}, []types.CollectionKey{ops},
+		manager.nextStreamRevision)
+	assert.Equal(t, first[apps], second[apps], "a stream left running keeps its revision")
+	assert.NotEqual(t, first[ops], second[ops], "a restarted stream reports under a fresh one")
 
-	manager.MarkTargetRenderFidelityScopeClean(target, revisions[other.Collection()], other.Collection())
-	assert.Equal(t, git.RenderFidelityFalse, manager.RenderFidelityForGitTarget(target).State,
-		"a later clean result cannot overwrite the failed scope under the same revision")
-
-	fresh := manager.restartAllFidelityScopes(target, deployment, other)
-	manager.MarkTargetRenderFidelityScopeClean(target, revisions[deployment.Collection()], deployment.Collection())
-	assert.Equal(t, git.RenderFidelityUnknown, manager.RenderFidelityForGitTarget(target).State,
-		"a stale result from the previous revision must be ignored")
-	manager.MarkTargetRenderFidelityScopeClean(target, fresh[deployment.Collection()], deployment.Collection())
-	manager.MarkTargetRenderFidelityScopeClean(target, fresh[other.Collection()], other.Collection())
-	assert.Equal(t, git.RenderFidelityTrue, manager.RenderFidelityForGitTarget(target).State)
+	third := set.issueRevisions([]types.CollectionKey{apps}, nil, manager.nextStreamRevision)
+	assert.NotContains(t, third, ops, "a collection that left the plan is dropped")
+	back := set.issueRevisions([]types.CollectionKey{apps, ops}, nil, manager.nextStreamRevision)
+	assert.NotEqual(t, second[ops], back[ops], "a collection back in the plan is a new stream")
 }
 
-// restartAllFidelityScopes reconciles the gate with every scope restarted, the shape a forced
-// recheck produces.
-func (m *Manager) restartAllFidelityScopes(
-	target types.ResourceReference,
-	keys ...targetWatchKey,
-) map[types.CollectionKey]uint64 {
-	collections := collectionsForWatchKeys(keys)
-	revisions, _ := m.reconcileTargetRenderFidelity(target, collections, collections)
-	return revisions
-}
-
-// A stream carries the revision it was STARTED with, so a cancelled stream still in flight with
-// a replay result cannot report a scope clean under a revision it never replayed for. Reading
-// the collection's current revision when the result was ready is what made that possible, and a scope is
-// now a collection — so a stream retired by a served-version change lands squarely on the live collection's
-// scope instead of missing it.
-func TestTargetWatchStream_CarriesTheRevisionItWasStartedWith(t *testing.T) {
-	workerManager := git.NewWorkerManager(
-		nil,
-		logr.Discard(),
-		git.BranchWorkerLimits{},
-		types.SensitiveResourcePolicy{},
-	)
+// A live value written over a rendered ${...} token is refused like every other write the folder
+// cannot take: GitPathAccepted=False with its own reason, for the collection it was found in, and
+// cleared by the next clean resync of that collection.
+func TestReportGitPathRefusal_ATokenRefusalIsAGitPathRefusal(t *testing.T) {
 	manager := &Manager{Log: logr.Discard()}
-	manager.EventRouter = NewEventRouter(workerManager, manager, nil, logr.Discard())
 	target := types.NewResourceReference("podinfo-test", "team-a")
-	v1 := targetWatchKey{
-		GVR: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}, Namespace: "apps"}
-	v2 := targetWatchKey{
-		GVR: schema.GroupVersionResource{Group: "apps", Version: "v2", Resource: "deployments"}, Namespace: "apps"}
+	deployments := targetWatchKey{GVR: configmapsGVR, Namespace: "apps"}.Collection()
+	other := targetWatchKey{GVR: configmapsGVR, Namespace: "ops"}.Collection()
 
-	retired := manager.restartAllFidelityScopes(target, v1)[v1.Collection()]
-	require.NotZero(t, retired, "the revision a started stream captures")
-
-	live := manager.restartAllFidelityScopes(target, v2)[v2.Collection()]
-	require.NotEqual(t, retired, live)
-
-	// The retired v1 stream reports its replay clean. Same collection as the live v2 stream, older
-	// revision: it must not reopen writes for a snapshot the new plan never gathered.
-	manager.MarkTargetRenderFidelityScopeClean(target, retired, v1.Collection())
-	assert.Equal(t, git.RenderFidelityUnknown, manager.RenderFidelityForGitTarget(target).State)
-
-	manager.MarkTargetRenderFidelityScopeClean(target, live, v2.Collection())
-	assert.Equal(t, git.RenderFidelityTrue, manager.RenderFidelityForGitTarget(target).State,
-		"the live stream's own result is what reopens writes")
-}
-
-func TestReportGitPathRefusal_RenderFidelityKeepsGitPathAccepted(t *testing.T) {
-	workerManager := git.NewWorkerManager(
-		nil,
-		logr.Discard(),
-		git.BranchWorkerLimits{},
-		types.SensitiveResourcePolicy{},
-	)
-	manager := &Manager{Log: logr.Discard()}
-	manager.EventRouter = NewEventRouter(workerManager, manager, nil, logr.Discard())
-	target := types.NewResourceReference("podinfo-test", "team-a")
-
-	manager.ReportGitPathRefusal(target, types.CollectionKey{}, &manifestanalyzer.AcceptanceRefusedError{
-		Issues: []manifestanalyzer.AcceptanceIssue{{
-			Kind: manifestanalyzer.IssueRenderDoesNotMatchLive, Field: "data.region", Token: "${REGION}",
-		}},
+	manager.ReportGitPathRefusal(target, deployments, &manifestanalyzer.AcceptanceRefusedError{
+		Issues: []manifestanalyzer.AcceptanceIssue{
+			{
+				Kind:    manifestanalyzer.IssueRenderDoesNotMatchLive,
+				Field:   "data.region",
+				Token:   "${REGION}",
+				Message: `ConfigMap/region in configmap.yaml: rendered token "${REGION}" at data.region does not match live`,
+			},
+		},
 	})
 
+	refused := manager.GitPathAcceptanceForGitTarget(target)
+	assert.False(t, refused.Accepted)
+	assert.Equal(t, "RenderDoesNotMatchLive", refused.Reason)
+	assert.Contains(t, refused.Message, "${REGION}")
+
+	manager.MarkTargetGitPathScopeAccepted(target, other)
+	assert.False(t, manager.GitPathAcceptanceForGitTarget(target).Accepted,
+		"a clean resync of another collection proves nothing about this one")
+	manager.MarkTargetGitPathScopeAccepted(target, deployments)
 	assert.True(t, manager.GitPathAcceptanceForGitTarget(target).Accepted)
-	fidelity := manager.RenderFidelityForGitTarget(target)
-	assert.Equal(t, git.RenderFidelityFalse, fidelity.State)
-	assert.Equal(t, "RenderDoesNotMatchLive", fidelity.Reason)
 }
 
 func requireGitPathEvent(t *testing.T, events <-chan event.GenericEvent) {
@@ -239,90 +192,66 @@ func requireGitPathEvent(t *testing.T, events <-chan event.GenericEvent) {
 	}
 }
 
-// TestMarkRenderFidelityScopeClean_NamesAResultTheGateWouldNotTake covers the branch that made
-// Failure A undiagnosable: the gate answers applied=false for a stale revision, an unknown scope
-// or an unknown target, and the caller used to discard that answer without a word — so a scope
-// could wait for a report for ever with nothing anywhere saying why.
-func TestMarkRenderFidelityScopeClean_NamesAResultTheGateWouldNotTake(t *testing.T) {
-	workerManager := git.NewWorkerManager(
-		nil,
-		logr.Discard(),
-		git.BranchWorkerLimits{},
-		types.SensitiveResourcePolicy{},
-	)
-	log, lines := recordingLogger()
-	manager := &Manager{Log: log}
-	manager.EventRouter = NewEventRouter(workerManager, manager, nil, logr.Discard())
-	target := types.NewResourceReference("podinfo-test", "team-a")
-	collection := targetWatchKey{GVR: configmapsGVR, Namespace: "apps"}
+// Every refused collection's refusal stands until a resync of that collection writes cleanly. They
+// used to share one slot: a refusal of secrets replaced the standing one of configmaps, and a clean
+// resync of secrets then published the target as accepted while configmaps still could not be
+// written. Two collections refused in turn also moved the published view on every report, and each
+// move enqueued a reconcile that restarts every stream.
+func TestGitPathAcceptance_EveryRefusedCollectionStandsUntilItsOwnResync(t *testing.T) {
+	mgr := &Manager{Log: logr.Discard()}
+	events := mgr.GitPathEvents()
+	gitDest := types.NewResourceReference("podinfo-test", "team-a")
+	configMaps := types.CollectionKeyFor(configmapsGVR, "apps")
+	secrets := types.CollectionKeyFor(schema.GroupVersionResource{Version: "v1", Resource: "secrets"}, "apps")
 
-	first := manager.restartAllFidelityScopes(target, collection)
-	// Restart it so the earlier revision is genuinely superseded rather than merely absent.
-	manager.restartAllFidelityScopes(target, collection)
+	mgr.MarkTargetGitPathScopeRefused(gitDest, configMaps, "RenderDoesNotMatchLive", "configmaps refused")
+	requireGitPathEvent(t, events)
+	mgr.MarkTargetGitPathScopeRefused(gitDest, secrets, "RenderDoesNotMatchLive", "secrets refused")
+	requireGitPathEvent(t, events)
+	both := mgr.GitPathAcceptanceForGitTarget(gitDest)
+	assert.False(t, both.Accepted)
+	assert.Equal(t, configMaps, both.RefusedCollection, "the first collection in a stable order is published")
+	assert.Contains(t, both.Message, "configmaps refused")
+	assert.Contains(t, both.Message, "1 other collection(s) refused: "+secrets.String())
 
-	manager.MarkTargetRenderFidelityScopeClean(target, first[collection.Collection()], collection.Collection())
+	for range 3 {
+		mgr.MarkTargetGitPathScopeRefused(gitDest, secrets, "RenderDoesNotMatchLive", "secrets refused")
+		mgr.MarkTargetGitPathScopeRefused(gitDest, configMaps, "RenderDoesNotMatchLive", "configmaps refused")
+	}
+	assertNoGitPathEvent(t, events, "two standing refusals reported in turn publish nothing new")
 
-	joined := strings.Join(*lines, "\n")
-	assert.Contains(t, joined, "a render scope result was not applied")
-	assert.Contains(t, joined, collection.Collection().String())
-	assert.Equal(t, git.RenderFidelityUnknown, manager.RenderFidelityForGitTarget(target).State,
-		"a refused report must not converge the target")
+	mgr.MarkTargetGitPathScopeAccepted(gitDest, secrets)
+	requireGitPathEvent(t, events)
+	left := mgr.GitPathAcceptanceForGitTarget(gitDest)
+	assert.False(t, left.Accepted, "a clean resync of secrets proves nothing about configmaps")
+	assert.Equal(t, configMaps, left.RefusedCollection)
+	assert.Equal(t, "configmaps refused", left.Message)
+
+	mgr.MarkTargetGitPathScopeAccepted(gitDest, configMaps)
+	requireGitPathEvent(t, events)
+	assert.True(t, mgr.GitPathAcceptanceForGitTarget(gitDest).Accepted)
 }
 
-// TestMarkRenderFidelityScopeClean_NamesAReportWithNoRevision covers the earlier return. A wired
-// gate always issues a non-zero revision, so a stream reporting under zero was started without
-// one; its result is unusable and its scope stays waiting for a report.
-func TestMarkRenderFidelityScopeClean_NamesAReportWithNoRevision(t *testing.T) {
-	workerManager := git.NewWorkerManager(
-		nil,
-		logr.Discard(),
-		git.BranchWorkerLimits{},
-		types.SensitiveResourcePolicy{},
-	)
-	log, lines := recordingLogger()
-	manager := &Manager{Log: log}
-	manager.EventRouter = NewEventRouter(workerManager, manager, nil, logr.Discard())
-	target := types.NewResourceReference("podinfo-test", "team-a")
-	collection := targetWatchKey{GVR: configmapsGVR, Namespace: "apps"}
-	manager.restartAllFidelityScopes(target, collection)
+// A refusal of a second collection is recorded even when it does not change what is published: the
+// first collection's refusal stays in front, and the second is still there once the first clears.
+func TestGitPathAcceptance_ARefusalBehindAnotherIsKept(t *testing.T) {
+	mgr := &Manager{Log: logr.Discard()}
+	gitDest := types.NewResourceReference("podinfo-test", "team-a")
+	configMaps := types.CollectionKeyFor(configmapsGVR, "apps")
+	secrets := types.CollectionKeyFor(schema.GroupVersionResource{Version: "v1", Resource: "secrets"}, "apps")
 
-	manager.MarkTargetRenderFidelityScopeClean(target, 0, collection.Collection())
+	mgr.MarkTargetGitPathRefused(gitDest, "UnsupportedContent", "whole target refused")
+	mgr.MarkTargetGitPathScopeRefused(gitDest, secrets, "UnsupportedContent", "secrets refused")
+	mgr.MarkTargetGitPathScopeRefused(gitDest, configMaps, "UnsupportedContent", "configmaps refused")
 
-	assert.Contains(t, strings.Join(*lines, "\n"), "stream carries no revision")
-}
+	mgr.MarkTargetGitPathScopeAccepted(gitDest, types.CollectionKey{})
+	assert.True(t, mgr.GitPathAcceptanceForGitTarget(gitDest).Accepted,
+		"a resync that names no collection clears every write refusal")
 
-// TestRenderFidelityStatus_PublishesTheCurrentStatusNotTheObservedOne pins the ordering fix.
-//
-// Sibling drains record concurrently and their publishes can reorder, so a drain that observed
-// "one scope still pending" could write that over the fresh "True" a later drain had already
-// published. Publishing what the GATE currently says instead of what this drain saw removes the
-// race.
-func TestRenderFidelityStatus_PublishesTheCurrentStatusNotTheObservedOne(t *testing.T) {
-	workerManager := git.NewWorkerManager(
-		nil,
-		logr.Discard(),
-		git.BranchWorkerLimits{},
-		types.SensitiveResourcePolicy{},
-	)
-	manager := &Manager{Log: logr.Discard()}
-	manager.EventRouter = NewEventRouter(workerManager, manager, nil, logr.Discard())
-	target := types.NewResourceReference("podinfo-test", "team-a")
-	first := targetWatchKey{GVR: configmapsGVR, Namespace: "apps"}
-	second := targetWatchKey{GVR: configmapsGVR, Namespace: "ops"}
-
-	revisions := manager.restartAllFidelityScopes(target, first, second)
-
-	// Complete the set, so the gate is True...
-	manager.MarkTargetRenderFidelityScopeClean(target, revisions[first.Collection()], first.Collection())
-	manager.MarkTargetRenderFidelityScopeClean(target, revisions[second.Collection()], second.Collection())
-	require.Equal(t, git.RenderFidelityTrue, manager.RenderFidelityForGitTarget(target).State)
-
-	// ...then let a straggler re-report the scope it already reported. Under the old behaviour it
-	// published the status IT computed; the published projection must still describe a converged
-	// target, because that is what the gate says.
-	manager.MarkTargetRenderFidelityScopeClean(target, revisions[first.Collection()], first.Collection())
-
-	published := manager.watchPlane().fidelity[target.Key()]
-	assert.Equal(t, git.RenderFidelityTrue, published.State,
-		"the published projection must follow the gate, not one drain's snapshot of it")
+	mgr.MarkTargetGitPathRefused(gitDest, "UnsupportedContent", "whole target refused")
+	mgr.MarkTargetGitPathScopeRefused(gitDest, secrets, "UnsupportedContent", "secrets refused")
+	mgr.MarkTargetGitPathScopeAccepted(gitDest, configMaps)
+	unscoped := mgr.GitPathAcceptanceForGitTarget(gitDest)
+	assert.False(t, unscoped.RefusedCollectionSet, "the refusal that names no collection is published first")
+	assert.Contains(t, unscoped.Message, "whole target refused")
 }

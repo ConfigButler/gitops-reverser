@@ -342,7 +342,6 @@ func recordFromObservation(obs Observation, generation uint64) TypeRecord {
 		Origin:        obs.Origin,
 		Preferred:     obs.Preferred,
 		Verbs:         obs.Verbs,
-		Subresources:  obs.Subresources,
 		Sensitive:     obs.Sensitive,
 		Followability: Evaluate(obs),
 		Generation:    generation,

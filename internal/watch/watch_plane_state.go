@@ -25,8 +25,6 @@ type watchPlaneState struct {
 	streams map[string]map[types.CollectionKey]targetStreamStatus
 	// acceptance is the target-side structure-gate projection, published as GitPathAccepted.
 	acceptance map[string]gitPathAcceptance
-	// fidelity is the projected state of the shared worker gate, published as RenderMatchesLive.
-	fidelity map[string]git.RenderFidelityStatus
 	// retention is each GitTarget's per-collection retained-document counts, epoch-keyed so a collection that
 	// leaves the watch plan takes its count with it.
 	retention map[string]targetRetentionState
@@ -102,7 +100,6 @@ func newWatchPlaneState() *watchPlaneState {
 	return &watchPlaneState{
 		streams:     map[string]map[types.CollectionKey]targetStreamStatus{},
 		acceptance:  map[string]gitPathAcceptance{},
-		fidelity:    map[string]git.RenderFidelityStatus{},
 		retention:   map[string]targetRetentionState{},
 		uids:        map[string]string{},
 		clusters:    map[string]string{},
@@ -122,7 +119,6 @@ func (s *watchPlaneState) clone() *watchPlaneState {
 	out := &watchPlaneState{
 		streams:     make(map[string]map[types.CollectionKey]targetStreamStatus, len(s.streams)),
 		acceptance:  copyMap(s.acceptance),
-		fidelity:    copyMap(s.fidelity),
 		retention:   make(map[string]targetRetentionState, len(s.retention)),
 		uids:        copyMap(s.uids),
 		clusters:    copyMap(s.clusters),

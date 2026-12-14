@@ -269,3 +269,20 @@ func typesetRecordForTest(gvr schema.GroupVersionResource) typeset.TypeRecord {
 func ruleKey(rule configv1alpha3.WatchRule) k8stypes.NamespacedName {
 	return k8stypes.NamespacedName{Name: rule.Name, Namespace: rule.Namespace}
 }
+
+// A plan pass that starts a collection asks for a reconcile of the GitTarget, whose Ready waits for the
+// new collection's first snapshot (UnsettledSnapshots). A pass that keeps every stream asks for nothing.
+func TestReplaceGitTargetWatches_StartingACollectionAsksForAReconcile(t *testing.T) {
+	gitDest := types.NewResourceReference("target", "default")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	manager, opened := planTestManager(t, gitDest)
+	events := manager.GitPathEvents()
+
+	require.NoError(t, manager.replaceGitTargetWatches(ctx, selectorTable(gitDest, map[string]string{"apps": teamA})))
+	receiveOpenedWatch(t, opened)
+	requireGitPathEvent(t, events)
+
+	require.NoError(t, manager.replaceGitTargetWatches(ctx, selectorTable(gitDest, map[string]string{"apps": teamA})))
+	assertNoGitPathEvent(t, events, "an unchanged plan moves nothing a reconcile would report")
+}

@@ -75,38 +75,6 @@ type Origin struct {
 	Evidence string
 }
 
-// StatusFact records whether a type exposes a /status subresource. It is reporting
-// only — GitOps Reverser never writes /status — so it carries no write path.
-type StatusFact struct {
-	Enabled bool
-}
-
-// ScaleBinding is the only subresource fact the writer needs: where a /scale
-// mutation lands on the parent's desired state. SpecReplicasPath drives the scale
-// write path; the selector facts are for reporting. See
-// docs/spec/type-followability.md.
-type ScaleBinding struct {
-	Enabled     bool
-	Source      string // discovery | crd | builtin-registry | aggregated | unknown
-	ResponseGVK schema.GroupVersionKind
-
-	SpecReplicasPath   string
-	StatusReplicasPath string
-	SelectorPath       string
-	SelectorKind       string // serialized-string | label-selector | unknown
-
-	// Usable is true only when a /scale audit event can be mapped back to a durable
-	// parent field. False feeds the scale requirement's scale-path-unresolved reason.
-	Usable bool
-}
-
-// Subresources are folded into the parent record, never followed as their own
-// types.
-type Subresources struct {
-	Status StatusFact
-	Scale  ScaleBinding
-}
-
 // Verdict is the top-level answer for one type. Every other surface (health level,
 // status condition, "why ignored?" diagnostic) is a rendering of this.
 type Verdict string
@@ -145,8 +113,6 @@ const (
 	RequirementPolicy Requirement = "policy"
 	// RequirementSensitivity — not sensitive, or sensitivity is supported.
 	RequirementSensitivity Requirement = "sensitivity"
-	// RequirementScale — scale is unused, or its parent replica path is known.
-	RequirementScale Requirement = "scale"
 )
 
 // Result is one requirement's outcome.
@@ -157,8 +123,6 @@ const (
 	ResultPass Result = "pass"
 	// ResultFail — the requirement is not satisfied; Reason names the single cause.
 	ResultFail Result = "fail"
-	// ResultSkip — the requirement does not apply (e.g. scale when scale is unused).
-	ResultSkip Result = "skip"
 	// ResultUnknown — the requirement could not be assessed.
 	ResultUnknown Result = "unknown"
 )
@@ -193,8 +157,6 @@ const (
 	ReasonDeniedByPolicy Reason = "denied-by-policy"
 	// ReasonSensitiveUnsupported — sensitive type without supported write handling.
 	ReasonSensitiveUnsupported Reason = "sensitive-unsupported"
-	// ReasonScalePathUnresolved — scale is used but the parent replica path is unknown.
-	ReasonScalePathUnresolved Reason = "scale-path-unresolved"
 )
 
 // Check is one requirement's evaluated result in the funnel.
@@ -239,12 +201,11 @@ func (f Followability) FirstFailure() (Check, bool) {
 // and "why not?" in one object, so the safe path and the diagnostic path are the
 // same call.
 type TypeRecord struct {
-	Identity     Identity
-	Origin       Origin
-	Preferred    bool
-	Verbs        []string
-	Subresources Subresources
-	Sensitive    bool
+	Identity  Identity
+	Origin    Origin
+	Preferred bool
+	Verbs     []string
+	Sensitive bool
 
 	Followability Followability
 	Generation    uint64

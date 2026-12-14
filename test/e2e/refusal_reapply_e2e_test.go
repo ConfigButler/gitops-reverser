@@ -140,7 +140,8 @@ var _ = Describe("Manager Refusal Reapply", Label("manager", "refusal-reapply"),
 			g.Expect(len(seen)).To(BeNumerically("<=", 2),
 				"a standing refusal must not be requested once per recheck")
 		}, 150*time.Second, 10*time.Second).Should(Succeed())
-		Expect(kustomizationSuspended(Default, fluxName)).To(BeTrue(), "every operation suspends it again")
+		// The one request the revert may add can still be running here, with the Kustomization resumed.
+		expectKustomizationHeld(testNs, fluxName, fluxName)
 
 		By("a ConfigMap on the same target is mirrored normally")
 		Expect(applyFromTemplate("test/e2e/templates/manager/configmap.tmpl", struct {

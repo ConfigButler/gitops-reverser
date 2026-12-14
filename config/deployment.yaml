@@ -42,6 +42,10 @@ spec:
         # still ends as `absent` exposes an audit policy, route, source-identity, Redis, or timing
         # issue for the change being exercised; the after-suite report keeps that distinction visible.
         - --author-attribution-grace=10s
+        # The kcp root shard of the source-cluster corner sends one audit stream for every workspace
+        # to the bare /audit-webhook, which files each event under the workspace its kcp.io/cluster
+        # annotation names (hack/e2e/setup-kcp-audit.sh). The k3d API server keeps its named route.
+        - --author-attribution-audit-route-annotation-key=kcp.io/cluster
         # A short refresh interval so the e2e suite can watch an idle GitTarget notice a branch
         # somebody moved from outside, without waiting out the 10m default. The effective
         # granularity is still the 5m control-plane reconcile. Kept above the 1m status.remote

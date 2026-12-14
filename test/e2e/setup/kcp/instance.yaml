@@ -8,10 +8,14 @@
 # clusters/<hash>, and the operator-issued serving cert carries that name as a SAN, so the
 # GitTarget's kubeconfig verifies TLS with the real kcp CA (no insecure-skip-tls-verify).
 #
-# No audit stream and no per-workspace OIDC here (unlike the reference deployment): the
-# reverser mirrors a workspace by WATCHING it, and the e2e mints an admin-derived kubeconfig
-# per workspace rather than using Dex. So the WorkspaceAuthentication feature gate, the audit
-# ConfigMap/Secret, and the WorkspaceType/WorkspaceAuthenticationConfiguration are all omitted.
+# The root shard sends its audit events, of every workspace, to the operator's bare /audit-webhook,
+# which files each under its kcp.io/cluster annotation: applying a folder back into a workspace
+# requires them. hack/e2e/setup-kcp-audit.sh writes the webhook kubeconfig and the policy spec.audit
+# names before this is applied.
+#
+# No per-workspace OIDC here (unlike the reference deployment): the e2e mints an admin-derived
+# kubeconfig per workspace rather than using Dex. So the WorkspaceAuthentication feature gate and the
+# WorkspaceType/WorkspaceAuthenticationConfiguration are omitted.
 apiVersion: operator.kcp.io/v1alpha1
 kind: RootShard
 metadata:
@@ -41,6 +45,18 @@ spec:
   auth:
     serviceAccount:
       enabled: true
+  # batchMaxWait stays below the operator's --author-attribution-grace (10s in e2e), as
+  # docs/kcp-workspaces.md asks.
+  audit:
+    policy:
+      configMap:
+        name: kcp-audit-policy
+        key: policy.yaml
+    webhook:
+      configSecretName: kcp-audit-webhook
+      mode: batch
+      batchMaxWait: 1s
+      batchMaxSize: 400
 ---
 apiVersion: operator.kcp.io/v1alpha1
 kind: FrontProxy
@@ -77,6 +93,25 @@ spec:
   validity: 8766h
   secretRef:
     name: kcp-admin-kubeconfig
+  target:
+    frontProxyRef:
+      name: frontproxy
+---
+# Flux's own identity, as a platform gives its Flux one per tenant: in the same admin group, under a
+# name of its own. Flux applies into a workspace with it (spec.kubeConfig), so the workspace's audit
+# events name Flux's writes as flux-applier, and the FluxClaim reads that name from the kubeconfig.
+apiVersion: operator.kcp.io/v1alpha1
+kind: Kubeconfig
+metadata:
+  name: flux
+  namespace: kcp
+spec:
+  username: flux-applier
+  groups:
+    - system:kcp:admin
+  validity: 8766h
+  secretRef:
+    name: kcp-flux-kubeconfig
   target:
     frontProxyRef:
       name: frontproxy

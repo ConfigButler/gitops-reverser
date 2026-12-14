@@ -25,8 +25,7 @@ flowchart TB
     subgraph CFG["Config plane (operator's own cluster)"]
         CRD["api/v1alpha3<br/>GitTarget · WatchRule · ClusterWatchRule<br/>GitProvider · GitBranch · KubeProvider · CommitRequest<br/>FluxClaim · ArgoCDClaim"]
         CTRL["internal/controller<br/>reconcilers"]
-        ADM["internal/webhook<br/>admission handlers"]
-        AUTHZ["internal/authz<br/>namespace admission"]
+        AUTHZ["internal/authz<br/>access grants"]
         RS["internal/rulestore<br/>compiled rules"]
     end
 
@@ -60,7 +59,6 @@ flowchart TB
 
     CRD --> CTRL --> RS --> TBL
     CTRL --> AUTHZ
-    ADM --> CTRL
     CAT --> REG --> TBL
     NSS --> TBL
     TBL --> WM --> TW --> ER --> GTES --> BW
@@ -108,7 +106,7 @@ routed to a branch worker.
 | Watch manager | [`internal/watch/manager.go`](../internal/watch/manager.go) | a leader-elected runnable that refreshes catalogs and tables, and owns every stream |
 | Target watches | [`internal/watch/target_watch.go`](../internal/watch/target_watch.go) | opens the watch with `sendInitialEvents=true`, folds the replay, runs the mark-and-sweep at `initial-events-end`, then streams live |
 | Stream readiness | [`internal/watch/stream_readiness.go`](../internal/watch/stream_readiness.go) | the `Replaying` / `Streaming` / `Blocked` roll-up the CRD conditions render |
-| Event router | [`internal/watch/event_router.go`](../internal/watch/event_router.go) | dispatches per-type reconciles, sweeps, and field patches to the right branch worker |
+| Event router | [`internal/watch/event_router.go`](../internal/watch/event_router.go) | dispatches per-type reconciles, sweeps, and live events to the right branch worker |
 | Event stream | [`internal/reconcile/`](../internal/reconcile/) | the per-GitTarget path from watch event to branch worker |
 | Sanitizer | [`internal/sanitize/`](../internal/sanitize/) | strips server-side and GitOps-tool fields, and marshals stable YAML |
 
@@ -119,7 +117,7 @@ write to that branch goes through its single event loop.
 
 | Component | Path | Role |
 |---|---|---|
-| `WorkerManager` and `BranchWorker` | [`internal/git/`](../internal/git/) | clone, plan, commit window, atomic push, conflict replay, and when to ask an applier: the flush, the apply window, adopt and converge |
+| `WorkerManager` and `BranchWorker` | [`internal/git/`](../internal/git/) | clone, plan, commit window, atomic push, conflict replay, and when to ask an applier: the flush, the hold, who wrote a version, adopt and converge |
 | Manifest analyzer | [`internal/manifestanalyzer/`](../internal/manifestanalyzer/) | folder inventory, the structure-only acceptance gate, and resync planning |
 | Document editor | [`internal/git/manifestedit/`](../internal/git/manifestedit/) | edits one YAML document in place inside a multi-document file |
 | Manifest report | [`internal/manifestreport/`](../internal/manifestreport/) | projects a live object into a comparable manifest |
@@ -266,6 +264,78 @@ Three gates can stop a type before it reaches a stream:
    as `GitPathAccepted=False` and nothing is committed. Writes are not the only thing that runs it:
    the periodic refresh reads the folder too, so content pushed by somebody else is reported
    without waiting for a write to discover it.
+
+## How the controllers wake each other
+
+Each reconciler watches the objects its decision reads, so a dependent reconciles soon after a spec
+it depends on changes. The watches use narrow predicates: a generation change for the operator's own
+kinds, a label change for a `Namespace`, and a `Ready` transition for a `KubeProvider`.
+
+- **`GitTargetReconciler`** watches `GitBranch`, `GitProvider`, `KubeProvider`, `Namespace` labels,
+  `WatchRule` and `ClusterWatchRule`, and the `FluxClaim` and `ArgoCDClaim` its `GitTarget`s name, for
+  `ApplierClaimReady`. It does not watch encryption Secrets, so their recovery is picked up by the
+  periodic reconcile instead of keeping every Secret value in the cache.
+- **`ApplierClaimReconciler`**, one per claim kind, watches its claims, the `GitTarget`s that name
+  them, `GitBranch`es, `GitProvider`s, `KubeProvider`s and `Namespace` labels, and the other claims of
+  its kind that wait in line for the same applier. It does not watch the appliers: it reads the
+  `Kustomization` or `Application` on its tick, so a cluster without the Flux or Argo CD CRDs needs no
+  informer for them.
+- **`WatchRuleReconciler` and `ClusterWatchRuleReconciler`** watch `GitTarget`, `KubeProvider` and
+  `Namespace` labels, plus the watch manager's stream events for `StreamsRunning`. They fill the rule
+  store and start the rule-change reconcile.
+- **`GitBranchReconciler`** watches `GitProvider`s, `Namespace` labels and the `GitTarget`s naming it,
+  plus its branch worker's events. It proves the credential with a push session, keeps the branch
+  claim, and publishes the worker's `status.remote`.
+- **`KubeProviderReconciler`** validates the connection, decides whether the provider may be used at
+  all (the installation's `inCluster` consent, and which namespace holds its audit route), and wakes
+  the other providers on the same route when one is created, deleted or moved. It also writes
+  `CommitRequestsServed` from the `CommitRequest` server's reports.
+- **`GitProviderReconciler`** and **`GitReceiverReconciler`** watch only their own objects: the first
+  checks reachability and manages the signing key, the second publishes `status.webhookPath` once its
+  token Secret holds a token.
+- **`CommitRequestReconciler`** serves the control cluster's `CommitRequest`s through the shared core,
+  four at a time, so one request's wait for its author does not hold up the others. The
+  `CommitRequest` server serves the source clusters' requests through the same core, with one watch per
+  `KubeProvider` that reconciles them.
+
+## Startup sequence
+
+[`cmd/main.go`](../cmd/main.go) assembles everything onto one controller-runtime manager, in this
+order. Three flags change what is built: `--receiver-bind-address` (the push receiver),
+`--redis-addr` (watch resume cursors) and `--author-attribution` (the audit ingress and the fact
+pipeline).
+
+```mermaid
+flowchart TD
+    A[Parse flags, logger, build info] --> B[Telemetry and metrics server]
+    B --> C[Controller-runtime manager]
+    C --> D[Rule store]
+    D --> E[Worker manager, and the store of what applier claims read]
+    E --> R{--receiver-bind-address set?}
+    R -->|yes| Ri[Push receiver: deliveries wake branch workers]
+    R -->|no| Rj[No receiver: a moved branch is found by a push or the refresh]
+    Ri --> F
+    Rj --> F
+    F[Watch manager and event router] --> P[Apply dispatcher and claim status writer, wired to the workers]
+    P --> G[WatchRule and ClusterWatchRule controllers]
+    G --> H{--redis-addr set?}
+    H -->|yes| Hi[Cursor store, and a readiness gate on Redis]
+    H -->|no| Hj[No cursor store: every reconnect replays]
+    Hi --> Hq{--author-attribution?}
+    Hj --> Hq
+    Hq -->|yes| I[Fact transport, index and follower;<br/>audit server and author resolver]
+    Hq -->|no| J[No fact pipeline; every commit by the committer]
+    I --> K[Register the watch manager]
+    J --> K
+    K --> L[The other controllers, and the CommitRequest server]
+    L --> M[Certificate watchers and health checks]
+    M --> N[mgr.Start]
+```
+
+`--author-attribution` defaults to on in the binary, and the Helm chart sets it off, so a first
+install runs without audit. The fact transport is `--author-attribution-transport`: `redis`, the
+default, needs `--redis-addr`; `memory` keeps the streams in the process and is refused unless
+`--replica-count` is 1.
 
 ## Where to read next
 

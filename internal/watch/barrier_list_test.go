@@ -469,23 +469,6 @@ func TestSaveBarrier_ACanceledListDoesNotFallBack(t *testing.T) {
 	assert.Zero(t, history.fullCalls.Load())
 }
 
-// An apply window's barrier has no save to list at: it lists metadata as the collection is now.
-func TestApplyBarrier_ListsMetadataAsTheCollectionIsNow(t *testing.T) {
-	history := &collectionHistory{now: 40, writes: []historyWrite{{uid: "a", rv: 12}, {uid: "a", rv: 35}}}
-	manager, progress, gitDest := historyStream(t, history, "20")
-
-	var delivered atomic.Int32
-	_, err := manager.ApplyBarrier(context.Background(), gitDest, func() { delivered.Add(1) })
-	require.NoError(t, err)
-	require.NotEmpty(t, history.calls)
-	assert.Empty(t, history.calls[0].ResourceVersion)
-	assert.Zero(t, history.fullCalls.Load())
-	assert.Zero(t, delivered.Load(), "the newest write, at 35, is not handled yet")
-
-	progress.advance("35")
-	assert.Equal(t, int32(1), delivered.Load())
-}
-
 // A list at a resourceVersion the collection's storage has not reached, such as a type kept in
 // another etcd, fails only after about 43 seconds, past the barrier's limit. The barrier bounds it,
 // lists the collection as it is now within its limit, and does not ask again.

@@ -26,6 +26,7 @@ func TestInitialSnapshots_TrackedPerCollection(t *testing.T) {
 	gitDest := types.NewResourceReference("alpha", "team-a")
 	m := &Manager{Log: logr.Discard()}
 	router := &EventRouter{WatchManager: m, Log: logr.Discard()}
+	m.retainSettledSnapshots(gitDest, map[types.CollectionKey]uint64{configmaps: 1, secrets: 1}, nil)
 
 	assert.True(t, m.snapshotsSettled(gitDest, nil), "a GitTarget with no collection has nothing to settle")
 	assert.True(t, router.initialSnapshot(gitDest, configmaps))
@@ -33,7 +34,7 @@ func TestInitialSnapshots_TrackedPerCollection(t *testing.T) {
 	drain := func(collection types.CollectionKey, result git.ResyncResult) {
 		resultCh := make(chan git.ResyncResult, 1)
 		resultCh <- result
-		router.drainScopedResync(gitDest, collection, "reconcile", 0, m.snapshotGeneration(gitDest), resultCh)
+		router.drainScopedResync(gitDest, collection, "reconcile", 1, m.snapshotGeneration(gitDest), resultCh)
 	}
 	drain(configmaps, git.ResyncResult{Err: git.ErrResyncDiscarded})
 	assert.True(t, router.initialSnapshot(gitDest, configmaps), "a discarded snapshot did not settle")
@@ -61,10 +62,11 @@ func TestInitialSnapshots_AReplacedWorkerStartsOver(t *testing.T) {
 	gitDest := types.NewResourceReference("alpha", "team-a")
 	m := &Manager{Log: logr.Discard()}
 	router := &EventRouter{WatchManager: m, Log: logr.Discard()}
+	m.retainSettledSnapshots(gitDest, map[types.CollectionKey]uint64{configmaps: 1}, nil)
 	drain := func(generation uint64) {
 		resultCh := make(chan git.ResyncResult, 1)
 		resultCh <- git.ResyncResult{}
-		router.drainScopedResync(gitDest, configmaps, "reconcile", 0, generation, resultCh)
+		router.drainScopedResync(gitDest, configmaps, "reconcile", 1, generation, resultCh)
 	}
 
 	drain(m.snapshotGeneration(gitDest))

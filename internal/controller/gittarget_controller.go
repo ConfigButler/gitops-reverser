@@ -45,7 +45,6 @@ const (
 	GitTargetConditionValidated            = "Validated"
 	GitTargetConditionEncryptionConfigured = "EncryptionConfigured"
 	GitTargetConditionGitPathAccepted      = ConditionTypeGitPathAccepted
-	GitTargetConditionRenderMatchesLive    = ConditionTypeRenderMatchesLive
 	// GitTargetConditionStreamsRunning is the source data-plane axis: True when every tracked type's
 	// watch has crossed its replay watermark or resumed from a durable cursor.
 	GitTargetConditionStreamsRunning = ConditionTypeStreamsRunning
@@ -94,9 +93,18 @@ const (
 	// render root and the resolved path is outside it. Nothing is written, because a document in
 	// Git that nothing applies looks mirrored and is not. The remedy is the target's own template
 	// or path. The string must stay in sync with manifestanalyzer.GitPathRefusalReason.
-	GitTargetReasonUnrenderedPlacement    = "UnrenderedPlacement"
+	GitTargetReasonUnrenderedPlacement = "UnrenderedPlacement"
+	// GitTargetReasonRenderDoesNotMatchLive is the terminal reason for a write that would put a live
+	// value where the folder holds a ${...} token the live object does not match: written, the
+	// token would be lost from Git. The string must stay in sync with
+	// manifestanalyzer.GitPathRefusalReason.
 	GitTargetReasonRenderDoesNotMatchLive = "RenderDoesNotMatchLive"
-	GitTargetReasonRenderRechecking       = "Rechecking"
+	// GitTargetReasonSnapshotsPending is the progress reason while a watched collection's first
+	// snapshot is not in Git yet.
+	GitTargetReasonSnapshotsPending = "SnapshotsPending"
+	// GitTargetReasonSnapshotFailed is the progress reason while the last snapshot of a watched
+	// collection failed to reach Git, or was never answered; each reconcile takes it again.
+	GitTargetReasonSnapshotFailed = "SnapshotFailed"
 
 	GitTargetReadyReasonValidationFailed        = "ValidationFailed"
 	GitTargetReadyReasonEncryptionNotConfigured = "EncryptionNotConfigured"
@@ -128,6 +136,9 @@ type GitTargetReconciler struct {
 	Scheme        *runtime.Scheme
 	WorkerManager *git.WorkerManager
 	EventRouter   *watch.EventRouter
+	// Observed is what the applier claims read of their appliers, among it who each writes as
+	// (ApplierClaimReady, reason ApplierIdentityUnknown). Nil reads nothing.
+	Observed *git.ObservedAppliers
 
 	// GitRefreshInterval is how often an idle branch is asked to re-prove where its remote is,
 	// and the quantizer status.remote's clock is written against. Zero or less turns the
@@ -267,10 +278,9 @@ func (r *GitTargetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	observed := r.observeDataPlane(&target, sourceProvider, forceRecheck, log)
 	st.setValue(GitTargetConditionStreamsRunning, observed.axes.Streams)
 	st.setValue(GitTargetConditionGitPathAccepted, observed.axes.GitPath)
-	st.setValue(GitTargetConditionRenderMatchesLive, observed.axes.Render)
 
 	refs := r.publishReferenceReadiness(st, &target, gitBranchReadiness(dest, true), sourceProvider)
-	claimVerdict, hasClaim := r.observeApplierClaim(ctx, st, &target, dest)
+	claimVerdict, hasClaim := r.observeApplierClaim(ctx, st, &target, dest, sourceProvider)
 
 	rd := newGitTargetReadiness()
 	convergeAsSuspended(rd, &target)
@@ -288,11 +298,11 @@ func (r *GitTargetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	requeue := st.requeueAfter(gitTargetRequeue(rd))
 	// This is the only place that publishes the axis, so it is the only place that can say what it
 	// published and how long it intends to wait before saying anything again (the diagnostic that
-	// named Failure A in docs/design/watch-plane-status-convergence-failures.md).
+	// found the lost status write of PR #315).
 	log.V(1).Info("GitTarget status published",
 		"writeLost", st.writeLost(),
 		"gitTarget", target.Namespace+"/"+target.Name,
-		"render", string(observed.axes.Render.Status)+"/"+observed.axes.Render.Reason,
+		"unsettledSnapshots", len(observed.unsettled),
 		"streams", observed.streams.Summary(),
 		"converged", rd.converged(),
 		"requeueAfter", requeue.String())
@@ -379,8 +389,6 @@ func (r *GitTargetReconciler) stall(
 ) (ctrl.Result, error) {
 	st.set(GitTargetConditionStreamsRunning, metav1.ConditionUnknown,
 		GitTargetStreamsRunningReasonNotReady, gate.blocked+"; streams not evaluated")
-	st.set(GitTargetConditionRenderMatchesLive, metav1.ConditionUnknown,
-		GitTargetReasonRenderRechecking, gate.blocked+"; render fidelity not evaluated")
 	st.set(GitTargetConditionGitPathAccepted, metav1.ConditionUnknown,
 		GitTargetReasonNotChecked, gate.blocked)
 
@@ -606,8 +614,7 @@ func (r *GitTargetReconciler) stopSourceClusterMirror(target *configbutleraiv1al
 }
 
 // gitTargetAxes are the three data-plane observations a GitTarget publishes as conditions in their
-// own right: what its watch streams are doing, whether its Git folder is safe to materialize, and
-// whether what was rendered still matches live.
+// own right: what its watch streams are doing, and whether its Git folder is safe to materialize.
 //
 // They are OBSERVATIONS. None of them writes Ready, Reconciling or Stalled — that is
 // gitTargetReadinessGates' job, and splitting the two is what stopped a later gate from silently
@@ -615,7 +622,6 @@ func (r *GitTargetReconciler) stopSourceClusterMirror(target *configbutleraiv1al
 type gitTargetAxes struct {
 	Streams conditionValue
 	GitPath conditionValue
-	Render  conditionValue
 }
 
 // dataPlaneObservation is everything one reconcile learned from the watch manager.
@@ -626,6 +632,10 @@ type dataPlaneObservation struct {
 	// how its last pass ended, so a target whose passes keep failing reads as failing rather than
 	// as an idle one whose axes happen to describe a surface nothing has observed.
 	declare watch.DeclareStatus
+	// unsettled is the watched collections whose first snapshot is not in Git yet.
+	unsettled []types.CollectionKey
+	// failed is the watched collections whose last snapshot did not reach Git, and why.
+	failed []watch.SnapshotFailure
 }
 
 // observeDataPlane declares this GitTarget's streams, reads back what the watch manager knows, and
@@ -650,7 +660,6 @@ func (r *GitTargetReconciler) observeDataPlane(
 					Message: "Data plane is not wired; streams have not been evaluated",
 				},
 				GitPath: gitPathAxis(watch.GitPathAcceptanceStatus{Accepted: true}),
-				Render:  renderAxis(watch.RenderFidelityStatus{State: git.RenderFidelityTrue}),
 			},
 			streams: streams,
 		}
@@ -658,6 +667,12 @@ func (r *GitTargetReconciler) observeDataPlane(
 
 	manager := r.EventRouter.WatchManager
 	gitDest := types.NewResourceReference(target.Name, target.Namespace).WithUID(string(target.UID))
+
+	// A snapshot that failed is taken again by a forced pass, as a refused Git path is: nothing
+	// else retries it, and the GitTarget is not Ready until one reached Git. Read before declaring,
+	// so the pass this reconcile asks for is the one that retries it.
+	failed := manager.FailedSnapshots(gitDest)
+	forceRecheck = forceRecheck || len(failed) > 0
 
 	// Submitting the declaration is all this does. The watch-plane owner runs the pass once the
 	// target has been quiet for its settle window, so this reconcile has no result to wait for —
@@ -672,7 +687,7 @@ func (r *GitTargetReconciler) observeDataPlane(
 		forceRecheck,
 	)
 
-	observation := dataPlaneObservation{declare: manager.DeclareStatusForGitTarget(gitDest)}
+	observation := dataPlaneObservation{declare: manager.DeclareStatusForGitTarget(gitDest), failed: failed}
 	if observation.declare.Failures > 0 {
 		log.V(1).Info("the last watch-plan pass for this GitTarget failed; it is dirty and will retry",
 			"gitDest", gitDest.String(), "failures", observation.declare.Failures,
@@ -682,8 +697,8 @@ func (r *GitTargetReconciler) observeDataPlane(
 	observation.axes = gitTargetAxes{
 		Streams: streamsAxis(observation.streams),
 		GitPath: gitPathAxis(manager.GitPathAcceptanceForGitTarget(gitDest)),
-		Render:  renderAxis(manager.RenderFidelityForGitTarget(gitDest)),
 	}
+	observation.unsettled = manager.UnsettledSnapshots(gitDest)
 
 	target.Status.Streams = streamsStatus(observation.streams)
 	// Retention is read beside the others and projected the same way, but it feeds NO condition: a
@@ -744,37 +759,6 @@ func gitPathAxis(gitPath watch.GitPathAcceptanceStatus) conditionValue {
 	return value
 }
 
-// renderAxis renders RenderMatchesLive. A divergence is terminal; an incomplete epoch is progress.
-func renderAxis(renderFidelity watch.RenderFidelityStatus) conditionValue {
-	value := conditionValue{
-		Status:  metav1.ConditionTrue,
-		Reason:  ReasonSucceeded,
-		Message: "Every rendered token matches live",
-	}
-	switch renderFidelity.State {
-	case git.RenderFidelityFalse:
-		value = conditionValue{
-			Status:  metav1.ConditionFalse,
-			Reason:  GitTargetReasonRenderDoesNotMatchLive,
-			Message: renderFidelity.Message,
-		}
-	case git.RenderFidelityUnknown:
-		value = conditionValue{
-			Status:  metav1.ConditionUnknown,
-			Reason:  GitTargetReasonRenderRechecking,
-			Message: renderFidelity.Message,
-		}
-	case git.RenderFidelityTrue:
-	}
-	if renderFidelity.Reason != "" {
-		value.Reason = renderFidelity.Reason
-	}
-	if value.Message == "" {
-		value.Message = "Waiting for render-vs-live verification"
-	}
-	return value
-}
-
 // referenceReadiness is what the three objects a GitTarget REFERENCES say about themselves:
 // destination-side (the GitBranch), source-config side (the KubeProvider), and the runtime
 // reachability of the source cluster.
@@ -821,8 +805,6 @@ func gitTargetReadinessGates(
 	rd.stalledIf(observed.axes.GitPath.Status == metav1.ConditionFalse,
 		observed.axes.GitPath.Reason, observed.axes.GitPath.Message)
 	rd.stalledIf(observed.streams.Blocked > 0, observed.streams.Reason, observed.streams.Message)
-	rd.stalledIf(observed.axes.Render.Status == metav1.ConditionFalse,
-		observed.axes.Render.Reason, observed.axes.Render.Message)
 
 	// Transient. Each of these clears on its own and each has a Watches() edge that re-runs this
 	// reconcile when it does, so they are progress, never a stall. Dependencies before this
@@ -841,10 +823,14 @@ func gitTargetReadinessGates(
 	// branch that paused intake keeps its streams waiting, and they say only that they wait.
 	rd.progressingIf(publication.Status == metav1.ConditionFalse, metav1.ConditionFalse,
 		publication.Reason, publication.Message)
-	rd.progressingIf(observed.axes.Render.Status == metav1.ConditionUnknown, metav1.ConditionFalse,
-		observed.axes.Render.Reason, observed.axes.Render.Message)
 	rd.progressingIf(observed.axes.Streams.Status != metav1.ConditionTrue, metav1.ConditionFalse,
 		observed.axes.Streams.Reason, observed.axes.Streams.Message)
+	// After the streams: a stream that is not running has no snapshot to settle, and says why. A
+	// failed snapshot before a pending one: it is retried, but it says what went wrong.
+	rd.progressingIf(len(observed.failed) > 0, metav1.ConditionFalse,
+		GitTargetReasonSnapshotFailed, failedSnapshotsMessage(observed.failed))
+	rd.progressingIf(len(observed.unsettled) > 0, metav1.ConditionFalse,
+		GitTargetReasonSnapshotsPending, unsettledSnapshotsMessage(observed.unsettled))
 	// Last: the declaration has not landed, so every axis above describes a surface that has not
 	// been observed under the current configuration. Nothing else objected, but this target is not
 	// converged either. A pass that keeps FAILING says so — and says why — instead of reading as a
@@ -857,6 +843,38 @@ func gitTargetReadinessGates(
 	rd.progressingIf(observed.declare.Pending && observed.declare.Failures == 0,
 		metav1.ConditionFalse, ReasonProgressing,
 		"Stream declaration has not landed yet; the data-plane surface is not observable")
+}
+
+// unsettledSnapshotSampleLimit bounds how many collections the SnapshotsPending message names; the
+// count in front of the list stays exact.
+const unsettledSnapshotSampleLimit = 5
+
+// unsettledSnapshotsMessage names the collections whose first snapshot is not in Git yet.
+func unsettledSnapshotsMessage(unsettled []types.CollectionKey) string {
+	names := make([]string, 0, min(len(unsettled), unsettledSnapshotSampleLimit)+1)
+	for i, collection := range unsettled {
+		if i == unsettledSnapshotSampleLimit {
+			names = append(names, fmt.Sprintf("and %d more", len(unsettled)-unsettledSnapshotSampleLimit))
+			break
+		}
+		names = append(names, collection.String())
+	}
+	return fmt.Sprintf("Waiting for the first snapshot of %d watched collection(s) to reach Git: %s",
+		len(unsettled), strings.Join(names, ", "))
+}
+
+// failedSnapshotsMessage names the collections whose last snapshot did not reach Git, each with why.
+func failedSnapshotsMessage(failed []watch.SnapshotFailure) string {
+	names := make([]string, 0, min(len(failed), unsettledSnapshotSampleLimit)+1)
+	for i, failure := range failed {
+		if i == unsettledSnapshotSampleLimit {
+			names = append(names, fmt.Sprintf("and %d more", len(failed)-unsettledSnapshotSampleLimit))
+			break
+		}
+		names = append(names, fmt.Sprintf("%s: %s", failure.Collection.String(), failure.Message))
+	}
+	return fmt.Sprintf("The last snapshot of %d watched collection(s) did not reach Git and is taken again: %s",
+		len(failed), strings.Join(names, "; "))
 }
 
 // requestRemoteRefresh asks this target's branch worker to re-prove where the branch is, if
@@ -998,7 +1016,6 @@ func (r *GitTargetReconciler) recoverBranchAfterReplacement(
 			"branch", branch.String(), "gitBranch", gitBranch.String())
 		return false
 	}
-	gate := r.WorkerManager.RenderFidelityGate()
 	recovered := 0
 	for i := range targets.Items {
 		affected := &targets.Items[i]
@@ -1009,7 +1026,6 @@ func (r *GitTargetReconciler) recoverBranchAfterReplacement(
 			continue
 		}
 		ref := types.NewResourceReference(affected.Name, affected.Namespace).WithUID(string(affected.UID))
-		gate.Invalidate(ref)
 		r.EventRouter.WatchManager.RestartInitialSnapshots(ref)
 		r.EventRouter.WatchManager.RequestRecheckForGitTarget(ref)
 		recovered++
@@ -1752,18 +1768,25 @@ func (r *GitTargetReconciler) namespaceToGitTargets(
 	return requests
 }
 
-// kubeProviderReadyStatus returns a KubeProvider's Ready condition status ("" if absent), so
-// a watch predicate can react to a Ready FLIP that arrives as a status-only update.
-func kubeProviderReadyStatus(cp *configbutleraiv1alpha3.KubeProvider) metav1.ConditionStatus {
+// kubeProviderReadyStatus returns a KubeProvider's Ready and AuditFactsReceived condition statuses
+// ("" for one absent), so a watch predicate can react to a Ready FLIP, or the audit latch turning
+// True, that arrives as a status-only update. The latch decides whether a GitTarget's folder may be
+// applied back (ApplierClaimReady).
+func kubeProviderReadyStatus(cp *configbutleraiv1alpha3.KubeProvider) string {
+	var ready, audit metav1.ConditionStatus
 	if c := findCondition(cp.Status.Conditions, ConditionTypeReady); c != nil {
-		return c.Status
+		ready = c.Status
 	}
-	return ""
+	if c := findCondition(cp.Status.Conditions, KubeProviderConditionAuditFactsReceived); c != nil {
+		audit = c.Status
+	}
+	return string(ready) + "/" + string(audit)
 }
 
 // kubeProviderReadyOrSpecChanged is the KubeProvider watch predicate for the GitTarget
 // controller: fire on create/delete, and on an update when the SPEC changed (generation) OR the
-// Ready condition status changed — the latter a status-only update GenerationChangedPredicate drops.
+// Ready or AuditFactsReceived condition status changed — a status-only update
+// GenerationChangedPredicate drops.
 func kubeProviderReadyOrSpecChanged() predicate.Predicate {
 	return specOrStatusChanged(kubeProviderReadyStatus)
 }

@@ -96,10 +96,12 @@ association; the match says what evidence it rests on.
 | `not_attempted` | None | Attribution is off |
 
 **What strong claims, and what it does not.** A strong match links a request to this object's exact
-version, or to the deletion of its UID. It does not mean the request created the version: a no-op
-request that returned an existing version links to it just as strongly as the write that made it
-(finding 5). Proving causation would need evidence the audit log does not carry, so the account does
-not claim it, and no word for it (verified, certain, proven) appears in the account.
+version, or to the deletion of its UID. The index keeps the first fact of a version, so a no-op
+request that returned an existing version usually does not replace the write that made it (finding 5).
+Not always: the API server emits a request's audit event when it finishes, and a no-op can finish
+while the maker is still sending its response. Proving causation would need evidence the audit log does
+not carry, so the account does not claim it, and no word for it (verified, certain, proven) appears in
+the account.
 
 **`delete_uid_fallback` is strong.** The join answers with it only for a removal, and only when the
 object's last fact, keyed by this UID, is a delete (`FactIndex.lookupRemoval`, `isRemovalVerb`).

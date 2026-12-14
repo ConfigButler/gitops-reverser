@@ -105,7 +105,6 @@ func TestEnqueueScopedResync_ReportsMissingWorker(t *testing.T) {
 		types.CollectionKey{},
 		replaySnapshot{},
 		"12",
-		0,
 	)
 
 	require.Error(t, err)
@@ -138,7 +137,6 @@ func TestEnqueueScopedResync_ReportsGoneGitTargetAsTerminal(t *testing.T) {
 		types.CollectionKey{},
 		replaySnapshot{},
 		"12",
-		0,
 	)
 
 	require.Error(t, err)
@@ -243,7 +241,8 @@ func TestDrainScopedResync_RefusalMarksGitPathRefused(t *testing.T) {
 	resultCh := make(chan git.ResyncResult, 1)
 	resultCh <- git.ResyncResult{Err: fmt.Errorf("execute pending writes: %w", refusal)}
 
-	router.drainScopedResync(gitDest, key.Collection(), "reconcile", 0, 0, resultCh)
+	mgr.retainSettledSnapshots(gitDest, map[types.CollectionKey]uint64{key.Collection(): 1}, nil)
+	router.drainScopedResync(gitDest, key.Collection(), "reconcile", 1, mgr.snapshotGeneration(gitDest), resultCh)
 
 	gitPath := mgr.GitPathAcceptanceForGitTarget(gitDest)
 
@@ -572,14 +571,14 @@ func TestWithdrawCommitRequest_ADeletedGitTargetsWorkerStillAnswers(t *testing.T
 	assert.Equal(t, "main", result.Branch, "the worker answered, not the missing GitTarget")
 }
 
-// TestDrainScopedResync_QueueFullIsDrainedNotOrphaned guards the ordering invariant behind
-// Failure A/B: EnqueueResync answers a dropped request on its reply channel, so the drain MUST be
+// TestDrainScopedResync_QueueFullIsDrainedNotOrphaned guards an ordering invariant:
+// EnqueueResync answers a dropped request on its reply channel, so the drain MUST be
 // started even when the request never entered the FIFO.
 //
 // enqueueReplayResync used to return on !enqueued BEFORE starting the drain, leaving that reply in
-// a buffered channel nobody read. With it went the only calls that mark acceptance, render
-// fidelity and retention for the collection, so the render-fidelity scope waited for a report at a revision
-// no running stream would ever report again — which pins the GitTarget at Ready=False and, through
+// a buffered channel nobody read. With it went the only calls that settle the snapshot and mark
+// acceptance and retention for the collection, so the collection waited for a snapshot no running
+// stream would ever report again — which pins the GitTarget at Ready=False and, through
 // GitTargetReady, every WatchRule pointing at it.
 //
 // The drain must consume the result rather than block on it. Nothing was written, so it also must

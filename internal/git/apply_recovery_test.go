@@ -4,8 +4,8 @@ package git
 
 // Restart recovery (docs/design/apply-trigger.md, "Restart recovery"): the applier claim's
 // status.operation is the durable record of an apply in flight, written before the apply could
-// start, and a worker that starts follows what it finds there, with the apply window open, before
-// it mirrors a live event.
+// start, and a worker that starts follows what it finds there, holding its pushes until it ends,
+// before it mirrors a live event.
 
 import (
 	"testing"
@@ -34,11 +34,10 @@ func recordedOperation(phase configv1alpha3.ApplyOperationPhase) *configv1alpha3
 	}
 }
 
-// TestRecovery_AnOperationLeftInFlightIsFollowedWithItsWindowOpen: the process stopped while an apply
-// ran. The new one follows that operation by its recorded token, asks the applier for nothing, and
-// holds the apply window open from the start, so the apply's late write over an edit made after the
-// restart is withheld.
-func TestRecovery_AnOperationLeftInFlightIsFollowedWithItsWindowOpen(t *testing.T) {
+// TestRecovery_AnOperationLeftInFlightIsFollowed: the process stopped while an apply ran. The new one
+// follows that operation by its recorded token and asks the applier for nothing. The apply's late write
+// over an edit made after the restart is not mirrored, and asks for a Repair.
+func TestRecovery_AnOperationLeftInFlightIsFollowed(t *testing.T) {
 	recorded := recordedOperation(configv1alpha3.ApplyOperationRunning)
 	loop, requester := manualLoop(t, applierTestTarget("alpha", true),
 		fluxClaim("alpha", recording(recorded, false)))
@@ -46,7 +45,7 @@ func TestRecovery_AnOperationLeftInFlightIsFollowedWithItsWindowOpen(t *testing.
 	loop.w.claimStatus = writer
 	loop.w.inbox.observe(RemoteObservation{Commit: "bbb", By: ObservedByFetch}) // the tip it applies
 
-	loop.followRecordedOperations(time.Now())
+	loop.followRecordedOperations()
 
 	followed := requester.taken()
 	require.Len(t, followed, 1, "the recorded operation is followed")
@@ -56,16 +55,17 @@ func TestRecovery_AnOperationLeftInFlightIsFollowedWithItsWindowOpen(t *testing.
 	assert.Equal(t, configv1alpha3.ApplyReasonRefusal, followed[0].Reason)
 	assert.Equal(t, "bbb", followed[0].Commit)
 	assert.Nil(t, followed[0].Record, "nothing is asked, so nothing is recorded first")
-	require.True(t, onlyApplier(t, loop).window.open(time.Now()))
+	require.NotNil(t, onlyApplier(t, loop).inflight)
+	assert.True(t, loop.holdsPushes(time.Now()), "nothing is pushed while the followed apply runs")
 
-	assert.False(t, loop.withholdLateApply(windowEvent("alpha", "3", "kubectl-edit")), "the edit is mirrored")
-	assert.True(t, loop.withholdLateApply(windowEvent("alpha", "2", FluxFieldManager)),
+	assert.False(t, loop.judgeAuthor(deploymentWrite("alpha", "3", alice)), "the edit is mirrored")
+	assert.True(t, loop.judgeAuthor(deploymentWrite("alpha", "2", fluxUser)),
 		"the recovered apply's late write is not")
 
 	followed[0].Report(ApplyResult{ID: followed[0].ID, Outcome: ApplySettling, SuspendToken: "T2"})
 	followed[0].Report(ApplyResult{ID: followed[0].ID, Outcome: ApplySucceeded, SuspendToken: "T2",
 		AppliedRevision: "main@sha1:bbb"})
-	holdApplies(loop) // the repair the withheld write left pending waits
+	holdApplies(loop) // the repair the late write left pending waits
 	loop.serviceAppliers()
 	status, _ := writer.last(applierRef("alpha").ApplierClaim)
 	completed := status.Operation
@@ -79,7 +79,7 @@ func TestRecovery_AnOperationLeftInFlightIsFollowedWithItsWindowOpen(t *testing.
 	releaseApplies(loop)
 	loop.serviceAppliers()
 	repair := requester.taken()
-	require.Len(t, repair, 1, "the withheld write leaves a repair pending, as in a process that never stopped")
+	require.Len(t, repair, 1, "the late write leaves a repair pending, as in a process that never stopped")
 	assert.Equal(t, configv1alpha3.ApplyReasonRepair, repair[0].Reason)
 }
 
@@ -89,7 +89,7 @@ func TestRecovery_APendingRepairIsRestored(t *testing.T) {
 	loop, requester := manualLoop(t, applierTestTarget("alpha", true),
 		fluxClaim("alpha", recording(recordedOperation(configv1alpha3.ApplyOperationSucceeded), true)))
 	loop.w.inbox.observe(RemoteObservation{Commit: "bbb", By: ObservedByFetch}) // the tip it applied
-	loop.followRecordedOperations(time.Now())
+	loop.followRecordedOperations()
 	assert.True(t, onlyApplier(t, loop).repair)
 	loop.serviceAppliers()
 	repair := requester.taken()
@@ -103,7 +103,7 @@ func TestRecovery_APendingRepairIsRestored(t *testing.T) {
 func TestRecovery_OnlyAnOperationInFlightIsFollowed(t *testing.T) {
 	loop, requester := manualLoop(t, applierTestTarget("alpha", true),
 		fluxClaim("alpha", recording(recordedOperation(configv1alpha3.ApplyOperationSucceeded), false)))
-	loop.followRecordedOperations(time.Now())
+	loop.followRecordedOperations()
 	assert.Empty(t, requester.taken())
 	assert.Nil(t, onlyApplier(t, loop).inflight)
 }
@@ -114,7 +114,7 @@ func TestRecovery_OnlyAnOperationInFlightIsFollowed(t *testing.T) {
 // at any time, and the worker follows each such record once, so its window opens for it.
 func TestRecovery_ARecordIsReadOnceButAnApplyStartedElsewhereWhenever(t *testing.T) {
 	loop, requester := manualLoop(t, applierTestTarget("alpha", true))
-	loop.followRecordedOperations(time.Now())
+	loop.followRecordedOperations()
 	require.Empty(t, requester.taken())
 
 	setRecorded := func(operation *configv1alpha3.ApplyOperation) {

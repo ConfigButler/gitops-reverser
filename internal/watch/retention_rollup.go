@@ -157,7 +157,7 @@ func (m *Manager) MarkTargetRetention(
 			"reportedRevision", revision, "installedRevision", installed, "retained", retained)
 		return
 	}
-	// Accepted. Say so, because the alternative is the silence that hid Failure B: a report that
+	// Accepted. Say so, because the alternative is the silence that once hid a stale retention count: a report that
 	// lands and changes nothing an operator would see is DISCARDED whole by mutateWatchPlane, so
 	// "accepted and unchanged" and "never reported at all" look identical from outside. The
 	// refusals above have been logged since c24844a1; the acceptances were not, and that asymmetry

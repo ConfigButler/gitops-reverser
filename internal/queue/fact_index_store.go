@@ -13,7 +13,8 @@ import (
 type factKind uint8
 
 const (
-	// factKindExact is (uid, rv), the only exact-capable join, serving ADDED and MODIFIED.
+	// factKindExact is (uid, rv), the only exact-capable join, serving ADDED and MODIFIED. It keeps the
+	// first fact of a version: see putExact.
 	factKindExact factKind = iota
 	// factKindLatest is (uid), last-writer-wins, serving removals whose rv never matches.
 	factKindLatest
@@ -175,9 +176,21 @@ func newScopeFacts() *scopeFacts {
 	}
 }
 
-// putExact stores the immutable (uid, rv) fact.
-func (s *scopeFacts) putExact(uid, rv string, entry *indexedFact) {
-	putKeyed(s, s.exact, exactFactKey{uid: uid, rv: rv}, entry, factRef{kind: factKindExact, uid: uid, rv: rv})
+// putExact stores the first live fact filed under a (uid, rv) key, and keeps it. One request makes a
+// version. A request that changes nothing, a no-op patch or a server-side apply of an unchanged object,
+// is answered with the version as it stood, so its fact carries the same (uid, rv). It usually arrives
+// after the fact of the request that made the version, and keeping the first fact names the maker. Not
+// always: the API server emits a request's audit event when the request finishes, after its response
+// body is written, so a no-op that finishes while the maker is still sending its response is filed first
+// (test/mutationlab/e2e/noop_apply_order_test.go). Nothing in a fact tells the two apart, so an applier
+// that sends unchanged objects (Argo CD with ServerSideApply=true) is not applied back. An entry past
+// cutoff is replaced: it is the TTL's to forget.
+func (s *scopeFacts) putExact(uid, rv string, entry *indexedFact, cutoff time.Time) {
+	key := exactFactKey{uid: uid, rv: rv}
+	if _, live := liveFact(s.exact[key], cutoff); live {
+		return
+	}
+	putKeyed(s, s.exact, key, entry, factRef{kind: factKindExact, uid: uid, rv: rv})
 }
 
 // putLatest stores the last-writer-wins pointer for an object. Entries are applied in delivery
@@ -194,10 +207,10 @@ func (s *scopeFacts) putLatest(uid string, entry *indexedFact) {
 // That stickiness is the fix for a measured defect, and it is the reason the slot has to exist at
 // all rather than the ranking being adjusted. A human's `delete` on a finalized object and the
 // controller's `patch` that clears the finalizer both return a body carrying the resourceVersion the
-// DELETION stamped, so both facts are filed under the same (uid, rv) and the same uid. Every other
-// structure here is last-writer-wins, so the deleter's fact is not outranked by the controller's —
-// it is replaced, and no tier ordering can recover what is no longer stored. See
-// docs/spec/attribution.md.
+// DELETION stamped, so both facts are filed under the same (uid, rv) and the same uid. The latest
+// pointer is last-writer-wins, and the exact tier keeps the first fact only while it is live, so the
+// deleter's fact is not outranked by the controller's — it is replaced, and no tier ordering can
+// recover what is no longer stored. See docs/spec/attribution.md.
 //
 // A later removal fact may replace it, because that is a statement about the same question.
 func (s *scopeFacts) putRemoval(uid string, entry *indexedFact) {
@@ -207,10 +220,11 @@ func (s *scopeFacts) putRemoval(uid string, entry *indexedFact) {
 // putCreation stores the fact that created an object. Only a fact marked Created is filed here, so
 // a later write cannot reach the slot.
 //
-// The exact tier cannot serve this, and that was measured: a no-op patch (a reapply that changes
-// nothing) returns the object at the resourceVersion it already had, so its fact is filed under the
-// creating fact's own (uid, rv) and replaces it. A CommitRequest re-applied before its author was
-// resolved then lost its creator.
+// The exact tier cannot serve this: a creation query asks by uid alone, because the object may have
+// moved past the version its creation made (a label patch before the claim). A no-op patch (a reapply
+// that changes nothing) once replaced the creating fact in the exact tier too, which kept a
+// CommitRequest re-applied before its author was resolved from finding its creator; the exact tier
+// now keeps the first fact of a version as well, which is the creator's unless a no-op finished first.
 func (s *scopeFacts) putCreation(uid string, entry *indexedFact) {
 	putKeyed(s, s.creations, uid, entry, factRef{kind: factKindCreation, uid: uid})
 }

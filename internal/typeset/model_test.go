@@ -33,8 +33,8 @@ func TestFollowability_Check(t *testing.T) {
 	if c, ok := f.Check(RequirementVerbs); !ok || c.Reason != ReasonMissingVerb {
 		t.Errorf("Check(verbs) = %+v, %v", c, ok)
 	}
-	if _, ok := f.Check(RequirementScale); ok {
-		t.Error("Check(scale) should report missing")
+	if _, ok := f.Check(RequirementSensitivity); ok {
+		t.Error("Check(sensitivity) should report missing")
 	}
 }
 
@@ -59,7 +59,7 @@ func TestCheck_Failed(t *testing.T) {
 	if !(Check{Result: ResultFail}).Failed() {
 		t.Error("fail check should report Failed")
 	}
-	for _, r := range []Result{ResultPass, ResultSkip, ResultUnknown} {
+	for _, r := range []Result{ResultPass, ResultUnknown} {
 		if (Check{Result: r}).Failed() {
 			t.Errorf("%s check should not report Failed", r)
 		}

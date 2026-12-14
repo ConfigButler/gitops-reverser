@@ -53,8 +53,7 @@ cluster ─ scan ─▶  Observation          raw per-type facts: discovery + CR
 ```
 
 - **Scan** gathers raw facts and produces an `Observation` per served type. It
-  joins discovery with the built-in scale registry and the operator's resource
-  policies. It makes no product decisions. The proposal also joined
+  joins discovery with the operator's resource policies. It makes no product decisions. The proposal also joined
   `CustomResourceDefinition` and `APIService` evidence; that is not built, so origin
   is inferred from the API group (see `origin` below).
 - **`TypeRegistry`** is the only place that turns observations + policy into a
@@ -119,17 +118,17 @@ always has the same machine-readable answer.
 | `origin` | classified `builtin`, `crd`, or `aggregated` | `origin-unknown` |
 | `policy` | product policy permits mirroring this type | `denied-by-policy` |
 | `sensitivity` | not sensitive, or sensitivity has supported encryption/write handling | `sensitive-unsupported` |
-| `scale` | scale is unused, or its parent replica path is known (not guessed) | `scale-path-unresolved` |
 
-As built, three checks are narrower than the proposal:
+As built, two checks are narrower than the proposal, and one is not there:
 
 - `verbs` does not require `patch`. Mirroring is a read path, so a type without
   `patch` is still mirrorable.
 - `origin` is a shape heuristic on the API group: the core group, `*.k8s.io`, and the
   legacy built-in groups are `builtin`, everything else is `crd`, both with confidence
   `inferred`. It never fails for a served type, and nothing is classified `aggregated`.
-- `scale` binds a parent replica path only for built-ins. A CRD that serves `/scale`
-  has no path, so it fails with `scale-path-unresolved` and is refused.
+- There is no `scale` requirement. The proposal refused a type that serves `/scale`
+  without a known parent replica path, for a write-back of the scale that GitOps
+  Reverser does not do. A CRD that serves `/scale` is followed like any other type.
 
 Verdict derivation is mechanical:
 
@@ -159,9 +158,6 @@ checks:
   - { requirement: origin,      result: pass }
   - { requirement: policy,      result: pass }
   - { requirement: sensitivity, result: pass }
-  - { requirement: scale,       result: pass }
-subresources:
-  scale: { source: builtin-registry, specReplicasPath: .spec.replicas, usable: true }
 ```
 
 Refused for a missing verb — the case the old `Watch` condition described badly:
@@ -211,12 +207,11 @@ type Origin struct {
 }
 
 type TypeRecord struct {
-    Identity     Identity
-    Origin       Origin
-    Preferred    bool
-    Verbs        []string
-    Subresources Subresources
-    Sensitive    bool
+    Identity  Identity
+    Origin    Origin
+    Preferred bool
+    Verbs     []string
+    Sensitive bool
 
     Followability Followability
     Generation    uint64
@@ -229,8 +224,8 @@ type Followability struct {
 }
 
 type Check struct {
-    Requirement Requirement // served, trusted, stable, identity, scope, verbs, origin, policy, sensitivity, scale
-    Result      Result      // pass | fail | skip | unknown
+    Requirement Requirement // served, trusted, stable, identity, scope, verbs, origin, policy, sensitivity
+    Result      Result      // pass | fail | unknown
     Reason      Reason      // empty on pass; otherwise the single reason code
     Detail      string      // bounded human detail, e.g. "patch"
 }
@@ -297,44 +292,14 @@ type Rejection struct {
 }
 ```
 
-## Subresource and scale facts
+## Subresources
 
-Subresources are folded into the parent record, not followed as their own types. The
-only subresource fact the writer needs is where a `/scale` mutation lands on the
-parent's desired state.
-
-```go
-type Subresources struct {
-    Status StatusFact
-    Scale  ScaleBinding
-}
-
-type ScaleBinding struct {
-    Enabled     bool
-    Source      string // discovery | crd | builtin-registry | aggregated | unknown
-    ResponseGVK schema.GroupVersionKind // normally autoscaling/v1 Scale
-
-    SpecReplicasPath   string
-    StatusReplicasPath string
-    SelectorPath       string
-    SelectorKind       string // serialized-string | label-selector | unknown
-
-    // Usable is true only when a /scale audit event can be mapped back to a durable
-    // parent field. False feeds the `scale` requirement's `scale-path-unresolved`.
-    Usable bool
-}
-```
-
-The design takes `SpecReplicasPath` from `CustomResourceDefinition`
-`spec.versions[*].subresources.scale` for CRDs and from a small built-in registry for
-built-ins, so both look identical to the writer. The CRD JSONPath rules live in
-[subresources.md](../facts/subresources.md) and are not repeated here. As built, only
-the built-in registry ([`internal/typeset/scale.go`](../../internal/typeset/scale.go))
-fills the binding; a CRD parent with `/scale` gets `Usable: false`. The `scale`
-requirement is `skip` when the type serves no `/scale` and `fail`s
-(`scale-path-unresolved`) when it serves one without a known parent path. Nothing reads
-the binding yet: a `/scale` audit event only names who scaled the parent, and the
-replica count reaches Git through the parent's own watch event.
+A subresource is not followed as its own type, and nothing about it is recorded on its
+parent: GitOps Reverser writes nothing through a subresource. A `kubectl scale`
+reaches Git as the parent's own watch event, and its `/scale` audit event only names
+who scaled the parent. That fact carries the parent's type, uid and the
+`resourceVersion` the scale produced, for a CRD as for a built-in, so the parent's
+watch event joins it the same way.
 
 ## Live set and the 60-second grace
 
@@ -366,7 +331,7 @@ whether they need the non-followable ones.
 | Target watch setup | `retained` state | no |
 | Status, metrics, followability log | the whole record, including `refused` | yes, via `All()` |
 
-The design also had the audit consumer and the git writer read `Subresources.Scale`,
+The design also had the audit consumer and the git writer read a scale binding,
 `Sensitive`, and `Origin`. Neither does: the audit path reads no type record, and the
 writer takes sensitivity from the operator's sensitive-resource policy.
 

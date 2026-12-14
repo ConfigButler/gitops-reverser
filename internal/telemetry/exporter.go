@@ -246,10 +246,8 @@ var (
 	// trace was a log line (or, for a refusal, a GitTarget condition nobody is alerting on).
 	GitCommitFailuresTotal metric.Int64Counter
 	// GitWritesDroppedTotal counts the live events a branch worker dropped, labelled by {gitbranch_*,
-	// provider_*, reason}. reason is `render_fidelity_pending` (a scope of the GitTarget has not
-	// reported under its current revision yet), `render_fidelity_diverged` (a rendered value does not
-	// match the live object) or `namespace_not_watched` (the GitTarget leaves the namespace out of
-	// its documents, and its WatchRules stopped watching the edit's namespace while the edit waited). A
+	// provider_*, reason}. reason is `namespace_not_watched`: the GitTarget leaves the namespace out of
+	// its documents, and its WatchRules stopped watching the edit's namespace while the edit waited. A
 	// dropped write is not retried: the edit is missing from Git until the object changes again or its
 	// collection replays.
 	GitWritesDroppedTotal metric.Int64Counter
@@ -638,9 +636,6 @@ func registerCounters() error {
 		{"gitopsreverser_apply_requests_total", &ApplyRequestsTotal},
 		{"gitopsreverser_apply_revision_mismatches_total", &ApplyRevisionMismatchesTotal},
 		{"gitopsreverser_apply_claimed_resource_reconciled_total", &ClaimedResourceReconciledTotal},
-		{"gitopsreverser_apply_window_collisions_total", &ApplyWindowCollisionsTotal},
-		{"gitopsreverser_apply_echoes_total", &ApplyEchoesTotal},
-		{"gitopsreverser_apply_window_barriers_total", &ApplyWindowBarriersTotal},
 		{"gitopsreverser_apply_stale_snapshots_total", &StaleSnapshotsTotal},
 		{"gitopsreverser_apply_ownership_conflicts_total", &ApplyOwnershipConflictsTotal},
 		{"gitopsreverser_receiver_deliveries_total", &ReceiverDeliveriesTotal},
@@ -703,7 +698,12 @@ func registerHistograms() error {
 	// at a few thousand files) through an edit that renders a cluster root again (seconds at
 	// thousands of apps), on to a first view over a very large repository.
 	viewUpdateBuckets := []float64{0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120}
+	// applyBuckets span a Kustomization of a few objects (a second or two, with the request) through one
+	// Flux checks at its 5 requests a second (45 seconds for 75 objects of one kind), with a bucket 10%
+	// above the 5 minutes after which an operation is Unresolved, on to one that waits on health checks.
+	applyBuckets := []float64{0.5, 1, 2, 3, 5, 7.5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 300, 330, 600, 1800}
 	hists := []hSpec{
+		{"gitopsreverser_apply_duration_seconds", &ApplyDurationSeconds, applyBuckets},
 		{"gitopsreverser_git_push_duration_seconds", &GitPushDurationSeconds, gitPushBuckets},
 		{"gitopsreverser_git_view_update_duration_seconds", &GitViewUpdateDurationSeconds, viewUpdateBuckets},
 		{

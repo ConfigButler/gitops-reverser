@@ -11,7 +11,6 @@ import (
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 
 	"github.com/ConfigButler/gitops-reverser/internal/telemetry"
-	"github.com/ConfigButler/gitops-reverser/internal/types"
 )
 
 // These tests pin git_commit_windows_total and git_commit_window_duration_seconds: every closed
@@ -44,6 +43,12 @@ func requireOneObservationPerWindow(t *testing.T, reader *sdkmetric.ManualReader
 	observed, _ := telemetry.CollectHistogramCount(reader, commitWindowDurationMetric, target)
 	require.Equal(t, windows, counted, "windows counted")
 	require.Equal(t, uint64(windows), observed, "one duration observation per counted window")
+}
+
+// breakWindowBuilds makes every window's write fail to build from now on: the worker's GitProvider
+// can no longer be read, so a closing window is dropped.
+func breakWindowBuilds(worker *BranchWorker) {
+	worker.GitProviderRef = "no-such-provider"
 }
 
 func newMetricsLoop(t *testing.T, idle time.Duration) (*BranchWorker, *branchWorkerEventLoop) {
@@ -190,11 +195,9 @@ func TestCommitWindowMetrics_WindowsThatCommitNothingAreCountedToo(t *testing.T)
 	writeTo(loop, "present")
 	require.False(t, loop.finalizeOpenWindow())
 
-	// A window whose finalize is refused: the render fidelity gate closes while it is open.
+	// A window whose write cannot be built.
 	writeTo(loop, "blocked")
-	gate := NewRenderFidelityGate()
-	restartAll(gate, types.NewResourceReference("team-a", "default"), fidelityScope("", "configmaps"))
-	worker.renderFidelityGate = gate
+	breakWindowBuilds(worker)
 	require.False(t, loop.finalizeOpenWindow(), "the window is dropped, not committed")
 
 	assert.Equal(t, int64(3), windowsClosed(t, reader, "unspecified", windowTimerSourceTarget))

@@ -220,9 +220,9 @@ func (t *watchPlaneTriggers) markDirtyLocked(ref types.ResourceReference, reason
 // It posts intent and returns, where the inline call sites it replaced did a discovery call, a
 // namespace list, a re-projection and a replan of EVERY running GitTarget synchronously.
 //
-// It deliberately does NOT also enqueue the GitTarget: the pass itself enqueues on a
-// render-fidelity change, the one moment its answer differs. Enqueueing here would fire before
-// anything it would report has changed.
+// It deliberately does NOT also enqueue the GitTarget: the pass itself enqueues when it starts a
+// collection, the one moment its answer differs. Enqueueing here would fire before anything it
+// would report has changed.
 func (m *Manager) TriggerRuleChange(gitDest types.ResourceReference) {
 	m.trigger(gitDest, TriggerReasonRuleChange)
 }

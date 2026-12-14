@@ -122,7 +122,7 @@ func TestFluxClaim_OneClaimHoldsAKustomization(t *testing.T) {
 	target.Namespace = inLineKey.Namespace
 	gt := &GitTargetReconciler{Client: f.r.Client}
 	verdict, _ := gt.observeApplierClaim(context.Background(), beginStatus(nil, nil, target), target,
-		claimDestination())
+		claimDestination(), auditedProvider())
 	assert.Equal(t, metav1.ConditionFalse, verdict.value.Status)
 	assert.Equal(t, applier.ReasonHeldByAnotherClaim, verdict.value.Reason)
 	assert.Contains(t, verdict.value.Message, "held by FluxClaim team-a/checkout")

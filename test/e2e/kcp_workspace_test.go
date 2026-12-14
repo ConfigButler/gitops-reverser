@@ -44,6 +44,11 @@ const (
 	kcpFrontProxySNI       = "frontproxy-front-proxy.kcp.svc.cluster.local"
 	kcpFrontProxyInCluster = "https://frontproxy-front-proxy.kcp.svc.cluster.local:6443"
 	kcpAdminSecret         = "kcp-admin-kubeconfig"
+	// kcpFluxSecret holds Flux's own kcp identity (test/e2e/setup/kcp/instance.yaml), as a platform
+	// gives its Flux one per tenant: its writes are told from people's by the user audit names.
+	kcpFluxSecret = "kcp-flux-kubeconfig"
+	// kcpFluxUser is who Flux writes into a workspace as: the common name of that identity.
+	kcpFluxUser = "flux-applier"
 	// kcpLocalPort is the fixed local port the source-cluster suite forwards the front-proxy to.
 	// Fixed because the suite is Ordered and runs single-process (SOURCE_CLUSTER_GINKGO_PROCS=1).
 	kcpLocalPort = 16443
@@ -63,8 +68,9 @@ func kcpAvailable() bool {
 type kcpTunnel struct {
 	cmd    *exec.Cmd
 	cancel context.CancelFunc
-	// admin is the raw admin kubeconfig from Secret kcp/kcp-admin-kubeconfig (embedded certs).
-	admin []byte
+	// admin is the raw admin kubeconfig from Secret kcp/kcp-admin-kubeconfig (embedded certs), and
+	// flux Flux's own, from Secret kcp/kcp-flux-kubeconfig.
+	admin, flux []byte
 	// rootKubeconfig points at 127.0.0.1:<port>/clusters/root — where Workspaces are created.
 	rootKubeconfig string
 	workdir        string
@@ -74,18 +80,15 @@ type kcpTunnel struct {
 // root-workspace kubeconfig.
 func startKcpTunnel() *kcpTunnel {
 	GinkgoHelper()
-	encoded, err := kubectlRun("-n", kcpNamespace, "get", "secret", kcpAdminSecret,
-		"-o", "jsonpath={.data.kubeconfig}")
-	Expect(err).NotTo(HaveOccurred(), "read kcp admin kubeconfig Secret")
-	admin, err := base64.StdEncoding.DecodeString(strings.TrimSpace(encoded))
-	Expect(err).NotTo(HaveOccurred(), "decode kcp admin kubeconfig")
+	admin := readKcpKubeconfig(kcpAdminSecret)
+	flux := readKcpKubeconfig(kcpFluxSecret)
 
 	workdir, err := os.MkdirTemp("", "kcp-e2e-*")
 	Expect(err).NotTo(HaveOccurred())
 
 	cmd, cancel := startKcpPortForward()
 
-	t := &kcpTunnel{cmd: cmd, cancel: cancel, admin: admin, workdir: workdir}
+	t := &kcpTunnel{cmd: cmd, cancel: cancel, admin: admin, flux: flux, workdir: workdir}
 	t.rootKubeconfig = t.writeDerivedKubeconfig("root",
 		fmt.Sprintf("https://127.0.0.1:%d/clusters/root", kcpLocalPort), kcpFrontProxySNI)
 
@@ -100,6 +103,16 @@ func startKcpTunnel() *kcpTunnel {
 	}).WithTimeout(90*time.Second).WithPolling(3*time.Second).
 		Should(Succeed(), "kcp never accepted the admin credentials through the front-proxy")
 	return t
+}
+
+// readKcpKubeconfig is the kubeconfig the kcp-operator minted into Secret kcp/<secret>.
+func readKcpKubeconfig(secret string) []byte {
+	GinkgoHelper()
+	encoded, err := kubectlRun("-n", kcpNamespace, "get", "secret", secret, "-o", "jsonpath={.data.kubeconfig}")
+	Expect(err).NotTo(HaveOccurred(), "read kcp kubeconfig Secret %s", secret)
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(encoded))
+	Expect(err).NotTo(HaveOccurred(), "decode kcp kubeconfig Secret %s", secret)
+	return raw
 }
 
 // startKcpPortForward forwards the front-proxy Service to the fixed local port and waits for it
@@ -205,6 +218,15 @@ func (t *kcpTunnel) operatorKubeConfig(hash string) string {
 	GinkgoHelper()
 	raw, err := deriveKubeConfig(t.admin, kcpFrontProxyInCluster+"/clusters/"+hash, "")
 	Expect(err).NotTo(HaveOccurred(), "derive operator kubeconfig for workspace %q", hash)
+	return string(raw)
+}
+
+// fluxKubeConfig returns the kubeconfig Flux applies into a workspace with: operatorKubeConfig's
+// server, with Flux's own identity, which audit names as kcpFluxUser.
+func (t *kcpTunnel) fluxKubeConfig(hash string) string {
+	GinkgoHelper()
+	raw, err := deriveKubeConfig(t.flux, kcpFrontProxyInCluster+"/clusters/"+hash, "")
+	Expect(err).NotTo(HaveOccurred(), "derive Flux's kubeconfig for workspace %q", hash)
 	return string(raw)
 }
 

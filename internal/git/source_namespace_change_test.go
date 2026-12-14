@@ -9,12 +9,18 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 	"github.com/ConfigButler/gitops-reverser/internal/telemetry"
 	itypes "github.com/ConfigButler/gitops-reverser/internal/types"
 )
+
+// echoScope is the scope of the echo fixture's ConfigMaps in "default".
+func echoScope() ResyncScope {
+	return ResyncScopeFor(schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}, "default")
+}
 
 // namespaceFreeFixture is a GitTarget that writes no namespace, with the ConfigMap x=x1 of the one
 // namespace its WatchRule watches, "default", in Git.
@@ -70,20 +76,16 @@ func (f *namespaceFreeFixture) publish() {
 }
 
 // An edit waits in a commit window while the WatchRule is pointed at another namespace, and the window's
-// timer fires before the watch plane moves its streams, so the render-fidelity gate is still open for the
-// namespace the rule left. The document names no namespace, so written now it would be a second document of
-// one identity. It is left out, counted, and the GitTarget's snapshots are asked for again.
+// timer fires before the watch plane moves its streams. The document names no namespace, so written now it
+// would be a second document of one identity. It is left out, counted, and the GitTarget's snapshots are
+// asked for again.
 func TestNamespaceFreeFolder_AnEditOfTheNamespaceItLeftIsNotWritten(t *testing.T) {
 	reader, err := telemetry.InitTestExporter()
 	require.NoError(t, err)
 	f := newNamespaceFreeFixture(t, "namespace-left-edit")
-	gate, target, scope := NewRenderFidelityGate(), itypes.NewResourceReference(echoTarget, "default"),
-		echoScope().Collection
-	f.worker.renderFidelityGate = gate
-	_, revisions := gate.Reconcile(target, []itypes.CollectionKey{scope}, []itypes.CollectionKey{scope})
-	gate.RecordScopeClean(target, revisions[scope], scope)
+	target := itypes.NewResourceReference(echoTarget, "default")
 	edit := echoEvent("x", "x2")
-	edit.SourceCollection = scope
+	edit.SourceCollection = echoScope().Collection
 	f.writeWindow(edit)
 	require.Len(t, f.loop.windows.all(), 1)
 

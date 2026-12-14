@@ -27,9 +27,9 @@ import (
 // An apply must not revert an edit that is live and not yet in Git, and only the worker can see
 // those: its open commit window and pending writes. So an attempt goes out after a FLUSH: the open
 // window is closed, the writes decided up to that moment (the flush mark) are published, and the
-// attempt is sent for the tip that publication produced. An edit decided after the mark is recorded
-// in the apply window, so an apply that overwrites it is withheld and a Repair puts it back
-// (apply_window.go). Four reasons ask for an attempt:
+// attempt is sent for the tip that publication produced; nothing more is pushed until it ended
+// (apply_hold.go). An edit not in that tip stays open, so the applier's write over it asks for a Repair
+// that puts it back (applier_writes.go). Four reasons ask for an attempt:
 //
 //   - ForeignCommit: an observation of the remote found the branch somewhere this worker did not
 //     push it. The appliers whose deployers the move reaches are asked, and every applier when the
@@ -43,8 +43,8 @@ import (
 //     the same commit again is what stamps the object. A CatchUp also CONVERGES: once when the worker
 //     starts, and once when a GitTarget first names the applier claim; that one asks nothing of an applier
 //     that already applied the tip (S2 in docs/design/applier-echoes.md).
-//   - Repair: the apply window withheld a late apply over a newer API edit (apply_window.go), so
-//     the cluster runs an older value than Git. Asked like a Refusal, and of
+//   - Repair: the applier wrote over an edit no apply of its held yet (applier_writes.go), so the
+//     cluster runs an older value than Git. Asked like a Refusal, and of
 //     either kind of applier, because nothing else would put the edit back on an Argo CD
 //     Application.
 //
@@ -59,8 +59,8 @@ import (
 // The worker keeps every pending reason until an operation answers it. The requester carries out one
 // attempt and reports its operation as it moves; it never retries, so a retry is decided here like
 // any first attempt, after a flush, against what the targets are now. An operation is followed for as
-// long as it takes: one past the requester's budget is Unresolved, and keeps its window open and its
-// applier's next attempt back, because a timer that closes the window does not stop the apply.
+// long as it takes: one past the requester's budget is Unresolved, and keeps its applier's next attempt
+// back.
 
 // applyInbox holds what other goroutines tell the loop about applies: the reasons pending for the
 // branch's appliers because of what was OBSERVED about the remote, and the reports of attempts that
@@ -210,6 +210,8 @@ type branchTarget struct {
 	folder string
 	// cluster is the source cluster the GitTarget watches, as its events name it (Event.SourceCluster).
 	cluster string
+	// writers is who the applier writes as there, as its claim read it (ApplierWriters).
+	writers ApplierWriters
 }
 
 // gitTargetCluster is the source cluster a GitTarget watches, as the watch names it on each event
@@ -225,7 +227,8 @@ func gitTargetCluster(target *v1alpha3.GitTarget) string {
 // name an applier claim that exists, with the applier each applier claim holds. A GitTarget may name a
 // GitProvider in another namespace, so every namespace is looked in. The client is cached, so this
 // costs no round trip. A GitTarget whose applier claim does not exist (yet) names no applier: its
-// ApplierClaimReady condition says so, and so does one its providers do not admit.
+// ApplierClaimReady condition says so, and so does one its providers do not admit, or whose source
+// cluster sends no audit facts (AuditForApplying).
 func (w *BranchWorker) appliersOnBranch(ctx context.Context) ([]branchTarget, error) {
 	var targets v1alpha3.GitTargetList
 	if err := w.Client.List(ctx, &targets); err != nil {
@@ -245,19 +248,15 @@ func (w *BranchWorker) appliersOnBranch(ctx context.Context) ([]branchTarget, er
 		if applierClaim == nil || !applierClaim.GetDeletionTimestamp().IsZero() {
 			continue
 		}
-		// The dispatcher refuses an attempt for a GitTarget its providers do not admit. Listed, it
-		// would make the worker flush, raise its apply epoch and hold the applier, or its whole
-		// source group, for an attempt that cannot go.
-		if w.applierAdmitted != nil {
-			decision, err := w.applierAdmitted(ctx, w.Client, target, applierClaim)
-			if err != nil {
-				return nil, fmt.Errorf("check whether %s may ask its applier: %w", target.Name, err)
-			}
-			if !decision.Allowed {
-				continue
-			}
+		writers, may, err := w.mayAskApplier(ctx, target, applierClaim)
+		if err != nil {
+			return nil, err
+		}
+		if !may {
+			continue
 		}
 		listed = append(listed, branchTarget{
+			writers:       writers,
 			ref:           itypes.NewResourceReference(target.Name, target.Namespace),
 			uid:           target.UID,
 			applier:       ApplierOf(applierClaim),
@@ -271,6 +270,51 @@ func (w *BranchWorker) appliersOnBranch(ctx context.Context) ([]branchTarget, er
 	}
 	sort.Slice(listed, func(i, j int) bool { return listed[i].ref.String() < listed[j].ref.String() })
 	return listed, nil
+}
+
+// applierWritersOf is who the applier a claim holds writes as, as the claim read it, and whether it read
+// it yet (ObservedAppliers.WritersOf). A worker without the store, in the CLI and in tests that build one
+// by hand, takes the controller's own ServiceAccount of the applier's kind.
+func (w *BranchWorker) applierWritersOf(claim v1alpha3.ApplierClaim) (ApplierWriters, bool) {
+	if w.observed == nil {
+		return DefaultApplierWriters(claim.ApplierKind()), true
+	}
+	return w.observed.WritersOf(claim)
+}
+
+// mayAskApplier reports whether a GitTarget may have its applier claim's applier asked to apply. The
+// dispatcher refuses an attempt for a GitTarget its providers do not admit: listed, it would make the
+// worker flush, raise its apply epoch and hold the applier, or its whole source group, for an attempt
+// that cannot go. And applying back requires audit (audit_required.go): without the facts no write
+// can be told to be the applier's. The GitTarget's ApplierClaimReady condition says why it is left out.
+//
+// It returns who the applier writes as, as it was checked: the listing keeps that same reading.
+func (w *BranchWorker) mayAskApplier(
+	ctx context.Context, target *v1alpha3.GitTarget, applierClaim v1alpha3.ApplierClaim,
+) (ApplierWriters, bool, error) {
+	if w.applierAdmitted != nil {
+		decision, err := w.applierAdmitted(ctx, w.Client, target, applierClaim)
+		if err != nil {
+			return ApplierWriters{}, false, fmt.Errorf("check whether %s may ask its applier: %w", target.Name, err)
+		}
+		if !decision.Allowed {
+			return ApplierWriters{}, false, nil
+		}
+	}
+	if w.auditForApplying != nil {
+		audit, err := w.auditForApplying(ctx, w.Client, target)
+		if err != nil {
+			return ApplierWriters{}, false,
+				fmt.Errorf("check whether %s's source cluster sends audit facts: %w", target.Name, err)
+		}
+		if !audit.Arrives {
+			return ApplierWriters{}, false, nil
+		}
+	}
+	// A write is the applier's only when its fact names who the applier writes as: an applier whose
+	// username is not known would have each of its writes mirrored as an edit (applier_writers.go).
+	writers, read := w.applierWritersOf(applierClaim)
+	return writers, read && writers.Known(), nil
 }
 
 // applierState is the reasons pending for one applier on this branch, and how its attempts are going.
@@ -316,10 +360,9 @@ type applierState struct {
 	// lastTurn is the id of the last attempt sent to it, zero before the first: a group's next
 	// attempt goes to the applier whose turn is longest ago (turnOrder).
 	lastTurn uint64
-	// window is the applier's apply window: open from sending an attempt until the applier
-	// finished it (apply_window.go). Nil when no attempt was sent, or the last asked for no apply
-	// after the window before it had closed.
-	window *applyWindow
+	// writers is who the applier writes as, from the GitTargets listed on the last pass
+	// (applier_writes.go).
+	writers ApplierWriters
 	// operation is the last operation an attempt started, as its applier claim's status.operation shows
 	// it, and operationID the attempt it belongs to. Nil until this worker started one.
 	operation   *v1alpha3.ApplyOperation
@@ -381,6 +424,9 @@ type inflightAttempt struct {
 	// recovered is an attempt that asks nothing: it follows an operation recorded on the applier claim,
 	// by an earlier process or by the applier claim's reconciler, to its end (apply_recovery.go).
 	recovered bool
+	// edits are the open edits the commit it applies holds, by the number each had when it was sent
+	// (editsHeldBy): an apply of its that ends closes them.
+	edits map[clusterObject]uint64
 	// recorded is set, on the requester's goroutine and before its reports, once the requester
 	// called the attempt's Record: from then on the applier claim may hold its operation, so an ending
 	// that asked for no apply withdraws it.
@@ -462,11 +508,11 @@ func (l *branchWorkerEventLoop) branchHasApplier() bool {
 // writes have been decided and committed.
 //
 // When an apply comes due, the open commit window is closed, so its edits become a decided write,
-// and the flush mark is taken: the last write decided so far. From the mark, the edits the due
-// appliers' next apply windows will hold are recorded (withholdLateApply). The writes up to the mark
-// are published, at once, and the attempts are sent for the tip that publication produced. Writes
-// decided after the mark do not hold the send, so continuous editing cannot starve an apply: an edit
-// decided after it is recorded, and an apply that overwrites it is withheld and repaired.
+// and the flush mark is taken: the last write decided so far. The writes up to the mark are published,
+// at once, and the attempts are sent for the tip that publication produced, in one round; nothing more
+// is pushed until each ended (apply_hold.go). Writes decided after the mark do not hold the send, so
+// continuous editing cannot starve an apply: an edit not in the tip stays open, and the applier's write
+// over it asks for a Repair (applier_writes.go).
 func (l *branchWorkerEventLoop) serviceAppliers() {
 	w := l.w
 	if w.applyRequester == nil {
@@ -475,16 +521,23 @@ func (l *branchWorkerEventLoop) serviceAppliers() {
 	defer l.publishClaimStatus()
 	defer l.publishHeld()
 	now := time.Now()
-	defer l.forgetAccepted(now)
 	l.settleApplyResults(now)
-	l.followRecordedOperations(now)
+	holding := l.releaseHold(now)
+	l.followRecordedOperations()
+	// An apply started elsewhere, found just now, holds as one this worker asked for.
+	holding = holding || l.holdsPushes(now)
 	converging := l.scheduleConverges(now)
 	work := l.takeReasons()
 	// A listing that failed is retried on the applier timer (listRetryAt), which every arming below
 	// keeps.
-	closing := earliest(earliest(l.reportApplyWindows(now), l.snapshotHoldDeadline()), l.listRetryAt)
+	closing := earliest(l.snapshotHoldDeadline(), l.listRetryAt)
 	closing = earliest(closing, converging)
 
+	if holding {
+		// One round at a time: what came due meanwhile waits for the hold to end (apply_hold.go).
+		l.armApplierTimer(now, earliest(closing, l.holdEndsAt()))
+		return
+	}
 	if !work {
 		l.endFlush()
 		l.armApplierTimer(now, closing)
@@ -508,14 +561,17 @@ func (l *branchWorkerEventLoop) serviceAppliers() {
 	// sides.
 	l.takeReasons()
 	tip := w.inbox.lastTip()
+	var sent []uint64
 	for _, state := range due {
 		if l.attemptOut(state) {
 			continue
 		}
 		l.sendAttempt(state, tip, l.unsentRefusalsFor(state))
+		sent = append(sent, state.inflight.id)
 	}
 	l.endFlush()
-	l.armApplierTimer(now, wait)
+	l.startHold(sent, tip, now)
+	l.armApplierTimer(now, earliest(wait, l.holdEndsAt()))
 }
 
 // scheduleConverges leaves a converge pending for each applier that has stayed behind the tip for its
@@ -708,10 +764,6 @@ func revisionCommit(revision string) string {
 // whose edits the due appliers' applies would overwrite (closeWindowsForApply) and takes the mark;
 // every call then looks again at the windows it left open where the answer may have changed
 // (recheckSpared), and reports whether the publication landed.
-//
-// From the mark on, every edit is recorded for its GitTarget (flushEdits), not for the appliers due
-// when the flush began: an applier that comes due while the flush waits for its publication is sent
-// in the same flush, and an edit decided before it came due is not in the commit it applies either.
 func (l *branchWorkerEventLoop) flushed(due []*applierState) bool {
 	if l.writeBusy() {
 		return false
@@ -723,9 +775,7 @@ func (l *branchWorkerEventLoop) flushed(due []*applierState) bool {
 			checked[state.ref] = l.scopeInputsOf(state)
 		}
 		spared := l.closeWindowsForApply(due, nil)
-		// A new mark publishes every edit decided before it, so those are in the commit the attempts
-		// apply: carried into their windows, they would withhold the apply's own write.
-		l.flushing, l.flushMark, l.flushEdits = true, l.decisions, map[itypes.ResourceReference]map[clusterObject]time.Time{}
+		l.flushing, l.flushMark = true, l.decisions
 		l.flushSpared, l.flushChecked, l.flushResets = spared, checked, resets
 		if l.pendingUpTo(l.flushMark) {
 			l.w.Log.Info("An apply is due; publishing the pending writes first", "branch", l.w.Branch,
@@ -779,9 +829,8 @@ func (l *branchWorkerEventLoop) scopeInputsOf(state *applierState) string {
 
 // closeWindowsForApply closes, oldest first, the open windows whose edits the apply of one of the due
 // appliers would overwrite, and returns the windows it leaves open. A window a later call of the same
-// flush closes is decided after the mark: its edits are recorded as the flush's (recordFlushEdit), so
-// an apply that lands over them is withheld and repaired. among, when not nil, is the windows to look
-// at; nil looks at every open window.
+// flush closes is decided after the mark, and its edits are in the commit the attempts apply only once
+// pushed (editsHeldBy). among, when not nil, is the windows to look at; nil looks at every open window.
 func (l *branchWorkerEventLoop) closeWindowsForApply(
 	due []*applierState, among map[*openWindow]bool,
 ) map[*openWindow]bool {
@@ -812,11 +861,6 @@ func (l *branchWorkerEventLoop) closeWindowsForApply(
 		}
 		l.w.Log.Info("An apply is due; closing the commit window to publish it first",
 			"window", window.seq, "branch", l.w.Branch, "why", why)
-		if among != nil {
-			for _, event := range window.orderedEvents() {
-				l.recordFlushEdit(event)
-			}
-		}
 		l.finalizeWindow(window, windowFinalizeReasonApplyDue)
 	}
 	return spared
@@ -863,60 +907,10 @@ func (l *branchWorkerEventLoop) pendingUpTo(mark uint64) bool {
 	return false
 }
 
-// endFlush ends the flush once its attempts went, or nothing is due any more: the edits recorded
-// since its mark are dropped with it, and the next flush records from its own mark.
+// endFlush ends the flush once its attempts went, or nothing is due any more: the next flush takes its
+// own mark.
 func (l *branchWorkerEventLoop) endFlush() {
-	l.flushing, l.flushEdits, l.flushSpared, l.flushChecked, l.flushResets = false, nil, nil, nil, 0
-}
-
-// recordUnpublishedEdits records in the window of an attempt being sent the edits its commit does
-// not hold, which the apply may overwrite: those decided after the flush mark, the live events held
-// for a GitTarget's render fidelity, and the edits of the commit windows still open, which the flush
-// left open because the tip it checked does not apply them. They are recorded for every GitTarget,
-// not only the applier's: the revision the applier applies may be newer than the tip it is sent for,
-// and hold more (judgeBeyondTargets). Only the edits of the clusters the applier applies to are
-// recorded: its apply writes nowhere else. Every live event of a held GitTarget is held, in order, so
-// the last one held of an object is its last accepted version.
-func (l *branchWorkerEventLoop) recordUnpublishedEdits(state *applierState) {
-	for _, edits := range l.flushEdits {
-		for key, at := range edits {
-			if state.appliesIn(key.cluster) {
-				state.window.recordEdit(key, at)
-			}
-		}
-	}
-	record := func(event Event) {
-		if state.appliesIn(event.SourceCluster) {
-			state.window.recordEdit(clusterObjectOf(event), event.LastFieldManagedAt)
-			l.keepAccepted(event)
-		}
-	}
-	for _, held := range l.held {
-		for _, h := range held.events {
-			record(h.event)
-		}
-	}
-	for _, window := range l.windows.all() {
-		for _, event := range window.orderedEvents() {
-			record(event)
-		}
-	}
-}
-
-// recordFlushEdit records a live edit decided after the flush mark for its GitTarget, while a flush
-// is waiting for its publication: it is not in the commit the flush's attempts apply.
-func (l *branchWorkerEventLoop) recordFlushEdit(event Event) {
-	if !l.flushing {
-		return
-	}
-	target := itypes.NewResourceReference(event.GitTargetName, event.GitTargetNamespace)
-	edits := l.flushEdits[target]
-	if edits == nil {
-		edits = map[clusterObject]time.Time{}
-		l.flushEdits[target] = edits
-	}
-	key := clusterObjectOf(event)
-	edits[key] = latest(edits[key], event.LastFieldManagedAt)
+	l.flushing, l.flushSpared, l.flushChecked, l.flushResets = false, nil, nil, 0
 }
 
 // earliest is the earlier of two deadlines, a zero one being none.
@@ -961,8 +955,8 @@ func (l *branchWorkerEventLoop) syncAppliers(targets []branchTarget) {
 	l.forgetFolders(listed)
 	for ref, state := range l.appliers {
 		if _, ok := named[ref]; !ok {
-			l.dropWithheldOf(state)
 			if state.inflight != nil {
+				// Not ended: the apply may still run, so it stays in the hold until the hold's limit.
 				state.inflight.abandon()
 			}
 			if state.withdrawn != nil {
@@ -1000,6 +994,7 @@ func (l *branchWorkerEventLoop) listApplier(ref ApplierRef, named []branchTarget
 		l.appliers[ref] = state
 	}
 	state.targets = named
+	state.writers = named[0].writers
 	for _, target := range named {
 		if !state.named[target.uid] {
 			state.named[target.uid], state.converge, state.lag = true, true, false
@@ -1087,9 +1082,7 @@ func (l *branchWorkerEventLoop) sendAttempt(state *applierState, tip string, ref
 	state.behindSince = time.Time{}
 	state.inflight = attempt
 	state.lastTurn = attempt.id
-	l.reportApplyWindow(state)
-	state.openApplyWindow(attempt.id, tip, sentAt)
-	l.recordUnpublishedEdits(state)
+	attempt.edits = l.editsHeldBy(state)
 	for key := range refusals {
 		delete(l.unsentRefusals, key)
 	}
@@ -1126,22 +1119,6 @@ func (l *branchWorkerEventLoop) sendAttempt(state *applierState, tip string, ref
 	})
 }
 
-// settleWindowOf ends a completed attempt's part in its applier's apply window: a window whose
-// operation ran stays open for its grace, and until the watch delivered the applier's writes
-// (apply_barrier.go).
-func (l *branchWorkerEventLoop) settleWindowOf(
-	state *applierState, attempt *inflightAttempt, outcome ApplyOutcome, now time.Time,
-) {
-	state.settleApplyWindow(attempt.id, outcome.Operated(), now)
-	if outcome.Operated() {
-		l.awaitApplyBarrier(state, now)
-	}
-	if attempt.phase == ApplyUnresolved {
-		l.w.Log.Info("An unresolved apply completed; its apply window closes after the grace",
-			"branch", l.w.Branch, "applier", state.ref.String(), "outcome", string(outcome))
-	}
-}
-
 // settleApplyResults reads the reports that came back. A report of an operation still out records
 // where it stands, and holds the attempt. An operation that succeeded is done. Any other ending
 // gives back what the attempt carried and, unless it was only stale, waits out its applier's
@@ -1152,6 +1129,10 @@ func (l *branchWorkerEventLoop) settleApplyResults(now time.Time) {
 	for _, res := range l.w.inbox.takeResults() {
 		state := l.applierAwaiting(res.ID)
 		if state == nil {
+			// An applier no longer listed: its attempt was abandoned, and held the pushes until now.
+			if res.Outcome.Ends() {
+				l.attemptEnded(res.ID)
+			}
 			continue
 		}
 		attempt := state.inflight
@@ -1162,8 +1143,13 @@ func (l *branchWorkerEventLoop) settleApplyResults(now time.Time) {
 		}
 		state.inflight = nil
 		attempt.abandon()
+		l.attemptEnded(attempt.id)
 		l.w.raiseApplyEpoch()
-		l.settleWindowOf(state, attempt, res.Outcome, now)
+		recordApplyDuration(state, attempt, res.Outcome, now)
+		if res.Outcome.Operated() {
+			// An apply of the commit ran to its end: a later write of the applier's writes what it holds.
+			l.closeEdits(attempt)
+		}
 		switch res.Outcome {
 		case ApplySucceeded:
 			state.failures, state.retryAt, state.unsettled = 0, time.Time{}, ""
@@ -1244,8 +1230,8 @@ func (l *branchWorkerEventLoop) advanceOperation(state *applierState, attempt *i
 	if phase != ApplyUnresolved {
 		return
 	}
-	l.w.Log.Info("The applier has not completed the apply in time; its apply window stays open, and "+
-		"nothing more is asked of it until the apply completes", "branch", l.w.Branch,
+	l.w.Log.Info("The applier has not completed the apply in time; nothing more is asked of it until the "+
+		"apply completes", "branch", l.w.Branch,
 		"applier", state.ref.String(), "attempt", attempt.id)
 }
 
@@ -1433,9 +1419,9 @@ func (w *BranchWorker) provider() k8stypes.NamespacedName {
 }
 
 // decisionHolds is ApplyRequest.Current for an attempt decided at tip: the branch is still at that
-// commit. Nothing else holds it: every edit is either published before the send, or recorded in the
-// apply window and repaired should the apply overwrite it (S1). It is called from the requester's
-// goroutine, so it reads only what is safe to read there.
+// commit. Nothing else holds it: every edit is either published before the send, or stays open and is
+// repaired should the apply overwrite it (S1). It is called from the requester's goroutine, so it reads
+// only what is safe to read there.
 func (w *BranchWorker) decisionHolds(tip string) bool {
 	return w.inbox.tipIs(tip)
 }
@@ -1456,7 +1442,7 @@ func (w *BranchWorker) currentFor(tip string, lag bool) func() bool {
 // after it would put tip there, and an edit made meanwhile is not in tip, so the apply would revert it
 // and a Repair would put it back: a flip on the cluster, for an apply nothing needed. Such a converge
 // yields instead, and waits a fresh interval. An apply with any other reason does not: S1 keeps
-// continuous editing from starving it, and the apply window repairs what it overwrites.
+// continuous editing from starving it, and a Repair puts back what it overwrites.
 func (w *BranchWorker) convergeHolds(tip string, edits uint64) bool {
 	return w.decisionHolds(tip) && w.liveEdits.Load() == edits
 }
@@ -1512,13 +1498,6 @@ func (l *branchWorkerEventLoop) stopApplierTimer() {
 		l.applierTimer.Stop()
 		l.applierTimer = nil
 	}
-}
-
-func latest(a, b time.Time) time.Time {
-	if a.After(b) {
-		return a
-	}
-	return b
 }
 
 func errString(err error) string {

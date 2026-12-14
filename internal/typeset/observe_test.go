@@ -139,7 +139,7 @@ func TestObservationsFromEntries_ExactDuplicateIsNotAConflict(t *testing.T) {
 	}
 }
 
-func TestObservationsFromEntries_SubresourcesFolded(t *testing.T) {
+func TestObservationsFromEntries_ASubresourceIsNotAType(t *testing.T) {
 	entries := []Entry{
 		mkEntry("apps", "Deployment", "deployments"),
 		{
@@ -152,36 +152,14 @@ func TestObservationsFromEntries_SubresourcesFolded(t *testing.T) {
 			GVR:         schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments/status"},
 			Subresource: true,
 		},
-		// A CRD with a /scale subresource whose replica path is unknown.
-		mkEntry("shop.example.com", "Widget", "widgets"),
-		{
-			GVK: schema.GroupVersionKind{Group: "shop.example.com", Version: "v1", Kind: "Scale"},
-			GVR: schema.GroupVersionResource{
-				Group:    "shop.example.com",
-				Version:  "v1",
-				Resource: "widgets/scale",
-			},
-			Subresource: true,
-		},
 	}
 	obs := ObservationsFromEntries(entries, true)
 
-	// Subresources never become their own observation.
-	if _, ok := observationByGVR(obs, "deployments/scale"); ok {
-		t.Error("a subresource must not produce its own observation")
+	if len(obs) != 1 {
+		t.Fatalf("got %d observations, want only the parent", len(obs))
 	}
-
-	dep, _ := observationByGVR(obs, "deployments")
-	if !dep.Subresources.Status.Enabled {
-		t.Error("deployment should fold in its /status subresource")
-	}
-	if !dep.Subresources.Scale.Enabled || !dep.Subresources.Scale.Usable {
-		t.Errorf("deployment /scale should be enabled and usable (built-in), got %+v", dep.Subresources.Scale)
-	}
-
-	widget, _ := observationByGVR(obs, "widgets")
-	if !widget.Subresources.Scale.Enabled || widget.Subresources.Scale.Usable {
-		t.Errorf("CRD /scale should be enabled but not usable (unknown path), got %+v", widget.Subresources.Scale)
+	if _, ok := observationByGVR(obs, "deployments"); !ok {
+		t.Error("the parent must be observed")
 	}
 }
 

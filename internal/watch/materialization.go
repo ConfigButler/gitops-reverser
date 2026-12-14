@@ -62,8 +62,8 @@ func (m *Manager) RequestRecheckForGitTarget(gitDest types.ResourceReference) {
 		return
 	}
 	t.signal()
-	// The controller owns status, and what it reads back about this target (its render fidelity,
-	// its remote revision) was proved against the repository that is no longer there.
+	// The controller owns status, and what it reads back about this target (its snapshots, its
+	// remote revision) was proved against the repository that is no longer there.
 	m.enqueueGitTargetReconcile(gitDest)
 }
 

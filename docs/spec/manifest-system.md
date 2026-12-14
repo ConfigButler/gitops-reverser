@@ -108,11 +108,10 @@ infers none. See
 **One grouped commit = exactly one (author, GitTarget) tuple** —
 [`commit-window-refactor.md`](commit-window-refactor.md).
 
-**Subresources are not a manifest surface.** They are ignored by default. `/scale`
-is the single exception, because Kubernetes standardises it as a view that writes
-the parent's desired replica state — and even then only when the parent's replica
-path is known. It lands as a bounded field patch on the committed parent, never as
-a document of its own. See
+**Subresources are not a manifest surface.** They are ignored by default. A `/scale`
+writes the parent's desired replica count, so it reaches Git as the parent's `MODIFIED`
+watch event, mirrored like any other edit, never as a document of its own. Its audit
+event only names who scaled. See
 [`scale-subresource-audit-rehydration.md`](scale-subresource-audit-rehydration.md).
 
 **A rule change on target A must never re-snapshot target B** —

@@ -60,10 +60,9 @@ type WriteIntent struct {
 	// Removed marks a document the flush deletes: it must disappear from the render.
 	Removed bool
 	// Unchecked marks a write whose rendered form we cannot predict, so the object is
-	// permitted to move without being compared. There are exactly two: a SENSITIVE
-	// document (the file is SOPS-encrypted, so kustomize renders the ciphertext, which
-	// no plaintext live object can equal), and a bounded FIELD PATCH (the event carries
-	// a few assignments, never a whole object to compare against).
+	// permitted to move without being compared: a SENSITIVE document (the file is
+	// SOPS-encrypted, so kustomize renders the ciphertext, which no plaintext live object
+	// can equal).
 	//
 	// Unchecked weakens the oracle for those documents, and it is stated rather than
 	// hidden: we can still prove that such a write disturbs nothing ELSE, which is the
@@ -308,7 +307,7 @@ func compareRoot(
 					"%s/%s was deleted, but render root %s still renders it", key.kind, key.name, root))
 			}
 		case intent.Unchecked:
-			// A sensitive document or a bounded field patch: it is allowed to move, and
+			// A sensitive document: it is allowed to move, and
 			// there is nothing to compare it against. The other cases above still hold it
 			// to not disturbing anything else.
 		case !exists:

@@ -3,11 +3,15 @@
 **Renamed.** The apply trigger kinds are now applier claims: `FluxClaim` and `ArgoCDClaim`, named
 from a `GitTarget` with `spec.applierClaimRef`. This page keeps the names it was written with. See [applier claim](../definitions.md#applying-back).
 
+**The apply window is gone** since #554: who wrote a version is decided by its audit fact, and GitOps
+Reverser pushes nothing while an apply runs. See
+[architecture: audit decides who wrote a version](../architecture.md#audit-decides-who-wrote-a-version).
+
 > **design**: decided 2026-10-16, extended 2026-10-17, 2026-10-19, 2026-10-20 and 2026-10-23; built:
 > the Flux applier (its `Kustomization` held suspended), the Argo CD applier (its automated sync
 > held off), the
 > trigger kinds that hold them and act only while an eligible `GitTarget` references them, the
-> cross-namespace grant for appliers, the push receiver, `onRefusal: Reapply`, the apply window,
+> cross-namespace grant for appliers, the push receiver, `onRefusal: Reapply`,
 > and, since 2026-10-20, flush then apply, the applier's own writes kept out of Git, and `CatchUp`
 > as adopt and converge for both appliers. The argument for the 2026-10-20 change is
 > [`applier-echoes.md`](applier-echoes.md). The webhook applier is the aim. Index:
@@ -49,14 +53,14 @@ without that knowledge.
 
 An apply is started only after a **flush** ([below](#flush-then-apply)): the open commit window is
 closed, the writes decided so far are published, and the apply is sent for the tip that
-publication produced. An edit decided after that is recorded in the apply window, so an apply that
-overwrites it is withheld and repaired. Four reasons make one due:
+publication produced. An edit decided after that stays open, so an applier's write over it is not
+mirrored and asks for a `Repair` ([below](#while-an-apply-runs)). Four reasons make one due:
 
 | Reason | When | Applied by |
 | --- | --- | --- |
 | `ForeignCommit` | The branch gained a commit GitOps Reverser did not push. The flush replays the pending writes onto it and pushes them first, so the applied commit carries the API side's answer | Every applier on the branch |
 | `Refusal` | An edit to a document the folder holds was refused at the write boundary, and the target opted in with `onRefusal: Reapply` and is not suspended. At most one request a minute per target; a refusal inside that minute is carried by a trailing one | The refusing target's applier |
-| `Repair` | The apply window withheld a late apply over a newer API edit, so the cluster runs an older value than Git | The applier that wrote it |
+| `Repair` | The applier wrote over an open API edit, so the cluster runs an older value than Git | The applier that wrote it |
 | `CatchUp` | Ownership, not safety ([below](#catchup-adopt-and-converge)). An **adopt**: the API created an object in the folder, or a resync added one to Git, and an apply stamps it as the applier's, so a later Git-side delete prunes it. A **converge**: once when the worker starts, once when a `GitTarget` first names the trigger, and once the applier has stayed behind the tip for the claim's `spec.catchUpAfter`, unless the applier already applied the tip | The folder's applier for an adopt; for a converge, every applier on the branch at start, and the named one on first naming. Flux and Argo CD alike |
 
 No applier is asked for anything before every initial snapshot of the `GitTarget`s it covers is
@@ -108,7 +112,7 @@ attempt and reports back; it never retries, and never asks for something weaker 
 retry is decided like a first attempt: after a flush, at the tip as it is then.
 
 **An apply is an operation, and its end is observed, never guessed.** The third review found the
-apply window closing early in three ways: kustomize-controller writes `lastAttemptedRevision`
+apply's end taken too early in three ways: kustomize-controller writes `lastAttemptedRevision`
 before it builds anything (measured: about 0.8 s early per 200 objects); an artifact that held the
 commit was taken as applied; and a 5-minute timer reported an apply delivered while it could still
 run. Each apply is now one operation with phases, followed until the applier's own status proves it
@@ -184,7 +188,7 @@ flowchart LR
   (`RequestFailed`) until the trigger has switched it off again. A decision that no longer holds when
   the write is due (the commit is no longer the tip) asks nothing (`Stale`, no failure).
 - **Following.** The dispatcher follows the operation and reports each move, so the attempt is out
-  for exactly the apply window. Flux: `Running`, `Settling` once suspended again, then `Succeeded`
+  for exactly as long as the apply runs. Flux: `Running`, `Settling` once suspended again, then `Succeeded`
   or `Failed` ([below](#the-flux-applier-suspended)). Argo CD: the operation state carrying the
   request's token ([below](#the-argo-cd-applier)). One not completed after 5 minutes is
   `Unresolved`: a Flux `Kustomization` is suspended at once, and the operation is followed on, at an
@@ -212,16 +216,16 @@ When an apply comes due for any applier, the worker flushes before it sends:
 1. **The open commit window is closed**, so its edits become a decided write
    (`git_commit_windows_total{close_reason="apply_due"}`).
 2. **The worker takes the flush mark**: the last write decided so far.
-3. **From the mark, the due applier records the API edits decided after it**, and its next apply
-   window holds them from the start ([below](#the-apply-window)).
+3. **The API edits decided after the mark stay open**, so the applier's write over one asks for a
+   `Repair` ([below](#while-an-apply-runs)).
 4. **The writes up to the mark are published at once**, without waiting for the 5-second push
    cooldown. Writes decided after the mark do not hold the send, so continuous editing cannot
    starve an apply.
 5. **The attempt is sent for the tip that publication produced.** It is `Stale` only when that tip
    moved: `ApplyRequest.Current` checks nothing else.
 
-Every edit is therefore published before the send, so the apply includes it, or recorded in the
-window, so an apply that overwrites it is withheld and a `Repair` puts it back.
+Every edit is therefore published before the send, so the apply includes it, or open, so an apply
+that overwrites it is not mirrored and a `Repair` puts it back.
 
 Three states still hold an apply back: a registered `CommitRequest` (a save defines its own commit
 boundary, and the apply waits for it), a parent-branch recovery, and a checkout a failed write left
@@ -482,7 +486,7 @@ The worker reads its triggers' `status.operation` before the loop handles its fi
 live event is mirrored before the windows of what it finds are open:
 
 - **An operation not completed** is followed to its end by its recorded tokens, asking the applier
-  for nothing (`ApplyRequest.Recovered`), with its apply window open from the recovery. For Flux,
+  for nothing (`ApplyRequest.Recovered`), and the branch holds its pushes until it ends. For Flux,
   the follow suspends the `Kustomization` again. A recorded token that was stamped over (by our own
   suspend before the crash, or a `flux reconcile`) is judged on whether a reconcile ran since the
   operation's `requestedAt`. A recorded request arriving before the dispatcher starts waits for it.
@@ -585,7 +589,8 @@ Taken 2026-10-20, with [`applier-echoes.md`](applier-echoes.md), which carries t
 
 1. **Flush, then apply** ([above](#flush-then-apply)). No apply waits for a quiet branch: the flush
    publishes what is pending, and the apply goes.
-2. **The applier's own write in its apply window is not mirrored** ([below](#the-apply-window)).
+2. **The applier's own write is not mirrored** ([below](#while-an-apply-runs)); since #554 its audit
+   fact tells it apart.
 3. **`CatchUp` only adopts and converges, decided in the branch worker, the same for Flux and Argo
    CD** ([above](#catchup-adopt-and-converge)). This reverses decision 4 of 2026-10-17, so an
    Argo CD `Application` now catches up, and decision 6 of 2026-10-19, so a newly bound
@@ -626,71 +631,27 @@ Taken 2026-10-23:
    no `enabled`, and the API server refuses a server-side apply of an undeclared field (measured);
    a server-side dry run tells that apart from a cluster that keeps it, with no extra permission.
 
-## The apply window
+## While an apply runs
 
-**An apply is asynchronous, and that leaves a window.** An API edit that lands while an apply runs,
-to a field the applier sets, is reverted by the apply, because the commit it applies does not hold
-the edit yet. Making the request synchronous would not help: waiting for the apply does not stop a
-user from editing during it, and refusing edits would halt the API for everyone to protect a few
-seconds.
+**An apply is asynchronous.** An API edit that lands while an apply runs, to a field the applier
+sets, is reverted by the apply, because the commit it applies does not hold the edit yet. Waiting for
+the apply would not stop a user from editing during it, and refusing edits would halt the API for
+everyone to protect a few seconds. So **the API wins**, as it does for any object both sides changed:
 
-The flush confines the window to what it cannot avoid ([above](#flush-then-apply)): every edit is
-either published before the attempt is sent, so the apply includes it, or recorded in the window
-from the flush mark. Inside it, **the API wins**, as it does for any object both sides changed:
+- **The worker pushes nothing while an apply runs**, for 5 minutes at most. Edits made meanwhile are
+  committed locally and pushed once the apply ends, so the applier applies the commit it was asked
+  for.
+- **A write is the applier's when its audit fact, joined exactly, names the user the applier writes
+  as.** It is never mirrored: its content is from a commit Git already holds.
+- **Every other write is an edit, and stays open** until an apply of a commit that holds it has
+  ended. The applier's write over an open edit asks that applier for a `Repair`, which applies the
+  tip that holds the edit once the hold ends. The cluster runs the reverted value until then, and the
+  claim shows `repairPending`.
 
-- **The window is known.** It opens when the attempt is sent and stays open until its operation
-  completed: for Flux, the resume's token and the suspend after it handled; for Argo CD, the operation
-  state carrying the request's token completed. An `Unresolved` operation keeps it open until it
-  completes. Then the worker keeps it open 10 seconds more, because the applier's writes reach it
-  through the watch. An attempt sent within those 10 seconds carries the edits seen in the window
-  before it, and that window's end, so a late write of the earlier apply is still withheld, and an
-  attempt that asked for nothing does not end the earlier grace. A write of the new apply to an
-  object edited during the earlier one is then withheld too, since the managers cannot tell the two
-  applies apart: that costs one redundant `Repair`, never an edit.
-- **Edits are recorded from the flush mark.** An edit decided after the mark is not in the commit
-  the attempt applies, so the due applier records it before the attempt is sent, and the window the
-  attempt opens holds it from the start.
-- **The apply itself is not mirrored.** A write whose newest `managedFields` entries are the
-  applier's own managers alone (`kustomize-controller`; `argocd-controller` or
-  `argocd-application-controller`), written at or after the earliest send of every window still
-  open or carried, to an object nobody edited in the window, is the apply landing: its content is
-  the commit's, which Git already holds. It is not mirrored, makes nothing due, and is counted in
-  `apply_echoes_total{outcome="not_mirrored"}`. Mirrored, it would become a pending write planned
-  from the live object, and a replay of that write onto a newer tip would revert that tip's change
-  to the object. The bound is the earliest send of every window still open or carried, so a
-  delayed echo of one attempt, arriving after the next was sent and inside the first one's grace,
-  is still that apply. When a window closes or is replaced, one line is logged,
-  `Observed the applier's apply`, with the commit and the number of objects kept out.
-- **The late apply is withheld.** A write by the applier's managers alone, newer than the API edit,
-  inside the window, to an object in the applier's folders that the API side edited in the window,
-  is not mirrored. Git keeps the edit, and the withheld write makes a `Repair` due to its applier:
-  an apply of the tip after the next flush, for Flux and Argo CD alike. The cluster runs the
-  reverted value until then, and the trigger shows `repairPending`. An edit carried from the window
-  before guards only against an applier write made before this attempt was sent: one attempt is out
-  at a time, so a write since is this attempt's own apply, of a commit holding every edit published
-  before it.
-- **Only proof withholds.** `managedFields` times resolve to the second. When the applier ties
-  with another manager, the write could be the edit itself, and withholding an edit loses it
-  outright; it is mirrored as before. It is also remembered as an edit, even as the first write in
-  the window, so the applier's write alone a second later is still withheld. An applier entry alone
-  in the same second as the edit is withheld: the edit arrived first, in `resourceVersion` order, so
-  it was written first, and only an undo in that second is lost. One older than the edit is no write of the
-  applier's at all: an update that removes every field a manager owns deletes that manager's entry,
-  so undoing an edit (`kubectl label cm/x tmp-` after `tmp=1`) can leave the applier's entry from an
-  earlier apply as the newest. A late apply moves the applier's entry forward, so an older one is
-  the API's undo, mirrored as an edit. For the same reason an applier entry older than the earliest
-  send, on an object nobody edited in the window, is an edit and is mirrored. A DELETE carries
-  nothing about its deleter: it is always an edit, which a pending write drops only when it changes
-  nothing in Git.
-- **With no window open, the applier's write is late.** The applier's managers alone on an object
-  with no window open are mirrored as an edit and counted in `apply_echoes_total{outcome="late"}`:
-  an echo that arrived after the grace, or an apply somebody else started.
-
-Every collision is logged with the object, the applier and the requested commit, and counted in
-`apply_window_collisions_total` (`withheld` or `ambiguous`). What remains: an edit reverted on the
-cluster until the repair, an ambiguous tie mirrored as the applier's commit, and an applier's write
-that reaches the watch more than 10 seconds after its operation completed, mirrored and counted as
-`late`.
+Who the applier writes as, and what is given up, are in
+[architecture: audit decides who wrote a version](../architecture.md#audit-decides-who-wrote-a-version).
+Until #554 a window judged the applier's writes by their `managedFields`, with a 10-second grace
+after the apply ended; both are gone.
 
 ## Resyncs while Git is ahead
 
@@ -711,9 +672,8 @@ an apply holds a mix. Decided, either reverts the push.
   push. A discarded snapshot is answered as discarded, which is no failure and is not counted as a
   failed background resync. Once Git is no longer ahead, the worker asks the watch plane to
   re-anchor that `GitTarget`'s watches (the forced recheck a refused Git path uses), which collects
-  a fresh snapshot after the apply. Until it lands, the `GitTarget`'s render-fidelity scope stays
-  pending: the render-fidelity gate holds its live writes back, and the fresh snapshot recovers
-  them.
+  a fresh snapshot after the apply. Live writes are written meanwhile, as always; the fresh
+  snapshot is newer than each of them.
 - **What never waits.** A branch with no trigger, because nothing applies its commits. A
   `GitTarget`'s initial snapshots, the first of each collection it watches until one of it settles
   (applied, refused or failed): they are the startup baseline, and no applier is asked for anything
@@ -786,7 +746,7 @@ Every rule the client relies on is Argo CD's own, read from its source (3.5.0):
 | The controller clears `operation` when the operation completes and leaves the result in `status.operationState`; a failed operation that will be retried is `Running` again, with a `finishedAt` | An operation completes when the operation state carrying its token has completed (`Succeeded`, `Failed`, `Error`); a pending retry is still running |
 | The controller processes an operation only while `operation` is set (`processAppRefreshQueueItem`), so one whose `operation` somebody removed (the workaround for a stuck hook) stays `Running` for good | Our sync in that shape is `Failed` once `Unresolved`, when any controller pass in flight has written; a request finds such a state, unchanged across its whole wait, no operation in progress, and syncs over it |
 | A retry with `retry.refresh: true` drops the operation's revision and syncs the newest one | That one field is dropped from the copied retry: a retry stays pinned |
-| Every apply writes as field manager `argocd-controller`, client-side and server-side alike; a `Replace=true` sync creates and replaces with no field manager, so the API server takes it from the user agent, `argocd-application-controller` | The apply window knows both as Argo CD's managers |
+| Every apply writes as field manager `argocd-controller`, client-side and server-side alike; a `Replace=true` sync creates and replaces with no field manager, so the API server takes it from the user agent, `argocd-application-controller` | Not read: since #554 the applier's writes are told by their audit fact, not their field manager |
 | Sync windows are checked for every operation, by `InitiatedBy.Automated`, and a blocked operation stays `Running` until the window opens (`syncWindowPreventsSync`, `CanSync`) | A sync GitOps Reverser starts obeys the project's windows for automated syncs, and a blocked one runs later, still pinned: by then it can be older than the tip. The guide forbids sync windows on a held `Application`; `Configured` does not check them yet |
 | Hooks default to `BeforeHookCreation`: each sync deletes and recreates the hook's object (`DeletePolicies`) | A `WatchRule` covering a hook's kind mirrors that delete and create on every sync; the guide keeps hook kinds out of them |
 
@@ -833,7 +793,7 @@ plugin: it would run with every credential the operator holds.
 - **The residual race.** Between the artifact recheck and the reconcile reading the artifact,
   somebody can stamp the `GitRepository`. GitOps Reverser stamps a source only inside an operation,
   one operation per source at a time, so that is a person or the source's own interval. The outcome
-  table catches it, and the apply window still withholds a late write over a newer edit.
+  table catches it, and a late write over a newer, open edit is still not mirrored and repaired.
 - **One replica.** The receiver, the branch workers and the dispatcher run in one pod, and the chart
   refuses more than one replica. Leader election is not switched on; more than one replica needs
   ownership coordination first, and deliveries routed to the pod that owns the branch.
@@ -856,7 +816,7 @@ plugin: it would run with every credential the operator holds.
 ## Where this goes next
 
 What gitops-api, the first adopter, needs before it can drop its own gate is built: the hardened
-receiver, the apply window, the Argo CD applier with automated sync off, and the Flux applier held
+receiver, the hold while an apply runs, the Argo CD applier with automated sync off, and the Flux applier held
 suspended. Next, in order, each one pull request:
 
 1. **The webhook applier**, as a third trigger kind.
@@ -886,16 +846,16 @@ adopted by one apply.
 | A snapshot collected across an apply, or arriving while Git is ahead, is discarded; initial snapshots are exempt; a branch with no trigger never waits; snapshots are held no longer than the limit | [`apply_epoch_test.go`](../../internal/git/apply_epoch_test.go) |
 | Another applier's object is not mirrored from a live write, and a snapshot of it is neither upserted nor swept | [`apply_ownership_test.go`](../../internal/git/apply_ownership_test.go) |
 | Retries are decided by the worker; recovered refusals, withdrawn consent and recreated targets are not retried; each applier keeps its own clock; one attempt for a shared applier; a stale attempt is decided again without backoff | [`apply_attempt_test.go`](../../internal/git/apply_attempt_test.go) |
-| The operation is recorded before the write that starts it, moves through its phases on the trigger's status, an attempt that asked nothing restores the record before it, and a withheld rollback makes a `Repair` due | [`apply_operation_test.go`](../../internal/git/apply_operation_test.go), [`status_writer_test.go`](../../internal/applier/status_writer_test.go) |
+| The operation is recorded before the write that starts it, moves through its phases on the trigger's status, an attempt that asked nothing restores the record before it, and a rollback over an open edit makes a `Repair` due | [`apply_operation_test.go`](../../internal/git/apply_operation_test.go), [`status_writer_test.go`](../../internal/applier/status_writer_test.go) |
 | Every attempt rechecks targets, asks for nothing weaker than it was told, and resumes no `Kustomization` on another branch; a stop mid-apply suspends the `Kustomization` | [`dispatcher_test.go`](../../internal/applier/dispatcher_test.go), [`flux_test.go`](../../internal/applier/flux_test.go) |
 | The suspended lifecycle against the source facts: an apply is not finished when attempted; a token handled while suspended is no apply; a resume alone reverts a refusal; a suspend does not stop a running apply; the artifact is rechecked before the resume; a failed apply is suspended and Flux's requeue applies nothing; a shared source applies only the consumer asked | [`flux_lifecycle_test.go`](../../internal/applier/flux_lifecycle_test.go), [`flux_applied_by_test.go`](../../internal/applier/flux_applied_by_test.go), [`fluxsim`](../../internal/applier/fluxsim/fluxsim_test.go) |
 | Adoption, `SuspendOwnedElsewhere`, an external resume suspended again with an Event every time, the hand-back on deletion (a `ClusterProvider` gone included), and the source's other consumers | [`fluxtrigger_hold_test.go`](../../internal/controller/fluxclaim_hold_test.go) |
 | The rule: a trigger nothing names reads nothing and is `Ready`; the first eligible reference adopts and the last releases, suspending an apply in flight first; a reference returning mid-release holds again; a re-created `GitTarget` releases and re-adopts; the binding over several `GitTarget`s; an older trigger not in line keeps none out, and a retiring holder stays first until its release is done; a holder left unconfigured says the `Kustomization` is suspended; `ApplierNamespaceNotAllowed` for both kinds | [`applytrigger_rule_test.go`](../../internal/controller/applierclaim_rule_test.go) |
 | `allowAnySourceNamespace: true` is refused on create and on any spec change, a stored one included; `false` and its removal are accepted; a `WatchRule` that relied on it is refused naming the new field | `removed_allow_any_source_namespace_test.go` (removed with `ClusterProvider`), [`watchrule_source_namespace_test.go`](../../internal/controller/watchrule_source_namespace_test.go) |
-| A restarted worker follows an operation left in flight with its window open, restores `repairPending`, and follows an apply started elsewhere; one recorded but never resumed ends `Failed` | [`apply_recovery_test.go`](../../internal/git/apply_recovery_test.go), [`dispatcher_test.go`](../../internal/applier/dispatcher_test.go) |
+| A restarted worker follows an operation left in flight, restores `repairPending`, and follows an apply started elsewhere; one recorded but never resumed ends `Failed` | [`apply_recovery_test.go`](../../internal/git/apply_recovery_test.go), [`dispatcher_test.go`](../../internal/applier/dispatcher_test.go) |
 | Appliers sharing a source have one operation at a time and take turns, across workers too; a shared source applies only the consumer asked | [`apply_groups_test.go`](../../internal/git/apply_groups_test.go), [`flux_applied_by_test.go`](../../internal/applier/flux_applied_by_test.go) |
 | An applier in another cluster is reached through its own `ClusterProvider`, behind that provider's `accessFrom` | [`dispatcher_test.go`](../../internal/applier/dispatcher_test.go), [`kubeprovider_admission_test.go`](../../internal/authz/kubeprovider_admission_test.go), [`applytrigger_controller_test.go`](../../internal/controller/applierclaim_controller_test.go) |
-| The applier's late write over a newer edit is withheld, and nothing that could be the edit is: a tie, and an undo that leaves an older applier entry, are mirrored; the apply itself is not mirrored, a delayed echo of the attempt before included; an applier entry older than the send is an edit; an applier write with no window open is late | [`apply_window_test.go`](../../internal/git/apply_window_test.go), [`last_field_managers_test.go`](../../internal/watch/last_field_managers_test.go) |
+| A write is the applier's only when its audit fact, joined exactly, names the user the applier writes as: it is never mirrored, and over an open edit asks for a `Repair`; a removal, an undo and a write in the same second as an edit are mirrored as the person's (since #554) | [`applier_writes_test.go`](../../internal/git/applier_writes_test.go) |
 | A newly named applier is caught up | [`apply_trigger_test.go`](../../internal/git/applier_claim_test.go) |
 | The receiver's path names no provider, and every miss answers the same | [`receiver_test.go`](../../internal/webhook/receiver_test.go) |
 | The original race: two API edits end at the later value with no extra commit | [bi-directional Flux corner](../../test/e2e/flux_bi_directional_e2e_test.go) |
@@ -904,7 +864,7 @@ adopted by one apply.
 | A refused edit is reverted by a resume of its `Kustomization` | [Refusal reapply](../../test/e2e/refusal_reapply_e2e_test.go) |
 | The Flux guide's example is accepted by the code | [`flux_guide_test.go`](../../internal/applier/flux_guide_test.go) |
 | An Argo CD sync is the one automated sync builds, pinned to the commit, with a pinned retry; a running operation is waited out and never replaced; an operation set between the read and the update makes it fail; one whose `.operation` was removed while it ran ends; every `Configured` reason, `OwnedByApplicationSet` and `AutomatedSyncOwnedElsewhere` among them; when a sync counts as finished | [`argocd_test.go`](../../internal/applier/argocd_test.go), [`dispatcher_test.go`](../../internal/applier/dispatcher_test.go) |
-| An `Application` is asked on a `ForeignCommit` and on a `Refusal`; Argo CD's late write over a newer edit is withheld by its own managers | [`apply_trigger_test.go`](../../internal/git/applier_claim_test.go), [`apply_window_test.go`](../../internal/git/apply_window_test.go) |
+| An `Application` is asked on a `ForeignCommit` and on a `Refusal`; Argo CD's write over a newer edit is kept out of Git and repaired | [`apply_trigger_test.go`](../../internal/git/applier_claim_test.go), [`apply_operation_test.go`](../../internal/git/apply_operation_test.go) |
 | Each trigger kind holds one applier in one cluster, immutably; a trigger nothing names is `Ready` with no finalizer, and a `GitTarget` naming it re-runs its check | [`applytrigger_schema_test.go`](../../internal/controller/applierclaim_schema_test.go) |
 | With Argo CD: two API edits keep the later value with no extra commit; a Git-side push is synced by a pinned `ForeignCommit`; a refused edit is reverted by a sync; automated sync switched on is switched off again; a generated `Application` with automated sync on is `OwnedByApplicationSet` and never synced | [bi-directional Argo CD corner](../../test/e2e/argocd_bi_directional_e2e_test.go) |
 | The Argo CD guide's example is accepted by the code | [`argocd_guide_test.go`](../../internal/applier/argocd_guide_test.go) |

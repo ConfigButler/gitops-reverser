@@ -205,7 +205,6 @@ func TestGitTargetReadiness_StalledFollowsGitPathAccepted(t *testing.T) {
 						Reason:  gitPath.Reason,
 						Message: gitPath.Message,
 					},
-					Render: conditionValue{Status: metav1.ConditionTrue},
 				},
 			}, healthyDependency(), healthyDependency(), healthyDependency(),
 				healthyDependency())

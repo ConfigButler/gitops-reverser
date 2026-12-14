@@ -451,7 +451,7 @@ exactly the truth.
 `LocateNew` is not rewritten. The four-rung ladder is a single function,
 [`LocateNew`](../../internal/manifestanalyzer/placement.go), with a single caller in
 [`plan_flush.go`](../../internal/git/plan_flush.go), and everything downstream of the path decision —
-registration, the render fidelity gate, refusal accounting, the metrics — already exists and stays
+registration, the render fidelity check, refusal accounting, the metrics — already exists and stays
 where it is. The two flags sit beside the ladder.
 
 **Both PRs below have shipped**, and the table is kept as the record of what each one carried.

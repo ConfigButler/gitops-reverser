@@ -201,8 +201,8 @@ before a write made before it, and miss it (`TestSaveOrder_AWriteQueuedAfterItsS
 
 Before the claim, the request waits until every running watch stream of its `GitTarget` has handled
 every write the API server accepted before the request (`commitRequestCore.awaitEarlierWrites`,
-`watch.Manager.SaveBarrier`). It reuses the machinery of the apply barrier
-(`internal/watch/apply_barrier.go`): a stream records how far it has got after it routed an event,
+`watch.Manager.SaveBarrier`). It rests on each stream's progress
+(`internal/watch/stream_progress.go`): a stream records how far it has got after it routed an event,
 so once it answers, every write it handled is on the worker's queue ahead of anything sent after.
 
 - **The mark.** Per stream, the newest write its collection holds that is not past the request's
@@ -225,8 +225,7 @@ so once it answers, every write it handled is on the worker's queue ahead of any
   the stream has handed the worker each of those removals too (`streamProgress.await`). An object
   taken after the list is no removal: the list could not have shown it. A recreate under the same
   name has a new UID, so the save waits for the old one's removal, which comes first. A delete held
-  by a finalizer first stamps a new version the list shows, so the mark covers it. The apply barrier
-  uses the same list, so an apply that pruned an object waits for that removal as well.
+  by a finalizer first stamps a new version the list shows, so the mark covers it.
 - **Bounded.** A stream that stopped never answers. The barrier's list calls and its wait run under
   one `saveBarrierLimit` (10 seconds); past it the request attaches as it did before, and its
   `Ready` message says it timed out. A source whose `resourceVersion`s are not numbers fails the
@@ -279,8 +278,7 @@ it works with attribution off, where a plain delete's fact would not help anyway
   the save, and a write after the save does not hold it; a quiet collection does not hold the save;
   a non-numeric `resourceVersion` fails. A deletion just before the save holds it until the stream
   hands that removal on; an object taken after the list does not; an accepted snapshot without the
-  object answers; a recreate waits for the old UID; a routed delete releases the object. An apply
-  that pruned an object waits for that removal too (`apply_barrier_test.go`).
+  object answers; a recreate waits for the old UID; a routed delete releases the object.
 - `internal/controller/commitrequest_barrier_test.go`: the claim and the attach wait for every
   stream, for the request's own `GitTarget` and `resourceVersion`; a failed barrier holds nothing;
   an unanswered one is passed at its limit; a slow list is bounded by the same limit; a barrier that

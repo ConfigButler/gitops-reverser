@@ -149,10 +149,6 @@ type WorkerManager struct {
 	// and in tests that do not assert on GitPathAccepted.
 	scanAcceptance ScanAcceptanceReporter
 
-	// renderFidelityGate is shared by every worker and the watch manager. It is created with the
-	// manager so a target's state survives workers being recreated for the same branch.
-	renderFidelityGate *RenderFidelityGate
-
 	// remotes is what each branch was last PROVED to be at, keyed by branch and guarded by mu.
 	//
 	// It lives here rather than on the worker because it has to survive one: a worker replaced
@@ -199,9 +195,6 @@ type WorkerManager struct {
 	// tests.
 	initialSnapshots func(target types.ResourceReference) bool
 	resyncRecheck    func(target types.ResourceReference)
-	// applyBarrier lets every worker's apply windows wait for the watch (apply_barrier.go). Set once
-	// at startup (SetApplyBarrier); nil in the CLI and in tests.
-	applyBarrier ApplyBarrierFunc
 
 	// applyRequester delivers every worker's apply requests. Set once at startup
 	// (SetApplyRequester) before any worker is created; nil in the CLI and in tests, which switches
@@ -223,6 +216,9 @@ type WorkerManager struct {
 	// applier (authz.ApplierAdmitted), so a worker never flushes or holds an applier for a GitTarget
 	// the dispatcher would refuse. Always set by NewWorkerManager.
 	applierAdmitted ApplierAdmission
+	// auditForApplying is whether a GitTarget's source cluster sends the audit facts applying back
+	// requires (AuditForApplyingTo). Always set by NewWorkerManager.
+	auditForApplying AuditCheck
 }
 
 // ApplierAdmission reports whether target may ask the applier applierClaim holds to apply.
@@ -247,12 +243,12 @@ func NewWorkerManager(
 		commitRequests:       &commitRequestOwners{},
 		remotes:              make(map[BranchKey]RemoteObservation),
 		replacements:         make(map[BranchKey]struct{}),
-		renderFidelityGate:   NewRenderFidelityGate(),
 		publicationEvents:    make(chan event.GenericEvent, publicationEventBuffer),
 		gitBranchEvents:      make(chan event.GenericEvent, publicationEventBuffer),
 		commitRequestChanges: make(chan CommitRequestChange, commitRequestChangeBuffer),
 		claims:               NewBranchClaims(),
 		applierAdmitted:      authz.ApplierAdmitted,
+		auditForApplying:     AuditForApplyingTo,
 	}
 }
 
@@ -264,14 +260,6 @@ func (m *WorkerManager) Claims() *BranchClaims {
 		}
 	})
 	return m.claims
-}
-
-// RenderFidelityGate returns the manager-wide target gate used by branch workers. The gate is
-// safe for concurrent watch and worker access.
-func (m *WorkerManager) RenderFidelityGate() *RenderFidelityGate {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.renderFidelityGate
 }
 
 // SetMapper injects the GVK->GVR resolver used by every worker's store scan. It is
@@ -302,15 +290,6 @@ func (m *WorkerManager) SetSnapshotHooks(
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.initialSnapshots, m.resyncRecheck = settled, recheck
-}
-
-// SetApplyBarrier injects the watch side's barrier, which lets an apply window wait until the watch
-// delivered every write made before its apply completed (apply_barrier.go). Like SetMapper, it is
-// called once at startup before any worker is created.
-func (m *WorkerManager) SetApplyBarrier(barrier ApplyBarrierFunc) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.applyBarrier = barrier
 }
 
 // SetAfterWorkersStopped injects what runs at shutdown once every worker has stopped: the workers
@@ -620,10 +599,9 @@ func (m *WorkerManager) startWorkerLocked(key BranchKey, req WorkerRequest, gitB
 	worker.saveFiler = m.saveFiler
 	worker.initialSnapshots = m.initialSnapshots
 	worker.resyncRecheck = m.resyncRecheck
-	worker.applyBarrier = m.applyBarrier
 	worker.replacementPending = func() bool { return m.ReplacementPending(key) }
 	worker.applierAdmitted = m.applierAdmitted
-	worker.renderFidelityGate = m.renderFidelityGate
+	worker.auditForApplying = m.auditForApplying
 	worker.crOwners = m.commitRequests
 
 	if err := worker.Start(m.ctx); err != nil {

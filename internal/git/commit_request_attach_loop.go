@@ -527,7 +527,7 @@ func (w *BranchWorker) buildEmptyCommitWrite(
 	if err != nil {
 		return nil, err
 	}
-	if err := w.targetWriteRefusal(pcr.gitTargetName, pcr.gitTargetNamespace, metadata.Suspend); err != nil {
+	if err := targetWriteRefusal(metadata.Suspend); err != nil {
 		return nil, err
 	}
 	provider, err := w.getGitProvider(ctx)

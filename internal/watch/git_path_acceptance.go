@@ -3,6 +3,10 @@
 package watch
 
 import (
+	"fmt"
+	"maps"
+	"strings"
+
 	fluxmeta "github.com/fluxcd/pkg/apis/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -17,15 +21,15 @@ type gitPathRefusal struct {
 	Refused bool
 	Reason  string
 	Message string
-	// Collection is the watched collection a WRITE refusal was found for, and CollectionSet says whether it was
-	// scoped at all. Recovery compares it, so an unrelated successful resync cannot clear a
-	// refusal it proved nothing about.
-	Collection    types.CollectionKey
-	CollectionSet bool
-	At            metav1.Time
+	At      metav1.Time
 }
 
-// gitPathAcceptance holds the two verdicts about one folder SEPARATELY, and that separation is the
+// same compares two verdicts by what they say. The timestamp is out, as in sameAs.
+func (r gitPathRefusal) same(o gitPathRefusal) bool {
+	return r.Refused == o.Refused && r.Reason == o.Reason && r.Message == o.Message
+}
+
+// gitPathAcceptance holds the verdicts about one folder SEPARATELY, and that separation is the
 // design rather than an implementation detail.
 //
 // Two producers answer the same question and they are not interchangeable. A WRITE refusal is
@@ -39,38 +43,83 @@ type gitPathRefusal struct {
 // refusal was discarded as "no change", leaving a record no scan could ever clear; and the two
 // producers flipped the record back and forth on their own cadences, each flip counting as news
 // and enqueueing another reconcile, which drove the next scan and resync.
+//
+// Write refusals are kept per collection for the same reason. In one slot, a refusal of secrets
+// replaced a standing refusal of configmaps, and a clean snapshot of secrets then published the
+// target as accepted while configmaps still could not be written; two collections refused in turn
+// also moved the published view on every report, each move enqueueing a reconcile that restarts
+// every stream.
 type gitPathAcceptance struct {
-	write gitPathRefusal
-	scan  gitPathRefusal
+	// writes is every standing write refusal, by the collection it was found for. The zero
+	// CollectionKey holds the one refusal that names no collection: only a resync that names none
+	// clears it.
+	writes map[types.CollectionKey]gitPathRefusal
+	scan   gitPathRefusal
 }
 
-// published is what an operator reads: the write verdict when one stands, otherwise the scan's.
+// published is what an operator reads: a write verdict when one stands, otherwise the scan's.
 //
 // The precedence is fixed rather than most-recent on purpose. Recency would let two producers
 // running at their own cadences move the published view back and forth, which is the feedback
 // loop this structure exists to remove. A write refusal wins because it is the more actionable of
-// the two: it names the collection whose successful resync is the way out.
+// the two: it names the collection whose successful resync is the way out. Among write refusals
+// the first collection in a stable order is published, and the message counts the others, so the
+// view moves only when a refusal starts or ends.
 func (a gitPathAcceptance) published() GitPathAcceptanceStatus {
-	switch {
-	case a.write.Refused:
+	if len(a.writes) > 0 {
+		collections := make([]types.CollectionKey, 0, len(a.writes))
+		for collection := range a.writes {
+			collections = append(collections, collection)
+		}
+		sortCollections(collections)
+		first := collections[0]
+		refusal := a.writes[first]
+		message := refusal.Message
+		if others := len(collections) - 1; others > 0 {
+			message = fmt.Sprintf("%s (and %d other collection(s) refused: %s)",
+				message, others, collectionNames(collections[1:]))
+		}
 		return GitPathAcceptanceStatus{
 			Accepted:             false,
-			Reason:               a.write.Reason,
-			Message:              a.write.Message,
-			At:                   a.write.At,
-			RefusedCollection:    a.write.Collection,
-			RefusedCollectionSet: a.write.CollectionSet,
+			Reason:               refusal.Reason,
+			Message:              message,
+			At:                   refusal.At,
+			RefusedCollection:    first,
+			RefusedCollectionSet: first != (types.CollectionKey{}),
 		}
-	case a.scan.Refused:
+	}
+	if a.scan.Refused {
 		return GitPathAcceptanceStatus{
 			Accepted: false,
 			Reason:   a.scan.Reason,
 			Message:  a.scan.Message,
 			At:       a.scan.At,
 		}
-	default:
-		return acceptedGitPathStatus()
 	}
+	return acceptedGitPathStatus()
+}
+
+// collectionNames lists collections for a message, in the order given.
+func collectionNames(collections []types.CollectionKey) string {
+	names := make([]string, 0, len(collections))
+	for _, collection := range collections {
+		names = append(names, collection.String())
+	}
+	return strings.Join(names, ", ")
+}
+
+// same reports whether two records hold the same verdicts, timestamps aside.
+func (a gitPathAcceptance) same(o gitPathAcceptance) bool {
+	if !a.scan.same(o.scan) || len(a.writes) != len(o.writes) {
+		return false
+	}
+	for collection, refusal := range a.writes {
+		other, ok := o.writes[collection]
+		if !ok || !refusal.same(other) {
+			return false
+		}
+	}
+	return true
 }
 
 // sameAs compares two published views by what a reader would see. The timestamp is deliberately
@@ -87,16 +136,13 @@ func sameAs(a, b GitPathAcceptanceStatus) bool {
 // where no result channel carries the error back to the router. It is installed on the
 // WorkerManager (git.GitPathRefusalReporter) at startup, and applies the same reason mapping
 // the resync path uses, so a refusal reaches the user as GitPathAccepted=False / Stalled=True
-// whether it was a live write or a background resync that hit it.
+// whether it was a live write or a background resync that hit it. A live value written over a
+// rendered token is one of them (reason RenderDoesNotMatchLive).
 func (m *Manager) ReportGitPathRefusal(
 	gitDest types.ResourceReference,
 	collection types.CollectionKey,
 	refused *manifestanalyzer.AcceptanceRefusedError,
 ) {
-	if refused.AllIssuesOfKinds(manifestanalyzer.IssueRenderDoesNotMatchLive) {
-		m.MarkTargetRenderFidelityDiverged(gitDest, renderFidelityDivergence(refused))
-		return
-	}
 	m.MarkTargetGitPathScopeRefused(gitDest, collection, gitPathRefusalReason(refused), refused.BlockMessage())
 }
 
@@ -106,10 +152,6 @@ func (m *Manager) ReportGitPathRefusal(
 // It is the refresher's channel, and it is separate from ReportGitPathRefusal because a scan has
 // no collection: it reads the whole folder, so its verdict is target-wide and cannot take part in the
 // scoped recovery that write refusals depend on.
-//
-// Structure-only acceptance cannot produce a render-fidelity issue — that one needs the live
-// objects, which a scan does not have — so unlike ReportGitPathRefusal there is no fidelity case
-// to route away here.
 func (m *Manager) ReportGitPathScan(
 	gitDest types.ResourceReference,
 	refused *manifestanalyzer.AcceptanceRefusedError,
@@ -132,24 +174,46 @@ func (m *Manager) MarkTargetGitPathRefused(gitDest types.ResourceReference, reas
 }
 
 // MarkTargetGitPathScopeRefused records that a scoped writer pass failed the structure-only
-// acceptance gate. The status remains target-level, but the remembered scope prevents an
-// unrelated successful resync from clearing it.
+// acceptance gate. The status remains target-level, but the refusal is kept for its collection, so
+// only a successful resync of that collection clears it.
 func (m *Manager) MarkTargetGitPathScopeRefused(
 	gitDest types.ResourceReference,
 	collection types.CollectionKey,
 	reason string,
 	message string,
 ) {
-	m.mutateGitPathAcceptance(gitDest, func(a *gitPathAcceptance) {
-		a.write = gitPathRefusal{
-			Refused:       true,
-			Reason:        reason,
-			Message:       message,
-			Collection:    collection,
-			CollectionSet: collection != (types.CollectionKey{}),
-			At:            metav1.Now(),
-		}
-	})
+	m.mutateGitPathAcceptance(gitDest, writeRefused(collection, reason, message))
+}
+
+// writeRefused is the change a write refusal of the collection makes: it stands beside the
+// refusals of other collections, and replaces only one of the same collection.
+func writeRefused(collection types.CollectionKey, reason, message string) func(*gitPathAcceptance) {
+	return func(a *gitPathAcceptance) {
+		a.writes[collection] = gitPathRefusal{Refused: true, Reason: reason, Message: message, At: metav1.Now()}
+	}
+}
+
+// markSnapshotGitPath applies a resync's verdict on the Git path, accepted or refused, only when the
+// snapshot it wrote is one the plan still runs: from the stream revision the plan runs for the
+// collection, under the GitTarget's current snapshot generation. It is the check a settle passes
+// (markSnapshotSettled), for the reason it exists there: a retired stream's answer can still be in
+// flight. Applied, a late success from a stream a restart retired would clear the refusal its
+// replacement reported, and a late answer from a replaced worker would describe a repository the
+// GitTarget no longer writes. snapshotsMu is held across the change, so no pass can retire the
+// stream between the check and the record.
+func (m *Manager) markSnapshotGitPath(
+	gitDest types.ResourceReference,
+	collection types.CollectionKey,
+	revision, generation uint64,
+	apply func(*gitPathAcceptance),
+) {
+	m.snapshotsMu.Lock()
+	moved := m.snapshotCurrentLocked(gitDest, collection, revision, generation) &&
+		m.applyGitPathAcceptance(gitDest, apply)
+	m.snapshotsMu.Unlock()
+	if moved {
+		m.enqueueGitTargetReconcile(gitDest)
+	}
 }
 
 // MarkTargetGitPathScanRefused records that a READ of the folder failed the structure-only gate.
@@ -167,29 +231,34 @@ func (m *Manager) MarkTargetGitPathScanRefused(gitDest types.ResourceReference, 
 // proved.
 func (m *Manager) MarkTargetGitPathAccepted(gitDest types.ResourceReference) {
 	m.mutateGitPathAcceptance(gitDest, func(a *gitPathAcceptance) {
-		a.write = gitPathRefusal{}
+		clear(a.writes)
 		a.scan = gitPathRefusal{}
 	})
 }
 
 // MarkTargetGitPathScopeAccepted clears a write refusal only when the successful resync covered
-// the same collection that produced it. A successful replay of secrets must not hide a still impossible
+// the same collection that produced it, and leaves the refusals of other collections standing. A successful replay of secrets must not hide a still impossible
 // configmaps path, because the GitTarget status is the operator's only durable clue.
 //
 // It clears the SCAN verdict unconditionally, and that asymmetry is deliberate: the resync ran the
 // same structure-only gate the scan runs, over the same folder, and passed. That is strictly
 // stronger evidence than a read, so a scan refusal left standing beside it would be stale.
 func (m *Manager) MarkTargetGitPathScopeAccepted(gitDest types.ResourceReference, collection types.CollectionKey) {
-	m.mutateGitPathAcceptance(gitDest, func(a *gitPathAcceptance) {
+	m.mutateGitPathAcceptance(gitDest, writeAccepted(collection))
+}
+
+// writeAccepted is the change a successful resync of the collection makes: it clears the scan
+// verdict and the collection's own write refusal. One that names no collection clears every write
+// refusal; one that names a collection leaves the refusal that names none.
+func writeAccepted(collection types.CollectionKey) func(*gitPathAcceptance) {
+	return func(a *gitPathAcceptance) {
 		a.scan = gitPathRefusal{}
-		if !a.write.Refused {
+		if collection == (types.CollectionKey{}) {
+			clear(a.writes)
 			return
 		}
-		if collection != (types.CollectionKey{}) && (!a.write.CollectionSet || a.write.Collection != collection) {
-			return
-		}
-		a.write = gitPathRefusal{}
-	})
+		delete(a.writes, collection)
+	}
 }
 
 // MarkTargetGitPathScanAccepted records that a read of the folder found nothing wrong.
@@ -214,24 +283,42 @@ func acceptedGitPathStatus() GitPathAcceptanceStatus {
 
 // mutateGitPathAcceptance applies one producer's verdict and wakes the controller only if the
 // PUBLISHED view moved.
-//
-// The two are separate questions, and conflating them was a defect rather than a shortcut. The
-// record must always be written, because it is what a later recovery is compared against — a
-// verdict dropped for looking like the one already stored left a record whose provenance was
-// wrong, and nothing could clear it. The reconcile must only be enqueued when a reader would see
-// something different, or two producers reporting the same standing problem on their own cadences
-// drive each other round a loop that outruns the intended ten-second re-check.
 func (m *Manager) mutateGitPathAcceptance(gitDest types.ResourceReference, apply func(*gitPathAcceptance)) {
-	changed := m.mutateWatchPlane(func(s *watchPlaneState) bool {
-		current := s.acceptance[gitDest.Key()]
-		before := current.published()
-		apply(&current)
-		s.acceptance[gitDest.Key()] = current
-		return !sameAs(before, current.published())
-	})
-	if changed {
+	if m.applyGitPathAcceptance(gitDest, apply) {
 		m.enqueueGitTargetReconcile(gitDest)
 	}
+}
+
+// applyGitPathAcceptance applies one producer's verdict, and reports whether the PUBLISHED view
+// moved. It enqueues nothing.
+//
+// The two are separate questions, and conflating them was a defect rather than a shortcut. The
+// record must always be written, because it is what a later recovery is compared against: a
+// verdict dropped for looking like the one already published (a second collection's refusal behind
+// the first's) leaves nothing a later report can clear or keep. The reconcile must only be enqueued
+// when a reader would see something different, or two producers reporting the same standing
+// problem on their own cadences drive each other round a loop that outruns the intended ten-second
+// re-check. A report that changes no verdict publishes no new state at all.
+func (m *Manager) applyGitPathAcceptance(gitDest types.ResourceReference, apply func(*gitPathAcceptance)) bool {
+	var moved bool
+	m.mutateWatchPlane(func(s *watchPlaneState) bool {
+		stored := s.acceptance[gitDest.Key()]
+		current := gitPathAcceptance{writes: maps.Clone(stored.writes), scan: stored.scan}
+		if current.writes == nil {
+			current.writes = map[types.CollectionKey]gitPathRefusal{}
+		}
+		apply(&current)
+		if current.same(stored) {
+			return false
+		}
+		if len(current.writes) == 0 {
+			current.writes = nil
+		}
+		s.acceptance[gitDest.Key()] = current
+		moved = !sameAs(stored.published(), current.published())
+		return true
+	})
+	return moved
 }
 
 // GitPathAcceptanceForGitTarget returns the latest acceptance status for the GitTarget.

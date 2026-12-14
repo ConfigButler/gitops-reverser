@@ -195,10 +195,10 @@ func TestAuthorResolver_AWaitHoldsOnlyItsOwnQuery(t *testing.T) {
 }
 
 // Finding 5 of docs/design/commit-account.md: Alice creates version 101, and a bot then reapplies it
-// unchanged. The no-op PATCH returns the same UID and version, so its fact is the one the lookup finds
-// at that version. Its record links precisely, to the version, and still names the bot's PATCH, not
-// the create: a precise link says which request was observed with the version, not which one made it.
-func TestAttachAuthor_ANoOpPatchLinksPreciselyWithoutMakingTheVersion(t *testing.T) {
+// unchanged. The no-op PATCH returns the same UID and version, so its fact names version 101 too. The
+// exact tier keeps the first fact of a version, the request that made it: the record names Alice's
+// create, and the bot's no-op does not take her version over.
+func TestAttachAuthor_ANoOpPatchDoesNotTakeOverTheVersion(t *testing.T) {
 	resolver, index := newIndexResolver(t, 0)
 	applyFact(index, queue.AuthorFact{Namespace: "team-a", UID: "uid-1", ResourceVersion: "101",
 		Author: "alice", Verb: "create", Created: true, AuditID: "alice-create"})
@@ -218,8 +218,9 @@ func TestAttachAuthor_ANoOpPatchLinksPreciselyWithoutMakingTheVersion(t *testing
 	record := event.Requests[0]
 	assert.Equal(t, git.MatchUIDVersion, record.Match)
 	assert.Equal(t, git.StrengthStrong, record.Strength(), "linked to the version strongly")
-	assert.Equal(t, "bot-noop", record.AuditID, "the request observed with the version")
-	assert.Equal(t, "patch", record.Verb, "which the record names as a patch, not as the create")
+	assert.Equal(t, "alice-create", record.AuditID, "the request that made the version")
+	assert.Equal(t, "create", record.Verb)
+	assert.Equal(t, "alice", event.UserInfo.Username)
 }
 
 // onRoute is resolver asked on route, whatever the event's source cluster maps to.

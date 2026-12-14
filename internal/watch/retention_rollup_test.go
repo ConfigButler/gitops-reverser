@@ -116,7 +116,7 @@ func TestRetentionRollup_AKeptScopeKeepsItsCount(t *testing.T) {
 	assert.Equal(t, 5, m.RetentionForGitTarget(gitDest).RetainedDocuments)
 }
 
-// TestRetentionRollup_StaleRevisionIsIgnored is the property inherited from RenderFidelityGate: a
+// TestRetentionRollup_StaleRevisionIsIgnored: a
 // cancelled watch's in-flight reply arrives after the new plan and must not resurrect a count for
 // a scope this target no longer has, or overwrite the replacement stream's.
 func TestRetentionRollup_StaleRevisionIsIgnored(t *testing.T) {
@@ -267,7 +267,7 @@ func TestRetentionRollup_AnAcceptedReportLogsNothing(t *testing.T) {
 // TestMarkTargetRetention_SaysWhenAnAcceptedReportPublishesNothing closes the roll-up's remaining
 // silence. mutateWatchPlane discards the WHOLE mutation when nothing an operator would see moved,
 // so an accepted-and-unchanged report and a report that never arrived are the same silence from
-// outside — which is exactly how far Failure B could be narrowed and no further.
+// outside — which is exactly how far a stale retention count (#315) could be narrowed and no further.
 func TestMarkTargetRetention_SaysWhenAnAcceptedReportPublishesNothing(t *testing.T) {
 	log, lines := recordingLogger()
 	m := &Manager{Log: log}

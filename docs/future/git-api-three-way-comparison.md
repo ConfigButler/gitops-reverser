@@ -161,16 +161,14 @@ The implementation already supplies several parts of a future comparison path:
   `resourceVersion`, and live templates can access a version per resource. The
   [commit-version tests](../../internal/git/commit_resource_version_test.go) cover rendering,
   grouping, and keeping those identifiers out of manifest content.
-- [`PartialDesired`, `OwnsAssignedPaths`, and `PatchFields`](../../internal/git/manifestedit/fieldpatch.go)
-  implement bounded field assignments. [`applyFieldPatch`](../../internal/git/plan_flush.go) routes
-  those assignments through the writer, including supported Kustomize overrides. This machinery
-  can preserve fields outside an assignment; a future design need not invent that primitive.
+- A bounded field-assignment writer (`manifestedit.PatchFields`, `applyFieldPatch`) existed for
+  scale rehydration and was deleted once nothing produced a field patch. A design that needs it can
+  take it from the history of `internal/git/manifestedit/fieldpatch.go`.
 - [`baseTrustedState`](../../internal/git/branch_worker.go) tracks whether the Git checkout remains
   usable for optimistic publication. It does not track cluster application.
 
-The field-patch machinery originated in scale rehydration, but its current producer boundary
-matters. A search of non-test Go code finds the payload and writer dispatch, with no construction
-of a `FieldPatch` event. The current [audit handler](../../internal/webhook/audit_handler.go) forwards
+The field-patch machinery originated in scale rehydration, and nothing produced a field patch by
+the time it was deleted. The current [audit handler](../../internal/webhook/audit_handler.go) forwards
 top-level mutations and mutating `/scale` events into attribution. It reduces them to
 [`AuthorFact`](../../internal/queue/author_fact.go) records, which carry no object or patch bodies.
 The apply primitive exists; deriving paths for ordinary events and carrying that evidence through
@@ -469,9 +467,8 @@ current subresource gate accepts mutating `/scale` and drops other subresources;
 top-level patches. A feature depending on request bodies would be an explicit capability beyond
 today's optional attribution contract.
 
-The existing field-assignment writer is reusable for supported assignments. It is not a general
-JSON Patch interpreter: deletion and list operations need their own translation and checks.
-There is currently no production audit-to-`FieldPatch` producer to extend directly.
+The deleted field-assignment writer handled supported assignments only. It was not a general JSON
+Patch interpreter: deletion and list operations need their own translation and checks.
 
 Assessment: worth considering for a bounded set of request forms. It may reduce the API history
 needed for those forms, but neither every patch nor every update reveals an exact field delta.

@@ -9,8 +9,8 @@ import (
 // CollectionKey identifies one resource collection of one cluster: a type, optionally one
 // namespace, and the label selector the API server applies to it. One key is one LIST/WATCH
 // request.
-// It is the shared identity of a target-watch stream, its resume cursor, the render-fidelity
-// scope that stream reports into, and the resync its snapshot queues.
+// It is the shared identity of a target-watch stream, its resume cursor, the retention and
+// settled-snapshot records that stream reports into, and the resync its snapshot queues.
 //
 // # The selector names the collection, not the Git objects it owns
 //

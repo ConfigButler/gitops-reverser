@@ -354,6 +354,11 @@ tasks:
       # same reason test-e2e-bi-directional chains rather than fans.
       - task: prepare-e2e
       - task: _kcp-ready
+      # Every run, not stamped: a new operator install mints new audit certificates, which the kcp
+      # shard's webhook kubeconfig must carry. It restarts the shard only when they changed.
+      - >-
+        CTX="{{.CTX}}" NAMESPACE="{{.NAMESPACE}}" KCP_WAIT_TIMEOUT="{{.KCP_WAIT_TIMEOUT}}"
+        bash hack/e2e/setup-kcp-audit.sh
       - |
         export CTX="{{.CTX}}"
         export INSTALL_MODE="{{.INSTALL_MODE}}"
@@ -362,7 +367,7 @@ tasks:
         export E2E_ENABLE_SOURCE_CLUSTER=true
         go run github.com/onsi/ginkgo/v2/ginkgo \
           --procs={{.SOURCE_CLUSTER_GINKGO_PROCS}} --timeout="{{.SOURCE_CLUSTER_TIMEOUT}}" -v \
-          --label-filter='source-cluster' \
+          --label-filter='{{.SOURCE_CLUSTER_LABEL_FILTER | default "source-cluster"}}' \
           --output-dir="{{.CS}}/{{.NAMESPACE}}" \
           --json-report=ginkgo-report-{{.E2E_REPORT_NAME | default "source-cluster"}}.json \
           ./test/e2e/
@@ -1075,15 +1080,19 @@ tasks:
       - '{{.CS}}/flux-setup.ready'
       - '{{.KCP_DIR}}/**/*'
       - 'hack/e2e/setup-kcp.sh'
+      - 'hack/e2e/setup-kcp-audit.sh'
     generates:
       - '{{.CS}}/kcp.ready'
     status:
       - test -f "{{.CS}}/kcp.ready"
-      - test -z "$(find "{{.KCP_DIR}}" hack/e2e/setup-kcp.sh -type f -newer "{{.CS}}/kcp.ready" -print -quit)"
+      - test -z "$(find "{{.KCP_DIR}}" hack/e2e/setup-kcp.sh hack/e2e/setup-kcp-audit.sh -type f -newer "{{.CS}}/kcp.ready" -print -quit)"
       - |
-        kubectl --context "{{.CTX}}" -n kcp get secret kcp-admin-kubeconfig >/dev/null 2>&1
+        kubectl --context "{{.CTX}}" -n kcp get secret kcp-admin-kubeconfig >/dev/null 2>&1 &&
+        kubectl --context "{{.CTX}}" -n kcp get secret kcp-flux-kubeconfig >/dev/null 2>&1
     cmds:
-      - CTX="{{.CTX}}" KCP_DIR="{{.KCP_DIR}}" KCP_WAIT_TIMEOUT="{{.KCP_WAIT_TIMEOUT}}" bash hack/e2e/setup-kcp.sh
+      - >-
+        CTX="{{.CTX}}" NAMESPACE="{{.NAMESPACE}}" KCP_DIR="{{.KCP_DIR}}" KCP_WAIT_TIMEOUT="{{.KCP_WAIT_TIMEOUT}}"
+        bash hack/e2e/setup-kcp.sh
       - touch "{{.CS}}/kcp.ready"
 
   _aggregated-api-ready:

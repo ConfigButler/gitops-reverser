@@ -9,34 +9,6 @@ import (
 	itypes "github.com/ConfigButler/gitops-reverser/internal/types"
 )
 
-func (w *BranchWorker) normalWritesAllowed(targetName, targetNamespace string) bool {
-	_, closed := w.renderFidelityClosed(targetName, targetNamespace)
-	return !closed
-}
-
-// renderFidelityClosed reports whether the render-fidelity gate closes a target's normal writes,
-// and the gate's status for the target when it does: the status says which scopes it waits for.
-func (w *BranchWorker) renderFidelityClosed(targetName, targetNamespace string) (RenderFidelityStatus, bool) {
-	if w.renderFidelityGate == nil || targetName == "" || targetNamespace == "" {
-		return RenderFidelityStatus{}, false
-	}
-	status := w.renderFidelityGate.Status(itypes.NewResourceReference(targetName, targetNamespace))
-	return status, status.State != RenderFidelityTrue
-}
-
-// collectionClosed reports whether the render-fidelity gate closes a live write of one collection
-// of a target, and the gate's status for the target: a live edit waits for its own collection, and
-// a divergence closes them all (RenderFidelityGate.ScopeStatus). The zero collection is judged on
-// the whole target.
-func (w *BranchWorker) collectionClosed(
-	target itypes.ResourceReference, collection itypes.CollectionKey,
-) (RenderFidelityStatus, bool) {
-	if w.renderFidelityGate == nil || target.Name == "" || target.Namespace == "" {
-		return RenderFidelityStatus{}, false
-	}
-	return w.renderFidelityGate.ScopeStatus(target, collection)
-}
-
 // PathRefusalReporter surfaces a refused write plan to the layer that owns GitTarget
 // status. A refusal is not a transient write fault: the acceptance gate or a write-boundary
 // precondition aborted the flush before any byte was written, nothing was committed, and only

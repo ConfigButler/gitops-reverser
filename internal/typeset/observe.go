@@ -30,24 +30,20 @@ type Entry struct {
 }
 
 // ObservationsFromEntries projects served entries into one Observation per top-level
-// type — the "Scan -> Observation" reduction. Subresources are folded into their
-// parent's record, never emitted as their own observation. catalogReady reports
+// type — the "Scan -> Observation" reduction. A subresource is never emitted as its
+// own observation, and nothing about it is recorded on its parent. catalogReady reports
 // whether the backing scan holds trusted data, feeding the trusted requirement's
 // catalog-unavailable distinction.
 func ObservationsFromEntries(entries []Entry, catalogReady bool) []Observation {
 	gvrsByGVK := distinctGVRsByGVK(entries)
 	gvksByGVR := distinctGVKsByGVR(entries)
-	scaleParents := subresourceParents(entries, "scale")
-	statusParents := subresourceParents(entries, "status")
 
 	out := make([]Observation, 0, len(entries))
 	for _, e := range entries {
 		if e.Subresource {
 			continue
 		}
-		out = append(out, observationFromEntry(
-			e, catalogReady, gvrsByGVK[e.GVK], gvksByGVR[e.GVR], scaleParents, statusParents,
-		))
+		out = append(out, observationFromEntry(e, catalogReady, gvrsByGVK[e.GVK], gvksByGVR[e.GVR]))
 	}
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].Identity.GVR.String() < out[j].Identity.GVR.String()
@@ -56,7 +52,7 @@ func ObservationsFromEntries(entries []Entry, catalogReady bool) []Observation {
 }
 
 // observationFromEntry builds one served type's observation from its entry plus the
-// cross-entry facts (identity uniqueness in both directions, parent subresources).
+// cross-entry facts (identity uniqueness in both directions).
 // servingGVRs are the distinct resources serving this kind; servingGVKs are the
 // distinct kinds this resource resolves to — a closed bijection requires both to be 1.
 func observationFromEntry(
@@ -64,7 +60,6 @@ func observationFromEntry(
 	catalogReady bool,
 	servingGVRs []schema.GroupVersionResource,
 	servingGVKs []schema.GroupVersionKind,
-	scaleParents, statusParents map[schema.GroupVersionResource]struct{},
 ) Observation {
 	gvkUnique := len(servingGVRs) == 1
 	gvrUnique := len(servingGVKs) == 1
@@ -73,7 +68,6 @@ func observationFromEntry(
 		Origin:            classifyOrigin(e.GVR.Group),
 		Preferred:         e.Preferred,
 		Verbs:             append([]string(nil), e.Verbs...),
-		Subresources:      subresourcesFor(e.GVR, scaleParents, statusParents),
 		Served:            true,
 		Trusted:           !e.Degraded,
 		CatalogReady:      catalogReady,
@@ -133,53 +127,6 @@ func distinctByKey[K, V comparable](entries []Entry, pair func(Entry) (K, V)) ma
 		}
 	}
 	return out
-}
-
-// subresourceParents returns the set of parent GVRs that expose the named
-// subresource (e.g. "scale"), so a parent type can fold its subresource facts in.
-func subresourceParents(entries []Entry, name string) map[schema.GroupVersionResource]struct{} {
-	out := map[schema.GroupVersionResource]struct{}{}
-	for _, e := range entries {
-		parent, sub, ok := splitSubresource(e.GVR.Resource)
-		if !ok || sub != name {
-			continue
-		}
-		out[schema.GroupVersionResource{Group: e.GVR.Group, Version: e.GVR.Version, Resource: parent}] = struct{}{}
-	}
-	return out
-}
-
-// subresourcesFor folds a parent's /scale and /status facts into its record. Scale is
-// enabled when the parent exposes a /scale subresource; its write binding comes from
-// the built-in scale registry, and is left unusable for a CRD or aggregated parent
-// whose replica path is not yet enriched (the scale requirement then refuses it rather
-// than guessing .spec.replicas).
-func subresourcesFor(
-	gvr schema.GroupVersionResource,
-	scaleParents, statusParents map[schema.GroupVersionResource]struct{},
-) Subresources {
-	var subs Subresources
-	if _, ok := statusParents[gvr]; ok {
-		subs.Status = StatusFact{Enabled: true}
-	}
-	if _, ok := scaleParents[gvr]; ok {
-		if binding, known := BuiltinScale(gvr.Group, gvr.Resource); known {
-			subs.Scale = binding
-		} else {
-			subs.Scale = ScaleBinding{Enabled: true, Source: "unknown", Usable: false}
-		}
-	}
-	return subs
-}
-
-// splitSubresource splits "deployments/scale" into ("deployments", "scale", true). A
-// name without a slash is a top-level resource and reports false.
-func splitSubresource(resource string) (string, string, bool) {
-	idx := strings.IndexByte(resource, '/')
-	if idx < 0 {
-		return "", "", false
-	}
-	return resource[:idx], resource[idx+1:], true
 }
 
 func scopeFor(namespaced bool) Scope {
