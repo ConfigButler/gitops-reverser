@@ -1,0 +1,576 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package directapply
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/ConfigButler/gitops-reverser/internal/directapply/judge"
+	"github.com/ConfigButler/gitops-reverser/internal/directapply/protocol"
+)
+
+// The spike's scenarios: an applier and the operator's judge over HTTP, against a real API server,
+// with the failures the plan names injected. Each asks one question: is every version judged the
+// way it was written, and when it cannot be, does it fail toward not mirroring?
+
+func (fx *fixture) live(kind, name string) *unstructured.Unstructured {
+	fx.t.Helper()
+	gvk := schema.GroupVersionKind{Version: "v1", Kind: kind}
+	if kind == "Deployment" {
+		gvk = schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: kind}
+	}
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(gvk)
+	require.NoError(fx.t, fx.env.client.Get(context.Background(), client.ObjectKey{Namespace: fx.ns, Name: name}, u))
+	return u
+}
+
+// edit changes a ConfigMap the way kubectl edit does: an Update under a manager of its own.
+func (fx *fixture) edit(name string, change func(cm *unstructured.Unstructured)) string {
+	fx.t.Helper()
+	cm := fx.live("ConfigMap", name)
+	change(cm)
+	require.NoError(fx.t, fx.env.client.Update(context.Background(), cm, client.FieldOwner("kubectl-edit")))
+	return cm.GetResourceVersion()
+}
+
+// setColor changes the field the folder sets on the settings ConfigMap.
+func setColor(value string) func(*unstructured.Unstructured) {
+	return func(cm *unstructured.Unstructured) {
+		_ = unstructured.SetNestedField(cm.Object, value, "data", "color")
+	}
+}
+
+// touch adds a label the folder does not set.
+func touch(value string) func(*unstructured.Unstructured) {
+	return func(cm *unstructured.Unstructured) {
+		labels := cm.GetLabels()
+		if labels == nil {
+			labels = map[string]string{}
+		}
+		labels["touched"] = value
+		cm.SetLabels(labels)
+	}
+}
+
+// greenFolder is webFolder with the settings ConfigMap changed to green: the commit that follows.
+func greenFolder(ns string, replicas int, flags ...string) map[string]string {
+	files := webFolder(ns, replicas, flags...)
+	files["apps/web/settings.yaml"] = strings.Replace(files["apps/web/settings.yaml"], "blue", "green", 1)
+	return files
+}
+
+func TestScenario_TheAppliersWritesAreNotMirroredAndAnEditIs(t *testing.T) {
+	fx := newFixture(t, "s-applier-and-edit", true)
+	o := newOperatorSide(t, fx)
+
+	out := o.apply(fx, webFolder(fx.ns, 1, "alpha"))
+	require.Equal(t, protocol.PhaseSucceeded, out.Phase, out.Reason)
+	require.Empty(t, out.Undecided)
+	for _, name := range []string{"settings", "flag-alpha"} {
+		v := o.verdict(name, fx.live("ConfigMap", name).GetResourceVersion())
+		require.Equal(t, judge.AuthorApplier, v.Author)
+		require.Equal(t, judge.RuleInSet, v.Rule)
+	}
+	v := o.verdict("web", fx.live("Deployment", "web").GetResourceVersion())
+	require.Equal(t, judge.AuthorApplier, v.Author)
+
+	rv := fx.edit("settings", setColor("red"))
+	v = o.verdict("settings", rv)
+	require.Equal(t, judge.AuthorEdit, v.Author)
+	require.Equal(t, judge.RuleNotInSet, v.Rule)
+}
+
+// An edit lands after the dry run read the object and before the apply: the precondition makes the
+// apply a conflict, the applier reads again and applies at the new version. The edit is an edit;
+// the apply after it is the applier's.
+func TestScenario_AnEditBetweenTheReadAndTheWriteStaysAnEdit(t *testing.T) {
+	fx := newFixture(t, "s-edit-before-write", true)
+	o := newOperatorSide(t, fx)
+	require.Equal(t, protocol.PhaseSucceeded, o.apply(fx, webFolder(fx.ns, 1)).Phase)
+
+	var editVersion string
+	fx.applier.fault = func(stage string) error {
+		if stage == "plan-stored" && editVersion == "" {
+			editVersion = fx.edit("settings", touch("by-hand"))
+		}
+		return nil
+	}
+	out := o.apply(fx, greenFolder(fx.ns, 1))
+	require.Equal(t, protocol.PhaseSucceeded, out.Phase, out.Reason)
+
+	live := fx.live("ConfigMap", "settings")
+	require.Equal(t, "by-hand", live.GetLabels()["touched"], "the apply keeps the edit's label")
+	verdicts := o.verdictsFor("settings", 3)
+	require.Equal(t, editVersion, verdicts[1].Version)
+	require.Equal(t, judge.AuthorEdit, verdicts[1].Author, o.describe())
+	require.Equal(t, live.GetResourceVersion(), verdicts[2].Version)
+	require.Equal(t, judge.AuthorApplier, verdicts[2].Author, o.describe())
+}
+
+// The API server stores the write and the answer is lost. The applier reads the object again, finds
+// it moved, and reports the object unknown; the run fails. The operator reads the object and the
+// content rule decides: the version carries what the dry run expected, so it is the applier's.
+func TestScenario_AWriteWhoseAnswerIsLostIsDecidedByItsContent(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, object string
+		next               map[string]string
+	}{
+		{name: "a ConfigMap", kind: "ConfigMap", object: "settings"},
+		// The API server defaults fields of a Deployment the folder never sets: the content rule
+		// compares the dry run's values, defaults included, never the folder's.
+		{name: "a Deployment, defaulted by the API server", kind: "Deployment", object: "web"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newFixture(t, "s-lost-"+strings.ToLower(tc.kind), true)
+			f := &faults{}
+			fx.withFaults(f)
+			o := newOperatorSide(t, fx)
+			require.Equal(t, protocol.PhaseSucceeded, o.apply(fx, webFolder(fx.ns, 1)).Phase)
+
+			resource := "configmaps"
+			if tc.kind == "Deployment" {
+				resource = "deployments"
+			}
+			f.add(resource, tc.object, landsWithoutAnswer(nil))
+			out := o.apply(fx, greenFolder(fx.ns, 3))
+			require.Equal(t, protocol.PhaseFailed, out.Phase, "a write with no answer fails the run")
+			require.Empty(t, out.Undecided)
+
+			v := o.verdict(tc.object, fx.live(tc.kind, tc.object).GetResourceVersion())
+			require.Equal(t, judge.AuthorApplier, v.Author, o.describe())
+			require.Equal(t, judge.RuleContentMatch, v.Rule)
+			require.Empty(t, o.edits(), o.describe())
+		})
+	}
+}
+
+// The answer is lost, and someone writes the object right after the lost write landed. The content
+// rule takes the first version carrying the expected values as the applier's, and the edit after
+// it as an edit, whether the edit changes a field the folder sets or one it does not.
+func TestScenario_AnEditRightAfterALostWriteIsStillAnEdit(t *testing.T) {
+	for _, tc := range []struct {
+		name, namespace string
+		change          func(*unstructured.Unstructured)
+	}{
+		{name: "a field the folder sets", namespace: "s-lost-then-edit-set", change: setColor("red")},
+		{name: "a field the folder does not set", namespace: "s-lost-then-edit-other",
+			change: touch("by-hand")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newFixture(t, tc.namespace, true)
+			f := &faults{}
+			fx.withFaults(f)
+			o := newOperatorSide(t, fx)
+			require.Equal(t, protocol.PhaseSucceeded, o.apply(fx, webFolder(fx.ns, 1)).Phase)
+
+			var editVersion string
+			f.add("configmaps", "settings", landsWithoutAnswer(func() {
+				editVersion = fx.edit("settings", tc.change)
+			}))
+			out := o.apply(fx, greenFolder(fx.ns, 1))
+			require.Equal(t, protocol.PhaseFailed, out.Phase)
+
+			verdicts := o.verdictsFor("settings", 3)
+			require.Equal(t, judge.AuthorApplier, verdicts[1].Author, o.describe())
+			require.Equal(t, judge.RuleContentMatch, verdicts[1].Rule)
+			require.Equal(t, editVersion, verdicts[2].Version)
+			require.Equal(t, judge.AuthorEdit, verdicts[2].Author, o.describe())
+			require.Equal(t, judge.RuleContentLater, verdicts[2].Rule)
+		})
+	}
+}
+
+// The write never reaches the API server, and someone else's lands in its place. The applier reads
+// the object, finds it moved, and cannot tell whose write it was: unknown. The content rule
+// decides: the version lacks the commit's values, so it is an edit.
+func TestScenario_SomeoneElsesWriteInPlaceOfALostOneIsAnEdit(t *testing.T) {
+	fx := newFixture(t, "s-other-write-lands", true)
+	f := &faults{}
+	fx.withFaults(f)
+	o := newOperatorSide(t, fx)
+	require.Equal(t, protocol.PhaseSucceeded, o.apply(fx, webFolder(fx.ns, 1)).Phase)
+
+	var editVersion string
+	f.add("configmaps", "settings", neverLeavesWhile(func() {
+		editVersion = fx.edit("settings", touch("by-hand"))
+	}))
+	out := o.apply(fx, greenFolder(fx.ns, 1))
+	require.Equal(t, protocol.PhaseFailed, out.Phase)
+	v := o.verdict("settings", editVersion)
+	require.Equal(t, judge.AuthorEdit, v.Author, o.describe())
+	require.Equal(t, judge.RuleContentDiffers, v.Rule)
+}
+
+// The limit the plan accepts: the applier's write never lands, and someone else's lands in its
+// place carrying exactly the commit's values. The content rule cannot tell the two apart and takes
+// the edit for the applier's write. Only the edit's changes to fields the folder does not set are
+// missed (here a label), until the object's next mirror; a pending Repair is kept either way.
+func TestScenario_TheLimit_AnEditThatSetsExactlyTheCommitsValuesIsTakenForTheApplier(t *testing.T) {
+	fx := newFixture(t, "s-content-limit", true)
+	f := &faults{}
+	fx.withFaults(f)
+	o := newOperatorSide(t, fx)
+	require.Equal(t, protocol.PhaseSucceeded, o.apply(fx, webFolder(fx.ns, 1)).Phase)
+
+	var editVersion string
+	f.add("configmaps", "settings", neverLeavesWhile(func() {
+		editVersion = fx.edit("settings", func(cm *unstructured.Unstructured) {
+			setColor("green")(cm)
+			touch("by-hand")(cm)
+		})
+	}))
+	out := o.apply(fx, greenFolder(fx.ns, 1))
+	require.Equal(t, protocol.PhaseFailed, out.Phase)
+	v := o.verdict("settings", editVersion)
+	require.Equal(t, judge.AuthorApplier, v.Author, "the accepted limit: %s", o.describe())
+	require.Equal(t, judge.RuleContentMatch, v.Rule)
+}
+
+// The write fails before it reaches the API server. The applier reads the object, finds it where
+// it was, and sends the write again: nothing is unknown.
+func TestScenario_AWriteThatNeverLeftIsSentAgain(t *testing.T) {
+	fx := newFixture(t, "s-never-left", true)
+	f := &faults{}
+	fx.withFaults(f)
+	o := newOperatorSide(t, fx)
+	require.Equal(t, protocol.PhaseSucceeded, o.apply(fx, webFolder(fx.ns, 1)).Phase)
+
+	f.add("configmaps", "settings", neverLeaves)
+	out := o.apply(fx, greenFolder(fx.ns, 1))
+	require.Equal(t, protocol.PhaseSucceeded, out.Phase, out.Reason)
+	v := o.verdict("settings", fx.live("ConfigMap", "settings").GetResourceVersion())
+	require.Equal(t, judge.RuleInSet, v.Rule)
+}
+
+// One write is refused in the middle of a folder. The run fails, the writes before it are
+// reported, nothing is pruned, and the inventory still lists what the folder dropped.
+func TestScenario_APartialFailurePrunesNothing(t *testing.T) {
+	fx := newFixture(t, "s-partial", true)
+	f := &faults{}
+	fx.withFaults(f)
+	o := newOperatorSide(t, fx)
+	require.Equal(t, protocol.PhaseSucceeded, o.apply(fx, webFolder(fx.ns, 1, "alpha")).Phase)
+
+	f.add("deployments", "web", refusedWith(403, metav1.StatusReasonForbidden))
+	out := o.apply(fx, greenFolder(fx.ns, 2, "beta"))
+	require.Equal(t, protocol.PhaseFailed, out.Phase)
+
+	require.Equal(
+		t,
+		judge.AuthorApplier,
+		o.verdict("settings", fx.live("ConfigMap", "settings").GetResourceVersion()).Author,
+	)
+	fx.live("ConfigMap", "flag-alpha") // not pruned
+	st, err := fx.store.Load(context.Background())
+	require.NoError(t, err)
+	names := map[string]bool{}
+	for _, e := range st.Inventory {
+		names[e.Name] = true
+	}
+	require.True(t, names["flag-alpha"], "the superset keeps what the folder dropped: %+v", st.Inventory)
+	require.True(t, names["flag-beta"])
+	require.Empty(t, o.edits(), o.describe())
+}
+
+// cutAfterFirstLine breaks every apply report after its first line, the way a dropped connection
+// does, while the applier carries on.
+func cutAfterFirstLine(rt http.RoundTripper) http.RoundTripper {
+	return roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		resp, err := rt.RoundTrip(req)
+		if err != nil || req.Method != http.MethodPost {
+			return resp, err
+		}
+		resp.Body = &cutBody{r: bufio.NewReader(resp.Body), c: resp.Body}
+		return resp, nil
+	})
+}
+
+type cutBody struct {
+	r    *bufio.Reader
+	c    io.Closer
+	done bool
+}
+
+func (b *cutBody) Read(p []byte) (int, error) {
+	if b.done {
+		_ = b.c.Close()
+		return 0, errConnectionReset
+	}
+	line, err := b.r.ReadBytes('\n')
+	b.done = true
+	return copy(p, line), err
+}
+
+func (b *cutBody) Close() error { return b.c.Close() }
+
+// The report breaks off after its first line while the applier carries on. The operator asks where
+// the run stands, waits for it to end, and takes its record: every write is decided from it.
+func TestScenario_AReportCutWhileTheApplierCarriesOnIsReadFromItsRecord(t *testing.T) {
+	fx := newFixture(t, "s-report-cut", true)
+	o := newOperatorSide(t, fx)
+	o.dispatcher.HTTP = &http.Client{Transport: cutAfterFirstLine(http.DefaultTransport)}
+
+	out := o.apply(fx, webFolder(fx.ns, 1, "alpha"))
+	require.True(t, out.Broken)
+	require.Equal(t, protocol.PhaseSucceeded, out.Phase, out.Reason)
+	require.Empty(t, out.Undecided)
+	for _, name := range []string{"settings", "flag-alpha"} {
+		v := o.verdict(name, fx.live("ConfigMap", name).GetResourceVersion())
+		require.Equal(t, judge.RuleInSet, v.Rule, o.describe())
+	}
+	require.Equal(t, judge.RuleInSet, o.verdict("web", fx.live("Deployment", "web").GetResourceVersion()).Rule)
+	require.Empty(t, o.edits(), o.describe())
+}
+
+// The applier dies right after a write lands and before its answer is sent, and starts again. Its
+// stored plan names every object it could have written; the operator decides the one it did write
+// by content, and the ones it did not are untouched.
+func TestScenario_TheApplierDiesAfterAWriteLandsAndIsDecidedFromItsStoredPlan(t *testing.T) {
+	fx := newFixture(t, "s-applier-dies", true)
+	o := newOperatorSide(t, fx)
+	require.Equal(t, protocol.PhaseSucceeded, o.apply(fx, webFolder(fx.ns, 1)).Phase)
+
+	var once sync.Once
+	fx.applier.fault = func(stage string) error {
+		if stage != "answered" {
+			return nil
+		}
+		var err error
+		once.Do(func() {
+			o.server.Swap(nil) // the process is gone
+			go func() {
+				time.Sleep(300 * time.Millisecond)
+				fx.restart(true)
+				o.server.Swap(fx.applier)
+			}()
+			err = errKilled
+		})
+		return err
+	}
+	out := o.apply(fx, greenFolder(fx.ns, 3))
+	require.True(t, out.Broken)
+	require.Equal(t, protocol.PhaseInterrupted, out.Phase, out.Reason)
+	require.Empty(t, out.Undecided)
+
+	d, err := fx.applier.Describe(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, protocol.PhaseInterrupted, d.Operation.Phase)
+
+	// Exactly one object was written: the first write of the stage. Its version is the applier's,
+	// by content; nothing is an edit.
+	settings, web := fx.live("ConfigMap", "settings"), fx.live("Deployment", "web")
+	written := 0
+	if settings.Object["data"].(map[string]any)["color"] == "green" {
+		written++
+		require.Equal(
+			t,
+			judge.RuleContentMatch,
+			o.verdict("settings", settings.GetResourceVersion()).Rule,
+			o.describe(),
+		)
+	}
+	if replicas, _, _ := unstructured.NestedInt64(web.Object, "spec", "replicas"); replicas == 3 {
+		written++
+		require.Equal(t, judge.RuleContentMatch, o.verdict("web", web.GetResourceVersion()).Rule, o.describe())
+	}
+	require.Equal(t, 1, written)
+	require.Empty(t, o.edits(), o.describe())
+	require.False(t, o.judge.Holding())
+}
+
+// The watch lags the report: every write's answer is in before its event. The set keeps each
+// answer until its event arrives.
+func TestScenario_TheWatchLaggingTheReportChangesNoVerdict(t *testing.T) {
+	fx := newFixture(t, "s-watch-lags", true)
+	o := newOperatorSide(t, fx)
+	o.holdWatch()
+	out := o.apply(fx, webFolder(fx.ns, 1, "alpha"))
+	require.Equal(t, protocol.PhaseSucceeded, out.Phase)
+	o.deliverLate()
+	for _, name := range []string{"settings", "flag-alpha"} {
+		require.Equal(t, judge.RuleInSet, o.verdict(name, fx.live("ConfigMap", name).GetResourceVersion()).Rule)
+	}
+	require.Empty(t, o.edits(), o.describe())
+}
+
+// Both processes died before any write of the next commit, and someone edited an object the commit
+// changes while they were down. The recovery applies without force: the edited field is another
+// manager's now, so it is left as the edit made it, and the rest of the commit is applied.
+func TestScenario_RecoveryWithoutForceKeepsAnEditMadeWhileBothWereDown(t *testing.T) {
+	fx := newFixture(t, "s-recover", true)
+	require.Equal(t, protocol.PhaseSucceeded, endOf(t, fx.run(protocol.ModeApply, webFolder(fx.ns, 1))).Phase)
+
+	fx.applier.fault = func(stage string) error {
+		if stage == "plan-stored" {
+			return errKilled
+		}
+		return nil
+	}
+	_, err := fx.applier.Run(context.Background(), fx.request(protocol.ModeApply, greenFolder(fx.ns, 2)),
+		func(protocol.Event) {})
+	require.ErrorIs(t, err, errKilled)
+
+	fx.edit("settings", setColor("red")) // while both are down
+	fx.restart(true)
+	d, err := fx.applier.Describe(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, protocol.PhaseInterrupted, d.Operation.Phase)
+
+	events := fx.run(protocol.ModeRecover, greenFolder(fx.ns, 2))
+	require.Equal(t, protocol.PhaseSucceeded, endOf(t, events).Phase, "%+v", events)
+	require.Equal(t, "red", fx.live("ConfigMap", "settings").Object["data"].(map[string]any)["color"],
+		"the edit made while both were down is kept")
+	replicas, _, _ := unstructured.NestedInt64(fx.live("Deployment", "web").Object, "spec", "replicas")
+	require.EqualValues(t, 2, replicas, "the rest of the commit is applied")
+}
+
+func TestScenario_PruneDeletesOnlyWhatItApplied(t *testing.T) {
+	ctx := context.Background()
+	t.Run("an object recreated under the same name is not deleted", func(t *testing.T) {
+		fx := newFixture(t, "s-prune-recreated", true)
+		require.Equal(
+			t,
+			protocol.PhaseSucceeded,
+			endOf(t, fx.run(protocol.ModeApply, webFolder(fx.ns, 1, "alpha"))).Phase,
+		)
+		old := fx.live("ConfigMap", "flag-alpha")
+		require.NoError(t, fx.env.client.Delete(ctx, old))
+		fresh := configMap(fx.ns, "flag-alpha", map[string]any{"mine": "yes"})
+		require.NoError(t, fx.env.client.Create(ctx, fresh))
+
+		events := fx.run(protocol.ModeApply, webFolder(fx.ns, 1))
+		require.Equal(t, protocol.PhaseSucceeded, endOf(t, events).Phase)
+		require.Empty(t, ofType(events, protocol.EventDelete))
+		require.Equal(t, string(fresh.GetUID()), string(fx.live("ConfigMap", "flag-alpha").GetUID()))
+	})
+	t.Run("an object annotated prune disabled is not deleted", func(t *testing.T) {
+		fx := newFixture(t, "s-prune-annotated", true)
+		require.Equal(
+			t,
+			protocol.PhaseSucceeded,
+			endOf(t, fx.run(protocol.ModeApply, webFolder(fx.ns, 1, "alpha"))).Phase,
+		)
+		fx.edit("flag-alpha", func(cm *unstructured.Unstructured) {
+			cm.SetAnnotations(map[string]string{PruneDisabledAnnotation: "disabled"})
+		})
+		events := fx.run(protocol.ModeApply, webFolder(fx.ns, 1))
+		require.Empty(t, ofType(events, protocol.EventDelete))
+		fx.live("ConfigMap", "flag-alpha")
+		st, err := fx.store.Load(ctx)
+		require.NoError(t, err)
+		for _, e := range st.Inventory {
+			require.NotEqual(t, "flag-alpha", e.Name, "dropped from the inventory")
+		}
+	})
+	t.Run("an emptied folder prunes nothing", func(t *testing.T) {
+		fx := newFixture(t, "s-prune-empty", true)
+		require.Equal(
+			t,
+			protocol.PhaseSucceeded,
+			endOf(t, fx.run(protocol.ModeApply, webFolder(fx.ns, 1, "alpha"))).Phase,
+		)
+		events := fx.run(protocol.ModeApply, map[string]string{
+			"apps/web/kustomization.yaml": "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources: []\n",
+		})
+		require.Equal(t, protocol.PhaseSucceeded, endOf(t, events).Phase)
+		require.Empty(t, ofType(events, protocol.EventDelete))
+		fx.live("ConfigMap", "flag-alpha")
+	})
+	t.Run("a Namespace that leaves the folder is left behind", func(t *testing.T) {
+		// kustomize's namespace: renames a Namespace object of the build to that namespace, so the
+		// folder's Namespace is the fixture's own, which holds every object of the test: the case
+		// prune must never delete.
+		fx := newFixture(t, "s-prune-namespace", true)
+		files := webFolder(fx.ns, 1)
+		files["apps/web/kustomization.yaml"] += "  - namespace.yaml\n"
+		files["apps/web/namespace.yaml"] = "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: renamed-by-kustomize\n"
+		require.Equal(t, protocol.PhaseSucceeded, endOf(t, fx.run(protocol.ModeApply, files)).Phase)
+		events := fx.run(protocol.ModeApply, webFolder(fx.ns, 1))
+		require.Empty(t, ofType(events, protocol.EventDelete))
+		skipped := false
+		for _, ev := range ofType(events, protocol.EventPlan) {
+			if ev.Action == protocol.ActionSkip && ev.Object != nil && ev.Object.Kind == "Namespace" {
+				skipped = ev.Object.Name == fx.ns
+			}
+		}
+		require.True(t, skipped, "%+v", events)
+		ns := &unstructured.Unstructured{}
+		ns.SetGroupVersionKind(schema.GroupVersionKind{Version: "v1", Kind: "Namespace"})
+		require.NoError(t, fx.env.client.Get(ctx, client.ObjectKey{Name: fx.ns}, ns))
+		require.Nil(t, ns.GetDeletionTimestamp())
+	})
+	t.Run("a delete whose object changed after the check is refused and checked again", func(t *testing.T) {
+		fx := newFixture(t, "s-prune-precondition", true)
+		require.Equal(
+			t,
+			protocol.PhaseSucceeded,
+			endOf(t, fx.run(protocol.ModeApply, webFolder(fx.ns, 1, "alpha"))).Phase,
+		)
+		changed := false
+		fx.applier.fault = func(stage string) error {
+			if stage == "plan-stored" && !changed {
+				changed = true
+				fx.edit("flag-alpha", touch("between-check-and-delete"))
+			}
+			return nil
+		}
+		events := fx.run(protocol.ModeApply, webFolder(fx.ns, 1))
+		require.Equal(t, protocol.PhaseSucceeded, endOf(t, events).Phase, "%+v", events)
+		deletes := ofType(events, protocol.EventDelete)
+		require.Len(t, deletes, 1)
+		plans := 0
+		for _, ev := range ofType(events, protocol.EventPlan) {
+			if ev.Action == protocol.ActionPrune {
+				plans++
+			}
+		}
+		require.Equal(t, 2, plans, "the first delete is refused by its precondition, and the object checked again")
+		err := fx.env.client.Get(
+			ctx,
+			client.ObjectKey{Namespace: fx.ns, Name: "flag-alpha"},
+			fx.live("ConfigMap", "settings"),
+		)
+		require.True(t, apierrors.IsNotFound(err))
+	})
+}
+
+// A Secret's values never reach the report: its expected values are hashes, and the content rule
+// still decides by them.
+func TestScenario_ASecretsValuesNeverReachTheReport(t *testing.T) {
+	fx := newFixture(t, "s-secret", true)
+	files := webFolder(fx.ns, 1)
+	files["apps/web/kustomization.yaml"] += "  - secret.yaml\n"
+	files["apps/web/secret.yaml"] = "apiVersion: v1\nkind: Secret\nmetadata:\n  name: db\nstringData:\n  motto: marker-hidden-value\n"
+	events := fx.run(protocol.ModeApply, files)
+	require.Equal(t, protocol.PhaseSucceeded, endOf(t, events).Phase)
+	raw, err := json.Marshal(events)
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "marker-hidden-value")
+	require.NotContains(t, string(raw), "bWFya2VyLXMzY3IzdC12YWx1ZQ", "nor its base64")
+
+	secret := &unstructured.Unstructured{}
+	secret.SetGroupVersionKind(schema.GroupVersionKind{Version: "v1", Kind: "Secret"})
+	require.NoError(t, fx.env.client.Get(context.Background(), client.ObjectKey{Namespace: fx.ns, Name: "db"}, secret))
+	for _, p := range ofType(events, protocol.EventPlan) {
+		if p.Object.Kind == "Secret" {
+			require.True(t, strings.HasPrefix(p.Expect["/data/motto"], "sha256:"), "%v", p.Expect)
+			require.True(t, protocol.Matches(secret, p.Expect), "the live Secret carries the expected hashes")
+		}
+	}
+}

@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package judge
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/watch"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	"github.com/ConfigButler/gitops-reverser/internal/directapply/protocol"
+)
+
+// fakeApplier answers the protocol the way a test scripts it.
+type fakeApplier struct {
+	apply    func(w http.ResponseWriter)
+	describe func(w http.ResponseWriter)
+	run      func(w http.ResponseWriter)
+}
+
+func (f *fakeApplier) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	switch {
+	case r.Method == http.MethodPost && r.URL.Path == "/apply":
+		f.apply(w)
+	case r.Method == http.MethodGet && r.URL.Path == "/":
+		f.describe(w)
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/runs/"):
+		f.run(w)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func lines(events ...protocol.Event) func(w http.ResponseWriter) {
+	return func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", protocol.ContentType)
+		ew := protocol.NewEventWriter(w)
+		for _, ev := range events {
+			_ = ew.Write(ev)
+		}
+	}
+}
+
+func answer(v any) func(w http.ResponseWriter) {
+	return func(w http.ResponseWriter) {
+		_ = json.NewEncoder(w).Encode(v)
+	}
+}
+
+func unavailable(w http.ResponseWriter) {
+	http.Error(w, "down", http.StatusServiceUnavailable)
+}
+
+type harness struct {
+	t          *testing.T
+	recorded   *recorded
+	judge      *Judge
+	dispatcher *Dispatcher
+}
+
+func newHarness(t *testing.T, applier *fakeApplier, live ...*unstructured.Unstructured) *harness {
+	t.Helper()
+	srv := httptest.NewServer(applier)
+	t.Cleanup(srv.Close)
+	r := &recorded{}
+	j := New(r.add)
+	builder := fake.NewClientBuilder()
+	for _, obj := range live {
+		builder = builder.WithObjects(obj)
+	}
+	return &harness{t: t, recorded: r, judge: j, dispatcher: &Dispatcher{
+		URL: srv.URL, Judge: j, Reader: builder.Build(), RecoverWithin: 300 * time.Millisecond,
+		Poll: 20 * time.Millisecond,
+	}}
+}
+
+func request() protocol.Request {
+	return protocol.Request{Protocol: protocol.Version, ID: "run-1", Commit: "c1", Mode: protocol.ModeApply}
+}
+
+func (h *harness) apply() Outcome {
+	h.t.Helper()
+	out, err := h.dispatcher.Apply(context.Background(), request(), []protocol.ObjectRef{settings})
+	require.NoError(h.t, err)
+	return out
+}
+
+func TestDispatcher_AWholeReportIsJudgedAsItArrives(t *testing.T) {
+	h := newHarness(t, &fakeApplier{apply: lines(planGreen(), written(), end)})
+	out := h.apply()
+	require.Equal(t, protocol.PhaseSucceeded, out.Phase)
+	require.False(t, out.Broken)
+	h.judge.Observe(watch.Modified, version("11", "green"))
+	v, _ := h.recorded.of("11")
+	require.Equal(t, AuthorApplier, v.Author)
+}
+
+func TestDispatcher_ARefusedRequestEndsTheAttempt(t *testing.T) {
+	h := newHarness(t, &fakeApplier{apply: func(w http.ResponseWriter) { http.NotFound(w, nil) }})
+	out := h.apply()
+	require.Equal(t, protocol.PhaseFailed, out.Phase)
+	require.Contains(t, out.Reason, "404")
+	require.False(t, h.judge.Holding(), "nothing was written, so nothing is held")
+}
+
+// The report breaks off and describe has no record of the request: no run started, so nothing of
+// it was written.
+func TestDispatcher_ABrokenReportOfARunThatNeverStartedReleasesEverything(t *testing.T) {
+	h := newHarness(t, &fakeApplier{
+		apply:    lines(),
+		describe: answer(protocol.Describe{Protocol: protocol.Version}),
+	})
+	out := h.apply()
+	require.True(t, out.Broken)
+	require.Equal(t, protocol.PhaseFailed, out.Phase)
+	require.False(t, h.judge.Holding())
+}
+
+// The report breaks off, the applier carries on, and its record arrives when the run ends.
+func TestDispatcher_ABrokenReportIsReadFromTheRunsRecord(t *testing.T) {
+	var asks atomic.Int32
+	h := newHarness(t, &fakeApplier{
+		apply: lines(planGreen()),
+		describe: func(w http.ResponseWriter) {
+			phase := protocol.PhaseRunning
+			if asks.Add(1) > 2 {
+				phase = protocol.PhaseSucceeded
+			}
+			answer(protocol.Describe{Operation: &protocol.Operation{ID: "run-1", Phase: phase}})(w)
+		},
+		run: answer(protocol.Run{
+			Operation: protocol.Operation{ID: "run-1", Phase: protocol.PhaseSucceeded},
+			Events:    []protocol.Event{planGreen(), written(), end},
+		}),
+	})
+	out := h.apply()
+	require.True(t, out.Broken)
+	require.Equal(t, protocol.PhaseSucceeded, out.Phase)
+	require.Empty(t, out.Undecided)
+	h.judge.Observe(watch.Modified, version("11", "green"))
+	v, _ := h.recorded.of("11")
+	require.Equal(t, RuleInSet, v.Rule)
+}
+
+// The report breaks off and the applier never answers again. The dispatcher reads what is still
+// held and lets the content rule decide it once the watch delivers what it read.
+func TestDispatcher_AnApplierThatNeverAnswersAgainIsDecidedByContent(t *testing.T) {
+	live := version("11", "green")
+	var delivered atomic.Bool
+	fa := &fakeApplier{apply: lines(planGreen())}
+	h := newHarness(t, fa, live)
+	fa.describe = func(w http.ResponseWriter) {
+		if !delivered.Swap(true) {
+			h.judge.Observe(watch.Modified, live) // the watch delivers the write while the applier is down
+		}
+		unavailable(w)
+	}
+	out := h.apply()
+	require.True(t, out.Broken)
+	require.Equal(t, protocol.PhaseInterrupted, out.Phase)
+	require.Contains(t, out.Reason, "did not answer")
+	require.Empty(t, out.Undecided)
+	v, _ := h.recorded.of("11")
+	require.Equal(t, RuleContentMatch, v.Rule)
+}
+
+// An object the dispatcher cannot read stays held, and is reported undecided: never mirrored by
+// default.
+func TestDispatcher_AnObjectThatCannotBeReadStaysUndecided(t *testing.T) {
+	h := newHarness(t, &fakeApplier{apply: lines(planGreen()), describe: unavailable})
+	h.dispatcher.Reader = fake.NewClientBuilder().WithInterceptorFuncs(failingGets()).Build()
+	out := h.apply()
+	require.Equal(t, []protocol.ObjectRef{settings}, out.Undecided)
+	require.True(t, h.judge.Holding())
+}
+
+func failingGets() interceptor.Funcs {
+	return interceptor.Funcs{Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object,
+		...client.GetOption) error {
+		return errors.New("the API server is unreachable")
+	}}
+}

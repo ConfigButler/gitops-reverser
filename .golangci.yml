@@ -158,6 +158,29 @@ linters:
           deny:
             - pkg: log$
               desc: Use log/slog instead, see https://go.dev/blog/slog
+        # The direct applier stays separable from the operator (docs/future/direct-applier-plan.md,
+        # "Where the code lives"): it holds cluster write access and keys, the operator holds Git
+        # credentials, and moving it to a repository of its own should be a copy, not a refactor.
+        "direct applier keeps out of the operator":
+          files:
+            - "**/internal/directapply/**"
+            - "!$test"
+          deny:
+            - pkg: github.com/ConfigButler/gitops-reverser/internal/git$
+              desc: The applier never holds the Git write path; it builds from the request's files
+            - pkg: github.com/ConfigButler/gitops-reverser/internal/watch
+              desc: The applier reads nothing of the operator's
+            - pkg: github.com/ConfigButler/gitops-reverser/internal/controller
+              desc: The applier reads nothing of the operator's
+            - pkg: github.com/ConfigButler/gitops-reverser/internal/applier
+              desc: The Flux and Argo CD claims are the operator's
+        "the operator speaks to the applier only through the protocol":
+          files:
+            - "$all"
+            - "!**/internal/directapply/*.go"
+          deny:
+            - pkg: github.com/ConfigButler/gitops-reverser/internal/directapply$
+              desc: Only the protocol (internal/directapply/protocol) and the judge cross to the operator
 
     embeddedstructfieldcheck:
       # Checks that sync.Mutex and sync.RWMutex are not used as embedded fields.

@@ -1,0 +1,408 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package directapply
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"sync"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/ConfigButler/gitops-reverser/internal/directapply/protocol"
+)
+
+// recorder is the client fluxcd/pkg/ssa applies through. ssa applies a deep copy of each object and
+// hands back only an action per object, so the API server's answers are taken here, one layer down:
+//
+//   - every Get remembers the version read, so the next write can be sent at it;
+//   - every dry run sends a plan event, with the values the write is expected to leave;
+//   - every write carries the version read as a precondition, and its answer becomes a write event.
+//
+// A write that lands is then the first version after the one read, and its (uid, resourceVersion)
+// is exactly the applier's. A write whose answer is lost is resolved by reading again, and becomes
+// an unknown event when that cannot tell.
+//
+// Create, Update, Delete and Apply are refused: ssa uses none of them for the options the applier
+// sets, and a write that went around the recorder could not be told from an edit. Writes to a
+// subresource go through SubResource, which ssa does not use either; it is not wrapped.
+type recorder struct {
+	client.Client
+
+	emit func(protocol.Event)
+	// force sends every write with ForceOwnership. False in recover mode: a field another manager
+	// owns is then a conflict, and the write drops it instead of overwriting the edit.
+	force bool
+	// retries bounds how often one write is sent again after a conflict or a lost answer.
+	retries int
+	// beforeWrite runs before every write: the run stores the plan announced so far there, so no
+	// write lands that the stored plan does not announce.
+	beforeWrite func() error
+	// answered runs after a write is answered and before its event is sent: a crash injected there
+	// lands the write and loses its answer, as a process dying at that moment does.
+	afterAnswer func() error
+
+	mu      sync.Mutex
+	objects map[objectKey]*objectState
+	// dropped lists, per object, the fields a recover-mode write left to another manager.
+	dropped map[objectKey][]string
+}
+
+type objectKey struct {
+	group, kind, namespace, name string
+}
+
+func keyOf(obj client.Object) objectKey {
+	gvk := obj.GetObjectKind().GroupVersionKind()
+	return objectKey{group: gvk.Group, kind: gvk.Kind, namespace: obj.GetNamespace(), name: obj.GetName()}
+}
+
+func refOf(obj client.Object) *protocol.ObjectRef {
+	gvk := obj.GetObjectKind().GroupVersionKind()
+	return &protocol.ObjectRef{
+		APIVersion: gvk.GroupVersion().String(), Kind: gvk.Kind,
+		Namespace: obj.GetNamespace(), Name: obj.GetName(),
+	}
+}
+
+type objectState struct {
+	// readVersion is the version the next write is sent at: the last read, the last dry run's or
+	// the last answer's. Empty when the object did not exist.
+	readVersion string
+	// uid is the object's uid as last read or answered; empty while it does not exist.
+	uid string
+	// live is the object as last read, for the plan's changed paths.
+	live *unstructured.Unstructured
+}
+
+// writeRetries bounds how often one write is sent again.
+const writeRetries = 3
+
+func newRecorder(inner client.Client, emit func(protocol.Event), force bool) *recorder {
+	return &recorder{
+		Client: inner, emit: emit, force: force, retries: writeRetries,
+		objects: map[objectKey]*objectState{}, dropped: map[objectKey][]string{},
+	}
+}
+
+func (r *recorder) state(key objectKey) *objectState {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s, ok := r.objects[key]
+	if !ok {
+		s = &objectState{}
+		r.objects[key] = s
+	}
+	return s
+}
+
+// Get reads through, and remembers the version read.
+func (r *recorder) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	err := r.Client.Get(ctx, key, obj, opts...)
+	u, isUnstructured := obj.(*unstructured.Unstructured)
+	if !isUnstructured {
+		return err
+	}
+	switch {
+	case err == nil:
+		s := r.state(keyOf(u))
+		r.mu.Lock()
+		s.readVersion = u.GetResourceVersion()
+		s.uid = string(u.GetUID())
+		s.live = u.DeepCopy()
+		r.mu.Unlock()
+	case apierrors.IsNotFound(err):
+		s := r.state(objectKey{
+			group: u.GroupVersionKind().Group, kind: u.GetKind(), namespace: key.Namespace, name: key.Name,
+		})
+		r.mu.Lock()
+		s.readVersion, s.uid, s.live = "", "", nil
+		r.mu.Unlock()
+	}
+	return err
+}
+
+// Patch sends a dry run through and reports its plan, or sends a write at the version read and
+// reports its answer.
+func (r *recorder) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+	po := &client.PatchOptions{}
+	po.ApplyOptions(opts)
+	u, isUnstructured := obj.(*unstructured.Unstructured)
+	if !isUnstructured {
+		return fmt.Errorf("direct applier: patch of a typed object %T is not recorded", obj)
+	}
+	if len(po.DryRun) > 0 {
+		return r.dryRun(ctx, u, patch, opts)
+	}
+	return r.write(ctx, u, patch, opts)
+}
+
+func (r *recorder) dryRun(ctx context.Context, u *unstructured.Unstructured, patch client.Patch,
+	opts []client.PatchOption) error {
+	desired := u.DeepCopy()
+	if err := r.Client.Patch(ctx, u, patch, opts...); err != nil {
+		return err
+	}
+	s := r.state(keyOf(u))
+	r.mu.Lock()
+	s.readVersion = u.GetResourceVersion()
+	s.uid = string(u.GetUID())
+	live := s.live
+	r.mu.Unlock()
+
+	ev := protocol.Event{
+		Event: protocol.EventPlan, Object: refOf(u), UID: string(u.GetUID()),
+		ReadVersion: u.GetResourceVersion(),
+		Expect:      expectedValues(desired, u),
+	}
+	switch {
+	case u.GetResourceVersion() == "":
+		ev.Action = protocol.ActionCreate
+		ev.Paths = changedPaths(nil, u)
+	default:
+		ev.Paths = changedPaths(live, u)
+		ev.Action = protocol.ActionUpdate
+		if len(ev.Paths) == 0 {
+			ev.Action = protocol.ActionUnchanged
+		}
+	}
+	r.emit(ev)
+	return nil
+}
+
+func (r *recorder) write(ctx context.Context, u *unstructured.Unstructured, patch client.Patch,
+	opts []client.PatchOption) error {
+	if r.beforeWrite != nil {
+		if err := r.beforeWrite(); err != nil {
+			return err
+		}
+	}
+	s := r.state(keyOf(u))
+	if !r.force {
+		opts = withoutForce(opts)
+	}
+	apply := patch.Type() == types.ApplyPatchType || patch.Type() == types.ApplyYAMLPatchType
+	for attempt := 0; ; attempt++ {
+		r.mu.Lock()
+		sent := s.readVersion
+		r.mu.Unlock()
+		if apply {
+			// The precondition: the API server refuses the write if anything wrote the object after
+			// the version read. A create has no version to send.
+			u.SetResourceVersion(sent)
+		}
+		err := r.Client.Patch(ctx, u, patch, opts...)
+		if err == nil {
+			return r.answered(u, s, sent)
+		}
+		if attempt >= r.retries {
+			return r.failed(ctx, u, s, sent, err)
+		}
+		if again, err := r.again(ctx, u, s, sent, apply, err); !again {
+			return err
+		}
+	}
+}
+
+// again decides what follows a failed write: true to send it again, or false with the error that
+// ends it.
+func (r *recorder) again(ctx context.Context, u *unstructured.Unstructured, s *objectState, sent string, apply bool,
+	err error) (bool, error) {
+	switch {
+	case apply && !r.force && isFieldConflict(err):
+		// Recover mode: a field another manager owns was edited after the last apply. Leave it to
+		// that edit, and apply the rest.
+		return r.dropConflicts(u, err), err
+	case apply && sent != "" && apierrors.IsConflict(err):
+		// Written after the version read: read again, and send at the new version. The version in
+		// between is not the applier's.
+		if rerr := r.reread(ctx, u, s); rerr != nil {
+			return false, errors.Join(err, rerr)
+		}
+		return true, nil
+	case isAmbiguous(err):
+		landed, rerr := r.landed(ctx, u, s, sent)
+		if rerr != nil || landed {
+			return false, r.unknown(u, sent, err)
+		}
+		// It did not land: send it again.
+		return true, nil
+	default:
+		return false, err
+	}
+}
+
+// answered records a write's answer. An answer at the version it was sent at changed nothing, and
+// makes no version: it is left out.
+func (r *recorder) answered(u *unstructured.Unstructured, s *objectState, sent string) error {
+	if r.afterAnswer != nil {
+		if err := r.afterAnswer(); err != nil {
+			return err
+		}
+	}
+	r.mu.Lock()
+	s.readVersion = u.GetResourceVersion()
+	s.uid = string(u.GetUID())
+	s.live = u.DeepCopy()
+	r.mu.Unlock()
+	if u.GetResourceVersion() == sent {
+		return nil
+	}
+	r.emit(protocol.Event{
+		Event: protocol.EventWrite, Object: refOf(u), UID: string(u.GetUID()),
+		ReadVersion: sent, Version: u.GetResourceVersion(),
+	})
+	return nil
+}
+
+// failed ends a write that ran out of retries. A refusal stored nothing, so the object is known;
+// an ambiguous failure may have stored the write, so it is unknown.
+func (r *recorder) failed(ctx context.Context, u *unstructured.Unstructured, s *objectState, sent string,
+	err error) error {
+	if !isAmbiguous(err) {
+		return err
+	}
+	landed, rerr := r.landed(ctx, u, s, sent)
+	if rerr != nil || landed {
+		return r.unknown(u, sent, err)
+	}
+	return err
+}
+
+func (r *recorder) unknown(u *unstructured.Unstructured, sent string, err error) error {
+	r.emit(protocol.Event{
+		Event: protocol.EventUnknown, Object: refOf(u), ReadVersion: sent, Reason: err.Error(),
+	})
+	return fmt.Errorf("%s: write has no answer, and something wrote the object: %w", refOf(u), err)
+}
+
+// landed reads the object again after a write whose answer was lost: if it is still at the version
+// the write was sent at (or still absent, for a create), the write did not land.
+func (r *recorder) landed(ctx context.Context, u *unstructured.Unstructured, s *objectState, sent string) (bool,
+	error) {
+	if err := r.reread(ctx, u, s); err != nil {
+		return false, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return s.readVersion != sent, nil
+}
+
+func (r *recorder) reread(ctx context.Context, u *unstructured.Unstructured, s *objectState) error {
+	live := &unstructured.Unstructured{}
+	live.SetGroupVersionKind(u.GroupVersionKind())
+	err := r.Client.Get(ctx, client.ObjectKeyFromObject(u), live)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch {
+	case err == nil:
+		s.readVersion = live.GetResourceVersion()
+		s.uid = string(live.GetUID())
+		s.live = live
+		return nil
+	case apierrors.IsNotFound(err):
+		s.readVersion, s.uid, s.live = "", "", nil
+		return nil
+	default:
+		return err
+	}
+}
+
+// dropConflicts removes from u every field the conflict names, and reports whether it removed any.
+func (r *recorder) dropConflicts(u *unstructured.Unstructured, err error) bool {
+	var status apierrors.APIStatus
+	if !errors.As(err, &status) || status.Status().Details == nil {
+		return false
+	}
+	removed := false
+	for _, cause := range status.Status().Details.Causes {
+		if cause.Type != metav1.CauseTypeFieldManagerConflict {
+			continue
+		}
+		pointer, ok := fieldPathToPointer(u.Object, cause.Field)
+		if !ok {
+			return false
+		}
+		if removeAt(u.Object, pointer) {
+			removed = true
+			r.mu.Lock()
+			r.dropped[keyOf(u)] = append(r.dropped[keyOf(u)], pointer)
+			r.mu.Unlock()
+		}
+	}
+	return removed
+}
+
+// uidOf is the uid the recorder last saw for an object, empty if it never saw one.
+func (r *recorder) uidOf(obj client.Object) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if s, ok := r.objects[keyOf(obj)]; ok {
+		return s.uid
+	}
+	return ""
+}
+
+// Create is refused: see recorder.
+func (r *recorder) Create(context.Context, client.Object, ...client.CreateOption) error {
+	return errors.New("direct applier: an unrecorded create")
+}
+
+// Update is refused: see recorder.
+func (r *recorder) Update(context.Context, client.Object, ...client.UpdateOption) error {
+	return errors.New("direct applier: an unrecorded update")
+}
+
+// Apply is refused: ssa sends its applies through Patch, which the recorder reads the answers of.
+// If ssa moves to this method, every apply fails here instead of going around the recorder.
+func (r *recorder) Apply(context.Context, runtime.ApplyConfiguration, ...client.ApplyOption) error {
+	return errors.New("direct applier: an unrecorded apply")
+}
+
+// Delete is refused: prune deletes through its own recorded path.
+func (r *recorder) Delete(context.Context, client.Object, ...client.DeleteOption) error {
+	return errors.New("direct applier: an unrecorded delete")
+}
+
+func withoutForce(opts []client.PatchOption) []client.PatchOption {
+	out := make([]client.PatchOption, 0, len(opts))
+	for _, o := range opts {
+		if o == client.ForceOwnership {
+			continue
+		}
+		out = append(out, o)
+	}
+	return out
+}
+
+func isFieldConflict(err error) bool {
+	var status apierrors.APIStatus
+	if !apierrors.IsConflict(err) || !errors.As(err, &status) || status.Status().Details == nil {
+		return false
+	}
+	for _, c := range status.Status().Details.Causes {
+		if c.Type == metav1.CauseTypeFieldManagerConflict {
+			return true
+		}
+	}
+	return false
+}
+
+// isAmbiguous reports whether a failed write may have been stored: anything but a clear answer
+// from the API server. A transport error, a timeout or a 5xx that does not say what happened.
+func isAmbiguous(err error) bool {
+	var status apierrors.APIStatus
+	if !errors.As(err, &status) {
+		return true
+	}
+	code := status.Status().Code
+	return apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err) || apierrors.IsInternalError(err) ||
+		code == http.StatusBadGateway || code == http.StatusServiceUnavailable || code == http.StatusGatewayTimeout
+}
