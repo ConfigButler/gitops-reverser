@@ -119,7 +119,7 @@ type ApplyRequest struct {
 	// asks it just before the write that starts the apply, and asks nothing when it is false
 	// (ApplyStale): an apply of an older commit would revert what the newer one holds. An edit not
 	// yet pushed does not make it stale: the flush published every edit decided before the attempt,
-	// and the apply window holds the rest. Nil is always current. It does not block.
+	// and an applier's write over a later one asks for a Repair (applier_writes.go). Nil is always current. It does not block.
 	Current func() bool
 	// Record writes the operation this attempt starts on its applier claim's status, and returns once it
 	// is written: the only way the operation reaches the applier claim before the requester reports it.
@@ -151,8 +151,8 @@ type ApplyTarget struct {
 }
 
 // ApplyOutcome is where one attempt stands. The first four are the operation of an attempt that
-// asked the applier for an apply, before it completed; they hold the attempt out and its applier's
-// apply window open. Every other outcome ends the attempt.
+// asked the applier for an apply, before it completed; they hold the attempt out, and the branch's
+// pushes (apply_hold.go). Every other outcome ends the attempt.
 type ApplyOutcome string
 
 const (

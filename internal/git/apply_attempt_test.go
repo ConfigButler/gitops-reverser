@@ -255,7 +255,7 @@ func TestApplier_AnAttemptOutHoldsTheNext(t *testing.T) {
 }
 
 // TestApplier_ATargetThatNoLongerNamesAnApplierHasNothingPending: a report for an applier nobody names
-// any more is dropped with it.
+// any more is dropped with it, and its end releases the pushes it held.
 func TestApplier_ATargetThatNoLongerNamesAnApplierHasNothingPending(t *testing.T) {
 	loop, requester := manualLoop(t, applierTestTarget("alpha", true))
 	observeForeignCommit(loop.w)
@@ -271,6 +271,7 @@ func TestApplier_ATargetThatNoLongerNamesAnApplierHasNothingPending(t *testing.T
 
 	assert.Empty(t, loop.appliers)
 	assert.Empty(t, requester.taken())
+	assert.Nil(t, loop.hold, "the abandoned apply's end ends the hold")
 	assert.Nil(t, loop.applierTimer)
 }
 
@@ -316,7 +317,7 @@ func TestDecisionHolds_OnlyAtTheTip(t *testing.T) {
 	assert.True(t, w.decisionHolds("aaa"))
 	assert.False(t, w.decisionHolds("older"), "another commit is not the tip")
 
-	require.True(t, w.Enqueue(windowEvent("alpha", "3", "kubectl-edit")))
+	require.True(t, w.Enqueue(deploymentWrite("alpha", "3", alice)))
 	assert.True(t, w.decisionHolds("aaa"), "a queued edit holds nothing")
 }
 
@@ -400,29 +401,4 @@ func TestApplyAttempt_ASourceElsewhereIsAHintToLook(t *testing.T) {
 	require.Len(t, refreshes, 1, "the worker looks at the remote")
 	assert.True(t, refreshes[0].PushNotice)
 	assert.Equal(t, "ccc", refreshes[0].After)
-}
-
-// TestApplyAttempt_ANewFlushMarkStartsTheEditsOver: an applier can stay due without being sent (a
-// sibling holds its group), and the next flush takes a newer mark, which publishes the edits recorded
-// before it. Carried into the window, those would withhold the apply's own write of a commit that
-// holds them, with a false collision and an extra Repair. A flush in progress keeps its record.
-func TestApplyAttempt_ANewFlushMarkStartsTheEditsOver(t *testing.T) {
-	loop, _ := manualLoop(t, applierTestTarget("alpha", true))
-	loop.followRecordedOperations(time.Now())
-	alpha := itypes.NewResourceReference("alpha", "team-a")
-	edit := Event{
-		GitTargetName: "alpha", GitTargetNamespace: "team-a",
-		Identifier: itypes.ResourceIdentifier{Resource: "configmaps", Namespace: "team-a", Name: "x"},
-	}
-
-	require.True(t, loop.flushed(nil))
-	loop.recordFlushEdit(edit)
-	require.True(t, loop.flushed(nil))
-	assert.Len(t, loop.flushEdits[alpha], 1, "the flush in progress keeps what it recorded")
-
-	loop.endFlush()
-	loop.recordFlushEdit(edit)
-	assert.Empty(t, loop.flushEdits[alpha], "no flush, no record")
-	require.True(t, loop.flushed(nil))
-	assert.Empty(t, loop.flushEdits[alpha], "a new mark published them")
 }

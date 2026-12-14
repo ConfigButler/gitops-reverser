@@ -6,7 +6,6 @@ import (
 	"context"
 	"os"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -74,7 +73,7 @@ func TestOwnership_ALiveWriteOfAnotherAppliersObjectIsNotMirrored(t *testing.T) 
 	reader, err := telemetry.InitTestExporter()
 	require.NoError(t, err)
 	loop, _ := manualLoop(t, applierTestTarget("alpha", true), applierTestTarget("bravo", false))
-	loop.followRecordedOperations(time.Now())
+	loop.followRecordedOperations()
 	other := AppliedBy{Kind: configv1alpha3.ApplierKindKustomization, Namespace: "flux-system", Name: "infra"}
 	own := AppliedBy{Kind: configv1alpha3.ApplierKindKustomization, Namespace: "team-a", Name: "alpha"}
 
@@ -89,7 +88,7 @@ func TestOwnership_ALiveWriteOfAnotherAppliersObjectIsNotMirrored(t *testing.T) 
 	got, _ := telemetry.CollectInt64Sum(reader, "gitopsreverser_apply_ownership_conflicts_total", nil)
 	assert.Equal(t, int64(1), got)
 
-	event := windowEvent("alpha", "2", "kubectl-edit")
+	event := deploymentWrite("alpha", "2", alice)
 	event.AppliedBy = other
 	loop.handleLiveEvents(&WriteRequest{Events: []Event{event}})
 	assert.Nil(t, loop.windows.only(), "the object another applier owns opened no window")
@@ -99,7 +98,7 @@ func TestOwnership_ALiveWriteOfAnotherAppliersObjectIsNotMirrored(t *testing.T) 
 // from what it upserts, and the sweep leaves its document alone even under prune.mode: Always.
 func TestOwnership_ASnapshotObjectOfAnotherApplierIsNeitherUpsertedNorSwept(t *testing.T) {
 	loop, _ := manualLoop(t, applierTestTarget("alpha", true))
-	loop.followRecordedOperations(time.Now())
+	loop.followRecordedOperations()
 	theirs := desiredCM("theirs", "red")
 	ours := desiredCM("ours", "blue")
 	req := &ResyncRequest{

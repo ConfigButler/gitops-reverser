@@ -39,7 +39,7 @@ const (
 	// a run of failed attempts. The branch worker asks again after a flush.
 	EventReasonApplyFailed = "ApplyFailed"
 	// EventReasonApplyUnresolved is a requested apply that did not complete within
-	// UnresolvedAfter. It is still followed, and its apply window stays open until it completes.
+	// UnresolvedAfter. It is still followed, and holds the branch's pushes until it completes or the hold's limit.
 	EventReasonApplyUnresolved = "ApplyUnresolved"
 )
 
@@ -74,8 +74,8 @@ const DefaultAttemptTimeout = 30 * time.Second
 const DefaultOperationWait = 5 * time.Minute
 
 // DefaultUnresolvedAfter is how long a requested apply may take before it is Unresolved. An apply
-// that waits on health checks can take minutes. Past it, the operation is still followed, and its
-// apply window stays open: the apply can still run, and closing the window would not stop it.
+// that waits on health checks can take minutes. Past it, the operation is still followed: the apply
+// can still run, and giving up on it would not stop it.
 const DefaultUnresolvedAfter = 5 * time.Minute
 
 // DefaultPollInterval is how often a requested apply's progress is read, until it is Unresolved.
@@ -684,8 +684,8 @@ func (d *Dispatcher) completed(
 // unresolved logs an operation that did not complete within UnresolvedAfter and records
 // ApplyUnresolved on its GitTargets.
 func (d *Dispatcher) unresolved(ctx context.Context, req git.ApplyRequest, op *operation) {
-	op.log.Info("the applier has not completed the requested apply in time; still following it, and its "+
-		"apply window stays open until it completes", "after", d.UnresolvedAfter.String())
+	op.log.Info("the applier has not completed the requested apply in time; still following it until it "+
+		"completes", "after", d.UnresolvedAfter.String())
 	d.event(ctx, req, corev1.EventTypeWarning, EventReasonApplyUnresolved,
 		"%s has not completed the apply of %s (%s) within %s; GitOps Reverser keeps following it, and asks "+
 			"it nothing more until it completes",

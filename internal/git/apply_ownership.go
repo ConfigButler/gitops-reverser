@@ -110,13 +110,11 @@ func (l *branchWorkerEventLoop) ownedElsewhere(name, namespace, object string, o
 // noteCreated leaves an adopt pending for the applier of the folder an API create landed in (S2 in
 // docs/design/applier-echoes.md). An applier prunes only what it applied, and an object the API
 // created carries neither Flux's owner labels nor Argo CD's tracking annotation, even when its
-// content equals what Git holds, so a later Git-side delete would leave it on the cluster. A create
-// whose newest managers are an applier's is that applier's own apply, and adopts nothing; one another
-// applier owns never reaches here (ownedElsewhere).
+// content equals what Git holds, so a later Git-side delete would leave it on the cluster. An applier's
+// own create is never mirrored (judgeAuthor), and one another applier owns never reaches here
+// (ownedElsewhere). A create whose fact names an applier only weakly is adopted: one apply too many at
+// most.
 func (l *branchWorkerEventLoop) noteCreated(event Event) {
-	if writtenByAnApplier(event.LastFieldManagers) {
-		return
-	}
 	l.adopt(event.GitTargetName, event.GitTargetNamespace, event.Identifier.String())
 }
 
@@ -132,19 +130,6 @@ func (l *branchWorkerEventLoop) adopt(name, namespace, object string) {
 			"object", object, "applier", applier.ref.String())
 	}
 	applier.adopt = true
-}
-
-// writtenByAnApplier reports whether every one of managers is a field manager of an applier kind.
-func writtenByAnApplier(managers []string) bool {
-	if len(managers) == 0 {
-		return false
-	}
-	for _, kind := range []string{v1alpha3.ApplierKindKustomization, v1alpha3.ApplierKindApplication} {
-		if _, alone := (ApplierRef{Kind: kind}).writtenBy(managers); alone {
-			return true
-		}
-	}
-	return false
 }
 
 // withoutOwnedElsewhere is a resync's snapshot without the objects another applier owns, and those

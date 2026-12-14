@@ -23,7 +23,7 @@ func epochLoop(t *testing.T) (*branchWorkerEventLoop, *recordingRequester, *[]it
 	loop, requester := manualLoop(t, applierTestTarget("alpha", true))
 	asked := &[]itypes.ResourceReference{}
 	loop.w.resyncRecheck = func(target itypes.ResourceReference) { *asked = append(*asked, target) }
-	loop.followRecordedOperations(time.Now())
+	loop.followRecordedOperations()
 	require.True(t, loop.initialSnapshotsPublished(alphaRef))
 	return loop, requester, asked
 }
@@ -124,7 +124,7 @@ func TestApplyEpoch_InitialSnapshotsAreExempt(t *testing.T) {
 // TestApplyEpoch_ABranchWithNoTriggerNeverWaits: nothing applies its commits.
 func TestApplyEpoch_ABranchWithNoClaimNeverWaits(t *testing.T) {
 	loop, _ := manualLoop(t, applierTestTarget("alpha", false))
-	loop.followRecordedOperations(time.Now())
+	loop.followRecordedOperations()
 	observeForeignCommit(loop.w)
 	assert.Empty(t, loop.snapshotStale(alphaSnapshot(&ApplyState{GitAhead: true})))
 	assert.False(t, loop.w.ApplyState().GitAhead)
@@ -152,7 +152,7 @@ func TestApplyEpoch_InitialSnapshotsWaitForTheWorkersResyncs(t *testing.T) {
 	loop, _ := manualLoop(t, applierTestTarget("alpha", true))
 	applied := false
 	loop.w.initialSnapshots = func(itypes.ResourceReference) bool { return applied }
-	loop.followRecordedOperations(time.Now())
+	loop.followRecordedOperations()
 	assert.False(t, loop.initialSnapshotsPublished(alphaRef), "the watch side has not settled them")
 
 	applied = true

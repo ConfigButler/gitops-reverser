@@ -515,9 +515,6 @@ type WorkItem struct {
 	// Withdraw cancels a CommitRequest the worker has not acted on yet. It rides the same FIFO as
 	// the attach, so it is always handled after every attach sent before it.
 	Withdraw *AttachCommitRequest
-	// ApplyBarrier is one answer to the barrier an apply window took (apply_barrier.go). A stream's
-	// answer rides the FIFO behind every event that stream routed before it.
-	ApplyBarrier *ApplyBarrier
 	// TargetChange reports a GitTarget's current spec: the loop closes that GitTarget's windows opened
 	// under another one (target_change.go). It rides the FIFO behind every write queued before it.
 	TargetChange *TargetChange
@@ -740,17 +737,6 @@ func (r *ResyncRequest) reply(result ResyncResult) {
 	}
 }
 
-// WriteTrace is what one write left in an object's managedFields: the entries it moved, told by
-// comparing the version it made with the one before it. Kubernetes records no author of a version, so
-// this is the closest the object itself comes to naming one.
-type WriteTrace struct {
-	// Compared is whether the version before was known. Without it Managers says nothing.
-	Compared bool
-	// Managers are the managers whose entry the write moved: who made it. None, when Compared, is a
-	// write that set nothing: it removed fields, and the API server records no manager for that.
-	Managers []string
-}
-
 // Event represents a resource change event to be processed by a branch worker.
 // Branch comes from the worker context (not stored in event).
 // Path comes from the GitTarget that created this event.
@@ -811,30 +797,11 @@ type Event struct {
 	// Operation is the admission operation (CREATE, UPDATE, DELETE).
 	Operation string
 
-	// LastFieldManagers names who wrote the object last: the managers of its managedFields
-	// entries for the object itself (not a subresource such as status) that carry the latest
-	// time. More than one when they tie, since those times resolve to the second. It is PROVENANCE
-	// like ResourceVersion, stamped where the live watch holds the unsanitized object (sanitize
-	// removes managedFields); empty for a DELETE and for producers that observed no object. After a
-	// write that only removed fields it still names the write before it, so the apply window reads
-	// WriteTrace first, and this when that says nothing (ApplierRef.wrote).
-	LastFieldManagers []string
-
 	// AppliedBy is the applier that owns the object, read from its raw labels and annotations
-	// (AppliedByOf). PROVENANCE like LastFieldManagers, stamped by the live watch; zero when no
+	// (AppliedByOf). PROVENANCE like ResourceVersion, stamped by the live watch; zero when no
 	// applier owns it. An object another applier owns is not mirrored into a coordinated folder
 	// (apply_ownership.go).
 	AppliedBy AppliedBy
-
-	// LastFieldManagedAt is when those entries were written, to the second; zero with no
-	// LastFieldManagers. The apply window compares it with the time of an API edit: a late apply
-	// moves the applier's entry forward, and an undo that deletes the editor's entry does not.
-	LastFieldManagedAt time.Time
-
-	// WriteTrace is what this event's own write left in managedFields. PROVENANCE like
-	// LastFieldManagers, and better evidence: those name the last write that set something, which a
-	// removal is not. The apply window reads it first (ApplierRef.wrote).
-	WriteTrace WriteTrace
 
 	// UserInfo contains user information for commit messages.
 	UserInfo UserInfo

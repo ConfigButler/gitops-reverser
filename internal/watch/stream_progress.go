@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,13 +21,12 @@ import (
 	"github.com/ConfigButler/gitops-reverser/internal/types"
 )
 
-// The watch side of an apply window's barrier (internal/git/apply_barrier.go). A window whose
-// operation completed asks, for each GitTarget its applier covers, to hear from every running stream
-// once that stream has handled every write its collection held at that moment. The mark is the
-// newest resourceVersion among the collection's objects, from a list made now: the position of the
-// latest write to anything in it. A stream records how far it has got each time it records its
-// cursor, after the event was routed, so the answer it sends from there rides the worker's queue
-// behind every event it routed first.
+// How far each running target stream has got, for a save's barrier (save_barrier.go). A save asks
+// to hear from every running stream of its GitTarget once that stream has handled every write its
+// collection held at the save. The mark is the newest resourceVersion among the collection's objects,
+// from a list: the position of the latest write to anything in it. A stream records how far it has got
+// each time it records its cursor, after the event was routed, so the answer it sends from there rides
+// the worker's queue behind every event it routed first.
 //
 // The mark is an object's resourceVersion, not the list's. The list's is the source cluster's
 // current position, which a quiet stream only passes on a bookmark, and a bookmark can be a minute
@@ -39,15 +37,13 @@ import (
 // deleted, or left the selection, and the stream will hand that removal on. The barrier waits for
 // those removals too (streamProgress.await).
 //
-// A barrier reads only each object's UID and resourceVersion, so it lists metadata only. A save's
-// barrier lists the collection as it stood at the save's own resourceVersion (save_barrier.go). A
-// collection that refuses either list gets the plain one, in full, as it is now; a refusal that is
-// the collection's own, not the moment's, is remembered for the stream's life, so later barriers do
-// not pay for it again.
+// A barrier reads only each object's UID and resourceVersion, so it lists metadata only, as the
+// collection stood at the save's own resourceVersion. A collection that refuses that list gets the
+// plain one, in full, as it is now; a refusal that is the collection's own, not the moment's, is
+// remembered for the stream's life, so later barriers do not pay for it again.
 //
 // resourceVersions are compared as numbers. The Kubernetes API leaves them opaque, and a source
-// whose resourceVersions do not parse as one fails the barrier, so its window closes after its grace
-// alone.
+// whose resourceVersions do not parse as one fails the barrier, so the save attaches without it.
 
 // barrierListPage is the page size of the list a barrier takes of a stream's collection.
 const barrierListPage = 500
@@ -298,23 +294,6 @@ func (m *Manager) advanceStreamProgress(gitDest types.ResourceReference, key tar
 	}
 }
 
-// ApplyBarrier is the watch side of an apply window's barrier (git.ApplyBarrierFunc): it marks every
-// running stream of gitDest at the newest write its collection holds now, has each call deliver once
-// it has handled that write, and returns how many streams will. It lists the source cluster, so it
-// runs off the branch worker's loop.
-func (m *Manager) ApplyBarrier(ctx context.Context, gitDest types.ResourceReference, deliver func()) (int, error) {
-	streams := m.runningStreams(gitDest)
-	clusterID := m.clusterIDForGitTarget(gitDest)
-	for _, progress := range streams {
-		view, err := m.listCollection(ctx, clusterID, progress, barrierApply, "", math.MaxUint64)
-		if err != nil {
-			return 0, fmt.Errorf("mark %s for %s: %w", progress.key.Collection().String(), gitDest.String(), err)
-		}
-		progress.await(view, deliver)
-	}
-	return len(streams), nil
-}
-
 // runningStreams is the progress of every running stream of gitDest.
 func (m *Manager) runningStreams(gitDest types.ResourceReference) []*streamProgress {
 	m.streamProgressMu.Lock()
@@ -489,8 +468,7 @@ func (m *Manager) listCollection(
 
 // The barrier label of barrier_list_duration_seconds: which barrier listed.
 const (
-	barrierSave  = "save"
-	barrierApply = "apply"
+	barrierSave = "save"
 )
 
 // String names a list as at=<save|now>,objects=<metadata|full>, as its metric labels do.

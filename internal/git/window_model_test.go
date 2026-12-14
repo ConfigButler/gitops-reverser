@@ -531,9 +531,8 @@ type windowModel struct {
 	reach map[string]int
 	// closedKeys is the changes, by author and key, a window of which closed.
 	closedKeys map[string]bool
-	// applied is what the last apply put on the cluster, and withheld the values of applier writes kept
-	// out of Git, by object.
-	applied, withheld map[string]string
+	// applied is what the last apply put on the cluster, by object.
+	applied map[string]string
 	// appliedTree is the tree the applier last applied, which its next apply prunes what of the
 	// checkout no longer holds: the flush reads both (closeForApply).
 	appliedTree modelTree
@@ -584,7 +583,7 @@ const (
 	reachApplyWaits   = "an apply's flush waiting for the retry"
 	reachRestart      = "a restart mid-run"
 	reachOverdue      = "an input handled while a timer is overdue"
-	reachStaleApply   = "an applier write over a newer edit, withheld"
+	reachStaleApply   = "an applier write over a newer edit, not mirrored"
 
 	// The situations the keyed search must reach.
 	reachKeyChanged       = "a keyed write that closes its author's window of another key first"
@@ -623,7 +622,7 @@ func newWindowModel(now time.Time, tree modelTree) *windowModel {
 		remote: tree.clone(), known: tree.clone(), observed: tree.clone(), appliedTree: tree.clone(),
 		cluster: maps.Clone(tree.values),
 		history: map[string][]string{}, outcomes: map[string]modelOutcome{}, given: map[string]bool{},
-		landed: map[string]int{}, reach: map[string]int{}, withheld: map[string]string{},
+		landed: map[string]int{}, reach: map[string]int{},
 		closedKeys: map[string]bool{}, bootstrapped: map[string]bool{}, bootstrapLocal: map[string]bool{},
 	}
 	for obj, value := range tree.values {
@@ -2324,11 +2323,6 @@ func (r *windowModelRun) write(pressure bool) {
 	case roll < 9 && current != "":
 		value, kind = "", "delete"
 	}
-	if value != "" && value == r.m.withheld[obj] {
-		// An edit back to the value a withheld apply wrote is carried as the apply's, a decided limit of
-		// the withheld-field record: the model does not make one.
-		value, kind = r.freshValue(obj), "write"
-	}
 	r.writeAs(author, key, obj, value, kind, pressure)
 }
 
@@ -2649,8 +2643,8 @@ func (r *windowModelRun) resync() {
 
 // staleApply is an applier's write landing over a newer edit: an apply is sent and reported, an author
 // edits an object of the apply's commit after it, and then the applier's write of that object, with
-// the value the commit holds, arrives inside the apply's window. The worker keeps it out of Git, and
-// asks the applier for a Repair, which puts the edit back once it is published.
+// the value the commit holds, arrives, its audit fact naming the applier. The worker keeps it out of
+// Git, and asks the applier for a Repair, which puts the edit back once it is published.
 func (r *windowModelRun) staleApply() {
 	if r.otherCluster && r.rng.Intn(2) == 0 {
 		r.otherClusterApply()
@@ -2668,13 +2662,9 @@ func (r *windowModelRun) staleApply() {
 	r.check("write")
 	stale := r.m.applied[obj]
 	r.notef("the applier writes %s=%q late, over the edit", obj, stale)
-	event := echoEvent(obj, stale)
-	event.UserInfo.Username = fluxServiceAccount
-	event.LastFieldManagers = []string{FluxFieldManager}
-	event.LastFieldManagedAt = time.Now().Add(time.Hour)
+	event := writtenBy(echoEvent(obj, stale), fluxServiceAccount)
 	r.wake(&WorkItem{Request: &WriteRequest{Events: []Event{event}}}, func() {
 		r.m.reached(reachStaleApply)
-		r.m.withheld[obj] = stale
 		r.m.applyDue = true
 	})
 }
@@ -2682,10 +2672,10 @@ func (r *windowModelRun) staleApply() {
 // fluxServiceAccount is the user kustomize-controller writes as.
 const fluxServiceAccount = "system:serviceaccount:flux-system:kustomize-controller"
 
-// otherClusterApply is a write by Flux's manager in team-b's cluster, over an edit made there, while
-// team-a's applier, which applies to team-a's cluster alone, is out: another cluster's Flux applying
-// on its own. It is not team-a's applier's apply, whatever object it names, so it is mirrored as any
-// edit is, by its author.
+// otherClusterApply is a write by Flux in team-b's cluster, over an edit made there, while team-a's
+// applier, which applies to team-a's cluster alone, is out: another cluster's Flux applying on its own.
+// It is not team-a's applier's apply, whatever object it names and however its fact was joined, so it
+// is mirrored as any edit is, by its author.
 func (r *windowModelRun) otherClusterApply() {
 	r.sent = false
 	r.apply()
@@ -2699,10 +2689,7 @@ func (r *windowModelRun) otherClusterApply() {
 	r.check("write")
 	r.notef("team-b's cluster's Flux writes %s=%q over the edit", obj, before)
 	r.m.reached(reachOtherClusterApply)
-	r.writeEvent(fluxServiceAccount, "", obj, before, "write", false, func(event *Event) {
-		event.LastFieldManagers = []string{FluxFieldManager}
-		event.LastFieldManagedAt = time.Now().Add(time.Hour)
-	})
+	r.writeEvent(fluxServiceAccount, "", obj, before, "write", false, nil)
 }
 
 // toggleOutage takes the Git server down, or brings it back.
@@ -2764,7 +2751,7 @@ func (r *windowModelRun) restart() {
 	loop := newBranchWorkerEventLoop(w, time.Hour)
 	r.t.Cleanup(loop.stopTimers)
 	loop.defaultWindow = commitWindowDefaults{idleTimeout: modelIdle, maxDuration: modelMax}
-	loop.followRecordedOperations(time.Now())
+	loop.followRecordedOperations()
 	// As at the start: the converges a new worker leaves pending are answered already, and the
 	// applier applied the tip.
 	w.inbox.take()

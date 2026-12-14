@@ -99,7 +99,7 @@ func newTeamsFixture(t *testing.T, slug string, kustomizations ...teamsKustomiza
 	f.loop = newBranchWorkerEventLoop(f.worker, time.Hour)
 	t.Cleanup(f.loop.stopTimers)
 	require.NoError(t, f.worker.syncWithRemote(f.worker.ctx, fetchReasonForcedRecheck))
-	f.loop.followRecordedOperations(time.Now())
+	f.loop.followRecordedOperations()
 	f.worker.inbox.take()
 	// The startup converge is taken as answered: each applier applied the tip the worker starts on.
 	for _, state := range f.loop.appliers {
@@ -184,7 +184,7 @@ var separateTeams = []teamsKustomization{
 // the Kustomization that applies it, which would overwrite alice's live edit of x, so her window
 // closes and is published before the apply is asked for, with a ForeignCommit to that applier alone.
 // Bob's window in team-b's folder stays open: neither the push nor the apply reaches it, and his edit
-// is published whole when his window closes.
+// is published whole when his window closes, once the apply ended.
 func TestIncoming_APushToOneTeamsFolderLeavesTheOtherTeamsWindowOpen(t *testing.T) {
 	f := newTeamsFixture(t, "incoming-one-team", separateTeams...)
 	f.write(teamEvent("team-a", "alice", "x", "x2"))
@@ -205,7 +205,26 @@ func TestIncoming_APushToOneTeamsFolderLeavesTheOtherTeamsWindowOpen(t *testing.
 
 	f.loop.finalizeOpenWindowWithReason(windowFinalizeReasonIdleTimeout)
 	f.loop.pushPending()
+	assert.Equal(t, echoDocument("b1", "b10"), f.onMain(teamFile("team-b", "b1")),
+		"nothing is pushed while the apply runs")
+
+	f.endApplies(ApplySucceeded)
+	f.loop.pushPending()
 	assert.Equal(t, echoDocument("b1", "b11"), f.onMain(teamFile("team-b", "b1")), "bob's edit is published whole")
+}
+
+// endApplies reports every apply out as ended with outcome, and runs the wake that settles them.
+func (f *teamsFixture) endApplies(outcome ApplyOutcome) {
+	f.t.Helper()
+	for _, req := range f.requester.taken() {
+		report(req, outcome)
+	}
+	for _, state := range f.loop.appliers {
+		if state.inflight != nil {
+			f.loop.w.inbox.addResult(ApplyResult{ID: state.inflight.id, Outcome: outcome})
+		}
+	}
+	f.loop.endWake(0)
 }
 
 // undeclaredTeams are separateTeams' Kustomizations, held by their cluster and declared nowhere in the
@@ -233,7 +252,8 @@ func (f *teamsFixture) observe(kustomizations []teamsKustomization) {
 			var claim configv1alpha3.FluxClaim
 			key := client.ObjectKey{Namespace: "default", Name: target + "-claim"}
 			require.NoError(f.t, f.worker.Client.Get(f.worker.ctx, key, &claim))
-			f.worker.observed.Observe(&claim, depgraph.DeclarationOf(obj), k.path)
+			f.worker.observed.Observe(&claim, depgraph.DeclarationOf(obj), k.path,
+				DefaultApplierWriters(configv1alpha3.ApplierKindKustomization))
 		}
 	}
 }
@@ -502,13 +522,13 @@ func TestIncoming_AnApplyPrunesWhatTheCommitItAppliedLastHeld(t *testing.T) {
 	}
 }
 
-// TestIncoming_AnApplyOfARevisionTheFlushDidNotCheckIsWithheldOverASparedWindow: a Repair comes due
-// for team-a's applier, and the flush leaves bob's window open: the tip it is sent for puts nothing of
-// his in team-a's folder. Before the applier reconciles, a push nobody reported adds bob's object to
-// team-a's folder, and the applier applies that revision. Its write of bob's object, over his
-// unpublished edit, is the apply arriving late, from another folder's applier: it is withheld, bob's
-// window keeps his edit, and a Repair puts it back once it is published.
-func TestIncoming_AnApplyOfARevisionTheFlushDidNotCheckIsWithheldOverASparedWindow(t *testing.T) {
+// TestIncoming_AnApplyOverASparedWindowAsksForARepair: a Repair comes due for team-a's applier, and the
+// flush leaves bob's window open: the tip it is sent for puts nothing of his in team-a's folder. Before
+// the applier reconciles, a push nobody reported adds bob's object to team-a's folder, and the applier
+// applies that revision. Flux wrote bob's object over his unpublished edit: it is not mirrored, bob's
+// window keeps his edit, and a Repair puts it back once it is published. Flux writes as one user for
+// every Kustomization, so each applier of that cluster is asked.
+func TestIncoming_AnApplyOverASparedWindowAsksForARepair(t *testing.T) {
 	f := newTeamsFixture(t, "incoming-unchecked-revision", separateTeams...)
 	f.write(teamEvent("team-a", "alice", "x", "x2"))
 	f.write(teamEvent("team-b", "bob", "b1", "b11"))
@@ -519,56 +539,42 @@ func TestIncoming_AnApplyOfARevisionTheFlushDidNotCheckIsWithheldOverASparedWind
 	require.NotNil(t, f.windowOf("team-b"), "the flush spares bob's window")
 	f.pushFile(teamFile("team-a", "b1"), echoDocument("b1", "b10"))
 
-	over := teamEvent("team-b", "bob", "b1", "b10")
-	over.LastFieldManagers = []string{FluxFieldManager}
-	over.LastFieldManagedAt = time.Now().Add(time.Hour)
-	assert.True(t, f.loop.withholdLateApply(over), "the apply over bob's unpublished edit is withheld")
+	over := writtenBy(teamEvent("team-b", "bob", "b1", "b10"), fluxUser)
+	assert.True(t, f.loop.judgeAuthor(over), "Flux's write over bob's unpublished edit is not mirrored")
 	assert.True(t, f.appliersNamed("apps-a").repair, "a Repair of the applier whose apply it was")
-	assert.True(t, f.appliersNamed("apps-b").repair, "and of the applier of bob's folder, which shares its manager")
+	assert.True(
+		t,
+		f.appliersNamed("apps-b").repair,
+		"and of the applier of bob's folder, which writes as the same user",
+	)
 
-	// An object nobody edited is the apply landing, from whichever applier: mirrored as before.
-	landing := teamEvent("team-b", "bob", "b2", "b20")
-	landing.LastFieldManagers = []string{FluxFieldManager}
-	landing.LastFieldManagedAt = time.Now().Add(time.Hour)
-	assert.False(t, f.loop.withholdLateApply(landing), "an object of bob's folder nobody edited")
-
-	// Bob edits another field of b1. The live object still holds the reverted value, which the
-	// withheld record keeps out of Git: both of his edits are published.
-	next := teamEvent("team-b", "bob", "b1", "b10")
-	next.Object.Object["data"] = map[string]any{"key": "b10", "other": "o1"}
-	f.write(next)
-	if w := f.windowOf("team-b"); w != nil {
-		f.loop.finalizeWindow(w, windowFinalizeReasonIdleTimeout)
-	}
-	f.loop.pushPending()
-	published := f.onMain(teamFile("team-b", "b1"))
-	assert.Contains(t, published, "key: b11", "bob's first edit survives the withheld apply")
-	assert.Contains(t, published, "other: o1", "and his second edit is published")
+	// An object nobody edited is the apply landing, from whichever applier: Git holds it already.
+	f.appliersNamed("apps-b").repair = false
+	landing := writtenBy(teamEvent("team-b", "bob", "b2", "b20"), fluxUser)
+	assert.True(t, f.loop.judgeAuthor(landing), "the applier's write to an object nobody edited is not mirrored")
+	assert.False(t, f.appliersNamed("apps-b").repair, "and asks for nothing")
 }
 
-// TestIncoming_AnEditMadeWhileAnApplyIsOutIsWithheldFromAnyApplier: an edit to team-b's folder made
-// after team-a's applier was sent is in no commit that applier applies. Should the revision it applies
-// hold the object, its write over the edit is withheld like one of team-b's own applier.
-func TestIncoming_AnEditMadeWhileAnApplyIsOutIsWithheldFromAnyApplier(t *testing.T) {
+// TestIncoming_AnEditMadeWhileAnApplyIsOutIsRepairedByAnyApplier: an edit to team-b's folder made after
+// team-a's applier was sent is in no commit that applier applies. Should the revision it applies hold
+// the object, its write over the edit asks for a Repair, as one of team-b's own applier does.
+func TestIncoming_AnEditMadeWhileAnApplyIsOutIsRepairedByAnyApplier(t *testing.T) {
 	f := newTeamsFixture(t, "incoming-edit-during-apply", separateTeams...)
 	f.appliersNamed("apps-a").repair = true
 	f.loop.endWake(0)
 	require.Len(t, f.requester.taken(), 1)
 
 	f.write(teamEvent("team-b", "bob", "b1", "b11"))
-	over := teamEvent("team-b", "bob", "b1", "b10")
-	over.LastFieldManagers = []string{FluxFieldManager}
-	over.LastFieldManagedAt = time.Now().Add(time.Hour)
-	assert.True(t, f.loop.withholdLateApply(over), "the apply over bob's edit is withheld")
+	over := writtenBy(teamEvent("team-b", "bob", "b1", "b10"), fluxUser)
+	assert.True(t, f.loop.judgeAuthor(over), "the apply over bob's edit is not mirrored")
 	assert.True(t, f.appliersNamed("apps-a").repair)
 }
 
 // TestIncoming_AnEditInOneClusterLeavesAnotherClustersApplyAlone: team-a mirrors production and
 // team-b staging, both on one branch, and both clusters hold a ConfigMap x. Alice edits production's
-// x while apps-a's apply is out. Flux's write of staging's x is not apps-a's: apps-a applies to
-// production alone, and staging's x is another object. It is mirrored, nobody is asked for a Repair,
-// and the record of alice's edit keeps no accepted version of staging's x. The same write in
-// production is the apply arriving late over her edit, and is withheld.
+// x while apps-a's apply is out. Flux's write of staging's x is apps-b's, which applies to staging, and
+// staging's x is another object than the one alice edited: it is not mirrored, and nobody is asked for
+// a Repair. The same write in production is apps-a's apply over her edit, and asks for one.
 func TestIncoming_AnEditInOneClusterLeavesAnotherClustersApplyAlone(t *testing.T) {
 	f := newTeamsFixture(t, "incoming-two-clusters", separateTeams...)
 	f.setCluster("team-a", "production")
@@ -577,28 +583,21 @@ func TestIncoming_AnEditInOneClusterLeavesAnotherClustersApplyAlone(t *testing.T
 		event.SourceCluster = "default/" + provider
 		return event
 	}
-	byFlux := func(event Event) Event {
-		event.LastFieldManagers = []string{FluxFieldManager}
-		event.LastFieldManagedAt = time.Now().Add(time.Hour)
-		return event
-	}
+	byFlux := func(event Event) Event { return writtenBy(event, fluxUser) }
 	f.appliersNamed("apps-a").repair = true
 	f.loop.endWake(0)
 	require.Len(t, f.requester.taken(), 1)
 	f.write(inCluster(teamEvent("team-a", "alice", "x", "x2"), "production"))
 
 	staging := byFlux(inCluster(teamEvent("team-b", "bob", "x", "x-staging"), "staging"))
-	assert.False(t, f.loop.withholdLateApply(staging), "staging's x is not the object alice edited")
+	assert.True(t, f.loop.judgeAuthor(staging), "Flux wrote staging's x: not mirrored")
 	assert.False(t, f.appliersNamed("apps-a").repair, "no Repair of production's applier")
-	assert.False(t, f.appliersNamed("apps-b").repair, "nor of staging's")
-
-	f.loop.keepAccepted(staging)
-	f.loop.forgetAccepted(time.Now())
-	assert.NotContains(t, f.loop.accepted, withheldKeyOf(staging),
-		"the record of alice's edit keeps no accepted version of staging's x")
+	assert.False(t, f.appliersNamed("apps-b").repair, "nor of staging's: nobody edited staging's x")
 
 	production := byFlux(inCluster(teamEvent("team-a", "alice", "x", "x1"), "production"))
-	assert.True(t, f.loop.withholdLateApply(production), "production's apply over alice's edit is withheld")
+	assert.True(t, f.loop.judgeAuthor(production), "production's apply over alice's edit is not mirrored")
+	assert.True(t, f.appliersNamed("apps-a").repair, "and asks for a Repair")
+	assert.False(t, f.appliersNamed("apps-b").repair, "of production's applier alone")
 }
 
 // TestIncoming_AFlushReadsWhatTheApplierReportsItAppliedLast: this worker saw no apply of team-a's
@@ -933,7 +932,7 @@ func (f *teamsFixture) restartLoop() {
 	f.loop = newBranchWorkerEventLoop(f.worker, time.Hour)
 	f.t.Cleanup(f.loop.stopTimers)
 	require.NoError(f.t, f.worker.syncWithRemote(f.worker.ctx, fetchReasonForcedRecheck))
-	f.loop.followRecordedOperations(time.Now())
+	f.loop.followRecordedOperations()
 	f.worker.inbox.take()
 	// The startup converge is taken as answered, as newTeamsFixture takes it; what each applier
 	// applied is what the new loop recovered.

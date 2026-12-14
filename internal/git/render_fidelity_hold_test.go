@@ -204,21 +204,30 @@ func TestRenderFidelityHold_AnApplyOverAHeldEditRepairsItOnceItIsInGit(t *testin
 	target := itypes.NewResourceReference(echoTarget, "default")
 	configMaps := echoScope().Collection
 	secrets := itypes.CollectionKeyFor(schema.GroupVersionResource{Version: "v1", Resource: "secrets"}, "default")
-	setup := func(t *testing.T, slug string) (*echoFixture, *recordingRequester, map[itypes.CollectionKey]uint64) {
+	// setupRecovering is setup with the target recovering from a divergence: every collection replays
+	// again, and none opens until all of them reported clean.
+	setupRecovering := func(t *testing.T, slug string, recovering bool) (
+		*echoFixture, *recordingRequester, map[itypes.CollectionKey]uint64,
+	) {
 		t.Helper()
 		f := newEchoFixture(t, slug, configv1alpha3.PruneOnEvent, map[string]string{"x": "x1"})
 		requester := f.withClaim()
 		f.worker.initialSnapshots = func(itypes.ResourceReference) bool { return true }
 		gate := NewRenderFidelityGate()
 		f.worker.renderFidelityGate = gate
+		if recovering {
+			_, first := gate.Reconcile(target, []itypes.CollectionKey{configMaps, secrets},
+				[]itypes.CollectionKey{configMaps, secrets})
+			_, applied := gate.RecordScopeDivergence(target, first[secrets], secrets,
+				manifestanalyzer.RenderDivergence{Field: "data.token", Token: "${TOKEN}"})
+			require.True(t, applied)
+		}
 		// Both collections are replaying again, so the ConfigMaps edit is held for its own collection.
 		_, revisions := gate.Reconcile(target, []itypes.CollectionKey{configMaps, secrets},
 			[]itypes.CollectionKey{configMaps, secrets})
 		edit := echoEvent("x", "x2")
 		edit.SourceCollection = configMaps
-		edit.LastFieldManagers = []string{"kubectl-edit"}
-		edit.LastFieldManagedAt = time.Now()
-		f.writeWindow(edit)
+		f.writeWindow(writtenBy(edit, alice))
 		require.Len(t, f.loop.held[target].events, 1)
 
 		// A push from outside is applied while the edit is held.
@@ -228,16 +237,18 @@ func TestRenderFidelityHold_AnApplyOverAHeldEditRepairsItOnceItIsInGit(t *testin
 		require.Len(t, sent, 1)
 		require.Equal(t, echoDocument("x", "x1"), f.onMain(echoFile("x")), "the commit sent does not hold the edit")
 
-		over := echoEvent("x", "x1")
+		over := echoAt(echoEvent("x", "x1"), "11")
 		over.SourceCollection = configMaps
-		over.LastFieldManagers = []string{FluxFieldManager}
-		over.LastFieldManagedAt = time.Now().Add(time.Second)
-		assert.True(t, f.loop.withholdLateApply(over), "the apply over the held edit is withheld")
+		assert.True(t, f.loop.judgeAuthor(writtenBy(over, fluxUser)), "the apply over the held edit is not mirrored")
 		report(sent[0], ApplySucceeded)
 		f.loop.endWake(0)
 		assert.Empty(t, requester.taken(), "no Repair goes before the edit is in Git")
 		assert.False(t, f.loop.appliersAhead(), "nor is one pending, which would hold back the Secrets snapshot")
 		return f, requester, revisions
+	}
+	setup := func(t *testing.T, slug string) (*echoFixture, *recordingRequester, map[itypes.CollectionKey]uint64) {
+		t.Helper()
+		return setupRecovering(t, slug, false)
 	}
 	repaired := func(t *testing.T, f *echoFixture, requester *recordingRequester) {
 		t.Helper()
@@ -284,11 +295,9 @@ func TestRenderFidelityHold_AnApplyOverAHeldEditRepairsItOnceItIsInGit(t *testin
 		f.loop.endWake(0)
 		sent := requester.taken()
 		require.Len(t, sent, 1, "another apply goes while the edit is held")
-		over := echoEvent("x", "x1")
+		over := echoAt(echoEvent("x", "x1"), "12")
 		over.SourceCollection = configMaps
-		over.LastFieldManagers = []string{FluxFieldManager}
-		over.LastFieldManagedAt = time.Now().Add(2 * time.Second)
-		assert.True(t, f.loop.withholdLateApply(over), "its window holds the edit from the send")
+		assert.True(t, f.loop.judgeAuthor(writtenBy(over, fluxUser)), "the held edit is in no commit it applies")
 		report(sent[0], ApplySucceeded)
 		f.loop.endWake(0)
 		require.Empty(t, requester.taken())
@@ -306,12 +315,115 @@ func TestRenderFidelityHold_AnApplyOverAHeldEditRepairsItOnceItIsInGit(t *testin
 		scope := echoScope()
 		req := &ResyncRequest{GitTargetName: echoTarget, GitTargetNamespace: "default", Scope: &scope,
 			RenderFidelityRevision: revisions[configMaps], Initial: true, Result: make(chan ResyncResult, 1),
-			Desired: []manifestanalyzer.DesiredResource{echoDesired("x", "x2")}}
+			Desired: []manifestanalyzer.DesiredResource{echoDesiredAt("x2", "10")}}
 		f.loop.handleQueueItem(WorkItem{Resync: &resyncMarker{request: req}})
 		require.NoError(t, (<-req.Result).Err)
 		require.Empty(t, f.loop.held, "the snapshot superseded the edit")
 		repaired(t, f, requester)
 	})
+
+	t.Run("snapshot listed after the apply", func(t *testing.T) {
+		f, requester, revisions := setup(t, "render-fidelity-hold-overwritten-listed-after")
+		// Listed after the apply wrote over the edit, the snapshot holds the applier's x1.
+		scope := echoScope()
+		req := &ResyncRequest{GitTargetName: echoTarget, GitTargetNamespace: "default", Scope: &scope,
+			RenderFidelityRevision: revisions[configMaps], Initial: true, Result: make(chan ResyncResult, 1),
+			Desired: []manifestanalyzer.DesiredResource{echoDesiredAt("x1", "11")}}
+		f.loop.handleQueueItem(WorkItem{Resync: &resyncMarker{request: req}})
+		require.NoError(t, (<-req.Result).Err)
+		require.Empty(t, f.loop.held, "the edit left the hold")
+		repaired(t, f, requester)
+	})
+
+	// The ConfigMaps snapshot is applied while the target recovers from a divergence, so every
+	// collection stays closed until Secrets reports too. The edit it does not hold waits for that,
+	// rather than meet a closed collection in a window, which drops it.
+	t.Run("snapshot listed after the apply, while the target recovers", func(t *testing.T) {
+		f, requester, revisions := setupRecovering(t, "render-fidelity-hold-overwritten-recovering", true)
+		scope := echoScope()
+		req := &ResyncRequest{GitTargetName: echoTarget, GitTargetNamespace: "default", Scope: &scope,
+			RenderFidelityRevision: revisions[configMaps], Initial: true, Result: make(chan ResyncResult, 1),
+			Desired: []manifestanalyzer.DesiredResource{echoDesiredAt("x1", "11")}}
+		f.loop.handleQueueItem(WorkItem{Resync: &resyncMarker{request: req}})
+		require.NoError(t, (<-req.Result).Err)
+		configMapsClean(t, f, revisions)
+		_, closed := f.worker.collectionClosed(target, configMaps)
+		require.True(t, closed, "precondition: the recovering target keeps ConfigMaps closed")
+		f.loop.finalizeOpenWindowWithReason(windowFinalizeReasonIdleTimeout)
+		f.loop.pushPending()
+		f.loop.endWake(0)
+		for _, sent := range requester.taken() {
+			report(sent, ApplySucceeded)
+		}
+		f.loop.endWake(0)
+
+		replaySecrets(t, f, revisions)
+		_, applied := f.worker.renderFidelityGate.RecordScopeClean(target, revisions[secrets], secrets)
+		require.True(t, applied)
+		f.loop.endWake(0)
+		repaired(t, f, requester)
+	})
+
+	// A later edit reached the operator only through the snapshot: the stream restarted between the
+	// edit and the list, so no live event carries it. The snapshot is newer than the edit the applier
+	// wrote over, and that edit is not committed over it.
+	t.Run("a later edit only the snapshot holds", func(t *testing.T) {
+		f, requester, revisions := setup(t, "render-fidelity-hold-overwritten-then-listed")
+		scope := echoScope()
+		req := &ResyncRequest{GitTargetName: echoTarget, GitTargetNamespace: "default", Scope: &scope,
+			RenderFidelityRevision: revisions[configMaps], Initial: true, Result: make(chan ResyncResult, 1),
+			Desired: []manifestanalyzer.DesiredResource{echoDesiredAt("x3", "13")}}
+		f.loop.handleQueueItem(WorkItem{Resync: &resyncMarker{request: req}})
+		require.NoError(t, (<-req.Result).Err)
+		configMapsClean(t, f, revisions)
+		f.loop.endWake(0)
+		f.loop.finalizeOpenWindowWithReason(windowFinalizeReasonIdleTimeout)
+		f.loop.pushPending()
+		f.loop.endWake(0)
+		assert.Equal(t, echoDocument("x", "x3"), f.onMain(echoFile("x")),
+			"the overwritten edit is not committed over the later one the snapshot holds")
+		assert.Empty(t, f.loop.held, "nothing is left held for ConfigMaps")
+		sent := requester.taken()
+		require.Len(t, sent, 1)
+		assert.Equal(t, gitIn(t, f.repoDir, "rev-parse", "main"), sent[0].Commit,
+			"the Repair the overwrite left due applies the tip that holds the later edit, not the first one")
+	})
+
+	t.Run("a later edit replaced the overwritten one", func(t *testing.T) {
+		f, requester, revisions := setup(t, "render-fidelity-hold-overwritten-then-edited")
+		later := echoEvent("x", "x3")
+		later.SourceCollection = configMaps
+		f.writeWindow(writtenBy(later, alice))
+		require.Len(t, f.loop.held[target].events, 2)
+		scope := echoScope()
+		req := &ResyncRequest{GitTargetName: echoTarget, GitTargetNamespace: "default", Scope: &scope,
+			RenderFidelityRevision: revisions[configMaps], Initial: true, Result: make(chan ResyncResult, 1),
+			Desired: []manifestanalyzer.DesiredResource{echoDesiredAt("x3", "13")}}
+		f.loop.handleQueueItem(WorkItem{Resync: &resyncMarker{request: req}})
+		require.NoError(t, (<-req.Result).Err)
+		require.Empty(t, f.loop.held)
+		f.loop.finalizeOpenWindowWithReason(windowFinalizeReasonIdleTimeout)
+		f.loop.pushPending()
+		f.loop.endWake(0)
+		assert.Equal(t, echoDocument("x", "x3"), f.onMain(echoFile("x")),
+			"the first edit is not committed over the later one the snapshot holds")
+		sent := requester.taken()
+		require.Len(t, sent, 1)
+		assert.Equal(t, configv1alpha3.ApplyReasonRepair, sent[0].Reason)
+	})
+}
+
+// echoAt is a live event of the echo fixture's object x at one version of it.
+func echoAt(event Event, resourceVersion string) Event {
+	event.UID, event.ResourceVersion = "uid-x", resourceVersion
+	return event
+}
+
+// echoDesiredAt is a snapshot entry of the echo fixture's object x holding value, listed at one version of it.
+func echoDesiredAt(value, resourceVersion string) manifestanalyzer.DesiredResource {
+	desired := echoDesired("x", value)
+	desired.UID, desired.ResourceVersion = "uid-x", resourceVersion
+	return desired
 }
 
 // echoScope is the echo fixture's ConfigMaps collection.

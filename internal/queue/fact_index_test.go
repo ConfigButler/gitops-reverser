@@ -277,6 +277,37 @@ func TestFactIndex_FactsAreAbsentPastTheTTL(t *testing.T) {
 	require.Zero(t, harness.index.Len())
 }
 
+// TestFactIndex_TheFirstFactOfAVersionIsKept: a server-side apply of an unchanged object (Argo CD with
+// ServerSideApply=true) is answered with the version a person just wrote, so its fact names that
+// version too. The exact tier keeps the person's, the request that made it.
+func TestFactIndex_TheFirstFactOfAVersionIsKept(t *testing.T) {
+	harness := newFactIndexHarness(t, FactIndexConfig{})
+	noop := objectFact("system:serviceaccount:argocd:argocd-application-controller", "101")
+	noop.Verb = "patch"
+	harness.publish(factIndexTestStream("prod-eu-1"), objectFact("alice", "101"), noop)
+	scope := factScope{route: "prod-eu-1", groupResource: groupResourceKey("apps", "deployments")}
+	require.Eventually(t, func() bool { return harness.orderLen(scope) == 3 },
+		factIndexTestGrace, factIndexTestBlock, "the follower never applied both facts")
+
+	require.Equal(t, "alice", harness.resolve(objectQuery("prod-eu-1", factIndexTestUID, "101", true)).Fact.Author)
+}
+
+// TestScopeFacts_AnExpiredFactOfAVersionIsReplaced: the first fact is kept only while it is live; one
+// past the TTL is the sweep's to forget, and a later fact of the version takes its place.
+func TestScopeFacts_AnExpiredFactOfAVersionIsReplaced(t *testing.T) {
+	facts := newScopeFacts()
+	now := time.Now()
+	facts.putExact("uid-1", "101", &indexedFact{fact: AuthorFact{Author: "alice"}, at: now.Add(-time.Hour), seq: 1},
+		now.Add(-2*time.Hour))
+	facts.putExact("uid-1", "101", &indexedFact{fact: AuthorFact{Author: "bob"}, at: now, seq: 2},
+		now.Add(-time.Minute))
+
+	fact, ok := facts.lookupExact("uid-1", "101", now.Add(-time.Minute))
+	require.True(t, ok)
+	require.Equal(t, "bob", fact.Author)
+	require.Equal(t, 1, facts.count, "one entry, the replaced one not counted twice")
+}
+
 // TestFactIndex_RewritingOneKeyDoesNotStrandTheEvictionOrder bounds the memory a HOT OBJECT costs.
 //
 // A put that replaces an entry appends an eviction reference and leaves the old one behind — that is
@@ -297,11 +328,12 @@ func TestFactIndex_RewritingOneKeyDoesNotStrandTheEvictionOrder(t *testing.T) {
 
 	// Waiting on the ORDER rather than on Len is the only barrier available here: Len reaches 2 on
 	// the first fact and stays there, so it cannot say the batch has finished applying. Its LENGTH,
-	// not its capacity: every rewrite appends one exact and one latest reference, and the follower
-	// stores the batch one fact at a time, so the capacity passes rewrites about halfway through.
-	// A sweep run then compacts what has landed, and the rest of the batch grows the order again.
+	// not its capacity: every rewrite appends one latest reference (the exact tier keeps the first
+	// fact of a version, so only the first appends an exact one), and the follower stores the batch
+	// one fact at a time. A sweep run before the end compacts what has landed, and the rest of the
+	// batch grows the order again.
 	scope := factScope{route: "prod-eu-1", groupResource: groupResourceKey("apps", "deployments")}
-	require.Eventually(t, func() bool { return harness.orderLen(scope) == 2*rewrites },
+	require.Eventually(t, func() bool { return harness.orderLen(scope) == rewrites+1 },
 		factIndexTestGrace, factIndexTestBlock, "the follower never applied the whole batch")
 	require.Greater(t, harness.orderCapacity(scope), rewrites,
 		"the references are what the sweep has to reclaim, so the test is only meaningful if they piled up")

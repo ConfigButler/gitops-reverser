@@ -63,7 +63,7 @@ func TestApplyDuration_OnlyAnApplyGitOpsReverserAskedFor(t *testing.T) {
 			recorded.Token = token
 			loop, requester := manualLoop(t, applierTestTarget("alpha", true),
 				fluxClaim("alpha", recording(recorded, false)))
-			loop.followRecordedOperations(time.Now())
+			loop.followRecordedOperations()
 			followed := requester.taken()
 			require.Len(t, followed, 1)
 

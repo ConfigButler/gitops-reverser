@@ -2081,8 +2081,9 @@ spec:
 
 **When a request is made.** After a [flush](bi-directional.md#flush-then-apply): when an apply comes
 due, the branch worker closes every open commit window, publishes the writes decided up to that
-moment at once, and asks for the tip that publication produced. An edit decided after that is
-recorded in the apply window, so an apply that writes over it is withheld from Git and repaired. A
+moment at once, and asks for the tip that publication produced; it pushes nothing more until the
+apply ends. An edit decided after that stays open, so the applier's write over it is kept out of Git
+and repaired. A
 registered `CommitRequest` (a save sets its own commit boundary), a
 parent branch being recovered, or a checkout a failed write left dirty holds the request back. No
 applier is asked for anything until every initial snapshot of every `GitTarget` naming its applier claim

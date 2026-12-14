@@ -205,11 +205,11 @@ type BranchWorker struct {
 	// (WorkerManager.applierAdmitted). Nil, in the CLI and in tests that build a worker by hand,
 	// admits every GitTarget.
 	applierAdmitted ApplierAdmission
-	resyncRecheck   func(target itypes.ResourceReference)
-	// applyBarrier lets an apply window wait for the watch after its operation completed
-	// (apply_barrier.go). Set by the WorkerManager; nil in the CLI and in tests, where a window closes
-	// after its grace alone.
-	applyBarrier ApplyBarrierFunc
+	// auditForApplying leaves out of the branch's appliers a GitTarget whose source cluster sends no
+	// audit facts: applying back requires them (audit_required.go). Nil, in the CLI and in tests that
+	// build a worker by hand, takes every GitTarget's facts as arriving.
+	auditForApplying AuditCheck
+	resyncRecheck    func(target itypes.ResourceReference)
 	// replacementPending reports whether this worker replaced one whose GitTargets have not been told
 	// yet (WorkerManager.ReplacementPending): until they are, their snapshot record is the old
 	// worker's, and no applier is asked for anything. Nil in the CLI and in tests.
@@ -1154,9 +1154,6 @@ type branchWorkerEventLoop struct {
 
 	w *BranchWorker
 
-	// barrierSeq numbers the barriers this loop's apply windows take (apply_barrier.go).
-	barrierSeq uint64
-
 	// defaultWindow is the operator-level default for a GitTarget's commit window timers, used
 	// for any target that declares no spec.commit.window field and for one that cannot be read.
 	defaultWindow commitWindowDefaults
@@ -1234,6 +1231,9 @@ type branchWorkerEventLoop struct {
 	appliers     map[ApplierRef]*applierState
 	nextApplyID  uint64
 	applierTimer *time.Timer
+	// hold is the round of applies the worker asked for and pushes nothing during, nil when none
+	// (apply_hold.go).
+	hold *applyHold
 	// listRetryAt is when a failed listing of the branch's appliers is tried again, zero when the
 	// last one succeeded (followRecordedOperations, takeReasons).
 	listRetryAt time.Time
@@ -1254,17 +1254,14 @@ type branchWorkerEventLoop struct {
 	flushResets  uint64
 	// decisions numbers the decided writes (PendingWrite.decision). flushing is set while an apply is
 	// due and waits for the writes up to flushMark, the last decision when it came due, to be
-	// published (serviceAppliers). flushEdits holds the API-side edits decided since the mark, by
-	// GitTarget and object: the attempts the flush sends hold them in their windows (S1).
-	decisions  uint64
-	flushing   bool
-	flushMark  uint64
-	flushEdits map[itypes.ResourceReference]map[clusterObject]time.Time
-	// accepted is, by withheldKey, the object of the last event an open apply window or the flush
-	// recorded as an edit, and withheld the fields withheld applies reverted that no event has
-	// changed since: the next event of the object is restored against them (withheld_fields.go).
-	accepted map[withheldKey]acceptedVersion
-	withheld withheldFields
+	// published (serviceAppliers).
+	decisions uint64
+	flushing  bool
+	flushMark uint64
+	// openEdits are the edits, by object, that no apply of a commit holding them has ended for yet,
+	// each by its number from editSeq (applier_writes.go).
+	openEdits map[clusterObject]openEdit
+	editSeq   uint64
 
 	// attachTimer fires at the earliest attach deadline of a waiting CommitRequest, so a request
 	// that no window reaches still resolves on time. An attached request needs no timer of its own:
@@ -1317,8 +1314,8 @@ func (l *branchWorkerEventLoop) run() {
 	defer l.stopTimers()
 
 	// Before the first live event can be mirrored: an operation an earlier process left in flight
-	// is followed again, with its apply window open.
-	l.followRecordedOperations(time.Now())
+	// is followed again, and holds the pushes as one this worker asked for.
+	l.followRecordedOperations()
 	l.publishClaimStatus()
 	l.publishLoopState(0)
 	for {
@@ -1444,8 +1441,6 @@ func (l *branchWorkerEventLoop) dispatch(item WorkItem) int64 {
 		l.handleAttachCommitRequest(item.Attach)
 	case item.Withdraw != nil:
 		l.handleWithdrawCommitRequest(item.Withdraw)
-	case item.ApplyBarrier != nil:
-		l.handleApplyBarrier(item.ApplyBarrier)
 	case item.Resync != nil:
 		// Take the CURRENT request for this scope: a newer one may have replaced it while this
 		// marker waited in the FIFO. Running it here keeps the original queue position, so a resync
@@ -1614,22 +1609,14 @@ func (l *branchWorkerEventLoop) nameWindow(window *openWindow, event Event) bool
 }
 
 // mirrors reports whether a live event reaches the commit window now. It does not for an object
-// another applier owns in a folder an applier claim applies (F4), for the applier's own write in its
-// apply window (apply_window.go), and while the target's render fidelity is not established: on a
-// divergence the event is dropped, and while the gate is pending it is held, once judged as on
-// arrival, and committed in order when the gate opens (render_fidelity_hold.go). Events held for the
-// target earlier go first, once its gate opened.
-//
-// Every event is first restored against the fields withheld applies reverted, mirrored or not, so
-// the event carries none of them into a commit, and an event of an object only a withheld apply made
-// again over a delete does not reach it (withheld_fields.go).
+// another applier owns in a folder an applier claim applies (F4), for a write of the applier's
+// (applier_writes.go), and while the target's render fidelity is not established: on a divergence the
+// event is dropped, and while the gate is pending it is held, once judged as on arrival, and committed
+// in order when the gate opens (render_fidelity_hold.go). Events held for the target earlier go first,
+// once its gate opened.
 func (l *branchWorkerEventLoop) mirrors(event *Event) bool {
-	keptOut := l.restoreWithheldEvent(event)
 	target := itypes.NewResourceReference(event.GitTargetName, event.GitTargetNamespace)
 	l.serviceHeld(target)
-	if keptOut {
-		return false
-	}
 	status, closed := l.w.collectionClosed(target, event.SourceCollection)
 	if closed && status.State == RenderFidelityFalse {
 		l.dropAtRenderFidelity(target, status, event.Identifier.String())
@@ -1639,9 +1626,8 @@ func (l *branchWorkerEventLoop) mirrors(event *Event) bool {
 		event.AppliedBy) {
 		return false
 	}
-	// Judged when it arrives, held or not: the apply windows and the flush record an edit when it
-	// was made.
-	if l.withholdLateApply(*event) {
+	// Judged when it arrives, held or not: an edit is open from when it was made.
+	if l.judgeAuthor(*event) {
 		return false
 	}
 	if closed || l.heldBehind(target, *event) {
@@ -1689,6 +1675,8 @@ func (l *branchWorkerEventLoop) handleShutdown() {
 	l.decideQueuedWrites()
 	l.finalizeOpenWindowWithReason(windowFinalizeReasonShutdown)
 	l.dropHeldAtShutdown()
+	// Nothing follows the applies any more: what they hold back goes out with the rest.
+	l.hold = nil
 	if len(l.pendingWrites) > 0 {
 		// Shutdown bypasses the cooldown and the retry: pending work needs to land before the
 		// worker exits, even if a push was just sent. The push commits what was just decided.
@@ -2038,6 +2026,14 @@ func (l *branchWorkerEventLoop) pendingCarriesCommitRequest() bool {
 // all settle without a push are advance's to close.
 func (l *branchWorkerEventLoop) pushPending() {
 	if len(l.pendingWrites) == 0 {
+		l.stopPushTimer()
+		return
+	}
+	// The hold is on the wall clock, as serviceAppliers starts and releases it: the worker's clock moves
+	// the commit windows, not an apply that is running.
+	if l.holdsPushes(time.Now()) {
+		// An apply asked for is running: its end, or the hold's limit, wakes the loop, and the
+		// release publishes these (apply_hold.go).
 		l.stopPushTimer()
 		return
 	}

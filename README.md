@@ -118,7 +118,8 @@ The picture shows the [commit-window example](docs/demo/commit-window.md) runnin
 GitOps Reverser writes commits; Flux or Argo CD deploys them. Others can push to the same branch:
 the operator replays its writes on top of their commits, so history stays linear with no merge
 commits. If both touch the same resource, the API wins
-([API-first publication](docs/api-first-publication.md)).
+([API-first publication](docs/api-first-publication.md)). Applying a folder back needs the source
+cluster's [audit events](docs/attribution-setup-guide.md): they say which writes are the applier's.
 
 - [Bi-directional GitOps with Flux](docs/bi-directional-flux.md)
 - [Bi-directional GitOps with Argo CD](docs/bi-directional-argocd.md)
@@ -127,7 +128,8 @@ commits. If both touch the same resource, the API wins
 
 Follow the [installation walkthrough](docs/quickstart.md) to capture ConfigMaps from a demo namespace
 into a disposable repo. You need a Kubernetes cluster, `kubectl`, Helm 3, and Git write access.
-Redis, audit delivery and cert-manager are optional: they come in with named commit authors.
+Redis, audit delivery and cert-manager are optional: they come in with named commit authors, and
+audit delivery is required to apply a folder back.
 
 The demo captures a live change:
 

@@ -183,7 +183,7 @@ func TestFluxRequest_Failures(t *testing.T) {
 			name: "spec.suspend is applied by another manager",
 			objs: []runtime.Object{
 				fluxsim.OwnSuspend(t, kustomizationObj(fluxSystemNS, "checkout", gitRepoSourceRef("platform")), false,
-					git.FluxFieldManager, metav1.ManagedFieldsOperationApply),
+					"kustomize-controller", metav1.ManagedFieldsOperationApply),
 				gitRepositoryObj(fluxSystemNS, "platform", testRepoURL, branchRef(testBranch), ""),
 			},
 			wantPermanent: true,
@@ -380,6 +380,7 @@ func TestFluxValidate_ReportsTheSource(t *testing.T) {
 		GitRepository: types.NamespacedName{Namespace: fluxSystemNS, Name: "platform"},
 		URL:           testRepoURL, Revision: testBranch, Path: "./apps", AppliedRevision: "main@sha1:" + testCommit,
 		Declaration: depgraph.DeclarationOf(ks),
+		Writers:     git.DefaultApplierWriters(v1alpha3.ApplierKindKustomization),
 	}, got.Source)
 }
 

@@ -190,7 +190,7 @@ ask "show me everything that did not make it".
 Carried forward from the previous revision, and still right:
 
 1. **Architecture is the spine.** Every metric maps to a named stage of
-   [Common flows](../architecture.md#common-flows).
+   [the mental model](../architecture.md#mental-model).
 2. **Every metric has a recording site and an interpretation**, both in the same change, or it does
    not merge.
 3. **Every silent drop gets a counter**, at the point the decision is made.

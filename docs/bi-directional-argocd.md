@@ -114,8 +114,6 @@ spec:
     automated:
       enabled: false
       prune: true
-    syncOptions:
-      - ServerSideApply=true
 ```
 
 The GitOps Reverser side. The `GitProvider` points at the same repository (any URL form of it),
@@ -429,16 +427,31 @@ retry still counts as running: Argo CD keeps its `operation` set until it comple
 applier on the branch, whether or not the push touched its folder, and a `CatchUp` syncs after an API
 create in the folder and when a `GitTarget` first names the applier claim.
 
-**The apply window.** Until 10 seconds after the sync's operation completes, however long that
-takes, and until the watch has delivered every write the cluster held then, for at most two minutes
-([the life of an apply](bi-directional.md#the-life-of-an-apply)), Argo CD's own write to an object
-nobody edited is the sync landing, and is not mirrored. An API edit to a field the `Application`
-sets, one made after the flush included, can be reverted on the cluster by the sync. GitOps Reverser
-recognizes that write by Argo CD's field manager (`argocd-controller`, for a client-side and a
-server-side apply alike, or `argocd-application-controller` for a `Replace=true` sync), withholds it
-from Git, and asks for a `Repair` sync pinned to the tip that holds the edit. A removal you make after
-Argo CD wrote the object is an edit too, and is mirrored. The life of an apply says how the two are told
-apart, and when a write is mirrored and counted as `ambiguous`.
+**Argo CD's writes.** A write by Argo CD is never mirrored: the audit fact of each write says who made
+it ([the life of an apply](bi-directional.md#the-life-of-an-apply)). An API edit to a field the
+`Application` sets, made while a sync runs, can be reverted on the cluster by the sync. That write is
+Argo CD's, so GitOps Reverser keeps it out of Git, and asks for a `Repair` sync pinned to the tip that
+holds the edit.
+
+**Who Argo CD writes as.** The application controller's own ServiceAccount, in whichever namespace it
+runs, for an `Application` whose `spec.destination` is the cluster Argo CD runs in
+(`https://kubernetes.default.svc`, or `in-cluster`). Another destination is written through the
+credentials Argo CD keeps for that cluster, which GitOps Reverser does not read: such an `Application`
+makes its `GitTarget` `ApplierClaimReady=False`, reason `ApplierIdentityUnknown`, and its folder is not
+applied back. Argo CD's sync impersonation (`application.sync.impersonation.enabled`) writes as the
+ServiceAccount its `AppProject` names, which GitOps Reverser does not read either: leave it off for an
+`Application` a `GitTarget` names.
+
+**`ServerSideApply=true` is not applied back.** A server-side apply sends every object, also one that
+holds what Git holds already, and the API server answers with the object's current version: possibly
+one a person wrote a moment before. The API server can finish that answer before it finishes the
+person's request, and then the audit fact naming Argo CD at the person's version arrives first, and
+the person's edit is taken for Argo CD's write and kept out of Git. An `Application` whose
+`spec.syncPolicy.syncOptions` holds `ServerSideApply=true` makes its `GitTarget`
+`ApplierClaimReady=False`, reason `ApplierIdentityUnknown`. Sync with the default client-side apply,
+which sends nothing for an unchanged object. A per-resource
+`argocd.argoproj.io/sync-options: ServerSideApply=true` annotation is not seen: leave it off the
+objects of a folder that is applied back.
 
 A request that fails, and a sync that ends `Failed` or `Error`, is decided again from scratch, after
 that `Application`'s own backoff. A sync still running after 5 minutes is `Unresolved`: GitOps
@@ -475,7 +488,7 @@ GitOps Reverser's syncs carry `automated: true`, so an `AppProject` sync window 
 automated syncs: an active `deny` window blocks them, and so does an `allow` window outside its
 schedule; `manualSync: true` on the window does not let them through. A blocked sync stays
 `Running` (`Sync operation blocked by sync window`) and runs when the window opens, still pinned to
-the commit it was asked for, so it reverts any newer API edits outside any apply window. Keep sync
+the commit it was asked for, so it reverts any newer API edits made while it waits. Keep sync
 windows off the `AppProject`s of `Application`s that a `GitTarget` names.
 
 ### Watching the objects your hooks create
@@ -510,9 +523,9 @@ says what to change. Pointing an applier claim at the `ApplicationSet` itself is
 
 ### Relying on `Replace=true`
 
-A `Replace=true` sync writes as `argocd-application-controller`. GitOps Reverser counts that as
-Argo CD's in the apply window, but no test measures it yet. The default apply, client-side or
-`ServerSideApply=true`, writes as `argocd-controller` and is what the end-to-end tests cover.
+A `Replace=true` sync writes as the same application controller ServiceAccount, so it is Argo CD's
+write like any other. No test measures it yet; the default client-side apply is what the end-to-end
+tests cover.
 
 ## Checking that it works
 
@@ -574,7 +587,7 @@ applied the tip is asked nothing.
 | The operation is the one automated sync builds, but for the pinned revision, the initiator and a pinned retry; a running sync is waited for and never replaced; a sync started between the read and the update makes it fail; an unanswered update is settled by a guarded write; every `Configured` reason, the `ApplicationSet` and field-manager owners of the switch among them; when a sync counts as finished | [`argocd_test.go`](../internal/applier/argocd_test.go) |
 | The applier claim switches automated sync off, keeping `prune`; switches it off again when somebody switches it on; hands it back on deletion and when no longer named, as it stood before (`status.previousSuspendState`) or as an `ApplicationSet` that adopted it set it; leaves it held off for an applier claim in line; never writes a switch an `ApplicationSet` or another field manager owns; never writes one where Argo CD before 3.1 refuses it | [`argocdclaim_hold_test.go`](../internal/controller/argocdclaim_hold_test.go) |
 | Holding the switch and handing it back on a real API server: a manual `Application` is manual again, one with automated sync on syncs on its own again, an owner's own `enabled: false` stays, an `ApplicationSet`'s adopted value stays; a schema without `enabled` refuses the apply, and nothing is written | [`argocdclaim_apiserver_test.go`](../internal/controller/argocdclaim_apiserver_test.go) |
-| An `Application` converges once a `GitTarget` first names its applier claim, is asked on a `ForeignCommit` and a `Refusal`, and adopts an API create even at the tip; Argo CD's late write over a newer edit is withheld, by its own field managers | [`applier_claim_test.go`](../internal/git/applier_claim_test.go), [`apply_catchup_test.go`](../internal/git/apply_catchup_test.go), [`apply_window_test.go`](../internal/git/apply_window_test.go) |
+| An `Application` converges once a `GitTarget` first names its applier claim, is asked on a `ForeignCommit` and a `Refusal`, and adopts an API create even at the tip; Argo CD's write over a newer edit is kept out of Git and repaired, by the user its audit fact names; only an `Application` that syncs to Argo CD's own cluster is applied back | [`applier_claim_test.go`](../internal/git/applier_claim_test.go), [`apply_catchup_test.go`](../internal/git/apply_catchup_test.go), [`apply_operation_test.go`](../internal/git/apply_operation_test.go), [`writers_test.go`](../internal/applier/writers_test.go) |
 | An object another applier owns, read from its tracking annotation, is neither mirrored nor swept | [`apply_ownership_test.go`](../internal/git/apply_ownership_test.go) |
 | An applier claim nothing names reads nothing and is `Ready`; the binding over several `GitTarget`s; `ApplierNamespaceNotAllowed`; a sync whose `.operation` was removed while it ran ends | [`applierclaim_rule_test.go`](../internal/controller/applierclaim_rule_test.go), [`argocd_test.go`](../internal/applier/argocd_test.go) |
 | Two API edits seconds apart keep the later value, with no further commit | [Bi-directional (Argo CD)](../test/e2e/argocd_bi_directional_e2e_test.go) |
@@ -587,5 +600,4 @@ applied the tip is asked nothing.
 | After a restart, an API edit and an API create made while the operator was down end in Git and on the cluster, nothing reverts the edit, a Git-side push made meanwhile is applied, and the create is adopted | [Bi-directional restart (Argo CD)](../test/e2e/bi_directional_restart_e2e_test.go) |
 
 `task test-e2e-bi-directional` runs the Argo CD specs. Not covered end to end yet: a hub Argo CD in
-another cluster, `Forbidden` against cluster RBAC, and a `Replace=true` sync's field manager, which
-is read from Argo CD's source rather than measured.
+another cluster, `Forbidden` against cluster RBAC, and a `Replace=true` sync.

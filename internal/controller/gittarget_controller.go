@@ -128,6 +128,9 @@ type GitTargetReconciler struct {
 	Scheme        *runtime.Scheme
 	WorkerManager *git.WorkerManager
 	EventRouter   *watch.EventRouter
+	// Observed is what the applier claims read of their appliers, among it who each writes as
+	// (ApplierClaimReady, reason ApplierIdentityUnknown). Nil reads nothing.
+	Observed *git.ObservedAppliers
 
 	// GitRefreshInterval is how often an idle branch is asked to re-prove where its remote is,
 	// and the quantizer status.remote's clock is written against. Zero or less turns the
@@ -270,7 +273,7 @@ func (r *GitTargetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	st.setValue(GitTargetConditionRenderMatchesLive, observed.axes.Render)
 
 	refs := r.publishReferenceReadiness(st, &target, gitBranchReadiness(dest, true), sourceProvider)
-	claimVerdict, hasClaim := r.observeApplierClaim(ctx, st, &target, dest)
+	claimVerdict, hasClaim := r.observeApplierClaim(ctx, st, &target, dest, sourceProvider)
 
 	rd := newGitTargetReadiness()
 	convergeAsSuspended(rd, &target)
@@ -1752,18 +1755,25 @@ func (r *GitTargetReconciler) namespaceToGitTargets(
 	return requests
 }
 
-// kubeProviderReadyStatus returns a KubeProvider's Ready condition status ("" if absent), so
-// a watch predicate can react to a Ready FLIP that arrives as a status-only update.
-func kubeProviderReadyStatus(cp *configbutleraiv1alpha3.KubeProvider) metav1.ConditionStatus {
+// kubeProviderReadyStatus returns a KubeProvider's Ready and AuditFactsReceived condition statuses
+// ("" for one absent), so a watch predicate can react to a Ready FLIP, or the audit latch turning
+// True, that arrives as a status-only update. The latch decides whether a GitTarget's folder may be
+// applied back (ApplierClaimReady).
+func kubeProviderReadyStatus(cp *configbutleraiv1alpha3.KubeProvider) string {
+	var ready, audit metav1.ConditionStatus
 	if c := findCondition(cp.Status.Conditions, ConditionTypeReady); c != nil {
-		return c.Status
+		ready = c.Status
 	}
-	return ""
+	if c := findCondition(cp.Status.Conditions, KubeProviderConditionAuditFactsReceived); c != nil {
+		audit = c.Status
+	}
+	return string(ready) + "/" + string(audit)
 }
 
 // kubeProviderReadyOrSpecChanged is the KubeProvider watch predicate for the GitTarget
 // controller: fire on create/delete, and on an update when the SPEC changed (generation) OR the
-// Ready condition status changed — the latter a status-only update GenerationChangedPredicate drops.
+// Ready or AuditFactsReceived condition status changed — a status-only update
+// GenerationChangedPredicate drops.
 func kubeProviderReadyOrSpecChanged() predicate.Predicate {
 	return specOrStatusChanged(kubeProviderReadyStatus)
 }

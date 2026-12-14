@@ -17,7 +17,7 @@ import (
 // still replaying (a new or restarted collection, every collection at operator start, a snapshot F3
 // discarded, a replay refused) closes its own events, not those of a collection that reported clean.
 // A dropped event never comes back: the watch has moved past it. So an event that meets a closed
-// collection is judged at once, as on arrival (the ownership check, the apply windows), and then
+// collection is judged at once, as on arrival (the ownership check, who wrote it), and then
 // HELD:
 //
 //   - When its collection reports clean, the event is released, in arrival order with the rest of
@@ -33,10 +33,13 @@ import (
 //     was taken off the queue: they are older than its list, which holds their effect. A create it
 //     supersedes is noted for adoption, since the snapshot's commit holds the object. A DELETE of an
 //     object the snapshot does not hold stays held, because a snapshot removes a document only under
-//     prune mode Always.
+//     prune mode Always. An object's last held edit an applier wrote over is not superseded when the
+//     snapshot holds the very version the applier wrote over it: that version is no edit, and the
+//     edit stays held, to be released after the snapshot once its collection is open. A snapshot
+//     that holds any other version of the object was listed after a later write, and supersedes it.
 //   - An apply sent while events are held applies a commit without them, and may overwrite them on
-//     the cluster. Its window holds them as edits from the send (recordUnpublishedEdits), so the
-//     applier's write over one is withheld. Its Repair waits for the event to reach Git, by release
+//     the cluster. A held edit is open and in no commit the apply holds (editsHeldBy), so the
+//     applier's write over it is not mirrored. Its Repair waits for the event to reach Git, by release
 //     or a snapshot superseding it (repairOnRelease): sent before, it applies a commit without the
 //     edit and is spent, and a Repair pending reads as Git ahead, so F3 discards the very snapshot
 //     the gate waits for.
@@ -68,12 +71,19 @@ type heldWrites struct {
 
 // heldEvent is one live event held, numbered in the order the loop took it. overwrittenBy is the
 // appliers whose apply wrote over it while it was held: each has a Repair due once it reaches Git.
+// overwrittenAt is the version the last of those writes made, by uid and resourceVersion.
 type heldEvent struct {
 	seq           uint64
 	heldAt        time.Time
 	event         Event
 	charge        int64
 	overwrittenBy []ApplierRef
+	overwrittenAt objectVersion
+}
+
+// objectVersion names one version of an object. Versions are compared only for equality.
+type objectVersion struct {
+	uid, resourceVersion string
 }
 
 // holdAtRenderFidelity holds a live event of a GitTarget whose render fidelity is pending.
@@ -223,58 +233,94 @@ func (l *branchWorkerEventLoop) giveUpHold(target itypes.ResourceReference, why 
 // each of them, and holds their effect. A DELETE of an object the snapshot does not hold is kept,
 // since only prune mode Always removes a document the snapshot lacks. Events of other collections,
 // and every event held since, stay held.
+//
+// An object's last edit an applier wrote over stays held too when the snapshot holds the version the
+// applier wrote (overwrittenAt): the snapshot then holds the applier's write, not the edit. It is
+// released after the snapshot, in order, once its collection is open, which may be at once. It is not
+// put in a window while the collection is closed, as when the GitTarget recovers from a divergence
+// and every collection waits for the last: the window would be refused, and the edit lost with it.
 func (l *branchWorkerEventLoop) supersedeHeld(req *ResyncRequest) {
 	target := itypes.NewResourceReference(req.GitTargetName, req.GitTargetNamespace)
 	held := l.held[target]
 	if held == nil {
 		return
 	}
-	inSnapshot := make(map[string]bool, len(req.Desired))
+	inSnapshot := make(map[string]objectVersion, len(req.Desired))
 	for _, dr := range req.Desired {
-		inSnapshot[objectKey(dr.Resource)] = true
+		inSnapshot[objectKey(dr.Resource)] = objectVersion{uid: dr.UID, resourceVersion: dr.ResourceVersion}
+	}
+	latest := map[string]uint64{}
+	for _, h := range held.events {
+		if supersededBy(req, h, inSnapshot) {
+			latest[objectKey(h.event.Identifier)] = h.seq
+		}
 	}
 	kept := held.events[:0]
-	superseded := 0
+	superseded, carried := 0, 0
 	for _, h := range held.events {
 		if !supersededBy(req, h, inSnapshot) {
 			kept = append(kept, h)
 			continue
 		}
-		switch itypes.OperationType(h.event.Operation) {
-		case itypes.OperationDelete:
-			held.deletes--
-		case itypes.OperationCreate:
-			l.noteCreated(h.event)
-		case itypes.OperationUpdate:
+		key := objectKey(h.event.Identifier)
+		if latest[key] == h.seq && listsTheOverwrite(h, inSnapshot[key]) {
+			kept = append(kept, h)
+			carried++
+			continue
 		}
-		// The snapshot may have been listed before the apply wrote over the event, and so hold it.
-		l.repairOverwritten(h)
 		l.heldEventBytes -= h.charge
+		if h.event.Operation == string(itypes.OperationDelete) {
+			held.deletes--
+		}
+		if h.event.Operation == string(itypes.OperationCreate) {
+			l.noteCreated(h.event)
+		}
+		// The Repair the overwrite left due goes once the edit is in Git: an earlier edit an applier
+		// wrote over was replaced by a later one, which the snapshot holds, or which an applier's write
+		// over it marked in turn.
+		l.repairOverwritten(h)
 		superseded++
 	}
 	held.events = kept
-	if superseded == 0 {
+	if superseded+carried == 0 {
 		return
-	}
-	if len(kept) > 0 {
-		held.since = kept[0].heldAt
 	}
 	l.w.Log.V(1).Info("A snapshot superseded live writes held for its collection",
 		"gitTarget", target.String(), "scope", req.Scope.String(), "superseded", superseded,
-		"stillHeld", len(kept))
+		"heldPastIt", carried, "stillHeld", len(kept))
 	if len(kept) == 0 {
 		delete(l.held, target)
+		return
 	}
+	held.since = kept[0].heldAt
+	l.releaseHeld(target, held)
+}
+
+// listsTheOverwrite reports whether a snapshot's version of an object is the one an applier wrote over
+// a held edit: the snapshot was listed after that write and before any later one. A snapshot that
+// names no version is taken to hold the overwrite, which keeps the edit rather than lose it.
+func listsTheOverwrite(h heldEvent, listed objectVersion) bool {
+	if len(h.overwrittenBy) == 0 {
+		return false
+	}
+	if listed.resourceVersion == "" || h.overwrittenAt.resourceVersion == "" {
+		return true
+	}
+	return listed == h.overwrittenAt
 }
 
 // supersededBy reports whether an applied resync's snapshot supersedes a held event: the event was
 // held before the snapshot was taken off the queue, is of its collection, and is not a DELETE of an
 // object the snapshot does not hold (inSnapshot, by objectKey).
-func supersededBy(req *ResyncRequest, h heldEvent, inSnapshot map[string]bool) bool {
+func supersededBy(req *ResyncRequest, h heldEvent, inSnapshot map[string]objectVersion) bool {
 	if h.seq > req.heldUpTo || !snapshotCovers(req, h.event) {
 		return false
 	}
-	return h.event.Operation != string(itypes.OperationDelete) || inSnapshot[objectKey(h.event.Identifier)]
+	if h.event.Operation != string(itypes.OperationDelete) {
+		return true
+	}
+	_, listed := inSnapshot[objectKey(h.event.Identifier)]
+	return listed
 }
 
 // snapshotCovers reports whether a resync's snapshot is of the collection an event came from: the
@@ -306,6 +352,7 @@ func (l *branchWorkerEventLoop) repairOnRelease(ref ApplierRef, event Event) boo
 		if !slices.Contains(h.overwrittenBy, ref) {
 			h.overwrittenBy = append(h.overwrittenBy, ref)
 		}
+		h.overwrittenAt = objectVersion{uid: event.UID, resourceVersion: event.ResourceVersion}
 		return true
 	}
 	return false

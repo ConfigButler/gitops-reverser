@@ -7,6 +7,43 @@ guidance that the changelog's breaking-change entries link to.
 We are pre-1.0, so breaking changes bump the **minor** version (release-please is configured with
 `bump-minor-pre-major`) rather than the major. Read the relevant entry before upgrading across it.
 
+## Applying a folder back requires audit, and the applier's writes are told by it
+
+A folder whose `GitTarget` names an applier claim is applied back only when the `GitTarget`'s source
+cluster sends its audit events to GitOps Reverser, with author attribution on. Its `KubeProvider` shows
+it: `AuditFactsReceived=True`. Until then the `GitTarget` is `ApplierClaimReady=False`, reason
+`AuditRequired`, and no apply is asked for; the applier claim keeps its applier held. Mirroring needs no
+audit, as before.
+
+Cover the types the folder holds at `RequestResponse` level: the join reads the `resourceVersion` a write
+made from the audit event's `responseObject`. See
+[applying a folder back needs `RequestResponse`](attribution-setup-guide.md#applying-a-folder-back-needs-requestresponse).
+A cluster whose audit you cannot configure, such as AKS, EKS or GKE, can be mirrored one way.
+
+While an apply GitOps Reverser asked for runs, it pushes nothing to the branch, for 5 minutes at most.
+Edits made meanwhile are committed and pushed once the apply ends, so a `CommitRequest` made during an
+apply is `Committed` after it.
+
+A write is the applier's when its audit fact names the user the applier writes as, and such a write is
+never mirrored. `managedFields` decide nothing any more. The applier claim reads that user from the
+applier:
+
+- **Flux:** the ServiceAccount `spec.serviceAccountName` names; else the user of the kubeconfig
+  `spec.kubeConfig.secretRef` names, read from that Secret (its client certificate's common name, or its
+  ServiceAccount token's subject); else kustomize-controller's own ServiceAccount. The applier claim's
+  `KubeProvider` identity needs `get` on that Secret.
+- **Argo CD:** the application controller's ServiceAccount, for an `Application` whose destination is
+  the cluster Argo CD runs in.
+
+A user that cannot be read, such as a kubeconfig with an exec plugin or an `Application` that syncs to
+another cluster, makes the `GitTarget` `ApplierClaimReady=False`, reason `ApplierIdentityUnknown`, and
+nothing is applied. Set `spec.serviceAccountName` on such a `Kustomization`. An `Application` that syncs
+with `ServerSideApply=true` gets the same reason: sync it with the default client-side apply.
+
+`apply_echoes_total`, `apply_window_collisions_total` and `apply_window_barriers_total` are gone, with
+the apply window they counted. `barrier_list_duration_seconds` has no `barrier="apply"` series any more.
+`apply_requests_total{reason="Repair"}` counts the applies that put a reverted edit back.
+
 ## An applier the repository does not declare is checked too
 
 GitOps Reverser reads what a claimed `Kustomization` or `Application` applies from the object in its

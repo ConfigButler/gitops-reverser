@@ -12,21 +12,19 @@ import (
 	"context"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
-	"github.com/ConfigButler/gitops-reverser/internal/telemetry"
 )
 
 // TestApplier_AWithheldRollbackIsRepairedWithASecondSync is the third review's second finding. An
 // Argo CD sync of replicas 2 runs, the API edits replicas to 3, and the sync's write of 2 arrives
-// after it: the window withholds it, so Git keeps 3, and the cluster runs 2. An Application is never
-// sent a CatchUp, so nothing used to sync again. The withheld write leaves a Repair pending: a
-// second sync, pinned to the tip that holds the edit, sent after a flush with no quiet
-// period.
+// after it: Argo CD wrote it, so it is not mirrored, and Git keeps 3 while the cluster runs 2. An
+// Application is never sent a CatchUp, so nothing used to sync again. The sync's write over the edit
+// leaves a Repair pending: a second sync, pinned to the tip that holds the edit, sent after a flush
+// with no quiet period.
 func TestApplier_AWithheldRollbackIsRepairedWithASecondSync(t *testing.T) {
 	loop, requester := manualLoop(t, applierTestTarget("alpha", true, argoApplier))
 	observeForeignCommit(loop.w)
@@ -35,8 +33,8 @@ func TestApplier_AWithheldRollbackIsRepairedWithASecondSync(t *testing.T) {
 	require.Len(t, first, 1)
 	report(first[0], ApplyRequested)
 
-	assert.False(t, loop.withholdLateApply(windowEvent("alpha", "3", "kubectl-edit")), "the edit is mirrored")
-	assert.True(t, loop.withholdLateApply(windowEvent("alpha", "2", ArgoCDFieldManager)), "the rollback is not")
+	assert.False(t, loop.judgeAuthor(deploymentWrite("alpha", "3", alice)), "the edit is mirrored")
+	assert.True(t, loop.judgeAuthor(deploymentWrite("alpha", "2", argoUser)), "the rollback is not")
 	report(first[0], ApplySucceeded)
 	loop.w.inbox.observe(RemoteObservation{Commit: "ccc", By: ObservedByPush}) // the edit's push
 	loop.serviceAppliers()
@@ -63,8 +61,8 @@ func TestApplier_ARepairWaitsForTheAttemptOut(t *testing.T) {
 	first := requester.taken()
 	require.Len(t, first, 1)
 
-	loop.withholdLateApply(windowEvent("alpha", "3", "kubectl-edit"))
-	require.True(t, loop.withholdLateApply(windowEvent("alpha", "2", FluxFieldManager)))
+	loop.judgeAuthor(deploymentWrite("alpha", "3", alice))
+	require.True(t, loop.judgeAuthor(deploymentWrite("alpha", "2", fluxUser)))
 	loop.serviceAppliers()
 	assert.Empty(t, requester.taken(), "the attempt is still out")
 
@@ -88,13 +86,10 @@ func TestApplier_ARepairWaitsForTheAttemptOut(t *testing.T) {
 	assert.Equal(t, configv1alpha3.ApplyReasonRepair, retry[0].Reason)
 }
 
-// TestApplier_AnUnresolvedOperationKeepsItsWindowOpen is the third review's fourth finding: a
-// dispatcher that stopped waiting reported the attempt delivered, and the window closed a grace
-// later while the apply could still run. An Unresolved operation holds its window open and its
-// applier's next attempt back, for as long as it takes, and is counted while it does.
-func TestApplier_AnUnresolvedOperationKeepsItsWindowOpen(t *testing.T) {
-	reader, err := telemetry.InitTestExporter()
-	require.NoError(t, err)
+// TestApplier_AnUnresolvedOperationIsFollowedToItsEnd: an operation past its budget is Unresolved.
+// It holds its applier's next attempt back for as long as it takes, and is counted while it does; a
+// late write of the applier's over an edit made meanwhile still asks for a Repair.
+func TestApplier_AnUnresolvedOperationIsFollowedToItsEnd(t *testing.T) {
 	loop, requester := manualLoop(t, applierTestTarget("alpha", true, argoApplier))
 	observeForeignCommit(loop.w)
 	loop.serviceAppliers()
@@ -110,13 +105,12 @@ func TestApplier_AnUnresolvedOperationKeepsItsWindowOpen(t *testing.T) {
 	require.NotNil(t, state.inflight)
 	assert.Equal(t, ApplyUnresolved, state.inflight.phase)
 	assert.Empty(t, requester.taken(), "a reason that becomes pending meanwhile waits for the operation")
-	assert.True(t, state.window.open(time.Now().Add(24*time.Hour)), "no timer closes the window")
 	assert.Equal(t, int64(1), loop.w.unresolvedOperations.Load())
 
-	assert.False(t, loop.withholdLateApply(windowEvent("alpha", "3", "kubectl-edit")))
-	assert.True(t, loop.withholdLateApply(windowEvent("alpha", "2", ArgoCDFieldManager)),
-		"a late apply long after the budget is still withheld")
-	assert.Equal(t, int64(1), collisions(t, reader, collisionWithheld))
+	assert.False(t, loop.judgeAuthor(deploymentWrite("alpha", "3", alice)))
+	assert.True(t, loop.judgeAuthor(deploymentWrite("alpha", "2", argoUser)),
+		"a late apply long after the budget is still not mirrored")
+	assert.True(t, state.repair, "and its write over the edit asks for a Repair")
 
 	report(first[0], ApplySucceeded)
 	loop.serviceAppliers()
@@ -124,6 +118,7 @@ func TestApplier_AnUnresolvedOperationKeepsItsWindowOpen(t *testing.T) {
 	next := requester.taken()
 	require.Len(t, next, 1, "the next attempt goes once it completed")
 	assert.Equal(t, "ccc", next[0].Commit)
+	assert.Equal(t, configv1alpha3.ApplyReasonForeignCommit, next[0].Reason, "and carries the Repair with it")
 }
 
 // TestApplier_AnApplierNoLongerNamedAbandonsItsOperation: an Unresolved operation also resolves when
@@ -152,8 +147,7 @@ func TestApplier_AnApplierNoLongerNamedAbandonsItsOperation(t *testing.T) {
 }
 
 // TestApplier_AFailedOperationIsRetriedOnItsBackoff: an apply the applier ran and failed gives back
-// what it carried, like an attempt that could not ask, and keeps its window for the grace, since it
-// may have written part of the commit.
+// what it carried, like an attempt that could not ask.
 func TestApplier_AFailedOperationIsRetriedOnItsBackoff(t *testing.T) {
 	loop, requester := manualLoop(t, applierTestTarget("alpha", true))
 	observeForeignCommit(loop.w)
@@ -166,7 +160,6 @@ func TestApplier_AFailedOperationIsRetriedOnItsBackoff(t *testing.T) {
 	loop.serviceAppliers()
 	state := onlyApplier(t, loop)
 	assert.Equal(t, 1, state.failures)
-	assert.True(t, state.window.open(time.Now()), "within the grace")
 	assert.Empty(t, requester.taken(), "not before its backoff")
 
 	dueNow(loop)
@@ -387,8 +380,8 @@ func TestApplier_TheClaimStatusSaysARepairIsPending(t *testing.T) {
 	first := requester.taken()
 	require.Len(t, first, 1)
 	report(first[0], ApplyRequested)
-	loop.withholdLateApply(windowEvent("alpha", "3", "kubectl-edit"))
-	require.True(t, loop.withholdLateApply(windowEvent("alpha", "2", FluxFieldManager)))
+	loop.judgeAuthor(deploymentWrite("alpha", "3", alice))
+	require.True(t, loop.judgeAuthor(deploymentWrite("alpha", "2", fluxUser)))
 	loop.serviceAppliers()
 	status, _ := writer.last(applierClaim)
 	assert.True(t, status.RepairPending, "the withheld write leaves a repair pending")
