@@ -34,10 +34,10 @@ diagrams.
   one folder at one commit when asked, and nothing else: no sources, no interval, no Helm, no
   `dependsOn`, no notifications ([what it will do, and what it
   did](#what-it-will-do-and-what-it-did)).
-- **Built from our code, not a binary we call.** The same image and Go module as the operator: the
-  graph's kustomize render, Flux's `fluxcd/pkg/ssa` for the apply, and Flux's decryptor, ported,
-  for SOPS. [Why not `kubectl`](#why-not-run-kubectl-or-kustomize) is about `kubectl`, not about a
-  separate process.
+- **Built from our code, not a binary we call.** The same repository and Go module as the operator,
+  as its own binary and image: the graph's kustomize render, Flux's `fluxcd/pkg/ssa` for the apply,
+  and Flux's decryptor, ported, for SOPS. [Why not `kubectl`](#why-not-run-kubectl-or-kustomize) is
+  about `kubectl`, not about a separate process.
 - **That gain holds only if no write of the applier's can become an edit.** A write can land while
   its answer is lost, a report can break off, an event can arrive late, and either process can die
   mid-apply. The plan treats each as a protocol question ([unknown
@@ -66,9 +66,8 @@ Each changes what gets built. The recommendation is first.
    proposal narrows the rule instead of dropping it: *the operator never deploys and never works
    out what an object should be; an applier applies a commit when asked, and GitOps Reverser ships
    one, a separate component asked like any other.* If the rule must stay as written, stop here.
-2. **Where it runs.** Recommended: its own Deployment and ServiceAccount, from the operator's image
-   with another command, installed by the same chart and off by default
-   ([where it runs](#where-it-runs)).
+2. **Where it runs.** Recommended: its own Deployment and ServiceAccount, from an image of its own,
+   installed by the same chart and off by default ([where it runs](#where-it-runs)).
 3. **How the applier gets the commit.** Recommended: the request carries the files the build reads,
    taken from the commit the worker published. The applier then holds no Git credential, and builds
    exactly what the graph built. The alternative, fetching the commit by hash with a read-only
@@ -100,6 +99,10 @@ Each changes what gets built. The recommendation is first.
    decryption). A `GitTarget` names a `WebhookApplier` in `spec.applierClaimRef`, which keeps its
    name, with the kind added to its enum, until a fourth kind is worth a rename. The operator then
    knows only the protocol, and the applier only folders.
+9. **Where the code lives.** Recommended: in this repository, as its own binary and image, released
+   with the operator, behind import rules that keep it separable. It moves to a repository of its
+   own when it has users without the operator, or a stable protocol with a second implementation
+   ([where the code lives](#where-the-code-lives)).
 
 ## Where it runs
 
@@ -114,11 +117,48 @@ plugin for the same reason: it "would run with every credential the operator hol
 | SOPS keys | In the process that pushes | Readable by the operator's ServiceAccount | Readable only by the applier's |
 | A crash or running out of memory | Takes the operator down | Takes the child down | Takes the applier down |
 | The operator restarts mid-apply | The apply dies with it | The apply dies with the pod | The apply finishes |
-| The render | The graph's | The graph's, same binary | The graph's, same image |
+| The render | The graph's | The graph's, same binary | The graph's, same Go module |
 | What it adds | Nothing to run | A child to supervise | A Deployment, a Service and a protocol |
 
-Operator and applier come from one image and one chart, so they upgrade together. The protocol
+Operator and applier come from one release and one chart, so they upgrade together. The protocol
 still carries a version, since a rollout runs an old operator beside a new applier for a while.
+
+## Where the code lives
+
+In this repository, as its own binary and image, for as long as the protocol is still changing.
+
+| | This repository | A repository of its own |
+| --- | --- | --- |
+| One render | Free: one Go module, one kustomize version | A promise kept by hand; the render sits under `internal/` and would first have to become a public package |
+| A protocol change | One pull request changes both sides, and one e2e run proves them together | Two pull requests in step, and a compatibility matrix |
+| The e2e that proves the design (lost answers, restarts, applying back) | One suite, as today | Needs both repositories' builds in one cluster |
+| Releases | One version, one chart, no skew to support | Independent releases, and every pairing of versions to support |
+| CI and release work | One more image job, as `publish-analyzer` already publishes manifest-analyzer | A second copy of the CI, the e2e cluster, release-please, signing and chart publishing |
+| Identity | A component of GitOps Reverser | A product of its own, like krm-foyer or settings-image |
+
+The right-hand column wins only on identity, and that is worth something only once the applier is
+used without the operator. Until then it is a component, and its first version does not aim at
+standalone use ([what it will do, and what it did](#what-it-will-do-and-what-it-did)).
+
+**Its own binary and image, not a second command in the operator's.** The Go linker keeps what a
+binary imports, so `cmd/applier` carries the apply, prune and decryption code and the
+`getsops/sops/v3` library with its AWS, GCP, Azure and Vault clients, and the operator's binary
+carries none of it. The operator's image keeps its size and its scan surface, and the decryptor is
+absent from it rather than unused. The price is one more image to build, scan, sign and publish.
+
+**Separable from the first commit.** So that moving it later is a copy, not a refactor:
+
+- The protocol's types (the request, the describe answer, the report events) live in one package
+  that both sides import and that nothing else in the operator does.
+- The applier's code imports only that package, the kustomize render, and the API types. A
+  `depguard` rule in `.golangci.yml` forbids it from importing `internal/git`, `internal/watch` or
+  the controllers, and forbids the operator's code from importing the applier's.
+- `DirectApplier` is in the same API group, `configbutler.ai`, which is a rename away from a group
+  of its own.
+
+**When to move it.** When the applier has users that run it without the operator, when the
+protocol is stable and a second implementation exists, or when its releases need a cadence of
+their own. Any one of these is a reason; none is in sight before the spike.
 
 ## The webhook applier, with a report
 
@@ -243,7 +283,8 @@ for this kind instead of being taken as given.
   opt-in `ClusterRole`, as the Flux and Argo CD applier roles are opt-in. Its reach is the reach of
   a bug or a compromise of the applier. The operator needs none.
 - **A second Deployment, a Service and a protocol.** To install, secure (TLS, and RBAC for who may
-  ask) and version. One image and one chart keep the two in step, but not during a rollout.
+  ask) and version, and a second image to build, scan, sign and publish. One release and one chart
+  keep the two in step, but not during a rollout.
 - **Private keys in the applier, where decryption is turned on.** Never in the process that holds
   the Git write credentials, as with kustomize-controller, which holds keys and only read access to
   Git. Installs that do not decrypt keep the guarantee of
@@ -684,10 +725,9 @@ target is whatever Flux does with the same build.
   field path and without its message, which can quote the value. For the
   [lost-answer content rule](#a-write-whose-answer-is-lost), an encrypted object's dry-run values
   are kept as hashes.
-- **The operator's code cannot reach the decryptor.** Both processes come from one image, so a
-  `depguard` rule in `.golangci.yml` forbids `internal/git` and `internal/manifestanalyzer` from
-  importing it. RBAC already keeps the keys from the operator; the rule keeps its code from them
-  too.
+- **The operator's binary does not contain the decryptor.** It is linked into the applier's binary
+  only, and the `depguard` rule of [where the code lives](#where-the-code-lives) keeps it that way.
+  RBAC keeps the keys from the operator; the separate binary keeps the code from it too.
 
 #### Checks made without decrypting
 
@@ -704,19 +744,19 @@ these before any apply, and names the file when one fails:
 
 #### Library or binary
 
-The image already runs the `sops` binary to encrypt. Decryption is a pure function of bytes and a
-key, so the arguments against `kubectl` (late answers, a second render, prune) do not apply here.
-The choice is about the key:
+The operator's image already runs the `sops` binary to encrypt. Decryption is a pure function of
+bytes and a key, so the arguments against `kubectl` (late answers, a second render, prune) do not
+apply here. The choice is about the key:
 
 | | `sops` binary | `getsops/sops/v3` library |
 | --- | --- | --- |
 | The private key | In the child's environment (`SOPS_AGE_KEY`, readable from `/proc` by the same user) or in a file | In process memory only |
 | Flux's decryptor | Rewritten around a subprocess | Ported nearly as is |
 | Cloud KMS by workload identity | Credentials handed to the child | As Flux does it |
-| Dependencies | None new | The AWS, GCP, Azure and Vault client libraries: a larger image and more for the scan gate |
+| Dependencies | None new | The AWS, GCP, Azure and Vault client libraries: a larger applier image and more for its scan |
 
-Recommended: the library. Later, the encryptor moves onto it too, so one version of SOPS encrypts
-and decrypts, and the binary leaves the image.
+Recommended: the library, in the applier's image only. The operator keeps encrypting with the
+`sops` binary, so the library and its cloud clients stay out of the operator's image.
 
 #### Providers, in order
 
@@ -774,7 +814,8 @@ Each step is one pull request. Steps 0 and 1 go ahead whatever the spike shows.
    every recovery ends in a defined state. The results go in the PR body and in this page.
 3. **The report**, on the operator's side: the stream, plan mode, the worker's judgement from
    `write` events, unknown objects and their resolution.
-4. **The applier**, without prune or decryption: its command in the image; its Deployment,
+4. **The applier**, without prune or decryption: `cmd/applier`, its image published beside the
+   operator's, and the import rules; its Deployment,
    ServiceAccount, Service, TLS and opt-in `ClusterRole` in the chart; the token check against the
    API server, and the operator's projected token; `DirectApplier` and its
    reconciler; the build from the request's files; the staged apply with the recording client.
@@ -782,7 +823,7 @@ Each step is one pull request. Steps 0 and 1 go ahead whatever the spike shows.
 6. **Recovery**: following the applier's record at start, and the recovery without force when
    both died.
 7. **Decryption, age only**: `spec.decryption`, the ported decryptor, the recipients published in
-   status, the checks and the `depguard` rule, with an e2e spec that applies a folder holding a SOPS
+   status and the checks, with an e2e spec that applies a folder holding a SOPS
    `Secret` written by the mirror.
 8. **Docs**: a `bi-directional-direct.md` guide, [configuration.md](../configuration.md),
    [rbac.md](../rbac.md), the ground rule in [architecture.md](../architecture.md), and
