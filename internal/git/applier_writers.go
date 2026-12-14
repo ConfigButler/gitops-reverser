@@ -34,13 +34,13 @@ type ApplierWriters struct {
 // DefaultApplierWriters is who an applier of kind writes as when nothing in its configuration says
 // otherwise: its controller's own ServiceAccount, in whichever namespace it runs. Flux's
 // kustomize-controller and Argo CD's application controller are installed under these names.
-// A webhook applier's tool has no default: its WebhookApplier names it (spec.writesAs).
+// A DirectApplier has no default: its DirectClaim names who it writes as (spec.writesAs).
 func DefaultApplierWriters(kind string) ApplierWriters {
 	switch kind {
 	case v1alpha3.ApplierKindApplication:
 		return ApplierWriters{Users: []string{AnyNamespaceServiceAccount(ArgoCDControllerServiceAccount)}}
-	case v1alpha3.ApplierKindWebhook:
-		return ApplierWriters{Unknown: "a WebhookApplier names who its tool writes as in spec.writesAs"}
+	case v1alpha3.ApplierKindDirect:
+		return ApplierWriters{Unknown: "a DirectClaim names who its DirectApplier writes as in spec.writesAs"}
 	}
 	return ApplierWriters{Users: []string{AnyNamespaceServiceAccount(FluxControllerServiceAccount)}}
 }

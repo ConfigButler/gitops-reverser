@@ -1335,7 +1335,7 @@ tasks:
           crd/gitbranches.configbutler.ai crd/gitreceivers.configbutler.ai \
           crd/gittargets.configbutler.ai crd/watchrules.configbutler.ai \
           crd/fluxclaims.configbutler.ai crd/argocdclaims.configbutler.ai \
-          crd/webhookappliers.configbutler.ai
+          crd/directclaims.configbutler.ai
       - touch "{{.CS}}/crds.installed"
 
   _install-config-dir:

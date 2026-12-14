@@ -442,7 +442,7 @@ func claimAppliedRevision(claim configv1alpha3.ApplierClaim) string {
 		if c.Status.Source != nil {
 			return c.Status.Source.AppliedRevision
 		}
-	case *configv1alpha3.WebhookApplier:
+	case *configv1alpha3.DirectClaim:
 		if c.Status.Source != nil {
 			return c.Status.Source.AppliedRevision
 		}
@@ -477,7 +477,7 @@ func claimAttemptedRevision(claim configv1alpha3.ApplierClaim) string {
 		if c.Status.Source != nil {
 			return c.Status.Source.AttemptedRevision
 		}
-	case *configv1alpha3.WebhookApplier:
+	case *configv1alpha3.DirectClaim:
 		if c.Status.Source != nil {
 			return c.Status.Source.AttemptedRevision
 		}

@@ -145,8 +145,8 @@ func newExampleObject(kind string) any {
 		return &FluxClaim{}
 	case ApplierClaimKindArgoCD:
 		return &ArgoCDClaim{}
-	case ApplierClaimKindWebhook:
-		return &WebhookApplier{}
+	case ApplierClaimKindDirect:
+		return &DirectClaim{}
 	}
 	return nil
 }

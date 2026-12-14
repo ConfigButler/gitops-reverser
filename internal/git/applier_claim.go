@@ -277,8 +277,8 @@ func (w *BranchWorker) appliersOnBranch(ctx context.Context) ([]branchTarget, er
 // by hand, takes the controller's own ServiceAccount of the applier's kind.
 func (w *BranchWorker) applierWritersOf(claim v1alpha3.ApplierClaim) (ApplierWriters, bool) {
 	if w.observed == nil {
-		if webhook, ok := claim.(*v1alpha3.WebhookApplier); ok {
-			return ApplierWriters{Users: append([]string(nil), webhook.Spec.WritesAs...)}, true
+		if direct, ok := claim.(*v1alpha3.DirectClaim); ok {
+			return ApplierWriters{Users: append([]string(nil), direct.Spec.WritesAs...)}, true
 		}
 		return DefaultApplierWriters(claim.ApplierKind()), true
 	}

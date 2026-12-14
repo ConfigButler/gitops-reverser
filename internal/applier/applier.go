@@ -122,8 +122,8 @@ var (
 )
 
 // NewClient returns the Client for an applier of kind (v1alpha3.ApplierKindApplication or
-// v1alpha3.ApplierKindKustomization) over the dynamic client of the cluster it lives in. A webhook
-// applier has no cluster to be reached in: NewWebhook makes its client.
+// v1alpha3.ApplierKindKustomization) over the dynamic client of the cluster it lives in. A
+// DirectApplier is not reached through a cluster: NewDirect makes its client.
 func NewClient(kind string, client dynamic.Interface) Client {
 	if kind == v1alpha3.ApplierKindApplication {
 		return NewArgoCD(client)
@@ -213,8 +213,6 @@ type Source struct {
 	// Writers is who the applier writes as in the cluster it applies to, read from it and its
 	// configuration (writers.go). Handed to the branch workers, never published on the claim.
 	Writers git.ApplierWriters
-	// Reports and TracksOperations are what a webhook applier's tool answers it does (webhook.go).
-	Reports, TracksOperations bool
 }
 
 // Started is the operation one Request started, may have started (Unconfirmed), or read back from

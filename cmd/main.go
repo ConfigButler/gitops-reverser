@@ -441,7 +441,7 @@ func main() {
 	}
 	for _, kind := range []string{
 		configbutleraiv1alpha3.ApplierClaimKindFlux, configbutleraiv1alpha3.ApplierClaimKindArgoCD,
-		configbutleraiv1alpha3.ApplierClaimKindWebhook,
+		configbutleraiv1alpha3.ApplierClaimKindDirect,
 	} {
 		fatalIfErr((&controller.ApplierClaimReconciler{
 			Client:         mgr.GetClient(),

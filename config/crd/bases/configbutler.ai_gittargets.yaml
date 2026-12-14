@@ -279,7 +279,7 @@ spec:
                 x-kubernetes-list-type: atomic
               applierClaimRef:
                 description: |-
-                  ApplierClaimRef names the FluxClaim, ArgoCDClaim or WebhookApplier, in
+                  ApplierClaimRef names the FluxClaim, ArgoCDClaim or DirectClaim, in
                   this namespace, that holds the applier of this folder: the Flux
                   Kustomization, Argo CD Application or tool asked over HTTP that applies
                   it. With it set, GitOps Reverser decides when that
@@ -292,11 +292,11 @@ spec:
                   kind:
                     description: |-
                       Kind is the applier claim's kind: "FluxClaim", "ArgoCDClaim" or
-                      "WebhookApplier".
+                      "DirectClaim".
                     enum:
                     - FluxClaim
                     - ArgoCDClaim
-                    - WebhookApplier
+                    - DirectClaim
                     type: string
                   name:
                     description: Name is the applier claim's name.

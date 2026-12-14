@@ -86,9 +86,9 @@ func (t *ArgoCDClaim) SetObservedGeneration(generation int64) {
 func (t *ArgoCDClaim) StatusConditions() *[]metav1.Condition { return &t.Status.Conditions }
 
 // SetObservedGeneration records the generation this object's status describes.
-func (t *WebhookApplier) SetObservedGeneration(generation int64) {
+func (t *DirectClaim) SetObservedGeneration(generation int64) {
 	t.Status.ObservedGeneration = generation
 }
 
 // StatusConditions returns the condition set to write through.
-func (t *WebhookApplier) StatusConditions() *[]metav1.Condition { return &t.Status.Conditions }
+func (t *DirectClaim) StatusConditions() *[]metav1.Condition { return &t.Status.Conditions }

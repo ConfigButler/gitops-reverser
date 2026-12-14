@@ -601,7 +601,7 @@ func TestResolveApplierClaim_NamesNothingItCannotFind(t *testing.T) {
 
 	for name, ref := range map[string]*configv1alpha3.ApplierClaimReference{
 		"no reference":     nil,
-		"an unknown kind":  {Kind: "WebhookClaim", Name: "apps"},
+		"an unknown kind":  {Kind: "CustomClaim", Name: "apps"},
 		"a missing object": {Kind: configv1alpha3.ApplierClaimKindArgoCD, Name: "apps"},
 	} {
 		applierClaim, err := resolve(ref)

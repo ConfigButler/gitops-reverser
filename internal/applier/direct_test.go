@@ -29,16 +29,16 @@ import (
 )
 
 const (
-	toolRepo   = "https://git.example.com/team-a/platform.git"
-	toolBranch = "main"
-	toolKey    = "shared-signing-key"
+	applierRepo   = "https://git.example.com/team-a/platform.git"
+	applierBranch = "main"
+	applierKey    = "shared-signing-key"
 )
 
-var toolRef = types.NamespacedName{Namespace: "team-a", Name: "web"}
+var claimRef = types.NamespacedName{Namespace: "team-a", Name: "web"}
 
-// stubTool is a tool behind a WebhookApplier, as a test scripts it. It refuses every call whose
+// stubApplier is a DirectApplier behind a DirectClaim, as a test scripts it. It refuses every call whose
 // signature does not check, as a Flux generic-hmac Receiver does.
-type stubTool struct {
+type stubApplier struct {
 	t        *testing.T
 	mu       sync.Mutex
 	describe protocol.Describe
@@ -53,9 +53,9 @@ type stubTool struct {
 	onApply func()
 }
 
-func (s *stubTool) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (s *stubApplier) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
-	if r.Header.Get(SignatureHeader) != Sign([]byte(toolKey), body) {
+	if r.Header.Get(SignatureHeader) != Sign([]byte(applierKey), body) {
 		http.Error(w, "bad signature", http.StatusUnauthorized)
 		return
 	}
@@ -94,31 +94,31 @@ func (s *stubTool) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *stubTool) set(change func(s *stubTool)) {
+func (s *stubApplier) set(change func(s *stubApplier)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	change(s)
 }
 
-// newToolFixture serves a stub tool that applies toolRepo at toolBranch, and a Webhook client that
-// reads a WebhookApplier for it, and its signing Secret, from a fake control cluster.
-func newToolFixture(t *testing.T, secretData map[string][]byte) (*Webhook, *stubTool) {
+// newApplierFixture serves a stub DirectApplier that applies applierRepo at applierBranch, and a Direct client that
+// reads a DirectClaim for it, and its signing Secret, from a fake control cluster.
+func newApplierFixture(t *testing.T, secretData map[string][]byte) (*Direct, *stubApplier) {
 	t.Helper()
-	tool := &stubTool{t: t, describe: protocol.Describe{
-		Protocol: protocol.Version, Repository: toolRepo, Branch: toolBranch, Path: "apps/web",
+	stub := &stubApplier{t: t, describe: protocol.Describe{
+		Protocol: protocol.Version, Repository: applierRepo, Branch: applierBranch, Path: "apps/web",
 	}}
-	srv := httptest.NewServer(tool)
+	srv := httptest.NewServer(stub)
 	t.Cleanup(srv.Close)
 
 	scheme := runtime.NewScheme()
 	require.NoError(t, clientgoscheme.AddToScheme(scheme))
 	require.NoError(t, v1alpha3.AddToScheme(scheme))
-	claim := &v1alpha3.WebhookApplier{
-		ObjectMeta: metav1.ObjectMeta{Namespace: toolRef.Namespace, Name: toolRef.Name},
-		Spec: v1alpha3.WebhookApplierSpec{
+	claim := &v1alpha3.DirectClaim{
+		ObjectMeta: metav1.ObjectMeta{Namespace: claimRef.Namespace, Name: claimRef.Name},
+		Spec: v1alpha3.DirectClaimSpec{
 			KubeProviderRef: meta.NamespacedObjectReference{Name: "local"},
 			URL:             srv.URL + "/appliers/web",
-			Auth: v1alpha3.WebhookApplierAuth{HMAC: v1alpha3.WebhookApplierHMAC{
+			Auth: v1alpha3.DirectClaimAuth{HMAC: v1alpha3.DirectClaimHMAC{
 				SecretRef: meta.LocalObjectReference{Name: "signing"},
 			}},
 			WritesAs: []string{"system:serviceaccount:tools:deployer"},
@@ -127,27 +127,27 @@ func newToolFixture(t *testing.T, secretData map[string][]byte) (*Webhook, *stub
 	builder := fake.NewClientBuilder().WithScheme(scheme).WithObjects(claim)
 	if secretData != nil {
 		builder = builder.WithObjects(&corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Namespace: toolRef.Namespace, Name: "signing"}, Data: secretData,
+			ObjectMeta: metav1.ObjectMeta{Namespace: claimRef.Namespace, Name: "signing"}, Data: secretData,
 		})
 	}
-	return NewWebhook(builder.Build()), tool
+	return NewDirect(builder.Build()), stub
 }
 
 func signingKey() map[string][]byte {
-	return map[string][]byte{v1alpha3.WebhookApplierHMACKey: []byte(toolKey)}
+	return map[string][]byte{v1alpha3.DirectClaimHMACKey: []byte(applierKey)}
 }
 
-func want() Binding { return Binding{RepositoryURL: toolRepo, Branch: toolBranch} }
+func want() Binding { return Binding{RepositoryURL: applierRepo, Branch: applierBranch} }
 
-// The describe answer is what the claim publishes: the binding, the folder, who the tool writes as,
+// The describe answer is what the claim publishes: the binding, the folder, who the applier writes as,
 // and a Kustomization the dependency graph can draw for the folder.
-func TestWebhook_ValidatePublishesWhatTheToolAnswersItApplies(t *testing.T) {
-	w, _ := newToolFixture(t, signingKey())
-	verdict := w.Validate(context.Background(), toolRef)
+func TestDirect_ValidatePublishesWhatTheApplierAnswersItApplies(t *testing.T) {
+	w, _ := newApplierFixture(t, signingKey())
+	verdict := w.Validate(context.Background(), claimRef)
 	require.True(t, verdict.OK, verdict.Message)
 	require.NotNil(t, verdict.Source)
-	assert.Equal(t, toolRepo, verdict.Source.URL)
-	assert.Equal(t, toolBranch, verdict.Source.Revision)
+	assert.Equal(t, applierRepo, verdict.Source.URL)
+	assert.Equal(t, applierBranch, verdict.Source.Revision)
 	assert.Equal(t, "apps/web", verdict.Source.Path)
 	assert.Equal(t, []string{"system:serviceaccount:tools:deployer"}, verdict.Source.Writers.Users)
 	assert.True(t, verdict.Source.Writers.Known())
@@ -155,37 +155,37 @@ func TestWebhook_ValidatePublishesWhatTheToolAnswersItApplies(t *testing.T) {
 	declared := &unstructured.Unstructured{}
 	require.NoError(t, json.Unmarshal([]byte(verdict.Source.Declaration), &declared.Object))
 	assert.Equal(t, v1alpha3.ApplierKindKustomization, declared.GetKind())
-	assert.Equal(t, toolRef.Name, declared.GetName())
+	assert.Equal(t, claimRef.Name, declared.GetName())
 	path, _, _ := unstructured.NestedString(declared.Object, "spec", "path")
 	assert.Equal(t, "apps/web", path)
 }
 
-func TestWebhook_ValidateRefusesWhatItCannotUse(t *testing.T) {
+func TestDirect_ValidateRefusesWhatItCannotUse(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		secret map[string][]byte
-		tool   func(s *stubTool)
+		stub   func(s *stubApplier)
 		reason string
 	}{
 		{name: "no signing Secret", reason: ReasonSigningKeyNotFound},
 		{name: "a Secret without the token key", secret: map[string][]byte{"other": []byte("x")},
 			reason: ReasonSigningKeyNotFound},
-		{name: "a signing key the tool does not share", secret: map[string][]byte{
-			v1alpha3.WebhookApplierHMACKey: []byte("another key"),
+		{name: "a signing key the applier does not share", secret: map[string][]byte{
+			v1alpha3.DirectClaimHMACKey: []byte("another key"),
 		}, reason: ReasonDescribeRefused},
-		{name: "a tool that does not describe", secret: signingKey(), reason: ReasonDescribeRefused,
-			tool: func(s *stubTool) { s.describeStatus = http.StatusNotFound }},
+		{name: "an applier that does not describe", secret: signingKey(), reason: ReasonDescribeRefused,
+			stub: func(s *stubApplier) { s.describeStatus = http.StatusNotFound }},
 		{name: "another protocol", secret: signingKey(), reason: ReasonProtocolNotSupported,
-			tool: func(s *stubTool) { s.describe.Protocol = 2 }},
+			stub: func(s *stubApplier) { s.describe.Protocol = 2 }},
 		{name: "no branch named", secret: signingKey(), reason: ReasonUnsupportedSource,
-			tool: func(s *stubTool) { s.describe.Branch = "" }},
+			stub: func(s *stubApplier) { s.describe.Branch = "" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w, tool := newToolFixture(t, tc.secret)
-			if tc.tool != nil {
-				tool.set(tc.tool)
+			w, stub := newApplierFixture(t, tc.secret)
+			if tc.stub != nil {
+				stub.set(tc.stub)
 			}
-			verdict := w.Validate(context.Background(), toolRef)
+			verdict := w.Validate(context.Background(), claimRef)
 			assert.False(t, verdict.OK)
 			assert.Equal(t, tc.reason, verdict.Reason, verdict.Message)
 			assert.NoError(t, verdict.Err, "a refusal is an answer, not a failed check")
@@ -195,21 +195,21 @@ func TestWebhook_ValidateRefusesWhatItCannotUse(t *testing.T) {
 
 // The operation is recorded before the request leaves, and the request names the commit, the reason
 // and the token, signed.
-func TestWebhook_RequestRecordsThenSendsASignedRequest(t *testing.T) {
-	w, tool := newToolFixture(t, signingKey())
+func TestDirect_RequestRecordsThenSendsASignedRequest(t *testing.T) {
+	w, stub := newApplierFixture(t, signingKey())
 	var recorded bool
-	tool.set(func(s *stubTool) {
-		s.onApply = func() { assert.True(t, recorded, "recorded before the request reached the tool") }
+	stub.set(func(s *stubApplier) {
+		s.onApply = func() { assert.True(t, recorded, "recorded before the request reached the applier") }
 	})
-	started, err := w.Request(context.Background(), toolRef, Ask{
+	started, err := w.Request(context.Background(), claimRef, Ask{
 		Want: want(), Commit: "c0ffee1", Reason: v1alpha3.ApplyReasonForeignCommit, Token: "tok-1",
 		Record: func(context.Context) error { recorded = true; return nil },
 	})
 	require.NoError(t, err)
 	assert.Equal(t, OutcomeAsked, started.Outcome)
 	require.NoError(t, started.Unconfirmed)
-	require.Len(t, tool.applied, 1)
-	req := tool.applied[0]
+	require.Len(t, stub.applied, 1)
+	req := stub.applied[0]
 	assert.Equal(t, protocol.Version, req.Protocol)
 	assert.Equal(t, "tok-1", req.ID)
 	assert.Equal(t, "c0ffee1", req.Commit)
@@ -218,43 +218,43 @@ func TestWebhook_RequestRecordsThenSendsASignedRequest(t *testing.T) {
 	assert.Len(t, req.ExpectKey, protocol.KeyBytes)
 }
 
-func TestWebhook_RequestRefusesAToolThatAppliesAnotherBranch(t *testing.T) {
-	w, tool := newToolFixture(t, signingKey())
-	tool.set(func(s *stubTool) { s.describe.Branch = "release" })
-	_, err := w.Request(context.Background(), toolRef, Ask{Want: want(), Commit: "c1", Token: "t"})
+func TestDirect_RequestRefusesAnApplierThatAppliesAnotherBranch(t *testing.T) {
+	w, stub := newApplierFixture(t, signingKey())
+	stub.set(func(s *stubApplier) { s.describe.Branch = "release" })
+	_, err := w.Request(context.Background(), claimRef, Ask{Want: want(), Commit: "c1", Token: "t"})
 	require.Error(t, err)
 	assert.True(t, isPermanent(err), "a binding no retry changes")
-	assert.Empty(t, tool.applied)
+	assert.Empty(t, stub.applied)
 }
 
-func TestWebhook_RequestAsksNothingOnceTheDecisionNoLongerHolds(t *testing.T) {
-	w, tool := newToolFixture(t, signingKey())
-	_, err := w.Request(context.Background(), toolRef, Ask{
+func TestDirect_RequestAsksNothingOnceTheDecisionNoLongerHolds(t *testing.T) {
+	w, stub := newApplierFixture(t, signingKey())
+	_, err := w.Request(context.Background(), claimRef, Ask{
 		Want: want(), Commit: "c1", Token: "t", Current: func() bool { return false },
 	})
 	require.ErrorIs(t, err, errStale)
-	assert.Empty(t, tool.applied)
+	assert.Empty(t, stub.applied)
 }
 
-// A refusal no retry changes is permanent; a busy tool, a rate limit and a failure of its own are
+// A refusal no retry changes is permanent; a busy applier, a rate limit and a failure of its own are
 // tried again; an answer that never comes leaves the request unconfirmed, to be followed.
-func TestWebhook_RequestTellsARefusalFromABusyToolFromALostAnswer(t *testing.T) {
+func TestDirect_RequestTellsARefusalFromABusyApplierFromALostAnswer(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
-		tool        func(s *stubTool)
+		stub        func(s *stubApplier)
 		permanent   bool
 		unconfirmed bool
 	}{
-		{name: "forbidden", tool: func(s *stubTool) { s.applyStatus = http.StatusForbidden }, permanent: true},
-		{name: "busy", tool: func(s *stubTool) { s.applyStatus = http.StatusConflict }},
-		{name: "rate limited", tool: func(s *stubTool) { s.applyStatus = http.StatusTooManyRequests }},
-		{name: "its own failure", tool: func(s *stubTool) { s.applyStatus = http.StatusInternalServerError }},
-		{name: "no answer", tool: func(s *stubTool) { s.dropApply = true }, unconfirmed: true},
+		{name: "forbidden", stub: func(s *stubApplier) { s.applyStatus = http.StatusForbidden }, permanent: true},
+		{name: "busy", stub: func(s *stubApplier) { s.applyStatus = http.StatusConflict }},
+		{name: "rate limited", stub: func(s *stubApplier) { s.applyStatus = http.StatusTooManyRequests }},
+		{name: "its own failure", stub: func(s *stubApplier) { s.applyStatus = http.StatusInternalServerError }},
+		{name: "no answer", stub: func(s *stubApplier) { s.dropApply = true }, unconfirmed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w, tool := newToolFixture(t, signingKey())
-			tool.set(tc.tool)
-			started, err := w.Request(context.Background(), toolRef, Ask{Want: want(), Commit: "c1", Token: "t"})
+			w, stub := newApplierFixture(t, signingKey())
+			stub.set(tc.stub)
+			started, err := w.Request(context.Background(), claimRef, Ask{Want: want(), Commit: "c1", Token: "t"})
 			if tc.unconfirmed {
 				require.NoError(t, err)
 				require.Error(t, started.Unconfirmed)
@@ -268,8 +268,8 @@ func TestWebhook_RequestTellsARefusalFromABusyToolFromALostAnswer(t *testing.T) 
 	}
 }
 
-// Progress follows the operation the tool names in its describe answer, when it is the request's.
-func TestWebhook_ProgressFollowsTheOperationTheToolNames(t *testing.T) {
+// Progress follows the operation the applier names in its describe answer, until the request's has ended.
+func TestDirect_ProgressFollowsTheOperationTheApplierNames(t *testing.T) {
 	asked := Started{Outcome: OutcomeAsked, Token: "tok-1", Commit: "c1"}
 	unconfirmed := asked
 	unconfirmed.Unconfirmed = errors.New("connection reset")
@@ -281,10 +281,10 @@ func TestWebhook_ProgressFollowsTheOperationTheToolNames(t *testing.T) {
 		started Started
 		want    git.ApplyOutcome
 	}{
-		{name: "a tool that tracks nothing is done once it accepted", started: asked, want: git.ApplySucceeded},
-		{name: "a tool that tracks nothing, asked with no answer, is asked again", started: unconfirmed,
+		{name: "no operation yet: not started", started: asked, want: git.ApplyRequested},
+		{name: "no operation, asked with no answer: never reached the applier", started: unconfirmed,
 			want: git.ApplyFailed},
-		{name: "a recovered request to a tool that tracks nothing is asked again", started: recovered,
+		{name: "no operation, recovered after a restart: never reached the applier", started: recovered,
 			want: git.ApplyFailed},
 		{name: "running", started: asked, want: git.ApplyRunning,
 			op: &protocol.Operation{ID: "tok-1", Commit: "c1", Phase: protocol.PhaseRunning}},
@@ -296,15 +296,15 @@ func TestWebhook_ProgressFollowsTheOperationTheToolNames(t *testing.T) {
 			op: &protocol.Operation{ID: "tok-1", Commit: "c1", Phase: protocol.PhaseInterrupted}},
 		{name: "an earlier operation: not started yet", started: asked, want: git.ApplyRequested,
 			op: &protocol.Operation{ID: "tok-0", Commit: "c0", Phase: protocol.PhaseSucceeded}},
-		{name: "an earlier operation, asked with no answer: never reached the tool", started: unconfirmed,
+		{name: "an earlier operation, asked with no answer: never reached the applier", started: unconfirmed,
 			want: git.ApplyFailed, op: &protocol.Operation{ID: "tok-0", Commit: "c0", Phase: protocol.PhaseSucceeded}},
 		{name: "another operation running, asked with no answer: wait", started: unconfirmed,
 			want: git.ApplyRequested, op: &protocol.Operation{ID: "tok-0", Commit: "c0", Phase: protocol.PhaseRunning}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w, tool := newToolFixture(t, signingKey())
-			tool.set(func(s *stubTool) { s.describe.Operation = tc.op })
-			progress, err := w.Progress(context.Background(), toolRef, &tc.started)
+			w, stub := newApplierFixture(t, signingKey())
+			stub.set(func(s *stubApplier) { s.describe.Operation = tc.op })
+			progress, err := w.Progress(context.Background(), claimRef, &tc.started)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, progress.Outcome, progress.Message)
 			if tc.want == git.ApplySucceeded && tc.op != nil {

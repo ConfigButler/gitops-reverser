@@ -36,7 +36,7 @@ const (
 	conditionKindKubeProvider     = "KubeProvider"
 	conditionKindFluxClaim        = configbutleraiv1alpha3.ApplierClaimKindFlux
 	conditionKindArgoCDClaim      = configbutleraiv1alpha3.ApplierClaimKindArgoCD
-	conditionKindWebhookApplier   = configbutleraiv1alpha3.ApplierClaimKindWebhook
+	conditionKindDirectClaim      = configbutleraiv1alpha3.ApplierClaimKindDirect
 )
 
 // conditionMetricKind names the kind an object publishes under, or "" for one that is not on the
@@ -68,8 +68,8 @@ func conditionMetricKind(obj client.Object) string {
 		return conditionKindFluxClaim
 	case *configbutleraiv1alpha3.ArgoCDClaim:
 		return conditionKindArgoCDClaim
-	case *configbutleraiv1alpha3.WebhookApplier:
-		return conditionKindWebhookApplier
+	case *configbutleraiv1alpha3.DirectClaim:
+		return conditionKindDirectClaim
 	default:
 		return ""
 	}

@@ -163,7 +163,7 @@ var _ = BeforeSuite(func() {
 	// (NotChecked), which is enough to drive the watches between an applier claim and its GitTargets.
 	for _, kind := range []string{
 		configbutleraiv1alpha3.ApplierClaimKindFlux, configbutleraiv1alpha3.ApplierClaimKindArgoCD,
-		configbutleraiv1alpha3.ApplierClaimKindWebhook,
+		configbutleraiv1alpha3.ApplierClaimKindDirect,
 	} {
 		err = (&ApplierClaimReconciler{Client: mgr.GetClient(), Kind: kind}).SetupWithManager(mgr)
 		Expect(err).NotTo(HaveOccurred())

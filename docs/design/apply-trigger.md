@@ -14,7 +14,7 @@ Reverser pushes nothing while an apply runs. See
 > cross-namespace grant for appliers, the push receiver, `onRefusal: Reapply`,
 > and, since 2026-10-20, flush then apply, the applier's own writes kept out of Git, and `CatchUp`
 > as adopt and converge for both appliers. The argument for the 2026-10-20 change is
-> [`applier-echoes.md`](applier-echoes.md). The webhook applier is the aim. Index:
+> [`applier-echoes.md`](applier-echoes.md). GitOps Reverser's own applier is the aim. Index:
 > [`../INDEX.md`](../INDEX.md).
 > How to use it: [`../bi-directional.md`](../bi-directional.md),
 > [`../bi-directional-flux.md`](../bi-directional-flux.md) and
@@ -767,26 +767,29 @@ reaches it as it reaches a Flux in another cluster. Out of scope: multi-source `
 generated `Application`s are supported while the template keeps automated sync off); and Argo CD's
 own sharding and HA.
 
-## The aim beyond Flux and Argo CD
+## GitOps Reverser's own applier
 
-**A webhook applier** for any other tool: the third applier claim kind, `WebhookApplier`, built
-([configuration](../configuration.md#a-tool-asked-over-http-webhookapplier)). It POSTs
+**The `DirectClaim`**, the third applier claim kind, asks GitOps Reverser's own applier, the
+`DirectApplier`, over HTTP ([configuration](../configuration.md#gitops-reversers-own-applier-directclaim),
+[plan](../future/direct-applier-plan.md)). It POSTs
 `{"protocol", "id", "repository", "branch", "commit", "reason", "mode"}` to `{url}/apply`, signed
 `X-Signature: sha256=<hex HMAC>` the way Flux's `generic-hmac` `Receiver` checks, and gets every
 reason, `CatchUp` included, as Flux and Argo CD do. It speaks the protocol of the
-[direct applier plan](../future/direct-applier-protocol.md), ask-only:
+[direct applier plan](../future/direct-applier-protocol.md), without reading the report yet:
 
-- **Describe is required.** `GET {url}` answers the repository, branch and folder the tool applies;
-  the claim is `Configured` only while it does, and the binding is checked against it, before every
-  request too. The folder is drawn in the dependency graph as a Flux `Kustomization` of that path.
-- **Completion.** A tool whose describe names its last operation is followed until the one with the
-  request's `id` ends; one that names none is done once it accepts the request. A request whose
-  answer was lost, or one recovered after a restart, is asked again unless the tool's record says
-  it ran.
+- **Describe is required.** `GET {url}` answers the repository, branch and folder the
+  `DirectApplier` applies, and its last operation; the claim is `Configured` only while it answers,
+  and the binding is checked against it, before every request too. The folder is drawn in the
+  dependency graph as a Flux `Kustomization` of that path.
+- **Completion.** An apply is followed until the operation describe names is the request's `id`
+  and has ended. A request whose answer was lost, or one recovered after a restart, is asked again
+  unless the applier's record says it ran.
 - **Its writes** are told from edits by audit, against the usernames `spec.writesAs` names.
-- **It holds nothing.** No finalizer, no `InControl`; the tool must apply only when asked.
+- **It holds nothing.** No finalizer, no `InControl`: the `DirectApplier` applies only when asked.
 
-No in-process plugin: it would run with every credential the operator holds.
+The kind is for GitOps Reverser's own applier only. A kind for other tools can come back if a
+second implementation of the protocol ever exists. No in-process plugin: it would run with every
+credential the operator holds.
 
 ## What it costs
 
@@ -833,7 +836,7 @@ What gitops-api, the first adopter, needs before it can drop its own gate is bui
 receiver, the hold while an apply runs, the Argo CD applier with automated sync off, and the Flux applier held
 suspended. Next, in order, each one pull request:
 
-1. **Done: the webhook applier**, as a third applier claim kind (`WebhookApplier`).
+1. **Done: the `DirectClaim`**, the third applier claim kind, for GitOps Reverser's own applier.
 2. **More than one replica.** Leader election is not switched on, and the chart runs one replica.
    Standbys need ownership coordination first
    ([the HA plan](../future/ha-gittarget-distribution-plan.md)), and deliveries then need routing to

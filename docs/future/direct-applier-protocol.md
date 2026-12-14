@@ -1,6 +1,8 @@
 # How the operator and its applier talk
 
-Status: **explainer for a plan**, nothing built. It walks through the protocol that
+Status: **explainer for a plan**. The operator's side of the protocol is built, without reading the report yet, as the
+`DirectClaim` ([configuration](../configuration.md#gitops-reversers-own-applier-directclaim)), with
+HMAC signing; the `DirectApplier` is the spike in `internal/directapply`. It walks through the protocol that
 [the direct applier plan](direct-applier-plan.md) proposes, with diagrams. The plan holds the
 reasons and the decisions; this page shows how the pieces fit.
 
@@ -22,7 +24,7 @@ certificate. No secret is shared.
 flowchart LR
     subgraph op["Operator pod: ServiceAccount gitops-reverser"]
         GT["GitTarget<br/>spec.applierClaimRef"]
-        WA["WebhookApplier<br/>url, how to authenticate"]
+        WA["DirectClaim<br/>url, how to authenticate"]
         BW["Branch worker<br/>decides when to apply"]
         DSP["Dispatcher<br/>sends requests, reads reports"]
         GITCRED["Git write credentials"]
@@ -54,24 +56,21 @@ keys or write the applied cluster, and nothing in the applier's pod can push to 
 
 | Object | Lives with | Read by | Says |
 | --- | --- | --- | --- |
-| `GitTarget` | Operator | Operator | Which applier applies its folder: `spec.applierClaimRef: {kind: WebhookApplier, name}` |
-| `WebhookApplier` | Operator | Operator | Where to send requests, and how to authenticate. Its `status.operation` is the operator's record of the attempt it asked for |
+| `GitTarget` | Operator | Operator | Which applier applies its folder: `spec.applierClaimRef: {kind: DirectClaim, name}` |
+| `DirectClaim` | Operator | Operator | Where to send requests, and how to authenticate. Its `status.operation` is the operator's record of the attempt it asked for |
 | `DirectApplier` | Applier | Applier | What to apply (repository, branch, path), as whom, prune, decryption. Its status records the operation, the inventory, the last plan and the last run, for the applier and for a person with `kubectl` |
 | Key Secret | Applier | Applier only | The SOPS private keys, in Flux's layout |
 
-A `WebhookApplier` can point at any tool that speaks the request. Only our applier answers with a
-report.
-
 ## The calls
 
-Three calls, all under the URL in `WebhookApplier.spec.url`, for example
+Three calls, all under the URL in `DirectClaim.spec.url`, for example
 `https://gitops-reverser-applier.flux-system.svc/appliers/team-a/web`. Every call carries the
 operator's ServiceAccount token ([who may call](#who-may-call-and-who-answers)).
 
 | Call | Who sends it | Answer |
 | --- | --- | --- |
-| `GET {url}` (describe) | The operator: when it reconciles the `WebhookApplier`, when a report breaks off, and on start | What the applier applies, whether it reports, the public recipients of its keys, and its last operation |
-| `POST {url}/apply` | The dispatcher, for an attempt the worker decided | A report stream, or `202` from an ask-only tool |
+| `GET {url}` (describe) | The operator: when it reconciles the `DirectClaim`, when a report breaks off, and on start | What the applier applies, whether it reports, the public recipients of its keys, and its last operation |
+| `POST {url}/apply` | The dispatcher, for an attempt the worker decided | A report stream |
 | `GET {url}/runs/{id}` | The operator, when a report broke off while the applier carried on | The run as recorded: every `plan`, `write`, `delete` and the `end` |
 
 ### Describe
@@ -98,7 +97,7 @@ operator's ServiceAccount token ([who may call](#who-may-call-and-who-answers)).
 The operator uses it three ways: the binding check (every `GitTarget` naming this applier writes
 `branch`, inside `path`), the recipients the write path encrypts to, and the last operation, for
 [a broken report](#when-the-report-breaks-off) and [a restart](#when-a-process-restarts). An answer
-of anything but this shape means the tool is ask-only.
+of anything but this shape leaves the `DirectClaim` not `Configured`.
 
 ### Apply
 
@@ -127,8 +126,7 @@ from that commit:
 both processes died; see [below](#when-a-process-restarts)). A `plan` request may add `planOf:
 recover`, to dry-run as a recovery writes: without force, dropping the fields another manager owns.
 `expectKey` keys the hashes among the expected values; the operator makes a new one for each request
-and keeps it, and the applier uses it for that run and never stores it. An ask-only tool reads the
-first four fields, the ones the planned webhook applier already sends, and ignores the rest.
+and keeps it, and the applier uses it for that run and never stores it.
 
 The answer is `200` with `Content-Type: application/x-ndjson`, one event per line:
 
@@ -229,10 +227,9 @@ trust) would remove cert-manager from this, once they are stable.
 
 **Where this stops.** A `TokenReview` can only check a token from the applier's own cluster. So the
 operator and the applier run in the same cluster; the cluster the applier writes to can still be
-another one, through `DirectApplier.spec.kubeConfig`. Another tool behind a `WebhookApplier`, or an
-applier in another cluster, uses the signed request the webhook applier planned:
-`X-Signature: sha256=<hex HMAC-SHA256>` over the body, keyed by a Secret's `token`, which is also
-what a Flux `generic-hmac` `Receiver` checks.
+another one, through `DirectApplier.spec.kubeConfig`. An applier in another cluster uses the signed
+request the `DirectClaim` sends today: `X-Signature: sha256=<hex HMAC-SHA256>` over the body,
+keyed by a Secret's `token`, which is also what a Flux `generic-hmac` `Receiver` checks.
 
 ## A normal apply
 
@@ -348,14 +345,14 @@ What a team writes for one folder:
 ```yaml
 # Operator side: where to ask.
 apiVersion: configbutler.ai/v1alpha3
-kind: WebhookApplier
+kind: DirectClaim
 metadata:
   name: web
   namespace: team-a
 spec:
   url: https://gitops-reverser-applier.flux-system.svc/appliers/team-a/web
   auth:
-    serviceAccountToken: {}     # or hmac: {secretRef: {name: ...}} for another tool
+    serviceAccountToken: {}     # planned; built today: hmac: {secretRef: {name: ...}}
 ---
 apiVersion: configbutler.ai/v1alpha3
 kind: GitTarget
@@ -365,7 +362,7 @@ metadata:
 spec:
   path: apps/web
   applierClaimRef:
-    kind: WebhookApplier
+    kind: DirectClaim
     name: web
   # ... provider, branch and rules as today
 ---
@@ -395,10 +392,9 @@ request for anything else. Nothing is shared between them, not even a Secret: th
 
 - **Not a message bus through custom resources.** The operator could have read the
   `DirectApplier`'s status instead of calling describe. It does not, for three reasons: the operator
-  then needs no RBAC on the applier's kinds; an applier can live in another cluster, or be another
-  tool, and the protocol is the same; and there is exactly one way the two learn about each other.
+  then needs no RBAC on the applier's kinds; an applier can live in another cluster, and the
+  protocol is the same; and there is exactly one way the two learn about each other.
 - **Not a long-running watch.** One request per attempt, one stream per request, and describe when
   the operator needs to know where things stand.
-- **Not Flux's notification protocol.** For another tool, the request body and signature follow
-  Flux's `generic-hmac` `Receiver`, so an ask-only tool can be a Flux `Receiver`. The report is
-  ours.
+- **Not Flux's notification protocol.** The signature follows Flux's `generic-hmac` `Receiver`;
+  the request and the report are ours.

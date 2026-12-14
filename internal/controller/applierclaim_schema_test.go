@@ -135,10 +135,10 @@ var _ = Describe("Applier claim schema", func() {
 			Kind: configbutleraiv1alpha3.ApplierClaimKindArgoCD, Name: "apps",
 		}))).To(Succeed())
 		Expect(create(target("names-webhook", &configbutleraiv1alpha3.ApplierClaimReference{
-			Kind: configbutleraiv1alpha3.ApplierClaimKindWebhook, Name: "apps",
+			Kind: configbutleraiv1alpha3.ApplierClaimKindDirect, Name: "apps",
 		}))).To(Succeed())
 		Expect(create(target("names-unknown", &configbutleraiv1alpha3.ApplierClaimReference{
-			Kind: "WebhookClaim", Name: "apps",
+			Kind: "CustomClaim", Name: "apps",
 		}))).To(MatchError(ContainSubstring("Unsupported value")))
 
 		reapply := target("reapply-alone", nil)

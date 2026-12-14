@@ -167,7 +167,7 @@ stateDiagram-v2
     [*] --> Current
     Current --> Behind: foreign commit seen
     Current --> Behind: eligible refusal, onRefusal Reapply
-    Current --> Behind: own push, Flux or webhook applier
+    Current --> Behind: own push, Flux or DirectApplier
     Behind --> Behind: newer reason or commit, coalesced
     Behind --> Current: request sent on a quiet branch
 ```
@@ -299,7 +299,9 @@ does not prune. Permissions: `get` and `update` on `applications`.
 `X-Signature: sha256=<hex HMAC-SHA256 of the body>`, keyed by the Secret's `token`. That is the
 header Flux's `generic-hmac` `Receiver` checks, so a webhook applier can also point straight at
 one. A third-party tool needs a small adapter that maps the request to its own trigger. There is no
-in-process plugin, because it would run with every credential the operator holds.
+in-process plugin, because it would run with every credential the operator holds. Built otherwise:
+the third kind is the `DirectClaim`, which asks only GitOps Reverser's own `DirectApplier`
+([apply-trigger.md](apply-trigger.md#gitops-reversers-own-applier)).
 
 **For all three:**
 
@@ -492,4 +494,4 @@ superseding, and that no request leaves a branch with pending writes.
 2. The receiver, on its own listener. Built.
 3. `onRefusal: Reapply` in place of `PushEmptyCommit`, with the upgrade note. Built.
 4. The Argo CD client, and the guide's Argo CD configuration. Next.
-5. The webhook applier.
+5. The webhook applier. Built as the `DirectClaim`, for GitOps Reverser's own applier only.

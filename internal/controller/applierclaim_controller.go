@@ -149,10 +149,10 @@ type ApplierClaimReconciler struct {
 	newApplier func(kind string, client dynamic.Interface) applier.Client
 }
 
-// +kubebuilder:rbac:groups=configbutler.ai,resources=fluxclaims;argocdclaims;webhookappliers,verbs=get;list;watch
+// +kubebuilder:rbac:groups=configbutler.ai,resources=fluxclaims;argocdclaims;directclaims,verbs=get;list;watch
 // +kubebuilder:rbac:groups=configbutler.ai,resources=fluxclaims;argocdclaims,verbs=update;patch
 // +kubebuilder:rbac:groups=configbutler.ai,resources=fluxclaims/finalizers;argocdclaims/finalizers,verbs=update
-// +kubebuilder:rbac:groups=configbutler.ai,resources=fluxclaims/status;argocdclaims/status;webhookappliers/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=configbutler.ai,resources=fluxclaims/status;argocdclaims/status;directclaims/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=configbutler.ai,resources=kubeproviders,verbs=get;list;watch
 // +kubebuilder:rbac:groups=configbutler.ai,resources=gittargets;gitproviders,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch
@@ -180,16 +180,16 @@ func (r *ApplierClaimReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return reconcileHeldClaim(ctx, r, st, t, r.holdFlux)
 	case *configbutleraiv1alpha3.ArgoCDClaim:
 		return reconcileHeldClaim(ctx, r, st, t, r.holdArgoCD)
-	case *configbutleraiv1alpha3.WebhookApplier:
-		return r.reconcileWebhookApplier(ctx, st, t)
+	case *configbutleraiv1alpha3.DirectClaim:
+		return r.reconcileDirectClaim(ctx, st, t)
 	}
 	return ctrl.Result{}, fmt.Errorf("no applier claim kind %q", r.Kind)
 }
 
-// reconcileWebhookApplier is Reconcile for a WebhookApplier: Configured, its source and the trio.
+// reconcileDirectClaim is Reconcile for a DirectClaim: Configured, its source and the trio.
 // It holds nothing, so it has no finalizer, no InControl condition and nothing to hand back.
-func (r *ApplierClaimReconciler) reconcileWebhookApplier(
-	ctx context.Context, st *reconcileStatus, claim *configbutleraiv1alpha3.WebhookApplier,
+func (r *ApplierClaimReconciler) reconcileDirectClaim(
+	ctx context.Context, st *reconcileStatus, claim *configbutleraiv1alpha3.DirectClaim,
 ) (ctrl.Result, error) {
 	if !claim.GetDeletionTimestamp().IsZero() {
 		return ctrl.Result{}, nil
@@ -389,8 +389,8 @@ func (r *ApplierClaimReconciler) applierVerdict(
 	refs applier.References,
 ) claimCheck {
 	kind, ref, cluster := claim.ApplierKind(), claim.Applier(), claim.KubeProviderKey().String()
-	if kind == configbutleraiv1alpha3.ApplierKindWebhook {
-		return r.judgeVerdict(ctx, claim, targets, refs, r.webhookClient().Validate(ctx, ref))
+	if kind == configbutleraiv1alpha3.ApplierKindDirect {
+		return r.judgeVerdict(ctx, claim, targets, refs, applier.NewDirect(r.Client).Validate(ctx, ref))
 	}
 	if r.ApplierClients == nil {
 		return claimCheck{configured: conditionValue{
@@ -408,11 +408,6 @@ func (r *ApplierClaimReconciler) applierVerdict(
 		newApplier = applier.NewClient
 	}
 	return r.judgeVerdict(ctx, claim, targets, refs, newApplier(kind, dynamicClient).Validate(ctx, ref))
-}
-
-// webhookClient is the Client of a WebhookApplier's tool.
-func (r *ApplierClaimReconciler) webhookClient() applier.Client {
-	return applier.NewWebhook(r.Client)
 }
 
 // judgeVerdict judges the GitTargets naming the applier claim against what Validate read of its
@@ -518,12 +513,11 @@ func setClaimSource(claim configbutleraiv1alpha3.ApplierClaim, source *applier.S
 				AppliedRevision: source.AppliedRevision, AttemptedRevision: source.AttemptedRevision,
 			}
 		}
-	case *configbutleraiv1alpha3.WebhookApplier:
+	case *configbutleraiv1alpha3.DirectClaim:
 		t.Status.Source = nil
 		if source != nil {
-			t.Status.Source = &configbutleraiv1alpha3.WebhookApplierSource{
+			t.Status.Source = &configbutleraiv1alpha3.DirectClaimSource{
 				Repository: source.URL, Branch: source.Revision, Path: source.Path,
-				Reports: source.Reports, TracksOperations: source.TracksOperations,
 				AppliedRevision: source.AppliedRevision, AttemptedRevision: source.AttemptedRevision,
 			}
 		}

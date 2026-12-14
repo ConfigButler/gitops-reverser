@@ -25,7 +25,7 @@ import (
 // breaks off, it asks the applier where the run stands and takes its record; when there is no
 // record to have, it reads each object it cannot decide and lets the content rule decide it.
 type Dispatcher struct {
-	// URL is the applier's, as a WebhookApplier's spec.url names it.
+	// URL is the applier's, as a DirectClaim's spec.url names it.
 	URL  string
 	HTTP *http.Client
 	// Judge judges the versions the watch delivers; the caller feeds it the watch.

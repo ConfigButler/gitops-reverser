@@ -157,7 +157,7 @@ func appliedPath(claim v1alpha3.ApplierClaim) string {
 		if c.Status.Source != nil {
 			return c.Status.Source.Path
 		}
-	case *v1alpha3.WebhookApplier:
+	case *v1alpha3.DirectClaim:
 		if c.Status.Source != nil {
 			return c.Status.Source.Path
 		}
@@ -165,11 +165,11 @@ func appliedPath(claim v1alpha3.ApplierClaim) string {
 	return ""
 }
 
-// graphKindOf is the kind the dependency graph knows a claim's applier as. A webhook applier's tool
+// graphKindOf is the kind the dependency graph knows a claim's applier as. A DirectApplier
 // applies its folder as a Flux Kustomization would, and its claim's declaration draws one
-// (internal/applier, webhookDeclaration).
+// (internal/applier, directDeclaration).
 func graphKindOf(claim v1alpha3.ApplierClaim) string {
-	if claim.ApplierKind() == v1alpha3.ApplierKindWebhook {
+	if claim.ApplierKind() == v1alpha3.ApplierKindDirect {
 		return v1alpha3.ApplierKindKustomization
 	}
 	return claim.ApplierKind()

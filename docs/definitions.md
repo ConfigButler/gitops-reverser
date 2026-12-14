@@ -281,14 +281,16 @@ and the two are not interchangeable.
 
 ## Applying back
 
-**Applier.** The object that applies a folder to its source cluster: a Flux `Kustomization` or an
-Argo CD `Application`. An applier claim names it. Not "reconciler", which also names this
+**Applier.** The object that applies a folder to its source cluster: a Flux `Kustomization`, an
+Argo CD `Application`, or the `DirectApplier`, GitOps Reverser's own applier, asked over HTTP. An
+applier claim names it. Not "reconciler", which also names this
 operator's own controllers, and not "orchestrator", which says nothing about what it does to the
 cluster.
 
 **Applier claim.** This operator's resource that declares GitOps Reverser should take and retain
-control of when one applier applies: a `FluxClaim` (`spec.kustomizationRef`) or an `ArgoCDClaim`
-(`spec.applicationRef`), each with the `KubeProvider` that reaches it. That control covers apply
+control of when one applier applies: a `FluxClaim` (`spec.kustomizationRef`), an `ArgoCDClaim`
+(`spec.applicationRef`) or a `DirectClaim` (`spec.url`), each with the `KubeProvider` that reaches
+it, or that the `DirectApplier` applies to. That control covers apply
 timing and nothing else: the applier still fetches, renders, applies, prunes and reports health.
 The applier claim does not say when to apply either; the branch worker decides that. Among applier
 claims that reach an applier through the same `KubeProvider`, one holds it and the others report
@@ -297,7 +299,9 @@ arbitrated (see **In line**). Holding the applier is not the same as being **in 
 and neither is being **Bound**. While it holds a `Kustomization`, a `FluxClaim` keeps it suspended and resumes it only
 for an apply GitOps Reverser asks for. While it holds an `Application`, an `ArgoCDClaim` keeps
 automated sync off and starts each sync itself. Deleting either hands the applier back as
-`status.previousSuspendState` recorded it. A `GitTarget` names one with `spec.applierClaimRef` and
+`status.previousSuspendState` recorded it. A `DirectClaim` holds nothing: the `DirectApplier`
+applies only when asked, so there is no suspend to keep and nothing to hand back, and it has no
+finalizer and no `InControl` condition. A `GitTarget` names one with `spec.applierClaimRef` and
 reports it in its `ApplierClaimReady` condition. Write "applier claim" or the kind name, never a
 bare "claim" (see **Branch claim**). The applier claim is never called the applier: the applier is
 the object it claims.

@@ -1,23 +1,23 @@
-# A WebhookApplier asks a tool over HTTP to apply example-target's folder. The tool must apply only
-# when asked, and answer GET on spec.url with what it applies. Name it from the GitTarget with
-# spec.applierClaimRef: {kind: WebhookApplier, name: example-tool}.
+# A DirectClaim asks GitOps Reverser's own applier, the DirectApplier, over HTTP to apply
+# example-target's folder. The DirectApplier answers GET on spec.url with what it applies. Name it
+# from the GitTarget with spec.applierClaimRef: {kind: DirectClaim, name: example-claim}.
 apiVersion: configbutler.ai/v1alpha3
-kind: WebhookApplier
+kind: DirectClaim
 metadata:
-  name: example-tool
+  name: example-claim
   namespace: default
 spec:
-  # The cluster the tool applies to: here the chart's `local` KubeProvider, the operator's own. Its
-  # spec.allowedApplierClaims must admit this namespace, and it needs an audit route.
+  # The cluster the DirectApplier applies to: here the chart's `local` KubeProvider, the operator's
+  # own. Its spec.allowedApplierClaims must admit this namespace, and it needs an audit route.
   kubeProviderRef:
     name: local
     namespace: gitops-reverser
-  url: https://deployer.tools.svc/appliers/example
+  url: https://gitops-reverser-applier.gitops-reverser.svc/appliers/default/example-claim
   auth:
     hmac:
       # A Secret in this namespace whose `token` key signs each request.
       secretRef:
-        name: example-tool-signing-key
-  # Who the tool writes to the cluster as: its writes are applies, never mirrored.
+        name: example-claim-signing-key
+  # Who the DirectApplier writes to the cluster as: its writes are applies, never mirrored.
   writesAs:
-    - system:serviceaccount:tools:deployer
+    - system:serviceaccount:gitops-reverser:gitops-reverser-applier

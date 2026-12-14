@@ -9,9 +9,9 @@ render-fidelity gate is gone.
 
 A third kind of applier beside Flux and Argo CD: GitOps Reverser's own. It applies a plain or
 kustomize folder to a cluster with server-side apply, at the commit the branch worker names. It runs
-as its own Deployment, not inside the operator. The operator asks it through the webhook applier
-that [apply-trigger.md](../design/apply-trigger.md#the-aim-beyond-flux-and-argo-cd) already plans,
-extended so that the applier reports what it will do and what it did.
+as its own Deployment, not inside the operator, and is called the `DirectApplier`. The operator asks
+it through a third applier claim kind, the `DirectClaim`, over HTTP, and the applier reports what it
+will do and what it did.
 [How the operator and its applier talk](direct-applier-protocol.md) walks through the protocol with
 diagrams.
 
@@ -21,11 +21,11 @@ diagrams.
   applier holds the identity that writes the cluster and, where used, the SOPS keys. Neither holds
   both. A subprocess in the operator's pod would share its ServiceAccount and filesystem, so it
   would separate crashes but not credentials ([where it runs](#where-it-runs)).
-- **Asked through the webhook applier, which gains a report.** The webhook applier asks and never
-  reports, so any tool can sit behind it. Our applier also answers with a report: each object's
-  plan, then each write's `uid` and `resourceVersion` as the API server answers it. Other tools stay
-  ask-only and rely on audit, as Flux and Argo CD do ([the
-  protocol](#the-webhook-applier-with-a-report)).
+- **Asked through a `DirectClaim`, and answered with a report.** The operator asks over HTTP; the
+  applier answers with a report: each object's plan, then each write's `uid` and `resourceVersion`
+  as the API server answers it ([the protocol](#the-directclaim-with-a-report)). The kind is for
+  this applier only; a kind for other tools can come back if a second implementation of the
+  protocol ever exists.
 - **The report is the gain.** With each write's version in hand, the branch worker tells the
   applier's writes from edits without an audit fact. Applying back then works on a cluster that
   sends no audit events, which [what-we-do-not-do.md](../what-we-do-not-do.md) declines today.
@@ -59,7 +59,8 @@ diagrams.
   access and keys leave the operator, which is what the separate process is for.
 - **Next: the report on the operator's side, then the applier itself.** The remote-fetch gap is
   closed (#557), the spike met its gate (every injected case is classified exactly, or fails toward
-  not mirroring), and the ask-only webhook applier is built. See [steps](#steps).
+  not mirroring), and the `DirectClaim` is built, without reading the report yet. See
+  [steps](#steps).
 
 ## What the spike measured
 
@@ -292,11 +293,11 @@ Each changes what gets built. The recommendation is first; all nine were taken a
    nothing at all when the build holds no object while the inventory does. Deleting a `Namespace`
    deletes every object in it, and deleting a CRD deletes every custom resource of that type in the
    cluster, so either reaches objects the folder never held. Flux and `kubectl` both delete them.
-8. **The names.** Recommended: `WebhookApplier` on the operator's side (where to send, how to
+8. **The names.** Decided: `DirectClaim` on the operator's side (where to send, how to
    authenticate), and `DirectApplier` on the applier's (the folder, the identity, prune,
-   decryption). A `GitTarget` names a `WebhookApplier` in `spec.applierClaimRef`, which keeps its
-   name, with the kind added to its enum, until a fourth kind is worth a rename. The operator then
-   knows only the protocol, and the applier only folders.
+   decryption), as a `FluxClaim` holds a `Kustomization` and an `ArgoCDClaim` an `Application`. A
+   `GitTarget` names a `DirectClaim` in `spec.applierClaimRef`, which keeps its name, with the kind
+   added to its enum. The operator then knows only the protocol, and the applier only folders.
 9. **Where the code lives.** Recommended: in this repository, as its own binary and image, released
    with the operator, behind import rules that keep it separable. It moves to a repository of its
    own when it has users without the operator, or a stable protocol with a second implementation
@@ -358,22 +359,17 @@ absent from it rather than unused. The price is one more image to build, scan, s
 protocol is stable and a second implementation exists, or when its releases need a cadence of
 their own. Any one of these is a reason; none is in sight before the spike.
 
-## The webhook applier, with a report
+## The `DirectClaim`, with a report
 
-[apply-trigger.md](../design/apply-trigger.md#the-aim-beyond-flux-and-argo-cd) plans the webhook
-applier: the operator POSTs `{"repository", "branch", "commit", "reason"}`, signed
-`X-Signature: sha256=<hex HMAC>` the way Flux's `generic-hmac` `Receiver` checks it. It asks and
-never reports, so any tool fits behind a small adapter. This plan keeps that, and adds a report,
-which at first only our applier sends.
+The operator POSTs the request (the commit, the reason, the files the build reads), signed
+`X-Signature: sha256=<hex HMAC>` the way Flux's `generic-hmac` `Receiver` checks it, and the applier
+answers with a report.
 
-- **Ask-only**, as planned. The answer is `202 Accepted` and nothing more. The applier's writes are
-  told from edits by audit, as Flux's and Argo CD's are. It reports no end, which limits what the
-  worker can do around its apply; apply-trigger.md settles that for the ask-only kind.
 - **Describe.** A `GET` answers what the applier applies (repository, branch, path), whether it
   reports, the public recipients of its keys, and its last operation. The operator's binding check
   (every `GitTarget` naming it writes that branch, inside that path) needs it, as a claim reads a
   `Kustomization`'s `spec.path`; so do the write path's recipients, a broken report and a restart.
-  An applier that does not answer it is ask-only.
+  A `DirectClaim` whose applier does not answer it is not `Configured`.
 - **The report.** A reporting applier answers `200` with a stream, one JSON line per event:
 
   | Event | Carries |
@@ -391,7 +387,7 @@ which at first only our applier sends.
 - **Plan only.** The same request with `"mode": "plan"` runs the dry run, sends the `plan` events,
   and writes nothing.
 - **The files.** A request to our applier carries the files its build reads
-  ([decision 3](#decisions-to-make-first)), with a size cap. Another tool fetches the commit itself.
+  ([decision 3](#decisions-to-make-first)), with a size cap.
 
 **Who may call, and who answers, is Kubernetes' business.** The operator presents a projected
 ServiceAccount token whose audience is the applier; the applier checks it with a `TokenReview` and
@@ -401,8 +397,8 @@ controller-runtime's `filters.WithAuthenticationAndAuthorization` already does f
 metrics endpoint. No secret is shared. The applier answers over TLS with a certificate the chart's
 cert-manager Issuer mints, as it does for metrics and the audit receiver, so a forged report, which
 would make an edit look like the applier's write, means breaking TLS. A `TokenReview` checks tokens
-from its own cluster only, so the operator and the applier run in the same cluster; another tool,
-or an applier elsewhere, uses the planned HMAC signature. Details and diagrams:
+from its own cluster only, so the operator and the applier run in the same cluster; an applier
+elsewhere uses the HMAC signature, which is what the `DirectClaim` sends today. Details and diagrams:
 [who may call](direct-applier-protocol.md#who-may-call-and-who-answers).
 
 ## What it will do, and what it did
@@ -603,14 +599,14 @@ and prune guards that are ours to add to.
 
 ### The two objects
 
-On the operator's side, `WebhookApplier`, namespaced, named from `GitTarget.spec.applierClaimRef`
-with `kind: WebhookApplier`. It is the same kind for our applier and for any other tool.
+On the operator's side, `DirectClaim`, namespaced, named from `GitTarget.spec.applierClaimRef`
+with `kind: DirectClaim`.
 
 | Field | Meaning |
 | --- | --- |
 | `spec.url` | Where requests go: for our applier, its Service and the `DirectApplier`'s name |
-| `spec.auth` | `serviceAccountToken`, for our applier: the operator's projected token, checked by the applier through the API server; or `hmac` with a `secretRef`, for another tool |
-| `status.reports` | Whether the applier answered the describe call as a reporting applier |
+| `spec.auth` | `hmac` with a `secretRef`, built; `serviceAccountToken`, planned: the operator's projected token, checked by the applier through the API server |
+| `spec.writesAs` | Who the applier writes as, so audit tells its writes from edits until the report is read |
 | `status.operation` | The `ApplyOperation` the claims record, so the worker's recovery reads one shape |
 
 On the applier's side, `DirectApplier`, namespaced, reconciled by the applier, never by the
@@ -629,7 +625,7 @@ operator.
 | `status.decryption.recipients` | The public recipients of its keys, also served by describe, where the write path takes them |
 
 Neither side reads the other's object: only the calls of
-[the protocol](#the-webhook-applier-with-a-report) cross between them. Its reconciler answers
+[the protocol](#the-directclaim-with-a-report) cross between them. Its reconciler answers
 `Configured`: the identity can write (a `SelfSubjectAccessReview`, or one for
 `impersonate`), and every encrypted document in the folder at its last commit can be decrypted
 ([the checks](#checks-made-without-decrypting)).
@@ -994,11 +990,10 @@ Each step is one pull request. Steps 0 and 1 go ahead whatever the spike shows.
 0. **Done in #557: the kustomize remote-fetch gap is closed**, at the loader boundary rather than
    field by field: a build is refused as soon as kustomize reads a kustomization that names a URL
    in any field it loads.
-1. **Done: the webhook applier, ask-only**, as [apply-trigger.md](../design/apply-trigger.md#the-aim-beyond-flux-and-argo-cd)
-   plans it: the `WebhookApplier` kind, the HMAC-signed request, and the describe call, which is
-   required and also says when a tool that tracks operations is done. Its auth is `hmac` only;
-   `serviceAccountToken` comes with the applier (step 4). A report stream is accepted and not read
-   (step 3).
+1. **Done: the `DirectClaim`**, the operator's side of the protocol without the report: the kind,
+   the HMAC-signed request, and the describe call, which is required and says when an apply is
+   done. Its auth is `hmac` only; `serviceAccountToken` comes with the applier (step 4). A report
+   stream is accepted and not read (step 3).
 2. **Done: the spike**, in [`internal/directapply`](../../internal/directapply/applier.go). It met
    its gate: every injected case is classified exactly or fails toward not mirroring, and every
    recovery ends in a defined state. Results, and what it did not settle, are in
@@ -1032,7 +1027,7 @@ when healthy would use.
 
 | Claim | Test |
 | --- | --- |
-| The ask-only webhook applier sends a signed request and assumes nothing else; a bad signature is refused; the describe call tells a reporting applier from an ask-only one | dispatcher and handler unit tests, then e2e with a stub applier |
+| The `DirectClaim` sends a signed request; a bad signature is refused; an apply is done when the operation describe names for it has ended | dispatcher and handler unit tests, then e2e with a stub applier |
 | The applier answers only a token of its audience whose identity a `Role` grants the verb on that `DirectApplier`; every refusal looks like an unknown path; the operator refuses an applier whose certificate the chart did not mint | applier unit tests, then envtest and e2e |
 | A reporting applier streams `plan`, `write`, `unknown`, `delete` and `end`; plan mode writes nothing; a request for another repository, branch or path is refused | applier unit tests, then envtest |
 | Staged apply, the `resourceVersion` precondition, the unchanged skip, impersonation refused without the grant | envtest, against a real API server |

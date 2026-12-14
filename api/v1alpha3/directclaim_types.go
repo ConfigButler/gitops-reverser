@@ -10,54 +10,55 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 )
 
-// A WebhookApplier is the third applier claim kind (docs/future/direct-applier-plan.md, step 1): GitOps
-// Reverser asks a tool over HTTP to apply a commit, with the protocol of internal/directapply/protocol.
-// It holds nothing: the tool applies only when asked, so there is no suspend to keep and nothing to
-// hand back, and the claim carries no finalizer and no InControl condition.
+// A DirectClaim is the third applier claim kind (docs/future/direct-applier-plan.md): GitOps Reverser
+// asks its own applier, the DirectApplier, over HTTP with the protocol of
+// internal/directapply/protocol. It holds nothing: the DirectApplier applies only when asked, so there
+// is no suspend to keep and nothing to hand back, and the claim carries no finalizer and no InControl
+// condition.
 
-// WebhookApplierHMACKey is the key of the Secret spec.auth.hmac.secretRef names that holds the
-// signing key, as a Flux generic-hmac Receiver's Secret holds it.
-const WebhookApplierHMACKey = "token"
+// DirectClaimHMACKey is the key of the Secret spec.auth.hmac.secretRef names that holds the signing
+// key, as a Flux generic-hmac Receiver's Secret holds it.
+const DirectClaimHMACKey = "token"
 
-// WebhookApplierSpec says where a WebhookApplier sends its requests, how it
-// signs them, and who the tool writes as.
-type WebhookApplierSpec struct {
-	// Why a KubeProvider for a tool reached over HTTP: the tool writes the cluster it applies to, and
-	// that cluster's KubeProvider decides who may have an applier write it (allowedApplierClaims) and
-	// whether its audit route can tell the tool's writes from edits.
+// DirectClaimSpec says where a DirectClaim reaches its DirectApplier, how it
+// signs its requests, and who the DirectApplier writes as.
+type DirectClaimSpec struct {
+	// Why a KubeProvider for an applier reached over HTTP: the DirectApplier writes the cluster it
+	// applies to, and that cluster's KubeProvider decides who may have an applier write it
+	// (allowedApplierClaims) and whether its audit route can tell the applier's writes from edits.
 
-	// KubeProviderRef names the KubeProvider of the cluster the tool applies
-	// to. An omitted namespace means this WebhookApplier's namespace. The
+	// KubeProviderRef names the KubeProvider of the cluster the DirectApplier
+	// applies to. An omitted namespace means this DirectClaim's namespace. The
 	// KubeProvider's spec.allowedApplierClaims must admit this namespace, and
-	// it must have an audit route: the tool's writes are told from edits by
-	// their audit events. Immutable: delete and recreate the WebhookApplier to
-	// change it.
+	// it must have an audit route: the DirectApplier's writes are told from
+	// edits by their audit events. Immutable: delete and recreate the
+	// DirectClaim to change it.
 	// +required
 	// +kubebuilder:validation:XValidation:rule="self.name != ''",message="spec.kubeProviderRef.name must not be empty"
-	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec.kubeProviderRef is immutable; delete and recreate the WebhookApplier to apply elsewhere"
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec.kubeProviderRef is immutable; delete and recreate the DirectClaim to apply elsewhere"
 	KubeProviderRef meta.NamespacedObjectReference `json:"kubeProviderRef"`
 
-	// URL is the tool's endpoint. GitOps Reverser asks it what it applies
-	// with GET on the URL, and asks for an apply with POST on the URL followed
-	// by "/apply". Use "https" for a tool outside the cluster: the signature
+	// URL is the DirectApplier's endpoint. GitOps Reverser asks it what it
+	// applies with GET on the URL, and asks for an apply with POST on the URL
+	// followed by "/apply". Use "https" outside the cluster: the signature
 	// keeps a request from being forged, not from being read.
 	// +required
 	// +kubebuilder:validation:MaxLength=2048
 	// +kubebuilder:validation:Pattern=`^https?://[^\s]+$`
 	URL string `json:"url"`
 
-	// Auth says how GitOps Reverser proves its requests to the tool.
+	// Auth says how GitOps Reverser proves its requests to the DirectApplier.
 	// +required
-	Auth WebhookApplierAuth `json:"auth"`
+	Auth DirectClaimAuth `json:"auth"`
 
-	// Why named in the spec, not asked of the tool: the names decide which writes are never mirrored,
-	// so they come from whoever configures GitOps Reverser, not from the tool's answer.
+	// Why named in the spec, not asked of the applier: the names decide which writes are never
+	// mirrored, so they come from whoever configures GitOps Reverser, not from the applier's answer.
 
-	// WritesAs lists the usernames the tool writes to the cluster as, as its
-	// audit events name them, such as
+	// WritesAs lists the usernames the DirectApplier writes to the cluster as,
+	// as its audit events name them, such as
 	// "system:serviceaccount:deploy:applier". A write by one of them that the
-	// audit route attributes is the tool's apply, and is not mirrored. A
-	// write by anyone else is an edit.
+	// audit route attributes is the DirectApplier's apply, and is not
+	// mirrored. A write by anyone else is an edit.
 	// +required
 	// +listType=set
 	// +kubebuilder:validation:MinItems=1
@@ -66,10 +67,10 @@ type WebhookApplierSpec struct {
 	// +kubebuilder:validation:items:MaxLength=512
 	WritesAs []string `json:"writesAs"`
 
-	// CatchUpAfter is how long the tool stays behind the branch after a push
-	// of GitOps Reverser's own before an apply of the tip is asked for, as a
-	// Go duration ("1m", "90s"). "0s" never asks for this reason. Otherwise at
-	// least "10s" and at most "24h". Defaults to "0s".
+	// CatchUpAfter is how long the DirectApplier stays behind the branch after
+	// a push of GitOps Reverser's own before an apply of the tip is asked for,
+	// as a Go duration ("1m", "90s"). "0s" never asks for this reason.
+	// Otherwise at least "10s" and at most "24h". Defaults to "0s".
 	// +optional
 	// +kubebuilder:validation:Type=string
 	// +kubebuilder:validation:Pattern="^([0-9]+(\\.[0-9]+)?(ns|us|µs|μs|ms|s|m|h))+$"
@@ -78,42 +79,43 @@ type WebhookApplierSpec struct {
 	CatchUpAfter *metav1.Duration `json:"catchUpAfter,omitempty"`
 }
 
-// WebhookApplierAuth says how requests to the tool are authenticated.
-type WebhookApplierAuth struct {
-	// HMAC signs every request with a key the tool shares: the header
-	// X-Signature carries "sha256=" and the hex HMAC-SHA256 of the body,
-	// keyed by the Secret's "token" value, as a Flux generic-hmac Receiver
-	// checks it. A describe request is signed over its empty body.
+// DirectClaimAuth says how requests to the DirectApplier are authenticated.
+type DirectClaimAuth struct {
+	// HMAC signs every request with a key the DirectApplier shares: the
+	// header X-Signature carries "sha256=" and the hex HMAC-SHA256 of the
+	// body, keyed by the Secret's "token" value, as a Flux generic-hmac
+	// Receiver checks it. A describe request is signed over its empty body.
 	// +required
-	HMAC WebhookApplierHMAC `json:"hmac"`
+	HMAC DirectClaimHMAC `json:"hmac"`
 }
 
-// WebhookApplierHMAC names the Secret that holds the signing key.
-type WebhookApplierHMAC struct {
+// DirectClaimHMAC names the Secret that holds the signing key.
+type DirectClaimHMAC struct {
 	// SecretRef names a Secret in this namespace whose "token" key holds the
 	// signing key.
 	// +required
 	SecretRef meta.LocalObjectReference `json:"secretRef"`
 }
 
-// WebhookApplierStatus is what the WebhookApplier knows of its tool, and the
-// apply it asked for.
-type WebhookApplierStatus struct {
+// DirectClaimStatus is what the DirectClaim knows of its DirectApplier, and
+// the apply it asked for.
+type DirectClaimStatus struct {
 	// ObservedGeneration is the latest generation observed by the controller.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
-	// Conditions are the latest observations of this WebhookApplier's state.
+	// Conditions are the latest observations of this DirectClaim's state.
 	// Ready, Reconciling and Stalled follow kstatus.
 	//
-	// Configured is True when an eligible GitTarget names this WebhookApplier,
-	// its KubeProvider admits it, the signing Secret holds a key, and the tool
-	// answers what it applies: the repository and branch an eligible GitTarget
-	// writes, and a folder. An eligible GitTarget is in this namespace, is
-	// admitted by its KubeProviders, and writes that branch.
+	// Configured is True when an eligible GitTarget names this DirectClaim,
+	// its KubeProvider admits it, the signing Secret holds a key, and the
+	// DirectApplier answers what it applies: the repository and branch an
+	// eligible GitTarget writes, and a folder. An eligible GitTarget is in
+	// this namespace, is admitted by its KubeProviders, and writes that
+	// branch.
 	//
-	// A WebhookApplier no GitTarget names asks nothing and is Ready=True,
-	// reason NotReferenced.
+	// A DirectClaim no GitTarget names asks nothing and is Ready=True, reason
+	// NotReferenced.
 	// +optional
 	// +listType=map
 	// +listMapKey=type
@@ -121,13 +123,13 @@ type WebhookApplierStatus struct {
 	// +patchStrategy=merge
 	Conditions []metav1.Condition `json:"conditions,omitempty" patchStrategy:"merge" patchMergeKey:"type"`
 
-	// Source is what the tool answered it applies, as last asked. It is
-	// published while an eligible GitTarget names this WebhookApplier.
+	// Source is what the DirectApplier answered it applies, as last asked. It
+	// is published while an eligible GitTarget names this DirectClaim.
 	// +optional
-	Source *WebhookApplierSource `json:"source,omitempty"`
+	Source *DirectClaimSource `json:"source,omitempty"`
 
-	// Operation is the apply GitOps Reverser asked the tool for: the one in
-	// flight, or the last one. Absent until the first.
+	// Operation is the apply GitOps Reverser asked the DirectApplier for: the
+	// one in flight, or the last one. Absent until the first.
 	// +optional
 	Operation *ApplyOperation `json:"operation,omitempty"`
 
@@ -139,40 +141,29 @@ type WebhookApplierStatus struct {
 	RepairPending bool `json:"repairPending,omitempty"`
 }
 
-// WebhookApplierSource is what the tool answers it applies.
-type WebhookApplierSource struct {
-	// Repository is the repository the tool applies.
+// DirectClaimSource is what the DirectApplier answers it applies.
+type DirectClaimSource struct {
+	// Repository is the repository the DirectApplier applies.
 	// +optional
 	Repository string `json:"repository,omitempty"`
 
-	// Branch is the branch the tool applies.
+	// Branch is the branch the DirectApplier applies.
 	// +optional
 	Branch string `json:"branch,omitempty"`
 
-	// Path is the folder of the repository the tool applies, read as Flux
-	// reads a Kustomization's spec.path.
+	// Path is the folder of the repository the DirectApplier applies, read as
+	// Flux reads a Kustomization's spec.path.
 	// +optional
 	Path string `json:"path,omitempty"`
 
-	// Reports says the tool answers an apply with a report of each write.
-	// Without one, its writes are told from edits by their audit events.
-	// +optional
-	Reports bool `json:"reports,omitempty"`
-
-	// TracksOperations says the tool's answer names the apply it ran last,
-	// and how it ended. Without that, an apply is taken as done once the tool
-	// accepts it.
-	// +optional
-	TracksOperations bool `json:"tracksOperations,omitempty"`
-
-	// AppliedRevision is the commit of the tool's last apply that succeeded,
-	// as it answered. Empty when it tracks no operation.
+	// AppliedRevision is the commit of the DirectApplier's last apply that
+	// succeeded, as it answered.
 	// +optional
 	AppliedRevision string `json:"appliedRevision,omitempty"`
 
-	// AttemptedRevision is the commit of the tool's last apply while it has
-	// not succeeded: running, failed or interrupted. Such an apply may have
-	// applied part of it. Empty once one succeeds.
+	// AttemptedRevision is the commit of the DirectApplier's last apply while
+	// it has not succeeded: running, failed or interrupted. Such an apply may
+	// have applied part of it. Empty once one succeeds.
 	// +optional
 	AttemptedRevision string `json:"attemptedRevision,omitempty"`
 }
@@ -189,69 +180,69 @@ type WebhookApplierSource struct {
 // +kubebuilder:printcolumn:name="Message",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].message`,priority=1
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
-// WebhookApplier lets GitOps Reverser ask any tool, over HTTP, to apply a
-// commit of a GitTarget's folder. The tool must apply only when asked. GitOps
-// Reverser asks, always after the edits pending on the branch are published:
+// DirectClaim lets GitOps Reverser ask its own applier, the DirectApplier,
+// over HTTP to apply a commit of a GitTarget's folder. GitOps Reverser asks,
+// always after the edits pending on the branch are published:
 //
 //   - after a commit that GitOps Reverser did not push;
 //   - after a refused edit, on a GitTarget with spec.onRefusal "Reapply";
 //   - after an apply reverted an edit made through the API;
 //   - after objects were created through the API in its folders;
-//   - once at startup, and when a GitTarget first names this WebhookApplier;
+//   - once at startup, and when a GitTarget first names this DirectClaim;
 //   - once spec.catchUpAfter passed since a push of GitOps Reverser's own.
 //
 // GitTargets name it with spec.applierClaimRef.
-type WebhookApplier struct {
+type DirectClaim struct {
 	metav1.TypeMeta `json:",inline"`
 
 	// metadata is a standard object metadata
 	// +optional
 	metav1.ObjectMeta `json:"metadata,omitempty,omitzero"`
 
-	// spec defines the desired state of WebhookApplier.
+	// spec defines the desired state of DirectClaim.
 	// +required
-	Spec WebhookApplierSpec `json:"spec"`
+	Spec DirectClaimSpec `json:"spec"`
 
-	// status defines the observed state of WebhookApplier.
+	// status defines the observed state of DirectClaim.
 	// +optional
-	Status WebhookApplierStatus `json:"status,omitempty,omitzero"`
+	Status DirectClaimStatus `json:"status,omitempty,omitzero"`
 }
 
 // +kubebuilder:object:root=true
 
-// WebhookApplierList contains a list of WebhookApplier.
-type WebhookApplierList struct {
+// DirectClaimList contains a list of DirectClaim.
+type DirectClaimList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
 
-	Items []WebhookApplier `json:"items"`
+	Items []DirectClaim `json:"items"`
 }
 
 func init() {
-	SchemeBuilder.Register(&WebhookApplier{}, &WebhookApplierList{})
+	SchemeBuilder.Register(&DirectClaim{}, &DirectClaimList{})
 }
 
-var _ ApplierClaim = (*WebhookApplier)(nil)
+var _ ApplierClaim = (*DirectClaim)(nil)
 
-// ClaimKind is WebhookApplier.
-func (t *WebhookApplier) ClaimKind() string { return ApplierClaimKindWebhook }
+// ClaimKind is DirectClaim.
+func (t *DirectClaim) ClaimKind() string { return ApplierClaimKindDirect }
 
-// KubeProviderKey is spec.kubeProviderRef, its namespace defaulted to the WebhookApplier's own.
-func (t *WebhookApplier) KubeProviderKey() types.NamespacedName {
+// KubeProviderKey is spec.kubeProviderRef, its namespace defaulted to the DirectClaim's own.
+func (t *DirectClaim) KubeProviderKey() types.NamespacedName {
 	return kubeProviderKey(t.Spec.KubeProviderRef, t.Namespace)
 }
 
-// ApplierKind is Webhook.
-func (t *WebhookApplier) ApplierKind() string { return ApplierKindWebhook }
+// ApplierKind is DirectApplier.
+func (t *DirectClaim) ApplierKind() string { return ApplierKindDirect }
 
-// Applier is the WebhookApplier itself: the tool has no object GitOps Reverser reads, and is reached
-// through this object's spec.
-func (t *WebhookApplier) Applier() types.NamespacedName {
+// Applier is the DirectClaim itself: the DirectApplier has no object GitOps Reverser reads, and is
+// reached through this object's spec.
+func (t *DirectClaim) Applier() types.NamespacedName {
 	return types.NamespacedName{Namespace: t.Namespace, Name: t.Name}
 }
 
 // SourceBinding is status.source's repository and branch.
-func (t *WebhookApplier) SourceBinding() (string, string, bool) {
+func (t *DirectClaim) SourceBinding() (string, string, bool) {
 	if t.Status.Source == nil {
 		return "", "", false
 	}
@@ -259,28 +250,28 @@ func (t *WebhookApplier) SourceBinding() (string, string, bool) {
 }
 
 // SharedSource is none: every request names its own commit.
-func (t *WebhookApplier) SharedSource() (types.NamespacedName, bool) {
+func (t *DirectClaim) SharedSource() (types.NamespacedName, bool) {
 	return types.NamespacedName{}, false
 }
 
 // CatchUpAfter is spec.catchUpAfter, or DefaultCatchUpAfter when it is omitted.
-func (t *WebhookApplier) CatchUpAfter() time.Duration {
+func (t *DirectClaim) CatchUpAfter() time.Duration {
 	return durationOr(t.Spec.CatchUpAfter, DefaultCatchUpAfter)
 }
 
 // Operation is status.operation.
-func (t *WebhookApplier) Operation() *ApplyOperation { return t.Status.Operation }
+func (t *DirectClaim) Operation() *ApplyOperation { return t.Status.Operation }
 
 // RepairPending is status.repairPending.
-func (t *WebhookApplier) RepairPending() bool { return t.Status.RepairPending }
+func (t *DirectClaim) RepairPending() bool { return t.Status.RepairPending }
 
 // SetOperation replaces status.operation and status.repairPending.
-func (t *WebhookApplier) SetOperation(operation *ApplyOperation, repairPending bool) {
+func (t *DirectClaim) SetOperation(operation *ApplyOperation, repairPending bool) {
 	t.Status.Operation, t.Status.RepairPending = operation, repairPending
 }
 
-// PreviousSuspendState is empty: a WebhookApplier suspends nothing.
-func (t *WebhookApplier) PreviousSuspendState() SuspendState { return "" }
+// PreviousSuspendState is empty: a DirectClaim suspends nothing.
+func (t *DirectClaim) PreviousSuspendState() SuspendState { return "" }
 
-// SetPreviousSuspendState does nothing: a WebhookApplier suspends nothing.
-func (t *WebhookApplier) SetPreviousSuspendState(SuspendState) {}
+// SetPreviousSuspendState does nothing: a DirectClaim suspends nothing.
+func (t *DirectClaim) SetPreviousSuspendState(SuspendState) {}

@@ -47,7 +47,7 @@ const (
 const (
 	applierKindKustomization = "kustomization"
 	applierKindApplication   = "application"
-	applierKindWebhook       = "webhook"
+	applierKindDirect        = "directapplier"
 
 	outcomeSent    = "sent"
 	outcomeFailed  = "failed"
@@ -273,7 +273,7 @@ func recoveredStarted(req git.ApplyRequest) Started {
 	switch req.Applier.Kind {
 	case v1alpha3.ApplierKindApplication:
 		outcome = OutcomeSyncRequested
-	case v1alpha3.ApplierKindWebhook:
+	case v1alpha3.ApplierKindDirect:
 		outcome = OutcomeAsked
 	}
 	return Started{
@@ -412,13 +412,13 @@ func (d *Dispatcher) attempt(ctx context.Context, req git.ApplyRequest) (git.App
 	}
 }
 
-// clientOf is the Client for an applier: a webhook applier's, which reads its WebhookApplier from
+// clientOf is the Client for an applier: a DirectApplier's, which reads its DirectClaim from
 // the control cluster, or one over the client of the cluster the applier lives in.
 func (d *Dispatcher) clientOf(ctx context.Context, ref git.ApplierRef) (Client, error) {
-	if ref.Kind == v1alpha3.ApplierKindWebhook {
-		webhook := NewWebhook(d.reader)
-		webhook.Now = d.Now
-		return webhook, nil
+	if ref.Kind == v1alpha3.ApplierKindDirect {
+		direct := NewDirect(d.reader)
+		direct.Now = d.Now
+		return direct, nil
 	}
 	applierClient, err := d.applierClients(ctx, ref.Cluster)
 	if err != nil {
@@ -916,8 +916,8 @@ func applierKindOf(req git.ApplyRequest) string {
 	switch req.Applier.Kind {
 	case v1alpha3.ApplierKindApplication:
 		return applierKindApplication
-	case v1alpha3.ApplierKindWebhook:
-		return applierKindWebhook
+	case v1alpha3.ApplierKindDirect:
+		return applierKindDirect
 	}
 	return applierKindKustomization
 }

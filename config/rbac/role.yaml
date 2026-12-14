@@ -71,6 +71,7 @@ rules:
   - clusterwatchrules/status
   - commitrequests/status
   - commitwindows/status
+  - directclaims/status
   - fluxclaims/status
   - gitbranches/status
   - gitproviders/status
@@ -78,7 +79,6 @@ rules:
   - gittargets/status
   - kubeproviders/status
   - watchrules/status
-  - webhookappliers/status
   verbs:
   - get
   - patch
@@ -123,9 +123,9 @@ rules:
 - apiGroups:
   - configbutler.ai
   resources:
+  - directclaims
   - gitreceivers
   - kubeproviders
-  - webhookappliers
   verbs:
   - get
   - list
