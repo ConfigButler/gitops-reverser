@@ -632,10 +632,107 @@ func TestScenario_ASecretsValuesNeverReachTheReport(t *testing.T) {
 		for _, p := range plans {
 			if p.Object.Kind == "Secret" {
 				checked = true
-				require.True(t, strings.HasPrefix(p.Expect["/data/motto"], "sha256:"), "%v", p.Expect)
+				require.True(t, strings.HasPrefix(p.Expect["/f:data/f:motto"], "sha256:"), "%v", p.Expect)
 				require.True(t, protocol.Matches(secret, p.Expect), "the live Secret carries the expected hashes")
 			}
 		}
 		require.True(t, checked)
+	})
+}
+
+// editDeployment changes the web Deployment the way kubectl edit does.
+func (fx *fixture) editDeployment(change func(d *unstructured.Unstructured)) string {
+	fx.t.Helper()
+	d := fx.live("Deployment", "web")
+	change(d)
+	require.NoError(fx.t, fx.env.client.Update(context.Background(), d, client.FieldOwner("kubectl-edit")))
+	return d.GetResourceVersion()
+}
+
+func containers(d *unstructured.Unstructured) []any {
+	list, _, _ := unstructured.NestedSlice(d.Object, "spec", "template", "spec", "containers")
+	return list
+}
+
+func setContainers(d *unstructured.Unstructured, list []any) {
+	_ = unstructured.SetNestedSlice(d.Object, list, "spec", "template", "spec", "containers")
+}
+
+func setImage(image string) func(*unstructured.Unstructured) {
+	return func(d *unstructured.Unstructured) {
+		list := containers(d)
+		list[0].(map[string]any)["image"] = image
+		setContainers(d, list)
+	}
+}
+
+func addSidecar(d *unstructured.Unstructured) {
+	setContainers(d, append(containers(d), map[string]any{"name": "sidecar", "image": "busybox:1.37"}))
+}
+
+func image(d *unstructured.Unstructured) string {
+	return containers(d)[0].(map[string]any)["image"].(string)
+}
+
+// webWithImage is the web folder with the Deployment's image set.
+func webWithImage(ns, img string, replicas int) map[string]string {
+	files := webFolder(ns, replicas)
+	files["apps/web/deployment.yaml"] = strings.Replace(files["apps/web/deployment.yaml"], "nginx:1.27", img, 1)
+	return files
+}
+
+// Both died before the commit's writes, and someone set the container's image by hand while they
+// were down: a field inside a list item. The recovery leaves the image as the edit made it, and
+// applies the rest of the commit.
+func TestScenario_RecoveryKeepsAnEditInsideAListItem(t *testing.T) {
+	eachStrategy(t, func(t *testing.T, strategy Strategy) {
+		fx := newFixtureWith(t, strategy, "s-recover-list", true)
+		require.Equal(t, protocol.PhaseSucceeded, endOf(t, fx.run(protocol.ModeApply, webFolder(fx.ns, 1))).Phase)
+		fx.applier.fault = func(stage string) error {
+			if stage == "plan-stored" {
+				return errKilled
+			}
+			return nil
+		}
+		_, err := fx.applier.Run(
+			context.Background(),
+			fx.request(protocol.ModeApply, webWithImage(fx.ns, "nginx:1.28", 2)),
+			func(protocol.Event) {},
+		)
+		require.ErrorIs(t, err, errKilled)
+
+		fx.editDeployment(setImage("nginx:hotfix"))
+		fx.restart(true)
+		events := fx.run(protocol.ModeRecover, webWithImage(fx.ns, "nginx:1.28", 2))
+		require.Equal(t, protocol.PhaseSucceeded, endOf(t, events).Phase, "%+v", endOf(t, events))
+		live := fx.live("Deployment", "web")
+		require.Equal(t, "nginx:hotfix", image(live), "the edit made while both were down is kept")
+		replicas, _, _ := unstructured.NestedInt64(live.Object, "spec", "replicas")
+		require.EqualValues(t, 2, replicas, "the rest of the commit is applied")
+	})
+}
+
+// The answer to a Deployment write is lost, and someone adds a sidecar right after the write
+// landed: an item of a list the folder sets. The applier's write is still the applier's, and the
+// sidecar is an edit.
+func TestScenario_ASidecarAddedRightAfterALostWriteIsAnEdit(t *testing.T) {
+	eachStrategy(t, func(t *testing.T, strategy Strategy) {
+		fx := newFixtureWith(t, strategy, "s-lost-sidecar", true)
+		f := &faults{}
+		fx.withFaults(f)
+		o := newOperatorSide(t, fx)
+		require.Equal(t, protocol.PhaseSucceeded, o.apply(fx, webFolder(fx.ns, 1)).Phase)
+
+		var sidecarVersion string
+		f.add("deployments", "web", landsWithoutAnswer(func() {
+			sidecarVersion = fx.editDeployment(addSidecar)
+		}))
+		out := o.apply(fx, webWithImage(fx.ns, "nginx:1.28", 1))
+		require.Equal(t, protocol.PhaseFailed, out.Phase)
+
+		verdicts := o.verdictsFor("web", 3)
+		require.Equal(t, judge.AuthorApplier, verdicts[1].Author, o.describe())
+		require.Equal(t, sidecarVersion, verdicts[2].Version)
+		require.Equal(t, judge.AuthorEdit, verdicts[2].Author, o.describe())
 	})
 }

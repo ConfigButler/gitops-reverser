@@ -41,7 +41,7 @@ func (r *recorded) of(rv string) (Verdict, bool) {
 // planGreen is the plan of a write, sent at version 10, that makes settings green.
 func planGreen() protocol.Event {
 	return protocol.Event{Event: protocol.EventPlan, Object: &settings, Action: protocol.ActionUpdate,
-		ReadVersion: "10", Expect: map[string]string{"/data/color": `"green"`}}
+		ReadVersion: "10", Expect: map[string]string{"/f:data/f:color": `"green"`}}
 }
 
 // written is the answer to the write planGreen announces: sent at version 10, stored as 11.

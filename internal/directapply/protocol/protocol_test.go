@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -25,15 +26,64 @@ func TestReadEvents_AReportWithoutAnEndIsBroken(t *testing.T) {
 	require.ErrorIs(t, ReadEvents(strings.NewReader(buf.String()+"{not json\n"), func(Event) {}), ErrReportBroken)
 }
 
-func TestMatches_ASecretIsComparedByHashes(t *testing.T) {
-	secret := &unstructured.Unstructured{Object: map[string]any{
+// managed gives obj a managedFields entry of manager, by Apply, owning fieldsV1.
+func managed(obj *unstructured.Unstructured, manager, fieldsV1 string) *unstructured.Unstructured {
+	obj.SetManagedFields([]metav1.ManagedFieldsEntry{{
+		Manager: manager, Operation: metav1.ManagedFieldsOperationApply, APIVersion: "v1",
+		FieldsType: "FieldsV1", FieldsV1: metav1.NewFieldsV1(fieldsV1),
+	}})
+	return obj
+}
+
+func TestExpected_ASecretIsComparedByHashes(t *testing.T) {
+	secret := managed(&unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "v1", "kind": "Secret", "data": map[string]any{"motto": "c2VjcmV0"},
-	}}
-	expect := map[string]string{"/data/motto": ExpectedValue(true, "/data/motto", "c2VjcmV0")}
-	require.True(t, strings.HasPrefix(expect["/data/motto"], "sha256:"))
+	}}, "applier", `{"f:data":{"f:motto":{}}}`)
+	expect := Expected(secret, "applier")
+	require.Len(t, expect, 1)
+	require.True(t, strings.HasPrefix(expect["/f:data/f:motto"], "sha256:"), "%v", expect)
 	require.True(t, Matches(secret, expect))
 	secret.Object["data"] = map[string]any{"motto": "b3RoZXI="}
 	require.False(t, Matches(secret, expect))
+}
+
+// The applier owns one container of a list; a sidecar someone adds is another item, and changes
+// nothing the expectations compare.
+func TestExpected_ListItemsAreComparedByKey(t *testing.T) {
+	deployment := func(containers ...any) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "apps/v1", "kind": "Deployment",
+			"spec": map[string]any{"template": map[string]any{"spec": map[string]any{"containers": containers}}},
+		}}
+	}
+	web := map[string]any{"name": "web", "image": "nginx:1.28"}
+	dry := managed(
+		deployment(web),
+		"applier",
+		`{"f:spec":{"f:template":{"f:spec":{"f:containers":{"k:{\"name\":\"web\"}":{".":{},"f:name":{},"f:image":{}}}}}}}`,
+	)
+	expect := Expected(dry, "applier")
+	require.Contains(t, expect, `/f:spec/f:template/f:spec/f:containers/k:{"name":"web"}/f:image`)
+
+	sidecar := map[string]any{"name": "sidecar", "image": "busybox"}
+	require.True(t, Matches(deployment(sidecar, web), expect), "a sidecar before the item changes nothing compared")
+	require.False(t, Matches(deployment(map[string]any{"name": "web", "image": "nginx:hotfix"}), expect))
+}
+
+func TestRemoveField_RemovesAFieldInsideAListItem(t *testing.T) {
+	obj := map[string]any{"spec": map[string]any{"containers": []any{
+		map[string]any{"name": "web", "image": "nginx"}, map[string]any{"name": "sidecar", "image": "busybox"},
+	}}}
+	p, ok := ParseFieldKey(`/f:spec/f:containers/k:{"name":"sidecar"}/f:image`)
+	require.True(t, ok)
+	require.True(t, RemoveField(obj, p))
+	require.Equal(t, map[string]any{"name": "sidecar"}, obj["spec"].(map[string]any)["containers"].([]any)[1])
+
+	item, ok := ParseFieldKey(`/f:spec/f:containers/k:{"name":"web"}`)
+	require.True(t, ok)
+	require.True(t, RemoveField(obj, item))
+	require.Len(t, obj["spec"].(map[string]any)["containers"], 1)
+	require.False(t, RemoveField(obj, item), "gone")
 }
 
 func TestPointers_EscapeSlashesAndTildes(t *testing.T) {

@@ -9,11 +9,12 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 )
 
-// Field paths are JSON pointers (RFC 6901): "/spec/replicas", "/metadata/labels/app.kubernetes.io~1name".
-// A list is one field: its items are compared as a whole, since the API server can default fields
-// inside each item, and a list has no stable key in general.
+// The changed paths of a plan or a write are JSON pointers (RFC 6901): "/spec/replicas",
+// "/metadata/labels/app.kubernetes.io~1name", a list as one field. Expected values are named by
+// field keys (fieldset.go).
 
 // EscapePointer escapes one segment of a JSON pointer.
 func EscapePointer(s string) string {
@@ -54,11 +55,41 @@ func IsSecret(obj *unstructured.Unstructured) bool {
 	return obj.GetAPIVersion() == "v1" && obj.GetKind() == "Secret"
 }
 
-// ExpectedValue is the form an Event's Expect holds a value in: its JSON, or for a Secret's data
-// a hash of that JSON.
-func ExpectedValue(secret bool, path string, v any) string {
+// Expected is what an Event's Expect holds: for every leaf field manager owns by Apply in a dry
+// run's answer, the value there. Those are the values a write of the applier's leaves, the API
+// server's defaulting and normalizing included, named per list item by key. Nil when the answer
+// names no fields of manager.
+func Expected(dryRun *unstructured.Unstructured, manager string) map[string]string {
+	leaves, ok := OwnedLeaves(dryRun, manager)
+	if !ok {
+		return nil
+	}
+	secret := IsSecret(dryRun)
+	out := map[string]string{}
+	leaves.Iterate(func(p fieldpath.Path) {
+		if secret {
+			// stringData is write-only: the API server moves each key to data.
+			p = stringDataAsData(p)
+		}
+		if v, ok := FieldValue(dryRun.Object, p); ok {
+			out[FieldKey(p)] = expectedValue(secret && isSecretData(p), v)
+		}
+	})
+	return out
+}
+
+func stringDataAsData(p fieldpath.Path) fieldpath.Path {
+	if len(p) == 0 || p[0].FieldName == nil || *p[0].FieldName != "stringData" {
+		return p
+	}
+	data := "data"
+	return append(fieldpath.Path{{FieldName: &data}}, p[1:]...)
+}
+
+// expectedValue is the form Expect holds a value in: its JSON, or a hash of it for a Secret's data.
+func expectedValue(hashed bool, v any) string {
 	c := Canonical(v)
-	if secret && (strings.HasPrefix(path, "/data/") || path == "/data") {
+	if hashed {
 		sum := sha256.Sum256([]byte(c))
 		return "sha256:" + hex.EncodeToString(sum[:])
 	}
@@ -66,12 +97,16 @@ func ExpectedValue(secret bool, path string, v any) string {
 }
 
 // Matches reports whether obj carries every expected value: whether this version can be the write
-// the expectations describe.
+// the expectations describe. Fields of other managers, list items included, are not compared.
 func Matches(obj *unstructured.Unstructured, expect map[string]string) bool {
 	secret := IsSecret(obj)
-	for path, want := range expect {
-		v, ok := ValueAt(obj.Object, path)
-		if !ok || ExpectedValue(secret, path, v) != want {
+	for key, want := range expect {
+		p, ok := ParseFieldKey(key)
+		if !ok {
+			return false
+		}
+		v, ok := FieldValue(obj.Object, p)
+		if !ok || expectedValue(secret && isSecretData(p), v) != want {
 			return false
 		}
 	}

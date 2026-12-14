@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 
 	"github.com/ConfigButler/gitops-reverser/internal/directapply/protocol"
 )
@@ -146,7 +147,6 @@ func (r *recorder) Patch(ctx context.Context, obj client.Object, patch client.Pa
 
 func (r *recorder) dryRun(ctx context.Context, u *unstructured.Unstructured, patch client.Patch,
 	opts []client.PatchOption) error {
-	desired := u.DeepCopy()
 	if err := r.Client.Patch(ctx, u, patch, opts...); err != nil {
 		return err
 	}
@@ -160,7 +160,7 @@ func (r *recorder) dryRun(ctx context.Context, u *unstructured.Unstructured, pat
 	ev := protocol.Event{
 		Event: protocol.EventPlan, Object: refOf(u), UID: string(u.GetUID()),
 		ReadVersion: u.GetResourceVersion(),
-		Expect:      expectedValues(desired, u),
+		Expect:      protocol.Expected(u, fieldManagerOf(opts)),
 	}
 	switch {
 	case u.GetResourceVersion() == "":
@@ -220,7 +220,11 @@ func (r *recorder) again(ctx context.Context, w *pendingWrite, u *unstructured.U
 	case apply && !r.force && isFieldConflict(err):
 		// Recover mode: a field another manager owns was edited after the last apply. Leave it to
 		// that edit, and apply the rest.
-		return r.dropConflicts(u, err), err
+		removed, rerr := r.dropConflicts(ctx, u, s, fieldManagerOf(w.opts))
+		if rerr != nil {
+			return false, errors.Join(err, rerr)
+		}
+		return removed, err
 	case apply && sent != "" && apierrors.IsConflict(err):
 		// Written after the version read: read again, and send at the new version. The version in
 		// between is not the applier's.
@@ -295,7 +299,7 @@ func (r *recorder) unknown(ctx context.Context, w *pendingWrite, sent string, er
 	dry := w.desired.DeepCopy()
 	opts := append(append([]client.PatchOption(nil), w.opts...), client.DryRunAll, client.ForceOwnership)
 	if derr := r.Client.Patch(ctx, dry, w.patch, opts...); derr == nil {
-		ev.Expect = expectedValues(w.desired, dry)
+		ev.Expect = protocol.Expected(dry, fieldManagerOf(opts))
 	}
 	r.emit(ev)
 	return fmt.Errorf("%s: write has no answer, and something wrote the object: %w", refOf(w.desired), err)
@@ -333,29 +337,46 @@ func (r *recorder) reread(ctx context.Context, u *unstructured.Unstructured, s *
 	}
 }
 
-// dropConflicts removes from u every field the conflict names, and reports whether it removed any.
-func (r *recorder) dropConflicts(u *unstructured.Unstructured, err error) bool {
-	var status apierrors.APIStatus
-	if !errors.As(err, &status) || status.Status().Details == nil {
-		return false
+// dropConflicts reads the object again and removes from u every field another manager owns with
+// a value other than u's: the fields an apply without force conflicts on. Field paths name list
+// items by key, so an edit inside an item (a container's image) is dropped and nothing else of the
+// item. It reports whether it removed any.
+func (r *recorder) dropConflicts(ctx context.Context, u *unstructured.Unstructured, s *objectState,
+	manager string) (bool, error) {
+	if err := r.reread(ctx, u, s); err != nil {
+		return false, err
+	}
+	r.mu.Lock()
+	live := s.live
+	r.mu.Unlock()
+	if live == nil {
+		return false, nil
 	}
 	removed := false
-	for _, cause := range status.Status().Details.Causes {
-		if cause.Type != metav1.CauseTypeFieldManagerConflict {
-			continue
+	protocol.OthersLeaves(live, manager).Iterate(func(p fieldpath.Path) {
+		want, ours := protocol.FieldValue(u.Object, p)
+		if !ours {
+			return
 		}
-		pointer, ok := fieldPathToPointer(u.Object, cause.Field)
-		if !ok {
-			return false
+		have, theirs := protocol.FieldValue(live.Object, p)
+		if theirs && protocol.Canonical(have) == protocol.Canonical(want) {
+			return
 		}
-		if removeAt(u.Object, pointer) {
+		if protocol.RemoveField(u.Object, p) {
 			removed = true
 			r.mu.Lock()
-			r.dropped[keyOf(u)] = append(r.dropped[keyOf(u)], pointer)
+			r.dropped[keyOf(u)] = append(r.dropped[keyOf(u)], protocol.FieldKey(p))
 			r.mu.Unlock()
 		}
-	}
-	return removed
+	})
+	return removed, nil
+}
+
+// fieldManagerOf is the field manager a write's options name.
+func fieldManagerOf(opts []client.PatchOption) string {
+	po := &client.PatchOptions{}
+	po.ApplyOptions(opts)
+	return po.FieldManager
 }
 
 // uidOf is the uid the recorder last saw for an object, empty if it never saw one.
