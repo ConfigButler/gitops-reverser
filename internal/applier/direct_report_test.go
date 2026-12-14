@@ -11,10 +11,13 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 
 	"github.com/ConfigButler/gitops-reverser/internal/directapply/judge"
 	"github.com/ConfigButler/gitops-reverser/internal/directapply/protocol"
@@ -136,4 +139,53 @@ func TestDirect_AReportedRequestWithNoAnswerIsFollowedByDescribe(t *testing.T) {
 		return len(sink.verdicts) > 0
 	}, 5*time.Second, 20*time.Millisecond, "the attempt ends once describe names no run of it")
 	assert.False(t, sink.reports.Dispatcher.Open())
+}
+
+// The operator restarted while a run it asked for went on. The worker resumed its judge before the
+// watch delivered anything; Resume asks describe, which names the run ended, and reads the run's
+// record into the judge: the write it holds is the applier's.
+func TestDirect_ResumeFollowsARunAnEarlierProcessAskedForByItsRecord(t *testing.T) {
+	w, stub := newApplierFixture(t, signingKey())
+	sink := newReportSink()
+	stub.set(func(s *stubApplier) {
+		s.describe.Operation = &protocol.Operation{ID: "tok-1", Commit: "c1", Phase: protocol.PhaseSucceeded}
+		s.run = &protocol.Run{
+			Operation: *s.describe.Operation,
+			Events: []protocol.Event{
+				{Event: protocol.EventPlan, Object: settingsRef, Action: protocol.ActionApply, ReadVersion: "10"},
+				{
+					Event: protocol.EventWrite, Object: settingsRef, UID: "uid-settings",
+					ReadVersion: "10", Version: "11",
+				},
+				{Event: protocol.EventEnd, Phase: protocol.PhaseSucceeded},
+			},
+		}
+	})
+	require.NoError(t, sink.reports.Dispatcher.Resume("tok-1"))
+	sink.judge.Observe(watch.Modified, settingsAt("11"))
+
+	w.Resume(claimRef, Ask{Commit: "c1", Token: "tok-1", Reports: sink.reports, Abandoned: make(chan struct{})})
+	v := sink.verdictOn(t, "11")
+	assert.Equal(t, judge.AuthorApplier, v.Author)
+	assert.Equal(t, judge.RuleInSet, v.Rule)
+}
+
+// An object no event named the resource of is read by the kind the applied cluster serves.
+func TestDirect_AnObjectNoEventNamedIsReadByItsKind(t *testing.T) {
+	live := settingsAt("17")
+	cluster := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), live)
+	mapper := meta.NewDefaultRESTMapper(nil)
+	mapper.Add(schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}, meta.RESTScopeNamespace)
+	noEvents := func(protocol.ObjectRef) (schema.GroupVersionResource, bool) {
+		return schema.GroupVersionResource{}, false
+	}
+
+	version, found, err := clusterLive{cluster: cluster, mapper: mapper, resourceOf: noEvents}.
+		LiveVersion(context.Background(), *settingsRef)
+	require.NoError(t, err)
+	assert.True(t, found)
+	assert.Equal(t, "17", version)
+
+	_, _, err = clusterLive{cluster: cluster, resourceOf: noEvents}.LiveVersion(context.Background(), *settingsRef)
+	require.Error(t, err, "without discovery it stays unread")
 }

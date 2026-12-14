@@ -58,7 +58,6 @@ var _ = Describe("Applier claim schema", func() {
 				Auth: configbutleraiv1alpha3.DirectClaimAuth{HMAC: configbutleraiv1alpha3.DirectClaimHMAC{
 					SecretRef: meta.LocalObjectReference{Name: "applier-hmac"},
 				}},
-				WritesAs: []string{"system:serviceaccount:deploy:applier"},
 			},
 		}
 	}
@@ -131,15 +130,13 @@ var _ = Describe("Applier claim schema", func() {
 			To(MatchError(ContainSubstring("spec.applicationRef is immutable")))
 
 		// An apply in flight is followed at the url it was asked at: another url has no record of
-		// it. Who the DirectApplier writes as decides which writes are mirrored, so it stays too.
+		// it.
 		directClaim := direct("direct-immutable")
 		Expect(create(directClaim)).To(Succeed())
 		Expect(update(directClaim, func() { directClaim.Spec.URL = "http://other.example:8080" })).
 			To(MatchError(ContainSubstring("spec.url is immutable")))
 		Expect(update(directClaim, func() { directClaim.Spec.Auth.HMAC.SecretRef.Name = "other" })).
 			To(MatchError(ContainSubstring("spec.auth is immutable")))
-		Expect(update(directClaim, func() { directClaim.Spec.WritesAs = []string{"someone-else"} })).
-			To(MatchError(ContainSubstring("spec.writesAs is immutable")))
 		Expect(update(directClaim, func() { directClaim.Spec.KubeProviderRef.Name = "other" })).
 			To(MatchError(ContainSubstring("spec.kubeProviderRef is immutable")))
 		Expect(update(directClaim, func() {

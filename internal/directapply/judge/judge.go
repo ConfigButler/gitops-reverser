@@ -77,6 +77,14 @@ func keyOfRef(r protocol.ObjectRef) objectKey {
 	return objectKey{group: group, kind: r.Kind, namespace: r.Namespace, name: r.Name}
 }
 
+// refKey is the key of the object an event names; the zero key for an event that names none.
+func refKey(ref *protocol.ObjectRef) objectKey {
+	if ref == nil {
+		return objectKey{}
+	}
+	return keyOfRef(*ref)
+}
+
 func refOf(obj *unstructured.Unstructured) protocol.ObjectRef {
 	return protocol.ObjectRef{
 		APIVersion: obj.GetAPIVersion(), Kind: obj.GetKind(), Namespace: obj.GetNamespace(), Name: obj.GetName(),
@@ -132,12 +140,12 @@ type held struct {
 // report and the watch arrive on goroutines of their own.
 type Judge struct {
 	mu sync.Mutex
-	// set holds the versions the applier reported writing until the watch delivers them: an answer
-	// can arrive before its event.
-	set map[uidVersion]bool
+	// set holds the versions the applier reported writing until the watch delivers them, or a relist
+	// lists their object: an answer can arrive before its event. Each names its object.
+	set map[uidVersion]objectKey
 	// pruned holds the uids the applier deleted: every later version of one, a finalizer removed
-	// included, is the applier's.
-	pruned map[string]bool
+	// included, is the applier's, until its deletion is delivered or a relist no longer lists it.
+	pruned map[string]objectKey
 	// pending holds every object whose versions are held: the running attempt's, and those an
 	// earlier attempt left undecided.
 	pending map[objectKey]*pending
@@ -150,12 +158,24 @@ type Judge struct {
 	// holdAll: the running attempt holds every object the watch delivers a version of, not only
 	// those it began with (BeginAll).
 	holdAll bool
-	out     func(Verdict)
+	// keyLost: the running attempt follows a run whose request key is gone, the operator having
+	// restarted since it was sent (Resume). Its key is a new one, so an expected value hashed with the
+	// run's key cannot be checked: a plan of the same commit made with the new key gives them.
+	keyLost bool
+	// following: an attempt's report broke off and its run is not known to have ended. The run can
+	// still write any object, so an object the watch delivers a version of meanwhile is held, as the
+	// attempt held it (followAll: every object; otherwise a deletion), until the run's record or end
+	// decides it.
+	following bool
+	followAll bool
+	out       func(Verdict)
 }
 
 // New makes a judge that sends each verdict to out, in the order it reaches them.
 func New(out func(Verdict)) *Judge {
-	return &Judge{set: map[uidVersion]bool{}, pruned: map[string]bool{}, pending: map[objectKey]*pending{}, out: out}
+	return &Judge{
+		set: map[uidVersion]objectKey{}, pruned: map[string]objectKey{}, pending: map[objectKey]*pending{}, out: out,
+	}
 }
 
 // Begin starts an attempt, the request with this id, over the objects the commit's build holds,
@@ -184,10 +204,23 @@ func (j *Judge) beginLocked(request string, objects []protocol.ObjectRef, key []
 		j.releaseIfDone(k, p)
 	}
 	j.attempt++
-	j.running, j.request, j.key, j.holdAll = true, request, key, holdAll
+	j.running, j.request, j.key, j.holdAll, j.keyLost = true, request, key, holdAll, false
+	j.following, j.followAll = false, false
 	for _, ref := range objects {
 		j.hold(keyOfRef(ref), ref)
 	}
+}
+
+// Resume starts an attempt as BeginAll does, for a run an earlier process of the operator asked for
+// and did not see end: request is that run's id, and key a new one, since the run's own key was lost
+// with that process. Every object the watch delivers a version of is held until the run's record
+// decides it. An expected value of the record held as a hash cannot be checked with key, so it is
+// left out: the object's unknown write waits for a plan of the same commit, made with key.
+func (j *Judge) Resume(request string, key []byte) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.beginLocked(request, nil, key, true)
+	j.keyLost = true
 }
 
 // BeginAll starts an attempt as Begin does, for a caller that does not know the objects of the
@@ -224,16 +257,20 @@ func (j *Judge) Report(ev protocol.Event) {
 
 // reportLocked takes one event of the report other than its end.
 func (j *Judge) reportLocked(ev protocol.Event) {
+	if j.keyLost && protocol.Hashed(ev.Expect) {
+		// Hashed with a key this process never had: left for a plan made with the attempt's key.
+		ev.Expect = nil
+	}
 	switch ev.Event {
 	case protocol.EventPlan:
 		j.planned(ev)
 	case protocol.EventWrite:
-		j.set[uidVersion{ev.UID, ev.Version}] = true
+		j.set[uidVersion{ev.UID, ev.Version}] = refKey(ev.Object)
 		j.reported(ev.Object)
 	case protocol.EventUnknown:
 		j.lostAnswer(ev)
 	case protocol.EventDelete:
-		j.pruned[ev.UID] = true
+		j.pruned[ev.UID] = refKey(ev.Object)
 		j.reported(ev.Object)
 	case protocol.EventEnd:
 	}
@@ -344,7 +381,19 @@ func (j *Judge) brokenLocked() {
 		})
 		p.current, p.settled = false, false
 	}
+	if j.running {
+		j.following, j.followAll = true, j.holdAll
+	}
 	j.running = false
+}
+
+// Over says the run of a broken report has ended, with no record of it to take: nothing it does
+// can land any more, so a version the watch delivers from now on is judged as any other. What it
+// left unknown stays so, for Settle.
+func (j *Judge) Over() {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.following = false
 }
 
 // Record takes the applier's record of the run after the report broke off. A record carries every
@@ -384,6 +433,8 @@ func (j *Judge) Record(run protocol.Run) {
 	if ended {
 		j.endLocked()
 	}
+	// Ended, or the applier died in it: the run writes nothing more either way.
+	j.following = false
 }
 
 // Unknown lists the objects whose write may have landed with no answer and that are not settled
@@ -526,24 +577,50 @@ func (j *Judge) Observe(t watch.EventType, obj *unstructured.Unstructured) {
 		}
 		return
 	}
-	if j.running && (j.holdAll || deleted || obj.GetDeletionTimestamp() != nil) {
-		// Maybe a write or a prune of the attempt whose plan line has not arrived: held until it is
-		// reported or the attempt ends.
-		p := j.hold(k, refOf(obj))
-		p.held = append(p.held, held{obj: obj.DeepCopy(), deleted: deleted})
+	if j.holdNew(k, obj, deleted) {
 		return
 	}
 	j.judgeLocked(refOf(obj), uid, version, deleted)
 }
 
+// holdNew holds a version of an object nothing holds yet, when a run may have written it, and
+// reports whether it did.
+func (j *Judge) holdNew(k objectKey, obj *unstructured.Unstructured, deleted bool) bool {
+	gone := deleted || obj.GetDeletionTimestamp() != nil
+	switch {
+	case j.running && (j.holdAll || gone):
+		// Maybe a write or a prune of the attempt whose plan line has not arrived: held until it is
+		// reported or the attempt ends.
+		p := j.hold(k, refOf(obj))
+		p.held = append(p.held, held{obj: obj.DeepCopy(), deleted: deleted})
+		return true
+	case j.following && (j.followAll || gone):
+		j.holdFollowed(k, obj, deleted)
+		return true
+	}
+	return false
+}
+
+// holdFollowed holds a version of an object the watch delivers while a run whose report broke off
+// may still be going: maybe its write or its prune. The object is unknown, as those it held when it
+// broke, until the run's record or the content decides it.
+func (j *Judge) holdFollowed(k objectKey, obj *unstructured.Unstructured, deleted bool) {
+	p := &pending{ref: refOf(obj)}
+	p.unknowns = append(p.unknowns, &unknownWrite{attempt: j.attempt, request: j.request, key: j.key})
+	p.held = append(p.held, held{obj: obj.DeepCopy(), deleted: deleted})
+	j.pending[k] = p
+}
+
 // judgeLocked judges a version no attempt holds.
 func (j *Judge) judgeLocked(ref protocol.ObjectRef, uid, version string, deleted bool) {
 	v := Verdict{Object: ref, UID: uid, Version: version, Deleted: deleted, Author: AuthorEdit, Rule: RuleNotInSet}
+	_, inSet := j.set[uidVersion{uid, version}]
+	_, pruned := j.pruned[uid]
 	switch {
-	case j.set[uidVersion{uid, version}]:
+	case inSet:
 		delete(j.set, uidVersion{uid, version})
 		v.Author, v.Rule = AuthorApplier, RuleInSet
-	case j.pruned[uid]:
+	case pruned:
 		v.Author, v.Rule = AuthorApplier, RulePruned
 		if deleted {
 			delete(j.pruned, uid)
@@ -591,11 +668,13 @@ func (j *Judge) decideByContent(k objectKey, p *pending) {
 	for i, h := range p.held {
 		uid, version := string(h.obj.GetUID()), h.obj.GetResourceVersion()
 		v := Verdict{Object: refOf(h.obj), UID: uid, Version: version, Deleted: h.deleted}
+		_, inSet := j.set[uidVersion{uid, version}]
+		_, pruned := j.pruned[uid]
 		switch {
-		case j.set[uidVersion{uid, version}]:
+		case inSet:
 			delete(j.set, uidVersion{uid, version})
 			v.Author, v.Rule = AuthorApplier, RuleInSet
-		case j.pruned[uid]:
+		case pruned:
 			v.Author, v.Rule = AuthorApplier, RulePruned
 		default:
 			v.Author, v.Rule = p.byContent(i, h, firsts)
@@ -640,4 +719,26 @@ func (p *pending) firstAfter(readVersion string) int {
 		}
 	}
 	return 0
+}
+
+// Relist takes a relist of the applied cluster: a snapshot, which is judged as one, so the
+// versions it shows need no verdict of the judge's. Every recorded version of an object it lists
+// leaves the set, since its event will not be delivered after the list; so does every recorded
+// version, and every pruned uid, of an object inScope names and the list does not hold: it is gone,
+// and its deletion was delivered before the list or never will be. listed holds the uids the relist
+// lists; inScope names the objects the relist covers, nil for a relist whose scope is not one kind.
+func (j *Judge) Relist(inScope func(group, kind, namespace string) bool, listed map[string]bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	covers := func(k objectKey) bool { return inScope != nil && inScope(k.group, k.kind, k.namespace) }
+	for uv, k := range j.set {
+		if listed[uv.uid] || covers(k) {
+			delete(j.set, uv)
+		}
+	}
+	for uid, k := range j.pruned {
+		if !listed[uid] && covers(k) {
+			delete(j.pruned, uid)
+		}
+	}
 }

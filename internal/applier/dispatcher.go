@@ -17,7 +17,10 @@ import (
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/discovery/cached/memory"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/restmapper"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
@@ -129,6 +132,10 @@ type Dispatcher struct {
 	// APIReader reads a FluxClaim uncached just before its Kustomization is resumed, so a suspend
 	// its reconciler is making is seen (Ask.InControl). NewDispatcher sets it to the reader it was given.
 	APIReader client.Reader
+	// ApplierDiscovery resolves the discovery client of an applier's cluster: a DirectApplier's
+	// report can name an object of a kind no event showed the resource of. Nil leaves such an object
+	// held until an event names it.
+	ApplierDiscovery func(ctx context.Context, clusterID string) (discovery.DiscoveryInterface, error)
 
 	runMu    sync.RWMutex
 	run      context.Context
@@ -252,6 +259,15 @@ func (d *Dispatcher) followRecovered(ctx context.Context, req git.ApplyRequest) 
 	for {
 		applier, err := d.clientOf(ctx, req.Applier)
 		if err == nil {
+			if direct, ok := applier.(*Direct); ok && req.Reports != nil {
+				// The worker resumed its judge's attempt for the run: its report side is followed
+				// from the DirectApplier's record.
+				d.readsApplied(ctx, direct, req.Applier.Cluster)
+				direct.Resume(applierName(req.Applier), Ask{
+					Commit: req.Recovered.Commit, Reason: req.Recovered.Reason, Token: req.Recovered.Token,
+					Reports: req.Reports, Follow: ctx, Abandoned: req.Abandoned,
+				})
+			}
 			op := &operation{applier: applier, ref: applierName(req.Applier), started: recoveredStarted(req), log: log}
 			if res, followed := d.follow(ctx, req, op); followed {
 				req.Report(res)
@@ -263,6 +279,20 @@ func (d *Dispatcher) followRecovered(ctx context.Context, req git.ApplyRequest) 
 		if !wait(ctx, req.Abandoned, interval) {
 			return
 		}
+	}
+}
+
+// readsApplied gives a DirectApplier's client what reads the cluster it applies to, for the objects
+// its report leaves undecided: without it they stay held.
+func (d *Dispatcher) readsApplied(ctx context.Context, direct *Direct, cluster string) {
+	if c, err := d.applierClients(ctx, cluster); err == nil {
+		direct.Cluster = c
+	}
+	if d.ApplierDiscovery == nil {
+		return
+	}
+	if disco, err := d.ApplierDiscovery(ctx, cluster); err == nil {
+		direct.Mapper = restmapper.NewDeferredDiscoveryRESTMapper(memory.NewMemCacheClient(disco))
 	}
 }
 
@@ -377,10 +407,7 @@ func (d *Dispatcher) attempt(ctx context.Context, req git.ApplyRequest) (git.App
 		return d.failure(ctx, req, eligible, report(git.ApplyRequestFailed, err), log), nil
 	}
 	if direct, ok := applier.(*Direct); ok && req.Reports != nil {
-		// The objects its report leaves undecided are read there; without a client they stay held.
-		if cluster, err := d.applierClients(ctx, req.Applier.Cluster); err == nil {
-			direct.Cluster = cluster
-		}
+		d.readsApplied(ctx, direct, req.Applier.Cluster)
 	}
 	started, err := applier.Request(ctx, applierName(req.Applier), Ask{
 		Want: want, Commit: req.Commit, Reason: req.Reason, Token: req.Token, Current: req.Current, Record: req.Record,

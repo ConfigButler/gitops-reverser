@@ -53,6 +53,8 @@ type stubApplier struct {
 	onApply func()
 	// report, when set, answers an apply with 200 and these report lines.
 	report []protocol.Event
+	// run, when set, answers GET runs/{its id}.
+	run *protocol.Run
 }
 
 func (s *stubApplier) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -88,8 +90,17 @@ func (s *stubApplier) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		s.answerApply(w)
 	default:
-		http.NotFound(w, r)
+		s.serveRun(w, r)
 	}
+}
+
+// serveRun answers GET runs/{id} of the run the stub keeps, and 404 to anything else.
+func (s *stubApplier) serveRun(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet || s.run == nil || r.URL.Path != "/appliers/web/runs/"+s.run.Operation.ID {
+		http.NotFound(w, r)
+		return
+	}
+	_ = json.NewEncoder(w).Encode(s.run)
 }
 
 // answerApply answers an apply: with its report when one is set, otherwise with applyStatus alone.
@@ -136,7 +147,6 @@ func newApplierFixture(t *testing.T, secretData map[string][]byte) (*Direct, *st
 			Auth: v1alpha3.DirectClaimAuth{HMAC: v1alpha3.DirectClaimHMAC{
 				SecretRef: meta.LocalObjectReference{Name: "signing"},
 			}},
-			WritesAs: []string{"system:serviceaccount:tools:deployer"},
 		},
 	}
 	builder := fake.NewClientBuilder().WithScheme(scheme).WithObjects(claim)
@@ -154,8 +164,9 @@ func signingKey() map[string][]byte {
 
 func want() Binding { return Binding{RepositoryURL: applierRepo, Branch: applierBranch} }
 
-// The describe answer is what the claim publishes: the binding, the folder, who the applier writes as,
-// and a Kustomization the dependency graph can draw for the folder.
+// The describe answer is what the claim publishes: the binding, the folder, and a Kustomization the
+// dependency graph can draw for the folder. It names nobody the applier writes as: its report tells
+// its writes from edits.
 func TestDirect_ValidatePublishesWhatTheApplierAnswersItApplies(t *testing.T) {
 	w, _ := newApplierFixture(t, signingKey())
 	verdict := w.Validate(context.Background(), claimRef)
@@ -164,8 +175,7 @@ func TestDirect_ValidatePublishesWhatTheApplierAnswersItApplies(t *testing.T) {
 	assert.Equal(t, applierRepo, verdict.Source.URL)
 	assert.Equal(t, applierBranch, verdict.Source.Revision)
 	assert.Equal(t, "apps/web", verdict.Source.Path)
-	assert.Equal(t, []string{"system:serviceaccount:tools:deployer"}, verdict.Source.Writers.Users)
-	assert.True(t, verdict.Source.Writers.Known())
+	assert.Empty(t, verdict.Source.Writers.Users)
 
 	declared := &unstructured.Unstructured{}
 	require.NoError(t, json.Unmarshal([]byte(verdict.Source.Declaration), &declared.Object))

@@ -332,8 +332,8 @@ kinds:
       - path: kubeProviderRef
         doc: >-
           The `KubeProvider` of the cluster the `DirectApplier` applies to: the applier claim's own
-          namespace, or `namespace` names another. Its `allowedApplierClaims` must admit this namespace,
-          and it needs an audit route
+          namespace, or `namespace` names another. Its `allowedApplierClaims` must admit this namespace.
+          It needs no audit route
       - path: url
         doc: >-
           The `DirectApplier`'s endpoint: `GET` on it asks what it applies, `POST` on it plus `/apply`
@@ -342,10 +342,6 @@ kinds:
         doc: >-
           `hmac.secretRef`: a `Secret` in this namespace whose `token` key signs every request:
           `X-Signature: sha256=<hex>`, as a Flux `generic-hmac` `Receiver` checks it
-      - path: writesAs
-        doc: >-
-          The usernames the `DirectApplier` writes to the cluster as, as its audit events name them.
-          Their writes are its applies and are not mirrored; anyone else's are edits
       - path: catchUpAfter
         doc: >-
           As a `FluxClaim`'s: how long the `DirectApplier` stays behind the branch after a push of

@@ -775,7 +775,7 @@ own sharding and HA.
 `{"protocol", "id", "repository", "branch", "commit", "reason", "mode"}` to `{url}/apply`, signed
 `X-Signature: sha256=<hex HMAC>` the way Flux's `generic-hmac` `Receiver` checks, and gets every
 reason, `CatchUp` included, as Flux and Argo CD do. It speaks the protocol of the
-[direct applier plan](../future/direct-applier-protocol.md), without reading the report yet:
+[direct applier plan](../future/direct-applier-protocol.md):
 
 - **Describe is required.** `GET {url}` answers the repository, branch and folder the
   `DirectApplier` applies, and its last operation; the claim is `Configured` only while it answers,
@@ -784,7 +784,8 @@ reason, `CatchUp` included, as Flux and Argo CD do. It speaks the protocol of th
 - **Completion.** An apply is followed until the operation describe names is the request's `id`
   and has ended. A request whose answer was lost, or one recovered after a restart, is asked again
   unless the applier's record says it ran.
-- **Its writes** are told from edits by audit, against the usernames `spec.writesAs` names.
+- **Its writes** are told from edits by its report: the version each write made. No audit route
+  is needed; audit, where there is one, names an edit's author.
 - **It holds nothing.** No finalizer, no `InControl`: the `DirectApplier` applies only when asked.
 
 The kind is for GitOps Reverser's own applier only. A kind for other tools can come back if a

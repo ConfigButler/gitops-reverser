@@ -135,10 +135,10 @@ spec:
                 description: |-
                   KubeProviderRef names the KubeProvider of the cluster the DirectApplier
                   applies to. An omitted namespace means this DirectClaim's namespace. The
-                  KubeProvider's spec.allowedApplierClaims must admit this namespace, and
-                  it must have an audit route: the DirectApplier's writes are told from
-                  edits by their audit events. Immutable: delete and recreate the
-                  DirectClaim to change it.
+                  KubeProvider's spec.allowedApplierClaims must admit this namespace. It
+                  needs no audit route: the DirectApplier reports each write it makes,
+                  and an edit is mirrored without its author when audit is off.
+                  Immutable: delete and recreate the DirectClaim to change it.
                 properties:
                   name:
                     description: Name of the referent.
@@ -170,31 +170,10 @@ spec:
                 - message: spec.url is immutable; delete and recreate the DirectClaim
                     to ask another DirectApplier
                   rule: self == oldSelf
-              writesAs:
-                description: |-
-                  WritesAs lists the usernames the DirectApplier writes to the cluster as,
-                  as its audit events name them, such as
-                  "system:serviceaccount:deploy:applier". A write by one of them that the
-                  audit route attributes is the DirectApplier's apply, and is not
-                  mirrored. A write by anyone else is an edit. Immutable: delete and
-                  recreate the DirectClaim to change it.
-                items:
-                  maxLength: 512
-                  minLength: 1
-                  type: string
-                maxItems: 16
-                minItems: 1
-                type: array
-                x-kubernetes-list-type: set
-                x-kubernetes-validations:
-                - message: spec.writesAs is immutable; delete and recreate the DirectClaim
-                    to change it
-                  rule: self == oldSelf
             required:
             - auth
             - kubeProviderRef
             - url
-            - writesAs
             type: object
           status:
             description: status defines the observed state of DirectClaim.

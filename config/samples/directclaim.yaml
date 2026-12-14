@@ -8,7 +8,8 @@ metadata:
   namespace: default
 spec:
   # The cluster the DirectApplier applies to: here the chart's `local` KubeProvider, the operator's
-  # own. Its spec.allowedApplierClaims must admit this namespace, and it needs an audit route.
+  # own. Its spec.allowedApplierClaims must admit this namespace. It needs no audit route: the
+  # DirectApplier reports each write it makes.
   kubeProviderRef:
     name: local
     namespace: gitops-reverser
@@ -18,6 +19,3 @@ spec:
       # A Secret in this namespace whose `token` key signs each request.
       secretRef:
         name: example-claim-signing-key
-  # Who the DirectApplier writes to the cluster as: its writes are applies, never mirrored.
-  writesAs:
-    - system:serviceaccount:gitops-reverser:gitops-reverser-applier

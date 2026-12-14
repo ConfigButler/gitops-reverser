@@ -3,6 +3,7 @@
 package git
 
 import (
+	"slices"
 	"strings"
 	"sync"
 
@@ -204,8 +205,9 @@ func (r *reportJudge) drain() []Event {
 	return out
 }
 
-// reportsWrites reports whether an applier of kind tells its writes in a report.
-func reportsWrites(kind string) bool {
+// ReportsWrites reports whether an applier of kind tells its writes in a report. Its writes are told
+// from edits by that report, not by audit, so it needs no audit route and no username to write as.
+func ReportsWrites(kind string) bool {
 	return kind == v1alpha3.ApplierKindDirect
 }
 
@@ -279,4 +281,48 @@ func (l *branchWorkerEventLoop) mirrorDecided(event Event) {
 	}
 	l.w.liveEdits.Add(1)
 	l.appendLiveEvent(event)
+}
+
+// relist tells the judge a resync's snapshot was taken: it is judged as a snapshot, so the
+// versions the judge kept for events the snapshot stands in for are dropped (judge.Relist). A
+// per-type snapshot also drops what the judge kept of an object of its type and namespace that it
+// does not list; a whole-GitTarget one drops only what it lists, since the judge names objects by
+// kind and the snapshot covers whatever the GitTarget watches.
+func (r *reportJudge) relist(req *ResyncRequest) {
+	listed := map[string]bool{}
+	for _, desired := range req.Desired {
+		if desired.UID != "" {
+			listed[desired.UID] = true
+		}
+	}
+	var inScope func(group, kind, namespace string) bool
+	if req.Scope != nil {
+		collection := req.Scope.Collection
+		r.mu.Lock()
+		kind := r.kinds[schema.GroupResource{Group: collection.Group, Resource: collection.Resource}]
+		r.mu.Unlock()
+		if kind != "" {
+			inScope = func(group, k, namespace string) bool {
+				return group == collection.Group && k == kind &&
+					(collection.Namespace == "" || namespace == collection.Namespace)
+			}
+		}
+	}
+	r.judge.Relist(inScope, listed)
+}
+
+// relistReports tells the judge of each applier that reports its writes and applies the resync's
+// GitTarget that its snapshot was taken. Called only for a snapshot the worker decides: one taken
+// across an apply is discarded before (apply_epoch.go), so every write of the applier's it lists
+// landed before it was taken.
+func (l *branchWorkerEventLoop) relistReports(req *ResyncRequest) {
+	for _, ref := range l.sortedAppliers() {
+		state := l.appliers[ref]
+		if state.reports == nil || !slices.ContainsFunc(state.targets, func(target branchTarget) bool {
+			return target.ref.Name == req.GitTargetName && target.ref.Namespace == req.GitTargetNamespace
+		}) {
+			continue
+		}
+		state.reports.relist(req)
+	}
 }

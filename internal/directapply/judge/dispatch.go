@@ -46,6 +46,47 @@ type Dispatcher struct {
 	// open is a request whose report broke off and whose run had not ended when the dispatcher
 	// stopped waiting: its objects stay held, and no request is sent until it ends.
 	open *protocol.Request
+	// resumed is the run Resume began to follow, with the key it made, until FollowResumed takes it.
+	resumed *protocol.Request
+}
+
+// errResumed is the send error of a run this process did not send: there is no report to read.
+var errResumed = errors.New("a run an earlier process asked for: no report to read")
+
+// Resume begins following a run an earlier process of the operator asked for, the request with
+// this id, whose end that process did not see. Call it before the watch delivers anything the run
+// may have written: from here on every object is held (Judge.Resume). FollowResumed then follows
+// the run to its end.
+func (d *Dispatcher) Resume(id string) error {
+	key, err := protocol.NewKey()
+	if err != nil {
+		return err
+	}
+	d.mu.Lock()
+	d.resumed = &protocol.Request{ID: id, ExpectKey: key}
+	d.mu.Unlock()
+	d.Judge.Resume(id, key)
+	return nil
+}
+
+// FollowResumed follows the run Resume began to its end: from describe and the run's record, as a
+// report that broke off is followed. req is the run's request as far as the operator still knows
+// it (the commit, the repository and branch, the files, its mode) for the plan that gives the
+// expected values the run's record holds as hashes; its id and key are Resume's. It does nothing
+// when Resume did not begin a run of req's id.
+func (d *Dispatcher) FollowResumed(ctx context.Context, req protocol.Request) (Outcome, error) {
+	d.mu.Lock()
+	resumed := d.resumed
+	if resumed != nil && resumed.ID == req.ID {
+		d.resumed = nil
+	}
+	d.mu.Unlock()
+	if resumed == nil || resumed.ID != req.ID {
+		return Outcome{}, fmt.Errorf("no run %s is resumed", req.ID)
+	}
+	req.ExpectKey = resumed.ExpectKey
+	d.keep(req)
+	return d.Follow(ctx, req, nil, errResumed)
 }
 
 // LiveReader reads where an object of the applied cluster stands now.
@@ -244,6 +285,7 @@ func (d *Dispatcher) follow(ctx context.Context, req protocol.Request) (Outcome,
 	var seen runSeen
 	for {
 		if d.askOnce(ctx, req, &out, &seen) {
+			d.Judge.Over()
 			d.setOpen(nil)
 			out.Undecided = d.settle(ctx)
 			return out, nil
@@ -303,6 +345,7 @@ func (d *Dispatcher) askOnce(ctx context.Context, req protocol.Request, out *Out
 // keeps its objects held and its request open.
 func (d *Dispatcher) stopWaiting(ctx context.Context, req protocol.Request, out Outcome, ended bool) Outcome {
 	if ended {
+		d.Judge.Over()
 		d.setOpen(nil)
 		out.Reason = "the run ended and its record could not be read"
 		out.Undecided = d.settle(ctx)

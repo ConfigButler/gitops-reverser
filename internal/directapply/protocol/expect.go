@@ -126,6 +126,17 @@ func expectedValue(key []byte, identity string, hashed bool, v any) string {
 	return hashPrefix + hex.EncodeToString(mac.Sum(nil))
 }
 
+// Hashed reports whether expect holds any value as its hash: such values can be checked only with
+// the key of the request that made them.
+func Hashed(expect map[string]string) bool {
+	for _, v := range expect {
+		if strings.HasPrefix(v, hashPrefix) {
+			return true
+		}
+	}
+	return false
+}
+
 // identity names one field of one object for its hash: kind, namespace, name and field key.
 func identity(obj *unstructured.Unstructured, field string) string {
 	return obj.GetKind() + "/" + obj.GetNamespace() + "/" + obj.GetName() + "/" + field

@@ -277,9 +277,6 @@ func (w *BranchWorker) appliersOnBranch(ctx context.Context) ([]branchTarget, er
 // by hand, takes the controller's own ServiceAccount of the applier's kind.
 func (w *BranchWorker) applierWritersOf(claim v1alpha3.ApplierClaim) (ApplierWriters, bool) {
 	if w.observed == nil {
-		if direct, ok := claim.(*v1alpha3.DirectClaim); ok {
-			return ApplierWriters{Users: append([]string(nil), direct.Spec.WritesAs...)}, true
-		}
 		return DefaultApplierWriters(claim.ApplierKind()), true
 	}
 	return w.observed.WritersOf(claim)
@@ -289,7 +286,9 @@ func (w *BranchWorker) applierWritersOf(claim v1alpha3.ApplierClaim) (ApplierWri
 // dispatcher refuses an attempt for a GitTarget its providers do not admit: listed, it would make the
 // worker flush, raise its apply epoch and hold the applier, or its whole source group, for an attempt
 // that cannot go. And applying back requires audit (audit_required.go): without the facts no write
-// can be told to be the applier's. The GitTarget's ApplierClaimReady condition says why it is left out.
+// can be told to be the applier's. An applier that reports its writes needs neither audit nor a
+// username: its report tells its writes from edits (applier_reports.go). The GitTarget's
+// ApplierClaimReady condition says why it is left out.
 //
 // It returns who the applier writes as, as it was checked: the listing keeps that same reading.
 func (w *BranchWorker) mayAskApplier(
@@ -304,7 +303,8 @@ func (w *BranchWorker) mayAskApplier(
 			return ApplierWriters{}, false, nil
 		}
 	}
-	if w.auditForApplying != nil {
+	reports := ReportsWrites(applierClaim.ApplierKind())
+	if w.auditForApplying != nil && !reports {
 		audit, err := w.auditForApplying(ctx, w.Client, target)
 		if err != nil {
 			return ApplierWriters{}, false,
@@ -313,6 +313,11 @@ func (w *BranchWorker) mayAskApplier(
 		if !audit.Arrives {
 			return ApplierWriters{}, false, nil
 		}
+	}
+	if reports {
+		// Listed from the first pass after a start, before its claim read anything: a run an
+		// earlier process asked for is followed before the first live event (apply_recovery.go).
+		return ApplierWriters{}, true, nil
 	}
 	// A write is the applier's only when its fact names who the applier writes as: an applier whose
 	// username is not known would have each of its writes mirrored as an edit (applier_writers.go).
@@ -998,7 +1003,7 @@ func (l *branchWorkerEventLoop) listApplier(ref ApplierRef, named []branchTarget
 				"succeeded (%s) when this worker started, and what earlier applies left applied is not known",
 				short(recorded.Commit), recorded.Phase)
 		}
-		if reportsWrites(ref.Kind) {
+		if ReportsWrites(ref.Kind) {
 			state.reports = newReportJudge(l.w.wakeApplier)
 		}
 		l.appliers[ref] = state

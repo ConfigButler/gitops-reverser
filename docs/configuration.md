@@ -183,10 +183,9 @@ The `DirectApplier` applies only when asked, and answers what it applies. See [G
 
 | Field | Default | What it does |
 |---|---|---|
-| `kubeProviderRef` | **required** | The `KubeProvider` of the cluster the `DirectApplier` applies to: the applier claim's own namespace, or `namespace` names another. Its `allowedApplierClaims` must admit this namespace, and it needs an audit route |
+| `kubeProviderRef` | **required** | The `KubeProvider` of the cluster the `DirectApplier` applies to: the applier claim's own namespace, or `namespace` names another. Its `allowedApplierClaims` must admit this namespace. It needs no audit route |
 | `url` | **required** | The `DirectApplier`'s endpoint: `GET` on it asks what it applies, `POST` on it plus `/apply` asks for an apply. Use `https` outside the cluster |
 | `auth` | **required** | `hmac.secretRef`: a `Secret` in this namespace whose `token` key signs every request: `X-Signature: sha256=<hex>`, as a Flux `generic-hmac` `Receiver` checks it |
-| `writesAs` | **required** | The usernames the `DirectApplier` writes to the cluster as, as its audit events name them. Their writes are its applies and are not mirrored; anyone else's are edits |
 | `catchUpAfter` | `0s` | As a `FluxClaim`'s: how long the `DirectApplier` stays behind the branch after a push of GitOps Reverser's own before an apply of the tip is asked for. `0s` never asks for this reason; otherwise `10s` to `24h` |
 
 ### `CommitRequest` (namespaced, here or on a source cluster): save now
@@ -2112,8 +2111,11 @@ condition, and deleting it leaves the `DirectApplier` as it is.
   key of the `Secret` `spec.auth.hmac.secretRef` names, as a Flux `generic-hmac` `Receiver` checks
   it. A describe is signed over its empty body.
 
-The `DirectApplier`'s writes are told from edits by their audit events, as Flux's and Argo CD's
-are, so its `KubeProvider` needs an audit route, and `spec.writesAs` names who it writes as.
+The `DirectApplier` answers an apply with a report of every write it makes, and the branch worker
+tells its writes from edits by that report, not by audit. Its `KubeProvider` needs no audit route:
+without one, an edit is still mirrored, without its author. A version the report cannot decide yet
+is held, never mirrored by default, and an operator that restarts during an apply follows the
+`DirectApplier`'s record of it before it judges any event of its folder.
 
 ```yaml
 apiVersion: configbutler.ai/v1alpha3
@@ -2130,8 +2132,6 @@ spec:
     hmac:
       secretRef:
         name: applier-signing-key   # its `token` key signs each request
-  writesAs:
-    - system:serviceaccount:gitops-reverser:gitops-reverser-applier
 ```
 
 **When a request is made.** After a [flush](bi-directional.md#flush-then-apply): when an apply comes

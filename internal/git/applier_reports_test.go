@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 	"github.com/ConfigButler/gitops-reverser/internal/directapply/protocol"
@@ -130,4 +131,56 @@ func TestApplierReport_EventsHeldForAnApplierNoLongerNamedAreMirrored(t *testing
 	assert.False(t, f.loop.windows.anyOpen(), "held while the apply runs")
 	f.loop.syncAppliers(nil)
 	assert.True(t, f.loop.windows.anyOpen(), "mirrored once nothing will judge it")
+}
+
+// The operator restarted while an apply it asked of its DirectApplier ran. The new worker follows
+// the operation its DirectClaim records, and its judge holds every object of the folder before any
+// live event: a write the run made is held until the run's record says it is the applier's, never
+// mirrored as an edit meanwhile.
+func TestApplierReport_ARunAskedBeforeARestartHoldsItsWritesUntilItsRecord(t *testing.T) {
+	f, _ := reportFixture(t, "report-restart")
+	var target configv1alpha3.GitTarget
+	require.NoError(t, f.worker.Client.Get(f.worker.ctx, keyOf(echoTarget), &target))
+	var claim configv1alpha3.DirectClaim
+	require.NoError(t, f.worker.Client.Get(f.worker.ctx,
+		client.ObjectKey{Namespace: target.Namespace, Name: target.Spec.ApplierClaimRef.Name}, &claim))
+	claim.Status.Operation = &configv1alpha3.ApplyOperation{
+		Phase: configv1alpha3.ApplyOperationRunning, Reason: configv1alpha3.ApplyReasonForeignCommit,
+		Commit: f.worker.inbox.lastTip(), Token: "T1",
+	}
+	require.NoError(t, f.worker.Client.Update(f.worker.ctx, &claim))
+
+	requester := f.restartLoop()
+	followed := requester.taken()
+	require.Len(t, followed, 1, "the recorded operation is followed")
+	require.NotNil(t, followed[0].Recovered)
+	require.NotNil(t, followed[0].Reports, "and its report side with it")
+	judge := followed[0].Reports.Dispatcher.Judge
+
+	f.writeWindow(reported("y", "y2", alice, "uid-y", "11"))
+	assert.False(t, f.loop.windows.anyOpen(), "held until the run's record is read")
+
+	judge.Record(protocol.Run{Operation: protocol.Operation{ID: "T1", Phase: protocol.PhaseSucceeded},
+		Events: []protocol.Event{writeOf("y", "uid-y", "11"), reportEnd}})
+	f.loop.endWake(0)
+	assert.False(t, f.loop.windows.anyOpen(), "the run's write is the applier's")
+}
+
+// A resync of the GitTarget lists the object the applier wrote: its snapshot stands for the
+// write's event, so the version the judge kept for that event is dropped, and the snapshot is
+// judged as one.
+func TestApplierReport_AResyncThatListsAWrittenObjectDropsItsKeptVersion(t *testing.T) {
+	f, requester := reportFixture(t, "report-relist")
+	req := startReportedApply(t, f, requester)
+	judge := req.Reports.Dispatcher.Judge
+	judge.Report(writeOf("x", "uid-x", "14"))
+	judge.Report(reportEnd)
+	endApply(f, req)
+
+	listed := echoDesired("x", "x2")
+	listed.UID, listed.ResourceVersion = "uid-x", "14"
+	require.NoError(t, resyncOf(f, echoTarget, listed, echoDesired("y", "y1")).Err)
+
+	f.writeWindow(reported("x", "x3", alice, "uid-x", "14"))
+	assert.True(t, f.loop.windows.anyOpen(), "no kept version claims it any more")
 }

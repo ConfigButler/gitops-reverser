@@ -20,19 +20,20 @@ import (
 // key, as a Flux generic-hmac Receiver's Secret holds it.
 const DirectClaimHMACKey = "token"
 
-// DirectClaimSpec says where a DirectClaim reaches its DirectApplier, how it
-// signs its requests, and who the DirectApplier writes as.
+// DirectClaimSpec says where a DirectClaim reaches its DirectApplier, and how
+// it signs its requests.
 type DirectClaimSpec struct {
 	// Why a KubeProvider for an applier reached over HTTP: the DirectApplier writes the cluster it
 	// applies to, and that cluster's KubeProvider decides who may have an applier write it
-	// (allowedApplierClaims) and whether its audit route can tell the applier's writes from edits.
+	// (allowedApplierClaims). No audit route is needed: the DirectApplier reports each write it
+	// makes, and that report tells its writes from edits.
 
 	// KubeProviderRef names the KubeProvider of the cluster the DirectApplier
 	// applies to. An omitted namespace means this DirectClaim's namespace. The
-	// KubeProvider's spec.allowedApplierClaims must admit this namespace, and
-	// it must have an audit route: the DirectApplier's writes are told from
-	// edits by their audit events. Immutable: delete and recreate the
-	// DirectClaim to change it.
+	// KubeProvider's spec.allowedApplierClaims must admit this namespace. It
+	// needs no audit route: the DirectApplier reports each write it makes,
+	// and an edit is mirrored without its author when audit is off.
+	// Immutable: delete and recreate the DirectClaim to change it.
 	// +required
 	// +kubebuilder:validation:XValidation:rule="self.name != ''",message="spec.kubeProviderRef.name must not be empty"
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec.kubeProviderRef is immutable; delete and recreate the DirectClaim to apply elsewhere"
@@ -59,24 +60,6 @@ type DirectClaimSpec struct {
 	// +required
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec.auth is immutable; change the Secret's token to rotate the key"
 	Auth DirectClaimAuth `json:"auth"`
-
-	// Why named in the spec, not asked of the applier: the names decide which writes are never
-	// mirrored, so they come from whoever configures GitOps Reverser, not from the applier's answer.
-
-	// WritesAs lists the usernames the DirectApplier writes to the cluster as,
-	// as its audit events name them, such as
-	// "system:serviceaccount:deploy:applier". A write by one of them that the
-	// audit route attributes is the DirectApplier's apply, and is not
-	// mirrored. A write by anyone else is an edit. Immutable: delete and
-	// recreate the DirectClaim to change it.
-	// +required
-	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec.writesAs is immutable; delete and recreate the DirectClaim to change it"
-	// +listType=set
-	// +kubebuilder:validation:MinItems=1
-	// +kubebuilder:validation:MaxItems=16
-	// +kubebuilder:validation:items:MinLength=1
-	// +kubebuilder:validation:items:MaxLength=512
-	WritesAs []string `json:"writesAs"`
 
 	// CatchUpAfter is how long the DirectApplier stays behind the branch after
 	// a push of GitOps Reverser's own before an apply of the tip is asked for,

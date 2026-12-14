@@ -263,9 +263,9 @@ a Go binary, against 77 MB for the operator's today. It belongs in the applier's
   once: the operator cannot tell it existed.
 - **The applier still needs `list` on each kind it applies** with more than one object in a
   namespace, and `get` on the rest. A metadata list is no narrower a grant than a whole one.
-- **An operator restart loses the request keys.** The stored plan's hashed values cannot be
-  checked without them. A plan of the same commit, made with a new key, can replace them, as it
-  already does for a lean run; that path is not built for a record that carries hashes.
+- **An operator restart loses the request keys.** Settled on the operator's side: the attempt it
+  resumes drops every expected value held as a hash, and a plan of the same commit, made with a new
+  key, gives them, as it does for a lean run.
 
 ## Decisions to make first
 
@@ -618,7 +618,6 @@ with `kind: DirectClaim`.
 | --- | --- |
 | `spec.url` | Where requests go: for our applier, its Service and the `DirectApplier`'s name |
 | `spec.auth` | `hmac` with a `secretRef`, built; `serviceAccountToken`, planned: the operator's projected token, checked by the applier through the API server |
-| `spec.writesAs` | Who the applier writes as, so audit tells its writes from edits until the report is read |
 | `status.operation` | The `ApplyOperation` the claims record, so the worker's recovery reads one shape |
 
 The spec is immutable but for `spec.catchUpAfter`: an apply in flight is followed at the url it
@@ -1026,12 +1025,24 @@ Each step is one pull request. Steps 0 and 1 go ahead whatever the spike shows.
    - **An apply holds every object of its folders, not only the build's.** The worker does not
      know the build's objects when it asks. An edit held meanwhile loses nothing: nothing is
      pushed while an apply runs.
-   - **Audit is still required** to name a `DirectClaim`. Only the applier's writes stopped
-     needing it; lifting the requirement is its own change.
 
-   Not built: an operator restart loses the judge, with every request key and held object; a relist
-   does not clear an object's entries; an object no event named the resource of cannot be read, and
-   stays held.
+   Its gaps are closed in the change after it:
+   - **An operator restart follows the run it left.** On start the worker resumes the judge's
+     attempt for the operation the `DirectClaim` records, before the first live event, so every
+     object of its folders is held; the run is then followed by describe and `runs/{id}` (step 6's
+     following, brought forward). The lost key is replaced by a new one, and the expected values the
+     record holds as hashes come from a plan of the same commit made with it.
+   - **While a broken report's run may still write, an object first seen then is held too**, not
+     only those held when it broke: with every object of its folders held, an object the run writes
+     after the break would otherwise have been judged an edit.
+   - **A resync's snapshot clears the judge's entries** for what it lists, and, for one of a single
+     type, for what that type no longer holds.
+   - **An object no event named the resource of is read** by the kind its cluster's discovery
+     serves.
+   - **Audit is not required to name a `DirectClaim`**, and `spec.writesAs` is gone: the report
+     tells its writes from edits. Without audit an edit is mirrored without its author. A
+     `DirectClaim` is also listed before its reconciler read its applier, so a start follows its
+     recorded run at once.
 4. **The applier**, without prune or decryption: `cmd/applier`, its image published beside the
    operator's, and the import rules; its Deployment,
    ServiceAccount, Service, TLS and opt-in `ClusterRole` in the chart; the token check against the

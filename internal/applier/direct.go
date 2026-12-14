@@ -18,6 +18,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -71,6 +72,7 @@ const (
 	maxRefusalBytes  = 512
 	// defaultCallTimeout bounds one call to the DirectApplier.
 	defaultCallTimeout = 30 * time.Second
+	defaultResumePoll  = 5 * time.Second
 )
 
 // Direct asks the DirectAppliers of DirectClaims. It reads each DirectClaim and its Secret through
@@ -84,6 +86,12 @@ type Direct struct {
 	// Cluster reads the cluster the DirectApplier applies to, for the objects its report leaves
 	// undecided. Nil leaves them held until a later apply decides them.
 	Cluster dynamic.Interface
+	// Mapper names the resource of an object no event the worker saw named it for, in that cluster.
+	// Nil leaves such an object held.
+	Mapper meta.RESTMapper
+	// ResumePoll is how often Resume asks a DirectApplier that does not answer again. Defaults to
+	// five seconds.
+	ResumePoll time.Duration
 }
 
 var _ Client = (*Direct)(nil)
@@ -229,7 +237,6 @@ func directSource(claim *v1alpha3.DirectClaim, d protocol.Describe) *Source {
 	source := &Source{
 		URL: d.Repository, Revision: d.Branch, Path: d.Path,
 		Declaration: directDeclaration(claim, d.Path),
-		Writers:     git.ApplierWriters{Users: append([]string(nil), claim.Spec.WritesAs...)},
 	}
 	if op := d.Operation; op != nil && op.Commit != "" {
 		switch op.Phase {
@@ -353,8 +360,72 @@ func (w *Direct) readyReports(ctx context.Context, t endpoint, reports *git.Appl
 		return nil
 	}
 	reports.Dispatcher.SetEndpoint(strings.TrimRight(t.claim.Spec.URL, "/"), w.signing(t.key, w.http()))
-	reports.Dispatcher.SetLive(clusterLive{cluster: w.Cluster, resourceOf: reports.ResourceOf})
+	reports.Dispatcher.SetLive(w.live(reports))
 	return reports.Dispatcher.Ready(ctx)
+}
+
+// live reads the objects of the cluster the DirectApplier applies to.
+func (w *Direct) live(reports *git.ApplyReports) clusterLive {
+	return clusterLive{cluster: w.Cluster, mapper: w.Mapper, resourceOf: reports.ResourceOf}
+}
+
+// Resume follows the report side of an apply an earlier process of the operator asked for and did
+// not see end, whose judge's attempt the branch worker resumed (judge.Dispatcher.Resume) before any
+// live event: it asks the DirectApplier what it applies, until it answers or ask.Abandoned closes,
+// and then follows the run by describe and its record, on a goroutine of its own. The DirectClaim's
+// status.operation, which ask carries, is all this process knows of the request.
+func (w *Direct) Resume(ref types.NamespacedName, ask Ask) {
+	follow := ask.Follow
+	if follow == nil {
+		follow = context.Background()
+	}
+	go w.resume(follow, ref, ask)
+}
+
+func (w *Direct) resume(ctx context.Context, ref types.NamespacedName, ask Ask) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-ask.Abandoned:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	for {
+		t, d, err := w.described(ctx, ref)
+		if err == nil {
+			ask.Reports.Dispatcher.SetEndpoint(strings.TrimRight(t.claim.Spec.URL, "/"), w.signing(t.key, w.http()))
+			ask.Reports.Dispatcher.SetLive(w.live(ask.Reports))
+			_, _ = ask.Reports.Dispatcher.FollowResumed(ctx, protocol.Request{
+				Protocol: protocol.Version, ID: ask.Token, Repository: d.Repository, Branch: d.Branch,
+				Commit: ask.Commit, Reason: string(ask.Reason), Mode: protocol.ModeApply,
+			})
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(w.resumePoll()):
+		}
+	}
+}
+
+// described reads the DirectClaim ref names and asks its DirectApplier what it applies.
+func (w *Direct) described(ctx context.Context, ref types.NamespacedName) (endpoint, protocol.Describe, error) {
+	t, err := w.read(ctx, ref)
+	if err != nil {
+		return endpoint{}, protocol.Describe{}, err
+	}
+	d, err := w.describe(ctx, t)
+	return t, d, err
+}
+
+func (w *Direct) resumePoll() time.Duration {
+	if w.ResumePoll > 0 {
+		return w.ResumePoll
+	}
+	return defaultResumePoll
 }
 
 // requestReported sends an apply request whose report the branch worker reads: the judge's attempt
@@ -457,19 +528,41 @@ func (s signingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 // clusterLive reads objects of the cluster the DirectApplier applies to, naming each object's resource
-// from the events the worker has seen of it.
+// from the events the worker has seen of it, or else by the cluster's discovery.
 type clusterLive struct {
 	cluster    dynamic.Interface
+	mapper     meta.RESTMapper
 	resourceOf func(ref protocol.ObjectRef) (schema.GroupVersionResource, bool)
+}
+
+// resource names ref's resource: as an event of it named it, or as the cluster serves its kind.
+func (l clusterLive) resource(ref protocol.ObjectRef) (schema.GroupVersionResource, error) {
+	if l.resourceOf != nil {
+		if gvr, ok := l.resourceOf(ref); ok {
+			return gvr, nil
+		}
+	}
+	if l.mapper == nil {
+		return schema.GroupVersionResource{}, fmt.Errorf("%s: no event named its resource", ref)
+	}
+	gv, err := schema.ParseGroupVersion(ref.APIVersion)
+	if err != nil {
+		return schema.GroupVersionResource{}, err
+	}
+	mapping, err := l.mapper.RESTMapping(gv.WithKind(ref.Kind).GroupKind(), gv.Version)
+	if err != nil {
+		return schema.GroupVersionResource{}, fmt.Errorf("%s: %w", ref, err)
+	}
+	return mapping.Resource, nil
 }
 
 func (l clusterLive) LiveVersion(ctx context.Context, ref protocol.ObjectRef) (string, bool, error) {
 	if l.cluster == nil {
 		return "", false, errors.New("no client of the cluster the DirectApplier applies to")
 	}
-	gvr, ok := l.resourceOf(ref)
-	if !ok {
-		return "", false, fmt.Errorf("%s: no event named its resource", ref)
+	gvr, err := l.resource(ref)
+	if err != nil {
+		return "", false, err
 	}
 	live, err := l.cluster.Resource(gvr).Namespace(ref.Namespace).Get(ctx, ref.Name, metav1.GetOptions{})
 	switch {

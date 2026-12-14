@@ -534,7 +534,6 @@ func testClaim(namespace string, ref *configv1alpha3.ApplierClaimReference) clie
 			Spec: configv1alpha3.DirectClaimSpec{
 				KubeProviderRef: meta.NamespacedObjectReference{Name: testKubeProvider},
 				URL:             "http://applier.example:8080",
-				WritesAs:        []string{directUser},
 			},
 		}
 	}

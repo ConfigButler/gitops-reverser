@@ -53,7 +53,6 @@ func directObjects(url string) []ctrlclient.Object {
 				Auth: configbutleraiv1alpha3.DirectClaimAuth{HMAC: configbutleraiv1alpha3.DirectClaimHMAC{
 					SecretRef: meta.LocalObjectReference{Name: "signing"},
 				}},
-				WritesAs: []string{"system:serviceaccount:tools:deployer"},
 			},
 		},
 		&corev1.Secret{

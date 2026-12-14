@@ -3,9 +3,11 @@
 package judge
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
@@ -399,4 +401,123 @@ func TestJudge_AnAttemptThatHoldsEverythingDecidesEachObjectByItsReport(t *testi
 	require.Equal(t, AuthorEdit, v.Author)
 	require.Equal(t, RuleNotInSet, v.Rule)
 	require.False(t, j.Holding())
+}
+
+// longColor is a value long enough that an expected value holds it as its hash.
+var longColor = strings.Repeat("green", 20)
+
+// hashedPlan is the plan of a write sent at version 10 that makes settings longColor, its expected
+// value hashed with key.
+func hashedPlan(key []byte) protocol.Event {
+	dry := version("10", longColor)
+	dry.SetManagedFields([]metav1.ManagedFieldsEntry{{
+		Manager: "applier", Operation: metav1.ManagedFieldsOperationApply, FieldsType: "FieldsV1",
+		FieldsV1: metav1.NewFieldsV1(`{"f:data":{"f:color":{}}}`),
+	}})
+	return protocol.Event{Event: protocol.EventPlan, Object: &settings, Action: protocol.ActionUpdate,
+		ReadVersion: "10", Expect: protocol.Expected(dry, "applier", key)}
+}
+
+// The report breaks off while the run goes on, in an attempt that holds every object: an object the
+// watch delivers a version of only after the break is held too, since the run may still write it.
+// The run's record then decides it.
+func TestJudge_AnObjectFirstSeenAfterABrokenReportIsHeldUntilTheRunsRecord(t *testing.T) {
+	r := &recorded{}
+	j := New(r.add)
+	j.BeginAll("run-1", nil)
+	j.Broken()
+	j.Observe(watch.Modified, version("11", "green"))
+	_, judged := r.of("11")
+	require.False(t, judged, "the run may still be writing it")
+
+	j.Record(protocol.Run{Operation: protocol.Operation{ID: "run-1", Phase: protocol.PhaseSucceeded},
+		Events: []protocol.Event{planGreen(), written(), end}})
+	v, _ := r.of("11")
+	require.Equal(t, AuthorApplier, v.Author)
+	require.Equal(t, RuleInSet, v.Rule)
+
+	// The run is over: a later version is judged at once.
+	j.Observe(watch.Modified, version("12", "red"))
+	v, _ = r.of("12")
+	require.Equal(t, AuthorEdit, v.Author)
+}
+
+// A run that ended with no record to read stops holding what the watch delivers after it.
+func TestJudge_ARunOverWithNoRecordHoldsNothingNew(t *testing.T) {
+	r := &recorded{}
+	j := New(r.add)
+	j.BeginAll("run-1", nil)
+	j.Broken()
+	j.Over()
+	j.Observe(watch.Modified, version("11", "green"))
+	v, _ := r.of("11")
+	require.Equal(t, AuthorEdit, v.Author)
+}
+
+// The operator restarted while a run it asked for was going: the run's key is gone with it. A
+// record whose plan holds its values as hashes made with that key cannot decide the lost write; a
+// plan of the same commit, made with the resumed attempt's key, does.
+func TestJudge_AResumedRunsHashedPlanWaitsForAPlanMadeWithTheNewKey(t *testing.T) {
+	lostKey, _ := protocol.NewKey()
+	newKey, _ := protocol.NewKey()
+	r := &recorded{}
+	j := New(r.add)
+	j.Resume("run-1", newKey)
+	j.Observe(watch.Modified, version("11", longColor))
+	j.Broken()
+	j.Record(protocol.Run{Operation: protocol.Operation{ID: "run-1", Phase: protocol.PhaseInterrupted},
+		Events: []protocol.Event{hashedPlan(lostKey)}})
+	require.Equal(t, map[string][]protocol.ObjectRef{"run-1": {settings}}, j.NeedExpect(),
+		"the record's hashes cannot be checked with the new key")
+
+	j.Settle(settings, "11")
+	_, judged := r.of("11")
+	require.False(t, judged, "no verdict without expected values")
+
+	j.Expect("run-1", settings, hashedPlan(newKey).Expect)
+	v, _ := r.of("11")
+	require.Equal(t, AuthorApplier, v.Author)
+	require.Equal(t, RuleContentMatch, v.Rule)
+}
+
+// A relist lists the object: the version the applier wrote, whose event the watch never delivered
+// before it restarted, leaves the set, and a later edit landing on that same version number cannot
+// be claimed. A pruned uid the relist no longer lists leaves too.
+func TestJudge_ARelistClearsWhatItListsAndWhatIsGoneFromItsScope(t *testing.T) {
+	gone := protocol.ObjectRef{APIVersion: "v1", Kind: "ConfigMap", Namespace: "team", Name: "gone"}
+	r := &recorded{}
+	j := New(r.add)
+	j.BeginAll("run-1", nil)
+	j.Report(planGreen())
+	j.Report(written())
+	j.Report(protocol.Event{Event: protocol.EventDelete, Object: &gone, UID: "uid-gone"})
+	j.Report(end)
+
+	configMaps := func(group, kind, _ string) bool { return group == "" && kind == "ConfigMap" }
+	j.Relist(configMaps, map[string]bool{"uid-1": true})
+
+	j.Observe(watch.Modified, version("11", "green"))
+	v, _ := r.of("11")
+	require.Equal(t, AuthorEdit, v.Author, "the relist judged the write as a snapshot already")
+
+	deletion := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
+		"metadata": map[string]any{"namespace": "team", "name": "gone", "resourceVersion": "20"}}}
+	deletion.SetUID("uid-gone")
+	j.Observe(watch.Deleted, deletion)
+	v, _ = r.of("20")
+	require.Equal(t, RuleNotInSet, v.Rule)
+}
+
+// A relist of another kind leaves the set as it was.
+func TestJudge_ARelistOfAnotherKindKeepsTheSet(t *testing.T) {
+	r := &recorded{}
+	j := New(r.add)
+	j.BeginAll("run-1", nil)
+	j.Report(planGreen())
+	j.Report(written())
+	j.Report(end)
+	j.Relist(func(_, kind, _ string) bool { return kind == "Secret" }, nil)
+	j.Observe(watch.Modified, version("11", "green"))
+	v, _ := r.of("11")
+	require.Equal(t, AuthorApplier, v.Author)
 }

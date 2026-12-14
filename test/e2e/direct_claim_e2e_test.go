@@ -75,8 +75,7 @@ var _ = Describe("Manager DirectClaim", Label("manager", "direct-claim"), Ordere
 		}, 2*time.Minute, 2*time.Second).Should(Succeed())
 
 		By("creating a DirectClaim no GitTarget names: it is Ready, and asks nothing")
-		createDirectClaim(testNs, claimName, stubURL(testNs), signingName,
-			"system:serviceaccount:"+testNs+":"+directApplierStub)
+		createDirectClaim(testNs, claimName, stubURL(testNs), signingName)
 		verifyResourceCondition(directClaimResource, claimName, testNs, "Ready", "True", "NotReferenced", "")
 		Expect(stubRequests(Default, testNs, "accepted")).To(BeEmpty())
 
@@ -227,7 +226,7 @@ func stubURL(namespace string) string {
 
 // createDirectClaim creates the DirectClaim name in namespace, for the DirectApplier at url, signing
 // with the Secret signingSecret, through the install's KubeProvider.
-func createDirectClaim(namespace, name, url, signingSecret, writesAs string) {
+func createDirectClaim(namespace, name, url, signingSecret string) {
 	GinkgoHelper()
 	manifest := fmt.Sprintf(`apiVersion: configbutler.ai/v1alpha3
 kind: DirectClaim
@@ -241,9 +240,7 @@ spec:
     hmac:
       secretRef:
         name: %s
-  writesAs:
-    - %s
-`, name, namespace, localKubeProviderRef(), url, signingSecret, writesAs)
+`, name, namespace, localKubeProviderRef(), url, signingSecret)
 	_, err := kubectlRunWithStdin(namespace, manifest, "apply", "-f", "-")
 	Expect(err).NotTo(HaveOccurred(), "failed to create DirectClaim %s/%s", namespace, name)
 }

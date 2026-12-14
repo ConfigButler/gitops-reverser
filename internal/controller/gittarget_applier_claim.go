@@ -155,6 +155,13 @@ func (r *GitTargetReconciler) boundClaimVerdict(
 		}
 		message += "; " + binding.Message
 	}
+	if git.ReportsWrites(applierClaim.ApplierKind()) {
+		// Its report tells its writes from edits: no audit route, and nobody it writes as, needed.
+		// Audit, where there is one, still names the author of an edit.
+		return applierClaimVerdict{
+			value: conditionValue{Status: metav1.ConditionTrue, Reason: ReasonSucceeded, Message: message},
+		}
+	}
 	if r.Observed != nil {
 		if verdict, decided := writersVerdict(r.Observed, applierClaim, name); decided {
 			return verdict

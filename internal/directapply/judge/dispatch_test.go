@@ -358,3 +358,70 @@ func TestDispatcher_ANextAttemptSettlesWhatTheLastLeftUndecided(t *testing.T) {
 	require.Equal(t, RuleContentMatch, v.Rule)
 	require.False(t, h.judge.Holding())
 }
+
+// The operator restarted while its run went on. The new process resumes before the watch delivers
+// anything, so the run's write is held, not mirrored; describe names the run ended, and its record
+// decides the write.
+func TestDispatcher_ARunAskedBeforeARestartIsFollowedFromItsRecord(t *testing.T) {
+	h := newHarness(t, &fakeApplier{
+		describe: answer(protocol.Describe{
+			Operation: &protocol.Operation{ID: "run-1", Phase: protocol.PhaseSucceeded},
+		}),
+		run: answer(protocol.Run{
+			Operation: protocol.Operation{ID: "run-1", Phase: protocol.PhaseSucceeded},
+			Events:    []protocol.Event{planGreen(), written(), end},
+		}),
+	})
+	require.NoError(t, h.dispatcher.Resume("run-1"))
+	h.judge.Observe(watch.Modified, version("11", "green"))
+	_, judged := h.recorded.of("11")
+	require.False(t, judged)
+
+	out, err := h.dispatcher.FollowResumed(context.Background(), request())
+	require.NoError(t, err)
+	require.Equal(t, protocol.PhaseSucceeded, out.Phase)
+	v, _ := h.recorded.of("11")
+	require.Equal(t, AuthorApplier, v.Author)
+	require.Equal(t, RuleInSet, v.Rule)
+	require.False(t, h.judge.Holding())
+}
+
+// Both the operator and the applier died after the applier's write landed: its record ends at the
+// plan, which holds its values hashed with the lost key. The dispatcher plans the run's commit with
+// the resumed attempt's key, and the content rule takes the write as the applier's.
+func TestDispatcher_AResumedRunWithAHashedRecordIsPlannedWithTheNewKey(t *testing.T) {
+	lostKey, _ := protocol.NewKey()
+	live := version("11", longColor)
+	var planKey []byte
+	fa := &fakeApplier{
+		describe: answer(protocol.Describe{
+			Operation: &protocol.Operation{ID: "run-1", Phase: protocol.PhaseInterrupted},
+		}),
+		run: answer(protocol.Run{
+			Operation: protocol.Operation{ID: "run-1", Phase: protocol.PhaseInterrupted},
+			Events:    []protocol.Event{hashedPlan(lostKey)},
+		}),
+	}
+	fa.requests = func(req protocol.Request) func(w http.ResponseWriter) {
+		require.Equal(t, protocol.ModePlan, req.Mode)
+		planKey = req.ExpectKey
+		return lines(hashedPlan(req.ExpectKey), end)
+	}
+	h := newHarness(t, fa, live)
+	require.NoError(t, h.dispatcher.Resume("run-1"))
+	h.judge.Observe(watch.Modified, live)
+
+	out, err := h.dispatcher.FollowResumed(context.Background(), request())
+	require.NoError(t, err)
+	require.Empty(t, out.Undecided)
+	require.NotEqual(t, lostKey, planKey)
+	v, _ := h.recorded.of("11")
+	require.Equal(t, AuthorApplier, v.Author)
+	require.Equal(t, RuleContentMatch, v.Rule)
+}
+
+func TestDispatcher_FollowResumedWithoutResumeFollowsNothing(t *testing.T) {
+	h := newHarness(t, &fakeApplier{})
+	_, err := h.dispatcher.FollowResumed(context.Background(), request())
+	require.Error(t, err)
+}

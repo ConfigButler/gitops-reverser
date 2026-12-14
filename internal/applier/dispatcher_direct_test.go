@@ -34,7 +34,6 @@ func directTarget(name, url string) []client.Object {
 				Auth: v1alpha3.DirectClaimAuth{HMAC: v1alpha3.DirectClaimHMAC{
 					SecretRef: fluxmeta.LocalObjectReference{Name: "signing"},
 				}},
-				WritesAs: []string{"system:serviceaccount:tools:deployer"},
 			},
 			Status: v1alpha3.DirectClaimStatus{Source: &v1alpha3.DirectClaimSource{
 				Repository: testRepoURL, Branch: testBranch, Path: name,

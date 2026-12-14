@@ -1059,11 +1059,6 @@ func (in *DirectClaimSpec) DeepCopyInto(out *DirectClaimSpec) {
 	*out = *in
 	out.KubeProviderRef = in.KubeProviderRef
 	out.Auth = in.Auth
-	if in.WritesAs != nil {
-		in, out := &in.WritesAs, &out.WritesAs
-		*out = make([]string, len(*in))
-		copy(*out, *in)
-	}
 	if in.CatchUpAfter != nil {
 		in, out := &in.CatchUpAfter, &out.CatchUpAfter
 		*out = new(v1.Duration)
