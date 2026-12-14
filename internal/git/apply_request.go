@@ -141,6 +141,9 @@ type ApplyRequest struct {
 	// applier any more, or the worker stopped. The requester stops following the operation then,
 	// and reports nothing more. Nil is never closed.
 	Abandoned <-chan struct{}
+	// Reports, for an applier that reports its writes, is where the requester sends the report of the
+	// apply it asks for (applier_reports.go). Nil for any other applier.
+	Reports *ApplyReports
 }
 
 // ApplyTarget is one GitTarget an ApplyRequest is for.

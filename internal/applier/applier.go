@@ -79,6 +79,12 @@ type Ask struct {
 	// reconciler is still suspending it (an adoption, an external resume) would race that suspend. It
 	// is asked just before Record. Nil always is; the Argo CD client never asks it.
 	InControl func(ctx context.Context) error
+	// Reports, for an applier that reports its writes, is where its report goes (git.ApplyReports);
+	// nil for any other. The DirectApplier's client reads the report under Follow, which outlives the
+	// attempt, until the run ends or Abandoned closes.
+	Reports   *git.ApplyReports
+	Follow    context.Context
+	Abandoned <-chan struct{}
 }
 
 // recordOnce is Record, called the first time only: a request that writes more than once (an Argo

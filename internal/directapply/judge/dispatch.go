@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -30,8 +31,8 @@ type Dispatcher struct {
 	HTTP *http.Client
 	// Judge judges the versions the watch delivers; the caller feeds it the watch.
 	Judge *Judge
-	// Reader reads the objects of the applied cluster, which the operator already watches.
-	Reader client.Reader
+	// Live reads the objects of the applied cluster, which the operator already watches.
+	Live LiveReader
 	// RecoverWithin bounds how long the dispatcher waits for an applier to answer after its report
 	// broke off. Defaults to a minute.
 	RecoverWithin time.Duration
@@ -46,6 +47,39 @@ type Dispatcher struct {
 	// stopped waiting: its objects stay held, and no request is sent until it ends.
 	open *protocol.Request
 }
+
+// LiveReader reads where an object of the applied cluster stands now.
+type LiveReader interface {
+	// LiveVersion is the object's resourceVersion; found is false when the object does not exist.
+	LiveVersion(ctx context.Context, ref protocol.ObjectRef) (version string, found bool, err error)
+}
+
+// ReaderLive is a LiveReader over a controller-runtime reader, which maps each kind to its resource.
+func ReaderLive(r client.Reader) LiveReader { return readerLive{r} }
+
+type readerLive struct{ r client.Reader }
+
+func (l readerLive) LiveVersion(ctx context.Context, ref protocol.ObjectRef) (string, bool, error) {
+	gv, err := schema.ParseGroupVersion(ref.APIVersion)
+	if err != nil {
+		return "", false, err
+	}
+	live := &unstructured.Unstructured{}
+	live.SetGroupVersionKind(gv.WithKind(ref.Kind))
+	err = l.r.Get(ctx, client.ObjectKey{Namespace: ref.Namespace, Name: ref.Name}, live)
+	switch {
+	case err == nil:
+		return live.GetResourceVersion(), true, nil
+	case apierrors.IsNotFound(err):
+		return "", false, nil
+	default:
+		return "", false, err
+	}
+}
+
+// ErrRunOpen is a request not sent: an earlier run's report broke off, and the run has not ended
+// yet. Its objects stay held, and the applier runs one request at a time.
+var ErrRunOpen = errors.New("an earlier run has not ended")
 
 // Outcome is how an attempt ended, as far as the operator can tell.
 type Outcome struct {
@@ -67,6 +101,28 @@ func (d *Dispatcher) Open() bool {
 	return d.open != nil
 }
 
+// SetLive sets the reader of the applied cluster for every settle from now on. Safe while a run is
+// followed.
+func (d *Dispatcher) SetLive(live LiveReader) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.Live = live
+}
+
+func (d *Dispatcher) live() LiveReader {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.Live
+}
+
+// SetEndpoint sets where the applier is reached, and the client that reaches it, for every call
+// from now on. Safe while a run is followed.
+func (d *Dispatcher) SetEndpoint(url string, hc *http.Client) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.URL, d.HTTP = url, hc
+}
+
 // Apply sends req and follows the run to its end. objects are what the commit's build holds,
 // from the operator's own graph. A request with no ExpectKey gets a new one. Objects an earlier
 // attempt left undecided stay held, and are settled with this attempt's.
@@ -78,61 +134,96 @@ func (d *Dispatcher) Apply(ctx context.Context, req protocol.Request, objects []
 		}
 		req.ExpectKey = key
 	}
-	if open := d.openRequest(); open != nil {
-		// An earlier run may still write: its objects stay held, and the applier runs one request
-		// at a time. Follow it to its end before asking for another.
-		prev, err := d.follow(ctx, *open)
-		if err != nil {
-			return Outcome{}, err
+	if err := d.Ready(ctx); err != nil {
+		if errors.Is(err, ErrRunOpen) {
+			return Outcome{Phase: protocol.PhaseFailed, Reason: "not sent: " + err.Error(),
+				Undecided: d.Judge.Unknown()}, nil
 		}
-		if d.openRequest() != nil {
-			return Outcome{
-				Phase:     protocol.PhaseFailed,
-				Reason:    fmt.Sprintf("not sent: the run of request %s has not ended", open.ID),
-				Undecided: prev.Undecided,
-			}, nil
-		}
+		return Outcome{}, err
 	}
 	body, err := json.Marshal(req)
 	if err != nil {
 		return Outcome{}, err
 	}
-	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(d.URL, "/")+"/apply",
+	url, hc := d.endpoint()
+	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(url, "/")+"/apply",
 		bytes.NewReader(body))
 	if err != nil {
 		return Outcome{}, err
 	}
 	hreq.Header.Set("Content-Type", "application/json")
+	d.Begin(req, objects)
+	resp, err := hc.Do(hreq) //nolint:bodyclose // Follow closes it
+	return d.Follow(ctx, req, resp, err)
+}
+
+// Ready follows an earlier run whose report broke off to its end, and returns ErrRunOpen, wrapped,
+// when it has not ended yet: no request may be sent then.
+func (d *Dispatcher) Ready(ctx context.Context) error {
+	open := d.openRequest()
+	if open == nil {
+		return nil
+	}
+	if _, err := d.follow(ctx, *open); err != nil {
+		return err
+	}
+	if d.openRequest() != nil {
+		return fmt.Errorf("%w: request %s", ErrRunOpen, open.ID)
+	}
+	return nil
+}
+
+// Begin starts the judge's attempt for req, just before it is sent: from here on the versions of
+// objects are held, and the request is kept for the plans its unknown objects may need. objects are
+// what the commit's build holds; nil holds every object the watch delivers a version of while the
+// attempt runs. req must carry its ExpectKey.
+func (d *Dispatcher) Begin(req protocol.Request, objects []protocol.ObjectRef) {
 	d.keep(req)
+	if objects == nil {
+		d.Judge.BeginAll(req.ID, req.ExpectKey)
+		return
+	}
 	d.Judge.Begin(req.ID, objects, req.ExpectKey)
-	resp, err := d.http().Do(hreq)
-	if err != nil {
+}
+
+// Follow follows the run of a request Begin started and that was sent: resp is the answer, or nil
+// with sendErr when none came. It reads the report into the judge to the run's end, recovers a
+// report that breaks off, and settles what is left unknown. It closes resp's body.
+func (d *Dispatcher) Follow(ctx context.Context, req protocol.Request, resp *http.Response,
+	sendErr error) (Outcome, error) {
+	if sendErr != nil || resp == nil {
 		// No answer at all: the request may or may not have started a run. Describe tells.
 		return d.recover(ctx, req)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		d.Judge.Report(protocol.Event{Event: protocol.EventEnd, Phase: protocol.PhaseFailed})
-		out := Outcome{Phase: protocol.PhaseFailed, Reason: fmt.Sprintf("the applier answered %s", resp.Status)}
-		out.Undecided = d.settle(ctx)
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		text, _ := io.ReadAll(io.LimitReader(resp.Body, maxRefusalBytes))
+		out := d.Refused(ctx)
+		out.Reason = strings.TrimSpace(fmt.Sprintf("the applier answered %s %s", resp.Status, text))
 		return out, nil
 	}
 	var end protocol.Event
-	err = protocol.ReadEvents(resp.Body, func(ev protocol.Event) {
+	err := protocol.ReadEvents(resp.Body, func(ev protocol.Event) {
 		if ev.Event == protocol.EventEnd {
 			end = ev
 		}
 		d.Judge.Report(ev)
 	})
-	if errors.Is(err, protocol.ErrReportBroken) {
-		return d.recover(ctx, req)
-	}
 	if err != nil {
-		return Outcome{}, err
+		// A report that breaks off, or a line that cannot be read: what the run did is not known
+		// from it any more. Describe and the run's record tell.
+		return d.recover(ctx, req)
 	}
 	out := Outcome{Phase: end.Phase, Reason: end.Reason}
 	out.Undecided = d.settle(ctx)
 	return out, nil
+}
+
+// Refused ends the attempt of a request the applier refused: it started no run, so nothing of it
+// was written. What earlier attempts left unknown is settled.
+func (d *Dispatcher) Refused(ctx context.Context) Outcome {
+	d.Judge.Report(protocol.Event{Event: protocol.EventEnd, Phase: protocol.PhaseFailed})
+	return Outcome{Phase: protocol.PhaseFailed, Undecided: d.settle(ctx)}
 }
 
 // recover follows a run whose report broke off: from the applier's record while it is running or
@@ -248,21 +339,19 @@ func (d *Dispatcher) settle(ctx context.Context) []protocol.ObjectRef {
 	}
 	var undecided []protocol.ObjectRef
 	for _, ref := range d.Judge.Unknown() {
-		gv, err := schema.ParseGroupVersion(ref.APIVersion)
-		if err != nil {
+		live := d.live()
+		if live == nil {
 			undecided = append(undecided, ref)
 			continue
 		}
-		live := &unstructured.Unstructured{}
-		live.SetGroupVersionKind(gv.WithKind(ref.Kind))
-		err = d.Reader.Get(ctx, client.ObjectKey{Namespace: ref.Namespace, Name: ref.Name}, live)
+		version, found, err := live.LiveVersion(ctx, ref)
 		switch {
-		case err == nil:
-			d.Judge.Settle(ref, live.GetResourceVersion())
-		case apierrors.IsNotFound(err):
-			d.Judge.Settle(ref, "")
-		default:
+		case err != nil:
 			undecided = append(undecided, ref)
+		case found:
+			d.Judge.Settle(ref, version)
+		default:
+			d.Judge.Settle(ref, "")
 		}
 	}
 	need := d.Judge.NeedExpect()
@@ -315,12 +404,13 @@ func (d *Dispatcher) expect(ctx context.Context, req protocol.Request) {
 	if err != nil {
 		return
 	}
-	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(d.URL, "/")+"/apply",
+	url, hc := d.endpoint()
+	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(url, "/")+"/apply",
 		bytes.NewReader(body))
 	if err != nil {
 		return
 	}
-	resp, err := d.http().Do(hreq)
+	resp, err := hc.Do(hreq)
 	if err != nil {
 		return
 	}
@@ -337,20 +427,22 @@ func (d *Dispatcher) expect(ctx context.Context, req protocol.Request) {
 
 func (d *Dispatcher) describe(ctx context.Context) (protocol.Describe, error) {
 	var out protocol.Describe
-	return out, d.getJSON(ctx, strings.TrimRight(d.URL, "/"), &out)
+	return out, d.getJSON(ctx, "", &out)
 }
 
 func (d *Dispatcher) run(ctx context.Context, id string) (protocol.Run, error) {
 	var out protocol.Run
-	return out, d.getJSON(ctx, strings.TrimRight(d.URL, "/")+"/runs/"+id, &out)
+	return out, d.getJSON(ctx, "/runs/"+id, &out)
 }
 
-func (d *Dispatcher) getJSON(ctx context.Context, url string, v any) error {
+func (d *Dispatcher) getJSON(ctx context.Context, path string, v any) error {
+	base, hc := d.endpoint()
+	url := strings.TrimRight(base, "/") + path
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
 	}
-	resp, err := d.http().Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
 		return err
 	}
@@ -361,11 +453,14 @@ func (d *Dispatcher) getJSON(ctx context.Context, url string, v any) error {
 	return json.NewDecoder(resp.Body).Decode(v)
 }
 
-func (d *Dispatcher) http() *http.Client {
+// endpoint is the applier's URL and the client that reaches it.
+func (d *Dispatcher) endpoint() (string, *http.Client) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	if d.HTTP != nil {
-		return d.HTTP
+		return d.URL, d.HTTP
 	}
-	return http.DefaultClient
+	return d.URL, http.DefaultClient
 }
 
 func (d *Dispatcher) recoverWithin() time.Duration {
@@ -383,6 +478,8 @@ func (d *Dispatcher) poll() time.Duration {
 }
 
 const (
+	// maxRefusalBytes bounds how much of a refusal's body is kept for its reason.
+	maxRefusalBytes      = 4 << 10
 	defaultRecoverWithin = time.Minute
 	defaultPoll          = 200 * time.Millisecond
 )

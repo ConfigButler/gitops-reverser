@@ -1011,14 +1011,27 @@ Each step is one pull request. Steps 0 and 1 go ahead whatever the spike shows.
    in any field it loads.
 1. **Done: the `DirectClaim`**, the operator's side of the protocol without the report: the kind,
    the HMAC-signed request, and the describe call, which is required and says when an apply is
-   done. Its auth is `hmac` only; `serviceAccountToken` comes with the applier (step 4). A report
-   stream is accepted and not read (step 3).
+   done. Its auth is `hmac` only; `serviceAccountToken` comes with the applier (step 4).
 2. **Done: the spike**, in [`internal/directapply`](../../internal/directapply/applier.go). It met
    its gate: every injected case is classified exactly or fails toward not mirroring, and every
    recovery ends in a defined state. Results, and what it did not settle, are in
    [what the spike measured](#what-the-spike-measured).
-3. **The report**, on the operator's side: the stream, plan mode, the worker's judgement from
-   `write` events, unknown objects and their resolution.
+3. **Built: the report**, on the operator's side. The `DirectClaim`'s client reads the stream on a
+   goroutine of its own for as long as the run lasts, into a judge the branch worker keeps per
+   applier ([`applier_reports.go`](../../internal/git/applier_reports.go)). A live event of a folder
+   the applier applies goes to that judge instead of the audit check, and waits there while the
+   judge cannot decide it. A report that breaks off is followed by describe and `runs/{id}`; an
+   unknown object is read from the applied cluster, and a plan of the same commit gives the values
+   a lean run did not report. Two choices differ from the design above:
+   - **An apply holds every object of its folders, not only the build's.** The worker does not
+     know the build's objects when it asks. An edit held meanwhile loses nothing: nothing is
+     pushed while an apply runs.
+   - **Audit is still required** to name a `DirectClaim`. Only the applier's writes stopped
+     needing it; lifting the requirement is its own change.
+
+   Not built: an operator restart loses the judge, with every request key and held object; a relist
+   does not clear an object's entries; an object no event named the resource of cannot be read, and
+   stays held.
 4. **The applier**, without prune or decryption: `cmd/applier`, its image published beside the
    operator's, and the import rules; its Deployment,
    ServiceAccount, Service, TLS and opt-in `ClusterRole` in the chart; the token check against the

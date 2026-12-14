@@ -18,10 +18,14 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/dynamic"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ConfigButler/gitops-reverser/api/v1alpha3"
+	"github.com/ConfigButler/gitops-reverser/internal/directapply/judge"
 	"github.com/ConfigButler/gitops-reverser/internal/directapply/protocol"
 	"github.com/ConfigButler/gitops-reverser/internal/git"
 	"github.com/ConfigButler/gitops-reverser/internal/repourl"
@@ -30,12 +34,16 @@ import (
 // The DirectApplier (docs/future/direct-applier-plan.md), asked over HTTP with the protocol of
 // internal/directapply/protocol. GitOps Reverser asks it what it applies (GET {url}, describe), and
 // asks it for an apply (POST {url}/apply). Both are signed the way a Flux generic-hmac Receiver checks
-// a request. Its report is not read yet: its writes are told from edits by audit, as Flux's and Argo
-// CD's are, and an apply is followed by the operation its describe names.
+// a request. An apply is followed by the operation its describe names.
+//
+// The answer to an apply is its report: the (uid, resourceVersion) of each write it makes. When the
+// branch worker asks with somewhere to send it (Ask.Reports), the report is read on a goroutine of its
+// own, for as long as the run lasts, into the worker's judge, which tells the DirectApplier's writes
+// from edits by it (internal/git/applier_reports.go). An object the report leaves undecided is read
+// from the cluster the DirectApplier applies to, through Cluster.
 //
 // The DirectApplier has no object GitOps Reverser reads: the DirectClaim stands for it, so the client
-// reads the DirectClaim and its signing Secret from the control cluster, and nothing from the cluster
-// the DirectApplier applies to.
+// reads the DirectClaim and its signing Secret from the control cluster.
 
 // OutcomeAsked is a request the DirectApplier accepted.
 const OutcomeAsked Outcome = "Asked"
@@ -73,6 +81,9 @@ type Direct struct {
 	HTTP *http.Client
 	// Now is the clock request ids are taken from.
 	Now func() time.Time
+	// Cluster reads the cluster the DirectApplier applies to, for the objects its report leaves
+	// undecided. Nil leaves them held until a later apply decides them.
+	Cluster dynamic.Interface
 }
 
 var _ Client = (*Direct)(nil)
@@ -261,11 +272,15 @@ func (w *Direct) Request(ctx context.Context, ref types.NamespacedName, ask Ask)
 	if err != nil {
 		return Started{}, err
 	}
-	body, err := json.Marshal(protocol.Request{
+	req := protocol.Request{
 		Protocol: protocol.Version, ID: ask.Token, Repository: d.Repository, Branch: d.Branch,
 		Commit: ask.Commit, Reason: string(ask.Reason), Mode: protocol.ModeApply, ExpectKey: key,
-	})
+	}
+	body, err := json.Marshal(req)
 	if err != nil {
+		return Started{}, err
+	}
+	if err := w.readyReports(ctx, t, ask.Reports); err != nil {
 		return Started{}, err
 	}
 	if !ask.holds() {
@@ -278,7 +293,15 @@ func (w *Direct) Request(ctx context.Context, ref types.NamespacedName, ask Ask)
 		return Started{}, errStale
 	}
 	started := Started{Outcome: OutcomeAsked, Token: ask.Token, Commit: ask.Commit}
-	err = w.post(ctx, t, body)
+	if ask.Reports != nil {
+		return w.requestReported(ctx, t, ask, req, body, started)
+	}
+	return w.requestUnreported(ctx, t, body, started)
+}
+
+// requestUnreported sends an apply request whose report nobody reads: only its answer counts.
+func (w *Direct) requestUnreported(ctx context.Context, t endpoint, body []byte, started Started) (Started, error) {
+	err := w.post(ctx, t, body)
 	var answered answeredError
 	switch {
 	case err == nil:
@@ -320,6 +343,143 @@ func (w *Direct) bound(ctx context.Context, ref types.NamespacedName, want Bindi
 			t.claim.Spec.URL, d.Branch, d.Repository, want.Branch, want.RepositoryURL)}
 	}
 	return t, d, nil
+}
+
+// readyReports points the judge's dispatcher at the DirectApplier, and follows a run whose report broke
+// off to its end: it may still write, so no request goes until it has ended. Nothing for a request
+// with no report.
+func (w *Direct) readyReports(ctx context.Context, t endpoint, reports *git.ApplyReports) error {
+	if reports == nil {
+		return nil
+	}
+	reports.Dispatcher.SetEndpoint(strings.TrimRight(t.claim.Spec.URL, "/"), w.signing(t.key, w.http()))
+	reports.Dispatcher.SetLive(clusterLive{cluster: w.Cluster, resourceOf: reports.ResourceOf})
+	return reports.Dispatcher.Ready(ctx)
+}
+
+// requestReported sends an apply request whose report the branch worker reads: the judge's attempt
+// begins just before it is sent, and the report is read into it on a goroutine of its own, for as long
+// as the run lasts, under ask.Follow. Only the wait for the answer's headers is bounded by ctx, the
+// attempt's.
+func (w *Direct) requestReported(ctx context.Context, t endpoint, ask Ask, req protocol.Request, body []byte,
+	started Started) (Started, error) {
+	d := ask.Reports.Dispatcher
+	follow := ask.Follow
+	if follow == nil {
+		follow = context.WithoutCancel(ctx)
+	}
+	url := strings.TrimRight(t.claim.Spec.URL, "/") + "/apply"
+	sendCtx, cancelSend := context.WithCancel(follow)
+	hreq, err := http.NewRequestWithContext(sendCtx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		cancelSend()
+		return Started{}, permanentError{err}
+	}
+	hreq.Header.Set("Content-Type", "application/json")
+	hreq.Header.Set("Accept", protocol.ContentType)
+	stop := context.AfterFunc(ctx, cancelSend)
+	d.Begin(req, nil)
+	resp, err := w.streaming(t.key).Do(hreq)
+	stop()
+	if err == nil && (resp.StatusCode < 200 || resp.StatusCode > 299) {
+		text, _ := io.ReadAll(io.LimitReader(resp.Body, maxRefusalBytes))
+		_ = resp.Body.Close()
+		cancelSend()
+		d.Refused(context.WithoutCancel(ctx))
+		refused := answeredError{url: url, status: resp.StatusCode, text: string(text)}
+		if refused.permanent() {
+			return Started{}, permanentError{refused}
+		}
+		return Started{}, refused
+	}
+	if err != nil {
+		// No answer: the DirectApplier may have taken the request. Its describe says.
+		started.Unconfirmed = err
+	}
+	go followReport(follow, cancelSend, ask.Abandoned, d, req, resp, err)
+	return started, nil
+}
+
+// followReport reads the report of one run into the judge to the run's end, and stops early when the
+// worker abandons the attempt. done ends the request's own context once it is read.
+func followReport(ctx context.Context, done context.CancelFunc, abandoned <-chan struct{}, d *judge.Dispatcher,
+	req protocol.Request, resp *http.Response, sendErr error) {
+	defer done()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-abandoned:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	_, _ = d.Follow(ctx, req, resp, sendErr)
+}
+
+// signing is a client that signs every call it sends with key, on top of base's transport and
+// timeout.
+func (w *Direct) signing(key []byte, base *http.Client) *http.Client {
+	return &http.Client{Transport: signingTransport{key: key, next: base.Transport}, Timeout: base.Timeout}
+}
+
+// streaming is a signing client with no timeout of its own: it reads a report for as long as the run
+// lasts, bounded by the request's context.
+func (w *Direct) streaming(key []byte) *http.Client {
+	return &http.Client{Transport: signingTransport{key: key, next: w.http().Transport}}
+}
+
+// signingTransport signs each request it sends over its body.
+type signingTransport struct {
+	key  []byte
+	next http.RoundTripper
+}
+
+func (s signingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	var body []byte
+	if r.Body != nil {
+		read, err := io.ReadAll(r.Body)
+		_ = r.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		body = read
+	}
+	signed := r.Clone(r.Context())
+	signed.Body = io.NopCloser(bytes.NewReader(body))
+	signed.ContentLength = int64(len(body))
+	signed.Header.Set(SignatureHeader, Sign(s.key, body))
+	next := s.next
+	if next == nil {
+		next = http.DefaultTransport
+	}
+	return next.RoundTrip(signed)
+}
+
+// clusterLive reads objects of the cluster the DirectApplier applies to, naming each object's resource
+// from the events the worker has seen of it.
+type clusterLive struct {
+	cluster    dynamic.Interface
+	resourceOf func(ref protocol.ObjectRef) (schema.GroupVersionResource, bool)
+}
+
+func (l clusterLive) LiveVersion(ctx context.Context, ref protocol.ObjectRef) (string, bool, error) {
+	if l.cluster == nil {
+		return "", false, errors.New("no client of the cluster the DirectApplier applies to")
+	}
+	gvr, ok := l.resourceOf(ref)
+	if !ok {
+		return "", false, fmt.Errorf("%s: no event named its resource", ref)
+	}
+	live, err := l.cluster.Resource(gvr).Namespace(ref.Namespace).Get(ctx, ref.Name, metav1.GetOptions{})
+	switch {
+	case err == nil:
+		return live.GetResourceVersion(), true, nil
+	case apierrors.IsNotFound(err):
+		return "", false, nil
+	default:
+		return "", false, err
+	}
 }
 
 // answeredError is an apply request the DirectApplier answered with a refusal.

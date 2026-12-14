@@ -347,6 +347,8 @@ type operation struct {
 // attempt carries out one request and returns its report, with the operation it started when it
 // asked the applier for an apply (the report is then ApplyRequested), or nil when it asked nothing.
 func (d *Dispatcher) attempt(ctx context.Context, req git.ApplyRequest) (git.ApplyResult, *operation) {
+	// A report is read for as long as the run lasts, past this attempt's timeout.
+	follow := ctx
 	timeout := d.AttemptTimeout
 	if req.Applier.Kind == v1alpha3.ApplierKindApplication {
 		timeout += d.OperationWait
@@ -374,9 +376,16 @@ func (d *Dispatcher) attempt(ctx context.Context, req git.ApplyRequest) (git.App
 		err = fmt.Errorf("the applier's cluster %q: %w", req.Applier.Cluster, err)
 		return d.failure(ctx, req, eligible, report(git.ApplyRequestFailed, err), log), nil
 	}
+	if direct, ok := applier.(*Direct); ok && req.Reports != nil {
+		// The objects its report leaves undecided are read there; without a client they stay held.
+		if cluster, err := d.applierClients(ctx, req.Applier.Cluster); err == nil {
+			direct.Cluster = cluster
+		}
+	}
 	started, err := applier.Request(ctx, applierName(req.Applier), Ask{
 		Want: want, Commit: req.Commit, Reason: req.Reason, Token: req.Token, Current: req.Current, Record: req.Record,
 		InControl: func(ctx context.Context) error { return d.claimInControl(ctx, req.Applier.ApplierClaim) },
+		Reports:   req.Reports, Follow: follow, Abandoned: req.Abandoned,
 	})
 	switch {
 	case errors.Is(err, errStale):

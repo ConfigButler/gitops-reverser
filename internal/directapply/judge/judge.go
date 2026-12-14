@@ -147,6 +147,9 @@ type Judge struct {
 	attempt int
 	request string
 	key     []byte
+	// holdAll: the running attempt holds every object the watch delivers a version of, not only
+	// those it began with (BeginAll).
+	holdAll bool
 	out     func(Verdict)
 }
 
@@ -169,6 +172,10 @@ func New(out func(Verdict)) *Judge {
 func (j *Judge) Begin(request string, objects []protocol.ObjectRef, key []byte) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	j.beginLocked(request, objects, key, false)
+}
+
+func (j *Judge) beginLocked(request string, objects []protocol.ObjectRef, key []byte, holdAll bool) {
 	if j.running {
 		j.brokenLocked()
 	}
@@ -177,10 +184,20 @@ func (j *Judge) Begin(request string, objects []protocol.ObjectRef, key []byte) 
 		j.releaseIfDone(k, p)
 	}
 	j.attempt++
-	j.running, j.request, j.key = true, request, key
+	j.running, j.request, j.key, j.holdAll = true, request, key, holdAll
 	for _, ref := range objects {
 		j.hold(keyOfRef(ref), ref)
 	}
+}
+
+// BeginAll starts an attempt as Begin does, for a caller that does not know the objects of the
+// commit's build: every object the watch delivers a version of while the attempt runs is held, until
+// the attempt reports its write or delete, or ends. An edit made meanwhile waits for the attempt; it
+// would wait as long anyway, since nothing is pushed while an apply runs.
+func (j *Judge) BeginAll(request string, key []byte) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.beginLocked(request, nil, key, true)
 }
 
 // hold makes the running attempt hold an object, keeping what an earlier attempt left of it.
@@ -509,8 +526,8 @@ func (j *Judge) Observe(t watch.EventType, obj *unstructured.Unstructured) {
 		}
 		return
 	}
-	if j.running && (deleted || obj.GetDeletionTimestamp() != nil) {
-		// Maybe a prune of the attempt whose plan line has not arrived: held until its delete is
+	if j.running && (j.holdAll || deleted || obj.GetDeletionTimestamp() != nil) {
+		// Maybe a write or a prune of the attempt whose plan line has not arrived: held until it is
 		// reported or the attempt ends.
 		p := j.hold(k, refOf(obj))
 		p.held = append(p.held, held{obj: obj.DeepCopy(), deleted: deleted})

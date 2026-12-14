@@ -371,3 +371,32 @@ func TestJudge_ALostWriteSentAtAnotherVersionThanItsPlanIsJudgedByWhatItSent(t *
 	require.Equal(t, AuthorApplier, v.Author)
 	require.Equal(t, RuleContentMatch, v.Rule)
 }
+
+// A caller that does not know the objects of the commit's build holds every object the watch
+// delivers during the attempt: a write whose event overtakes its plan line is still the applier's,
+// and an edit of an object the attempt never writes is an edit once the attempt ends.
+func TestJudge_AnAttemptThatHoldsEverythingDecidesEachObjectByItsReport(t *testing.T) {
+	other := protocol.ObjectRef{APIVersion: "v1", Kind: "ConfigMap", Namespace: "team", Name: "other"}
+	edited := version("21", "red")
+	edited.SetName("other")
+	r := &recorded{}
+	j := New(r.add)
+	j.BeginAll("run-1", nil)
+	j.Observe(watch.Modified, version("11", "green")) // before its plan line
+	j.Observe(watch.Modified, edited)
+	require.Empty(t, r.verdicts, "both are held while the attempt runs")
+
+	j.Report(planGreen())
+	j.Report(written())
+	v, _ := r.of("11")
+	require.Equal(t, AuthorApplier, v.Author)
+	require.Equal(t, RuleInSet, v.Rule)
+	_, judged := r.of("21")
+	require.False(t, judged, "the attempt has not ended: %s could still be written", other.Name)
+
+	j.Report(end)
+	v, _ = r.of("21")
+	require.Equal(t, AuthorEdit, v.Author)
+	require.Equal(t, RuleNotInSet, v.Rule)
+	require.False(t, j.Holding())
+}

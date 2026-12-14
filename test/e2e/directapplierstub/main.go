@@ -4,7 +4,7 @@
 // (test/e2e/direct_claim_e2e_test.go). It speaks the operator's side of the protocol in
 // internal/directapply/protocol and nothing more: it answers describe with what it applies and its
 // last operation, takes signed apply requests, and ends each one Succeeded at once. It applies
-// nothing.
+// nothing, so the report it answers an apply with is its end alone.
 //
 // Every call must carry the X-Signature a Flux generic-hmac Receiver checks: "sha256=" and the hex
 // HMAC-SHA256 of the body, keyed by SIGNING_KEY. The check is written here on its own, not taken from
@@ -123,7 +123,8 @@ func (s *stub) serveApply(w http.ResponseWriter, r *http.Request) {
 	s.operation = &protocol.Operation{ID: req.ID, Commit: req.Commit, Mode: req.Mode, Phase: protocol.PhaseSucceeded}
 	s.mu.Unlock()
 	record(map[string]string{"event": "accepted", "id": req.ID, "commit": req.Commit, "reason": req.Reason})
-	w.WriteHeader(http.StatusAccepted)
+	w.Header().Set("Content-Type", protocol.ContentType)
+	_ = protocol.NewEventWriter(w).Write(protocol.Event{Event: protocol.EventEnd, Phase: protocol.PhaseSucceeded})
 }
 
 // record writes one JSON line on stdout.

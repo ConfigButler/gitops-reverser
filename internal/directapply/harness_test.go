@@ -169,7 +169,7 @@ func newOperatorSide(t *testing.T, fx *fixture) *operatorSide {
 	o.http = httptest.NewServer(o.server)
 	t.Cleanup(o.http.Close)
 	o.dispatcher = &judge.Dispatcher{
-		URL: o.http.URL, Judge: o.judge, Reader: fx.env.client,
+		URL: o.http.URL, Judge: o.judge, Live: judge.ReaderLive(fx.env.client),
 		RecoverWithin: 20 * time.Second, Poll: 50 * time.Millisecond,
 	}
 	ctx := context.Background()

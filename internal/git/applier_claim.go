@@ -383,6 +383,9 @@ type applierState struct {
 	// the applier claim's reconciler recorded that this worker followed (apply_recovery.go).
 	recovered       bool
 	followedSuspend string
+	// reports is the judge of an applier that reports its writes, nil for any other
+	// (applier_reports.go).
+	reports *reportJudge
 }
 
 // restoreLag sets lag for the converge an attempt gives back, before it is merged: it is only
@@ -966,6 +969,7 @@ func (l *branchWorkerEventLoop) syncAppliers(targets []branchTarget) {
 				l.publishStatusOf(state)
 			}
 			delete(l.appliers, ref)
+			l.releaseReports(state)
 		}
 	}
 	l.publishUnresolved()
@@ -993,6 +997,9 @@ func (l *branchWorkerEventLoop) listApplier(ref ApplierRef, named []branchTarget
 			state.unsettled = fmt.Sprintf("the last apply recorded on its applier claim, of %s, had not "+
 				"succeeded (%s) when this worker started, and what earlier applies left applied is not known",
 				short(recorded.Commit), recorded.Phase)
+		}
+		if reportsWrites(ref.Kind) {
+			state.reports = newReportJudge(l.w.wakeApplier)
 		}
 		l.appliers[ref] = state
 	}
@@ -1119,7 +1126,17 @@ func (l *branchWorkerEventLoop) sendAttempt(state *applierState, tip string, ref
 		Current:       w.currentFor(tip, attempt.lag),
 		Report:        w.reportApplyResult,
 		Abandoned:     abandoned.Done(),
+		Reports:       state.applyReports(),
 	})
+}
+
+// applyReports is what a request to the applier carries for its report: nil for an applier that
+// does not report its writes.
+func (s *applierState) applyReports() *ApplyReports {
+	if s.reports == nil {
+		return nil
+	}
+	return s.reports.reports()
 }
 
 // settleApplyResults reads the reports that came back. A report of an operation still out records

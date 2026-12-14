@@ -51,6 +51,8 @@ type stubApplier struct {
 	applied   []protocol.Request
 	// onApply runs before an apply is answered.
 	onApply func()
+	// report, when set, answers an apply with 200 and these report lines.
+	report []protocol.Event
 }
 
 func (s *stubApplier) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -84,14 +86,27 @@ func (s *stubApplier) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
-		status := s.applyStatus
-		if status == 0 {
-			status = http.StatusAccepted
-		}
-		w.WriteHeader(status)
+		s.answerApply(w)
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+// answerApply answers an apply: with its report when one is set, otherwise with applyStatus alone.
+func (s *stubApplier) answerApply(w http.ResponseWriter) {
+	if s.report != nil && s.applyStatus == 0 {
+		w.Header().Set("Content-Type", protocol.ContentType)
+		ew := protocol.NewEventWriter(w)
+		for _, ev := range s.report {
+			_ = ew.Write(ev)
+		}
+		return
+	}
+	status := s.applyStatus
+	if status == 0 {
+		status = http.StatusAccepted
+	}
+	w.WriteHeader(status)
 }
 
 func (s *stubApplier) set(change func(s *stubApplier)) {

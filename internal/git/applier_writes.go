@@ -98,7 +98,8 @@ func (l *branchWorkerEventLoop) writersOf(event Event) []*applierState {
 	var writers []*applierState
 	for _, ref := range l.sortedAppliers() {
 		state := l.appliers[ref]
-		if state.appliesIn(event.SourceCluster) && state.writers.Wrote(author) {
+		// An applier that reports its writes is not told by audit (applier_reports.go).
+		if state.reports == nil && state.appliesIn(event.SourceCluster) && state.writers.Wrote(author) {
 			writers = append(writers, state)
 		}
 	}
@@ -114,12 +115,25 @@ func (l *branchWorkerEventLoop) judgeAuthor(event Event) bool {
 	if len(l.appliers) == 0 {
 		return false
 	}
-	writers := l.writersOf(event)
+	return l.decideAuthor(event, l.writersOf(event))
+}
+
+// decideAuthor records a live event as the write of writers, or as an edit when there are none, and
+// reports whether it is a write of an applier's.
+func (l *branchWorkerEventLoop) decideAuthor(event Event, writers []*applierState) bool {
 	key := clusterObjectOf(event)
 	if len(writers) == 0 {
 		l.openEdit(key, itypes.NewResourceReference(event.GitTargetName, event.GitTargetNamespace))
 		return false
 	}
+	l.applierWrote(event, writers)
+	return true
+}
+
+// applierWrote records a live event as a write of writers: it is not mirrored, and it asks them for a
+// Repair when it wrote over an edit no apply of theirs holds yet.
+func (l *branchWorkerEventLoop) applierWrote(event Event, writers []*applierState) {
+	key := clusterObjectOf(event)
 	edit, open := l.openEdits[key]
 	seq := edit.seq
 	switch {
@@ -138,7 +152,6 @@ func (l *branchWorkerEventLoop) judgeAuthor(event Event) bool {
 			"commit that holds the edit", "branch", l.w.Branch, "object", event.Identifier.String(),
 			"author", event.UserInfo.Username, "appliers", len(writers))
 	}
-	return true
 }
 
 // openEdit is an edit no apply of a commit that holds it has ended for yet: its number, and the

@@ -1358,6 +1358,7 @@ func (l *branchWorkerEventLoop) handleQueueItem(item WorkItem) {
 //   - Tell the GitTargets that the branch's new commits reached (reportLastCommits).
 //   - Publish the result, moving the handled item's charge to what the loop holds.
 func (l *branchWorkerEventLoop) endWake(released int64) {
+	l.takeVerdicts()
 	l.serviceCommitRequests()
 	l.closeWindowForPushHint()
 	l.advance()
@@ -1588,6 +1589,9 @@ func (l *branchWorkerEventLoop) nameWindow(window *openWindow, event Event) bool
 func (l *branchWorkerEventLoop) mirrors(event *Event) bool {
 	if l.ownedElsewhere(event.GitTargetName, event.GitTargetNamespace, event.Identifier.String(),
 		event.AppliedBy) {
+		return false
+	}
+	if l.holdForReport(*event) {
 		return false
 	}
 	if l.judgeAuthor(*event) {

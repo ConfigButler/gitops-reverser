@@ -93,7 +93,7 @@ func newHarness(t *testing.T, applier *fakeApplier, live ...*unstructured.Unstru
 		builder = builder.WithObjects(obj)
 	}
 	return &harness{t: t, recorded: r, judge: j, dispatcher: &Dispatcher{
-		URL: srv.URL, Judge: j, Reader: builder.Build(), RecoverWithin: 300 * time.Millisecond,
+		URL: srv.URL, Judge: j, Live: ReaderLive(builder.Build()), RecoverWithin: 300 * time.Millisecond,
 		Poll: 20 * time.Millisecond,
 	}}
 }
@@ -290,7 +290,7 @@ func TestDispatcher_AnObjectThatCannotBeReadStaysUndecided(t *testing.T) {
 		}),
 		run: unavailable,
 	})
-	h.dispatcher.Reader = fake.NewClientBuilder().WithInterceptorFuncs(failingGets()).Build()
+	h.dispatcher.Live = ReaderLive(fake.NewClientBuilder().WithInterceptorFuncs(failingGets()).Build())
 	out := h.apply()
 	require.Equal(t, []protocol.ObjectRef{settings}, out.Undecided)
 	require.True(t, h.judge.Holding())
