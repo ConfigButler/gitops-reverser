@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.63.0](https://github.com/ConfigButler/gitops-reverser/compare/v0.62.1...v0.63.0) (2026-12-14)
+
+
+### ⚠ BREAKING CHANGES
+
+* the GitTarget RenderMatchesLive condition and print column are gone; a token refusal shows as GitPathAccepted=False with reason RenderDoesNotMatchLive. git_writes_dropped_total has no render_fidelity_pending or render_fidelity_diverged series. See docs/UPGRADING.md.
+* an applier claim on a source cluster that sends no audit events asks for no apply. The GitTarget reports ApplierClaimReady=False, reason AuditRequired, until the first fact arrives on its KubeProvider's route. Mirroring needs no audit, as before.
+
+### Features
+
+* bind undeclared appliers, and suggest ignore lines in a repository scan ([#550](https://github.com/ConfigButler/gitops-reverser/issues/550)) ([0fee8a9](https://github.com/ConfigButler/gitops-reverser/commit/0fee8a91056022e56a4f555aabed10e942e0d04c))
+* decide who wrote a version by its audit fact, and hold pushes while an apply runs ([#554](https://github.com/ConfigButler/gitops-reverser/issues/554)) ([b9e9c2e](https://github.com/ConfigButler/gitops-reverser/commit/b9e9c2ec59f8a6e8157f5ca5e99ab310e362e61a))
+* drop the render-fidelity gate; a write over a ${...} token is a GitPathAccepted refusal ([#556](https://github.com/ConfigButler/gitops-reverser/issues/556)) ([e2defeb](https://github.com/ConfigButler/gitops-reverser/commit/e2defeb4c897057e196090419cae6d4bed63ac7b))
+
+
+### Bug Fixes
+
+* **apply-window:** tell who wrote a version from the version before it, and measure applies ([#553](https://github.com/ConfigButler/gitops-reverser/issues/553)) ([4e18de2](https://github.com/ConfigButler/gitops-reverser/commit/4e18de21827e0274cb524f35f6781331a8a68f43))
+
 ## [0.62.1](https://github.com/ConfigButler/gitops-reverser/compare/v0.62.0...v0.62.1) (2026-12-10)
 
 
