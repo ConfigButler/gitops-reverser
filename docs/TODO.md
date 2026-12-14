@@ -24,46 +24,9 @@ green in CI on PR #476.
   open edits an apply has not closed yet (`openEdits`). "Git took the push,
   then the process died" is made safe by writing a push intent {old, new, request→SHA} before every
   `PushAtomic` and comparing it with the remote tip on restart: commits carry no trailers, and SHAs
-  are not reproducible. Two restore traps: the startup cold replay (no Redis) closes any restored
-  window (`resync_flush.go`), and `finalizeWindow` drops a window while render fidelity is Unknown,
-  which it is after a restart. The worker state root `/tmp` is an `emptyDir` a new pod loses.
+  are not reproducible. A restore trap: the startup cold replay (no Redis) closes any restored
+  window (`resync_flush.go`). The worker state root `/tmp` is an `emptyDir` a new pod loses.
   [branch-worker-event-model.md](design/branch-worker-event-model.md#saves-lose-execution-identity-across-a-restart).
-- [ ] **Investigate dropping the render-fidelity gate and its hold, keeping the per-write token
-  check.** What protects a `${...}` token runs on every write: `projectThroughKustomize`
-  (`internal/git/plan_flush.go`) compares each rendered token with the live object and refuses a write
-  that would replace it, and with the dependency graph on the write path it reads the claim's applier
-  (`substitution_fence.go`): a Flux `postBuild.substitute` value is predicted, and the token stays in
-  Git. The per-`GitTarget` gate on top of that check (`internal/watch/render_fidelity_gate.go`,
-  `internal/git/render_fidelity_gate.go`, `render_fidelity_hold.go`, `render_fidelity_drops.go`, about
-  2,400 lines with tests) looks like it no longer pays for itself:
-  - It blocks more than the danger. One diverged token turns the whole target `False` and drops every
-    live write of the folder, objects with no token included, until a complete fresh measurement; only
-    a recheck reopens it (the entry below).
-  - It costs at every start. Each collection is `Unknown` until its replay reports clean, so every live
-    edit of the folder is held, for up to 10 minutes, then dropped and snapshotted again as the operator.
-  - The hold is where the bugs are. Holding, releasing in order, superseding by a snapshot, giving up,
-    and a `Repair` that waits for the release (`repairOnRelease`) exist only because the gate closes
-    writes. #554's reviews lost edits there three times: a snapshot listed after an apply superseded the
-    edit the apply wrote over; the edit kept past that snapshot was put in a window the recovering gate
-    then refused; and it was committed over a later edit only the snapshot held.
-  - It measures what can now be read. The gate infers context from outside the folder by its effect on a
-    replay; the applier claim reads the cause, the `Kustomization` or `Application`, and the graph
-    already turns it into a prediction. A folder no applier applies has nobody substituting into it, and
-    an undeclared applier is declined scope.
-
-  To settle: every write path runs the per-write check (live, resync, generator, atomic); what
-  `RenderMatchesLive` reports without the gate (the last refusal, per object); that nothing else leans
-  on the startup hold; and that the
-  [render-fidelity scenarios](design/support-boundary/render-fidelity-scenarios.md) and the Flux
-  `postBuild` e2e pass with the gate removed. If the gate goes, the entry below goes with it.
-- [ ] **Reopen the render-fidelity gate after a Git repair, automatically.** Today a target on
-  `RenderMatchesLive=False` clears only on an explicit recheck (the
-  `reconcile.configbutler.ai/requestedAt` annotation, which restarts every scope; the render
-  fidelity e2e spec proves it recovers a repaired folder), a re-declaration or a restart. Doing it on
-  an incoming Git revision is more than calling `Invalidate` and `RequestRecheckForGitTarget` from a
-  new place: it first needs the retained-intent ordering barrier, so the source refresh cannot
-  discard or race an open commit window or pending live edits
-  ([render-fidelity.md](design/support-boundary/render-fidelity.md) §6b).
 - [ ] **Watch the held applier**, so a switch-on or a `flux resume` is undone at once instead of
   within the one-minute `heldClaimSteadyInterval`. Also makes `apply_claimed_resource_reconciled_total`
   (ask #31) count at the moment of the resume.
@@ -71,8 +34,7 @@ green in CI on PR #476.
 - [ ] **F3: a Flux fetch is made before the hold is checked**, so a `Kustomization` resumed by hand
   applies the fetched artifact at once (`internal/applier/flux.go`, `Request`).
 - [ ] **F-h: small leaks and races.** The 5-minute hold can restart; the `Initial` flag races
-  settlement; `snapshotHeldSince`, `applierState.named` and dropped collections in
-  `settledSnapshots` leak.
+  settlement; `snapshotHeldSince` and `applierState.named` leak.
 - [ ] **Check Argo CD sync windows in `Configured`.** The guide says a sync window must not block
   GitOps Reverser's syncs; nothing checks it.
 - [ ] **Refuse or flag overrides that are not in Git** (Argo `spec.source.kustomize`; Flux
@@ -146,8 +108,8 @@ green in CI on PR #476.
 - [ ] **Release attribution per object, not per watch (head-of-line).** One slow lookup delays
   every later event on its stream. Before relying on per-object order, check three places: the
   watch cursor may advance only to the oldest unreleased event; the `producerGate` handoff on
-  retire and replace, and the snapshot-before-live boundary; and the apply window, which classifies
-  an edit by when it reaches the worker.
+  retire and replace, the snapshot-before-live boundary, and the open edits, whose order the
+  applier's write over an edit is judged by.
   [The ordering spec](spec/watch-event-ordering-and-attribution-grace.md#preserve-ordered-release-if-attribution-becomes-concurrent).
 - [ ] Two doc sentences: no condition detects an API server's 30s default
   `--audit-webhook-batch-max-wait` (say so in the `KubeProvider` docs), and a relist after a watch
@@ -162,13 +124,10 @@ green in CI on PR #476.
   layouts it proves. It is rebuilt whenever its revision changes, every local commit included; a
   review measured a rebuild at about 3.5 ms and 3.9 MB allocated for 100 small manifests, and 33 ms
   and 37 MB for 1,000 (allocation, not retained heap), against 19 µs for a reuse. The retained-byte
-  budget does not charge the indexes, the accepted versions or the withheld-field records, so a full
-  budget does not bound the worker's memory.
+  budget does not charge the indexes, so a full budget does not bound the worker's memory.
 - [ ] What the window reference model (`internal/git/window_model_test.go`) does not cover: a resync
   waiting for its retry whose fetch finds a push from outside and discards it (the model makes no
-  push from outside while a resync waits); objects of more than one field, so a withheld apply's
-  record is only ever one value; an applier write after its apply window's grace (the window runs on
-  the wall clock, so the model sends each late write inside it). Two guards no input reaches are pinned by unit
+  push from outside while a resync waits). Two guards no input reaches are pinned by unit
   tests instead: the outage ending when its writes settle with no push, and an attach that closes a
   later window in the same pass.
 - [ ] **Parent observation, step 1**: keep parent availability and its timestamp after the write
@@ -213,10 +172,6 @@ green in CI on PR #476.
   has no production observer, so nothing sweeps the manifests of an uninstalled CRD, and since #419
   the operator asks Flux or Argo CD to apply that folder. Its consumer is the `stop` classification
   in [target-watch-plan.md](design/target-watch-plan.md), "What a collection leaving means".
-- [ ] Pin with a test that an unforced retention pass keeps a scope's revision, so only
-  `Invalidate` re-issues one (`internal/git/render_fidelity_gate.go`), and close the retention
-  revision-mismatch question in
-  [watch-plane-status-convergence-failures.md](design/watch-plane-status-convergence-failures.md) §3.
 - [ ] Filter more cluster-generated noise beyond `kube-root-ca.crt` (always left out, no opt-in:
   `internal/watch/cluster_generated.go`), such as OpenShift's `openshift-service-ca.crt`, once
   measured on such a cluster.
@@ -277,8 +232,8 @@ green in CI on PR #476.
   `BeforeEach` is not enough: Ginkgo runs top-level containers in random order, so a spec that sets
   none would inherit whichever container ran before it, and a `BeforeAll` runs before its own
   container's `BeforeEach`. Needs a full e2e run to verify.
-- [ ] e2e for the commit-window stack: E5 extended to the withheld-field carry; a restart of a
-  source cluster's controller with a save in flight. (Two and
+- [ ] e2e for the commit-window stack: a restart of a source cluster's controller with a save in
+  flight. (Two and
   three authors at once and a `path_conflict` are covered since #478.)
 - [ ] e2e Test A: a delete missed while the controller is scaled to 0; then Tests B and C.
   [e2e-coverage-gaps-and-improvements-plan.md](design/e2e-coverage-gaps-and-improvements-plan.md).

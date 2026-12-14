@@ -11,7 +11,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/ConfigButler/gitops-reverser/internal/git"
-	"github.com/ConfigButler/gitops-reverser/internal/git/manifestedit"
 	"github.com/ConfigButler/gitops-reverser/internal/types"
 )
 
@@ -46,14 +45,6 @@ var _ = Describe("GitTargetEventStream", func() {
 		Expect(mockWorker.events[0].GitTargetNamespace).To(Equal(gitTargetNS))
 	})
 
-	It("forwards a field-patch event that carries no object", func() {
-		Expect(stream.OnWatchEvent(createTestFieldPatchEvent(3))).To(Succeed())
-
-		Expect(mockWorker.events).To(HaveLen(1))
-		Expect(mockWorker.events[0].IsFieldPatch()).To(BeTrue())
-		Expect(mockWorker.events[0].Object).To(BeNil())
-	})
-
 	It("forwards a DELETE event even when it carries no object payload", func() {
 		ev := createTestEvent("pod", "gone", "DELETE")
 		ev.Object = nil
@@ -62,7 +53,7 @@ var _ = Describe("GitTargetEventStream", func() {
 		Expect(mockWorker.events).To(HaveLen(1))
 	})
 
-	It("drops a non-delete, non-field-patch event with no object payload", func() {
+	It("drops a non-delete event with no object payload", func() {
 		ev := createTestEvent("pod", "empty", "UPDATE")
 		ev.Object = nil
 		Expect(stream.OnWatchEvent(ev)).To(Succeed())
@@ -71,9 +62,9 @@ var _ = Describe("GitTargetEventStream", func() {
 	})
 
 	It("forwards each call without deduplication (RV order + writer no-op detection own that now)", func() {
-		Expect(stream.OnWatchEvent(createTestFieldPatchEvent(3))).To(Succeed())
+		Expect(stream.OnWatchEvent(createTestEvent("pod", "test-pod", "UPDATE"))).To(Succeed())
 		// identical redelivery is forwarded too
-		Expect(stream.OnWatchEvent(createTestFieldPatchEvent(3))).To(Succeed())
+		Expect(stream.OnWatchEvent(createTestEvent("pod", "test-pod", "UPDATE"))).To(Succeed())
 
 		Expect(mockWorker.events).To(HaveLen(2))
 	})
@@ -137,31 +128,6 @@ func createTestEvent(resourceType, name, operation string) git.Event {
 		Object:     obj,
 		Identifier: identifier,
 		Operation:  operation,
-		UserInfo:   git.UserInfo{Username: "test-user", UID: "test-uid"},
-		Path:       "test-folder",
-	}
-}
-
-// createTestFieldPatchEvent builds a deployments/scale-shaped field-patch event:
-// no Object, just a spec.replicas assignment against a parent Deployment identity.
-func createTestFieldPatchEvent(replicas int64) git.Event {
-	identifier := types.ResourceIdentifier{
-		Group:     "apps",
-		Version:   "v1",
-		Resource:  "deployments",
-		Name:      "web",
-		Namespace: "default",
-	}
-
-	return git.Event{
-		FieldPatch: &git.FieldPatch{
-			Assignments: []manifestedit.FieldAssignment{
-				{Path: []string{"spec", "replicas"}, Value: replicas},
-			},
-			Source: "deployments/scale",
-		},
-		Identifier: identifier,
-		Operation:  "UPDATE",
 		UserInfo:   git.UserInfo{Username: "test-user", UID: "test-uid"},
 		Path:       "test-folder",
 	}

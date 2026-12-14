@@ -15,10 +15,10 @@ import (
 // in Git.
 //
 // The race, found by the Argo CD timing spec in CI: GitOps Reverser asked the applier to apply push
-// A, the applier's own write to the object came back through the watch inside the apply window,
+// A, the applier's own write to the object came back through the watch while the apply ran,
 // and it was mirrored as a pending write. Push B landed before that write was committed. The write
 // was rebuilt on B and said A's value, so the commit it made reverted B, and the applier was then
-// asked to apply the revert. The applier's own write in its apply window is not mirrored any more,
+// asked to apply the revert. The applier's own write is not mirrored any more (its audit fact names it),
 // and a write that changes nothing is no action (F1 and F2 of docs/design/applier-echoes.md).
 //
 // Each round pushes B the moment A is live, which is when A's echo is still pending. Several

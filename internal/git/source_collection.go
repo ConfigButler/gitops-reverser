@@ -3,6 +3,8 @@
 package git
 
 import (
+	"errors"
+
 	"github.com/ConfigButler/gitops-reverser/internal/types"
 )
 
@@ -68,4 +70,27 @@ func sourceCollectionForEvents(events []Event) types.CollectionKey {
 		}
 	}
 	return first
+}
+
+// eventRefusedError is what a write plan met applying one event, with the collection the event came
+// from. A refusal of a window that mixes collections is reported for the collection of the event that
+// was refused (settleFailedChange), so a clean snapshot of that collection clears it, as it clears the
+// refusal of a window of one collection. It unwraps to the error, refusal or not.
+type eventRefusedError struct {
+	err        error
+	collection types.CollectionKey
+}
+
+func (e *eventRefusedError) Error() string { return e.err.Error() }
+
+func (e *eventRefusedError) Unwrap() error { return e.err }
+
+// refusedEventCollection is the collection of the event a write plan was applying when it failed, or
+// the zero collection when the error names none.
+func refusedEventCollection(err error) types.CollectionKey {
+	var refused *eventRefusedError
+	if errors.As(err, &refused) {
+		return refused.collection
+	}
+	return types.CollectionKey{}
 }

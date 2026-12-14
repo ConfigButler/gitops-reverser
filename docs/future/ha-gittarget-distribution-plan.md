@@ -162,7 +162,7 @@ source metadata records provenance.
 
 Retain the inputs, decisions, and results needed to reconstruct the workflow:
 
-- Resource observations: sanitized object or field patch, resource UID and delete identity,
+- Resource observations: sanitized object, resource UID and delete identity,
   source cluster incarnation, GVR and namespace scope, `resourceVersion`, target UID, path,
   operation, and resolved attribution.
 - Snapshots: snapshot ID, start marker, members, completion marker, collection, and resource

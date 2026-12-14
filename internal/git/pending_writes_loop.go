@@ -395,12 +395,6 @@ func (l *branchWorkerEventLoop) settleResyncApplied(i int) {
 	// because a ConfigMap resync succeeding is no evidence about a Deployment that is still refused.
 	l.refusalRecovered(
 		itypes.NewResourceReference(req.GitTargetName, req.GitTargetNamespace), req.refusalCollection())
-	// Recorded here, on the loop and before the caller hears anything, rather than only by the
-	// caller once it has the answer: the next item off the queue may be a live event, and it must
-	// meet the gate this resync produced. See recordReplayClean.
-	l.recordReplayClean(req)
-	// Its snapshot holds what the live events of its collection held before it did.
-	l.supersedeHeld(req)
 	l.w.Log.Info("Resync request applied",
 		"committed", committed,
 		"created", stats.Created,
@@ -474,6 +468,9 @@ func (l *branchWorkerEventLoop) settleDropped(pendingWrite PendingWrite, err err
 func (l *branchWorkerEventLoop) settleFailedChange(pendingWrite PendingWrite, err error) {
 	name, namespace := pendingWrite.windowTarget()
 	collection := sourceCollectionForEvents(pendingWrite.Events)
+	if collection == (itypes.CollectionKey{}) {
+		collection = refusedEventCollection(err)
+	}
 	var violation *planViolationError
 	if errors.As(err, &violation) {
 		l.fallBackToSingleWindow(pendingWrite, violation)

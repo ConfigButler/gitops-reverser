@@ -66,7 +66,7 @@ func TestTargetWatchKeys_NamedAndClusterWideScopesStayDistinctStreams(t *testing
 }
 
 // Two served versions of one resource, selected under the same scope, are ONE collection: one sweep
-// boundary, one render-fidelity scope, one coalescing key. Streaming both would put two
+// boundary, one retention record, one coalescing key. Streaming both would put two
 // snapshots on that boundary, each sweeping the documents the other gathered.
 func TestTargetWatchStreams_OneStreamPerCollectionAcrossServedVersions(t *testing.T) {
 	v1beta1 := schema.GroupVersionResource{Group: "apps", Version: "v1beta1", Resource: "deployments"}
@@ -159,7 +159,7 @@ func TestReplaceGitTargetWatches_ReusesUnchangedSetAndRestartsOnSpecChange(t *te
 	restarted := receiveOpenedWatch(t, opened)
 	assert.Equal(t, "apps", restarted.namespace)
 	assert.True(t, *restarted.opts.SendInitialEvents,
-		"a target-watch replacement must replay the existing scope for its new fidelity epoch")
+		"a target-watch replacement must replay the existing scope for its new stream revision")
 	assert.Empty(t, restarted.opts.ResourceVersion,
 		"the first session of a replacement must not resume an old epoch from a durable cursor")
 }

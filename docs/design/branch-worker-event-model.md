@@ -439,7 +439,7 @@ The current worker has six timer sources:
 | Retry | Retry a failed publication on its backoff, or probe for a missing parent |
 | Attach timeout | Settle a save still waiting for an eligible window |
 | Refusal action | Recheck consent before a coalesced Refusal request is due |
-| Applier | Send an apply attempt once its backoff or the initial-snapshot barrier allows, close an apply window after its grace, and ask again for a snapshot held off for its limit |
+| Applier | Send an apply attempt once its backoff or the initial-snapshot barrier allows, end the hold once every apply asked for ended or after 5 minutes, and ask again for a snapshot held off for its limit |
 
 The retry schedule has its own timer; the push timer is only the success cooldown. Parent
 recovery has no timer of its own since #413: while recovery is open, the retry deadline is

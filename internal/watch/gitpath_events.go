@@ -44,7 +44,7 @@ func (m *Manager) enqueueGitTargetReconcile(gitDest types.ResourceReference) {
 	case ch <- evt:
 	default:
 		// A DROP here is load-bearing, and it was silent. This channel carries only the rare
-		// events (acceptance, render fidelity, retention) after 14eeef46 moved the high-volume
+		// events (acceptance, snapshots, retention) after 14eeef46 moved the high-volume
 		// stream transitions off it, so a full buffer is not routine -- and the consequence is
 		// that a GitTarget whose data plane just converged is never told to republish, leaving a
 		// stale condition standing until its periodic requeue, which for a CONVERGED target is
@@ -85,7 +85,7 @@ func (m *Manager) StreamStateEvents() <-chan event.GenericEvent {
 // notified through GitPathEvents.
 //
 // Keeping the two channels apart is the point, because every send here is best-effort and a full
-// buffer is a DROP. GitPathEvents carries acceptance, render-fidelity and retention transitions,
+// buffer is a DROP. GitPathEvents carries acceptance, snapshot, plan and retention transitions,
 // and losing one of those costs up to RequeueSteadyInterval — five minutes of status describing a
 // sweep that already happened. Stream transitions are higher-volume (every collection, on every plan
 // change, plus a flap per distinct error message) and losing one costs at most

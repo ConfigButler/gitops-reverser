@@ -97,7 +97,7 @@ func outcomes(steps []Progress) []git.ApplyOutcome {
 
 // TestFluxProbe_AnApplyIsNotFinishedWhenItWasAttempted is the third review's first finding:
 // kustomize-controller writes lastAttemptedRevision before it builds, so reading it as "finished"
-// closed the apply window while the apply still ran. Now the operation runs until the reconcile
+// ended the apply while it still ran. Now the operation runs until the reconcile
 // that read the resume's token ended, and completes once the suspend after it is handled.
 func TestFluxProbe_AnApplyIsNotFinishedWhenItWasAttempted(t *testing.T) {
 	sim := simCluster(t, "main@sha1:"+olderCommit, true)

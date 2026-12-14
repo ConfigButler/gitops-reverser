@@ -21,11 +21,11 @@ const (
 	renderFidelityTimeout     = 120 * time.Second
 )
 
-// This is the real external-render-context proof for RenderMatchesLive. Flux postBuild resolves
-// ${REGION} in the live Deployment, while gitops-reverser's local Kustomize render must retain the
-// source token. The target therefore stalls and must not write either the expansion or a later,
-// unrelated live change back to Git. It intentionally does not claim remote-Git repair works: the
-// revision detector needed to start that fresh epoch is not implemented yet.
+// This is the real external-render-context proof for the per-write token check. Flux postBuild
+// resolves ${REGION} in the live Deployment, while gitops-reverser's local Kustomize render must
+// retain the source token. Every write of the Deployment is refused, so the target stalls on
+// GitPathAccepted=False and writes neither the expansion nor a later live change of the same
+// object back to Git.
 var _ = Describe("Manager Render Fidelity", Label("manager", "render-fidelity", "flux"), Ordered, func() {
 	var run renderFidelityRun
 
@@ -73,7 +73,7 @@ var _ = Describe("Manager Render Fidelity", Label("manager", "render-fidelity", 
 		By("reporting the render-vs-live divergence as a stalled target")
 		verifyResourceCondition(
 			"gittarget", run.targetName, run.testNs,
-			"RenderMatchesLive", "False", "RenderDoesNotMatchLive", "${REGION}", "150s",
+			"GitPathAccepted", "False", "RenderDoesNotMatchLive", "${REGION}", "150s",
 		)
 		verifyResourceCondition(
 			"gittarget", run.targetName, run.testNs,
@@ -88,7 +88,7 @@ var _ = Describe("Manager Render Fidelity", Label("manager", "render-fidelity", 
 		By("preserving the unresolved token and creating no reverse-GitOps commit")
 		run.consistentlyExpectSourceForm(seedHead)
 
-		By("rejecting a later live edit while the gate remains closed")
+		By("refusing a later live edit of the same object")
 		_, err := kubectlRunInNamespace(
 			run.testNs,
 			"patch",
@@ -101,23 +101,23 @@ var _ = Describe("Manager Render Fidelity", Label("manager", "render-fidelity", 
 		run.consistentlyExpectSourceForm(seedHead)
 		verifyResourceCondition(
 			"gittarget", run.targetName, run.testNs,
-			"RenderMatchesLive", "False", "RenderDoesNotMatchLive", "${REGION}",
+			"GitPathAccepted", "False", "RenderDoesNotMatchLive", "${REGION}",
 		)
 
 		By("recovering once the folder is repaired in Git and a recheck is requested")
 		// The documented way out (docs/configuration.md): fix the folder, then annotate the
-		// GitTarget. The recheck re-anchors every stream, so every scope is measured afresh against
-		// the repaired folder, which is the only thing that clears a divergence.
+		// GitTarget. The recheck re-anchors every stream, and the Deployments' snapshot, written
+		// against the repaired folder, is what clears the refusal.
 		run.repairSourceForm()
 		_, err = kubectlRunInNamespace(run.testNs, "annotate", "gittarget", run.targetName,
 			"reconcile.configbutler.ai/requestedAt="+time.Now().UTC().Format(time.RFC3339Nano), "--overwrite")
 		Expect(err).NotTo(HaveOccurred(), "failed to request a recheck of the GitTarget")
 		verifyResourceCondition(
 			"gittarget", run.targetName, run.testNs,
-			"RenderMatchesLive", "True", "Succeeded", "", "150s",
+			"GitPathAccepted", "True", "Succeeded", "", "150s",
 		)
 
-		By("mirroring the live state the closed gate kept out, and a later edit")
+		By("mirroring the live state the refusals kept out, and a later edit")
 		Eventually(func(g Gomega) {
 			pullLatestRepoState(g, run.repo.CheckoutDir)
 			content := readRepoFile(g, filepath.Join(run.repo.CheckoutDir, renderFidelityGitPath, "deployment.yaml"))

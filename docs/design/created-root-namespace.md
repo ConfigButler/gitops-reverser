@@ -36,7 +36,7 @@ Three facts, because the first draft of this argument got them wrong:
   CD's `Application.spec.destination.namespace` each apply over the built output, so a
   namespace-less folder lands wherever the installer says.
 - **Nothing in kustomize, Flux or Argo refused the namespace-less root.** What refused it was *our*
-  render-fidelity gate, comparing a rendered object with no namespace against a live object in
+  render-fidelity check, comparing a rendered object with no namespace against a live object in
   `shop`. That is discussed under [the fidelity rule](#the-fidelity-rule-that-goes-with-it).
 
 ## The options

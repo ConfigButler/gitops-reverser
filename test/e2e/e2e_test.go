@@ -302,7 +302,7 @@ func gitTargetConditionDetail(obj unstructured.Unstructured, ns string) string {
 			continue
 		}
 		switch condMap["type"] {
-		case "Ready", "RenderMatchesLive", "StreamsRunning", "GitPathAccepted":
+		case "Ready", "StreamsRunning", "GitPathAccepted":
 			parts = append(parts, fmt.Sprintf("%v=%v(%v: %v)",
 				condMap["type"], condMap["status"], condMap["reason"], condMap["message"]))
 		}

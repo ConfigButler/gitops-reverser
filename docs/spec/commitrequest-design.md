@@ -264,26 +264,26 @@ remote" says what happened.
 
 ### When the target may not be written
 
-Two gates stop a GitTarget being written at all: `spec.suspend`, and a render-fidelity check that
-has not passed. One branch worker serves every GitTarget on its branch, and each gate applies per
-GitTarget, so a sibling target's save is unaffected. A third condition, an unreachable remote, is
-not a gate but a retry:
+A suspended GitTarget is not written. One branch worker serves every GitTarget on its branch, and
+suspension applies per GitTarget, so a sibling target's save is unaffected. Two other conditions
+are not gates: edits of a namespace the GitTarget's WatchRules stopped watching while they waited
+are left out, and an unreachable remote is a retry:
 
-| Path | Suspended | Render fidelity not established | Remote unreachable (commit or push) |
+| Path | Suspended | Edits of a namespace no longer watched | Remote unreachable (commit or push) |
 |---|---|---|---|
-| Live window, no request | The window still scans, writes nothing | Writes dropped on arrival, and the window dropped at close; the next resync re-derives them | The decided write is kept and published by a later push |
-| Window a request is attached to | The request fails; the window still scans | The request fails | The request stays `WaitingForPush` |
-| Request no window reached, `Resolve` or `CommitEmpty` | The request fails; no empty commit | The request fails; no empty commit | `CommitEmpty`: the record is kept, `WaitingForPush` |
-| A gate closes after the request's window closed | The write is pushed and the request resolves with it | Same | Same, once a push lands |
+| Live window, no request | The window still scans, writes nothing | Left out; the window is dropped when nothing else is left | The decided write is kept and published by a later push |
+| Window a request is attached to | The request fails; the window still scans | The rest commits, and the request fails | The request stays `WaitingForPush` |
+| Request no window reached, `Resolve` or `CommitEmpty` | The request fails; no empty commit | Not reached | `CommitEmpty`: the record is kept, `WaitingForPush` |
+| The target is suspended after the request's window closed | The write is pushed and the request resolves with it | Not reached | Same, once a push lands |
 
-A request fails with `FinalizeFailed` and the gate as its message, under either
-`whenNothingToCommit`: `NoWindow` would say the save saw no writes, and a target that drops or
-suppresses its writes cannot say that. `WindowMismatch` is the exception, because another author's
-window refused that request and its reason says so.
+A request fails with `FinalizeFailed` and the cause as its message, under either
+`whenNothingToCommit`: `NoWindow` would say the save saw no writes, and a target that suppresses
+its writes cannot say that. `WindowMismatch` is the exception, because another author's window
+refused that request and its reason says so.
 
-The gates are read when the window closes, which is when the write is decided and normally when it
-is committed. A write decided before a gate closed is pushed rather than kept back, because a write
-that never left the worker would surface later, out of order.
+Suspension is read when the window closes, which is when the write is decided and normally when it
+is committed. A write decided before the target was suspended is pushed rather than kept back,
+because a write that never left the worker would surface later, out of order.
 
 A decided write is kept when the remote cannot be reached, whether that happens at its commit (a
 rebuild of the checkout that needs a fetch) or at its push. The worker retries on its own schedule

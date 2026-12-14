@@ -310,7 +310,7 @@ func TestApplier_AStaleAttemptIsDecidedAgainWithoutBackoff(t *testing.T) {
 }
 
 // TestDecisionHolds_OnlyAtTheTip: the check the requester makes before it patches. Only a moved tip
-// makes a decision stale: an edit is published before the send, or recorded in the apply window.
+// makes a decision stale: an edit is published before the send, or stays open until an apply holds it.
 func TestDecisionHolds_OnlyAtTheTip(t *testing.T) {
 	w := newMetricsTestWorker()
 	w.inbox.observe(RemoteObservation{Commit: "aaa", By: ObservedByPush})

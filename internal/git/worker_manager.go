@@ -149,10 +149,6 @@ type WorkerManager struct {
 	// and in tests that do not assert on GitPathAccepted.
 	scanAcceptance ScanAcceptanceReporter
 
-	// renderFidelityGate is shared by every worker and the watch manager. It is created with the
-	// manager so a target's state survives workers being recreated for the same branch.
-	renderFidelityGate *RenderFidelityGate
-
 	// remotes is what each branch was last PROVED to be at, keyed by branch and guarded by mu.
 	//
 	// It lives here rather than on the worker because it has to survive one: a worker replaced
@@ -247,7 +243,6 @@ func NewWorkerManager(
 		commitRequests:       &commitRequestOwners{},
 		remotes:              make(map[BranchKey]RemoteObservation),
 		replacements:         make(map[BranchKey]struct{}),
-		renderFidelityGate:   NewRenderFidelityGate(),
 		publicationEvents:    make(chan event.GenericEvent, publicationEventBuffer),
 		gitBranchEvents:      make(chan event.GenericEvent, publicationEventBuffer),
 		commitRequestChanges: make(chan CommitRequestChange, commitRequestChangeBuffer),
@@ -265,14 +260,6 @@ func (m *WorkerManager) Claims() *BranchClaims {
 		}
 	})
 	return m.claims
-}
-
-// RenderFidelityGate returns the manager-wide target gate used by branch workers. The gate is
-// safe for concurrent watch and worker access.
-func (m *WorkerManager) RenderFidelityGate() *RenderFidelityGate {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.renderFidelityGate
 }
 
 // SetMapper injects the GVK->GVR resolver used by every worker's store scan. It is
@@ -615,7 +602,6 @@ func (m *WorkerManager) startWorkerLocked(key BranchKey, req WorkerRequest, gitB
 	worker.replacementPending = func() bool { return m.ReplacementPending(key) }
 	worker.applierAdmitted = m.applierAdmitted
 	worker.auditForApplying = m.auditForApplying
-	worker.renderFidelityGate = m.renderFidelityGate
 	worker.crOwners = m.commitRequests
 
 	if err := worker.Start(m.ctx); err != nil {

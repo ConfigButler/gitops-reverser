@@ -132,9 +132,7 @@ func (l *branchWorkerEventLoop) judgeAuthor(event Event) bool {
 			"author", event.UserInfo.Username)
 	default:
 		for _, state := range writers {
-			if !l.repairOnRelease(state.ref, event) {
-				state.repair = true
-			}
+			state.repair = true
 		}
 		l.w.Log.Info("The applier wrote over an edit that no apply it made holds yet; asking it to apply the "+
 			"commit that holds the edit", "branch", l.w.Branch, "object", event.Identifier.String(),
@@ -177,10 +175,10 @@ func (l *branchWorkerEventLoop) openEdit(key clusterObject, target itypes.Resour
 }
 
 // editsHeldBy is the open edits an attempt for state, sent for the tip just pushed, holds: those of the
-// folders it applies that no longer wait in a commit window, the render-fidelity hold or a pending
-// write. Every other one was pushed, so the tip holds it. An edit of another applier's folder is not
-// held, whatever the tip holds: only an apply of the applier that writes the object closes it, and
-// that applier's late write over it is still repaired.
+// folders it applies that no longer wait in a commit window or a pending write. Every other one was
+// pushed, so the tip holds it. An edit of another applier's folder is not held, whatever the tip
+// holds: only an apply of the applier that writes the object closes it, and that applier's late
+// write over it is still repaired.
 func (l *branchWorkerEventLoop) editsHeldBy(state *applierState) map[clusterObject]uint64 {
 	if len(l.openEdits) == 0 {
 		return nil
@@ -189,11 +187,6 @@ func (l *branchWorkerEventLoop) editsHeldBy(state *applierState) map[clusterObje
 	for _, window := range l.windows.all() {
 		for _, event := range window.orderedEvents() {
 			unpublished[clusterObjectOf(event)] = true
-		}
-	}
-	for _, held := range l.held {
-		for _, h := range held.events {
-			unpublished[clusterObjectOf(h.event)] = true
 		}
 	}
 	for i := range l.pendingWrites {

@@ -94,8 +94,8 @@ output.
 > `diverges(render, live)` := the **render** carries a `${...}` token at a field where the
 > live object holds a **different** value.
 
-On a divergence we refuse the write (nothing is committed) and raise the independent
-`RenderMatchesLive=False` condition. We do **not** claim *what* caused it ("substituted"
+On a divergence we refuse the write (nothing is committed) and raise
+`GitPathAccepted=False`. We do **not** claim *what* caused it ("substituted"
 would be a guess); we claim only the fact we can stand behind — *our render did not produce
 this value* — under the reason `RenderDoesNotMatchLive`.
 

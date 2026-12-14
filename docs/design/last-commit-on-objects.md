@@ -117,7 +117,7 @@ A spike in a repository of its own, for Flux and plain manifests only. It should
 - Whether Flux leaves the annotation alone on its next apply. Server-side apply should, since the field
   has another owner.
 - Whether it runs safely beside GitOps Reverser. After a watch gap, the stamp can be the object's newest
-  write, so author attribution and the apply window would see the stamper instead of the person or the
+  write, so author attribution would see the stamper instead of the person or the
   applier. That needs a test here before we recommend the pair.
 - What rendering backward costs on a real kustomize repository, before promising kustomize at all.
 

@@ -1155,7 +1155,7 @@ func TestDispatcher_AnApplicationsSyncIsFollowedToItsOutcome(t *testing.T) {
 
 // TestDispatcher_AnUnansweredApplicationUpdateIsFollowed is review 5's first finding, end to end:
 // an update the API server made but whose answer timed out is no RequestFailed (which would have
-// the worker withdraw its record and close the apply window while Argo CD syncs). It is reported
+// the worker withdraw its record and end the apply while Argo CD syncs). It is reported
 // Requested, and followed until the sync completes. One that was never made is Failed once a write
 // moved the Application on from the version it was made from, so the worker asks again.
 func TestDispatcher_AnUnansweredApplicationUpdateIsFollowed(t *testing.T) {

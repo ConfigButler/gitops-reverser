@@ -246,10 +246,8 @@ var (
 	// trace was a log line (or, for a refusal, a GitTarget condition nobody is alerting on).
 	GitCommitFailuresTotal metric.Int64Counter
 	// GitWritesDroppedTotal counts the live events a branch worker dropped, labelled by {gitbranch_*,
-	// provider_*, reason}. reason is `render_fidelity_pending` (a scope of the GitTarget has not
-	// reported under its current revision yet), `render_fidelity_diverged` (a rendered value does not
-	// match the live object) or `namespace_not_watched` (the GitTarget leaves the namespace out of
-	// its documents, and its WatchRules stopped watching the edit's namespace while the edit waited). A
+	// provider_*, reason}. reason is `namespace_not_watched`: the GitTarget leaves the namespace out of
+	// its documents, and its WatchRules stopped watching the edit's namespace while the edit waited. A
 	// dropped write is not retried: the edit is missing from Git until the object changes again or its
 	// collection replays.
 	GitWritesDroppedTotal metric.Int64Counter

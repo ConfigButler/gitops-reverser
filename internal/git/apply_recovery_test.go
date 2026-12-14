@@ -4,8 +4,8 @@ package git
 
 // Restart recovery (docs/design/apply-trigger.md, "Restart recovery"): the applier claim's
 // status.operation is the durable record of an apply in flight, written before the apply could
-// start, and a worker that starts follows what it finds there, with the apply window open, before
-// it mirrors a live event.
+// start, and a worker that starts follows what it finds there, holding its pushes until it ends,
+// before it mirrors a live event.
 
 import (
 	"testing"
@@ -65,7 +65,7 @@ func TestRecovery_AnOperationLeftInFlightIsFollowed(t *testing.T) {
 	followed[0].Report(ApplyResult{ID: followed[0].ID, Outcome: ApplySettling, SuspendToken: "T2"})
 	followed[0].Report(ApplyResult{ID: followed[0].ID, Outcome: ApplySucceeded, SuspendToken: "T2",
 		AppliedRevision: "main@sha1:bbb"})
-	holdApplies(loop) // the repair the withheld write left pending waits
+	holdApplies(loop) // the repair the late write left pending waits
 	loop.serviceAppliers()
 	status, _ := writer.last(applierRef("alpha").ApplierClaim)
 	completed := status.Operation
@@ -79,7 +79,7 @@ func TestRecovery_AnOperationLeftInFlightIsFollowed(t *testing.T) {
 	releaseApplies(loop)
 	loop.serviceAppliers()
 	repair := requester.taken()
-	require.Len(t, repair, 1, "the withheld write leaves a repair pending, as in a process that never stopped")
+	require.Len(t, repair, 1, "the late write leaves a repair pending, as in a process that never stopped")
 	assert.Equal(t, configv1alpha3.ApplyReasonRepair, repair[0].Reason)
 }
 

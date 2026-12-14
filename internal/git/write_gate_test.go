@@ -14,11 +14,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	k8stypes "k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
-	"github.com/ConfigButler/gitops-reverser/internal/types"
 )
 
 // These tests pin the write gates every CommitRequest outcome passes (write_gate.go): a request
@@ -35,14 +32,6 @@ func suspendTarget(t *testing.T, worker *BranchWorker) {
 	require.NoError(t, worker.Client.Get(worker.ctx, key, &target))
 	target.Spec.Suspend = true
 	require.NoError(t, worker.Client.Update(worker.ctx, &target))
-}
-
-// closeRenderGate registers crTarget's configmaps scope with a fresh gate, which holds it Unknown —
-// writes closed — until a result arrives. Any other target stays unregistered, and so writable.
-func closeRenderGate(worker *BranchWorker) {
-	gate := NewRenderFidelityGate()
-	restartAll(gate, types.NewResourceReference(crTarget, "default"), fidelityScope("", "configmaps"))
-	worker.renderFidelityGate = gate
 }
 
 // requestFor is a request named name, for target, by alice.
@@ -147,10 +136,8 @@ func injectOutage(t *testing.T) *remoteOutage {
 // TestWriteGate_ARequestOnARefusingTargetFails is the whole matrix of a request that ends on a target
 // that refuses writes: each gate, each way a request can end, each whenNothingToCommit. Every cell
 // fails with the gate's error and leaves the remote and the retained writes untouched. Before
-// write_gate.go, three cells reported Ready=True: a suspended target's waiting save resolved
-// NoWindow, an attached save on one resolved AlreadyPresent, and a waiting save whose writes the
-// render-fidelity gate dropped resolved NoWindow — and, with CommitEmpty, recorded an empty commit
-// saying no writes were seen.
+// write_gate.go, two cells reported Ready=True: a suspended target's waiting save resolved
+// NoWindow, and an attached save on one resolved AlreadyPresent.
 func TestWriteGate_ARequestOnARefusingTargetFails(t *testing.T) {
 	gates := []struct {
 		name  string
@@ -158,7 +145,6 @@ func TestWriteGate_ARequestOnARefusingTargetFails(t *testing.T) {
 		want  error
 	}{
 		{"suspended", func(t *testing.T, w *BranchWorker) { suspendTarget(t, w) }, errTargetSuspended},
-		{"render fidelity", func(_ *testing.T, w *BranchWorker) { closeRenderGate(w) }, errRenderFidelityClosed},
 	}
 	endings := []struct {
 		name string
@@ -228,27 +214,6 @@ func forceDueNamed(loop *branchWorkerEventLoop, req *AttachCommitRequest) {
 	}
 }
 
-// TestWriteGate_ASaveWhoseWritesTheRenderGateDroppedSaysSo is the second #404 finding as it was
-// found: the gate drops the save's writes on arrival, so no window ever opens, and a CommitEmpty save
-// recorded "no writes were seen" over writes that were made and thrown away.
-func TestWriteGate_ASaveWhoseWritesTheRenderGateDroppedSaysSo(t *testing.T) {
-	worker, serverRepo, loop := seededLoop(t)
-	before := remoteHead(t, serverRepo)
-	closeRenderGate(worker)
-	req := requestFor("save", "team-a", true)
-
-	serviceAttach(loop, req)
-	writeTo(loop, "dropped")
-	require.Nil(t, loop.windows.only(), "the gate dropped the write, so no window opened")
-	expire(loop)
-	loop.pushPending()
-
-	res, ok := worker.LookupCommitRequestOutcome("default", req.Name, req.UID)
-	require.True(t, ok)
-	require.ErrorIs(t, res.Err, errRenderFidelityClosed)
-	assert.Equal(t, before, remoteHead(t, serverRepo), "no empty commit claims the save saw nothing")
-}
-
 // TestWriteGate_AGateClosingAfterTheLocalCommitDoesNotRetractIt pins the cutover. The gates are read
 // when the commit is made; a commit already made is pushed, and its request resolves with it, even
 // if the push first fails and the gate closes while it is retried. Reading the gate at push time
@@ -259,7 +224,6 @@ func TestWriteGate_AGateClosingAfterTheLocalCommitDoesNotRetractIt(t *testing.T)
 		close func(t *testing.T, worker *BranchWorker)
 	}{
 		{"suspended", func(t *testing.T, w *BranchWorker) { suspendTarget(t, w) }},
-		{"render fidelity", func(_ *testing.T, w *BranchWorker) { closeRenderGate(w) }},
 	}
 	commits := []struct {
 		name    string
@@ -320,7 +284,6 @@ func TestWriteGate_SiblingTargetsAreGatedApart(t *testing.T) {
 		want  error
 	}{
 		{"suspended", func(t *testing.T, w *BranchWorker) { suspendTarget(t, w) }, errTargetSuspended},
-		{"render fidelity", func(_ *testing.T, w *BranchWorker) { closeRenderGate(w) }, errRenderFidelityClosed},
 	}
 	for _, gate := range gates {
 		t.Run(gate.name, func(t *testing.T) {
@@ -364,105 +327,4 @@ func TestWriteGate_AWindowMismatchIsStillAMismatch(t *testing.T) {
 	require.True(t, ok)
 	require.NoError(t, res.Err)
 	assert.Equal(t, FinalizeWindowMismatch, res.Outcome)
-}
-
-// TestWriteGate_ARenderGateClosingDuringFinalizeStopsTheWholeWindow is the race the first look
-// cannot see: the gate is open when the finalize starts and closes while it resolves the target's
-// metadata. The request and the write must agree, so the window is dropped as a whole: the request
-// fails, and nothing is committed, retained or pushed. Before, the request failed while the write
-// it rode still committed, carrying the request's message.
-func TestWriteGate_ARenderGateClosingDuringFinalizeStopsTheWholeWindow(t *testing.T) {
-	for _, withRequest := range []bool{false, true} {
-		name := "a live window"
-		if withRequest {
-			name = "a window a request is attached to"
-		}
-		t.Run(name, func(t *testing.T) {
-			worker, serverRepo, loop := seededLoop(t)
-			before := remoteHead(t, serverRepo)
-			req := requestFor("save", crTarget, false)
-			if withRequest {
-				serviceAttach(loop, req)
-			}
-			writeTo(loop, "new")
-			require.NotNil(t, loop.windows.only())
-			require.True(t, worker.normalWritesAllowed(crTarget, "default"), "the first look finds the gate open")
-
-			// Close the gate from inside the finalize, at the GitTarget read that resolves its metadata.
-			inner, ok := worker.Client.(client.WithWatch)
-			require.True(t, ok)
-			worker.Client = interceptor.NewClient(inner, interceptor.Funcs{
-				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object,
-					opts ...client.GetOption) error {
-					if _, isTarget := obj.(*configv1alpha3.GitTarget); isTarget && worker.renderFidelityGate == nil {
-						closeRenderGate(worker)
-					}
-					return c.Get(ctx, key, obj, opts...)
-				},
-			})
-
-			if withRequest {
-				forceDueNamed(loop, req)
-			} else {
-				require.False(t, loop.finalizeOpenWindow())
-			}
-			loop.pushPending()
-
-			assert.Nil(t, loop.windows.only())
-			assert.Empty(t, loop.pendingWrites, "nothing is retained")
-			assert.Equal(t, before, remoteHead(t, serverRepo), "nothing reached the remote")
-			if withRequest {
-				res, ok := worker.LookupCommitRequestOutcome("default", req.Name, req.UID)
-				require.True(t, ok)
-				require.ErrorIs(t, res.Err, errRenderFidelityClosed)
-			}
-		})
-	}
-}
-
-// TestWriteGate_ASaveWaitsForEveryCollectionOfItsTarget: a live edit waits for its own collection
-// only, so a window of a clean collection commits while another collection is still listing. A save
-// says it holds every edit its author made, and an edit of the listing collection may be held, or
-// not delivered yet. So the window commits and the save fails, until every collection is clean.
-func TestWriteGate_ASaveWaitsForEveryCollectionOfItsTarget(t *testing.T) {
-	configMaps := fidelityScope("", "configmaps")
-	secrets := fidelityScope("", "secrets")
-	for _, tc := range []struct {
-		name         string
-		secretsClean bool
-	}{
-		{"another collection listing", false},
-		{"every collection clean", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			worker, serverRepo, loop := seededLoop(t)
-			before := remoteHead(t, serverRepo)
-			gate := NewRenderFidelityGate()
-			target := types.NewResourceReference(crTarget, "default")
-			_, revisions := restartAll(gate, target, configMaps, secrets)
-			gate.RecordScopeClean(target, revisions[configMaps], configMaps)
-			if tc.secretsClean {
-				gate.RecordScopeClean(target, revisions[secrets], secrets)
-			}
-			worker.renderFidelityGate = gate
-			req := requestFor("save", crTarget, false)
-
-			serviceAttach(loop, req)
-			event := configMapTargetEvent("new", "alice", crTarget)
-			event.SourceCollection = configMaps
-			loop.handleQueueItem(WorkItem{Request: &WriteRequest{Events: []Event{event}}})
-			require.NotNil(t, loop.windows.only(), "the clean collection's edit opens a window")
-			forceDueNamed(loop, req)
-			loop.pushPending()
-
-			assert.NotEqual(t, before, remoteHead(t, serverRepo), "the window committed")
-			res, ok := worker.LookupCommitRequestOutcome("default", req.Name, req.UID)
-			require.True(t, ok, "the request is resolved")
-			if tc.secretsClean {
-				assert.NoError(t, res.Err)
-				return
-			}
-			assert.ErrorIs(t, res.Err, errRenderFidelityClosed, "the save cannot say it holds every edit")
-		})
-	}
 }

@@ -35,7 +35,7 @@ During a sync GitOps Reverser started, an incoming edit can be undone by two thi
 - the sync itself applying the pinned commit over it;
 - Argo CD's retries of that same pinned commit.
 
-Neither is self-heal. The apply window and the `Repair` reason already cover them.
+Neither is self-heal. The open edits and the `Repair` reason already cover them.
 
 ### It would only matter in the switch-on window, at a price
 
@@ -72,8 +72,8 @@ claim takes over the applier" from a one-minute poll to a real control loop.
   of the behavior under test: an e2e spec can switch it on and assert it is off again within
   seconds, and the unit tests can drive the same path through the fake's watch.
 - **Understanding user edits that come in during a sync.** What happens to an API edit that arrives
-  while an apply runs is the hardest part of bi-directional editing: the apply window, the applier's
-  echoes, `Repair`. We now learn when an applier's state changed only when we next read it. A watch
+  while an apply runs is the hardest part of bi-directional editing: the hold, the applier's
+  writes over open edits, `Repair`. We now learn when an applier's state changed only when we next read it. A watch
   gives exact moments: when a sync started, ended, or was started by somebody else, and when the
   switch flipped. Lined up against the times of incoming edits, that shows which edits landed during
   a sync and what became of them, in logs and in the test assertions.

@@ -97,8 +97,8 @@ type CommitRequestSpec struct {
 	// without changing Git. "Resolve" finishes without a commit; "CommitEmpty"
 	// records spec.message in an empty commit. The Ready reason says which case
 	// happened. A window that belonged to another author never gets an empty
-	// commit, and a request on a GitTarget that may not be written (suspended, or
-	// render fidelity not established) fails either way. Defaults to "Resolve".
+	// commit, and a request on a suspended GitTarget fails either way. Defaults
+	// to "Resolve".
 	// +optional
 	// +kubebuilder:validation:Enum=Resolve;CommitEmpty
 	// +kubebuilder:default=Resolve
@@ -295,7 +295,7 @@ type CommitRequestStatus struct {
 // spec is immutable, and status.lastCommit reports the commit once it is on
 // the remote.
 //
-// Schema revision 7, compatible from revision 7.
+// Schema revision 8, compatible from revision 7.
 type CommitRequest struct {
 	metav1.TypeMeta `json:",inline"`
 
@@ -337,7 +337,7 @@ func (s *CommitRequest) GitTargetKey() types.NamespacedName {
 // schema this operator was built with, and the oldest revision it can serve: the last line of the
 // kind's description.
 const (
-	CommitRequestSchemaRevision = 7
+	CommitRequestSchemaRevision = 8
 	CommitRequestSchemaFloor    = 7
 )
 

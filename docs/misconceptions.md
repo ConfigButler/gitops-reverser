@@ -18,8 +18,7 @@ Two habits caused more of these than any single gap in knowledge. They are liste
 - **A green run supports a fix.** Two hypotheses for PR #315's status failure were implemented and
   withdrawn. One fix passed its spec once while contradicting the logs, and would have swept under
   `always` after a user tightened the prune mode. *True:* a pass on a flaky spec proves nothing; the
-  diagnostic has to fire, and the logs have to agree. Recorded in
-  [watch-plane-status-convergence-failures.md](design/watch-plane-status-convergence-failures.md).
+  diagnostic has to fire, and the logs have to agree.
 - **Several failing specs are several flakes.** Five failing e2e specs were one bug: a deleting
   `GitTarget` flooded the shared 100-slot queue with 595 resyncs in 16 seconds. Fixed in #312.
 - **A theory built from code reading is good enough.** The Argo CD e2e failure was read as a push
@@ -122,8 +121,9 @@ Two habits caused more of these than any single gap in knowledge. They are liste
   covers it.** The scope was marked clean on a different goroutine from the worker's answer, so
   edits in that gap were lost for good, and
   [api-first-publication.md](api-first-publication.md) documented the drop as intended. *Cost:* the
-  audit-route-override flake, nine CI failures. Fixed in #420 and Fix 2a
-  ([live-edit-dropped-while-render-fidelity-pending.md](design/live-edit-dropped-while-render-fidelity-pending.md)).
+  audit-route-override flake, nine CI failures. Fixed in #420 and Fix 2a, which held such edits; the
+  gate and its hold were removed since, and every write checks its own tokens
+  ([render-fidelity.md](design/support-boundary/render-fidelity.md)).
 
 ## Attribution
 

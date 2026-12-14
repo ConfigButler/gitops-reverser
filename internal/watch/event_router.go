@@ -318,7 +318,6 @@ func (r *EventRouter) enqueueScopedResync(
 	sourceCollection types.CollectionKey,
 	snapshot replaySnapshot,
 	resourceVersion string,
-	renderFidelityRevision uint64,
 ) (chan git.ResyncResult, bool, error) {
 	worker, err := r.resyncTarget(ctx, gitDest)
 	if err != nil {
@@ -333,12 +332,9 @@ func (r *EventRouter) enqueueScopedResync(
 		GitTargetNamespace: gitDest.Namespace,
 		Scope:              &scope,
 		SourceCollection:   sourceCollection,
-		// The worker records the scope clean itself once the resync applies, before the drain
-		// below hears of it, so a live event queued behind the resync meets the gate it produced.
-		RenderFidelityRevision: renderFidelityRevision,
-		CollectionStart:        snapshot.start,
-		Initial:                r.initialSnapshot(gitDest, scope.Collection),
-		Result:                 resultCh,
+		CollectionStart:    snapshot.start,
+		Initial:            r.initialSnapshot(gitDest, scope.Collection),
+		Result:             resultCh,
 	})
 	return resultCh, enqueued, nil
 }
@@ -415,16 +411,17 @@ func resyncScopeForWatchKey(key targetWatchKey) git.ResyncScope {
 // never re-fires the gather.
 //
 // snapshots is the generation of the GitTarget's settled-snapshot record the resync was enqueued
-// under (Manager.snapshotGeneration): its outcome settles the collection only in that record.
+// under (Manager.snapshotGeneration), and revision the stream's that enqueued it: its outcome settles
+// the collection only in that record, and only while that stream is the one the plan runs.
 func (r *EventRouter) drainScopedResync(
 	gitDest types.ResourceReference,
 	collection types.CollectionKey,
 	kind string,
-	renderFidelityEpoch uint64,
+	revision uint64,
 	snapshots uint64,
 	resultCh chan git.ResyncResult,
 ) {
-	r.drainScopedResyncThen(gitDest, collection, kind, renderFidelityEpoch, snapshots, resultCh, nil)
+	r.drainScopedResyncThen(gitDest, collection, kind, revision, snapshots, resultCh, nil)
 }
 
 // drainScopedResyncThen is drainScopedResync that also calls settled, when it is not nil, once the
@@ -433,7 +430,7 @@ func (r *EventRouter) drainScopedResyncThen(
 	gitDest types.ResourceReference,
 	collection types.CollectionKey,
 	kind string,
-	renderFidelityEpoch uint64,
+	revision uint64,
 	snapshots uint64,
 	resultCh chan git.ResyncResult,
 	settled func(),
@@ -446,24 +443,27 @@ func (r *EventRouter) drainScopedResyncThen(
 		if settlesSnapshot(result.Err) {
 			settled()
 			if r.WatchManager != nil {
-				r.WatchManager.markSnapshotSettled(gitDest, collection, snapshots)
+				// Last, once the refusal or the acceptance below is recorded: the first settle asks for
+				// a reconcile, and one that read no unsettled snapshot and no refusal would publish
+				// Ready for a snapshot that was refused.
+				defer r.WatchManager.markSnapshotSettled(gitDest, collection, revision, snapshots,
+					snapshotFailure(result.Err))
 			}
 		}
 		if result.Err != nil {
-			r.handleScopedResyncError(gitDest, collection, kind, renderFidelityEpoch, result.Err)
+			r.handleScopedResyncError(gitDest, collection, kind, revision, snapshots, result.Err)
 			return
 		}
 		r.Log.V(1).Info("per-type "+kind+" applied",
 			"gitDest", gitDest.String(), "collection", collection.String(),
 			"created", result.Stats.Created, "updated", result.Stats.Updated, "deleted", result.Stats.Deleted)
 		if r.WatchManager != nil {
-			r.WatchManager.MarkTargetGitPathScopeAccepted(gitDest, collection)
-			r.WatchManager.MarkTargetRenderFidelityScopeClean(gitDest, renderFidelityEpoch, collection)
+			r.WatchManager.markSnapshotGitPath(gitDest, collection, revision, snapshots, writeAccepted(collection))
 			// Recorded for every applied resync, including the ones that retained nothing: zero
 			// is the converged signal and is only meaningful if it is published as actively as a
 			// non-zero count.
 			r.WatchManager.MarkTargetRetention(
-				gitDest, collection, renderFidelityEpoch, result.Stats.PruneMode, result.Stats.Retained)
+				gitDest, collection, revision, result.Stats.PruneMode, result.Stats.Retained)
 		}
 		// Count an applied per-type RECONCILE as a completed GitTarget reconcile so the
 		// per-pod counter advances after a restart — the drain signal the restart-reconcile
@@ -479,7 +479,8 @@ func (r *EventRouter) drainScopedResyncThen(
 	case <-time.After(resyncSignalTimeout):
 		settled()
 		if r.WatchManager != nil {
-			r.WatchManager.markSnapshotSettled(gitDest, collection, snapshots)
+			r.WatchManager.markSnapshotSettled(gitDest, collection, revision, snapshots,
+				fmt.Sprintf("the branch worker did not answer within %s", resyncSignalTimeout))
 		}
 		r.Log.Error(nil, "per-type "+kind+" timed out", "gitDest", gitDest.String(), "collection", collection.String())
 		r.recordBackgroundResyncFailure(gitDest, resyncFailureTimeout)
@@ -493,6 +494,16 @@ func settlesSnapshot(err error) bool {
 	return !errors.Is(err, git.ErrResyncDiscarded) && !errors.Is(err, git.ErrResyncSuperseded)
 }
 
+// snapshotFailure is why a settled snapshot did not reach Git, empty when it did or was refused. A
+// refusal is published as GitPathAccepted=False; any other error has no status of its own.
+func snapshotFailure(err error) string {
+	var refused *manifestanalyzer.AcceptanceRefusedError
+	if err == nil || errors.As(err, &refused) {
+		return ""
+	}
+	return err.Error()
+}
+
 // handleScopedResyncError classifies a failed resync. A path the acceptance gate refused
 // is not a transient write fault: nothing was committed, the human must clean the Git path, so
 // it is surfaced as target-level GitPathAccepted=False and is NOT counted as a background
@@ -502,25 +513,16 @@ func (r *EventRouter) handleScopedResyncError(
 	gitDest types.ResourceReference,
 	collection types.CollectionKey,
 	kind string,
-	renderFidelityEpoch uint64,
+	revision, snapshots uint64,
 	err error,
 ) {
 	var refused *manifestanalyzer.AcceptanceRefusedError
 	if errors.As(err, &refused) {
-		if refused.AllIssuesOfKinds(manifestanalyzer.IssueRenderDoesNotMatchLive) {
-			r.Log.Info("per-type "+kind+" found a render-vs-live divergence",
-				"gitDest", gitDest.String(), "collection", collection.String(), "detail", refused.Error())
-			if r.WatchManager != nil {
-				r.WatchManager.MarkTargetRenderFidelityScopeDiverged(
-					gitDest, renderFidelityEpoch, collection, renderFidelityDivergence(refused))
-			}
-			return
-		}
-		r.Log.Info("per-type "+kind+" refused: unsupported GitTarget path content",
+		r.Log.Info("per-type "+kind+" refused: the GitTarget path cannot take this write",
 			"gitDest", gitDest.String(), "collection", collection.String(), "detail", refused.Error())
 		if r.WatchManager != nil {
-			r.WatchManager.MarkTargetGitPathScopeRefused(
-				gitDest, collection, gitPathRefusalReason(refused), refused.BlockMessage())
+			r.WatchManager.markSnapshotGitPath(gitDest, collection, revision, snapshots,
+				writeRefused(collection, gitPathRefusalReason(refused), refused.BlockMessage()))
 		}
 		return
 	}
@@ -535,28 +537,18 @@ func (r *EventRouter) handleScopedResyncError(
 	if errors.Is(err, git.ErrResyncSuperseded) {
 		// A newer resync for the same scope replaced this one while it was queued and runs in its
 		// place, so no WRITE was missed. Its REPORTS are skipped, on the reasoning that the
-		// replacement marks acceptance, render fidelity and retention instead. That holds only if
+		// replacement marks acceptance and retention instead. That holds only if
 		// the replacement's own report is then accepted, and a report is refused when it arrives
 		// under a revision the plan has moved past.
 		//
 		// V(1) because coalescing is routine under exactly the load it protects against. This path
-		// skips the RETENTION report too, so raise the verbosity when reproducing Failure B of
-		// docs/design/watch-plane-status-convergence-failures.md.
+		// skips the RETENTION report too, so raise the verbosity when a retention count stays stale.
 		r.Log.V(1).Info("per-type "+kind+" superseded by a newer resync; its roll-up reports were skipped",
 			"gitDest", gitDest.String(), "collection", collection.String())
 		return
 	}
 	r.Log.Error(err, "per-type "+kind+" failed", "gitDest", gitDest.String(), "collection", collection.String())
 	r.recordBackgroundResyncFailure(gitDest, resyncFailureReason(err))
-}
-
-func renderFidelityDivergence(refused *manifestanalyzer.AcceptanceRefusedError) manifestanalyzer.RenderDivergence {
-	for _, issue := range refused.Issues {
-		if issue.Kind == manifestanalyzer.IssueRenderDoesNotMatchLive {
-			return manifestanalyzer.RenderDivergence{Field: issue.Field, Token: issue.Token}
-		}
-	}
-	return manifestanalyzer.RenderDivergence{}
 }
 
 // gitPathRefusalReason picks the GitTarget status reason for a refused path. Two refusal

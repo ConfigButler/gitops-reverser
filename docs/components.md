@@ -106,7 +106,7 @@ routed to a branch worker.
 | Watch manager | [`internal/watch/manager.go`](../internal/watch/manager.go) | a leader-elected runnable that refreshes catalogs and tables, and owns every stream |
 | Target watches | [`internal/watch/target_watch.go`](../internal/watch/target_watch.go) | opens the watch with `sendInitialEvents=true`, folds the replay, runs the mark-and-sweep at `initial-events-end`, then streams live |
 | Stream readiness | [`internal/watch/stream_readiness.go`](../internal/watch/stream_readiness.go) | the `Replaying` / `Streaming` / `Blocked` roll-up the CRD conditions render |
-| Event router | [`internal/watch/event_router.go`](../internal/watch/event_router.go) | dispatches per-type reconciles, sweeps, and field patches to the right branch worker |
+| Event router | [`internal/watch/event_router.go`](../internal/watch/event_router.go) | dispatches per-type reconciles, sweeps, and live events to the right branch worker |
 | Event stream | [`internal/reconcile/`](../internal/reconcile/) | the per-GitTarget path from watch event to branch worker |
 | Sanitizer | [`internal/sanitize/`](../internal/sanitize/) | strips server-side and GitOps-tool fields, and marshals stable YAML |
 

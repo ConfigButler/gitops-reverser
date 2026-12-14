@@ -17,7 +17,6 @@ import (
 	k8stypes "k8s.io/apimachinery/pkg/types"
 
 	v1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
-	"github.com/ConfigButler/gitops-reverser/internal/git/manifestedit"
 	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 	"github.com/ConfigButler/gitops-reverser/internal/repourl"
 	"github.com/ConfigButler/gitops-reverser/internal/types"
@@ -618,10 +617,6 @@ type ResyncRequest struct {
 	// whole-GitTarget resync, which speaks for no single collection. Diagnostic only: nothing
 	// filters the queue on it. See source_collection.go.
 	SourceCollection types.CollectionKey
-	// RenderFidelityRevision is the render-fidelity revision of the target-watch stream whose
-	// replay this is, for the scope Scope.Collection names. Zero for a resync no stream replayed.
-	// The worker records that scope clean once the resync applies (recordReplayClean).
-	RenderFidelityRevision uint64
 	// Owners is the applier that owns each snapshot object some applier owns, read from the raw
 	// object (AppliedByOf). An object another applier owns is neither upserted into a claimed
 	// folder nor swept from it (apply_ownership.go).
@@ -642,10 +637,6 @@ type ResyncRequest struct {
 	// payloadBytes is the snapshot's estimated serialized size once sized is set. See payloadSize.
 	payloadBytes int64
 	sized        bool
-	// heldUpTo is the last live event the loop had held at a pending render-fidelity gate when it
-	// took this request off the queue: those were queued before the snapshot was taken, so once it
-	// applies it supersedes the ones of its collection (render_fidelity_hold.go).
-	heldUpTo uint64
 }
 
 // refusalCollection is the watched collection this request speaks for: its scope's collection for a per-type
@@ -741,15 +732,9 @@ func (r *ResyncRequest) reply(result ResyncResult) {
 // Branch comes from the worker context (not stored in event).
 // Path comes from the GitTarget that created this event.
 type Event struct {
-	// Object is the sanitized Kubernetes object. Exactly one of Object or
-	// FieldPatch is set for a resource mutation; a control or DELETE event may
-	// carry neither.
+	// Object is the sanitized Kubernetes object. It is set for a resource mutation; a control or
+	// DELETE event may carry none.
 	Object *unstructured.Unstructured
-
-	// FieldPatch, when set, replaces Object with a bounded in-place edit of an
-	// existing parent manifest (subresource audit resolution). It is mutually
-	// exclusive with Object.
-	FieldPatch *FieldPatch
 
 	// Identifier contains resource identification information.
 	Identifier types.ResourceIdentifier
@@ -853,39 +838,12 @@ type Event struct {
 
 	// SourceCollection names the target-watch collection that produced this event. Zero for every
 	// non-stream producer (reconcile, bootstrap, the admission path). Nothing filters the queue on
-	// it; a snapshot of that collection supersedes the event while it is held at a pending
-	// render-fidelity gate (render_fidelity_hold.go). See source_collection.go.
+	// it; a refused write reports the refusal for it (PathRefusalReporter). See source_collection.go.
 	SourceCollection types.CollectionKey
 
 	// payloadBytes is the object's estimated serialized size once sized is set. See payloadSize.
 	payloadBytes int64
 	sized        bool
-}
-
-// IsFieldPatch reports whether the event carries a bounded field patch instead of
-// a full object. It is the single predicate the pipeline branches on to route a
-// patch to the in-place writer rather than the object writer.
-func (e Event) IsFieldPatch() bool {
-	return e.FieldPatch != nil
-}
-
-// FieldPatch is a bounded set of field assignments to an existing parent manifest,
-// carried in place of a full Object. It is how an author-preserving subresource
-// mutation (e.g. deployments/scale) reaches Git: set exactly the audited field
-// paths on the already committed parent, never reconstructing the whole object.
-// See docs/spec/scale-subresource-audit-rehydration.md.
-type FieldPatch struct {
-	// Assignments are the (path, value) pairs to set on the parent manifest. Paths
-	// are disjoint; each owns only its own subtree, so the patch is additive and
-	// leaves every unmentioned field in Git untouched.
-	Assignments []manifestedit.FieldAssignment
-	// Source is a bounded origin label for commit messages and metrics, e.g.
-	// "deployments/scale". Never the request URI.
-	//
-	// The parent Kind is NOT carried: the audit objectRef gives only the GVR, and the subresource
-	// body's own Kind ("Scale") is not the parent's. The writer resolves the parent through the
-	// same resource-identity inventory the GVR-only delete uses.
-	Source string
 }
 
 // CommitConfig is the resolved commit behavior used by the git writer.

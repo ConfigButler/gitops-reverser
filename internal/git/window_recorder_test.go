@@ -16,7 +16,6 @@ import (
 
 	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
-	"github.com/ConfigButler/gitops-reverser/internal/types"
 )
 
 // recordingRecorder keeps every window update it is handed.
@@ -181,14 +180,12 @@ func TestWindowRecorder_AWindowThatChangesNothingEndsNoChange(t *testing.T) {
 	assert.Empty(t, second[0].Commit)
 }
 
-// A window the write gate refuses is dropped, and its record says why.
-func TestWindowRecorder_AGatedWindowEndsDropped(t *testing.T) {
+// A window whose write cannot be built is dropped, and its record says why.
+func TestWindowRecorder_AWindowThatCannotBeBuiltEndsDropped(t *testing.T) {
 	worker, loop, recorder := newRecordedLoop(t)
 
 	writeTo(loop, "blocked")
-	gate := NewRenderFidelityGate()
-	restartAll(gate, types.NewResourceReference("team-a", "default"), fidelityScope("", "configmaps"))
-	worker.renderFidelityGate = gate
+	breakWindowBuilds(worker)
 	require.False(t, loop.finalizeOpenWindow())
 
 	names := recorder.names()

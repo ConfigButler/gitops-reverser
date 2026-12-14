@@ -409,17 +409,16 @@ context the folder does not hold: a Flux `postBuild.substitute` value for a `${v
 Argo CD `spec.source.kustomize` override. Mirroring the live value would replace the token in Git.
 
 **Every write checks its own document.** Each rendered `${...}` value is compared with the sanitized
-live object. One that differs is refused, with `RenderMatchesLive=False` on the `GitTarget`, and the
-token stays in Git. A `${...}` that renders to the live value (a CRD description, a KRO template, a
-shell script in a ConfigMap) is written as usual.
+live object, on every path that writes a document: a live window, a resync, a generator input. One
+that differs refuses the write, and the token stays in Git. The refusal is `GitPathAccepted=False`,
+reason `RenderDoesNotMatchLive`, for the collection the write came from, and the next snapshot of that
+collection that writes cleanly clears it, as for every other refusal. When the applier claim's
+`Kustomization` substitutes the token, the dependency graph predicts the value it lands, and a live
+value equal to it keeps the token. A `${...}` that renders to the live value (a CRD description, a KRO
+template, a shell script in a ConfigMap) is written as usual.
 
-**A gate per `GitTarget` holds live writes until every collection replayed clean.** While a collection
-is replaying (every collection at operator start), its live events are held and released in order once
-it reports clean; a snapshot of the collection supersedes the events held before it, except an edit an
-applier wrote over when the snapshot holds the very version the applier wrote: that edit stays held, and
-is released after the snapshot once its collection is open. The hold is bounded at 10 minutes and by the
-branch buffer; past either, the held events are dropped and a fresh snapshot is asked for. See
-[render fidelity](design/support-boundary/render-fidelity.md).
+Nothing else waits on it: a refused write leaves out only its own window, and live edits are written as
+they arrive, from the operator's start on. See [render fidelity](design/support-boundary/render-fidelity.md).
 
 ***
 

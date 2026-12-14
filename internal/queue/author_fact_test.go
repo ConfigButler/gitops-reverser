@@ -206,3 +206,61 @@ func TestAuthorFact_UnmarshalRefusesAFactThatNamesNobody(t *testing.T) {
 	_, err := decodeFactBatch([]byte(`[{"author":"alice"},{"author":""}]`))
 	require.ErrorIs(t, err, errFactWithoutAuthor)
 }
+
+// scaleEvent is a `kubectl scale` of namespace/name in groupResource as the API server audits it: the
+// objectRef names the parent and the subresource but carries no uid, and the response is the
+// autoscaling/v1 Scale, whose metadata is the parent's uid and the resourceVersion the write produced.
+// The API server builds a custom resource's Scale the same way as a built-in's
+// (apiextensions-apiserver's scaleFromCustomResource).
+func scaleEvent(groupResource schema.GroupResource, uid, rv string) auditv1.Event {
+	const namespace, name = "team-a", "web"
+	body := fmt.Sprintf(`{"apiVersion":"autoscaling/v1","kind":"Scale",`+
+		`"metadata":{"name":%q,"namespace":%q,"uid":%q,"resourceVersion":%q},`+
+		`"spec":{"replicas":3},"status":{"replicas":1}}`, name, namespace, uid, rv)
+	return auditv1.Event{
+		AuditID:        "scale-1",
+		Verb:           "patch",
+		Stage:          auditv1.StageResponseComplete,
+		StageTimestamp: metav1.MicroTime{Time: time.Now()},
+		User:           authnv1.UserInfo{Username: "alice"},
+		ObjectRef: &auditv1.ObjectReference{
+			APIGroup:    groupResource.Group,
+			APIVersion:  "v1",
+			Resource:    groupResource.Resource,
+			Subresource: "scale",
+			Namespace:   namespace,
+			Name:        name,
+		},
+		ResponseStatus: &metav1.Status{Code: 200},
+		ResponseObject: &runtime.Unknown{Raw: []byte(body)},
+	}
+}
+
+// A scale names who scaled the parent: its fact is keyed by the parent's type, uid and the
+// resourceVersion the scale produced, which is what the parent's MODIFIED watch event joins on. A
+// custom resource's scale joins the same way as a Deployment's.
+func TestAuthorFactFromEvent_AScaleIsAttributedToItsParentsWatchEvent(t *testing.T) {
+	for _, groupResource := range []schema.GroupResource{
+		{Group: "apps", Resource: "deployments"},
+		{Group: "example.com", Resource: "widgets"},
+	} {
+		t.Run(groupResource.String(), func(t *testing.T) {
+			fact, factType, ok := AuthorFactFromEvent(t.Context(), scaleEvent(groupResource, "uid-1", "101"), 0)
+			require.True(t, ok)
+			require.Equal(t, groupResource, factType, "the fact is about the parent's type, not the subresource")
+
+			harness := newFactIndexHarness(t, FactIndexConfig{})
+			harness.publish(FactStreamKeyFor("prod-eu-1", factType), fact)
+			resolution := harness.resolve(FactQuery{
+				AuditRoute:      "prod-eu-1",
+				GroupResource:   groupResource,
+				UID:             "uid-1",
+				ResourceVersion: "101",
+				Namespace:       "team-a",
+				ExactCapable:    true,
+			})
+			require.Equal(t, AttributionUIDVersion, resolution.Result)
+			require.Equal(t, "alice", resolution.Fact.Author)
+		})
+	}
+}

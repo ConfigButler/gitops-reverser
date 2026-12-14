@@ -1,7 +1,6 @@
 # Subresource Audit Resolution
 
-> **History**, kept in `spec/` because [`internal/git/types.go`](../../internal/git/types.go) cites
-> it for `FieldPatch`. Index: [`../INDEX.md`](../INDEX.md)
+> **History**. Index: [`../INDEX.md`](../INDEX.md)
 >
 > Status: superseded. This page was the design (captured 2026-06-08) for mirroring
 > `kubectl scale` from the `/scale` audit event as a field patch, and records the scale-only
@@ -13,9 +12,11 @@
 > (`shouldForwardSubresource` in
 > [`audit_handler.go`](../../internal/webhook/audit_handler.go)). The translator
 > (`translateScaleToAssignments`), `IsScaleSubresource`, `auditutil.BuiltinScaleReplicasPath`, the
-> Redis stream, the consumer and its outcomes below are gone. The writer half remains:
-> `git.FieldPatch` and `manifestedit.PatchFields` still apply a bounded patch to an existing parent
-> document, but nothing in production produces a field patch today. The scope-reduction page the
+> Redis stream, the consumer and its outcomes below are gone. The writer half,
+> `git.FieldPatch` and `manifestedit.PatchFields`, was deleted on 2026-12-13: nothing produced a
+> field patch. The `scale` followability requirement, which refused a CRD that serves `/scale`
+> for want of a replica path this write-back needed, was removed the same day. The scope-reduction
+> page the
 > body links is no longer kept; those links point at this page.
 
 ## Problem

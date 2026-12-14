@@ -56,7 +56,7 @@ spec:
           spec is immutable, and status.lastCommit reports the commit once it is on
           the remote.
 
-          Schema revision 7, compatible from revision 7.
+          Schema revision 8, compatible from revision 7.
         properties:
           apiVersion:
             description: |-
@@ -162,8 +162,8 @@ spec:
                   without changing Git. "Resolve" finishes without a commit; "CommitEmpty"
                   records spec.message in an empty commit. The Ready reason says which case
                   happened. A window that belonged to another author never gets an empty
-                  commit, and a request on a GitTarget that may not be written (suspended, or
-                  render fidelity not established) fails either way. Defaults to "Resolve".
+                  commit, and a request on a suspended GitTarget fails either way. Defaults
+                  to "Resolve".
                 enum:
                 - Resolve
                 - CommitEmpty

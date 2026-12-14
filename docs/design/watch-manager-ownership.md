@@ -1,7 +1,9 @@
 # One owner for the watch plane: triggers in, work coalesced
 
 > **built**: all four steps have shipped; "Implementation order" records what each one deleted, and
-> "What shipped" at the end records where the implementation departed from this page and why.
+> "What shipped" at the end records where the implementation departed from this page and why. The
+> render-fidelity gate it names was removed on 2026-12-13
+> ([render-fidelity.md §6b](support-boundary/render-fidelity.md)).
 > Index: [`../INDEX.md`](../INDEX.md)
 > Date: 2026-08-27.
 > Related: [`target-watch-plan.md`](target-watch-plan.md)

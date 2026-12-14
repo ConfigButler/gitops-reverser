@@ -7,8 +7,8 @@ follow-ups that would reduce conflicts further, in this order:
 1. **Part 2, the apply hold, is the next candidate**, if the base change's measurements show forced
    splits by incoming commits are common enough to pay for the latency it adds. It needs only that
    page's stage 1 (the reference model and the controllable clock).
-2. **Part 1, field ownership, stays experimental** until the repair's interaction with withheld
-   applies is worked through ([the gate](#convergence-is-a-separate-operation)), and it reopens a
+2. **Part 1, field ownership, stays experimental** until the repair's interaction with an applier's
+   writes over open edits is worked through ([the gate](#convergence-is-a-separate-operation)), and it reopens a
    decided spec.
 
 - [Field ownership](#part-1-a-window-owns-fields): two authors editing **one object** get one commit
@@ -71,10 +71,9 @@ answer for two authors on one object.
   other field of the document as Git holds it, including when it is the last window to close on that
   object. The values are the ones the window's own writes set
   ([what a window stores](#what-a-window-stores)), not read back from its latest event. The editing
-  primitive exists:
-  `manifestedit.PartialDesired` and `manifestedit.OwnsAssignedPaths`
-  (`internal/git/manifestedit/fieldpatch.go`) do this for subresource audit patches, and keep the
-  drift guard and the formatting preservation of the whole-object merge.
+  primitive existed for subresource audit patches (`manifestedit.PartialDesired` and
+  `OwnsAssignedPaths`, deleted with the unused field-patch writer), and kept the drift guard and the
+  formatting preservation of the whole-object merge.
 - **`path_conflict` becomes `field_conflict` for field-owned writes.** A write closes another open
   window only when it changes a field that window owns, or a parent or child of one. A removed field
   counts as owned.
@@ -127,17 +126,17 @@ event is the whole live object at the window's last write, and it can hold a val
 window chose:
 
 1. Alice sets `data.a = 1`. Her window owns `data.a`, start value `0`, own value `1`.
-2. A late apply sets the live `data.a` back to `0`. The apply window withholds it, and the observed
-   baseline becomes `data.a = 0`.
+2. A late apply sets the live `data.a` back to `0`. Its audit fact names the applier, so it is not
+   mirrored, and the observed baseline becomes `data.a = 0`.
 3. Alice edits `data.b`. Her latest event holds `data.a = 0`, but compared with the baseline her
    write changed only `data.b`, so `data.a` keeps its own value `1`.
 4. Her commit sets `data.a = 1` and `data.b`. Read from the latest event, it would have set
    `data.a = 0` under her name.
 
-The commit carries the owned fields as a field patch: an `Event` already holds either a whole
-`Object` or a `FieldPatch`, and `manifestedit.PartialDesired` builds the patch from the
-assignments. So the pending write holds the window's **change**, not the whole object, which is what
-lets a replay onto a newer tip leave the newer tip's fields alone
+The commit carries the owned fields as a field patch, built from the assignments; the field-patch
+event and writer this once reused were deleted, so it would bring them back. So the pending write
+holds the window's **change**, not the whole object, which is what lets a replay onto a newer tip
+leave the newer tip's fields alone
 ([replays stop reverting Git](#side-effect-replays-stop-reverting-git)).
 
 ### A field set back is released
@@ -180,7 +179,7 @@ held before her window, and her commit writing nothing for it keeps that value.
 Two rules keep the release honest:
 
 - **Only the window's own write releases a field**, and only a field that write changed compared
-  with the baseline. Comparing the latest event with the start value instead would read the withheld
+  with the baseline. Comparing the latest event with the start value instead would read the late
   apply in [the example above](#what-a-window-stores) as Alice undoing her edit.
 - **The release is per owned path.** Adding a label (`kubectl label cm/x tmp=1`, start value
   absent) and removing it again (`kubectl label cm/x tmp-`) releases `metadata.labels.tmp`. An
@@ -202,11 +201,11 @@ and a message that says it is a repair), so no person is credited with it. It is
 any other, so it is ordered behind the commits before it.
 
 **The repair must not compare Git with the live object.** The live object is what the cluster runs,
-and the cluster can run a value nobody wants: a late apply the apply window withheld leaves its
-reverted value live until a `Repair` puts the edit back. Copying that into Git undoes the edit:
+and the cluster can run a value nobody wants: a late apply over an open edit, which is not mirrored,
+leaves its reverted value live until a `Repair` puts the edit back. Copying that into Git undoes the edit:
 
 1. Alice sets `data.a = 1`; her window owns `data.a`.
-2. A late apply writes `data.a = 0`. The apply window withholds it (it is not mirrored), and a
+2. A late apply writes `data.a = 0`. It is the applier's, over an open edit, so it is not mirrored, and a
    `Repair` is pending for the applier.
 3. Alice's window closes: her commit sets `data.a = 1`.
 4. A repair that compares Git (`1`) with the live object (`0`) commits `data.a = 0`, and Alice's
@@ -216,8 +215,8 @@ So the worker keeps two views of every object it tracks, and they serve differen
 
 | View | What it is | Used for |
 | --- | --- | --- |
-| **Observed** | the last live object the worker saw, withheld writes included | the baseline: deciding which fields a write changed |
-| **Desired** | the observed object, with every field a withheld write reverted set back to the last accepted value | what Git should hold, and what the repair compares Git with |
+| **Observed** | the last live object the worker saw, the applier's unmirrored writes included | the baseline: deciding which fields a write changed |
+| **Desired** | the observed object, with every field an unmirrored applier write reverted set back to the last accepted value | what Git should hold, and what the repair compares Git with |
 
 The repair's policy, against the desired view:
 
@@ -243,7 +242,7 @@ what it does to the baseline:
 | Write after a watch restart or relist of its type | none: whole object (two people's changes may have arrived as one) | the event's object |
 | Recreate (same name, new UID) | none: whole object | the new object |
 | Delete | whole object | cleared |
-| Applier write withheld by the apply window | none, it is not mirrored | observed: the event's object, so the next author's write is compared with what the cluster runs. Desired: unchanged for the fields the write reverted |
+| Applier write over an open edit | none, it is not mirrored | observed: the event's object, so the next author's write is compared with what the cluster runs. Desired: unchanged for the fields the write reverted |
 
 `resourceVersion` cannot detect a missed event: it is opaque, so the worker cannot tell whether one
 value directly follows another. Restarts and relists are what the worker can see, so they reset.
@@ -262,8 +261,8 @@ decide falls back to that rule:
 
 ### Side effect: replays stop reverting Git
 
-When both sides changed one object, the API value wins today for the **whole** object
-(`internal/git/apply_window.go`). A pending whole-object write replayed onto a newer tip sets every
+When both sides changed one object, the API value wins today for the **whole** object. A pending
+whole-object write replayed onto a newer tip sets every
 field back to the live value, including the ones the newer commit changed. A field-owned write
 replays onto that tip without touching the fields it does not own. A Git edit to `spec.replicas`
 and an API edit to a label of the same Deployment both survive; today one of them loses. This holds
@@ -287,8 +286,8 @@ Two close triggers fire when commits arrive in Git:
 - **`apply_due`** (`branchWorkerEventLoop.flushed`) is the flush
   ([S1 in applier-echoes.md](applier-echoes.md#s1-flush-then-apply)). It closes the window, takes
   the flush mark, and publishes every write up to the mark, so the apply includes them. An edit
-  decided after the mark does not hold the apply back: the applier's apply window records it, and an
-  apply that overwrites it is withheld and repaired. The flush does not begin while a request is
+  decided after the mark does not hold the apply back: it stays open, and an apply that overwrites it
+  is not mirrored and asks for a `Repair`. The flush does not begin while a request is
   registered (`writeBusy`).
 
 No edit is lost by either today. What the incoming commit costs is a **forced split**: every open
@@ -340,7 +339,7 @@ So the hold has an **absolute deadline, measured from when it began**. It ends a
 - the deadline passes.
 
 Either way it ends by entering today's flush (`flushed`), which then sends the apply, so the
-flush mark and the late-apply bookkeeping (withheld writes, repairs) see the same sequence as today.
+flush mark and the late-apply bookkeeping (open edits, repairs) see the same sequence as today.
 A window opened during the hold does not extend it; the flush closes it as today.
 
 The hold's deadline bounds **only the delay the hold adds**. Two existing delays stay on top of it,
@@ -359,7 +358,7 @@ for that request is decided by `writeBusy`, as it is today.
 the applier's **last applied revision**, map the changed documents to objects (and, with part 1, to
 fields), and intersect with the open windows' footprints or fields. Rendered, because a change to a
 `kustomization.yaml`, a base, a component, a generator or a values file changes objects whose own
-files the commit did not touch. Against the last applied revision, because after a withheld or
+files the commit did not touch. Against the last applied revision, because after a repaired or
 failed apply, or several pushes, the applier applies everything since then. A tip that does not
 descend from the last applied revision (a force push) counts as overlapping. No API calls and no
 extra permissions.
@@ -389,14 +388,14 @@ must already exist.
   is released: no commit of that window writes it, and Git holds the value from before the window.
   A field-owned commit writes the window's own values, never a value from its latest event that its
   writes did not set. The repair is checked
-  as its own commit, with its own attribution: it never writes a value only a withheld write
-  produced, never runs while a covering `Repair` is pending, and never touches a field an unapplied
+  as its own commit, with its own attribution: it never writes a value only an unmirrored applier
+  write produced, never runs while a covering `Repair` is pending, and never touches a field an unapplied
   incoming commit changed.
 - **Part 2** adds busy-branch fetches, incoming commits with rendered diffs, and the hold's deadline
   to the model. On every apply the worker requests, the checks are the flush's own guarantee:
   **every edit decided up to the flush mark is published** in the commit the apply names, and
-  **every edit decided after it, to an object the applier manages, is recorded** by the apply
-  window, so an apply that overwrites it is withheld and repaired. A check that demanded no
+  **every edit decided after it, to an object the applier manages, stays open**, so an apply that
+  overwrites it is not mirrored and repaired. A check that demanded no
   unpublished edit at all would forbid what keeps continuous editing from starving the apply. On top
   of that: no apply was delayed past the hold's deadline for a reason other than `writeBusy` or a
   publication retry.
@@ -420,7 +419,7 @@ author, and nothing reports an error.
   make that commit a broken state for anyone who checks it out, bisects onto it, or reverts the
   other commit. *Mitigation:* document it; an open question asks whether a `GitTarget` can opt out.
 - **F4. The repair is noise, or reverts.** A repair after every close clutters history. A repair that
-  compares with the live object copies a withheld apply's reverted value into Git and undoes an
+  compares with the live object copies the value an unmirrored apply reverted into Git and undoes an
   author's committed edit; one that ignores the last applied revision reverts an unapplied Git edit.
   *Mitigation:* the repair compares with the desired view, waits while a covering `Repair` is
   pending, leaves fields changed since the last applied revision alone, and runs only when

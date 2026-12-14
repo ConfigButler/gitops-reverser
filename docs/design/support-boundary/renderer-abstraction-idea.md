@@ -103,7 +103,7 @@ PlanChange(render result, source document, desired live object)
 
 `Ownership` can remain part of the explanation (`Source`, `Transformer`, `OutOfBand`, or
 `Unknown`), but it is not sufficient authority to write. The current source-form rule,
-images/replicas edit-through, and render-fidelity gate become consumers of this richer result:
+images/replicas edit-through, and render-fidelity check become consumers of this richer result:
 
 - **source form** can preserve an untouched source scalar while an edit plan updates a
   transformer entry;

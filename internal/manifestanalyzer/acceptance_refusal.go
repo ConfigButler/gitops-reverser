@@ -171,6 +171,8 @@ func GitPathRefusalReason(refused *AcceptanceRefusedError) string {
 		return "MultipleSourceNamespaces"
 	case refused.AllIssuesOfKinds(IssueUnrenderedPlacement):
 		return "UnrenderedPlacement"
+	case refused.AllIssuesOfKinds(IssueRenderDoesNotMatchLive):
+		return "RenderDoesNotMatchLive"
 	case refused.AllIssuesOfKinds(
 		IssueWriteEscapesScope,
 		IssueWriteIntoChart,

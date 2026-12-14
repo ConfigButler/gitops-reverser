@@ -8,25 +8,22 @@ import "strings"
 // in the order the missing-verb detail lists them. GitOps Reverser mirrors cluster
 // state into Git, which is a read path, so it needs get/list/watch to enumerate and
 // follow a type. It deliberately does NOT require patch: a read-only type is still
-// mirrorable, and the one write-back GitOps Reverser performs (a /scale replica
-// assignment) is gated on the scale subresource's own verbs via the scale
-// requirement, not on the parent carrying patch. This is a deliberate simplification
-// of the design doc's get/list/watch/patch list — see
-// docs/spec/type-followability.md.
+// mirrorable, and GitOps Reverser writes nothing back to a followed type, a /scale
+// included. This is a deliberate simplification of the design doc's
+// get/list/watch/patch list — see docs/spec/type-followability.md.
 func requiredVerbs() []string { return []string{"get", "list", "watch"} }
 
 // Observation is the raw per-type facts the funnel reduces into a Followability. It
-// is built by the scan (discovery + CRD/APIService evidence + the built-in scale
-// registry + product policy) and carries every fact a check needs, so Evaluate is a
+// is built by the scan (discovery + CRD/APIService evidence + product policy) and
+// carries every fact a check needs, so Evaluate is a
 // pure function with no side inputs. The registry owns how observations are built;
 // the funnel owns only how they are judged.
 type Observation struct {
 	Identity Identity
 	Origin   Origin
 
-	Preferred    bool
-	Verbs        []string
-	Subresources Subresources
+	Preferred bool
+	Verbs     []string
 
 	// served / trusted / stable facts.
 	Served          bool // discovery currently serves this as a top-level resource
@@ -62,7 +59,6 @@ func Evaluate(obs Observation) Followability {
 		originCheck(obs),
 		policyCheck(obs),
 		sensitivityCheck(obs),
-		scaleCheck(obs),
 	}
 	verdict := deriveVerdict(checks)
 	return Followability{
@@ -146,18 +142,6 @@ func sensitivityCheck(obs Observation) Check {
 		return fail(RequirementSensitivity, ReasonSensitiveUnsupported, "")
 	}
 	return pass(RequirementSensitivity)
-}
-
-func scaleCheck(obs Observation) Check {
-	scale := obs.Subresources.Scale
-	switch {
-	case !scale.Enabled:
-		return skip(RequirementScale)
-	case !scale.Usable:
-		return fail(RequirementScale, ReasonScalePathUnresolved, "")
-	default:
-		return pass(RequirementScale)
-	}
 }
 
 // missingVerbs returns the required verbs absent from advertised, in required order.
@@ -282,7 +266,6 @@ func reasonPhrases() map[Reason]string {
 		ReasonOriginUnknown:        "origin could not be classified",
 		ReasonDeniedByPolicy:       "denied by policy",
 		ReasonSensitiveUnsupported: "sensitive type without supported write handling",
-		ReasonScalePathUnresolved:  "scale parent replica path unresolved",
 	}
 }
 
@@ -295,7 +278,6 @@ func detailAppendedReason(reason Reason) bool {
 }
 
 func pass(req Requirement) Check { return Check{Requirement: req, Result: ResultPass} }
-func skip(req Requirement) Check { return Check{Requirement: req, Result: ResultSkip} }
 
 func fail(req Requirement, reason Reason, detail string) Check {
 	return Check{Requirement: req, Result: ResultFail, Reason: reason, Detail: detail}

@@ -496,17 +496,6 @@ func projectReplicas(
 	return []OverrideEdit{replicaCountEdit(rendered.Entry, liveCount)}
 }
 
-// ReplicaCountEdit returns the entry edit that absorbs a live replica count for the document,
-// when a replicas: entry supplies spec.replicas. The writer's field-patch path (the /scale
-// subresource) uses it to route a scale onto the entry instead of writing the count into the
-// source manifest, where the transformer would override it back.
-func ReplicaCountEdit(dm *DocumentModel, count int64) (OverrideEdit, bool) {
-	if dm == nil || dm.Rendered == nil || dm.Rendered.Replicas == nil || dm.Rendered.Replicas.Entry == nil {
-		return OverrideEdit{}, false
-	}
-	return replicaCountEdit(dm.Rendered.Replicas.Entry, count), true
-}
-
 func replicaCountEdit(entry *ReplicaOverride, count int64) OverrideEdit {
 	return OverrideEdit{
 		KustomizationPath: entry.Source,
