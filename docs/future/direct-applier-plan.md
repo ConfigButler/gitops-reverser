@@ -10,6 +10,8 @@ kustomize folder to a cluster with server-side apply, at the commit the branch w
 as its own Deployment, not inside the operator. The operator asks it through the webhook applier
 that [apply-trigger.md](../design/apply-trigger.md#the-aim-beyond-flux-and-argo-cd) already plans,
 extended so that the applier reports what it will do and what it did.
+[How the operator and its applier talk](direct-applier-protocol.md) walks through the protocol with
+diagrams.
 
 ## Conclusion
 
@@ -129,10 +131,11 @@ which at first only our applier sends.
 - **Ask-only**, as planned. The answer is `202 Accepted` and nothing more. The applier's writes are
   told from edits by audit, as Flux's and Argo CD's are. It reports no end, which limits what the
   worker can do around its apply; apply-trigger.md settles that for the ask-only kind.
-- **Describe.** A `GET` answers what the applier applies (repository, branch, path) and whether it
-  reports. The operator's binding check (every `GitTarget` naming it writes that branch, inside
-  that path) needs it, as a claim reads a `Kustomization`'s `spec.path`. An applier that does not
-  answer it is ask-only.
+- **Describe.** A `GET` answers what the applier applies (repository, branch, path), whether it
+  reports, the public recipients of its keys, and its last operation. The operator's binding check
+  (every `GitTarget` naming it writes that branch, inside that path) needs it, as a claim reads a
+  `Kustomization`'s `spec.path`; so do the write path's recipients, a broken report and a restart.
+  An applier that does not answer it is ask-only.
 - **The report.** A reporting applier answers `200` with a stream, one JSON line per event:
 
   | Event | Carries |
@@ -143,8 +146,9 @@ which at first only our applier sends.
   | `delete` | Per pruned object: `uid`, and whether the delete was accepted or the object is gone |
   | `end` | `Succeeded` or `Failed`, with the reason |
 
-  The stream is the fast path, not the record. The applier also records the operation and its
-  inventory in its own status, so a stream that breaks off is resolved from that record
+  The stream is the fast path, not the record. The applier also records each run, kept in memory
+  for its last runs and in its status within the size limit, and serves it at
+  `GET {url}/runs/{id}`, so a stream that breaks off is resolved from that record
   ([a report that does not arrive](#a-report-that-does-not-arrive)).
 - **Plan only.** The same request with `"mode": "plan"` runs the dry run, sends the `plan` events,
   and writes nothing.
@@ -372,13 +376,16 @@ operator.
 | `spec.serviceAccountName` or `spec.kubeConfig.secretRef` | Who it applies as, at most one; omitted, the applier's own ServiceAccount in its own cluster ([decision 4](#decisions-to-make-first)) |
 | `spec.prune` | Delete objects that left the folder. Defaults to `true` |
 | `spec.timeout` | How long one apply may take before it fails. Defaults to `5m` |
+| `spec.signingSecretRef` | The Secret whose `token` checks a request's signature: the one the `WebhookApplier` names |
 | `spec.decryption` | `provider: sops` and a `secretRef` in its namespace, as on a `Kustomization` ([encrypted files](#encrypted-files)) |
 | `status.operation` | The request it is running or ran last, and its outcome |
 | `status.inventory` | What it applied, by group, kind, namespace, name and `uid` |
 | `status.lastPlan`, `status.lastRun` | [What it will do, and what it did](#what-it-will-do-and-what-it-did) |
-| `status.decryption.recipients` | The public recipients of its keys, for the write path |
+| `status.decryption.recipients` | The public recipients of its keys, also served by describe, where the write path takes them |
 
-Its reconciler answers `Configured`: the identity can write (a `SelfSubjectAccessReview`, or one for
+Neither side reads the other's object: only the calls of
+[the protocol](#the-webhook-applier-with-a-report) cross between them. Its reconciler answers
+`Configured`: the identity can write (a `SelfSubjectAccessReview`, or one for
 `impersonate`), and every encrypted document in the folder at its last commit can be decrypted
 ([the checks](#checks-made-without-decrypting)).
 
@@ -477,8 +484,8 @@ died. Either way it is the lost answer again, one hop later: every object of the
 `plan` event and no `write` yet is unknown, with the version its `plan` event read. The worker holds
 those objects' versions and resolves them:
 
-1. From the record, when the applier is still running: `status.operation` says how the attempt
-   ended, and the worker reads the `DirectApplier`'s last run for the objects' versions.
+1. From the applier's record, when it is still running: describe says how the attempt ended, and
+   `GET {url}/runs/{id}` gives the objects' versions.
 2. Otherwise by audit, when there is an audit route, or by the content rule above, as for a lost
    answer.
 
@@ -506,18 +513,18 @@ watched throughout, so every edit in between was judged as usual, and one the ne
 gets a `Repair`.
 
 **The operator dies mid-apply.** The applier holds the files, finishes the apply and records it.
-The new operator follows the recorded operation to its end before its first snapshot, as it follows
-a Flux operation today ([restart recovery](../design/apply-trigger.md#restart-recovery)). The
-outcome is Flux's: an edit made while the operator was down is kept if it came after the apply
+The new operator asks describe before its first snapshot and follows the operation to its end, as it
+follows a Flux operation today ([restart recovery](../design/apply-trigger.md#restart-recovery)).
+The outcome is Flux's: an edit made while the operator was down is kept if it came after the apply
 reached its object, and overwritten unseen if it came before.
 
-**Both die**, a node lost with both pods on it. The record says `Running` and nothing finishes it.
+**Both die**, a node lost with both pods on it. Nothing finishes the operation; the applier marks it
+`Interrupted` when it starts again.
 If the snapshots ran first, they would mirror the half that was not reached and revert part of the
 commit in Git. So the operator, on start:
 
-1. Reads `status.operation` of each `WebhookApplier` it serves, and the `DirectApplier`'s record. An
-   operation recorded as running that its applier no longer runs is recovered; any other leaves the
-   startup as it is today.
+1. Asks each applier it serves to describe itself. An operation described as `Interrupted` is
+   recovered; any other leaves the startup as it is today.
 2. Starts no collection for the `GitTarget`s that name that applier until the recovery ends. The
    recovery is bounded by `spec.timeout`, so their snapshots wait no longer than that.
 3. Asks the applier again at the recorded commit, in a recovery mode that applies *without* force.
@@ -660,9 +667,9 @@ target is whatever Flux does with the same build.
 - **The recipients, published by the key holder.** The write path needs only public recipients.
   With `recipients.extractFromSecret` it reads them from the key Secret today, so the operator reads
   private keys to find them. Instead, the applier derives the recipients from its keys and
-  publishes them in `status.decryption.recipients`, and the write path reads them there, as
+  publishes them in its status and its describe answer, and the write path takes them from there, as
   [publish age recipients as metadata](publish-age-recipients-as-metadata.md) proposes for an
-  annotation. A status only the applier can write keeps that idea's rule: the recipient comes from
+  annotation. An answer only the applier can give keeps that idea's rule: the recipient comes from
   the key material, never from a user. `recipients.publicKeys` keeps working, and a key a
   `GitTarget` would generate can be generated by the applier, for the same reason.
 - **The key, per apply.** The Secret is read when an apply starts, held in memory for that apply,
@@ -803,7 +810,7 @@ when healthy would use.
 | Both restarted mid-apply: the recovery applies without force before the snapshots, keeps an edit made while down, and fails cleanly when the commit is gone | e2e |
 | Each of Flux's three document shapes decrypts with the Secret a `GitTarget` creates, and a document opted out stays as it is | ported decryptor tests, then envtest |
 | An applier without `spec.decryption` refuses an encrypted folder; a document no key can open, or a write-path recipient the Secret lacks, names its file; the recipients in status come from the keys | reconciler unit tests |
-| The operator's ServiceAccount cannot read a key Secret, and the write path takes recipients from the applier's status | chart RBAC test, then e2e |
+| The operator's ServiceAccount cannot read a key Secret or any applier object, and the write path takes recipients from describe | chart RBAC test, then e2e |
 | No plaintext reaches status, events, logs, metrics or the report, and the write path cannot import the decryptor | a marker value searched for after an e2e run; `task lint` |
 | A `Secret` edited in the cluster is mirrored encrypted, and a Git-side change to it is applied decrypted | e2e, the bi-directional spec with a SOPS `Secret` |
 | 75 `ConfigMap`s on kcp within the time the spike measured | e2e on kcp |

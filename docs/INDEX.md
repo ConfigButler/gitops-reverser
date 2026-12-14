@@ -258,7 +258,7 @@ object: what a common baseline would have to be, five evidence sources weighed f
 the counterexample that limits each. It opens by naming what API-first already
 settles, and records why a partial merge would be worse than the rule we have.
 Nine more ideas sit beside them:
-[a direct applier](future/direct-applier-plan.md),
+[a direct applier](future/direct-applier-plan.md) (with [how it talks to the operator](future/direct-applier-protocol.md)),
 [applier claim ownership](future/idea-applier-claim-ownership.md),
 [claiming an `ApplicationSet`](future/idea-argocd-applicationset-claim.md),
 [Argo CD UI user attribution](future/idea-argocd-ui-user-attribution.md),

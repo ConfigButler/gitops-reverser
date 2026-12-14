@@ -1,0 +1,317 @@
+# How the operator and its applier talk
+
+Status: **explainer for a plan**, nothing built. It walks through the protocol that
+[the direct applier plan](direct-applier-plan.md) proposes, with diagrams. The plan holds the
+reasons and the decisions; this page shows how the pieces fit.
+
+## In one paragraph
+
+Two processes, each with its own objects, and only HTTP between them. The operator decides when a
+folder is applied and holds the Git write credentials. The applier applies a folder when asked and
+holds the cluster write access and the SOPS keys. The operator sends a signed request carrying a
+commit and the files its build reads; the applier answers with a stream that says, per object, what
+it is about to do and what each write made. The operator never reads the applier's objects, and the
+applier never reads the operator's. A custom resource on each side configures that side and records
+its state; neither is a message channel.
+
+## Who holds what
+
+```mermaid
+flowchart LR
+    subgraph op["Operator pod: ServiceAccount gitops-reverser"]
+        GT["GitTarget<br/>spec.applierClaimRef"]
+        WA["WebhookApplier<br/>url, signing Secret"]
+        BW["Branch worker<br/>decides when to apply"]
+        DSP["Dispatcher<br/>sends requests, reads reports"]
+        GITCRED["Git write credentials"]
+    end
+
+    subgraph ap["Applier pod: ServiceAccount gitops-reverser-applier"]
+        DA["DirectApplier<br/>path, identity, prune, decryption"]
+        APP["Build, apply, prune"]
+        KEYS["SOPS key Secret"]
+    end
+
+    API["API server<br/>of the applied cluster"]
+    GIT["Git"]
+
+    GT --> WA
+    BW --> DSP
+    DSP -- "POST apply or plan, GET describe<br/>signed, over TLS" --> APP
+    APP -- "report stream" --> DSP
+    DA --> APP
+    KEYS --> APP
+    APP -- "server-side apply, delete" --> API
+    API -- "watch events, audit" --> BW
+    BW -- "push" --> GIT
+    GITCRED --> BW
+```
+
+The line between the two pods is the trust boundary: nothing in the operator's pod can read the
+keys or write the applied cluster, and nothing in the applier's pod can push to Git.
+
+| Object | Lives with | Read by | Says |
+| --- | --- | --- | --- |
+| `GitTarget` | Operator | Operator | Which applier applies its folder: `spec.applierClaimRef: {kind: WebhookApplier, name}` |
+| `WebhookApplier` | Operator | Operator | Where to send requests, and the Secret that signs them. Its `status.operation` is the operator's record of the attempt it asked for |
+| `DirectApplier` | Applier | Applier | What to apply (repository, branch, path), as whom, prune, decryption. Its status records the operation, the inventory, the last plan and the last run, for the applier and for a person with `kubectl` |
+| Key Secret | Applier | Applier only | The SOPS private keys, in Flux's layout |
+
+A `WebhookApplier` can point at any tool that speaks the request. Only our applier answers with a
+report.
+
+## The calls
+
+Three calls, all under the URL in `WebhookApplier.spec.url`, for example
+`https://gitops-reverser-applier.flux-system.svc/appliers/team-a/web`. Every call carries
+`X-Signature: sha256=<hex HMAC-SHA256>` keyed by the Secret's `token`: over the body for a `POST`,
+over the path for a `GET`. A request with a bad signature gets the same `404` as an unknown path.
+
+| Call | Who sends it | Answer |
+| --- | --- | --- |
+| `GET {url}` (describe) | The operator: when it reconciles the `WebhookApplier`, when a report breaks off, and on start | What the applier applies, whether it reports, the public recipients of its keys, and its last operation |
+| `POST {url}/apply` | The dispatcher, for an attempt the worker decided | A report stream, or `202` from an ask-only tool |
+| `GET {url}/runs/{id}` | The operator, when a report broke off while the applier carried on | The run as recorded: every `plan`, `write`, `delete` and the `end` |
+
+### Describe
+
+```json
+{
+  "protocol": 1,
+  "repository": "https://git.example.com/team-a/platform.git",
+  "branch": "main",
+  "path": "apps/web",
+  "reports": true,
+  "recipients": ["age1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq"],
+  "operation": {
+    "id": "7f3c2e",
+    "commit": "9d1e4b2",
+    "mode": "apply",
+    "phase": "Succeeded",
+    "startedAt": "2026-12-14T10:02:11Z",
+    "endedAt": "2026-12-14T10:02:12Z"
+  }
+}
+```
+
+The operator uses it three ways: the binding check (every `GitTarget` naming this applier writes
+`branch`, inside `path`), the recipients the write path encrypts to, and the last operation, for
+[a broken report](#when-the-report-breaks-off) and [a restart](#when-a-process-restarts). An answer
+of anything but this shape means the tool is ask-only.
+
+### Apply
+
+The request names the operation, the commit and why, and carries the files the build reads, taken
+from that commit:
+
+```json
+{
+  "protocol": 1,
+  "id": "8a41d0",
+  "repository": "https://git.example.com/team-a/platform.git",
+  "branch": "main",
+  "commit": "c0ffee1",
+  "reason": "ForeignCommit",
+  "mode": "apply",
+  "files": {
+    "apps/web/kustomization.yaml": "<base64>",
+    "apps/web/deployment.yaml": "<base64>",
+    "apps/web/db.sops.yaml": "<base64>"
+  }
+}
+```
+
+`mode` is `apply`, `plan` (dry run only, nothing written) or `recover` (apply without force, after
+both processes died; see [below](#when-a-process-restarts)). An ask-only tool reads the first four
+fields, the ones the planned webhook applier already sends, and ignores the rest.
+
+The answer is `200` with `Content-Type: application/x-ndjson`, one event per line:
+
+```text
+{"event":"plan","object":"apps/v1/Deployment/team-a/web","action":"update","readVersion":"48211","paths":["spec.replicas"]}
+{"event":"plan","object":"v1/Secret/team-a/db","action":"unchanged","readVersion":"48190"}
+{"event":"write","object":"apps/v1/Deployment/team-a/web","uid":"6d0c…","readVersion":"48211","version":"48230"}
+{"event":"plan","object":"v1/ConfigMap/team-a/old-flags","action":"prune","readVersion":"47002"}
+{"event":"delete","object":"v1/ConfigMap/team-a/old-flags","uid":"91ab…","result":"accepted"}
+{"event":"end","phase":"Succeeded"}
+```
+
+| Event | When | What the worker does with it |
+| --- | --- | --- |
+| `plan` | After each object's dry run | Notes the version read; from here until a `write` or `end`, versions of this object are held, not judged |
+| `write` | After each answered write | Adds `(uid, version)` to the attempt's set: that version is the applier's |
+| `unknown` | A write got no answer from the API server | Keeps holding the object until the read, audit or the content rule decides |
+| `delete` | After each delete the API server accepted, or found gone | Adds the `uid` to the pruned set |
+| `end` | The run is over | Releases what is still held; ends the hold on pushes |
+
+An encrypted object's `plan` names the changed paths, never values.
+
+## A normal apply
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant W as Branch worker
+    participant D as Dispatcher
+    participant A as Applier
+    participant K as API server
+    participant S as Watch
+
+    W->>W: flush and push commit c0ffee1
+    W->>D: apply c0ffee1, hold pushes
+    D->>A: POST apply (files of c0ffee1)
+    A->>A: record operation, build, write superset inventory
+    A->>K: dry run Deployment web
+    A-->>D: plan web, read 48211
+    A->>K: apply Deployment web, precondition 48211
+    K-->>A: answer: uid 6d0c, version 48230
+    A-->>D: write web, 48230
+    K-->>S: MODIFIED web 48230
+    S->>W: event web 48230
+    W->>W: (6d0c, 48230) is in the set: the applier's, not mirrored
+    A->>K: delete ConfigMap old-flags, preconditions uid and version
+    A-->>D: delete old-flags, accepted
+    A-->>D: end Succeeded
+    D->>W: Succeeded, release the hold
+```
+
+Steps 10 and 11 can come before step 9: the watch can be faster than the stream. The worker
+already held the object since its `plan` event (step 6), so the event waits a few milliseconds for
+the `write` instead of being judged an edit.
+
+## What the worker decides about a version
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> Judged: object not in a running attempt
+    [*] --> Held: object has a plan event in the attempt
+    Held --> Applier: its version arrives in a write event
+    Held --> Edit: attempt ends and version is not in the set
+    Held --> Unknown: unknown event, or the report broke off
+    Unknown --> Applier: read, audit or content rule says so
+    Unknown --> Edit: read, audit or content rule says so
+    Judged --> Edit: as today
+    Applier --> [*]: not mirrored
+    Edit --> [*]: mirrored with its author, or Repair if the apply reverted it
+```
+
+Nothing goes from `Held` or `Unknown` to `Edit` by default. That is the rule the whole design rests
+on: a write of the applier's must never be mirrored as an edit, because that would also cancel the
+`Repair` of the edit it reverted.
+
+## When the report breaks off
+
+The connection drops while the applier carries on:
+
+```mermaid
+sequenceDiagram
+    participant W as Branch worker
+    participant D as Dispatcher
+    participant A as Applier
+    participant K as API server
+
+    D->>A: POST apply
+    A-->>D: plan web, read 48211
+    A--xD: connection drops
+    A->>K: apply web
+    K-->>A: version 48230
+    A->>A: finishes, records run 8a41d0
+    D->>W: report broken: web is unknown, still held
+    D->>A: GET describe
+    A-->>D: operation 8a41d0, Succeeded
+    D->>A: GET runs/8a41d0
+    A-->>D: plan, write web 48230, end
+    D->>W: web 48230 is the applier's, release
+```
+
+If the applier died instead, describe fails or shows a restarted applier with operation `8a41d0`
+marked `Interrupted`. Then the run's record is gone with the process, and each held version is
+decided by audit when there is an audit route, or else by the content rule: the first version after
+the one read that carries the dry run's values on every field the folder sets is the applier's.
+Then the worker decides again, as after any failed apply.
+
+## When a process restarts
+
+| Who restarts mid-apply | What happens |
+| --- | --- |
+| The applier | Its report breaks off ([above](#when-the-report-breaks-off)). On start it marks the operation it did not finish `Interrupted`. The operator, which watched throughout, resolves what was not reported and asks again. Edits made in between were seen and judged as usual |
+| The operator | The applier holds the files, finishes, and records the run. The new operator asks describe before its first snapshot and follows the operation until it ends, as it follows a Flux operation today, then takes its snapshots |
+| Both | Describe shows the operation `Interrupted`. The operator starts no snapshot for the `GitTarget`s that name this applier, sends the recorded commit again in `recover` mode, which applies without force so edits made while both were down are kept, and takes its snapshots after `end` |
+
+```mermaid
+sequenceDiagram
+    participant O as Operator, restarted
+    participant A as Applier, restarted
+
+    A->>A: on start: operation 8a41d0 Running, not mine to finish, mark Interrupted
+    O->>A: GET describe
+    A-->>O: operation 8a41d0 at c0ffee1, Interrupted
+    O->>O: hold snapshots of the GitTargets naming this applier
+    O->>A: POST apply, mode recover, files of c0ffee1
+    A-->>O: plan, write, ... end
+    O->>O: take the snapshots: edits kept by recover are mirrored as edits
+```
+
+## The objects, side by side
+
+What a team writes for one folder:
+
+```yaml
+# Operator side: where to ask.
+apiVersion: configbutler.ai/v1alpha3
+kind: WebhookApplier
+metadata:
+  name: web
+  namespace: team-a
+spec:
+  url: https://gitops-reverser-applier.flux-system.svc/appliers/team-a/web
+  secretRef:
+    name: web-applier-signing   # key: token
+---
+apiVersion: configbutler.ai/v1alpha3
+kind: GitTarget
+metadata:
+  name: web
+  namespace: team-a
+spec:
+  path: apps/web
+  applierClaimRef:
+    kind: WebhookApplier
+    name: web
+  # ... provider, branch and rules as today
+---
+# Applier side: what to apply, and how.
+apiVersion: configbutler.ai/v1alpha3
+kind: DirectApplier
+metadata:
+  name: web
+  namespace: team-a
+spec:
+  repository: https://git.example.com/team-a/platform.git
+  branch: main
+  path: apps/web
+  prune: true
+  signingSecretRef:
+    name: web-applier-signing   # the same Secret the WebhookApplier names
+  decryption:
+    provider: sops
+    secretRef:
+      name: sops-age            # *.agekey entries, as for Flux
+```
+
+The two sides agree through describe, not through each other's objects: the operator checks that
+the `DirectApplier`'s repository, branch and path match the `GitTarget`, and the applier refuses a
+request for anything else. The signing Secret is the one object both read, each through its own
+reference.
+
+## What this is not
+
+- **Not a message bus through custom resources.** The operator could have read the
+  `DirectApplier`'s status instead of calling describe. It does not, for three reasons: the operator
+  then needs no RBAC on the applier's kinds; an applier can live in another cluster, or be another
+  tool, and the protocol is the same; and there is exactly one way the two learn about each other.
+- **Not a long-running watch.** One request per attempt, one stream per request, and describe when
+  the operator needs to know where things stand.
+- **Not Flux's notification protocol.** The request body and signature follow Flux's `generic-hmac`
+  `Receiver`, so an ask-only tool can be a Flux `Receiver`. The report is ours.
