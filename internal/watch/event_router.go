@@ -446,18 +446,19 @@ func (r *EventRouter) drainScopedResyncThen(
 				// Last, once the refusal or the acceptance below is recorded: the first settle asks for
 				// a reconcile, and one that read no unsettled snapshot and no refusal would publish
 				// Ready for a snapshot that was refused.
-				defer r.WatchManager.markSnapshotSettled(gitDest, collection, revision, snapshots)
+				defer r.WatchManager.markSnapshotSettled(gitDest, collection, revision, snapshots,
+					snapshotFailure(result.Err))
 			}
 		}
 		if result.Err != nil {
-			r.handleScopedResyncError(gitDest, collection, kind, result.Err)
+			r.handleScopedResyncError(gitDest, collection, kind, revision, snapshots, result.Err)
 			return
 		}
 		r.Log.V(1).Info("per-type "+kind+" applied",
 			"gitDest", gitDest.String(), "collection", collection.String(),
 			"created", result.Stats.Created, "updated", result.Stats.Updated, "deleted", result.Stats.Deleted)
 		if r.WatchManager != nil {
-			r.WatchManager.MarkTargetGitPathScopeAccepted(gitDest, collection)
+			r.WatchManager.markSnapshotGitPath(gitDest, collection, revision, snapshots, writeAccepted(collection))
 			// Recorded for every applied resync, including the ones that retained nothing: zero
 			// is the converged signal and is only meaningful if it is published as actively as a
 			// non-zero count.
@@ -478,7 +479,8 @@ func (r *EventRouter) drainScopedResyncThen(
 	case <-time.After(resyncSignalTimeout):
 		settled()
 		if r.WatchManager != nil {
-			r.WatchManager.markSnapshotSettled(gitDest, collection, revision, snapshots)
+			r.WatchManager.markSnapshotSettled(gitDest, collection, revision, snapshots,
+				fmt.Sprintf("the branch worker did not answer within %s", resyncSignalTimeout))
 		}
 		r.Log.Error(nil, "per-type "+kind+" timed out", "gitDest", gitDest.String(), "collection", collection.String())
 		r.recordBackgroundResyncFailure(gitDest, resyncFailureTimeout)
@@ -492,6 +494,16 @@ func settlesSnapshot(err error) bool {
 	return !errors.Is(err, git.ErrResyncDiscarded) && !errors.Is(err, git.ErrResyncSuperseded)
 }
 
+// snapshotFailure is why a settled snapshot did not reach Git, empty when it did or was refused. A
+// refusal is published as GitPathAccepted=False; any other error has no status of its own.
+func snapshotFailure(err error) string {
+	var refused *manifestanalyzer.AcceptanceRefusedError
+	if err == nil || errors.As(err, &refused) {
+		return ""
+	}
+	return err.Error()
+}
+
 // handleScopedResyncError classifies a failed resync. A path the acceptance gate refused
 // is not a transient write fault: nothing was committed, the human must clean the Git path, so
 // it is surfaced as target-level GitPathAccepted=False and is NOT counted as a background
@@ -501,6 +513,7 @@ func (r *EventRouter) handleScopedResyncError(
 	gitDest types.ResourceReference,
 	collection types.CollectionKey,
 	kind string,
+	revision, snapshots uint64,
 	err error,
 ) {
 	var refused *manifestanalyzer.AcceptanceRefusedError
@@ -508,8 +521,8 @@ func (r *EventRouter) handleScopedResyncError(
 		r.Log.Info("per-type "+kind+" refused: the GitTarget path cannot take this write",
 			"gitDest", gitDest.String(), "collection", collection.String(), "detail", refused.Error())
 		if r.WatchManager != nil {
-			r.WatchManager.MarkTargetGitPathScopeRefused(
-				gitDest, collection, gitPathRefusalReason(refused), refused.BlockMessage())
+			r.WatchManager.markSnapshotGitPath(gitDest, collection, revision, snapshots,
+				writeRefused(collection, gitPathRefusalReason(refused), refused.BlockMessage()))
 		}
 		return
 	}

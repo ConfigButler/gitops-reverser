@@ -9,9 +9,10 @@ We are pre-1.0, so breaking changes bump the **minor** version (release-please i
 
 ## `RenderMatchesLive` is gone; a write over a `${...}` token is refused like any other
 
-A `GitTarget` has no `RenderMatchesLive` condition, and `kubectl get gittarget -o wide` no column for
-it. A write that would put a live value where the folder holds a `${...}` token the live object does not
-match is refused, as before. It now shows as `GitPathAccepted=False` with reason
+GitOps Reverser no longer writes a `RenderMatchesLive` condition, and `kubectl get gittarget -o wide`
+has no column for it. A `GitTarget` that had one keeps it as the earlier version last wrote it: nothing
+updates or reads it, so ignore it. A write that would put a live value where the folder holds a `${...}`
+token the live object does not match is refused, as before. It now shows as `GitPathAccepted=False` with reason
 `RenderDoesNotMatchLive`, and `Ready=False`, `Stalled=True` with the same reason. The message names the
 object, the file, the token and the field. It clears like every other refusal: the next snapshot of that
 collection that writes cleanly clears it. A refused `GitTarget` is checked again on each reconcile, and
@@ -23,8 +24,9 @@ while a collection lists, is written as it arrives, where it used to be held unt
 replayed.
 
 `Ready` still waits for every watched collection's first snapshot to reach Git, with reason
-`SnapshotsPending` and a message that names the collections; the reason was `Rechecking`. Read `Ready`
-where you waited for `RenderMatchesLive=True`.
+`SnapshotsPending` and a message that names the collections; the reason was `Rechecking`. A snapshot
+that failed to reach Git holds `Ready=False` with reason `SnapshotFailed`, naming the collection and the
+error, and every reconcile takes it again. Read `Ready` where you waited for `RenderMatchesLive=True`.
 
 `git_writes_dropped_total` has no `render_fidelity_pending` or `render_fidelity_diverged` series. A
 refused live write is counted in `git_commit_failures_total{reason="refused"}`. A `CommitRequest` no

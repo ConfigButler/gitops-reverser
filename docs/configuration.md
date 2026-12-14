@@ -1410,6 +1410,7 @@ summary reason, while the domain conditions name the axis to fix:
 | `GitBranchReady=False` | The `GitBranch`: whether it holds its branch, and its `GitProvider`'s URL, credential Secret, host keys, and push permissions. |
 | `KubeProviderReady=False` or `SourceClusterReachable=False` | Source-cluster credentials and access. |
 | `GitPathAccepted=False` | Repository files under `spec.path`; the message includes the issue kind, path, and actor when known. Reason `RenderDoesNotMatchLive` is a live value where the folder holds a `${...}` token, such as a Flux `postBuild.substitute` value: the write is refused so the token stays in Git. |
+| `Ready=False`, reason `SnapshotsPending` or `SnapshotFailed` | A watched collection's snapshot is not in Git yet. `SnapshotsPending` waits for the first one. `SnapshotFailed` names each collection whose last snapshot failed, with the error; every reconcile takes it again. |
 | `ApplierClaimReady=False` | The applier claim named in `spec.applierClaimRef`, and its applier: its source, its automated sync (an `Application`), and the permission to write it. Commits still flow; apply requests may not. |
 
 A green `GitTarget` with a red `WatchRule` or `ClusterWatchRule` means the destination may be fine,

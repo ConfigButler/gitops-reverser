@@ -191,3 +191,67 @@ func requireGitPathEvent(t *testing.T, events <-chan event.GenericEvent) {
 		t.Fatal("expected GitTarget reconcile event after acceptance status changed")
 	}
 }
+
+// Every refused collection's refusal stands until a resync of that collection writes cleanly. They
+// used to share one slot: a refusal of secrets replaced the standing one of configmaps, and a clean
+// resync of secrets then published the target as accepted while configmaps still could not be
+// written. Two collections refused in turn also moved the published view on every report, and each
+// move enqueued a reconcile that restarts every stream.
+func TestGitPathAcceptance_EveryRefusedCollectionStandsUntilItsOwnResync(t *testing.T) {
+	mgr := &Manager{Log: logr.Discard()}
+	events := mgr.GitPathEvents()
+	gitDest := types.NewResourceReference("podinfo-test", "team-a")
+	configMaps := types.CollectionKeyFor(configmapsGVR, "apps")
+	secrets := types.CollectionKeyFor(schema.GroupVersionResource{Version: "v1", Resource: "secrets"}, "apps")
+
+	mgr.MarkTargetGitPathScopeRefused(gitDest, configMaps, "RenderDoesNotMatchLive", "configmaps refused")
+	requireGitPathEvent(t, events)
+	mgr.MarkTargetGitPathScopeRefused(gitDest, secrets, "RenderDoesNotMatchLive", "secrets refused")
+	requireGitPathEvent(t, events)
+	both := mgr.GitPathAcceptanceForGitTarget(gitDest)
+	assert.False(t, both.Accepted)
+	assert.Equal(t, configMaps, both.RefusedCollection, "the first collection in a stable order is published")
+	assert.Contains(t, both.Message, "configmaps refused")
+	assert.Contains(t, both.Message, "1 other collection(s) refused: "+secrets.String())
+
+	for range 3 {
+		mgr.MarkTargetGitPathScopeRefused(gitDest, secrets, "RenderDoesNotMatchLive", "secrets refused")
+		mgr.MarkTargetGitPathScopeRefused(gitDest, configMaps, "RenderDoesNotMatchLive", "configmaps refused")
+	}
+	assertNoGitPathEvent(t, events, "two standing refusals reported in turn publish nothing new")
+
+	mgr.MarkTargetGitPathScopeAccepted(gitDest, secrets)
+	requireGitPathEvent(t, events)
+	left := mgr.GitPathAcceptanceForGitTarget(gitDest)
+	assert.False(t, left.Accepted, "a clean resync of secrets proves nothing about configmaps")
+	assert.Equal(t, configMaps, left.RefusedCollection)
+	assert.Equal(t, "configmaps refused", left.Message)
+
+	mgr.MarkTargetGitPathScopeAccepted(gitDest, configMaps)
+	requireGitPathEvent(t, events)
+	assert.True(t, mgr.GitPathAcceptanceForGitTarget(gitDest).Accepted)
+}
+
+// A refusal of a second collection is recorded even when it does not change what is published: the
+// first collection's refusal stays in front, and the second is still there once the first clears.
+func TestGitPathAcceptance_ARefusalBehindAnotherIsKept(t *testing.T) {
+	mgr := &Manager{Log: logr.Discard()}
+	gitDest := types.NewResourceReference("podinfo-test", "team-a")
+	configMaps := types.CollectionKeyFor(configmapsGVR, "apps")
+	secrets := types.CollectionKeyFor(schema.GroupVersionResource{Version: "v1", Resource: "secrets"}, "apps")
+
+	mgr.MarkTargetGitPathRefused(gitDest, "UnsupportedContent", "whole target refused")
+	mgr.MarkTargetGitPathScopeRefused(gitDest, secrets, "UnsupportedContent", "secrets refused")
+	mgr.MarkTargetGitPathScopeRefused(gitDest, configMaps, "UnsupportedContent", "configmaps refused")
+
+	mgr.MarkTargetGitPathScopeAccepted(gitDest, types.CollectionKey{})
+	assert.True(t, mgr.GitPathAcceptanceForGitTarget(gitDest).Accepted,
+		"a resync that names no collection clears every write refusal")
+
+	mgr.MarkTargetGitPathRefused(gitDest, "UnsupportedContent", "whole target refused")
+	mgr.MarkTargetGitPathScopeRefused(gitDest, secrets, "UnsupportedContent", "secrets refused")
+	mgr.MarkTargetGitPathScopeAccepted(gitDest, configMaps)
+	unscoped := mgr.GitPathAcceptanceForGitTarget(gitDest)
+	assert.False(t, unscoped.RefusedCollectionSet, "the refusal that names no collection is published first")
+	assert.Contains(t, unscoped.Message, "whole target refused")
+}

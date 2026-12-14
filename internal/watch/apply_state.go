@@ -72,6 +72,38 @@ func (m *Manager) UnsettledSnapshots(gitDest types.ResourceReference) []types.Co
 	return unsettled
 }
 
+// SnapshotFailure is a watched collection whose last settled snapshot did not reach Git, and why.
+type SnapshotFailure struct {
+	Collection types.CollectionKey
+	Message    string
+}
+
+// FailedSnapshots is the collections the GitTarget's current plan watches whose last settled snapshot
+// failed or was never answered, in a stable order. Nothing retries such a snapshot on its own: the
+// GitTarget is not Ready while any stands, and each reconcile re-checks it (a forced pass, as for a
+// refused Git path), whose snapshot settles it again.
+func (m *Manager) FailedSnapshots(gitDest types.ResourceReference) []SnapshotFailure {
+	table, ok := m.watchedTypeTableForGitDest(gitDest)
+	if !ok {
+		return nil
+	}
+	collections := collectionsForWatchKeys(targetWatchKeys(table))
+	sortCollections(collections)
+	m.snapshotsMu.Lock()
+	defer m.snapshotsMu.Unlock()
+	record := m.settledSnapshots[gitDest.Key()]
+	if record == nil {
+		return nil
+	}
+	var failed []SnapshotFailure
+	for _, collection := range collections {
+		if message, ok := record.failed[collection]; ok {
+			failed = append(failed, SnapshotFailure{Collection: collection, Message: message})
+		}
+	}
+	return failed
+}
+
 // snapshotRecord is one GitTarget's settled snapshots, under the generation they were settled for.
 type snapshotRecord struct {
 	generation uint64
@@ -82,6 +114,10 @@ type snapshotRecord struct {
 	// read, because settles arrive on drain goroutines.
 	revisions map[types.CollectionKey]uint64
 	settled   map[types.CollectionKey]bool
+	// failed is why the last settled snapshot of a collection did not reach Git, for one that failed
+	// or was never answered. A snapshot that was applied or refused removes it: a refusal is published
+	// as GitPathAccepted=False, and a failure has nowhere else to show.
+	failed map[types.CollectionKey]string
 }
 
 // snapshotGeneration is the generation a snapshot of the GitTarget enqueued now settles under
@@ -101,14 +137,20 @@ func (m *Manager) snapshotRecordLocked(gitDest types.ResourceReference) *snapsho
 	record := m.settledSnapshots[gitDest.Key()]
 	if record == nil {
 		m.snapshotGenerations++
-		record = &snapshotRecord{generation: m.snapshotGenerations, settled: map[types.CollectionKey]bool{}}
+		record = &snapshotRecord{
+			generation: m.snapshotGenerations,
+			settled:    map[types.CollectionKey]bool{},
+			failed:     map[types.CollectionKey]string{},
+		}
 		m.settledSnapshots[gitDest.Key()] = record
 	}
 	return record
 }
 
 // markSnapshotSettled records that a snapshot of the collection settled: a later one of it is no
-// longer initial (git.ResyncRequest.Initial). Only a snapshot of the stream the plan runs for the
+// longer initial (git.ResyncRequest.Initial). failure is why it did not reach Git, empty when it was
+// applied or refused; it stands until a later snapshot of the collection settles (FailedSnapshots).
+// Only a snapshot of the stream the plan runs for the
 // collection settles it, under the generation it was enqueued for:
 //
 //   - one from a stream of another revision settles nothing: the stream was retired (the collection
@@ -119,31 +161,52 @@ func (m *Manager) snapshotRecordLocked(gitDest types.ResourceReference) *snapsho
 //     restarted (RestartInitialSnapshots) or forgotten since, and answered by a worker that may be gone.
 //
 // The first settle of a collection asks for a reconcile of the GitTarget, whose Ready waits for it
-// (UnsettledSnapshots).
+// (UnsettledSnapshots), and so does a settle that starts or ends a failure, which Ready reports
+// (FailedSnapshots). A failure that only changes its message asks for nothing: a failing GitTarget is
+// re-checked on each reconcile, and a reconcile asked for by every failed check would re-check at
+// once, round and round.
 func (m *Manager) markSnapshotSettled(
-	gitDest types.ResourceReference, collection types.CollectionKey, revision, generation uint64,
+	gitDest types.ResourceReference, collection types.CollectionKey, revision, generation uint64, failure string,
 ) {
-	if m.settleSnapshot(gitDest, collection, revision, generation) {
+	if m.settleSnapshot(gitDest, collection, revision, generation, failure) {
 		m.enqueueGitTargetReconcile(gitDest)
 	}
 }
 
-// settleSnapshot records the settle, and reports whether it is the collection's first under the
-// generation from the stream the plan runs for it.
+// settleSnapshot records the settle and its failure, and reports whether it is the collection's
+// first under the generation from the stream the plan runs for it, or starts or ends a failure.
 func (m *Manager) settleSnapshot(
-	gitDest types.ResourceReference, collection types.CollectionKey, revision, generation uint64,
+	gitDest types.ResourceReference, collection types.CollectionKey, revision, generation uint64, failure string,
 ) bool {
 	m.snapshotsMu.Lock()
 	defer m.snapshotsMu.Unlock()
+	if !m.snapshotCurrentLocked(gitDest, collection, revision, generation) {
+		return false
+	}
 	record := m.settledSnapshots[gitDest.Key()]
-	if record == nil || record.generation != generation || record.settled[collection] {
-		return false
-	}
-	if current, planned := record.revisions[collection]; !planned || current != revision {
-		return false
-	}
+	first := !record.settled[collection]
 	record.settled[collection] = true
-	return true
+	_, failedBefore := record.failed[collection]
+	if failure == "" {
+		delete(record.failed, collection)
+	} else {
+		record.failed[collection] = failure
+	}
+	return first || failedBefore != (failure != "")
+}
+
+// snapshotCurrentLocked reports whether a snapshot of the collection from the stream revision,
+// enqueued under the generation, is one the GitTarget's current plan runs: the record is of that
+// generation and the plan runs that revision for the collection. Called with snapshotsMu held.
+func (m *Manager) snapshotCurrentLocked(
+	gitDest types.ResourceReference, collection types.CollectionKey, revision, generation uint64,
+) bool {
+	record := m.settledSnapshots[gitDest.Key()]
+	if record == nil || record.generation != generation {
+		return false
+	}
+	current, planned := record.revisions[collection]
+	return planned && current == revision
 }
 
 // snapshotsSettled reports whether a snapshot of every one of the collections settled.
@@ -179,6 +242,7 @@ func (m *Manager) retainSettledSnapshots(
 	for collection := range record.settled {
 		if _, planned := revisions[collection]; !planned {
 			delete(record.settled, collection)
+			delete(record.failed, collection)
 		}
 	}
 	for _, collection := range started {

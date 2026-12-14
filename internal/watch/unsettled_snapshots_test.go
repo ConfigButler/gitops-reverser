@@ -4,6 +4,7 @@ package watch
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	"github.com/ConfigButler/gitops-reverser/internal/git"
+	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 	"github.com/ConfigButler/gitops-reverser/internal/rulestore"
 	"github.com/ConfigButler/gitops-reverser/internal/types"
 )
@@ -42,20 +44,20 @@ func TestUnsettledSnapshots_ReadyWaitsForEveryCollectionsFirstSnapshot(t *testin
 	generation := manager.snapshotGeneration(target)
 	manager.retainSettledSnapshots(target, map[types.CollectionKey]uint64{first: 1, second: 2}, unsettled)
 
-	manager.markSnapshotSettled(target, first, 1, generation)
+	manager.markSnapshotSettled(target, first, 1, generation, "")
 	requireGitPathEvent(t, events)
 	assert.Equal(t, []types.CollectionKey{second}, manager.UnsettledSnapshots(target))
 
-	manager.markSnapshotSettled(target, first, 1, generation)
+	manager.markSnapshotSettled(target, first, 1, generation, "")
 	assertNoGitPathEvent(t, events, "a later snapshot of a settled collection moves nothing")
 
-	manager.markSnapshotSettled(target, second, 2, generation)
+	manager.markSnapshotSettled(target, second, 2, generation, "")
 	requireGitPathEvent(t, events)
 	assert.Empty(t, manager.UnsettledSnapshots(target))
 
 	manager.RestartInitialSnapshots(target)
 	assert.Len(t, manager.UnsettledSnapshots(target), 2, "a replaced worker holds none of them")
-	manager.markSnapshotSettled(target, first, 1, generation)
+	manager.markSnapshotSettled(target, first, 1, generation, "")
 	assert.Len(t, manager.UnsettledSnapshots(target), 2,
 		"a snapshot the old worker answers settles nothing for the new one")
 }
@@ -98,7 +100,7 @@ func TestReplaceGitTargetWatches_AsksForAReconcileOnlyForAnUnsettledCollection(t
 	require.NoError(t, manager.replaceGitTargetWatches(ctx, table("apps")))
 	receiveOpenedWatch(t, opened)
 	requireGitPathEvent(t, events)
-	manager.markSnapshotSettled(gitDest, apps, manager.targetWatchSet(gitDest).revisions[apps], generation)
+	manager.markSnapshotSettled(gitDest, apps, manager.targetWatchSet(gitDest).revisions[apps], generation, "")
 	requireGitPathEvent(t, events)
 
 	require.NoError(t, manager.replaceGitTargetWatches(ctx, table("apps"), true))
@@ -108,7 +110,7 @@ func TestReplaceGitTargetWatches_AsksForAReconcileOnlyForAnUnsettledCollection(t
 	require.NoError(t, manager.replaceGitTargetWatches(ctx, table("apps", "ops")))
 	receiveOpenedWatch(t, opened)
 	requireGitPathEvent(t, events)
-	manager.markSnapshotSettled(gitDest, ops, manager.targetWatchSet(gitDest).revisions[ops], generation)
+	manager.markSnapshotSettled(gitDest, ops, manager.targetWatchSet(gitDest).revisions[ops], generation, "")
 	requireGitPathEvent(t, events)
 
 	require.NoError(t, manager.replaceGitTargetWatches(ctx, table("apps")))
@@ -247,4 +249,86 @@ func assertNoGitPathEvent(t *testing.T, events <-chan event.GenericEvent, msg st
 		t.Fatal(msg)
 	case <-time.After(50 * time.Millisecond):
 	}
+}
+
+// A resync's verdict on the Git path counts only from the stream the plan runs for its collection,
+// under the current generation, as a settle does. A success from a stream a restart retired, still in
+// flight, used to clear the refusal its replacement had reported.
+func TestGitPathAcceptance_ARetiredStreamsAnswerChangesNothing(t *testing.T) {
+	configmaps := types.CollectionKeyFor(configmapsGVR, "")
+	gitDest := types.NewResourceReference("alpha", "team-a")
+	m := &Manager{Log: logr.Discard()}
+	router := &EventRouter{WatchManager: m, Log: logr.Discard()}
+	m.retainSettledSnapshots(gitDest, map[types.CollectionKey]uint64{configmaps: 2}, nil)
+	generation := m.snapshotGeneration(gitDest)
+	drain := func(revision, generation uint64, err error) {
+		resultCh := make(chan git.ResyncResult, 1)
+		resultCh <- git.ResyncResult{Err: err}
+		router.drainScopedResync(gitDest, configmaps, "reconcile", revision, generation, resultCh)
+	}
+	refusal := &manifestanalyzer.AcceptanceRefusedError{Issues: []manifestanalyzer.AcceptanceIssue{{
+		Kind: manifestanalyzer.IssueRenderDoesNotMatchLive, Message: "token does not match live",
+	}}}
+
+	drain(1, generation, refusal)
+	assert.True(t, m.GitPathAcceptanceForGitTarget(gitDest).Accepted, "a retired stream's refusal is not recorded")
+
+	drain(2, generation, refusal)
+	require.False(t, m.GitPathAcceptanceForGitTarget(gitDest).Accepted)
+	drain(1, generation, nil)
+	assert.False(t, m.GitPathAcceptanceForGitTarget(gitDest).Accepted,
+		"a late success from the retired stream clears nothing")
+
+	m.RestartInitialSnapshots(gitDest)
+	drain(2, generation, nil)
+	assert.False(t, m.GitPathAcceptanceForGitTarget(gitDest).Accepted,
+		"a replaced worker's answer clears nothing")
+	drain(2, m.snapshotGeneration(gitDest), nil)
+	assert.True(t, m.GitPathAcceptanceForGitTarget(gitDest).Accepted, "the current stream's success clears it")
+}
+
+// A snapshot that failed settled its collection, so appliers are not held on it, but it is not in Git.
+// The GitTarget reads it (FailedSnapshots) until a later snapshot of the collection settles without
+// failing. A failure starting or ending asks for a reconcile; one that only changes its message asks
+// for nothing, since a failing GitTarget is re-checked on every reconcile.
+func TestFailedSnapshots_StandUntilALaterSnapshotReachesGit(t *testing.T) {
+	manager, store := makeWatchedTypeManager(t)
+	rule := watchRuleForTarget("rule-ns-a", "snap-target", "ns-a")
+	store.AddOrUpdateWatchRule(rule, ownNamespaceScope(rule),
+		"snap-target", "test-ns", "test-provider", "test-ns", "test-path")
+	manager.refreshWatchedTypeTables()
+	target := gitDestRef("snap-target")
+	events := manager.GitPathEvents()
+	unsettled := manager.UnsettledSnapshots(target)
+	require.Len(t, unsettled, 1)
+	collection := unsettled[0]
+	generation := manager.snapshotGeneration(target)
+	manager.retainSettledSnapshots(target, map[types.CollectionKey]uint64{collection: 1}, unsettled)
+	router := &EventRouter{WatchManager: manager, Log: logr.Discard()}
+	drain := func(err error) {
+		resultCh := make(chan git.ResyncResult, 1)
+		resultCh <- git.ResyncResult{Err: err}
+		router.drainScopedResync(target, collection, "reconcile", 1, generation, resultCh)
+	}
+
+	drain(errors.New("push failed"))
+	requireGitPathEvent(t, events)
+	assert.Empty(t, manager.UnsettledSnapshots(target), "a failed snapshot settled")
+	assert.Equal(t, []SnapshotFailure{{Collection: collection, Message: "push failed"}},
+		manager.FailedSnapshots(target))
+
+	drain(errors.New("push failed again"))
+	assertNoGitPathEvent(t, events, "a failure that only changes its message asks for nothing")
+	assert.Equal(t, "push failed again", manager.FailedSnapshots(target)[0].Message)
+
+	drain(nil)
+	requireGitPathEvent(t, events)
+	assert.Empty(t, manager.FailedSnapshots(target), "a snapshot that reached Git ends the failure")
+
+	drain(errors.New("push failed"))
+	requireGitPathEvent(t, events)
+	drain(&manifestanalyzer.AcceptanceRefusedError{Issues: []manifestanalyzer.AcceptanceIssue{{
+		Kind: manifestanalyzer.IssueForeignFile, Path: "notes.txt",
+	}}})
+	assert.Empty(t, manager.FailedSnapshots(target), "a refusal is published as GitPathAccepted, not as a failure")
 }

@@ -102,6 +102,9 @@ const (
 	// GitTargetReasonSnapshotsPending is the progress reason while a watched collection's first
 	// snapshot is not in Git yet.
 	GitTargetReasonSnapshotsPending = "SnapshotsPending"
+	// GitTargetReasonSnapshotFailed is the progress reason while the last snapshot of a watched
+	// collection failed to reach Git, or was never answered; each reconcile takes it again.
+	GitTargetReasonSnapshotFailed = "SnapshotFailed"
 
 	GitTargetReadyReasonValidationFailed        = "ValidationFailed"
 	GitTargetReadyReasonEncryptionNotConfigured = "EncryptionNotConfigured"
@@ -631,6 +634,8 @@ type dataPlaneObservation struct {
 	declare watch.DeclareStatus
 	// unsettled is the watched collections whose first snapshot is not in Git yet.
 	unsettled []types.CollectionKey
+	// failed is the watched collections whose last snapshot did not reach Git, and why.
+	failed []watch.SnapshotFailure
 }
 
 // observeDataPlane declares this GitTarget's streams, reads back what the watch manager knows, and
@@ -663,6 +668,12 @@ func (r *GitTargetReconciler) observeDataPlane(
 	manager := r.EventRouter.WatchManager
 	gitDest := types.NewResourceReference(target.Name, target.Namespace).WithUID(string(target.UID))
 
+	// A snapshot that failed is taken again by a forced pass, as a refused Git path is: nothing
+	// else retries it, and the GitTarget is not Ready until one reached Git. Read before declaring,
+	// so the pass this reconcile asks for is the one that retries it.
+	failed := manager.FailedSnapshots(gitDest)
+	forceRecheck = forceRecheck || len(failed) > 0
+
 	// Submitting the declaration is all this does. The watch-plane owner runs the pass once the
 	// target has been quiet for its settle window, so this reconcile has no result to wait for —
 	// it reads back the LAST pass's outcome, which is the honest thing to project: the reconcile
@@ -676,7 +687,7 @@ func (r *GitTargetReconciler) observeDataPlane(
 		forceRecheck,
 	)
 
-	observation := dataPlaneObservation{declare: manager.DeclareStatusForGitTarget(gitDest)}
+	observation := dataPlaneObservation{declare: manager.DeclareStatusForGitTarget(gitDest), failed: failed}
 	if observation.declare.Failures > 0 {
 		log.V(1).Info("the last watch-plan pass for this GitTarget failed; it is dirty and will retry",
 			"gitDest", gitDest.String(), "failures", observation.declare.Failures,
@@ -814,7 +825,10 @@ func gitTargetReadinessGates(
 		publication.Reason, publication.Message)
 	rd.progressingIf(observed.axes.Streams.Status != metav1.ConditionTrue, metav1.ConditionFalse,
 		observed.axes.Streams.Reason, observed.axes.Streams.Message)
-	// After the streams: a stream that is not running has no snapshot to settle, and says why.
+	// After the streams: a stream that is not running has no snapshot to settle, and says why. A
+	// failed snapshot before a pending one: it is retried, but it says what went wrong.
+	rd.progressingIf(len(observed.failed) > 0, metav1.ConditionFalse,
+		GitTargetReasonSnapshotFailed, failedSnapshotsMessage(observed.failed))
 	rd.progressingIf(len(observed.unsettled) > 0, metav1.ConditionFalse,
 		GitTargetReasonSnapshotsPending, unsettledSnapshotsMessage(observed.unsettled))
 	// Last: the declaration has not landed, so every axis above describes a surface that has not
@@ -847,6 +861,20 @@ func unsettledSnapshotsMessage(unsettled []types.CollectionKey) string {
 	}
 	return fmt.Sprintf("Waiting for the first snapshot of %d watched collection(s) to reach Git: %s",
 		len(unsettled), strings.Join(names, ", "))
+}
+
+// failedSnapshotsMessage names the collections whose last snapshot did not reach Git, each with why.
+func failedSnapshotsMessage(failed []watch.SnapshotFailure) string {
+	names := make([]string, 0, min(len(failed), unsettledSnapshotSampleLimit)+1)
+	for i, failure := range failed {
+		if i == unsettledSnapshotSampleLimit {
+			names = append(names, fmt.Sprintf("and %d more", len(failed)-unsettledSnapshotSampleLimit))
+			break
+		}
+		names = append(names, fmt.Sprintf("%s: %s", failure.Collection.String(), failure.Message))
+	}
+	return fmt.Sprintf("The last snapshot of %d watched collection(s) did not reach Git and is taken again: %s",
+		len(failed), strings.Join(names, "; "))
 }
 
 // requestRemoteRefresh asks this target's branch worker to re-prove where the branch is, if

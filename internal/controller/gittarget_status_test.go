@@ -38,11 +38,14 @@ func TestGitTargetReadinessGates(t *testing.T) {
 		streams         watch.StreamSummary
 		gitPath         watch.GitPathAcceptanceStatus
 		unsettled       []types.CollectionKey
+		failed          []watch.SnapshotFailure
 		provider        conditionValue
 		kubeProvider    conditionValue
 		sourceReach     conditionValue
 		want            kstatus.Status
 		wantReadyReason string
+		// wantReadyMessage is a part of Ready's message; empty checks nothing.
+		wantReadyMessage string
 	}{
 		{
 			name: "everything healthy", streams: running, gitPath: accepted,
@@ -116,6 +119,18 @@ func TestGitTargetReadinessGates(t *testing.T) {
 			want: kstatus.InProgressStatus, wantReadyReason: GitTargetReasonSnapshotsPending,
 		},
 		{
+			// A snapshot that failed settled, but it is not in Git: Ready says so, ahead of one that
+			// is still pending.
+			name: "a failed snapshot holds the target below Ready", streams: running, gitPath: accepted,
+			unsettled: []types.CollectionKey{{Resource: "secrets", Namespace: "apps"}},
+			failed: []watch.SnapshotFailure{
+				{Collection: types.CollectionKey{Resource: "configmaps", Namespace: "apps"}, Message: "push failed"},
+			},
+			provider: healthy, kubeProvider: healthy, sourceReach: healthy,
+			want: kstatus.InProgressStatus, wantReadyReason: GitTargetReasonSnapshotFailed,
+			wantReadyMessage: "configmaps",
+		},
+		{
 			name: "unready GitBranch holds the target below Ready", streams: running,
 			gitPath: accepted,
 			provider: conditionValue{
@@ -158,6 +173,7 @@ func TestGitTargetReadinessGates(t *testing.T) {
 					GitPath: gitPathAxis(tt.gitPath),
 				},
 				unsettled: tt.unsettled,
+				failed:    tt.failed,
 			}
 			st.setValue(GitTargetConditionStreamsRunning, observed.axes.Streams)
 			st.setValue(GitTargetConditionGitPathAccepted, observed.axes.GitPath)
@@ -171,6 +187,7 @@ func TestGitTargetReadinessGates(t *testing.T) {
 			require.NotNil(t, ready)
 			assert.Equal(t, tt.wantReadyReason, ready.Reason)
 			assert.NotEmpty(t, ready.Message)
+			assert.Contains(t, ready.Message, tt.wantReadyMessage)
 
 			computed, err := kstatus.Compute(gitTargetStatusObject(unstructuredConditions(target.Status.Conditions)))
 			require.NoError(t, err)

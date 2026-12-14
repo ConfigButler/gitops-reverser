@@ -241,7 +241,8 @@ func TestDrainScopedResync_RefusalMarksGitPathRefused(t *testing.T) {
 	resultCh := make(chan git.ResyncResult, 1)
 	resultCh <- git.ResyncResult{Err: fmt.Errorf("execute pending writes: %w", refusal)}
 
-	router.drainScopedResync(gitDest, key.Collection(), "reconcile", 0, 0, resultCh)
+	mgr.retainSettledSnapshots(gitDest, map[types.CollectionKey]uint64{key.Collection(): 1}, nil)
+	router.drainScopedResync(gitDest, key.Collection(), "reconcile", 1, mgr.snapshotGeneration(gitDest), resultCh)
 
 	gitPath := mgr.GitPathAcceptanceForGitTarget(gitDest)
 
