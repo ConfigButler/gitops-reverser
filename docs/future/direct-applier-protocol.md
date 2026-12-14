@@ -147,6 +147,13 @@ The answer is `200` with `Content-Type: application/x-ndjson`, one event per lin
 
 An encrypted object's `plan` names the changed paths, never values.
 
+The applier sends an apply with no dry run before each write ([measured](direct-applier-plan.md#speed-and-why-the-request-count-decides-it)),
+so its `plan` events carry the version each object was listed at, the action `apply` (or `create`),
+and no expected values. It stores them before the writes they announce. An `unknown` event carries
+expected values from a dry run made after the loss; after a crash the operator gets them from a
+`plan` mode request of the same commit, and holds the objects until then. Expected values name the
+fields the applier owns as `managedFields` names them, list items by key.
+
 ## Who may call, and who answers
 
 Kubernetes already has both halves, and GitOps Reverser already uses them: its metrics endpoint

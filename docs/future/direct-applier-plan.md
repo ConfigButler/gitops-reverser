@@ -1,8 +1,10 @@
 # Plan: a direct applier, in a process of its own
 
-Status: **plan**, nothing built. The decisions asked now are the ask-only webhook applier and the
-spike ([steps](#steps)); the applier itself waits for the spike's results. Written against `main`
-after #554 and #556: audit decides who wrote a version, pushes are held while an apply runs, and the
+Status: **plan, spike done.** The nine decisions were taken as recommended on 2026-12-14. The spike
+(step 2) is built in [`internal/directapply`](../../internal/directapply/applier.go) and passed its
+gate; [what the spike measured](#what-the-spike-measured) holds its results, and the design below
+is updated to them. Nothing is wired into the operator. Written against `main` after #554
+and #556: audit decides who wrote a version, pushes are held while an apply runs, and the
 render-fidelity gate is gone.
 
 A third kind of applier beside Flux and Argo CD: GitOps Reverser's own. It applies a plain or
@@ -46,20 +48,145 @@ diagrams.
 - **Encrypted folders are read the Flux way, in the applier's pod only.** A folder Flux can
   decrypt, the applier decrypts, with the same Secret. The operator never reads a private key
   ([encrypted files](#encrypted-files)).
-- **Speed is a side gain, not the argument.** No source fetch, no artifact, no suspend and resume,
-  no polling of another controller's status. A modest speedup with exact classification is worth
-  building; a large one with writes that can silently become edits is not.
+- **Speed comes from sending fewer requests, not from Flux's apply.** Applied the way
+  kustomize-controller applies (a read, a dry run and a write per object), 75 changed `ConfigMap`s
+  take the same 225 requests as Flux, so on an API server that throttles requests, as kcp does,
+  nothing is gained. The applier lists each kind once and sends each write with no dry run: 76
+  requests, and every injected failure is still classified exactly
+  ([what the spike measured](#what-the-spike-measured)).
 - **The price is that GitOps Reverser's product deploys.** A ground rule narrows, prune is our code,
   and there is a second Deployment and a protocol to keep, and a third applier to maintain. Write
   access and keys leave the operator, which is what the separate process is for.
-- **Next: build the ask-only webhook applier, and run the spike.** The remote-fetch gap is closed
-  (#557). The webhook applier is useful on its own and is already the next step in apply-trigger.md. The
-  applier is built only if every injected case is classified exactly or fails safe. See
-  [steps](#steps).
+- **Next: the ask-only webhook applier, then the applier itself.** The remote-fetch gap is closed
+  (#557), and the spike met its gate: every injected case is classified exactly, or fails toward
+  not mirroring. The webhook applier is useful on its own and is already the next step in
+  apply-trigger.md. See [steps](#steps).
+
+## What the spike measured
+
+Built in [`internal/directapply`](../../internal/directapply/applier.go): the applier, the
+operator's side of the report ([`judge`](../../internal/directapply/judge/judge.go)) and the protocol
+both import ([`protocol`](../../internal/directapply/protocol/protocol.go)), held to the cases
+below against a real API server (envtest), each case under both ways of sending a folder. Nothing
+of it is wired into the operator.
+
+### Facts the design rests on
+
+Each is pinned by a test in
+[`apiserver_facts_test.go`](../../internal/directapply/apiserver_facts_test.go):
+
+- **Server-side apply honors `metadata.resourceVersion` as a precondition.** An apply at a version
+  the object has moved past is refused with a conflict. So a write of the applier's that lands is
+  the first version after the one it read, and the `(uid, resourceVersion)` set is exact.
+- **A dry run answers with the version it read, and stores nothing.**
+- **An apply that changes nothing makes no version**, and the watch delivers nothing for it. Its
+  answer carries the version it was sent at, which is how the applier leaves it out of the set.
+
+### Speed, and why the request count decides it
+
+75 `ConfigMap`s, every one changed each round, on the e2e k3d cluster, with kustomize-controller's
+client defaults for both (50 requests a second, a burst of 300, 4 dry runs at once), the median of
+five rounds, each ending when every changed object was seen in a watch. Requests are the API
+server's own count (`apiserver_request_total`).
+[`speed_test.go`](../../internal/directapply/speed_test.go) runs it against any cluster with Flux.
+
+| | Time | Requests |
+| --- | --- | --- |
+| Flux, source already fetched | 424 ms | 225: 75 reads, 75 dry runs, 75 writes |
+| Direct, staged (as kustomize-controller applies) | 215 ms | 225, the same |
+| Direct, lean (one list per kind and namespace, no dry run) | 175 ms | 76: 1 list, 75 writes |
+
+- **Flux's time leaves out what GitOps Reverser adds around it today**: the source fetch, the
+  artifact, resume and suspend. The real gap is wider than the table.
+- **On a throttled API server the request count is the time.** 225 requests at kcp's 5 a second
+  per kind is the 45 seconds an adopter sees for 75 `ConfigMap`s; staged sends as many, lean about
+  15 seconds' worth. kcp itself was not measured.
+- **A client's burst drains.** Rounds sent back to back took 4.5 seconds each, staged: 225 requests
+  at 50 a second once the burst of 300 is spent. The applier needs its own rate settings, sized to
+  the cluster it applies to.
+- **The applier sends lean.** A dry run before each write buys only its plan event, and a write
+  that changes nothing is harmless. The dry runs stay where they are the point: plan mode.
+
+### How each failure is decided
+
+Every case runs under both strategies, in
+[`scenarios_test.go`](../../internal/directapply/scenarios_test.go):
+
+| Case | Decided by |
+| --- | --- |
+| An edit lands between the read and the write | The precondition: a conflict, a read, the write again. The edit is an edit |
+| A write lands and its answer is lost | A read finds the object moved: `unknown`. The content rule: the first version after the one read that carries every expected value |
+| An edit right after a lost write, to a field the folder sets or not | The content rule takes the first match; the later version is an edit |
+| Someone else's write lands in place of a lost one | It lacks the expected values: an edit |
+| A write fails before it leaves | A read finds the object where it was: sent again, nothing unknown |
+| One write refused mid-folder | The run fails, the writes before it are reported, nothing is pruned, the inventory keeps the superset |
+| The report breaks off, the applier carries on | Describe, then `runs/{id}`: every write is decided from the record |
+| The applier dies after a write lands, before its answer | The plan stored before the write, then the content rule for what it planned |
+| The watch lags the report | The set keeps each answer until its event arrives |
+| Both die, and an edit is made while they are down, a container's image included | Recovery without force drops every field another manager owns with another value, and applies the rest |
+| A crash after the superset is stored, or between two deletes | The next apply prunes what is left |
+| A pruned object held by a finalizer, then brought back | The delete is accepted and the prune done; bringing it back is refused until it is gone |
+| A Secret | Expected values are hashes; no value reaches the report |
+
+The one limit accepted, and pinned by its own test: a write that never lands while someone else's
+lands in its place carrying exactly the commit's values is taken for the applier's write. Only that
+edit's changes to fields the folder does not set are missed, until the object's next mirror.
+
+### Rules the spike added
+
+Each was a case that failed first:
+
+- **Hold from the start of the attempt, not from the plan line.** The report and the watch are
+  separate connections, and a write's event can overtake the line that announced it. The operator
+  passes the objects of the commit's build, which its graph already knows, when it asks.
+- **Store the plan before any write it announces.** Otherwise a crash loses the expected values of
+  writes that landed. One status write per stage.
+- **Compare the fields the applier owns, list items by key.** Expected values are the leaf fields
+  the applier's field manager owns in a dry run's `managedFields`, with their values, named as
+  server-side apply names them (`k:{"name":"web"}`). Comparing whole lists judged the applier's
+  write an edit when a sidecar was added right after it. A `Secret`'s `stringData` is expected
+  under `data`.
+- **Expected values for a write sent with no dry run come later.** After a lost answer the applier
+  dry-runs the write again; after a crash the operator asks for a plan of the same commit. Until
+  then the object stays held, never mirrored by default.
+- **Recovery drops conflicts by owned fields**, read from the live object's `managedFields`, so an
+  edit inside a list item is kept, not a refused recovery.
+- **Never write an object that is terminating.** The API server takes the write, and it is lost
+  with the object when its finalizers are done.
+- **Settle a gone object only once its deletion is delivered.**
+- **Store a long expected value as its hash.** 75 `ConfigMap`s of 4 KB stored a 340 KB plan.
+
+### Sizes
+
+The `DirectApplier`'s status holds the inventory and the stored plan, within the API server's limit
+on one object, about 1.5 MB ([`size_test.go`](../../internal/directapply/size_test.go)):
+
+| | Per object |
+| --- | --- |
+| Inventory | about 137 bytes |
+| Stored plan, lean | about 135 bytes |
+| Stored plan, staged, values over 64 bytes hashed | about 460 bytes |
+
+That is about 5,000 objects per `DirectApplier`, lean. Decryption is the binary's cost: the `sops`
+packages kustomize-controller's decryptor imports, every key provider included, add about 39 MB to
+a Go binary, against 77 MB for the operator's today. It belongs in the applier's image only.
+
+### Not settled
+
+- **kcp was not measured**, only derived from the request counts.
+- **The decryptor is not ported.** kustomize-controller does not check the SOPS message
+  authentication code by default ("arbitrary data gets injected into most resources, causing the
+  integrity check to fail"), so a transformer over an encrypted document decrypts there; the port
+  does the same.
+- **The protocol's authentication** (`TokenReview` and `SubjectAccessReview`), the `DirectApplier`
+  status as the state store, and the operator's startup path are not built.
+- **A create whose answer is lost, deleted again before the operator reads it**, is decided at
+  once: the operator cannot tell it existed.
 
 ## Decisions to make first
 
-Each changes what gets built. The recommendation is first.
+Each changes what gets built. The recommendation is first; all nine were taken as recommended on
+2026-12-14.
 
 1. **The ground rule.** [architecture.md](../architecture.md) says "GitOps Reverser writes Git;
    Flux or Argo CD deploys", and fixing the cluster has been Flux's and Argo CD's job alone. The
@@ -239,7 +366,7 @@ the hold too.
 | --- | --- | --- |
 | Get the commit | The `GitRepository` fetches it; the dispatcher waits for an artifact that holds it | The request carries the files the build reads, from blobs the worker has ([`blob_source.go`](../../internal/git/blob_source.go)) |
 | Start | Record, resume the `Kustomization` with a token, wait for kustomize-controller to pick it up | Record, then apply |
-| Apply | kustomize-controller's client and rate; an adopter on kcp sees about 5 requests a second per kind, so 75 `ConfigMap`s take about 45 seconds | Our own client and rate; later, only the objects the commit changed ([steps](#steps), later work) |
+| Apply | A read, a dry run and a write per changed object: 225 requests for 75 `ConfigMap`s, 424 ms on k3d; on kcp, at about 5 requests a second per kind, about 45 seconds | One list per kind and namespace, and a write per object: 76 requests, 175 ms on k3d, about 15 seconds' worth on kcp ([measured](#speed-and-why-the-request-count-decides-it)); later, only the objects the commit changed |
 | End | Poll for the handled token, suspend again, wait for that suspend to be handled | The last write is answered |
 
 ## What gets simpler
@@ -311,7 +438,8 @@ The obvious alternative is `kustomize build <path> | kubectl apply --server-side
 run as a child process. It is the command a person would type, and its prune is not our code. It
 loses on all three things this applier exists for: one render, knowing which writes are ours, and a
 prune we can bound. Everything below was read in the source of `kubectl` v0.36.4 and
-`fluxcd/pkg/ssa` v0.77.0, the versions in this repository's module cache.
+`fluxcd/pkg/ssa` v0.77.0, the versions in this repository's module cache then; the spike links
+`fluxcd/pkg/ssa` v0.86.0, which applies and answers the same way.
 
 ### The build: a second kustomize is a second render
 
@@ -445,9 +573,12 @@ Neither side reads the other's object: only the calls of
    the files, in memory.
 3. It writes the superset of the old inventory and the new build to `status.inventory`. An object
    the build adds and the cluster does not hold yet has no `uid` there.
-4. It applies with `ApplyAllStaged` under the field manager `gitops-reverser-applier`, with force,
-   through a recording client ([next section](#telling-the-appliers-writes-from-edits)), with its
-   own rate limiter. Each dry run sends a `plan` event and each answered write a `write` event.
+4. It applies in `fluxcd/pkg/ssa`'s order and stages (`Namespace`s, CRDs and `ClusterRole`s first,
+   waited for), under the field manager `gitops-reverser-applier`, with force, through a recording
+   client ([next section](#telling-the-appliers-writes-from-edits)), with its own rate limiter.
+   Per stage it lists each kind of each namespace once, sends a `plan` event per object with the
+   version listed, stores those plan events, then sends each write at that version, and a `write`
+   event per answer. Plan mode dry-runs instead, with `fluxcd/pkg/ssa`, and writes nothing.
 5. If every write succeeded, it prunes ([prune](#prune-and-the-inventory)), sending a `delete` event
    for each object.
 6. It writes the new inventory, every entry with its `uid`, records the outcome, and sends `end`.
@@ -465,26 +596,28 @@ and an edit's author still comes from audit when audit is set up.
 
 `fluxcd/pkg/ssa` does not hand back the server's answers: it applies a deep copy of each object
 and returns only an action per object (`Created`, `Configured`, `Unchanged`). So the answers are
-taken one layer down. `ssa.NewResourceManager` takes a controller-runtime `client.Client`; the
+taken one layer down, for plan mode and for an apply sent the staged way alike.
+`ssa.NewResourceManager` takes a controller-runtime `client.Client`; the
 applier passes a recording client that wraps the client it applies with. Its `Patch` calls the inner
 client, which fills the object with the server's answer, and reports the answer when the patch is
 not a dry run.
 
 Four details make the set exact:
 
-- **A write that changed nothing is not recorded.** `fluxcd/pkg/ssa` skips an object whose dry run
-  shows no drift, so no patch is sent. A patch whose answer carries the `resourceVersion` the
-  recording client read before sending it changed nothing and is left out.
+- **A write that changed nothing is not recorded.** A patch whose answer carries the
+  `resourceVersion` the recording client sent it at changed nothing, made no version, and is left
+  out.
 - **A person's write between the read and the apply.** If our apply then changes nothing, its
   answer carries the person's version, and the set would claim it. The recording client keeps the
   `resourceVersion` of its last read of each object and sends it with the apply, so the API server
   answers with a conflict instead. On a conflict it reads again and applies once more at the new
   version. So a write of the applier's that lands is always the first version after the one it
-  read. The spike confirms that server-side apply honors the version as a precondition; if it does
-  not, the set is not exact and the plan stops there.
-- **An event can arrive before the answer.** The worker holds its judgement of an event on an
-  object in the attempt's set until the attempt reports that object's write or ends. That is
-  milliseconds, against the 3-second audit grace an edit waits today.
+  read. Server-side apply honors the version as a precondition
+  ([measured](#facts-the-design-rests-on)).
+- **An event can arrive before the answer, and before its plan line.** The worker holds its
+  judgement of every object of the commit's build from the moment it asks, until the attempt
+  reports that object's write or ends. That is milliseconds, against the 3-second audit grace an
+  edit waits today.
 - **An answer can arrive before the event.** A recorded version stays in the set until the worker
   sees it, not until the attempt ends. A relist of the collection clears the object's entries,
   since a relist is a snapshot and is judged as one.
@@ -505,8 +638,8 @@ of that object, and the client resolves the write:
    and it applies again as usual. Nothing was ambiguous.
 2. Otherwise something landed. With an audit route, the audit fact of each held version decides,
    as it does today.
-3. Without one, the content decides. A write of the applier's that landed carries the values the
-   dry run returned for every field the folder sets, and because of the precondition it is the
+3. Without one, the content decides. A write of the applier's that landed carries the values a
+   dry run returns for every field the applier owns, and because of the precondition it is the
    first version after the one read. (A create has no version to send, so a person's create of
    the same name can come first; it differs, and is judged an edit.) The first held version that
    carries those values is the applier's; one that differs on any such field is an edit, certain.
@@ -518,7 +651,10 @@ milliseconds. Then the fields the folder sets are as the commit has them, and on
 changes to other fields (a label added by hand) are missed. They stay in the cluster, and Git gets
 them with the object's next mirror. A `Repair` that was pending for the object is kept either way.
 The dry run's values, not the build's, are compared, so the API server's defaulting and
-normalizing cannot make the applier's own write look like an edit. The spike checks that.
+normalizing cannot make the applier's own write look like an edit. Only the leaf fields the
+applier's field manager owns in the dry run's `managedFields` are compared, list items by key, so
+an item someone else adds to a list the folder sets (a sidecar) changes nothing compared. Values
+over 64 bytes, and a `Secret`'s data, are compared as hashes.
 
 A read that cannot be made before the attempt's timeout fails the attempt, and the rule judges the
 versions the watch delivered until then.
@@ -579,8 +715,10 @@ commit in Git. So the operator, on start:
 Why without force: a forced apply makes the applier the owner of every field it sets, so after a
 successful apply every such field is the applier's. A field someone else owns at recovery time was
 changed after that, by an edit. Without force, the API server answers such a field with a conflict
-instead of overwriting it. The recovery drops the conflicting fields from its apply, applies the
-rest, and the snapshots then mirror the edited fields as edits. Fields the applier still owns and
+instead of overwriting it. The recovery then reads the object and drops from its apply every field
+another manager owns with a value other than the commit's, by the live object's `managedFields`,
+list items by key (a container's image set by hand is dropped, and nothing else of the container).
+It applies the rest, and the snapshots then mirror the edited fields as edits. Fields the applier still owns and
 that differ from the commit are the half not reached, and they get the commit's values. This keeps
 every edit made while both were down; a forced replay of the whole folder would overwrite downtime
 edits on objects the first attempt had already finished.
@@ -700,9 +838,10 @@ that are applied, and only their values differ. Two cases would break that, and 
 - **An `encrypted_regex` that encrypts identity.** A rule that encrypts `metadata` hides which
   object a document is, from the graph and from prune.
 
-How SOPS's message authentication code (MAC) treats a kustomize transformer that changes an
-encrypted document's cleartext fields (a common label, a namespace) is checked in the spike. The
-target is whatever Flux does with the same build.
+A kustomize transformer that changes an encrypted document's cleartext fields (a common label, a
+namespace) changes what SOPS's message authentication code (MAC) covers. kustomize-controller does
+not check the MAC by default, for that reason, so such a document decrypts there; the port does the
+same.
 
 #### Where the key and the plaintext may be
 
@@ -785,40 +924,18 @@ Each step is one pull request. Steps 0 and 1 go ahead whatever the spike shows.
 1. **The webhook applier, ask-only**, as [apply-trigger.md](../design/apply-trigger.md) plans it:
    the `WebhookApplier` kind, the HMAC-signed request, and the describe call. It lets any tool be
    asked, and it is the protocol the applier will speak.
-2. **Spike, no API.** A prototype applier in its own process, asked over HTTP with the report
-   stream, against the e2e kcp and k3d clusters. It answers:
-   - **Speed, on equal terms.** 75 `ConfigMap`s, Flux against direct, with kustomize-controller's
-     `--kube-api-qps` and `--kube-api-burst` set to the applier's rate, and the same end for
-     both: every write answered and seen in the watch.
-   - **The set.** The recording client sees every write `ApplyAllStaged` sends; every such write
-     appears in the watch with the `(uid, resourceVersion)` of its answer; an unchanged object
-     makes no version; the `resourceVersion` precondition conflicts.
-   - **Lost answers.** A proxy between the applier and the API server forwards a write and drops
-     its answer. The write is resolved by the read or by the content rule, and the content rule
-     never takes the applier's write for an edit, defaulted and normalized fields included.
-   - **Lost reports.** The stream cut while the applier carries on, and cut because it was killed.
-   - **Late events.** The watch delivers events late, before and after the answers.
-   - **Partial failure.** One object refused by the API server in the middle of a folder: the
-     attempt fails, nothing is pruned, and every write that landed is reported.
-   - **Crashes.** The applier killed after the superset write, after a create and before its `uid`
-     is stored, in the middle of a prune, and while a finalizer holds a pruned object; the operator
-     killed mid-apply; both killed, and the recovery without force keeping an edit made while they
-     were down.
-   - **Memory** of a build and apply of a large folder, and the image size with
-     `getsops/sops/v3` linked in.
-   - **Decryption.** One document of each shape, decrypted by the ported decryptor with the Secret
-     a `GitTarget` creates; and how a kustomize transformer over an encrypted document fares
-     against SOPS's MAC, next to Flux on the same build.
-
-   The applier is built only if every injected case is classified exactly or fails safe, and
-   every recovery ends in a defined state. The results go in the PR body and in this page.
+2. **Done: the spike**, in [`internal/directapply`](../../internal/directapply/applier.go). It met
+   its gate: every injected case is classified exactly or fails toward not mirroring, and every
+   recovery ends in a defined state. Results, and what it did not settle, are in
+   [what the spike measured](#what-the-spike-measured).
 3. **The report**, on the operator's side: the stream, plan mode, the worker's judgement from
    `write` events, unknown objects and their resolution.
 4. **The applier**, without prune or decryption: `cmd/applier`, its image published beside the
    operator's, and the import rules; its Deployment,
    ServiceAccount, Service, TLS and opt-in `ClusterRole` in the chart; the token check against the
    API server, and the operator's projected token; `DirectApplier` and its
-   reconciler; the build from the request's files; the staged apply with the recording client.
+   reconciler; the build from the request's files; the lean apply with the recording client, and
+   plan mode.
 5. **Inventory and prune.**
 6. **Recovery**: following the applier's record at start, and the recovery without force when
    both died.
@@ -829,7 +946,7 @@ Each step is one pull request. Steps 0 and 1 go ahead whatever the spike shows.
    [rbac.md](../rbac.md), the ground rule in [architecture.md](../architecture.md), and
    [definitions.md](../definitions.md).
 
-Steps 3 to 8 follow only if the spike passes, and are released together.
+Steps 3 to 8 are released together.
 
 Later, each on a measured need: apply only the objects a commit changed (a converge still applies
 all), the other SOPS providers ([providers](#providers-in-order)), plan-mode previews for a
