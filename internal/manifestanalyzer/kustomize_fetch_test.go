@@ -3,6 +3,7 @@
 package manifestanalyzer
 
 import (
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -303,6 +304,34 @@ func TestTreeRenderer_NoBuildClonesAGitRepository(t *testing.T) {
 			assert.Contains(t, err.Error(), c.field)
 		})
 	}
+}
+
+// A transformer configuration the tree only names is read from its blob. A read that fails is not
+// taken for a file with nothing to check: kustomize reads it again, and a read that then succeeds
+// would hand it a URL to fetch.
+func TestTreeRenderer_AnUnreadPluginConfigurationIsRefused(t *testing.T) {
+	server := newFetchServer(t, false)
+	config := "apiVersion: builtin\nkind: PatchTransformer\nmetadata:\n  name: blob\npath: " +
+		server.url + "/patch.yaml\n"
+	reads := 0
+	r := NewTreeRenderer(nil, TreeRenderOptions{Read: func(string, string) ([]byte, error) {
+		reads++
+		if reads == 1 {
+			return nil, errors.New("the object store is unavailable")
+		}
+		return []byte(config), nil
+	}})
+	r.Update([]FileChange{
+		{Path: "app/kustomization.yaml", Content: []byte("resources: [cm.yaml]\ntransformers: [transformer.yaml]\n")},
+		{Path: "app/cm.yaml", Content: []byte(fetchConfigMap)},
+		{Path: "app/transformer.yaml", Blob: "transformer"},
+	})
+
+	_, err := r.Render("app")
+
+	assert.Zero(t, server.conns.Load(), "connections to the server")
+	require.ErrorContains(t, err,
+		"app/kustomization.yaml: transformers[0]: app/transformer.yaml could not be read to check what it loads")
 }
 
 // A build of local files is unchanged: a base, a patch, a generator input and a transformer configured

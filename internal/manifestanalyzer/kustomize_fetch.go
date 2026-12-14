@@ -140,11 +140,18 @@ func (g *fetchGuard) refusePluginEntry(dir, entry string) error {
 		return fmt.Errorf(" %q is a kustomization whose output configures plugins, "+
 			"and only the build knows what they load: %w", entry, errRemoteFetch)
 	}
-	// A file kustomize cannot read, or configure a plugin from, fails the build on its own.
-	if content, readErr := g.FileSystem.ReadFile(p); readErr == nil {
-		if objects, parseErr := pluginConfigFactory().NewResMapFromBytes(content); parseErr == nil {
-			return refuseConfigObjects(": "+treePath(p)+": ", objects)
-		}
+	if !g.Exists(p) {
+		return nil // kustomize finds nothing there either, and fails the build on it
+	}
+	// A file the tree only names is read from its blob, and a read that fails now could succeed when
+	// kustomize reads it next: the file is refused rather than passed unchecked.
+	content, err := g.FileSystem.ReadFile(p)
+	if err != nil {
+		return fmt.Errorf(": %s could not be read to check what it loads: %w", treePath(p), err)
+	}
+	// Content kustomize cannot configure a plugin from fails the build on its own.
+	if objects, parseErr := pluginConfigFactory().NewResMapFromBytes(content); parseErr == nil {
+		return refuseConfigObjects(": "+treePath(p)+": ", objects)
 	}
 	return nil
 }
