@@ -1,6 +1,6 @@
 # Plan: a direct applier, in a process of its own
 
-Status: **plan, spike done.** The nine decisions were taken as recommended on 2026-12-14. The spike
+Status: **plan, spike and step 1 done.** The nine decisions were taken as recommended on 2026-12-14. The spike
 (step 2) is built in [`internal/directapply`](../../internal/directapply/applier.go) and passed its
 gate; [what the spike measured](#what-the-spike-measured) holds its results, and the design below
 is updated to them. Nothing is wired into the operator. Written against `main` after #554
@@ -57,10 +57,9 @@ diagrams.
 - **The price is that GitOps Reverser's product deploys.** A ground rule narrows, prune is our code,
   and there is a second Deployment and a protocol to keep, and a third applier to maintain. Write
   access and keys leave the operator, which is what the separate process is for.
-- **Next: the ask-only webhook applier, then the applier itself.** The remote-fetch gap is closed
-  (#557), and the spike met its gate: every injected case is classified exactly, or fails toward
-  not mirroring. The webhook applier is useful on its own and is already the next step in
-  apply-trigger.md. See [steps](#steps).
+- **Next: the report on the operator's side, then the applier itself.** The remote-fetch gap is
+  closed (#557), the spike met its gate (every injected case is classified exactly, or fails toward
+  not mirroring), and the ask-only webhook applier is built. See [steps](#steps).
 
 ## What the spike measured
 
@@ -995,9 +994,11 @@ Each step is one pull request. Steps 0 and 1 go ahead whatever the spike shows.
 0. **Done in #557: the kustomize remote-fetch gap is closed**, at the loader boundary rather than
    field by field: a build is refused as soon as kustomize reads a kustomization that names a URL
    in any field it loads.
-1. **The webhook applier, ask-only**, as [apply-trigger.md](../design/apply-trigger.md) plans it:
-   the `WebhookApplier` kind, the HMAC-signed request, and the describe call. It lets any tool be
-   asked, and it is the protocol the applier will speak.
+1. **Done: the webhook applier, ask-only**, as [apply-trigger.md](../design/apply-trigger.md#the-aim-beyond-flux-and-argo-cd)
+   plans it: the `WebhookApplier` kind, the HMAC-signed request, and the describe call, which is
+   required and also says when a tool that tracks operations is done. Its auth is `hmac` only;
+   `serviceAccountToken` comes with the applier (step 4). A report stream is accepted and not read
+   (step 3).
 2. **Done: the spike**, in [`internal/directapply`](../../internal/directapply/applier.go). It met
    its gate: every injected case is classified exactly or fails toward not mirroring, and every
    recovery ends in a defined state. Results, and what it did not settle, are in

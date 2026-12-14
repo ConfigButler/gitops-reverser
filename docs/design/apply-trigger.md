@@ -769,10 +769,24 @@ own sharding and HA.
 
 ## The aim beyond Flux and Argo CD
 
-**A webhook applier** for any other tool: a third trigger kind that POSTs `{"repository", "branch",
-"commit", "reason"}`, signed `X-Signature: sha256=<hex HMAC>` the way Flux's `generic-hmac`
-`Receiver` checks. It gets every reason, `CatchUp` included, as Flux and Argo CD do. No in-process
-plugin: it would run with every credential the operator holds.
+**A webhook applier** for any other tool: the third applier claim kind, `WebhookApplier`, built
+([configuration](../configuration.md#a-tool-asked-over-http-webhookapplier)). It POSTs
+`{"protocol", "id", "repository", "branch", "commit", "reason", "mode"}` to `{url}/apply`, signed
+`X-Signature: sha256=<hex HMAC>` the way Flux's `generic-hmac` `Receiver` checks, and gets every
+reason, `CatchUp` included, as Flux and Argo CD do. It speaks the protocol of the
+[direct applier plan](../future/direct-applier-protocol.md), ask-only:
+
+- **Describe is required.** `GET {url}` answers the repository, branch and folder the tool applies;
+  the claim is `Configured` only while it does, and the binding is checked against it, before every
+  request too. The folder is drawn in the dependency graph as a Flux `Kustomization` of that path.
+- **Completion.** A tool whose describe names its last operation is followed until the one with the
+  request's `id` ends; one that names none is done once it accepts the request. A request whose
+  answer was lost, or one recovered after a restart, is asked again unless the tool's record says
+  it ran.
+- **Its writes** are told from edits by audit, against the usernames `spec.writesAs` names.
+- **It holds nothing.** No finalizer, no `InControl`; the tool must apply only when asked.
+
+No in-process plugin: it would run with every credential the operator holds.
 
 ## What it costs
 
@@ -819,7 +833,7 @@ What gitops-api, the first adopter, needs before it can drop its own gate is bui
 receiver, the hold while an apply runs, the Argo CD applier with automated sync off, and the Flux applier held
 suspended. Next, in order, each one pull request:
 
-1. **The webhook applier**, as a third trigger kind.
+1. **Done: the webhook applier**, as a third applier claim kind (`WebhookApplier`).
 2. **More than one replica.** Leader election is not switched on, and the chart runs one replica.
    Standbys need ownership coordination first
    ([the HA plan](../future/ha-gittarget-distribution-plan.md)), and deliveries then need routing to

@@ -149,10 +149,10 @@ type ApplierClaimReconciler struct {
 	newApplier func(kind string, client dynamic.Interface) applier.Client
 }
 
-// +kubebuilder:rbac:groups=configbutler.ai,resources=fluxclaims;argocdclaims,verbs=get;list;watch
+// +kubebuilder:rbac:groups=configbutler.ai,resources=fluxclaims;argocdclaims;webhookappliers,verbs=get;list;watch
 // +kubebuilder:rbac:groups=configbutler.ai,resources=fluxclaims;argocdclaims,verbs=update;patch
 // +kubebuilder:rbac:groups=configbutler.ai,resources=fluxclaims/finalizers;argocdclaims/finalizers,verbs=update
-// +kubebuilder:rbac:groups=configbutler.ai,resources=fluxclaims/status;argocdclaims/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=configbutler.ai,resources=fluxclaims/status;argocdclaims/status;webhookappliers/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=configbutler.ai,resources=kubeproviders,verbs=get;list;watch
 // +kubebuilder:rbac:groups=configbutler.ai,resources=gittargets;gitproviders,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch
@@ -180,8 +180,24 @@ func (r *ApplierClaimReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return reconcileHeldClaim(ctx, r, st, t, r.holdFlux)
 	case *configbutleraiv1alpha3.ArgoCDClaim:
 		return reconcileHeldClaim(ctx, r, st, t, r.holdArgoCD)
+	case *configbutleraiv1alpha3.WebhookApplier:
+		return r.reconcileWebhookApplier(ctx, st, t)
 	}
 	return ctrl.Result{}, fmt.Errorf("no applier claim kind %q", r.Kind)
+}
+
+// reconcileWebhookApplier is Reconcile for a WebhookApplier: Configured, its source and the trio.
+// It holds nothing, so it has no finalizer, no InControl condition and nothing to hand back.
+func (r *ApplierClaimReconciler) reconcileWebhookApplier(
+	ctx context.Context, st *reconcileStatus, claim *configbutleraiv1alpha3.WebhookApplier,
+) (ctrl.Result, error) {
+	if !claim.GetDeletionTimestamp().IsZero() {
+		return ctrl.Result{}, nil
+	}
+	check := r.configuredVerdict(ctx, claim)
+	publishCheck(st, claim, check)
+	r.observe(claim, check)
+	return r.commitClaim(ctx, st, r.claimReadiness(claim, check.configured, nil), nil, heldClaimSteadyInterval)
 }
 
 // reconcileHeldClaim is Reconcile for one applier claim: one being deleted, or that no eligible GitTarget
@@ -373,6 +389,9 @@ func (r *ApplierClaimReconciler) applierVerdict(
 	refs applier.References,
 ) claimCheck {
 	kind, ref, cluster := claim.ApplierKind(), claim.Applier(), claim.KubeProviderKey().String()
+	if kind == configbutleraiv1alpha3.ApplierKindWebhook {
+		return r.judgeVerdict(ctx, claim, targets, refs, r.webhookClient().Validate(ctx, ref))
+	}
 	if r.ApplierClients == nil {
 		return claimCheck{configured: conditionValue{
 			Status:  metav1.ConditionUnknown,
@@ -388,7 +407,21 @@ func (r *ApplierClaimReconciler) applierVerdict(
 	if newApplier == nil {
 		newApplier = applier.NewClient
 	}
-	verdict := newApplier(kind, dynamicClient).Validate(ctx, ref)
+	return r.judgeVerdict(ctx, claim, targets, refs, newApplier(kind, dynamicClient).Validate(ctx, ref))
+}
+
+// webhookClient is the Client of a WebhookApplier's tool.
+func (r *ApplierClaimReconciler) webhookClient() applier.Client {
+	return applier.NewWebhook(r.Client)
+}
+
+// judgeVerdict judges the GitTargets naming the applier claim against what Validate read of its
+// applier.
+func (r *ApplierClaimReconciler) judgeVerdict(
+	ctx context.Context, claim configbutleraiv1alpha3.ApplierClaim, targets []*configbutleraiv1alpha3.GitTarget,
+	refs applier.References, verdict applier.Verdict,
+) claimCheck {
+	var err error
 	switch {
 	case verdict.Err != nil:
 		return keptCheck(claim, verdict.Message)
@@ -482,6 +515,15 @@ func setClaimSource(claim configbutleraiv1alpha3.ApplierClaim, source *applier.S
 		if source != nil {
 			t.Status.Source = &configbutleraiv1alpha3.ArgoCDClaimSource{
 				RepoURL: source.URL, TargetRevision: source.Revision, Path: source.Path,
+				AppliedRevision: source.AppliedRevision, AttemptedRevision: source.AttemptedRevision,
+			}
+		}
+	case *configbutleraiv1alpha3.WebhookApplier:
+		t.Status.Source = nil
+		if source != nil {
+			t.Status.Source = &configbutleraiv1alpha3.WebhookApplierSource{
+				Repository: source.URL, Branch: source.Revision, Path: source.Path,
+				Reports: source.Reports, TracksOperations: source.TracksOperations,
 				AppliedRevision: source.AppliedRevision, AttemptedRevision: source.AttemptedRevision,
 			}
 		}

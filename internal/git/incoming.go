@@ -442,6 +442,10 @@ func claimAppliedRevision(claim configv1alpha3.ApplierClaim) string {
 		if c.Status.Source != nil {
 			return c.Status.Source.AppliedRevision
 		}
+	case *configv1alpha3.WebhookApplier:
+		if c.Status.Source != nil {
+			return c.Status.Source.AppliedRevision
+		}
 	}
 	return ""
 }
@@ -470,6 +474,10 @@ func claimAttemptedRevision(claim configv1alpha3.ApplierClaim) string {
 			return c.Status.Source.AttemptedRevision
 		}
 	case *configv1alpha3.ArgoCDClaim:
+		if c.Status.Source != nil {
+			return c.Status.Source.AttemptedRevision
+		}
+	case *configv1alpha3.WebhookApplier:
 		if c.Status.Source != nil {
 			return c.Status.Source.AttemptedRevision
 		}

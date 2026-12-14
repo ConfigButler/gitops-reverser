@@ -129,7 +129,7 @@ The destination fields are immutable: to move a target, delete it and create a n
 | `placement.useKustomize` | off | Keep the folder a kustomize folder. See [keeping the folder a kustomize folder](#keeping-the-folder-a-kustomize-folder-specplacementusekustomize) |
 | `serializeNamespace` | inferred per document | Whether a committed document carries its own `metadata.namespace`. An explicit `false` admits exactly one source namespace. See [whether documents carry their namespace](#whether-documents-carry-their-namespace-specserializenamespace) |
 | `prune.mode` | `OnEvent` | Which deletions reach Git. See [deletion policy](#deletion-policy-specprunemode) |
-| `applierClaimRef` | the applier applies on its own schedule | The `FluxClaim` or `ArgoCDClaim`, in this namespace, holding the applier of this folder, which GitOps Reverser then asks to apply. See [who applies this folder](#who-applies-this-folder-specapplierclaimref) |
+| `applierClaimRef` | the applier applies on its own schedule | The `FluxClaim`, `ArgoCDClaim` or `WebhookApplier`, in this namespace, holding the applier of this folder, which GitOps Reverser then asks to apply. See [who applies this folder](#who-applies-this-folder-specapplierclaimref) |
 | `onRefusal` | `Ignore` | What happens to an edit with no legal destination. See [reverting a refused edit](#reverting-a-refused-edit-speconrefusal) |
 | `encryption` | off | SOPS + age encryption for sensitive resources |
 | `suspend` | `false` | Stop writing without deleting the target. See [stopping a target from writing](#stopping-a-target-from-writing-specsuspend) |
@@ -176,6 +176,18 @@ The references are immutable: to hold another `Application`, delete the applier 
 | `kubeProviderRef` | **required** | The `KubeProvider` whose cluster holds the `Application`: the applier claim's own namespace, or `namespace` names another. Its `allowedApplierClaims` must admit this namespace |
 | `applicationRef` | **required** | The `Application`, with automated sync off, that syncs the folders of the `GitTarget`s naming this applier claim. See [who applies this folder](#who-applies-this-folder-specapplierclaimref) |
 | `catchUpAfter` | `0s` | As a `FluxClaim`'s: how long the `Application`'s last sync stays behind the branch after a push of GitOps Reverser's own before a sync of the tip is asked for. A sync also runs the `Application`'s hooks, and Argo CD's refresh already compares the live state against the tip. Otherwise `10s` to `24h` |
+
+### `WebhookApplier` (namespaced): a tool GitOps Reverser asks to apply over HTTP
+
+The tool must apply only when asked, and answer what it applies. See [a tool asked over HTTP](#a-tool-asked-over-http-webhookapplier).
+
+| Field | Default | What it does |
+|---|---|---|
+| `kubeProviderRef` | **required** | The `KubeProvider` of the cluster the tool applies to: the applier claim's own namespace, or `namespace` names another. Its `allowedApplierClaims` must admit this namespace, and it needs an audit route |
+| `url` | **required** | The tool's endpoint: `GET` on it asks what it applies, `POST` on it plus `/apply` asks for an apply. Use `https` outside the cluster |
+| `auth` | **required** | `hmac.secretRef`: a `Secret` in this namespace whose `token` key signs every request: `X-Signature: sha256=<hex>`, as a Flux `generic-hmac` `Receiver` checks it |
+| `writesAs` | **required** | The usernames the tool writes to the cluster as, as its audit events name them. Their writes are the tool's applies and are not mirrored; anyone else's are edits |
+| `catchUpAfter` | `0s` | As a `FluxClaim`'s: how long the tool stays behind the branch after a push of GitOps Reverser's own before an apply of the tip is asked for. `0s` never asks for this reason; otherwise `10s` to `24h` |
 
 ### `CommitRequest` (namespaced, here or on a source cluster): save now
 
@@ -1982,7 +1994,7 @@ Git-host configuration. Seconds-fresh is the job of the
 
 ### Who applies this folder (`spec.applierClaimRef`)
 
-Set this only when Flux or Argo CD applies the folder this `GitTarget` writes. A folder nothing
+Set this only when Flux, Argo CD or another tool applies the folder this `GitTarget` writes. A folder nothing
 applies, and every folder Flux or Argo CD applies that GitOps Reverser does not write, needs no
 applier claim: leave the field out, and GitOps Reverser never touches Flux or Argo CD.
 
@@ -1992,7 +2004,8 @@ Reverser asks; a GitReceiver picks up pushes made in Git](images/config-bi-direc
 
 When the folder is shared, an **applier claim** holds the object that applies it (its applier), and
 GitOps Reverser decides when it applies: a `FluxClaim` holds a Flux `Kustomization`, an
-`ArgoCDClaim` an Argo CD `Application`. Naming one makes the folder
+`ArgoCDClaim` an Argo CD `Application`, and a `WebhookApplier` asks any other tool over HTTP
+([below](#a-tool-asked-over-http-webhookapplier)). Naming one makes the folder
 [coordinated](definitions.md#applying-back). The `GitTarget` names the applier claim, in its own
 namespace.
 [Bi-directional GitOps](bi-directional.md) is the model, and the complete setups, with the
@@ -2077,6 +2090,53 @@ spec:
   kustomizationRef:
     namespace: flux-system
     name: prod-eu-1-apps
+```
+
+#### A tool asked over HTTP (`WebhookApplier`)
+
+A `WebhookApplier` asks any other tool to apply, over HTTP. The tool must apply only when asked:
+GitOps Reverser has no switch to hold it with, so a tool that also applies on its own schedule can
+revert an edit before it is published. It speaks the protocol of the
+[direct applier plan](future/direct-applier-protocol.md), ask-only:
+
+- **Describe.** `GET {url}` must answer, as JSON, `protocol: 1`, the `repository` and `branch` it
+  applies and the `path` of the folder, read as Flux reads a `Kustomization`'s `spec.path`. The
+  applier claim is `Configured` only while it does, with `DescribeRefused`,
+  `ProtocolNotSupported`, `UnsupportedSource` or `SigningKeyNotFound` otherwise, and each
+  `GitTarget` naming it must write that repository and branch, inside that folder.
+- **Apply.** `POST {url}/apply` carries `protocol`, `id`, `repository`, `branch`, `commit`, `reason`
+  and `mode: apply`, and any `2xx` answer accepts it. A `4xx` other than `408`, `409` and `429` is a
+  refusal no retry changes; anything else is tried again by the branch worker.
+- **Signed.** Both carry `X-Signature: sha256=<hex HMAC-SHA256 of the body>`, keyed by the `token`
+  key of the `Secret` `spec.auth.hmac.secretRef` names, as a Flux `generic-hmac` `Receiver` checks
+  it. A describe is signed over its empty body. Each request's `id` is new: a tool should refuse an
+  `id` it has seen, so a captured request cannot be replayed to apply an older commit.
+- **When it is done.** A tool whose describe also names its last `operation` (`id`, `commit`,
+  `phase`: `Running`, `Succeeded`, `Failed` or `Interrupted`) is followed until the operation with
+  the request's `id` ends. A tool that names none is done once it accepts the request.
+
+The tool's writes are told from edits by their audit events, as Flux's and Argo CD's are, so its
+`KubeProvider` needs an audit route, and `spec.writesAs` names who the tool writes as. The applier
+claim holds nothing: it has no finalizer and no `InControl` condition, and deleting it leaves the
+tool as it is.
+
+```yaml
+apiVersion: configbutler.ai/v1alpha3
+kind: WebhookApplier
+metadata:
+  name: checkout
+  namespace: team-a
+spec:
+  kubeProviderRef:             # the cluster the tool applies to
+    name: local
+    namespace: gitops-reverser
+  url: https://deployer.tools.svc/appliers/checkout
+  auth:
+    hmac:
+      secretRef:
+        name: deployer-signing-key   # its `token` key signs each request
+  writesAs:
+    - system:serviceaccount:tools:deployer
 ```
 
 **When a request is made.** After a [flush](bi-directional.md#flush-then-apply): when an apply comes

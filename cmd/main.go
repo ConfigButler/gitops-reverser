@@ -439,7 +439,10 @@ func main() {
 		setupLog.Error(err, "unable to create controller", "controller", "GitTarget")
 		os.Exit(1)
 	}
-	for _, kind := range []string{configbutleraiv1alpha3.ApplierClaimKindFlux, configbutleraiv1alpha3.ApplierClaimKindArgoCD} {
+	for _, kind := range []string{
+		configbutleraiv1alpha3.ApplierClaimKindFlux, configbutleraiv1alpha3.ApplierClaimKindArgoCD,
+		configbutleraiv1alpha3.ApplierClaimKindWebhook,
+	} {
 		fatalIfErr((&controller.ApplierClaimReconciler{
 			Client:         mgr.GetClient(),
 			Kind:           kind,

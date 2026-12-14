@@ -159,7 +159,7 @@ type GitTargetReconciler struct {
 // +kubebuilder:rbac:groups=configbutler.ai,resources=gittargets/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=configbutler.ai,resources=gitproviders,verbs=get;list;watch
 // +kubebuilder:rbac:groups=configbutler.ai,resources=gitbranches,verbs=get;list;watch
-// +kubebuilder:rbac:groups=configbutler.ai,resources=fluxclaims;argocdclaims,verbs=get;list;watch
+// +kubebuilder:rbac:groups=configbutler.ai,resources=fluxclaims;argocdclaims;webhookappliers,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;create;update
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 
@@ -1544,6 +1544,11 @@ func (r *GitTargetReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		).
 		Watches(
 			&configbutleraiv1alpha3.ArgoCDClaim{},
+			handler.EnqueueRequestsFromMapFunc(r.applierClaimToGitTargets),
+			builder.WithPredicates(applierClaimReadinessChanged()),
+		).
+		Watches(
+			&configbutleraiv1alpha3.WebhookApplier{},
 			handler.EnqueueRequestsFromMapFunc(r.applierClaimToGitTargets),
 			builder.WithPredicates(applierClaimReadinessChanged()),
 		).

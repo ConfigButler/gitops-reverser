@@ -78,6 +78,7 @@ rules:
   - gittargets/status
   - kubeproviders/status
   - watchrules/status
+  - webhookappliers/status
   verbs:
   - get
   - patch
@@ -124,6 +125,7 @@ rules:
   resources:
   - gitreceivers
   - kubeproviders
+  - webhookappliers
   verbs:
   - get
   - list

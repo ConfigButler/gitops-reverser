@@ -237,7 +237,8 @@ func claimTestClient(t *testing.T, objects ...ctrlclient.Object) ctrlclient.Clie
 	}
 	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).
 		WithIndex(&configbutleraiv1alpha3.GitBranch{}, GitBranchProviderIndex, IndexGitBranchProvider).
-		WithStatusSubresource(&configbutleraiv1alpha3.FluxClaim{}, &configbutleraiv1alpha3.ArgoCDClaim{}).
+		WithStatusSubresource(&configbutleraiv1alpha3.FluxClaim{}, &configbutleraiv1alpha3.ArgoCDClaim{},
+			&configbutleraiv1alpha3.WebhookApplier{}).
 		Build()
 }
 

@@ -137,7 +137,7 @@ func (w *BranchWorker) observedApplier(claim v1alpha3.ApplierClaim) (depgraph.Ap
 	}
 	ref := claim.Applier()
 	applier := depgraph.Applier{
-		Kind: claim.ApplierKind(), Namespace: ref.Namespace, Name: ref.Name, Path: appliedPath(claim),
+		Kind: graphKindOf(claim), Namespace: ref.Namespace, Name: ref.Name, Path: appliedPath(claim),
 		Held: appliesOnItsOwn(claim) == "",
 	}
 	if declaration, path, ok := w.observed.Of(claim); ok {
@@ -157,8 +157,22 @@ func appliedPath(claim v1alpha3.ApplierClaim) string {
 		if c.Status.Source != nil {
 			return c.Status.Source.Path
 		}
+	case *v1alpha3.WebhookApplier:
+		if c.Status.Source != nil {
+			return c.Status.Source.Path
+		}
 	}
 	return ""
+}
+
+// graphKindOf is the kind the dependency graph knows a claim's applier as. A webhook applier's tool
+// applies its folder as a Flux Kustomization would, and its claim's declaration draws one
+// (internal/applier, webhookDeclaration).
+func graphKindOf(claim v1alpha3.ApplierClaim) string {
+	if claim.ApplierKind() == v1alpha3.ApplierKindWebhook {
+		return v1alpha3.ApplierKindKustomization
+	}
+	return claim.ApplierKind()
 }
 
 // unheldAppliers are the objects a FluxClaim lists as applying its GitRepository that no claim

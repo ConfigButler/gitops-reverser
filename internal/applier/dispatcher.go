@@ -47,6 +47,7 @@ const (
 const (
 	applierKindKustomization = "kustomization"
 	applierKindApplication   = "application"
+	applierKindWebhook       = "webhook"
 
 	outcomeSent    = "sent"
 	outcomeFailed  = "failed"
@@ -249,9 +250,8 @@ func (d *Dispatcher) followRecovered(ctx context.Context, req git.ApplyRequest) 
 	defer d.follows(req.Applier.ApplierClaim, req.Recovered.Token)()
 	interval := d.PollInterval
 	for {
-		applierClient, err := d.applierClients(ctx, req.Applier.Cluster)
+		applier, err := d.clientOf(ctx, req.Applier)
 		if err == nil {
-			applier := d.client(req.Applier.Kind, applierClient)
 			op := &operation{applier: applier, ref: applierName(req.Applier), started: recoveredStarted(req), log: log}
 			if res, followed := d.follow(ctx, req, op); followed {
 				req.Report(res)
@@ -270,8 +270,11 @@ func (d *Dispatcher) followRecovered(ctx context.Context, req git.ApplyRequest) 
 // follows, from its record.
 func recoveredStarted(req git.ApplyRequest) Started {
 	outcome := OutcomeResumed
-	if req.Applier.Kind == v1alpha3.ApplierKindApplication {
+	switch req.Applier.Kind {
+	case v1alpha3.ApplierKindApplication:
 		outcome = OutcomeSyncRequested
+	case v1alpha3.ApplierKindWebhook:
+		outcome = OutcomeAsked
 	}
 	return Started{
 		Outcome: outcome, Token: req.Recovered.Token, SuspendToken: req.Recovered.SuspendToken,
@@ -366,12 +369,11 @@ func (d *Dispatcher) attempt(ctx context.Context, req git.ApplyRequest) (git.App
 		return report(git.ApplyDropped, nil), nil
 	}
 
-	applierClient, err := d.applierClients(ctx, req.Applier.Cluster)
+	applier, err := d.clientOf(ctx, req.Applier)
 	if err != nil {
 		err = fmt.Errorf("the applier's cluster %q: %w", req.Applier.Cluster, err)
 		return d.failure(ctx, req, eligible, report(git.ApplyRequestFailed, err), log), nil
 	}
-	applier := d.client(req.Applier.Kind, applierClient)
 	started, err := applier.Request(ctx, applierName(req.Applier), Ask{
 		Want: want, Commit: req.Commit, Reason: req.Reason, Token: req.Token, Current: req.Current, Record: req.Record,
 		InControl: func(ctx context.Context) error { return d.claimInControl(ctx, req.Applier.ApplierClaim) },
@@ -408,6 +410,21 @@ func (d *Dispatcher) attempt(ctx context.Context, req git.ApplyRequest) (git.App
 		started: started,
 		log:     log,
 	}
+}
+
+// clientOf is the Client for an applier: a webhook applier's, which reads its WebhookApplier from
+// the control cluster, or one over the client of the cluster the applier lives in.
+func (d *Dispatcher) clientOf(ctx context.Context, ref git.ApplierRef) (Client, error) {
+	if ref.Kind == v1alpha3.ApplierKindWebhook {
+		webhook := NewWebhook(d.reader)
+		webhook.Now = d.Now
+		return webhook, nil
+	}
+	applierClient, err := d.applierClients(ctx, ref.Cluster)
+	if err != nil {
+		return nil, err
+	}
+	return d.client(ref.Kind, applierClient), nil
 }
 
 // client is the Client for an applier of kind, over its cluster's client and this dispatcher's
@@ -896,8 +913,11 @@ func applyAttrs(req git.ApplyRequest, extra ...attribute.KeyValue) []attribute.K
 
 // applierKindOf is the applier_kind label of a request's applier.
 func applierKindOf(req git.ApplyRequest) string {
-	if req.Applier.Kind == v1alpha3.ApplierKindApplication {
+	switch req.Applier.Kind {
+	case v1alpha3.ApplierKindApplication:
 		return applierKindApplication
+	case v1alpha3.ApplierKindWebhook:
+		return applierKindWebhook
 	}
 	return applierKindKustomization
 }

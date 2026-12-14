@@ -81,9 +81,10 @@ type GitTargetSpec struct {
 	// be guessing on Flux's behalf, and the guess would drive a write. A reference the user declares
 	// claims nothing. See docs/design/apply-trigger.md.
 
-	// ApplierClaimRef names the FluxClaim or ArgoCDClaim, in this namespace, that
-	// holds the applier of this folder: the Flux Kustomization or Argo CD
-	// Application that applies it. With it set, GitOps Reverser decides when that
+	// ApplierClaimRef names the FluxClaim, ArgoCDClaim or WebhookApplier, in
+	// this namespace, that holds the applier of this folder: the Flux
+	// Kustomization, Argo CD Application or tool asked over HTTP that applies
+	// it. With it set, GitOps Reverser decides when that
 	// applier runs, and runs it only after the edits it holds are published.
 	// Objects another applier owns are not mirrored into the folder. The applier
 	// must apply this GitTarget's repository, branch and spec.path; the

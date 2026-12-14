@@ -24,8 +24,11 @@ func recordApplyDuration(state *applierState, attempt *inflightAttempt, outcome 
 		return
 	}
 	kind, result := "kustomization", "succeeded"
-	if state.ref.Kind == v1alpha3.ApplierKindApplication {
+	switch state.ref.Kind {
+	case v1alpha3.ApplierKindApplication:
 		kind = "application"
+	case v1alpha3.ApplierKindWebhook:
+		kind = "webhook"
 	}
 	if outcome == ApplyFailed {
 		result = "failed"

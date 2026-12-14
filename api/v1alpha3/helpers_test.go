@@ -181,10 +181,30 @@ func TestApplierClaim_SharedSource(t *testing.T) {
 	assert.False(t, known, "every sync pins its own revision")
 }
 
-func TestNewApplierClaim_KnowsBothKinds(t *testing.T) {
+func TestNewApplierClaim_KnowsEveryKind(t *testing.T) {
 	assert.IsType(t, &FluxClaim{}, NewApplierClaim(ApplierClaimKindFlux))
 	assert.IsType(t, &ArgoCDClaim{}, NewApplierClaim(ApplierClaimKindArgoCD))
+	assert.IsType(t, &WebhookApplier{}, NewApplierClaim(ApplierClaimKindWebhook))
 	assert.Nil(t, NewApplierClaim("WebhookClaim"))
+}
+
+// A WebhookApplier stands for its tool: it is its own applier, reads its binding from what the tool
+// answered, shares no source and suspends nothing.
+func TestWebhookApplier_IsItsOwnApplierAndHoldsNothing(t *testing.T) {
+	w := &WebhookApplier{}
+	w.Namespace, w.Name = "team-a", "web"
+	assert.Equal(t, "team-a/web", w.Applier().String())
+	_, _, known := w.SourceBinding()
+	assert.False(t, known, "nothing answered yet")
+	w.Status.Source = &WebhookApplierSource{Repository: "https://git.example.com/a.git", Branch: "main"}
+	url, branch, known := w.SourceBinding()
+	assert.True(t, known)
+	assert.Equal(t, "https://git.example.com/a.git", url)
+	assert.Equal(t, "main", branch)
+	_, shared := w.SharedSource()
+	assert.False(t, shared)
+	w.SetPreviousSuspendState(SuspendStateSuspended)
+	assert.Empty(t, w.PreviousSuspendState())
 }
 
 // TestApplierClaim_StatusAccessors: both kinds answer the shared interface from their own status,
