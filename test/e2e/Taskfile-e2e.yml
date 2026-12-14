@@ -31,6 +31,8 @@ vars:
   CONTAINER_TOOL: '{{.CONTAINER_TOOL | default "docker"}}'
   TASK_BIN: '{{.TASK_BIN | default "task"}}'
   E2E_LOCAL_IMAGE: '{{.E2E_LOCAL_IMAGE | default "gitops-reverser:e2e-local"}}'
+  # The stub DirectApplier the DirectClaim spec asks: always built here and loaded, never pulled.
+  DIRECT_APPLIER_STUB_IMAGE: 'gitops-reverser-direct-applier-stub:e2e'
   PROJECT_IMAGE:
     sh: |
       if [ -n "${PROJECT_IMAGE:-}" ]; then
@@ -1171,6 +1173,52 @@ tasks:
         {{.CONTAINER_TOOL}} inspect --format='{{"{{"}}.Id{{"}}"}}' "{{.E2E_LOCAL_IMAGE}}" > "{{.IS}}/controller.id"
         printf '%s' "${E2E_COVERAGE:-}" > "{{.IS}}/controller.cover"
 
+  _direct-applier-stub-image:
+    # The stub DirectApplier (test/e2e/directapplierstub), built on the host and copied into a
+    # distroless image: the e2e cluster runs it for the DirectClaim spec.
+    method: timestamp
+    sources:
+      - test/e2e/directapplierstub/*.go
+      - test/e2e/directapplierstub/Dockerfile
+      - internal/directapply/protocol/*.go
+      - exclude: internal/directapply/protocol/*_test.go
+    generates:
+      - '{{.IS}}/direct-applier-stub.id'
+    cmds:
+      - |
+        set -euo pipefail
+        out="{{.IS}}/direct-applier-stub"
+        mkdir -p "${out}"
+        CGO_ENABLED=0 GOOS=linux GOARCH="$(go env GOARCH)" \
+          go build -o "${out}/direct-applier-stub" ./test/e2e/directapplierstub
+        cp test/e2e/directapplierstub/Dockerfile "${out}/Dockerfile"
+        {{.CONTAINER_TOOL}} build -t "{{.DIRECT_APPLIER_STUB_IMAGE}}" "${out}"
+        {{.CONTAINER_TOOL}} inspect --format='{{"{{"}}.Id{{"}}"}}' "{{.DIRECT_APPLIER_STUB_IMAGE}}" \
+          > "{{.IS}}/direct-applier-stub.id"
+
+  _direct-applier-stub-loaded:
+    # Loaded and pinned like the controller's image (hack/e2e/load-image.sh), and always loaded:
+    # no registry holds it.
+    method: timestamp
+    deps:
+      - _cluster-ready
+      - _direct-applier-stub-image
+    sources:
+      - '{{.CS}}/ready'
+      - '{{.IS}}/direct-applier-stub.id'
+    generates:
+      - '{{.CS}}/direct-applier-stub.loaded'
+    status:
+      - test -f "{{.CS}}/direct-applier-stub.loaded"
+    cmds:
+      - mkdir -p "{{.CS}}"
+      - |
+        CTX="{{.CTX}}" CLUSTER_NAME="{{.CLUSTER_NAME}}" PROJECT_IMAGE="{{.DIRECT_APPLIER_STUB_IMAGE}}" \
+          PROJECT_IMAGE_PROVIDED="" IMAGE_DELIVERY_MODE=load \
+          CONTROLLER_ID_TASK="_direct-applier-stub-image" TASK_BIN="{{.TASK_BIN}}" \
+          CONTAINER_TOOL="{{.CONTAINER_TOOL}}" K3D="{{.K3D}}" STAMP_FILE="{{.CS}}/direct-applier-stub.loaded" \
+          bash hack/e2e/load-image.sh
+
   _project-image-ready-local:
     method: timestamp
     deps:
@@ -1501,6 +1549,7 @@ tasks:
       - _webhook-tls-ready
       - _sops-secret-applied
       - _aggregated-api-ready
+      - _direct-applier-stub-loaded
     sources:
       - '{{.CS}}/{{.NAMESPACE}}/{{.INSTALL_MODE}}/install.yaml'
       - '{{.CS}}/image.loaded'
@@ -1508,6 +1557,7 @@ tasks:
       - '{{.CS}}/{{.NAMESPACE}}/webhook-tls.ready'
       - '{{.CS}}/{{.NAMESPACE}}/sops-secret.applied'
       - '{{.CS}}/aggregated-api.ready'
+      - '{{.CS}}/direct-applier-stub.loaded'
     generates:
       - '{{.CS}}/{{.NAMESPACE}}/prepare-e2e.ready'
     status:
