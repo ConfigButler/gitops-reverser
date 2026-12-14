@@ -114,6 +114,7 @@ from that commit:
   "commit": "c0ffee1",
   "reason": "ForeignCommit",
   "mode": "apply",
+  "expectKey": "<32 random bytes, base64>",
   "files": {
     "apps/web/kustomization.yaml": "<base64>",
     "apps/web/deployment.yaml": "<base64>",
@@ -123,8 +124,11 @@ from that commit:
 ```
 
 `mode` is `apply`, `plan` (dry run only, nothing written) or `recover` (apply without force, after
-both processes died; see [below](#when-a-process-restarts)). An ask-only tool reads the first four
-fields, the ones the planned webhook applier already sends, and ignores the rest.
+both processes died; see [below](#when-a-process-restarts)). A `plan` request may add `planOf:
+recover`, to dry-run as a recovery writes: without force, dropping the fields another manager owns.
+`expectKey` keys the hashes among the expected values; the operator makes a new one for each request
+and keeps it, and the applier uses it for that run and never stores it. An ask-only tool reads the
+first four fields, the ones the planned webhook applier already sends, and ignores the rest.
 
 The answer is `200` with `Content-Type: application/x-ndjson`, one event per line:
 
@@ -148,11 +152,14 @@ The answer is `200` with `Content-Type: application/x-ndjson`, one event per lin
 An encrypted object's `plan` names the changed paths, never values.
 
 The applier sends an apply with no dry run before each write ([measured](direct-applier-plan.md#speed-and-why-the-request-count-decides-it)),
-so its `plan` events carry the version each object was listed at, the action `apply` (or `create`),
-and no expected values. It stores them before the writes they announce. An `unknown` event carries
-expected values from a dry run made after the loss; after a crash the operator gets them from a
-`plan` mode request of the same commit, and holds the objects until then. Expected values name the
-fields the applier owns as `managedFields` names them, list items by key.
+so its `plan` events carry the version each object's metadata was read at, the action `apply` (or
+`create`), and no expected values; its `write` events carry no changed paths. It stores the `plan`
+events before the writes they announce. An `unknown` event carries expected values from a dry run
+made after the loss; after a crash the operator gets them from a
+`plan` mode request of the same commit, and holds the objects until then, into the next attempt if
+it must. Expected values name the fields the applier owns as `managedFields` names them, list items
+by key. A `Secret`'s values, and any value over 64 bytes, are HMACs keyed by the request's
+`expectKey`.
 
 ## Who may call, and who answers
 

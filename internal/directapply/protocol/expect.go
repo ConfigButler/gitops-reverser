@@ -3,6 +3,8 @@
 package protocol
 
 import (
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -55,11 +57,23 @@ func IsSecret(obj *unstructured.Unstructured) bool {
 	return obj.GetAPIVersion() == "v1" && obj.GetKind() == "Secret"
 }
 
+// KeyBytes is the length of the key a request carries for the hashes of its expected values.
+const KeyBytes = 32
+
+// NewKey makes a random key for one request's hashes.
+func NewKey() ([]byte, error) {
+	key := make([]byte, KeyBytes)
+	if _, err := rand.Read(key); err != nil {
+		return nil, err
+	}
+	return key, nil
+}
+
 // Expected is what an Event's Expect holds: for every leaf field manager owns by Apply in a dry
 // run's answer, the value there. Those are the values a write of the applier's leaves, the API
 // server's defaulting and normalizing included, named per list item by key. Nil when the answer
-// names no fields of manager.
-func Expected(dryRun *unstructured.Unstructured, manager string) map[string]string {
+// names no fields of manager. A value Expect holds as a hash is keyed with key, the request's.
+func Expected(dryRun *unstructured.Unstructured, manager string, key []byte) map[string]string {
 	leaves, ok := OwnedLeaves(dryRun, manager)
 	if !ok {
 		return nil
@@ -72,7 +86,8 @@ func Expected(dryRun *unstructured.Unstructured, manager string) map[string]stri
 			p = stringDataAsData(p)
 		}
 		if v, ok := FieldValue(dryRun.Object, p); ok {
-			out[FieldKey(p)] = expectedValue(secret && isSecretData(p), v)
+			field := FieldKey(p)
+			out[field] = expectedValue(key, identity(dryRun, field), secret && isSecretData(p), v)
 		}
 	})
 	return out
@@ -91,28 +106,43 @@ func stringDataAsData(p fieldpath.Path) fieldpath.Path {
 // server's limit on one object: a ConfigMap of config files would fill it.
 const maxPlainExpect = 64
 
-// expectedValue is the form Expect holds a value in: its JSON, or a hash of it for a Secret's data
-// and for a value longer than maxPlainExpect.
-func expectedValue(hashed bool, v any) string {
+// hashPrefix marks an expected value held as its hash.
+const hashPrefix = "hmac-sha256:"
+
+// expectedValue is the form Expect holds a value in: its JSON, or for a Secret's data and for a
+// value longer than maxPlainExpect an HMAC of it, keyed with the request's key, over the field's
+// identity and the value. The key is never stored or reported, so neither the report nor the
+// stored plan lets anyone check a guess at a value; the identity keeps two fields that hold one
+// value from showing it.
+func expectedValue(key []byte, identity string, hashed bool, v any) string {
 	c := Canonical(v)
-	if hashed || len(c) > maxPlainExpect {
-		sum := sha256.Sum256([]byte(c))
-		return "sha256:" + hex.EncodeToString(sum[:])
+	if !hashed && len(c) <= maxPlainExpect {
+		return c
 	}
-	return c
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write([]byte(identity))
+	_, _ = mac.Write([]byte{0})
+	_, _ = mac.Write([]byte(c))
+	return hashPrefix + hex.EncodeToString(mac.Sum(nil))
+}
+
+// identity names one field of one object for its hash: kind, namespace, name and field key.
+func identity(obj *unstructured.Unstructured, field string) string {
+	return obj.GetKind() + "/" + obj.GetNamespace() + "/" + obj.GetName() + "/" + field
 }
 
 // Matches reports whether obj carries every expected value: whether this version can be the write
-// the expectations describe. Fields of other managers, list items included, are not compared.
-func Matches(obj *unstructured.Unstructured, expect map[string]string) bool {
+// the expectations describe. key is the request's that made them. Fields of other managers, list
+// items included, are not compared.
+func Matches(obj *unstructured.Unstructured, expect map[string]string, key []byte) bool {
 	secret := IsSecret(obj)
-	for key, want := range expect {
-		p, ok := ParseFieldKey(key)
+	for field, want := range expect {
+		p, ok := ParseFieldKey(field)
 		if !ok {
 			return false
 		}
 		v, ok := FieldValue(obj.Object, p)
-		if !ok || expectedValue(secret && isSecretData(p), v) != want {
+		if !ok || expectedValue(key, identity(obj, field), secret && isSecretData(p), v) != want {
 			return false
 		}
 	}

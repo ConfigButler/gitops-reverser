@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -36,6 +37,11 @@ type Dispatcher struct {
 	RecoverWithin time.Duration
 	// Poll is how often it asks while it waits. Defaults to 200ms.
 	Poll time.Duration
+
+	// requests keeps each request an object is still unknown for, by id: a plan of its commit gives
+	// the expected values its report did not carry.
+	mu       sync.Mutex
+	requests map[string]protocol.Request
 }
 
 // Outcome is how an attempt ended, as far as the operator can tell.
@@ -51,9 +57,16 @@ type Outcome struct {
 }
 
 // Apply sends req and follows the run to its end. objects are what the commit's build holds,
-// from the operator's own graph.
+// from the operator's own graph. A request with no ExpectKey gets a new one. Objects an earlier
+// attempt left undecided stay held, and are settled with this attempt's.
 func (d *Dispatcher) Apply(ctx context.Context, req protocol.Request, objects []protocol.ObjectRef) (Outcome, error) {
-	d.Judge.Begin(objects)
+	if len(req.ExpectKey) == 0 {
+		key, err := protocol.NewKey()
+		if err != nil {
+			return Outcome{}, err
+		}
+		req.ExpectKey = key
+	}
 	body, err := json.Marshal(req)
 	if err != nil {
 		return Outcome{}, err
@@ -64,6 +77,8 @@ func (d *Dispatcher) Apply(ctx context.Context, req protocol.Request, objects []
 		return Outcome{}, err
 	}
 	hreq.Header.Set("Content-Type", "application/json")
+	d.keep(req)
+	d.Judge.Begin(req.ID, objects, req.ExpectKey)
 	resp, err := d.http().Do(hreq)
 	if err != nil {
 		// No answer at all: the request may or may not have started a run. Describe tells.
@@ -72,7 +87,9 @@ func (d *Dispatcher) Apply(ctx context.Context, req protocol.Request, objects []
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		d.Judge.Report(protocol.Event{Event: protocol.EventEnd, Phase: protocol.PhaseFailed})
-		return Outcome{Phase: protocol.PhaseFailed, Reason: fmt.Sprintf("the applier answered %s", resp.Status)}, nil
+		out := Outcome{Phase: protocol.PhaseFailed, Reason: fmt.Sprintf("the applier answered %s", resp.Status)}
+		out.Undecided = d.settle(ctx)
+		return out, nil
 	}
 	var end protocol.Event
 	err = protocol.ReadEvents(resp.Body, func(ev protocol.Event) {
@@ -88,7 +105,7 @@ func (d *Dispatcher) Apply(ctx context.Context, req protocol.Request, objects []
 		return Outcome{}, err
 	}
 	out := Outcome{Phase: end.Phase, Reason: end.Reason}
-	out.Undecided = d.settle(ctx, req)
+	out.Undecided = d.settle(ctx)
 	return out, nil
 }
 
@@ -109,20 +126,20 @@ func (d *Dispatcher) recover(ctx context.Context, req protocol.Request) (Outcome
 				{Event: protocol.EventEnd, Phase: protocol.PhaseFailed},
 			}})
 			out.Phase, out.Reason = protocol.PhaseFailed, "the applier has no record of the request"
-			out.Undecided = d.settle(ctx, req)
+			out.Undecided = d.settle(ctx)
 			return out, nil
 		case desc.Operation.Phase != protocol.PhaseRunning:
 			run, rerr := d.run(ctx, req.ID)
 			if rerr == nil {
 				d.Judge.Record(run)
 				out.Phase, out.Reason = run.Operation.Phase, run.Operation.Reason
-				out.Undecided = d.settle(ctx, req)
+				out.Undecided = d.settle(ctx)
 				return out, nil
 			}
 		}
 		if time.Now().After(deadline) {
 			out.Reason = "the applier did not answer after its report broke off"
-			out.Undecided = d.settle(ctx, req)
+			out.Undecided = d.settle(ctx)
 			return out, nil
 		}
 		select {
@@ -133,12 +150,15 @@ func (d *Dispatcher) recover(ctx context.Context, req protocol.Request) (Outcome
 	}
 }
 
-// settle reads each object whose write is lost or whose report broke off, and lets the judge
-// decide it once the watch has delivered what was read. An object with no expected values gets them
-// from a plan of the same commit first. It returns the objects it could not decide.
-func (d *Dispatcher) settle(ctx context.Context, req protocol.Request) []protocol.ObjectRef {
-	if len(d.Judge.NeedExpect()) > 0 {
-		d.expect(ctx, req)
+// settle reads each object whose write is lost or whose report broke off, this attempt's or an
+// earlier one's, and lets the judge decide it once the watch has delivered what was read. An object
+// with no expected values gets them from a plan of its request's commit first. It returns the
+// objects it could not decide.
+func (d *Dispatcher) settle(ctx context.Context) []protocol.ObjectRef {
+	for id := range d.Judge.NeedExpect() {
+		if req, ok := d.kept(id); ok {
+			d.expect(ctx, req)
+		}
 	}
 	var undecided []protocol.ObjectRef
 	for _, ref := range d.Judge.Unknown() {
@@ -159,15 +179,52 @@ func (d *Dispatcher) settle(ctx context.Context, req protocol.Request) []protoco
 			undecided = append(undecided, ref)
 		}
 	}
-	return append(undecided, d.Judge.NeedExpect()...)
+	need := d.Judge.NeedExpect()
+	d.forget(need)
+	for _, refs := range need {
+		undecided = append(undecided, refs...)
+	}
+	return undecided
 }
 
-// expect asks the applier to plan the same commit, and gives the judge the expected values of each
-// object it plans. A plan writes nothing, and its dry runs leave, for every field the folder sets,
-// the values a forced apply of the commit leaves, whatever landed since.
+// keep remembers a request until no object needs a plan of it.
+func (d *Dispatcher) keep(req protocol.Request) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.requests == nil {
+		d.requests = map[string]protocol.Request{}
+	}
+	d.requests[req.ID] = req
+}
+
+func (d *Dispatcher) kept(id string) (protocol.Request, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	req, ok := d.requests[id]
+	return req, ok
+}
+
+// forget drops every request no object needs a plan of.
+func (d *Dispatcher) forget(need map[string][]protocol.ObjectRef) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for id := range d.requests {
+		if _, ok := need[id]; !ok {
+			delete(d.requests, id)
+		}
+	}
+}
+
+// expect asks the applier to plan the request's commit again, and gives the judge the expected
+// values of each object it plans. A plan writes nothing, and its dry runs leave, for every field
+// the folder sets, the values a forced apply of the commit leaves, whatever landed since. The plan
+// carries the request's key, so its hashes are the request's.
 func (d *Dispatcher) expect(ctx context.Context, req protocol.Request) {
 	plan := req
-	plan.ID, plan.Mode = req.ID+"-expect", protocol.ModePlan
+	plan.ID, plan.Mode, plan.PlanOf = req.ID+"-expect", protocol.ModePlan, req.Mode
+	if req.Mode == protocol.ModePlan {
+		plan.PlanOf = req.PlanOf
+	}
 	body, err := json.Marshal(plan)
 	if err != nil {
 		return
@@ -187,7 +244,7 @@ func (d *Dispatcher) expect(ctx context.Context, req protocol.Request) {
 	}
 	_ = protocol.ReadEvents(resp.Body, func(ev protocol.Event) {
 		if ev.Event == protocol.EventPlan && ev.Object != nil && len(ev.Expect) > 0 {
-			d.Judge.Expect(*ev.Object, ev.Expect)
+			d.Judge.Expect(req.ID, *ev.Object, ev.Expect)
 		}
 	})
 }

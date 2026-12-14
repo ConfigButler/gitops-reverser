@@ -96,6 +96,11 @@ func landsWithoutAnswer(then func()) func(http.RoundTripper, *http.Request) (*ht
 	}
 }
 
+// passes forwards the request as it is.
+func passes(rt http.RoundTripper, req *http.Request) (*http.Response, error) {
+	return rt.RoundTrip(req)
+}
+
 // neverLeaves fails the write before it reaches the API server.
 func neverLeaves(_ http.RoundTripper, _ *http.Request) (*http.Response, error) {
 	return nil, errConnectionReset
@@ -219,7 +224,13 @@ func (o *operatorSide) deliverLate() {
 // apply asks for one attempt at files, as the dispatcher does, with the objects the build holds.
 func (o *operatorSide) apply(fx *fixture, files map[string]string) judge.Outcome {
 	o.t.Helper()
-	req := fx.request(protocol.ModeApply, files)
+	return o.applyMode(fx, protocol.ModeApply, files)
+}
+
+// applyMode asks for one attempt at files in mode.
+func (o *operatorSide) applyMode(fx *fixture, mode protocol.Mode, files map[string]string) judge.Outcome {
+	o.t.Helper()
+	req := fx.request(mode, files)
 	objects, err := buildFolder(req.Files, fx.applier.cfg.Path)
 	require.NoError(o.t, err)
 	refs := make([]protocol.ObjectRef, 0, len(objects))

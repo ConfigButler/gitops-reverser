@@ -41,14 +41,16 @@ type recorder struct {
 	// force sends every write with ForceOwnership. False in recover mode: a field another manager
 	// owns is then a conflict, and the write drops it instead of overwriting the edit.
 	force bool
+	// key keys the hashes of expected values: the request's.
+	key []byte
 	// retries bounds how often one write is sent again after a conflict or a lost answer.
 	retries int
 	// beforeWrite runs before every write: the run stores the plan announced so far there, so no
 	// write lands that the stored plan does not announce.
 	beforeWrite func() error
-	// answered runs after a write is answered and before its event is sent: a crash injected there
-	// lands the write and loses its answer, as a process dying at that moment does.
-	afterAnswer func() error
+	// answered runs after a write of obj is answered and before its event is sent: a crash injected
+	// there lands the write and loses its answer, as a process dying at that moment does.
+	afterAnswer func(obj *unstructured.Unstructured) error
 
 	mu      sync.Mutex
 	objects map[objectKey]*objectState
@@ -79,16 +81,36 @@ type objectState struct {
 	readVersion string
 	// uid is the object's uid as last read or answered; empty while it does not exist.
 	uid string
-	// live is the object as last read, for the plan's changed paths.
+	// live is the object as last read, for the plan's changed paths. Nil when only its metadata
+	// was read: a lean read lists metadata alone.
 	live *unstructured.Unstructured
+	// terminating says the object was last read with a deletionTimestamp.
+	terminating bool
+}
+
+// see records a read or an answer of the whole object. Call with the recorder's lock held.
+func (s *objectState) see(obj *unstructured.Unstructured) {
+	s.readVersion, s.uid, s.live = obj.GetResourceVersion(), string(obj.GetUID()), obj
+	s.terminating = obj.GetDeletionTimestamp() != nil
+}
+
+// seeMetadata records a read of the object's metadata alone. Call with the recorder's lock held.
+func (s *objectState) seeMetadata(m *metav1.PartialObjectMetadata) {
+	s.readVersion, s.uid, s.live = m.GetResourceVersion(), string(m.GetUID()), nil
+	s.terminating = m.GetDeletionTimestamp() != nil
+}
+
+// absent records that the object does not exist. Call with the recorder's lock held.
+func (s *objectState) absent() {
+	s.readVersion, s.uid, s.live, s.terminating = "", "", nil, false
 }
 
 // writeRetries bounds how often one write is sent again.
 const writeRetries = 3
 
-func newRecorder(inner client.Client, emit func(protocol.Event), force bool) *recorder {
+func newRecorder(inner client.Client, emit func(protocol.Event), force bool, key []byte) *recorder {
 	return &recorder{
-		Client: inner, emit: emit, force: force, retries: writeRetries,
+		Client: inner, emit: emit, force: force, key: key, retries: writeRetries,
 		objects: map[objectKey]*objectState{}, dropped: map[objectKey][]string{},
 	}
 }
@@ -115,16 +137,14 @@ func (r *recorder) Get(ctx context.Context, key client.ObjectKey, obj client.Obj
 	case err == nil:
 		s := r.state(keyOf(u))
 		r.mu.Lock()
-		s.readVersion = u.GetResourceVersion()
-		s.uid = string(u.GetUID())
-		s.live = u.DeepCopy()
+		s.see(u.DeepCopy())
 		r.mu.Unlock()
 	case apierrors.IsNotFound(err):
 		s := r.state(objectKey{
 			group: u.GroupVersionKind().Group, kind: u.GetKind(), namespace: key.Namespace, name: key.Name,
 		})
 		r.mu.Lock()
-		s.readVersion, s.uid, s.live = "", "", nil
+		s.absent()
 		r.mu.Unlock()
 	}
 	return err
@@ -150,7 +170,7 @@ func (r *recorder) dryRun(ctx context.Context, u *unstructured.Unstructured, pat
 	if err := r.refuseTerminating(u); err != nil {
 		return err
 	}
-	if err := r.Client.Patch(ctx, u, patch, opts...); err != nil {
+	if err := r.dryRunAsSent(ctx, u, patch, opts); err != nil {
 		return err
 	}
 	s := r.state(keyOf(u))
@@ -163,7 +183,7 @@ func (r *recorder) dryRun(ctx context.Context, u *unstructured.Unstructured, pat
 	ev := protocol.Event{
 		Event: protocol.EventPlan, Object: refOf(u), UID: string(u.GetUID()),
 		ReadVersion: u.GetResourceVersion(),
-		Expect:      protocol.Expected(u, fieldManagerOf(opts)),
+		Expect:      protocol.Expected(u, fieldManagerOf(opts), r.key),
 	}
 	switch {
 	case u.GetResourceVersion() == "":
@@ -180,6 +200,33 @@ func (r *recorder) dryRun(ctx context.Context, u *unstructured.Unstructured, pat
 	return nil
 }
 
+// dryRunAsSent sends a dry run as the write after it will be sent. In recover mode that is without
+// force, and with every field another manager owns with another value dropped, as the write drops
+// them: its expected values are then those of the fields the write sends.
+func (r *recorder) dryRunAsSent(ctx context.Context, u *unstructured.Unstructured, patch client.Patch,
+	opts []client.PatchOption) error {
+	if r.force {
+		return r.Client.Patch(ctx, u, patch, opts...)
+	}
+	opts = withoutForce(opts)
+	s := r.state(keyOf(u))
+	for attempt := 0; ; attempt++ {
+		sent := u.DeepCopy()
+		err := r.Client.Patch(ctx, sent, patch, opts...)
+		if err == nil {
+			u.Object = sent.Object
+			return nil
+		}
+		if attempt >= r.retries || !isFieldConflict(err) {
+			return err
+		}
+		removed, rerr := r.dropConflicts(ctx, u, s, fieldManagerOf(opts))
+		if rerr != nil || !removed {
+			return errors.Join(err, rerr)
+		}
+	}
+}
+
 func (r *recorder) write(ctx context.Context, u *unstructured.Unstructured, patch client.Patch,
 	opts []client.PatchOption) error {
 	if r.beforeWrite != nil {
@@ -191,7 +238,7 @@ func (r *recorder) write(ctx context.Context, u *unstructured.Unstructured, patc
 		return err
 	}
 	s := r.state(keyOf(u))
-	w := &pendingWrite{desired: u.DeepCopy(), patch: patch, opts: opts}
+	w := &pendingWrite{sent: u, patch: patch, opts: opts}
 	if !r.force {
 		opts = withoutForce(opts)
 	}
@@ -259,7 +306,7 @@ var errTerminating = errors.New("terminating: written again once it is gone")
 func (r *recorder) refuseTerminating(u *unstructured.Unstructured) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if s, ok := r.objects[keyOf(u)]; ok && s.live != nil && s.live.GetDeletionTimestamp() != nil {
+	if s, ok := r.objects[keyOf(u)]; ok && s.terminating {
 		return fmt.Errorf("%s: %w", refOf(u), errTerminating)
 	}
 	return nil
@@ -269,23 +316,26 @@ func (r *recorder) refuseTerminating(u *unstructured.Unstructured) error {
 // makes no version: it is left out.
 func (r *recorder) answered(u *unstructured.Unstructured, s *objectState, sent string) error {
 	if r.afterAnswer != nil {
-		if err := r.afterAnswer(); err != nil {
+		if err := r.afterAnswer(u); err != nil {
 			return err
 		}
 	}
 	r.mu.Lock()
 	before := s.live
-	s.readVersion = u.GetResourceVersion()
-	s.uid = string(u.GetUID())
-	s.live = u.DeepCopy()
+	s.see(u.DeepCopy())
 	r.mu.Unlock()
 	if u.GetResourceVersion() == sent {
 		return nil
 	}
-	r.emit(protocol.Event{
+	ev := protocol.Event{
 		Event: protocol.EventWrite, Object: refOf(u), UID: string(u.GetUID()),
-		ReadVersion: sent, Version: u.GetResourceVersion(), Paths: changedPaths(before, u),
-	})
+		ReadVersion: sent, Version: u.GetResourceVersion(),
+	}
+	if before != nil || sent == "" {
+		// A lean read has the metadata alone: what the write changed is not known.
+		ev.Paths = changedPaths(before, u)
+	}
+	r.emit(ev)
 	return nil
 }
 
@@ -303,27 +353,31 @@ func (r *recorder) failed(ctx context.Context, w *pendingWrite, u *unstructured.
 	return err
 }
 
-// pendingWrite is a write as it was asked for, kept to dry-run it again if its answer is lost.
+// pendingWrite is a write as it is sent, kept to dry-run it again if its answer is lost. sent is the
+// object the write sends: in recover mode, the fields another manager owns are dropped from it.
 type pendingWrite struct {
-	desired *unstructured.Unstructured
-	patch   client.Patch
-	opts    []client.PatchOption
+	sent  *unstructured.Unstructured
+	patch client.Patch
+	opts  []client.PatchOption
 }
 
 // unknown reports a write whose answer is lost and that something landed in place of. It carries
-// the values a forced apply of the write leaves, from a dry run made now: a run that sent no dry
-// run before the write has no others. A forced apply sets every field the folder sets whatever
-// landed since, so the values are those the lost write left, unless an edit since changed a list
-// the folder sets: then they include the edit's items, and the lost write does not match them.
+// the values the write leaves, from a dry run made now of the object exactly as it was sent: a run
+// that sent no dry run before the write has no others. The object holds only the fields the write
+// sent (in recover mode, the conflicts are already dropped), so the dry run is forced, only so that
+// an edit since to one of them does not refuse it: the values are those the lost write left, unless
+// an edit since changed a list the write sets: then they include the edit's items, and the lost
+// write does not match them.
 func (r *recorder) unknown(ctx context.Context, w *pendingWrite, sent string, err error) error {
-	ev := protocol.Event{Event: protocol.EventUnknown, Object: refOf(w.desired), ReadVersion: sent, Reason: err.Error()}
-	dry := w.desired.DeepCopy()
+	ev := protocol.Event{Event: protocol.EventUnknown, Object: refOf(w.sent), ReadVersion: sent, Reason: err.Error()}
+	dry := w.sent.DeepCopy()
+	dry.SetResourceVersion("")
 	opts := append(append([]client.PatchOption(nil), w.opts...), client.DryRunAll, client.ForceOwnership)
 	if derr := r.Client.Patch(ctx, dry, w.patch, opts...); derr == nil {
-		ev.Expect = protocol.Expected(dry, fieldManagerOf(opts))
+		ev.Expect = protocol.Expected(dry, fieldManagerOf(opts), r.key)
 	}
 	r.emit(ev)
-	return fmt.Errorf("%s: write has no answer, and something wrote the object: %w", refOf(w.desired), err)
+	return fmt.Errorf("%s: write has no answer, and something wrote the object: %w", refOf(w.sent), err)
 }
 
 // landed reads the object again after a write whose answer was lost: if it is still at the version
@@ -346,12 +400,10 @@ func (r *recorder) reread(ctx context.Context, u *unstructured.Unstructured, s *
 	defer r.mu.Unlock()
 	switch {
 	case err == nil:
-		s.readVersion = live.GetResourceVersion()
-		s.uid = string(live.GetUID())
-		s.live = live
+		s.see(live)
 		return nil
 	case apierrors.IsNotFound(err):
-		s.readVersion, s.uid, s.live = "", "", nil
+		s.absent()
 		return nil
 	default:
 		return err

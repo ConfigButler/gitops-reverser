@@ -40,8 +40,9 @@ type Config struct {
 	Timeout time.Duration
 	// WaitTimeout bounds the wait for CRDs and Namespaces between stages. Defaults to a minute.
 	WaitTimeout time.Duration
-	// Concurrency is how many dry runs of a stage run at once; writes are sent one at a time.
-	// Defaults to 4, kustomize-controller's --concurrent-ssa.
+	// Concurrency is how many requests of a stage run at once: dry runs when staged (whose writes
+	// are sent one at a time), writes when lean. Defaults to 4, kustomize-controller's
+	// --concurrent-ssa.
 	Concurrency int
 	// Strategy is how a folder is sent. Defaults to StrategyStaged.
 	Strategy Strategy
@@ -214,6 +215,15 @@ func (a *Applier) check(req protocol.Request) error {
 		return fmt.Errorf("%w: this applier applies %s at %s", ErrRefused, a.cfg.Repository, a.cfg.Branch)
 	case req.ID == "" || req.Commit == "":
 		return fmt.Errorf("%w: a request needs an id and a commit", ErrRefused)
+	case len(req.ExpectKey) < protocol.KeyBytes:
+		return fmt.Errorf("%w: a request needs an expectKey of %d bytes", ErrRefused, protocol.KeyBytes)
+	}
+	switch req.PlanOf {
+	case "", protocol.ModeApply, protocol.ModeRecover:
+	case protocol.ModePlan:
+		return fmt.Errorf("%w: planOf %q", ErrRefused, req.PlanOf)
+	default:
+		return fmt.Errorf("%w: planOf %q", ErrRefused, req.PlanOf)
 	}
 	switch req.Mode {
 	case "", protocol.ModeApply, protocol.ModePlan, protocol.ModeRecover:
@@ -236,13 +246,19 @@ type run struct {
 	dead   atomic.Bool
 	mu     sync.Mutex
 	record *protocol.Run
-	// planLog is every plan event sent; stored is how many of them the state holds.
+	// planLog is every plan event sent; stored is how many of them the state holds. storeMu
+	// serializes storing the plan: writes sent side by side each store it first.
 	planLog []protocol.Event
 	stored  int
+	storeMu sync.Mutex
+	// faultMu serializes calls to the fault hook.
+	faultMu sync.Mutex
 }
 
 // storePlan stores the plan events sent so far, if any are new. It runs before every write.
 func (r *run) storePlan(ctx context.Context) error {
+	r.storeMu.Lock()
+	defer r.storeMu.Unlock()
 	r.mu.Lock()
 	if len(r.planLog) == r.stored {
 		r.mu.Unlock()
@@ -267,6 +283,8 @@ func (r *run) stage(name string) error {
 	if r.fault == nil {
 		return nil
 	}
+	r.faultMu.Lock()
+	defer r.faultMu.Unlock()
 	if err := r.fault(name); err != nil {
 		r.dead.Store(true)
 		return errKilled
@@ -301,9 +319,16 @@ func (r *run) do(ctx context.Context) (protocol.Event, error) {
 	if err != nil {
 		return r.finish(ctx, protocol.PhaseFailed, err.Error())
 	}
-	rec := newRecorder(r.client, r.send, r.mode != protocol.ModeRecover)
+	recovering := r.mode == protocol.ModeRecover ||
+		(r.mode == protocol.ModePlan && r.req.PlanOf == protocol.ModeRecover)
+	rec := newRecorder(r.client, r.send, !recovering, r.req.ExpectKey)
 	rec.beforeWrite = func() error { return r.storePlan(ctx) }
-	rec.afterAnswer = func() error { return r.stage("answered") }
+	rec.afterAnswer = func(obj *unstructured.Unstructured) error {
+		if err := r.stage("answered"); err != nil {
+			return err
+		}
+		return r.stage("answered " + obj.GetKind() + "/" + obj.GetName())
+	}
 	if r.mode == protocol.ModePlan {
 		return r.plan(ctx, rec, objects)
 	}

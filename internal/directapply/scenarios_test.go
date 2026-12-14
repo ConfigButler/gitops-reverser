@@ -5,6 +5,9 @@ package directapply
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -391,8 +394,9 @@ func TestScenario_TheApplierDiesAfterAWriteLandsAndIsDecidedFromItsStoredPlan(t 
 		require.NoError(t, err)
 		require.Equal(t, protocol.PhaseInterrupted, d.Operation.Phase)
 
-		// Exactly one object was written: the first write of the stage. Its version is the applier's,
-		// by content; nothing is an edit.
+		// Staged, exactly one object was written: the first write of the stage. Lean sends the
+		// stage's writes side by side, so the other may have landed too. Each one written is the
+		// applier's, by content; nothing is an edit.
 		settings, web := fx.live("ConfigMap", "settings"), fx.live("Deployment", "web")
 		written := 0
 		if settings.Object["data"].(map[string]any)["color"] == "green" {
@@ -408,7 +412,11 @@ func TestScenario_TheApplierDiesAfterAWriteLandsAndIsDecidedFromItsStoredPlan(t 
 			written++
 			require.Equal(t, judge.RuleContentMatch, o.verdict("web", web.GetResourceVersion()).Rule, o.describe())
 		}
-		require.Equal(t, 1, written)
+		if strategy == StrategyStaged {
+			require.Equal(t, 1, written)
+		} else {
+			require.GreaterOrEqual(t, written, 1)
+		}
 		require.Empty(t, o.edits(), o.describe())
 		require.False(t, o.judge.Holding())
 	})
@@ -610,7 +618,8 @@ func TestScenario_ASecretsValuesNeverReachTheReport(t *testing.T) {
 		raw, err := json.Marshal(events)
 		require.NoError(t, err)
 		require.NotContains(t, string(raw), "marker-hidden-value")
-		require.NotContains(t, string(raw), "bWFya2VyLXMzY3IzdC12YWx1ZQ", "nor its base64")
+		require.NotContains(t, string(raw), base64.StdEncoding.EncodeToString([]byte("marker-hidden-value")),
+			"nor its base64")
 
 		secret := &unstructured.Unstructured{}
 		secret.SetGroupVersionKind(schema.GroupVersionKind{Version: "v1", Kind: "Secret"})
@@ -632,11 +641,36 @@ func TestScenario_ASecretsValuesNeverReachTheReport(t *testing.T) {
 		for _, p := range plans {
 			if p.Object.Kind == "Secret" {
 				checked = true
-				require.True(t, strings.HasPrefix(p.Expect["/f:data/f:motto"], "sha256:"), "%v", p.Expect)
-				require.True(t, protocol.Matches(secret, p.Expect), "the live Secret carries the expected hashes")
+				require.True(t, strings.HasPrefix(p.Expect["/f:data/f:motto"], "hmac-sha256:"), "%v", p.Expect)
+				require.True(
+					t,
+					protocol.Matches(secret, p.Expect, fx.key),
+					"the live Secret carries the expected hashes",
+				)
+				other, err := protocol.NewKey()
+				require.NoError(t, err)
+				require.False(
+					t,
+					protocol.Matches(secret, p.Expect, other),
+					"without the request's key, no guess checks",
+				)
 			}
 		}
 		require.True(t, checked)
+
+		// Nothing the applier keeps lets anyone check a guess: no value, no unkeyed hash, no key.
+		st, err := fx.store.Load(context.Background())
+		require.NoError(t, err)
+		stored, err := json.Marshal(st)
+		require.NoError(t, err)
+		encoded := base64.StdEncoding.EncodeToString([]byte("marker-hidden-value"))
+		unkeyed := sha256.Sum256([]byte(`"` + encoded + `"`))
+		for what, text := range map[string]string{"the report": string(raw), "the stored state": string(stored)} {
+			require.NotContains(t, text, "marker-hidden-value", what)
+			require.NotContains(t, text, encoded, what)
+			require.NotContains(t, text, hex.EncodeToString(unkeyed[:]), what)
+			require.NotContains(t, text, base64.StdEncoding.EncodeToString(fx.key), what)
+		}
 	})
 }
 
@@ -863,5 +897,72 @@ func TestScenario_ARefusedPruneKeepsWhatIsLeftOnce(t *testing.T) {
 			names[e.Name]++
 		}
 		require.Equal(t, map[string]int{"settings": 1, "web": 1, "flag-alpha": 1, "flag-beta": 1}, names)
+	})
+}
+
+// Both died before a commit's writes, and someone set the container's image while they were down.
+// The recovery drops the image from its write and sends the rest; then its answer is lost, or the
+// applier dies once it lands. The write is judged by the fields it sent: the version it made carries
+// the edit's image, and is still the applier's.
+func TestScenario_ARecoveryWriteIsJudgedByTheFieldsItSent(t *testing.T) {
+	eachStrategy(t, func(t *testing.T, strategy Strategy) {
+		for _, tc := range []struct {
+			name string
+			dies bool
+		}{{name: "its answer lost"}, {name: "the applier dies once it lands", dies: true}} {
+			t.Run(tc.name, func(t *testing.T) {
+				fx := newFixtureWith(t, strategy, "s-recover-judged", true)
+				f := &faults{}
+				fx.withFaults(f)
+				require.Equal(
+					t,
+					protocol.PhaseSucceeded,
+					endOf(t, fx.run(protocol.ModeApply, webFolder(fx.ns, 1))).Phase,
+				)
+				commit := webWithImage(fx.ns, "nginx:1.29", 2)
+				fx.applier.fault = killAt("plan-stored", 1)
+				_, err := fx.applier.Run(context.Background(), fx.request(protocol.ModeApply, commit),
+					func(protocol.Event) {})
+				require.ErrorIs(t, err, errKilled)
+				fx.editDeployment(setImage("nginx:hotfix")) // while both are down
+				fx.restart(true)
+				o := newOperatorSide(t, fx)
+
+				if tc.dies {
+					var once sync.Once
+					fx.applier.fault = func(stage string) error {
+						if stage != "answered Deployment/web" {
+							return nil
+						}
+						var err error
+						once.Do(func() {
+							o.server.Swap(nil)
+							go func() {
+								time.Sleep(300 * time.Millisecond)
+								fx.restart(true)
+								o.server.Swap(fx.applier)
+							}()
+							err = errKilled
+						})
+						return err
+					}
+				} else {
+					f.add("deployments", "web", passes) // conflicts on the image, which the write then drops
+					f.add("deployments", "web", landsWithoutAnswer(nil))
+				}
+				out := o.applyMode(fx, protocol.ModeRecover, commit)
+				require.NotEqual(t, protocol.PhaseSucceeded, out.Phase)
+				require.Empty(t, out.Undecided)
+
+				web := fx.live("Deployment", "web")
+				require.Equal(t, "nginx:hotfix", image(web), "the edit made while both were down is kept")
+				replicas, _, _ := unstructured.NestedInt64(web.Object, "spec", "replicas")
+				require.EqualValues(t, 2, replicas, "the rest of the commit is applied")
+				v := o.verdict("web", web.GetResourceVersion())
+				require.Equal(t, judge.AuthorApplier, v.Author, o.describe())
+				require.Equal(t, judge.RuleContentMatch, v.Rule)
+				require.Empty(t, o.edits(), o.describe())
+			})
+		}
 	})
 }

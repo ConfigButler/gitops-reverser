@@ -38,14 +38,21 @@ const (
 // commit's tree under the applier's path, and the files outside it that the build reads, by slash
 // path from the repository root.
 type Request struct {
-	Protocol   int               `json:"protocol"`
-	ID         string            `json:"id"`
-	Repository string            `json:"repository"`
-	Branch     string            `json:"branch"`
-	Commit     string            `json:"commit"`
-	Reason     string            `json:"reason"`
-	Mode       Mode              `json:"mode,omitempty"`
-	Files      map[string][]byte `json:"files,omitempty"`
+	Protocol   int    `json:"protocol"`
+	ID         string `json:"id"`
+	Repository string `json:"repository"`
+	Branch     string `json:"branch"`
+	Commit     string `json:"commit"`
+	Reason     string `json:"reason"`
+	Mode       Mode   `json:"mode,omitempty"`
+	// PlanOf, on a plan request, is the mode whose writes the plan's dry runs are sent as: with
+	// ModeRecover they drop every field another manager owns with another value, as a recovery's
+	// writes do, and expect only the fields those writes send. Empty plans an apply.
+	PlanOf Mode `json:"planOf,omitempty"`
+	// ExpectKey keys the hashes of the run's expected values: KeyBytes random bytes the operator
+	// makes for each request and keeps. The applier uses it for the run and never stores it.
+	ExpectKey []byte            `json:"expectKey"`
+	Files     map[string][]byte `json:"files,omitempty"`
 }
 
 // ObjectRef names one object of an apply.
@@ -131,7 +138,8 @@ type Event struct {
 	Paths []string `json:"paths,omitempty"`
 	// Expect maps each field path the folder sets to the value the dry run left there, as JSON: the
 	// values a write of the applier's leaves, defaulting and normalizing included. The operator
-	// decides a write whose answer was lost by them. For a Secret it holds hashes, never values.
+	// decides a write whose answer was lost by them. A Secret's values, and long values, are held as
+	// hashes keyed with the request's ExpectKey.
 	Expect map[string]string `json:"expect,omitempty"`
 	Result DeleteResult      `json:"result,omitempty"`
 	Phase  Phase             `json:"phase,omitempty"`

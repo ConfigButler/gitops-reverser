@@ -51,8 +51,8 @@ diagrams.
 - **Speed comes from sending fewer requests, not from Flux's apply.** Applied the way
   kustomize-controller applies (a read, a dry run and a write per object), 75 changed `ConfigMap`s
   take the same 225 requests as Flux, so on an API server that throttles requests, as kcp does,
-  nothing is gained. The applier lists each kind once and sends each write with no dry run: 76
-  requests, and every injected failure is still classified exactly
+  nothing is gained. The applier reads the metadata of each kind once and sends the writes side
+  by side with no dry run: 76 requests, and every injected failure is still classified exactly
   ([what the spike measured](#what-the-spike-measured)).
 - **The price is that GitOps Reverser's product deploys.** A ground rule narrows, prune is our code,
   and there is a second Deployment and a protocol to keep, and a third applier to maintain. Write
@@ -96,6 +96,9 @@ server's own count (`apiserver_request_total`).
 | Direct, staged (as kustomize-controller applies) | 215 ms | 225, the same |
 | Direct, lean (one list per kind and namespace, no dry run) | 175 ms | 76: 1 list, 75 writes |
 
+The lean row was measured with the writes sent one at a time and a whole list; both have changed
+since, as the two tables below measure.
+
 - **Flux's time leaves out what GitOps Reverser adds around it today**: the source fetch, the
   artifact, resume and suspend. The real gap is wider than the table.
 - **On a throttled API server the request count is the time.** 225 requests at kcp's 5 a second
@@ -106,6 +109,38 @@ server's own count (`apiserver_request_total`).
   the cluster it applies to.
 - **The applier sends lean.** A dry run before each write buys only its plan event, and a write
   that changes nothing is harmless. The dry runs stay where they are the point: plan mode.
+
+**The read is metadata only.** A whole list carries every object of the kind in the namespace,
+and of a cluster-scoped kind every object in the cluster. A write needs only an object's version,
+`uid` and deletion, so the lean read lists metadata (`PartialObjectMetadataList`), and reads a kind
+and namespace the stage holds one object of with a get of that object: one request either way.
+Measured against envtest in [`read_test.go`](../../internal/directapply/read_test.go):
+
+| Stage | Whole list | Metadata list | The lean read |
+| --- | --- | --- | --- |
+| One CRD, in a cluster that holds 41 | 477 KB | 30 KB | 788 bytes (a get) |
+| 75 `ConfigMap`s, beside 20 of 32 KB the folder does not hold | 706 KB | 25 KB | 25 KB (the metadata list) |
+
+A metadata list still carries each object's `managedFields` and annotations. The price of reading
+metadata: a lean `write` event names no changed paths, since the applier never saw the whole object
+before it. Plan mode, which dry-runs, still names them.
+
+**The writes of a stage go side by side.** The API server is rarely on the applier's machine, and
+each request pays the round trip. 75 changed `ConfigMap`s with kustomize-controller's client rate,
+a delay added to every request, from the request to the run's end
+([`latency_test.go`](../../internal/directapply/latency_test.go)):
+
+| Added per request | Staged, 4 dry runs at once | Lean, 1 write at a time | Lean, 4 at once | Lean, 16 at once |
+| --- | --- | --- | --- | --- |
+| none | 141 ms | 115 ms | 36 ms | 24 ms |
+| 5 ms | 756 ms | 515 ms | 149 ms | 54 ms |
+| 20 ms | 2.7 s | 1.8 s | 464 ms | 147 ms |
+| 50 ms | 5.9 s | 4.0 s | 1.1 s | 327 ms |
+
+The applier sends four at once by default, kustomize-controller's `--concurrent-ssa`. After the
+first failure it starts no further write, and it cancels none in flight: a canceled write is a
+write whose answer is lost. On a throttled API server the request count still decides, whatever
+the concurrency.
 
 ### How each failure is decided
 
@@ -129,7 +164,11 @@ Every case runs under both strategies, in
 | A prune's deletion reaches the watch before its plan line | A deletion during an attempt is held until the report says, whatever object it is of |
 | A delete of a prune refused | The run fails; the inventory keeps the refused object and those not tried, each once |
 | A pruned object held by a finalizer, then brought back | The delete is accepted and the prune done; bringing it back is refused until it is gone |
-| A Secret | Expected values are hashes; no value reaches the report |
+| A Secret | Expected values are HMACs keyed by the request; no value, unkeyed hash or key reaches the report or the stored plan |
+| An attempt ends with an object undecided, and the next one begins | The object stays held with what it held; the next attempt plans the earlier commit for its expected values and decides it |
+| Two attempts in a row lose the answer to a write of one object | Each lost write is the first version after the one it was sent at that carries its own values |
+| Both die, someone edits while they are down, and the recovery's write is lost or the applier dies once it lands | The recovery's dry runs drop the conflicting fields as its writes do; the write is judged by the fields it sent |
+| The applier dies while a stage's writes are in flight together | Each one that landed is decided from the stored plan, by content |
 
 The one limit accepted, and pinned by its own test: a write that never lands while someone else's
 lands in its place carrying exactly the commit's values is taken for the applier's write. Only that
@@ -162,6 +201,22 @@ Each was a case that failed first:
   with the object when its finalizers are done.
 - **Settle a gone object only once its deletion is delivered.**
 - **Store a long expected value as its hash.** 75 `ConfigMap`s of 4 KB stored a 340 KB plan.
+- **Key every hash with the request.** A SHA-256 of a short value (a PIN, a word) is found by
+  trying them all. Each request carries a random key (`expectKey`, 32 bytes) the operator makes and
+  keeps; the applier hashes with it (HMAC-SHA256, over the field and the value) and never stores it.
+  The report and the stored plan then let no one check a guess.
+- **An attempt does not wipe what an earlier one left undecided.** An object still unknown when the
+  attempt ends (its read failed, its plan did not come, or the watch had not delivered the version
+  read) stays held into the next attempt with every version it held. Each unknown write keeps its
+  own request, key and version read, and the content rule takes each as the first match after the
+  version it was sent at.
+- **A recovery expects only the fields it sends.** A forced dry run sets the folder's value on a
+  field the recovery then drops, so the version the recovery made, which keeps the edit, looked like
+  an edit. The recovery's dry runs are sent without force and drop conflicts as its writes do; a
+  lost write is dry-run again exactly as it was sent; a plan the operator asks for after a crash
+  says which mode it plans (`planOf`).
+- **Never cancel a write in flight.** The writes of a stage go side by side; a failure stops new
+  ones and waits for those in flight.
 
 ### Sizes
 
@@ -172,7 +227,7 @@ on one object, about 1.5 MB ([`size_test.go`](../../internal/directapply/size_te
 | --- | --- |
 | Inventory | about 137 bytes |
 | Stored plan, lean | about 135 bytes |
-| Stored plan, staged, values over 64 bytes hashed | about 460 bytes |
+| Stored plan, staged, values over 64 bytes hashed | about 460 bytes; 520 with 4 KB values |
 
 That is about 5,000 objects per `DirectApplier`, lean. Decryption is the binary's cost: the `sops`
 packages kustomize-controller's decryptor imports, every key provider included, add about 39 MB to
@@ -189,16 +244,16 @@ a Go binary, against 77 MB for the operator's today. It belongs in the applier's
   status as the state store, and the operator's startup path are not built.
 - **A create whose answer is lost, deleted again before the operator reads it**, is decided at
   once: the operator cannot tell it existed.
-- **The lean list reads whole collections.** One list per kind and namespace is one request, but
-  it carries every object of that kind there: every `CustomResourceDefinition` of the cluster to
-  apply one, every `Secret` of a namespace that holds Helm's release records, and `list` on each
-  kind in the applier's role. A metadata-only list (`PartialObjectMetadataList`) carries what a
-  write is sent at (version, uid, deletion); a kind with few objects in the folder can be read
-  one by one.
-- **A `Secret`'s expected values are unkeyed hashes.** A SHA-256 of a short value (a PIN, a word)
-  is found by trying them all. Keyed with a random key the operator sends in each request, the
-  hash tells the judge what it needs and nothing to anyone who reads the report or the stored
-  plan.
+- **The applier still needs `list` on each kind it applies** with more than one object in a
+  namespace, and `get` on the rest. A metadata list is no narrower a grant than a whole one.
+- **An operator restart loses the request keys.** The stored plan's hashed values cannot be
+  checked without them. A plan of the same commit, made with a new key, can replace them, as it
+  already does for a lean run; that path is not built for a record that carries hashes.
+- **Objects carrying Flux's label are never pruned.** After a move from Flux to this applier,
+  every object Flux applied still carries `kustomize.toolkit.fluxcd.io/name`, so a file deleted
+  from Git leaves its object behind. Either the applier takes such objects over once its own
+  inventory lists them, or it keeps skipping them and says so in the report and in status. This
+  needs a decision, not code.
 
 ## Decisions to make first
 
@@ -383,7 +438,7 @@ the hold too.
 | --- | --- | --- |
 | Get the commit | The `GitRepository` fetches it; the dispatcher waits for an artifact that holds it | The request carries the files the build reads, from blobs the worker has ([`blob_source.go`](../../internal/git/blob_source.go)) |
 | Start | Record, resume the `Kustomization` with a token, wait for kustomize-controller to pick it up | Record, then apply |
-| Apply | A read, a dry run and a write per changed object: 225 requests for 75 `ConfigMap`s, 424 ms on k3d; on kcp, at about 5 requests a second per kind, about 45 seconds | One list per kind and namespace, and a write per object: 76 requests, 175 ms on k3d, about 15 seconds' worth on kcp ([measured](#speed-and-why-the-request-count-decides-it)); later, only the objects the commit changed |
+| Apply | A read, a dry run and a write per changed object: 225 requests for 75 `ConfigMap`s, 424 ms on k3d; on kcp, at about 5 requests a second per kind, about 45 seconds | One metadata list per kind and namespace, and a write per object, four at once: 76 requests, 175 ms on k3d sent one at a time, about 15 seconds' worth on kcp ([measured](#speed-and-why-the-request-count-decides-it)); later, only the objects the commit changed |
 | End | Poll for the handled token, suspend again, wait for that suspend to be handled | The last write is answered |
 
 ## What gets simpler
@@ -593,9 +648,10 @@ Neither side reads the other's object: only the calls of
 4. It applies in `fluxcd/pkg/ssa`'s order and stages (`Namespace`s, CRDs and `ClusterRole`s first,
    waited for), under the field manager `gitops-reverser-applier`, with force, through a recording
    client ([next section](#telling-the-appliers-writes-from-edits)), with its own rate limiter.
-   Per stage it lists each kind of each namespace once, sends a `plan` event per object with the
-   version listed, stores those plan events, then sends each write at that version, and a `write`
-   event per answer. Plan mode dry-runs instead, with `fluxcd/pkg/ssa`, and writes nothing.
+   Per stage it reads the metadata of each kind of each namespace once (a get, when the stage holds
+   one object of it), sends a `plan` event per object with the version read, stores those plan
+   events, then sends the writes at those versions, four at a time, and a `write` event per answer.
+   Plan mode dry-runs instead, with `fluxcd/pkg/ssa`, and writes nothing.
 5. If every write succeeded, it prunes ([prune](#prune-and-the-inventory)), sending a `delete` event
    for each object.
 6. It writes the new inventory, every entry with its `uid`, records the outcome, and sends `end`.
@@ -671,7 +727,8 @@ The dry run's values, not the build's, are compared, so the API server's default
 normalizing cannot make the applier's own write look like an edit. Only the leaf fields the
 applier's field manager owns in the dry run's `managedFields` are compared, list items by key, so
 an item someone else adds to a list the folder sets (a sidecar) changes nothing compared. Values
-over 64 bytes, and a `Secret`'s data, are compared as hashes.
+over 64 bytes, and a `Secret`'s data, are compared as HMACs keyed by a random key the request
+carries; the operator keeps the key, and the applier never stores it.
 
 A read that cannot be made before the attempt's timeout fails the attempt, and the rule judges the
 versions the watch delivered until then.

@@ -85,23 +85,42 @@ func refOf(obj *unstructured.Unstructured) protocol.ObjectRef {
 
 type uidVersion struct{ uid, version string }
 
-// pending is an object of the running attempt whose outcome is not known yet.
+// pending is an object whose versions are held: the running attempt has not reported it yet, or a
+// write of an attempt, this one or an earlier one, may have landed with no answer.
 type pending struct {
-	ref         protocol.ObjectRef
+	ref  protocol.ObjectRef
+	held []held
+	// current: the running attempt holds the object until it reports the object's write or delete,
+	// or ends.
+	current bool
+	// readVersion and expect are the running attempt's plan for the object.
 	readVersion string
 	expect      map[string]string
-	// lost: the applier reported its write as unknown, sent with no answer. Only the content rule
-	// decides it, once the watch has delivered the version settleAt names.
-	lost bool
-	// broken: the report broke off before the object's write or the end. The run's record decides
-	// it if it can be had; otherwise the content rule, as for a lost answer.
-	broken bool
-	// settled: the dispatcher read the object after the attempt, at settleAt ("" when absent). The
-	// content rule decides once the watch has delivered that version and the expected values are
-	// known.
+	// unknowns are the writes that may have landed with no answer. Only the content rule decides
+	// them, once the object is settled.
+	unknowns []*unknownWrite
+	// settled: the dispatcher read the object after the last attempt that left it unknown, at
+	// settleAt ("" when absent). The content rule decides once the watch has delivered that version
+	// and every unknown's expected values are known.
 	settled  bool
 	settleAt string
-	held     []held
+}
+
+// unknownWrite is one write that may have landed with no answer.
+type unknownWrite struct {
+	// attempt counts the attempt it is of; request is that attempt's request id, whose plan gives
+	// its expected values when its report carried none.
+	attempt int
+	request string
+	// readVersion is the version the write was sent at; expect, the values it leaves, hashed with
+	// key, its request's.
+	readVersion string
+	expect      map[string]string
+	key         []byte
+	// lost: the applier reported it unknown. Otherwise the report broke off before the object's
+	// write was reported, and the run's record can still clear it.
+	lost  bool
+	found bool
 }
 
 type held struct {
@@ -119,35 +138,75 @@ type Judge struct {
 	// pruned holds the uids the applier deleted: every later version of one, a finalizer removed
 	// included, is the applier's.
 	pruned map[string]bool
-	// attempt holds the objects of the running attempt still pending; nil when none runs.
-	attempt map[objectKey]*pending
+	// pending holds every object whose versions are held: the running attempt's, and those an
+	// earlier attempt left undecided.
+	pending map[objectKey]*pending
+	// running says an attempt has begun and not ended; attempt counts attempts, and request and
+	// key are the running one's.
+	running bool
+	attempt int
+	request string
+	key     []byte
 	out     func(Verdict)
 }
 
 // New makes a judge that sends each verdict to out, in the order it reaches them.
 func New(out func(Verdict)) *Judge {
-	return &Judge{set: map[uidVersion]bool{}, pruned: map[string]bool{}, out: out}
+	return &Judge{set: map[uidVersion]bool{}, pruned: map[string]bool{}, pending: map[objectKey]*pending{}, out: out}
 }
 
-// Begin starts an attempt over the objects the commit's build holds, which the operator knows from
-// its own graph: each is held from now until its write is reported or the attempt ends. Holding
-// them from the start, not from their plan events, matters: the report and the watch are separate
-// connections, and a write's watch event can overtake the plan line that announced it. A deletion
-// during the attempt is held too, whatever object it is of: a prune deletes objects the build no
-// longer holds, and its event can overtake its plan line the same way.
-func (j *Judge) Begin(objects []protocol.ObjectRef) {
+// Begin starts an attempt, the request with this id, over the objects the commit's build holds,
+// which the operator knows from its own graph: each is held from now until its write is reported
+// or the attempt ends. Holding them from the start, not from their plan events, matters: the report
+// and the watch are separate connections, and a write's watch event can overtake the plan line that
+// announced it. A deletion during the attempt is held too, whatever object it is of: a prune
+// deletes objects the build no longer holds, and its event can overtake its plan line the same way.
+// key is the request's ExpectKey.
+//
+// An object an earlier attempt left undecided stays held, with what it held: the new attempt does
+// not decide it, and its versions are never judged by default. An attempt that never ended leaves
+// every object it still held unknown, as a report that broke off does.
+func (j *Judge) Begin(request string, objects []protocol.ObjectRef, key []byte) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	j.attempt = map[objectKey]*pending{}
-	for _, ref := range objects {
-		j.attempt[keyOfRef(ref)] = &pending{ref: ref}
+	if j.running {
+		j.brokenLocked()
 	}
+	for k, p := range j.pending {
+		p.current = false
+		j.releaseIfDone(k, p)
+	}
+	j.attempt++
+	j.running, j.request, j.key = true, request, key
+	for _, ref := range objects {
+		j.hold(keyOfRef(ref), ref)
+	}
+}
+
+// hold makes the running attempt hold an object, keeping what an earlier attempt left of it.
+func (j *Judge) hold(k objectKey, ref protocol.ObjectRef) *pending {
+	p, ok := j.pending[k]
+	if !ok {
+		p = &pending{ref: ref}
+		j.pending[k] = p
+	}
+	p.current, p.readVersion, p.expect = true, "", nil
+	return p
 }
 
 // Report takes one event of the report.
 func (j *Judge) Report(ev protocol.Event) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if ev.Event == protocol.EventEnd {
+		j.endLocked()
+		return
+	}
+	j.reportLocked(ev)
+}
+
+// reportLocked takes one event of the report other than its end.
+func (j *Judge) reportLocked(ev protocol.Event) {
 	switch ev.Event {
 	case protocol.EventPlan:
 		j.planned(ev)
@@ -160,64 +219,108 @@ func (j *Judge) Report(ev protocol.Event) {
 		j.pruned[ev.UID] = true
 		j.reported(ev.Object)
 	case protocol.EventEnd:
-		j.endLocked()
 	}
 }
 
 func (j *Judge) planned(ev protocol.Event) {
-	if ev.Object == nil || j.attempt == nil || ev.Action == protocol.ActionSkip {
+	if ev.Object == nil || !j.running || ev.Action == protocol.ActionSkip {
 		return
 	}
 	k := keyOfRef(*ev.Object)
-	p, ok := j.attempt[k]
+	p, ok := j.pending[k]
 	if !ok {
-		p = &pending{ref: *ev.Object}
-		j.attempt[k] = p
+		p = j.hold(k, *ev.Object)
 	}
-	p.readVersion, p.expect = ev.ReadVersion, ev.Expect
+	if u := p.unknownOf(j.attempt); u != nil {
+		// The report broke off and the record carries the plan: the unknown write is this one.
+		u.readVersion, u.expect = ev.ReadVersion, ev.Expect
+		return
+	}
+	if p.current {
+		p.readVersion, p.expect = ev.ReadVersion, ev.Expect
+	}
 }
 
-// reported releases an object whose write or delete the report carries: that answer settles a
-// broken report for it too.
+// unknownOf is the object's unknown write of attempt n, or nil.
+func (p *pending) unknownOf(n int) *unknownWrite {
+	for _, u := range p.unknowns {
+		if u.attempt == n {
+			return u
+		}
+	}
+	return nil
+}
+
+// reported releases an object whose write or delete the running attempt reported: that answer
+// clears a broken report's doubt about it too, but not a lost answer.
 func (j *Judge) reported(ref *protocol.ObjectRef) {
 	if ref == nil {
 		return
 	}
 	k := keyOfRef(*ref)
-	if p, ok := j.attempt[k]; ok {
-		p.broken = false
+	p, ok := j.pending[k]
+	if !ok {
+		return
 	}
-	j.release(k)
+	p.dropBroken(j.attempt)
+	p.current = false
+	j.releaseIfDone(k, p)
+}
+
+// dropBroken forgets the doubt a broken report of attempt n left about the object.
+func (p *pending) dropBroken(n int) {
+	out := p.unknowns[:0]
+	for _, u := range p.unknowns {
+		if u.attempt != n || u.lost {
+			out = append(out, u)
+		}
+	}
+	p.unknowns = out
 }
 
 func (j *Judge) lostAnswer(ev protocol.Event) {
-	if ev.Object == nil || j.attempt == nil {
+	if ev.Object == nil || !j.running {
 		return
 	}
 	k := keyOfRef(*ev.Object)
-	p, ok := j.attempt[k]
+	p, ok := j.pending[k]
 	if !ok {
-		p = &pending{ref: *ev.Object}
-		j.attempt[k] = p
+		p = j.hold(k, *ev.Object)
+	}
+	u := p.unknownOf(j.attempt)
+	if u == nil {
+		u = &unknownWrite{attempt: j.attempt, request: j.request, key: j.key, expect: p.expect}
+		p.unknowns = append(p.unknowns, u)
 	}
 	// The version the lost write was sent at: after a conflict it is later than the plan's.
-	p.readVersion = ev.ReadVersion
-	p.lost = true
-	if len(p.expect) == 0 {
+	u.readVersion, u.lost = ev.ReadVersion, true
+	if len(u.expect) == 0 {
 		// A run with no dry run before its writes expects the values of one made after the loss.
-		p.expect = ev.Expect
+		u.expect = ev.Expect
 	}
+	p.current, p.settled = false, false
 }
 
-// Broken marks the report as broken off. Every object still held stays held: lines in flight
-// when it broke are lost, so an object with no plan event may still have been written. Record or
-// Settle decides each one.
+// Broken marks the report as broken off. Every object the attempt still holds becomes unknown:
+// lines in flight when it broke are lost, so an object with no plan event may still have been
+// written. Record or Settle decides each one.
 func (j *Judge) Broken() {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	for _, p := range j.attempt {
-		p.broken = true
+	j.brokenLocked()
+}
+
+func (j *Judge) brokenLocked() {
+	for _, p := range j.pending {
+		if !p.current {
+			continue
+		}
+		p.unknowns = append(p.unknowns, &unknownWrite{
+			attempt: j.attempt, request: j.request, key: j.key, readVersion: p.readVersion, expect: p.expect,
+		})
+		p.current, p.settled = false, false
 	}
+	j.running = false
 }
 
 // Record takes the applier's record of the run after the report broke off. A record carries every
@@ -235,70 +338,76 @@ func (j *Judge) Record(run protocol.Run) {
 			ended = true
 		}
 	}
-	for _, ev := range run.Events {
-		if ev.Event != protocol.EventEnd {
-			j.Report(ev)
-		}
-	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	for k, p := range j.attempt {
-		if !planned[k] && !p.lost {
-			p.broken = false
-			j.release(k)
+	// The record is the broken attempt's: replay it as its report.
+	running := j.running
+	j.running = true
+	for _, ev := range run.Events {
+		j.reportLocked(ev)
+	}
+	j.running = running
+	if !running {
+		// The record's objects with no write in it stay unknown, as the broken report left them.
+		j.brokenLocked()
+	}
+	for k, p := range j.pending {
+		if ended || !planned[k] {
+			p.dropBroken(j.attempt)
+			j.releaseIfDone(k, p)
 		}
 	}
 	if ended {
-		for _, p := range j.attempt {
-			p.broken = false
-		}
 		j.endLocked()
-	}
-	if len(j.attempt) == 0 {
-		j.attempt = nil
 	}
 }
 
-// Unknown lists the objects whose write may have landed with no answer, with the version their
-// write was sent at. The dispatcher reads each one and calls Settle with what it read.
+// Unknown lists the objects whose write may have landed with no answer and that are not settled
+// yet. The dispatcher reads each one and calls Settle with what it read.
 func (j *Judge) Unknown() []protocol.ObjectRef {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	var out []protocol.ObjectRef
-	for _, p := range j.attempt {
-		if (p.lost || p.broken) && !p.settled {
+	for _, p := range j.pending {
+		if len(p.unknowns) > 0 && !p.settled {
 			out = append(out, p.ref)
 		}
 	}
 	return out
 }
 
-// NeedExpect lists the unknown objects with no expected values: a run that sends no dry run before
-// its writes, whose report broke off. The dispatcher gets them with a plan of the same commit, and
-// passes each to Expect. Until then they stay held.
-func (j *Judge) NeedExpect() []protocol.ObjectRef {
+// NeedExpect lists, by request id, the unknown objects with no expected values: a run that sends
+// no dry run before its writes, whose report broke off. The dispatcher gets them with a plan of
+// that request's commit, and passes each to Expect. Until then they stay held.
+func (j *Judge) NeedExpect() map[string][]protocol.ObjectRef {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	var out []protocol.ObjectRef
-	for _, p := range j.attempt {
-		if (p.lost || p.broken) && len(p.expect) == 0 {
-			out = append(out, p.ref)
+	out := map[string][]protocol.ObjectRef{}
+	for _, p := range j.pending {
+		for _, u := range p.unknowns {
+			if len(u.expect) == 0 {
+				out[u.request] = append(out[u.request], p.ref)
+			}
 		}
 	}
 	return out
 }
 
-// Expect gives an unknown object the values a write of the applier's leaves, from a plan of the
-// same commit.
-func (j *Judge) Expect(ref protocol.ObjectRef, expect map[string]string) {
+// Expect gives an unknown write of the request with this id the values a write of the applier's
+// leaves, from a plan of the same commit.
+func (j *Judge) Expect(request string, ref protocol.ObjectRef, expect map[string]string) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	k := keyOfRef(ref)
-	p, ok := j.attempt[k]
-	if !ok || (!p.lost && !p.broken) || len(p.expect) > 0 {
+	p, ok := j.pending[k]
+	if !ok {
 		return
 	}
-	p.expect = expect
+	for _, u := range p.unknowns {
+		if u.request == request && len(u.expect) == 0 {
+			u.expect = expect
+		}
+	}
 	j.tryDecide(k, p)
 }
 
@@ -306,7 +415,7 @@ func (j *Judge) Expect(ref protocol.ObjectRef, expect map[string]string) {
 func (j *Judge) Holding() bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return len(j.attempt) > 0
+	return len(j.pending) > 0
 }
 
 // Settle decides an unknown object once the watch has delivered liveVersion, the version the
@@ -316,43 +425,66 @@ func (j *Judge) Settle(ref protocol.ObjectRef, liveVersion string) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	k := keyOfRef(ref)
-	p, ok := j.attempt[k]
-	if !ok || (!p.lost && !p.broken) {
+	p, ok := j.pending[k]
+	if !ok || len(p.unknowns) == 0 {
 		return
 	}
 	p.settled, p.settleAt = true, liveVersion
 	j.tryDecide(k, p)
 }
 
-// tryDecide decides an unknown object by content once it is settled, its expected values are known,
-// and the watch has delivered the version read. Nothing landed after the version read when the
-// object is still at it, or absent: then no held version is the applier's write.
+// tryDecide decides an unknown object by content once the running attempt no longer holds it, it
+// is settled, every unknown write's expected values are known, and the watch has delivered the
+// version read. Nothing landed after the version read when the object is still at it, or absent:
+// then no held version is the applier's write.
 func (j *Judge) tryDecide(k objectKey, p *pending) {
-	if !p.settled || len(p.expect) == 0 {
+	if p.current || !p.settled {
 		return
 	}
-	switch p.settleAt {
-	case p.readVersion:
-		// Still where the write was sent, or never created: nothing landed.
-		j.decideByContent(k, p)
-		return
-	case "":
-		// The object existed and is gone: decide once the watch delivered its deletion, so every
-		// version before it is held.
-		for _, h := range p.held {
-			if h.deleted {
-				j.decideByContent(k, p)
-				return
-			}
-		}
-		return
-	}
-	for _, h := range p.held {
-		if h.obj.GetResourceVersion() == p.settleAt {
-			j.decideByContent(k, p)
+	for _, u := range p.unknowns {
+		if len(u.expect) == 0 {
 			return
 		}
 	}
+	switch {
+	case p.settleAt == p.lastReadVersion():
+		// Still where the last write was sent, or never created: nothing landed after it.
+	case p.settleAt == "":
+		// The object existed and is gone: decide once the watch delivered its deletion, so every
+		// version before it is held.
+		if !p.heldDeletion() {
+			return
+		}
+	case !p.heldVersion(p.settleAt):
+		return
+	}
+	j.decideByContent(k, p)
+}
+
+// lastReadVersion is the version the object's last unknown write was sent at.
+func (p *pending) lastReadVersion() string {
+	if len(p.unknowns) == 0 {
+		return ""
+	}
+	return p.unknowns[len(p.unknowns)-1].readVersion
+}
+
+func (p *pending) heldDeletion() bool {
+	for _, h := range p.held {
+		if h.deleted {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *pending) heldVersion(version string) bool {
+	for _, h := range p.held {
+		if h.obj.GetResourceVersion() == version {
+			return true
+		}
+	}
+	return false
 }
 
 // Observe takes one watch event.
@@ -363,17 +495,18 @@ func (j *Judge) Observe(t watch.EventType, obj *unstructured.Unstructured) {
 	uid, version := string(obj.GetUID()), obj.GetResourceVersion()
 	k := keyOfRef(refOf(obj))
 
-	if p, ok := j.attempt[k]; ok {
+	if p, ok := j.pending[k]; ok {
 		p.held = append(p.held, held{obj: obj.DeepCopy(), deleted: deleted})
-		if (p.lost || p.broken) && p.settled && (version == p.settleAt || (deleted && p.settleAt == "")) {
+		if len(p.unknowns) > 0 && p.settled && (version == p.settleAt || (deleted && p.settleAt == "")) {
 			j.tryDecide(k, p)
 		}
 		return
 	}
-	if j.attempt != nil && (deleted || obj.GetDeletionTimestamp() != nil) {
+	if j.running && (deleted || obj.GetDeletionTimestamp() != nil) {
 		// Maybe a prune of the attempt whose plan line has not arrived: held until its delete is
 		// reported or the attempt ends.
-		j.attempt[k] = &pending{ref: refOf(obj), held: []held{{obj: obj.DeepCopy(), deleted: deleted}}}
+		p := j.hold(k, refOf(obj))
+		p.held = append(p.held, held{obj: obj.DeepCopy(), deleted: deleted})
 		return
 	}
 	j.judgeLocked(refOf(obj), uid, version, deleted)
@@ -395,39 +528,42 @@ func (j *Judge) judgeLocked(ref protocol.ObjectRef, uid, version string, deleted
 	j.out(v)
 }
 
-// release ends the hold on an object whose write or delete was reported, unless its write was
-// lost or the report broke off: then only the record or the content rule decides it.
-func (j *Judge) release(k objectKey) {
-	p, ok := j.attempt[k]
-	if !ok || p.lost || p.broken {
+// releaseIfDone ends the hold on an object the running attempt no longer holds: with no unknown
+// write, its held versions are judged as any other; with one, the content rule may decide now.
+func (j *Judge) releaseIfDone(k objectKey, p *pending) {
+	if p.current {
 		return
 	}
-	delete(j.attempt, k)
+	if len(p.unknowns) > 0 {
+		j.tryDecide(k, p)
+		return
+	}
+	delete(j.pending, k)
 	for _, h := range p.held {
 		j.judgeLocked(refOf(h.obj), string(h.obj.GetUID()), h.obj.GetResourceVersion(), h.deleted)
 	}
 }
 
-// End ends the attempt as an end event does: every held object that is not unknown is released.
+// endLocked ends the attempt as an end event does: every object it still holds is released, and
+// every unknown one waits for the content rule.
 func (j *Judge) endLocked() {
-	for k := range j.attempt {
-		j.release(k)
+	for k, p := range j.pending {
+		p.current = false
+		j.releaseIfDone(k, p)
 	}
-	if len(j.attempt) == 0 {
-		j.attempt = nil
-	}
+	j.running = false
 }
 
-// decideByContent decides an unknown object's held versions: the first one after the version read
-// that carries every expected value is the applier's write; every other is an edit. A version in
-// the set is the applier's whatever its content: the run's record can still arrive.
+// decideByContent decides an unknown object's held versions. Each unknown write is the first
+// version after the one it was sent at that carries every value it expected; every other version is
+// an edit. A version in the set is the applier's whatever its content: the run's record can still
+// arrive.
 func (j *Judge) decideByContent(k objectKey, p *pending) {
-	delete(j.attempt, k)
-	if len(j.attempt) == 0 {
-		j.attempt = nil
+	delete(j.pending, k)
+	firsts := make([]int, len(p.unknowns))
+	for i, u := range p.unknowns {
+		firsts[i] = p.firstAfter(u.readVersion)
 	}
-	found := false
-	first := p.firstAfterRead()
 	for i, h := range p.held {
 		uid, version := string(h.obj.GetUID()), h.obj.GetResourceVersion()
 		v := Verdict{Object: refOf(h.obj), UID: uid, Version: version, Deleted: h.deleted}
@@ -437,29 +573,45 @@ func (j *Judge) decideByContent(k objectKey, p *pending) {
 			v.Author, v.Rule = AuthorApplier, RuleInSet
 		case j.pruned[uid]:
 			v.Author, v.Rule = AuthorApplier, RulePruned
-		case i < first:
-			v.Author, v.Rule = AuthorEdit, RuleBeforeRead
-		case found:
-			v.Author, v.Rule = AuthorEdit, RuleContentLater
-		case !h.deleted && protocol.Matches(h.obj, p.expect):
-			found = true
-			v.Author, v.Rule = AuthorApplier, RuleContentMatch
 		default:
-			v.Author, v.Rule = AuthorEdit, RuleContentDiffers
+			v.Author, v.Rule = p.byContent(i, h, firsts)
 		}
 		j.out(v)
 	}
 }
 
-// firstAfterRead is the index of the first held version that can be the unknown write: the one
-// after the version it was sent at. That version and every one before it were there before the
-// write. A version read before the attempt began is not held, and every held version is after it.
-func (p *pending) firstAfterRead() int {
-	if p.readVersion == "" {
+// byContent judges held version i against the unknown writes: the applier's when it is the first
+// match after the version one of them was sent at, an edit otherwise.
+func (p *pending) byContent(i int, h held, firsts []int) (Author, Rule) {
+	rule := RuleBeforeRead
+	for n, u := range p.unknowns {
+		if i < firsts[n] {
+			continue
+		}
+		if u.found {
+			if rule == RuleBeforeRead {
+				rule = RuleContentLater
+			}
+			continue
+		}
+		if !h.deleted && protocol.Matches(h.obj, u.expect, u.key) {
+			u.found = true
+			return AuthorApplier, RuleContentMatch
+		}
+		rule = RuleContentDiffers
+	}
+	return AuthorEdit, rule
+}
+
+// firstAfter is the index of the first held version that can be a write sent at readVersion: the
+// one after it. That version and every one before it were there before the write. A version read
+// before the attempt began is not held, and every held version is after it.
+func (p *pending) firstAfter(readVersion string) int {
+	if readVersion == "" {
 		return 0
 	}
 	for i := len(p.held) - 1; i >= 0; i-- {
-		if p.held[i].obj.GetResourceVersion() == p.readVersion {
+		if p.held[i].obj.GetResourceVersion() == readVersion {
 			return i + 1
 		}
 	}

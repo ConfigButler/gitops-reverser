@@ -45,12 +45,12 @@ func (e InventoryEntry) ref() *protocol.ObjectRef {
 // State is what the applier keeps across its own restarts: what it applied, and the operation it
 // ran last. The DirectApplier's status will hold it; the spike keeps it behind StateStore.
 type State struct {
-	Inventory []InventoryEntry
-	Operation *protocol.Operation
+	Inventory []InventoryEntry    `json:"inventory,omitempty"`
+	Operation *protocol.Operation `json:"operation,omitempty"`
 	// Plan holds the plan events of the operation, stored before any write they announce: after a
 	// crash, the operator decides each write whose answer it never got by them. An object with no
 	// plan here was never written by the operation.
-	Plan []protocol.Event
+	Plan []protocol.Event `json:"plan,omitempty"`
 }
 
 // StateStore keeps the applier's State. Save must be durable when it returns: a crash right after

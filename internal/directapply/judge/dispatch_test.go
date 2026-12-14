@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -28,11 +29,22 @@ type fakeApplier struct {
 	apply    func(w http.ResponseWriter)
 	describe func(w http.ResponseWriter)
 	run      func(w http.ResponseWriter)
+	// requests, when set, receives each apply request and may name the answer to it in place of
+	// apply.
+	requests func(req protocol.Request) func(w http.ResponseWriter)
 }
 
 func (f *fakeApplier) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodPost && r.URL.Path == "/apply":
+		if f.requests != nil {
+			var req protocol.Request
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if answer := f.requests(req); answer != nil {
+				answer(w)
+				return
+			}
+		}
 		f.apply(w)
 	case r.Method == http.MethodGet && r.URL.Path == "/":
 		f.describe(w)
@@ -191,4 +203,60 @@ func failingGets() interceptor.Funcs {
 		...client.GetOption) error {
 		return errors.New("the API server is unreachable")
 	}}
+}
+
+// A lean attempt loses a write's answer, and the plan that would give its expected values fails:
+// the object is undecided when the attempt ends. The next attempt, for another commit, keeps it
+// held, plans the first attempt's commit for its values, and decides it.
+func TestDispatcher_ANextAttemptSettlesWhatTheLastLeftUndecided(t *testing.T) {
+	other := protocol.ObjectRef{APIVersion: "v1", Kind: "ConfigMap", Namespace: "team", Name: "other"}
+	live := version("11", "green")
+	var (
+		mu      sync.Mutex
+		planned []string
+	)
+	fa := &fakeApplier{}
+	fa.requests = func(req protocol.Request) func(w http.ResponseWriter) {
+		mu.Lock()
+		defer mu.Unlock()
+		require.Len(t, req.ExpectKey, protocol.KeyBytes)
+		switch req.ID {
+		case "run-1":
+			return lines(
+				protocol.Event{
+					Event:       protocol.EventPlan,
+					Object:      &settings,
+					Action:      protocol.ActionApply,
+					ReadVersion: "10",
+				},
+				lostAt("10"),
+				failed,
+			)
+		case "run-1-expect":
+			planned = append(planned, req.ID)
+			if len(planned) == 1 {
+				return unavailable
+			}
+			return lines(planGreen(), end)
+		default:
+			return lines(protocol.Event{Event: protocol.EventPlan, Object: &other, Action: protocol.ActionApply}, end)
+		}
+	}
+	h := newHarness(t, fa, live)
+
+	first, err := h.dispatcher.Apply(context.Background(), request(), []protocol.ObjectRef{settings})
+	require.NoError(t, err)
+	require.Equal(t, []protocol.ObjectRef{settings}, first.Undecided)
+
+	second := request()
+	second.ID, second.Commit = "run-2", "c2"
+	h.judge.Observe(watch.Modified, live)
+	out, err := h.dispatcher.Apply(context.Background(), second, []protocol.ObjectRef{other})
+	require.NoError(t, err)
+	require.Empty(t, out.Undecided)
+	require.Equal(t, []string{"run-1-expect", "run-1-expect"}, planned, "the first attempt's commit is planned again")
+	v, _ := h.recorded.of("11")
+	require.Equal(t, AuthorApplier, v.Author)
+	require.Equal(t, RuleContentMatch, v.Rule)
+	require.False(t, h.judge.Holding())
 }

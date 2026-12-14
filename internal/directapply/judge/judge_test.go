@@ -56,7 +56,7 @@ var end = protocol.Event{Event: protocol.EventEnd, Phase: protocol.PhaseSucceede
 func TestJudge_AWatchEventThatOvertakesItsPlanIsHeld(t *testing.T) {
 	r := &recorded{}
 	j := New(r.add)
-	j.Begin([]protocol.ObjectRef{settings})
+	j.Begin("run-1", []protocol.ObjectRef{settings}, nil)
 	j.Observe(watch.Modified, version("11", "green"))
 	_, judged := r.of("11")
 	require.False(t, judged, "held until the report says")
@@ -71,7 +71,7 @@ func TestJudge_AWatchEventThatOvertakesItsPlanIsHeld(t *testing.T) {
 func TestJudge_AnAnswerKeptUntilItsEventArrives(t *testing.T) {
 	r := &recorded{}
 	j := New(r.add)
-	j.Begin(nil)
+	j.Begin("run-1", nil, nil)
 	j.Report(written())
 	j.Report(end)
 	j.Observe(watch.Modified, version("11", "green"))
@@ -85,7 +85,7 @@ func TestJudge_AnAnswerKeptUntilItsEventArrives(t *testing.T) {
 func TestJudge_AHeldVersionTheAttemptDidNotWriteIsAnEditAtItsEnd(t *testing.T) {
 	r := &recorded{}
 	j := New(r.add)
-	j.Begin([]protocol.ObjectRef{settings})
+	j.Begin("run-1", []protocol.ObjectRef{settings}, nil)
 	j.Report(planGreen())
 	j.Observe(watch.Modified, version("11", "red"))
 	_, judged := r.of("11")
@@ -101,7 +101,7 @@ func TestJudge_ABrokenReportIsDecidedByTheRecordThenTheContent(t *testing.T) {
 	other := protocol.ObjectRef{APIVersion: "v1", Kind: "ConfigMap", Namespace: "team", Name: "other"}
 	r := &recorded{}
 	j := New(r.add)
-	j.Begin([]protocol.ObjectRef{settings, other})
+	j.Begin("run-1", []protocol.ObjectRef{settings, other}, nil)
 	j.Report(planGreen())
 	j.Broken()
 
@@ -129,7 +129,7 @@ func TestJudge_ABrokenReportIsDecidedByTheRecordThenTheContent(t *testing.T) {
 func TestJudge_SettleWaitsForTheVersionItRead(t *testing.T) {
 	r := &recorded{}
 	j := New(r.add)
-	j.Begin([]protocol.ObjectRef{settings})
+	j.Begin("run-1", []protocol.ObjectRef{settings}, nil)
 	j.Report(planGreen())
 	j.Report(protocol.Event{Event: protocol.EventUnknown, Object: &settings, ReadVersion: "10"})
 	j.Report(protocol.Event{Event: protocol.EventEnd, Phase: protocol.PhaseFailed})
@@ -143,7 +143,7 @@ func TestJudge_SettleWaitsForTheVersionItRead(t *testing.T) {
 func TestJudge_NothingLandedWhenTheObjectIsWhereTheWriteWasSent(t *testing.T) {
 	r := &recorded{}
 	j := New(r.add)
-	j.Begin([]protocol.ObjectRef{settings})
+	j.Begin("run-1", []protocol.ObjectRef{settings}, nil)
 	j.Report(planGreen())
 	j.Report(protocol.Event{Event: protocol.EventUnknown, Object: &settings, ReadVersion: "10"})
 	j.Settle(settings, "10")
@@ -157,7 +157,7 @@ func TestJudge_NothingLandedWhenTheObjectIsWhereTheWriteWasSent(t *testing.T) {
 func TestJudge_APrunedObjectsLaterVersionsAreTheAppliers(t *testing.T) {
 	r := &recorded{}
 	j := New(r.add)
-	j.Begin(nil)
+	j.Begin("run-1", nil, nil)
 	j.Report(protocol.Event{Event: protocol.EventDelete, Object: &settings, UID: "uid-1",
 		Result: protocol.DeleteAccepted})
 	j.Report(end)
@@ -178,7 +178,7 @@ func TestJudge_APrunedObjectsLaterVersionsAreTheAppliers(t *testing.T) {
 func TestJudge_SettleOnAGoneObjectWaitsForItsDeletion(t *testing.T) {
 	r := &recorded{}
 	j := New(r.add)
-	j.Begin([]protocol.ObjectRef{settings})
+	j.Begin("run-1", []protocol.ObjectRef{settings}, nil)
 	j.Report(planGreen())
 	j.Report(protocol.Event{Event: protocol.EventUnknown, Object: &settings, ReadVersion: "10"})
 	j.Settle(settings, "")
@@ -198,7 +198,7 @@ func TestJudge_SettleOnAGoneObjectWaitsForItsDeletion(t *testing.T) {
 func TestJudge_AnEditTheApplierReadIsNotTakenForItsLostWrite(t *testing.T) {
 	r := &recorded{}
 	j := New(r.add)
-	j.Begin([]protocol.ObjectRef{settings})
+	j.Begin("run-1", []protocol.ObjectRef{settings}, nil)
 	j.Observe(watch.Modified, version("10", "green"))
 	j.Report(planGreen())
 	j.Report(protocol.Event{Event: protocol.EventUnknown, Object: &settings, ReadVersion: "10"})
@@ -217,7 +217,7 @@ func TestJudge_AnEditTheApplierReadIsNotTakenForItsLostWrite(t *testing.T) {
 func TestJudge_AnEditTheApplierReadIsAnEditWhenNothingLanded(t *testing.T) {
 	r := &recorded{}
 	j := New(r.add)
-	j.Begin([]protocol.ObjectRef{settings})
+	j.Begin("run-1", []protocol.ObjectRef{settings}, nil)
 	j.Observe(watch.Modified, version("10", "green"))
 	j.Report(planGreen())
 	j.Broken()
@@ -233,7 +233,7 @@ func TestJudge_AnEditTheApplierReadIsAnEditWhenNothingLanded(t *testing.T) {
 func TestJudge_APrunesDeletionThatOvertakesItsPlanIsHeld(t *testing.T) {
 	r := &recorded{}
 	j := New(r.add)
-	j.Begin(nil)
+	j.Begin("run-1", nil, nil)
 	j.Observe(watch.Deleted, version("12", "green"))
 	_, judged := r.of("12")
 	require.False(t, judged, "held until the report says")
@@ -250,10 +250,99 @@ func TestJudge_APrunesDeletionThatOvertakesItsPlanIsHeld(t *testing.T) {
 func TestJudge_ADeletionTheAttemptDidNotMakeIsAnEditAtItsEnd(t *testing.T) {
 	r := &recorded{}
 	j := New(r.add)
-	j.Begin(nil)
+	j.Begin("run-1", nil, nil)
 	j.Observe(watch.Deleted, version("12", "green"))
 	j.Report(end)
 	v, _ := r.of("12")
 	require.Equal(t, AuthorEdit, v.Author)
 	require.False(t, j.Holding())
+}
+
+// planBlue is the next commit's plan, sent at version 11, that makes settings blue.
+func planBlue() protocol.Event {
+	return protocol.Event{Event: protocol.EventPlan, Object: &settings, Action: protocol.ActionUpdate,
+		ReadVersion: "11", Expect: map[string]string{"/f:data/f:color": `"blue"`}}
+}
+
+func lostAt(rv string) protocol.Event {
+	return protocol.Event{Event: protocol.EventUnknown, Object: &settings, ReadVersion: rv}
+}
+
+var failed = protocol.Event{Event: protocol.EventEnd, Phase: protocol.PhaseFailed}
+
+// An attempt ends with a write still unknown, and the next attempt begins before the watch
+// delivers it: the object stays held with what it held, and is decided by its own attempt's values.
+func TestJudge_AnObjectLeftUndecidedStaysHeldWhenTheNextAttemptBegins(t *testing.T) {
+	other := protocol.ObjectRef{APIVersion: "v1", Kind: "ConfigMap", Namespace: "team", Name: "other"}
+	r := &recorded{}
+	j := New(r.add)
+	j.Begin("run-1", []protocol.ObjectRef{settings}, nil)
+	j.Report(planGreen())
+	j.Report(lostAt("10"))
+	j.Report(failed)
+
+	j.Begin("run-2", []protocol.ObjectRef{other}, nil)
+	j.Observe(watch.Modified, version("11", "green"))
+	require.Empty(t, r.verdicts, "still unknown: not judged by default")
+	require.Equal(t, []protocol.ObjectRef{settings}, j.Unknown())
+
+	j.Settle(settings, "11")
+	v, _ := r.of("11")
+	require.Equal(t, AuthorApplier, v.Author)
+	require.Equal(t, RuleContentMatch, v.Rule)
+}
+
+// The next attempt writes an object an earlier one left unknown. The earlier write is decided by
+// its values, the next one by its answer, and neither is mirrored.
+func TestJudge_AnUndecidedObjectTheNextAttemptWritesIsDecidedForBoth(t *testing.T) {
+	r := &recorded{}
+	j := New(r.add)
+	j.Begin("run-1", []protocol.ObjectRef{settings}, nil)
+	j.Report(planGreen())
+	j.Report(lostAt("10"))
+	j.Report(failed)
+	j.Settle(settings, "11")
+
+	j.Begin("run-2", []protocol.ObjectRef{settings}, nil)
+	j.Observe(watch.Modified, version("11", "green"))
+	require.Empty(t, r.verdicts, "the running attempt holds it too")
+	j.Report(planBlue())
+	j.Report(protocol.Event{Event: protocol.EventWrite, Object: &settings, UID: "uid-1", ReadVersion: "11",
+		Version: "12"})
+	j.Observe(watch.Modified, version("12", "blue"))
+	j.Report(end)
+
+	v, _ := r.of("11")
+	require.Equal(t, RuleContentMatch, v.Rule)
+	v, _ = r.of("12")
+	require.Equal(t, RuleInSet, v.Rule)
+	require.False(t, j.Holding())
+}
+
+// Two attempts in a row lose the answer to a write of one object, and an edit follows: each lost
+// write is the first version after the one it was sent at that carries its values.
+func TestJudge_TwoLostWritesOfOneObjectAreEachTakenByContent(t *testing.T) {
+	r := &recorded{}
+	j := New(r.add)
+	j.Begin("run-1", []protocol.ObjectRef{settings}, nil)
+	j.Report(planGreen())
+	j.Report(lostAt("10"))
+	j.Report(failed)
+
+	j.Begin("run-2", []protocol.ObjectRef{settings}, nil)
+	j.Report(planBlue())
+	j.Report(lostAt("11"))
+	j.Report(failed)
+	j.Observe(watch.Modified, version("11", "green"))
+	j.Observe(watch.Modified, version("12", "blue"))
+	j.Observe(watch.Modified, version("13", "red"))
+	j.Settle(settings, "13")
+
+	for rv, want := range map[string]Rule{"11": RuleContentMatch, "12": RuleContentMatch, "13": RuleContentLater} {
+		v, judged := r.of(rv)
+		require.True(t, judged, rv)
+		require.Equal(t, want, v.Rule, rv)
+	}
+	v, _ := r.of("13")
+	require.Equal(t, AuthorEdit, v.Author)
 }

@@ -36,6 +36,8 @@ type fixture struct {
 	applier  *Applier
 	config   *rest.Config
 	runs     int
+	// key is the ExpectKey of the last request.
+	key []byte
 }
 
 func newFixture(t *testing.T, ns string, prune bool) *fixture {
@@ -80,9 +82,12 @@ func (f *fixture) restart(prune bool) {
 
 func (f *fixture) request(mode protocol.Mode, files map[string]string) protocol.Request {
 	f.runs++
+	key, err := protocol.NewKey()
+	require.NoError(f.t, err)
+	f.key = key
 	req := protocol.Request{
 		Protocol: protocol.Version, ID: fmt.Sprintf("run-%d", f.runs), Repository: testRepo, Branch: testBranch,
-		Commit: fmt.Sprintf("c%04d", f.runs), Reason: "Test", Mode: mode, Files: map[string][]byte{},
+		Commit: fmt.Sprintf("c%04d", f.runs), Reason: "Test", Mode: mode, ExpectKey: key, Files: map[string][]byte{},
 	}
 	for p, content := range files {
 		req.Files[p] = []byte(content)

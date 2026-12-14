@@ -6,10 +6,13 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"sync"
 
 	"github.com/fluxcd/cli-utils/pkg/object"
 	"github.com/fluxcd/pkg/ssa"
 	"github.com/fluxcd/pkg/ssa/utils"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -24,11 +27,12 @@ const (
 	// StrategyStaged applies as kustomize-controller does, with fluxcd/pkg/ssa: per object a read,
 	// a dry run and, when the dry run shows drift, a write. Three requests for a changed object.
 	StrategyStaged Strategy = "staged"
-	// StrategyLean reads each kind of each namespace with one list, and sends every object's write
-	// at the version listed, with no dry run: an apply that changes nothing makes no version, so
-	// skipping unchanged objects buys nothing. One request per object, and one per kind and
-	// namespace. The plan events carry no expected values; a write whose answer is lost is dry-run
-	// after the fact for them.
+	// StrategyLean reads the metadata of each kind of each namespace with one list (a get when the
+	// stage holds one object of it), and sends every object's write at the version read, with no dry
+	// run: an apply that changes nothing makes no version, so skipping unchanged objects buys
+	// nothing. One request per object, and one per kind and namespace. The plan events carry no
+	// expected values, and the write events no changed paths; a write whose answer is lost is
+	// dry-run after the fact for its expected values.
 	StrategyLean Strategy = "lean"
 )
 
@@ -78,34 +82,82 @@ func (r *run) applyStage(ctx context.Context, rec *recorder, stage []*unstructur
 		utils.RemoveCABundleFromCRD(obj)
 		r.send(rec.leanPlan(obj))
 	}
-	for _, obj := range stage {
-		applied := obj.DeepCopy()
-		opts := []client.PatchOption{client.FieldOwner(r.cfg.FieldManager), client.ForceOwnership}
-		//nolint:staticcheck // the recorder reads answers from Patch, as ssa sends them
-		if err := rec.Patch(ctx, applied, client.Apply, opts...); err != nil {
-			return fmt.Errorf("%s apply failed: %w", refOf(obj), err)
-		}
+	// One store of the plan, before any write of the stage: the writes then run side by side.
+	if err := r.storePlan(ctx); err != nil {
+		return err
 	}
-	return nil
+	return r.writeAll(ctx, rec, stage)
 }
 
-// listFor reads every object of the stage with one list per kind and namespace, and remembers the
-// version of each: the version its write is sent at. An object the list does not hold is absent.
+// writeAll sends the stage's writes, cfg.Concurrency at once: within a stage no write waits for
+// another. After the first failure no write is started, and those in flight are answered and
+// reported. None is canceled: a canceled write is one whose answer is lost.
+func (r *run) writeAll(ctx context.Context, rec *recorder, stage []*unstructured.Unstructured) error {
+	var (
+		wg    sync.WaitGroup
+		mu    sync.Mutex
+		first error
+	)
+	slots := make(chan struct{}, r.cfg.Concurrency)
+	for _, obj := range stage {
+		slots <- struct{}{}
+		mu.Lock()
+		failed := first != nil
+		mu.Unlock()
+		if failed {
+			<-slots
+			break
+		}
+		wg.Add(1)
+		go func() {
+			defer func() {
+				<-slots
+				wg.Done()
+			}()
+			applied := obj.DeepCopy()
+			opts := []client.PatchOption{client.FieldOwner(r.cfg.FieldManager), client.ForceOwnership}
+			//nolint:staticcheck // the recorder reads answers from Patch, as ssa sends them
+			if err := rec.Patch(ctx, applied, client.Apply, opts...); err != nil {
+				mu.Lock()
+				if first == nil {
+					first = fmt.Errorf("%s apply failed: %w", refOf(obj), err)
+				}
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	return first
+}
+
+// listFor reads the metadata of every object of the stage, and remembers the version of each: the
+// version its write is sent at. A kind and namespace the stage holds one object of is read with a
+// get of that object; any other with one list of the metadata of every object there. Metadata is
+// all a write needs (version, uid, deletion), and a whole list would carry every object of the kind:
+// every CustomResourceDefinition of the cluster to apply one. An object the read does not find is
+// absent.
 func (r *recorder) listFor(ctx context.Context, stage []*unstructured.Unstructured) error {
 	type scope struct {
 		gvk       schema.GroupVersionKind
 		namespace string
 	}
-	scopes := map[scope]bool{}
+	scopes := map[scope][]*unstructured.Unstructured{}
 	for _, obj := range stage {
-		scopes[scope{obj.GroupVersionKind(), obj.GetNamespace()}] = true
+		sc := scope{obj.GroupVersionKind(), obj.GetNamespace()}
+		scopes[sc] = append(scopes[sc], obj)
 		s := r.state(keyOf(obj))
 		r.mu.Lock()
-		s.readVersion, s.uid, s.live = "", "", nil
+		s.absent()
 		r.mu.Unlock()
 	}
-	for sc := range scopes {
-		list := &unstructured.UnstructuredList{}
+	for sc, objects := range scopes {
+		if len(objects) == 1 {
+			if err := r.readMetadata(ctx, objects[0]); err != nil {
+				return err
+			}
+			continue
+		}
+		list := &metav1.PartialObjectMetadataList{}
 		list.SetGroupVersionKind(sc.gvk.GroupVersion().WithKind(sc.gvk.Kind + "List"))
 		var opts []client.ListOption
 		if sc.namespace != "" {
@@ -116,13 +168,30 @@ func (r *recorder) listFor(ctx context.Context, stage []*unstructured.Unstructur
 		}
 		for i := range list.Items {
 			item := &list.Items[i]
-			item.SetGroupVersionKind(sc.gvk)
-			s := r.state(keyOf(item))
+			s := r.state(objectKey{group: sc.gvk.Group, kind: sc.gvk.Kind, namespace: item.Namespace, name: item.Name})
 			r.mu.Lock()
-			s.readVersion, s.uid, s.live = item.GetResourceVersion(), string(item.GetUID()), item
+			s.seeMetadata(item)
 			r.mu.Unlock()
 		}
 	}
+	return nil
+}
+
+// readMetadata reads one object's metadata.
+func (r *recorder) readMetadata(ctx context.Context, obj *unstructured.Unstructured) error {
+	m := &metav1.PartialObjectMetadata{}
+	m.SetGroupVersionKind(obj.GroupVersionKind())
+	err := r.Client.Get(ctx, client.ObjectKeyFromObject(obj), m)
+	switch {
+	case apierrors.IsNotFound(err):
+		return nil
+	case err != nil:
+		return fmt.Errorf("read %s: %w", refOf(obj), err)
+	}
+	s := r.state(keyOf(obj))
+	r.mu.Lock()
+	s.seeMetadata(m)
+	r.mu.Unlock()
 	return nil
 }
 

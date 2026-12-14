@@ -4,6 +4,8 @@ package protocol
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"strings"
 	"testing"
 
@@ -35,16 +37,43 @@ func managed(obj *unstructured.Unstructured, manager, fieldsV1 string) *unstruct
 	return obj
 }
 
+func testKey(t *testing.T) []byte {
+	t.Helper()
+	key, err := NewKey()
+	require.NoError(t, err)
+	return key
+}
+
 func TestExpected_ASecretIsComparedByHashes(t *testing.T) {
+	key := testKey(t)
 	secret := managed(&unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "v1", "kind": "Secret", "data": map[string]any{"motto": "c2VjcmV0"},
 	}}, "applier", `{"f:data":{"f:motto":{}}}`)
-	expect := Expected(secret, "applier")
+	expect := Expected(secret, "applier", key)
 	require.Len(t, expect, 1)
-	require.True(t, strings.HasPrefix(expect["/f:data/f:motto"], "sha256:"), "%v", expect)
-	require.True(t, Matches(secret, expect))
+	require.True(t, strings.HasPrefix(expect["/f:data/f:motto"], "hmac-sha256:"), "%v", expect)
+	require.True(t, Matches(secret, expect, key))
 	secret.Object["data"] = map[string]any{"motto": "b3RoZXI="}
-	require.False(t, Matches(secret, expect))
+	require.False(t, Matches(secret, expect, key))
+}
+
+// A hash of a Secret's value checks a guess only with the request's key: the same value under
+// another key, or the plain SHA-256 of a guess, says nothing.
+func TestExpected_ASecretsHashChecksAGuessOnlyWithTheRequestsKey(t *testing.T) {
+	secret := managed(&unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "Secret", "metadata": map[string]any{"namespace": "team", "name": "db"},
+		"data": map[string]any{"pin": "MTIzNA==", "copy": "MTIzNA=="},
+	}}, "applier", `{"f:data":{"f:pin":{},"f:copy":{}}}`)
+	key := testKey(t)
+	expect := Expected(secret, "applier", key)
+	unkeyed := sha256.Sum256([]byte(`"MTIzNA=="`))
+	for field, value := range expect {
+		require.NotContains(t, value, hex.EncodeToString(unkeyed[:]), "%s holds no unkeyed hash", field)
+		require.NotContains(t, value, "MTIzNA", "%s holds no value", field)
+	}
+	require.NotEqual(t, expect["/f:data/f:pin"], expect["/f:data/f:copy"], "two fields holding one value differ")
+	require.False(t, Matches(secret, expect, testKey(t)), "another key checks nothing")
+	require.NotEqual(t, Expected(secret, "applier", testKey(t)), expect, "each request hashes anew")
 }
 
 // The applier owns one container of a list; a sidecar someone adds is another item, and changes
@@ -62,12 +91,16 @@ func TestExpected_ListItemsAreComparedByKey(t *testing.T) {
 		"applier",
 		`{"f:spec":{"f:template":{"f:spec":{"f:containers":{"k:{\"name\":\"web\"}":{".":{},"f:name":{},"f:image":{}}}}}}}`,
 	)
-	expect := Expected(dry, "applier")
+	expect := Expected(dry, "applier", nil)
 	require.Contains(t, expect, `/f:spec/f:template/f:spec/f:containers/k:{"name":"web"}/f:image`)
 
 	sidecar := map[string]any{"name": "sidecar", "image": "busybox"}
-	require.True(t, Matches(deployment(sidecar, web), expect), "a sidecar before the item changes nothing compared")
-	require.False(t, Matches(deployment(map[string]any{"name": "web", "image": "nginx:hotfix"}), expect))
+	require.True(
+		t,
+		Matches(deployment(sidecar, web), expect, nil),
+		"a sidecar before the item changes nothing compared",
+	)
+	require.False(t, Matches(deployment(map[string]any{"name": "web", "image": "nginx:hotfix"}), expect, nil))
 }
 
 func TestRemoveField_RemovesAFieldInsideAListItem(t *testing.T) {
