@@ -218,7 +218,8 @@ Appliers on one branch that share a source apply one at a time.
   `flux resume` is no such owner; see [overriding by hand](#overriding-by-hand).
 - `spec.interval` and `spec.retryInterval` decide nothing while it is suspended.
 - `spec.wait`, health checks and `spec.timeout` lengthen each apply, and GitOps Reverser follows it,
-  with its apply window open, for as long as it runs.
+  with its apply window open, for as long as it runs. See
+  [how long an apply takes](#how-long-an-apply-takes).
 - `spec.dependsOn`: a dependency whose apply failed is suspended with its generation unapplied, so
   its dependents wait until GitOps Reverser's retry of it succeeds.
 - It lives in a namespace the applier claim's `KubeProvider` grants it in `allowedApplierClaims`
@@ -240,6 +241,24 @@ Appliers on one branch that share a source apply one at a time.
   `Application`, is left out: a live change to it is not mirrored, and a resync neither writes it
   nor removes its document. Two appliers applying one object fight each other. See
   [objects another applier owns](bi-directional.md#objects-another-applier-owns).
+
+### How long an apply takes
+
+An edit made while Flux applies can be reverted on the cluster until the `Repair`, which is an apply
+too. So the length of an apply decides how often people see that, and for how long.
+`gitopsreverser_apply_duration_seconds` measures it, by applier claim.
+
+**Check it above all with `spec.kubeConfig`.** Flux asks the remote API server whether it has API
+Priority and Fairness. When it does not, as with kcp, Flux sends at most 5 requests a second for each
+kind, and it needs at least two for each object: 75 ConfigMaps take about half a minute before the first
+one is written. `--kube-api-qps` does not apply to a remote cluster. To see which kind a cluster is, ask it:
+
+```bash
+kubectl get --raw /livez/ping -v=8 2>&1 | grep -i x-kubernetes-pf-flowschema-uid
+```
+
+A value means Flux sets no limit. No line, or no value, means it does. A folder of fewer objects of one kind
+is then the way to a shorter apply.
 
 ## The `FluxClaim`
 
@@ -472,10 +491,9 @@ life of an apply](bi-directional.md#the-life-of-an-apply)), a write by `kustomiz
 to an object nobody edited is the apply landing, and is not mirrored. A write by
 `kustomize-controller` over a newer API edit, one made after the flush included, is withheld from
 Git, and GitOps Reverser asks for a `Repair`; the applier claim shows `repairPending` until that
-apply succeeds. Only a `kustomize-controller` entry as new as the edit or newer counts: undoing an
-edit can leave an older one as the newest entry, and that undo is mirrored. When
-`kustomize-controller` and another manager wrote in the same second, the write is mirrored and
-counted as `ambiguous`.
+apply succeeds. A removal you make after Flux wrote the object is an edit too, and is mirrored. [The life
+of an apply](bi-directional.md#the-life-of-an-apply) says how the two are told apart, and when a write
+is mirrored and counted as `ambiguous`.
 
 **Reverting refused edits.** With `onRefusal: Reapply`, the target's `Kustomization` is resumed
 for one apply of the tip; no new commit is needed. If its `GitRepository` has to fetch to reach the
@@ -514,7 +532,8 @@ kubectl get events -n team-a --field-selector involvedObject.name=checkout,invol
 flux get ks checkout -n flux-system
 ```
 
-`gitopsreverser_apply_requests_total{reason,outcome}` counts the requests;
+`gitopsreverser_apply_requests_total{reason,outcome}` counts the requests, and
+`gitopsreverser_apply_duration_seconds` says how long each apply took;
 [interpreting metrics](interpreting-metrics.md#apply-requests-and-the-push-receiver) reads it.
 
 ## Troubleshooting

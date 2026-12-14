@@ -1228,9 +1228,11 @@ func (m *Manager) routeLiveTargetWatchEvent(
 		// against the cluster it was watched on, never a union of all clusters.
 		event.SourceCluster = m.clusterIDForGitTarget(gitDest)
 		// Drop an UPDATE that changes no desired state before attribution and admission: see
-		// desiredStateChangeFilter. Its baseline changes only below, once the worker took the event.
+		// desiredStateChangeFilter. Its baseline changes only below, once the worker took the event,
+		// or here when there is nothing for the worker to take.
 		change, unchanged := stream.changes.check(u, &event, op)
 		if unchanged {
+			stream.changes.accept(change)
 			recordWatchEvent(ctx, gitDest, stream.key.GVR, watchOutcomeUnchanged)
 			log.V(1).Info("target watch skipped unchanged update (no git content change)",
 				"gitDest", gitDest.String(), "gvr", stream.key.GVR.String(),

@@ -311,19 +311,21 @@ nothing else.
   cluster that sends none, for the whole attribution grace, so the applier's writes can reach the
   branch worker long after the apply finished. They are still judged inside the window
   (`apply_window_barriers_total`).
-- **The apply's own writes are not mirrored.** Inside the apply window, a write whose newest field
-  managers are the applier's alone, made since the request was sent, to an object nobody edited in
-  the window, is the apply landing. It is kept out of Git and counted in
+- **GitOps Reverser tells who wrote an object by comparing two versions of it.** Kubernetes keeps, for
+  each field manager, when it last set something. The manager whose time moved made the new version. When
+  no time moved, somebody removed something: a removal sets nothing, so Kubernetes records no manager
+  for it.
+- **The apply's own writes are not mirrored.** Inside the apply window, the applier's write to an
+  object nobody edited in the window is the apply landing. It is kept out of Git and counted in
   `apply_echoes_total{outcome="not_mirrored"}`: mirrored, it would carry the applied commit's values
   onto a newer tip and revert a Git-side push. The applier's managers alone with no window open are
   mirrored as an edit and counted as `late`.
 - **An edit made after the flush keeps its value in Git.** The apply writes the older commit over it
   on the cluster. GitOps Reverser recognizes that write by the applier's field manager, withholds
   it from Git, and asks for a `Repair`, which applies the tip that holds the edit. Only a write
-  proven to be the applier's is withheld: its field manager alone, with an entry as new as the edit
-  or newer (in the same second, the edit arrived first). One that ties with another field manager
-  is mirrored, and a delete never is withheld. Each such write is
-  counted in `apply_window_collisions_total`.
+  proven to be the applier's is withheld, and a delete never is. When the version before is not known,
+  that takes its field manager alone, with a time as new as the edit or newer; one that ties with
+  another field manager is mirrored. Each such write is counted in `apply_window_collisions_total`.
 - **A failed operation is decided again from scratch**, after that applier's own backoff (2 seconds
   doubling to 5 minutes), after a flush, at the tip as it is then.
 - **An operation still in flight after 5 minutes is `Unresolved`.** It is still followed, nothing

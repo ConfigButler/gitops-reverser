@@ -880,6 +880,11 @@ spec:
 
 			r.consistentlyEverywhere(timingConfigMap, "saved-1")
 		})
+
+		// Last: its ConfigMaps stay in the folder, and make every later apply slow.
+		It("keeps what people change and remove while a slow apply runs", Label("slow-apply"), func() {
+			r.editsDuringASlowApply(ksName)
+		})
 	})
 })
 

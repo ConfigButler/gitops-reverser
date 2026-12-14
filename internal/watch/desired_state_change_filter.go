@@ -33,24 +33,43 @@ import (
 //
 // A missing baseline and content that cannot be hashed both pass: never drop a change that cannot
 // be proven a no-op.
+//
+// A baseline holds the managers' times beside the hash, so that an UPDATE that passes says which of
+// them its write moved (git.WriteTrace, field_writes.go). Those times are taken from a dropped UPDATE
+// too: it changes nothing Git holds, but it can have moved a manager's time, and the next write would
+// be credited with that move.
 type desiredStateChangeFilter struct {
-	baselines map[k8stypes.UID]string
+	baselines map[k8stypes.UID]objectBaseline
+}
+
+// objectBaseline is what the filter remembers of one version of an object: its desired state, who had
+// written it and when, and which version it was, zero when its resourceVersion is not a number.
+type objectBaseline struct {
+	hash    string
+	writes  fieldWrites
+	version uint64
+}
+
+// baselineOf is the baseline of a version of an object, whose desired state hashes to hash.
+func baselineOf(u *unstructured.Unstructured, hash string) objectBaseline {
+	return objectBaseline{hash: hash, writes: fieldWritesOf(u), version: parseVersion(u.GetResourceVersion())}
 }
 
 func newDesiredStateChangeFilter() *desiredStateChangeFilter {
-	return &desiredStateChangeFilter{baselines: map[k8stypes.UID]string{}}
+	return &desiredStateChangeFilter{baselines: map[k8stypes.UID]objectBaseline{}}
 }
 
 // desiredStateChange is one live event's verdict, taken before it is routed and recorded only
-// once the worker accepted it.
+// once the worker accepted it, or once it was dropped as unchanged.
 type desiredStateChange struct {
-	uid    k8stypes.UID
-	remove bool
-	hash   string
-	hashed bool
+	uid      k8stypes.UID
+	remove   bool
+	baseline objectBaseline
+	hashed   bool
 }
 
-// check reports whether a live event changes no desired state the worker accepted. It reads the map
+// check reports whether a live event changes no desired state the worker accepted, and stamps the
+// event with what its write left in managedFields since that baseline (git.WriteTrace). It reads the map
 // and never writes it: recording before the worker took the event let a refused UPDATE, redelivered
 // from the unchanged cursor, match its own hash and be skipped.
 //
@@ -63,16 +82,33 @@ func (f *desiredStateChangeFilter) check(
 		change.remove = true
 		return change, false
 	}
-	change.hash, change.hashed = desiredStateHash(event.Object, u)
+	var hash string
+	hash, change.hashed = desiredStateHash(event.Object, u)
 	if f == nil || !change.hashed || change.uid == "" {
 		return change, false
 	}
-	baseline, ok := f.baselines[change.uid]
-	return change, op == string(types.OperationUpdate) && ok && baseline == change.hash
+	change.baseline = baselineOf(u, hash)
+	before, ok := f.baselines[change.uid]
+	if op != string(types.OperationUpdate) || !ok {
+		return change, false
+	}
+	event.WriteTrace = change.baseline.traceSince(before)
+	return change, before.hash == change.baseline.hash
 }
 
-// accept records what the worker just accepted: a DELETE clears the object's baseline, so a
-// recreate under the same UID can never match its predecessor, and anything else stores its hash.
+// traceSince is what the write that made this version left in managedFields, given the version before
+// it. An event the watch delivers again, from a cursor behind the baseline, is no successor of it, and
+// neither is one whose resourceVersion is not a number known to be: those compare with nothing.
+func (b objectBaseline) traceSince(before objectBaseline) git.WriteTrace {
+	if before.version == 0 || b.version <= before.version {
+		return git.WriteTrace{}
+	}
+	return git.WriteTrace{Compared: true, Managers: b.writes.movedSince(before.writes)}
+}
+
+// accept records what the worker just accepted, or what was dropped as unchanged: a DELETE clears the
+// object's baseline, so a recreate under the same UID can never match its predecessor, and anything
+// else stores its own.
 func (f *desiredStateChangeFilter) accept(change desiredStateChange) {
 	if f == nil || change.uid == "" {
 		return
@@ -81,19 +117,22 @@ func (f *desiredStateChangeFilter) accept(change desiredStateChange) {
 		delete(f.baselines, change.uid)
 		return
 	}
-	if change.hashed {
-		f.baselines[change.uid] = change.hash
+	if !change.hashed {
+		// Nothing to compare the next version with, and the one before this is no longer it.
+		delete(f.baselines, change.uid)
+		return
 	}
+	f.baselines[change.uid] = change.baseline
 }
 
 // adopt replaces every baseline with an accepted snapshot's. An object the snapshot does not hold
 // loses its baseline with it.
-func (f *desiredStateChangeFilter) adopt(baselines map[k8stypes.UID]string) {
+func (f *desiredStateChangeFilter) adopt(baselines map[k8stypes.UID]objectBaseline) {
 	if f == nil {
 		return
 	}
 	if baselines == nil {
-		baselines = map[k8stypes.UID]string{}
+		baselines = map[k8stypes.UID]objectBaseline{}
 	}
 	f.baselines = baselines
 }
@@ -130,12 +169,12 @@ func desiredStateHash(obj, raw *unstructured.Unstructured) (string, bool) {
 }
 
 // replaySnapshot is one session's snapshot as it is gathered: the desired set the resync carries,
-// and each object's desired-state hash by UID, for the stream's filter to adopt once the worker
+// and each object's baseline by UID, for the stream's filter to adopt once the worker
 // accepted the resync. A snapshot that is refused, or a session that ends before it is complete,
 // is discarded with both.
 type replaySnapshot struct {
 	desired   []manifestanalyzer.DesiredResource
-	baselines map[k8stypes.UID]string
+	baselines map[k8stypes.UID]objectBaseline
 	// held is each object's resourceVersion by UID, for the stream's progress to adopt with the
 	// baselines: what a barrier compares its list with (streamProgress.await).
 	held map[k8stypes.UID]uint64
@@ -167,10 +206,10 @@ func (r *replaySnapshot) add(gvr schema.GroupVersionResource, u *unstructured.Un
 		r.owners[desired.Resource] = owner
 	}
 	if r.baselines == nil {
-		r.baselines = map[k8stypes.UID]string{}
+		r.baselines = map[k8stypes.UID]objectBaseline{}
 	}
 	if hash, hashed := desiredStateHash(desired.Object, u); hashed && u.GetUID() != "" {
-		r.baselines[u.GetUID()] = hash
+		r.baselines[u.GetUID()] = baselineOf(u, hash)
 	}
 	if u.GetUID() != "" {
 		if r.held == nil {

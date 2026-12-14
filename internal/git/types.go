@@ -740,6 +740,17 @@ func (r *ResyncRequest) reply(result ResyncResult) {
 	}
 }
 
+// WriteTrace is what one write left in an object's managedFields: the entries it moved, told by
+// comparing the version it made with the one before it. Kubernetes records no author of a version, so
+// this is the closest the object itself comes to naming one.
+type WriteTrace struct {
+	// Compared is whether the version before was known. Without it Managers says nothing.
+	Compared bool
+	// Managers are the managers whose entry the write moved: who made it. None, when Compared, is a
+	// write that set nothing: it removed fields, and the API server records no manager for that.
+	Managers []string
+}
+
 // Event represents a resource change event to be processed by a branch worker.
 // Branch comes from the worker context (not stored in event).
 // Path comes from the GitTarget that created this event.
@@ -804,8 +815,9 @@ type Event struct {
 	// entries for the object itself (not a subresource such as status) that carry the latest
 	// time. More than one when they tie, since those times resolve to the second. It is PROVENANCE
 	// like ResourceVersion, stamped where the live watch holds the unsanitized object (sanitize
-	// removes managedFields); empty for a DELETE and for producers that observed no object. The
-	// apply window reads it to tell an applier's write from an API edit (apply_window.go).
+	// removes managedFields); empty for a DELETE and for producers that observed no object. After a
+	// write that only removed fields it still names the write before it, so the apply window reads
+	// WriteTrace first, and this when that says nothing (ApplierRef.wrote).
 	LastFieldManagers []string
 
 	// AppliedBy is the applier that owns the object, read from its raw labels and annotations
@@ -818,6 +830,11 @@ type Event struct {
 	// LastFieldManagers. The apply window compares it with the time of an API edit: a late apply
 	// moves the applier's entry forward, and an undo that deletes the editor's entry does not.
 	LastFieldManagedAt time.Time
+
+	// WriteTrace is what this event's own write left in managedFields. PROVENANCE like
+	// LastFieldManagers, and better evidence: those name the last write that set something, which a
+	// removal is not. The apply window reads it first (ApplierRef.wrote).
+	WriteTrace WriteTrace
 
 	// UserInfo contains user information for commit messages.
 	UserInfo UserInfo

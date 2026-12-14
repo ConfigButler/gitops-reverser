@@ -362,7 +362,7 @@ tasks:
         export E2E_ENABLE_SOURCE_CLUSTER=true
         go run github.com/onsi/ginkgo/v2/ginkgo \
           --procs={{.SOURCE_CLUSTER_GINKGO_PROCS}} --timeout="{{.SOURCE_CLUSTER_TIMEOUT}}" -v \
-          --label-filter='source-cluster' \
+          --label-filter='{{.SOURCE_CLUSTER_LABEL_FILTER | default "source-cluster"}}' \
           --output-dir="{{.CS}}/{{.NAMESPACE}}" \
           --json-report=ginkgo-report-{{.E2E_REPORT_NAME | default "source-cluster"}}.json \
           ./test/e2e/

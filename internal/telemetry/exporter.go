@@ -703,7 +703,12 @@ func registerHistograms() error {
 	// at a few thousand files) through an edit that renders a cluster root again (seconds at
 	// thousands of apps), on to a first view over a very large repository.
 	viewUpdateBuckets := []float64{0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120}
+	// applyBuckets span a Kustomization of a few objects (a second or two, with the request) through one
+	// Flux checks at its 5 requests a second (45 seconds for 75 objects of one kind), with a bucket 10%
+	// above the 5 minutes after which an operation is Unresolved, on to one that waits on health checks.
+	applyBuckets := []float64{0.5, 1, 2, 3, 5, 7.5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 300, 330, 600, 1800}
 	hists := []hSpec{
+		{"gitopsreverser_apply_duration_seconds", &ApplyDurationSeconds, applyBuckets},
 		{"gitopsreverser_git_push_duration_seconds", &GitPushDurationSeconds, gitPushBuckets},
 		{"gitopsreverser_git_view_update_duration_seconds", &GitViewUpdateDurationSeconds, viewUpdateBuckets},
 		{
