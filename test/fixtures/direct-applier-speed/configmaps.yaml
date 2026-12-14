@@ -1,0 +1,599 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-00
+data:
+  value: "${value}"
+  index: "0"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-01
+data:
+  value: "${value}"
+  index: "1"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-02
+data:
+  value: "${value}"
+  index: "2"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-03
+data:
+  value: "${value}"
+  index: "3"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-04
+data:
+  value: "${value}"
+  index: "4"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-05
+data:
+  value: "${value}"
+  index: "5"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-06
+data:
+  value: "${value}"
+  index: "6"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-07
+data:
+  value: "${value}"
+  index: "7"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-08
+data:
+  value: "${value}"
+  index: "8"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-09
+data:
+  value: "${value}"
+  index: "9"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-10
+data:
+  value: "${value}"
+  index: "10"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-11
+data:
+  value: "${value}"
+  index: "11"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-12
+data:
+  value: "${value}"
+  index: "12"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-13
+data:
+  value: "${value}"
+  index: "13"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-14
+data:
+  value: "${value}"
+  index: "14"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-15
+data:
+  value: "${value}"
+  index: "15"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-16
+data:
+  value: "${value}"
+  index: "16"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-17
+data:
+  value: "${value}"
+  index: "17"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-18
+data:
+  value: "${value}"
+  index: "18"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-19
+data:
+  value: "${value}"
+  index: "19"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-20
+data:
+  value: "${value}"
+  index: "20"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-21
+data:
+  value: "${value}"
+  index: "21"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-22
+data:
+  value: "${value}"
+  index: "22"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-23
+data:
+  value: "${value}"
+  index: "23"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-24
+data:
+  value: "${value}"
+  index: "24"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-25
+data:
+  value: "${value}"
+  index: "25"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-26
+data:
+  value: "${value}"
+  index: "26"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-27
+data:
+  value: "${value}"
+  index: "27"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-28
+data:
+  value: "${value}"
+  index: "28"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-29
+data:
+  value: "${value}"
+  index: "29"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-30
+data:
+  value: "${value}"
+  index: "30"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-31
+data:
+  value: "${value}"
+  index: "31"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-32
+data:
+  value: "${value}"
+  index: "32"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-33
+data:
+  value: "${value}"
+  index: "33"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-34
+data:
+  value: "${value}"
+  index: "34"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-35
+data:
+  value: "${value}"
+  index: "35"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-36
+data:
+  value: "${value}"
+  index: "36"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-37
+data:
+  value: "${value}"
+  index: "37"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-38
+data:
+  value: "${value}"
+  index: "38"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-39
+data:
+  value: "${value}"
+  index: "39"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-40
+data:
+  value: "${value}"
+  index: "40"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-41
+data:
+  value: "${value}"
+  index: "41"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-42
+data:
+  value: "${value}"
+  index: "42"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-43
+data:
+  value: "${value}"
+  index: "43"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-44
+data:
+  value: "${value}"
+  index: "44"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-45
+data:
+  value: "${value}"
+  index: "45"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-46
+data:
+  value: "${value}"
+  index: "46"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-47
+data:
+  value: "${value}"
+  index: "47"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-48
+data:
+  value: "${value}"
+  index: "48"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-49
+data:
+  value: "${value}"
+  index: "49"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-50
+data:
+  value: "${value}"
+  index: "50"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-51
+data:
+  value: "${value}"
+  index: "51"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-52
+data:
+  value: "${value}"
+  index: "52"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-53
+data:
+  value: "${value}"
+  index: "53"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-54
+data:
+  value: "${value}"
+  index: "54"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-55
+data:
+  value: "${value}"
+  index: "55"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-56
+data:
+  value: "${value}"
+  index: "56"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-57
+data:
+  value: "${value}"
+  index: "57"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-58
+data:
+  value: "${value}"
+  index: "58"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-59
+data:
+  value: "${value}"
+  index: "59"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-60
+data:
+  value: "${value}"
+  index: "60"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-61
+data:
+  value: "${value}"
+  index: "61"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-62
+data:
+  value: "${value}"
+  index: "62"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-63
+data:
+  value: "${value}"
+  index: "63"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-64
+data:
+  value: "${value}"
+  index: "64"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-65
+data:
+  value: "${value}"
+  index: "65"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-66
+data:
+  value: "${value}"
+  index: "66"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-67
+data:
+  value: "${value}"
+  index: "67"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-68
+data:
+  value: "${value}"
+  index: "68"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-69
+data:
+  value: "${value}"
+  index: "69"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-70
+data:
+  value: "${value}"
+  index: "70"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-71
+data:
+  value: "${value}"
+  index: "71"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-72
+data:
+  value: "${value}"
+  index: "72"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-73
+data:
+  value: "${value}"
+  index: "73"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speed-74
+data:
+  value: "${value}"
+  index: "74"

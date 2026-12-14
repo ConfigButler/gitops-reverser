@@ -40,6 +40,9 @@ type Config struct {
 	Timeout time.Duration
 	// WaitTimeout bounds the wait for CRDs and Namespaces between stages. Defaults to a minute.
 	WaitTimeout time.Duration
+	// Concurrency is how many dry runs of a stage run at once; writes are sent one at a time.
+	// Defaults to 4, kustomize-controller's --concurrent-ssa.
+	Concurrency int
 }
 
 var (
@@ -75,6 +78,7 @@ const (
 	keptRecords        = 16
 	defaultTimeout     = 5 * time.Minute
 	defaultWaitTimeout = time.Minute
+	defaultConcurrency = 4
 	// waitInterval is how often a staged apply polls for its CRDs and Namespaces to be ready.
 	waitInterval = 500 * time.Millisecond
 )
@@ -89,6 +93,9 @@ func New(cfg Config, c client.Client, mapper meta.RESTMapper, store StateStore) 
 	}
 	if cfg.WaitTimeout == 0 {
 		cfg.WaitTimeout = defaultWaitTimeout
+	}
+	if cfg.Concurrency == 0 {
+		cfg.Concurrency = defaultConcurrency
 	}
 	return &Applier{
 		cfg: cfg, client: c, store: store,
@@ -335,6 +342,7 @@ func (r *run) apply(ctx context.Context, rec *recorder, objects []*unstructured.
 	}
 
 	rm := ssa.NewResourceManager(rec, r.poller, ssa.Owner{Field: r.cfg.FieldManager, Group: "configbutler.ai"})
+	rm.SetConcurrency(r.cfg.Concurrency)
 	_, applyErr := rm.ApplyAllStaged(ctx, objects, ssa.ApplyOptions{
 		WaitInterval: waitInterval, WaitTimeout: r.cfg.WaitTimeout,
 	})
