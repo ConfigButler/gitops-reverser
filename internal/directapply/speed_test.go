@@ -5,10 +5,13 @@ package directapply
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,6 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -66,6 +70,10 @@ func TestSpeed_SeventyFiveChangedConfigMaps_DirectAgainstFlux(t *testing.T) {
 	t.Logf("  Flux:           %s", summary(flux))
 }
 
+// speedIdle is the pause between two rounds: long enough for a client at 50 requests a second to
+// refill a burst of 300.
+const speedIdle = 6 * time.Second
+
 type speedCluster struct {
 	cfg     *rest.Config
 	client  client.Client
@@ -79,7 +87,7 @@ func newSpeedCluster(t *testing.T, cfg *rest.Config) *speedCluster {
 	require.NoError(t, err)
 	dyn, err := dynamic.NewForConfig(cfg)
 	require.NoError(t, err)
-	return &speedCluster{cfg: cfg, client: c, dynamic: dyn, stamp: fmt.Sprintf("%d", time.Now().Unix()%100000)}
+	return &speedCluster{cfg: cfg, client: c, dynamic: dyn, stamp: strconv.FormatInt(time.Now().Unix()%100000, 10)}
 }
 
 func (s *speedCluster) namespace(t *testing.T, prefix string) string {
@@ -152,11 +160,11 @@ func speedFiles(t *testing.T, ns, value string) map[string]string {
 	t.Helper()
 	cms, err := os.ReadFile("../../test/fixtures/direct-applier-speed/configmaps.yaml")
 	require.NoError(t, err)
+	kustomization := "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\n" +
+		"namespace: " + ns + "\nresources:\n  - configmaps.yaml\n"
 	return map[string]string{
-		"apps/web/kustomization.yaml": fmt.Sprintf(
-			"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nnamespace: %s\nresources:\n  - configmaps.yaml\n",
-			ns),
-		"apps/web/configmaps.yaml": strings.ReplaceAll(string(cms), "${value}", value),
+		"apps/web/kustomization.yaml": kustomization,
+		"apps/web/configmaps.yaml":    strings.ReplaceAll(string(cms), "${value}", value),
 	}
 }
 
@@ -164,17 +172,29 @@ func (s *speedCluster) measureDirect(t *testing.T, rounds int) []time.Duration {
 	t.Helper()
 	ns := s.namespace(t, "speed-direct")
 	values := s.watchValues(t, ns)
-	hc, err := rest.HTTPClientFor(s.cfg)
+	cfg := rest.CopyConfig(s.cfg)
+	var requests atomic.Int64
+	cfg.WrapTransport = func(rt http.RoundTripper) http.RoundTripper {
+		return roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+			requests.Add(1)
+			return rt.RoundTrip(r)
+		})
+	}
+	hc, err := rest.HTTPClientFor(cfg)
 	require.NoError(t, err)
-	mapper, err := apiutil.NewDynamicRESTMapper(s.cfg, hc)
+	mapper, err := apiutil.NewDynamicRESTMapper(cfg, hc)
 	require.NoError(t, err)
-	c, err := client.New(s.cfg, client.Options{HTTPClient: hc, Mapper: mapper})
+	c, err := client.New(cfg, client.Options{HTTPClient: hc, Mapper: mapper})
 	require.NoError(t, err)
 	a := New(Config{Repository: testRepo, Branch: testBranch, Path: "apps/web"}, c, mapper, &MemoryStore{})
 
 	var out []time.Duration
 	for round := 0; round <= rounds; round++ {
 		value := fmt.Sprintf("direct-%d", round)
+		if round > 0 {
+			// Idle, as between two real applies: a client's burst refills at its rate.
+			time.Sleep(speedIdle)
+		}
 		req := protocol.Request{
 			Protocol: protocol.Version, ID: value, Repository: testRepo, Branch: testBranch, Commit: value,
 			Files: map[string][]byte{},
@@ -183,6 +203,8 @@ func (s *speedCluster) measureDirect(t *testing.T, rounds int) []time.Duration {
 			req.Files[p] = []byte(content)
 		}
 		writes := 0
+		before := requests.Load()
+		server := s.configMapRequests(t)
 		start := time.Now()
 		end, err := a.Run(context.Background(), req, func(ev protocol.Event) {
 			if ev.Event == protocol.EventWrite {
@@ -195,7 +217,8 @@ func (s *speedCluster) measureDirect(t *testing.T, rounds int) []time.Duration {
 		values.await(t, value, 75)
 		took := time.Since(start)
 		require.Equal(t, 75, writes)
-		t.Logf("direct round %d: answered %s, seen %s", round, answered.Round(time.Millisecond), took.Round(time.Millisecond))
+		t.Logf("direct round %d: answered %s, seen %s, %d requests (%s)", round, answered.Round(time.Millisecond),
+			took.Round(time.Millisecond), requests.Load()-before, delta(server, s.configMapRequests(t)))
 		if round > 0 { // round 0 creates
 			out = append(out, took)
 		}
@@ -215,41 +238,102 @@ func (s *speedCluster) measureFlux(t *testing.T, rounds int, branch string) []ti
 	ctx := context.Background()
 	ns := s.namespace(t, "speed-flux")
 	values := s.watchValues(t, ns)
-	_, err := s.dynamic.Resource(gitRepositoryGVR).Namespace(ns).Create(ctx, &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "source.toolkit.fluxcd.io/v1", "kind": "GitRepository",
-		"metadata": map[string]any{"name": "speed", "namespace": ns},
-		"spec": map[string]any{
-			"url": "https://github.com/ConfigButler/gitops-reverser", "interval": "1h",
-			"ref": map[string]any{"branch": branch},
-		},
-	}}, metav1.CreateOptions{})
+	_, err := s.dynamic.Resource(gitRepositoryGVR).
+		Namespace(ns).
+		Create(ctx, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "source.toolkit.fluxcd.io/v1", "kind": "GitRepository",
+			"metadata": map[string]any{"name": "speed", "namespace": ns},
+			"spec": map[string]any{
+				"url": "https://github.com/ConfigButler/gitops-reverser", "interval": "1h",
+				"ref": map[string]any{"branch": branch},
+			},
+		}}, metav1.CreateOptions{})
 	require.NoError(t, err)
-	_, err = s.dynamic.Resource(kustomizationGVR).Namespace(ns).Create(ctx, &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
-		"metadata": map[string]any{"name": "speed", "namespace": ns},
-		"spec": map[string]any{
-			"interval": "1h", "path": "./test/fixtures/direct-applier-speed", "prune": false,
-			"targetNamespace": ns, "sourceRef": map[string]any{"kind": "GitRepository", "name": "speed"},
-			"postBuild": map[string]any{"substitute": map[string]any{"value": "flux-0"}},
-		},
-	}}, metav1.CreateOptions{})
+	_, err = s.dynamic.Resource(kustomizationGVR).
+		Namespace(ns).
+		Create(ctx, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
+			"metadata": map[string]any{"name": "speed", "namespace": ns},
+			"spec": map[string]any{
+				"interval": "1h", "path": "./test/fixtures/direct-applier-speed", "prune": false,
+				"targetNamespace": ns, "sourceRef": map[string]any{"kind": "GitRepository", "name": "speed"},
+				"postBuild": map[string]any{"substitute": map[string]any{"value": "flux-0"}},
+			},
+		}}, metav1.CreateOptions{})
 	require.NoError(t, err)
 	values.await(t, "flux-0", 75)
 
 	var out []time.Duration
 	for round := 1; round <= rounds; round++ {
+		if round > 1 {
+			time.Sleep(speedIdle)
+		}
 		value := fmt.Sprintf("flux-%d", round)
 		patch := fmt.Sprintf(`{"spec":{"postBuild":{"substitute":{"value":%q}}}}`, value)
+		server := s.configMapRequests(t)
 		start := time.Now()
 		_, err := s.dynamic.Resource(kustomizationGVR).Namespace(ns).Patch(ctx, "speed", types.MergePatchType,
 			[]byte(patch), metav1.PatchOptions{})
 		require.NoError(t, err)
 		values.await(t, value, 75)
 		took := time.Since(start)
-		t.Logf("flux round %d: seen %s", round, took.Round(time.Millisecond))
+		time.Sleep(time.Second) // let the reconcile finish its last requests
+		t.Logf(
+			"flux round %d: seen %s (%s)",
+			round,
+			took.Round(time.Millisecond),
+			delta(server, s.configMapRequests(t)),
+		)
 		out = append(out, took)
 	}
 	return out
+}
+
+// configMapRequests sums the API server's own count of requests on ConfigMaps, by verb and dry
+// run: it counts every client, so it is read around a round with nothing else writing ConfigMaps.
+func (s *speedCluster) configMapRequests(t *testing.T) map[string]int {
+	t.Helper()
+	cs, err := kubernetes.NewForConfig(s.cfg)
+	require.NoError(t, err)
+	raw, err := cs.Discovery().RESTClient().Get().AbsPath("/metrics").DoRaw(context.Background())
+	require.NoError(t, err)
+	out := map[string]int{}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if !strings.HasPrefix(line, "apiserver_request_total{") || !strings.Contains(line, `resource="configmaps"`) ||
+			!strings.Contains(line, `scope="resource"`) {
+			continue
+		}
+		verb := between(line, `verb="`, `"`)
+		if between(line, `dry_run="`, `"`) != "" {
+			verb += " (dry run)"
+		}
+		n, _ := strconv.ParseFloat(line[strings.LastIndexByte(line, ' ')+1:], 64)
+		out[verb] += int(n)
+	}
+	return out
+}
+
+func between(s, open, closing string) string {
+	i := strings.Index(s, open)
+	if i < 0 {
+		return ""
+	}
+	rest := s[i+len(open):]
+	if j := strings.Index(rest, closing); j >= 0 {
+		return rest[:j]
+	}
+	return rest
+}
+
+func delta(before, after map[string]int) string {
+	var parts []string
+	for verb, n := range after {
+		if d := n - before[verb]; d > 0 {
+			parts = append(parts, fmt.Sprintf("%s %d", verb, d))
+		}
+	}
+	sort.Strings(parts)
+	return strings.Join(parts, ", ")
 }
 
 func summary(ds []time.Duration) string {
