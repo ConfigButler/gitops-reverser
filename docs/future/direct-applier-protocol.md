@@ -8,11 +8,13 @@ reasons and the decisions; this page shows how the pieces fit.
 
 Two processes, each with its own objects, and only HTTP between them. The operator decides when a
 folder is applied and holds the Git write credentials. The applier applies a folder when asked and
-holds the cluster write access and the SOPS keys. The operator sends a signed request carrying a
+holds the cluster write access and the SOPS keys. The operator sends a request carrying a
 commit and the files its build reads; the applier answers with a stream that says, per object, what
 it is about to do and what each write made. The operator never reads the applier's objects, and the
 applier never reads the operator's. A custom resource on each side configures that side and records
-its state; neither is a message channel.
+its state; neither is a message channel. Who may call is Kubernetes' own business: the operator
+presents its ServiceAccount token, and RBAC decides; the applier is recognized by its TLS
+certificate. No secret is shared.
 
 ## Who holds what
 
@@ -20,7 +22,7 @@ its state; neither is a message channel.
 flowchart LR
     subgraph op["Operator pod: ServiceAccount gitops-reverser"]
         GT["GitTarget<br/>spec.applierClaimRef"]
-        WA["WebhookApplier<br/>url, signing Secret"]
+        WA["WebhookApplier<br/>url, how to authenticate"]
         BW["Branch worker<br/>decides when to apply"]
         DSP["Dispatcher<br/>sends requests, reads reports"]
         GITCRED["Git write credentials"]
@@ -37,7 +39,7 @@ flowchart LR
 
     GT --> WA
     BW --> DSP
-    DSP -- "POST apply or plan, GET describe<br/>signed, over TLS" --> APP
+    DSP -- "POST apply or plan, GET describe<br/>ServiceAccount token, over TLS" --> APP
     APP -- "report stream" --> DSP
     DA --> APP
     KEYS --> APP
@@ -53,7 +55,7 @@ keys or write the applied cluster, and nothing in the applier's pod can push to 
 | Object | Lives with | Read by | Says |
 | --- | --- | --- | --- |
 | `GitTarget` | Operator | Operator | Which applier applies its folder: `spec.applierClaimRef: {kind: WebhookApplier, name}` |
-| `WebhookApplier` | Operator | Operator | Where to send requests, and the Secret that signs them. Its `status.operation` is the operator's record of the attempt it asked for |
+| `WebhookApplier` | Operator | Operator | Where to send requests, and how to authenticate. Its `status.operation` is the operator's record of the attempt it asked for |
 | `DirectApplier` | Applier | Applier | What to apply (repository, branch, path), as whom, prune, decryption. Its status records the operation, the inventory, the last plan and the last run, for the applier and for a person with `kubectl` |
 | Key Secret | Applier | Applier only | The SOPS private keys, in Flux's layout |
 
@@ -63,9 +65,8 @@ report.
 ## The calls
 
 Three calls, all under the URL in `WebhookApplier.spec.url`, for example
-`https://gitops-reverser-applier.flux-system.svc/appliers/team-a/web`. Every call carries
-`X-Signature: sha256=<hex HMAC-SHA256>` keyed by the Secret's `token`: over the body for a `POST`,
-over the path for a `GET`. A request with a bad signature gets the same `404` as an unknown path.
+`https://gitops-reverser-applier.flux-system.svc/appliers/team-a/web`. Every call carries the
+operator's ServiceAccount token ([who may call](#who-may-call-and-who-answers)).
 
 | Call | Who sends it | Answer |
 | --- | --- | --- |
@@ -145,6 +146,79 @@ The answer is `200` with `Content-Type: application/x-ndjson`, one event per lin
 | `end` | The run is over | Releases what is still held; ends the hold on pushes |
 
 An encrypted object's `plan` names the changed paths, never values.
+
+## Who may call, and who answers
+
+Kubernetes already has both halves, and GitOps Reverser already uses them: its metrics endpoint
+checks a caller with controller-runtime's `filters.WithAuthenticationAndAuthorization`, and its
+chart mints serving certificates with cert-manager.
+
+**The caller: a ServiceAccount token, checked by the API server.** The operator's pod mounts a
+projected ServiceAccount token whose audience is `gitops-reverser-applier`, which the kubelet
+renews before it expires. Every call carries it as `Authorization: Bearer <token>`. The applier:
+
+1. asks the API server who the token belongs to (a `TokenReview` for that audience), which answers
+   `system:serviceaccount:gitops-reverser:gitops-reverser`, or refuses the token;
+2. asks whether that identity may make this call on this `DirectApplier` (a `SubjectAccessReview`
+   for the custom verb `apply`, `plan` or `describe` on `directappliers`, by name and namespace);
+3. answers the call only if both say yes. Anything else gets the same `404` as an unknown path.
+
+```mermaid
+sequenceDiagram
+    participant O as Operator
+    participant A as Applier
+    participant K as API server
+
+    O->>A: POST apply, Bearer token, over TLS
+    A->>K: TokenReview, audience gitops-reverser-applier
+    K-->>A: system:serviceaccount:gitops-reverser:gitops-reverser
+    A->>K: SubjectAccessReview: apply directappliers/web in team-a
+    K-->>A: allowed
+    A-->>O: 200, the report stream
+```
+
+Who may ask which applier is then a `Role` like any other, visible to `kubectl auth can-i apply
+directappliers/web --as system:serviceaccount:gitops-reverser:gitops-reverser -n team-a`:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: gitops-reverser-may-apply
+  namespace: team-a
+rules:
+  - apiGroups: ["configbutler.ai"]
+    resources: ["directappliers"]
+    verbs: ["describe", "apply", "plan"]   # custom verbs: no get, so the operator cannot read the object
+```
+
+What that buys over a shared signing Secret:
+
+- **Nothing to create, hand out or rotate.** The token is short-lived, renewed by the kubelet, and
+  dies with the pod it was issued to.
+- **The grant is RBAC.** Per namespace, per `DirectApplier`, per verb. A CI job's ServiceAccount
+  can be given `plan` and nothing else.
+- **A token is good for one audience only.** The applier refuses the operator's ordinary API token,
+  and the API server refuses the applier's audience, so a token that leaks from one side opens
+  nothing on the other.
+
+The applier needs `create` on `tokenreviews` and `subjectaccessreviews` (the built-in
+`system:auth-delegator` role), as every endpoint that checks callers this way does.
+
+**The answerer: TLS with a certificate from the chart.** The chart's cert-manager Issuer mints the
+applier's serving certificate for its Service name, as it does for metrics and the audit receiver,
+and the operator trusts that certificate's `ca.crt`, mounted as that one file. TLS is not optional
+here even with tokens: a bearer token protects neither the request nor the report from someone on
+the path, and a forged `write` event in the report would make an edit look like the applier's
+write. Kubernetes' own pod certificates (`PodCertificateRequest`, with `ClusterTrustBundle` for
+trust) would remove cert-manager from this, once they are stable.
+
+**Where this stops.** A `TokenReview` can only check a token from the applier's own cluster. So the
+operator and the applier run in the same cluster; the cluster the applier writes to can still be
+another one, through `DirectApplier.spec.kubeConfig`. Another tool behind a `WebhookApplier`, or an
+applier in another cluster, uses the signed request the webhook applier planned:
+`X-Signature: sha256=<hex HMAC-SHA256>` over the body, keyed by a Secret's `token`, which is also
+what a Flux `generic-hmac` `Receiver` checks.
 
 ## A normal apply
 
@@ -266,8 +340,8 @@ metadata:
   namespace: team-a
 spec:
   url: https://gitops-reverser-applier.flux-system.svc/appliers/team-a/web
-  secretRef:
-    name: web-applier-signing   # key: token
+  auth:
+    serviceAccountToken: {}     # or hmac: {secretRef: {name: ...}} for another tool
 ---
 apiVersion: configbutler.ai/v1alpha3
 kind: GitTarget
@@ -292,8 +366,6 @@ spec:
   branch: main
   path: apps/web
   prune: true
-  signingSecretRef:
-    name: web-applier-signing   # the same Secret the WebhookApplier names
   decryption:
     provider: sops
     secretRef:
@@ -302,8 +374,8 @@ spec:
 
 The two sides agree through describe, not through each other's objects: the operator checks that
 the `DirectApplier`'s repository, branch and path match the `GitTarget`, and the applier refuses a
-request for anything else. The signing Secret is the one object both read, each through its own
-reference.
+request for anything else. Nothing is shared between them, not even a Secret: the `Role`
+[above](#who-may-call-and-who-answers) is the whole agreement on who may ask.
 
 ## What this is not
 
@@ -313,5 +385,6 @@ reference.
   tool, and the protocol is the same; and there is exactly one way the two learn about each other.
 - **Not a long-running watch.** One request per attempt, one stream per request, and describe when
   the operator needs to know where things stand.
-- **Not Flux's notification protocol.** The request body and signature follow Flux's `generic-hmac`
-  `Receiver`, so an ask-only tool can be a Flux `Receiver`. The report is ours.
+- **Not Flux's notification protocol.** For another tool, the request body and signature follow
+  Flux's `generic-hmac` `Receiver`, so an ask-only tool can be a Flux `Receiver`. The report is
+  ours.
