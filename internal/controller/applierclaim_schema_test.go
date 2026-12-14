@@ -18,7 +18,8 @@ import (
 )
 
 // The API server holds the applier claim kinds to their contract: each names one applier and its
-// cluster, neither can be pointed elsewhere once created, and
+// cluster, neither can be pointed elsewhere once created (nor, for a DirectClaim, asked or trusted
+// differently), and
 // a GitTarget names an applier claim by a kind this release serves.
 var _ = Describe("Applier claim schema", func() {
 	ctx := context.Background()
@@ -44,6 +45,20 @@ var _ = Describe("Applier claim schema", func() {
 			Spec: configbutleraiv1alpha3.ArgoCDClaimSpec{
 				KubeProviderRef: meta.NamespacedObjectReference{Name: "hub"},
 				ApplicationRef:  meta.NamespacedObjectReference{Namespace: "argocd", Name: "apps"},
+			},
+		}
+	}
+
+	direct := func(name string) *configbutleraiv1alpha3.DirectClaim {
+		return &configbutleraiv1alpha3.DirectClaim{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
+			Spec: configbutleraiv1alpha3.DirectClaimSpec{
+				KubeProviderRef: meta.NamespacedObjectReference{Name: "hub"},
+				URL:             "http://applier.example:8080",
+				Auth: configbutleraiv1alpha3.DirectClaimAuth{HMAC: configbutleraiv1alpha3.DirectClaimHMAC{
+					SecretRef: meta.LocalObjectReference{Name: "applier-hmac"},
+				}},
+				WritesAs: []string{"system:serviceaccount:deploy:applier"},
 			},
 		}
 	}
@@ -114,6 +129,22 @@ var _ = Describe("Applier claim schema", func() {
 		Expect(create(argoClaim)).To(Succeed())
 		Expect(update(argoClaim, func() { argoClaim.Spec.ApplicationRef.Namespace = "elsewhere" })).
 			To(MatchError(ContainSubstring("spec.applicationRef is immutable")))
+
+		// An apply in flight is followed at the url it was asked at: another url has no record of
+		// it. Who the DirectApplier writes as decides which writes are mirrored, so it stays too.
+		directClaim := direct("direct-immutable")
+		Expect(create(directClaim)).To(Succeed())
+		Expect(update(directClaim, func() { directClaim.Spec.URL = "http://other.example:8080" })).
+			To(MatchError(ContainSubstring("spec.url is immutable")))
+		Expect(update(directClaim, func() { directClaim.Spec.Auth.HMAC.SecretRef.Name = "other" })).
+			To(MatchError(ContainSubstring("spec.auth is immutable")))
+		Expect(update(directClaim, func() { directClaim.Spec.WritesAs = []string{"someone-else"} })).
+			To(MatchError(ContainSubstring("spec.writesAs is immutable")))
+		Expect(update(directClaim, func() { directClaim.Spec.KubeProviderRef.Name = "other" })).
+			To(MatchError(ContainSubstring("spec.kubeProviderRef is immutable")))
+		Expect(update(directClaim, func() {
+			directClaim.Spec.CatchUpAfter = &metav1.Duration{Duration: time.Minute}
+		})).To(Succeed())
 	})
 
 	It("lets a GitTarget name an applier claim of a kind it serves, and requires one for Reapply", func() {

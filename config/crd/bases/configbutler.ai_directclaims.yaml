@@ -84,8 +84,10 @@ spec:
             description: spec defines the desired state of DirectClaim.
             properties:
               auth:
-                description: Auth says how GitOps Reverser proves its requests to
-                  the DirectApplier.
+                description: |-
+                  Auth says how GitOps Reverser proves its requests to the DirectApplier.
+                  To rotate the key, change the Secret's "token" value. Immutable: delete
+                  and recreate the DirectClaim to change it.
                 properties:
                   hmac:
                     description: |-
@@ -111,6 +113,10 @@ spec:
                 required:
                 - hmac
                 type: object
+                x-kubernetes-validations:
+                - message: spec.auth is immutable; change the Secret's token to rotate
+                    the key
+                  rule: self == oldSelf
               catchUpAfter:
                 default: 0s
                 description: |-
@@ -155,17 +161,23 @@ spec:
                   URL is the DirectApplier's endpoint. GitOps Reverser asks it what it
                   applies with GET on the URL, and asks for an apply with POST on the URL
                   followed by "/apply". Use "https" outside the cluster: the signature
-                  keeps a request from being forged, not from being read.
+                  keeps a request from being forged, not from being read. Immutable:
+                  delete and recreate the DirectClaim to change it.
                 maxLength: 2048
                 pattern: ^https?://[^\s]+$
                 type: string
+                x-kubernetes-validations:
+                - message: spec.url is immutable; delete and recreate the DirectClaim
+                    to ask another DirectApplier
+                  rule: self == oldSelf
               writesAs:
                 description: |-
                   WritesAs lists the usernames the DirectApplier writes to the cluster as,
                   as its audit events name them, such as
                   "system:serviceaccount:deploy:applier". A write by one of them that the
                   audit route attributes is the DirectApplier's apply, and is not
-                  mirrored. A write by anyone else is an edit.
+                  mirrored. A write by anyone else is an edit. Immutable: delete and
+                  recreate the DirectClaim to change it.
                 items:
                   maxLength: 512
                   minLength: 1
@@ -174,6 +186,10 @@ spec:
                 minItems: 1
                 type: array
                 x-kubernetes-list-type: set
+                x-kubernetes-validations:
+                - message: spec.writesAs is immutable; delete and recreate the DirectClaim
+                    to change it
+                  rule: self == oldSelf
             required:
             - auth
             - kubeProviderRef

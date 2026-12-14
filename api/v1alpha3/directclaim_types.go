@@ -38,17 +38,26 @@ type DirectClaimSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec.kubeProviderRef is immutable; delete and recreate the DirectClaim to apply elsewhere"
 	KubeProviderRef meta.NamespacedObjectReference `json:"kubeProviderRef"`
 
+	// Why immutable: an apply in flight is followed by asking the url where it stands. A url changed
+	// mid-apply would ask an endpoint with no record of it, and the apply would never end. The spec
+	// is immutable wherever a change could not be followed safely; catchUpAfter alone is a knob.
+
 	// URL is the DirectApplier's endpoint. GitOps Reverser asks it what it
 	// applies with GET on the URL, and asks for an apply with POST on the URL
 	// followed by "/apply". Use "https" outside the cluster: the signature
-	// keeps a request from being forged, not from being read.
+	// keeps a request from being forged, not from being read. Immutable:
+	// delete and recreate the DirectClaim to change it.
 	// +required
 	// +kubebuilder:validation:MaxLength=2048
 	// +kubebuilder:validation:Pattern=`^https?://[^\s]+$`
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec.url is immutable; delete and recreate the DirectClaim to ask another DirectApplier"
 	URL string `json:"url"`
 
 	// Auth says how GitOps Reverser proves its requests to the DirectApplier.
+	// To rotate the key, change the Secret's "token" value. Immutable: delete
+	// and recreate the DirectClaim to change it.
 	// +required
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec.auth is immutable; change the Secret's token to rotate the key"
 	Auth DirectClaimAuth `json:"auth"`
 
 	// Why named in the spec, not asked of the applier: the names decide which writes are never
@@ -58,8 +67,10 @@ type DirectClaimSpec struct {
 	// as its audit events name them, such as
 	// "system:serviceaccount:deploy:applier". A write by one of them that the
 	// audit route attributes is the DirectApplier's apply, and is not
-	// mirrored. A write by anyone else is an edit.
+	// mirrored. A write by anyone else is an edit. Immutable: delete and
+	// recreate the DirectClaim to change it.
 	// +required
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec.writesAs is immutable; delete and recreate the DirectClaim to change it"
 	// +listType=set
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=16
