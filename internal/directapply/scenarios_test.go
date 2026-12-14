@@ -840,3 +840,28 @@ func TestScenario_AnObjectHeldByAFinalizerIsNotWrittenWhileItTerminates(t *testi
 		require.Nil(t, fx.live("ConfigMap", "flag-alpha").GetDeletionTimestamp())
 	})
 }
+
+// A delete of a prune is refused. The run fails, and the inventory keeps the refused object and
+// every one not tried yet, for the next apply, each once.
+func TestScenario_ARefusedPruneKeepsWhatIsLeftOnce(t *testing.T) {
+	eachStrategy(t, func(t *testing.T, strategy Strategy) {
+		fx := newFixtureWith(t, strategy, "s-prune-refused", true)
+		f := &faults{}
+		fx.withFaults(f)
+		require.Equal(t, protocol.PhaseSucceeded,
+			endOf(t, fx.run(protocol.ModeApply, webFolder(fx.ns, 1, "alpha", "beta"))).Phase)
+
+		// Whichever is pruned first is refused; the other is not tried.
+		f.addDelete("configmaps", "flag-alpha", refusedWith(403, metav1.StatusReasonForbidden))
+		f.addDelete("configmaps", "flag-beta", refusedWith(403, metav1.StatusReasonForbidden))
+		require.Equal(t, protocol.PhaseFailed, endOf(t, fx.run(protocol.ModeApply, webFolder(fx.ns, 1))).Phase)
+
+		st, err := fx.store.Load(context.Background())
+		require.NoError(t, err)
+		names := map[string]int{}
+		for _, e := range st.Inventory {
+			names[e.Name]++
+		}
+		require.Equal(t, map[string]int{"settings": 1, "web": 1, "flag-alpha": 1, "flag-beta": 1}, names)
+	})
+}

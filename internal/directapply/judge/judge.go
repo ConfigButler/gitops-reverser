@@ -50,6 +50,9 @@ const (
 	// content rule took as the applier's: that write is first after the version read, so a later
 	// one is someone else's.
 	RuleContentLater Rule = "content-later"
+	// RuleBeforeRead says the write was unknown, and this version is the one it was sent at or an
+	// earlier one: it was there before the write, so it is someone else's whatever it carries.
+	RuleBeforeRead Rule = "before-read"
 )
 
 // Verdict is the judgement of one version.
@@ -129,7 +132,9 @@ func New(out func(Verdict)) *Judge {
 // Begin starts an attempt over the objects the commit's build holds, which the operator knows from
 // its own graph: each is held from now until its write is reported or the attempt ends. Holding
 // them from the start, not from their plan events, matters: the report and the watch are separate
-// connections, and a write's watch event can overtake the plan line that announced it.
+// connections, and a write's watch event can overtake the plan line that announced it. A deletion
+// during the attempt is held too, whatever object it is of: a prune deletes objects the build no
+// longer holds, and its event can overtake its plan line the same way.
 func (j *Judge) Begin(objects []protocol.ObjectRef) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -365,6 +370,12 @@ func (j *Judge) Observe(t watch.EventType, obj *unstructured.Unstructured) {
 		}
 		return
 	}
+	if j.attempt != nil && (deleted || obj.GetDeletionTimestamp() != nil) {
+		// Maybe a prune of the attempt whose plan line has not arrived: held until its delete is
+		// reported or the attempt ends.
+		j.attempt[k] = &pending{ref: refOf(obj), held: []held{{obj: obj.DeepCopy(), deleted: deleted}}}
+		return
+	}
 	j.judgeLocked(refOf(obj), uid, version, deleted)
 }
 
@@ -416,7 +427,8 @@ func (j *Judge) decideByContent(k objectKey, p *pending) {
 		j.attempt = nil
 	}
 	found := false
-	for _, h := range p.held {
+	first := p.firstAfterRead()
+	for i, h := range p.held {
 		uid, version := string(h.obj.GetUID()), h.obj.GetResourceVersion()
 		v := Verdict{Object: refOf(h.obj), UID: uid, Version: version, Deleted: h.deleted}
 		switch {
@@ -425,6 +437,8 @@ func (j *Judge) decideByContent(k objectKey, p *pending) {
 			v.Author, v.Rule = AuthorApplier, RuleInSet
 		case j.pruned[uid]:
 			v.Author, v.Rule = AuthorApplier, RulePruned
+		case i < first:
+			v.Author, v.Rule = AuthorEdit, RuleBeforeRead
 		case found:
 			v.Author, v.Rule = AuthorEdit, RuleContentLater
 		case !h.deleted && protocol.Matches(h.obj, p.expect):
@@ -435,4 +449,19 @@ func (j *Judge) decideByContent(k objectKey, p *pending) {
 		}
 		j.out(v)
 	}
+}
+
+// firstAfterRead is the index of the first held version that can be the unknown write: the one
+// after the version it was sent at. That version and every one before it were there before the
+// write. A version read before the attempt began is not held, and every held version is after it.
+func (p *pending) firstAfterRead() int {
+	if p.readVersion == "" {
+		return 0
+	}
+	for i := len(p.held) - 1; i >= 0; i-- {
+		if p.held[i].obj.GetResourceVersion() == p.readVersion {
+			return i + 1
+		}
+	}
+	return 0
 }

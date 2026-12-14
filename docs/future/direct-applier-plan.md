@@ -117,6 +117,7 @@ Every case runs under both strategies, in
 | An edit lands between the read and the write | The precondition: a conflict, a read, the write again. The edit is an edit |
 | A write lands and its answer is lost | A read finds the object moved: `unknown`. The content rule: the first version after the one read that carries every expected value |
 | An edit right after a lost write, to a field the folder sets or not | The content rule takes the first match; the later version is an edit |
+| An edit that sets the commit's values, read by the applier, then its write lost | Only a version after the one read can be the write: the edit is an edit |
 | Someone else's write lands in place of a lost one | It lacks the expected values: an edit |
 | A write fails before it leaves | A read finds the object where it was: sent again, nothing unknown |
 | One write refused mid-folder | The run fails, the writes before it are reported, nothing is pruned, the inventory keeps the superset |
@@ -125,6 +126,8 @@ Every case runs under both strategies, in
 | The watch lags the report | The set keeps each answer until its event arrives |
 | Both die, and an edit is made while they are down, a container's image included | Recovery without force drops every field another manager owns with another value, and applies the rest |
 | A crash after the superset is stored, or between two deletes | The next apply prunes what is left |
+| A prune's deletion reaches the watch before its plan line | A deletion during an attempt is held until the report says, whatever object it is of |
+| A delete of a prune refused | The run fails; the inventory keeps the refused object and those not tried, each once |
 | A pruned object held by a finalizer, then brought back | The delete is accepted and the prune done; bringing it back is refused until it is gone |
 | A Secret | Expected values are hashes; no value reaches the report |
 
@@ -139,6 +142,10 @@ Each was a case that failed first:
 - **Hold from the start of the attempt, not from the plan line.** The report and the watch are
   separate connections, and a write's event can overtake the line that announced it. The operator
   passes the objects of the commit's build, which its graph already knows, when it asks.
+- **Only a version after the one read can be the lost write.** An edit the applier read can carry
+  every expected value (someone applied the commit's file by hand); it was there before the write.
+- **Hold a deletion during an attempt, whatever object it is of.** A prune deletes objects the
+  build no longer holds, so holding the build's objects does not cover it.
 - **Store the plan before any write it announces.** Otherwise a crash loses the expected values of
   writes that landed. One status write per stage.
 - **Compare the fields the applier owns, list items by key.** Expected values are the leaf fields
@@ -182,6 +189,16 @@ a Go binary, against 77 MB for the operator's today. It belongs in the applier's
   status as the state store, and the operator's startup path are not built.
 - **A create whose answer is lost, deleted again before the operator reads it**, is decided at
   once: the operator cannot tell it existed.
+- **The lean list reads whole collections.** One list per kind and namespace is one request, but
+  it carries every object of that kind there: every `CustomResourceDefinition` of the cluster to
+  apply one, every `Secret` of a namespace that holds Helm's release records, and `list` on each
+  kind in the applier's role. A metadata-only list (`PartialObjectMetadataList`) carries what a
+  write is sent at (version, uid, deletion); a kind with few objects in the folder can be read
+  one by one.
+- **A `Secret`'s expected values are unkeyed hashes.** A SHA-256 of a short value (a PIN, a word)
+  is found by trying them all. Keyed with a random key the operator sends in each request, the
+  hash tells the judge what it needs and nothing to anyone who reads the report or the stored
+  plan.
 
 ## Decisions to make first
 

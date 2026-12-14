@@ -34,25 +34,33 @@ type faults struct {
 }
 
 type faultRule struct {
-	// matches a real (not dry-run) PATCH of the named object of a resource.
-	resource, name string
-	act            func(rt http.RoundTripper, req *http.Request) (*http.Response, error)
-	used           bool
+	// matches a real (not dry-run) request of method, PATCH by default, to the named object of a
+	// resource.
+	method, resource, name string
+	act                    func(rt http.RoundTripper, req *http.Request) (*http.Response, error)
+	used                   bool
 }
 
 func (f *faults) add(resource, name string, act func(rt http.RoundTripper, req *http.Request) (*http.Response, error)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.rules = append(f.rules, &faultRule{resource: resource, name: name, act: act})
+	f.rules = append(f.rules, &faultRule{method: http.MethodPatch, resource: resource, name: name, act: act})
+}
+
+// addDelete breaks the next DELETE of the named object of a resource.
+func (f *faults) addDelete(resource, name string, act func(http.RoundTripper, *http.Request) (*http.Response, error)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rules = append(f.rules, &faultRule{method: http.MethodDelete, resource: resource, name: name, act: act})
 }
 
 func (f *faults) wrap(rt http.RoundTripper) http.RoundTripper {
 	return roundTripperFunc(func(req *http.Request) (*http.Response, error) {
-		if req.Method == http.MethodPatch && req.URL.Query().Get("dryRun") == "" {
+		if req.URL.Query().Get("dryRun") == "" {
 			f.mu.Lock()
 			var hit *faultRule
 			for _, r := range f.rules {
-				if !r.used && strings.HasSuffix(req.URL.Path, "/"+r.resource+"/"+r.name) {
+				if !r.used && r.method == req.Method && strings.HasSuffix(req.URL.Path, "/"+r.resource+"/"+r.name) {
 					r.used, hit = true, r
 					break
 				}

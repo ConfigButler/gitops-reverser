@@ -56,7 +56,14 @@ func (r *run) prune(ctx context.Context, old []InventoryEntry, objects []*unstru
 		}
 		retry, err := r.pruneOne(ctx, e, dryRun)
 		if err != nil {
-			return append(kept, old[:i+1]...), err
+			// This one and every candidate not tried yet stay, for the next apply. An entry the build
+			// holds is in the inventory already.
+			for _, rest := range old[:i+1] {
+				if !inBuild[rest.id()] {
+					kept = append(kept, rest)
+				}
+			}
+			return kept, err
 		}
 		if retry {
 			kept = append(kept, e)

@@ -192,3 +192,68 @@ func TestJudge_SettleOnAGoneObjectWaitsForItsDeletion(t *testing.T) {
 	require.Equal(t, AuthorEdit, v.Author, "someone deleted it")
 	require.False(t, j.Holding())
 }
+
+// Someone sets the commit's values; the applier reads that version and its write, sent at it, lands
+// with no answer. The version read was there before the write: the one after it is the applier's.
+func TestJudge_AnEditTheApplierReadIsNotTakenForItsLostWrite(t *testing.T) {
+	r := &recorded{}
+	j := New(r.add)
+	j.Begin([]protocol.ObjectRef{settings})
+	j.Observe(watch.Modified, version("10", "green"))
+	j.Report(planGreen())
+	j.Report(protocol.Event{Event: protocol.EventUnknown, Object: &settings, ReadVersion: "10"})
+	j.Observe(watch.Modified, version("11", "green"))
+	j.Settle(settings, "11")
+	v, _ := r.of("10")
+	require.Equal(t, AuthorEdit, v.Author)
+	require.Equal(t, RuleBeforeRead, v.Rule)
+	v, _ = r.of("11")
+	require.Equal(t, AuthorApplier, v.Author)
+	require.Equal(t, RuleContentMatch, v.Rule)
+}
+
+// The same edit, and the applier dies before it writes: the object is still at the version read.
+// Nothing landed, so the edit is an edit, whatever values it carries.
+func TestJudge_AnEditTheApplierReadIsAnEditWhenNothingLanded(t *testing.T) {
+	r := &recorded{}
+	j := New(r.add)
+	j.Begin([]protocol.ObjectRef{settings})
+	j.Observe(watch.Modified, version("10", "green"))
+	j.Report(planGreen())
+	j.Broken()
+	j.Settle(settings, "10")
+	v, _ := r.of("10")
+	require.Equal(t, AuthorEdit, v.Author)
+	require.Equal(t, RuleBeforeRead, v.Rule)
+	require.False(t, j.Holding())
+}
+
+// A prune's deletion overtakes the plan line that announced it. The build no longer holds the
+// object, so Begin did not; the deletion is held because an attempt runs.
+func TestJudge_APrunesDeletionThatOvertakesItsPlanIsHeld(t *testing.T) {
+	r := &recorded{}
+	j := New(r.add)
+	j.Begin(nil)
+	j.Observe(watch.Deleted, version("12", "green"))
+	_, judged := r.of("12")
+	require.False(t, judged, "held until the report says")
+	j.Report(protocol.Event{Event: protocol.EventPlan, Object: &settings, Action: protocol.ActionPrune, UID: "uid-1",
+		ReadVersion: "11"})
+	j.Report(protocol.Event{Event: protocol.EventDelete, Object: &settings, UID: "uid-1",
+		Result: protocol.DeleteAccepted})
+	v, _ := r.of("12")
+	require.Equal(t, AuthorApplier, v.Author)
+	require.Equal(t, RulePruned, v.Rule)
+}
+
+// A deletion during an attempt that the attempt does not report is an edit, at its end.
+func TestJudge_ADeletionTheAttemptDidNotMakeIsAnEditAtItsEnd(t *testing.T) {
+	r := &recorded{}
+	j := New(r.add)
+	j.Begin(nil)
+	j.Observe(watch.Deleted, version("12", "green"))
+	j.Report(end)
+	v, _ := r.of("12")
+	require.Equal(t, AuthorEdit, v.Author)
+	require.False(t, j.Holding())
+}
