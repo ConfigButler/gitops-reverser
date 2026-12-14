@@ -172,3 +172,23 @@ func TestJudge_APrunedObjectsLaterVersionsAreTheAppliers(t *testing.T) {
 	v, _ := r.of("22")
 	require.Equal(t, AuthorEdit, v.Author, "the uid left the pruned set with its deletion")
 }
+
+// The write was sent at a version, and the object is gone when the dispatcher reads it: the
+// decision waits for the deletion, so a write delivered before it is still judged by content.
+func TestJudge_SettleOnAGoneObjectWaitsForItsDeletion(t *testing.T) {
+	r := &recorded{}
+	j := New(r.add)
+	j.Begin([]protocol.ObjectRef{settings})
+	j.Report(planGreen())
+	j.Report(protocol.Event{Event: protocol.EventUnknown, Object: &settings, ReadVersion: "10"})
+	j.Settle(settings, "")
+	require.True(t, j.Holding(), "the deletion has not been delivered")
+	j.Observe(watch.Modified, version("11", "green"))
+	require.Empty(t, r.verdicts)
+	j.Observe(watch.Deleted, version("12", "green"))
+	v, _ := r.of("11")
+	require.Equal(t, RuleContentMatch, v.Rule)
+	v, _ = r.of("12")
+	require.Equal(t, AuthorEdit, v.Author, "someone deleted it")
+	require.False(t, j.Holding())
+}

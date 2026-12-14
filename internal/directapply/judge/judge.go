@@ -326,8 +326,20 @@ func (j *Judge) tryDecide(k objectKey, p *pending) {
 	if !p.settled || len(p.expect) == 0 {
 		return
 	}
-	if p.settleAt == "" || p.settleAt == p.readVersion {
+	switch p.settleAt {
+	case p.readVersion:
+		// Still where the write was sent, or never created: nothing landed.
 		j.decideByContent(k, p)
+		return
+	case "":
+		// The object existed and is gone: decide once the watch delivered its deletion, so every
+		// version before it is held.
+		for _, h := range p.held {
+			if h.deleted {
+				j.decideByContent(k, p)
+				return
+			}
+		}
 		return
 	}
 	for _, h := range p.held {
@@ -348,7 +360,7 @@ func (j *Judge) Observe(t watch.EventType, obj *unstructured.Unstructured) {
 
 	if p, ok := j.attempt[k]; ok {
 		p.held = append(p.held, held{obj: obj.DeepCopy(), deleted: deleted})
-		if (p.lost || p.broken) && p.settled && version == p.settleAt {
+		if (p.lost || p.broken) && p.settled && (version == p.settleAt || (deleted && p.settleAt == "")) {
 			j.tryDecide(k, p)
 		}
 		return

@@ -147,6 +147,9 @@ func (r *recorder) Patch(ctx context.Context, obj client.Object, patch client.Pa
 
 func (r *recorder) dryRun(ctx context.Context, u *unstructured.Unstructured, patch client.Patch,
 	opts []client.PatchOption) error {
+	if err := r.refuseTerminating(u); err != nil {
+		return err
+	}
 	if err := r.Client.Patch(ctx, u, patch, opts...); err != nil {
 		return err
 	}
@@ -183,6 +186,9 @@ func (r *recorder) write(ctx context.Context, u *unstructured.Unstructured, patc
 		if err := r.beforeWrite(); err != nil {
 			return err
 		}
+	}
+	if err := r.refuseTerminating(u); err != nil {
+		return err
 	}
 	s := r.state(keyOf(u))
 	w := &pendingWrite{desired: u.DeepCopy(), patch: patch, opts: opts}
@@ -242,6 +248,21 @@ func (r *recorder) again(ctx context.Context, w *pendingWrite, u *unstructured.U
 	default:
 		return false, err
 	}
+}
+
+// errTerminating refuses a write to an object that is being deleted: the API server takes it, and
+// it is lost with the object when its finalizers are done. The apply fails, and the next attempt
+// creates the object once it is gone.
+var errTerminating = errors.New("terminating: written again once it is gone")
+
+// refuseTerminating refuses u when the object was last read with a deletionTimestamp.
+func (r *recorder) refuseTerminating(u *unstructured.Unstructured) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if s, ok := r.objects[keyOf(u)]; ok && s.live != nil && s.live.GetDeletionTimestamp() != nil {
+		return fmt.Errorf("%s: %w", refOf(u), errTerminating)
+	}
+	return nil
 }
 
 // answered records a write's answer. An answer at the version it was sent at changed nothing, and

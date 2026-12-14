@@ -736,3 +736,107 @@ func TestScenario_ASidecarAddedRightAfterALostWriteIsAnEdit(t *testing.T) {
 		require.Equal(t, judge.AuthorEdit, verdicts[2].Author, o.describe())
 	})
 }
+
+// killAt kills the applier the nth time it reaches stage.
+func killAt(stage string, n int) func(string) error {
+	seen := 0
+	return func(s string) error {
+		if s != stage {
+			return nil
+		}
+		seen++
+		if seen == n {
+			return errKilled
+		}
+		return nil
+	}
+}
+
+// The applier dies after it stored the superset of the old inventory and the new build, before any
+// write. The next apply of the same commit still prunes what the folder dropped.
+func TestScenario_ACrashAfterTheSupersetStillPrunesOnTheNextApply(t *testing.T) {
+	eachStrategy(t, func(t *testing.T, strategy Strategy) {
+		fx := newFixtureWith(t, strategy, "s-crash-superset", true)
+		require.Equal(
+			t,
+			protocol.PhaseSucceeded,
+			endOf(t, fx.run(protocol.ModeApply, webFolder(fx.ns, 1, "alpha"))).Phase,
+		)
+		fx.applier.fault = killAt("superset-stored", 1)
+		_, err := fx.applier.Run(context.Background(), fx.request(protocol.ModeApply, webFolder(fx.ns, 1)),
+			func(protocol.Event) {})
+		require.ErrorIs(t, err, errKilled)
+
+		fx.restart(true)
+		events := fx.run(protocol.ModeApply, webFolder(fx.ns, 1))
+		require.Equal(t, protocol.PhaseSucceeded, endOf(t, events).Phase)
+		deletes := ofType(events, protocol.EventDelete)
+		require.Len(t, deletes, 1)
+		require.Equal(t, "flag-alpha", deletes[0].Object.Name)
+	})
+}
+
+// The applier dies between two deletes of a prune. The next apply finds the first one gone and
+// deletes the second; the inventory ends as the folder.
+func TestScenario_ACrashInTheMiddleOfAPruneIsFinishedByTheNextApply(t *testing.T) {
+	eachStrategy(t, func(t *testing.T, strategy Strategy) {
+		fx := newFixtureWith(t, strategy, "s-crash-prune", true)
+		require.Equal(t, protocol.PhaseSucceeded,
+			endOf(t, fx.run(protocol.ModeApply, webFolder(fx.ns, 1, "alpha", "beta"))).Phase)
+		fx.applier.fault = killAt("pruning", 2)
+		var first []protocol.Event
+		_, err := fx.applier.Run(context.Background(), fx.request(protocol.ModeApply, webFolder(fx.ns, 1)),
+			func(ev protocol.Event) { first = append(first, ev) })
+		require.ErrorIs(t, err, errKilled)
+		require.Len(t, ofType(first, protocol.EventDelete), 1, "one delete before the crash")
+
+		fx.restart(true)
+		events := fx.run(protocol.ModeApply, webFolder(fx.ns, 1))
+		require.Equal(t, protocol.PhaseSucceeded, endOf(t, events).Phase)
+		results := map[protocol.DeleteResult]int{protocol.DeleteAccepted: 0, protocol.DeleteGone: 0}
+		for _, ev := range ofType(events, protocol.EventDelete) {
+			results[ev.Result]++
+		}
+		require.Equal(t, map[protocol.DeleteResult]int{protocol.DeleteGone: 1, protocol.DeleteAccepted: 1}, results)
+		st, err := fx.store.Load(context.Background())
+		require.NoError(t, err)
+		require.Len(t, st.Inventory, 2, "settings and web")
+	})
+}
+
+// A finalizer keeps a pruned object present. The prune is done when the delete is accepted. A
+// commit that brings the object back while it is still terminating fails that apply: a write to a
+// terminating object would be lost with it. Once the finalizer goes, the next apply creates it.
+func TestScenario_AnObjectHeldByAFinalizerIsNotWrittenWhileItTerminates(t *testing.T) {
+	eachStrategy(t, func(t *testing.T, strategy Strategy) {
+		fx := newFixtureWith(t, strategy, "s-finalizer", true)
+		ctx := context.Background()
+		require.Equal(
+			t,
+			protocol.PhaseSucceeded,
+			endOf(t, fx.run(protocol.ModeApply, webFolder(fx.ns, 1, "alpha"))).Phase,
+		)
+		fx.edit("flag-alpha", func(cm *unstructured.Unstructured) { cm.SetFinalizers([]string{"example.com/hold"}) })
+
+		pruned := fx.run(protocol.ModeApply, webFolder(fx.ns, 1))
+		require.Equal(t, protocol.PhaseSucceeded, endOf(t, pruned).Phase)
+		require.Equal(t, protocol.DeleteAccepted, ofType(pruned, protocol.EventDelete)[0].Result)
+		require.NotNil(t, fx.live("ConfigMap", "flag-alpha").GetDeletionTimestamp(), "terminating, held")
+
+		back := fx.run(protocol.ModeApply, webFolder(fx.ns, 1, "alpha"))
+		require.Equal(t, protocol.PhaseFailed, endOf(t, back).Phase)
+		require.Contains(t, endOf(t, back).Reason, "terminating")
+
+		fx.edit("flag-alpha", func(cm *unstructured.Unstructured) { cm.SetFinalizers(nil) })
+		require.Eventually(t, func() bool {
+			cm := &unstructured.Unstructured{}
+			cm.SetGroupVersionKind(schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"})
+			return apierrors.IsNotFound(
+				fx.env.client.Get(ctx, client.ObjectKey{Namespace: fx.ns, Name: "flag-alpha"}, cm),
+			)
+		}, 5*time.Second, 20*time.Millisecond)
+		again := fx.run(protocol.ModeApply, webFolder(fx.ns, 1, "alpha"))
+		require.Equal(t, protocol.PhaseSucceeded, endOf(t, again).Phase)
+		require.Nil(t, fx.live("ConfigMap", "flag-alpha").GetDeletionTimestamp())
+	})
+}

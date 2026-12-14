@@ -86,10 +86,16 @@ func stringDataAsData(p fieldpath.Path) fieldpath.Path {
 	return append(fieldpath.Path{{FieldName: &data}}, p[1:]...)
 }
 
-// expectedValue is the form Expect holds a value in: its JSON, or a hash of it for a Secret's data.
+// maxPlainExpect is the longest value Expect holds as it is; a longer one is held as its hash. The
+// stored plan holds every expected value of a folder, and the status that stores it has the API
+// server's limit on one object: a ConfigMap of config files would fill it.
+const maxPlainExpect = 64
+
+// expectedValue is the form Expect holds a value in: its JSON, or a hash of it for a Secret's data
+// and for a value longer than maxPlainExpect.
 func expectedValue(hashed bool, v any) string {
 	c := Canonical(v)
-	if hashed {
+	if hashed || len(c) > maxPlainExpect {
 		sum := sha256.Sum256([]byte(c))
 		return "sha256:" + hex.EncodeToString(sum[:])
 	}
