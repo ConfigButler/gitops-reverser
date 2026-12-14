@@ -3,6 +3,7 @@
 package manifestanalyzer
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"net/url"
@@ -32,14 +33,20 @@ import (
 //   - Which kustomizations are checked is kustomize's own answer. Every kustomization a build reaches
 //     (the root, a base, a component, a kustomization of transformers, under any file name kustomize
 //     recognizes) is read through the filesystem, so the guard meets each one, and nothing the build
-//     does not reach.
+//     does not reach. Kustomize reads a kustomization only from a directory it has opened as a
+//     kustomization root, and it opens every root by confirming it (filesys.ConfirmDir), so the guard
+//     knows each root before kustomize reads from it. A file named like a kustomization anywhere else
+//     is read as data, a generator's input: its strings are copied into objects, never loaded, and it
+//     is not checked.
 //   - Every string of a kustomization is checked, except the fields neverLoaded names: the values a
 //     build writes into objects or matches objects by. A field kustomize adds is checked.
 //   - Whether a string is remote is kustomize's own test: the scheme its loader fetches, and the Git
 //     URL parser its loader clones by.
 //   - A transformer, generator or validator is configured by objects, and their paths are loaded too.
 //     Objects written inline or in a file are checked, every string of them. Objects a kustomization
-//     builds are refused: their strings exist only inside the build.
+//     builds are refused: their strings exist only inside the build. A configuration file is read
+//     once: the bytes that were checked are the bytes kustomize is given, however often it reads the
+//     file and whatever a second read of the wrapped filesystem would return.
 
 // errRemoteFetch refuses a build that would fetch over the network.
 var errRemoteFetch = errors.New("a build never fetches over the network")
@@ -51,12 +58,32 @@ type fetchGuard struct {
 	filesys.FileSystem
 
 	refusal error
+	// roots are the directories kustomize has confirmed, by cleaned path: every kustomization root
+	// is one.
+	roots map[string]bool
+	// checked holds the bytes of each plugin configuration file that was checked, by cleaned path.
+	checked map[string][]byte
 }
 
-// ReadFile reads a file, refusing a kustomization that names a remote location.
+// CleanedAbs cleans a path. Kustomize opens every kustomization root by confirming it with
+// CleanedAbs (filesys.ConfirmDir), before it reads a kustomization there: a directory it returns is
+// kept as a root.
+func (g *fetchGuard) CleanedAbs(p string) (filesys.ConfirmedDir, string, error) {
+	dir, file, err := g.FileSystem.CleanedAbs(p)
+	if err == nil && file == "" {
+		if g.roots == nil {
+			g.roots = map[string]bool{}
+		}
+		g.roots[path.Clean(string(dir))] = true
+	}
+	return dir, file, err
+}
+
+// ReadFile reads a file, refusing a kustomization that names a remote location. A plugin
+// configuration that was checked is read as the bytes that were checked.
 func (g *fetchGuard) ReadFile(p string) ([]byte, error) {
-	content, err := g.FileSystem.ReadFile(p)
-	if err != nil || !isKustomizeFileName(path.Base(p)) {
+	content, err := g.read(p)
+	if err != nil || !g.isKustomization(p) {
 		return content, err
 	}
 	if refusal := g.refuseKustomization(p, content); refusal != nil {
@@ -68,15 +95,37 @@ func (g *fetchGuard) ReadFile(p string) ([]byte, error) {
 	return content, nil
 }
 
-// Open opens a file. Kustomize reads a kustomization with ReadFile; one opened instead is checked the
-// same way.
+// Open opens a file. Kustomize reads every file with ReadFile; one opened instead is read and checked
+// the same way.
 func (g *fetchGuard) Open(p string) (filesys.File, error) {
-	if isKustomizeFileName(path.Base(p)) {
-		if _, err := g.ReadFile(p); err != nil {
-			return nil, err
-		}
+	_, pinned := g.checked[path.Clean(p)]
+	if !pinned && !g.isKustomization(p) {
+		return g.FileSystem.Open(p)
 	}
-	return g.FileSystem.Open(p)
+	content, err := g.ReadFile(p)
+	if err != nil {
+		return nil, err
+	}
+	served := filesys.MakeFsInMemory()
+	if err := served.WriteFile(p, content); err != nil {
+		return nil, err
+	}
+	return served.Open(p)
+}
+
+// read reads a file: the checked bytes of a plugin configuration, from the wrapped filesystem
+// otherwise.
+func (g *fetchGuard) read(p string) ([]byte, error) {
+	if content, ok := g.checked[path.Clean(p)]; ok {
+		return bytes.Clone(content), nil
+	}
+	return g.FileSystem.ReadFile(p)
+}
+
+// isKustomization reports whether kustomize reads the file at p as a kustomization: a file of a
+// name it recognizes, in a directory it opened as a kustomization root.
+func (g *fetchGuard) isKustomization(p string) bool {
+	return isKustomizeFileName(path.Base(p)) && g.roots[path.Dir(path.Clean(p))]
 }
 
 // isKustomizeFileName reports a file name kustomize reads as a kustomization.
@@ -144,11 +193,16 @@ func (g *fetchGuard) refusePluginEntry(dir, entry string) error {
 		return nil // kustomize finds nothing there either, and fails the build on it
 	}
 	// A file the tree only names is read from its blob, and a read that fails now could succeed when
-	// kustomize reads it next: the file is refused rather than passed unchecked.
-	content, err := g.FileSystem.ReadFile(p)
+	// kustomize reads it next: the file is refused rather than passed unchecked. A read that succeeds
+	// is kept, and kustomize is given those bytes, not a second read's.
+	content, err := g.read(p)
 	if err != nil {
 		return fmt.Errorf(": %s could not be read to check what it loads: %w", treePath(p), err)
 	}
+	if g.checked == nil {
+		g.checked = map[string][]byte{}
+	}
+	g.checked[path.Clean(p)] = content
 	// Content kustomize cannot configure a plugin from fails the build on its own.
 	if objects, parseErr := pluginConfigFactory().NewResMapFromBytes(content); parseErr == nil {
 		return refuseConfigObjects(": "+treePath(p)+": ", objects)

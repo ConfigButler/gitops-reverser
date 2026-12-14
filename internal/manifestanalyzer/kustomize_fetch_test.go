@@ -4,6 +4,7 @@ package manifestanalyzer
 
 import (
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"sigs.k8s.io/kustomize/kyaml/filesys"
 
 	"github.com/ConfigButler/gitops-reverser/internal/git/manifestedit"
 )
@@ -249,21 +252,25 @@ func fetchTree(c fetchCase, url string) []manifestedit.FileContent {
 	return files
 }
 
-// renderWithin renders dir of files, failing the test when the build does not return in time: a
-// build that fetches from a server that never answers never returns.
-func renderWithin(t *testing.T, files []manifestedit.FileContent, dir string) error {
+// renderWithin renders the folder app of files, failing the test when the build does not return in
+// time: a build that fetches from a server that never answers never returns.
+func renderWithin(t *testing.T, files []manifestedit.FileContent) ([]RenderedEvidence, error) {
 	t.Helper()
-	done := make(chan error, 1)
+	type result struct {
+		objects []RenderedEvidence
+		err     error
+	}
+	done := make(chan result, 1)
 	go func() {
-		_, err := NewTreeRenderer(files, TreeRenderOptions{}).Render(dir)
-		done <- err
+		objects, err := NewTreeRenderer(files, TreeRenderOptions{}).Render("app")
+		done <- result{objects, err}
 	}()
 	select {
-	case err := <-done:
-		return err
+	case r := <-done:
+		return r.objects, r.err
 	case <-time.After(20 * time.Second):
 		t.Fatal("the build did not return: it is waiting on the network")
-		return nil
+		return nil, nil
 	}
 }
 
@@ -277,7 +284,7 @@ func TestTreeRenderer_NoBuildFetchesAURL(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				server := newFetchServer(t, hang)
 
-				err := renderWithin(t, fetchTree(c, server.url), "app")
+				_, err := renderWithin(t, fetchTree(c, server.url))
 
 				assert.Zero(t, server.conns.Load(), "connections to the server")
 				require.ErrorIs(t, err, errRemoteFetch)
@@ -297,7 +304,7 @@ func TestTreeRenderer_NoBuildClonesAGitRepository(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			server := newFetchServer(t, false)
 
-			err := renderWithin(t, fetchTree(c, server.url), "app")
+			_, err := renderWithin(t, fetchTree(c, server.url))
 
 			assert.Zero(t, server.conns.Load(), "connections to the server")
 			require.ErrorIs(t, err, errRemoteFetch)
@@ -332,6 +339,107 @@ func TestTreeRenderer_AnUnreadPluginConfigurationIsRefused(t *testing.T) {
 	assert.Zero(t, server.conns.Load(), "connections to the server")
 	require.ErrorContains(t, err,
 		"app/kustomization.yaml: transformers[0]: app/transformer.yaml could not be read to check what it loads")
+}
+
+// A transformer configuration is checked as it is read, and kustomize reads the file again to build
+// it. The bytes kustomize is given are the bytes that were checked: a second read that would name a
+// URL is never made.
+func TestTreeRenderer_APluginConfigurationIsBuiltFromTheBytesChecked(t *testing.T) {
+	server := newFetchServer(t, false)
+	local := "apiVersion: builtin\nkind: PatchTransformer\nmetadata:\n  name: blob\npath: patch.yaml\n"
+	remote := "apiVersion: builtin\nkind: PatchTransformer\nmetadata:\n  name: blob\npath: " +
+		server.url + "/patch.yaml\n"
+	reads := 0
+	r := NewTreeRenderer(nil, TreeRenderOptions{Read: func(string, string) ([]byte, error) {
+		reads++
+		if reads == 1 {
+			return []byte(local), nil
+		}
+		return []byte(remote), nil
+	}})
+	r.Update([]FileChange{
+		{Path: "app/kustomization.yaml", Content: []byte("resources: [cm.yaml]\ntransformers: [transformer.yaml]\n")},
+		{Path: "app/cm.yaml", Content: []byte(fetchConfigMap)},
+		{Path: "app/patch.yaml", Content: []byte(fetchConfigMap + "data:\n  patched: \"yes\"\n")},
+		{Path: "app/transformer.yaml", Blob: "transformer"},
+	})
+
+	objects, err := r.Render("app")
+
+	assert.Zero(t, server.conns.Load(), "connections to the server")
+	require.NoError(t, err)
+	require.Len(t, objects, 1)
+	assert.Equal(t, map[string]any{"patched": "yes"}, objects[0].Object.Object["data"])
+}
+
+// A file named like a kustomization is a kustomization only where kustomize builds one. Copied into a
+// ConfigMap from a folder no build opens, it is data: the URLs it names are written into the object,
+// never loaded.
+func TestTreeRenderer_AKustomizationCopiedAsDataIsNotChecked(t *testing.T) {
+	server := newFetchServer(t, false)
+	payload := "resources: ['" + server.url + "/deploy.yaml']\n"
+	files := []manifestedit.FileContent{
+		{Path: "app/kustomization.yaml", Content: []byte("configMapGenerator:\n- name: payload\n" +
+			"  files: [../payload/kustomization.yaml]\n  options: {disableNameSuffixHash: true}\n")},
+		{Path: "payload/kustomization.yaml", Content: []byte(payload)},
+	}
+
+	objects, err := renderWithin(t, files)
+
+	assert.Zero(t, server.conns.Load(), "connections to the server")
+	require.NoError(t, err)
+	require.Len(t, objects, 1)
+	assert.Equal(t, map[string]any{"kustomization.yaml": payload}, objects[0].Object.Object["data"])
+}
+
+// The same file is checked when the build also opens its folder as a base.
+func TestTreeRenderer_AKustomizationCopiedAsDataAndBuiltAsABaseIsRefused(t *testing.T) {
+	server := newFetchServer(t, false)
+	files := []manifestedit.FileContent{
+		{Path: "app/kustomization.yaml", Content: []byte("resources: [../payload]\nconfigMapGenerator:\n" +
+			"- name: payload\n  files: [../payload/kustomization.yaml]\n")},
+		{Path: "payload/kustomization.yaml", Content: []byte("resources: ['" + server.url + "/deploy.yaml']\n")},
+	}
+
+	_, err := renderWithin(t, files)
+
+	assert.Zero(t, server.conns.Load(), "connections to the server")
+	require.ErrorIs(t, err, errRemoteFetch)
+	assert.Contains(t, err.Error(), "payload/kustomization.yaml: resources[0]")
+}
+
+// Kustomize reads with ReadFile, but a file opened instead is served the same way: a kustomization in a
+// root is checked, a checked plugin configuration is its checked bytes, any other file is the wrapped
+// filesystem's.
+func TestFetchGuard_OpenServesWhatReadFileServes(t *testing.T) {
+	fSys := filesys.MakeFsInMemory()
+	require.NoError(t, fSys.WriteFile("/app/kustomization.yaml",
+		[]byte("transformers: [transformer.yaml]\nresources: [https://example.com/deploy.yaml]\n")))
+	require.NoError(t, fSys.WriteFile("/app/transformer.yaml", []byte("apiVersion: builtin\nkind: PatchTransformer\n"+
+		"metadata:\n  name: checked\npath: patch.yaml\n")))
+	require.NoError(t, fSys.WriteFile("/data/kustomization.yaml", []byte("resources: [https://example.com/x.yaml]\n")))
+	guard := &fetchGuard{FileSystem: fSys}
+	_, err := filesys.ConfirmDir(guard, "/app")
+	require.NoError(t, err)
+	require.NoError(t, guard.refusePluginEntry("/app", "transformer.yaml"))
+	require.NoError(t, fSys.WriteFile("/app/transformer.yaml", []byte("changed after the check\n")))
+
+	_, err = guard.Open("/app/kustomization.yaml")
+	require.ErrorIs(t, err, errRemoteFetch)
+	assert.Equal(t, "apiVersion: builtin\nkind: PatchTransformer\nmetadata:\n  name: checked\npath: patch.yaml\n",
+		string(openAndRead(t, guard, "/app/transformer.yaml")))
+	assert.Equal(t, "resources: [https://example.com/x.yaml]\n",
+		string(openAndRead(t, guard, "/data/kustomization.yaml")))
+}
+
+func openAndRead(t *testing.T, fSys filesys.FileSystem, p string) []byte {
+	t.Helper()
+	f, err := fSys.Open(p)
+	require.NoError(t, err)
+	defer f.Close()
+	content, err := io.ReadAll(f)
+	require.NoError(t, err)
+	return content
 }
 
 // A build of local files is unchanged: a base, a patch, a generator input and a transformer configured

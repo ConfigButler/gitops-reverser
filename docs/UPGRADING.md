@@ -16,7 +16,9 @@ That covers `patches`, `patchesStrategicMerge`, `patchesJson6902`, `replacements
 `crds`, `openapi.path`, `transformers`, `generators`, `validators`, `helmCharts` and the files and
 env files of `configMapGenerator` and `secretGenerator`, in the folder's own kustomization and in
 every base and component it reaches, whatever the file is named. Only `resources:` was checked
-before; every other field was fetched, from inside the cluster.
+before; every other field was fetched, from inside the cluster. A file named like a kustomization
+that the build only copies, as the input of a `configMapGenerator` or `secretGenerator`, is data
+and is not checked.
 
 A `transformers:`, `generators:` or `validators:` entry that names a kustomization is refused too,
 and so is plugin configuration, inline or in a file, that holds a URL in any field but its
