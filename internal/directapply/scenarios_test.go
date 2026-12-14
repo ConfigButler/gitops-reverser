@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -964,5 +965,165 @@ func TestScenario_ARecoveryWriteIsJudgedByTheFieldsItSent(t *testing.T) {
 				require.Empty(t, o.edits(), o.describe())
 			})
 		}
+	})
+}
+
+// Someone edits an object after the applier read it, setting the commit's own value, and the
+// applier's write conflicts, is sent again at the edit's version, lands, and the applier dies before
+// its answer. The plan stored before the write sent again names the edit's version: the edit, there
+// before the write, stays an edit though it carries the commit's value, and the write is the
+// applier's.
+func TestScenario_TheApplierDiesAfterAWriteSentAgainAtANewerVersion(t *testing.T) {
+	eachStrategy(t, func(t *testing.T, strategy Strategy) {
+		fx := newFixtureWith(t, strategy, "s-dies-after-retry", true)
+		o := newOperatorSide(t, fx)
+		require.Equal(t, protocol.PhaseSucceeded, o.apply(fx, webFolder(fx.ns, 1)).Phase)
+
+		var editVersion string
+		var once sync.Once
+		fx.applier.fault = func(stage string) error {
+			switch {
+			case stage == "plan-stored" && editVersion == "":
+				editVersion = fx.edit("settings", func(cm *unstructured.Unstructured) {
+					setColor("green")(cm)
+					touch("by-hand")(cm)
+				})
+			case stage == "answered ConfigMap/settings":
+				var err error
+				once.Do(func() {
+					o.server.Swap(nil) // the process is gone
+					go func() {
+						time.Sleep(300 * time.Millisecond)
+						fx.restart(true)
+						o.server.Swap(fx.applier)
+					}()
+					err = errKilled
+				})
+				return err
+			}
+			return nil
+		}
+		out := o.apply(fx, greenFolder(fx.ns, 1))
+		require.True(t, out.Broken)
+		require.Empty(t, out.Undecided)
+
+		live := fx.live("ConfigMap", "settings")
+		require.NotEqual(t, editVersion, live.GetResourceVersion(), "the applier's write landed after the edit")
+		edit := o.verdict("settings", editVersion)
+		require.Equal(t, judge.AuthorEdit, edit.Author, o.describe())
+		write := o.verdict("settings", live.GetResourceVersion())
+		require.Equal(t, judge.AuthorApplier, write.Author, o.describe())
+		require.Equal(t, judge.RuleContentMatch, write.Rule)
+	})
+}
+
+// Recovery dry-runs the commit and stores its plan; then, before the write, someone sets the
+// container's image. The write conflicts on the image, drops it, and is sent again, and its answer
+// is lost. The write is judged by what it sent: without the image, so the version it made, which
+// carries the edit's image, is still the applier's.
+func TestScenario_AnEditAfterTheRecoveryPlannedIsLeftOutOfWhatItsWriteIsJudgedBy(t *testing.T) {
+	eachStrategy(t, func(t *testing.T, strategy Strategy) {
+		fx := newFixtureWith(t, strategy, "s-recover-edit-late", true)
+		f := &faults{}
+		fx.withFaults(f)
+		require.Equal(t, protocol.PhaseSucceeded, endOf(t, fx.run(protocol.ModeApply, webFolder(fx.ns, 1))).Phase)
+		o := newOperatorSide(t, fx)
+
+		var editVersion string
+		fx.applier.fault = func(stage string) error {
+			if stage == "plan-stored" && editVersion == "" {
+				editVersion = fx.editDeployment(setImage("nginx:hotfix"))
+			}
+			return nil
+		}
+		f.add("deployments", "web", passes) // conflicts on the image, which the write then drops
+		f.add("deployments", "web", landsWithoutAnswer(nil))
+		out := o.applyMode(fx, protocol.ModeRecover, webWithImage(fx.ns, "nginx:1.29", 2))
+		require.Equal(t, protocol.PhaseFailed, out.Phase, out.Reason)
+		require.Empty(t, out.Undecided)
+
+		web := fx.live("Deployment", "web")
+		require.Equal(t, "nginx:hotfix", image(web), "the edit made after the plan is kept")
+		replicas, _, _ := unstructured.NestedInt64(web.Object, "spec", "replicas")
+		require.EqualValues(t, 2, replicas, "the rest of the commit is applied")
+		require.Equal(t, judge.AuthorEdit, o.verdict("web", editVersion).Author, o.describe())
+		v := o.verdict("web", web.GetResourceVersion())
+		require.Equal(t, judge.AuthorApplier, v.Author, o.describe())
+		require.Equal(t, judge.RuleContentMatch, v.Rule)
+	})
+}
+
+// Someone deletes an object the commit changes after the applier read it, and a finalizer holds it.
+// The write conflicts and the applier reads the object again: it is terminating now, so the write
+// is refused, as one to an object read terminating at first is. Sent, it would land and be lost
+// with the object.
+func TestScenario_AnObjectDeletedBetweenTheReadAndTheWriteIsNotWritten(t *testing.T) {
+	eachStrategy(t, func(t *testing.T, strategy Strategy) {
+		fx := newFixtureWith(t, strategy, "s-deleted-before-write", true)
+		ctx := context.Background()
+		require.Equal(t, protocol.PhaseSucceeded, endOf(t, fx.run(protocol.ModeApply, webFolder(fx.ns, 1))).Phase)
+
+		deleted := false
+		fx.applier.fault = func(stage string) error {
+			if stage == "plan-stored" && !deleted {
+				deleted = true
+				fx.edit("settings", func(cm *unstructured.Unstructured) {
+					cm.SetFinalizers([]string{"example.com/hold"})
+				})
+				require.NoError(t, fx.env.client.Delete(ctx, fx.live("ConfigMap", "settings")))
+			}
+			return nil
+		}
+		events := fx.run(protocol.ModeApply, greenFolder(fx.ns, 1))
+		require.Equal(t, protocol.PhaseFailed, endOf(t, events).Phase, "%+v", events)
+		require.Contains(t, endOf(t, events).Reason, "terminating")
+		for _, ev := range ofType(events, protocol.EventWrite) {
+			require.NotEqual(t, "settings", ev.Object.Name, "no write lands on the terminating object")
+		}
+		fx.edit("settings", func(cm *unstructured.Unstructured) { cm.SetFinalizers(nil) })
+	})
+}
+
+// flakyStore fails the next Load once it is told to.
+type flakyStore struct {
+	*MemoryStore
+
+	failNext bool
+}
+
+func (s *flakyStore) Load(ctx context.Context) (State, error) {
+	if s.failNext {
+		s.failNext = false
+		return State{}, errors.New("the state could not be read")
+	}
+	return s.MemoryStore.Load(ctx)
+}
+
+// The applier cannot read its stored state when a run starts. The run fails, and the state stays as
+// it was: storing the outcome over state never read would erase the inventory, and with it what
+// the next apply prunes.
+func TestScenario_AStateThatCannotBeReadIsNotOverwritten(t *testing.T) {
+	eachStrategy(t, func(t *testing.T, strategy Strategy) {
+		fx := newFixtureWith(t, strategy, "s-state-unread", true)
+		store := &flakyStore{MemoryStore: fx.store}
+		fx.applier.store = store
+		require.Equal(t, protocol.PhaseSucceeded,
+			endOf(t, fx.run(protocol.ModeApply, webFolder(fx.ns, 1, "alpha"))).Phase)
+		before, err := store.Load(context.Background())
+		require.NoError(t, err)
+		require.Len(t, before.Inventory, 3)
+
+		store.failNext = true
+		events := fx.run(protocol.ModeApply, webFolder(fx.ns, 1))
+		require.Equal(t, protocol.PhaseFailed, endOf(t, events).Phase)
+		require.Contains(t, endOf(t, events).Reason, "load state")
+
+		after, err := store.Load(context.Background())
+		require.NoError(t, err)
+		require.Equal(t, before, after)
+
+		pruned := fx.run(protocol.ModeApply, webFolder(fx.ns, 1))
+		require.Equal(t, protocol.PhaseSucceeded, endOf(t, pruned).Phase)
+		require.Len(t, ofType(pruned, protocol.EventDelete), 1, "the next apply still prunes what left")
 	})
 }

@@ -289,10 +289,17 @@ func (j *Judge) lostAnswer(ev protocol.Event) {
 	}
 	u := p.unknownOf(j.attempt)
 	if u == nil {
-		u = &unknownWrite{attempt: j.attempt, request: j.request, key: j.key, expect: p.expect}
+		u = &unknownWrite{
+			attempt: j.attempt, request: j.request, key: j.key, readVersion: p.readVersion, expect: p.expect,
+		}
 		p.unknowns = append(p.unknowns, u)
 	}
-	// The version the lost write was sent at: after a conflict it is later than the plan's.
+	if u.readVersion != ev.ReadVersion {
+		// The plan was made at another version than the lost write was sent at, so it does not
+		// describe that write: an applier that sends a write again at a new version plans it again
+		// first. Without that plan, the unknown event's own values are the ones of the write.
+		u.expect = nil
+	}
 	u.readVersion, u.lost = ev.ReadVersion, true
 	if len(u.expect) == 0 {
 		// A run with no dry run before its writes expects the values of one made after the loss.

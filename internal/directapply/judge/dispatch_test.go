@@ -166,32 +166,130 @@ func TestDispatcher_ABrokenReportIsReadFromTheRunsRecord(t *testing.T) {
 	require.Equal(t, RuleInSet, v.Rule)
 }
 
-// The report breaks off and the applier never answers again. The dispatcher reads what is still
-// held and lets the content rule decide it once the watch delivers what it read.
-func TestDispatcher_AnApplierThatNeverAnswersAgainIsDecidedByContent(t *testing.T) {
+// The report breaks off and the run is still going when the dispatcher stops waiting. Its objects
+// stay held: the run can still write, and a write read as settled before it lands would be judged
+// an edit. The next attempt follows the run to its end before it is sent, and the run's record
+// decides the write that landed meanwhile.
+func TestDispatcher_ARunStillGoingWhenTheWaitEndsKeepsItsObjectsHeld(t *testing.T) {
+	var ended atomic.Bool
+	var sent atomic.Int32
+	fa := &fakeApplier{
+		describe: func(w http.ResponseWriter) {
+			phase := protocol.PhaseRunning
+			if ended.Load() {
+				phase = protocol.PhaseSucceeded
+			}
+			answer(protocol.Describe{Operation: &protocol.Operation{ID: "run-1", Phase: phase}})(w)
+		},
+		run: answer(protocol.Run{
+			Operation: protocol.Operation{ID: "run-1", Phase: protocol.PhaseSucceeded},
+			Events:    []protocol.Event{planGreen(), written(), end},
+		}),
+	}
+	fa.requests = func(req protocol.Request) func(w http.ResponseWriter) {
+		sent.Add(1)
+		if req.ID == "run-1" {
+			return lines(planGreen())
+		}
+		return lines(end)
+	}
+	h := newHarness(t, fa, version("10", "blue"))
+
+	out := h.apply()
+	require.True(t, out.Broken)
+	require.Equal(t, protocol.PhaseRunning, out.Phase, out.Reason)
+	require.Equal(t, []protocol.ObjectRef{settings}, out.Undecided)
+	require.True(t, h.dispatcher.Open())
+
+	// The run's write lands after the wait ended.
+	h.judge.Observe(watch.Modified, version("11", "green"))
+	_, judged := h.recorded.of("11")
+	require.False(t, judged, "a write of a run still going is held, not judged an edit")
+
+	ended.Store(true)
+	next := request()
+	next.ID, next.Commit = "run-2", "c2"
+	out, err := h.dispatcher.Apply(context.Background(), next, nil)
+	require.NoError(t, err)
+	require.Equal(t, protocol.PhaseSucceeded, out.Phase)
+	require.EqualValues(t, 2, sent.Load())
+	require.False(t, h.dispatcher.Open())
+	v, _ := h.recorded.of("11")
+	require.Equal(t, AuthorApplier, v.Author)
+	require.Equal(t, RuleInSet, v.Rule)
+	require.False(t, h.judge.Holding())
+}
+
+// The report breaks off and the applier does not answer: it may be writing still. The objects stay
+// held, and no next request is sent while that lasts. The applier comes back with the run
+// interrupted and a record that ends at its plan: it died once the write landed. The content rule
+// then decides the write.
+func TestDispatcher_AnApplierThatDoesNotAnswerKeepsItsObjectsHeldUntilItIsBack(t *testing.T) {
 	live := version("11", "green")
-	var delivered atomic.Bool
-	fa := &fakeApplier{apply: lines(planGreen())}
+	var back, delivered atomic.Bool
+	var sent atomic.Int32
+	fa := &fakeApplier{
+		run: answer(protocol.Run{
+			Operation: protocol.Operation{ID: "run-1", Phase: protocol.PhaseInterrupted},
+			Events:    []protocol.Event{planGreen()},
+		}),
+	}
+	fa.requests = func(req protocol.Request) func(w http.ResponseWriter) {
+		sent.Add(1)
+		if req.ID == "run-1" {
+			return lines(planGreen())
+		}
+		return lines(end)
+	}
 	h := newHarness(t, fa, live)
 	fa.describe = func(w http.ResponseWriter) {
 		if !delivered.Swap(true) {
 			h.judge.Observe(watch.Modified, live) // the watch delivers the write while the applier is down
 		}
-		unavailable(w)
+		if !back.Load() {
+			unavailable(w)
+			return
+		}
+		answer(protocol.Describe{
+			Operation: &protocol.Operation{ID: "run-1", Phase: protocol.PhaseInterrupted},
+		})(w)
 	}
+
 	out := h.apply()
-	require.True(t, out.Broken)
-	require.Equal(t, protocol.PhaseInterrupted, out.Phase)
-	require.Contains(t, out.Reason, "did not answer")
-	require.Empty(t, out.Undecided)
+	require.Equal(t, protocol.PhaseRunning, out.Phase, out.Reason)
+	require.Equal(t, []protocol.ObjectRef{settings}, out.Undecided)
+	_, judged := h.recorded.of("11")
+	require.False(t, judged)
+
+	next := request()
+	next.ID, next.Commit = "run-2", "c2"
+	out, err := h.dispatcher.Apply(context.Background(), next, nil)
+	require.NoError(t, err)
+	require.Equal(t, protocol.PhaseFailed, out.Phase)
+	require.Contains(t, out.Reason, "not sent")
+	require.EqualValues(t, 1, sent.Load(), "nothing is sent while the earlier run may still write")
+
+	back.Store(true)
+	out, err = h.dispatcher.Apply(context.Background(), next, nil)
+	require.NoError(t, err)
+	require.Equal(t, protocol.PhaseSucceeded, out.Phase)
+	require.EqualValues(t, 2, sent.Load())
 	v, _ := h.recorded.of("11")
+	require.Equal(t, AuthorApplier, v.Author)
 	require.Equal(t, RuleContentMatch, v.Rule)
+	require.False(t, h.judge.Holding())
 }
 
 // An object the dispatcher cannot read stays held, and is reported undecided: never mirrored by
 // default.
 func TestDispatcher_AnObjectThatCannotBeReadStaysUndecided(t *testing.T) {
-	h := newHarness(t, &fakeApplier{apply: lines(planGreen()), describe: unavailable})
+	h := newHarness(t, &fakeApplier{
+		apply: lines(planGreen()),
+		describe: answer(protocol.Describe{
+			Operation: &protocol.Operation{ID: "run-1", Phase: protocol.PhaseInterrupted},
+		}),
+		run: unavailable,
+	})
 	h.dispatcher.Reader = fake.NewClientBuilder().WithInterceptorFuncs(failingGets()).Build()
 	out := h.apply()
 	require.Equal(t, []protocol.ObjectRef{settings}, out.Undecided)

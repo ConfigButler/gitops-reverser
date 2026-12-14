@@ -346,3 +346,28 @@ func TestJudge_TwoLostWritesOfOneObjectAreEachTakenByContent(t *testing.T) {
 	v, _ := r.of("13")
 	require.Equal(t, AuthorEdit, v.Author)
 }
+
+// A plan made at one version does not describe a write sent at another. An edit took the color
+// after the plan, so the write was sent again at the edit's version without it, and its answer was
+// lost: the unknown event's values, not the plan's, say what that write left.
+func TestJudge_ALostWriteSentAtAnotherVersionThanItsPlanIsJudgedByWhatItSent(t *testing.T) {
+	r := &recorded{}
+	j := New(r.add)
+	j.Begin("run-1", []protocol.ObjectRef{settings}, nil)
+	j.Report(planGreen())
+	j.Observe(watch.Modified, version("11", "red")) // the edit, after the plan
+	sent := lostAt("11")
+	sent.Expect = map[string]string{"/f:data/f:size": `"L"`}
+	j.Report(sent)
+	written := version("12", "red")
+	_ = unstructured.SetNestedField(written.Object, "L", "data", "size")
+	j.Observe(watch.Modified, written)
+	j.Settle(settings, "12")
+
+	v, _ := r.of("11")
+	require.Equal(t, AuthorEdit, v.Author)
+	require.Equal(t, RuleBeforeRead, v.Rule)
+	v, _ = r.of("12")
+	require.Equal(t, AuthorApplier, v.Author)
+	require.Equal(t, RuleContentMatch, v.Rule)
+}

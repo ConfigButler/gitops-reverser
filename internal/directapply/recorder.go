@@ -86,6 +86,9 @@ type objectState struct {
 	live *unstructured.Unstructured
 	// terminating says the object was last read with a deletionTimestamp.
 	terminating bool
+	// dryRun says the object's plan came from a dry run, and carries expected values: a write sent
+	// again is dry-run again, so its plan describes it.
+	dryRun bool
 }
 
 // see records a read or an answer of the whole object. Call with the recorder's lock held.
@@ -177,6 +180,7 @@ func (r *recorder) dryRun(ctx context.Context, u *unstructured.Unstructured, pat
 	r.mu.Lock()
 	s.readVersion = u.GetResourceVersion()
 	s.uid = string(u.GetUID())
+	s.dryRun = true
 	live := s.live
 	r.mu.Unlock()
 
@@ -234,9 +238,6 @@ func (r *recorder) write(ctx context.Context, u *unstructured.Unstructured, patc
 			return err
 		}
 	}
-	if err := r.refuseTerminating(u); err != nil {
-		return err
-	}
 	s := r.state(keyOf(u))
 	w := &pendingWrite{sent: u, patch: patch, opts: opts}
 	if !r.force {
@@ -244,6 +245,11 @@ func (r *recorder) write(ctx context.Context, u *unstructured.Unstructured, patc
 	}
 	apply := patch.Type() == types.ApplyPatchType || patch.Type() == types.ApplyYAMLPatchType
 	for attempt := 0; ; attempt++ {
+		// Before every send, the first and each after a read again: an object read since with a
+		// deletionTimestamp is refused, as it is before the first.
+		if err := r.refuseTerminating(u); err != nil {
+			return err
+		}
 		r.mu.Lock()
 		sent := s.readVersion
 		r.mu.Unlock()
@@ -266,34 +272,121 @@ func (r *recorder) write(ctx context.Context, u *unstructured.Unstructured, patc
 }
 
 // again decides what follows a failed write: true to send it again, or false with the error that
-// ends it.
+// ends it. A write sent again changed, at a version read since or with fields dropped since, is
+// planned again first.
 func (r *recorder) again(ctx context.Context, w *pendingWrite, u *unstructured.Unstructured, s *objectState,
 	sent string, apply bool, err error) (bool, error) {
 	switch {
 	case apply && !r.force && isFieldConflict(err):
 		// Recover mode: a field another manager owns was edited after the last apply. Leave it to
 		// that edit, and apply the rest.
-		removed, rerr := r.dropConflicts(ctx, u, s, fieldManagerOf(w.opts))
-		if rerr != nil {
-			return false, errors.Join(err, rerr)
-		}
-		return removed, err
+		return r.sendWithoutConflicts(ctx, w, u, s, err)
 	case apply && sent != "" && apierrors.IsConflict(err):
 		// Written after the version read: read again, and send at the new version. The version in
 		// between is not the applier's.
 		if rerr := r.reread(ctx, u, s); rerr != nil {
 			return false, errors.Join(err, rerr)
 		}
-		return true, nil
+		return r.sendChanged(ctx, w, u, s)
 	case isAmbiguous(err):
 		landed, rerr := r.landed(ctx, u, s, sent)
 		if rerr != nil || landed {
 			return false, r.unknown(ctx, w, sent, err)
 		}
-		// It did not land: send it again.
+		// It did not land: send it again, as it was planned.
 		return true, nil
 	default:
 		return false, err
+	}
+}
+
+// sendWithoutConflicts drops the fields a recover-mode write conflicted on, and sends it again:
+// true to send it, or false with the error that ends it when there is nothing to drop.
+func (r *recorder) sendWithoutConflicts(ctx context.Context, w *pendingWrite, u *unstructured.Unstructured,
+	s *objectState, conflict error) (bool, error) {
+	removed, err := r.dropConflicts(ctx, u, s, fieldManagerOf(w.opts))
+	if err != nil || !removed {
+		return false, errors.Join(conflict, err)
+	}
+	return r.sendChanged(ctx, w, u, s)
+}
+
+// sendChanged plans a write again before it is sent changed: true to send it.
+func (r *recorder) sendChanged(ctx context.Context, w *pendingWrite, u *unstructured.Unstructured,
+	s *objectState) (bool, error) {
+	if err := r.replan(ctx, w, u, s); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// replan announces a write about to be sent again, changed, and stores the plan before it is sent.
+// The stored plan must describe the write that lands: after a crash between its landing and its
+// answer, the operator judges the object from the version the plan says it was sent at, and the
+// values it says it leaves. A plan that still named the first version read would make the edit in
+// between the applier's, and the write an edit.
+//
+// A run that dry-runs its writes dry-runs this one again, as it will be sent: in recover mode,
+// without force and with every field another manager owns dropped, as the write drops them. A
+// lean run announces the new version and no values, as its first plan did.
+func (r *recorder) replan(ctx context.Context, w *pendingWrite, u *unstructured.Unstructured, s *objectState) error {
+	r.mu.Lock()
+	dryRun := s.dryRun
+	r.mu.Unlock()
+	var expect map[string]string
+	var paths []string
+	if dryRun {
+		dry, err := r.dryRunWrite(ctx, w, u, s)
+		if err != nil {
+			return fmt.Errorf("%s: dry run before sending again: %w", refOf(u), err)
+		}
+		expect = protocol.Expected(dry, fieldManagerOf(w.opts), r.key)
+		r.mu.Lock()
+		paths = changedPaths(s.live, dry)
+		r.mu.Unlock()
+	}
+	r.mu.Lock()
+	ev := protocol.Event{
+		Event: protocol.EventPlan, Object: refOf(u), UID: s.uid, ReadVersion: s.readVersion,
+		Action: protocol.ActionApply, Paths: paths, Expect: expect,
+	}
+	r.mu.Unlock()
+	switch {
+	case ev.ReadVersion == "":
+		ev.Action = protocol.ActionCreate
+	case dryRun:
+		ev.Action = protocol.ActionUpdate
+	}
+	r.emit(ev)
+	if r.beforeWrite != nil {
+		return r.beforeWrite()
+	}
+	return nil
+}
+
+// dryRunWrite dry-runs u as the write sends it, and returns the answer. In recover mode a field
+// another manager owns with another value is dropped from u, as the write would drop it on its
+// conflict.
+func (r *recorder) dryRunWrite(ctx context.Context, w *pendingWrite, u *unstructured.Unstructured,
+	s *objectState) (*unstructured.Unstructured, error) {
+	opts := append(append([]client.PatchOption(nil), w.opts...), client.DryRunAll)
+	if !r.force {
+		opts = withoutForce(opts)
+	}
+	for attempt := 0; ; attempt++ {
+		dry := u.DeepCopy()
+		dry.SetResourceVersion("")
+		err := r.Client.Patch(ctx, dry, w.patch, opts...)
+		if err == nil {
+			return dry, nil
+		}
+		if r.force || attempt >= r.retries || !isFieldConflict(err) {
+			return nil, err
+		}
+		removed, rerr := r.dropConflicts(ctx, u, s, fieldManagerOf(opts))
+		if rerr != nil || !removed {
+			return nil, errors.Join(err, rerr)
+		}
 	}
 }
 

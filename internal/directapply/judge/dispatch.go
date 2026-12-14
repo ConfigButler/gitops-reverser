@@ -42,6 +42,9 @@ type Dispatcher struct {
 	// the expected values its report did not carry.
 	mu       sync.Mutex
 	requests map[string]protocol.Request
+	// open is a request whose report broke off and whose run had not ended when the dispatcher
+	// stopped waiting: its objects stay held, and no request is sent until it ends.
+	open *protocol.Request
 }
 
 // Outcome is how an attempt ended, as far as the operator can tell.
@@ -56,6 +59,14 @@ type Outcome struct {
 	Undecided []protocol.ObjectRef
 }
 
+// Open reports whether an earlier run's report broke off and the run had not ended when the
+// dispatcher stopped waiting for it. The next Apply follows that run to its end first.
+func (d *Dispatcher) Open() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.open != nil
+}
+
 // Apply sends req and follows the run to its end. objects are what the commit's build holds,
 // from the operator's own graph. A request with no ExpectKey gets a new one. Objects an earlier
 // attempt left undecided stay held, and are settled with this attempt's.
@@ -66,6 +77,21 @@ func (d *Dispatcher) Apply(ctx context.Context, req protocol.Request, objects []
 			return Outcome{}, err
 		}
 		req.ExpectKey = key
+	}
+	if open := d.openRequest(); open != nil {
+		// An earlier run may still write: its objects stay held, and the applier runs one request
+		// at a time. Follow it to its end before asking for another.
+		prev, err := d.follow(ctx, *open)
+		if err != nil {
+			return Outcome{}, err
+		}
+		if d.openRequest() != nil {
+			return Outcome{
+				Phase:     protocol.PhaseFailed,
+				Reason:    fmt.Sprintf("not sent: the run of request %s has not ended", open.ID),
+				Undecided: prev.Undecided,
+			}, nil
+		}
 	}
 	body, err := json.Marshal(req)
 	if err != nil {
@@ -113,41 +139,101 @@ func (d *Dispatcher) Apply(ctx context.Context, req protocol.Request, objects []
 // after it restarted, then by reading what is still undecided.
 func (d *Dispatcher) recover(ctx context.Context, req protocol.Request) (Outcome, error) {
 	d.Judge.Broken()
+	return d.follow(ctx, req)
+}
+
+// follow waits for the run of a request whose report broke off to end, and decides its objects.
+// Only an end the applier confirms lets the objects be read and settled: a run still going, or an
+// applier that does not answer, may write any of them yet, and a write read as settled before it
+// lands is judged an edit. When the wait runs out first, the objects stay held, the request stays
+// open, and Outcome.Phase is Running.
+func (d *Dispatcher) follow(ctx context.Context, req protocol.Request) (Outcome, error) {
 	out := Outcome{Broken: true, Phase: protocol.PhaseInterrupted}
 	deadline := time.Now().Add(d.recoverWithin())
+	var seen runSeen
 	for {
-		desc, err := d.describe(ctx)
-		switch {
-		case err != nil:
-			// The applier is down or unreachable: wait for it.
-		case desc.Operation == nil || desc.Operation.ID != req.ID:
-			// The request never started a run: nothing of it was written.
-			d.Judge.Record(protocol.Run{Operation: protocol.Operation{ID: req.ID}, Events: []protocol.Event{
-				{Event: protocol.EventEnd, Phase: protocol.PhaseFailed},
-			}})
-			out.Phase, out.Reason = protocol.PhaseFailed, "the applier has no record of the request"
+		if d.askOnce(ctx, req, &out, &seen) {
+			d.setOpen(nil)
 			out.Undecided = d.settle(ctx)
 			return out, nil
-		case desc.Operation.Phase != protocol.PhaseRunning:
-			run, rerr := d.run(ctx, req.ID)
-			if rerr == nil {
-				d.Judge.Record(run)
-				out.Phase, out.Reason = run.Operation.Phase, run.Operation.Reason
-				out.Undecided = d.settle(ctx)
-				return out, nil
-			}
 		}
 		if time.Now().After(deadline) {
-			out.Reason = "the applier did not answer after its report broke off"
-			out.Undecided = d.settle(ctx)
-			return out, nil
+			return d.stopWaiting(ctx, req, out, seen.ended), nil
 		}
 		select {
 		case <-ctx.Done():
+			d.setOpen(&req)
 			return out, ctx.Err()
 		case <-time.After(d.poll()):
 		}
 	}
+}
+
+// runSeen is what describe said of a run being followed. started: it named the run once. ended: it
+// named the run ended, and the run's record could not be read yet.
+type runSeen struct{ started, ended bool }
+
+// askOnce asks describe where the run stands once, and reports whether its end is known: then out
+// carries the end, and the judge has the run's record where there is one.
+func (d *Dispatcher) askOnce(ctx context.Context, req protocol.Request, out *Outcome, seen *runSeen) bool {
+	desc, err := d.describe(ctx)
+	if err != nil {
+		// The applier is down or unreachable: wait for it.
+		return false
+	}
+	ours := desc.Operation != nil && desc.Operation.ID == req.ID
+	switch {
+	case !ours && seen.started:
+		// The run ended and the applier went on, or lost its record: settle by reading.
+		out.Reason = "the applier no longer reports the run"
+		return true
+	case !ours:
+		// The request never started a run: nothing of it was written.
+		d.Judge.Record(protocol.Run{Operation: protocol.Operation{ID: req.ID}, Events: []protocol.Event{
+			{Event: protocol.EventEnd, Phase: protocol.PhaseFailed},
+		}})
+		out.Phase, out.Reason = protocol.PhaseFailed, "the applier has no record of the request"
+		return true
+	case desc.Operation.Phase == protocol.PhaseRunning:
+		seen.started = true
+		return false
+	}
+	seen.started, seen.ended = true, true
+	run, err := d.run(ctx, req.ID)
+	if err != nil {
+		return false
+	}
+	d.Judge.Record(run)
+	out.Phase, out.Reason = run.Operation.Phase, run.Operation.Reason
+	return true
+}
+
+// stopWaiting ends the wait for a run. One the applier named ended is settled by reading; any other
+// keeps its objects held and its request open.
+func (d *Dispatcher) stopWaiting(ctx context.Context, req protocol.Request, out Outcome, ended bool) Outcome {
+	if ended {
+		d.setOpen(nil)
+		out.Reason = "the run ended and its record could not be read"
+		out.Undecided = d.settle(ctx)
+		return out
+	}
+	d.setOpen(&req)
+	out.Phase = protocol.PhaseRunning
+	out.Reason = "the run has not ended after its report broke off: its objects stay held"
+	out.Undecided = d.Judge.Unknown()
+	return out
+}
+
+func (d *Dispatcher) openRequest() *protocol.Request {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.open
+}
+
+func (d *Dispatcher) setOpen(req *protocol.Request) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.open = req
 }
 
 // settle reads each object whose write is lost or whose report broke off, this attempt's or an

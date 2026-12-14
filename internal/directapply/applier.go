@@ -242,6 +242,9 @@ type run struct {
 	send func(protocol.Event)
 	st   State
 	op   protocol.Operation
+	// loaded says st holds the stored state: a run whose read of it failed stores nothing, or it
+	// would replace the inventory and plan it never read with empty ones.
+	loaded bool
 
 	dead   atomic.Bool
 	mu     sync.Mutex
@@ -297,6 +300,9 @@ func (r *run) save(ctx context.Context) error {
 	if r.dead.Load() {
 		return errKilled
 	}
+	if !r.loaded {
+		return errors.New("the stored state was never read")
+	}
 	return r.store.Save(ctx, r.st)
 }
 
@@ -305,7 +311,7 @@ func (r *run) do(ctx context.Context) (protocol.Event, error) {
 	if err != nil {
 		return r.finish(ctx, protocol.PhaseFailed, fmt.Sprintf("load state: %v", err))
 	}
-	r.st = st
+	r.st, r.loaded = st, true
 	r.op = protocol.Operation{ID: r.req.ID, Commit: r.req.Commit, Mode: r.mode, Phase: protocol.PhaseRunning}
 	if r.mode != protocol.ModePlan {
 		r.st.Operation = &r.op
@@ -417,7 +423,7 @@ func (r *run) finish(ctx context.Context, phase protocol.Phase, reason string) (
 	if r.dead.Load() {
 		return protocol.Event{}, errKilled
 	}
-	if r.mode != protocol.ModePlan {
+	if r.mode != protocol.ModePlan && r.loaded {
 		r.op.Phase, r.op.Reason = phase, reason
 		r.st.Operation = &r.op
 		// The run's context may be what ended it: record the outcome regardless.

@@ -169,6 +169,11 @@ Every case runs under both strategies, in
 | Two attempts in a row lose the answer to a write of one object | Each lost write is the first version after the one it was sent at that carries its own values |
 | Both die, someone edits while they are down, and the recovery's write is lost or the applier dies once it lands | The recovery's dry runs drop the conflicting fields as its writes do; the write is judged by the fields it sent |
 | The applier dies while a stage's writes are in flight together | Each one that landed is decided from the stored plan, by content |
+| An edit lands between the read and the write, then the applier dies once its write sent again lands | The write sent again is planned again, and that plan stored before it is sent: the edit, there before it, stays an edit |
+| An edit after a recovery's plan takes a field, then the recovery's write is lost | The write drops the field and is planned again as sent: it is judged by the fields it sent |
+| An object is deleted, held by a finalizer, between the read and the write | The read after the conflict finds it terminating: the write is refused |
+| The report breaks off and the run is still going, or the applier does not answer, when the wait ends | Its objects stay held, and no next request is sent until the run's end is confirmed |
+| The applier cannot read its stored state when a run starts | The run fails and stores nothing: the inventory and plan stay as they were |
 
 The one limit accepted, and pinned by its own test: a write that never lands while someone else's
 lands in its place carrying exactly the commit's values is taken for the applier's write. Only that
@@ -217,6 +222,18 @@ Each was a case that failed first:
   says which mode it plans (`planOf`).
 - **Never cancel a write in flight.** The writes of a stage go side by side; a failure stops new
   ones and waits for those in flight.
+- **Plan a write again before sending it changed.** A write sent again at a version read after a
+  conflict, or without fields dropped on one, gets a plan event of its own, stored before it is sent:
+  the version it is sent at and, for a run with dry runs, a dry run of it as sent. A plan that still
+  named the first version read made the edit in between the applier's, and its write an edit.
+- **Settle only once the run's end is confirmed.** While describe says the run is going, or the
+  applier does not answer, any of its objects can still be written. Reading one and deciding it
+  then judged a later write an edit. The dispatcher keeps them held, and follows that run to its
+  end before it sends another request.
+- **Check for termination after every read**, not only before the first send: a conflict's read
+  can find the object deleted since.
+- **Store nothing when the stored state could not be read.** Saving the empty state in its place
+  erased the inventory, and with it what the next apply prunes.
 
 ### Sizes
 
@@ -249,11 +266,6 @@ a Go binary, against 77 MB for the operator's today. It belongs in the applier's
 - **An operator restart loses the request keys.** The stored plan's hashed values cannot be
   checked without them. A plan of the same commit, made with a new key, can replace them, as it
   already does for a lean run; that path is not built for a record that carries hashes.
-- **Objects carrying Flux's label are never pruned.** After a move from Flux to this applier,
-  every object Flux applied still carries `kustomize.toolkit.fluxcd.io/name`, so a file deleted
-  from Git leaves its object behind. Either the applier takes such objects over once its own
-  inventory lists them, or it keeps skipping them and says so in the report and in status. This
-  needs a decision, not code.
 
 ## Decisions to make first
 
@@ -609,6 +621,9 @@ with `kind: DirectClaim`.
 | `spec.writesAs` | Who the applier writes as, so audit tells its writes from edits until the report is read |
 | `status.operation` | The `ApplyOperation` the claims record, so the worker's recovery reads one shape |
 
+The spec is immutable but for `spec.catchUpAfter`: an apply in flight is followed at the url it
+was asked at, and another url has no record of it. Delete and recreate the claim to change one.
+
 On the applier's side, `DirectApplier`, namespaced, reconciled by the applier, never by the
 operator.
 
@@ -835,6 +850,10 @@ these hold. Otherwise the object is dropped from the inventory and reported, nev
   same object through a shared base, and one folder's delete must not remove the other's object.
 - It carries no other applier's marks: Flux's owner labels or Argo CD's tracking annotation, as
   [the write path checks](../design/apply-trigger.md#another-appliers-objects) for mirroring.
+  A label decides no prune, so this holds after a move from Flux too: an object Flux applied
+  still carries `kustomize.toolkit.fluxcd.io/name`, and a file deleted from Git leaves it behind,
+  reported as skipped. Decided on 2026-12-14: to move a folder from Flux, apply it to a new
+  cluster, which is cheap to create, rather than take Flux's objects over in place.
 - It is not a `Namespace` or a CRD, and has no `configbutler.ai/prune: disabled` annotation.
 
 Field ownership is deliberately not checked. Two managers that apply the same value share the
