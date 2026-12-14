@@ -259,7 +259,8 @@ deferred investigation into two independent edits to different fields of one
 object: what a common baseline would have to be, five evidence sources weighed for supplying or standing in for one, and
 the counterexample that limits each. It opens by naming what API-first already
 settles, and records why a partial merge would be worse than the rule we have.
-Eight more ideas sit beside them:
+Nine more ideas sit beside them:
+[a direct applier](future/direct-applier-plan.md),
 [applier claim ownership](future/idea-applier-claim-ownership.md),
 [claiming an `ApplicationSet`](future/idea-argocd-applicationset-claim.md),
 [Argo CD UI user attribution](future/idea-argocd-ui-user-attribution.md),
