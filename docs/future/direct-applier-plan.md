@@ -31,6 +31,9 @@ commit the branch worker last published.
 - **Speed is a side gain, not the argument.** No source fetch, no artifact, no suspend and resume,
   no polling of another controller's status. A modest speedup with exact classification is worth
   building; a large one with writes that can silently become edits is not.
+- **Encrypted folders are read the Flux way.** A folder Flux can decrypt, the direct applier
+  decrypts, with the same Secret. The write path keeps encrypting to public recipients only
+  ([encrypted files](#encrypted-files)).
 - **The price is that GitOps Reverser becomes a deployer.** That reverses a ground rule, needs
   write credentials in the operator, makes prune our code, and adds a third applier to maintain. A
   bug then changes a cluster as well as Git. Prune gets its own guards, stricter than `kubectl`'s
@@ -54,10 +57,13 @@ Each changes what gets built. The recommendation is first.
    one of the two is required. Never the operator's own identity: [rbac.md](../rbac.md) promises a
    reverser that runs "without trusting it with the cluster", and an applier that writes as the
    operator breaks that promise for every install.
-3. **Encrypted files.** Recommended for the first version: a folder that holds a SOPS-encrypted
-   document is refused (`Configured=False`). Today the write path never holds a private age key.
-   Decrypting means reading one, as Flux does with `spec.decryption.secretRef`, inside the process
-   that also holds every Git credential. That is a later, separate decision.
+3. **Encrypted files.** Recommended: decrypt SOPS as kustomize-controller does, with the same
+   `spec.decryption` field, the same Secret layout and the same document shapes, starting with
+   age. It is opt-in twice: the applier names the Secret, and the installation lists the applier,
+   as it lists a `KubeProvider` that may use `inCluster`. The price is that an install that turns
+   it on has one process holding both Git write credentials and private keys; see
+   [encrypted files](#encrypted-files). The alternative, refusing every encrypted folder, keeps
+   most folders written for Flux out of reach.
 4. **A crash in the middle of an apply.** A direct apply dies with the process and leaves the
    folder half applied; the startup snapshots would then mirror the half not reached, which
    reverts part of the commit in Git. Recommended: on start, a recorded operation is finished with
@@ -128,6 +134,11 @@ for this kind instead of being taken as given.
   on the named `ServiceAccount`s, and the reach of those accounts becomes the reach of a bug or a
   compromise of the operator. It ships as its own opt-in `ClusterRole`, as the Flux and Argo CD
   applier roles do.
+- **Private keys in the operator, where decryption is turned on.** kustomize-controller holds
+  decryption keys and only read access to Git. An install that lets a direct applier decrypt has
+  one process with both. Installs and appliers that do not decrypt keep the guarantee of
+  [write-only encrypted secrets](../design/support-boundary/write-only-encrypted-secrets.md): the
+  operator cannot decrypt, because it never holds a key.
 - **Building and applying tenant content in the shared process.** The graph already builds every
   folder in-process, so the build is no new exposure. Applying the result is: the remote-fetch gap
   (a kustomization field other than `resources:` that names a URL is fetched) must be closed first,
@@ -256,12 +267,14 @@ prune whose guards we cannot add to.
 | `spec.serviceAccountName` or `spec.kubeConfig.secretRef` | Who it applies as; exactly one, enforced by CEL ([decision 2](#decisions-to-make-first)) |
 | `spec.prune` | Delete objects that left the folder. Defaults to `true` |
 | `spec.timeout` | How long one apply may take before it fails. Defaults to `5m` |
+| `spec.decryption` | `provider: sops` and a `secretRef` in the applier's namespace, as on a `Kustomization` ([encrypted files](#encrypted-files)) |
 | `status.operation` | The `ApplyOperation` the claims record, so the worker's recovery reads one shape |
 | `status.lastAppliedCommit` | The commit of the last apply that succeeded |
 | `status.inventory` | What it applied, by group, kind, namespace, name and `uid` |
 
 Its reconciler answers `Configured`: the identity can be impersonated (a `SelfSubjectAccessReview`
-for `impersonate`), and the folder holds no encrypted document. The binding check that gives
+for `impersonate`), and every encrypted document in the folder can be decrypted
+([the checks](#checks-made-without-decrypting)). The binding check that gives
 `SourceMismatch` for a claim becomes: every `GitTarget` naming it writes the same branch, inside
 `spec.path`.
 
@@ -467,6 +480,111 @@ its applier back.
 **Another applier's objects are not applied either.** An object whose live copy carries Flux's
 owner labels or Argo CD's tracking annotation is skipped and reported.
 
+### Encrypted files
+
+A folder that Flux's kustomize-controller can decrypt, the direct applier decrypts, with the same
+Secret and the same result. GitOps Reverser already speaks half of Flux's format: the Secret named
+by `GitProvider.spec.encryption.secretRef` holds `*.agekey` entries, the key a `GitTarget` creates
+when asked is written there, and the bi-directional e2e hands that same Secret to Flux as its
+decryption key. The direct applier reads it from the other side. The write path stays as it is: it
+encrypts to public recipients and never holds a private key
+([write-only encrypted secrets](../design/support-boundary/write-only-encrypted-secrets.md)).
+
+#### What is taken from Flux
+
+| Part | Flux's | The direct applier's |
+| --- | --- | --- |
+| The field | `Kustomization.spec.decryption`: `provider: sops`, `secretRef`, `serviceAccountName` | The same field, same names, on `DirectApplier` |
+| The Secret | `*.agekey`, `*.asc`, `sops.aws-kms`, `sops.azure-kv`, `sops.gcp-kms`, `sops.vault-token` | The same layout, so one Secret serves the write path, Flux and the direct applier |
+| A whole encrypted document | Any kind with a `sops` block, decrypted after the build | The same |
+| A `Secret` whose `data` entries are SOPS files | Each entry decrypted after the build | The same |
+| `secretGenerator` sources (`envs`, `files`) | Decrypted before the build | The same, with a limit ([one render](#one-render-with-decryption)) |
+| Opting a document out | `kustomize.toolkit.fluxcd.io/decrypt: disabled` | The same annotation, so a folder written for Flux means the same thing |
+
+The code is taken too. kustomize-controller's decryptor lives under `internal/`, so it cannot be
+imported. It is ported, with its license notice (Apache-2.0, as this repository), onto
+`getsops/sops/v3`, the library Flux uses.
+
+#### One render, with decryption
+
+Decryption changes values only. With the usual `encrypted_regex: ^(data|stringData)$`, kind,
+name, namespace and key names stay plaintext, so the objects the graph checks are still the objects
+that are applied, and only their values differ. Two cases would break that, and are refused:
+
+- **A hashed generator over an encrypted source.** Flux decrypts the source first, so the
+  generated name's suffix is a hash of the plaintext. The graph never decrypts, so it would hash
+  the ciphertext and name a different object. Allowed only with the hash disabled, which
+  [the folder rule](../spec/gittarget-folder-rule.md) already asks of every generator.
+- **An `encrypted_regex` that encrypts identity.** A rule that encrypts `metadata` hides which
+  object a document is, from the graph and from prune.
+
+How SOPS's message authentication code (MAC) treats a kustomize transformer that changes an
+encrypted document's cleartext fields (a common label, a namespace) is checked in the spike. The
+target is whatever Flux does with the same build.
+
+#### Where the key and the plaintext may be
+
+- **Opt-in twice.** An applier with no `spec.decryption` refuses an encrypted folder
+  (`Configured=False`). One with it decrypts only if the installation lists it
+  (`decryptingDirectAppliers`, exact `namespace/name` entries), the way the chart lists the
+  `KubeProvider`s that may use `inCluster`. Unlisted, it reports `DecryptionNotAuthorized`.
+- **The key, per apply.** The Secret is read when an apply starts, held in memory for that apply,
+  and dropped. It is never written to disk and never cached between applies.
+- **The plaintext, between the decrypt and the apply.** Never in the checkout, the graph, status,
+  events, logs or metrics. An API server error about an encrypted object is reported with its
+  field path and without its message, which can quote the value. For the
+  [lost-answer content rule](#a-write-whose-answer-is-lost), an encrypted object's dry-run values
+  are kept as hashes.
+- **The write path cannot reach the decryptor.** A `depguard` rule in `.golangci.yml` forbids
+  `internal/git` and `internal/manifestanalyzer` from importing it. "The write path holds no key"
+  then fails the build when broken, rather than relying on review.
+
+#### Checks made without decrypting
+
+SOPS keeps each document's recipients in cleartext in its `sops` block, so the reconciler checks
+these before any apply, and names the file when one fails:
+
+- **Every encrypted document can be decrypted.** At least one of its recipients has a key in the
+  decryption Secret. An age key gives its recipient directly (`filippo.io/age` is already a
+  dependency). For a cloud KMS or Vault, only the key identifiers can be compared.
+- **What the write path writes, the applier can read.** The recipients the write path encrypts to
+  for the folder (`.sops.yaml`, `GitProvider.spec.encryption`) all have a key in the decryption
+  Secret. Otherwise a `Secret` mirrored from the cluster would be committed in a form that this
+  applier cannot apply. With `recipients.extractFromSecret` on the same Secret, this holds by
+  construction.
+
+#### Library or binary
+
+The image already runs the `sops` binary to encrypt. Decryption is a pure function of bytes and a
+key, so the arguments against `kubectl` (late answers, a second render, prune) do not apply here.
+The choice is about the key:
+
+| | `sops` binary | `getsops/sops/v3` library |
+| --- | --- | --- |
+| The private key | In the child's environment (`SOPS_AGE_KEY`, readable from `/proc` by the same user) or in a file | In process memory only |
+| Flux's decryptor | Rewritten around a subprocess | Ported nearly as is |
+| Cloud KMS by workload identity | Credentials handed to the child | As Flux does it |
+| Dependencies | None new | The AWS, GCP, Azure and Vault client libraries: a larger image and more for the scan gate |
+
+Recommended: the library. Later, the encryptor moves onto it too, so one version of SOPS encrypts
+and decrypts, and the binary leaves the image.
+
+#### Providers, in order
+
+age comes first: it is the key a `GitTarget` creates, and the only kind `GitProvider` encryption
+resolves. Then, each on a measured need: PGP (`*.asc`; Flux imports these into a temporary GnuPG
+home), cloud KMS and Vault credentials held in the Secret, and workload identity through
+`spec.decryption.serviceAccountName`.
+
+#### What does not change
+
+The write path encrypts, stamps each encrypted file with the version it was written from, and never
+decrypts ([how unchanged Secrets are kept](../sops-age-guide.md#unchanged-secrets-are-not-rewritten)).
+When the direct applier applies a `Secret` that changed in Git, the live version moves past the
+stamp, so the file is encrypted again after the next restart, exactly as it is with Flux today.
+The applier could avoid that by comparing plaintext, but only if the write path asked a key holder.
+That is declined, to keep the write path without a key.
+
 ## Steps
 
 Each step is one pull request. Only steps 0 and 1 are proposed now.
@@ -492,7 +610,11 @@ Each step is one pull request. Only steps 0 and 1 are proposed now.
      in the middle of a prune, and while a finalizer holds a pruned object. Each recovery, without
      force, ends where [recovery](#recovery-after-a-crash) says, and keeps an edit made while the
      process was down.
-   - **Memory** of a build and apply of a large folder.
+   - **Memory** of a build and apply of a large folder, and the image size with
+     `getsops/sops/v3` linked in.
+   - **Decryption.** One document of each shape, decrypted by the ported decryptor with the Secret
+     a `GitTarget` creates; and how a kustomize transformer over an encrypted document fares
+     against SOPS's MAC, next to Flux on the same build.
 
    The applier is built only if every injected case is classified exactly or fails safe, and
    every recovery ends in a defined state. The results go in the PR body and in this page.
@@ -504,14 +626,17 @@ Each step is one pull request. Only steps 0 and 1 are proposed now.
 5. **The worker's judgement** from the version set, holding unknown versions, with the
    bi-directional e2e spec for the kind, with and without an audit route.
 6. **Recovery at startup**, with its e2e restart spec.
-7. **Docs**: a `bi-directional-direct.md` guide, [configuration.md](../configuration.md),
+7. **Decryption, age only**: `spec.decryption`, the ported decryptor, the installation's list,
+   the recipient checks and the `depguard` rule, with an e2e spec that applies a folder holding a
+   SOPS `Secret` written by the mirror.
+8. **Docs**: a `bi-directional-direct.md` guide, [configuration.md](../configuration.md),
    [rbac.md](../rbac.md), the ground rule in [architecture.md](../architecture.md), and
    [definitions.md](../definitions.md).
 
-Steps 2 to 7 follow only if the spike passes, and are released together.
+Steps 2 to 8 follow only if the spike passes, and are released together.
 
 Later, each on a measured need: apply only the objects a commit changed (a converge still applies
-all), SOPS decryption ([decision 3](#decisions-to-make-first)), and waiting for health, which a
+all), the other SOPS providers ([providers](#providers-in-order)), and waiting for health, which a
 `CommitRequest` that finishes when healthy would use.
 
 ## What proves it
@@ -529,4 +654,8 @@ all), SOPS decryption ([decision 3](#decisions-to-make-first)), and waiting for 
 | Two API edits end at the later value with no extra commit; a Git-side push is applied; a Git-side delete is pruned; a refused edit is reapplied | e2e, a bi-directional spec for this kind |
 | The same on a cluster with no audit route | e2e, a `KubeProvider` without attribution |
 | A restart in the middle of an apply finishes it without force before the snapshots, keeps an edit made while down, and fails cleanly when the commit is gone | e2e, as the Flux restart-recovery spec does |
+| Each of Flux's three document shapes decrypts with the Secret a `GitTarget` creates, and a document opted out stays as it is | ported decryptor tests, then envtest |
+| An applier without `spec.decryption`, or not on the installation's list, refuses an encrypted folder; a document no key can open, or a write-path recipient the Secret lacks, names its file | reconciler unit tests |
+| No plaintext reaches status, events, logs or metrics, and the write path cannot import the decryptor | a marker value searched for after an e2e run; `task lint` |
+| A `Secret` edited in the cluster is mirrored encrypted, and a Git-side change to it is applied decrypted | e2e, the bi-directional spec with a SOPS `Secret` |
 | 75 `ConfigMap`s on kcp within the time the spike measured | e2e on kcp |
