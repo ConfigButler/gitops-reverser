@@ -80,8 +80,10 @@ For every planned batch, [`VerifyBatchRenders`](../../../internal/manifestanalyz
 rebuilds the affected root in an in-memory filesystem. A write is permitted only if the
 edited object equals the requested live object and every other rendered object is unchanged.
 The filesystem is the jail; `LoadRestrictionsNone` is needed to match Flux's valid
-out-of-root local references. Plugins are disabled and remote bases are refused before the
-build, so an in-memory build cannot fetch or execute user code.
+out-of-root local references. Plugins are disabled, and a build is refused as soon as kustomize
+reads a kustomization that names a URL or a Git repository in any field it would load: a base, a
+patch, a generator input, a plugin's configuration. So an in-memory build cannot fetch or execute
+user code.
 
 This proof lets us tolerate a local strategic-merge patch as context: an image or replica
 entry can remain editable even when a patch exists. It does not make patch authoring safe by

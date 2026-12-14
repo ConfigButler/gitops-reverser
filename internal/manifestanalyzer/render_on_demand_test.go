@@ -37,7 +37,7 @@ func TestTreeRenderer_AnUnreadBaseStaysUnreadUntilAnUpdate(t *testing.T) {
 
 	r.Update([]FileChange{{Path: "base/kustomization.yaml", Content: []byte(remote)}})
 	_, err = r.Render("overlay")
-	require.ErrorIs(t, err, errRemoteBase)
+	require.ErrorIs(t, err, errRemoteFetch)
 
 	r.Update([]FileChange{{Path: "base/kustomization.yaml", Content: []byte(onDemandBase)}})
 	objects, err := r.Render("overlay")

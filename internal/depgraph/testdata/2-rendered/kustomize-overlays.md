@@ -158,6 +158,6 @@ What the graph knows it is missing.
 
 ```text
 apps/frontend/overlays/production/.argocd-source-frontend-production.yaml overrides the spec.source of an Application the tree does not hold
-build apps/backend/overlays/production fails: apps/backend/overlays/production/kustomization.yaml: kustomization reaches a remote base; the operator never fetches one
+build apps/backend/overlays/production fails: kustomize build: apps/backend/overlays/production/kustomization.yaml: resources[0] "github.com/example-org/gitops//apps/backend/base?ref=v1.4.0" names a remote location kustomize would fetch: a build never fetches over the network
 build apps/backend/overlays/production reads remote github.com/example-org/gitops//apps/backend/base?ref=v1.4.0 (resources); never fetched
 ```
