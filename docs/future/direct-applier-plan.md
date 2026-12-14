@@ -52,8 +52,8 @@ diagrams.
 - **The price is that GitOps Reverser's product deploys.** A ground rule narrows, prune is our code,
   and there is a second Deployment and a protocol to keep, and a third applier to maintain. Write
   access and keys leave the operator, which is what the separate process is for.
-- **Next: close the remote-fetch gap, build the ask-only webhook applier, and run the spike.** The
-  webhook applier is useful on its own and is already the next step in apply-trigger.md. The
+- **Next: build the ask-only webhook applier, and run the spike.** The remote-fetch gap is closed
+  (#557). The webhook applier is useful on its own and is already the next step in apply-trigger.md. The
   applier is built only if every injected case is classified exactly or fails safe. See
   [steps](#steps).
 
@@ -290,9 +290,9 @@ for this kind instead of being taken as given.
   Git. Installs that do not decrypt keep the guarantee of
   [write-only encrypted secrets](../design/support-boundary/write-only-encrypted-secrets.md).
 - **Building and applying tenant content.** The graph already builds every folder in the operator,
-  so the build is no new exposure. Applying the result is: the remote-fetch gap (a kustomization
-  field other than `resources:` that names a URL is fetched) must be closed first, in the render
-  both processes share, or fetched content could reach a cluster.
+  so the build is no new exposure. Applying the result would be, if a build could fetch; since
+  #557 the render both processes share refuses a kustomization that names a URL in any field it
+  loads, so no fetched content can reach a cluster.
 - **No health, no `dependsOn`, no hooks.** An apply ends when its writes are answered. Waiting for
   health, ordering between appliers and hooks are not offered. Appliers asked in one round run side
   by side.
@@ -324,7 +324,7 @@ prune we can bound. Everything below was read in the source of `kubectl` v0.36.4
 - **A binary reads a directory.** It needs the commit checked out on disk. Our build
   reads blobs by hash from the commit the worker published, so it never opens the worker's
   checkout while the worker writes to it.
-- **The remote-fetch gap moves out of reach.** Step 0 closes it at our loader boundary. A
+- **The remote-fetch guard does not reach a binary.** #557 put it at our loader boundary. A
   `kustomize` binary has no such boundary: its own loader fetches what a kustomization names.
 
 ### The apply: kubectl's answers come too late, or not at all
@@ -779,9 +779,9 @@ without a key.
 
 Each step is one pull request. Steps 0 and 1 go ahead whatever the spike shows.
 
-0. **Close the kustomize remote-fetch gap**, at the loader boundary rather than field by field. It
-   is a defect today, since the graph build sends requests from inside the cluster. It must be
-   closed before a build is ever applied.
+0. **Done in #557: the kustomize remote-fetch gap is closed**, at the loader boundary rather than
+   field by field: a build is refused as soon as kustomize reads a kustomization that names a URL
+   in any field it loads.
 1. **The webhook applier, ask-only**, as [apply-trigger.md](../design/apply-trigger.md) plans it:
    the `WebhookApplier` kind, the HMAC-signed request, and the describe call. It lets any tool be
    asked, and it is the protocol the applier will speak.
