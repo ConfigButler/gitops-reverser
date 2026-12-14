@@ -185,6 +185,7 @@ func (r *recorder) write(ctx context.Context, u *unstructured.Unstructured, patc
 		}
 	}
 	s := r.state(keyOf(u))
+	w := &pendingWrite{desired: u.DeepCopy(), patch: patch, opts: opts}
 	if !r.force {
 		opts = withoutForce(opts)
 	}
@@ -203,9 +204,9 @@ func (r *recorder) write(ctx context.Context, u *unstructured.Unstructured, patc
 			return r.answered(u, s, sent)
 		}
 		if attempt >= r.retries {
-			return r.failed(ctx, u, s, sent, err)
+			return r.failed(ctx, w, u, s, sent, err)
 		}
-		if again, err := r.again(ctx, u, s, sent, apply, err); !again {
+		if again, err := r.again(ctx, w, u, s, sent, apply, err); !again {
 			return err
 		}
 	}
@@ -213,8 +214,8 @@ func (r *recorder) write(ctx context.Context, u *unstructured.Unstructured, patc
 
 // again decides what follows a failed write: true to send it again, or false with the error that
 // ends it.
-func (r *recorder) again(ctx context.Context, u *unstructured.Unstructured, s *objectState, sent string, apply bool,
-	err error) (bool, error) {
+func (r *recorder) again(ctx context.Context, w *pendingWrite, u *unstructured.Unstructured, s *objectState,
+	sent string, apply bool, err error) (bool, error) {
 	switch {
 	case apply && !r.force && isFieldConflict(err):
 		// Recover mode: a field another manager owns was edited after the last apply. Leave it to
@@ -230,7 +231,7 @@ func (r *recorder) again(ctx context.Context, u *unstructured.Unstructured, s *o
 	case isAmbiguous(err):
 		landed, rerr := r.landed(ctx, u, s, sent)
 		if rerr != nil || landed {
-			return false, r.unknown(u, sent, err)
+			return false, r.unknown(ctx, w, sent, err)
 		}
 		// It did not land: send it again.
 		return true, nil
@@ -248,6 +249,7 @@ func (r *recorder) answered(u *unstructured.Unstructured, s *objectState, sent s
 		}
 	}
 	r.mu.Lock()
+	before := s.live
 	s.readVersion = u.GetResourceVersion()
 	s.uid = string(u.GetUID())
 	s.live = u.DeepCopy()
@@ -257,30 +259,46 @@ func (r *recorder) answered(u *unstructured.Unstructured, s *objectState, sent s
 	}
 	r.emit(protocol.Event{
 		Event: protocol.EventWrite, Object: refOf(u), UID: string(u.GetUID()),
-		ReadVersion: sent, Version: u.GetResourceVersion(),
+		ReadVersion: sent, Version: u.GetResourceVersion(), Paths: changedPaths(before, u),
 	})
 	return nil
 }
 
 // failed ends a write that ran out of retries. A refusal stored nothing, so the object is known;
 // an ambiguous failure may have stored the write, so it is unknown.
-func (r *recorder) failed(ctx context.Context, u *unstructured.Unstructured, s *objectState, sent string,
-	err error) error {
+func (r *recorder) failed(ctx context.Context, w *pendingWrite, u *unstructured.Unstructured, s *objectState,
+	sent string, err error) error {
 	if !isAmbiguous(err) {
 		return err
 	}
 	landed, rerr := r.landed(ctx, u, s, sent)
 	if rerr != nil || landed {
-		return r.unknown(u, sent, err)
+		return r.unknown(ctx, w, sent, err)
 	}
 	return err
 }
 
-func (r *recorder) unknown(u *unstructured.Unstructured, sent string, err error) error {
-	r.emit(protocol.Event{
-		Event: protocol.EventUnknown, Object: refOf(u), ReadVersion: sent, Reason: err.Error(),
-	})
-	return fmt.Errorf("%s: write has no answer, and something wrote the object: %w", refOf(u), err)
+// pendingWrite is a write as it was asked for, kept to dry-run it again if its answer is lost.
+type pendingWrite struct {
+	desired *unstructured.Unstructured
+	patch   client.Patch
+	opts    []client.PatchOption
+}
+
+// unknown reports a write whose answer is lost and that something landed in place of. It carries
+// the values a forced apply of the write leaves, from a dry run made now: a run that sent no dry
+// run before the write has no others. A forced apply sets every field the folder sets whatever
+// landed since, so the values are those the lost write left, unless an edit since changed a list
+// the folder sets: then they include the edit's items, and the lost write does not match them.
+func (r *recorder) unknown(ctx context.Context, w *pendingWrite, sent string, err error) error {
+	ev := protocol.Event{Event: protocol.EventUnknown, Object: refOf(w.desired), ReadVersion: sent, Reason: err.Error()}
+	dry := w.desired.DeepCopy()
+	opts := append(append([]client.PatchOption(nil), w.opts...), client.DryRunAll, client.ForceOwnership)
+	if derr := r.Client.Patch(ctx, dry, w.patch, opts...); derr == nil {
+		ev.Expect = expectedValues(w.desired, dry)
+	}
+	r.emit(ev)
+	return fmt.Errorf("%s: write has no answer, and something wrote the object: %w", refOf(w.desired), err)
 }
 
 // landed reads the object again after a write whose answer was lost: if it is still at the version

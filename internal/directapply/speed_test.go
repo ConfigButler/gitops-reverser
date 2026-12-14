@@ -62,11 +62,13 @@ func TestSpeed_SeventyFiveChangedConfigMaps_DirectAgainstFlux(t *testing.T) {
 	sp := newSpeedCluster(t, cfg)
 	const rounds = 5
 
-	direct := sp.measureDirect(t, rounds)
+	staged := sp.measureDirect(t, rounds, StrategyStaged)
+	lean := sp.measureDirect(t, rounds, StrategyLean)
 	flux := sp.measureFlux(t, rounds, branch)
 
 	t.Logf("75 changed ConfigMaps, %d rounds each, every object seen in a watch:", rounds)
-	t.Logf("  direct applier: %s", summary(direct))
+	t.Logf("  direct, staged: %s", summary(staged))
+	t.Logf("  direct, lean:   %s", summary(lean))
 	t.Logf("  Flux:           %s", summary(flux))
 }
 
@@ -168,9 +170,9 @@ func speedFiles(t *testing.T, ns, value string) map[string]string {
 	}
 }
 
-func (s *speedCluster) measureDirect(t *testing.T, rounds int) []time.Duration {
+func (s *speedCluster) measureDirect(t *testing.T, rounds int, strategy Strategy) []time.Duration {
 	t.Helper()
-	ns := s.namespace(t, "speed-direct")
+	ns := s.namespace(t, "speed-"+string(strategy))
 	values := s.watchValues(t, ns)
 	cfg := rest.CopyConfig(s.cfg)
 	var requests atomic.Int64
@@ -186,7 +188,8 @@ func (s *speedCluster) measureDirect(t *testing.T, rounds int) []time.Duration {
 	require.NoError(t, err)
 	c, err := client.New(cfg, client.Options{HTTPClient: hc, Mapper: mapper})
 	require.NoError(t, err)
-	a := New(Config{Repository: testRepo, Branch: testBranch, Path: "apps/web"}, c, mapper, &MemoryStore{})
+	a := New(Config{Repository: testRepo, Branch: testBranch, Path: "apps/web", Strategy: strategy}, c, mapper,
+		&MemoryStore{})
 
 	var out []time.Duration
 	for round := 0; round <= rounds; round++ {
@@ -217,8 +220,9 @@ func (s *speedCluster) measureDirect(t *testing.T, rounds int) []time.Duration {
 		values.await(t, value, 75)
 		took := time.Since(start)
 		require.Equal(t, 75, writes)
-		t.Logf("direct round %d: answered %s, seen %s, %d requests (%s)", round, answered.Round(time.Millisecond),
-			took.Round(time.Millisecond), requests.Load()-before, delta(server, s.configMapRequests(t)))
+		t.Logf("%s round %d: answered %s, seen %s, %d requests (%s)", strategy, round,
+			answered.Round(time.Millisecond), took.Round(time.Millisecond), requests.Load()-before,
+			delta(server, s.configMapRequests(t)))
 		if round > 0 { // round 0 creates
 			out = append(out, took)
 		}

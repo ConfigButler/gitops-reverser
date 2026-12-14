@@ -83,7 +83,10 @@ const (
 type Action string
 
 const (
-	ActionCreate    Action = "create"
+	ActionCreate Action = "create"
+	// ActionApply is an object applied with no dry run first: the write's answer says whether it
+	// changed anything.
+	ActionApply     Action = "apply"
 	ActionUpdate    Action = "update"
 	ActionUnchanged Action = "unchanged"
 	ActionPrune     Action = "prune"

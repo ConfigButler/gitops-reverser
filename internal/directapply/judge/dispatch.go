@@ -88,7 +88,7 @@ func (d *Dispatcher) Apply(ctx context.Context, req protocol.Request, objects []
 		return Outcome{}, err
 	}
 	out := Outcome{Phase: end.Phase, Reason: end.Reason}
-	out.Undecided = d.settle(ctx)
+	out.Undecided = d.settle(ctx, req)
 	return out, nil
 }
 
@@ -109,20 +109,20 @@ func (d *Dispatcher) recover(ctx context.Context, req protocol.Request) (Outcome
 				{Event: protocol.EventEnd, Phase: protocol.PhaseFailed},
 			}})
 			out.Phase, out.Reason = protocol.PhaseFailed, "the applier has no record of the request"
-			out.Undecided = d.settle(ctx)
+			out.Undecided = d.settle(ctx, req)
 			return out, nil
 		case desc.Operation.Phase != protocol.PhaseRunning:
 			run, rerr := d.run(ctx, req.ID)
 			if rerr == nil {
 				d.Judge.Record(run)
 				out.Phase, out.Reason = run.Operation.Phase, run.Operation.Reason
-				out.Undecided = d.settle(ctx)
+				out.Undecided = d.settle(ctx, req)
 				return out, nil
 			}
 		}
 		if time.Now().After(deadline) {
 			out.Reason = "the applier did not answer after its report broke off"
-			out.Undecided = d.settle(ctx)
+			out.Undecided = d.settle(ctx, req)
 			return out, nil
 		}
 		select {
@@ -134,8 +134,12 @@ func (d *Dispatcher) recover(ctx context.Context, req protocol.Request) (Outcome
 }
 
 // settle reads each object whose write is lost or whose report broke off, and lets the judge
-// decide it once the watch has delivered what was read. It returns the objects it could not read.
-func (d *Dispatcher) settle(ctx context.Context) []protocol.ObjectRef {
+// decide it once the watch has delivered what was read. An object with no expected values gets them
+// from a plan of the same commit first. It returns the objects it could not decide.
+func (d *Dispatcher) settle(ctx context.Context, req protocol.Request) []protocol.ObjectRef {
+	if len(d.Judge.NeedExpect()) > 0 {
+		d.expect(ctx, req)
+	}
 	var undecided []protocol.ObjectRef
 	for _, ref := range d.Judge.Unknown() {
 		gv, err := schema.ParseGroupVersion(ref.APIVersion)
@@ -155,7 +159,37 @@ func (d *Dispatcher) settle(ctx context.Context) []protocol.ObjectRef {
 			undecided = append(undecided, ref)
 		}
 	}
-	return undecided
+	return append(undecided, d.Judge.NeedExpect()...)
+}
+
+// expect asks the applier to plan the same commit, and gives the judge the expected values of each
+// object it plans. A plan writes nothing, and its dry runs leave, for every field the folder sets,
+// the values a forced apply of the commit leaves, whatever landed since.
+func (d *Dispatcher) expect(ctx context.Context, req protocol.Request) {
+	plan := req
+	plan.ID, plan.Mode = req.ID+"-expect", protocol.ModePlan
+	body, err := json.Marshal(plan)
+	if err != nil {
+		return
+	}
+	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(d.URL, "/")+"/apply",
+		bytes.NewReader(body))
+	if err != nil {
+		return
+	}
+	resp, err := d.http().Do(hreq)
+	if err != nil {
+		return
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return
+	}
+	_ = protocol.ReadEvents(resp.Body, func(ev protocol.Event) {
+		if ev.Event == protocol.EventPlan && ev.Object != nil && len(ev.Expect) > 0 {
+			d.Judge.Expect(*ev.Object, ev.Expect)
+		}
+	})
 }
 
 func (d *Dispatcher) describe(ctx context.Context) (protocol.Describe, error) {

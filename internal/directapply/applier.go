@@ -43,6 +43,8 @@ type Config struct {
 	// Concurrency is how many dry runs of a stage run at once; writes are sent one at a time.
 	// Defaults to 4, kustomize-controller's --concurrent-ssa.
 	Concurrency int
+	// Strategy is how a folder is sent. Defaults to StrategyStaged.
+	Strategy Strategy
 }
 
 var (
@@ -341,11 +343,16 @@ func (r *run) apply(ctx context.Context, rec *recorder, objects []*unstructured.
 		return protocol.Event{}, err
 	}
 
-	rm := ssa.NewResourceManager(rec, r.poller, ssa.Owner{Field: r.cfg.FieldManager, Group: "configbutler.ai"})
-	rm.SetConcurrency(r.cfg.Concurrency)
-	_, applyErr := rm.ApplyAllStaged(ctx, objects, ssa.ApplyOptions{
-		WaitInterval: waitInterval, WaitTimeout: r.cfg.WaitTimeout,
-	})
+	var applyErr error
+	if r.cfg.Strategy == StrategyLean {
+		applyErr = r.applyLean(ctx, rec, objects)
+	} else {
+		rm := ssa.NewResourceManager(rec, r.poller, ssa.Owner{Field: r.cfg.FieldManager, Group: "configbutler.ai"})
+		rm.SetConcurrency(r.cfg.Concurrency)
+		_, applyErr = rm.ApplyAllStaged(ctx, objects, ssa.ApplyOptions{
+			WaitInterval: waitInterval, WaitTimeout: r.cfg.WaitTimeout,
+		})
+	}
 	if err := r.stage("applied"); err != nil {
 		return protocol.Event{}, err
 	}

@@ -92,7 +92,11 @@ type pending struct {
 	lost bool
 	// broken: the report broke off before the object's write or the end. The run's record decides
 	// it if it can be had; otherwise the content rule, as for a lost answer.
-	broken   bool
+	broken bool
+	// settled: the dispatcher read the object after the attempt, at settleAt ("" when absent). The
+	// content rule decides once the watch has delivered that version and the expected values are
+	// known.
+	settled  bool
 	settleAt string
 	held     []held
 }
@@ -194,6 +198,10 @@ func (j *Judge) lostAnswer(ev protocol.Event) {
 	// The version the lost write was sent at: after a conflict it is later than the plan's.
 	p.readVersion = ev.ReadVersion
 	p.lost = true
+	if len(p.expect) == 0 {
+		// A run with no dry run before its writes expects the values of one made after the loss.
+		p.expect = ev.Expect
+	}
 }
 
 // Broken marks the report as broken off. Every object still held stays held: lines in flight
@@ -253,11 +261,40 @@ func (j *Judge) Unknown() []protocol.ObjectRef {
 	defer j.mu.Unlock()
 	var out []protocol.ObjectRef
 	for _, p := range j.attempt {
-		if (p.lost || p.broken) && p.settleAt == "" {
+		if (p.lost || p.broken) && !p.settled {
 			out = append(out, p.ref)
 		}
 	}
 	return out
+}
+
+// NeedExpect lists the unknown objects with no expected values: a run that sends no dry run before
+// its writes, whose report broke off. The dispatcher gets them with a plan of the same commit, and
+// passes each to Expect. Until then they stay held.
+func (j *Judge) NeedExpect() []protocol.ObjectRef {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	var out []protocol.ObjectRef
+	for _, p := range j.attempt {
+		if (p.lost || p.broken) && len(p.expect) == 0 {
+			out = append(out, p.ref)
+		}
+	}
+	return out
+}
+
+// Expect gives an unknown object the values a write of the applier's leaves, from a plan of the
+// same commit.
+func (j *Judge) Expect(ref protocol.ObjectRef, expect map[string]string) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	k := keyOfRef(ref)
+	p, ok := j.attempt[k]
+	if !ok || (!p.lost && !p.broken) || len(p.expect) > 0 {
+		return
+	}
+	p.expect = expect
+	j.tryDecide(k, p)
 }
 
 // Holding reports whether any object is still held.
@@ -278,16 +315,23 @@ func (j *Judge) Settle(ref protocol.ObjectRef, liveVersion string) {
 	if !ok || (!p.lost && !p.broken) {
 		return
 	}
-	if liveVersion == "" || liveVersion == p.readVersion {
-		// Nothing landed after the version read: every held version came before it, or is a
-		// deletion, and none is the applier's write.
-		p.settleAt = liveVersion
+	p.settled, p.settleAt = true, liveVersion
+	j.tryDecide(k, p)
+}
+
+// tryDecide decides an unknown object by content once it is settled, its expected values are known,
+// and the watch has delivered the version read. Nothing landed after the version read when the
+// object is still at it, or absent: then no held version is the applier's write.
+func (j *Judge) tryDecide(k objectKey, p *pending) {
+	if !p.settled || len(p.expect) == 0 {
+		return
+	}
+	if p.settleAt == "" || p.settleAt == p.readVersion {
 		j.decideByContent(k, p)
 		return
 	}
-	p.settleAt = liveVersion
 	for _, h := range p.held {
-		if h.obj.GetResourceVersion() == liveVersion {
+		if h.obj.GetResourceVersion() == p.settleAt {
 			j.decideByContent(k, p)
 			return
 		}
@@ -304,8 +348,8 @@ func (j *Judge) Observe(t watch.EventType, obj *unstructured.Unstructured) {
 
 	if p, ok := j.attempt[k]; ok {
 		p.held = append(p.held, held{obj: obj.DeepCopy(), deleted: deleted})
-		if (p.lost || p.broken) && p.settleAt != "" && version == p.settleAt {
-			j.decideByContent(k, p)
+		if (p.lost || p.broken) && p.settled && version == p.settleAt {
+			j.tryDecide(k, p)
 		}
 		return
 	}
@@ -371,7 +415,7 @@ func (j *Judge) decideByContent(k objectKey, p *pending) {
 			v.Author, v.Rule = AuthorApplier, RulePruned
 		case found:
 			v.Author, v.Rule = AuthorEdit, RuleContentLater
-		case !h.deleted && len(p.expect) > 0 && protocol.Matches(h.obj, p.expect):
+		case !h.deleted && protocol.Matches(h.obj, p.expect):
 			found = true
 			v.Author, v.Rule = AuthorApplier, RuleContentMatch
 		default:

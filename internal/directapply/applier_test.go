@@ -28,21 +28,39 @@ const (
 // fixture is one applier for one folder, applying into its own namespace of the shared control
 // plane, with the events of every run kept.
 type fixture struct {
-	t       *testing.T
-	env     *apiServer
-	ns      string
-	store   *MemoryStore
-	applier *Applier
-	config  *rest.Config
-	runs    int
+	t        *testing.T
+	strategy Strategy
+	env      *apiServer
+	ns       string
+	store    *MemoryStore
+	applier  *Applier
+	config   *rest.Config
+	runs     int
 }
 
 func newFixture(t *testing.T, ns string, prune bool) *fixture {
 	t.Helper()
+	return newFixtureWith(t, StrategyStaged, ns, prune)
+}
+
+// newFixtureWith is a fixture whose applier sends folders by strategy.
+func newFixtureWith(t *testing.T, strategy Strategy, ns string, prune bool) *fixture {
+	t.Helper()
 	env := startAPIServer(t)
-	f := &fixture{t: t, env: env, ns: env.namespace(t, ns), store: &MemoryStore{}, config: rest.CopyConfig(env.config)}
+	f := &fixture{
+		t: t, strategy: strategy, env: env, ns: env.namespace(t, ns+"-"+string(strategy)), store: &MemoryStore{},
+		config: rest.CopyConfig(env.config),
+	}
 	f.restart(prune)
 	return f
+}
+
+// eachStrategy runs a scenario once per way of sending a folder: each must hold for both.
+func eachStrategy(t *testing.T, scenario func(t *testing.T, strategy Strategy)) {
+	t.Helper()
+	for _, strategy := range []Strategy{StrategyStaged, StrategyLean} {
+		t.Run(string(strategy), func(t *testing.T) { scenario(t, strategy) })
+	}
 }
 
 // restart makes a new Applier over the same stored state, the way a restarted process starts, and
@@ -56,7 +74,7 @@ func (f *fixture) restart(prune bool) {
 	c, err := client.New(f.config, client.Options{HTTPClient: hc, Mapper: mapper})
 	require.NoError(f.t, err)
 	f.applier = New(Config{Repository: testRepo, Branch: testBranch, Path: "apps/web", Prune: prune,
-		WaitTimeout: 20 * time.Second}, c, mapper, f.store)
+		WaitTimeout: 20 * time.Second, Strategy: f.strategy}, c, mapper, f.store)
 	require.NoError(f.t, f.applier.Start(context.Background()))
 }
 
