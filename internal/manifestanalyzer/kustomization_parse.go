@@ -71,11 +71,9 @@ func supportedKustomizationFields() map[string]struct{} {
 const featureUnparseable = "unparseable"
 
 // featureRemoteBase is reported for a resources/bases entry that is not a local
-// path. It is the one piece of kustomize semantics we must keep owning: kustomize
-// resolves a remote base by shelling out to `git fetch`, and it does so under
-// LoadRestrictionsRootOnly and under an in-memory filesystem alike (both measured).
-// Detecting it ourselves, before any build is invoked, is what keeps "we never
-// fetch a remote base" true.
+// path: context the folder renders from that is not in the repository, so the
+// folder is refused by that name. The build itself never fetches it: fetchGuard
+// refuses every build that would reach the network, whichever field names the URL.
 const featureRemoteBase = "remote-base"
 
 const (
