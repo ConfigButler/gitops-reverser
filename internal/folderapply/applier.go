@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package folderapply is the spike of GitOps Reverser's own applier
-// (docs/future/folder-apply-plan.md, step 2): it applies one folder at one commit when asked,
-// with fluxcd/pkg/ssa through a recording client, and reports what it will do and what each write
-// made. It imports the render and the protocol, and nothing of the operator.
+// Package folderapply is GitOps Reverser's own applier (docs/future/folder-apply-plan.md): it applies one
+// folder at one commit when asked, in the order and stages of fluxcd/pkg/ssa, and reports what it will do
+// and what each write made. It imports the render and the protocol, and nothing of the operator.
 package folderapply
 
 import (
@@ -15,7 +14,6 @@ import (
 	"time"
 
 	"github.com/fluxcd/cli-utils/pkg/kstatus/polling"
-	"github.com/fluxcd/pkg/ssa"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -27,7 +25,7 @@ import (
 // DefaultFieldManager is the field manager every write of the applier carries.
 const DefaultFieldManager = "folder-apply"
 
-// Config is what a FolderApplier's spec will say: what it applies, and how.
+// Config is what a FolderApplier's spec says: what it applies, and how.
 type Config struct {
 	Repository string
 	Branch     string
@@ -44,12 +42,9 @@ type Config struct {
 	Timeout time.Duration
 	// WaitTimeout bounds the wait for CRDs and Namespaces between stages. Defaults to a minute.
 	WaitTimeout time.Duration
-	// Concurrency is how many requests of a stage run at once: dry runs when staged (whose writes
-	// are sent one at a time), writes when lean. Defaults to 4, kustomize-controller's
-	// --concurrent-ssa.
+	// Concurrency is how many writes of a stage are sent at once. Defaults to 4, as
+	// kustomize-controller's --concurrent-ssa does.
 	Concurrency int
-	// Strategy is how a folder is sent. Defaults to StrategyStaged.
-	Strategy Strategy
 }
 
 var (
@@ -100,7 +95,7 @@ const (
 	defaultConcurrency = 4
 	// endSaveTimeout bounds storing a run's end, which the run's own timeout does not.
 	endSaveTimeout = 30 * time.Second
-	// waitInterval is how often a staged apply polls for its CRDs and Namespaces to be ready.
+	// waitInterval is how often an apply polls for its CRDs and Namespaces to be ready.
 	waitInterval = 500 * time.Millisecond
 )
 
@@ -416,7 +411,7 @@ func (r *run) do(ctx context.Context) (protocol.Event, error) {
 	}
 	recovering := r.mode == protocol.ModeRecover ||
 		(r.mode == protocol.ModePlan && r.req.PlanOf == protocol.ModeRecover)
-	rec := newRecorder(r.client, r.send, !recovering, r.req.ExpectKey)
+	rec := newRecorder(r.client, r.cfg.FieldManager, r.send, !recovering, r.req.ExpectKey)
 	rec.owner, rec.takeOver = r.cfg.Owner, r.req.TakeOver
 	rec.beforeWrite = func() error { return r.storePlan(ctx) }
 	rec.afterAnswer = func(obj *unstructured.Unstructured) error {
@@ -434,13 +429,7 @@ func (r *run) do(ctx context.Context) (protocol.Event, error) {
 // plan dry-runs every object and every prune, and writes nothing.
 func (r *run) plan(ctx context.Context, rec *recorder, objects []*unstructured.Unstructured) (protocol.Event, error) {
 	for _, obj := range objects {
-		live := &unstructured.Unstructured{}
-		live.SetGroupVersionKind(obj.GroupVersionKind())
-		_ = rec.Get(ctx, client.ObjectKeyFromObject(obj), live)
-		dry := obj.DeepCopy()
-		//nolint:staticcheck // ssa applies through Patch with client.Apply; the recorder reads answers there
-		if err := rec.Patch(ctx, dry, client.Apply, client.DryRunAll, client.ForceOwnership,
-			client.FieldOwner(r.cfg.FieldManager)); err != nil {
+		if err := rec.plan(ctx, obj); err != nil {
 			return r.finish(ctx, protocol.PhaseFailed, fmt.Sprintf("%s: dry run: %v", refOf(obj), err))
 		}
 	}
@@ -464,16 +453,7 @@ func (r *run) apply(ctx context.Context, rec *recorder, objects []*unstructured.
 		return protocol.Event{}, err
 	}
 
-	var applyErr error
-	if r.cfg.Strategy == StrategyLean {
-		applyErr = r.applyLean(ctx, rec, objects)
-	} else {
-		rm := ssa.NewResourceManager(rec, r.poller, ssa.Owner{Field: r.cfg.FieldManager, Group: "configbutler.ai"})
-		rm.SetConcurrency(r.cfg.Concurrency)
-		_, applyErr = rm.ApplyAllStaged(ctx, objects, ssa.ApplyOptions{
-			WaitInterval: waitInterval, WaitTimeout: r.cfg.WaitTimeout,
-		})
-	}
+	applyErr := r.applyStaged(ctx, rec, objects)
 	if err := r.stage("applied"); err != nil {
 		return protocol.Event{}, err
 	}

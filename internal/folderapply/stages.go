@@ -20,25 +20,15 @@ import (
 	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
 )
 
-// Strategy is how the applier sends a folder.
-type Strategy string
-
-const (
-	// StrategyStaged applies as kustomize-controller does, with fluxcd/pkg/ssa: per object a read,
-	// a dry run and, when the dry run shows drift, a write. Three requests for a changed object.
-	StrategyStaged Strategy = "staged"
-	// StrategyLean reads the metadata of each kind of each namespace with one list (a get when the
-	// stage holds one object of it), and sends every object's write at the version read, with no dry
-	// run: an apply that changes nothing makes no version, so skipping unchanged objects buys
-	// nothing. One request per object, and one per kind and namespace. The plan events carry no
-	// expected values, and the write events no changed paths; a write whose answer is lost is
-	// dry-run after the fact for its expected values.
-	StrategyLean Strategy = "lean"
-)
-
-// applyLean applies objects in ssa's order and stages: Namespaces, CRDs and ClusterRoles first and
+// applyStaged applies objects in ssa's order and stages: Namespaces, CRDs and ClusterRoles first and
 // waited for, then classes, then the rest.
-func (r *run) applyLean(ctx context.Context, rec *recorder, objects []*unstructured.Unstructured) error {
+//
+// Each stage reads the metadata of each kind of each namespace with one list (a get when the stage
+// holds one object of it), and sends every object's write at the version read, with no dry run: an
+// apply that changes nothing makes no version, so skipping unchanged objects buys nothing. That is one
+// request per object, and one per kind and namespace. So the plan events carry no expected values, and
+// a write whose answer is lost is dry-run after the fact for them.
+func (r *run) applyStaged(ctx context.Context, rec *recorder, objects []*unstructured.Unstructured) error {
 	sort.Sort(ssa.SortableUnstructureds(objects))
 	var defs, classes, rest []*unstructured.Unstructured
 	for _, o := range objects {
@@ -83,7 +73,7 @@ func (r *run) applyStage(ctx context.Context, rec *recorder, stage []*unstructur
 	}
 	for _, obj := range stage {
 		utils.RemoveCABundleFromCRD(obj)
-		r.send(rec.leanPlan(obj))
+		r.send(rec.planApply(obj))
 	}
 	// One store of the plan, before any write of the stage: the writes then run side by side.
 	if err := r.storePlan(ctx); err != nil {
@@ -117,10 +107,7 @@ func (r *run) writeAll(ctx context.Context, rec *recorder, stage []*unstructured
 				<-slots
 				wg.Done()
 			}()
-			applied := obj.DeepCopy()
-			opts := []client.PatchOption{client.FieldOwner(r.cfg.FieldManager), client.ForceOwnership}
-			//nolint:staticcheck // the recorder reads answers from Patch, as ssa sends them
-			if err := rec.Patch(ctx, applied, client.Apply, opts...); err != nil {
+			if err := rec.write(ctx, obj); err != nil {
 				mu.Lock()
 				if first == nil {
 					first = fmt.Errorf("%s apply failed: %w", refOf(obj), err)
@@ -166,7 +153,7 @@ func (r *recorder) listFor(ctx context.Context, stage []*unstructured.Unstructur
 		if sc.namespace != "" {
 			opts = append(opts, client.InNamespace(sc.namespace))
 		}
-		if err := r.Client.List(ctx, list, opts...); err != nil {
+		if err := r.client.List(ctx, list, opts...); err != nil {
 			return fmt.Errorf("list %s in %q: %w", sc.gvk.Kind, sc.namespace, err)
 		}
 		for i := range list.Items {
@@ -184,7 +171,7 @@ func (r *recorder) listFor(ctx context.Context, stage []*unstructured.Unstructur
 func (r *recorder) readMetadata(ctx context.Context, obj *unstructured.Unstructured) error {
 	m := &metav1.PartialObjectMetadata{}
 	m.SetGroupVersionKind(obj.GroupVersionKind())
-	err := r.Client.Get(ctx, client.ObjectKeyFromObject(obj), m)
+	err := r.client.Get(ctx, client.ObjectKeyFromObject(obj), m)
 	switch {
 	case apierrors.IsNotFound(err):
 		return nil
@@ -198,12 +185,16 @@ func (r *recorder) readMetadata(ctx context.Context, obj *unstructured.Unstructu
 	return nil
 }
 
-// leanPlan is the plan event of an object about to be applied without a dry run: what the list read,
-// and no expected values.
-func (r *recorder) leanPlan(obj *unstructured.Unstructured) protocol.Event {
+// planApply is the plan event of an object about to be applied.
+func (r *recorder) planApply(obj *unstructured.Unstructured) protocol.Event {
 	s := r.state(keyOf(obj))
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return planned(obj, s)
+}
+
+// planned is the plan event of a write of obj sent as s was last read. Call with the recorder's lock held.
+func planned(obj *unstructured.Unstructured, s *objectState) protocol.Event {
 	ev := protocol.Event{
 		Event: protocol.EventPlan, Object: refOf(obj), UID: s.uid, ReadVersion: s.readVersion,
 		Action: protocol.ActionApply,

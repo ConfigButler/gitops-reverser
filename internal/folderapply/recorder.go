@@ -12,32 +12,26 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 
 	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
 )
 
-// recorder is the client fluxcd/pkg/ssa applies through. ssa applies a deep copy of each object and
-// hands back only an action per object, so the API server's answers are taken here, one layer down:
+// recorder sends every request of a run about the folder's objects, and reports it:
 //
-//   - every Get remembers the version read, so the next write can be sent at it;
-//   - every dry run sends a plan event, with the values the write is expected to leave;
+//   - every read remembers the version read, so the next write can be sent at it;
+//   - every dry run sends a plan event, with the values a write is expected to leave;
 //   - every write carries the version read as a precondition, and its answer becomes a write event.
 //
 // A write that lands is then the first version after the one read, and its (uid, resourceVersion)
 // is exactly the applier's. A write whose answer is lost is resolved by reading again, and becomes
 // an unknown event when that cannot tell.
-//
-// Create, Update, Delete and Apply are refused: ssa uses none of them for the options the applier
-// sets, and a write that went around the recorder could not be told from an edit. Writes to a
-// subresource go through SubResource, which ssa does not use either; it is not wrapped.
 type recorder struct {
-	client.Client
-
-	emit func(protocol.Event)
+	client client.Client
+	// manager is the field manager every write carries.
+	manager string
+	emit    func(protocol.Event)
 	// force sends every write with ForceOwnership. False in recover mode: a field another manager
 	// owns is then a conflict, and the write drops it instead of overwriting the edit.
 	force bool
@@ -49,17 +43,15 @@ type recorder struct {
 	// (protocol.OwnerAnnotation).
 	owner    string
 	takeOver bool
-	// beforeWrite runs before every write: the run stores the plan announced so far there, so no
-	// write lands that the stored plan does not announce.
+	// beforeWrite runs before a write is sent again changed: the run stores the plan announced so far
+	// there, so no write lands that the stored plan does not announce.
 	beforeWrite func() error
-	// answered runs after a write of obj is answered and before its event is sent: a crash injected
+	// afterAnswer runs after a write of obj is answered and before its event is sent: a crash injected
 	// there lands the write and loses its answer, as a process dying at that moment does.
 	afterAnswer func(obj *unstructured.Unstructured) error
 
 	mu      sync.Mutex
 	objects map[objectKey]*objectState
-	// dropped lists, per object, the fields a recover-mode write left to another manager.
-	dropped map[objectKey][]string
 }
 
 type objectKey struct {
@@ -85,16 +77,12 @@ type objectState struct {
 	readVersion string
 	// uid is the object's uid as last read or answered; empty while it does not exist.
 	uid string
-	// live is the object as last read, for the plan's changed paths. Nil when only its metadata
-	// was read: a lean read lists metadata alone.
+	// live is the object as last read. Nil when only its metadata was read, as before an apply.
 	live *unstructured.Unstructured
 	// owner is the FolderApplier the object named as applying it when last read; empty for none.
 	owner string
 	// terminating says the object was last read with a deletionTimestamp.
 	terminating bool
-	// dryRun says the object's plan came from a dry run, and carries expected values: a write sent
-	// again is dry-run again, so its plan describes it.
-	dryRun bool
 }
 
 // see records a read or an answer of the whole object. Call with the recorder's lock held.
@@ -119,10 +107,10 @@ func (s *objectState) absent() {
 // writeRetries bounds how often one write is sent again.
 const writeRetries = 3
 
-func newRecorder(inner client.Client, emit func(protocol.Event), force bool, key []byte) *recorder {
+func newRecorder(c client.Client, manager string, emit func(protocol.Event), force bool, key []byte) *recorder {
 	return &recorder{
-		Client: inner, emit: emit, force: force, key: key, retries: writeRetries,
-		objects: map[objectKey]*objectState{}, dropped: map[objectKey][]string{},
+		client: c, manager: manager, emit: emit, force: force, key: key, retries: writeRetries,
+		objects: map[objectKey]*objectState{},
 	}
 }
 
@@ -137,76 +125,43 @@ func (r *recorder) state(key objectKey) *objectState {
 	return s
 }
 
-// Get reads through, and remembers the version read.
-func (r *recorder) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-	err := r.Client.Get(ctx, key, obj, opts...)
-	u, isUnstructured := obj.(*unstructured.Unstructured)
-	if !isUnstructured {
+// patch sends u as a server-side apply, and reads the answer into it.
+func (r *recorder) patch(ctx context.Context, u *unstructured.Unstructured, force, dryRun bool) error {
+	opts := []client.PatchOption{client.FieldOwner(r.manager)}
+	if force {
+		opts = append(opts, client.ForceOwnership)
+	}
+	if dryRun {
+		opts = append(opts, client.DryRunAll)
+	}
+	//nolint:staticcheck // client.Client.Apply takes typed apply configurations, and the folder holds any kind
+	return r.client.Patch(ctx, u, client.Apply, opts...)
+}
+
+// plan dry-runs u as the mode's writes are sent, and reports what the write would change and leave.
+func (r *recorder) plan(ctx context.Context, u *unstructured.Unstructured) error {
+	s := r.state(keyOf(u))
+	if err := r.reread(ctx, u, s); err != nil {
 		return err
 	}
-	switch {
-	case err == nil:
-		s := r.state(keyOf(u))
-		r.mu.Lock()
-		s.see(u.DeepCopy())
-		r.mu.Unlock()
-	case apierrors.IsNotFound(err):
-		s := r.state(objectKey{
-			group: u.GroupVersionKind().Group, kind: u.GetKind(), namespace: key.Namespace, name: key.Name,
-		})
-		r.mu.Lock()
-		s.absent()
-		r.mu.Unlock()
-	}
-	return err
-}
-
-// Patch sends a dry run through and reports its plan, or sends a write at the version read and
-// reports its answer.
-func (r *recorder) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
-	po := &client.PatchOptions{}
-	po.ApplyOptions(opts)
-	u, isUnstructured := obj.(*unstructured.Unstructured)
-	if !isUnstructured {
-		return fmt.Errorf("folder-apply: patch of a typed object %T is not recorded", obj)
-	}
-	if len(po.DryRun) > 0 {
-		return r.dryRun(ctx, u, patch, opts)
-	}
-	return r.write(ctx, u, patch, opts)
-}
-
-func (r *recorder) dryRun(ctx context.Context, u *unstructured.Unstructured, patch client.Patch,
-	opts []client.PatchOption) error {
 	if err := r.refuse(u); err != nil {
 		return err
 	}
-	if err := r.dryRunAsSent(ctx, u, patch, opts); err != nil {
+	if err := r.dryRunAsSent(ctx, u, s); err != nil {
 		return err
 	}
-	s := r.state(keyOf(u))
 	r.mu.Lock()
-	s.readVersion = u.GetResourceVersion()
-	s.uid = string(u.GetUID())
-	s.dryRun = true
 	live := s.live
 	r.mu.Unlock()
-
 	ev := protocol.Event{
-		Event: protocol.EventPlan, Object: refOf(u), UID: string(u.GetUID()),
-		ReadVersion: u.GetResourceVersion(),
-		Expect:      protocol.Expected(u, fieldManagerOf(opts), r.key),
+		Event: protocol.EventPlan, Object: refOf(u), UID: string(u.GetUID()), ReadVersion: u.GetResourceVersion(),
+		Expect: protocol.Expected(u, r.manager, r.key), Paths: changedPaths(live, u), Action: protocol.ActionUpdate,
 	}
 	switch {
 	case u.GetResourceVersion() == "":
 		ev.Action = protocol.ActionCreate
-		ev.Paths = changedPaths(nil, u)
-	default:
-		ev.Paths = changedPaths(live, u)
-		ev.Action = protocol.ActionUpdate
-		if len(ev.Paths) == 0 {
-			ev.Action = protocol.ActionUnchanged
-		}
+	case len(ev.Paths) == 0:
+		ev.Action = protocol.ActionUnchanged
 	}
 	r.emit(ev)
 	return nil
@@ -215,43 +170,28 @@ func (r *recorder) dryRun(ctx context.Context, u *unstructured.Unstructured, pat
 // dryRunAsSent sends a dry run as the write after it will be sent. In recover mode that is without
 // force, and with every field another manager owns with another value dropped, as the write drops
 // them: its expected values are then those of the fields the write sends.
-func (r *recorder) dryRunAsSent(ctx context.Context, u *unstructured.Unstructured, patch client.Patch,
-	opts []client.PatchOption) error {
-	if r.force {
-		return r.Client.Patch(ctx, u, patch, opts...)
-	}
-	opts = withoutForce(opts)
-	s := r.state(keyOf(u))
+func (r *recorder) dryRunAsSent(ctx context.Context, u *unstructured.Unstructured, s *objectState) error {
 	for attempt := 0; ; attempt++ {
 		sent := u.DeepCopy()
-		err := r.Client.Patch(ctx, sent, patch, opts...)
+		err := r.patch(ctx, sent, r.force, true)
 		if err == nil {
 			u.Object = sent.Object
 			return nil
 		}
-		if attempt >= r.retries || !isFieldConflict(err) {
+		if r.force || attempt >= r.retries || !isFieldConflict(err) {
 			return err
 		}
-		removed, rerr := r.dropConflicts(ctx, u, s, fieldManagerOf(opts))
+		removed, rerr := r.dropConflicts(ctx, u, s)
 		if rerr != nil || !removed {
 			return errors.Join(err, rerr)
 		}
 	}
 }
 
-func (r *recorder) write(ctx context.Context, u *unstructured.Unstructured, patch client.Patch,
-	opts []client.PatchOption) error {
-	if r.beforeWrite != nil {
-		if err := r.beforeWrite(); err != nil {
-			return err
-		}
-	}
+// write applies u at the version last read, and reports its answer. The run has read the object and
+// stored its plan before.
+func (r *recorder) write(ctx context.Context, u *unstructured.Unstructured) error {
 	s := r.state(keyOf(u))
-	w := &pendingWrite{sent: u, patch: patch, opts: opts}
-	if !r.force {
-		opts = withoutForce(opts)
-	}
-	apply := patch.Type() == types.ApplyPatchType || patch.Type() == types.ApplyYAMLPatchType
 	for attempt := 0; ; attempt++ {
 		// Before every send, the first and each after a read again: an object read since with a
 		// deletionTimestamp is refused, as it is before the first.
@@ -261,19 +201,18 @@ func (r *recorder) write(ctx context.Context, u *unstructured.Unstructured, patc
 		r.mu.Lock()
 		sent := s.readVersion
 		r.mu.Unlock()
-		if apply {
-			// The precondition: the API server refuses the write if anything wrote the object after
-			// the version read. A create has no version to send.
-			u.SetResourceVersion(sent)
-		}
-		err := r.Client.Patch(ctx, u, patch, opts...)
+		// The precondition: the API server refuses the write if anything wrote the object after the
+		// version read. A create has no version to send.
+		u.SetResourceVersion(sent)
+		answer := u.DeepCopy()
+		err := r.patch(ctx, answer, r.force, false)
 		if err == nil {
-			return r.answered(u, s, sent)
+			return r.answered(answer, s, sent)
 		}
 		if attempt >= r.retries {
-			return r.failed(ctx, w, u, s, sent, err)
+			return r.failed(ctx, u, s, sent, err)
 		}
-		if again, err := r.again(ctx, w, u, s, sent, apply, err); !again {
+		if again, err := r.again(ctx, u, s, sent, err); !again {
 			return err
 		}
 	}
@@ -282,24 +221,28 @@ func (r *recorder) write(ctx context.Context, u *unstructured.Unstructured, patc
 // again decides what follows a failed write: true to send it again, or false with the error that
 // ends it. A write sent again changed, at a version read since or with fields dropped since, is
 // planned again first.
-func (r *recorder) again(ctx context.Context, w *pendingWrite, u *unstructured.Unstructured, s *objectState,
-	sent string, apply bool, err error) (bool, error) {
+func (r *recorder) again(ctx context.Context, u *unstructured.Unstructured, s *objectState, sent string,
+	err error) (bool, error) {
 	switch {
-	case apply && !r.force && isFieldConflict(err):
+	case !r.force && isFieldConflict(err):
 		// Recover mode: a field another manager owns was edited after the last apply. Leave it to
 		// that edit, and apply the rest.
-		return r.sendWithoutConflicts(ctx, w, u, s, err)
-	case apply && sent != "" && apierrors.IsConflict(err):
+		removed, rerr := r.dropConflicts(ctx, u, s)
+		if rerr != nil || !removed {
+			return false, errors.Join(err, rerr)
+		}
+		return r.replan(u, s)
+	case sent != "" && apierrors.IsConflict(err):
 		// Written after the version read: read again, and send at the new version. The version in
 		// between is not the applier's.
 		if rerr := r.reread(ctx, u, s); rerr != nil {
 			return false, errors.Join(err, rerr)
 		}
-		return r.sendChanged(ctx, w, u, s)
+		return r.replan(u, s)
 	case isAmbiguous(err):
 		landed, rerr := r.landed(ctx, u, s, sent)
 		if rerr != nil || landed {
-			return false, r.unknown(ctx, w, sent, err)
+			return false, r.unknown(ctx, u, sent, err)
 		}
 		// It did not land: send it again, as it was planned.
 		return true, nil
@@ -308,94 +251,22 @@ func (r *recorder) again(ctx context.Context, w *pendingWrite, u *unstructured.U
 	}
 }
 
-// sendWithoutConflicts drops the fields a recover-mode write conflicted on, and sends it again:
-// true to send it, or false with the error that ends it when there is nothing to drop.
-func (r *recorder) sendWithoutConflicts(ctx context.Context, w *pendingWrite, u *unstructured.Unstructured,
-	s *objectState, conflict error) (bool, error) {
-	removed, err := r.dropConflicts(ctx, u, s, fieldManagerOf(w.opts))
-	if err != nil || !removed {
-		return false, errors.Join(conflict, err)
-	}
-	return r.sendChanged(ctx, w, u, s)
-}
-
-// sendChanged plans a write again before it is sent changed: true to send it.
-func (r *recorder) sendChanged(ctx context.Context, w *pendingWrite, u *unstructured.Unstructured,
-	s *objectState) (bool, error) {
-	if err := r.replan(ctx, w, u, s); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-// replan announces a write about to be sent again, changed, and stores the plan before it is sent.
-// The stored plan must describe the write that lands: after a crash between its landing and its
-// answer, the operator judges the object from the version the plan says it was sent at, and the
-// values it says it leaves. A plan that still named the first version read would make the edit in
-// between the applier's, and the write an edit.
-//
-// A run that dry-runs its writes dry-runs this one again, as it will be sent: in recover mode,
-// without force and with every field another manager owns dropped, as the write drops them. A
-// lean run announces the new version and no values, as its first plan did.
-func (r *recorder) replan(ctx context.Context, w *pendingWrite, u *unstructured.Unstructured, s *objectState) error {
+// replan announces a write about to be sent again, changed, and stores the plan before it is sent:
+// true to send it. The stored plan must describe the write that lands: after a crash between its
+// landing and its answer, the operator judges the object from the version the plan says it was sent
+// at. A plan that still named the first version read would make the edit in between the applier's,
+// and the write an edit.
+func (r *recorder) replan(u *unstructured.Unstructured, s *objectState) (bool, error) {
 	r.mu.Lock()
-	dryRun := s.dryRun
+	ev := planned(u, s)
 	r.mu.Unlock()
-	var expect map[string]string
-	var paths []string
-	if dryRun {
-		dry, err := r.dryRunWrite(ctx, w, u, s)
-		if err != nil {
-			return fmt.Errorf("%s: dry run before sending again: %w", refOf(u), err)
-		}
-		expect = protocol.Expected(dry, fieldManagerOf(w.opts), r.key)
-		r.mu.Lock()
-		paths = changedPaths(s.live, dry)
-		r.mu.Unlock()
-	}
-	r.mu.Lock()
-	ev := protocol.Event{
-		Event: protocol.EventPlan, Object: refOf(u), UID: s.uid, ReadVersion: s.readVersion,
-		Action: protocol.ActionApply, Paths: paths, Expect: expect,
-	}
-	r.mu.Unlock()
-	switch {
-	case ev.ReadVersion == "":
-		ev.Action = protocol.ActionCreate
-	case dryRun:
-		ev.Action = protocol.ActionUpdate
-	}
 	r.emit(ev)
 	if r.beforeWrite != nil {
-		return r.beforeWrite()
-	}
-	return nil
-}
-
-// dryRunWrite dry-runs u as the write sends it, and returns the answer. In recover mode a field
-// another manager owns with another value is dropped from u, as the write would drop it on its
-// conflict.
-func (r *recorder) dryRunWrite(ctx context.Context, w *pendingWrite, u *unstructured.Unstructured,
-	s *objectState) (*unstructured.Unstructured, error) {
-	opts := append(append([]client.PatchOption(nil), w.opts...), client.DryRunAll)
-	if !r.force {
-		opts = withoutForce(opts)
-	}
-	for attempt := 0; ; attempt++ {
-		dry := u.DeepCopy()
-		dry.SetResourceVersion("")
-		err := r.Client.Patch(ctx, dry, w.patch, opts...)
-		if err == nil {
-			return dry, nil
-		}
-		if r.force || attempt >= r.retries || !isFieldConflict(err) {
-			return nil, err
-		}
-		removed, rerr := r.dropConflicts(ctx, u, s, fieldManagerOf(opts))
-		if rerr != nil || !removed {
-			return nil, errors.Join(err, rerr)
+		if err := r.beforeWrite(); err != nil {
+			return false, err
 		}
 	}
+	return true, nil
 }
 
 // errTerminating refuses a write to an object that is being deleted: the API server takes it, and
@@ -444,63 +315,48 @@ func (r *recorder) answered(u *unstructured.Unstructured, s *objectState, sent s
 		}
 	}
 	r.mu.Lock()
-	before := s.live
-	s.see(u.DeepCopy())
+	s.see(u)
+	s.live = nil // a folder's answers are not kept
 	r.mu.Unlock()
 	if u.GetResourceVersion() == sent {
 		return nil
 	}
-	ev := protocol.Event{
+	r.emit(protocol.Event{
 		Event: protocol.EventWrite, Object: refOf(u), UID: string(u.GetUID()),
 		ReadVersion: sent, Version: u.GetResourceVersion(),
-	}
-	if before != nil || sent == "" {
-		// A lean read has the metadata alone: what the write changed is not known.
-		ev.Paths = changedPaths(before, u)
-	}
-	r.emit(ev)
+	})
 	return nil
 }
 
 // failed ends a write that ran out of retries. A refusal stored nothing, so the object is known;
 // an ambiguous failure may have stored the write, so it is unknown.
-func (r *recorder) failed(ctx context.Context, w *pendingWrite, u *unstructured.Unstructured, s *objectState,
-	sent string, err error) error {
+func (r *recorder) failed(ctx context.Context, u *unstructured.Unstructured, s *objectState, sent string,
+	err error) error {
 	if !isAmbiguous(err) {
 		return err
 	}
 	landed, rerr := r.landed(ctx, u, s, sent)
 	if rerr != nil || landed {
-		return r.unknown(ctx, w, sent, err)
+		return r.unknown(ctx, u, sent, err)
 	}
 	return err
 }
 
-// pendingWrite is a write as it is sent, kept to dry-run it again if its answer is lost. sent is the
-// object the write sends: in recover mode, the fields another manager owns are dropped from it.
-type pendingWrite struct {
-	sent  *unstructured.Unstructured
-	patch client.Patch
-	opts  []client.PatchOption
-}
-
-// unknown reports a write whose answer is lost and that something landed in place of. It carries
-// the values the write leaves, from a dry run made now of the object exactly as it was sent: a run
-// that sent no dry run before the write has no others. The object holds only the fields the write
-// sent (in recover mode, the conflicts are already dropped), so the dry run is forced, only so that
-// an edit since to one of them does not refuse it: the values are those the lost write left, unless
-// an edit since changed a list the write sets: then they include the edit's items, and the lost
-// write does not match them.
-func (r *recorder) unknown(ctx context.Context, w *pendingWrite, sent string, err error) error {
-	ev := protocol.Event{Event: protocol.EventUnknown, Object: refOf(w.sent), ReadVersion: sent, Reason: err.Error()}
-	dry := w.sent.DeepCopy()
+// unknown reports a write of u whose answer is lost and that something landed in place of. It carries
+// the values the write leaves, from a dry run made now of the object exactly as it was sent: an apply
+// sends no dry run before its writes. The object holds only the fields the write sent (in recover mode,
+// the conflicts are already dropped), so the dry run is forced, only so that an edit since to one of
+// them does not refuse it: the values are those the lost write left, unless an edit since changed a
+// list the write sets: then they include the edit's items, and the lost write does not match them.
+func (r *recorder) unknown(ctx context.Context, u *unstructured.Unstructured, sent string, err error) error {
+	ev := protocol.Event{Event: protocol.EventUnknown, Object: refOf(u), ReadVersion: sent, Reason: err.Error()}
+	dry := u.DeepCopy()
 	dry.SetResourceVersion("")
-	opts := append(append([]client.PatchOption(nil), w.opts...), client.DryRunAll, client.ForceOwnership)
-	if derr := r.Client.Patch(ctx, dry, w.patch, opts...); derr == nil {
-		ev.Expect = protocol.Expected(dry, fieldManagerOf(opts), r.key)
+	if derr := r.patch(ctx, dry, true, true); derr == nil {
+		ev.Expect = protocol.Expected(dry, r.manager, r.key)
 	}
 	r.emit(ev)
-	return fmt.Errorf("%s: write has no answer, and something wrote the object: %w", refOf(w.sent), err)
+	return fmt.Errorf("%s: write has no answer, and something wrote the object: %w", refOf(u), err)
 }
 
 // landed reads the object again after a write whose answer was lost: if it is still at the version
@@ -518,7 +374,7 @@ func (r *recorder) landed(ctx context.Context, u *unstructured.Unstructured, s *
 func (r *recorder) reread(ctx context.Context, u *unstructured.Unstructured, s *objectState) error {
 	live := &unstructured.Unstructured{}
 	live.SetGroupVersionKind(u.GroupVersionKind())
-	err := r.Client.Get(ctx, client.ObjectKeyFromObject(u), live)
+	err := r.client.Get(ctx, client.ObjectKeyFromObject(u), live)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	switch {
@@ -537,8 +393,7 @@ func (r *recorder) reread(ctx context.Context, u *unstructured.Unstructured, s *
 // a value other than u's: the fields an apply without force conflicts on. Field paths name list
 // items by key, so an edit inside an item (a container's image) is dropped and nothing else of the
 // item. It reports whether it removed any.
-func (r *recorder) dropConflicts(ctx context.Context, u *unstructured.Unstructured, s *objectState,
-	manager string) (bool, error) {
+func (r *recorder) dropConflicts(ctx context.Context, u *unstructured.Unstructured, s *objectState) (bool, error) {
 	if err := r.reread(ctx, u, s); err != nil {
 		return false, err
 	}
@@ -549,7 +404,7 @@ func (r *recorder) dropConflicts(ctx context.Context, u *unstructured.Unstructur
 		return false, nil
 	}
 	removed := false
-	protocol.OthersLeaves(live, manager).Iterate(func(p fieldpath.Path) {
+	protocol.OthersLeaves(live, r.manager).Iterate(func(p fieldpath.Path) {
 		want, ours := protocol.FieldValue(u.Object, p)
 		if !ours {
 			return
@@ -560,19 +415,9 @@ func (r *recorder) dropConflicts(ctx context.Context, u *unstructured.Unstructur
 		}
 		if protocol.RemoveField(u.Object, p) {
 			removed = true
-			r.mu.Lock()
-			r.dropped[keyOf(u)] = append(r.dropped[keyOf(u)], protocol.FieldKey(p))
-			r.mu.Unlock()
 		}
 	})
 	return removed, nil
-}
-
-// fieldManagerOf is the field manager a write's options name.
-func fieldManagerOf(opts []client.PatchOption) string {
-	po := &client.PatchOptions{}
-	po.ApplyOptions(opts)
-	return po.FieldManager
 }
 
 // uidOf is the uid the recorder last saw for an object, empty if it never saw one.
@@ -583,38 +428,6 @@ func (r *recorder) uidOf(obj client.Object) string {
 		return s.uid
 	}
 	return ""
-}
-
-// Create is refused: see recorder.
-func (r *recorder) Create(context.Context, client.Object, ...client.CreateOption) error {
-	return errors.New("folder-apply: an unrecorded create")
-}
-
-// Update is refused: see recorder.
-func (r *recorder) Update(context.Context, client.Object, ...client.UpdateOption) error {
-	return errors.New("folder-apply: an unrecorded update")
-}
-
-// Apply is refused: ssa sends its applies through Patch, which the recorder reads the answers of.
-// If ssa moves to this method, every apply fails here instead of going around the recorder.
-func (r *recorder) Apply(context.Context, runtime.ApplyConfiguration, ...client.ApplyOption) error {
-	return errors.New("folder-apply: an unrecorded apply")
-}
-
-// Delete is refused: prune deletes through its own recorded path.
-func (r *recorder) Delete(context.Context, client.Object, ...client.DeleteOption) error {
-	return errors.New("folder-apply: an unrecorded delete")
-}
-
-func withoutForce(opts []client.PatchOption) []client.PatchOption {
-	out := make([]client.PatchOption, 0, len(opts))
-	for _, o := range opts {
-		if o == client.ForceOwnership {
-			continue
-		}
-		out = append(out, o)
-	}
-	return out
 }
 
 func isFieldConflict(err error) bool {

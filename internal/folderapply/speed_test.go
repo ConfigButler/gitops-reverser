@@ -32,7 +32,7 @@ import (
 	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
 )
 
-// The spike's speed question (docs/future/folder-apply-plan.md, step 2): 75 ConfigMaps, every one
+// How fast an apply is (docs/future/folder-apply-plan.md, "Speed"): 75 ConfigMaps, every one
 // changed, applied by Flux and by folder-apply on equal terms: the same client rate as
 // kustomize-controller's defaults (50 requests a second, a burst of 300), the same apply concurrency
 // (4), and the same end, every changed object seen in a watch.
@@ -62,14 +62,12 @@ func TestSpeed_SeventyFiveChangedConfigMaps_FolderApplyAgainstFlux(t *testing.T)
 	sp := newSpeedCluster(t, cfg)
 	const rounds = 5
 
-	staged := sp.measureFolderApply(t, rounds, StrategyStaged)
-	lean := sp.measureFolderApply(t, rounds, StrategyLean)
+	own := sp.measureFolderApply(t, rounds)
 	flux := sp.measureFlux(t, rounds, branch)
 
 	t.Logf("75 changed ConfigMaps, %d rounds each, every object seen in a watch:", rounds)
-	t.Logf("  folder-apply, staged: %s", summary(staged))
-	t.Logf("  folder-apply, lean:   %s", summary(lean))
-	t.Logf("  Flux:                 %s", summary(flux))
+	t.Logf("  folder-apply: %s", summary(own))
+	t.Logf("  Flux:         %s", summary(flux))
 }
 
 // speedIdle is the pause between two rounds: long enough for a client at 50 requests a second to
@@ -170,9 +168,9 @@ func speedFiles(t *testing.T, ns, value string) map[string]string {
 	}
 }
 
-func (s *speedCluster) measureFolderApply(t *testing.T, rounds int, strategy Strategy) []time.Duration {
+func (s *speedCluster) measureFolderApply(t *testing.T, rounds int) []time.Duration {
 	t.Helper()
-	ns := s.namespace(t, "speed-"+string(strategy))
+	ns := s.namespace(t, "speed-folder-apply")
 	values := s.watchValues(t, ns)
 	cfg := rest.CopyConfig(s.cfg)
 	var requests atomic.Int64
@@ -189,7 +187,7 @@ func (s *speedCluster) measureFolderApply(t *testing.T, rounds int, strategy Str
 	c, err := client.New(cfg, client.Options{HTTPClient: hc, Mapper: mapper})
 	require.NoError(t, err)
 	a := New(
-		Config{Owner: "test/web", Repository: testRepo, Branch: testBranch, Path: "apps/web", Strategy: strategy},
+		Config{Owner: "test/web", Repository: testRepo, Branch: testBranch, Path: "apps/web"},
 		c,
 		mapper,
 		&MemoryStore{},
@@ -202,9 +200,11 @@ func (s *speedCluster) measureFolderApply(t *testing.T, rounds int, strategy Str
 			// Idle, as between two real applies: a client's burst refills at its rate.
 			time.Sleep(speedIdle)
 		}
+		key, err := protocol.NewKey()
+		require.NoError(t, err)
 		req := protocol.Request{
 			Protocol: protocol.Version, ID: value, Repository: testRepo, Branch: testBranch, Commit: value,
-			Files: map[string][]byte{},
+			ExpectKey: key, Files: map[string][]byte{},
 		}
 		for p, content := range speedFiles(t, ns, value) {
 			req.Files[p] = []byte(content)
@@ -224,7 +224,7 @@ func (s *speedCluster) measureFolderApply(t *testing.T, rounds int, strategy Str
 		values.await(t, value, 75)
 		took := time.Since(start)
 		require.Equal(t, 75, writes)
-		t.Logf("%s round %d: answered %s, seen %s, %d requests (%s)", strategy, round,
+		t.Logf("folder-apply round %d: answered %s, seen %s, %d requests (%s)", round,
 			answered.Round(time.Millisecond), took.Round(time.Millisecond), requests.Load()-before,
 			delta(server, s.configMapRequests(t)))
 		if round > 0 { // round 0 creates

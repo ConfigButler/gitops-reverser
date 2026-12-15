@@ -106,7 +106,7 @@ func ConfigOf(da *v1alpha3.FolderApplier, fieldManager string, concurrency int) 
 	cfg := Config{
 		Owner:      da.Namespace + "/" + da.Name,
 		Repository: da.Spec.Repository, Branch: da.Spec.Branch, Path: da.Spec.Path, Prune: da.Spec.Prune,
-		FieldManager: fieldManager, Concurrency: concurrency, Strategy: StrategyLean,
+		FieldManager: fieldManager, Concurrency: concurrency,
 	}
 	if da.Spec.Timeout != nil {
 		cfg.Timeout = da.Spec.Timeout.Duration

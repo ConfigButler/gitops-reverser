@@ -25,7 +25,7 @@ import (
 // request to the run's end, every write answered.
 //
 // It runs at 20ms by default; FOLDERAPPLY_LATENCIES (for example "5ms,20ms,50ms") sets others.
-func TestLatency_LeanWritesSentSideBySideHideTheRoundTrip(t *testing.T) {
+func TestLatency_WritesSentSideBySideHideTheRoundTrip(t *testing.T) {
 	latencies := []time.Duration{20 * time.Millisecond}
 	if v := os.Getenv("FOLDERAPPLY_LATENCIES"); v != "" {
 		latencies = nil
@@ -37,34 +37,32 @@ func TestLatency_LeanWritesSentSideBySideHideTheRoundTrip(t *testing.T) {
 	}
 	type way struct {
 		name        string
-		strategy    Strategy
 		concurrency int
 	}
 	ways := []way{
-		{"staged, 4 dry runs at once", StrategyStaged, 4},
-		{"lean, one write at a time", StrategyLean, 1},
-		{"lean, 4 writes at once", StrategyLean, 4},
-		{"lean, 16 writes at once", StrategyLean, 16},
+		{"one write at a time", 1},
+		{"4 writes at once", 4},
+		{"16 writes at once", 16},
 	}
 	for _, latency := range latencies {
 		t.Logf("75 changed ConfigMaps, %s added to every request:", latency)
 		took := map[string]time.Duration{}
 		for _, w := range ways {
-			d, requests := applyUnderLatency(t, w.strategy, w.concurrency, latency)
+			d, requests := applyUnderLatency(t, w.concurrency, latency)
 			took[w.name] = d
 			t.Logf("  %-28s %6d ms, %d requests", w.name, d.Milliseconds(), requests)
 		}
-		require.Less(t, took["lean, 4 writes at once"]*2, took["lean, one write at a time"],
+		require.Less(t, took["4 writes at once"]*2, took["one write at a time"],
 			"four writes at once take under half the time of one at a time")
 	}
 }
 
 // applyUnderLatency applies 75 ConfigMaps once to create them, then times one apply that changes
 // every one, with latency added to each request of that apply.
-func applyUnderLatency(t *testing.T, strategy Strategy, concurrency int, latency time.Duration) (time.Duration,
+func applyUnderLatency(t *testing.T, concurrency int, latency time.Duration) (time.Duration,
 	int64) {
 	t.Helper()
-	ns := shared.namespace(t, "s-latency-"+string(strategy))
+	ns := shared.namespace(t, "s-latency")
 	files := func(value string) map[string][]byte {
 		folder := sizedFolder(ns, 75, 16)
 		folder["apps/web/configmaps.yaml"] = strings.ReplaceAll(folder["apps/web/configmaps.yaml"],
@@ -97,7 +95,7 @@ func applyUnderLatency(t *testing.T, strategy Strategy, concurrency int, latency
 	_, err = mapper.RESTMapping(objects[0].GroupVersionKind().GroupKind(), "v1")
 	require.NoError(t, err)
 
-	a := New(Config{Owner: "test/web", Repository: testRepo, Branch: testBranch, Path: "apps/web", Strategy: strategy,
+	a := New(Config{Owner: "test/web", Repository: testRepo, Branch: testBranch, Path: "apps/web",
 		Concurrency: concurrency}, c, mapper, &MemoryStore{})
 	key, err := protocol.NewKey()
 	require.NoError(t, err)

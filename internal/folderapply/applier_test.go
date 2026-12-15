@@ -28,41 +28,25 @@ const (
 // fixture is one applier for one folder, applying into its own namespace of the shared control
 // plane, with the events of every run kept.
 type fixture struct {
-	t        *testing.T
-	strategy Strategy
-	env      *apiServer
-	ns       string
-	store    *MemoryStore
-	applier  *Applier
-	config   *rest.Config
-	runs     int
+	t       *testing.T
+	env     *apiServer
+	ns      string
+	store   *MemoryStore
+	applier *Applier
+	config  *rest.Config
+	runs    int
 	// key is the ExpectKey of the last request.
 	key []byte
 }
 
 func newFixture(t *testing.T, ns string, prune bool) *fixture {
 	t.Helper()
-	return newFixtureWith(t, StrategyStaged, ns, prune)
-}
-
-// newFixtureWith is a fixture whose applier sends folders by strategy.
-func newFixtureWith(t *testing.T, strategy Strategy, ns string, prune bool) *fixture {
-	t.Helper()
 	env := startAPIServer(t)
 	f := &fixture{
-		t: t, strategy: strategy, env: env, ns: env.namespace(t, ns+"-"+string(strategy)), store: &MemoryStore{},
-		config: rest.CopyConfig(env.config),
+		t: t, env: env, ns: env.namespace(t, ns), store: &MemoryStore{}, config: rest.CopyConfig(env.config),
 	}
 	f.restart(prune)
 	return f
-}
-
-// eachStrategy runs a scenario once per way of sending a folder: each must hold for both.
-func eachStrategy(t *testing.T, scenario func(t *testing.T, strategy Strategy)) {
-	t.Helper()
-	for _, strategy := range []Strategy{StrategyStaged, StrategyLean} {
-		t.Run(string(strategy), func(t *testing.T) { scenario(t, strategy) })
-	}
 }
 
 // restart makes a new Applier over the same stored state, the way a restarted process starts, and
@@ -76,7 +60,7 @@ func (f *fixture) restart(prune bool) {
 	c, err := client.New(f.config, client.Options{HTTPClient: hc, Mapper: mapper})
 	require.NoError(f.t, err)
 	f.applier = New(Config{Owner: "test/web", Repository: testRepo, Branch: testBranch, Path: "apps/web", Prune: prune,
-		WaitTimeout: 20 * time.Second, Strategy: f.strategy}, c, mapper, f.store)
+		WaitTimeout: 20 * time.Second}, c, mapper, f.store)
 	require.NoError(f.t, f.applier.Start(context.Background()))
 }
 
@@ -224,7 +208,7 @@ func TestApply_EveryWriteIsReportedWithTheVersionTheWatchDelivers(t *testing.T) 
 	require.Len(t, plans, 3)
 	for _, p := range plans {
 		require.Equal(t, protocol.ActionCreate, p.Action, p.Object.String())
-		require.NotEmpty(t, p.Expect)
+		require.Empty(t, p.Expect, "an apply sends no dry run")
 	}
 	require.Len(t, writes, 3)
 	for _, wr := range writes {
@@ -233,26 +217,27 @@ func TestApply_EveryWriteIsReportedWithTheVersionTheWatchDelivers(t *testing.T) 
 			"the watch delivers %s at %s", wr.Object, wr.Version)
 	}
 
-	// The same commit again: every dry run finds nothing to change, and nothing is written.
-	again := f.run(protocol.ModeApply, webFolder(f.ns, 2, "beta"))
-	require.Equal(t, protocol.PhaseSucceeded, endOf(t, again).Phase)
-	for _, p := range ofType(again, protocol.EventPlan) {
+	// The same commit again: a plan finds nothing to change, and an apply makes no version.
+	for _, p := range ofType(f.run(protocol.ModePlan, webFolder(f.ns, 2, "beta")), protocol.EventPlan) {
 		require.Equal(t, protocol.ActionUnchanged, p.Action, "%s: %v", p.Object, p.Paths)
 	}
+	again := f.run(protocol.ModeApply, webFolder(f.ns, 2, "beta"))
+	require.Equal(t, protocol.PhaseSucceeded, endOf(t, again).Phase)
 	require.Empty(t, ofType(again, protocol.EventWrite))
 
-	// One field changes: one write, sent at the version read, and the plan names the field.
+	// One field changes: a plan names the field, and an apply makes one version, sent at the one read.
+	planned := f.run(protocol.ModePlan, webFolder(f.ns, 3, "beta"))
 	changed := f.run(protocol.ModeApply, webFolder(f.ns, 3, "beta"))
 	require.Equal(t, protocol.PhaseSucceeded, endOf(t, changed).Phase)
 	writes = ofType(changed, protocol.EventWrite)
 	require.Len(t, writes, 1)
 	require.Equal(t, "Deployment", writes[0].Object.Kind)
 	require.NotEmpty(t, writes[0].ReadVersion)
-	for _, p := range ofType(changed, protocol.EventPlan) {
+	for _, p := range ofType(planned, protocol.EventPlan) {
 		if p.Object.Kind == "Deployment" {
 			require.Equal(t, protocol.ActionUpdate, p.Action)
 			require.Contains(t, p.Paths, "/spec/replicas")
-			require.Equal(t, writes[0].ReadVersion, p.ReadVersion, "the write is sent at the version the dry run read")
+			require.Equal(t, writes[0].ReadVersion, p.ReadVersion, "the write is sent at the version read")
 		}
 	}
 	require.Eventually(t, func() bool { return w.has(writes[0].Version, writes[0].UID) }, 5*time.Second,

@@ -22,7 +22,7 @@ import (
 	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
 )
 
-// The lean read, measured: what reading a stage costs in requests and in the bytes the API server
+// The read of a stage, measured: what reading a stage costs in requests and in the bytes the API server
 // sends back. A whole list carries every object of the kind in the namespace (for a cluster-scoped
 // kind, in the cluster); a metadata list carries each one's metadata; a get carries one object.
 
@@ -91,13 +91,13 @@ func countingClient(t *testing.T) (client.Client, *readCost) {
 	return c, cost
 }
 
-// leanReadCosts measures three ways of reading a stage: the lean read as built, a metadata list of
-// every kind and namespace, and the whole list the lean read began as.
-func leanReadCosts(t *testing.T, stage []*unstructured.Unstructured) (*readCost, *readCost, *readCost) {
+// stageReadCosts measures three ways of reading a stage: the read as built, a metadata list of
+// every kind and namespace, and the whole list.
+func stageReadCosts(t *testing.T, stage []*unstructured.Unstructured) (*readCost, *readCost, *readCost) {
 	t.Helper()
 	ctx := context.Background()
-	c, lean := countingClient(t)
-	rec := newRecorder(c, func(protocol.Event) {}, true, nil)
+	c, built := countingClient(t)
+	rec := newRecorder(c, DefaultFieldManager, func(protocol.Event) {}, true, nil)
 	require.NoError(t, rec.listFor(ctx, stage))
 	for _, obj := range stage {
 		require.NotEmpty(t, rec.state(keyOf(obj)).readVersion, "%s is read", refOf(obj))
@@ -122,7 +122,7 @@ func leanReadCosts(t *testing.T, stage []*unstructured.Unstructured) (*readCost,
 		whole.SetGroupVersionKind(listKind)
 		require.NoError(t, c2.List(ctx, whole, client.InNamespace(sc.ns)))
 	}
-	return lean, metadataList, wholeList
+	return built, metadataList, wholeList
 }
 
 // crd is a CustomResourceDefinition of kind in group, with a schema of fields properties: a CRD's
@@ -157,7 +157,7 @@ func crd(group, kind string, fields int) *unstructured.Unstructured {
 
 // One CRD applied in a cluster that holds many: the whole list carries every CRD of the cluster,
 // the metadata list every CRD's metadata (its managedFields included), and the get one CRD.
-func TestLeanRead_OneCRDInAClusterThatHoldsManyReadsThatCRDAlone(t *testing.T) {
+func TestStageRead_OneCRDInAClusterThatHoldsManyReadsThatCRDAlone(t *testing.T) {
 	group := fmt.Sprintf("many%d.folderapply.test", namespaces.Add(1))
 	for i := range 40 {
 		other := crd(group, fmt.Sprintf("Other%02d", i), 60)
@@ -166,19 +166,19 @@ func TestLeanRead_OneCRDInAClusterThatHoldsManyReadsThatCRDAlone(t *testing.T) {
 	applied := crd("one."+group, "Applied", 60)
 	applyAs(t, applied.DeepCopy(), DefaultFieldManager)
 
-	lean, metadataList, wholeList := leanReadCosts(t, []*unstructured.Unstructured{applied})
+	built, metadataList, wholeList := stageReadCosts(t, []*unstructured.Unstructured{applied})
 	t.Logf("one CRD among %d+ in the cluster:", 41)
-	t.Logf("  lean read (a get):  %s", lean)
+	t.Logf("  stage read (a get):  %s", built)
 	t.Logf("  metadata list:      %s", metadataList)
 	t.Logf("  whole list:         %s", wholeList)
-	require.Equal(t, 1, lean.requests)
-	require.Less(t, lean.bytes*20, wholeList.bytes, "the get reads a twentieth of the whole list at most")
-	require.Less(t, lean.bytes, metadataList.bytes)
+	require.Equal(t, 1, built.requests)
+	require.Less(t, built.bytes*20, wholeList.bytes, "the get reads a twentieth of the whole list at most")
+	require.Less(t, built.bytes, metadataList.bytes)
 }
 
 // A folder of ConfigMaps in a namespace that also holds large ones the folder does not: the whole
 // list carries their data, the metadata list does not.
-func TestLeanRead_AFolderBesideLargeObjectsReadsTheirMetadataOnly(t *testing.T) {
+func TestStageRead_AFolderBesideLargeObjectsReadsTheirMetadataOnly(t *testing.T) {
 	ns := shared.namespace(t, "s-read-beside")
 	for i := range 20 {
 		big := configMap(ns, fmt.Sprintf("release-record-%02d", i), map[string]any{
@@ -192,13 +192,13 @@ func TestLeanRead_AFolderBesideLargeObjectsReadsTheirMetadataOnly(t *testing.T) 
 		applyAs(t, obj.DeepCopy(), DefaultFieldManager)
 	}
 
-	lean, metadataList, wholeList := leanReadCosts(t, objects)
+	built, metadataList, wholeList := stageReadCosts(t, objects)
 	t.Logf("75 ConfigMaps beside 20 of 32 KB:")
-	t.Logf("  lean read (a metadata list): %s", lean)
+	t.Logf("  stage read (a metadata list): %s", built)
 	t.Logf("  whole list:                  %s", wholeList)
-	require.Equal(t, 1, lean.requests)
-	require.Equal(t, metadataList.bytes, lean.bytes)
-	require.Less(t, lean.bytes*10, wholeList.bytes, "the metadata list reads a tenth of the whole list at most")
+	require.Equal(t, 1, built.requests)
+	require.Equal(t, metadataList.bytes, built.bytes)
+	require.Less(t, built.bytes*10, wholeList.bytes, "the metadata list reads a tenth of the whole list at most")
 }
 
 // applyAs applies obj to the shared control plane as manager, forcing ownership.
