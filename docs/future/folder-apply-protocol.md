@@ -64,7 +64,7 @@ chart sets to the Service it renders), then `/appliers/<namespace>/<name>` of th
 | `400` | The body is no request, or is too large | Asks again, 15 seconds later at the earliest: only a change of configuration helps |
 | `404` | Not allowed, not known, or a request for another repository, branch or protocol version. One answer for all, so it tells a stranger nothing | As for `400` |
 | `409` | Another run is going: a `FolderApplier` runs one at a time | Asks again after its backoff |
-| `429` | *Not built* (step 8): as many runs are going as the process takes ([limits](folder-apply-plan.md#limits)) | As for `409` |
+| `429` | *Not built* (step 5): as many runs are going as the process takes ([limits](folder-apply-plan.md#limits)) | As for `409` |
 | `500` | The applier could not read its own state, and started nothing | As for `409` |
 
 ### Describe
@@ -84,8 +84,8 @@ The operator checks that every `GitTarget` naming the claim writes that reposito
 that path. It follows a run by `operation`, whose `phase` is `Running`, `Succeeded`, `Failed` or
 `Interrupted`, with a `reason` in words. Any other answer leaves the claim not `Configured`.
 
-*Not built:* `prune`, whether it deletes what left the folder (step 6), and the public `recipients` of
-the applier's keys (step 11).
+*Not built:* `prune`, whether it deletes what left the folder (step 5), and the public `recipients` of
+the applier's keys (step 7).
 
 ### Apply
 
@@ -109,11 +109,11 @@ the applier's keys (step 11).
 | Field | Meaning |
 | --- | --- |
 | `id` | Names the run in describe and in `runs/{id}` |
-| `mode` | `apply`; `plan`, which dry-runs and writes nothing; or `recover`, which applies without force. The operator does not send `recover` yet (step 10) |
+| `mode` | `apply`; `plan`, which dry-runs and writes nothing; or `recover`, which applies without force. The operator does not send `recover` yet (step 6) |
 | `planOf` | With `mode: plan`, the mode to plan for. `recover` dry-runs as a recovery writes: without force, leaving the fields another manager changed |
 | `takeOver` | Lets the run change objects that name another `FolderApplier` as theirs. Without it, one such object fails the run ([one applier per object](folder-apply-plan.md#one-applier-per-object)). The operator never sends it. Step 5 replaces it with a list of objects, each with the owner it is taken from |
 | `expectKey` | Keys the hashes in the report's [expected values](#expected-values). New for each request, and never stored by the applier |
-| `files` | The files the build reads, from that commit, by path from the repository root. A request may be 64 MiB, and 16 MiB from step 8 |
+| `files` | The files the build reads, from that commit, by path from the repository root. A request may be 64 MiB, and 16 MiB from step 5 |
 
 A run goes on when the caller goes away. `spec.timeout` bounds it, and a write that cuts off is
 reported as `unknown`.
@@ -148,7 +148,7 @@ The answer is `200` with `Content-Type: application/x-ndjson`, one event per lin
   then answers it from memory until it is stored. If the process dies first, the run is
   `Interrupted`.
 - **Why a run failed is text only**, in `end`, in describe and in the status. A code beside it is
-  *not built* (step 7, [a failed apply says why](folder-apply-plan.md#a-failed-apply-says-why)).
+  *not built* (step 5, [a failed apply says why](folder-apply-plan.md#a-failed-apply-says-why)).
 
 #### Expected values
 
@@ -190,7 +190,7 @@ token protects neither the request nor the report on the way, and a forged `writ
 an edit look like the applier's.
 
 **Both run in one cluster**, since a `TokenReview` can only check a token of its own. The cluster the
-applier writes to may become another one (`spec.kubeConfig`, step 12).
+applier writes to may become another one (`spec.kubeConfig`, step 8).
 
 ## A normal apply
 
@@ -248,7 +248,7 @@ would also cancel the `Repair` of the edit it reverted. The exact rules are in
 | The connection | The applier carries on. The operator asks describe until the run has ended, then reads `runs/{id}`, which has every event |
 | The applier | On start it marks its run `Interrupted`. `runs/{id}` then holds the stored plan and no writes: an object without a `plan` was not written, and the content decides the others. The operator asks again after its backoff |
 | The operator | The applier finishes the run and records it. The new operator holds the folder's objects before the first live event, and follows the run by describe and its record |
-| Both | *Not built* (step 10): the operator's snapshots can revert part of the commit in Git ([recovery](folder-apply-plan.md#recovery-after-a-crash)) |
+| Both | *Not built* (step 6): the operator's snapshots can revert part of the commit in Git ([recovery](folder-apply-plan.md#recovery-after-a-crash)) |
 
 The applier keeps its last 16 runs in memory, and the last one in the `FolderApplier`'s status.
 
