@@ -1186,6 +1186,7 @@ func (l *branchWorkerEventLoop) settleApplyResults(now time.Time) {
 		l.attemptEnded(attempt.id)
 		l.w.raiseApplyEpoch()
 		recordApplyDuration(state, attempt, res.Outcome, now)
+		recordApplyFailure(state, attempt, res)
 		if res.Outcome.Operated() {
 			// An apply of the commit ran to its end: a later write of the applier's writes what it holds.
 			l.closeEdits(attempt)

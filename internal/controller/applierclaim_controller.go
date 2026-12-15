@@ -520,7 +520,7 @@ func setClaimSource(claim configbutleraiv1alpha3.ApplierClaim, source *applier.S
 		t.Status.Source = nil
 		if source != nil {
 			t.Status.Source = &configbutleraiv1alpha3.FolderApplyClaimSource{
-				Repository: source.URL, Branch: source.Revision, Path: source.Path,
+				Repository: source.URL, Branch: source.Revision, Path: source.Path, Prune: source.Prune,
 				AppliedRevision: source.AppliedRevision, AttemptedRevision: source.AttemptedRevision,
 			}
 		}

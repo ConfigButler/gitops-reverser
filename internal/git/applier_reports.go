@@ -90,6 +90,9 @@ func (l *branchWorkerEventLoop) reportingApplierOf(event Event) *applierState {
 	return nil
 }
 
+// holdsEvents reports whether the live events of the applier's folders are held, since an apply runs.
+func (s *applierState) holdsEvents() bool { return s.reports != nil && s.reports.holding }
+
 // takeReported takes a live event that is no edit, or may not be one: it is held while an apply runs, and dropped
 // when the applier listed it. It reports whether it took the event.
 func (l *branchWorkerEventLoop) takeReported(event Event) bool {
@@ -97,7 +100,7 @@ func (l *branchWorkerEventLoop) takeReported(event Event) bool {
 	switch {
 	case state == nil:
 		return false
-	case state.reports.holding:
+	case state.holdsEvents():
 		state.reports.held = append(state.reports.held, event)
 		return true
 	case state.reports.wrote(event):
@@ -119,12 +122,12 @@ func (l *branchWorkerEventLoop) takeAnswer(state *applierState, res ApplyResult)
 // write is not mirrored, and asks for a Repair when it wrote over an open edit; an edit reaches the commit
 // window, as it would have when it came.
 func (l *branchWorkerEventLoop) decideHeld(state *applierState) {
-	if state.reports == nil || !state.reports.holding {
+	if !state.holdsEvents() {
 		return
 	}
 	held := state.reports.held
 	state.reports.holding, state.reports.held = false, nil
-	if len(held) > 0 {
+	if len(held) > 0 || len(l.savesWaiting) > 0 {
 		l.w.wakeApplier() // what is decided here is carried on with from the start of a wake
 	}
 	for _, event := range held {
@@ -135,6 +138,7 @@ func (l *branchWorkerEventLoop) decideHeld(state *applierState) {
 			l.mirrorEdit(event)
 		}
 	}
+	l.registerWaitingSaves()
 }
 
 // mirrorEdit has a live event that is known to be an edit reach the commit window.

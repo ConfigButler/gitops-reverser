@@ -23,22 +23,50 @@ func recordApplyDuration(state *applierState, attempt *inflightAttempt, outcome 
 		state.operationID != attempt.id || state.operation.RequestedAt.IsZero() || state.operation.Token == "" {
 		return
 	}
-	kind, result := "kustomization", "succeeded"
-	switch state.ref.Kind {
-	case v1alpha3.ApplierKindApplication:
-		kind = "application"
-	case v1alpha3.ApplierKindFolderApplier:
-		kind = "folderapplier"
-	}
+	result := "succeeded"
 	if outcome == ApplyFailed {
 		result = "failed"
 	}
 	telemetry.ApplyDurationSeconds.Record(context.Background(),
 		max(now.Sub(state.operation.RequestedAt.Time), 0).Seconds(), metric.WithAttributes(
-			attribute.String("applier_kind", kind),
+			attribute.String("applier_kind", applierKindLabel(state.ref.Kind)),
 			attribute.String("claim_namespace", state.ref.ApplierClaim.Namespace),
 			attribute.String("claim_name", state.ref.ApplierClaim.Name),
 			attribute.String("reason", string(state.operation.Reason)),
 			attribute.String("outcome", result),
 		))
+}
+
+// otherCause is the cause label of a failed apply whose applier has no code for it.
+const otherCause = "Other"
+
+// recordApplyFailure counts an apply that ran and failed, once: where the worker takes the end of its attempt.
+// An apply somebody else started, which carries no token, is not counted.
+func recordApplyFailure(state *applierState, attempt *inflightAttempt, res ApplyResult) {
+	if telemetry.ApplyFailuresTotal == nil || res.Outcome != ApplyFailed || state.operation == nil ||
+		state.operationID != attempt.id || state.operation.Token == "" {
+		return
+	}
+	cause := res.Cause
+	if cause == "" {
+		cause = otherCause
+	}
+	telemetry.ApplyFailuresTotal.Add(context.Background(), 1, metric.WithAttributes(
+		attribute.String("applier_kind", applierKindLabel(state.ref.Kind)),
+		attribute.String("claim_namespace", state.ref.ApplierClaim.Namespace),
+		attribute.String("claim_name", state.ref.ApplierClaim.Name),
+		attribute.String("reason", string(state.operation.Reason)),
+		attribute.String("cause", cause),
+	))
+}
+
+// applierKindLabel is the applier_kind label of an applier of kind, as apply_requests_total spells it.
+func applierKindLabel(kind string) string {
+	switch kind {
+	case v1alpha3.ApplierKindApplication:
+		return "application"
+	case v1alpha3.ApplierKindFolderApplier:
+		return "folderapplier"
+	}
+	return "kustomization"
 }

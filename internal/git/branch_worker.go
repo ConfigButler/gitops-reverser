@@ -1255,7 +1255,10 @@ type branchWorkerEventLoop struct {
 	// openEdits are the edits, by object, that no apply of a commit holding them has ended for yet,
 	// each by its number from editSeq (applier_writes.go).
 	openEdits map[clusterObject]openEdit
-	editSeq   uint64
+	// savesWaiting are the CommitRequests that wait for a running apply to end, in order
+	// (registerWaitingSaves).
+	savesWaiting []*AttachCommitRequest
+	editSeq      uint64
 
 	// attachTimer fires at the earliest attach deadline of a waiting CommitRequest, so a request
 	// that no window reaches still resolves on time. An attached request needs no timer of its own:

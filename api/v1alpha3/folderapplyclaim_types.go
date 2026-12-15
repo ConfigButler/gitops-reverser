@@ -139,6 +139,10 @@ type FolderApplyClaimSource struct {
 	// +optional
 	Path string `json:"path,omitempty"`
 
+	// Prune is whether an apply deletes the objects that left the folder.
+	// +optional
+	Prune bool `json:"prune,omitempty"`
+
 	// AppliedRevision is the commit of the FolderApplier's last apply that
 	// succeeded, as it answered.
 	// +optional

@@ -20,9 +20,13 @@ import (
 //
 //   - a commit pushed to Git is applied, and the object the applier creates is not taken for an
 //     object created through the API (which would ask for one more apply, to adopt it);
-//   - an edit made through the API is mirrored to Git.
+//   - an edit made through the API is mirrored to Git;
+//   - an edit made while an apply writes the older value over it reaches Git, and the cluster ends with it;
+//   - a commit the API server refuses fails the apply and says why, and the next good commit is applied;
+//   - an object whose file leaves Git leaves the cluster.
 //
-// See docs/future/folder-apply-plan.md, step 4.
+// It is also the demo of folder-apply (docs/future/folder-apply-plan.md, "Seeing it work"): it prints what Git and
+// the cluster hold after each step.
 var _ = Describe("Manager folder-apply", Label("manager", "folder-apply"), Ordered, func() {
 	const (
 		providerName = "folder-apply-git"
@@ -38,6 +42,36 @@ var _ = Describe("Manager folder-apply", Label("manager", "folder-apply"), Order
 		testNs string
 		repo   *RepoArtifacts
 	)
+
+	color := func(g Gomega) string {
+		out, err := kubectlRunInNamespace(testNs, "get", "configmap", pushedName, "--ignore-not-found",
+			"-o", "jsonpath={.data.color}")
+		g.Expect(err).NotTo(HaveOccurred())
+		return strings.TrimSpace(out)
+	}
+	inGit := func(g Gomega, path string) string {
+		g.Expect(runGitIn(repo.CheckoutDir, "fetch", "origin", "main")).To(Succeed())
+		out, err := gitRun(repo.CheckoutDir, "show", "origin/main:"+path)
+		g.Expect(err).NotTo(HaveOccurred(), out)
+		return out
+	}
+	// show prints what Git and the cluster hold of the ConfigMap that was pushed, and the last commits and apply.
+	show := func() {
+		GinkgoHelper()
+		_ = runGitIn(repo.CheckoutDir, "fetch", "origin", "main")
+		gitColor, _ := gitRun(repo.CheckoutDir, "grep", "-h", "color:", "origin/main", "--", gitPath+"/pushed.yaml")
+		commits, _ := gitRun(repo.CheckoutDir, "log", "-3", "--format=%h %an: %s", "origin/main")
+		op := readClaimOperation(Default, testNs, folderApplyClaimResource, claimName)
+		GinkgoWriter.Printf(
+			"\n  Git:        %s\n  cluster:    color: %s\n  last apply: %s of %.7s %s\n  commits:\n    %s\n\n",
+			strings.TrimSpace(gitColor),
+			color(Default),
+			op.Reason,
+			op.Commit,
+			op.Phase,
+			strings.ReplaceAll(strings.TrimSpace(commits), "\n", "\n    "),
+		)
+	}
 
 	BeforeAll(func() {
 		testNs = testNamespaceFor("manager-folder-apply")
@@ -89,7 +123,7 @@ var _ = Describe("Manager folder-apply", Label("manager", "folder-apply"), Order
 		By("creating a FolderApplyClaim no GitTarget names: it is Ready, and asks nothing")
 		createFolderApplyClaim(testNs, claimName, applierName, kubeProvider)
 		verifyResourceCondition(folderApplyClaimResource, claimName, testNs, "Ready", "True", "NotReferenced", "")
-		Expect(readFolderApplierOperation(Default, testNs, applierName)).To(Equal("||"), "no run was asked for")
+		Expect(readFolderApplierOperation(Default, testNs)).To(Equal("||"), "no run was asked for")
 
 		By("naming it from the GitTarget: Configured from what the applier answers")
 		nameApplierClaim(testNs, destName, "FolderApplyClaim", claimName, "")
@@ -103,7 +137,7 @@ var _ = Describe("Manager folder-apply", Label("manager", "folder-apply"), Order
 			g.Expect(op.Reason).To(Equal("CatchUp"))
 			g.Expect(op.Phase).To(Equal("Succeeded"))
 			g.Expect(op.Commit).To(Equal(remoteHead(g, repo.CheckoutDir)))
-			applied := readFolderApplierOperation(g, testNs, applierName)
+			applied := readFolderApplierOperation(g, testNs)
 			g.Expect(applied).To(Equal(fmt.Sprintf("%s|%s|Succeeded", op.Token, op.Commit)))
 		}, 3*time.Minute, 2*time.Second).Should(Succeed())
 	})
@@ -151,6 +185,7 @@ data:
 			`jsonpath={.metadata.annotations.configbutler\.ai/folder-applier}`)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(strings.TrimSpace(owner)).To(Equal(testNs + "/" + applierName))
+		show()
 	})
 
 	It("mirrors an edit made through the API to the object it applied", func() {
@@ -164,6 +199,118 @@ data:
 			g.Expect(out).To(ContainSubstring("color: blue"))
 			g.Expect(out).NotTo(ContainSubstring("configbutler.ai/folder-applier"), "the owner's mark stays out of Git")
 		}, 2*time.Minute, 2*time.Second).Should(Succeed())
+		show()
+	})
+
+	// The folder-apply of this suite sends few requests a second, so a commit with many objects is applied slowly. The
+	// ConfigMap that is edited is applied last.
+	It("keeps an edit made while an apply writes the older value over it", func() {
+		By("pushing a commit with many more objects")
+		var many strings.Builder
+		for i := range 100 {
+			fmt.Fprintf(
+				&many,
+				"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a-many-%03d\n  namespace: %s\n---\n",
+				i,
+				testNs,
+			)
+		}
+		pushed := pushFileFromOutside(
+			repo,
+			gitPath+"/many.yaml",
+			many.String(),
+			"e2e: another writer adds many objects",
+		)
+		applyConfigMap(testNs, "folder-apply-third-edit")
+
+		By("editing the ConfigMap with kubectl while that commit is applied")
+		Eventually(func(g Gomega) {
+			parts := strings.Split(readFolderApplierOperation(g, testNs), "|")
+			g.Expect(parts[2]).To(Equal("Running"))
+			g.Expect(runGitIn(repo.CheckoutDir, "fetch", "origin", "main")).To(Succeed())
+			g.Expect(isAncestor(repo.CheckoutDir, pushed, parts[1])).To(BeTrue(), "the apply of the commit pushed")
+		}, 3*time.Minute, 200*time.Millisecond).Should(Succeed())
+		_, err := kubectlRunInNamespace(testNs, "patch", "configmap", pushedName, "--type=merge", "-p",
+			`{"data":{"color":"red"}}`)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(readFolderApplierOperation(Default, testNs)).To(HaveSuffix("|Running"),
+			"the edit was made during the apply")
+
+		By("the apply writes the older value over the edit")
+		Eventually(color, time.Minute, 100*time.Millisecond).Should(Equal("blue"))
+
+		By("Git gets the edit, and a Repair puts it back on the cluster")
+		Eventually(func(g Gomega) {
+			g.Expect(inGit(g, gitPath+"/pushed.yaml")).To(ContainSubstring("color: red"))
+			g.Expect(color(g)).To(Equal("red"))
+			op := readClaimOperation(g, testNs, folderApplyClaimResource, claimName)
+			g.Expect(op.Reason).To(Equal("Repair"))
+			g.Expect(op.Phase).To(Equal("Succeeded"))
+		}, 3*time.Minute, 2*time.Second).Should(Succeed())
+		Consistently(func(g Gomega) {
+			g.Expect(inGit(g, gitPath+"/pushed.yaml")).To(ContainSubstring("color: red"))
+			g.Expect(color(g)).To(Equal("red"))
+		}, 10*time.Second, 2*time.Second).Should(Succeed())
+		show()
+	})
+
+	It("says why a commit is refused, and applies the next good one", func() {
+		By("pushing a ConfigMap the API server refuses")
+		pushFileFromOutside(repo, gitPath+"/refused.yaml", fmt.Sprintf(`apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: folder-apply-refused
+  namespace: %s
+data:
+  "no such key!": x
+`, testNs), "e2e: another writer adds what cannot be applied")
+		applyConfigMap(testNs, "folder-apply-fourth-edit")
+		Eventually(func(g Gomega) {
+			g.Expect(readClaimOperation(g, testNs, folderApplyClaimResource, claimName).Phase).To(Equal("Failed"))
+			why, err := kubectlRunInNamespace(testNs, "get", folderApplyClaimResource, claimName, "-o",
+				"jsonpath={.status.operation.message}")
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(why).To(ContainSubstring("folder-apply-refused"))
+			GinkgoWriter.Printf("\n  the claim says: %s\n\n", why)
+			cause, err := kubectlRunInNamespace(testNs, "get", "folderapplier", applierName, "-o",
+				"jsonpath={.status.operation.cause}")
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(strings.TrimSpace(cause)).To(Equal("WriteRefused"))
+		}, 3*time.Minute, time.Second).Should(Succeed())
+
+		By("pushing a commit without it")
+		pushed := pushFilesFromOutside(repo, map[string]string{gitPath + "/refused.yaml": ""}, "e2e: take it back")
+		applyConfigMap(testNs, "folder-apply-fifth-edit")
+		Eventually(func(g Gomega) {
+			op := readClaimOperation(g, testNs, folderApplyClaimResource, claimName)
+			g.Expect(op.Phase).To(Equal("Succeeded"))
+			g.Expect(runGitIn(repo.CheckoutDir, "fetch", "origin", "main")).To(Succeed())
+			g.Expect(isAncestor(repo.CheckoutDir, pushed, op.Commit)).To(BeTrue())
+		}, 5*time.Minute, 2*time.Second).Should(Succeed())
+		show()
+	})
+
+	It("deletes an object whose file leaves Git", func() {
+		pushFilesFromOutside(repo, map[string]string{gitPath + "/pushed.yaml": ""}, "e2e: another writer removes it")
+		applyConfigMap(testNs, "folder-apply-sixth-edit")
+		Eventually(func(g Gomega) {
+			out, err := kubectlRunInNamespace(
+				testNs,
+				"get",
+				"configmap",
+				pushedName,
+				"--ignore-not-found",
+				"-o",
+				"name",
+			)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(strings.TrimSpace(out)).To(BeEmpty())
+		}, 3*time.Minute, 2*time.Second).Should(Succeed())
+		Consistently(func(g Gomega) {
+			g.Expect(runGitIn(repo.CheckoutDir, "fetch", "origin", "main")).To(Succeed())
+			g.Expect(gitShowFiles(repo.CheckoutDir)).NotTo(ContainSubstring("pushed.yaml"), "it is not written back")
+		}, 10*time.Second, 2*time.Second).Should(Succeed())
+		show()
 	})
 
 	// Who may ask is RBAC and nothing else: with the grant gone the applier refuses the same token, and
@@ -320,7 +467,7 @@ spec:
         - name: applier
           image: %[4]s
           imagePullPolicy: Never
-          args: [--bind-address=:8080, --health-probe-bind-address=:8081]
+          args: [--bind-address=:8080, --health-probe-bind-address=:8081, --kube-api-qps=10, --kube-api-burst=10]
           securityContext:
             allowPrivilegeEscalation: false
             capabilities: {drop: [ALL]}
@@ -392,9 +539,9 @@ spec:
 	Expect(err).NotTo(HaveOccurred(), "failed to create FolderApplyClaim %s/%s", namespace, name)
 }
 
-// readFolderApplierOperation is the FolderApplier's status.operation as id|commit|phase.
-func readFolderApplierOperation(g Gomega, namespace, name string) string {
-	out, err := kubectlRunInNamespace(namespace, "get", "folderapplier", name, "-o",
+// readFolderApplierOperation is the FolderApplier web's status.operation as id|commit|phase.
+func readFolderApplierOperation(g Gomega, namespace string) string {
+	out, err := kubectlRunInNamespace(namespace, "get", "folderapplier", "web", "-o",
 		"jsonpath={.status.operation.id}|{.status.operation.commit}|{.status.operation.phase}")
 	g.Expect(err).NotTo(HaveOccurred())
 	return strings.TrimSpace(out)

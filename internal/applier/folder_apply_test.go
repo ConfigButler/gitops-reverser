@@ -155,7 +155,9 @@ func want() Binding { return Binding{RepositoryURL: applierRepo, Branch: applier
 // dependency graph can draw for the folder. It names nobody the applier writes as: its answers tell
 // its writes from edits.
 func TestFolderApply_ValidatePublishesWhatTheApplierAnswersItApplies(t *testing.T) {
-	w, _ := newApplierFixture(t)
+	w, stub := newApplierFixture(t)
+	assert.False(t, w.Validate(context.Background(), applierRef).Source.Prune)
+	stub.set(func(s *stubApplier) { s.describe.Prune = true })
 	verdict := w.Validate(context.Background(), applierRef)
 	require.True(t, verdict.OK, verdict.Message)
 	require.NotNil(t, verdict.Source)
@@ -168,6 +170,8 @@ func TestFolderApply_ValidatePublishesWhatTheApplierAnswersItApplies(t *testing.
 	require.NoError(t, json.Unmarshal([]byte(verdict.Source.Declaration), &declared.Object))
 	assert.Equal(t, v1alpha3.ApplierKindKustomization, declared.GetKind())
 	assert.Equal(t, applierRef.Name, declared.GetName())
+	prune, _, _ := unstructured.NestedBool(declared.Object, "spec", "prune")
+	assert.True(t, prune && verdict.Source.Prune)
 	path, _, _ := unstructured.NestedString(declared.Object, "spec", "path")
 	assert.Equal(t, "apps/web", path)
 }

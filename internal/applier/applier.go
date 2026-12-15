@@ -216,6 +216,8 @@ type Source struct {
 	// Path is the folder of the repository the applier applies: a Kustomization's spec.path, an
 	// Application's spec.source.path.
 	Path string
+	// Prune is whether an apply deletes what left the folder. Read of a FolderApplier only.
+	Prune bool
 	// Declaration is the applier's object (depgraph.DeclarationOf), from which the dependency graph
 	// draws an applier the repository does not declare. Empty when its spec does not say what it
 	// applies: its GitRepository leaves files out, or adds some.

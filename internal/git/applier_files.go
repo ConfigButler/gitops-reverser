@@ -7,14 +7,17 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"slices"
 	"strings"
 
 	gogit "github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/filemode"
 	"github.com/go-git/go-git/v6/plumbing/object"
+	"sigs.k8s.io/kustomize/api/konfig"
 
 	"github.com/ConfigButler/gitops-reverser/api/v1alpha3"
+	"github.com/ConfigButler/gitops-reverser/internal/depgraph"
 	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
 )
 
@@ -69,24 +72,48 @@ func (l *branchWorkerEventLoop) requestFiles(state *applierState, commit string)
 	if !state.folderKnown {
 		return &RequestFiles{Err: errFolderNotPublished}
 	}
-	files, err := l.w.commitFiles(commit, state.folder, l.outsideReads(state.folder))
+	files, err := l.w.commitFiles(commit, state.folder, l.w.outsideReads(state.folder, commit))
 	return &RequestFiles{Path: state.folder, Files: files, Err: err}
 }
 
-// outsideReads lists the files outside dir that the kustomize build of dir reads, as the worker's
-// view of the tree drew it; nil for a folder with no kustomization, or before the worker drew a view.
-func (l *branchWorkerEventLoop) outsideReads(dir string) []string {
-	view := l.w.view
-	if view == nil || !view.graph.HoldsRender(dir) {
+// outsideReads lists the files outside dir that the build of dir at commit reads, as the graph draws it; nil when
+// the tree cannot be read. A folder with no kustomization is built from one that lists every file below it, and
+// every folder below it that has a kustomization: what those builds read is read too.
+func (w *BranchWorker) outsideReads(dir, commit string) []string {
+	g := w.graphAt(commit)
+	if g == nil {
 		return nil
 	}
-	var out []string
-	for _, f := range view.graph.Render(dir).Reads.Files {
-		if !folderHolds(dir, f) {
-			out = append(out, f)
+	outside := map[string]bool{}
+	for _, build := range buildsAt(g, dir) {
+		for _, f := range g.Render(build).Reads.Files {
+			if !folderHolds(dir, f) {
+				outside[f] = true
+			}
 		}
 	}
-	return out
+	return sortedKeys(outside)
+}
+
+// buildsAt are the folders whose kustomization a build of dir starts from: dir itself when it has one, and
+// otherwise each folder below it that has one, without looking below that one.
+func buildsAt(g *depgraph.Graph, dir string) []string {
+	holds := map[string]bool{}
+	for _, f := range g.FilesUnder(dir) {
+		if slices.Contains(konfig.RecognizedKustomizationFileNames(), path.Base(f)) {
+			holds[cleanFolder(path.Dir(f))] = true
+		}
+	}
+	if holds[dir] {
+		return []string{dir}
+	}
+	var builds []string
+	for _, at := range sortedKeys(holds) {
+		if !slices.ContainsFunc(builds, func(above string) bool { return folderHolds(above, at) }) {
+			builds = append(builds, at)
+		}
+	}
+	return builds
 }
 
 // folderHolds reports whether the slash path p is at or below the folder dir ("" is the root).

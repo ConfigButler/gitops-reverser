@@ -7,6 +7,8 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	"github.com/ConfigButler/gitops-reverser/internal/git"
 )
 
 func observedDeployment(resourceVersion string, generation int64) *unstructured.Unstructured {
@@ -69,6 +71,17 @@ func TestTargetWatchGitEvent_DeleteCarriesTheFinalResourceVersion(t *testing.T) 
 	}
 	if event.Generation != 4 {
 		t.Errorf("event.Generation = %d, want the final 4", event.Generation)
+	}
+}
+
+// The final object still names who applies it: what another applier prunes is not deleted from this folder.
+func TestTargetWatchGitEvent_DeleteNamesWhoAppliedTheObject(t *testing.T) {
+	deployment := observedDeployment("20003", 4)
+	deployment.SetAnnotations(map[string]string{"configbutler.ai/folder-applier": "team-a/web"})
+	event := targetWatchGitEvent(deploymentsGVR(), deployment, "DELETE")
+	want := git.AppliedBy{Kind: "FolderApplier", Namespace: "team-a", Name: "web"}
+	if event.AppliedBy != want {
+		t.Errorf("event.AppliedBy = %v, want %v", event.AppliedBy, want)
 	}
 }
 

@@ -177,6 +177,7 @@ const (
 	progressingMessage      = "claimed; sent to the branch worker, waiting for it to register the request"
 	waitingForWorkerMessage = "the GitTarget has no branch worker yet; waiting for its reconcile to start one"
 	waitingForWindowMessage = "registered with the worker; waiting for a matching commit window to attach to"
+	waitingForApplyMessage  = "waiting for the running apply to end; edits made before this save are held until then"
 	collectingWindowMessage = "attached to a commit window; collecting writes until its timers close it"
 	waitingForPushMessage   = "committed locally; waiting for the push to reach the remote"
 	pushPendingMessage      = "the commit has not been pushed yet"
@@ -191,6 +192,8 @@ func progressFor(phase git.CommitRequestPhase, held string) (string, string) {
 		return string(phase), waitingForWorkerMessage
 	case git.PhaseWaitingForWindow:
 		return string(phase), waitingForWindowMessage
+	case git.PhaseWaitingForApply:
+		return string(phase), waitingForApplyMessage
 	case git.PhaseCollectingWindow:
 		return string(phase), collectingWindowMessage
 	case git.PhaseWaitingForPush:

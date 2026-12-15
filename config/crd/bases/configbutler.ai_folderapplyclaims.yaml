@@ -332,6 +332,10 @@ spec:
                       Path is the folder of the repository the FolderApplier applies, read as
                       Flux reads a Kustomization's spec.path.
                     type: string
+                  prune:
+                    description: Prune is whether an apply deletes the objects that
+                      left the folder.
+                    type: boolean
                   repository:
                     description: Repository is the repository the FolderApplier applies.
                     type: string

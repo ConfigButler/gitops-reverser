@@ -223,8 +223,8 @@ func displayPath(path string) string {
 // every YAML file below it otherwise): Declaration draws one, named as the FolderApplier.
 func folderApplySource(ref types.NamespacedName, d protocol.Describe) *Source {
 	source := &Source{
-		URL: d.Repository, Revision: d.Branch, Path: d.Path,
-		Declaration: folderApplyDeclaration(ref, d.Path),
+		URL: d.Repository, Revision: d.Branch, Path: d.Path, Prune: d.Prune,
+		Declaration: folderApplyDeclaration(ref, d.Path, d.Prune),
 	}
 	if op := d.Operation; op != nil && op.Commit != "" {
 		switch op.Phase {
@@ -238,13 +238,13 @@ func folderApplySource(ref types.NamespacedName, d protocol.Describe) *Source {
 }
 
 // folderApplyDeclaration is the Flux Kustomization the dependency graph draws for a FolderApplier that
-// applies path (depgraph.DeclarationOf's form).
-func folderApplyDeclaration(ref types.NamespacedName, path string) string {
+// applies path, and prunes or not (depgraph.DeclarationOf's form).
+func folderApplyDeclaration(ref types.NamespacedName, path string, prune bool) string {
 	raw, err := json.Marshal(map[string]any{
 		"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": v1alpha3.ApplierKindKustomization,
 		"metadata": map[string]any{"namespace": ref.Namespace, "name": ref.Name},
 		"spec": map[string]any{
-			"path": path, "prune": true,
+			"path": path, "prune": prune,
 			"sourceRef": map[string]any{"kind": "GitRepository", "name": ref.Name},
 		},
 	})
