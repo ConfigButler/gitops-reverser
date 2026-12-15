@@ -14,6 +14,10 @@ inputs:
     description: 'Log in to the registry before building. Set to false for PR validation builds that do not push.'
     required: false
     default: 'true'
+  file:
+    description: 'Path of the Dockerfile. The build context is the repository root either way.'
+    required: false
+    default: 'Dockerfile'
   platforms:
     description: 'Target platforms (e.g., linux/amd64)'
     required: true
@@ -68,6 +72,7 @@ runs:
       uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
       with:
         context: .
+        file: ${{ inputs.file }}
         platforms: ${{ inputs.platforms }}
         push: ${{ inputs.push }}
         load: ${{ inputs.load }}

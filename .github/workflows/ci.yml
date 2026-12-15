@@ -25,11 +25,15 @@ on:
       ci-image:
         description: CI base container image (pushed to ghcr.io on trusted runs)
         value: ${{ jobs.ci-container.outputs.image }}
+      folder-apply-digest:
+        description: Digest of the multi-arch folder-apply release image (pushed, scanned, untagged; main only)
+        value: ${{ jobs.build-release-folder-apply.outputs.digest }}
   workflow_dispatch:
 
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: configbutler/gitops-reverser
+  FOLDER_APPLY_IMAGE_NAME: configbutler/folder-apply
   IMAGE_TAG: ci-${{ github.sha }}
   CI_WORKDIR: /workspaces/${{ github.event.repository.name }}
 
@@ -344,6 +348,45 @@ jobs:
           path: /tmp/digests/*
           if-no-files-found: error
           retention-days: 1
+
+  # folder-apply (cmd/folder-apply) ships beside the operator, with the same version. One job builds
+  # both architectures, since its Dockerfile cross-compiles and needs no emulation, and pushes them as
+  # one index by digest. image-scan-release scans that index, and release.yml only tags it.
+  build-release-folder-apply:
+    name: Release image folder-apply
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Extract OCI labels
+        id: docker_meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.FOLDER_APPLY_IMAGE_NAME }}
+
+      - name: Build and push release image by digest
+        id: build
+        uses: ./.github/actions/docker-build
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+          file: cmd/folder-apply/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          labels: ${{ steps.docker_meta.outputs.labels }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.FOLDER_APPLY_IMAGE_NAME }},push-by-digest=true,name-canonical=true
+          cache-scope: build-folder-apply
+          cache-to: type=gha,mode=max,scope=build-folder-apply
 
   validate-devcontainer:
     name: Validate Dev Container
@@ -664,7 +707,7 @@ jobs:
     timeout-minutes: 20
     needs: [build, ci-container]
     # PRs only: scans the instrumented image the PR built (delivered as an
-    # artifact). On main the shipped bytes are the release-grade digests, which
+    # artifact), and folder-apply's image, built here. On main the shipped bytes are the release-grade digests, which
     # image-scan-release scans instead — so this scan reports to the job log
     # and never needs a write token.
     if: github.event_name == 'pull_request'
@@ -708,12 +751,32 @@ jobs:
           key: trivy-db-${{ github.run_id }}
           restore-keys: trivy-db-
 
+      - name: Build folder-apply image
+        # amd64 only: both architectures hold the same modules on the same base, and
+        # image-scan-release scans each of them.
+        uses: ./.github/actions/docker-build
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+          login: false
+          file: cmd/folder-apply/Dockerfile
+          platforms: linux/amd64
+          tags: folder-apply:scan
+          push: false
+          load: true
+          cache-scope: build-folder-apply
+
+      - name: Save folder-apply image
+        run: docker save folder-apply:scan -o folder-apply-image.tar
+
       - name: Scan project image
         # The project image is scanned straight from its artifact tarball, so this
         # needs neither a `docker load` of it nor a registry pull. What the task does
         # — report everything, then gate on CRITICAL-with-a-fix — is documented where
         # it is defined; keeping it there is what lets a maintainer reproduce this
         # exact gate with `task scan-image SCAN_ARCHIVE=project-image.tar`.
+        # folder-apply's image is held to the same gate, whatever the first scan found.
         run: |
           docker run --rm \
             -v "${GITHUB_WORKSPACE}:${{ env.CI_WORKDIR }}" \
@@ -723,7 +786,10 @@ jobs:
             bash -lc '
               set -e
               git config --global --add safe.directory "$PWD"
-              task scan-image SCAN_ARCHIVE=project-image.tar
+              failed=0
+              task scan-image SCAN_ARCHIVE=project-image.tar || failed=1
+              task scan-image SCAN_ARCHIVE=folder-apply-image.tar || failed=1
+              exit "${failed}"
             '
 
       - name: Make the Trivy cache readable by the runner
@@ -732,14 +798,15 @@ jobs:
         run: sudo chown -R "$(id -u):$(id -g)" .stamps/trivy-cache || true
 
   image-scan-release:
-    name: Scan release image (${{ matrix.arch }})
+    name: Scan release image (${{ matrix.id }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # Rides its build jobs' gate: when build-release-* are skipped (PRs,
     # dispatch) this skips transitively — no skip-tolerant `if:` needed. The
     # release ships amd64 *and* arm64, so both digests are scanned; Trivy pulls
-    # each by digest and analyzes the filesystem cross-arch.
-    needs: [ci-container, build-release-amd64, build-release-arm64]
+    # each by digest and analyzes the filesystem cross-arch. folder-apply's two
+    # legs share one digest, an index that holds both architectures.
+    needs: [ci-container, build-release-amd64, build-release-arm64, build-release-folder-apply]
     permissions:
       contents: read
       packages: read
@@ -751,10 +818,22 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - arch: amd64
+          - id: amd64
+            arch: amd64
+            image: configbutler/gitops-reverser
             digest: ${{ needs.build-release-amd64.outputs.digest }}
-          - arch: arm64
+          - id: arm64
+            arch: arm64
+            image: configbutler/gitops-reverser
             digest: ${{ needs.build-release-arm64.outputs.digest }}
+          - id: folder-apply-amd64
+            arch: amd64
+            image: configbutler/folder-apply
+            digest: ${{ needs.build-release-folder-apply.outputs.digest }}
+          - id: folder-apply-arm64
+            arch: arm64
+            image: configbutler/folder-apply
+            digest: ${{ needs.build-release-folder-apply.outputs.digest }}
     steps:
       - name: Checkout code
         # This job scans a REMOTE image by digest and needs nothing from the repository
@@ -809,7 +888,7 @@ jobs:
               set -e
               git config --global --add safe.directory "$PWD"
               task scan-image \
-                SCAN_IMAGE=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ matrix.digest }} \
+                SCAN_IMAGE=${{ env.REGISTRY }}/${{ matrix.image }}@${{ matrix.digest }} \
                 SCAN_SARIF=trivy-image.sarif
             '
 
@@ -826,9 +905,9 @@ jobs:
         uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
         with:
           sarif_file: trivy-image.sarif
-          # Distinct category so the amd64 and arm64 legs don't overwrite each
-          # other's code-scanning results.
-          category: trivy-release-${{ matrix.arch }}
+          # Distinct category so the legs don't overwrite each other's
+          # code-scanning results.
+          category: trivy-release-${{ matrix.id }}
 
   e2e:
     name: E2E (${{ matrix.name }})

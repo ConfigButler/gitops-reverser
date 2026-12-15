@@ -591,14 +591,14 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  # folder-apply (cmd/folder-apply): an image of its own beside the operator's, built from the
-  # tagged source for both architectures in one job (the Dockerfile cross-compiles, so no
-  # emulation), signed and attested as the operator's is. Released with the operator: one version,
-  # one chart.
+  # folder-apply (cmd/folder-apply): an image of its own beside the operator's, released with it: one
+  # version, one chart. Nothing is built here. ci.yml built both architectures and scanned them by
+  # digest (build-release-folder-apply, image-scan-release) before release-please cut the release, and
+  # this job gives those bytes their tags, signature and provenance.
   publish-folder-apply:
     name: Publish folder-apply image
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     needs: [ci, release-please]
     if: needs.release-please.outputs.release_created == 'true'
     permissions:
@@ -608,11 +608,15 @@ jobs:
       attestations: write
     env:
       FOLDER_APPLY_IMAGE: configbutler/folder-apply
+      DIGEST: ${{ needs.ci.outputs.folder-apply-digest }}
     steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - name: Verify the scanned digest is present
+        # Fail loudly if ci.yml built nothing (e.g. a bad gate skipped it).
+        run: |
+          if [ -z "${DIGEST}" ]; then
+            echo "No folder-apply digest: build-release-folder-apply did not publish" >&2
+            exit 1
+          fi
 
       - name: Setup Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -635,16 +639,20 @@ jobs:
             type=semver,pattern={{major}},value=${{ needs.release-please.outputs.version }}
             type=raw,value=latest
 
-      - name: Build and push the image for every published platform
-        id: build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: cmd/folder-apply/Dockerfile
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+      - name: Tag the scanned image
+        # One source that is already an index is copied as it is, so every tag names the digest that
+        # was scanned. Checked, because the signature and provenance below are for that digest.
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          docker buildx imagetools create $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
+            "${REGISTRY}/${FOLDER_APPLY_IMAGE}@${DIGEST}"
+          tagged="$(docker buildx imagetools inspect "${REGISTRY}/${FOLDER_APPLY_IMAGE}:${VERSION}" \
+            --format '{{json .Manifest.Digest}}' | tr -d '"')"
+          if [ "${tagged}" != "${DIGEST}" ]; then
+            echo "Tag ${VERSION} names ${tagged}, not the scanned ${DIGEST}" >&2
+            exit 1
+          fi
 
       - name: Install cosign
         uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
@@ -653,13 +661,13 @@ jobs:
           cosign-release: v3.1.4
 
       - name: Sign the image (cosign keyless)
-        run: cosign sign --yes "${REGISTRY}/${FOLDER_APPLY_IMAGE}@${{ steps.build.outputs.digest }}"
+        run: cosign sign --yes "${REGISTRY}/${FOLDER_APPLY_IMAGE}@${DIGEST}"
 
       - name: Attest SLSA build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ env.REGISTRY }}/${{ env.FOLDER_APPLY_IMAGE }}
-          subject-digest: ${{ steps.build.outputs.digest }}
+          subject-digest: ${{ env.DIGEST }}
           push-to-registry: true
 
   # Publish the release only after every asset is attached. release-please
