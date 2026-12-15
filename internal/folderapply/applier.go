@@ -33,6 +33,9 @@ type Config struct {
 	Branch     string
 	// Path is the folder applied, slash-relative to the repository root.
 	Path string
+	// Owner is the FolderApplier, as <namespace>/<name>: what its objects carry as
+	// protocol.OwnerAnnotation.
+	Owner string
 	// FieldManager defaults to DefaultFieldManager.
 	FieldManager string
 	// Prune deletes the objects that left the folder.
@@ -403,9 +406,18 @@ func (r *run) do(ctx context.Context) (protocol.Event, error) {
 	if err != nil {
 		return r.finish(ctx, protocol.PhaseFailed, err.Error())
 	}
+	for _, obj := range objects {
+		annotations := obj.GetAnnotations()
+		if annotations == nil {
+			annotations = map[string]string{}
+		}
+		annotations[protocol.OwnerAnnotation] = r.cfg.Owner
+		obj.SetAnnotations(annotations)
+	}
 	recovering := r.mode == protocol.ModeRecover ||
 		(r.mode == protocol.ModePlan && r.req.PlanOf == protocol.ModeRecover)
 	rec := newRecorder(r.client, r.send, !recovering, r.req.ExpectKey)
+	rec.owner, rec.takeOver = r.cfg.Owner, r.req.TakeOver
 	rec.beforeWrite = func() error { return r.storePlan(ctx) }
 	rec.afterAnswer = func(obj *unstructured.Unstructured) error {
 		if err := r.stage("answered"); err != nil {

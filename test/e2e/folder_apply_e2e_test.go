@@ -145,6 +145,12 @@ data:
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(strings.TrimSpace(inventory)).NotTo(BeEmpty(), "the inventory holds its uid")
 		}, time.Minute, 2*time.Second).Should(Succeed())
+
+		By("the object names the FolderApplier that applies it")
+		owner, err := kubectlRunInNamespace(testNs, "get", "configmap", pushedName, "-o",
+			`jsonpath={.metadata.annotations.configbutler\.ai/folder-applier}`)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(strings.TrimSpace(owner)).To(Equal(testNs + "/" + applierName))
 	})
 
 	It("mirrors an edit made through the API to the object it applied", func() {
@@ -156,6 +162,7 @@ data:
 			out, err := gitRun(repo.CheckoutDir, "show", "origin/main:"+gitPath+"/pushed.yaml")
 			g.Expect(err).NotTo(HaveOccurred(), out)
 			g.Expect(out).To(ContainSubstring("color: blue"))
+			g.Expect(out).NotTo(ContainSubstring("configbutler.ai/folder-applier"), "the owner's mark stays out of Git")
 		}, 2*time.Minute, 2*time.Second).Should(Succeed())
 	})
 

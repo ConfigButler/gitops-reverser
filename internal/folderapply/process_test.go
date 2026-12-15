@@ -6,8 +6,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -225,6 +227,115 @@ func TestProcess_ASpecChangeReachesTheServedApplier(t *testing.T) {
 	require.NoError(t, p.client.Update(context.Background(), &da))
 	p.reconcile(t, key)
 	require.Equal(t, 10*time.Minute, p.host.Applier(key).Timeout())
+}
+
+// twoAppliers is a process serving the FolderAppliers a and b of one namespace, each of its own folder and
+// pruning, and apply, which has one of them apply a folder of ConfigMaps, all holding value, and returns the
+// run's end and events.
+func twoAppliers(t *testing.T, ns string) (*process, func(name, value string, takeOver bool,
+	configMaps ...string) (protocol.Event, []protocol.Event)) {
+	t.Helper()
+	p := startProcess(t)
+	for _, name := range []string{"a", "b"} {
+		require.NoError(t, p.client.Create(context.Background(), &v1alpha3.FolderApplier{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+			Spec: v1alpha3.FolderApplierSpec{
+				Repository: testRepo, Branch: testBranch, Path: "apps/" + name, Prune: true,
+			},
+		}))
+		p.reconcile(t, types.NamespacedName{Namespace: ns, Name: name})
+	}
+	runs := 0
+	return p, func(name, value string, takeOver bool, configMaps ...string) (protocol.Event, []protocol.Event) {
+		t.Helper()
+		runs++
+		key, err := protocol.NewKey()
+		require.NoError(t, err)
+		req := protocol.Request{
+			Protocol: protocol.Version, ID: fmt.Sprintf("run-%d", runs), Repository: testRepo, Branch: testBranch,
+			Commit: "c1", ExpectKey: key, TakeOver: takeOver, Files: map[string][]byte{},
+		}
+		for _, cm := range configMaps {
+			req.Files["apps/"+name+"/"+cm+".yaml"] = fmt.Appendf(nil, "apiVersion: v1\nkind: ConfigMap\n"+
+				"metadata:\n  name: %s\n  namespace: %s\ndata:\n  value: %s\n", cm, ns, value)
+		}
+		var events []protocol.Event
+		var mu sync.Mutex
+		end, err := p.host.Applier(types.NamespacedName{Namespace: ns, Name: name}).Run(context.Background(), req,
+			func(ev protocol.Event) {
+				mu.Lock()
+				defer mu.Unlock()
+				events = append(events, ev)
+			})
+		require.NoError(t, err)
+		return end, events
+	}
+}
+
+// An object belongs to the FolderApplier that applied it: another one whose folder holds it too fails before
+// it writes anything, and names the owner. So neither overwrites the other, and a prune of one never deletes
+// what the other applies.
+func TestProcess_AnObjectOfAnotherFolderApplierIsRefused(t *testing.T) {
+	ns := startAPIServer(t).namespace(t, "process-owner")
+	p, apply := twoAppliers(t, ns)
+	value := func(name string) string {
+		var cm corev1.ConfigMap
+		require.NoError(t, p.client.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: name}, &cm))
+		return cm.Data["value"] + " by " + cm.Annotations[protocol.OwnerAnnotation]
+	}
+	end, _ := apply("a", "a", false, "shared", "keeper")
+	require.Equal(t, protocol.PhaseSucceeded, end.Phase, end.Reason)
+	require.Equal(t, "a by "+ns+"/a", value("shared"))
+
+	end, events := apply("b", "b", false, "shared", "keeper", "own")
+	require.Equal(t, protocol.PhaseFailed, end.Phase)
+	for _, name := range []string{"shared", "keeper"} {
+		require.Contains(t, end.Reason, "v1/ConfigMap/"+ns+"/"+name+": applied by another: FolderApplier "+ns+"/a")
+	}
+	require.Empty(t, ofType(events, protocol.EventWrite), "nothing of the stage is written")
+	require.Equal(t, "a by "+ns+"/a", value("shared"))
+
+	// b never applied it: dropping it from b's folder deletes nothing of a's.
+	end, events = apply("b", "b", false, "own")
+	require.Equal(t, protocol.PhaseSucceeded, end.Phase, end.Reason)
+	require.Empty(t, ofType(events, protocol.EventDelete))
+	require.Equal(t, "a by "+ns+"/a", value("shared"))
+}
+
+// An object moves from one FolderApplier to another without being deleted: the new one takes it over, and
+// the old one, whose folder drops it, leaves it.
+func TestProcess_AFolderApplierTakesAnObjectOverWhenAsked(t *testing.T) {
+	ctx := context.Background()
+	ns := startAPIServer(t).namespace(t, "process-take-over")
+	p, apply := twoAppliers(t, ns)
+	get := func() corev1.ConfigMap {
+		var cm corev1.ConfigMap
+		require.NoError(t, p.client.Get(ctx, types.NamespacedName{Namespace: ns, Name: "moving"}, &cm))
+		return cm
+	}
+	end, _ := apply("a", "a", false, "moving", "staying")
+	require.Equal(t, protocol.PhaseSucceeded, end.Phase, end.Reason)
+	before := get()
+
+	end, _ = apply("b", "b", true, "moving")
+	require.Equal(t, protocol.PhaseSucceeded, end.Phase, end.Reason)
+	after := get()
+	require.Equal(t, before.UID, after.UID, "the same object")
+	require.Equal(t, "b", after.Data["value"])
+	require.Equal(t, ns+"/b", after.Annotations[protocol.OwnerAnnotation])
+
+	end, _ = apply("a", "a", false, "moving", "staying")
+	require.Equal(t, protocol.PhaseFailed, end.Phase, "a does not take it back on its own")
+
+	end, events := apply("a", "a", false, "staying")
+	require.Equal(t, protocol.PhaseSucceeded, end.Phase, end.Reason)
+	require.Empty(t, ofType(events, protocol.EventDelete))
+	require.Equal(t, before.UID, get().UID)
+
+	// b applies it now, so b prunes it.
+	end, events = apply("b", "b", false, "another")
+	require.Equal(t, protocol.PhaseSucceeded, end.Phase, end.Reason)
+	require.Len(t, ofType(events, protocol.EventDelete), 1)
 }
 
 // A FolderApplier deleted and created again under its name starts with nothing of the one before it: not the

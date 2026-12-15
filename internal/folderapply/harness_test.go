@@ -24,6 +24,7 @@ import (
 
 	"github.com/ConfigButler/gitops-reverser/internal/folderapply/judge"
 	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
+	"github.com/ConfigButler/gitops-reverser/internal/sanitize"
 )
 
 // faults sits between the applier's client and the API server, and breaks the requests its rules
@@ -202,7 +203,16 @@ func (o *operatorSide) observe(ev watch.Event) {
 		return
 	}
 	o.mu.Unlock()
-	o.judge.Observe(ev.Type, u)
+	o.judge.Observe(ev.Type, asMirrored(u))
+}
+
+// asMirrored is the object as the operator hands it to its judge: without what it keeps out of Git.
+func asMirrored(u *unstructured.Unstructured) *unstructured.Unstructured {
+	out := sanitize.Sanitize(u)
+	out.SetUID(u.GetUID())
+	out.SetResourceVersion(u.GetResourceVersion())
+	out.SetDeletionTimestamp(u.GetDeletionTimestamp())
+	return out
 }
 
 func (o *operatorSide) holdWatch() {
@@ -217,7 +227,7 @@ func (o *operatorSide) deliverLate() {
 	o.backlog, o.late = nil, false
 	o.mu.Unlock()
 	for _, ev := range backlog {
-		o.judge.Observe(ev.Type, ev.Object.(*unstructured.Unstructured))
+		o.judge.Observe(ev.Type, asMirrored(ev.Object.(*unstructured.Unstructured)))
 	}
 }
 

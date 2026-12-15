@@ -188,8 +188,12 @@ func (s *speedCluster) measureFolderApply(t *testing.T, rounds int, strategy Str
 	require.NoError(t, err)
 	c, err := client.New(cfg, client.Options{HTTPClient: hc, Mapper: mapper})
 	require.NoError(t, err)
-	a := New(Config{Repository: testRepo, Branch: testBranch, Path: "apps/web", Strategy: strategy}, c, mapper,
-		&MemoryStore{})
+	a := New(
+		Config{Owner: "test/web", Repository: testRepo, Branch: testBranch, Path: "apps/web", Strategy: strategy},
+		c,
+		mapper,
+		&MemoryStore{},
+	)
 
 	var out []time.Duration
 	for round := 0; round <= rounds; round++ {

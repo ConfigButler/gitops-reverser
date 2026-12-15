@@ -72,7 +72,7 @@ func NewKey() ([]byte, error) {
 // Expected is what an Event's Expect holds: for every leaf field manager owns by Apply in a dry
 // run's answer, the value there. Those are the values a write of the applier's leaves, the API
 // server's defaulting and normalizing included, named per list item by key. Nil when the answer
-// names no fields of manager. A value Expect holds as a hash is keyed with key, the request's.
+// names no fields of manager. OwnerAnnotation is left out. A value Expect holds as a hash is keyed with key, the request's.
 func Expected(dryRun *unstructured.Unstructured, manager string, key []byte) map[string]string {
 	leaves, ok := OwnedLeaves(dryRun, manager)
 	if !ok {
@@ -80,7 +80,11 @@ func Expected(dryRun *unstructured.Unstructured, manager string, key []byte) map
 	}
 	secret := IsSecret(dryRun)
 	out := map[string]string{}
+	owner := fieldpath.MakePathOrDie("metadata", "annotations", OwnerAnnotation)
 	leaves.Iterate(func(p fieldpath.Path) {
+		if p.Equals(owner) {
+			return
+		}
 		if secret {
 			// stringData is write-only: the API server moves each key to data.
 			p = stringDataAsData(p)

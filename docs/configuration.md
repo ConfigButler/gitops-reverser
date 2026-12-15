@@ -2130,6 +2130,15 @@ applied yet can be reverted in Git ([recovery](future/folder-apply-plan.md#recov
   operator's `--folder-apply-url`, which the chart sets to the Service it renders. No object a user
   creates can change it, a redirect is never followed, no proxy is used, and the certificate must be
   signed by the CA the chart mounts.
+- **One `FolderApplier` applies an object.** Each object it writes names it in the annotation
+  `configbutler.ai/folder-applier: <namespace>/<name>`, which never reaches Git. An object without it, one
+  created through the API for instance, is taken at the next apply. One that names another
+  `FolderApplier` fails the apply before anything beside it is written, and the message names the
+  owner; a prune leaves it alone. So two folders cannot share an object, through a common kustomize
+  base for instance. To move one, apply it from the new folder first and then drop it from the old: the
+  [request](future/folder-apply-protocol.md#apply) takes it over with `takeOver`, which GitOps Reverser
+  does not send yet, or remove the annotation by hand before the new folder is applied. The object is
+  never deleted in between.
 - **Only Kubernetes decides who may ask.** Every call carries GitOps Reverser's own ServiceAccount
   token, issued for the audience `folder-apply` and renewed by the kubelet. The applier asks the API
   server whose token it is, and whether RBAC lets that ServiceAccount `describe`, `apply` or `plan` this

@@ -104,6 +104,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 // ConfigOf is the Config a FolderApplier's spec says.
 func ConfigOf(da *v1alpha3.FolderApplier, fieldManager string, concurrency int) Config {
 	cfg := Config{
+		Owner:      da.Namespace + "/" + da.Name,
 		Repository: da.Spec.Repository, Branch: da.Spec.Branch, Path: da.Spec.Path, Prune: da.Spec.Prune,
 		FieldManager: fieldManager, Concurrency: concurrency, Strategy: StrategyLean,
 	}

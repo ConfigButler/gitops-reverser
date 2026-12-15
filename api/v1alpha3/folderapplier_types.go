@@ -76,8 +76,10 @@ type FolderApplierSpec struct {
 	Timeout *metav1.Duration `json:"timeout,omitempty"`
 
 	// Prune deletes the objects an earlier apply applied that the folder no
-	// longer holds, once every write of an apply succeeded. A Namespace and a
-	// CustomResourceDefinition are never deleted. Defaults to false.
+	// longer holds, once every write of an apply succeeded. An object that no
+	// longer names this FolderApplier in its configbutler.ai/folder-applier
+	// annotation is left alone. A Namespace and a CustomResourceDefinition are
+	// never deleted. Defaults to false.
 	// +optional
 	Prune bool `json:"prune,omitempty"`
 }
@@ -231,6 +233,11 @@ type FolderApplierStatus struct {
 // protocol; a FolderApplyClaim in its namespace names it.
 // Who may ask it is RBAC: the verbs "describe", "apply" and "plan" on
 // folderappliers.
+//
+// Every object it writes names it in the annotation
+// configbutler.ai/folder-applier, as "<namespace>/<name>". An apply fails
+// before it changes an object that names another FolderApplier. Remove the
+// annotation to let the next one that applies the object have it.
 type FolderApplier struct {
 	metav1.TypeMeta `json:",inline"`
 

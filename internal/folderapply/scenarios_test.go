@@ -1086,6 +1086,28 @@ func TestScenario_AnObjectDeletedBetweenTheReadAndTheWriteIsNotWritten(t *testin
 	})
 }
 
+// An object created through the API belongs to nobody: the applier takes it and marks it as its own, and
+// refuses one another FolderApplier marked, whichever way it sends the folder.
+func TestScenario_AnObjectOfNobodyIsTakenAndOneOfAnotherIsNot(t *testing.T) {
+	eachStrategy(t, func(t *testing.T, strategy Strategy) {
+		fx := newFixtureWith(t, strategy, "s-owner", true)
+		require.NoError(t, fx.env.client.Create(context.Background(),
+			configMap(fx.ns, "settings", map[string]any{"color": "red"})))
+		require.Equal(t, protocol.PhaseSucceeded, endOf(t, fx.run(protocol.ModeApply, webFolder(fx.ns, 1))).Phase)
+		require.Equal(t, "test/web", fx.live("ConfigMap", "settings").GetAnnotations()[protocol.OwnerAnnotation])
+
+		fx.edit("settings", func(cm *unstructured.Unstructured) {
+			cm.SetAnnotations(map[string]string{protocol.OwnerAnnotation: "test/other"})
+		})
+		for _, mode := range []protocol.Mode{protocol.ModePlan, protocol.ModeApply, protocol.ModeRecover} {
+			events := fx.run(mode, greenFolder(fx.ns, 2))
+			require.Equal(t, protocol.PhaseFailed, endOf(t, events).Phase, "%s", mode)
+			require.Contains(t, endOf(t, events).Reason, "FolderApplier test/other applies it", "%s", mode)
+			require.Empty(t, ofType(events, protocol.EventWrite), "%s", mode)
+		}
+	})
+}
+
 // flakyStore fails the next Load, or every Save of a run that ended, while it is told to.
 type flakyStore struct {
 	*MemoryStore

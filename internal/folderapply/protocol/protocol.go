@@ -33,6 +33,13 @@ func ApplierURL(base, namespace, name string) string {
 	return strings.TrimRight(base, "/") + PathPrefix + url.PathEscape(namespace) + "/" + url.PathEscape(name)
 }
 
+// OwnerAnnotation names, on every object folder-apply writes, the FolderApplier that applies it, as
+// <namespace>/<name>. A FolderApplier changes and deletes no object that carries another one's, unless its
+// request says TakeOver. An object without it is anyone's to apply. It says who applies the object, which is
+// no part of what the object should be: the operator keeps it out of Git, and Expected leaves it out, since
+// the operator judges versions that no longer carry it.
+const OwnerAnnotation = "configbutler.ai/folder-applier"
+
 // Mode says what an apply request asks for.
 type Mode string
 
@@ -61,6 +68,9 @@ type Request struct {
 	// ModeRecover they drop every field another manager owns with another value, as a recovery's
 	// writes do, and expect only the fields those writes send. Empty plans an apply.
 	PlanOf Mode `json:"planOf,omitempty"`
+	// TakeOver makes the objects of the folder this FolderApplier's where another one applies them
+	// (OwnerAnnotation). Without it such an object fails the run.
+	TakeOver bool `json:"takeOver,omitempty"`
 	// ExpectKey keys the hashes of the run's expected values: KeyBytes random bytes the operator
 	// makes for each request and keeps. The applier uses it for the run and never stores it.
 	ExpectKey []byte            `json:"expectKey"`

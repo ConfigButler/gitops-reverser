@@ -45,6 +45,10 @@ type recorder struct {
 	key []byte
 	// retries bounds how often one write is sent again after a conflict or a lost answer.
 	retries int
+	// owner is the FolderApplier applying, and takeOver lets it write the objects another one applies
+	// (protocol.OwnerAnnotation).
+	owner    string
+	takeOver bool
 	// beforeWrite runs before every write: the run stores the plan announced so far there, so no
 	// write lands that the stored plan does not announce.
 	beforeWrite func() error
@@ -84,6 +88,8 @@ type objectState struct {
 	// live is the object as last read, for the plan's changed paths. Nil when only its metadata
 	// was read: a lean read lists metadata alone.
 	live *unstructured.Unstructured
+	// owner is the FolderApplier the object named as applying it when last read; empty for none.
+	owner string
 	// terminating says the object was last read with a deletionTimestamp.
 	terminating bool
 	// dryRun says the object's plan came from a dry run, and carries expected values: a write sent
@@ -95,17 +101,19 @@ type objectState struct {
 func (s *objectState) see(obj *unstructured.Unstructured) {
 	s.readVersion, s.uid, s.live = obj.GetResourceVersion(), string(obj.GetUID()), obj
 	s.terminating = obj.GetDeletionTimestamp() != nil
+	s.owner = obj.GetAnnotations()[protocol.OwnerAnnotation]
 }
 
 // seeMetadata records a read of the object's metadata alone. Call with the recorder's lock held.
 func (s *objectState) seeMetadata(m *metav1.PartialObjectMetadata) {
 	s.readVersion, s.uid, s.live = m.GetResourceVersion(), string(m.GetUID()), nil
 	s.terminating = m.GetDeletionTimestamp() != nil
+	s.owner = m.GetAnnotations()[protocol.OwnerAnnotation]
 }
 
 // absent records that the object does not exist. Call with the recorder's lock held.
 func (s *objectState) absent() {
-	s.readVersion, s.uid, s.live, s.terminating = "", "", nil, false
+	s.readVersion, s.uid, s.live, s.terminating, s.owner = "", "", nil, false, ""
 }
 
 // writeRetries bounds how often one write is sent again.
@@ -170,7 +178,7 @@ func (r *recorder) Patch(ctx context.Context, obj client.Object, patch client.Pa
 
 func (r *recorder) dryRun(ctx context.Context, u *unstructured.Unstructured, patch client.Patch,
 	opts []client.PatchOption) error {
-	if err := r.refuseTerminating(u); err != nil {
+	if err := r.refuse(u); err != nil {
 		return err
 	}
 	if err := r.dryRunAsSent(ctx, u, patch, opts); err != nil {
@@ -247,7 +255,7 @@ func (r *recorder) write(ctx context.Context, u *unstructured.Unstructured, patc
 	for attempt := 0; ; attempt++ {
 		// Before every send, the first and each after a read again: an object read since with a
 		// deletionTimestamp is refused, as it is before the first.
-		if err := r.refuseTerminating(u); err != nil {
+		if err := r.refuse(u); err != nil {
 			return err
 		}
 		r.mu.Lock()
@@ -395,14 +403,36 @@ func (r *recorder) dryRunWrite(ctx context.Context, w *pendingWrite, u *unstruct
 // creates the object once it is gone.
 var errTerminating = errors.New("terminating: written again once it is gone")
 
-// refuseTerminating refuses u when the object was last read with a deletionTimestamp.
-func (r *recorder) refuseTerminating(u *unstructured.Unstructured) error {
+// errOwnedByAnother refuses a write to an object another FolderApplier applies: the two would overwrite each
+// other for ever, and a prune of one would delete what the other still applies.
+var errOwnedByAnother = errors.New("applied by another")
+
+// refuse refuses u as the object was last read: with a deletionTimestamp, or applied by another
+// FolderApplier while the request does not take over.
+func (r *recorder) refuse(u *unstructured.Unstructured) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if s, ok := r.objects[keyOf(u)]; ok && s.terminating {
+	s, ok := r.objects[keyOf(u)]
+	switch {
+	case !ok:
+		return nil
+	case s.terminating:
 		return fmt.Errorf("%s: %w", refOf(u), errTerminating)
+	case s.owner != "" && s.owner != r.owner && !r.takeOver:
+		return fmt.Errorf("%s: %w: FolderApplier %s applies it. Ask with takeOver, or remove its annotation %s",
+			refOf(u), errOwnedByAnother, s.owner, protocol.OwnerAnnotation)
 	}
 	return nil
+}
+
+// refuseAny refuses every object of a stage that refuse does, at once: nothing of the stage is written, and
+// the error names them all.
+func (r *recorder) refuseAny(stage []*unstructured.Unstructured) error {
+	errs := make([]error, 0, len(stage))
+	for _, obj := range stage {
+		errs = append(errs, r.refuse(obj))
+	}
+	return errors.Join(errs...)
 }
 
 // answered records a write's answer. An answer at the version it was sent at changed nothing, and

@@ -128,6 +128,10 @@ func isOperationalAnnotation(key string) bool {
 	// and people keep it in manifests on purpose.
 	case "configbutler.ai/change-key", "configbutler.ai/commit-message":
 		return true
+	// folder-apply's mark of the FolderApplier that applies the object (protocol.OwnerAnnotation): as Argo
+	// CD's tracking-id, true of one live object and wrong in any file.
+	case "configbutler.ai/folder-applier":
+		return true
 	}
 
 	return strings.HasPrefix(key, "kubectl.kubernetes.io/") ||

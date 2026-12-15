@@ -78,6 +78,9 @@ func (r *run) applyStage(ctx context.Context, rec *recorder, stage []*unstructur
 	if err := rec.listFor(ctx, stage); err != nil {
 		return err
 	}
+	if err := rec.refuseAny(stage); err != nil {
+		return err
+	}
 	for _, obj := range stage {
 		utils.RemoveCABundleFromCRD(obj)
 		r.send(rec.leanPlan(obj))

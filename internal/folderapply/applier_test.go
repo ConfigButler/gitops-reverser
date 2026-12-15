@@ -75,7 +75,7 @@ func (f *fixture) restart(prune bool) {
 	require.NoError(f.t, err)
 	c, err := client.New(f.config, client.Options{HTTPClient: hc, Mapper: mapper})
 	require.NoError(f.t, err)
-	f.applier = New(Config{Repository: testRepo, Branch: testBranch, Path: "apps/web", Prune: prune,
+	f.applier = New(Config{Owner: "test/web", Repository: testRepo, Branch: testBranch, Path: "apps/web", Prune: prune,
 		WaitTimeout: 20 * time.Second, Strategy: f.strategy}, c, mapper, f.store)
 	require.NoError(f.t, f.applier.Start(context.Background()))
 }

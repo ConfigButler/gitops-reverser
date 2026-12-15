@@ -93,7 +93,7 @@ func (r *run) pruneOne(ctx context.Context, e InventoryEntry, dryRun bool) (bool
 		case err != nil:
 			return true, fmt.Errorf("%s: read before prune: %w", e.ref(), err)
 		}
-		if reason := refusePrune(e, live); reason != "" {
+		if reason := refusePrune(r.cfg.Owner, e, live); reason != "" {
 			r.skipPrune(e, reason)
 			return false, nil
 		}
@@ -165,13 +165,17 @@ func neverPruned(e InventoryEntry) string {
 
 var errPruneUnsettled = errors.New("the object kept changing between the check and the delete")
 
-// refusePrune says why the live object must not be deleted, or "" when it may.
-func refusePrune(e InventoryEntry, live *unstructured.Unstructured) string {
+// refusePrune says why owner must not delete the live object, or "" when it may.
+func refusePrune(owner string, e InventoryEntry, live *unstructured.Unstructured) string {
 	switch {
 	case string(live.GetUID()) != e.UID:
 		return "recreated by someone else under the same name: not deleted"
 	case live.GetDeletionTimestamp() != nil:
 		return ""
+	case live.GetAnnotations()[protocol.OwnerAnnotation] != owner:
+		// Taken over, or let go by removing the annotation.
+		return fmt.Sprintf("no longer this FolderApplier's (%s: %q): not deleted",
+			protocol.OwnerAnnotation, live.GetAnnotations()[protocol.OwnerAnnotation])
 	case live.GetAnnotations()[PruneDisabledAnnotation] == "disabled":
 		return "annotated " + PruneDisabledAnnotation + ": disabled"
 	case live.GetLabels()[fluxOwnerLabel] != "" || live.GetAnnotations()[argoTrackingIDKey] != "":

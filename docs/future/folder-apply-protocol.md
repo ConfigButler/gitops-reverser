@@ -126,6 +126,10 @@ from that commit:
 }
 ```
 
+`takeOver: true`, absent here, lets the run change objects that name another `FolderApplier` as theirs
+([one applier per object](folder-apply-plan.md#one-applier-per-object)). Without it such an object fails
+the run.
+
 `mode` is `apply`, `plan` (dry run only, nothing written) or `recover` (apply without force, after
 both processes died; see [below](#when-a-process-restarts)). A `plan` request may add `planOf:
 recover`, to dry-run as a recovery writes: without force, dropping the fields another manager owns.

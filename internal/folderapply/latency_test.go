@@ -97,7 +97,7 @@ func applyUnderLatency(t *testing.T, strategy Strategy, concurrency int, latency
 	_, err = mapper.RESTMapping(objects[0].GroupVersionKind().GroupKind(), "v1")
 	require.NoError(t, err)
 
-	a := New(Config{Repository: testRepo, Branch: testBranch, Path: "apps/web", Strategy: strategy,
+	a := New(Config{Owner: "test/web", Repository: testRepo, Branch: testBranch, Path: "apps/web", Strategy: strategy,
 		Concurrency: concurrency}, c, mapper, &MemoryStore{})
 	key, err := protocol.NewKey()
 	require.NoError(t, err)

@@ -847,8 +847,9 @@ recovery could not run) is never deleted: it is dropped from the inventory and r
 these hold. Otherwise the object is dropped from the inventory and reported, never deleted.
 
 - Its `uid` is the one in the inventory, so it was not deleted and recreated by someone else.
-- It is not in another `FolderApplier`'s inventory on the same cluster. Two folders can hold the
-  same object through a shared base, and one folder's delete must not remove the other's object.
+- It still names this `FolderApplier` in `configbutler.ai/folder-applier`, the annotation every write
+  leaves. One that another `FolderApplier` took over is not deleted
+  ([one applier per object](#one-applier-per-object)).
 - It carries no other applier's marks: Flux's owner labels or Argo CD's tracking annotation, as
   [the write path checks](../design/apply-trigger.md#another-appliers-objects) for mirroring.
   A label decides no prune, so this holds after a move from Flux too: an object Flux applied
@@ -886,7 +887,22 @@ writes nothing to the cluster.
 **Deleting the applier deletes nothing in the cluster.** It stops applying, the way a claim hands
 its applier back.
 
-**Another applier's objects are not applied either.** An object whose live copy carries Flux's
+#### One applier per object
+
+Every object a `FolderApplier` writes names it in an annotation, and an object that names another fails
+the apply before anything of its stage is written. So the situation a prune would have to be careful in,
+two folders holding one object, does not come about: they would overwrite each other at every apply, and a
+delete by one would not be put back, since an applier here has no interval. Nothing but the object itself
+is read to decide it. An object that names nobody is taken: that is one the API created, and Git adopted.
+
+A request with `takeOver: true` takes such an object. That is how one moves between folders without being
+deleted and created: the new folder takes it over, and the old one then finds it is no longer its own. What
+in GitOps Reverser sets it is not decided; until then, removing the annotation does the same.
+
+The annotation is bookkeeping, so GitOps Reverser keeps it out of Git, and the expected values of a write
+leave it out: the judge sees an object as it is mirrored, without it.
+
+**Flux's and Argo CD's objects are not applied either** (not built)**.** An object whose live copy carries Flux's
 owner labels or Argo CD's tracking annotation is skipped and reported.
 
 ### Encrypted files
@@ -1096,7 +1112,7 @@ when healthy would use.
 | The recording client reports every answer of a non-dry-run patch, a conflict reads again, and a write with no answer makes its object unknown | client unit tests, then envtest |
 | A lost answer is resolved by the read, by audit, or by the content rule, and the content rule never judges the applier's write an edit | spike, then client and worker unit tests |
 | A report cut while the applier carries on is resolved from its record; one cut by its death, by audit or the content rule | spike, then worker unit tests |
-| Prune skips a recreated object, another `FolderApplier`'s object, a Flux or Argo CD object, a `Namespace`, a CRD, an annotated object and an entry without a `uid`; a change between check and delete is refused | envtest, one case each |
+| Prune skips a recreated object, an object that names another `FolderApplier`, a Flux or Argo CD object, a `Namespace`, a CRD, an annotated object and an entry without a `uid`; a change between check and delete is refused | envtest, one case each |
 | No prune after a failed write or for an empty build; a crash before the prune leaves the superset, and the next apply prunes it | client unit tests |
 | A prune is done when the delete is accepted; later versions of a terminating object are the applier's; a stuck finalizer shows in status | envtest and worker unit tests |
 | A write is the applier's exactly when its version is in the set; an event held until the attempt reports it; an answer kept until its event arrives; an edit during the apply asks for a `Repair` | worker unit tests beside the existing applier-writes tests |
